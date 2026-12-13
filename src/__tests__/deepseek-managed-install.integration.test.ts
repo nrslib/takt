@@ -2087,10 +2087,15 @@ steps:
     expect(await getReadyDeepSeekHarnessPackageDirectory()).not.toBe(previous);
   });
 
-  it('accepts Windows x64 and keeps rejecting the unsupported platform shapes', async () => {
+  it('accepts every supported platform and architecture combination and rejects the unsupported shapes', async () => {
     // Windows x64 is supported now; the gate rejects only the shapes the
     // official runtime does not build.
     expect(isSupportedDeepSeekHarnessPlatform('win32', 'x64', {})).toBe(true);
+    // No runtime is passed for these: a known runtime would additionally apply
+    // the Linux libc and macOS version gates, hiding the architecture decision.
+    expect(isSupportedDeepSeekHarnessPlatform('linux', 'x64')).toBe(true);
+    expect(isSupportedDeepSeekHarnessPlatform('linux', 'arm64')).toBe(true);
+    expect(isSupportedDeepSeekHarnessPlatform('darwin', 'arm64')).toBe(true);
     expect(isSupportedDeepSeekHarnessPlatform('win32', 'arm64', {})).toBe(false);
     expect(isSupportedDeepSeekHarnessPlatform('darwin', 'x64', {})).toBe(false);
     expect(() => assertSupportedDeepSeekHarnessPlatform('win32', 'arm64'))

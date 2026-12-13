@@ -27,6 +27,9 @@ interface ManagedModuleLoadEvidence {
 const managedPackageRootEnvironmentKey = vi.hoisted(() => 'TAKT_DSH_CLIENT_PACKAGE_ROOT');
 const sdkConstructorOptions = vi.hoisted(() => [] as Array<DeepSeekHarnessOptions | undefined>);
 const managedModuleLoads = vi.hoisted(() => vi.fn<(evidence: ManagedModuleLoadEvidence) => void>());
+const npmCommandOverride = vi.hoisted(() => ({
+  value: undefined as { command: string; argsPrefix: string[] } | undefined,
+}));
 const managedTestModules = await loadDeepSeekTestModules();
 const { HarnessClient, RequestTimeoutError, TransportClosedError } = managedTestModules.sdk;
 class DeepSeekHarness extends managedTestModules.sdk.DeepSeekHarness {
@@ -75,6 +78,14 @@ vi.mock('../infra/deepseek-harness/managed-package.js', async (importOriginal) =
     },
   };
 });
+vi.mock('../infra/deepseek-harness/npm-command.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../infra/deepseek-harness/npm-command.js')>();
+  return {
+    ...actual,
+    resolveManagedNpmCommand: async (...args: Parameters<typeof actual.resolveManagedNpmCommand>) =>
+      npmCommandOverride.value ?? actual.resolveManagedNpmCommand(...args),
+  };
+});
 import {
   callDeepSeekHarness,
   closeDeepSeekHarnessProcesses,
@@ -82,6 +93,7 @@ import {
 import { DeepSeekHarnessProvider } from '../infra/providers/deepseek-harness.js';
 import { DeepSeekHarnessInstallRequiredError, installDeepSeekHarness } from '../infra/deepseek-harness/managed-package.js';
 import { resolveDeepSeekHarnessNpmPlugins } from '../infra/deepseek-harness/npm-plugin.js';
+import { resolveManagedNpmCommand } from '../infra/deepseek-harness/npm-command.js';
 import * as runtimeState from '../infra/deepseek-harness/runtime-state.js';
 import {
   acknowledgeDeepSeekRuntimeCleanup,
@@ -235,7 +247,9 @@ async function packLocalNpmPackage(packageDirectory: string, destinationDirector
     name: string;
     version: string;
   };
-  const output = execFileSync('npm', [
+  const npm = npmCommandOverride.value ?? await resolveManagedNpmCommand();
+  const output = execFileSync(npm.command, [
+    ...npm.argsPrefix,
     'pack', '--json', '--ignore-scripts', '--pack-destination', destinationDirectory,
   ], { cwd: packageDirectory, encoding: 'utf8' });
   const packed = JSON.parse(output) as Array<{ filename?: unknown }>;
@@ -433,6 +447,7 @@ describe('DeepSeek Harness TypeScript SDK client', () => {
 
   // SDK shutdown and installed npm fixture deletion can exceed the default hook timeout under load.
   afterEach(async () => {
+    npmCommandOverride.value = undefined;
     await closeDeepSeekHarnessProcesses().catch(() => undefined);
     vi.restoreAllMocks();
     for (const api of localApis.splice(0)) await api.close();
@@ -1535,6 +1550,7 @@ describe('DeepSeek Harness TypeScript SDK client', () => {
     await chmod(fakeNpm, 0o755);
     const previousPath = process.env.PATH;
     process.env.PATH = `${fakeNpmDirectory}${path.delimiter}${previousPath ?? ''}`;
+    npmCommandOverride.value = { command: fakeNpm, argsPrefix: [] };
     try {
       const resolution = await resolveDeepSeekHarnessNpmPlugins(['npm:local-large-pack-plugin@1.0.0']);
       const entrypoint = fileURLToPath(resolution.plugins[0]!.name);
@@ -1650,6 +1666,7 @@ describe('DeepSeek Harness TypeScript SDK client', () => {
 
     const previousPath = process.env.PATH;
     process.env.PATH = `${fakeNpmDirectory}${path.delimiter}${previousPath ?? ''}`;
+    npmCommandOverride.value = { command: fakeNpm, argsPrefix: [] };
     const pluginDirectoriesBefore = (await readdir(tmpdir()))
       .filter((entry) => entry.startsWith('takt-deepseek-npm-plugin-'));
     const abortController = new AbortController();
@@ -2298,6 +2315,7 @@ describe('DeepSeek Harness TypeScript SDK client', () => {
     try {
       process.env.PATH = `${fakeNpmDirectory}${path.delimiter}${process.env.PATH ?? ''}`;
       process.env.TAKT_TEST_REAL_NPM = realNpm;
+      npmCommandOverride.value = { command: fakeNpm, argsPrefix: [] };
       process.chdir(projectDirectory);
       const response = await callDeepSeekHarness('worker', 'Load the relative local npm plugin.', {
         cwd: workspace,

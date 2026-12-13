@@ -13,6 +13,7 @@ import type {
   DeepSeekHarnessPluginResolution,
   ResolvedDeepSeekHarnessPlugin,
 } from './plugin-types.js';
+import { resolveManagedNpmCommand } from './npm-command.js';
 
 const execFile = promisify(execFileCallback);
 const PLUGIN_DIRECTORY_PREFIX = 'takt-deepseek-npm-plugin-';
@@ -111,7 +112,9 @@ async function packNpmSource(source: ParsedNpmSource, directory: string, signal?
 }> {
   let output: string;
   try {
-    ({ stdout: output } = await execFile('npm', [
+    const npm = await resolveManagedNpmCommand();
+    ({ stdout: output } = await execFile(npm.command, [
+      ...npm.argsPrefix,
       'pack', '--json', '--ignore-scripts', '--pack-destination', directory, '--', source.spec,
     ], { cwd: directory, signal, timeout: 300_000, maxBuffer: 64 * 1024 * 1024 }));
   } catch {
@@ -280,7 +283,9 @@ export async function resolveDeepSeekHarnessNpmPlugins(
       const installRoot = path.join(temporaryDirectory, 'install');
       const tarballPath = path.join(temporaryDirectory, packedPackage.filename);
       try {
-        await execFile('npm', [
+        const npm = await resolveManagedNpmCommand();
+        await execFile(npm.command, [
+          ...npm.argsPrefix,
           'install', '--prefix', installRoot, '--no-save', '--ignore-scripts',
           '--no-audit', '--no-fund', '--package-lock=false', '--', tarballPath,
         ], { cwd: temporaryDirectory, signal, timeout: 300_000, maxBuffer: 1024 * 1024 });

@@ -215,6 +215,7 @@
     "src/__tests__/deepseek-harness-error-mapping.test.ts",
     "src/__tests__/deepseek-harness-git-plugin.integration.test.ts",
     "src/__tests__/deepseek-harness-live-smoke.test.ts",
+    "src/__tests__/deepseek-harness-npm-plugin.integration.test.ts",
     "src/__tests__/deepseek-harness-provider.test.ts",
     "src/__tests__/deepseek-harness-sdk-probe.integration.test.ts",
     "src/__tests__/deepseek-managed-install.integration.test.ts",
