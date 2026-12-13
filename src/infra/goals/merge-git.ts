@@ -3,7 +3,8 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { toLocalBranchRef } from '../../shared/utils/gitBranchValidation.js';
 import { createLogger } from '../../shared/utils/debug.js';
-import { goalGitText, isGoalCommitIncluded, resolveGoalBranchSha, runGoalGit } from './git-command.js';
+import { buildGoalGitEnvironment, goalGitText, isGoalCommitIncluded, resolveGoalBranchSha, runGoalGit } from './git-command.js';
+import { suppressMergeDrivers } from '../task/git-merge-environment.js';
 
 const log = createLogger('goal-merge');
 
@@ -25,6 +26,39 @@ export async function targetWorktrees(cwd: string, branch: string, signal: Abort
   const result = await runGoalGit(cwd, ['worktree', 'list', '--porcelain', '-z'], 8 * 1024 * 1024, signal);
   if (result.truncated) throw new Error('Cannot verify every worktree: Git output exceeds the limit');
   return checkedOutGoalWorktrees(result.output.toString('utf8'), branch);
+}
+
+const OBJECT_ID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+
+export async function mergeGoalShaIntoLocalTarget(
+  cwd: string, sourceSha: string, targetBranch: string, signal: AbortSignal | undefined,
+  assertBeforeUpdate?: () => Promise<void>,
+): Promise<GoalMergeResult> {
+  const env = suppressMergeDrivers(cwd, await buildGoalGitEnvironment(cwd, signal));
+  const targetSha = await resolveGoalBranchSha(cwd, targetBranch, signal, env);
+  const worktrees = await targetWorktrees(cwd, targetBranch, signal);
+  if (worktrees.length > 0) return { status: 'checked_out', worktrees };
+  if (await isGoalCommitIncluded(cwd, sourceSha, targetSha, signal, env)) return { status: 'merged', sha: targetSha };
+  let resultSha: string;
+  if (await isGoalCommitIncluded(cwd, targetSha, sourceSha, signal, env)) {
+    resultSha = sourceSha;
+  } else {
+    const merged = await runGoalGit(cwd, ['merge-tree', '--write-tree', targetSha, sourceSha], 8 * 1024 * 1024, signal, [0, 1], env);
+    if (merged.truncated) throw new Error('Local merge tree output exceeds the limit');
+    const lines = merged.output.toString('utf8').split('\n');
+    const tree = lines[0]!.trim();
+    if (!OBJECT_ID.test(tree)) throw new Error('Git merge-tree returned an incomplete tree ID');
+    if (merged.code === 1) return { status: 'conflict', conflicts: lines.slice(1).filter((line) => line.trim() !== '') };
+    resultSha = (await goalGitText(cwd, ['commit-tree', tree, '-p', targetSha, '-p', sourceSha, '-m', `Merge commit '${sourceSha}' into ${targetBranch}`], signal, env)).trim();
+    if (!OBJECT_ID.test(resultSha)) throw new Error('Git commit-tree returned an incomplete object ID');
+  }
+  signal?.throwIfAborted();
+  const currentWorktrees = await targetWorktrees(cwd, targetBranch, signal);
+  if (currentWorktrees.length > 0) return { status: 'checked_out', worktrees: currentWorktrees };
+  await assertBeforeUpdate?.();
+  signal?.throwIfAborted();
+  await goalGitText(cwd, ['update-ref', toLocalBranchRef(targetBranch), resultSha, targetSha], signal, env);
+  return { status: 'merged', sha: resultSha };
 }
 
 export async function mergeGoalBranch(

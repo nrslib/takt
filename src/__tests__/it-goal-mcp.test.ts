@@ -41,6 +41,9 @@ import { TaskStore } from '../infra/task/store.js';
 import { getCloneMetaPath,saveCloneMeta } from '../infra/task/clone-meta.js';
 import type { TaskRecord } from '../infra/task/schema.js';
 import { firstTextContent } from './helpers/mcp-content.js';
+import { resolveEpicTargets } from '../infra/epics/targets.js';
+import { completeTaktGoal } from '../features/mcp/goalIntegrationOperations.js';
+import { epicWorkspaceId } from './helpers/epic-fixtures.js';
 import { registerFixtureGoal } from './helpers/registered-goal.js';
 import { MCP_RESPONSE_MAX_BYTES } from '../features/mcp/response.js';
 import { GitHubProvider } from '../infra/github/GitHubProvider.js';
@@ -1452,14 +1455,14 @@ describe('local goal integration and inspection through manager MCP', () => {
       const completion = (await new GoalStore(cwd).get(goalId)).completion!;
       expect(JSON.parse(firstTextContent(response.content))).toMatchObject({ completion });
       expect(completion.summary).toBe(summary);
-      expect(completion.changeSummary.truncated).toBe(true);
-      expect(completion.changeSummary.files.length).toBeLessThanOrEqual(50);
+      expect(completion.changeSummary!.truncated).toBe(true);
+      expect(completion.changeSummary!.files.length).toBeLessThanOrEqual(50);
       if (!longPaths) {
         expect(completion.changeSummary).toMatchObject({ filesChanged: 60, additions: 120, deletions: 0, totalsTruncated: false });
-        expect(completion.changeSummary.files).toHaveLength(50);
+        expect(completion.changeSummary!.files).toHaveLength(50);
       } else {
-        expect(completion.changeSummary.totalsTruncated).toBe(true);
-        expect(completion.changeSummary.filesChanged).toBeLessThan(count);
+        expect(completion.changeSummary!.totalsTruncated).toBe(true);
+        expect(completion.changeSummary!.filesChanged).toBeLessThan(count);
         expect(Buffer.byteLength(JSON.stringify(completion.changeSummary))).toBeLessThan(8192);
       }
       expect(git(cwd, ['rev-parse', 'main'])).toBe(base);
@@ -2224,15 +2227,38 @@ describe('goal PR publication and merge through manager MCP', () => {
   it.each(['auto', 'approve'])('publishes the reviewed goal branch and creates one PR to main in %s mode', async (mode) => {
     writeFileSync(join(cwd, '.takt', 'config.yaml'), `provider: mock\nvcs_provider: github\nmanager:\n  auto_run: false\n  main_merge: ${mode}\n`);
     invalidateResolvedConfigCache(cwd);
+    const base = git(cwd, ['rev-parse', 'main']);
     await withServer(cwd, 'manager', async (client) => {
       const result = await complete(client);
 
       expect(result.isError, firstTextContent(result.content)).toBeUndefined();
       expect(JSON.parse(firstTextContent(result.content))).toMatchObject({ status: 'awaiting_merge' });
       expect(git(remote, ['rev-parse', `refs/heads/${branch}`])).toBe(sha);
+      expect(git(remote, ['rev-parse', 'refs/heads/main'])).toBe(base);
+      expect(git(cwd, ['rev-parse', 'main'])).toBe(base);
       expect(prs).toHaveLength(1);
       expect(prs[0]).toMatchObject({ branch, base: 'main' });
       for (const content of [objective, 'goal-result.txt', summary, humanChecks]) expect(prs[0]!.body).toContain(content);
+    });
+  });
+
+  it.each([
+    { mode: 'auto', path: 'merged PR' }, { mode: 'approve', path: 'merged PR' },
+    { mode: 'auto', path: 'included target' }, { mode: 'approve', path: 'included target' },
+  ])('records the $mode mode on a goal completed through the $path', async ({ mode, path }) => {
+    writeFileSync(join(cwd, '.takt', 'config.yaml'), `provider: mock\nvcs_provider: github\nmanager:\n  auto_run: false\n  main_merge: ${mode}\n`);
+    invalidateResolvedConfigCache(cwd);
+    if (path === 'included target') git(cwd, ['update-ref', 'refs/heads/main', sha]);
+    await withServer(cwd, 'manager', async (client) => {
+      const submitted = await complete(client);
+      expect(submitted.isError, firstTextContent(submitted.content)).toBeUndefined();
+      if (path === 'merged PR') {
+        git(remote, ['update-ref', 'refs/heads/main', sha]);
+        prState = 'MERGED';
+        const checked = await client.callTool({ name: 'takt_check_goal_completion', arguments: { cwd, goalId } });
+        expect(checked.isError, firstTextContent(checked.content)).toBeUndefined();
+      }
+      expect(await new GoalStore(cwd).get(goalId)).toMatchObject({ status: 'completed', completion: { mode, targetSha: sha } });
     });
   });
 
@@ -2707,6 +2733,9 @@ describe('goal PR publication and merge through manager MCP', () => {
       expect(completion.description).toMatch(/(?:advanc|tip.*chang|new.*tip)/i);
       expect(completion.description).toMatch(/(?:review|recheck|re-check|verify)/i);
       for (const input of ['expectedSha', 'summary', 'humanChecks']) expect(completion.description).toContain(input);
+      // 「goal branch」「target branch」は方式の説明に数えない。
+      expect(completion.description).toMatch(/(?<!\b(?:goal|target|integration) )\bbranch\b/);
+      expect(completion.description).toMatch(/\blocal\b/);
       expect(completion.inputSchema.properties?.humanChecks).toMatchObject({ description: expect.stringMatching(/saved/i) });
 
       const reopening = tools.find(({ name }) => name === 'takt_reopen_goal')!;
@@ -3251,6 +3280,438 @@ describe('goal creation through the standalone MCP', () => {
   });
 });
 
+
+describe('goal completion without a pull request through manager MCP', () => {
+  let cwd: string;
+  let remote: string;
+  let branch: string;
+  let base: string;
+  let sha: string;
+  const summary = '受け入れ条件を満たした。対象のテストが成功した。';
+  const humanChecks = '結果の画面を開き、検証結果が表示されることを確認する。';
+
+  beforeEach(async () => {
+    cwd = realpathSync(mkdtempSync(join(tmpdir(), 'takt-goal-without-pr-')));
+    base = initializeRepository(cwd).mainCommit;
+    mkdirSync(join(cwd, '.takt'), { recursive: true });
+    // git のテンプレートが info ディレクトリを作らない環境がある。
+    mkdirSync(join(cwd, '.git', 'info'), { recursive: true });
+    writeFileSync(join(cwd, '.git', 'info', 'exclude'), '.takt/\n');
+    remote = join(cwd, '.takt', 'origin.git');
+    git(cwd, ['init', '--bare', remote]);
+    git(cwd, ['remote', 'add', 'origin', remote]);
+    git(cwd, ['push', 'origin', 'main']);
+    configure(undefined);
+    branch = (await registerFixtureGoal(cwd)).branch;
+    sha = commitFile(base, 'goal-result.txt', 'goal result\n');
+    git(cwd, ['update-ref', `refs/heads/${branch}`, sha]);
+    // PR を作る誤った実装が成功できる状態にして、呼び出しの有無で区別する。
+    vi.spyOn(GitHubProvider.prototype, 'checkCliStatus').mockReturnValue({ available: true });
+    vi.mocked(githubPr.findExistingPr).mockReset().mockReturnValue(undefined);
+    vi.mocked(githubPr.createPullRequest).mockReset().mockReturnValue({
+      success: true, url: 'https://github.com/example/project/pull/1950',
+    });
+  }, 30_000);
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    rmSync(cwd, { recursive: true, force: true });
+    await setImmediate();
+  });
+
+  function configure(mainMerge: string | undefined) {
+    writeFileSync(join(cwd, '.takt', 'config.yaml'), [
+      'provider: mock', 'branch_name_strategy: romaji', 'vcs_provider: github', 'manager:', '  auto_run: false',
+      ...(mainMerge === undefined ? [] : [`  main_merge: ${mainMerge}`]), '',
+    ].join('\n'));
+    invalidateResolvedConfigCache(cwd);
+  }
+
+  function commitFile(parent: string, path: string, content: string): string {
+    const blob = git(cwd, ['hash-object', '-w', '--stdin'], content);
+    const entries = git(cwd, ['ls-tree', parent]).split('\n').filter((line) => line !== '' && !line.endsWith(`\t${path}`));
+    const tree = git(cwd, ['mktree'], [...entries, `100644 blob ${blob}\t${path}`, ''].join('\n'));
+    return git(cwd, ['commit-tree', tree, '-p', parent, '-m', `change ${path}`]);
+  }
+
+  function complete(client: Client, overrides: Record<string, unknown> = {}) {
+    return client.callTool({ name: 'takt_complete_goal', arguments: { cwd, goalId, expectedSha: sha, summary, ...overrides } });
+  }
+
+  function installPushHook(lines: string[]) {
+    mkdirSync(join(remote, 'hooks'), { recursive: true });
+    writeFileSync(join(remote, 'hooks', 'pre-receive'), ['#!/bin/sh', ...lines, ''].join('\n'), { mode: 0o755 });
+  }
+
+  function localBranches(): string {
+    return git(cwd, ['show-ref', '--heads']);
+  }
+
+  function remoteBranches(): string[] {
+    return git(remote, ['for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads']).split('\n');
+  }
+
+  function workingCopy(directory: string) {
+    return { head: git(directory, ['symbolic-ref', 'HEAD']), commit: git(directory, ['rev-parse', 'HEAD']),
+      status: git(directory, ['status', '--porcelain']), files: fs.readdirSync(directory).sort() };
+  }
+
+  async function completedNotifications() {
+    return (await new GoalStore(cwd).get(goalId)).notifications?.filter(({ kind }) => kind === 'completed') ?? [];
+  }
+
+  async function expectNotCompleted() {
+    const saved = await new GoalStore(cwd).get(goalId);
+    expect(saved.status).toBe('created');
+    expect(saved.completion?.targetSha).toBeUndefined();
+    expect(await completedNotifications()).toEqual([]);
+  }
+
+  async function expectNoPullRequest() {
+    expect(githubPr.findExistingPr).not.toHaveBeenCalled();
+    expect(githubPr.createPullRequest).not.toHaveBeenCalled();
+    const saved = await new GoalStore(cwd).get(goalId);
+    expect(saved.pullRequest).toBeUndefined();
+    for (const instruction of saved.completion!.instructions) {
+      expect(instruction).not.toMatch(/takt_merge_goal_pr|PR preparation/i);
+    }
+  }
+
+  it('pushes only the reviewed goal branch and completes without a PR in branch mode', async () => {
+    configure('branch');
+    const branches = localBranches();
+
+    await withServer(cwd, 'manager', async (client) => {
+      const result = await complete(client);
+
+      expect(result.isError, firstTextContent(result.content)).toBeUndefined();
+      const saved = await new GoalStore(cwd).get(goalId);
+      expect(saved).toMatchObject({ status: 'completed', completion: {
+        goalBranch: branch, goalSha: sha, targetBranch: 'main', targetSha: sha, mode: 'branch', summary,
+      } });
+      expect(JSON.parse(firstTextContent(result.content))).toMatchObject({ completion: saved.completion, goal: { status: 'completed' } });
+      expect(remoteBranches()).toEqual([`refs/heads/main ${base}`, `refs/heads/${branch} ${sha}`]);
+      expect(localBranches()).toBe(branches);
+      await expectNoPullRequest();
+    });
+  });
+
+  it('completes without pushing when a branch mode repository has no origin', async () => {
+    configure('branch');
+    git(cwd, ['remote', 'remove', 'origin']);
+    const branches = localBranches();
+    const spawn = vi.spyOn(processRunner, 'spawnManagedProcess');
+
+    await withServer(cwd, 'manager', async (client) => {
+      const result = await complete(client);
+
+      expect(result.isError, firstTextContent(result.content)).toBeUndefined();
+      expect(await new GoalStore(cwd).get(goalId)).toMatchObject({ status: 'completed', completion: { targetSha: sha, mode: 'branch' } });
+      const gitCommands = spawn.mock.calls.filter(([command]) => command === 'git').map(([, args]) => args);
+      expect(gitCommands.length).toBeGreaterThan(0);
+      expect(gitCommands.filter((args) => args.includes('push'))).toEqual([]);
+      expect(localBranches()).toBe(branches);
+      await expectNoPullRequest();
+    });
+  });
+
+  it.each([
+    { name: 'origin and remote-tracking target', removeOrigin: false, removeTracking: false, pushed: true },
+    { name: 'origin without a local or remote-tracking target', removeOrigin: false, removeTracking: true, pushed: true },
+    { name: 'no origin and no local target', removeOrigin: true, removeTracking: false, pushed: false },
+  ])('completes in branch mode without a local integration branch: $name', async ({ removeOrigin, removeTracking, pushed }) => {
+    configure('branch');
+    if (removeOrigin) git(cwd, ['remote', 'remove', 'origin']);
+    if (removeTracking) git(cwd, ['update-ref', '-d', 'refs/remotes/origin/main']);
+    git(cwd, ['update-ref', '-d', 'refs/heads/main']);
+    const branches = localBranches();
+    const copy = workingCopy(cwd);
+
+    await withServer(cwd, 'manager', async (client) => {
+      const result = await complete(client, { humanChecks: 'Check the goal result' });
+
+      expect(result.isError, firstTextContent(result.content)).toBeUndefined();
+      const saved = await new GoalStore(cwd).get(goalId);
+      expect(saved).toMatchObject({ status: 'completed', completion: {
+        goalBranch: branch, goalSha: sha, targetBranch: 'main', targetSha: sha, mode: 'branch',
+        humanChecks: 'Check the goal result',
+      } });
+      if (pushed && !removeTracking) {
+        expect(saved.completion?.changeSummary?.files.map((file) => file.path)).toContain('goal-result.txt');
+      } else {
+        expect(saved.completion).not.toHaveProperty('changeSummary');
+      }
+      if (pushed) expect(remoteBranches()).toContain(`refs/heads/${branch} ${sha}`);
+      expect(localBranches()).toBe(branches);
+      expect(localBranches()).not.toContain('refs/heads/main');
+      expect(workingCopy(cwd)).toEqual(copy);
+      await expectNoPullRequest();
+    });
+  });
+
+  it('does not complete in local mode when only the remote-tracking integration branch exists', async () => {
+    configure('local');
+    git(cwd, ['update-ref', '-d', 'refs/heads/main']);
+    const tracking = git(cwd, ['rev-parse', 'refs/remotes/origin/main']);
+    const branches = localBranches();
+
+    await withServer(cwd, 'manager', async (client) => {
+      const result = await complete(client);
+
+      expect(result.isError).toBe(true);
+      await expectNotCompleted();
+      expect(localBranches()).toBe(branches);
+      expect(localBranches()).not.toContain('refs/heads/main');
+      expect(git(cwd, ['rev-parse', 'refs/remotes/origin/main'])).toBe(tracking);
+    });
+  });
+
+  it('keeps the goal incomplete and records the reason and a blocked notice when the branch push fails', async () => {
+    configure('branch');
+    installPushHook(['echo "fixture push rejected" >&2', 'exit 1']);
+    const branches = localBranches();
+    const before = await new GoalStore(cwd).get(goalId);
+
+    await withServer(cwd, 'manager', async (client) => {
+      await complete(client);
+
+      await expectNotCompleted();
+      const saved = await new GoalStore(cwd).get(goalId);
+      expect(saved.workLog.slice(before.workLog.length).map((entry) => entry.summary).join('\n')).toContain('fixture push rejected');
+      expect(saved.notifications?.at(-1)).toMatchObject({ kind: 'blocked' });
+      expect(saved.notifications?.at(-1)).not.toHaveProperty('prFailure');
+      expect(localBranches()).toBe(branches);
+      expect(remoteBranches()).toEqual([`refs/heads/main ${base}`]);
+      expect(githubPr.createPullRequest).not.toHaveBeenCalled();
+    });
+  });
+
+  it('does not complete a goal that is paused while its branch is being pushed', async () => {
+    configure('branch');
+    const script = join(cwd, '.takt', 'pause-goal.cjs');
+    const goalFile = join(cwd, '.takt', 'goals', goalId, 'goal.json');
+    writeFileSync(script, [
+      "const fs = require('node:fs');",
+      `const file = ${JSON.stringify(goalFile)};`,
+      "fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), executionStatus: 'paused' }));",
+    ].join('\n'));
+    installPushHook([`"${process.execPath}" "${script}"`]);
+
+    await withServer(cwd, 'manager', async (client) => {
+      const result = await complete(client);
+
+      expect(result.isError).toBe(true);
+      expect((await new GoalStore(cwd).get(goalId)).executionStatus).toBe('paused');
+      await expectNotCompleted();
+    });
+  });
+
+  it('does not record a push failure when completion is cancelled during the branch push', async () => {
+    configure('branch');
+    const started = join(cwd, '.takt', 'push-started');
+    installPushHook([`: > "${started}"`, 'sleep 10']);
+    const before = await new GoalStore(cwd).get(goalId);
+    const controller = new AbortController();
+
+    const pending = completeTaktGoal({ cwd, goalId, expectedSha: sha, summary }, {}, controller.signal);
+    await vi.waitFor(() => expect(existsSync(started)).toBe(true), { timeout: 8_000 });
+    controller.abort();
+
+    expect((await pending).isError).toBe(true);
+    expect(await new GoalStore(cwd).get(goalId)).toEqual(before);
+  });
+
+  it('uses the recorded reviewed SHA for an Epic member completed in branch mode', async () => {
+    configure('branch');
+    await withServer(cwd, 'manager', async (client) => {
+      const result = await complete(client);
+      expect(result.isError, firstTextContent(result.content)).toBeUndefined();
+    });
+    git(cwd, ['update-ref', `refs/heads/${branch}`, commitFile(sha, 'later.txt', 'later work\n')]);
+    const member = { repositoryDirectory: cwd, goalId };
+
+    expect(await resolveEpicTargets({ id: epicWorkspaceId, name: 'epic', repositoryDirectories: [cwd] }, [member]))
+      .toEqual([{ ...member, targetSha: sha }]);
+  });
+
+  it.each(['fast-forward', 'diverged target', 'same content without ancestry', 'already included'])(
+    'merges the reviewed SHA into the local target without pushing or a PR: %s', async (condition) => {
+      configure('local');
+      const previousTarget = condition === 'diverged target' ? commitFile(base, 'main-only.txt', 'main change\n')
+        : condition === 'same content without ancestry' ? git(cwd, ['commit-tree', `${sha}^{tree}`, '-p', base, '-m', 'same content'])
+          : condition === 'already included' ? commitFile(sha, 'main-only.txt', 'main change\n')
+            : base;
+      git(cwd, ['update-ref', 'refs/heads/main', previousTarget]);
+      const published = remoteBranches();
+      const copy = workingCopy(cwd);
+
+      await withServer(cwd, 'manager', async (client) => {
+        const result = await complete(client);
+
+        expect(result.isError, firstTextContent(result.content)).toBeUndefined();
+        const merged = git(cwd, ['rev-parse', 'main']);
+        const saved = await new GoalStore(cwd).get(goalId);
+        expect(saved).toMatchObject({ status: 'completed', completion: {
+          goalSha: sha, targetBranch: 'main', targetSha: merged, mode: 'local',
+        } });
+        expect(git(cwd, ['rev-list', '--count', `${merged}..${sha}`])).toBe('0');
+        expect(git(cwd, ['rev-list', '--count', `${merged}..${previousTarget}`])).toBe('0');
+        expect(git(cwd, ['ls-tree', '--name-only', merged]).split('\n')).toEqual(
+          condition === 'diverged target' || condition === 'already included'
+            ? ['goal-result.txt', 'main-only.txt'] : ['goal-result.txt']);
+        expect(git(cwd, ['rev-parse', branch])).toBe(sha);
+        expect(remoteBranches()).toEqual(published);
+        expect(workingCopy(cwd)).toEqual(copy);
+        await expectNoPullRequest();
+      });
+    },
+  );
+
+  it.each([
+    { location: 'root', included: false }, { location: 'linked', included: false }, { location: 'linked', included: true },
+  ])('stops local completion for a target checked out in the $location worktree (already included: $included)', async ({ location, included }) => {
+    configure('local');
+    if (included) git(cwd, ['update-ref', 'refs/heads/main', sha]);
+    const directory = location === 'root' ? cwd : join(cwd, '.takt', 'human main');
+    if (location === 'root') git(cwd, ['switch', 'main']);
+    else git(cwd, ['worktree', 'add', directory, 'main']);
+    const branches = localBranches();
+    const copy = workingCopy(directory);
+
+    await withServer(cwd, 'manager', async (client) => {
+      const result = await complete(client);
+
+      expect(firstTextContent(result.content)).toMatch(/checked[ _-]?out|チェックアウト/i);
+      await expectNotCompleted();
+      expect(localBranches()).toBe(branches);
+      expect(workingCopy(directory)).toEqual(copy);
+    });
+  });
+
+  it('reports a local merge conflict without changing the target or completing the goal', async () => {
+    configure('local');
+    git(cwd, ['update-ref', 'refs/heads/main', commitFile(base, 'goal-result.txt', 'conflicting main change\n')]);
+    const branches = localBranches();
+    const published = remoteBranches();
+
+    await withServer(cwd, 'manager', async (client) => {
+      const result = await complete(client);
+
+      expect(firstTextContent(result.content)).toMatch(/conflict|衝突/i);
+      await expectNotCompleted();
+      expect(localBranches()).toBe(branches);
+      expect(remoteBranches()).toEqual(published);
+      expect(new TaskRunner(cwd).listTaskStateItems()).toEqual([]);
+    });
+  });
+
+  it.each(['the goal is paused', 'the target is checked out', 'the target advances'])(
+    'does not update the local target when %s while the merge is being prepared', async (change) => {
+    configure('local');
+    // origin を外し、ゴールブランチの同期で Git の比較が先に走らないようにする。
+    git(cwd, ['remote', 'remove', 'origin']);
+    const advanced = commitFile(base, 'main-only.txt', 'concurrent main change\n');
+    const goalFile = join(cwd, '.takt', 'goals', goalId, 'goal.json');
+    const spawnManagedProcess = processRunner.spawnManagedProcess;
+    let changed = false;
+    vi.spyOn(processRunner, 'spawnManagedProcess').mockImplementation((...args) => {
+      const [command, gitArgs] = args;
+      // 取り込み先の SHA を読んだ後、ref を書き換える前に起きる変化を再現する。
+      if (!changed && command === 'git' && (gitArgs.includes('merge-base') || gitArgs.includes('merge-tree'))) {
+        changed = true;
+        if (change === 'the goal is paused') {
+          writeFileSync(goalFile, JSON.stringify({ ...JSON.parse(readFileSync(goalFile, 'utf-8')), executionStatus: 'paused' }));
+        } else if (change === 'the target is checked out') {
+          git(cwd, ['worktree', 'add', join(cwd, '.takt', 'human main'), 'main']);
+        } else {
+          git(cwd, ['update-ref', 'refs/heads/main', advanced]);
+        }
+      }
+      return spawnManagedProcess(...args);
+    });
+
+    await withServer(cwd, 'manager', async (client) => {
+      await complete(client);
+
+      expect(changed).toBe(true);
+      expect(git(cwd, ['rev-parse', 'main'])).toBe(change === 'the target advances' ? advanced : base);
+      await expectNotCompleted();
+    });
+  });
+
+  it('does not run a configured merge driver while merging into the local target', async () => {
+    configure('local');
+    git(cwd, ['update-ref', 'refs/heads/main', commitFile(base, 'goal-result.txt', 'conflicting main change\n')]);
+    const marker = join(cwd, '.takt', 'driver-ran');
+    git(cwd, ['config', 'merge.probe.driver', `: > "${marker}"`]);
+    writeFileSync(join(cwd, '.git', 'info', 'attributes'), 'goal-result.txt merge=probe\n');
+
+    await withServer(cwd, 'manager', async (client) => {
+      const result = await complete(client);
+
+      const saved = await new GoalStore(cwd).get(goalId);
+      expect(saved.status === 'completed' || /conflict|衝突/i.test(firstTextContent(result.content)),
+        firstTextContent(result.content)).toBe(true);
+      expect(existsSync(marker)).toBe(false);
+    });
+  });
+
+  it.each(['branch', 'local'])('completes in %s mode when humanChecks is omitted', async (mode) => {
+    configure(mode);
+    await withServer(cwd, 'manager', async (client) => {
+      const result = await complete(client);
+
+      expect(result.isError, firstTextContent(result.content)).toBeUndefined();
+      const saved = await new GoalStore(cwd).get(goalId);
+      expect(saved.status).toBe('completed');
+      expect(saved.completion).not.toHaveProperty('humanChecks');
+    });
+  });
+
+  it.each(['branch', 'local'])('records supplied humanChecks and includes them in the completed notice in %s mode', async (mode) => {
+    configure(mode);
+    await withServer(cwd, 'manager', async (client) => {
+      const result = await complete(client, { humanChecks });
+
+      expect(result.isError, firstTextContent(result.content)).toBeUndefined();
+      expect(await new GoalStore(cwd).get(goalId)).toMatchObject({ status: 'completed', completion: { humanChecks } });
+      const notices = await completedNotifications();
+      expect(notices).toHaveLength(1);
+      expect(notices[0]!.body).toContain(summary);
+      expect(notices[0]!.body).toContain(humanChecks);
+    });
+  });
+
+  it.each(['branch', 'local'])('rejects a stale reviewed SHA in %s mode before changing any branch', async (mode) => {
+    configure(mode);
+    git(cwd, ['update-ref', `refs/heads/${branch}`, commitFile(sha, 'later.txt', 'later work\n')]);
+    const branches = localBranches();
+    const published = remoteBranches();
+
+    await withServer(cwd, 'manager', async (client) => {
+      const result = await complete(client);
+
+      expect(result.isError).toBe(true);
+      await expectNotCompleted();
+      expect(localBranches()).toBe(branches);
+      expect(remoteBranches()).toEqual(published);
+    });
+  });
+
+  it('completes with the global main_merge when the project does not set one', async () => {
+    writeFileSync(join(getGlobalConfigDir(), 'config.yaml'), 'provider: mock\nmanager:\n  main_merge: branch\n');
+    invalidateGlobalConfigCache();
+    invalidateResolvedConfigCache(cwd);
+
+    await withServer(cwd, 'manager', async (client) => {
+      const result = await complete(client);
+
+      expect(result.isError, firstTextContent(result.content)).toBeUndefined();
+      expect(await new GoalStore(cwd).get(goalId)).toMatchObject({ status: 'completed', completion: { mode: 'branch', targetSha: sha } });
+      await expectNoPullRequest();
+    });
+  });
+});
 
 async function withServer<T>(
   cwd: string,

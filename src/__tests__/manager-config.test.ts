@@ -159,13 +159,34 @@ it('resolves project auto run before the global setting', () => {
   doubles.project.mockReturnValue({});
   expect(resolveManagerConfig('/project')).toMatchObject({ autoRun: true, mainMerge: 'approve' });
 });
-it.each(['auto', 'approve'])('uses repository main merge permission %s', (mainMerge) => {
+it.each(['auto', 'approve', 'branch', 'local'])('uses repository main merge mode %s', (mainMerge) => {
   doubles.project.mockReturnValue({ manager: { mainMerge } });
   expect(resolveManagerConfig('/project')).toMatchObject({ mainMerge });
 });
-it('does not inherit global permission to merge into main', () => {
-  doubles.global.mockReturnValue({ manager: { mainMerge: 'auto', autoRun: false } });
-  expect(resolveManagerConfig('/project')).toMatchObject({ mainMerge: 'approve', autoRun: false });
+it.each([
+  { project: 'branch', global: 'local', expected: 'branch' },
+  { project: undefined, global: 'local', expected: 'local' },
+  { project: undefined, global: 'branch', expected: 'branch' },
+  { project: undefined, global: 'auto', expected: 'auto' },
+  { project: 'approve', global: 'branch', expected: 'approve' },
+  { project: undefined, global: undefined, expected: 'approve' },
+])('resolves main merge from project $project and global $global as $expected', ({ project, global, expected }) => {
+  // 他の manager 項目だけがある設定でも、main_merge の指定なしとして扱う。
+  doubles.project.mockReturnValue({ manager: { autoRun: false, ...(project === undefined ? {} : { mainMerge: project }) } });
+  doubles.global.mockReturnValue({ manager: { autoRun: true, ...(global === undefined ? {} : { mainMerge: global }) } });
+  expect(resolveManagerConfig('/project')).toMatchObject({ mainMerge: expected, autoRun: false });
+});
+it.each(['approve', 'auto', 'branch', 'local'])('accepts main_merge=%s at both scopes', (main_merge) => {
+  for (const schema of [ProjectConfigSchema, GlobalConfigSchema]) {
+    expect(schema.parse({ manager: { main_merge } }).manager).toMatchObject({ main_merge });
+  }
+});
+it.each(['merge', 'Branch', '', null, true])('rejects invalid main_merge=%j at both scopes on the value itself', (main_merge) => {
+  for (const schema of [ProjectConfigSchema, GlobalConfigSchema]) {
+    const parsed = schema.safeParse({ manager: { main_merge } });
+    expect(parsed.success).toBe(false);
+    expect(parsed.error?.issues.map((issue) => issue.path)).toContainEqual(['manager', 'main_merge']);
+  }
 });
 
 const notificationKinds = ['question', 'awaiting_merge', 'completed', 'progress', 'blocked', 'custom'] as const;
