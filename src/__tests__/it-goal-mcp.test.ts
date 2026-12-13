@@ -25,6 +25,8 @@ import { connectTestManagerMcp } from './helpers/manager-mcp.js';
 import { createTaktMcpServer,type TaktMcpToolSet } from '../features/mcp/server.js';
 import { attemptAutoRequeueTask,requeueExistingFailedTasks } from '../features/tasks/execute/parallelExecution.js';
 import { resolveTaskExecution } from '../features/tasks/execute/resolveTask.js';
+import { executeAndCompleteTask } from '../features/tasks/execute/taskExecution.js';
+import { resetScenario,setMockScenario } from '../infra/mock/index.js';
 import { loadWorkflowByIdentifier,resolveWorkflowCallTarget } from '../infra/config/index.js';
 import { invalidateResolvedConfigCache } from '../infra/config/resolveConfigValue.js';
 import { getWorkflowSourcePath } from '../infra/config/loaders/workflowSourceMetadata.js';
@@ -3711,6 +3713,102 @@ describe('goal completion without a pull request through manager MCP', () => {
       await expectNoPullRequest();
     });
   });
+});
+
+describe('goal flow without an origin through manager MCP', () => {
+  let root: string;
+  let cwd: string;
+  let mainCommit: string;
+
+  beforeEach(() => {
+    root = realpathSync(mkdtempSync(join(tmpdir(), 'takt-goal-without-origin-')));
+    // タスクのクローンはリポジトリの隣に作られるため、まとめて消せる親の下に置く。
+    cwd = join(root, 'project');
+    mkdirSync(cwd);
+    mainCommit = initializeRepository(cwd).mainCommit;
+    mkdirSync(join(cwd, '.takt', 'workflows'), { recursive: true });
+    writeFileSync(join(cwd, '.takt', 'workflows', 'safe.yaml'), [
+      'name: safe', 'description: fixture safe', 'max_steps: 4', 'initial_step: work',
+      'steps:', '  - name: work', '    persona: coder', '    instruction: Implement input validation',
+      '    rules:', '      - condition: when(true)', '        next: COMPLETE', '',
+    ].join('\n'));
+    invalidateGlobalConfigCache();
+    resetScenario();
+    vi.mocked(saveManagerEvent).mockImplementation(actualManagerEvents.saveManagerEvent!);
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    vi.mocked(saveManagerEvent).mockReset();
+    resetScenario();
+    rmSync(root, { recursive: true, force: true });
+    await setImmediate();
+  });
+
+  it.each(['branch', 'local'] as const)('runs from registration to completion in %s mode', async (mode) => {
+    writeFileSync(join(cwd, '.takt', 'config.yaml'), [
+      'provider: mock', 'branch_name_strategy: romaji', 'base_branch: main',
+      'manager:', '  workflows: all', '  auto_run: false', `  main_merge: ${mode}`, '',
+    ].join('\n'));
+    invalidateResolvedConfigCache(cwd);
+    setMockScenario([{
+      persona: 'coder', status: 'done', content: 'Implemented.',
+      fileWrites: [{ path: 'goal-result.txt', content: 'goal result\n' }],
+    }]);
+    expect(git(cwd, ['remote'])).toBe('');
+    expect(git(cwd, ['symbolic-ref', 'HEAD'])).toBe('refs/heads/feature/current');
+
+    await withServer(cwd, 'all', async (client) => {
+      const created = await client.callTool({ name: 'takt_create_goal', arguments: {
+        cwd, id: goalId, objective: '入力検証を追加する', outOfScope: [],
+        acceptanceCriteria: ['検証結果が保存される'], constraints: [],
+      } });
+      expect(created.isError, firstTextContent(created.content)).toBeUndefined();
+    });
+    const goalBranch = (await new GoalStore(cwd).get(goalId)).branch;
+
+    await withServer(cwd, 'manager', async (client) => {
+      const enqueued = await client.callTool({ name: 'takt_enqueue_goal_task', arguments: {
+        cwd, goalId, purpose: '入力検証を追加する', task: 'input-validation', workflow: 'safe',
+      } });
+      expect(enqueued.isError, firstTextContent(enqueued.content)).toBeUndefined();
+      const { taskName } = JSON.parse(firstTextContent(enqueued.content)) as { taskName: string };
+
+      const runner = new TaskRunner(cwd);
+      const claimed = runner.claimNextTasks(1)[0]!;
+      expect(claimed.name).toBe(taskName);
+      expect(await executeAndCompleteTask(claimed, runner, cwd, { provider: 'mock' }, { outputMode: 'silent' }),
+        JSON.stringify(runner.listAllTaskItems().map((item) => item.failure))).toBe(true);
+      const executed = runner.listTaskStateItems().find((item) => item.name === taskName)!;
+      expect(executed.status).toBe('completed');
+      const resultSha = git(cwd, ['rev-parse', executed.completion!.branch!]);
+      expect(git(cwd, ['show', `${resultSha}:goal-result.txt`])).toBe('goal result');
+      // 取り込み前のゴールブランチは成果を含まないので、以降の成功は取り込みを通った結果になる。
+      expect(git(cwd, ['rev-parse', goalBranch])).toBe(mainCommit);
+
+      const merged = await client.callTool({ name: 'takt_merge_goal_task', arguments: {
+        cwd, goalId, taskName, expectedSha: resultSha,
+      } });
+      expect(merged.isError, firstTextContent(merged.content)).toBeUndefined();
+      expect(JSON.parse(firstTextContent(merged.content))).toMatchObject({ status: 'merged' });
+      const reviewedSha = git(cwd, ['rev-parse', goalBranch]);
+      expect(git(cwd, ['rev-list', '--count', `${reviewedSha}..${resultSha}`])).toBe('0');
+
+      const completed = await client.callTool({ name: 'takt_complete_goal', arguments: {
+        cwd, goalId, expectedSha: reviewedSha, summary: '受け入れ条件を満たした。対象のテストが成功した。',
+      } });
+      expect(completed.isError, firstTextContent(completed.content)).toBeUndefined();
+    });
+
+    const saved = await new GoalStore(cwd).get(goalId);
+    expect(saved).toMatchObject({ status: 'completed', completion: { mode, targetBranch: 'main' } });
+    expect(git(cwd, ['remote'])).toBe('');
+    if (mode === 'branch') {
+      expect(git(cwd, ['rev-parse', 'main'])).toBe(mainCommit);
+    } else {
+      expect(git(cwd, ['rev-list', '--count', `main..${saved.completion!.goalSha}`])).toBe('0');
+    }
+  }, 120_000);
 });
 
 async function withServer<T>(
