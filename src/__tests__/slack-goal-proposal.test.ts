@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import { buildSlackGoalProposal, parseSlackGoalProposal, SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS, SLACK_GOAL_VERIFY_QUINT } from '../features/manager/slackGoalProposal.js';
+import { getLabel } from '../shared/i18n/index.js';
 
 const pending = { proposalId: '11111111-1111-4111-8111-111111111111', revision: 4, managerId: `manager-${'a'.repeat(64)}`, repositoryDirectory: '/blog',
   summary: { objective: 'Publish articles', outOfScope: ['Editing'], acceptanceCriteria: ['List articles'], constraints: [] } };
@@ -29,6 +30,53 @@ it('distinguishes two proposals at the same revision in every emitted button', (
       conversationId: 'director-id', proposalId: proposal.proposalId, revision: 4,
     });
   }
+});
+
+it.each(['ja', 'en'] as const)('shows the previous and proposed agreement with revision-bound Slack decisions (%s)', (language) => {
+  const previous = { objective: 'Previous objective', outOfScope: ['Previous exclusion'],
+    acceptanceCriteria: ['Previous criterion'], constraints: ['Previous constraint'],
+    specifications: { gherkin: 'Feature: Previous specification', alloy: 'sig RemovedSpecification {}' } };
+  const proposal = { ...pending, summary: { objective: 'Revised objective', outOfScope: ['Revised exclusion'],
+    acceptanceCriteria: ['Revised criterion'], constraints: ['Revised constraint'],
+    specifications: { gherkin: 'Feature: Revised specification', quint: 'module AddedSpecification {}' } },
+    goalRevision: { goalId: '22222222-2222-4222-8222-222222222222', baseVersion: 1,
+      previous, reason: 'The agreement changed after discussion' } };
+  const messages = buildSlackGoalProposal('director-id', proposal, language);
+  const text = messages.flatMap(({ blocks }) => blocks.flatMap((block) =>
+    block.type === 'section' && block.text !== undefined ? [block.text.text] : [])).join('\n');
+  for (const value of [proposal.managerId, proposal.repositoryDirectory, proposal.goalRevision.goalId, proposal.goalRevision.reason,
+    previous.objective, ...previous.outOfScope, ...previous.acceptanceCriteria, ...previous.constraints,
+    ...Object.values(previous.specifications), proposal.summary.objective, ...proposal.summary.outOfScope,
+    ...proposal.summary.acceptanceCriteria, ...proposal.summary.constraints, ...Object.values(proposal.summary.specifications)]) {
+    expect(text).toContain(value);
+  }
+  const afterHeading = getLabel('director.revisionAfter', language);
+  const beforeHeading = getLabel('director.revisionBefore', language);
+  const sections = (value: string) => {
+    const after = value.indexOf(afterHeading);
+    const before = value.indexOf(beforeHeading);
+    expect(after).toBeGreaterThanOrEqual(0);
+    expect(before).toBeGreaterThan(after);
+    return { after: value.slice(after, before), before: value.slice(before) };
+  };
+  const compared = sections(text);
+  for (const value of [proposal.summary.objective, ...proposal.summary.outOfScope, ...proposal.summary.acceptanceCriteria,
+    ...proposal.summary.constraints, ...Object.values(proposal.summary.specifications)]) expect(compared.after).toContain(value);
+  for (const value of [previous.objective, ...previous.outOfScope, ...previous.acceptanceCriteria,
+    ...previous.constraints, ...Object.values(previous.specifications)]) expect(compared.before).toContain(value);
+  expect(compared.after).not.toContain(previous.objective);
+  expect(compared.before).not.toContain(proposal.summary.objective);
+  const changed = { ...proposal, goalRevision: { ...proposal.goalRevision, previous: { ...previous, objective: 'Only previous objective changes' } } };
+  const changedText = buildSlackGoalProposal('director-id', changed, language).flatMap(({ blocks }) => blocks.flatMap(block =>
+    block.type === 'section' && block.text !== undefined ? [block.text.text] : [])).join('\n');
+  expect(sections(changedText).before).toContain(changed.goalRevision.previous.objective);
+  expect(sections(changedText).after).toBe(compared.after);
+  const buttons = messages.flatMap(({ blocks }) => blocks.flatMap((block) => block.type === 'actions'
+    ? block.elements.filter((element) => element.type === 'button') : []));
+  expect(buttons).toHaveLength(3);
+  for (const button of buttons) expect(parseSlackGoalProposal(button.value!)).toEqual({
+    conversationId: 'director-id', proposalId: proposal.proposalId, revision: proposal.revision,
+  });
 });
 
 it.each([

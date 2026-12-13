@@ -3,15 +3,32 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { parse as parseYaml } from 'yaml';
 import {
+  assertSupportedDeepSeekHarnessNodeVersion,
+  DEEPSEEK_HARNESS_NODE_RANGE,
+  DeepSeekHarnessUnsupportedNodeError,
   DEEPSEEK_HARNESS_RUNTIME_VERSION,
   DEEPSEEK_HARNESS_SDK_VERSION,
+  isSupportedDeepSeekHarnessNodeVersion,
 } from '../infra/deepseek-harness/constants.js';
 import { MANAGED_MODULES, MANAGED_PROVIDERS } from '../infra/managed-providers/definitions.js';
 
 interface PackageManifest {
   dependencies?: Record<string, string>;
   devDependencies?: Record<string, string>;
+  bin?: string | Record<string, string>;
+  engines?: Record<string, string>;
+  peerDependencies?: Record<string, string>;
+}
+
+interface CiWorkflow {
+  jobs?: Record<string, {
+    steps?: Array<{
+      uses?: string;
+      with?: Record<string, string | number>;
+    }>;
+  }>;
 }
 
 interface PackageLock {
@@ -57,7 +74,7 @@ describe('managed SDK versions match their development or managed verification b
       expect(Object.keys(dependencies ?? {}).filter((name) => name.startsWith('@deepseek-ai/'))).toEqual([]);
     }
     expect(Object.keys(rootLock.packages).filter((path) => path.includes('node_modules/@deepseek-ai/'))).toEqual([]);
-    expect(DEEPSEEK_HARNESS_SDK_VERSION).toBe('0.2.1-rc.5');
+    expect(DEEPSEEK_HARNESS_SDK_VERSION).toBe('0.3.0-rc.1');
     expect(DEEPSEEK_HARNESS_RUNTIME_VERSION).toBe(DEEPSEEK_HARNESS_SDK_VERSION);
 
     for (const [name, version] of Object.entries(managed.dependencies)) {
@@ -77,6 +94,26 @@ describe('managed SDK versions match their development or managed verification b
         .toBe(DEEPSEEK_HARNESS_SDK_VERSION);
     }
 
+    const sdkManifest = JSON.parse(readFileSync(sdkPackagePath, 'utf8')) as PackageManifest;
+    for (const peerName of Object.keys(sdkManifest.peerDependencies ?? {})) {
+      const expected = peerName === '@deepseek-ai/cordis'
+        ? '4.2.0'
+        : DEEPSEEK_HARNESS_SDK_VERSION;
+      expect(managed.dependencies[peerName], `${peerName} SDK peer explicitly pinned in managed package.json`)
+        .toBe(expected);
+    }
+
+    const runtimeManifest = JSON.parse(readFileSync(runtimePackagePath, 'utf8')) as PackageManifest;
+    const declaredBin = typeof runtimeManifest.bin === 'string'
+      ? runtimeManifest.bin
+      : runtimeManifest.bin?.dsh;
+    if (declaredBin === undefined) throw new Error('@deepseek-ai/dsh must declare a bin entrypoint');
+    const runtimeBinPath = requireFromManaged.resolve(`@deepseek-ai/dsh/${declaredBin}`);
+    const appBootManifestPath = createRequire(runtimeBinPath)
+      .resolve('@deepseek-ai/dsh-app-boot/package.json');
+    expect((JSON.parse(readFileSync(appBootManifestPath, 'utf8')) as { version: string }).version)
+      .toBe(DEEPSEEK_HARNESS_SDK_VERSION);
+
     const sdkEntry = requireFromManaged.resolve('@deepseek-ai/dsh-sdk-client');
     const llmEntry = requireFromManaged.resolve('@deepseek-ai/dsh-llm');
     const [sdk, llmModule] = await Promise.all([
@@ -85,5 +122,51 @@ describe('managed SDK versions match their development or managed verification b
     ]);
     expect(sdk.DeepSeekHarness).toBeTypeOf('function');
     expect(llmModule.ReasoningEffortId).toBeTypeOf('function');
+  });
+
+  it('pins DeepSeek CI jobs to exact Node versions satisfying the managed runtime engines range', () => {
+    const workflow = parseYaml(
+      readFileSync(join(root, '.github', 'workflows', 'ci.yml'), 'utf8'),
+    ) as CiWorkflow;
+    for (const jobName of ['lint', 'deepseek-harness-cross-platform']) {
+      const step = workflow.jobs?.[jobName]?.steps
+        ?.find((candidate) => candidate.uses?.startsWith('actions/setup-node') === true);
+      const version = step?.with?.['node-version'];
+      expect(version, `${jobName} setup-node node-version`).toBeDefined();
+      expect(isSupportedDeepSeekHarnessNodeVersion(String(version)), `${jobName} node-version`).toBe(true);
+    }
+  });
+
+  it('keeps the TAKT root Node engine range at >=22.22.0', () => {
+    expect(rootManifest.engines?.node).toBe('>=22.22.0');
+  });
+
+  it('asserts the DeepSeek Harness Node range with a typed error naming the range and current version', () => {
+    expect(() => assertSupportedDeepSeekHarnessNodeVersion('v24.22.3')).not.toThrow();
+    expect(() => assertSupportedDeepSeekHarnessNodeVersion('v26.13.1')).not.toThrow();
+    let failure: unknown;
+    try {
+      assertSupportedDeepSeekHarnessNodeVersion('v22.22.0');
+    } catch (error) {
+      failure = error;
+    }
+    expect(failure).toBeInstanceOf(DeepSeekHarnessUnsupportedNodeError);
+    expect((failure as Error).message).toContain(DEEPSEEK_HARNESS_NODE_RANGE);
+    expect((failure as Error).message).toContain('v22.22.0');
+  });
+
+  it.each([
+    ['v22.22.0', false],
+    ['v24.22.2', false],
+    ['v24.22.3', true],
+    ['24.99.0', true],
+    ['v25.0.0', false],
+    ['v26.13.0', false],
+    ['v26.13.1', true],
+    ['v27.5.0', true],
+    ['24', false],
+    ['not-a-version', false],
+  ] as const)('checks DeepSeek Harness Node version %s support as %s', (version, expected) => {
+    expect(isSupportedDeepSeekHarnessNodeVersion(version)).toBe(expected);
   });
 });

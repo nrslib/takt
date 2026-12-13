@@ -158,8 +158,9 @@ describe('downloadGithubImage', () => {
     const bytes = Buffer.alloc(limit);
     png.copy(bytes);
     mockFetch.mockResolvedValueOnce(imageResponse(bytes, 'image/png'));
-
-    await expect(downloadGithubImage(url, '/project')).resolves.toEqual({ bytes, extension: 'png' });
+    const result = await downloadGithubImage(url, '/project');
+    expect(result).toEqual({ bytes: expect.any(Buffer), extension: 'png' });
+    expect(result.bytes.equals(bytes)).toBe(true);
   });
 
   it.each([401, 404])('reports HTTP %s as an image failure', async (status) => {

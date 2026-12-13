@@ -20,6 +20,7 @@ export function installProvider(provider: ManagedProvider, options: ManagedInsta
 
 export async function requireProviderInstallation(provider: ManagedProvider): Promise<ManagedProviderInstallation & { directory: string }> {
   const state = await inspectProviderInstallation(provider);
+  if (state.state === 'incompatible') throw state.cause;
   if (state.state === 'missing' || state.directory === undefined) throw new ManagedProviderInstallRequiredError(provider, state.cause);
   if (state.state === 'stale') warnStaleProvider(provider);
   return { ...state, directory: state.directory };

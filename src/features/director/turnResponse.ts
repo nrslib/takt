@@ -9,15 +9,18 @@ const managerIdSchema = z.string().regex(/^manager-[a-f0-9]{64}$/);
 const repositorySchema = z.string().min(1).refine(isAbsolute);
 const DirectorProposalActionSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('create') }).strict(),
+  z.object({ kind: z.literal('create_revision'), goalId: z.uuid(), reason: z.string().trim().min(1).max(128 * 1024) }).strict(),
   z.object({ kind: z.literal('revise'), proposalId: z.uuid(), revision: z.number().int().positive().safe() }).strict(),
   z.object({ kind: z.literal('redisplay') }).strict(),
 ]);
 const batchAction = z.object({ kind: z.literal('create_batch') }).strict();
 export type DirectorProposalAction = z.infer<typeof DirectorProposalActionSchema>
   | { kind: 'create_batch'; summaries: ReturnType<typeof parseDirectorSummary>[] };
-const envelopeSchema = z.object({ message: z.string().min(1), summary: z.unknown(), proposalAction: DirectorProposalActionSchema.nullable() }).strict()
-  .refine((value) => (value.summary !== null) === (value.proposalAction?.kind === 'create' || value.proposalAction?.kind === 'revise'));
-const batchEnvelopeSchema = z.object({ message: z.string().min(1), summary: z.array(z.unknown()).nonempty().nullable(),
+const humanReplyDescription = 'Non-empty reply to the person. The application displays the speaker.';
+const humanReplySchema = z.string().min(1).describe(humanReplyDescription);
+const envelopeSchema = z.object({ message: humanReplySchema, summary: z.unknown(), proposalAction: DirectorProposalActionSchema.nullable() }).strict()
+  .refine((value) => (value.summary !== null) === (value.proposalAction?.kind === 'create' || value.proposalAction?.kind === 'revise' || value.proposalAction?.kind === 'create_revision'));
+const batchEnvelopeSchema = z.object({ message: humanReplySchema, summary: z.array(z.unknown()).nonempty().nullable(),
   proposalAction: batchAction.nullable() }).strict()
   .refine((value) => (value.summary !== null) === (value.proposalAction !== null));
 const eventEnvelopeSchema = z.object({
@@ -42,15 +45,15 @@ export function getDirectorOutputSchema(provider: ProviderType, eventTurn?: true
   if (eventTurn) return structuredClone(directorEventOutputSchema);
   const schema = structuredClone(getManagerOutputSchema(provider));
   const root = schema as OutputSchema;
-  const message = root.properties?.message;
+  if (root.properties === undefined || root.required === undefined) throw new Error('Missing director envelope');
+  const message = root.properties.message;
   if (message === undefined) throw new Error('Missing director message output schema');
-  message.description = 'Reply body. The application displays the speaker.';
-  const summary = root.properties?.summary?.anyOf?.find((branch) => branch.type === 'object');
+  message.description = humanReplyDescription;
+  const summary = root.properties.summary?.anyOf?.find((branch) => branch.type === 'object');
   if (summary?.properties === undefined || summary.required === undefined) throw new Error('Missing goal summary output schema');
   summary.properties.managerId = { type: 'string', ...(proposalBatch ? {} : { pattern: '^manager-[a-f0-9]{64}$' }) };
   summary.properties.repositoryDirectory = { type: 'string' };
   summary.required = [...new Set([...summary.required, 'managerId', 'repositoryDirectory'])];
-  if (root.properties === undefined || root.required === undefined) throw new Error('Missing director envelope');
   if (proposalBatch) root.properties.summary = { anyOf: [{ type: 'array', items: summary }, { type: 'null' }] };
   root.properties.proposalAction = toManagerOutputSchema((proposalBatch ? batchAction : DirectorProposalActionSchema).nullable()) as OutputSchema;
   root.required.push('proposalAction');

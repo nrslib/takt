@@ -5,7 +5,8 @@ import { connectConversationIpc } from '../features/daemon/conversationReadiness
 import { ConversationStateStore } from '../infra/daemon/conversationStateStore.js';
 import * as daemonFiles from '../infra/daemon/privateFile.js';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { appendFile } from 'node:fs/promises';
 import * as net from 'node:net';
 import { createElement } from 'react';
 import { cleanup, render } from 'ink-testing-library';
@@ -19,9 +20,13 @@ import { PROVIDER_NATIVE_STRUCTURED_OUTPUT_TOOL_NAME } from '../shared/types/pro
 import * as selectionDialog from '../features/manager/ManagerSelectionDialog.js';
 import * as transcriptView from '../features/tui/TranscriptEntryView.js';
 import * as toolActivityView from '../features/tui/ToolActivityView.js';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ConversationIpcClient } from '../features/manager/conversationIpcClient.js';
+import { FileEventStore } from '../infra/daemon/eventStore.js';
+import { EventRecordWriteSchema } from '../infra/daemon/eventRecord.js';
+import type { AcceptedEvent } from '../core/daemon/events.js';
+import type { TurnResult } from '../core/daemon/messages.js';
 import { ConversationTransferReceiver } from '../features/manager/conversationTransferReceiver.js';
 import * as frames from '../features/daemon/conversationFrames.js';
 import * as goalService from '../infra/goals/service.js';
@@ -65,6 +70,27 @@ import { applyEpicVerificationResult, beginEpicVerification, finishEpic } from '
 import { completedEpicGoal, epicDefinition, epicRecord, verificationResultFor, verificationRunId, verificationStartedAt } from './helpers/epic-fixtures.js';
 
 const doubles = vi.hoisted(() => ({ assignment: vi.fn(), resolve: vi.fn(), ensure: vi.fn(), plan: vi.fn() }));
+const historyReads = vi.hoisted(() => [] as Array<{ path: string; bytes: number }>);
+vi.mock('node:fs/promises', async (original) => {
+  const fs = await original<typeof import('node:fs/promises')>();
+  return { ...fs, open: async (...args: Parameters<typeof fs.open>) => {
+    const file = await fs.open(...args);
+    const path = String(args[0]);
+    const eventHistory = basename(dirname(path)) === 'daemon-events' && path.endsWith('.json');
+    if (!path.endsWith('.jsonl') && !eventHistory) return file;
+    return new Proxy(file, { get(target, property) {
+      const value: unknown = Reflect.get(target, property);
+      if ((property === 'read' || property === 'readFile') && typeof value === 'function') return async (...input: unknown[]) => {
+        const result: unknown = await Reflect.apply(value, target, input);
+        const bytes = Buffer.isBuffer(result) ? result.length : typeof result === 'string' ? Buffer.byteLength(result)
+          : (result as { bytesRead: number }).bytesRead;
+        historyReads.push({ path, bytes });
+        return result;
+      };
+      return typeof value === 'function' ? value.bind(target) : value;
+    } });
+  } };
+});
 vi.mock('../features/interactive/clipboardImage.js', () => ({ readClipboardImage: vi.fn() }));
 vi.mock('node:net', async (original) => ({ ...await original<typeof import('node:net')>() }));
 vi.mock('../features/daemon/lifecycle.js', () => ({ ensureDaemon: doubles.ensure }));
@@ -103,6 +129,7 @@ function saveGoal(goal: Goal, goalRepository = repository) {
 }
 beforeEach(async () => {
   vi.clearAllMocks();
+  historyReads.length = 0;
   doubles.ensure.mockReset().mockImplementation(async () => {
     const socket = await connectConversationIpc(directory, owner);
     if (socket === undefined) throw new Error('Daemon IPC readiness failed');
@@ -2876,6 +2903,230 @@ async function refreshSnapshot(value: ConversationIpcClient, observation: IpcObs
   expect(value.getSnapshot()).toMatchObject({ connection: 'connected', readStatus: 'complete', error: null });
   return observation.snapshots.at(-1)!;
 }
+
+function refreshHistoryEvent(index: number, ownerId = conversationId(assignment)): AcceptedEvent {
+  return { eventId: `refresh-event-${index}`, requestId: `refresh-request-${index}`,
+    conversationId: ownerId, operationId: `refresh-operation-${index}`, acceptedSequence: index,
+    source: 'tui', lane: 'human', occurredAt: '2026-11-03T00:00:00Z',
+    event: { kind: 'human_command', command: { kind: 'message', text: `Saved question ${index}` },
+      speaker: { namespace: 'test', id: 'human' } } };
+}
+
+function refreshHistoryResult(event: AcceptedEvent, message: string): TurnResult {
+  return { conversationId: event.conversationId, operationId: event.operationId, generation: 1, event,
+    outcome: { kind: 'completed', result: { kind: 'reply', message } } };
+}
+
+function refreshHistoryTool(event: AcceptedEvent, index: number) {
+  return { key: `refresh-tool-${index}`, toolId: `refresh-tool-${index}`, tool: 'Read', input: { file_path: `saved-${index}.ts` },
+    output: '', result: `Saved tool result ${index}`, status: 'success' as const, association: 'matched' as const,
+    context: { callId: 'saved-call', operationId: event.operationId, generation: 1 } };
+}
+
+async function seedLongRefreshHistory(ownerId: string, sequenceOffset: number) {
+  const events = Array.from({ length: 752 }, (_, index) => refreshHistoryEvent(sequenceOffset + index + 1, ownerId));
+  let eventBytes = 0;
+  for (const event of events) {
+    const result = refreshHistoryResult(event, 'Saved reply');
+    const saved = EventRecordWriteSchema.parse({ state: 'settled', event, result });
+    if (saved.state !== 'settled' || saved.result.outcome.kind !== 'completed' || saved.result.outcome.result.kind !== 'reply') {
+      throw new Error('Expected a settled reply fixture');
+    }
+    saved.result.outcome.result.message += 'r'.repeat(Math.max(0, Math.ceil(4_800_000 / events.length) - Buffer.byteLength(JSON.stringify(saved))));
+    const serialized = JSON.stringify(saved);
+    eventBytes += Buffer.byteLength(serialized);
+    const key = createHash('sha256').update(event.eventId).digest('hex');
+    await daemonFiles.writePrivateFile(join(directory, 'daemon-events', `${key}.json`), serialized);
+  }
+  const rows = Array.from({ length: 10_880 }, (_, index) => {
+    const entry = refreshHistoryTool(events[index % events.length]!, index);
+    const row = { kind: 'completed', entry };
+    entry.result += 't'.repeat(Math.max(0, Math.ceil(57_000_000 / 10_880) - Buffer.byteLength(JSON.stringify(row))));
+    return JSON.stringify(row) + '\n';
+  }).join('');
+  const toolPath = join(directory, 'conversation-tool-history', `${ownerId}.jsonl`);
+  await daemonFiles.writePrivateFile(toolPath, rows);
+  expect(Buffer.byteLength(rows)).toBeGreaterThanOrEqual(57_000_000);
+  expect(eventBytes).toBeGreaterThanOrEqual(4_800_000);
+  return { events, toolPath };
+}
+
+it('refreshes 10880 saved tools and 752 settled turns within the IPC timeout without rereading history or reconnecting', async () => {
+  const { events, toolPath } = await seedLongRefreshHistory(conversationId(assignment), 0);
+  const connections = observeIpcConnections();
+  const opening = performance.now();
+  await client.connect();
+  expect(performance.now() - opening).toBeLessThan(5_000);
+  await complete();
+  const observation = connections[0]!;
+  expect(observation.snapshots.at(-1)?.complete).toBe(true);
+  const histories = client.getSnapshot().items.filter((item) => item.kind === 'tool_history');
+  expect(histories.flatMap((item) => item.history.history.entries)).toHaveLength(10_880);
+  expect(client.getSnapshot().items.filter((item) => item.kind === 'user_message')).toHaveLength(752);
+  expect(client.getSnapshot().items.filter((item) => item.kind === 'turn_result')).toHaveLength(752);
+  expect(historyReads.filter(({ path }) => path === toolPath).reduce((sum, { bytes }) => sum + bytes, 0)).toBeGreaterThanOrEqual(57_000_000);
+
+  const states: string[] = [];
+  const unsubscribe = client.subscribe(() => { states.push(client.getSnapshot().connection); });
+  try {
+    for (let index = 0; index < 3; index++) {
+      historyReads.length = 0;
+      const started = performance.now();
+      const snapshot = await refreshSnapshot(client, observation);
+      expect(performance.now() - started).toBeLessThan(5_000);
+      expect(snapshot.items).toEqual([]);
+      expect(historyReads.reduce((sum, { bytes }) => sum + bytes, 0)).toBe(0);
+      expect(connections).toHaveLength(1);
+      expect(observation.failures).toBe(0);
+    }
+    const appended = refreshHistoryTool(events[0]!, 10_880);
+    const content = `\n${JSON.stringify({ kind: 'completed', entry: appended })}\n`;
+    await appendFile(toolPath, content);
+    historyReads.length = 0;
+    await refreshSnapshot(client, observation);
+    expect(historyReads.filter(({ path }) => path === toolPath).reduce((sum, { bytes }) => sum + bytes, 0)).toBe(Buffer.byteLength(content));
+    expect(historyReads.filter(({ path }) => path !== toolPath).reduce((sum, { bytes }) => sum + bytes, 0)).toBe(0);
+    expect(client.getSnapshot().items.filter((item) => item.kind === 'tool_history')
+      .flatMap((item) => item.history.history.entries)).toHaveLength(10_881);
+    expect(connections).toHaveLength(1);
+    expect(states.every((state) => state === 'connected')).toBe(true);
+  } finally { unsubscribe(); }
+}, 60_000);
+
+it('releases sequential long repository and workspace histories after their final TUI disconnect and restores them on reopening', async () => {
+  const secondRepository = join(directory, 'other-repository');
+  mkdirSync(secondRepository, { recursive: true });
+  const workspace = await createWorkspace({ globalConfigDirectory: directory, name: 'Long history workspace',
+    repositoryDirectories: [repository, secondRepository] });
+  const targets: ManagerAssignment[] = [assignment,
+    { kind: 'repository', repositoryDirectory: secondRepository, repositoryDirectories: [secondRepository] },
+    { kind: 'workspace', workspaceId: workspace.id, name: workspace.name, repositoryDirectories: workspace.repositoryDirectories }];
+  const turns = Reflect.get(fixture.events, 'managerHistories') as Map<string, { turns: Map<string, unknown> }>;
+  const tools = Reflect.get(fixture.store, 'toolHistories') as Map<string, {
+    state: { turns: Map<string, { entries: Map<string, unknown> }> } | undefined;
+  }>;
+  const connections = vi.spyOn(net, 'createConnection');
+  const refresh = async () => {
+    const previous = client.getSnapshot();
+    await client.refresh();
+    await vi.waitFor(() => expect(client.getSnapshot()).not.toBe(previous), { timeout: 10_000 });
+    expect(client.getSnapshot()).toMatchObject({ connection: 'connected', readStatus: 'complete', error: null });
+  };
+  client.close();
+  for (const [index, target] of targets.entries()) {
+    const ownerId = conversationId(target);
+    assignment = target;
+    doubles.assignment.mockResolvedValue(target);
+    client = new ConversationIpcClient(target, { provider: 'mock', model: 'chosen-model' });
+    const { events, toolPath } = await seedLongRefreshHistory(ownerId, index * 752);
+    await fixture.events.restore();
+    expect(turns.size).toBe(0);
+    expect(tools.size).toBe(0);
+    try {
+      const started = performance.now();
+      await client.connect();
+      expect(performance.now() - started).toBeLessThan(5_000);
+      await complete();
+      expect(connections).toHaveBeenCalledOnce();
+      expect([...turns.keys()]).toEqual([ownerId]);
+      expect([...tools.keys()]).toEqual([ownerId]);
+      expect(turns.get(ownerId)!.turns.size).toBe(752);
+      expect([...tools.get(ownerId)!.state!.turns.values()].reduce((sum, turn) => sum + turn.entries.size, 0)).toBe(10_880);
+      expect(client.getSnapshot().items.filter((item) => item.kind === 'user_message')).toHaveLength(752);
+      expect(client.getSnapshot().items.filter((item) => item.kind === 'turn_result')).toHaveLength(752);
+      historyReads.length = 0;
+      const refreshed = performance.now();
+      await refresh();
+      expect(performance.now() - refreshed).toBeLessThan(5_000);
+      expect(historyReads.reduce((sum, { bytes }) => sum + bytes, 0)).toBe(0);
+
+      const appended = refreshHistoryTool(events[0]!, 10_880);
+      const content = `\n${JSON.stringify({ kind: 'completed', entry: appended })}\n`;
+      await appendFile(toolPath, content);
+      historyReads.length = 0;
+      await refresh();
+      expect(historyReads.reduce((sum, { bytes }) => sum + bytes, 0)).toBe(Buffer.byteLength(content));
+      const entries = client.getSnapshot().items.flatMap((item) => item.kind === 'tool_history' ? item.history.history.entries : []);
+      expect(entries).toHaveLength(10_881);
+      expect(new Set(entries.map((entry) => entry.key)).size).toBe(10_881);
+      expect(connections).toHaveBeenCalledOnce();
+
+      if (index === 0) {
+        const previous = client;
+        client = new ConversationIpcClient(target, { provider: 'mock', model: 'chosen-model' });
+        try { await client.connect(); await complete(); }
+        finally { previous.close(); }
+        await waitFor(() => expect(service.attachmentCount).toBe(1));
+        expect(turns.get(ownerId)!.turns.size).toBe(752);
+        historyReads.length = 0;
+        await refresh();
+        expect(historyReads.reduce((sum, { bytes }) => sum + bytes, 0)).toBe(0);
+        expect(connections).toHaveBeenCalledTimes(2);
+      }
+    } finally {
+      client.close();
+      await waitFor(() => expect(service.attachmentCount).toBe(0));
+      expect(turns.size).toBe(0);
+      expect(tools.size).toBe(0);
+      connections.mockClear();
+    }
+  }
+  assignment = targets[0]!;
+  doubles.assignment.mockResolvedValue(assignment);
+  client = new ConversationIpcClient(assignment, { provider: 'mock', model: 'chosen-model' });
+  await client.connect(); await complete();
+  expect(client.getSnapshot().items.flatMap((item) => item.kind === 'tool_history' ? item.history.history.entries : [])).toHaveLength(10_881);
+  expect(client.getSnapshot().items.filter((item) => item.kind === 'user_message')).toHaveLength(752);
+  historyReads.length = 0;
+  await refresh();
+  expect(historyReads.reduce((sum, { bytes }) => sum + bytes, 0)).toBe(0);
+  client.close();
+  await waitFor(() => expect(service.attachmentCount).toBe(0));
+  expect(turns.size).toBe(0);
+  expect(tools.size).toBe(0);
+}, 120_000);
+
+it('keeps earlier messages and tools once while another store appends and settles a turn on the same Manager screen', async () => {
+  const writer = new FileEventStore(directory);
+  const tools = new ConversationStateStore(directory);
+  const first = refreshHistoryEvent(1);
+  const firstResult = refreshHistoryResult(first, 'Earlier manager reply');
+  const firstTool = refreshHistoryTool(first, 1);
+  await writer.accept(first);
+  await writer.markStarted(first.eventId, firstResult);
+  await tools.appendCompletedTool(firstResult, firstTool);
+  await writer.saveResult(first.eventId, firstResult);
+  await writer.markSettled(first.eventId, firstResult);
+  const connections = observeIpcConnections();
+  await client.connect(); await complete();
+  const app = await snapshotView();
+  const transcript = () => vi.mocked(transcriptView.TranscriptView).mock.lastCall![0].entries.flatMap((entry) =>
+    entry.content.startsWith('Saved question ') || entry.content === 'Earlier manager reply' || entry.content === 'New manager reply'
+      ? [`${entry.role}:${entry.content}`] : entry.content.includes('Saved tool result 1') ? ['tool:earlier']
+        : entry.content.includes('Saved tool result 2') ? ['tool:new'] : []);
+  const before = ['user:Saved question 1', 'tool:earlier', 'assistant:Earlier manager reply'];
+  await waitFor(() => expect(transcript()).toEqual(before));
+  const second = refreshHistoryEvent(2);
+  const secondResult = refreshHistoryResult(second, 'New manager reply');
+  await writer.accept(second);
+  await refreshSnapshot(client, connections[0]!);
+  await waitFor(() => {
+    expect(transcript()).toEqual(before);
+    expect(app.lastFrame()).toContain('Saved question 2');
+  });
+  await writer.markStarted(second.eventId, secondResult);
+  await tools.appendCompletedTool(secondResult, refreshHistoryTool(second, 2));
+  await writer.saveResult(second.eventId, secondResult);
+  await refreshSnapshot(client, connections[0]!);
+  await waitFor(() => expect(transcript()).toEqual([...before, 'user:Saved question 2', 'tool:new']));
+  await writer.markSettled(second.eventId, secondResult);
+  for (let index = 0; index < 3; index++) {
+    await refreshSnapshot(client, connections[0]!);
+    await waitFor(() => expect(transcript()).toEqual([...before, 'user:Saved question 2', 'tool:new', 'assistant:New manager reply']));
+  }
+  expect(app.lastFrame()).toContain('New manager reply');
+  expect(connections).toHaveLength(1);
+});
 
 function seedSnapshotGoals(count: number, recordsPerGoal: number, noticesPerGoal: number): Goal[] {
   const recordedAt = '2000-01-01T00:00:00.000Z';
