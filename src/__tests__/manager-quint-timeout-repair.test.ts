@@ -25,6 +25,10 @@ vi.mock('../infra/providers/index.js', async (original) => ({
 vi.mock('../features/interactive/taskInstructionFormat.js', () => ({
   resolveFormalSpecConfigurationWithoutPrompt: () => ({ mode: false, comments: false, modelCheckTimeoutSeconds: 0.05 }),
 }));
+vi.mock('../infra/task/process.js', async (original) => ({
+  ...await original<typeof import('../infra/task/process.js')>(),
+  getSelfProcessIdentity: () => ({ startTime: 'darwin-start-v2:100' }),
+}));
 
 type CheckOutcome = 'timeout' | 'passed' | 'spawn_error' | 'signal';
 
