@@ -857,7 +857,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       for (const kind of ['start', 'complete', 'abort']) {
         const card = flow.locator(`[data-kind="${kind}"].workflow-diagram-card`);
         await card.waitFor();
-        const position = () => card.evaluate((node: HTMLElement) => [node.style.left, node.style.top]);
+        const position = () => card.evaluate<string[]>('(node) => [node.style.left, node.style.top]');
         const initialPosition = await position();
         const before = (await card.boundingBox())!;
         const x = before.x + before.width / 2;
@@ -870,18 +870,18 @@ describe('Web UI Retry 本番 DOM 経路', () => {
         const after = (await card.boundingBox())!;
         expect(after.x - before.x).toBeCloseTo(32, 0);
         expect(after.y - before.y).toBeCloseTo(42, 0);
-        const attached = await card.evaluate((node, kind) => {
+        const attached = await card.evaluate<boolean>(String.raw`(node) => {
           const bounds = node.getBoundingClientRect();
-          return [...node.closest('.workflow-card-viewport')!.querySelectorAll<SVGPathElement>('.workflow-card-edge path:first-child')]
+          return [...node.closest('.workflow-card-viewport').querySelectorAll('.workflow-card-edge path:first-child')]
             .some((path) => {
-              const point = path.getPointAtLength(kind === 'start' ? 0 : path.getTotalLength()).matrixTransform(path.getScreenCTM()!);
+              const point = path.getPointAtLength(${kind === 'start' ? '0' : 'path.getTotalLength()'}).matrixTransform(path.getScreenCTM());
               const onHorizontal = Math.min(Math.abs(point.y - bounds.top), Math.abs(point.y - bounds.bottom)) < 2
                 && point.x >= bounds.left && point.x <= bounds.right;
               const onVertical = Math.min(Math.abs(point.x - bounds.left), Math.abs(point.x - bounds.right)) < 2
                 && point.y >= bounds.top && point.y <= bounds.bottom;
               return onHorizontal || onVertical;
             });
-        }, kind);
+        }`);
         expect(attached).toBe(true);
         await reset.click();
         await reset.waitFor({ state: 'hidden' });
@@ -1796,7 +1796,7 @@ steps:
       await page.keyboard.down('Meta');
       await page.mouse.wheel(0, -110);
       await page.keyboard.up('Meta');
-      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      await page.evaluate('new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
       await page.mouse.move(start.x + 34, start.y);
       await page.mouse.up();
 
