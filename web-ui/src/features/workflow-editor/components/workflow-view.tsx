@@ -6,14 +6,14 @@ export function WorkflowView({ outline, file, activeStep, selection, onVisit, on
   outline: WorkflowOutline;
   file: string;
   activeStep: WorkflowStepOutline | undefined;
-  selection: { key: string } | undefined;
+  selection: { key: string; keepFlowFocus?: true } | undefined;
   onVisit: (index: number) => void;
   onConsultStep: (name: string) => void;
 }) {
   const card = useRef<HTMLElement>(null);
 
   useLayoutEffect(() => {
-    if (selection === undefined) return;
+    if (selection === undefined || selection.keepFlowFocus) return;
     card.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     card.current?.focus({ preventScroll: true });
   }, [selection]);

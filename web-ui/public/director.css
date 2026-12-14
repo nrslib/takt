@@ -274,7 +274,7 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
 .workflow-editor-files ul { display: grid; gap: 4px; list-style: none; padding: 0; margin: 0; max-block-size: 112px; overflow: auto; }
 .workflow-editor-files li button { width: 100%; text-align: start; overflow-wrap: anywhere; }
 .workflow-new { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; }
-.workflow-editor-graph { min-width: 0; padding: 12px; border-block-start: 1px solid var(--rule); }
+.workflow-editor-graph { display: flex; flex-direction: column; min-width: 0; min-block-size: 0; padding: 12px; border-block-start: 1px solid var(--rule); }
 .workflow-editor-graph > p { margin-block-end: 8px; }
 .workflow-editor-heading { position: sticky; inset-block-start: 0; z-index: 1; display: grid; gap: 6px; padding-block-end: 8px; border-bottom: 1px solid var(--rule); background: var(--background); }
 .workflow-editor-toolbar { justify-content: space-between; }
@@ -300,10 +300,22 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
   --flow-anchor: 12px;
   --flow-elbow: 6px;
   --flow-line: color-mix(in srgb, var(--quiet) 64%, var(--rule));
+  --flow-gutter: 24px;
+  flex: 1;
+  min-block-size: 0;
+  min-inline-size: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.workflow-flow-toolbar { display: flex; justify-content: flex-end; flex: none; margin-block-end: 4px; }
+.workflow-flow-toolbar button { min-height: 30px; padding: 3px 7px; font-size: 12px; }
+.workflow-flow-canvas {
+  position: relative;
   display: grid;
   gap: 20px;
+  padding-inline-end: var(--flow-gutter);
 }
-.workflow-flow-group { min-inline-size: 0; overflow-x: auto; padding: 4px; }
+.workflow-flow-group { min-inline-size: 0; padding: 4px; }
 .workflow-flow-group h4 { margin: 0 0 8px; color: var(--quiet); font-weight: 600; }
 .workflow-flow-group[data-entry] h4 { margin-block-end: 0; }
 .workflow-flow-list { position: relative; display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
@@ -343,9 +355,23 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
   content: '';
 }
 .workflow-flow-step, .workflow-flow-reference, .workflow-flow-end { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; max-width: 100%; text-align: start; overflow-wrap: anywhere; }
-.workflow-flow-step { min-width: min(100%, 11rem); padding: 6px 10px; background: var(--sidebar); }
+.workflow-flow-step { min-width: min(100%, 11rem); padding: 6px 10px; background: var(--sidebar); scroll-margin: 4px; }
+.workflow-flow-step[data-route-origin] { border-inline-end-color: var(--accent); }
 .workflow-flow-step[aria-current="step"] { border-color: var(--accent); background: var(--selection); }
-.workflow-flow-reference { min-height: 30px; padding: 4px 8px; color: var(--accent); }
+.workflow-flow-reference { flex-wrap: nowrap; gap: 5px; min-height: 30px; padding: 4px 8px; border: 0; background: transparent; color: var(--accent); }
+.workflow-flow-reference:hover, .workflow-flow-reference[data-active] { text-decoration: underline; }
+.workflow-flow-reference > span { font-size: 16px; line-height: 1; }
+.workflow-flow-connection {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
 .workflow-flow-end { padding: 3px 8px; border: 1px solid var(--rule); border-radius: 6px; }
 .workflow-flow-end[data-kind="complete"] { color: var(--positive); }
 .workflow-flow-end[data-kind="abort"], .workflow-flow-end[data-kind="step"] { color: var(--notice-text); }
@@ -362,7 +388,7 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
 @media (max-width: 680px) {
   .workflow-editor-layout { grid-template-columns: minmax(0, 1fr); }
   .workflow-editor-sidebar { border-inline-end: 0; border-block-end: 1px solid var(--rule); }
-  .workflow-editor-graph { max-block-size: 44dvh; overflow: auto; }
+  .workflow-editor-graph { max-block-size: 44dvh; }
   .workflow-scalar { grid-template-columns: minmax(0, 1fr); gap: 4px; }
 }
 
@@ -604,6 +630,14 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
 :is(.goal-delete-dialog, .goal-proposal-dialog, .modal-dialog, .settings-dialog)::backdrop { background: #17191b66; }
 .modal-dialog { --dialog-width: 520px; overflow-wrap: anywhere; }
 .modal-dialog-actions { justify-content: flex-end; }
+.workflow-flow-dialog {
+  --dialog-width: 1100px;
+  height: min(820px, calc(100dvh - 2 * var(--space)));
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto minmax(0, 1fr);
+  align-items: center;
+}
+.workflow-flow-dialog > .workflow-flow { grid-column: 1 / -1; align-self: stretch; border-block-start: 1px solid var(--rule); padding-block-start: 8px; }
 .settings-dialog { --dialog-width: 520px; overflow-wrap: anywhere; }
 .settings-dialog-field { display: grid; gap: 5px; }
 .settings-dialog-field textarea { max-height: 46dvh; resize: vertical; font: 13px/1.6 ui-monospace, monospace; }
@@ -720,6 +754,7 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
 }
 @media (max-width: 680px) {
   :root { --toolbar-height: 58px; }
+  :root:has(#surface[data-view="workflow"]) { scroll-padding-block-start: var(--toolbar-height); }
   .dashboard { display: block; }
   .dashboard-navigation {
     display: flex;
@@ -859,7 +894,7 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
 @media (width > 1080px) and (height >= 560px) {
   .workflow-editor-page { block-size: calc(100dvh - var(--toolbar-height) - 2 * var(--dashboard-inset)); }
   .workflow-editor-layout { min-block-size: 0; grid-template-rows: minmax(0, 1fr); }
-  .workflow-editor-graph, .workflow-editor-body, .workflow-edit-chat { min-block-size: 0; overflow: auto; overscroll-behavior: contain; }
+  .workflow-editor-body, .workflow-edit-chat { min-block-size: 0; overflow: auto; overscroll-behavior: contain; }
   .workflow-editor-body > :not(.workflow-yaml-editor) { flex: none; }
   .workflow-yaml-editor { flex: 1; grid-template-rows: minmax(0, 1fr); }
   .workflow-editor-yaml { min-height: 0; resize: none; }

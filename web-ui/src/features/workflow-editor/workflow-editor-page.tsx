@@ -48,7 +48,7 @@ export function WorkflowEditorPage({ headingRef, visible }: {
   const [name, setName] = useState('');
   const [yamlEditStart, setYamlEditStart] = useState<{ content: string; outline: WorkflowOutline | undefined }>();
   const [step, setStep] = useState<string>();
-  const [stepSelection, setStepSelection] = useState<{ key: string }>();
+  const [stepSelection, setStepSelection] = useState<{ key: string; keepFlowFocus?: true }>();
   const [yamlJump, setYamlJump] = useState<{ offset: number }>();
   const [fileError, setFileError] = useState('');
   const [projectError, setProjectError] = useState('');
@@ -186,11 +186,11 @@ export function WorkflowEditorPage({ headingRef, visible }: {
     chatInput.current?.focus();
   }
 
-  function visitStep(index: number) {
+  function visitStep(index: number, keepFlowFocus?: true) {
     const item = flowOutline?.steps[index];
     if (item === undefined || flowOutline === undefined) return;
-    setStepSelection({ key: workflowStepKey(item, flowOutline.bySource) });
-    if (editingYaml && outline !== undefined && item.sourceOffset !== undefined) {
+    setStepSelection({ key: workflowStepKey(item, flowOutline.bySource), keepFlowFocus });
+    if (keepFlowFocus !== true && editingYaml && outline !== undefined && item.sourceOffset !== undefined) {
       setYamlJump({ offset: content.slice(0, item.sourceOffset).replace(/\r\n?/gu, '\n').length });
     }
   }

@@ -1,11 +1,12 @@
 import { useId, useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react';
 
-export function ModalDialog({ title, onCancel, children, restoreFocusTo, fallbackFocus }: {
+export function ModalDialog({ title, onCancel, children, restoreFocusTo, fallbackFocus, className }: {
   title: string;
   onCancel: () => void;
   children: ReactNode;
   restoreFocusTo?: HTMLElement | null;
   fallbackFocus?: RefObject<HTMLElement | null>;
+  className?: string;
 }) {
   const titleId = useId();
   const ref = useRef<HTMLDialogElement>(null);
@@ -30,7 +31,7 @@ export function ModalDialog({ title, onCancel, children, restoreFocusTo, fallbac
     };
   }, [fallbackFocus, restoreFocusTo]);
 
-  return <dialog className="modal-dialog" ref={ref} aria-labelledby={titleId}
+  return <dialog className={className === undefined ? 'modal-dialog' : `modal-dialog ${className}`} ref={ref} aria-labelledby={titleId}
     onCancel={(event) => { event.preventDefault(); onCancel(); }}
     onKeyDown={(event) => { if (event.key === 'Escape') event.stopPropagation(); }}>
     <h2 id={titleId}>{title}</h2>
