@@ -3288,6 +3288,7 @@ describe('DeepSeek Harness TypeScript SDK client', () => {
   async function runSupervisorWithRecordedChildProcesses(
     runtimeScript: string,
     waitForCleanupFailure = false,
+    taskkillTerminatesRuntime = false,
   ): Promise<{
     result: Awaited<ReturnType<typeof runSeparateParentProcess>>;
     spawnArgs: string[];
@@ -3319,11 +3320,17 @@ describe('DeepSeek Harness TypeScript SDK client', () => {
       'childProcess.spawnSync = (command, args) => {',
       '  taskkillCalls.push({ command, args });',
       `  fs.writeFileSync(${JSON.stringify(taskkillRecordPath)}, JSON.stringify(taskkillCalls));`,
-      // Report failure without ending the runtime so cleanup must decide from PID liveness.
-      '  return { status: 1 };',
+      ...(taskkillTerminatesRuntime
+        ? [
+          '  process.kill(Number(args[args.indexOf("/PID") + 1]), "SIGKILL");',
+          '  return { status: 0 };',
+        ]
+        // Report failure without ending the runtime so cleanup must decide from PID liveness.
+        : ['  return { status: 1 };']),
       '};',
       'syncBuiltinESMExports();',
       `const ownerDirectory = ${JSON.stringify(paths.owners)};`,
+      'const publishedOwnerEntries = () => fs.readdirSync(ownerDirectory).filter((entry) => entry.endsWith(".json") && !entry.includes(".tmp"));',
       `await import(${JSON.stringify(supervisorUrl)});`,
       'const deadline = Date.now() + 10000;',
       'while (fs.readdirSync(ownerDirectory).length === 0 && Date.now() < deadline) {',
@@ -3334,10 +3341,17 @@ describe('DeepSeek Harness TypeScript SDK client', () => {
         ? [
           'let cleanupFailed = false;',
           'while (!cleanupFailed && Date.now() < deadline) {',
-          '  cleanupFailed = fs.readdirSync(ownerDirectory).some((entry) => JSON.parse(fs.readFileSync(`${ownerDirectory}/${entry}`, "utf8")).cleanupFailed === true);',
+          '  cleanupFailed = publishedOwnerEntries().some((entry) => {',
+          '    try {',
+          '      return JSON.parse(fs.readFileSync(`${ownerDirectory}/${entry}`, "utf8")).cleanupFailed === true;',
+          '    } catch (error) {',
+          '      if (error?.code === "ENOENT" || error instanceof SyntaxError) return false;',
+          '      throw error;',
+          '    }',
+          '  });',
           '  if (!cleanupFailed) await new Promise((resolve) => setTimeout(resolve, 25));',
           '}',
-          `fs.writeFileSync(${JSON.stringify(ownerRecordPath)}, JSON.stringify(fs.readdirSync(ownerDirectory)));`,
+          `fs.writeFileSync(${JSON.stringify(ownerRecordPath)}, JSON.stringify(publishedOwnerEntries()));`,
           // Release the abandoned runtime so the supervisor's exit handler can finish.
           `try { process.kill(Number(fs.readFileSync(${JSON.stringify(pidRecordPath)}, 'utf8')), 'SIGKILL'); } catch {}`,
         ]
@@ -3345,7 +3359,7 @@ describe('DeepSeek Harness TypeScript SDK client', () => {
           'while (fs.readdirSync(ownerDirectory).length > 0 && Date.now() < deadline) {',
           '  await new Promise((resolve) => setTimeout(resolve, 25));',
           '}',
-          `fs.writeFileSync(${JSON.stringify(ownerRecordPath)}, JSON.stringify(fs.readdirSync(ownerDirectory)));`,
+          `fs.writeFileSync(${JSON.stringify(ownerRecordPath)}, JSON.stringify(publishedOwnerEntries()));`,
         ]),
     ].join('\n');
     const result = await runSeparateParentProcess(script, {
@@ -3376,11 +3390,13 @@ describe('DeepSeek Harness TypeScript SDK client', () => {
     expect(new URL(importValue).pathname.endsWith('/runtime-diagnostic-observer.mjs')).toBe(true);
   });
 
-  it('terminates a Windows runtime tree with taskkill and confirms cleanup after the PID exits', async () => {
-    const observed = await runSupervisorWithRecordedChildProcesses('setTimeout(() => process.exit(0), 400);');
+  it('terminates a Windows runtime through the taskkill request and removes its owner after the PID exits', async () => {
+    // The runtime never ends on its own, so only the stubbed taskkill request can end it.
+    const observed = await runSupervisorWithRecordedChildProcesses('setInterval(() => {}, 1000);', false, true);
 
     expect(observed.result.timedOut).toBe(false);
-    expect(observed.result.exitCode).toBe(0);
+    // The runtime is ended by SIGKILL, so the supervisor reports exit code 1 even after confirmed cleanup.
+    expect(observed.result.exitCode).toBe(1);
     expect(observed.taskkillCalls.map((call) => call.args))
       .toEqual([['/PID', String(observed.runtimePid), '/T', '/F']]);
     expect(path.basename(observed.taskkillCalls[0]!.command).toLowerCase()).toMatch(/^taskkill(?:\.exe)?$/);
