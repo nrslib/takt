@@ -41,6 +41,7 @@ export function WorkflowEditorPage({ headingRef, visible }: {
   headingRef: Ref<HTMLHeadingElement>;
   visible: boolean;
 }) {
+  const [sessionReady, setSessionReady] = useState(false);
   const [projects, setProjects] = useState<readonly SettingsProject[]>();
   const latestProjects = useRef<readonly SettingsProject[]>(undefined);
   const [location, setLocation] = useState<SettingsProject | typeof BUILTIN_SCOPE | null>(null);
@@ -75,7 +76,6 @@ export function WorkflowEditorPage({ headingRef, visible }: {
   const newWorkflowButton = useRef<HTMLButtonElement>(null);
   const [listVersion, reloadList] = useReducer((version: number) => version + 1, 0);
   const [fileVersion, reloadFile] = useReducer((version: number) => version + 1, 0);
-  const ready = projects !== undefined;
   const editingYaml = yamlEditStart !== undefined;
   const dirty = saved !== undefined && (content !== saved.content || saved.revision === 'missing');
   const destinationUnavailable = confirmation !== undefined && destinationProject(confirmation.change, scopeValue, projects) === undefined;
@@ -97,6 +97,8 @@ export function WorkflowEditorPage({ headingRef, visible }: {
     void (async () => {
       try {
         await getSession(controller.signal);
+        if (controller.signal.aborted) return;
+        setSessionReady(true);
         const { projects } = await getDashboardSettingsProjects(controller.signal);
         if (controller.signal.aborted) return;
         // A confirmation can arrive before React renders the refreshed list.
@@ -111,7 +113,7 @@ export function WorkflowEditorPage({ headingRef, visible }: {
   }, [visible, listVersion]);
 
   useEffect(() => {
-    if (!visible || !ready) return;
+    if (!visible || !sessionReady) return;
     const controller = new AbortController();
     void listEditableWorkflows(toScope(scopeValue), controller.signal).then(({ files }) => {
       if (!controller.signal.aborted) { setFiles(files); setListError(''); }
@@ -119,7 +121,7 @@ export function WorkflowEditorPage({ headingRef, visible }: {
       if (!controller.signal.aborted) setListError(errorMessage(error, 'Workflow を一覧表示できませんでした。'));
     });
     return () => controller.abort();
-  }, [scopeValue, ready, visible, listVersion]);
+  }, [scopeValue, sessionReady, visible, listVersion]);
 
   useEffect(() => {
     if (!visible || target === undefined || saved !== undefined) return;
@@ -297,7 +299,7 @@ export function WorkflowEditorPage({ headingRef, visible }: {
           {!builtin && <form className="workflow-new" onSubmit={(event) => {
             event.preventDefault();
             const workflowName = name.trim();
-            if (!ready || saving || workflowName === '') return;
+            if (!sessionReady || saving || workflowName === '') return;
             if (projectAtScope(scopeValue, latestProjects.current) === undefined) return;
             const file = `${workflowName}.yaml`;
             const active = event.currentTarget.ownerDocument.activeElement;
@@ -306,7 +308,7 @@ export function WorkflowEditorPage({ headingRef, visible }: {
           }}>
             <input aria-label="新しい Workflow の名前" placeholder="Workflow 名" value={name} disabled={saving}
               onChange={(event) => setName(event.target.value)} />
-            <button type="submit" ref={newWorkflowButton} disabled={!ready || saving || name.trim() === '' || selectedProjectUnavailable}>新規作成</button>
+            <button type="submit" ref={newWorkflowButton} disabled={!sessionReady || saving || name.trim() === '' || selectedProjectUnavailable}>新規作成</button>
           </form>}
           {selectedProjectUnavailable && <p role="alert">選んだ保存先は現在利用できません。</p>}
           {(projectError !== '' || listError !== '') ? <div className="workflow-inline-notice">

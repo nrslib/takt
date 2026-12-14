@@ -74,6 +74,7 @@ export function WorkflowCardDiagram({ steps, byName, initial, selectedIndex, off
       : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? panel.clientHeight : 1;
     if (event.deltaY === 0) return;
     event.preventDefault();
+    if (gesture.current !== undefined) return;
     const bounds = panel.getBoundingClientRect();
     zoomAt(panel, Math.exp(-event.deltaY * unit * WHEEL_ZOOM_SPEED), {
       x: event.clientX - bounds.left - panel.clientLeft,

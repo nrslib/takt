@@ -790,8 +790,10 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       browser = await chromium.launch({ executablePath, headless: true });
       const page = await browser.newPage({ viewport: { width: 1360, height: 860 } });
       page.setDefaultTimeout(7_000);
+      await page.route('**/api/settings/projects', (route) => route.fulfill({ status: 503, json: { error: 'プロジェクト一覧を取得できません。' } }));
       await page.goto(origin);
       await page.getByRole('button', { name: 'Workflow', exact: true }).click();
+      await page.getByRole('alert').getByText('プロジェクト一覧を取得できません。', { exact: true }).waitFor();
       await page.getByLabel('場所', { exact: true }).selectOption({ label: '同梱' });
       await page.getByRole('button', { name: 'backend.yaml', exact: true }).click();
       const child = page.getByRole('button', { name: 'サブ Workflow development-core を開く', exact: true });
@@ -1717,6 +1719,23 @@ steps:
         const fit = await scene();
         return { fits: fit.scale < 1, top: fit.top };
       }).toEqual({ fits: true, top: 0 });
+
+      const plan = flow.getByRole('button', { name: 'plan のステップを開く', exact: true });
+      const card = (await plan.boundingBox())!;
+      const start = { x: card.x + card.width / 2, y: card.y + card.height / 2 };
+      const scale = (await scene()).scale;
+      await page.mouse.move(start.x, start.y);
+      await page.mouse.down();
+      await page.mouse.move(start.x + 28, start.y);
+      await page.keyboard.down('Meta');
+      await page.mouse.wheel(0, -110);
+      await page.keyboard.up('Meta');
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      await page.mouse.move(start.x + 34, start.y);
+      await page.mouse.up();
+
+      expect((await scene()).scale).toBe(scale);
+      expect((await plan.boundingBox())!.x - card.x).toBeCloseTo(34, 0);
     } finally {
       await closeBrowserFixture(browser, server);
       rmSync(directory, { recursive: true, force: true });
