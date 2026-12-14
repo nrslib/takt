@@ -289,8 +289,7 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
   box-shadow: 0 8px 24px #0004;
 }
 .workflow-details-heading { justify-content: space-between; }
-.workflow-details-heading button, .workflow-details-consult { min-height: 30px; padding: 4px 8px; font-size: 12px; }
-.workflow-details-consult { justify-self: start; }
+.workflow-editor-details button { min-height: 30px; padding: 4px 8px; font-size: 12px; }
 .workflow-editor-files ul { display: grid; gap: 4px; list-style: none; padding: 0; margin: 0; max-block-size: 112px; overflow: auto; }
 .workflow-editor-files li button { width: 100%; text-align: start; overflow-wrap: anywhere; }
 .workflow-new { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; }
@@ -607,7 +606,7 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
   overflow: hidden;
 }
 .workflow-diagram-card[data-destination], .workflow-diagram-card[data-kind="step"]:hover:not(:disabled) { border-color: var(--accent); }
-.workflow-diagram-card[data-kind="step"] { touch-action: none; cursor: grab; }
+.workflow-diagram-card[data-card-id] { touch-action: none; cursor: grab; }
 .workflow-diagram-card[data-moving] { z-index: 2; cursor: grabbing; }
 .workflow-diagram-card[aria-current="step"] { border-color: var(--accent); background: var(--selection); box-shadow: 0 0 0 1px var(--accent); }
 .workflow-diagram-card :is(strong, small) { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -626,6 +625,8 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
 .workflow-card-call-link {
   position: absolute;
   inset: auto 1px 1px;
+  min-height: 0;
+  block-size: 28px;
   padding: 4px 12px;
   overflow: hidden;
   border: 0;
@@ -700,6 +701,7 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
 }
 .composer-attachment, .attachment-status { grid-column: 1 / -1; }
 .composer-attachment .attachment-label { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.composer-attachment span.attachment-label { padding-inline-start: 7px; }
 .composer-attachment button { border: 0; min-height: 30px; padding-block: 4px; background: transparent; }
 .composer-attachment button:hover { background: var(--selection); }
 .attachment-kind { color: var(--quiet); font-size: 12px; white-space: nowrap; }
@@ -921,7 +923,6 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
 .workflow-edit-chat form, .workflow-edit-proposal { display: grid; gap: 8px; min-width: 0; }
 .workflow-edit-chat form > button { justify-self: end; }
 .workflow-edit-chat textarea { width: 100%; }
-.workflow-edit-chat .attachment-label { padding-inline-start: 7px; overflow-wrap: anywhere; }
 .workflow-chat-elapsed { min-width: 3ch; color: var(--quiet); font-variant-numeric: tabular-nums; }
 .workflow-scalar > span:last-child { white-space: pre-wrap; overflow-wrap: anywhere; }
 .workflow-edit-diff { overflow: auto; max-height: 24dvh; margin: 0; padding: 8px; border: 1px solid var(--rule); border-radius: 6px; }

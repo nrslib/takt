@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type Ref } from 'react';
 import { requestWorkflowEdit, type WorkflowChatMessage, type WorkflowEditorScope } from '../../../../public/api.js';
+import { AttachmentText, ComposerAttachment } from '../../../shared/composer-attachment.js';
 import { MarkdownView } from '../../../shared/markdown-view.js';
 
 interface Proposal { before: string; after: string }
@@ -79,10 +80,7 @@ export function WorkflowEditChat({ scope, file, content, step, disabled, inputRe
     </section>}
     {error !== '' && <p role="alert">{error}</p>}
     <form onSubmit={(event) => { event.preventDefault(); void send(); }}>
-      {step !== undefined && <div className="composer-attachment">
-        <span className="attachment-label">相談するステップ <code>{step}</code></span>
-        <button type="button" aria-label="相談するステップを外す" onClick={onRemoveStep}>外す</button>
-      </div>}
+      {step !== undefined && <ComposerAttachment label={<AttachmentText kind="ステップ" title={step} />} onRemove={onRemoveStep} />}
       <textarea ref={inputRef} aria-label="AI へのメッセージ" placeholder="作りたい手順や質問を入力" value={sending ? '' : input} maxLength={4_000} rows={3}
         disabled={sending || disabled} onChange={(event) => setInput(event.target.value)}
         onKeyDown={(event) => {

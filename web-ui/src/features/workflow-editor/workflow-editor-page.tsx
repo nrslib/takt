@@ -60,7 +60,7 @@ export function WorkflowEditorPage({ headingRef, visible }: {
   const [step, setStep] = useState<string>();
   const [stepSelection, setStepSelection] = useState<string>();
   const [yamlJump, setYamlJump] = useState<{ offset: number }>();
-  const [cardOffsets, setCardOffsets] = useState<ReadonlyMap<number, WorkflowCardOffset>>(new Map());
+  const [cardOffsets, setCardOffsets] = useState<ReadonlyMap<string, WorkflowCardOffset>>(new Map());
   const [detail, setDetail] = useState<'workflow' | 'step'>();
   const [expanded, setExpanded] = useState(false);
   const detailTrigger = useRef<HTMLElement>(null);
@@ -244,6 +244,10 @@ export function WorkflowEditorPage({ headingRef, visible }: {
     if (expanded) requestAnimationFrame(() => chatInput.current?.focus());
   }
 
+  function openCall(name: string, trigger: HTMLButtonElement) {
+    setCall({ name, trigger });
+  }
+
   async function save() {
     if (saved === undefined || !dirty || saving || conflict) return;
     setSaving(true);
@@ -269,7 +273,8 @@ export function WorkflowEditorPage({ headingRef, visible }: {
 
   const detailPanel = detail !== undefined && target !== undefined && outline !== undefined
     ? <WorkflowDetails key={detail === 'workflow' ? 'workflow' : activeStep?.index} outline={outline} file={target.file}
-      step={detail === 'step' ? activeStep : undefined} onClose={closeDetails} onConsult={builtin ? undefined : consultFromDetails} />
+      step={detail === 'step' ? activeStep : undefined} onClose={closeDetails} onConsult={builtin ? undefined : consultFromDetails}
+      onOpenCall={openCall} />
     : null;
 
   return <section className="workflow-editor-page" hidden={!visible} aria-labelledby="workflow-editor-heading">
@@ -378,9 +383,9 @@ export function WorkflowEditorPage({ headingRef, visible }: {
               {showDiagram ? <WorkflowCardDiagram steps={outline.steps} byName={outline.byName} initial={outline.initial}
                 selectedIndex={activeStep?.index} offsets={cardOffsets}
                 onOpenStep={(index, trigger) => { selectDiagramStep(index); openDetails('step', trigger); }}
-                onOpenCall={(name, trigger) => setCall({ name, trigger })}
+                onOpenCall={openCall}
                 onFollowStep={(index) => { selectDiagramStep(index); setDetail(undefined); }}
-                onMove={({ index, offset }) => setCardOffsets((positions) => new Map(positions).set(index, offset))}
+                onMove={({ id, offset }) => setCardOffsets((positions) => new Map(positions).set(id, offset))}
                 onReset={() => setCardOffsets(new Map())}>
                 {detailPanel}
               </WorkflowCardDiagram> : <div className="workflow-editor-empty">

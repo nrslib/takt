@@ -85,7 +85,7 @@ function WorkflowCallFrame({ preview, backLabel, backRef, onBack, onOpenCall }: 
   const [showYaml, setShowYaml] = useState(false);
   const [selection, setSelection] = useState<number>();
   const [detail, setDetail] = useState<HTMLButtonElement>();
-  const [offsets, setOffsets] = useState<ReadonlyMap<number, WorkflowCardOffset>>(new Map());
+  const [offsets, setOffsets] = useState<ReadonlyMap<string, WorkflowCardOffset>>(new Map());
   const step = selection === undefined ? outline?.initial : outline?.steps[selection];
 
   return <>
@@ -101,8 +101,8 @@ function WorkflowCallFrame({ preview, backLabel, backRef, onBack, onOpenCall }: 
       : <WorkflowCardDiagram steps={outline.steps} byName={outline.byName} initial={outline.initial} selectedIndex={step?.index}
         offsets={offsets} onOpenStep={(index, trigger) => { setSelection(index); setDetail(trigger); }} onOpenCall={onOpenCall}
         onFollowStep={(index) => { setSelection(index); setDetail(undefined); }}
-        onMove={({ index, offset }) => setOffsets((current) => new Map(current).set(index, offset))} onReset={() => setOffsets(new Map())}>
-        {detail !== undefined && step !== undefined && <WorkflowDetails outline={outline} file={preview.file} step={step}
+        onMove={({ id, offset }) => setOffsets((current) => new Map(current).set(id, offset))} onReset={() => setOffsets(new Map())}>
+        {detail !== undefined && step !== undefined && <WorkflowDetails outline={outline} file={preview.file} step={step} onOpenCall={onOpenCall}
           onClose={() => { setDetail(undefined); detail.focus({ preventScroll: true }); }} />}
       </WorkflowCardDiagram>}
   </>;

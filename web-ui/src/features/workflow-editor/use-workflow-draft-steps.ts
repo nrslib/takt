@@ -10,7 +10,10 @@ export function useWorkflowDraftSteps(document: Document, content: string, scope
   const [resolution, setResolution] = useState<Resolution>();
   const steps = workflowYamlValue(document, document.get('steps', true));
   const items = isSeq(steps) ? steps.items.map((item) => workflowYamlValue(document, item)) : [];
-  const resolveReferences = items.some((item) => isMap(item) && typeof workflowYamlValue(document, item.get('uses', true)) === 'string');
+  const resolveReferences = items.some((item) => isMap(item) && (
+    typeof workflowYamlValue(document, item.get('uses', true)) === 'string'
+    || isMap(workflowYamlValue(document, item.get('call', true)))
+  ));
   const key = resolveReferences ? JSON.stringify([scope, file, content]) : '';
 
   useEffect(() => {

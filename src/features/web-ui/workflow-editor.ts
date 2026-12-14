@@ -5,6 +5,7 @@ import { parseDocument } from 'yaml';
 import { z } from 'zod/v4';
 import { FileAsyncLock } from '../../infra/daemon/lock.js';
 import { hasCode, PrivateFileCapacityError, PrivateFileWriteError, readPrivateFile, writePrivateFile } from '../../infra/daemon/privateFile.js';
+import { isWorkflowParamReference } from '../../infra/config/loaders/workflowCallableParamRef.js';
 import { validateReturnRules } from '../../infra/config/loaders/workflowCallableRuleValidation.js';
 import { parseWorkflowRaw } from '../../infra/config/loaders/workflowRawParser.js';
 import { validateDoctorGraph } from '../../infra/config/loaders/workflowDoctorGraph.js';
@@ -195,13 +196,16 @@ export async function resolveWorkflowDraftSteps(directory: string, file: string,
   const input = z.object({ content: z.string() }).strict().safeParse(body);
   if (!input.success) throw new WorkflowEditorError(400, 'Workflow の YAML を確認してください。');
   const draft = parseWorkflowContent(await workflowTarget(directory, file), input.data.content, scope);
-  return { steps: draft.steps.map(({ name, call, parallel, rules, wait }) => ({
-    name,
-    call: typeof call === 'string' ? call : undefined,
-    parallel: parallel !== undefined,
-    onTimeout: wait?.on_timeout,
-    rules: rules?.map(({ condition, next, return: returned }) => ({ condition, next, returned })),
-  })) };
+  const params = draft.subworkflow?.callable === true ? draft.subworkflow.params : undefined;
+  return { steps: draft.steps.map(({ name, call, parallel, rules, wait }) => {
+    const param = isWorkflowParamReference(call) && params !== undefined && Object.hasOwn(params, call.$param)
+      ? params[call.$param] : undefined;
+    const target = typeof call === 'string' ? call : param?.type === 'workflow_ref' ? param.default : undefined;
+    return { name, call: typeof target === 'string' ? target : undefined, parallel: parallel !== undefined,
+      onTimeout: wait?.on_timeout,
+      rules: rules?.map(({ condition, next, return: returned }) => ({ condition, next, returned })),
+    };
+  }) };
 }
 
 function validateWorkflowContent(target: string, content: string, scope: WorkflowEditorScope): void {

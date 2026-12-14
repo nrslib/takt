@@ -2,12 +2,13 @@ import { useLayoutEffect, useRef } from 'react';
 import { isMap, isScalar, isSeq } from 'yaml';
 import type { WorkflowOutline, WorkflowStepOutline } from '../workflow-outline.js';
 
-export function WorkflowDetails({ outline, file, step, onClose, onConsult }: {
+export function WorkflowDetails({ outline, file, step, onClose, onConsult, onOpenCall }: {
   outline: WorkflowOutline;
   file: string;
   step?: WorkflowStepOutline;
   onClose: () => void;
   onConsult?: (name: string) => void;
+  onOpenCall: (name: string, trigger: HTMLButtonElement) => void;
 }) {
   const panel = useRef<HTMLElement>(null);
   const close = useRef<HTMLButtonElement>(null);
@@ -27,8 +28,12 @@ export function WorkflowDetails({ outline, file, step, onClose, onConsult }: {
     </header>
     {step === undefined ? <WorkflowSettings outline={outline} file={file} /> : <div className="workflow-tree">
       {step.description !== undefined && <p className="workflow-description">{step.description}</p>}
-      {name !== undefined && onConsult !== undefined && <button type="button" className="workflow-details-consult"
-        aria-label={`${name} についてAIに相談`} onClick={() => onConsult(name)}>AIに相談</button>}
+      {name !== undefined && (step.call !== undefined || onConsult !== undefined) && <div className="scope">
+        {step.call !== undefined && <button type="button" aria-haspopup="dialog"
+          onClick={(event) => onOpenCall(name, event.currentTarget)}>{step.call} を開く</button>}
+        {onConsult !== undefined && <button type="button"
+          aria-label={`${name} についてAIに相談`} onClick={() => onConsult(name)}>AIに相談</button>}
+      </div>}
       {step.fields.length > 0 && <details className="workflow-field-group">
         <summary>ステップの設定</summary>
         <div className="workflow-tree">{step.fields.map(({ label, value }, index) =>

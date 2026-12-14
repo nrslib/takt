@@ -818,12 +818,75 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await child.and(page.locator(':focus')).waitFor();
 
       await page.getByRole('button', { name: 'development-core.yaml', exact: true }).click();
+      await page.getByRole('button', { name: 'peer-review のステップを開く', exact: true }).click();
+      const callDetails = page.getByRole('dialog', { name: 'ステップの詳細', exact: true });
+      const openPeerReview = callDetails.getByRole('button', { name: 'peer-review を開く', exact: true });
+      await openPeerReview.click();
+      await preview.getByRole('heading', { name: 'peer-review', exact: true }).waitFor();
+      await preview.getByRole('button', { name: '‹ development-core.yaml に戻る', exact: true }).click();
+      await openPeerReview.and(page.locator(':focus')).waitFor();
       await page.getByRole('button', { name: 'YAML を表示', exact: true }).click();
       const yaml = page.getByRole('textbox', { name: 'Workflow YAML', exact: true });
       expect(await yaml.inputValue()).toContain('name: development-core');
       expect(await yaml.getAttribute('readonly')).not.toBeNull();
       expect(await preview.count()).toBe(0);
       expect(await page.getByRole('button', { name: '新規作成', exact: true }).count()).toBe(0);
+    } finally {
+      await closeBrowserFixture(browser, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  browserRegressionTest('moves the start and terminal Workflow cards with their arrows', async () => {
+    const executablePath = browserExecutablePath();
+    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-workflow-cards-'));
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let browser: Browser | undefined;
+    try {
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      browser = await chromium.launch({ executablePath, headless: true });
+      const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+      await page.goto(origin);
+      await page.getByRole('button', { name: 'Workflow', exact: true }).click();
+      await page.getByLabel('場所', { exact: true }).selectOption({ label: '同梱' });
+      await page.getByRole('button', { name: 'backend.yaml', exact: true }).click();
+      const flow = page.getByRole('region', { name: 'Workflow のフロー', exact: true });
+      const reset = page.getByRole('button', { name: '自動配置に戻す', exact: true });
+      for (const kind of ['start', 'complete', 'abort']) {
+        const card = flow.locator(`[data-kind="${kind}"].workflow-diagram-card`);
+        await card.waitFor();
+        const position = () => card.evaluate((node: HTMLElement) => [node.style.left, node.style.top]);
+        const initialPosition = await position();
+        const before = (await card.boundingBox())!;
+        const x = before.x + before.width / 2;
+        const y = before.y + before.height / 2;
+        await page.mouse.move(x, y);
+        await page.mouse.down();
+        await page.mouse.move(x + 32, y + 42, { steps: 4 });
+        await page.mouse.up();
+        await reset.waitFor();
+        const after = (await card.boundingBox())!;
+        expect(after.x - before.x).toBeCloseTo(32, 0);
+        expect(after.y - before.y).toBeCloseTo(42, 0);
+        const attached = await card.evaluate((node, kind) => {
+          const bounds = node.getBoundingClientRect();
+          return [...node.closest('.workflow-card-viewport')!.querySelectorAll<SVGPathElement>('.workflow-card-edge path:first-child')]
+            .some((path) => {
+              const point = path.getPointAtLength(kind === 'start' ? 0 : path.getTotalLength()).matrixTransform(path.getScreenCTM()!);
+              const onHorizontal = Math.min(Math.abs(point.y - bounds.top), Math.abs(point.y - bounds.bottom)) < 2
+                && point.x >= bounds.left && point.x <= bounds.right;
+              const onVertical = Math.min(Math.abs(point.x - bounds.left), Math.abs(point.x - bounds.right)) < 2
+                && point.y >= bounds.top && point.y <= bounds.bottom;
+              return onHorizontal || onVertical;
+            });
+        }, kind);
+        expect(attached).toBe(true);
+        await reset.click();
+        await reset.waitFor({ state: 'hidden' });
+        expect(await position()).toEqual(initialPosition);
+      }
     } finally {
       await closeBrowserFixture(browser, server);
       rmSync(directory, { recursive: true, force: true });
@@ -1193,10 +1256,13 @@ steps:
         await page.getByRole('button', { name: 'review についてAIに相談', exact: true }).click();
       };
       const input = page.getByRole('textbox', { name: 'AI へのメッセージ', exact: true });
-      const attachedStep = page.getByText('相談するステップ', { exact: false });
-      const removeStep = page.getByRole('button', { name: '相談するステップを外す', exact: true });
+      const chat = page.getByRole('complementary', { name: 'AIと作る', exact: true });
+      const attachedStep = chat.locator('.composer-attachment').getByText('review', { exact: true });
+      const removeStep = chat.getByRole('button', { name: '添付を外す', exact: true });
       await consultStep();
       await input.and(page.locator(':focus')).waitFor();
+      await attachedStep.waitFor();
+      expect(await removeStep.textContent()).toBe('×');
       await removeStep.click();
       await removeStep.waitFor({ state: 'hidden' });
       await consultStep();

@@ -1,14 +1,13 @@
 import { useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react';
-import { layoutWorkflowCards, positionWorkflowCards, type WorkflowCardOffset } from '../workflow-card-layout.js';
+import { layoutWorkflowCards, positionWorkflowCards, type WorkflowCardMove, type WorkflowCardOffset } from '../workflow-card-layout.js';
 import type { WorkflowStepOutline } from '../workflow-outline.js';
 
 type Layout = ReturnType<typeof positionWorkflowCards>;
 type Card = Layout['cards'][number];
 type Point = { x: number; y: number };
 type Zoom = { scale: number; position: Point };
-type CardMove = { index: number; offset: WorkflowCardOffset };
 type Gesture = { pointer: number; start: Point; scroll: Point } & (
-  { kind: 'pan' } | { kind: 'card'; index: number; origin: Point; move?: CardMove }
+  { kind: 'pan' } | { kind: 'card'; id: string; origin: Point; move?: WorkflowCardMove }
 );
 const DRAG_THRESHOLD = 5;
 const WHEEL_ZOOM_SPEED = 0.002;
@@ -18,11 +17,11 @@ export function WorkflowCardDiagram({ steps, byName, initial, selectedIndex, off
   byName: ReadonlyMap<string, WorkflowStepOutline>;
   initial: WorkflowStepOutline | undefined;
   selectedIndex: number | undefined;
-  offsets: ReadonlyMap<number, WorkflowCardOffset>;
+  offsets: ReadonlyMap<string, WorkflowCardOffset>;
   onOpenStep: (index: number, trigger: HTMLButtonElement) => void;
   onOpenCall: (name: string, trigger: HTMLButtonElement) => void;
   onFollowStep: (index: number) => void;
-  onMove: (move: CardMove) => void;
+  onMove: (move: WorkflowCardMove) => void;
   onReset: () => void;
   children: ReactNode;
 }) {
@@ -37,7 +36,7 @@ export function WorkflowCardDiagram({ steps, byName, initial, selectedIndex, off
   const [panning, setPanning] = useState(false);
   const [zoom, setZoom] = useState<Zoom>({ scale: 1, position: { x: 0, y: 0 } });
   const { scale } = zoom;
-  const [moving, setMoving] = useState<CardMove>();
+  const [moving, setMoving] = useState<WorkflowCardMove>();
   const layout = useMemo(() => positionWorkflowCards(arrangement, offsets, moving), [arrangement, offsets, moving]);
   const selected = selectedIndex === undefined ? undefined : layout.nodes.get(selectedIndex);
   const links = layout.edges.filter((edge) => edge.from === selected);
@@ -145,13 +144,12 @@ export function WorkflowCardDiagram({ steps, byName, initial, selectedIndex, off
     const panel = event.currentTarget;
     const start = { pointer: event.pointerId, start: { x: event.clientX, y: event.clientY },
       scroll: { x: panel.scrollLeft, y: panel.scrollTop } };
-    const button = event.target.closest<HTMLElement>('[data-card-step]');
-    if (button !== null) {
-      const index = Number(button.dataset.cardStep);
-      const base = arrangement.nodes.get(index);
-      const current = layout.nodes.get(index);
+    const id = event.target.closest<HTMLElement>('[data-card-id]')?.dataset.cardId;
+    if (id !== undefined) {
+      const base = arrangement.cards.find((node) => node.id === id);
+      const current = layout.cards.find((node) => node.id === id);
       if (base === undefined || current === undefined) return;
-      gesture.current = { ...start, kind: 'card', index, origin: { x: current.x - base.x, y: current.y - base.y } };
+      gesture.current = { ...start, kind: 'card', id, origin: { x: current.x - base.x, y: current.y - base.y } };
       return;
     }
     if (event.pointerType !== 'mouse') return;
@@ -179,7 +177,7 @@ export function WorkflowCardDiagram({ steps, byName, initial, selectedIndex, off
       x: active.origin.x + (x + panel.scrollLeft - active.scroll.x) / scale,
       y: active.origin.y + (y + panel.scrollTop - active.scroll.y) / scale,
     };
-    active.move = { index: active.index, offset };
+    active.move = { id: active.id, offset };
     setMoving(active.move);
   }
 
@@ -228,7 +226,7 @@ export function WorkflowCardDiagram({ steps, byName, initial, selectedIndex, off
               {links.map((edge, index) => <Path key={index} edge={edge} active />)}
             </svg>
             {layout.cards.map((node) => <DiagramCard key={node.id} card={node} selected={node === selected}
-              moving={node.step !== undefined && node.step.index === moving?.index}
+              moving={node.id === moving?.id}
               destination={destinations.has(node)} onOpen={onOpenStep} onOpenCall={onOpenCall} />)}
             {links.map(({ conditions, labelX, labelY, labelBelow }, index) => <span key={index} className="workflow-card-condition"
               aria-hidden="true" data-below={labelBelow || undefined} style={{ left: labelX, top: labelY }}>
@@ -307,7 +305,7 @@ function DiagramCard({ card, selected, moving, destination, onOpen, onOpenCall }
   if (step === undefined) {
     const label = OUTPUT_LABELS[card.kind];
     return <div className="workflow-diagram-card" data-kind={card.kind} data-destination={destination || undefined}
-      style={style}>
+      data-card-id={card.id} data-moving={moving || undefined} style={style}>
       <strong>{label ?? card.title}</strong>
       {label !== undefined && <small title={card.title}>{card.title}</small>}
     </div>;
@@ -316,7 +314,7 @@ function DiagramCard({ card, selected, moving, destination, onOpen, onOpenCall }
     .filter((part) => part !== undefined).join(' · ');
   const child = step.call === undefined || step.name === undefined ? undefined : { title: step.call, from: step.name };
   const button = <button className="workflow-diagram-card" type="button" data-kind="step" data-destination={destination || undefined}
-    data-card-step={step.index} data-moving={moving || undefined} style={child === undefined ? style : undefined}
+    data-card-step={step.index} data-card-id={card.id} data-moving={moving || undefined} style={child === undefined ? style : undefined}
     aria-label={`${step.title} のステップを開く`} aria-haspopup="dialog" aria-current={selected ? 'step' : undefined}
     onClick={(event) => onOpen(step.index, event.currentTarget)}>
     <strong title={step.title}>{step.title}</strong>

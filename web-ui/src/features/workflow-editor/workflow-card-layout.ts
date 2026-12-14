@@ -10,6 +10,7 @@ const LABEL_GAP = 4;
 const LABEL_ROW_CLEARANCE = 17;
 
 export type WorkflowCardOffset = { x: number; y: number };
+export type WorkflowCardMove = { id: string; offset: WorkflowCardOffset };
 
 type NodeKind = 'start' | 'step' | 'complete' | 'abort' | 'return' | 'unknown';
 
@@ -285,10 +286,10 @@ export function layoutWorkflowCards(steps: readonly WorkflowStepOutline[], byNam
 }
 
 export function positionWorkflowCards(layout: ReturnType<typeof layoutWorkflowCards>,
-  offsets: ReadonlyMap<number, WorkflowCardOffset>, moving?: { index: number; offset: WorkflowCardOffset }) {
+  offsets: ReadonlyMap<string, WorkflowCardOffset>, moving?: WorkflowCardMove) {
   const moved = new Map<Card, Card>();
-  for (const [index, base] of layout.nodes) {
-    const offset = moving?.index === index ? moving.offset : offsets.get(index);
+  for (const base of layout.cards) {
+    const offset = moving?.id === base.id ? moving.offset : offsets.get(base.id);
     if (offset !== undefined) {
       moved.set(base, { ...base, x: Math.max(PADDING, base.x + offset.x), y: Math.max(PADDING, base.y + offset.y) });
     }
