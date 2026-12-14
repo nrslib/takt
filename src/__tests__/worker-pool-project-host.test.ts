@@ -193,7 +193,7 @@ it.each(['timeout', 'send callback error', 'send exception'] as const)('preserve
     });
 
     const pending = f.host.inspect().catch((error: unknown) => error);
-    if (cause === 'timeout') await vi.advanceTimersByTimeAsync(30_000);
+    if (cause === 'timeout') await vi.advanceTimersByTimeAsync(120_000);
     const reason = cause === 'timeout' ? 'timed out' : sendError.message;
     const requestDiagnostic = diagnostics.mock.calls.find(([message]) => message.includes(reason))?.[0];
 
@@ -202,7 +202,7 @@ it.each(['timeout', 'send callback error', 'send exception'] as const)('preserve
     expect(requestDiagnostic).toEqual(expect.stringContaining('inspect'));
     expect(requestDiagnostic).toEqual(expect.stringContaining('/project'));
     expect(requestDiagnostic).toEqual(expect.stringContaining('pid=42'));
-    expect(requestDiagnostic).toEqual(expect.stringContaining(cause === 'timeout' ? 'elapsedMs=30000' : 'elapsedMs=0'));
+    expect(requestDiagnostic).toEqual(expect.stringContaining(cause === 'timeout' ? 'elapsedMs=120000' : 'elapsedMs=0'));
     expect(diagnostics).toHaveBeenCalledWith(expect.stringContaining(cleanupError.message));
     if (cause === 'timeout') expect(await pending).toEqual(expect.objectContaining({ message: expect.stringContaining(reason) }));
     else expect(await pending).toBe(sendError);
@@ -210,6 +210,37 @@ it.each(['timeout', 'send callback error', 'send exception'] as const)('preserve
     restore();
     vi.useRealTimers();
   }
+});
+
+it('does not close the worker when a single inspect or waiting request exceeds 30 seconds', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  try {
+    const f = fixture();
+    const closeSpy = vi.spyOn(f.host, 'close');
+    const inspected = f.host.inspect();
+    const waiting = f.host.setWaitingReasons([]);
+    await vi.advanceTimersByTimeAsync(30_001);
+    expect(closeSpy).not.toHaveBeenCalled();
+    expect(f.child.send).toHaveBeenCalledTimes(2);
+    const [inspect, wait] = f.child.send.mock.calls.map(([request]) => request);
+    f.child.emit('message', { kind: 'snapshot', id: inspect.id, work: { concurrency: 1, available: true, tasks: [] } });
+    f.child.emit('message', { kind: 'updated', id: wait.id });
+    await expect(inspected).resolves.toEqual({ concurrency: 1, available: true, tasks: [] });
+    await expect(waiting).resolves.toEqual({ kind: 'updated' });
+    expect(closeSpy).not.toHaveBeenCalled();
+    await f.host.close();
+  } finally { vi.useRealTimers(); }
+});
+
+it('keeps the 30 second deadline for start requests', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance', 'Date'] });
+  try {
+    const f = fixture();
+    const started = f.host.start('a', 'builtin').catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await started).toEqual(expect.objectContaining({ message: expect.stringContaining('timed out') }));
+    await vi.advanceTimersByTimeAsync(5_000);
+  } finally { vi.useRealTimers(); }
 });
 
 it.each(['disconnect', 'process exit', 'wait failure'] as const)('diagnoses requests interrupted by %s even if cleanup fails', async (cause) => {

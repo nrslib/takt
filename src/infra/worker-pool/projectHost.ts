@@ -3,7 +3,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
 import { getErrorMessage } from '../../shared/utils/error.js';
 import { spawnManagedProcess } from '../../shared/utils/spawn.js';
-import { PROJECT_REQUEST_TIMEOUT_MS, ProjectReplySchema, type ProjectReply, type ProjectRequest } from '../../core/worker-pool/projectProtocol.js';
+import { PROJECT_MONITOR_REQUEST_TIMEOUT_MS, PROJECT_REQUEST_TIMEOUT_MS, ProjectReplySchema, type ProjectReply, type ProjectRequest } from '../../core/worker-pool/projectProtocol.js';
 import type { PendingTaskReason, ProjectClaimRetry, ProjectStartResult, ProjectWaitingResult, ProjectWork, WorkerProject } from '../../core/worker-pool/types.js';
 import { reportDaemonError } from '../daemon/diagnostics.js';
 import type { RemoteProjectRequest, RemoteProjectReply } from '../../core/worker-pool/remoteProtocol.js';
@@ -135,7 +135,7 @@ export class BuiltinProjectHost implements WorkerProject {
         };
         const kind = request.kind === 'remote' ? `remote/${request.request.kind}` : request.kind;
         this.pending.set(request.id, { kind, sentAt: performance.now(), resolve, reject });
-        const timeout = 'deadlineAt' in request ? Math.max(0, request.deadlineAt - Date.now()) : PROJECT_REQUEST_TIMEOUT_MS;
+        const timeout = 'deadlineAt' in request ? Math.max(0, request.deadlineAt - Date.now()) : (request.kind === 'inspect' || request.kind === 'waiting' ? PROJECT_MONITOR_REQUEST_TIMEOUT_MS : PROJECT_REQUEST_TIMEOUT_MS);
         timer = setTimeout(() => failRequest(new Error('Builtin worker request timed out')), timeout);
         try {
           this.managed.child.send(request, (error: Error | null) => {

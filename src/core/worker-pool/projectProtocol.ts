@@ -2,6 +2,8 @@ import { z } from 'zod/v4';
 import { RemoteProjectRequestSchema, RemoteProjectReplySchema, RemoteTaskRecordSchema } from './remoteProtocol.js';
 
 export const PROJECT_REQUEST_TIMEOUT_MS = 30_000;
+// inspect/waiting are monitoring queries; a slow reply on a loaded machine must not kill the worker that hosts running tasks.
+export const PROJECT_MONITOR_REQUEST_TIMEOUT_MS = 120_000;
 
 const StartResultSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('started') }).strict(),
