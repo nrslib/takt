@@ -9,6 +9,8 @@ const LABEL_GAP = 4;
 // Leave room for the label between the horizontal routing gutter and the forward labels.
 const LABEL_ROW_CLEARANCE = 17;
 
+export type WorkflowCardOffset = { x: number; y: number };
+
 type NodeKind = 'start' | 'step' | 'complete' | 'abort' | 'return' | 'unknown';
 
 interface Card {
@@ -170,7 +172,7 @@ function groupConnections(routesBySource: ReadonlyMap<Card, Route[]>): Connectio
   return connections;
 }
 
-function connectCards(routes: Connection[]): Line[] {
+function connectCards(routes: Connection[], moved: ReadonlySet<Card>): Line[] {
   const incoming = new Map<Card, Connection[]>();
   const outgoing = new Map<Card, Connection[]>();
   for (const route of routes) {
@@ -190,13 +192,21 @@ function connectCards(routes: Connection[]): Line[] {
 
   return routes.map((route) => {
     const { from, to } = route;
+    const outletFraction = outlet.get(route)!;
+    const inletFraction = inlet.get(route)!;
+    const gapX = Math.max(to.x - from.x - from.width, from.x - to.x - to.width);
+    const separateY = from.y + from.height <= to.y || to.y + to.height <= from.y;
+    if (moved.has(from) || moved.has(to)) {
+      if (gapX < 0 && separateY) return connectVertically(route, outletFraction, inletFraction);
+      if (gapX >= 0 && gapX < COLUMN_GAP) return connectHorizontally(route, outletFraction, inletFraction);
+    }
     const forward = to.x > from.x;
     const startX = from.x + from.width;
     const endX = forward ? to.x : to.x + to.width;
-    const startY = from.y + 8 + (from.height - 16) * outlet.get(route)!;
-    let endY = to.y + 8 + (to.height - 16) * inlet.get(route)!;
+    const startY = from.y + 8 + (from.height - 16) * outletFraction;
+    let endY = to.y + 8 + (to.height - 16) * inletFraction;
     if (from === to && Math.abs(startY - endY) < 12) endY = startY < from.y + from.height / 2 ? endY + 14 : endY - 14;
-    const rail = startX + 24 + 56 * outlet.get(route)!;
+    const rail = startX + 24 + 56 * outletFraction;
     const approach = endX + (forward ? -20 : 20);
     const gutter = to.y > from.y || (from.y === to.y && !forward)
       ? from.y + from.height + ROW_GAP / 2 : from.y - ROW_GAP / 2;
@@ -215,6 +225,44 @@ function connectCards(routes: Connection[]): Line[] {
   });
 }
 
+function connectHorizontally(route: Connection, outlet: number, inlet: number): Line {
+  const { from, to } = route;
+  const forward = from.x < to.x;
+  const startX = forward ? from.x + from.width : from.x;
+  const endX = forward ? to.x : to.x + to.width;
+  const startY = from.y + 8 + (from.height - 16) * outlet;
+  const endY = to.y + 8 + (to.height - 16) * inlet;
+  const gutter = (startX + endX) / 2;
+  const arrowX = endX + (forward ? -1 : 1) * Math.min(7, Math.abs(endX - startX) / 2);
+  return {
+    ...route,
+    path: `M ${startX} ${startY} H ${gutter} V ${endY} H ${endX}`,
+    arrow: `M ${arrowX} ${endY - 4} L ${endX} ${endY} L ${arrowX} ${endY + 4}`,
+    labelX: gutter,
+    labelY: Math.min(from.y, to.y) - LABEL_GAP,
+    labelBelow: false,
+  };
+}
+
+function connectVertically(route: Connection, outlet: number, inlet: number): Line {
+  const { from, to } = route;
+  const down = from.y < to.y;
+  const startX = from.x + from.width * outlet;
+  const endX = to.x + to.width * inlet;
+  const startY = down ? from.y + from.height : from.y;
+  const endY = down ? to.y : to.y + to.height;
+  const gutter = (startY + endY) / 2;
+  const arrowY = endY + (down ? -1 : 1) * Math.min(7, Math.abs(endY - startY) / 2);
+  return {
+    ...route,
+    path: `M ${startX} ${startY} V ${gutter} H ${endX} V ${endY}`,
+    arrow: `M ${endX - 4} ${arrowY} L ${endX} ${endY} L ${endX + 4} ${arrowY}`,
+    labelX: Math.max(from.x + from.width, to.x + to.width) + COLUMN_GAP / 2,
+    labelY: gutter,
+    labelBelow: false,
+  };
+}
+
 export function layoutWorkflowCards(steps: readonly WorkflowStepOutline[], byName: ReadonlyMap<string, WorkflowStepOutline>,
   initial: WorkflowStepOutline | undefined) {
   const { nodes, outgoing } = diagramRoutes(steps, byName);
@@ -222,7 +270,26 @@ export function layoutWorkflowCards(steps: readonly WorkflowStepOutline[], byNam
   entry.width = 128;
   if (initial !== undefined) outgoing.set(entry, [{ from: entry, to: nodes.get(initial.index)!, primary: true }]);
   const cards = placeCards(entry, nodes.values(), outgoing);
-  const edges = connectCards(groupConnections(outgoing));
+  return { cards, nodes, outgoing };
+}
+
+export function positionWorkflowCards(layout: ReturnType<typeof layoutWorkflowCards>,
+  offsets: ReadonlyMap<number, WorkflowCardOffset>, moving?: { index: number; offset: WorkflowCardOffset }) {
+  const moved = new Map<Card, Card>();
+  for (const [index, base] of layout.nodes) {
+    const offset = moving?.index === index ? moving.offset : offsets.get(index);
+    if (offset !== undefined) {
+      moved.set(base, { ...base, x: Math.max(PADDING, base.x + offset.x), y: Math.max(PADDING, base.y + offset.y) });
+    }
+  }
+  const position = (node: Card) => moved.get(node) ?? node;
+  const cards = layout.cards.map(position);
+  const nodes = new Map([...layout.nodes].map(([index, node]) => [index, position(node)]));
+  const outgoing = new Map([...layout.outgoing].map(([base, routes]) => {
+    const from = position(base);
+    return [from, routes.map((route) => ({ ...route, from, to: position(route.to) }))];
+  }));
+  const edges = connectCards(groupConnections(outgoing), new Set(moved.values()));
   const width = cards.reduce((limit, node) => Math.max(limit, node.x + CARD_WIDTH + COLUMN_GAP), 0) + PADDING;
   const height = cards.reduce((limit, node) => Math.max(limit, node.y + node.height), 0) + PADDING;
   return { cards, edges, width, height, nodes, outgoing };

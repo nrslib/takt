@@ -7,8 +7,9 @@ import {
 import { ModalDialog } from '../../shared/modal-dialog.js';
 import { useWorkflowDraftSteps } from './use-workflow-draft-steps.js';
 import { describeWorkflow, workflowStepKey, type WorkflowOutline } from './workflow-outline.js';
-import { WorkflowFlow } from './components/workflow-flow.js';
-import { WorkflowView } from './components/workflow-view.js';
+import { WorkflowCardDiagram } from './components/workflow-card-diagram.js';
+import { WorkflowDetails } from './components/workflow-details.js';
+import type { WorkflowCardOffset } from './workflow-card-layout.js';
 import { WorkflowEditChat } from './components/workflow-edit-chat.js';
 import { WorkflowYamlEditor } from './components/workflow-yaml-editor.js';
 
@@ -48,8 +49,12 @@ export function WorkflowEditorPage({ headingRef, visible }: {
   const [name, setName] = useState('');
   const [yamlEditStart, setYamlEditStart] = useState<{ content: string; outline: WorkflowOutline | undefined }>();
   const [step, setStep] = useState<string>();
-  const [stepSelection, setStepSelection] = useState<{ key: string; keepFlowFocus?: true }>();
+  const [stepSelection, setStepSelection] = useState<string>();
   const [yamlJump, setYamlJump] = useState<{ offset: number }>();
+  const [cardOffsets, setCardOffsets] = useState<ReadonlyMap<number, WorkflowCardOffset>>(new Map());
+  const [detail, setDetail] = useState<'workflow' | 'step'>();
+  const [expanded, setExpanded] = useState(false);
+  const detailTrigger = useRef<HTMLElement>(null);
   const [fileError, setFileError] = useState('');
   const [projectError, setProjectError] = useState('');
   const [listError, setListError] = useState('');
@@ -73,8 +78,9 @@ export function WorkflowEditorPage({ headingRef, visible }: {
     visible && canUseFields && !selectedProjectUnavailable);
   const outline = useMemo(() => describeWorkflow(document, draftSteps.steps), [document, draftSteps.steps]);
   const flowOutline = outline ?? yamlEditStart?.outline;
-  const selectedStep = flowOutline?.steps.find((item) => workflowStepKey(item, flowOutline.bySource) === stepSelection?.key);
+  const selectedStep = flowOutline?.steps.find((item) => workflowStepKey(item, flowOutline.bySource) === stepSelection);
   const activeStep = selectedStep ?? flowOutline?.initial ?? flowOutline?.steps[0];
+  const showDiagram = saved !== undefined && !editingYaml && outline !== undefined && outline.steps.length > 0;
 
   useEffect(() => {
     if (!visible) return;
@@ -145,6 +151,10 @@ export function WorkflowEditorPage({ headingRef, visible }: {
     setStepSelection(undefined);
     setYamlJump(undefined);
     setYamlEditStart(undefined);
+    setCardOffsets(new Map());
+    setDetail(undefined);
+    setExpanded(false);
+    detailTrigger.current = null;
     if (change.kind === 'reload') {
       if (conflict && target?.draft === true) {
         setTarget({ file: target.file, draft: false });
@@ -161,6 +171,11 @@ export function WorkflowEditorPage({ headingRef, visible }: {
 
   function changeContent(next: string) {
     setStep(undefined);
+    if (next !== content) {
+      if (cardOffsets.size > 0) setCardOffsets(new Map());
+      setDetail(undefined);
+      detailTrigger.current = null;
+    }
     setContent(next);
     if (!conflict) setFileError('');
     setSavedNotice(false);
@@ -168,8 +183,11 @@ export function WorkflowEditorPage({ headingRef, visible }: {
 
   function toggleYamlEditing() {
     setYamlJump(undefined);
+    setDetail(undefined);
+    setExpanded(false);
     if (yamlEditStart === undefined) {
       setYamlEditStart({ content, outline });
+      jumpToStep(selectedStep?.sourceOffset);
     } else {
       if (content !== yamlEditStart.content) changeContent(yamlEditStart.content);
       setYamlEditStart(undefined);
@@ -179,6 +197,7 @@ export function WorkflowEditorPage({ headingRef, visible }: {
   function applyChatProposal(next: string) {
     changeContent(next);
     if (editingYaml) setYamlEditStart({ content: next, outline: describeWorkflow(parseDocument(next), undefined) });
+    chatInput.current?.focus({ preventScroll: true });
   }
 
   function consultStep(next: string | undefined) {
@@ -186,13 +205,31 @@ export function WorkflowEditorPage({ headingRef, visible }: {
     chatInput.current?.focus();
   }
 
-  function visitStep(index: number, keepFlowFocus?: true) {
+  function selectDiagramStep(index: number) {
     const item = flowOutline?.steps[index];
     if (item === undefined || flowOutline === undefined) return;
-    setStepSelection({ key: workflowStepKey(item, flowOutline.bySource), keepFlowFocus });
-    if (keepFlowFocus !== true && editingYaml && outline !== undefined && item.sourceOffset !== undefined) {
-      setYamlJump({ offset: content.slice(0, item.sourceOffset).replace(/\r\n?/gu, '\n').length });
-    }
+    setStepSelection(workflowStepKey(item, flowOutline.bySource));
+  }
+
+  function jumpToStep(offset: number | undefined) {
+    if (offset !== undefined && outline !== undefined) setYamlJump({ offset: content.slice(0, offset).replace(/\r\n?/gu, '\n').length });
+  }
+
+  function openDetails(next: 'workflow' | 'step', trigger: HTMLElement) {
+    detailTrigger.current = trigger;
+    setDetail(next);
+  }
+
+  function closeDetails() {
+    setDetail(undefined);
+    detailTrigger.current?.focus({ preventScroll: true });
+  }
+
+  function consultFromDetails(name: string) {
+    setDetail(undefined);
+    setExpanded(false);
+    consultStep(name);
+    if (expanded) requestAnimationFrame(() => chatInput.current?.focus());
   }
 
   async function save() {
@@ -218,9 +255,14 @@ export function WorkflowEditorPage({ headingRef, visible }: {
     }
   }
 
+  const detailPanel = detail !== undefined && target !== undefined && outline !== undefined
+    ? <WorkflowDetails key={detail === 'workflow' ? 'workflow' : activeStep?.index} outline={outline} file={target.file}
+      step={detail === 'step' ? activeStep : undefined} onClose={closeDetails} onConsult={consultFromDetails} />
+    : null;
+
   return <section className="workflow-editor-page" hidden={!visible} aria-labelledby="workflow-editor-heading">
     <h1 className="sr-only" id="workflow-editor-heading" ref={visible ? headingRef : null} tabIndex={-1}>Workflow</h1>
-    <div className="workflow-editor-layout" data-chat={saved !== undefined ? '' : undefined}>
+    <div className="workflow-editor-layout" data-chat={saved !== undefined ? '' : undefined} data-expanded={expanded || undefined}>
       <div className="workflow-editor-sidebar">
         <aside className="workflow-editor-files" aria-label="Workflow 一覧">
           <div className="workflow-editor-scope">
@@ -274,23 +316,32 @@ export function WorkflowEditorPage({ headingRef, visible }: {
             })}
           </ul>}
         </aside>
-        {saved !== undefined && <div className="workflow-editor-graph">
-          {outline === undefined && flowOutline !== undefined && <p className="small" role="status">編集開始時のフローを表示中</p>}
-          {draftSteps.error !== undefined && <p role="alert">{draftSteps.error}</p>}
-          {flowOutline !== undefined && flowOutline.steps.length > 0
-            ? <WorkflowFlow steps={flowOutline.steps} byName={flowOutline.byName} initial={flowOutline.initial}
-              title={typeof flowOutline.name === 'string' ? flowOutline.name : saved.file}
-              description={typeof flowOutline.description === 'string' ? flowOutline.description : undefined}
-              selectedIndex={activeStep?.index} onSelect={visitStep} />
-            : <p className="small">{flowOutline === undefined ? 'YAML を修正するとフローを表示できます。' : 'ステップはありません。'}</p>}
-        </div>}
       </div>
-      <div className="workflow-editor-body">
+      <div className="workflow-editor-body" onKeyDown={(event) => {
+        if (event.key !== 'Escape') return;
+        if (detail !== undefined) { event.stopPropagation(); closeDetails(); }
+        else if (expanded) { event.stopPropagation(); setExpanded(false); }
+      }}>
         {target === undefined ? <p>Workflow を選ぶか、新規作成してください。</p> : <>
           <header className="workflow-editor-heading">
             <div className="scope workflow-editor-toolbar">
               <h2 ref={targetHeading} tabIndex={-1}>{target.file}</h2>
               {saved !== undefined && <div className="scope">
+                {outline !== undefined && !editingYaml && <button type="button" aria-haspopup="dialog"
+                  onClick={(event) => openDetails('workflow', event.currentTarget)}>Workflow の設定</button>}
+                {showDiagram && <button type="button" onClick={() => setExpanded(!expanded)}>
+                  {expanded ? '元の表示' : 'フローを拡大'}
+                </button>}
+                {editingYaml && flowOutline !== undefined && flowOutline.steps.length > 0 && <select
+                  aria-label="YAML でステップへ移動" value="" disabled={outline === undefined || saving}
+                  onChange={(event) => {
+                    const index = Number(event.currentTarget.value);
+                    selectDiagramStep(index);
+                    jumpToStep(outline?.steps[index]?.sourceOffset);
+                  }}>
+                  <option value="" disabled>ステップへ移動</option>
+                  {flowOutline.steps.map((item) => <option key={item.index} value={item.index}>{item.title}</option>)}
+                </select>}
                 <button type="button" disabled={saving} onClick={toggleYamlEditing}>
                   {editingYaml ? '編集を取り消す' : 'YAML を編集'}
                 </button>
@@ -307,8 +358,20 @@ export function WorkflowEditorPage({ headingRef, visible }: {
           </header>
           {saved === undefined && fileError === '' && <p role="status">読み込んでいます…</p>}
           {saved !== undefined && (!editingYaml && outline !== undefined
-            ? <WorkflowView outline={outline} file={target.file} activeStep={activeStep} selection={stepSelection}
-              onVisit={visitStep} onConsultStep={consultStep} />
+            ? <div className="workflow-editor-stage">
+              {draftSteps.error !== undefined && <p role="alert">{draftSteps.error}</p>}
+              {showDiagram ? <WorkflowCardDiagram steps={outline.steps} byName={outline.byName} initial={outline.initial}
+                selectedIndex={activeStep?.index} offsets={cardOffsets}
+                onOpenStep={(index, trigger) => { selectDiagramStep(index); openDetails('step', trigger); }}
+                onFollowStep={(index) => { selectDiagramStep(index); setDetail(undefined); }}
+                onMove={({ index, offset }) => setCardOffsets((positions) => new Map(positions).set(index, offset))}
+                onReset={() => setCardOffsets(new Map())}>
+                {detailPanel}
+              </WorkflowCardDiagram> : <div className="workflow-editor-empty">
+                <p className="small">ステップはありません。</p>
+                {detailPanel}
+              </div>}
+            </div>
             : <>
               {!editingYaml && <p role="status">YAML を修正すると概要を表示できます。</p>}
               <WorkflowYamlEditor content={content} disabled={saving} readOnly={!editingYaml} jump={yamlJump} onChange={changeContent} />
