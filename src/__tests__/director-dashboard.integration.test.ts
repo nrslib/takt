@@ -329,6 +329,85 @@ it('creates workflow YAML in the selected scope and keeps revisions independent'
   expect((await fetch(global + '&file=../config.yaml', { headers })).status).toBe(400);
 });
 
+it.each(['YAML', 'fragment'] as const)('keeps each Workflow preview on the revision that exposed its child links when the %s changes', async (sourceKind) => {
+  const headers = { 'Content-Type': 'application/json', 'X-TAKT-Web-Token': token };
+  const workflows = join(directory, 'workflows');
+  await mkdir(workflows);
+  const root = `name: root
+steps:
+  - name: parent
+    kind: workflow_call
+    call: ./parent.yaml
+    rules:
+      - condition: ok
+        next: COMPLETE
+`;
+  const parentFile = join(workflows, 'parent.yaml');
+  const fragmentDirectory = join(directory, 'steps');
+  const fragmentFile = join(fragmentDirectory, 'delegate.yaml');
+  const call = (target: string) => ({ kind: 'workflow_call', call: `./${target}.yaml` });
+  const parent = (target: string) => stringify({
+    name: 'parent',
+    subworkflow: { callable: true, returns: ['ok'] },
+    steps: [{
+      name: 'child',
+      ...(sourceKind === 'fragment' ? { uses: 'delegate' } : call(target)),
+      rules: [{ condition: 'ok', return: 'ok' }],
+    }],
+  });
+  const leaf = (name: string) => `name: ${name}
+subworkflow:
+  callable: true
+  returns: [ok]
+steps:
+  - name: ${name}-step
+    rules:
+      - condition: done
+        return: ok
+`;
+  await writeFile(join(workflows, 'root.yaml'), root);
+  await writeFile(parentFile, parent('first'));
+  if (sourceKind === 'fragment') {
+    await mkdir(fragmentDirectory);
+    await writeFile(fragmentFile, stringify(call('first')));
+  }
+  await writeFile(join(workflows, 'first.yaml'), leaf('first'));
+  await writeFile(join(workflows, 'second.yaml'), leaf('second'));
+  const query = '?scope=global&file=root.yaml';
+  const source = z.object({ content: z.string(), revision: z.string() })
+    .parse(await (await fetch(`${origin}/api/workflow-editor${query}`, { headers })).json());
+  const preview = (calls: string[], ancestorRevisions: string[]) => fetch(`${origin}/api/workflow-editor/call${query}`, {
+    method: 'POST', headers, body: JSON.stringify({ content: source.content, calls, ancestorRevisions }),
+  });
+  const schema = z.object({ content: z.string(), revision: z.string(), steps: z.array(z.record(z.string(), z.unknown())) });
+  const read = async (calls: string[], ancestors: string[]) => {
+    const response = await preview(calls, ancestors);
+    expect(response.status).toBe(200);
+    return schema.parse(await response.json());
+  };
+  const initial = await read(['parent'], []);
+  expect(initial.content).toBe(parent('first'));
+  expect(initial.steps).toEqual([expect.objectContaining({ name: 'child', call: './first.yaml' })]);
+  expect((await read(['parent', 'child'], [initial.revision])).content).toBe(leaf('first'));
+
+  if (sourceKind === 'fragment') {
+    await writeFile(fragmentFile, stringify(call('second')));
+    expect(await readFile(parentFile, 'utf8')).toBe(initial.content);
+  } else {
+    await writeFile(parentFile, parent('second'));
+  }
+  const stale = await preview(['parent', 'child'], [initial.revision]);
+  expect(stale.status).toBe(409);
+  await expect(stale.json()).resolves.toMatchObject({ error: expect.stringContaining('読み直し') });
+
+  const refreshed = await read(['parent'], []);
+  expect(refreshed.content).toBe(parent('second'));
+  expect(refreshed.steps).toEqual([expect.objectContaining({ name: 'child', call: './second.yaml' })]);
+  const current = await read(['parent', 'child'], [refreshed.revision]);
+  expect(current.content).toBe(leaf('second'));
+  expect(current.steps).toEqual([expect.objectContaining({ name: 'second-step' })]);
+});
+
 it('validates Workflow chat proposals and keeps edits in the draft until saving', async () => {
   await writeFile(join(directory, 'config.yaml'), 'provider: mock\n');
   const headers = { 'Content-Type': 'application/json', 'X-TAKT-Web-Token': token };

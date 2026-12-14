@@ -3,7 +3,7 @@ import type {
 } from '../../src/features/web-ui/director-api.js';
 
 import type { SettingsField, SettingsYamlFile, SettingsYamlSnapshot } from '../../src/core/models/settings-yaml.js';
-import type { ResolvedWorkflowDraftStep, WorkflowCallPreview } from '../../src/features/web-ui/workflow-draft-step.js';
+import type { ResolvedWorkflowDraftStep, WorkflowCallPreview, WorkflowCallPreviewRequest } from '../../src/features/web-ui/workflow-draft-step.js';
 
 export type { SettingsYamlFile, SettingsYamlSnapshot };
 
@@ -14,7 +14,7 @@ export function listEditableWorkflows(scope: WorkflowEditorScope, signal: AbortS
 export function openEditableWorkflow(scope: WorkflowEditorScope, file: string, draft: boolean, signal: AbortSignal): Promise<EditableWorkflow>;
 export function saveEditableWorkflow(scope: WorkflowEditorScope, file: string, edit: ProjectYamlSnapshot): Promise<EditableWorkflow & { readonly warning?: string }>;
 export function getWorkflowDraftSteps(scope: WorkflowEditorScope, file: string, content: string, signal: AbortSignal): Promise<{ steps: readonly ResolvedWorkflowDraftStep[] }>;
-export function getWorkflowCallPreview(scope: WorkflowEditorScope, file: string, content: string, calls: readonly string[], signal: AbortSignal): Promise<WorkflowCallPreview>;
+export function getWorkflowCallPreview(scope: WorkflowEditorScope, file: string, request: WorkflowCallPreviewRequest, signal: AbortSignal): Promise<WorkflowCallPreview>;
 export interface WorkflowChatMessage { readonly role: 'user' | 'assistant'; readonly text: string }
 export function requestWorkflowEdit(scope: WorkflowEditorScope, file: string, request: {
   content: string; message: string; history: readonly WorkflowChatMessage[]; step?: string;

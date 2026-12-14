@@ -795,6 +795,25 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await page.getByRole('button', { name: 'Workflow', exact: true }).click();
       await page.getByRole('alert').getByText('プロジェクト一覧を取得できません。', { exact: true }).waitFor();
       await page.getByLabel('場所', { exact: true }).selectOption({ label: '同梱' });
+      const stepsResponse = (file: string) => page.waitForResponse((response) => {
+        const url = new URL(response.url());
+        return url.pathname === '/api/workflow-editor/steps' && url.searchParams.get('file') === file;
+      });
+      const simple = stepsResponse('simple.yaml');
+      await page.getByRole('button', { name: 'simple.yaml', exact: true }).click();
+      expect((await simple).status()).toBe(200);
+
+      const dynamic = stepsResponse('development-review.yaml');
+      await page.getByRole('button', { name: 'development-review.yaml', exact: true }).click();
+      expect((await dynamic).status()).toBe(200);
+      await page.getByRole('button', { name: 'review のステップを開く', exact: true }).getByText('動的並列', { exact: true }).waitFor();
+
+      await page.getByRole('button', { name: 'review.yaml', exact: true }).click();
+      await page.getByRole('button', { name: 'サブ Workflow development-review を開く', exact: true }).click();
+      const dynamicPreview = page.getByRole('dialog', { name: 'サブ Workflow', exact: true });
+      await dynamicPreview.getByRole('button', { name: 'review のステップを開く', exact: true }).getByText('動的並列', { exact: true }).waitFor();
+      await dynamicPreview.getByRole('button', { name: '‹ review.yaml に戻る', exact: true }).click();
+
       await page.getByRole('button', { name: 'backend.yaml', exact: true }).click();
       const child = page.getByRole('button', { name: 'サブ Workflow development-core を開く', exact: true });
       const preview = page.getByRole('dialog', { name: 'サブ Workflow', exact: true });
@@ -823,6 +842,34 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       const openPeerReview = callDetails.getByRole('button', { name: 'peer-review を開く', exact: true });
       await openPeerReview.click();
       await preview.getByRole('heading', { name: 'peer-review', exact: true }).waitFor();
+      const childFlow = preview.getByRole('region', { name: 'Workflow のフロー', exact: true });
+      const adjudication = childFlow.getByRole('button', { name: 'review-adjudication のステップを開く', exact: true });
+      const childDetails = preview.getByRole('dialog', { name: 'ステップの詳細', exact: true });
+      const childTransitions = childDetails.getByRole('region', { name: '遷移', exact: true });
+      await adjudication.press('Enter');
+      const returned = childTransitions.getByRole('button', { name: '親へ返す · need_replan', exact: true });
+      await returned.click();
+      await childDetails.waitFor({ state: 'hidden' });
+      await childFlow.locator(':focus').getByText('need_replan', { exact: true }).waitFor();
+      await adjudication.press('Enter');
+      const finalGate = childFlow.getByRole('button', { name: 'final-gate のステップを開く', exact: true });
+      await childTransitions.getByRole('button', { name: 'final-gate', exact: true }).press('Enter');
+      await finalGate.and(page.locator(':focus')).waitFor();
+      await childDetails.waitFor({ state: 'hidden' });
+      expect(await preview.getByRole('region', { name: '遷移', exact: true }).count()).toBe(0);
+      await finalGate.press('Enter');
+      await childDetails.getByRole('heading', { name: 'final-gate', exact: true }).waitFor();
+      const yamlButton = preview.getByRole('button', { name: 'YAML を表示', exact: true });
+      await yamlButton.press('Escape');
+      await childDetails.waitFor({ state: 'hidden' });
+      await finalGate.and(page.locator(':focus')).waitFor();
+      await finalGate.press('Enter');
+      await yamlButton.press('Enter');
+      const returnToFlow = preview.getByRole('button', { name: 'フローを表示', exact: true });
+      await returnToFlow.press('Enter');
+      await finalGate.waitFor();
+      await preview.getByRole('button', { name: 'YAML を表示', exact: true }).and(page.locator(':focus')).waitFor();
+      await childDetails.waitFor({ state: 'hidden' });
       await preview.getByRole('button', { name: '‹ development-core.yaml に戻る', exact: true }).click();
       await openPeerReview.and(page.locator(':focus')).waitFor();
       await page.getByRole('button', { name: 'YAML を表示', exact: true }).click();
@@ -1133,7 +1180,8 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       const confirmation = page.getByRole('dialog', { name: '未保存の変更があります', exact: true });
       await confirmation.waitFor();
       const discard = confirmation.getByRole('button', { name: '破棄して切り替える', exact: true });
-      expect(await discard.isEnabled()).toBe(true);
+      expect(await discard.isDisabled()).toBe(true);
+      await confirmation.getByRole('status').getByText('保存先を確認しています…', { exact: true }).waitFor();
       renameSync(projectDirectory, unavailableDirectory);
       refresh.release();
       await confirmation.getByRole('alert').getByText('選んだ保存先は現在利用できません。', { exact: true }).waitFor();
@@ -1250,8 +1298,12 @@ steps:
       await facts.getByText('review', { exact: true }).waitFor();
       await facts.getByText('無制限', { exact: true }).waitFor();
       await settings.getByRole('button', { name: '閉じる', exact: true }).click();
-      const finishes = page.getByRole('region', { name: '選択中のステップの遷移', exact: true }).getByText('› 完了', { exact: true });
+      const reviewStep = page.getByRole('button', { name: 'review のステップを開く', exact: true });
+      await reviewStep.click();
+      const reviewDetails = page.getByRole('dialog', { name: 'ステップの詳細', exact: true });
+      const finishes = reviewDetails.getByRole('region', { name: '遷移', exact: true }).getByRole('button', { name: '完了', exact: true });
       await vi.waitFor(async () => expect(await finishes.count()).toBe(2));
+      await reviewDetails.getByRole('button', { name: '閉じる', exact: true }).click();
       const consultStep = async () => {
         await page.getByRole('button', { name: 'review のステップを開く', exact: true }).click();
         await page.getByRole('button', { name: 'review についてAIに相談', exact: true }).click();
@@ -1408,6 +1460,7 @@ steps:
       mkdirSync(join(directory, 'workflows'));
       mkdirSync(join(directory, 'steps'));
       writeFileSync(join(directory, 'steps', 'implement-step.yaml'), 'name: implement\nparallel:\n  - name: work\n    instruction: Implement the change.\n');
+      const blockedCondition = 'The review cannot proceed until the required evidence is available and all outstanding review questions have been answered.\nThen confirm the change with the requester.';
       writeFileSync(join(directory, 'workflows', 'flow.yaml'), `name: flow
 initial_step: plan
 steps:
@@ -1431,7 +1484,8 @@ steps:
         next: COMPLETE
       - condition: needs fix
         next: implement
-      - condition: blocked
+      - condition: |-
+          ${blockedCondition.replaceAll('\n', '\n          ')}
         next: ABORT
   - name: independent
     rules:
@@ -1470,7 +1524,7 @@ steps:
       await page.getByRole('button', { name: 'flow.yaml', exact: true }).click();
       const flow = page.getByRole('region', { name: 'Workflow のフロー', exact: true });
       const detail = page.getByRole('dialog', { name: 'ステップの詳細', exact: true });
-      const transitions = page.getByRole('region', { name: '選択中のステップの遷移', exact: true });
+      const transitions = detail.getByRole('region', { name: '遷移', exact: true });
       const card = (name: string) => flow.getByRole('button', { name: `${name} のステップを開く`, exact: true });
       const plan = card('plan');
       const implement = card('implement');
@@ -1478,7 +1532,8 @@ steps:
       const closeDetails = detail.getByRole('button', { name: '閉じる', exact: true });
       await card('wait_local').click();
       await detail.getByRole('heading', { name: 'wait_local', exact: true }).waitFor();
-      await transitions.getByRole('button', { name: 'タイムアウト › review', exact: true }).waitFor();
+      await transitions.getByRole('listitem').filter({ hasText: 'タイムアウト' })
+        .getByRole('button', { name: 'review', exact: true }).waitFor();
       await closeDetails.and(page.locator(':focus')).waitFor();
       await page.keyboard.press('Escape');
       await card('wait_local').and(page.locator(':focus')).waitFor();
@@ -1501,17 +1556,36 @@ steps:
       expect(await review.count()).toBe(1);
       await plan.press('Enter');
       await detail.getByRole('heading', { name: 'plan', exact: true }).waitFor();
-      await transitions.getByRole('button', { name: 'skip implementation › review', exact: true }).click();
+      await transitions.getByRole('listitem').filter({ hasText: 'skip implementation' })
+        .getByRole('button', { name: 'review', exact: true }).click();
       await detail.waitFor({ state: 'hidden' });
       await review.and(page.locator(':focus')).waitFor();
       expect(await flow.locator('.workflow-card-edge[data-active][data-returning]').count()).toBe(1);
-      await transitions.getByRole('button', { name: 'needs fix › implement に戻る', exact: true }).press('Enter');
+      expect(await page.getByRole('region', { name: '遷移', exact: true }).count()).toBe(0);
+      await review.press('Enter');
+      const blocked = transitions.getByRole('listitem').filter({ has: page.getByRole('button', { name: '中止', exact: true }) });
+      const fullCondition = blocked.getByText(blockedCondition, { exact: true });
+      expect(await fullCondition.isVisible()).toBe(false);
+      await blocked.getByText('条件を表示', { exact: true }).press('Enter');
+      await fullCondition.waitFor();
+      expect(await fullCondition.textContent()).toBe(blockedCondition);
+      await transitions.getByText('needs fix', { exact: true }).waitFor();
+      await transitions.getByRole('button', { name: 'implement に戻る', exact: true }).press('Enter');
       await implement.and(page.locator(':focus')).waitFor();
+      expect(await implement.getAttribute('aria-current')).toBe('step');
+      expect(await flow.locator('.workflow-card-edge[data-active][data-returning]').count()).toBe(1);
 
       await page.getByRole('button', { name: 'フローを拡大', exact: true }).click();
       expect((await flow.boundingBox())!.width).toBeGreaterThan(initialFlow.width);
       await plan.click();
-      await closeDetails.click();
+      const restoreFlow = page.getByRole('button', { name: '元の表示', exact: true });
+      await restoreFlow.press('Escape');
+      await detail.waitFor({ state: 'hidden' });
+      await plan.and(page.locator(':focus')).waitFor();
+      await restoreFlow.waitFor();
+      await plan.press('Escape');
+      await restoreFlow.waitFor({ state: 'hidden' });
+      await page.getByRole('button', { name: 'フローを拡大', exact: true }).click();
       await page.getByRole('button', { name: '全体を表示', exact: true }).click();
       const originCard = (await plan.boundingBox())!;
       const originalReview = (await review.boundingBox())!;
@@ -1612,7 +1686,9 @@ steps:
         expect.soft(avoidsCards).toBe(true);
         await reset.click();
       }
-      await transitions.getByRole('button', { name: 'skip implementation › review', exact: true }).click();
+      await plan.click();
+      await transitions.getByRole('listitem').filter({ hasText: 'skip implementation' })
+        .getByRole('button', { name: 'review', exact: true }).click();
       await page.getByRole('button', { name: '元の表示', exact: true }).click();
 
       await page.getByRole('button', { name: 'YAML を編集', exact: true }).click();
@@ -1648,15 +1724,18 @@ steps:
       await deepEnd.click();
       expect(await flow.locator('.workflow-card-edge[data-active][data-returning]').count()).toBe(1);
       await flow.getByText('条件 2 件', { exact: true }).waitFor();
-      await transitions.getByRole('button', { name: 'alternate cycle › step-0 に戻る', exact: true }).waitFor();
-      await transitions.getByRole('button', { name: 'continue › step-0 に戻る', exact: true }).click();
+      const continuing = transitions.getByRole('listitem').filter({ hasText: 'continue' });
+      const backToStart = continuing.getByRole('button', { name: 'step-0 に戻る', exact: true });
+      await transitions.getByRole('listitem').filter({ hasText: 'alternate cycle' })
+        .getByRole('button', { name: 'step-0 に戻る', exact: true }).waitFor();
+      await backToStart.click();
       await card('step-0').and(page.locator(':focus')).waitFor();
       await page.getByRole('button', { name: '元の表示', exact: true }).click();
 
       await page.setViewportSize({ width: 650, height: 650 });
       await page.getByRole('button', { name: '全体を表示', exact: true }).click();
       await deepEnd.click();
-      await transitions.getByRole('button', { name: 'continue › step-0 に戻る', exact: true }).click();
+      await backToStart.click();
       const start = card('step-0');
       await start.and(page.locator(':focus')).waitFor();
       const visibleStart = (await start.boundingBox())!;

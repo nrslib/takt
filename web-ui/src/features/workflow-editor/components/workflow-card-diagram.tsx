@@ -1,6 +1,6 @@
 import { useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react';
-import { layoutWorkflowCards, positionWorkflowCards, type WorkflowCardMove, type WorkflowCardOffset } from '../workflow-card-layout.js';
-import type { WorkflowStepOutline } from '../workflow-outline.js';
+import { positionWorkflowCards, type WorkflowCardArrangement, type WorkflowCardMove, type WorkflowCardOffset } from '../workflow-card-layout.js';
+import { DiagramCard } from './workflow-diagram-card.js';
 
 type Layout = ReturnType<typeof positionWorkflowCards>;
 type Card = Layout['cards'][number];
@@ -12,20 +12,22 @@ type Gesture = { pointer: number; start: Point; scroll: Point } & (
 const DRAG_THRESHOLD = 5;
 const WHEEL_ZOOM_SPEED = 0.002;
 
-export function WorkflowCardDiagram({ steps, byName, initial, selectedIndex, offsets, onOpenStep, onOpenCall, onFollowStep, onMove, onReset, children }: {
-  steps: readonly WorkflowStepOutline[];
-  byName: ReadonlyMap<string, WorkflowStepOutline>;
-  initial: WorkflowStepOutline | undefined;
-  selectedIndex: number | undefined;
+export interface WorkflowRouteSelection {
+  fromId: string;
+  toId: string;
+}
+
+export function WorkflowCardDiagram({ arrangement, selectedId, route, offsets, onOpenStep, onOpenCall, onMove, onReset, children }: {
+  arrangement: WorkflowCardArrangement;
+  selectedId: string | undefined;
+  route: WorkflowRouteSelection | undefined;
   offsets: ReadonlyMap<string, WorkflowCardOffset>;
   onOpenStep: (index: number, trigger: HTMLButtonElement) => void;
   onOpenCall: (name: string, trigger: HTMLButtonElement) => void;
-  onFollowStep: (index: number) => void;
   onMove: (move: WorkflowCardMove) => void;
   onReset: () => void;
   children: ReactNode;
 }) {
-  const arrangement = useMemo(() => layoutWorkflowCards(steps, byName, initial), [steps, byName, initial]);
   const viewport = useRef<HTMLDivElement>(null);
   const fitButton = useRef<HTMLButtonElement>(null);
   const pendingZoom = useRef<Zoom>(undefined);
@@ -38,10 +40,24 @@ export function WorkflowCardDiagram({ steps, byName, initial, selectedIndex, off
   const { scale } = zoom;
   const [moving, setMoving] = useState<WorkflowCardMove>();
   const layout = useMemo(() => positionWorkflowCards(arrangement, offsets, moving), [arrangement, offsets, moving]);
-  const selected = selectedIndex === undefined ? undefined : layout.nodes.get(selectedIndex);
+  const selected = layout.cards.find((card) => card.id === selectedId);
   const links = layout.edges.filter((edge) => edge.from === selected);
-  const transitions = selected === undefined ? [] : layout.outgoing.get(selected) ?? [];
-  const destinations = new Set(transitions.map((edge) => edge.to));
+  const destinations = new Set(links.map((edge) => edge.to));
+  const isActiveEdge = (edge: Layout['edges'][number]) =>
+    edge.from === selected || (route?.fromId === edge.from.id && route.toId === edge.to.id);
+  const focusedRoute = useRef<WorkflowRouteSelection>(undefined);
+
+  useLayoutEffect(() => {
+    if (route === undefined || focusedRoute.current === route || selected?.id !== route.toId) return;
+    const panel = viewport.current;
+    const target = panel?.querySelector<HTMLElement>(`[data-card-id="${CSS.escape(route.toId)}"]`);
+    if (panel === null || !target) return;
+    focusedRoute.current = route;
+    alignedLayout.current = arrangement;
+    revealCard(panel, selected, scale, layout.outgoing);
+    target.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+    target.focus({ preventScroll: true });
+  }, [arrangement, layout, route, scale, selected]);
 
   useLayoutEffect(() => {
     if (selected === undefined || alignedLayout.current === arrangement) return;
@@ -89,16 +105,6 @@ export function WorkflowCardDiagram({ steps, byName, initial, selectedIndex, off
     return () => panel.removeEventListener('wheel', handleWheel);
   }, []);
 
-  function follow(node: Card) {
-    const panel = viewport.current;
-    if (panel === null || node.step === undefined) return;
-    onFollowStep(node.step.index);
-    revealCard(panel, node, scale, layout.outgoing);
-    const button = panel.querySelector<HTMLButtonElement>(`[data-card-step="${node.step.index}"]`);
-    button?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
-    button?.focus({ preventScroll: true });
-  }
-
   function fitScale(panel: HTMLElement) {
     return Math.min(1, Math.max(1, panel.clientWidth) / layout.width, Math.max(1, panel.clientHeight) / layout.height);
   }
@@ -138,7 +144,7 @@ export function WorkflowCardDiagram({ steps, byName, initial, selectedIndex, off
   }
 
   function startGesture(event: PointerEvent<HTMLDivElement>) {
-    if (!event.isPrimary || event.button !== 0 || !(event.target instanceof Element)) return;
+    if (gesture.current !== undefined || !event.isPrimary || event.button !== 0 || !(event.target instanceof Element)) return;
     suppressClick.current = false;
     if (event.target.closest('[data-workflow-call]') !== null) return;
     const panel = event.currentTarget;
@@ -189,6 +195,14 @@ export function WorkflowCardDiagram({ steps, byName, initial, selectedIndex, off
     else if (active.move !== undefined) {
       if (event.type === 'pointerup') onMove(active.move);
       setMoving(undefined);
+    } else if (event.type === 'pointerup' && event.pointerType === 'touch' && event.target instanceof Element) {
+      const button = event.target.closest<HTMLButtonElement>('button[data-card-step]');
+      const step = button?.dataset.cardStep;
+      // A touch drag can suppress the next browser click even when both pointer events reach the card.
+      if (button && step !== undefined && button.dataset.cardId === active.id) {
+        suppressClick.current = true;
+        onOpenStep(Number(step), button);
+      }
     }
   }
 
@@ -222,8 +236,8 @@ export function WorkflowCardDiagram({ steps, byName, initial, selectedIndex, off
         <div className="workflow-card-extent" style={{ width: layout.width * scale, height: layout.height * scale }}>
           <div className="workflow-card-map" style={{ width: layout.width, height: layout.height, transform: `scale(${scale})` }}>
             <svg className="workflow-card-edges" width={layout.width} height={layout.height} aria-hidden="true">
-              {layout.edges.map((edge, index) => edge.from === selected ? null : <Path key={index} edge={edge} />)}
-              {links.map((edge, index) => <Path key={index} edge={edge} active />)}
+              {layout.edges.map((edge, index) => isActiveEdge(edge) ? null : <Path key={index} edge={edge} />)}
+              {layout.edges.map((edge, index) => isActiveEdge(edge) ? <Path key={index} edge={edge} active /> : null)}
             </svg>
             {layout.cards.map((node) => <DiagramCard key={node.id} card={node} selected={node === selected}
               moving={node.id === moving?.id}
@@ -237,17 +251,6 @@ export function WorkflowCardDiagram({ steps, byName, initial, selectedIndex, off
       </div>
       {children}
     </div>
-    {selected !== undefined && <section className="workflow-card-transitions" aria-label="選択中のステップの遷移">
-      <h3>{selected.title} の遷移</h3>
-      {transitions.length === 0 ? <p className="small">遷移はありません。</p> : <ul>
-        {transitions.map(({ to, condition, returning }, index) => {
-          const content = <><span>{condition}</span><strong>› {cardTitle(to)}{returning && ' に戻る'}</strong></>;
-          return <li key={index} data-kind={to.kind}>{to.step === undefined
-            ? <span className="workflow-card-terminal-route">{content}</span>
-            : <button type="button" onClick={() => follow(to)}>{content}</button>}</li>;
-        })}
-      </ul>}
-    </section>}
   </div>;
 }
 
@@ -283,49 +286,4 @@ function Path({ edge, active }: { edge: Layout['edges'][number]; active?: true }
     <path d={edge.path} />
     <path className="workflow-card-arrow" d={edge.arrow} />
   </g>;
-}
-
-const OUTPUT_LABELS: Partial<Record<Card['kind'], string>> = { return: '親へ返す', unknown: '遷移先不明' };
-
-function cardTitle(card: Card): string {
-  const label = OUTPUT_LABELS[card.kind];
-  return label === undefined ? card.title : `${label} · ${card.title}`;
-}
-
-function DiagramCard({ card, selected, moving, destination, onOpen, onOpenCall }: {
-  card: Card;
-  selected: boolean;
-  moving: boolean;
-  destination: boolean;
-  onOpen: (index: number, trigger: HTMLButtonElement) => void;
-  onOpenCall: (name: string, trigger: HTMLButtonElement) => void;
-}) {
-  const style = { left: card.x, top: card.y, width: card.width, height: card.height };
-  const step = card.step;
-  if (step === undefined) {
-    const label = OUTPUT_LABELS[card.kind];
-    return <div className="workflow-diagram-card" data-kind={card.kind} data-destination={destination || undefined}
-      data-card-id={card.id} data-moving={moving || undefined} style={style}>
-      <strong>{label ?? card.title}</strong>
-      {label !== undefined && <small title={card.title}>{card.title}</small>}
-    </div>;
-  }
-  const metadata = [step.parallel ? step.dynamicParallel ? '動的並列' : '並列' : undefined, card.disconnected ? '開始から未接続' : undefined]
-    .filter((part) => part !== undefined).join(' · ');
-  const child = step.call === undefined || step.name === undefined ? undefined : { title: step.call, from: step.name };
-  const button = <button className="workflow-diagram-card" type="button" data-kind="step" data-destination={destination || undefined}
-    data-card-step={step.index} data-card-id={card.id} data-moving={moving || undefined} style={child === undefined ? style : undefined}
-    aria-label={`${step.title} のステップを開く`} aria-haspopup="dialog" aria-current={selected ? 'step' : undefined}
-    onClick={(event) => onOpen(step.index, event.currentTarget)}>
-    <strong title={step.title}>{step.title}</strong>
-    {metadata !== '' && <small title={metadata}>{metadata}</small>}
-    {child === undefined && step.description !== undefined && <small title={step.description}>{step.description}</small>}
-  </button>;
-  if (child === undefined) return button;
-  return <div className="workflow-card-call" data-moving={moving || undefined} style={style}>
-    {button}
-    <button type="button" className="workflow-card-call-link" data-workflow-call="" aria-haspopup="dialog"
-      aria-label={`サブ Workflow ${child.title} を開く`} title={child.title}
-      onClick={(event) => onOpenCall(child.from, event.currentTarget)}>{child.title} <span aria-hidden="true">›</span></button>
-  </div>;
 }

@@ -3,19 +3,18 @@ import { parseDocument } from 'yaml';
 import { getWorkflowCallPreview, type WorkflowEditorScope } from '../../../../public/api.js';
 import type { WorkflowCallPreview } from '../../../../../src/features/web-ui/workflow-draft-step.js';
 import { ModalDialog } from '../../../shared/modal-dialog.js';
-import type { WorkflowCardOffset } from '../workflow-card-layout.js';
 import { describeWorkflow } from '../workflow-outline.js';
-import { WorkflowCardDiagram } from './workflow-card-diagram.js';
-import { WorkflowDetails } from './workflow-details.js';
+import { WorkflowFlow, type WorkflowFlowHandle } from './workflow-flow.js';
 import { WorkflowYamlEditor } from './workflow-yaml-editor.js';
 
 type Call = { name: string; trigger: HTMLButtonElement };
 type Frame = Call & { preview: WorkflowCallPreview };
 
-export function WorkflowCallDialog({ scope, file, content, firstCall, onClose }: {
+export function WorkflowCallDialog({ scope, file, content, builtinRevision, firstCall, onClose }: {
   scope: WorkflowEditorScope;
   file: string;
   content: string;
+  builtinRevision?: string;
   firstCall: Call;
   onClose: () => void;
 }) {
@@ -35,7 +34,8 @@ export function WorkflowCallDialog({ scope, file, content, firstCall, onClose }:
     if (pending === undefined) return;
     const controller = new AbortController();
     const calls = [...frames.map(({ name }) => name), pending.name];
-    void getWorkflowCallPreview(scope, file, content, calls, controller.signal).then((preview) => {
+    const ancestorRevisions = frames.map(({ preview }) => preview.revision);
+    void getWorkflowCallPreview(scope, file, { content, builtinRevision, calls, ancestorRevisions }, controller.signal).then((preview) => {
       if (controller.signal.aborted) return;
       setFrames([...frames, { ...pending, preview }]);
       setPending(undefined);
@@ -45,7 +45,7 @@ export function WorkflowCallDialog({ scope, file, content, firstCall, onClose }:
       setPending(undefined);
     });
     return () => controller.abort();
-  }, [scope, file, content, frames, pending]);
+  }, [scope, file, content, builtinRevision, frames, pending]);
 
   function openCall(name: string, trigger: HTMLButtonElement) {
     if (pending !== undefined) return;
@@ -67,28 +67,31 @@ export function WorkflowCallDialog({ scope, file, content, firstCall, onClose }:
     </div>}
     {pending !== undefined && <p role="status">サブ Workflow を読み込んでいます…</p>}
     {error !== '' && <p role="alert">{error}</p>}
-    {frames.map((entry, index) => <div className="workflow-call-frame" key={index} hidden={entry !== frame}>
-      <WorkflowCallFrame preview={entry.preview} backLabel={frames[index - 1]?.preview.name ?? file}
-        backRef={entry === frame ? activeBack : undefined} onBack={goBack} onOpenCall={openCall} />
-    </div>)}
+    {frames.map((entry, index) => <WorkflowCallFrame key={index} visible={entry === frame}
+      preview={entry.preview} backLabel={frames[index - 1]?.preview.name ?? file}
+      backRef={entry === frame ? activeBack : undefined} onBack={goBack} onOpenCall={openCall} />)}
   </ModalDialog>;
 }
 
-function WorkflowCallFrame({ preview, backLabel, backRef, onBack, onOpenCall }: {
+function WorkflowCallFrame({ visible, preview, backLabel, backRef, onBack, onOpenCall }: {
+  visible: boolean;
   preview: WorkflowCallPreview;
   backLabel: string;
   backRef: Ref<HTMLButtonElement> | undefined;
   onBack: () => void;
   onOpenCall: (name: string, trigger: HTMLButtonElement) => void;
 }) {
+  const flow = useRef<WorkflowFlowHandle>(null);
   const outline = useMemo(() => describeWorkflow(parseDocument(preview.content), preview.steps), [preview]);
   const [showYaml, setShowYaml] = useState(false);
   const [selection, setSelection] = useState<number>();
-  const [detail, setDetail] = useState<HTMLButtonElement>();
-  const [offsets, setOffsets] = useState<ReadonlyMap<string, WorkflowCardOffset>>(new Map());
   const step = selection === undefined ? outline?.initial : outline?.steps[selection];
 
-  return <>
+  return <div className="workflow-call-frame" hidden={!visible} onKeyDown={(event) => {
+    if (event.key !== 'Escape' || flow.current?.closeDetails() !== true) return;
+    event.preventDefault();
+    event.stopPropagation();
+  }}>
     <header className="workflow-call-heading">
       <button type="button" ref={backRef} onClick={onBack}>‹ {backLabel} に戻る</button>
       <h3>{preview.name}</h3>
@@ -96,14 +99,9 @@ function WorkflowCallFrame({ preview, backLabel, backRef, onBack, onOpenCall }: 
         {showYaml ? 'フローを表示' : 'YAML を表示'}
       </button>}
     </header>
-    {showYaml || outline === undefined
-      ? <WorkflowYamlEditor content={preview.content} readOnly disabled={false} jump={undefined} />
-      : <WorkflowCardDiagram steps={outline.steps} byName={outline.byName} initial={outline.initial} selectedIndex={step?.index}
-        offsets={offsets} onOpenStep={(index, trigger) => { setSelection(index); setDetail(trigger); }} onOpenCall={onOpenCall}
-        onFollowStep={(index) => { setSelection(index); setDetail(undefined); }}
-        onMove={({ id, offset }) => setOffsets((current) => new Map(current).set(id, offset))} onReset={() => setOffsets(new Map())}>
-        {detail !== undefined && step !== undefined && <WorkflowDetails outline={outline} file={preview.file} step={step} onOpenCall={onOpenCall}
-          onClose={() => { setDetail(undefined); detail.focus({ preventScroll: true }); }} />}
-      </WorkflowCardDiagram>}
-  </>;
+    {outline !== undefined && <WorkflowFlow ref={flow} outline={outline} visible={!showYaml}
+      selectedIndex={step?.index} onSelectStep={setSelection} onOpenCall={onOpenCall} />}
+    {(showYaml || outline === undefined) &&
+      <WorkflowYamlEditor content={preview.content} readOnly disabled={false} jump={undefined} />}
+  </div>;
 }

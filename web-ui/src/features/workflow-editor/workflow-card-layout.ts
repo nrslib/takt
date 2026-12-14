@@ -71,6 +71,12 @@ interface Line extends Connection {
 
 type OrthogonalPath = readonly [DiagramPoint, ...DiagramPoint[]];
 
+export function workflowCardOutputLabel(kind: NodeKind): string | undefined {
+  if (kind === 'return') return '親へ返す';
+  if (kind === 'unknown') return '遷移先不明';
+  return undefined;
+}
+
 function card(id: string, title: string, kind: NodeKind): Card {
   return { id, title, kind, ...CARD_SIZES[kind], x: 0, y: 0 };
 }
@@ -335,7 +341,10 @@ export function layoutWorkflowCards(steps: readonly WorkflowStepOutline[], byNam
   return { cards, nodes, outgoing, orderedPorts };
 }
 
-export function positionWorkflowCards(layout: ReturnType<typeof layoutWorkflowCards>,
+export type WorkflowCardArrangement = ReturnType<typeof layoutWorkflowCards>;
+export type WorkflowDiagramCard = WorkflowCardArrangement['cards'][number];
+
+export function positionWorkflowCards(layout: WorkflowCardArrangement,
   offsets: ReadonlyMap<string, WorkflowCardOffset>, moving?: WorkflowCardMove) {
   const moved = new Map<Card, Card>();
   for (const base of layout.cards) {

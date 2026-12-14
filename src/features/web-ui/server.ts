@@ -13,7 +13,7 @@ import { getProjectWorkflowsDir } from '../../infra/config/paths.js';
 import { proposeWorkflowEdit, WORKFLOW_CHAT_REQUEST_BYTES } from './workflow-edit-chat.js';
 import { WorkflowEditorError, WORKFLOW_EDITOR_REQUEST_BYTES, listEditableWorkflows, openEditableWorkflow,
   resolveWorkflowDraftSteps, saveEditableWorkflow, workflowEditorDirectory } from './workflow-editor.js';
-import { builtinWorkflowDirectory, resolveWorkflowCallPreview } from './workflow-preview.js';
+import { builtinWorkflowDirectory, resolveWorkflowCallPreview, WORKFLOW_PREVIEW_REQUEST_BYTES } from './workflow-preview.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitive-text.js';
 import {
   readProjectRegistry,
@@ -857,7 +857,7 @@ export async function createWebUiServer(options: {
             sendJson(response, 200, await resolveWorkflowDraftSteps(location, file, input, editorScope));
           } else if (workflowCall) {
             if (file === null) throw new HttpError(400, '呼び出し元の Workflow を選択してください。');
-            const body = await readJsonBody(request, WORKFLOW_EDITOR_REQUEST_BYTES);
+            const body = await readJsonBody(request, WORKFLOW_PREVIEW_REQUEST_BYTES);
             sendJson(response, 200, await resolveWorkflowCallPreview(location, file, body, editorScope, scope === 'builtin'));
           } else if (method === 'GET') {
             sendJson(response, 200, file === null ? { files: await listEditableWorkflows(location) }

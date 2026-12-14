@@ -89,6 +89,8 @@ function describeWorkflowStep(document: Document, item: unknown, index: number, 
   const effectiveRoutes = resolved?.rules?.map(({ condition, next, returned }) => workflowRoute(condition, next, returned)) ?? routes;
   const wait = read('wait');
   const parallel = read('parallel');
+  const parallelKind = resolved !== undefined
+    ? resolved.parallel : isMap(parallel) ? 'dynamic' : isSeq(parallel) ? 'static' : undefined;
   const onTimeout = resolved === undefined && isMap(wait) ? workflowYamlValue(document, wait.get('on_timeout', true)) : resolved?.onTimeout;
   const timeoutRoute = workflowRoute('タイムアウト', onTimeout, undefined);
   return {
@@ -98,8 +100,8 @@ function describeWorkflowStep(document: Document, item: unknown, index: number, 
     title,
     description: stringValue(read('description')),
     call: resolved?.call ?? stringValue(read('call')),
-    parallel: resolved?.parallel ?? parallel !== undefined,
-    dynamicParallel: isMap(parallel),
+    parallel: parallelKind !== undefined,
+    dynamicParallel: parallelKind === 'dynamic',
     routes: [...effectiveRoutes, timeoutRoute].filter((route) => route !== undefined),
     fields: fields ?? [{ label: 'ステップの設定', value: item }],
   };

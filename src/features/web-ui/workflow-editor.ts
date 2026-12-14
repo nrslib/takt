@@ -201,7 +201,7 @@ export async function resolveWorkflowDraftSteps(directory: string, file: string,
     const param = isWorkflowParamReference(call) && params !== undefined && Object.hasOwn(params, call.$param)
       ? params[call.$param] : undefined;
     const target = typeof call === 'string' ? call : param?.type === 'workflow_ref' ? param.default : undefined;
-    return { name, call: typeof target === 'string' ? target : undefined, parallel: parallel !== undefined,
+    return { name, call: typeof target === 'string' ? target : undefined, parallel: parallel === undefined ? undefined : Array.isArray(parallel) ? 'static' : 'dynamic',
       onTimeout: wait?.on_timeout,
       rules: rules?.map(({ condition, next, return: returned }) => ({ condition, next, returned })),
     };
@@ -233,9 +233,10 @@ function parseWorkflowContent(target: string, content: string, scope: WorkflowEd
     return withGlobalConfigDirOverride(scope.globalConfigDirectory, () => {
       invalidateGlobalConfigCache();
       try {
-        const lang = resolveConfigValueWithSource(scope.projectDirectory ?? scope.globalConfigDirectory, 'language').value;
+        const projectDir = scope.projectDirectory ?? scope.globalConfigDirectory;
+        const lang = resolveConfigValueWithSource(projectDir, 'language').value;
         return parseWorkflowRaw(document.toJS(), { workflowPath: target, context: {
-          projectDir: scope.projectDirectory, workflowDir: dirname(target), lang, repertoireDir: getRepertoireDir(),
+          projectDir, workflowDir: dirname(target), lang, repertoireDir: getRepertoireDir(),
         } });
       } finally { invalidateGlobalConfigCache(); }
     });

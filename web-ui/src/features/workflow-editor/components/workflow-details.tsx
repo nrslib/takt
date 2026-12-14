@@ -1,14 +1,14 @@
-import { useLayoutEffect, useRef } from 'react';
+import { useLayoutEffect, useRef, type ReactNode } from 'react';
 import { isMap, isScalar, isSeq } from 'yaml';
 import type { WorkflowOutline, WorkflowStepOutline } from '../workflow-outline.js';
+import type { WorkflowDiagramCard } from '../workflow-card-layout.js';
+import { WorkflowStepTransitions, type WorkflowStepTransition } from './workflow-step-transitions.js';
 
-export function WorkflowDetails({ outline, file, step, onClose, onConsult, onOpenCall }: {
-  outline: WorkflowOutline;
-  file: string;
-  step?: WorkflowStepOutline;
+function WorkflowDetails({ title, label, onClose, children }: {
+  title: string;
+  label: string;
   onClose: () => void;
-  onConsult?: (name: string) => void;
-  onOpenCall: (name: string, trigger: HTMLButtonElement) => void;
+  children: ReactNode;
 }) {
   const panel = useRef<HTMLElement>(null);
   const close = useRef<HTMLButtonElement>(null);
@@ -18,15 +18,36 @@ export function WorkflowDetails({ outline, file, step, onClose, onConsult, onOpe
     }
     close.current?.focus({ preventScroll: true });
   }, []);
-  const name = step?.name;
-
-  return <section className="workflow-editor-details" ref={panel} role="dialog"
-    aria-label={step === undefined ? 'Workflow の設定' : 'ステップの詳細'}>
+  return <section className="workflow-editor-details" ref={panel} role="dialog" aria-label={label}>
     <header className="scope workflow-details-heading">
-      <h3>{step === undefined ? 'Workflow の設定' : step.title}</h3>
+      <h3>{title}</h3>
       <button type="button" ref={close} onClick={onClose}>閉じる</button>
     </header>
-    {step === undefined ? <WorkflowSettings outline={outline} file={file} /> : <div className="workflow-tree">
+    {children}
+  </section>;
+}
+
+export function WorkflowSettingsDetails({ outline, file, onClose }: {
+  outline: WorkflowOutline;
+  file: string;
+  onClose: () => void;
+}) {
+  return <WorkflowDetails title="Workflow の設定" label="Workflow の設定" onClose={onClose}>
+    <WorkflowSettings outline={outline} file={file} />
+  </WorkflowDetails>;
+}
+
+export function WorkflowStepDetails({ step, onClose, onConsult, onOpenCall, transitions, onFollow }: {
+  step: WorkflowStepOutline;
+  onClose: () => void;
+  onConsult?: (name: string) => void;
+  onOpenCall: (name: string, trigger: HTMLButtonElement) => void;
+  transitions: readonly WorkflowStepTransition[];
+  onFollow: (to: WorkflowDiagramCard) => void;
+}) {
+  const name = step.name;
+  return <WorkflowDetails title={step.title} label="ステップの詳細" onClose={onClose}>
+    <div className="workflow-tree">
       {step.description !== undefined && <p className="workflow-description">{step.description}</p>}
       {name !== undefined && (step.call !== undefined || onConsult !== undefined) && <div className="scope">
         {step.call !== undefined && <button type="button" aria-haspopup="dialog"
@@ -34,13 +55,14 @@ export function WorkflowDetails({ outline, file, step, onClose, onConsult, onOpe
         {onConsult !== undefined && <button type="button"
           aria-label={`${name} についてAIに相談`} onClick={() => onConsult(name)}>AIに相談</button>}
       </div>}
+      <WorkflowStepTransitions transitions={transitions} onFollow={onFollow} />
       {step.fields.length > 0 && <details className="workflow-field-group">
         <summary>ステップの設定</summary>
         <div className="workflow-tree">{step.fields.map(({ label, value }, index) =>
           <WorkflowValue key={index} label={label} value={value} />)}</div>
       </details>}
-    </div>}
-  </section>;
+    </div>
+  </WorkflowDetails>;
 }
 
 function WorkflowSettings({ outline, file }: { outline: WorkflowOutline; file: string }) {
