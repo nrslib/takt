@@ -175,11 +175,10 @@ function placeCards(entry: Card, nodes: Iterable<Card>, outgoing: ReadonlyMap<Ca
   }
 
   placeGroup(entry);
-  for (const node of nodes) {
-    if (!placed.has(node)) {
-      node.disconnected = true;
-      placeGroup(node);
-    }
+  const disconnected = [...nodes].filter((node) => !placed.has(node));
+  for (const node of disconnected) node.disconnected = true;
+  for (const node of disconnected) {
+    if (!placed.has(node)) placeGroup(node);
   }
   return { cards: [...placed.keys()], columns };
 }

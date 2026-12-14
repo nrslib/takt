@@ -35,6 +35,12 @@ describe('Workflow card order', () => {
     expect(e!.y).toBe(c!.y);
   });
 
+  it('labels every step in a group unreachable from the start', () => {
+    const { nodes } = workflowCards({ start: ['finish'], finish: ['COMPLETE'], A: ['B'], B: ['COMPLETE'] });
+
+    expect([...nodes.values()].filter(({ disconnected }) => disconnected).map(({ title }) => title)).toEqual(['A', 'B']);
+  });
+
   it('keeps completion and abort cards separate for different steps', () => {
     const { cards, edges } = workflowCards({ A: ['B', 'C'], B: ['COMPLETE', 'COMPLETE', 'ABORT'], C: ['COMPLETE', 'ABORT'] });
 

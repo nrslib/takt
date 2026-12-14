@@ -317,6 +317,7 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
 @media (max-width: 680px) {
   .workflow-editor-layout { grid-template-columns: minmax(0, 1fr); }
   .workflow-editor-sidebar { border-inline-end: 0; border-block-end: 1px solid var(--rule); }
+  .workflow-editor-heading[data-editing-yaml] { inset-block-start: var(--toolbar-height); }
   .workflow-editor-details {
     inset: 8px 8px auto auto;
     max-block-size: min(calc(100% - 16px), calc(100dvh - var(--toolbar-height) - 16px));

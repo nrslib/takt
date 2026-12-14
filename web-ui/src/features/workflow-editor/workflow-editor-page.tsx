@@ -252,7 +252,7 @@ export function WorkflowEditorPage({ headingRef, visible }: {
         }
       }}>
         {target === undefined ? <p>{builtin ? '同梱の Workflow を選んでください。' : 'Workflow を選ぶか、新規作成してください。'}</p> : <>
-          <header className="workflow-editor-heading">
+          <header className="workflow-editor-heading" data-editing-yaml={editingYaml || undefined}>
             <div className="scope workflow-editor-toolbar">
               <h2 ref={targetHeading} tabIndex={-1}>{target.file}</h2>
               {saved !== undefined && <div className="scope">

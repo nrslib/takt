@@ -43,7 +43,7 @@ export function WorkflowFileSidebar({
           <option value={BUILTIN_SCOPE}>同梱</option>
           {projectUnavailable && !projectRefresh && selectedProject !== null &&
             <option value={selectedProject.id} disabled>{selectedProject.name}（利用不可）</option>}
-          {projects !== undefined && projects.length > 0 && <optgroup label="プロジェクト">
+          {projects !== undefined && projects.length > 0 && <optgroup label="プロジェクト" disabled={projectRefresh}>
             {projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
           </optgroup>}
         </select>

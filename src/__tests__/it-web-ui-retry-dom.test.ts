@@ -1176,20 +1176,21 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await workflow.click();
       await refreshing;
       expect(await yaml.inputValue()).toBe(draft);
-      await picker.selectOption(project.id);
+      const pendingProject = picker.locator(`option[value="${project.id}"]:disabled`);
+      await pendingProject.waitFor({ state: 'attached' });
+      await picker.locator('option:enabled').filter({ hasText: 'グローバル' }).waitFor({ state: 'attached' });
+      await picker.selectOption({ label: '同梱' });
       const confirmation = page.getByRole('dialog', { name: '未保存の変更があります', exact: true });
       await confirmation.waitFor();
       const discard = confirmation.getByRole('button', { name: '破棄して切り替える', exact: true });
-      expect(await discard.isDisabled()).toBe(true);
-      await confirmation.getByRole('status').getByText('保存先を確認しています…', { exact: true }).waitFor();
-      renameSync(projectDirectory, unavailableDirectory);
-      refresh.release();
-      await confirmation.getByRole('alert').getByText('選んだ保存先は現在利用できません。', { exact: true }).waitFor();
-      expect(await discard.isDisabled()).toBe(true);
-      expect(await picker.inputValue()).toBe('');
-      expect(await yaml.inputValue()).toBe(draft);
+      expect(await discard.isEnabled()).toBe(true);
       await confirmation.getByRole('button', { name: 'キャンセル', exact: true }).click();
       await picker.and(page.locator(':focus')).waitFor();
+      expect(await picker.inputValue()).toBe('');
+      expect(await yaml.inputValue()).toBe(draft);
+      renameSync(projectDirectory, unavailableDirectory);
+      refresh.release();
+      await picker.locator(`option[value="${project.id}"]`).waitFor({ state: 'detached' });
 
       await yaml.fill(original);
       await vi.waitFor(async () => expect(await unloadAllowed()).toBe(true));
@@ -1443,6 +1444,19 @@ steps:
       });
       expect(after).toBeGreaterThan(before);
       await vi.waitFor(checkLineAlignment);
+
+      await page.setViewportSize({ width: 390, height: 500 });
+      const heading = page.locator('.workflow-editor-heading');
+      const navigation = page.locator('.dashboard-navigation');
+      const initialHeading = (await heading.boundingBox())!;
+      await page.evaluate('window.scrollTo(0, document.documentElement.scrollHeight)');
+      await vi.waitFor(async () => {
+        expect(await page.evaluate<number>('window.scrollY')).toBeGreaterThan(initialHeading.y);
+        const toolbar = (await heading.boundingBox())!;
+        const header = (await navigation.boundingBox())!;
+        expect(toolbar.y).toBeCloseTo(header.y + header.height, 0);
+      });
+      await page.getByRole('button', { name: '編集を取り消す', exact: true }).click({ trial: true });
     } finally {
       await closeBrowserFixture(browser, server);
       rmSync(directory, { recursive: true, force: true });
@@ -1575,8 +1589,13 @@ steps:
       expect(await implement.getAttribute('aria-current')).toBe('step');
       expect(await flow.locator('.workflow-card-edge[data-active][data-returning]').count()).toBe(1);
 
+      const selectedReturn = flow.locator('.workflow-card-edge[data-active][data-returning]');
       await page.getByRole('button', { name: 'フローを拡大', exact: true }).click();
       expect((await flow.boundingBox())!.width).toBeGreaterThan(initialFlow.width);
+      await selectedReturn.waitFor();
+      await page.getByRole('button', { name: '元の表示', exact: true }).click();
+      await selectedReturn.waitFor();
+      await page.getByRole('button', { name: 'フローを拡大', exact: true }).click();
       await plan.click();
       const restoreFlow = page.getByRole('button', { name: '元の表示', exact: true });
       await restoreFlow.press('Escape');
@@ -1720,7 +1739,10 @@ steps:
       expect((await card('step-0').boundingBox())!.width).toBeGreaterThan(originalWidth);
       await page.getByRole('button', { name: '全体を表示', exact: true }).click();
       const deepEnd = card('step-26');
-      expect((await deepEnd.boundingBox())!.x).toBeLessThan(board.x + board.width);
+      const viewportRight = await flow.evaluate((element: { getBoundingClientRect: () => { x: number }; clientLeft: number; clientWidth: number }) =>
+        element.getBoundingClientRect().x + element.clientLeft + element.clientWidth);
+      const lastCard = (await deepEnd.boundingBox())!;
+      expect(lastCard.x + lastCard.width).toBeLessThanOrEqual(viewportRight);
       await deepEnd.click();
       expect(await flow.locator('.workflow-card-edge[data-active][data-returning]').count()).toBe(1);
       await flow.getByText('条件 2 件', { exact: true }).waitFor();
