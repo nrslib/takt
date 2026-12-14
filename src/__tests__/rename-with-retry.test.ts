@@ -58,6 +58,24 @@ describe('renameWithRetry', () => {
     expect(io.delay.mock.calls).toEqual([[25], [50], [100], [200], [400]]);
   });
 
+  it('runs the publication guard before every attempt', async () => {
+    setPlatform('win32');
+    const guard = vi.fn(async () => undefined);
+    io.rename.mockRejectedValueOnce(codeError('EPERM')).mockResolvedValueOnce(undefined);
+    await renameWithRetry('/tmp/a.tmp', '/tmp/a.json', undefined, guard);
+    expect(guard).toHaveBeenCalledTimes(2);
+    expect(io.rename).toHaveBeenCalledTimes(2);
+  });
+
+  it('stops retrying without renaming when the guard rejects after a backoff', async () => {
+    setPlatform('win32');
+    const conflict = new Error('Settings file changed');
+    const guard = vi.fn(async () => undefined).mockResolvedValueOnce(undefined).mockRejectedValueOnce(conflict);
+    io.rename.mockRejectedValueOnce(codeError('EPERM'));
+    await expect(renameWithRetry('/tmp/a.tmp', '/tmp/a.json', undefined, guard)).rejects.toBe(conflict);
+    expect(io.rename).toHaveBeenCalledTimes(1);
+  });
+
   it('stops before renaming when the signal is already aborted', async () => {
     setPlatform('win32');
     const controller = new AbortController();

@@ -13,9 +13,14 @@ function isWindowsTransientRenameError(error: unknown): boolean {
 /**
  * Rename a file or directory, retrying briefly on Windows when another
  * process momentarily holds the destination open (EPERM/EACCES/EBUSY).
+ * `beforeAttempt` runs before every attempt, so a publication guard is
+ * re-checked after each backoff instead of only once.
  */
-export async function renameWithRetry(from: string, to: string, signal?: AbortSignal): Promise<void> {
+export async function renameWithRetry(from: string, to: string, signal?: AbortSignal,
+  beforeAttempt?: () => Promise<void>): Promise<void> {
   for (let attempt = 0; ; attempt += 1) {
+    signal?.throwIfAborted();
+    await beforeAttempt?.();
     signal?.throwIfAborted();
     try {
       await rename(from, to);

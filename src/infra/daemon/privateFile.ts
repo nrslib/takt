@@ -136,9 +136,7 @@ export async function writePrivateFile(path: string, content: string | Uint8Arra
     } finally {
       await file.close();
     }
-    await options?.beforePublish?.();
-    signal?.throwIfAborted();
-    await renameWithRetry(temporary, path, signal);
+    await renameWithRetry(temporary, path, signal, options?.beforePublish);
     await syncPrivateDirectory(directory);
   } catch (error) {
     failed = true;
