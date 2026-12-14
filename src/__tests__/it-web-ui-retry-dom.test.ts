@@ -1581,6 +1581,98 @@ steps:
     }
   });
 
+  browserRegressionTest('zooms the Workflow diagram around the pointer with Cmd and wheel', async () => {
+    const executablePath = browserExecutablePath();
+    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-workflow-wheel-'));
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let browser: Browser | undefined;
+    try {
+      mkdirSync(join(directory, 'workflows'));
+      const routes = Array.from({ length: 8 }, (_unused, index) => `      - condition: Choice ${index}\n        next: branch-${index}\n`);
+      const branches = Array.from({ length: 8 }, (_unused, index) => `  - name: branch-${index}\n    rules:\n      - condition: Next\n        next: branch-end\n`);
+      writeFileSync(join(directory, 'workflows', 'wheel.yaml'), `name: wheel\nsteps:\n  - name: plan\n    rules:\n${routes.join('')}${branches.join('')}  - name: branch-end\n`);
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      browser = await chromium.launch({ executablePath, headless: true });
+      const page = await browser.newPage({ viewport: { width: 1280, height: 850 } });
+      page.setDefaultTimeout(10_000);
+      await page.goto(origin);
+      await page.getByRole('button', { name: 'Workflow', exact: true }).click();
+      await page.getByRole('button', { name: 'wheel.yaml', exact: true }).click();
+      const flow = page.getByRole('region', { name: 'Workflow のフロー', exact: true });
+      await flow.getByRole('button', { name: 'plan のステップを開く', exact: true }).waitFor();
+      const bounds = (await flow.boundingBox())!;
+      const pointer = { x: bounds.x + 210, y: bounds.y + 130 };
+      await page.mouse.move(pointer.x, pointer.y);
+      await page.mouse.wheel(0, 170);
+      const scene = () => page.evaluate<{ scale: number; top: number; x: number; y: number }>(
+        String.raw`((pointer) => {
+          const panel = document.querySelector('.workflow-card-viewport');
+          const map = panel.querySelector('.workflow-card-map');
+          const scale = new DOMMatrixReadOnly(getComputedStyle(map).transform).a;
+          const { left, top } = map.getBoundingClientRect();
+          return { scale, top: panel.scrollTop, x: (pointer.x - left) / scale, y: (pointer.y - top) / scale };
+        })(${JSON.stringify(pointer)})`);
+      await expect.poll(async () => (await scene()).top).toBeGreaterThan(140);
+      const before = await scene();
+      expect(before.scale).toBe(1);
+
+      await page.keyboard.down('Meta');
+      await page.mouse.wheel(0, -110);
+      await page.keyboard.up('Meta');
+      await expect.poll(async () => (await scene()).scale).toBeGreaterThan(before.scale);
+      const zoomed = await scene();
+      expect(Math.abs(zoomed.x - before.x)).toBeLessThan(1);
+      expect(Math.abs(zoomed.y - before.y)).toBeLessThan(1);
+
+      const ignored = await page.evaluate<boolean[]>(String.raw`(() => {
+        const panel = document.querySelector('.workflow-card-viewport');
+        return [
+          [panel, { deltaX: 30, metaKey: true }],
+          [panel, { deltaY: -30, ctrlKey: true }],
+          [panel, { deltaY: -30, ctrlKey: true, metaKey: true }],
+          [document.body, { deltaY: -30, metaKey: true }],
+        ].map(([target, options]) => target.dispatchEvent(new WheelEvent('wheel', {
+          bubbles: true, cancelable: true, ...options,
+        })));
+      })()`);
+      expect(ignored).toEqual([true, true, true, true]);
+      expect((await scene()).scale).toBe(zoomed.scale);
+
+      const handled = await page.evaluate<boolean>(String.raw`(async (pointer) => {
+        const panel = document.querySelector('.workflow-card-viewport');
+        let allHandled = true;
+        for (let frame = 0; frame < 6; frame++) {
+          await new Promise((resolve) => requestAnimationFrame(resolve));
+          for (let tick = 0; tick < 10; tick++) {
+            const uncancelled = panel.dispatchEvent(new WheelEvent('wheel', {
+              bubbles: true, cancelable: true, metaKey: true, deltaY: 0.6, clientX: pointer.x, clientY: pointer.y,
+            }));
+            allHandled &&= !uncancelled;
+          }
+        }
+        return allHandled;
+      })(${JSON.stringify(pointer)})`);
+      expect(handled).toBe(true);
+      await expect.poll(async () => (await scene()).scale).toBeLessThan(zoomed.scale);
+      const shrunk = await scene();
+      expect(zoomed.scale - shrunk.scale).toBeGreaterThan(0.05);
+      expect(Math.abs(shrunk.x - before.x)).toBeLessThan(1);
+      expect(Math.abs(shrunk.y - before.y)).toBeLessThan(1);
+      await page.getByRole('button', { name: '拡大', exact: true }).click();
+      await expect.poll(async () => (await scene()).scale).toBeGreaterThan(shrunk.scale);
+      await page.getByRole('button', { name: '全体を表示', exact: true }).click();
+      await expect.poll(async () => {
+        const fit = await scene();
+        return { fits: fit.scale < 1, top: fit.top };
+      }).toEqual({ fits: true, top: 0 });
+    } finally {
+      await closeBrowserFixture(browser, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   browserRegressionTest('keeps Workflow condition labels clear of each other and nearby arrows', async () => {
     const executablePath = browserExecutablePath();
     if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');

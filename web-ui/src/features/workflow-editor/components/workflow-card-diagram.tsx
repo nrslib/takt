@@ -1,15 +1,17 @@
-import { useLayoutEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react';
+import { useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react';
 import { layoutWorkflowCards, positionWorkflowCards, type WorkflowCardOffset } from '../workflow-card-layout.js';
 import type { WorkflowStepOutline } from '../workflow-outline.js';
 
 type Layout = ReturnType<typeof positionWorkflowCards>;
 type Card = Layout['cards'][number];
 type Point = { x: number; y: number };
+type Zoom = { scale: number; position: Point };
 type CardMove = { index: number; offset: WorkflowCardOffset };
 type Gesture = { pointer: number; start: Point; scroll: Point } & (
   { kind: 'pan' } | { kind: 'card'; index: number; origin: Point; move?: CardMove }
 );
 const DRAG_THRESHOLD = 5;
+const WHEEL_ZOOM_SPEED = 0.002;
 
 export function WorkflowCardDiagram({ steps, byName, initial, selectedIndex, offsets, onOpenStep, onFollowStep, onMove, onReset, children }: {
   steps: readonly WorkflowStepOutline[];
@@ -26,12 +28,14 @@ export function WorkflowCardDiagram({ steps, byName, initial, selectedIndex, off
   const arrangement = useMemo(() => layoutWorkflowCards(steps, byName, initial), [steps, byName, initial]);
   const viewport = useRef<HTMLDivElement>(null);
   const fitButton = useRef<HTMLButtonElement>(null);
-  const zoomPosition = useRef<Point>(undefined);
+  const pendingZoom = useRef<Zoom>(undefined);
+  const appliedZoomScroll = useRef<{ position: Point; actual: Point }>(undefined);
   const alignedLayout = useRef<typeof arrangement>(undefined);
   const gesture = useRef<Gesture>(undefined);
   const suppressClick = useRef(false);
   const [panning, setPanning] = useState(false);
-  const [scale, setScale] = useState(1);
+  const [zoom, setZoom] = useState<Zoom>({ scale: 1, position: { x: 0, y: 0 } });
+  const { scale } = zoom;
   const [moving, setMoving] = useState<CardMove>();
   const layout = useMemo(() => positionWorkflowCards(arrangement, offsets, moving), [arrangement, offsets, moving]);
   const selected = selectedIndex === undefined ? undefined : layout.nodes.get(selectedIndex);
@@ -52,11 +56,37 @@ export function WorkflowCardDiagram({ steps, byName, initial, selectedIndex, off
   }, [arrangement, layout, scale, selected]);
 
   useLayoutEffect(() => {
-    const position = zoomPosition.current;
-    if (position === undefined) return;
-    zoomPosition.current = undefined;
-    viewport.current?.scrollTo({ left: position.x, top: position.y, behavior: 'instant' });
-  }, [scale]);
+    const panel = viewport.current;
+    if (panel === null) return;
+    if (pendingZoom.current === zoom) pendingZoom.current = undefined;
+    const position = {
+      x: Math.max(0, Math.min(zoom.position.x, panel.scrollWidth - panel.clientWidth)),
+      y: Math.max(0, Math.min(zoom.position.y, panel.scrollHeight - panel.clientHeight)),
+    };
+    panel.scrollTo({ left: position.x, top: position.y, behavior: 'instant' });
+    appliedZoomScroll.current = { position, actual: { x: panel.scrollLeft, y: panel.scrollTop } };
+  }, [zoom]);
+
+  const onWheel = useEffectEvent((panel: HTMLElement, event: WheelEvent) => {
+    if (!event.cancelable || !event.metaKey || event.ctrlKey) return;
+    const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16
+      : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? panel.clientHeight : 1;
+    if (event.deltaY === 0) return;
+    event.preventDefault();
+    const bounds = panel.getBoundingClientRect();
+    zoomAt(panel, Math.exp(-event.deltaY * unit * WHEEL_ZOOM_SPEED), {
+      x: event.clientX - bounds.left - panel.clientLeft,
+      y: event.clientY - bounds.top - panel.clientTop,
+    });
+  });
+
+  useLayoutEffect(() => {
+    const panel = viewport.current;
+    if (panel === null) return;
+    const handleWheel = (event: WheelEvent) => onWheel(panel, event);
+    panel.addEventListener('wheel', handleWheel, { passive: false });
+    return () => panel.removeEventListener('wheel', handleWheel);
+  }, []);
 
   function follow(node: Card) {
     const panel = viewport.current;
@@ -72,23 +102,38 @@ export function WorkflowCardDiagram({ steps, byName, initial, selectedIndex, off
     return Math.min(1, Math.max(1, panel.clientWidth) / layout.width, Math.max(1, panel.clientHeight) / layout.height);
   }
 
-  function zoom(multiplier: number) {
+  function updateZoom(next: Zoom) {
+    pendingZoom.current = next;
+    setZoom(next);
+  }
+
+  function zoomAt(panel: HTMLElement, multiplier: number, anchor: Point) {
+    const currentScale = pendingZoom.current?.scale ?? scale;
+    const next = Math.min(2.5, Math.max(Math.min(0.25, fitScale(panel)), currentScale * multiplier));
+    if (next === currentScale) return;
+    const applied = appliedZoomScroll.current;
+    // Keep fractions that the browser rounds away until that axis is scrolled independently.
+    const position = pendingZoom.current?.position ?? {
+      x: applied?.actual.x === panel.scrollLeft ? applied.position.x : panel.scrollLeft,
+      y: applied?.actual.y === panel.scrollTop ? applied.position.y : panel.scrollTop,
+    };
+    const ratio = next / currentScale;
+    updateZoom({ scale: next, position: {
+      x: (position.x + anchor.x) * ratio - anchor.x,
+      y: (position.y + anchor.y) * ratio - anchor.y,
+    } });
+  }
+
+  function zoomAtCenter(multiplier: number) {
     const panel = viewport.current;
     if (panel === null) return;
-    const next = Math.min(2.5, Math.max(Math.min(0.25, fitScale(panel)), scale * multiplier));
-    if (next === scale) return;
-    const ratio = next / scale;
-    const x = panel.clientWidth / 2;
-    const y = panel.clientHeight / 2;
-    zoomPosition.current = { x: (panel.scrollLeft + x) * ratio - x, y: (panel.scrollTop + y) * ratio - y };
-    setScale(next);
+    zoomAt(panel, multiplier, { x: panel.clientWidth / 2, y: panel.clientHeight / 2 });
   }
 
   function fit() {
     const panel = viewport.current;
     if (panel === null) return;
-    setScale(fitScale(panel));
-    panel.scrollTo({ left: 0, top: 0, behavior: 'instant' });
+    updateZoom({ scale: fitScale(panel), position: { x: 0, y: 0 } });
   }
 
   function startGesture(event: PointerEvent<HTMLDivElement>) {
@@ -148,9 +193,9 @@ export function WorkflowCardDiagram({ steps, byName, initial, selectedIndex, off
 
   return <div className="workflow-card-diagram">
     <div className="workflow-card-controls">
-      <button type="button" aria-label="縮小" onClick={() => zoom(1 / 1.2)}>−</button>
+      <button type="button" aria-label="縮小" onClick={() => zoomAtCenter(1 / 1.2)}>−</button>
       <output aria-label="倍率">{Math.max(0.1, Math.round(scale * 1000) / 10)}%</output>
-      <button type="button" aria-label="拡大" onClick={() => zoom(1.2)}>＋</button>
+      <button type="button" aria-label="拡大" onClick={() => zoomAtCenter(1.2)}>＋</button>
       <button type="button" ref={fitButton} onClick={fit}>全体を表示</button>
       {offsets.size > 0 && <button type="button" aria-label="自動配置に戻す" title="自動配置に戻す" onClick={() => {
         onReset();
