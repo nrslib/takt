@@ -1,0 +1,229 @@
+import type { WorkflowStepOutline } from './workflow-outline.js';
+
+const CARD_WIDTH = 192;
+const CARD_HEIGHT = 74;
+const COLUMN_GAP = 120;
+const ROW_GAP = 78;
+const PADDING = 48;
+const LABEL_GAP = 4;
+// Leave room for the label between the horizontal routing gutter and the forward labels.
+const LABEL_ROW_CLEARANCE = 17;
+
+type NodeKind = 'start' | 'step' | 'complete' | 'abort' | 'return' | 'unknown';
+
+interface Card {
+  id: string;
+  title: string;
+  kind: NodeKind;
+  step?: WorkflowStepOutline;
+  width: number;
+  height: number;
+  x: number;
+  y: number;
+  disconnected?: true;
+}
+
+interface Route {
+  from: Card;
+  to: Card;
+  condition?: string;
+  primary?: boolean;
+  returning?: true;
+}
+
+interface Position {
+  card: Card;
+  column: number;
+  row: number;
+  incomingFrom?: Position;
+}
+
+interface Connection {
+  from: Card;
+  to: Card;
+  conditions: string[];
+  primary: boolean;
+  returning: boolean;
+}
+
+interface Line extends Connection {
+  path: string;
+  arrow: string;
+  labelX: number;
+  labelY: number;
+  labelBelow: boolean;
+}
+
+function card(id: string, title: string, kind: NodeKind): Card {
+  return { id, title, kind, width: CARD_WIDTH, height: CARD_HEIGHT, x: 0, y: 0 };
+}
+
+function diagramRoutes(steps: readonly WorkflowStepOutline[], byName: ReadonlyMap<string, WorkflowStepOutline>) {
+  const nodes = new Map(steps.map((step) => [step.index, { ...card(`step-${step.index}`, step.title, 'step'), step }]));
+  const outgoing = new Map<Card, Route[]>();
+  for (const from of nodes.values()) {
+    const endpoints = new Map<string, Card>();
+    outgoing.set(from, from.step.routes.map((route, index) => {
+      const target = route.kind === 'step' ? byName.get(route.destination) : undefined;
+      const primary = index === 0;
+      if (target !== undefined) return { from, to: nodes.get(target.index)!, condition: route.condition, primary };
+      const kind = route.kind === 'step' ? 'unknown' : route.kind;
+      const id = JSON.stringify([from.id, kind, route.destination]);
+      let to = endpoints.get(id);
+      if (to === undefined) {
+        to = card(id, route.destination, kind);
+        endpoints.set(id, to);
+      }
+      return { from, to, condition: route.condition, primary };
+    }));
+  }
+  return { nodes, outgoing };
+}
+
+function placeCards(entry: Card, nodes: Iterable<Card>, outgoing: ReadonlyMap<Card, Route[]>) {
+  const placed = new Map<Card, Position>();
+  let firstRow = 0;
+
+  function placeGroup(root: Card) {
+    const group = new Map<Card, Position>();
+    const active = new Set<Card>();
+    const finished: Position[] = [];
+    const stack: { position: Position; routes: Iterator<Route> }[] = [];
+    function enter(card: Card, incomingFrom?: Position) {
+      const position: Position = { card, column: 0, row: firstRow, incomingFrom };
+      group.set(card, position);
+      placed.set(card, position);
+      active.add(card);
+      stack.push({ position, routes: (outgoing.get(card) ?? []).values() });
+    }
+    enter(root);
+    while (stack.length > 0) {
+      const { position, routes } = stack.at(-1)!;
+      const next = routes.next();
+      if (next.done === true) {
+        stack.pop();
+        active.delete(position.card);
+        finished.push(position);
+      } else if (active.has(next.value.to)) {
+        next.value.returning = true;
+      } else if (!placed.has(next.value.to)) {
+        enter(next.value.to, position);
+      }
+    }
+
+    // Layout uses the acyclic part of the graph, while the view also draws the feedback edges.
+    for (const position of finished.reverse()) {
+      for (const route of outgoing.get(position.card) ?? []) {
+        const destination = group.get(route.to);
+        if (destination !== undefined && route.returning !== true) {
+          destination.column = Math.max(destination.column, position.column + 1);
+        }
+      }
+    }
+
+    const occupied = new Map<number, Set<number>>();
+    let lastRow = firstRow;
+    for (const position of group.values()) {
+      let rows = occupied.get(position.column);
+      if (rows === undefined) {
+        rows = new Set();
+        occupied.set(position.column, rows);
+      }
+      let row = position.incomingFrom?.row ?? firstRow;
+      while (rows.has(row)) row++;
+      rows.add(row);
+      position.row = row;
+      lastRow = Math.max(lastRow, row);
+      position.card.x = PADDING + position.column * (CARD_WIDTH + COLUMN_GAP);
+      position.card.y = PADDING + row * (CARD_HEIGHT + ROW_GAP);
+    }
+    firstRow = lastRow + 1;
+  }
+
+  placeGroup(entry);
+  for (const node of nodes) {
+    if (!placed.has(node)) {
+      node.disconnected = true;
+      placeGroup(node);
+    }
+  }
+  return [...placed.keys()];
+}
+
+function groupConnections(routesBySource: ReadonlyMap<Card, Route[]>): Connection[] {
+  const connections: Connection[] = [];
+  for (const [from, routes] of routesBySource) {
+    const targets = new Map<Card, Connection>();
+    for (const { to, condition, primary, returning } of routes) {
+      const current = targets.get(to);
+      if (current === undefined) {
+        const connection = { from, to, conditions: condition === undefined ? [] : [condition],
+          primary: primary === true, returning: returning === true };
+        targets.set(to, connection);
+        connections.push(connection);
+      } else {
+        if (condition !== undefined) current.conditions.push(condition);
+        current.returning ||= returning === true;
+      }
+    }
+  }
+  return connections;
+}
+
+function connectCards(routes: Connection[]): Line[] {
+  const incoming = new Map<Card, Connection[]>();
+  const outgoing = new Map<Card, Connection[]>();
+  for (const route of routes) {
+    for (const [index, node] of [[incoming, route.to], [outgoing, route.from]] as const) {
+      const list = index.get(node);
+      if (list === undefined) index.set(node, [route]);
+      else list.push(route);
+    }
+  }
+  const inlet = new Map<Connection, number>();
+  const outlet = new Map<Connection, number>();
+  for (const [index, ports] of [[incoming, inlet], [outgoing, outlet]] as const) {
+    for (const group of index.values()) {
+      group.forEach((route, order) => ports.set(route, (order + 1) / (group.length + 1)));
+    }
+  }
+
+  return routes.map((route) => {
+    const { from, to } = route;
+    const forward = to.x > from.x;
+    const startX = from.x + from.width;
+    const endX = forward ? to.x : to.x + to.width;
+    const startY = from.y + 8 + (from.height - 16) * outlet.get(route)!;
+    let endY = to.y + 8 + (to.height - 16) * inlet.get(route)!;
+    if (from === to && Math.abs(startY - endY) < 12) endY = startY < from.y + from.height / 2 ? endY + 14 : endY - 14;
+    const rail = startX + 24 + 56 * outlet.get(route)!;
+    const approach = endX + (forward ? -20 : 20);
+    const gutter = to.y > from.y || (from.y === to.y && !forward)
+      ? from.y + from.height + ROW_GAP / 2 : from.y - ROW_GAP / 2;
+    // Long edges cross columns between rows so they never pass through unrelated cards.
+    const adjacent = forward && to.x - from.x === CARD_WIDTH + COLUMN_GAP;
+    const path = adjacent || from.x === to.x
+      ? `M ${startX} ${startY} H ${rail} V ${endY} H ${endX}`
+      : `M ${startX} ${startY} H ${rail} V ${gutter} H ${approach} V ${endY} H ${endX}`;
+    const arrowX = endX + (forward ? -7 : 7);
+    // Keep a left-pointing arrow's label outside the row and away from its approach line.
+    const labelBelow = !forward && (from === to || from.y < to.y);
+    const labelY = forward ? endY - LABEL_GAP
+      : labelBelow ? to.y + to.height + LABEL_GAP : to.y - LABEL_ROW_CLEARANCE;
+    return { ...route, path, arrow: `M ${arrowX} ${endY - 4} L ${endX} ${endY} L ${arrowX} ${endY + 4}`,
+      labelX: endX + (forward ? -COLUMN_GAP / 2 : COLUMN_GAP / 2), labelY, labelBelow };
+  });
+}
+
+export function layoutWorkflowCards(steps: readonly WorkflowStepOutline[], byName: ReadonlyMap<string, WorkflowStepOutline>,
+  initial: WorkflowStepOutline | undefined) {
+  const { nodes, outgoing } = diagramRoutes(steps, byName);
+  const entry = card('start', initial === undefined ? '開始ステップを確認' : '開始', 'start');
+  entry.width = 128;
+  if (initial !== undefined) outgoing.set(entry, [{ from: entry, to: nodes.get(initial.index)!, primary: true }]);
+  const cards = placeCards(entry, nodes.values(), outgoing);
+  const edges = connectCards(groupConnections(outgoing));
+  const width = cards.reduce((limit, node) => Math.max(limit, node.x + CARD_WIDTH + COLUMN_GAP), 0) + PADDING;
+  const height = cards.reduce((limit, node) => Math.max(limit, node.y + node.height), 0) + PADDING;
+  return { cards, edges, width, height, nodes, outgoing };
+}

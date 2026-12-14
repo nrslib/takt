@@ -1,6 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { ModalDialog } from '../../../shared/modal-dialog.js';
 import type { WorkflowRoute, WorkflowStepOutline } from '../workflow-outline.js';
+import { WorkflowCardDiagram } from './workflow-card-diagram.js';
 
 interface FlowPosition {
   depth: number;
@@ -81,10 +82,12 @@ function outlinePaths(steps: readonly WorkflowStepOutline[], byName: ReadonlyMap
 type FlowReference = FlowBranch & { target: WorkflowStepOutline };
 type SelectStep = (index: number, keepFlowFocus?: true) => void;
 
-export function WorkflowFlow({ steps, byName, initial, selectedIndex, onSelect }: {
+export function WorkflowFlow({ steps, byName, initial, title, description, selectedIndex, onSelect }: {
   steps: readonly WorkflowStepOutline[];
   byName: ReadonlyMap<string, WorkflowStepOutline>;
   initial: WorkflowStepOutline | undefined;
+  title: string;
+  description?: string;
   selectedIndex: number | undefined;
   onSelect: SelectStep;
 }) {
@@ -96,16 +99,16 @@ export function WorkflowFlow({ steps, byName, initial, selectedIndex, onSelect }
     steps[reference.source.index] === reference.source && steps[reference.target.index] === reference.target ? reference : undefined;
   if (reference !== undefined && activeReference === undefined) setReference(undefined);
   const diagram = <FlowDiagram {...paths} selectedIndex={selectedIndex} reference={activeReference}
-    onSelect={(index) => { setReference(undefined); onSelect(index, expanded ? true : undefined); }}
+    onSelect={(index) => { setReference(undefined); onSelect(index); }}
     onFollow={(next) => { setReference(next); onSelect(next.target.index, true); }} />;
   return <>
     <div className="workflow-flow-toolbar">
       <button type="button" ref={expandButton} aria-haspopup="dialog" onClick={() => setExpanded(true)}>フローを拡大</button>
     </div>
-    {expanded ? <ModalDialog title="Workflow のフロー" className="workflow-flow-dialog" restoreFocusTo={expandButton.current}
+    {expanded ? <ModalDialog title={title} className="workflow-flow-dialog" restoreFocusTo={expandButton.current}
       onCancel={() => setExpanded(false)}>
-      <button type="button" data-initial-focus onClick={() => setExpanded(false)}>閉じる</button>
-      {diagram}
+      <WorkflowCardDiagram steps={steps} byName={byName} initial={initial} description={description} selectedIndex={selectedIndex}
+        onSelect={(index) => { setReference(undefined); onSelect(index, true); }} onClose={() => setExpanded(false)} />
     </ModalDialog> : diagram}
   </>;
 }
@@ -138,7 +141,6 @@ function FlowDiagram({ primary, remaining, selectedIndex, reference, onSelect, o
   const canvas = useRef<HTMLDivElement>(null);
   const deepest = [primary, remaining].reduce((max, { rows }) => rows.reduce((depth, row) => Math.max(depth, row.depth), max), 0);
   useLayoutEffect(() => {
-    // The dialog becomes measurable after its parent opens it.
     const frame = requestAnimationFrame(() => {
       const panel = viewport.current;
       if (panel === null) return;

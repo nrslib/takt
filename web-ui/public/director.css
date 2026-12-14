@@ -631,13 +631,94 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
 .modal-dialog { --dialog-width: 520px; overflow-wrap: anywhere; }
 .modal-dialog-actions { justify-content: flex-end; }
 .workflow-flow-dialog {
-  --dialog-width: 1100px;
-  height: min(820px, calc(100dvh - 2 * var(--space)));
+  --dialog-width: 1280px;
+  height: min(900px, calc(100dvh - 2 * var(--space)));
+  padding: 0;
   grid-template-columns: minmax(0, 1fr) auto;
-  grid-template-rows: auto minmax(0, 1fr);
-  align-items: center;
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  overflow: hidden;
 }
-.workflow-flow-dialog > .workflow-flow { grid-column: 1 / -1; align-self: stretch; border-block-start: 1px solid var(--rule); padding-block-start: 8px; }
+.workflow-flow-dialog[open] { gap: 0; }
+.workflow-flow-dialog > h2 { grid-row: 1; align-self: center; padding: 12px 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.workflow-card-description { grid-column: 1 / -1; grid-row: 2; margin: -4px 20px 10px; color: var(--quiet); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.workflow-card-controls { grid-column: 2; grid-row: 1; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; padding: 10px 16px 10px 0; }
+.workflow-card-controls button { min-height: 32px; padding: 4px 8px; font-size: 12px; }
+.workflow-card-controls output { min-width: 5ch; color: var(--quiet); text-align: center; font-variant-numeric: tabular-nums; }
+.workflow-card-viewport {
+  grid-column: 1 / -1;
+  grid-row: 3;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-block: 1px solid var(--rule);
+  background: radial-gradient(circle, var(--rule) 0.8px, transparent 1px) 0 0 / 20px 20px var(--background);
+  cursor: grab;
+}
+.workflow-card-viewport[data-panning] { cursor: grabbing; user-select: none; }
+.workflow-card-viewport:focus-visible { outline-offset: -3px; }
+.workflow-card-extent { position: relative; overflow: clip; }
+.workflow-card-map { position: absolute; inset: 0 auto auto 0; transform-origin: top left; }
+.workflow-card-edges { position: absolute; inset: 0; pointer-events: none; fill: none; stroke: var(--quiet); stroke-width: 1.25; }
+.workflow-card-edge { opacity: .30; }
+.workflow-card-edge[data-primary] { opacity: .52; }
+.workflow-card-edge[data-returning] { stroke-dasharray: 5 4; }
+.workflow-card-edge[data-active] { opacity: 1; stroke: var(--accent); stroke-width: 2; }
+.workflow-card-arrow { stroke-dasharray: none; stroke-linecap: round; stroke-linejoin: round; }
+.workflow-diagram-card {
+  position: absolute;
+  display: grid;
+  align-content: center;
+  gap: 2px;
+  min-width: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  background: var(--paper);
+  text-align: start;
+  overflow: hidden;
+}
+.workflow-diagram-card[data-destination], .workflow-diagram-card:hover:not(:disabled) { border-color: var(--accent); }
+.workflow-diagram-card[aria-current="step"] { border-color: var(--accent); background: var(--selection); box-shadow: 0 0 0 1px var(--accent); }
+.workflow-diagram-card :is(strong, small) { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.workflow-diagram-card small { color: var(--quiet); font-size: 12px; }
+.workflow-diagram-card[data-kind="complete"] { color: var(--positive); }
+.workflow-diagram-card:is([data-kind="abort"], [data-kind="unknown"]) { color: var(--notice-text); }
+.workflow-card-condition {
+  position: absolute;
+  z-index: 1;
+  inline-size: max-content;
+  max-inline-size: 112px;
+  transform: translate(-50%, -100%);
+  pointer-events: none;
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: var(--background);
+  color: var(--accent);
+  font: 11px/1.35 ui-monospace, monospace;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.workflow-card-condition[data-below] { transform: translateX(-50%); }
+.workflow-card-transitions { grid-column: 1 / -1; grid-row: 4; max-height: min(28dvh, 180px); overflow: auto; padding: 12px 20px; }
+.workflow-card-transitions h3 { margin-bottom: 6px; }
+.workflow-card-transitions ul { display: flex; flex-wrap: wrap; gap: 6px; padding: 0; margin: 0; list-style: none; }
+.workflow-card-transitions li { min-width: 0; max-width: 100%; }
+.workflow-card-transitions :is(button, .workflow-card-terminal-route) { display: inline-flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; min-width: 0; max-width: 100%; min-height: 32px; padding: 4px 8px; text-align: start; }
+.workflow-card-transitions button strong { color: var(--accent); }
+.workflow-card-transitions li[data-kind="complete"] strong { color: var(--positive); }
+.workflow-card-transitions li:is([data-kind="abort"], [data-kind="unknown"]) strong { color: var(--notice-text); }
+.workflow-card-transitions li span { color: var(--quiet); font: 12px/1.4 ui-monospace, monospace; overflow-wrap: anywhere; }
+.workflow-card-terminal-route { border: 1px solid var(--rule); border-radius: 6px; }
+@media (max-width: 680px) {
+  .workflow-flow-dialog { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto auto minmax(0, 1fr) auto; }
+  .workflow-flow-dialog > h2 { padding: 8px 12px 2px; }
+  .workflow-card-description { margin: 0 12px; }
+  .workflow-card-controls { grid-column: 1; grid-row: 3; justify-content: flex-start; padding: 6px 12px; }
+  .workflow-card-viewport { grid-row: 4; }
+  .workflow-card-transitions { grid-row: 5; padding: 8px 12px; }
+}
 .settings-dialog { --dialog-width: 520px; overflow-wrap: anywhere; }
 .settings-dialog-field { display: grid; gap: 5px; }
 .settings-dialog-field textarea { max-height: 46dvh; resize: vertical; font: 13px/1.6 ui-monospace, monospace; }

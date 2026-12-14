@@ -279,6 +279,8 @@ export function WorkflowEditorPage({ headingRef, visible }: {
           {draftSteps.error !== undefined && <p role="alert">{draftSteps.error}</p>}
           {flowOutline !== undefined && flowOutline.steps.length > 0
             ? <WorkflowFlow steps={flowOutline.steps} byName={flowOutline.byName} initial={flowOutline.initial}
+              title={typeof flowOutline.name === 'string' ? flowOutline.name : saved.file}
+              description={typeof flowOutline.description === 'string' ? flowOutline.description : undefined}
               selectedIndex={activeStep?.index} onSelect={visitStep} />
             : <p className="small">{flowOutline === undefined ? 'YAML を修正するとフローを表示できます。' : 'ステップはありません。'}</p>}
         </div>}

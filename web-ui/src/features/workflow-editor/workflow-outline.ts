@@ -17,6 +17,7 @@ export interface WorkflowStepOutline {
   description?: string;
   call?: string;
   parallel: boolean;
+  dynamicParallel: boolean;
   routes: readonly WorkflowRoute[];
   fields: readonly { label: string; value: unknown }[];
 }
@@ -87,6 +88,7 @@ function describeWorkflowStep(document: Document, item: unknown, index: number, 
     && (key.value !== 'rules' || !simpleRules))).map(({ key, value }) => ({ label: isScalar(key) ? String(key.value) : '項目', value }));
   const effectiveRoutes = resolved?.rules?.map(({ condition, next, returned }) => workflowRoute(condition, next, returned)) ?? routes;
   const wait = read('wait');
+  const parallel = read('parallel');
   const onTimeout = resolved === undefined && isMap(wait) ? workflowYamlValue(document, wait.get('on_timeout', true)) : resolved?.onTimeout;
   const timeoutRoute = workflowRoute('タイムアウト', onTimeout, undefined);
   return {
@@ -96,7 +98,8 @@ function describeWorkflowStep(document: Document, item: unknown, index: number, 
     title,
     description: stringValue(read('description')),
     call: resolved?.call ?? stringValue(read('call')),
-    parallel: resolved?.parallel ?? read('parallel') !== undefined,
+    parallel: resolved?.parallel ?? parallel !== undefined,
+    dynamicParallel: isMap(parallel),
     routes: [...effectiveRoutes, timeoutRoute].filter((route) => route !== undefined),
     fields: fields ?? [{ label: 'ステップの設定', value: item }],
   };
