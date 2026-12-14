@@ -1,4 +1,5 @@
 import type { WorkflowStepOutline } from './workflow-outline.js';
+import { improveWorkflowCardOrder, type DiagramPoint } from './workflow-card-order.js';
 
 const CARD_WIDTH = 192;
 const CARD_HEIGHT = 74;
@@ -68,6 +69,8 @@ interface Line extends Connection {
   labelBelow: boolean;
 }
 
+type OrthogonalPath = readonly [DiagramPoint, ...DiagramPoint[]];
+
 function card(id: string, title: string, kind: NodeKind): Card {
   return { id, title, kind, ...CARD_SIZES[kind], x: 0, y: 0 };
 }
@@ -96,6 +99,7 @@ function diagramRoutes(steps: readonly WorkflowStepOutline[], byName: ReadonlyMa
 
 function placeCards(entry: Card, nodes: Iterable<Card>, outgoing: ReadonlyMap<Card, Route[]>) {
   const placed = new Map<Card, Position>();
+  const columns: Card[][] = [];
   let firstRow = 0;
 
   function placeGroup(root: Card) {
@@ -136,6 +140,7 @@ function placeCards(entry: Card, nodes: Iterable<Card>, outgoing: ReadonlyMap<Ca
     }
 
     const occupied = new Map<number, Set<number>>();
+    const stepColumns = new Map<number, Card[]>();
     let lastRow = firstRow;
     for (const position of group.values()) {
       let rows = occupied.get(position.column);
@@ -150,6 +155,15 @@ function placeCards(entry: Card, nodes: Iterable<Card>, outgoing: ReadonlyMap<Ca
       lastRow = Math.max(lastRow, row);
       position.card.x = PADDING + position.column * (CARD_WIDTH + COLUMN_GAP);
       position.card.y = PADDING + row * (CARD_HEIGHT + ROW_GAP) + (CARD_HEIGHT - position.card.height) / 2;
+      if (position.card.kind === 'step') {
+        const steps = stepColumns.get(position.column);
+        if (steps === undefined) stepColumns.set(position.column, [position.card]);
+        else steps.push(position.card);
+      }
+    }
+    // Try the merge columns before moving the branches that lead into them.
+    for (const [, steps] of [...stepColumns].sort(([a], [b]) => b - a)) {
+      if (steps.length > 1) columns.push(steps);
     }
     firstRow = lastRow + 1;
   }
@@ -161,7 +175,7 @@ function placeCards(entry: Card, nodes: Iterable<Card>, outgoing: ReadonlyMap<Ca
       placeGroup(node);
     }
   }
-  return [...placed.keys()];
+  return { cards: [...placed.keys()], columns };
 }
 
 function groupConnections(routesBySource: ReadonlyMap<Card, Route[]>): Connection[] {
@@ -184,7 +198,11 @@ function groupConnections(routesBySource: ReadonlyMap<Card, Route[]>): Connectio
   return connections;
 }
 
-function connectCards(routes: Connection[], moved: ReadonlySet<Card>): Line[] {
+function isForwardConnection({ from, to, returning }: Connection): boolean {
+  return !returning && from.x < to.x;
+}
+
+function connectPorts(routes: Connection[], orderedPorts: boolean) {
   const incoming = new Map<Card, Connection[]>();
   const outgoing = new Map<Card, Connection[]>();
   for (const route of routes) {
@@ -196,45 +214,70 @@ function connectCards(routes: Connection[], moved: ReadonlySet<Card>): Line[] {
   }
   const inlet = new Map<Connection, number>();
   const outlet = new Map<Connection, number>();
-  for (const [index, ports] of [[incoming, inlet], [outgoing, outlet]] as const) {
-    for (const group of index.values()) {
-      group.forEach((route, order) => ports.set(route, (order + 1) / (group.length + 1)));
-    }
-  }
+  assignPorts(incoming, inlet, orderedPorts, 'from');
+  assignPorts(outgoing, outlet, orderedPorts, 'to');
 
-  return routes.map((route) => {
+  return routes.map((route) => ({ route, outletFraction: outlet.get(route)!, inletFraction: inlet.get(route)! }));
+}
+
+function assignPorts(groups: Map<Card, Connection[]>, ports: Map<Connection, number>, orderedPorts: boolean, opposite: 'from' | 'to'): void {
+  for (const group of groups.values()) {
+    const forward = orderedPorts ? group.filter(isForwardConnection).sort((a, b) => a[opposite].y - b[opposite].y) : undefined;
+    let next = 0;
+    group.forEach((route, order) => {
+      const assigned = forward !== undefined && isForwardConnection(route) ? forward[next++]! : route;
+      ports.set(assigned, (order + 1) / (group.length + 1));
+    });
+  }
+}
+
+function connectCards(routes: Connection[], moved: ReadonlySet<Card>, orderedPorts: boolean): Line[] {
+  return connectPorts(routes, orderedPorts).map(({ route, outletFraction, inletFraction }) => {
     const { from, to } = route;
-    const outletFraction = outlet.get(route)!;
-    const inletFraction = inlet.get(route)!;
     const gapX = Math.max(to.x - from.x - from.width, from.x - to.x - to.width);
     const separateY = from.y + from.height <= to.y || to.y + to.height <= from.y;
     if (moved.has(from) || moved.has(to)) {
       if (gapX < 0 && separateY) return connectVertically(route, outletFraction, inletFraction);
       if (gapX >= 0 && gapX < COLUMN_GAP) return connectHorizontally(route, outletFraction, inletFraction);
     }
+    const points = automaticPath(route, outletFraction, inletFraction);
+    const [endX, endY] = points.at(-1)!;
     const forward = to.x > from.x;
-    const startX = from.x + from.width;
-    const endX = forward ? to.x : to.x + to.width;
-    const startY = from.y + 8 + (from.height - 16) * outletFraction;
-    let endY = to.y + 8 + (to.height - 16) * inletFraction;
-    if (from === to && Math.abs(startY - endY) < 12) endY = startY < from.y + from.height / 2 ? endY + 14 : endY - 14;
-    const rail = startX + 24 + 56 * outletFraction;
-    const approach = endX + (forward ? -20 : 20);
-    const gutter = to.y > from.y || (from.y === to.y && !forward)
-      ? from.y + from.height + ROW_GAP / 2 : from.y - ROW_GAP / 2;
-    // Long edges cross columns between rows so they never pass through unrelated cards.
-    const adjacent = forward && to.x - from.x === CARD_WIDTH + COLUMN_GAP;
-    const path = adjacent || from.x === to.x
-      ? `M ${startX} ${startY} H ${rail} V ${endY} H ${endX}`
-      : `M ${startX} ${startY} H ${rail} V ${gutter} H ${approach} V ${endY} H ${endX}`;
     const arrowX = endX + (forward ? -7 : 7);
     // Keep a left-pointing arrow's label outside the row and away from its approach line.
     const labelBelow = !forward && (from === to || from.y < to.y);
     const labelY = forward ? endY - LABEL_GAP
       : labelBelow ? to.y + to.height + LABEL_GAP : to.y - LABEL_ROW_CLEARANCE;
-    return { ...route, path, arrow: `M ${arrowX} ${endY - 4} L ${endX} ${endY} L ${arrowX} ${endY + 4}`,
+    return { ...route, path: svgPath(points), arrow: `M ${arrowX} ${endY - 4} L ${endX} ${endY} L ${arrowX} ${endY + 4}`,
       labelX: endX + (forward ? -COLUMN_GAP / 2 : COLUMN_GAP / 2), labelY, labelBelow };
   });
+}
+
+function automaticPath({ from, to }: Connection, outlet: number, inlet: number): OrthogonalPath {
+  const forward = to.x > from.x;
+  const startX = from.x + from.width;
+  const endX = forward ? to.x : to.x + to.width;
+  const startY = from.y + 8 + (from.height - 16) * outlet;
+  let endY = to.y + 8 + (to.height - 16) * inlet;
+  if (from === to && Math.abs(startY - endY) < 12) endY = startY < from.y + from.height / 2 ? endY + 14 : endY - 14;
+  const rail = startX + 24 + 56 * outlet;
+  const adjacent = forward && to.x - from.x === CARD_WIDTH + COLUMN_GAP;
+  if (adjacent || from.x === to.x) return [[startX, startY], [rail, startY], [rail, endY], [endX, endY]];
+  // Long edges travel in the gap between rows to avoid unrelated cards.
+  const approach = endX + (forward ? -20 : 20);
+  const gutter = to.y > from.y || (from.y === to.y && !forward)
+    ? from.y + from.height + ROW_GAP / 2 : from.y - ROW_GAP / 2;
+  return [[startX, startY], [rail, startY], [rail, gutter], [approach, gutter], [approach, endY], [endX, endY]];
+}
+
+function svgPath([start, ...points]: OrthogonalPath): string {
+  let path = `M ${start[0]} ${start[1]}`;
+  let previous = start;
+  for (const point of points) {
+    path += point[1] === previous[1] ? ` H ${point[0]}` : ` V ${point[1]}`;
+    previous = point;
+  }
+  return path;
 }
 
 function connectHorizontally(route: Connection, outlet: number, inlet: number): Line {
@@ -281,8 +324,15 @@ export function layoutWorkflowCards(steps: readonly WorkflowStepOutline[], byNam
   const entry = card('start', initial === undefined ? '開始ステップを確認' : '開始', 'start');
   if (initial === undefined) entry.width = 160;
   else outgoing.set(entry, [{ from: entry, to: nodes.get(initial.index)!, primary: true }]);
-  const cards = placeCards(entry, nodes.values(), outgoing);
-  return { cards, nodes, outgoing };
+  const { cards, columns } = placeCards(entry, nodes.values(), outgoing);
+  let orderedPorts = false;
+  if (columns.length > 0) {
+    const routes = groupConnections(outgoing);
+    orderedPorts = improveWorkflowCardOrder(columns, routes.filter(isForwardConnection), (ordered) => connectPorts(routes, ordered)
+      .filter(({ route }) => isForwardConnection(route))
+      .map(({ route, outletFraction, inletFraction }) => automaticPath(route, outletFraction, inletFraction)));
+  }
+  return { cards, nodes, outgoing, orderedPorts };
 }
 
 export function positionWorkflowCards(layout: ReturnType<typeof layoutWorkflowCards>,
@@ -301,7 +351,7 @@ export function positionWorkflowCards(layout: ReturnType<typeof layoutWorkflowCa
     const from = position(base);
     return [from, routes.map((route) => ({ ...route, from, to: position(route.to) }))];
   }));
-  const edges = connectCards(groupConnections(outgoing), new Set(moved.values()));
+  const edges = connectCards(groupConnections(outgoing), new Set(moved.values()), layout.orderedPorts);
   const width = cards.reduce((limit, node) => Math.max(limit, node.x + node.width + COLUMN_GAP), 0) + PADDING;
   const height = cards.reduce((limit, node) => Math.max(limit, node.y + node.height), 0) + PADDING;
   return { cards, edges, width, height, nodes, outgoing };
