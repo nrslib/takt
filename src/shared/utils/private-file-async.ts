@@ -1,9 +1,10 @@
 import { constants, type Stats } from 'node:fs';
-import { chmod, lstat, mkdir, open, rename, rm, unlink } from 'node:fs/promises';
+import { chmod, lstat, mkdir, open, rm, unlink } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { hasMatchingDirectoryIdentity, hasMatchingIdentity, UnsafePrivateArtifactPathError } from './private-path-identity.js';
 import { PrivateArtifactContentWriteFailedError, PrivateArtifactPublicationConflictError, type PrivateDirectoryReadSnapshot } from './private-file.js';
+import { renameWithRetry } from './rename-with-retry.js';
 
 const NO_FOLLOW = constants.O_NOFOLLOW ?? 0;
 
@@ -90,7 +91,7 @@ export async function writePrivateFileWithModeAsync(path: string, content: strin
     if (temporaryStat === undefined || !hasMatchingIdentity(written, temporaryStat)) throw new PrivateArtifactPublicationConflictError(`Temporary private file changed: ${temporary}`);
     const readOnly = process.platform === 'win32' && current !== undefined && (current.mode & 0o200) === 0;
     if (readOnly) await chmod(absolute, 0o600);
-    try { await rename(temporary, absolute); }
+    try { await renameWithRetry(temporary, absolute); }
     catch (error) {
       if (readOnly) await chmod(absolute, current.mode);
       throw error;
@@ -120,7 +121,7 @@ export async function publishPrivateDirectoryAsync(parentPath: string, staging: 
   if (!hasMatchingDirectoryIdentity(stagingStat, await lstat(staging))) throw new Error('Staging directory changed');
   const current = await lstatOrUndefinedAsync(target);
   if (targetStat === undefined ? current !== undefined : current === undefined || !hasMatchingDirectoryIdentity(targetStat, current)) throw new Error('Publication directory changed');
-  await rename(staging, target);
+  await renameWithRetry(staging, target);
 }
 
 export async function removePrivateDirectoryAsync(parentPath: string, staging: string, stagingStat: Stats): Promise<void> {

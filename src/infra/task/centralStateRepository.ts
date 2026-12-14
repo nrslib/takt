@@ -8,11 +8,11 @@ import {
   open,
   readFile,
   realpath,
-  rename,
   unlink,
   writeFile,
 } from 'node:fs/promises';
 import { constants } from 'node:fs';
+import { renameWithRetry } from '../../shared/utils/rename-with-retry.js';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { resolveStatePaths, UUID_PATTERN, type ExecutionLocations, type StatePaths } from '../../core/execution/locations.js';
 import type { WorkflowRestartPoint, WorkflowResumePoint } from '../../core/models/index.js';
@@ -336,7 +336,7 @@ async function atomicWrite(path: string, content: string): Promise<void> {
   try {
     await writeFile(temporary, content, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
     await chmod(temporary, 0o600);
-    await rename(temporary, path);
+    await renameWithRetry(temporary, path);
   } finally {
     await unlink(temporary).catch(() => undefined);
   }

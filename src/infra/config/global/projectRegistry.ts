@@ -8,12 +8,12 @@ import {
   readFile,
   readdir,
   realpath,
-  rename,
   unlink,
   writeFile,
 } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { UUID_PATTERN } from '../../../core/execution/locations.js';
+import { renameWithRetry } from '../../../shared/utils/rename-with-retry.js';
 
 const REGISTRY_VERSION = 2;
 const LOCATION_ID_PATTERN = /^[a-f0-9]{64}$/u;
@@ -183,7 +183,7 @@ async function atomicWriteRegistration(path: string, value: StoredProjectRegistr
       signal,
     });
     signal?.throwIfAborted();
-    await rename(temporary, path);
+    await renameWithRetry(temporary, path, signal);
   } finally {
     await unlink(temporary).catch(() => undefined);
   }
