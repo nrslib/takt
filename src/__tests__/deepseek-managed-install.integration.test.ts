@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { parse, stringify } from 'yaml';
-import { chmod, copyFile, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, cp, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { existsSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { once } from 'node:events';
 import { tmpdir } from 'node:os';
@@ -2253,14 +2253,18 @@ await installDeepSeekHarness({
     const current = await lstat(paths.current);
     const displaced = join(paths.root, `.sdk-link-displaced-${randomUUID()}`);
     await symlink(previous, displaced, 'junction');
+    const published = join(paths.root, `sdk-${randomUUID()}`);
     await writeFile(join(paths.root, '.sdk-recovery.json'), `${JSON.stringify({
       dev: current.dev,
       ino: current.ino,
-      targetVersion: basename(previous),
+      targetVersion: basename(published),
       displacedLink: basename(displaced),
     })}\n`);
+    await cp(previous, published, { recursive: true });
+    await rm(paths.current, { force: true });
+    await symlink(published, paths.current, 'junction');
 
-    expect(await getReadyDeepSeekHarnessPackageDirectory()).toBe(previous);
+    expect(await getReadyDeepSeekHarnessPackageDirectory()).toBe(published);
     const entries = await readdir(paths.root);
     expect(entries).not.toContain('.sdk-recovery.json');
     expect(entries).not.toContain(basename(displaced));

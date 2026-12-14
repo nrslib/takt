@@ -3281,6 +3281,126 @@ describe('DeepSeek Harness TypeScript SDK client', () => {
     expect(await readdir(paths.owners)).toEqual([]);
   }, 15_000);
 
+  /**
+   * Run the supervisor in an isolated parent that records its child-process calls.
+   * process.platform is forced to win32 so the Windows branch runs on every supported CI OS.
+   */
+  async function runSupervisorWithRecordedChildProcesses(
+    runtimeScript: string,
+    waitForCleanupFailure = false,
+  ): Promise<{
+    result: Awaited<ReturnType<typeof runSeparateParentProcess>>;
+    spawnArgs: string[];
+    runtimePid: number;
+    taskkillCalls: Array<{ command: string; args: string[] }>;
+    ownerEntries: string[];
+  }> {
+    const paths = getDeepSeekRuntimePaths();
+    const spawnRecordPath = join(temporaryRoot, 'recorded-spawn-args.json');
+    const pidRecordPath = join(temporaryRoot, 'recorded-runtime-pid');
+    const taskkillRecordPath = join(temporaryRoot, 'recorded-taskkill-calls.json');
+    const ownerRecordPath = join(temporaryRoot, 'recorded-owner-entries.json');
+    const supervisorUrl = new URL('../infra/deepseek-harness/runtime-supervisor.mjs', import.meta.url).href;
+    // The supervisor hands the diagnostic token to the runtime on fd 4 before startup completes.
+    const runtimeSource = `require('node:fs').readSync(4, Buffer.alloc(4096), 0, 4096, null);\n${runtimeScript}`;
+    const script = [
+      "const childProcess = (await import('node:child_process')).default;",
+      "const fs = (await import('node:fs')).default;",
+      "const { syncBuiltinESMExports } = await import('node:module');",
+      "Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });",
+      'const originalSpawn = childProcess.spawn;',
+      'const taskkillCalls = [];',
+      'childProcess.spawn = (_command, args, options) => {',
+      `  fs.writeFileSync(${JSON.stringify(spawnRecordPath)}, JSON.stringify(args));`,
+      `  const child = originalSpawn(process.execPath, ['-e', ${JSON.stringify(runtimeSource)}], options);`,
+      `  fs.writeFileSync(${JSON.stringify(pidRecordPath)}, String(child.pid));`,
+      '  return child;',
+      '};',
+      'childProcess.spawnSync = (command, args) => {',
+      '  taskkillCalls.push({ command, args });',
+      `  fs.writeFileSync(${JSON.stringify(taskkillRecordPath)}, JSON.stringify(taskkillCalls));`,
+      // Report failure without ending the runtime so cleanup must decide from PID liveness.
+      '  return { status: 1 };',
+      '};',
+      'syncBuiltinESMExports();',
+      `const ownerDirectory = ${JSON.stringify(paths.owners)};`,
+      `await import(${JSON.stringify(supervisorUrl)});`,
+      'const deadline = Date.now() + 10000;',
+      'while (fs.readdirSync(ownerDirectory).length === 0 && Date.now() < deadline) {',
+      '  await new Promise((resolve) => setTimeout(resolve, 25));',
+      '}',
+      "process.emit('SIGTERM');",
+      ...(waitForCleanupFailure
+        ? [
+          'let cleanupFailed = false;',
+          'while (!cleanupFailed && Date.now() < deadline) {',
+          '  cleanupFailed = fs.readdirSync(ownerDirectory).some((entry) => JSON.parse(fs.readFileSync(`${ownerDirectory}/${entry}`, "utf8")).cleanupFailed === true);',
+          '  if (!cleanupFailed) await new Promise((resolve) => setTimeout(resolve, 25));',
+          '}',
+          `fs.writeFileSync(${JSON.stringify(ownerRecordPath)}, JSON.stringify(fs.readdirSync(ownerDirectory)));`,
+          // Release the abandoned runtime so the supervisor's exit handler can finish.
+          `try { process.kill(Number(fs.readFileSync(${JSON.stringify(pidRecordPath)}, 'utf8')), 'SIGKILL'); } catch {}`,
+        ]
+        : [
+          'while (fs.readdirSync(ownerDirectory).length > 0 && Date.now() < deadline) {',
+          '  await new Promise((resolve) => setTimeout(resolve, 25));',
+          '}',
+          `fs.writeFileSync(${JSON.stringify(ownerRecordPath)}, JSON.stringify(fs.readdirSync(ownerDirectory)));`,
+        ]),
+    ].join('\n');
+    const result = await runSeparateParentProcess(script, {
+      PATH: process.env.PATH ?? '/usr/bin:/bin',
+      TAKT_DSH_OWNER_DIRECTORY: paths.owners,
+      TAKT_DSH_STATE_DIRECTORY: paths.state,
+      TAKT_DSH_PARENT_PID: String(process.pid),
+      TAKT_DSH_MANAGED_PACKAGE_DIRECTORY: managedTestModules.directory,
+    }, 20_000, true);
+    return {
+      result,
+      spawnArgs: JSON.parse(await readFile(spawnRecordPath, 'utf8')) as string[],
+      runtimePid: Number(await readFile(pidRecordPath, 'utf8')),
+      taskkillCalls: JSON.parse(await readFile(taskkillRecordPath, 'utf8')) as Array<{ command: string; args: string[] }>,
+      ownerEntries: JSON.parse(await readFile(ownerRecordPath, 'utf8')) as string[],
+    };
+  }
+
+  it('passes a file URL for the diagnostic observer to --import', async () => {
+    const observed = await runSupervisorWithRecordedChildProcesses('setTimeout(() => process.exit(0), 400);');
+
+    expect(observed.result.timedOut).toBe(false);
+    expect(observed.result.exitCode).toBe(0);
+    const importIndex = observed.spawnArgs.indexOf('--import');
+    expect(importIndex).toBeGreaterThanOrEqual(0);
+    const importValue = observed.spawnArgs[importIndex + 1]!;
+    expect(importValue.startsWith('file:')).toBe(true);
+    expect(new URL(importValue).pathname.endsWith('/runtime-diagnostic-observer.mjs')).toBe(true);
+  });
+
+  it('terminates a Windows runtime tree with taskkill and confirms cleanup after the PID exits', async () => {
+    const observed = await runSupervisorWithRecordedChildProcesses('setTimeout(() => process.exit(0), 400);');
+
+    expect(observed.result.timedOut).toBe(false);
+    expect(observed.result.exitCode).toBe(0);
+    expect(observed.taskkillCalls.map((call) => call.args))
+      .toEqual([['/PID', String(observed.runtimePid), '/T', '/F']]);
+    expect(path.basename(observed.taskkillCalls[0]!.command).toLowerCase()).toMatch(/^taskkill(?:\.exe)?$/);
+    expect(observed.ownerEntries).toEqual([]);
+  });
+
+  it('retains a Windows runtime owner when taskkill cannot prove the PID exited', async () => {
+    const observed = await runSupervisorWithRecordedChildProcesses('setInterval(() => {}, 1000);', true);
+
+    expect(observed.result.timedOut).toBe(false);
+    expect(observed.result.exitCode).toBe(1);
+    expect(observed.taskkillCalls.map((call) => call.args)).toEqual([
+      ['/PID', String(observed.runtimePid), '/T', '/F'],
+      ['/PID', String(observed.runtimePid), '/T', '/F'],
+    ]);
+    expect(observed.ownerEntries).toHaveLength(1);
+    expect(JSON.parse(await readFile(join(getDeepSeekRuntimePaths().owners, observed.ownerEntries[0]!), 'utf8')))
+      .toMatchObject({ runtimePid: observed.runtimePid, cleanupFailed: true });
+  }, 30_000);
+
   it.skipIf(!SUPPORTED_RUNTIME).each([false, true])(
     'does not classify a spoofed Cordis diagnostic and exits after a bounded stderr drain (spoofed=%s)',
     async (spoofedDiagnostic) => {

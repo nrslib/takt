@@ -90,4 +90,45 @@ describe('DeepSeek runtime liveness on Windows', () => {
 
     expect(existsSync(barrierPath)).toBe(true);
   });
+
+  it('removes a dead Windows runtime owner when the PID no longer exists', async () => {
+    overridePlatform('win32');
+    const runtimePid = unusedProcessPid();
+    const ownerPath = join(ownerDirectory, 'dead-runtime.json');
+    await writeFile(ownerPath, JSON.stringify({
+      parentPid: process.pid,
+      supervisorPid: process.pid,
+      runtimePid,
+    }));
+    vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+      if (signal === 0 && pid === runtimePid) {
+        throw Object.assign(new Error('no such process'), { code: 'ESRCH' });
+      }
+      return realKill(pid, signal);
+    });
+
+    await withDeepSeekRuntimeStateFileLock(stateDirectory, (lock) =>
+      assertDeepSeekRuntimeCreationAllowedLocked(stateDirectory, ownerDirectory, process.pid, lock));
+
+    expect(existsSync(ownerPath)).toBe(false);
+  });
+
+  it('removes a cleanup barrier for a dead Windows runtime PID', async () => {
+    overridePlatform('win32');
+    const runtimePid = unusedProcessPid();
+    const barrierPath = join(stateDirectory, 'cleanup-blocked');
+    await mkdir(stateDirectory, { recursive: true });
+    await writeFile(barrierPath, JSON.stringify({ runtimePids: [runtimePid], unknownRuntime: false }));
+    vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+      if (signal === 0 && pid === runtimePid) {
+        throw Object.assign(new Error('no such process'), { code: 'ESRCH' });
+      }
+      return realKill(pid, signal);
+    });
+
+    await withDeepSeekRuntimeStateFileLock(stateDirectory, (lock) =>
+      assertDeepSeekRuntimeCreationAllowedLocked(stateDirectory, ownerDirectory, process.pid, lock));
+
+    expect(existsSync(barrierPath)).toBe(false);
+  });
 });
