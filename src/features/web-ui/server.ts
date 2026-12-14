@@ -1,7 +1,7 @@
 import { DIRECTOR_COMMAND_BYTE_LIMIT, DIRECTOR_IMAGE_REQUEST_BYTE_LIMIT } from '../../shared/types/director-command-limits.js';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, watch, type FSWatcher } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { readFile, realpath } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { isAbsolute, join } from 'node:path';
 import type { SettingsYamlTarget } from '../../infra/config/settingsYaml.js';
@@ -13,6 +13,7 @@ import { getProjectWorkflowsDir } from '../../infra/config/paths.js';
 import { proposeWorkflowEdit, WORKFLOW_CHAT_REQUEST_BYTES } from './workflow-edit-chat.js';
 import { WorkflowEditorError, WORKFLOW_EDITOR_REQUEST_BYTES, listEditableWorkflows, openEditableWorkflow,
   resolveWorkflowDraftSteps, saveEditableWorkflow, workflowEditorDirectory } from './workflow-editor.js';
+import { builtinWorkflowDirectory, resolveWorkflowCallPreview } from './workflow-preview.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitive-text.js';
 import {
   readProjectRegistry,
@@ -822,16 +823,23 @@ export async function createWebUiServer(options: {
       }
       const workflowChat = url.pathname === '/api/workflow-editor/chat' && method === 'POST';
       const workflowSteps = url.pathname === '/api/workflow-editor/steps' && method === 'POST';
-      if (workflowChat || workflowSteps || (url.pathname === '/api/workflow-editor' && (method === 'GET' || method === 'POST'))) {
+      const workflowCall = url.pathname === '/api/workflow-editor/call' && method === 'POST';
+      if (workflowChat || workflowSteps || workflowCall || (url.pathname === '/api/workflow-editor' && (method === 'GET' || method === 'POST'))) {
         requireSessionToken(request, sessionToken);
         try {
           const scope = url.searchParams.get('scope');
           const configDirectory = options.globalConfigDirectory;
           const file = url.searchParams.get('file');
-          if (scope !== 'global' && scope !== 'project') throw new HttpError(400, 'Workflow の保存先を選択してください。');
-          const parent = scope === 'global' ? configDirectory : (await resolveProject(configDirectory, projectIdFromQuery(url))).canonicalDirectory;
-          const location = await workflowEditorDirectory(parent, scope === 'global' ? join(parent, 'workflows') : getProjectWorkflowsDir(parent));
-          const editorScope = { globalConfigDirectory: configDirectory, projectDirectory: scope === 'project' ? parent : undefined };
+          if (scope !== 'global' && scope !== 'project' && scope !== 'builtin') throw new HttpError(400, 'Workflow の場所を選択してください。');
+          const draft = url.searchParams.get('draft') === '1';
+          if (scope === 'builtin' && (draft || (method !== 'GET' && !workflowSteps && !workflowCall))) {
+            throw new HttpError(403, '同梱の Workflow は閲覧専用です。');
+          }
+          const projectDirectory = scope === 'project' ? (await resolveProject(configDirectory, projectIdFromQuery(url))).canonicalDirectory : undefined;
+          const editorScope = { globalConfigDirectory: configDirectory, projectDirectory };
+          const parent = projectDirectory ?? configDirectory;
+          const location = scope === 'builtin' ? await realpath(builtinWorkflowDirectory(editorScope))
+            : await workflowEditorDirectory(parent, projectDirectory === undefined ? join(parent, 'workflows') : getProjectWorkflowsDir(parent));
           if (workflowChat) {
             if (file === null) throw new HttpError(400, '編集する Workflow を選択してください。');
             const body = await readJsonBody(request, WORKFLOW_CHAT_REQUEST_BYTES);
@@ -845,10 +853,15 @@ export async function createWebUiServer(options: {
           } else if (workflowSteps) {
             if (file === null) throw new HttpError(400, '表示する Workflow を選択してください。');
             const body = await readJsonBody(request, WORKFLOW_EDITOR_REQUEST_BYTES);
-            sendJson(response, 200, await resolveWorkflowDraftSteps(location, file, body, editorScope));
+            const input = scope === 'builtin' ? { content: (await openEditableWorkflow(location, file, false)).content } : body;
+            sendJson(response, 200, await resolveWorkflowDraftSteps(location, file, input, editorScope));
+          } else if (workflowCall) {
+            if (file === null) throw new HttpError(400, '呼び出し元の Workflow を選択してください。');
+            const body = await readJsonBody(request, WORKFLOW_EDITOR_REQUEST_BYTES);
+            sendJson(response, 200, await resolveWorkflowCallPreview(location, file, body, editorScope, scope === 'builtin'));
           } else if (method === 'GET') {
             sendJson(response, 200, file === null ? { files: await listEditableWorkflows(location) }
-              : await openEditableWorkflow(location, file, url.searchParams.get('draft') === '1'));
+              : await openEditableWorkflow(location, file, draft));
           } else {
             if (file === null) throw new HttpError(400, '保存する Workflow を選択してください。');
             sendJson(response, 200, await saveEditableWorkflow(location, file, await readJsonBody(request, WORKFLOW_EDITOR_REQUEST_BYTES), editorScope));

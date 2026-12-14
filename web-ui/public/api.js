@@ -102,6 +102,10 @@ export function getWorkflowDraftSteps(scope, file, content, signal) {
   return requestMutation(workflowEditorPath(scope, file, false, '/api/workflow-editor/steps'), { content }, signal);
 }
 
+export function getWorkflowCallPreview(scope, file, content, calls, signal) {
+  return requestMutation(workflowEditorPath(scope, file, false, '/api/workflow-editor/call'), { content, calls }, signal);
+}
+
 export function requestWorkflowEdit(scope, file, request, signal) {
   const path = workflowEditorPath(scope, file, false, '/api/workflow-editor/chat');
   return requestMutation(path, request, signal);

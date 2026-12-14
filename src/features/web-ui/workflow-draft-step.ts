@@ -9,3 +9,10 @@ export interface ResolvedWorkflowDraftStep {
     readonly returned?: string;
   }[];
 }
+
+export interface WorkflowCallPreview {
+  readonly name: string;
+  readonly file: string;
+  readonly content: string;
+  readonly steps: readonly ResolvedWorkflowDraftStep[];
+}

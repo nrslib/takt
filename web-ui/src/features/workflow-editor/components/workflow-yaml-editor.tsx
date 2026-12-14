@@ -5,7 +5,7 @@ export function WorkflowYamlEditor({ content, readOnly, disabled, jump, onChange
   readOnly: boolean;
   disabled: boolean;
   jump: { offset: number } | undefined;
-  onChange: (content: string) => void;
+  onChange?: (content: string) => void;
 }) {
   const gutter = useRef<HTMLPreElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -34,7 +34,7 @@ export function WorkflowYamlEditor({ content, readOnly, disabled, jump, onChange
   return <div className="workflow-yaml-editor">
     <div className="workflow-yaml-gutter" aria-hidden="true"><pre ref={gutter}>{lineNumbers}</pre></div>
     <textarea ref={input} className="workflow-editor-yaml" aria-label="Workflow YAML" spellCheck={false} wrap="off"
-      value={content} disabled={disabled} readOnly={readOnly} onChange={(event) => onChange(event.target.value)}
+      value={content} disabled={disabled} readOnly={readOnly} onChange={(event) => onChange?.(event.target.value)}
       onScroll={(event) => alignLineNumbers(event.currentTarget.scrollTop)} />
   </div>;
 }

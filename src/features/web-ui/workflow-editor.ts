@@ -89,7 +89,7 @@ export async function listEditableWorkflows(directory: string): Promise<string[]
   return files.sort((left, right) => left.localeCompare(right));
 }
 
-async function workflowTarget(root: string, file: string): Promise<string> {
+export async function workflowTarget(root: string, file: string): Promise<string> {
   const target = join(root, ...fileSegments(file));
   const parent = await resolvePath(dirname(target));
   if (!isWithin(root, parent)) throw new WorkflowEditorError(400, 'Workflow の保存先を開けません。');
@@ -100,7 +100,7 @@ function revisionFor(content: string | Buffer): string {
   return createHash('sha256').update(content).digest('hex');
 }
 
-async function readSource(target: string) {
+export async function readSource(target: string) {
   const entry = await fileInfo(target);
   if (entry !== undefined && !entry.isFile()) throw new WorkflowEditorError(422, 'Workflow ファイルを開けません。');
   const bytes = await readPrivateFile(target, MAX_WORKFLOW_BYTES).catch((error: unknown) => {

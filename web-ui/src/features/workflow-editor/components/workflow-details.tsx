@@ -7,7 +7,7 @@ export function WorkflowDetails({ outline, file, step, onClose, onConsult }: {
   file: string;
   step?: WorkflowStepOutline;
   onClose: () => void;
-  onConsult: (name: string) => void;
+  onConsult?: (name: string) => void;
 }) {
   const panel = useRef<HTMLElement>(null);
   const close = useRef<HTMLButtonElement>(null);
@@ -27,7 +27,7 @@ export function WorkflowDetails({ outline, file, step, onClose, onConsult }: {
     </header>
     {step === undefined ? <WorkflowSettings outline={outline} file={file} /> : <div className="workflow-tree">
       {step.description !== undefined && <p className="workflow-description">{step.description}</p>}
-      {name !== undefined && <button type="button" className="workflow-details-consult"
+      {name !== undefined && onConsult !== undefined && <button type="button" className="workflow-details-consult"
         aria-label={`${name} についてAIに相談`} onClick={() => onConsult(name)}>AIに相談</button>}
       {step.fields.length > 0 && <details className="workflow-field-group">
         <summary>ステップの設定</summary>

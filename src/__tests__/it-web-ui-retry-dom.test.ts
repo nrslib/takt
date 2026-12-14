@@ -778,6 +778,56 @@ describe('Web UI Retry 本番 DOM 経路', () => {
     ? it.skipIf(browserExecutablePath() === undefined)
     : it;
 
+  browserRegressionTest('opens builtin call previews and returns to the Workflow that opened them', async () => {
+    const executablePath = browserExecutablePath();
+    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-workflow-'));
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let browser: Browser | undefined;
+    try {
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      browser = await chromium.launch({ executablePath, headless: true });
+      const page = await browser.newPage({ viewport: { width: 1360, height: 860 } });
+      page.setDefaultTimeout(7_000);
+      await page.goto(origin);
+      await page.getByRole('button', { name: 'Workflow', exact: true }).click();
+      await page.getByLabel('場所', { exact: true }).selectOption({ label: '同梱' });
+      await page.getByRole('button', { name: 'backend.yaml', exact: true }).click();
+      const child = page.getByRole('button', { name: 'サブ Workflow development-core を開く', exact: true });
+      const preview = page.getByRole('dialog', { name: 'サブ Workflow', exact: true });
+      const opening = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/workflow-editor/call');
+      await child.click();
+      const result = await opening;
+      expect(result.ok(), `サブ Workflow の読み込み結果 ${result.status()}`).toBe(true);
+      await preview.getByRole('heading', { name: 'development-core', exact: true }).waitFor();
+      const implementation = preview.getByRole('button', { name: 'サブ Workflow development-implement を開く', exact: true });
+      await implementation.click();
+      await preview.getByRole('heading', { name: 'development-implement', exact: true }).waitFor();
+      await preview.getByRole('button', { name: '‹ development-core に戻る', exact: true }).click();
+      await implementation.and(page.locator(':focus')).waitFor();
+      await preview.getByRole('button', { name: '‹ backend.yaml に戻る', exact: true }).click();
+      await child.and(page.locator(':focus')).waitFor();
+
+      await page.getByRole('button', { name: 'cli.yaml', exact: true }).click();
+      await child.click();
+      await preview.getByRole('heading', { name: 'development-core', exact: true }).waitFor();
+      await preview.getByRole('button', { name: '‹ cli.yaml に戻る', exact: true }).click();
+      await child.and(page.locator(':focus')).waitFor();
+
+      await page.getByRole('button', { name: 'development-core.yaml', exact: true }).click();
+      await page.getByRole('button', { name: 'YAML を表示', exact: true }).click();
+      const yaml = page.getByRole('textbox', { name: 'Workflow YAML', exact: true });
+      expect(await yaml.inputValue()).toContain('name: development-core');
+      expect(await yaml.getAttribute('readonly')).not.toBeNull();
+      expect(await preview.count()).toBe(0);
+      expect(await page.getByRole('button', { name: '新規作成', exact: true }).count()).toBe(0);
+    } finally {
+      await closeBrowserFixture(browser, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   browserRegressionTest('keeps Workflow drafts and selection until a discard is confirmed', async () => {
     const executablePath = browserExecutablePath();
     if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
@@ -804,7 +854,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       const configuration = page.getByRole('group', { name: '設定', exact: true });
       expect(await configuration.getByRole('button').allTextContents()).toEqual(['Workflow', '設定']);
       const picker = page.getByRole('complementary', { name: 'Workflow 一覧', exact: true })
-        .getByRole('combobox', { name: '保存先', exact: true });
+        .getByRole('combobox', { name: '場所', exact: true });
       const alpha = page.getByRole('button', { name: 'alpha.yaml', exact: true });
       const beta = page.getByRole('button', { name: 'beta.yaml', exact: true });
       const editYaml = page.getByRole('button', { name: 'YAML を編集', exact: true });
@@ -977,7 +1027,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       page.setDefaultTimeout(10_000);
       await page.goto(origin);
       const workflow = page.getByRole('button', { name: 'Workflow', exact: true });
-      const picker = page.getByLabel('保存先', { exact: true });
+      const picker = page.getByLabel('場所', { exact: true });
       const yaml = page.getByRole('textbox', { name: 'Workflow YAML', exact: true });
       const unloadAllowed = () => page.evaluate(() =>
         (globalThis as typeof globalThis & EventTarget).dispatchEvent(new Event('beforeunload', { cancelable: true })));

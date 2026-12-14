@@ -55,6 +55,21 @@ function loadWorkflowFromFileInternal(
 
   const canonicalFilePath = realpathSync(filePath);
   const content = readWorkflowFile(canonicalFilePath);
+  return parseWorkflowSource(filePath, canonicalFilePath, content, projectDir, options, loadMode);
+}
+
+export function loadWorkflowDraftSource(filePath: string, content: string, projectDir: string): WorkflowConfig {
+  return parseWorkflowSource(filePath, filePath, content, projectDir, undefined, 'discovery');
+}
+
+function parseWorkflowSource(
+  filePath: string,
+  canonicalFilePath: string,
+  content: string,
+  projectDir: string,
+  options: LoadWorkflowFromFileOptions | undefined,
+  loadMode: WorkflowLoadMode,
+): WorkflowConfig {
   const raw = parseYaml(content);
   const projectConfig = loadProjectConfig(projectDir);
   const globalConfig = loadGlobalConfig();
