@@ -239,10 +239,11 @@ function Path({ edge, active }: { edge: Layout['edges'][number]; active?: true }
   </g>;
 }
 
+const OUTPUT_LABELS: Partial<Record<Card['kind'], string>> = { return: '親へ返す', unknown: '遷移先不明' };
+
 function cardTitle(card: Card): string {
-  if (card.kind === 'return') return `戻り値 · ${card.title}`;
-  if (card.kind === 'unknown') return `遷移先を確認 · ${card.title}`;
-  return card.title;
+  const label = OUTPUT_LABELS[card.kind];
+  return label === undefined ? card.title : `${label} · ${card.title}`;
 }
 
 function DiagramCard({ card, selected, moving, destination, onOpen }: {
@@ -255,8 +256,12 @@ function DiagramCard({ card, selected, moving, destination, onOpen }: {
   const style = { left: card.x, top: card.y, width: card.width, height: card.height };
   const step = card.step;
   if (step === undefined) {
+    const label = OUTPUT_LABELS[card.kind];
     return <div className="workflow-diagram-card" data-kind={card.kind} data-destination={destination || undefined}
-      style={style}><strong>{cardTitle(card)}</strong></div>;
+      style={style}>
+      <strong>{label ?? card.title}</strong>
+      {label !== undefined && <small title={card.title}>{card.title}</small>}
+    </div>;
   }
   const metadata = [step.call === undefined ? undefined : `サブ Workflow · ${step.call}`,
     step.parallel ? step.dynamicParallel ? '動的並列' : '並列' : undefined, card.disconnected ? '開始から未接続' : undefined]

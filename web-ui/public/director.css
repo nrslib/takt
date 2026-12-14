@@ -606,14 +606,20 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
   text-align: start;
   overflow: hidden;
 }
-.workflow-diagram-card[data-destination], .workflow-diagram-card:hover:not(:disabled) { border-color: var(--accent); }
+.workflow-diagram-card[data-destination], .workflow-diagram-card[data-kind="step"]:hover:not(:disabled) { border-color: var(--accent); }
 .workflow-diagram-card[data-kind="step"] { touch-action: none; cursor: grab; }
 .workflow-diagram-card[data-moving] { z-index: 2; cursor: grabbing; }
 .workflow-diagram-card[aria-current="step"] { border-color: var(--accent); background: var(--selection); box-shadow: 0 0 0 1px var(--accent); }
 .workflow-diagram-card :is(strong, small) { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .workflow-diagram-card small { color: var(--quiet); font-size: 12px; }
+.workflow-diagram-card:not([data-kind="step"]) { text-align: center; }
+.workflow-diagram-card:is([data-kind="start"], [data-kind="complete"], [data-kind="abort"]) { border-radius: 999px; }
+.workflow-diagram-card:is([data-kind="return"], [data-kind="unknown"]) { border-radius: 14px; }
+.workflow-diagram-card:is([data-kind="return"], [data-kind="unknown"]) small { font-family: ui-monospace, monospace; }
+.workflow-diagram-card[data-kind="return"] { border-style: dashed; }
 .workflow-diagram-card[data-kind="complete"] { color: var(--positive); }
 .workflow-diagram-card:is([data-kind="abort"], [data-kind="unknown"]) { color: var(--notice-text); }
+.workflow-diagram-card[data-kind="unknown"] { background: var(--notice); }
 .workflow-card-condition {
   position: absolute;
   z-index: 1;

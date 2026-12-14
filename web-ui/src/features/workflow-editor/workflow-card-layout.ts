@@ -13,6 +13,17 @@ export type WorkflowCardOffset = { x: number; y: number };
 
 type NodeKind = 'start' | 'step' | 'complete' | 'abort' | 'return' | 'unknown';
 
+const PILL_SIZE = { width: 96, height: 36 };
+const OUTPUT_SIZE = { width: 164, height: 56 };
+const CARD_SIZES = {
+  start: PILL_SIZE,
+  step: { width: CARD_WIDTH, height: CARD_HEIGHT },
+  complete: PILL_SIZE,
+  abort: PILL_SIZE,
+  return: OUTPUT_SIZE,
+  unknown: OUTPUT_SIZE,
+};
+
 interface Card {
   id: string;
   title: string;
@@ -57,7 +68,7 @@ interface Line extends Connection {
 }
 
 function card(id: string, title: string, kind: NodeKind): Card {
-  return { id, title, kind, width: CARD_WIDTH, height: CARD_HEIGHT, x: 0, y: 0 };
+  return { id, title, kind, ...CARD_SIZES[kind], x: 0, y: 0 };
 }
 
 function diagramRoutes(steps: readonly WorkflowStepOutline[], byName: ReadonlyMap<string, WorkflowStepOutline>) {
@@ -137,7 +148,7 @@ function placeCards(entry: Card, nodes: Iterable<Card>, outgoing: ReadonlyMap<Ca
       position.row = row;
       lastRow = Math.max(lastRow, row);
       position.card.x = PADDING + position.column * (CARD_WIDTH + COLUMN_GAP);
-      position.card.y = PADDING + row * (CARD_HEIGHT + ROW_GAP);
+      position.card.y = PADDING + row * (CARD_HEIGHT + ROW_GAP) + (CARD_HEIGHT - position.card.height) / 2;
     }
     firstRow = lastRow + 1;
   }
@@ -267,8 +278,8 @@ export function layoutWorkflowCards(steps: readonly WorkflowStepOutline[], byNam
   initial: WorkflowStepOutline | undefined) {
   const { nodes, outgoing } = diagramRoutes(steps, byName);
   const entry = card('start', initial === undefined ? '開始ステップを確認' : '開始', 'start');
-  entry.width = 128;
-  if (initial !== undefined) outgoing.set(entry, [{ from: entry, to: nodes.get(initial.index)!, primary: true }]);
+  if (initial === undefined) entry.width = 160;
+  else outgoing.set(entry, [{ from: entry, to: nodes.get(initial.index)!, primary: true }]);
   const cards = placeCards(entry, nodes.values(), outgoing);
   return { cards, nodes, outgoing };
 }
@@ -290,7 +301,7 @@ export function positionWorkflowCards(layout: ReturnType<typeof layoutWorkflowCa
     return [from, routes.map((route) => ({ ...route, from, to: position(route.to) }))];
   }));
   const edges = connectCards(groupConnections(outgoing), new Set(moved.values()));
-  const width = cards.reduce((limit, node) => Math.max(limit, node.x + CARD_WIDTH + COLUMN_GAP), 0) + PADDING;
+  const width = cards.reduce((limit, node) => Math.max(limit, node.x + node.width + COLUMN_GAP), 0) + PADDING;
   const height = cards.reduce((limit, node) => Math.max(limit, node.y + node.height), 0) + PADDING;
   return { cards, edges, width, height, nodes, outgoing };
 }
