@@ -857,8 +857,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       for (const kind of ['start', 'complete', 'abort']) {
         const card = flow.locator(`[data-kind="${kind}"].workflow-diagram-card`);
         await card.waitFor();
-        const position = () => card.evaluate<string[]>('(node) => [node.style.left, node.style.top]');
-        const initialPosition = await position();
+        const initialStyle = await card.getAttribute('style');
         const before = (await card.boundingBox())!;
         const x = before.x + before.width / 2;
         const y = before.y + before.height / 2;
@@ -870,22 +869,24 @@ describe('Web UI Retry 本番 DOM 経路', () => {
         const after = (await card.boundingBox())!;
         expect(after.x - before.x).toBeCloseTo(32, 0);
         expect(after.y - before.y).toBeCloseTo(42, 0);
-        const attached = await card.evaluate<boolean>(String.raw`(node) => {
+        const attached = await page.evaluate<boolean>(String.raw`((kind) => {
+          const panel = document.querySelector('.workflow-card-viewport');
+          const node = panel.querySelector('.workflow-diagram-card[data-kind="' + kind + '"]');
           const bounds = node.getBoundingClientRect();
-          return [...node.closest('.workflow-card-viewport').querySelectorAll('.workflow-card-edge path:first-child')]
+          return [...panel.querySelectorAll('.workflow-card-edge path:first-child')]
             .some((path) => {
-              const point = path.getPointAtLength(${kind === 'start' ? '0' : 'path.getTotalLength()'}).matrixTransform(path.getScreenCTM());
+              const point = path.getPointAtLength(kind === 'start' ? 0 : path.getTotalLength()).matrixTransform(path.getScreenCTM());
               const onHorizontal = Math.min(Math.abs(point.y - bounds.top), Math.abs(point.y - bounds.bottom)) < 2
                 && point.x >= bounds.left && point.x <= bounds.right;
               const onVertical = Math.min(Math.abs(point.x - bounds.left), Math.abs(point.x - bounds.right)) < 2
                 && point.y >= bounds.top && point.y <= bounds.bottom;
               return onHorizontal || onVertical;
             });
-        }`);
+        })(${JSON.stringify(kind)})`);
         expect(attached).toBe(true);
         await reset.click();
         await reset.waitFor({ state: 'hidden' });
-        expect(await position()).toEqual(initialPosition);
+        expect(await card.getAttribute('style')).toBe(initialStyle);
       }
     } finally {
       await closeBrowserFixture(browser, server);
