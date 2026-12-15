@@ -423,6 +423,11 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
 .markdown-view code { padding: .1em .3em; border-radius: 4px; background: color-mix(in srgb, var(--ink) 9%, transparent); }
 .markdown-view pre, .inquiry-body pre { overflow-x: auto; padding: 8px 10px; border: 1px solid var(--rule); border-radius: 6px; white-space: pre; }
 .markdown-view pre code { padding: 0; background: transparent; }
+.markdown-with-copy { min-width: 0; }
+.markdown-copyable-code { border: 1px solid var(--rule); border-radius: 6px; }
+.markdown-copyable-code pre { border: 0; }
+.markdown-code-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 0 8px; padding-inline: 8px; }
+.markdown-code-actions button { background: transparent; border-color: transparent; color: var(--quiet); }
 .markdown-view a[href] { color: var(--link); }
 
 .conversation {

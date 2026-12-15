@@ -3916,6 +3916,104 @@ steps:
     }
   });
 
+  browserRegressionTest('copies individual code blocks only from Inbox operation request bodies', async () => {
+    const executablePath = browserExecutablePath();
+    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-inbox-command-copy-'));
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let browser: Browser | undefined;
+    try {
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      browser = await chromium.launch({ executablePath, headless: true });
+      const page = await browser.newPage({ viewport: { width: 390, height: 750 }, isMobile: true, hasTouch: true });
+      page.setDefaultTimeout(10_000);
+      await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
+      const fence = (code: string, indent = '', closingIndent = indent) => [
+        `${indent}\`\`\`sh`,
+        ...code.split('\n').map((line) => line === '' ? line : `${indent}${line}`),
+        `${closingIndent}\`\`\``,
+      ].join('\n');
+      const firstCommand = ["cat <<'EOF'", '    ```', 'literal text', 'EOF', 'git status --short'].join('\n');
+      const marker = '<ready>'.repeat(10);
+      const secondCommand = `pwd\n\nprintf '%s\\n' \\\n  '${marker}'`;
+      const operationTitle = 'Check the working tree';
+      const steps = ['Run the first command in the repository.', 'Then print the marker.'];
+      const report = 'Report the result after printing the marker.';
+      const operation: Inquiry = {
+        id: 'a'.repeat(64), kind: 'operation',
+        body: [operationTitle, fence(firstCommand, '', '   '), steps.map((step, index) => `${index + 1}. ${step}`).join('\n'),
+          fence(secondCommand, '    ', '     '), report, 'Use `pwd` if you need to confirm the current directory.'].join('\n\n'),
+        objective: fence('git log -1'),
+      };
+      const questionTitle = 'Which branch is checked out?';
+      const question: Inquiry = { id: 'b'.repeat(64), kind: 'question', body: `${questionTitle}\n\n${fence('git branch --show-current')}` };
+      await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
+        const state: DashboardState = {
+          inventory: { managers: [], goals: [], inquiries: [operation, question], incomplete: false, running: false },
+          conversation: { messages: [], next: null, incomplete: false, running: false, proposals: [] },
+        };
+        return route.fulfill({ json: state });
+      });
+      const commands: unknown[] = [];
+      await page.route('**/api/director/commands', (route) => {
+        commands.push(route.request().postDataJSON());
+        return route.fulfill({ status: 400 });
+      });
+
+      await page.goto(origin);
+      const readClipboard = () => page.evaluate<string>('navigator.clipboard.readText()');
+      await page.evaluate('navigator.clipboard.writeText("unchanged")');
+      await page.getByRole('button', { name: /^Inbox/u }).click();
+      const inbox = page.getByRole('region', { name: 'Inbox', exact: true });
+      await inbox.getByText(operationTitle, { exact: true }).click();
+      const operationCard = inbox.locator('details.inquiry').filter({ has: page.getByText(operationTitle, { exact: true }) });
+      const firstCopy = operationCard.getByRole('button', { name: 'コードをコピー（ブロック1）', exact: true });
+      const secondCopy = operationCard.getByRole('button', { name: 'コードをコピー（ブロック2）', exact: true });
+      const secondStatus = secondCopy.locator('..').getByRole('status');
+      await firstCopy.waitFor();
+      expect(await operationCard.locator('pre > code').allTextContents()).toEqual([firstCommand, secondCommand, 'git log -1']);
+      expect(await operationCard.locator('ol > li').allTextContents()).toEqual(steps);
+      await operationCard.getByText(report, { exact: true }).waitFor();
+      const secondBlock = operationCard.locator('pre').filter({ hasText: marker });
+      expect(await secondBlock.evaluate((block: { scrollWidth: number; clientWidth: number }) =>
+        block.scrollWidth > block.clientWidth)).toBe(true);
+      expect(await readClipboard()).toBe('unchanged');
+
+      await firstCopy.press('Enter');
+      await operationCard.getByRole('status').filter({ hasText: 'コピーしました' }).waitFor();
+      expect(await readClipboard()).toBe(firstCommand);
+      await secondCopy.click();
+      await secondStatus.filter({ hasText: 'コピーしました' }).waitFor();
+      expect(await readClipboard()).toBe(secondCommand);
+
+      await page.evaluate(`Object.defineProperty(navigator.clipboard, 'writeText', {
+        configurable: true,
+        value: () => Promise.reject(new DOMException('Clipboard write denied', 'NotAllowedError')),
+      })`);
+      await secondCopy.click();
+      await secondStatus.filter({ hasText: 'コピーできませんでした' }).waitFor();
+      expect(await readClipboard()).toBe(secondCommand);
+      await page.evaluate('Reflect.deleteProperty(navigator.clipboard, "writeText")');
+      await secondCopy.click();
+      await secondStatus.filter({ hasText: 'コピーしました' }).waitFor();
+
+      const objective = operationCard.locator('details').filter({ has: page.getByText('対象ゴール', { exact: true }) });
+      await objective.getByText('対象ゴール', { exact: true }).click();
+      await objective.getByText('git log -1', { exact: true }).waitFor();
+      expect(await objective.getByRole('button').count()).toBe(0);
+      await inbox.getByText(questionTitle, { exact: true }).click();
+      const questionCard = inbox.locator('details.inquiry').filter({ has: page.getByText(questionTitle, { exact: true }) });
+      await questionCard.getByText('git branch --show-current', { exact: true }).waitFor();
+      expect(await questionCard.getByRole('button', { name: /コピー/u }).count()).toBe(0);
+      expect(await operationCard.getByRole('button', { name: /コピー/u }).count()).toBe(2);
+      expect(commands).toEqual([]);
+    } finally {
+      await closeBrowserFixture(browser, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   browserRegressionTest('reuses the right conversation for Inbox consulting and shows saved attachments above sent messages', async () => {
     const executablePath = browserExecutablePath();
     if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
