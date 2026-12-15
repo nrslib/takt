@@ -3915,15 +3915,21 @@ steps:
       const page = await browser.newPage({ viewport: { width: 390, height: 750 }, isMobile: true, hasTouch: true });
       page.setDefaultTimeout(10_000);
       await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
-      const fence = (code: string) => ['```sh', code, '```'].join('\n');
-      const firstCommand = 'git status --short';
+      const fence = (code: string, indent = '', closingIndent = indent) => [
+        `${indent}\`\`\`sh`,
+        ...code.split('\n').map((line) => line === '' ? line : `${indent}${line}`),
+        `${closingIndent}\`\`\``,
+      ].join('\n');
+      const firstCommand = ["cat <<'EOF'", '    ```', 'literal text', 'EOF', 'git status --short'].join('\n');
       const marker = '<ready>'.repeat(10);
-      const secondCommand = `printf '%s\\n' \\\n  '${marker}'`;
+      const secondCommand = `pwd\n\nprintf '%s\\n' \\\n  '${marker}'`;
       const operationTitle = 'Check the working tree';
+      const steps = ['Run the first command in the repository.', 'Then print the marker.'];
+      const report = 'Report the result after printing the marker.';
       const operation: Inquiry = {
         id: 'a'.repeat(64), kind: 'operation',
-        body: [operationTitle, 'Run the first command in the repository.', fence(firstCommand), 'Then print the marker.', fence(secondCommand),
-          'Report the result instead of pasting `pwd` here.'].join('\n\n'),
+        body: [operationTitle, fence(firstCommand, '', '   '), steps.map((step, index) => `${index + 1}. ${step}`).join('\n'),
+          fence(secondCommand, '    ', '     '), report, 'Use `pwd` if you need to confirm the current directory.'].join('\n\n'),
         objective: fence('git log -1'),
       };
       const questionTitle = 'Which branch is checked out?';
@@ -3953,6 +3959,8 @@ steps:
       const secondStatus = secondCopy.locator('..').getByRole('status');
       await firstCopy.waitFor();
       expect(await operationCard.locator('pre > code').allTextContents()).toEqual([firstCommand, secondCommand, 'git log -1']);
+      expect(await operationCard.locator('ol > li').allTextContents()).toEqual(steps);
+      await operationCard.getByText(report, { exact: true }).waitFor();
       const secondBlock = operationCard.locator('pre').filter({ hasText: marker });
       expect(await secondBlock.evaluate((block: { scrollWidth: number; clientWidth: number }) =>
         block.scrollWidth > block.clientWidth)).toBe(true);
