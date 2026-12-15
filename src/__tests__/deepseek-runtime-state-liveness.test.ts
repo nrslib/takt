@@ -119,6 +119,30 @@ describe('DeepSeek runtime liveness on Windows', () => {
     expect(existsSync(ownerPath)).toBe(false);
   });
 
+  it('keeps an indeterminate Windows runtime owner (no runtimeCreatedAt) even when its PID is dead', async () => {
+    overridePlatform('win32');
+    const runtimePid = unusedProcessPid();
+    const ownerPath = join(ownerDirectory, 'indeterminate-runtime.json');
+    await writeFile(ownerPath, JSON.stringify({
+      parentPid: process.pid,
+      supervisorPid: process.pid,
+      runtimePid,
+    }));
+    const { spawnSync } = await import('node:child_process');
+    vi.mocked(spawnSync).mockReturnValue({ status: 0, stdout: '[]', stderr: '', error: null, signal: null, output: [] } as any);
+    vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+      if (signal === 0 && pid === runtimePid) {
+        throw Object.assign(new Error('no such process'), { code: 'ESRCH' });
+      }
+      return realKill(pid, signal);
+    });
+
+    await withDeepSeekRuntimeStateFileLock(stateDirectory, (lock) =>
+      assertDeepSeekRuntimeCreationAllowedLocked(stateDirectory, ownerDirectory, process.pid, lock));
+
+    expect(existsSync(ownerPath)).toBe(true);
+  });
+
   it('removes a cleanup barrier for a dead Windows runtime PID', async () => {
     overridePlatform('win32');
     const runtimePid = unusedProcessPid();

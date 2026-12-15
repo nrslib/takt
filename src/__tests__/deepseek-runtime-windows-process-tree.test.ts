@@ -47,6 +47,14 @@ describe('Windows process tree liveness (pure)', () => {
     expect(isAlive(processes, 10, leaderCreated)).toBeUndefined();
   });
 
+  it.skipIf(!isAlive)('undefined process list => undefined (fail-closed)', () => {
+    expect(isAlive(undefined as any, 10, leaderCreated)).toBeUndefined();
+  });
+
+  it.skipIf(!isAlive)('leader dead with undefined process list => undefined (fail-closed)', () => {
+    expect(isAlive(undefined as any, 10, leaderCreated)).toBeUndefined();
+  });
+
   it.skipIf(!collectDescendants)('collects descendant pids', () => {
     const processes: Proc[] = [
       { pid: 10, ppid: 1, createdAt: leaderCreated },
@@ -56,5 +64,9 @@ describe('Windows process tree liveness (pure)', () => {
     const result = collectDescendants(processes, 10, leaderCreated);
     expect(result).toContain(20);
     expect(result).toContain(30);
+  });
+
+  it.skipIf(!collectDescendants)('undefined process list => undefined', () => {
+    expect(collectDescendants(undefined as any, 10, leaderCreated)).toBeUndefined();
   });
 });

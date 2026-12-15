@@ -173,9 +173,7 @@ async function writeOwner(cleanupFailure = false) {
 /** Probe the whole runtime group, preserving uncertainty as distinct from exit. */
 function processGroupState(pid) {
   if (process.platform === 'win32') {
-    const alive = isWindowsProcessTreeAlive(listWindowsProcesses(), pid, runtimeCreatedAt);
-    if (alive === undefined) return processState(pid);
-    return alive;
+    return isWindowsProcessTreeAlive(listWindowsProcesses(), pid, runtimeCreatedAt);
   }
   try {
     process.kill(-pid, 0);
@@ -226,16 +224,18 @@ function terminateWindowsProcessTree(pid) {
   const systemRoot = process.env.SystemRoot ?? process.env.windir;
   const taskkill = systemRoot === undefined ? 'taskkill' : join(systemRoot, 'System32', 'taskkill.exe');
   const leaderAlive = processState(pid);
-  const targets = leaderAlive === true ? [pid] : (collectWindowsDescendantPids(listWindowsProcesses(), pid, runtimeCreatedAt) ?? []);
-  if (targets.length === 0 && leaderAlive !== true) return true;
+  const descendants = collectWindowsDescendantPids(listWindowsProcesses(), pid, runtimeCreatedAt);
+  if (leaderAlive !== true && descendants === undefined) return false;
+  const targets = leaderAlive === true ? [pid] : (descendants ?? []);
+  if (targets.length === 0 && leaderAlive === false) return true;
   const args = targets.flatMap((targetPid) => ['/PID', String(targetPid), '/T', '/F']);
   const result = spawnSync(taskkill, args.length > 0 ? args : ['/PID', String(pid), '/T', '/F'], {
     stdio: 'ignore',
     windowsHide: true,
     timeout: 10_000,
   });
-  if (result.error?.code === 'ENOENT') return processState(pid) === false && (collectWindowsDescendantPids(listWindowsProcesses(), pid, runtimeCreatedAt) ?? []).length === 0;
-  return result.status === 0 || processState(pid) === false;
+  if (result.error?.code === 'ENOENT') return isWindowsProcessTreeAlive(listWindowsProcesses(), pid, runtimeCreatedAt) === false;
+  return isWindowsProcessTreeAlive(listWindowsProcesses(), pid, runtimeCreatedAt) === false;
 }
 
 /** Persist failed cleanup, including unpublished runtime PIDs, or retain the state lock. */

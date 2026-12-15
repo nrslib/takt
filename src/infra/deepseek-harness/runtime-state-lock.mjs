@@ -386,7 +386,7 @@ export async function assertDeepSeekRuntimeCreationAllowedLocked(
       throw cleanupBlockedError();
     }
 
-    const groupAlive = isRuntimeAlive(owner.runtimePid, owner.runtimeCreatedAt ?? owner.runtimeCreationTime ?? owner.createdAt ?? owner.creationDate);
+    const groupAlive = isRuntimeAlive(owner.runtimePid, owner.runtimeCreatedAt);
     if (groupAlive === false) {
       let cleanup;
       try {
@@ -484,7 +484,7 @@ export async function acknowledgeDeepSeekRuntimeCleanup(stateDirectory, ownerDir
       return true;
     }
 
-    if (isRuntimeAlive(matchingOwner.runtimePid, matchingOwner.runtimeCreatedAt ?? matchingOwner.runtimeCreationTime ?? matchingOwner.createdAt ?? matchingOwner.creationDate) !== false) return false;
+    if (isRuntimeAlive(matchingOwner.runtimePid, matchingOwner.runtimeCreatedAt) !== false) return false;
     let ownerResources;
     try {
       ownerResources = ownerCleanup(matchingOwner, stateDirectory);
@@ -527,7 +527,7 @@ export async function markDeepSeekCleanupBarrierLocked(stateDirectory, ownerDire
       return owner;
     }));
     runtimePids = owners.map((owner) => owner.runtimePid);
-    runtimeCreationTimes = owners.map((owner) => owner.runtimeCreatedAt ?? owner.runtimeCreationTime ?? owner.createdAt ?? owner.creationDate);
+    runtimeCreationTimes = owners.map((owner) => owner.runtimeCreatedAt);
   } catch {
     unknownRuntime = true;
   }
