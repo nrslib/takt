@@ -1,7 +1,7 @@
 import { constants, type BigIntStats } from 'node:fs';
-import { chmod, mkdir, open, rename, unlink, type FileHandle } from 'node:fs/promises';
+import { chmod, link, mkdir, open, rename, unlink, type FileHandle } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
-import { basename, dirname, join, relative, sep } from 'node:path';
+import { dirname, join, relative, sep } from 'node:path';
 
 export function hasCode(error: unknown, code: string): boolean {
   return error instanceof Error && 'code' in error && error.code === code;
@@ -118,15 +118,23 @@ export async function writeNewPrivateFile(path: string, content: Uint8Array): Pr
   }
 }
 
+export class PrivateFileWriteError extends Error {
+  constructor(readonly published: boolean, cause: unknown, readonly cleanupError?: unknown) {
+    super('Private file write failed', { cause });
+  }
+}
+
 export async function writePrivateFile(path: string, content: string | Uint8Array, signal?: AbortSignal,
-  options?: { directoryExists: true; mode?: number; beforePublish?: () => Promise<void> }): Promise<void> {
+  options?: { directoryExists: true; mode?: number; beforePublish?: () => Promise<void>; overwrite?: boolean;
+    reportPublication?: true }): Promise<void> {
   signal?.throwIfAborted();
   const directory = dirname(path);
   if (options?.directoryExists !== true) await ensurePrivateDirectory(directory);
-  const temporary = join(directory, `.${basename(path)}.${randomUUID()}.tmp`);
+  const temporary = join(directory, `.takt-private-${randomUUID()}.tmp`);
   const file = await open(temporary, 'wx', 0o600);
   let failure: unknown;
   let failed = false;
+  let published = false;
   try {
     try {
       await file.writeFile(content);
@@ -137,7 +145,9 @@ export async function writePrivateFile(path: string, content: string | Uint8Arra
     }
     await options?.beforePublish?.();
     signal?.throwIfAborted();
-    await rename(temporary, path);
+    if (options?.overwrite === false) await link(temporary, path);
+    else await rename(temporary, path);
+    published = true;
     await syncPrivateDirectory(directory);
   } catch (error) {
     failed = true;
@@ -146,8 +156,14 @@ export async function writePrivateFile(path: string, content: string | Uint8Arra
   try {
     await unlink(temporary).catch((error: unknown) => { if (!hasCode(error, 'ENOENT')) throw error; });
   } catch (error) {
+    if (options?.reportPublication === true) {
+      throw new PrivateFileWriteError(published, failed ? failure : error, failed ? error : undefined);
+    }
     if (failed) throw new AggregateError([failure, error], 'Private file write and cleanup failed');
     throw error;
   }
-  if (failed) throw failure;
+  if (failed) {
+    if (options?.reportPublication === true) throw new PrivateFileWriteError(published, failure);
+    throw failure;
+  }
 }

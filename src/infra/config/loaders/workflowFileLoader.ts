@@ -33,12 +33,15 @@ import { buildConfiguredCompanionLookupDirs } from './companionLookupDirectories
 import { loadCompanionDefinition } from './companionDefinitionLoader.js';
 import { createWorkflowMachineCheckResolver } from './workflowMachineCheckResolver.js';
 
+export type WorkflowSourceReader = (canonicalPath: string) => string;
+
 interface LoadWorkflowFromFileOptions {
   workflowSystemCommandsPolicy?: WorkflowSystemCommandsConfig;
   trustInfo?: WorkflowTrustInfo;
   callableArgs?: Record<string, WorkflowCallArgValue>;
   callableArgPolicy?: WorkflowCallArgResolutionPolicy;
   resourceRoot?: string;
+  readSource?: WorkflowSourceReader;
 }
 
 type WorkflowLoadMode = 'runtime' | 'discovery';
@@ -54,7 +57,22 @@ function loadWorkflowFromFileInternal(
   }
 
   const canonicalFilePath = realpathSync(filePath);
-  const content = readWorkflowFile(canonicalFilePath);
+  const content = (options?.readSource ?? readWorkflowFile)(canonicalFilePath);
+  return parseWorkflowSource(filePath, canonicalFilePath, content, projectDir, options, loadMode);
+}
+
+export function loadWorkflowDraftSource(filePath: string, content: string, projectDir: string): WorkflowConfig {
+  return parseWorkflowSource(filePath, filePath, content, projectDir, undefined, 'discovery');
+}
+
+function parseWorkflowSource(
+  filePath: string,
+  canonicalFilePath: string,
+  content: string,
+  projectDir: string,
+  options: LoadWorkflowFromFileOptions | undefined,
+  loadMode: WorkflowLoadMode,
+): WorkflowConfig {
   const raw = parseYaml(content);
   const projectConfig = loadProjectConfig(projectDir);
   const globalConfig = loadGlobalConfig();

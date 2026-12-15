@@ -816,11 +816,9 @@ export function expandCallableSubworkflowRaw(
   raw: RawWorkflowConfig,
   options: ExpandCallableWorkflowOptions,
 ): RawWorkflowConfig {
-  const isCallable = raw.subworkflow?.callable === true;
-  const declaredReturns = new Set(raw.subworkflow?.returns ?? []);
-  validateReturnRules(raw.steps, isCallable, declaredReturns);
+  validateReturnRules(raw);
 
-  if (!isCallable) {
+  if (raw.subworkflow?.callable !== true) {
     assertNoParamReferences(raw.steps);
     return raw;
   }

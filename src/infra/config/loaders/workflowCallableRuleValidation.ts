@@ -112,15 +112,11 @@ function assertNoParamReferencesInInstructionField(
   }
 }
 
-export function validateReturnRules(
-  steps: RawWorkflowConfig['steps'],
-  isCallable: boolean,
-  declaredReturns: Set<string>,
-  insideParallel = false,
-  parentPath: readonly PropertyKey[] = ['steps'],
-): void {
+export function validateReturnRules({ steps, subworkflow }: RawWorkflowConfig): void {
+  const isCallable = subworkflow?.callable === true;
+  const declaredReturns = new Set(subworkflow?.returns ?? []);
   for (const [stepIndex, step] of steps.entries()) {
-    validateReturnRulesInStep(step, [...parentPath, stepIndex], isCallable, declaredReturns, insideParallel);
+    validateReturnRulesInStep(step, ['steps', stepIndex], isCallable, declaredReturns, false);
   }
 }
 

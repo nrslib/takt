@@ -5,6 +5,7 @@ import type { WorkflowSystemCommandsConfig } from '../../../core/models/config-t
 import { getAttachedWorkflowTrustInfo, getWorkflowSourcePath } from './workflowSourceMetadata.js';
 import { validateWorkflowCallRulesAgainstChildReturns } from './workflowCallContracts.js';
 import { getWorkflowTrustInfo, type WorkflowTrustInfo } from './workflowTrustSource.js';
+import type { WorkflowSourceReader } from './workflowFileLoader.js';
 import { loadWorkflowByIdentifierForWorkflowCall, isWorkflowPath } from './workflowResolver.js';
 import { validateWorkflowCallTrustBoundary } from './workflowTrustBoundary.js';
 import { annotateWorkflowConfigFragmentError } from './workflowRawParser.js';
@@ -17,6 +18,7 @@ export interface WorkflowCallParentContext {
   sourcePath?: string;
   trustInfo?: WorkflowTrustInfo;
   resourceRoot?: string;
+  readSource?: WorkflowSourceReader;
 }
 
 function hasUnsafeNamedWorkflowSegments(identifier: string): boolean {
@@ -65,6 +67,7 @@ export function resolveWorkflowCallTarget(
     skipWorkflowCallContractValidation: true,
     resourceRoot: parentContext?.resourceRoot,
     workflowSystemCommandsPolicy: parentContext?.workflowSystemCommandsPolicy,
+    readSource: parentContext?.readSource,
   });
 
   if (!childWorkflow) return null;
