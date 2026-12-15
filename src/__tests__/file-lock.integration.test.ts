@@ -48,6 +48,32 @@ afterEach(() => {
 });
 
 describe('withFileLock (real filesystem)', () => {
+  it.each([identity, undefined])('preserves a live candidate when the inspected identity is %j', (inspected) => {
+    const canonical = resolve(directory, 'task.lock');
+    const candidate = `${canonical}.${liveOwnerPid}.11111111-2222-4333-8444-555555555555.tmp`;
+    actualFs.writeFileSync(candidate, liveOwnerContent);
+    vi.mocked(getProcessIdentity).mockReturnValue(inspected);
+
+    expect(withFileLock(canonical, () => 123)).toBe(123);
+
+    expect(actualFs.readFileSync(candidate, 'utf8')).toBe(liveOwnerContent);
+    expect(actualFs.existsSync(canonical)).toBe(false);
+  });
+
+  it('preserves the result when the action moves the parent directory before cleanup', () => {
+    const canonical = resolve(directory, 'task.lock');
+    const moved = `${directory}-moved`;
+
+    expect(withFileLock(canonical, () => {
+      actualFs.renameSync(directory, moved);
+      directory = moved;
+      return 123;
+    })).toBe(123);
+
+    expect(actualFs.existsSync(canonical)).toBe(false);
+    expect(actualFs.readFileSync(resolve(moved, 'task.lock'), 'utf8')).toBe(selfContent);
+  });
+
   it('reclaims a dead publisher hard link and dead orphan temporary file while preserving live candidates', () => {
     const canonical = resolve(directory, 'task.lock');
     const linkedTemporary = `${canonical}.${deadOwnerPid}.a2f79998-9f09-4e0e-8f9e-3ee1491fcb88.tmp`;
