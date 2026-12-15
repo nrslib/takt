@@ -3343,7 +3343,11 @@ steps:
         ...first, proposalId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', repository: 'api', title: 'Second proposal',
         objective: 'Second detailed objective',
       };
-      let proposals = [first, second];
+      const remaining: Proposal = { ...first, proposalId: randomUUID(), title: 'Remaining proposal' };
+      const currentGoalTitle = 'Current goal before approval';
+      const currentGoal: Goal = { id: 'c'.repeat(64), goalId: randomUUID(), managerId: `manager-${'a'.repeat(64)}`,
+        repository: 'docs', repositoryId: 'docs', title: currentGoalTitle, lane: 'work', objective: 'Continue existing work', executionStatus: 'active' };
+      let proposals = [first, second, remaining];
       const commands: unknown[] = [];
       const consultations: unknown[] = [];
       const receipts = new Map<string, { eventId: string; target: string; proposalId: string }>();
@@ -3352,7 +3356,7 @@ steps:
         const params = new URL(route.request().url()).searchParams;
         const older = params.has('beforeSequence');
         const state: DashboardState = {
-          inventory: { managers: [], goals: [], inquiries: [], running: false, incomplete: false },
+          inventory: { managers: [], goals: [currentGoal], inquiries: [], running: false, incomplete: false },
           boardProposals: proposals.map(({ proposalId, revision, title, repository }) => ({
             proposalId, revision, title, repository, repositoryId: repository,
           })),
@@ -3438,7 +3442,7 @@ steps:
       await approve.focus();
       expect(await focusedApprove.count()).toBe(1);
       const revised = { ...second, revision: second.revision + 1 };
-      proposals = [first, revised];
+      proposals = [first, revised, remaining];
       await page.locator('html').dispatchEvent('visibilitychange', { bubbles: true });
       const updateAttachment = page.getByRole('button', { name: '最新の版を添付', exact: true });
       await updateAttachment.waitFor();
@@ -3477,7 +3481,7 @@ steps:
       await page.getByText('確認待ちの操作 (1)', { exact: true }).click();
       const recheck = page.getByRole('button', { name: 'Second proposal · 結果を確認', exact: true });
       await recheck.click();
-      await recheck.waitFor({ state: 'hidden' });
+      await page.getByText('確認待ちの操作 (1)', { exact: true }).waitFor({ state: 'hidden' });
       await vi.waitFor(() => expect(lookups).toEqual([...receipts.keys(), [...receipts.keys()][0]]));
       expect(commands).toEqual([
         { kind: 'proposal', target: 'director', proposalId: revised.proposalId, revision: revised.revision, approve: true, createIssue },
@@ -3487,6 +3491,12 @@ steps:
       await page.getByRole('button', { name: '添付を外す', exact: true }).click();
       expect(await log.getByText('Older message').isVisible()).toBe(true);
       expect(await composer.inputValue()).toBe('Unsent Director draft');
+      await goalsButton.click();
+      await proposalPanel.getByText(`${first.title} · 完了しました。`, { exact: true }).waitFor();
+      expect(await goalsDrawer.getByText(`${second.title} · 完了しました。`, { exact: true }).count()).toBe(0);
+      expect(await secondChoice.count()).toBe(0);
+      expect(await goalsDrawer.getByTitle(remaining.title, { exact: true }).isVisible()).toBe(true);
+      expect(await goalsDrawer.getByTitle(currentGoalTitle, { exact: true }).isVisible()).toBe(true);
     } finally {
       await closeBrowserFixture(browser, server);
       rmSync(globalConfigDirectory, { recursive: true, force: true });
@@ -3660,6 +3670,7 @@ steps:
       expect(await page.evaluate('document.documentElement.scrollWidth <= document.documentElement.clientWidth')).toBe(true);
       const sidebar = page.getByRole('region', { name: 'Goals', exact: true });
       const goalButton = sidebar.getByRole('button', { name: /Current goal/u });
+      await goalButton.getByText(goal.repository, { exact: true }).waitFor();
       const chatNav = nav.getByRole('button', { name: 'Chat', exact: true });
       await page.setViewportSize({ width: 390, height: 760 });
       const compactChats = left.getByText('会話先', { exact: true });
@@ -3696,6 +3707,7 @@ steps:
       expect(await finishedButton.isVisible()).toBe(false);
       await sidebar.getByText('完了 (1)', { exact: true }).click();
       expect(await finishedButton.isVisible()).toBe(true);
+      await finishedButton.getByText(finished.repository, { exact: true }).waitFor();
       await goalButton.click();
       const attachment = page.locator('#composer').getByRole('button', { name: 'ゴール Current goal', exact: true });
       expect(await attachment.count()).toBe(0);
@@ -3730,7 +3742,9 @@ steps:
       await composer.fill('No longer available');
       expect(await send.isDisabled()).toBe(true);
 
-      await sidebar.getByRole('button', { name: /Next goal/u }).click();
+      const proposalButton = sidebar.getByTitle(proposal.title, { exact: true });
+      await proposalButton.getByText(proposal.repository, { exact: true }).waitFor();
+      await proposalButton.click();
       const proposalDetail = page.getByRole('complementary', { name: 'Goals', exact: true });
       await proposalDetail.getByText(proposal.objective, { exact: true }).waitFor();
       await proposalDetail.getByRole('button', { name: 'Directorと相談', exact: true }).click();
@@ -4021,6 +4035,93 @@ steps:
       const entry = page.getByRole('log', { name: '会話ログ' }).locator('article').filter({ hasText: 'What is next?' });
       await entry.getByText(notice.heading, { exact: true }).waitFor();
       expect(await entry.getByText(notice.id, { exact: false }).count()).toBe(0);
+    } finally {
+      await closeBrowserFixture(browser, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  browserRegressionTest('opens Director proposal specifications in a dialog and returns focus to their buttons', async () => {
+    const executablePath = browserExecutablePath();
+    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-proposal-specifications-'));
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let browser: Browser | undefined;
+    try {
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      browser = await chromium.launch({ executablePath, headless: true });
+      const page = await browser.newPage({ viewport: { width: 390, height: 760 }, isMobile: true, hasTouch: true });
+      page.setDefaultTimeout(10_000);
+      const gherkin = ['Feature: Delivery', ...Array.from({ length: 55 }, (_, index) => `  Scenario: Delivery ${index + 1}\n    Then it is confirmed`)].join('\n');
+      const specifications = { gherkin, quint: 'module Delivery { val accepted = true }', alloy: 'sig Delivery {}' };
+      const proposal: Proposal = { proposalId: randomUUID(), revision: 1, repository: 'project', title: 'Delivery agreement',
+        objective: 'Show the delivery agreement', acceptanceCriteria: [], outOfScope: [], constraints: [], specifications };
+      const partial = { ...proposal, proposalId: randomUUID(), title: 'Gherkin agreement', specifications: { gherkin } };
+      let currentProposal = proposal;
+      await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
+        const state: DashboardState = { inventory: { managers: [], goals: [], inquiries: [], running: false, incomplete: false },
+          conversation: { messages: [], next: null, running: false, incomplete: false, proposals: [currentProposal, partial] } };
+        return route.fulfill({ json: state });
+      });
+
+      await page.goto(origin);
+      await page.getByRole('button', { name: 'Goals', exact: true }).click();
+      const drawer = page.getByRole('region', { name: 'Goals', exact: true });
+      await drawer.getByTitle(proposal.title, { exact: true }).click();
+      const showGherkin = drawer.getByRole('button', { name: 'Gherkinを表示', exact: true });
+      await showGherkin.waitFor();
+      expect(await page.getByRole('dialog').count()).toBe(0);
+      expect(await drawer.locator('pre > code').count()).toBe(0);
+
+      await showGherkin.press('Enter');
+      const gherkinDialog = page.getByRole('dialog', { name: 'Gherkin', exact: true });
+      await gherkinDialog.getByRole('button', { name: '閉じる', exact: true }).and(page.locator(':focus')).waitFor();
+      expect(await gherkinDialog.locator('pre > code').textContent()).toBe(gherkin);
+      const bounds = (await gherkinDialog.boundingBox())!;
+      expect(bounds.x).toBeGreaterThanOrEqual(0);
+      expect(bounds.x + bounds.width).toBeLessThanOrEqual(390);
+      expect(await gherkinDialog.locator('pre').evaluate((element: { scrollHeight: number; clientHeight: number }) =>
+        element.scrollHeight > element.clientHeight)).toBe(true);
+      await page.keyboard.press('Escape');
+      await gherkinDialog.waitFor({ state: 'hidden' });
+      await showGherkin.and(page.locator(':focus')).waitFor();
+
+      await page.setViewportSize({ width: 980, height: 760 });
+      for (const [label, text] of [['Quint', specifications.quint], ['Alloy', specifications.alloy]] as const) {
+        const trigger = drawer.getByRole('button', { name: `${label}を表示`, exact: true });
+        await trigger.click();
+        const dialog = page.getByRole('dialog', { name: label, exact: true });
+        expect(await dialog.locator('pre > code').textContent()).toBe(text);
+        await dialog.getByRole('button', { name: '閉じる', exact: true }).click();
+        await dialog.waitFor({ state: 'hidden' });
+        await trigger.and(page.locator(':focus')).waitFor();
+      }
+
+      await showGherkin.click();
+      await gherkinDialog.waitFor();
+      const proposalHeading = drawer.getByRole('heading', { name: proposal.title, exact: true });
+      const refresh = () => page.locator('html').dispatchEvent('visibilitychange', { bubbles: true });
+      currentProposal = { ...proposal, revision: 2, objective: 'Review the delivery models', specifications: { quint: specifications.quint } };
+      await refresh();
+      await drawer.getByText(currentProposal.objective, { exact: true }).waitFor();
+      await gherkinDialog.waitFor({ state: 'hidden' });
+      expect(await showGherkin.count()).toBe(0);
+      await proposalHeading.and(page.locator(':focus')).waitFor();
+
+      const revisedGherkin = 'Feature: Delivery\n  Scenario: An updated delivery is confirmed';
+      currentProposal = { ...proposal, revision: 3, objective: 'Review the updated delivery examples', specifications: { gherkin: revisedGherkin } };
+      await refresh();
+      await drawer.getByText(currentProposal.objective, { exact: true }).waitFor();
+      expect(await gherkinDialog.count()).toBe(0);
+      await showGherkin.click();
+      expect(await gherkinDialog.locator('pre > code').textContent()).toBe(revisedGherkin);
+      await page.keyboard.press('Escape');
+      await gherkinDialog.waitFor({ state: 'hidden' });
+      await showGherkin.and(page.locator(':focus')).waitFor();
+
+      await drawer.getByTitle(partial.title, { exact: true }).click();
+      expect(await drawer.getByRole('button', { name: /^(?:Gherkin|Quint|Alloy)を表示$/u }).allTextContents()).toEqual(['Gherkinを表示']);
     } finally {
       await closeBrowserFixture(browser, server);
       rmSync(directory, { recursive: true, force: true });
