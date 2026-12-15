@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createSlackClient, type SlackEvent } from '../infra/slack/client.js';
 import type { MarkdownBlock } from '@slack/types';
-import { WebAPIPlatformError, WebAPIRateLimitedError } from '@slack/web-api';
+import { WebAPIPlatformError, WebAPIRateLimitedError, WebAPIRequestError } from '@slack/web-api';
 
 const sdk = vi.hoisted(() => ({ start: vi.fn(), disconnect: vi.fn(), post: vi.fn(), update: vi.fn(), on: vi.fn(), socket: vi.fn(), web: vi.fn(), error: vi.fn() }));
 vi.mock('@slack/socket-mode', () => ({ LogLevel: { ERROR: 'error' }, SocketModeClient: class {
@@ -248,7 +248,7 @@ it('contains SDK diagnostics and returns unavailable without retrying a failed p
   const result = await client.postThreadMessage({ channelId: 'C0123', parentTs: '1.000001' }, 'reply');
   expect(result.kind).toBe('unavailable');
   expect(sdk.post).toHaveBeenCalledOnce();
-  const logger = sdk.socket.mock.calls[0]![0].logger;
+  const logger = sdk.web.mock.calls[0]![1].logger;
   for (const level of ['debug', 'info', 'warn', 'error']) logger[level]('xapp-test-1 xoxb-test-2');
   for (const value of [result, ...sdk.error.mock.calls]) {
     expect(JSON.stringify(value)).not.toContain('xapp-test-1');
@@ -278,17 +278,66 @@ it('bounds connection, post and shutdown waits', async () => {
   await vi.advanceTimersByTimeAsync(10_000); await closed;
 });
 
-it('disconnects a connection that completes after startup timed out and the listener closed', async () => {
+it('disconnects a socket that opens after startup timed out and the listener closed', async () => {
   vi.useFakeTimers();
-  let connect!: () => void;
-  sdk.start.mockReturnValue(new Promise<void>((resolve) => { connect = resolve; }));
+  sdk.start.mockReturnValue(new Promise(() => {}));
   const client = createSlackClient({ appToken: 'app', botToken: 'bot' });
   const starting = expect(client.start(vi.fn())).rejects.toThrow();
   await vi.advanceTimersByTimeAsync(10_000);
   await starting;
   await client.close();
   expect(sdk.disconnect).toHaveBeenCalledOnce();
-  connect();
+  const connecting = sdk.on.mock.calls.find(([name]) => name === 'connecting')![1] as () => void;
+  connecting();
+  expect(sdk.disconnect).toHaveBeenCalledOnce();
   await vi.advanceTimersByTimeAsync(0);
   expect(sdk.disconnect).toHaveBeenCalledTimes(2);
+});
+
+it('reconnects after a temporary Socket Mode failure without dispatching through the disconnected socket', async () => {
+  vi.useFakeTimers();
+  const client = createSlackClient({ appToken: 'app', botToken: 'bot' });
+  const receive = vi.fn();
+  await client.start(receive);
+  expect(sdk.socket).toHaveBeenCalledWith(expect.objectContaining({ autoReconnectEnabled: false }));
+  const socketEvents = sdk.on.mock.calls;
+  const disconnected = socketEvents.find(([event]) => event === 'disconnected')![1] as () => void;
+  const oldEvent = socketEvents.find(([event]) => event === 'slack_event')![1] as (event: SlackEvent & { ack(): Promise<void> }) => Promise<void>;
+  sdk.start.mockRejectedValueOnce(new WebAPIRequestError(new DOMException('Request timed out', 'TimeoutError')));
+  disconnected();
+  disconnected();
+
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(sdk.start).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(sdk.start).toHaveBeenCalledTimes(3);
+  const event = { type: 'events_api', body: {}, ack: vi.fn(async () => {}) };
+  await oldEvent(event);
+  expect(receive).not.toHaveBeenCalled();
+  const nextEvent = socketEvents.filter(([name]) => name === 'slack_event').at(-1)![1] as typeof oldEvent;
+  await nextEvent(event);
+  expect(receive).toHaveBeenCalledExactlyOnceWith({ type: event.type, body: event.body });
+
+  const laterDisconnect = socketEvents.filter(([name]) => name === 'disconnected').at(-1)![1] as () => void;
+  laterDisconnect();
+  await client.close();
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(sdk.start).toHaveBeenCalledTimes(3);
+});
+
+it('honors the Slack rate limit when reconnecting Socket Mode', async () => {
+  vi.useFakeTimers();
+  const client = createSlackClient({ appToken: 'app', botToken: 'bot' });
+  await client.start(vi.fn());
+  const disconnected = sdk.on.mock.calls.find(([event]) => event === 'disconnected')![1] as () => void;
+  sdk.start.mockRejectedValueOnce(new WebAPIRateLimitedError(30));
+  disconnected();
+
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(sdk.start).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(29_999);
+  expect(sdk.start).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(sdk.start).toHaveBeenCalledTimes(3);
+  await client.close();
 });

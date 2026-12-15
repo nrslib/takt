@@ -8,7 +8,7 @@ import { stripAnsi } from '../../shared/utils/text.js';
 import { createLogger } from '../../shared/utils/debug.js';
 import { getErrorMessage } from '../../shared/utils/error.js';
 import { hasCode } from '../../infra/daemon/privateFile.js';
-import type { AgentLog, AgentLogEvent, Worker, WorkerLastTask } from './director-api.js';
+import type { AgentLog, AgentLogEvent, BoardRun, Worker, WorkerLastTask } from './director-api.js';
 import { dashboardId } from './director-view-data.js';
 import type { RunLogEvent } from './run-log-cache.js';
 import { readLocalRunLogs } from './run-store.js';
@@ -68,6 +68,16 @@ function taskKey(assignment: Assignment, task: WatchTask | undefined): string {
 function hasLiveRun(task: WatchTask | undefined): task is WatchTask & { execution_id: string; run_slug: string } {
   return task?.execution_id !== undefined && task.run_slug !== undefined
     && (task.remote_assignment === undefined || task.remote_assignment.leaseExpiresAt > Date.now());
+}
+
+export function runningWorkerReference(projectId: string, task: WatchTask): BoardRun | undefined {
+  const workerName = task.worker_name;
+  if (task.status !== 'running' || workerName === undefined || !hasLiveRun(task)) return undefined;
+  const remote = task.remote_assignment;
+  if (remote !== undefined && (remote.projectId !== projectId || remote.taskName !== task.name
+    || remote.workerName !== workerName || remote.workerId !== workerName || remote.executionId !== task.execution_id)) return undefined;
+  const taskId = taskKey({ projectId, taskName: task.name, workerName, registrationGeneration: remote?.registrationGeneration }, task);
+  return { taskId, workerName };
 }
 
 function runningTask(tasks: readonly WatchTask[], assignment: Assignment): WatchTask | undefined {

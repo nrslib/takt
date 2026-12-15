@@ -176,7 +176,7 @@ export async function* directorProjection(routing: DaemonRouting, files: DaemonD
             }
           } catch (error) { yield readDiagnostic(path + ' (PR preparation)', error); }
           yield {
-            kind: 'director_goal', goal: displayGoal(goal, directory, tasks), managerId,
+            kind: 'director_goal', goal: { ...displayGoal(goal, directory, tasks), acceptanceCriteriaVersion: goal.acceptanceCriteriaVersion }, managerId,
             ...(hasFailedGoalWork(goal, tasks) ? { needsAttention: true } : {}),
             ...(preparedPr === undefined ? {} : { preparedPr }),
           };
