@@ -795,7 +795,8 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       const page = await browser.newPage({ viewport: { width: 390, height: 800 }, isMobile: true, hasTouch: true });
       page.setDefaultTimeout(10_000);
       const manager = { id: `manager-${'a'.repeat(64)}`, name: 'Workspace', repositories: [{ id: 'repo', name: 'Project' }] };
-      const goal: Goal = { id: 'a'.repeat(64), goalId: 'resize', title: 'Resize the Board conversation', objective: 'Test the short composer',
+      const goalTitle = 'Resize the Board conversation';
+      const goal: Goal = { id: 'a'.repeat(64), goalId: 'resize', title: goalTitle, objective: 'Test the short composer',
         managerId: manager.id, lane: 'work', repository: 'Project', repositoryId: 'repo', executionStatus: 'active' };
       await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
         const state: DashboardState = {
@@ -843,7 +844,9 @@ describe('Web UI Retry 本番 DOM 経路', () => {
 
       await page.setViewportSize({ width: 390, height: 460 });
       await page.getByRole('button', { name: 'Board', exact: true }).click();
-      await page.locator('#board').getByRole('button', { name: /Resize the Board conversation/u }).click();
+      await page.locator('#board').getByRole('button').filter({
+        has: page.locator('.goal-card-title').getByText(goalTitle, { exact: true }),
+      }).click();
       const attachment = page.locator('#composer .composer-attachment');
       await attachment.waitFor();
       const boardGrip = (await handle.boundingBox())!;
