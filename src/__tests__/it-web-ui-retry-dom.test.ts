@@ -782,6 +782,84 @@ describe('Web UI Retry 本番 DOM 経路', () => {
     ? it.skipIf(browserExecutablePath() === undefined)
     : it;
 
+  browserRegressionTest('resizes the chat input from its top edge', async () => {
+    const executablePath = browserExecutablePath();
+    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-composer-resize-'));
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let browser: Browser | undefined;
+    try {
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      browser = await chromium.launch({ executablePath, headless: true });
+      const page = await browser.newPage({ viewport: { width: 390, height: 800 }, isMobile: true, hasTouch: true });
+      page.setDefaultTimeout(10_000);
+      const manager = { id: `manager-${'a'.repeat(64)}`, name: 'Workspace', repositories: [{ id: 'repo', name: 'Project' }] };
+      const goalTitle = 'Resize the Board conversation';
+      const goal: Goal = { id: 'a'.repeat(64), goalId: 'resize', title: goalTitle, objective: 'Test the short composer',
+        managerId: manager.id, lane: 'work', repository: 'Project', repositoryId: 'repo', executionStatus: 'active' };
+      await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
+        const state: DashboardState = {
+          inventory: { managers: [manager], goals: [goal], inquiries: [], incomplete: false, running: false },
+          conversation: { messages: [], next: null, incomplete: false, running: false, proposals: [] },
+        };
+        return route.fulfill({ json: state });
+      });
+      await page.goto(origin);
+      const handle = page.getByRole('button', { name: '入力欄の高さを調整（上下キー）', exact: true });
+      const input = page.getByRole('textbox', { name: 'メッセージ', exact: true });
+      await handle.waitFor();
+      const grip = (await handle.boundingBox())!;
+      const composer = (await page.locator('#composer').boundingBox())!;
+      const initial = (await input.boundingBox())!;
+      expect(grip.y).toBeCloseTo(composer.y + 1, 0);
+      expect(grip.x + grip.width / 2).toBeCloseTo(composer.x + composer.width / 2, 0);
+      expect(grip.height).toBeGreaterThanOrEqual(24);
+      expect(grip.y + grip.height).toBeLessThanOrEqual(initial.y);
+      const send = (await page.getByRole('button', { name: '送信', exact: true }).boundingBox())!;
+      expect(grip.y + grip.height).toBeLessThan(send.y);
+      const x = grip.x + grip.width / 2;
+      const y = grip.y + grip.height / 2;
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x, y - 32);
+      await page.mouse.up();
+      await vi.waitFor(async () => expect((await input.boundingBox())!.height).toBeCloseTo(initial.height + 32, 0));
+      await handle.press('ArrowDown');
+      expect((await input.boundingBox())!.height).toBeCloseTo(initial.height + 16, 0);
+      await handle.press('ArrowUp');
+      expect((await input.boundingBox())!.height).toBeCloseTo(initial.height + 32, 0);
+
+      const movedGrip = (await handle.boundingBox())!;
+      const finger = { x: movedGrip.x + movedGrip.width / 2, y: movedGrip.y + movedGrip.height / 2 };
+      const session = await page.context().newCDPSession(page);
+      try {
+        await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [finger] });
+        await session.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: finger.x, y: finger.y - 24 }] });
+        await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      } finally {
+        await session.detach();
+      }
+      await vi.waitFor(async () => expect((await input.boundingBox())!.height).toBeCloseTo(initial.height + 56, 0));
+
+      await page.setViewportSize({ width: 390, height: 460 });
+      await page.getByRole('button', { name: 'Board', exact: true }).click();
+      await page.locator('#board').getByRole('button').filter({
+        has: page.locator('.goal-card-title').getByText(goalTitle, { exact: true }),
+      }).click();
+      const attachment = page.locator('#composer .composer-attachment');
+      await attachment.waitFor();
+      const boardGrip = (await handle.boundingBox())!;
+      const boardComposer = (await page.locator('#composer').boundingBox())!;
+      expect(boardGrip.y).toBeCloseTo(boardComposer.y + 1, 0);
+      expect(boardGrip.x + boardGrip.width / 2).toBeCloseTo(boardComposer.x + boardComposer.width / 2, 0);
+      expect(boardGrip.y + boardGrip.height).toBeLessThanOrEqual((await attachment.boundingBox())!.y);
+    } finally {
+      await closeBrowserFixture(browser, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   browserRegressionTest('opens builtin call previews and returns to the Workflow that opened them', async () => {
     const executablePath = browserExecutablePath();
     if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');

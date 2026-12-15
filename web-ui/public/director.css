@@ -504,14 +504,31 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
 .conversation-scrollport .message { line-height: 27px; }
 .conversation-scrollport .message header { line-height: 22px; }
 .conversation-scrollport .markdown-view > :not(:last-child) { margin-block-end: 10px; }
-.composer { position: relative; display: grid; gap: 8px; margin-top: auto; padding: 10px 12px 12px; border: 1px solid var(--edge); border-radius: 16px; background: var(--paper); box-shadow: var(--shadow); }
+.composer { --composer-resize-height: 16px; position: relative; display: grid; gap: 8px; margin-top: auto; padding: var(--composer-resize-height) 12px 12px; border: 1px solid var(--edge); border-radius: 16px; background: var(--paper); box-shadow: var(--shadow); }
 .composer-images { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; max-height: 112px; overflow: auto; list-style: none; margin: 0; padding: 3px; }
 .composer-image { display: flex; align-items: start; gap: 3px; min-width: 0; }
 .composer-image img { inline-size: 54px; block-size: 54px; object-fit: contain; border: 1px solid var(--rule); border-radius: 4px; background: var(--paper); }
 .composer-image button { min-width: 32px; padding-inline: 6px; }
 .composer textarea { display: block; border: 0; background: transparent; resize: none; }
-.composer-resize { position: absolute; inset-inline-end: 1px; inset-block-end: 1px; width: 24px; height: 24px; min-height: 0; padding: 0; border: 0; background: transparent; cursor: ns-resize; touch-action: none; color: var(--quiet); }
-.composer-resize::after { content: ''; display: block; width: 7px; height: 7px; margin: 9px 0 0 9px; border-inline-end: 1px solid; border-block-end: 1px solid; }
+.composer > .composer-resize {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline: 0;
+  display: grid;
+  place-items: center;
+  inline-size: 48px;
+  block-size: var(--composer-resize-height);
+  min-block-size: 0;
+  margin-inline: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--quiet);
+  cursor: ns-resize;
+  touch-action: none;
+}
+.composer-resize::after { content: ''; inline-size: 24px; border-block-start: 2px solid; border-radius: 2px; }
+.composer-resize:is(:hover, :focus-visible) { color: var(--accent); }
 .composer textarea::placeholder { color: var(--quiet); }
 @media (forced-colors: none) {
   @supports selector(.composer:has(textarea:focus)) {
@@ -519,7 +536,6 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
     .composer textarea:focus-visible { outline: none; }
   }
 }
-.composer .actions { padding-inline-end: 13px; }
 .composer .actions > button:not(.primary) { background: transparent; border-color: var(--edge); }
 .composer .actions > button:not(.primary):hover:not(:disabled) { background: var(--hover); }
 .composer .primary { margin-inline-start: auto; padding-inline: 18px; border-radius: 9px; }
@@ -1078,7 +1094,7 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
 @media (max-height: 480px) {
   #surface[data-view="board"] .conversation .heading { padding-block: 4px; }
   #surface[data-view="board"] .conversation-content { padding-block: 4px; gap: 4px; }
-  #surface[data-view="board"] .composer { padding: 6px 6px 28px; }
+  #surface[data-view="board"] .composer { padding: var(--composer-resize-height) 6px 12px; }
 }
 @media (max-height: 420px) {
   #surface[data-view="board"] .conversation-content { padding-block: 1px; gap: 2px; }
@@ -1100,6 +1116,7 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
   .toolbar nav button { min-height: 44px; }
   .goals-tab { inline-size: 44px; }
   .goals-row, .composer-attachment button { min-height: 44px; }
+  .composer { --composer-resize-height: 24px; }
   .composer-attachment .attachment-remove { min-width: 44px; }
   .pending-operations summary { min-height: 44px; }
   button.goal-answer-label { min-height: 44px; }
