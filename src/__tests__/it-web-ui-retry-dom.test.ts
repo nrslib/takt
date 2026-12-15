@@ -1266,14 +1266,113 @@ describe('Web UI Retry 本番 DOM 経路', () => {
     }
   });
 
+  browserRegressionTest('opens the Workflow chat drawer with shared motion and preserves its contents when closed', async () => {
+    const executablePath = browserExecutablePath();
+    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-workflow-drawer-'));
+    const original = 'name: drawer\nsteps:\n  - name: review\n    rules:\n      - condition: review\n        next: COMPLETE\n';
+    const revised = original.replace('name: review\n', 'name: review\n    instruction: Review the diff.\n')
+      + '# Review context\n'.repeat(60);
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let browser: Browser | undefined;
+    try {
+      mkdirSync(join(directory, 'workflows'));
+      writeFileSync(join(directory, 'workflows', 'drawer.yaml'), original);
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      browser = await chromium.launch({ executablePath, headless: true });
+      const page = await browser.newPage({ viewport: { width: 1480, height: 900 }, reducedMotion: 'no-preference' });
+      page.setDefaultTimeout(10_000);
+      await page.route('**/api/workflow-editor/chat?*', (route) => {
+        const request = route.request().postDataJSON();
+        expect(request).toMatchObject({ step: 'review', content: original });
+        if (request.message === 'レビュー対象を変えたい') {
+          return route.fulfill({ json: { message: '変更差分と全体のどちらをレビューしますか？', content: null } });
+        }
+        expect(request.history).toContainEqual({ role: 'user', text: 'レビュー対象を変えたい' });
+        return route.fulfill({ json: {
+          message: 'レビューの指示を具体化しました。\n\n' + '変更内容と確認手順を説明します。'.repeat(100),
+          content: revised,
+        } });
+      });
+
+      await page.goto(origin);
+      await page.getByRole('button', { name: 'Goals', exact: true }).waitFor();
+      const drawerMotion = (selector: string) => page.evaluate<{ duration: string; timing: string }>(`(() => {
+        const style = getComputedStyle(document.querySelector(${JSON.stringify(selector)}));
+        return { duration: style.transitionDuration, timing: style.transitionTimingFunction };
+      })()`);
+      const goalsMotion = await drawerMotion('.goals-drawer');
+      await page.getByRole('button', { name: 'Workflow', exact: true }).click();
+      await page.getByRole('button', { name: 'drawer.yaml', exact: true }).click();
+
+      const input = page.getByRole('textbox', { name: 'AI へのメッセージ', exact: true });
+      const chat = page.getByRole('complementary', { name: 'AIと作る', exact: true });
+      const chatToggle = page.getByRole('button', { name: 'AIと作る', exact: true });
+      const flow = page.getByRole('region', { name: 'Workflow のフロー', exact: true });
+      const canvas = (await flow.boundingBox())!;
+      const aiButton = (await chatToggle.boundingBox())!;
+      const zoomGroup = (await page.getByRole('group', { name: 'フローの表示操作', exact: true }).boundingBox())!;
+      expect(Math.min(aiButton.width, aiButton.height)).toBeGreaterThanOrEqual(44);
+      expect(aiButton.x).toBeGreaterThan(zoomGroup.x + zoomGroup.width);
+      expect(aiButton.x + aiButton.width).toBeLessThan(canvas.x + canvas.width);
+      expect(aiButton.y + aiButton.height).toBeLessThan(canvas.y + canvas.height);
+      expect(await chatToggle.getAttribute('title')).toBe('AIと作る');
+      expect(await chatToggle.getAttribute('aria-expanded')).toBe('false');
+      expect(await drawerMotion('.workflow-chat-drawer')).toEqual(goalsMotion);
+      expect(goalsMotion.duration.split(',').map((value) => value.trim())).toContain('0.16s');
+      expect(goalsMotion.timing.split(',').map((value) => value.trim())).toContain('ease-out');
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      expect((await drawerMotion('.workflow-chat-drawer')).duration).toBe('0s');
+      await page.emulateMedia({ reducedMotion: 'no-preference' });
+      const flowHeight = async () => (await flow.boundingBox())!.height;
+      const desktop = page.viewportSize()!;
+      const shortViewport = { width: 1024, height: 400 };
+      await page.setViewportSize(shortViewport);
+      const heightBeforeChat = await flowHeight();
+      await page.setViewportSize(desktop);
+
+      const attachedStep = chat.locator('.composer-attachment').getByText('review', { exact: true });
+      await page.getByRole('button', { name: 'review のステップを開く', exact: true }).click();
+      await page.getByRole('button', { name: 'review についてAIに相談', exact: true }).click();
+      await input.and(page.locator(':focus')).waitFor();
+      await chatToggle.waitFor({ state: 'hidden' });
+      await input.fill('レビュー対象を変えたい');
+      await input.press('Enter');
+      await chat.getByRole('log').getByText('変更差分と全体のどちらをレビューしますか？', { exact: true }).waitFor();
+      await input.fill('レビュー対象を差分にして');
+      await input.press('Escape');
+      await chat.waitFor({ state: 'hidden' });
+      await chatToggle.and(page.locator(':focus')).waitFor();
+      await page.getByRole('button', { name: 'フローを拡大', exact: true }).click();
+      await chatToggle.press('Enter');
+      await input.and(page.locator(':focus')).waitFor();
+      await page.getByRole('button', { name: '元の表示', exact: true }).waitFor({ state: 'hidden' });
+      await chat.getByRole('log').getByText('レビュー対象を変えたい', { exact: true }).waitFor();
+      await attachedStep.waitFor();
+      expect(await input.inputValue()).toBe('レビュー対象を差分にして');
+      await input.press('Enter');
+      const proposal = chat.getByRole('region', { name: 'Workflow の変更案' });
+      await proposal.getByText(/instruction: Review the diff\./u).waitFor();
+      await page.setViewportSize(shortViewport);
+      await chat.getByRole('button', { name: 'AIと作るを閉じる', exact: true }).click();
+      await chatToggle.and(page.locator(':focus')).waitFor();
+      await vi.waitFor(async () => expect(await flowHeight()).toBe(heightBeforeChat));
+      await chatToggle.click();
+      await proposal.getByText(/instruction: Review the diff\./u).waitFor();
+    } finally {
+      await closeBrowserFixture(browser, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   browserRegressionTest('reviews a Workflow chat diff before applying and saving it', async () => {
     const executablePath = browserExecutablePath();
     if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-workflow-'));
     const file = join(directory, 'workflows', 'chat.yaml');
     const original = 'name: chat\nmax_steps: infinite\nsteps:\n  - uses: review-rule\n    rules:\n      - condition: &entry review\n        next: &destination COMPLETE\n      - condition: fallback\n        next: *destination\ninitial_step: *entry\n';
-    const revised = original.replace('uses: review-rule\n', 'uses: review-rule\n    instruction: Review the diff.\n')
-      + '# Review context\n'.repeat(60);
+    const revised = original.replace('uses: review-rule\n', 'uses: review-rule\n    instruction: Review the diff.\n');
     const renameSource = `name: rename
 steps:
   - name: plan
@@ -1315,17 +1414,11 @@ steps:
         }
         expect(request.history).toContainEqual({ role: 'user', text: 'レビュー対象を変えたい' });
         await route.fulfill({ json: {
-          message: 'レビューの指示を具体化しました。\n\n' + '変更内容と確認手順を説明します。'.repeat(100),
+          message: 'レビューの指示を具体化しました。',
           content: revised,
         } });
       });
       await page.goto(origin);
-      await page.getByRole('button', { name: 'Goals', exact: true }).waitFor();
-      const drawerMotion = (selector: string) => page.evaluate<{ duration: string; timing: string }>(`(() => {
-        const style = getComputedStyle(document.querySelector(${JSON.stringify(selector)}));
-        return { duration: style.transitionDuration, timing: style.transitionTimingFunction };
-      })()`);
-      const goalsMotion = await drawerMotion('.goals-drawer');
       await page.getByRole('button', { name: 'Workflow', exact: true }).click();
       await page.getByRole('button', { name: 'chat.yaml', exact: true }).click();
       await page.getByRole('button', { name: 'Workflow の設定', exact: true }).click();
@@ -1347,33 +1440,10 @@ steps:
       const input = page.getByRole('textbox', { name: 'AI へのメッセージ', exact: true });
       const chat = page.getByRole('complementary', { name: 'AIと作る', exact: true });
       const chatToggle = page.getByRole('button', { name: 'AIと作る', exact: true });
-      const canvas = (await page.getByRole('region', { name: 'Workflow のフロー', exact: true }).boundingBox())!;
-      const aiButton = (await chatToggle.boundingBox())!;
-      const zoomGroup = (await page.getByRole('group', { name: 'フローの表示操作', exact: true }).boundingBox())!;
-      expect(Math.min(aiButton.width, aiButton.height)).toBeGreaterThanOrEqual(44);
-      expect(aiButton.x).toBeGreaterThan(zoomGroup.x + zoomGroup.width);
-      expect(aiButton.x + aiButton.width).toBeLessThan(canvas.x + canvas.width);
-      expect(aiButton.y + aiButton.height).toBeLessThan(canvas.y + canvas.height);
-      expect(await chatToggle.getAttribute('title')).toBe('AIと作る');
-      expect(await chatToggle.getAttribute('aria-expanded')).toBe('false');
-      expect(await drawerMotion('.workflow-chat-drawer')).toEqual(goalsMotion);
-      expect(goalsMotion.duration.split(',').map((value) => value.trim())).toContain('0.16s');
-      expect(goalsMotion.timing.split(',').map((value) => value.trim())).toContain('ease-out');
-      await page.emulateMedia({ reducedMotion: 'reduce' });
-      expect((await drawerMotion('.workflow-chat-drawer')).duration).toBe('0s');
-      await page.emulateMedia({ reducedMotion: 'no-preference' });
-      const flow = page.getByRole('region', { name: 'Workflow のフロー', exact: true });
-      const flowHeight = async () => (await flow.boundingBox())!.height;
-      const desktop = page.viewportSize()!;
-      const shortViewport = { width: 1024, height: 400 };
-      await page.setViewportSize(shortViewport);
-      const heightBeforeChat = await flowHeight();
-      await page.setViewportSize(desktop);
       const attachedStep = chat.locator('.composer-attachment').getByText('review', { exact: true });
       const removeStep = chat.getByRole('button', { name: '添付を外す', exact: true });
       await consultStep();
       await input.and(page.locator(':focus')).waitFor();
-      await chatToggle.waitFor({ state: 'hidden' });
       await attachedStep.waitFor();
       expect(await removeStep.textContent()).toBe('×');
       await removeStep.click();
@@ -1390,25 +1460,8 @@ steps:
       await page.getByText('変更差分と全体のどちらをレビューしますか？', { exact: true }).waitFor();
       expect(await proposal.count()).toBe(0);
       await input.fill('レビュー対象を差分にして');
-      await input.press('Escape');
-      await chat.waitFor({ state: 'hidden' });
-      await chatToggle.and(page.locator(':focus')).waitFor();
-      await page.getByRole('button', { name: 'フローを拡大', exact: true }).click();
-      await chatToggle.press('Enter');
-      await input.and(page.locator(':focus')).waitFor();
-      await page.getByRole('button', { name: '元の表示', exact: true }).waitFor({ state: 'hidden' });
-      await chat.getByRole('log').getByText('レビュー対象を変えたい', { exact: true }).waitFor();
-      await attachedStep.waitFor();
-      expect(await input.inputValue()).toBe('レビュー対象を差分にして');
       await input.press('Enter');
       await proposal.getByText(/instruction: Review the diff\./u).waitFor();
-      await page.setViewportSize(shortViewport);
-      await chat.getByRole('button', { name: 'AIと作るを閉じる', exact: true }).click();
-      await chatToggle.and(page.locator(':focus')).waitFor();
-      await vi.waitFor(async () => expect(await flowHeight()).toBe(heightBeforeChat));
-      await chatToggle.click();
-      await proposal.getByText(/instruction: Review the diff\./u).waitFor();
-      await page.setViewportSize(desktop);
       expect(readFileSync(file, 'utf8')).toBe(original);
       const apply = proposal.getByRole('button', { name: '下書きに反映' });
       const editYaml = page.getByRole('button', { name: 'YAML を編集', exact: true });
