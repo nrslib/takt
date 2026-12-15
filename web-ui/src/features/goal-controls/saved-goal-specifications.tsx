@@ -37,6 +37,7 @@ export function SavedGoalSpecifications({ goalId, acceptanceCriteriaVersion, fal
   if (state.kind === 'failed') return <div className="scope">
     <p className="small" role="status">ゴールの仕様を読み込めませんでした。</p>
     <button type="button" onClick={() => {
+      fallbackFocus.current?.focus();
       setState({ kind: 'loading' });
       setAttempt((current) => current + 1);
     }}>仕様を再取得</button>

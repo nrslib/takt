@@ -4064,6 +4064,7 @@ steps:
       const alternateGherkin = 'Feature: Another agreement';
       const requests: string[] = [];
       let delay = false;
+      let failNextRead = true;
       await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
         const state: DashboardState = { inventory: { managers: [manager], goals: [goal, alternate], inquiries: [], running: false, incomplete: false },
           conversation: { messages: [], next: null, running: false, incomplete: false, proposals: [] } };
@@ -4077,7 +4078,10 @@ steps:
         }
         if (id !== goal.id) return route.fulfill({ status: 404, json: { error: 'Unknown goal' } });
         requests.push(id);
-        if (requests.length === 1) return route.fulfill({ status: 409, json: { error: 'Goal ownership changed' } });
+        if (failNextRead) {
+          failNextRead = false;
+          return route.fulfill({ status: 409, json: { error: 'Goal ownership changed' } });
+        }
         if (delay) {
           await delayedRead.promise;
           return route.abort('aborted');
@@ -4094,7 +4098,8 @@ steps:
       await goalButton.click();
       await drawer.getByText('ゴールの仕様を読み込めませんでした。', { exact: true }).waitFor();
       expect(await drawer.getByRole('button', { name: 'ゴール情報を再取得', exact: true }).count()).toBe(0);
-      await drawer.getByRole('button', { name: '仕様を再取得', exact: true }).click();
+      await drawer.getByRole('button', { name: '仕様を再取得', exact: true }).press('Enter');
+      await drawer.getByRole('heading', { name: title, exact: true }).and(page.locator(':focus')).waitFor();
       const show = drawer.getByRole('button', { name: 'Gherkinを表示', exact: true });
       await show.click();
       const dialog = page.getByRole('dialog', { name: 'Gherkin', exact: true });
@@ -4121,10 +4126,15 @@ steps:
       await page.getByRole('button', { name: 'Board', exact: true }).click();
       const board = page.getByRole('region', { name: 'Board', exact: true });
       await board.getByRole('button').filter({ has: page.locator('.goal-card-title').getByText(title, { exact: true }) }).click();
-      await page.locator('#goal-details summary').click();
-      await page.locator('#goal-details').getByRole('button', { name: 'Gherkinを表示', exact: true }).click();
+      failNextRead = true;
+      const details = page.locator('#goal-details');
+      const summary = details.locator('summary');
+      await summary.click();
+      await details.getByRole('button', { name: '仕様を再取得', exact: true }).press('Enter');
+      await summary.and(page.locator(':focus')).waitFor();
+      await details.getByRole('button', { name: 'Gherkinを表示', exact: true }).click();
       expect(await dialog.locator('pre > code').textContent()).toBe(gherkin);
-      expect(requests).toEqual([goal.id, goal.id, goal.id, alternate.id, goal.id]);
+      expect(requests).toEqual([goal.id, goal.id, goal.id, alternate.id, goal.id, goal.id]);
     } finally {
       delayedRead.release();
       await closeBrowserFixture(browser, server);
