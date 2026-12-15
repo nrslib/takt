@@ -17,6 +17,7 @@ interface WorkflowFlowProps {
   onOpenCall: (name: string, trigger: HTMLButtonElement) => void;
   onConsult?: (name: string) => void;
   expansion?: { expanded: boolean; onToggle: () => void };
+  chatToggle?: ReactElement;
   settings?: { file: string; trigger: HTMLButtonElement; onClose: () => void };
 }
 
@@ -26,7 +27,7 @@ export function WorkflowFlow({ visible, ...props }: WorkflowFlowProps) {
   return <WorkflowFlowView {...props} offsets={offsets} onChangeOffsets={setOffsets} />;
 }
 
-function WorkflowFlowView({ ref, outline, selectedIndex, onSelectStep, onOpenCall, onConsult, expansion, settings, offsets, onChangeOffsets }: Omit<WorkflowFlowProps, 'visible'> & {
+function WorkflowFlowView({ ref, outline, selectedIndex, onSelectStep, onOpenCall, onConsult, expansion, chatToggle, settings, offsets, onChangeOffsets }: Omit<WorkflowFlowProps, 'visible'> & {
   offsets: ReadonlyMap<string, WorkflowCardOffset>;
   onChangeOffsets: (offsets: ReadonlyMap<string, WorkflowCardOffset>) => void;
 }) {
@@ -82,7 +83,7 @@ function WorkflowFlowView({ ref, outline, selectedIndex, onSelectStep, onOpenCal
       <p className="small">ステップはありません。</p>
       {details}
     </div> : <WorkflowCardDiagram arrangement={arrangement} selectedId={selectedId} route={route} offsets={offsets}
-      expansion={expansion === undefined ? undefined : {
+      chatToggle={chatToggle} expansion={expansion === undefined ? undefined : {
         expanded: expansion.expanded,
         onToggle: () => {
           if (settings !== undefined) {

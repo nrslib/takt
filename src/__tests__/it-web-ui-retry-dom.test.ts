@@ -806,6 +806,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       const simple = stepsResponse('simple.yaml');
       await page.getByRole('button', { name: 'simple.yaml', exact: true }).click();
       expect((await simple).status()).toBe(200);
+      expect(await page.getByRole('button', { name: 'AIと作る', exact: true }).count()).toBe(0);
 
       const dynamic = stepsResponse('development-review.yaml');
       await workflowPicker(page).click();
@@ -1336,6 +1337,14 @@ steps:
       const input = page.getByRole('textbox', { name: 'AI へのメッセージ', exact: true });
       const chat = page.getByRole('complementary', { name: 'AIと作る', exact: true });
       const chatToggle = page.getByRole('button', { name: 'AIと作る', exact: true });
+      const canvas = (await page.getByRole('region', { name: 'Workflow のフロー', exact: true }).boundingBox())!;
+      const aiButton = (await chatToggle.boundingBox())!;
+      const zoomGroup = (await page.getByRole('group', { name: 'フローの表示操作', exact: true }).boundingBox())!;
+      expect(Math.min(aiButton.width, aiButton.height)).toBeGreaterThanOrEqual(44);
+      expect(aiButton.x).toBeGreaterThan(zoomGroup.x + zoomGroup.width);
+      expect(aiButton.x + aiButton.width).toBeLessThan(canvas.x + canvas.width);
+      expect(aiButton.y + aiButton.height).toBeLessThan(canvas.y + canvas.height);
+      expect(await chatToggle.getAttribute('title')).toBe('AIと作る');
       expect(await chatToggle.getAttribute('aria-expanded')).toBe('false');
       const attachedStep = chat.locator('.composer-attachment').getByText('review', { exact: true });
       const removeStep = chat.getByRole('button', { name: '添付を外す', exact: true });
@@ -1360,8 +1369,10 @@ steps:
       await input.press('Escape');
       await chat.waitFor({ state: 'hidden' });
       await chatToggle.and(page.locator(':focus')).waitFor();
+      await page.getByRole('button', { name: 'フローを拡大', exact: true }).click();
       await chatToggle.press('Enter');
       await input.and(page.locator(':focus')).waitFor();
+      await page.getByRole('button', { name: '元の表示', exact: true }).waitFor({ state: 'hidden' });
       await chat.getByRole('log').getByText('レビュー対象を変えたい', { exact: true }).waitFor();
       await attachedStep.waitFor();
       expect(await input.inputValue()).toBe('レビュー対象を差分にして');
@@ -1372,6 +1383,7 @@ steps:
       const editYaml = page.getByRole('button', { name: 'YAML を編集', exact: true });
       const cancelYaml = page.getByRole('button', { name: '編集を取り消す', exact: true });
       await editYaml.click();
+      await page.locator('.workflow-editor-toolbar').getByRole('button', { name: 'AIと作る', exact: true }).waitFor();
       const yaml = page.getByRole('textbox', { name: 'Workflow YAML' });
       const draftWithUnknownStep = original.replace('next: *destination', 'next: unknown-step');
       const nameResolution = page.waitForResponse((response) => response.url().includes('/api/workflow-editor/steps?')
@@ -1436,6 +1448,7 @@ steps:
       await page.goto(origin);
       await page.getByRole('button', { name: 'Workflow', exact: true }).click();
       await page.getByRole('button', { name: 'scroll.yaml', exact: true }).click();
+      await page.locator('.workflow-editor-toolbar').getByRole('button', { name: 'AIと作る', exact: true }).waitFor();
       await page.getByRole('button', { name: 'YAML を編集', exact: true }).click();
       const yaml = page.getByRole('textbox', { name: 'Workflow YAML' });
       const gutter = page.locator('.workflow-yaml-gutter pre');
@@ -1661,8 +1674,9 @@ steps:
       await plan.press('Enter');
       await detail.waitFor();
       await controls.getByRole('button', { name: '全体を表示', exact: true }).click();
-      await closeDetails.click();
       await ai.click();
+      await page.getByRole('complementary', { name: 'AIと作る', exact: true }).waitFor({ state: 'hidden' });
+      await closeDetails.click();
       await page.setViewportSize(desktop);
 
       await page.getByRole('button', { name: 'フローを拡大', exact: true }).click();

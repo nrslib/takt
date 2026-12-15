@@ -671,7 +671,7 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
 .modal-dialog-actions { justify-content: flex-end; }
 .workflow-card-diagram {
   --workflow-controls-inset: 16px;
-  --workflow-controls-clearance: calc(var(--workflow-controls-inset) + 42px);
+  --workflow-controls-clearance: calc(var(--workflow-controls-inset) + 44px);
   position: relative;
   display: grid;
   flex: 1;
@@ -679,21 +679,48 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
   min-block-size: min(62dvh, 580px);
 }
 .workflow-card-canvas { position: relative; display: grid; grid-template-rows: minmax(0, 1fr); min-height: 0; min-width: 0; }
-.workflow-card-controls {
+.workflow-card-actions {
   position: absolute;
   inset-block-end: var(--workflow-controls-inset);
-  inset-inline-start: var(--workflow-controls-inset);
+  inset-inline: var(--workflow-controls-inset);
   z-index: 1;
+  display: flex;
+  justify-content: space-between;
+  align-items: end;
+  gap: 8px;
+  pointer-events: none;
+}
+.workflow-card-controls {
   display: flex;
   align-items: center;
   gap: 6px;
-  max-inline-size: calc(100% - 2 * var(--workflow-controls-inset));
+  min-inline-size: 0;
   overflow-x: auto;
   padding: 4px;
+  pointer-events: auto;
   border: 1px solid var(--edge);
   border-radius: 10px;
   background: var(--paper);
   box-shadow: var(--shadow);
+}
+.workflow-card-chat-toggle {
+  flex: none;
+  display: grid;
+  place-items: center;
+  inline-size: 44px;
+  block-size: 44px;
+  padding: 0;
+  border: 1px solid var(--link);
+  border-radius: 50%;
+  background: var(--link);
+  color: var(--paper);
+  box-shadow: var(--shadow);
+  pointer-events: auto;
+}
+.workflow-card-chat-toggle:hover, .workflow-card-chat-toggle[aria-expanded="true"] {
+  color: var(--link);
+  background: var(--paper);
+  border-color: var(--link);
 }
 .workflow-card-controls > * { flex: none; }
 .workflow-card-controls button { min-height: 32px; padding: 4px 8px; border: 0; font-size: 12px; }

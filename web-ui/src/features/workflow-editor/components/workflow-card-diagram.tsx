@@ -17,7 +17,7 @@ export interface WorkflowRouteSelection {
   toId: string;
 }
 
-export function WorkflowCardDiagram({ arrangement, selectedId, route, offsets, onOpenStep, onOpenCall, onMove, onReset, expansion, children }: {
+export function WorkflowCardDiagram({ arrangement, selectedId, route, offsets, onOpenStep, onOpenCall, onMove, onReset, expansion, chatToggle, children }: {
   arrangement: WorkflowCardArrangement;
   selectedId: string | undefined;
   route: WorkflowRouteSelection | undefined;
@@ -27,6 +27,7 @@ export function WorkflowCardDiagram({ arrangement, selectedId, route, offsets, o
   onMove: (move: WorkflowCardMove) => void;
   onReset: () => void;
   expansion?: { expanded: boolean; onToggle: () => void };
+  chatToggle?: ReactNode;
   children: ReactNode;
 }) {
   const viewport = useRef<HTMLDivElement>(null);
@@ -209,11 +210,14 @@ export function WorkflowCardDiagram({ arrangement, selectedId, route, offsets, o
   }
 
   return <div className="workflow-card-diagram">
-    <WorkflowCanvasControls scale={scale} expansion={expansion} fitRef={fitButton} onFit={fit} onZoom={zoomAtCenter}
-      onReset={offsets.size === 0 ? undefined : () => {
-        onReset();
-        fitButton.current?.focus({ preventScroll: true });
-      }} />
+    <div className="workflow-card-actions">
+      <WorkflowCanvasControls scale={scale} expansion={expansion} fitRef={fitButton} onFit={fit} onZoom={zoomAtCenter}
+        onReset={offsets.size === 0 ? undefined : () => {
+          onReset();
+          fitButton.current?.focus({ preventScroll: true });
+        }} />
+      {chatToggle}
+    </div>
     <div className="workflow-card-canvas">
       <div className="workflow-card-viewport" ref={viewport} tabIndex={0} role="region" aria-label="Workflow のフロー"
         data-panning={panning || undefined} data-moving={moving !== undefined || undefined}

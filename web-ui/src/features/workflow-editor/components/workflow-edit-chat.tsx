@@ -5,6 +5,25 @@ import { MarkdownView } from '../../../shared/markdown-view.js';
 
 interface Proposal { before: string; after: string }
 
+const CHAT_LABEL = 'AIと作る';
+
+export function WorkflowEditChatToggle({ ref, canvas, open, onToggle }: {
+  ref: Ref<HTMLButtonElement>;
+  canvas: boolean;
+  open: boolean;
+  onToggle: () => void;
+}) {
+  return <button type="button" ref={ref} className={canvas ? 'workflow-card-chat-toggle' : 'workflow-ai-toggle'}
+    aria-label={CHAT_LABEL} aria-expanded={open} aria-controls="workflow-ai-panel"
+    title={canvas ? CHAT_LABEL : undefined} onClick={onToggle}>
+    {canvas ? <svg aria-hidden="true" width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5H4l1.6-4.5a8.5 8.5 0 1 1 15.4-4Z" />
+      <path d="M9 12h.1m3.4 0h.1m3.4 0h.1" />
+    </svg> : CHAT_LABEL}
+  </button>;
+}
+
 export function WorkflowEditChat({ scope, file, content, step, disabled, inputRef, closeRef, open, onClose, onRemoveStep, onApply }: {
   scope: WorkflowEditorScope;
   file: string;
@@ -69,7 +88,7 @@ export function WorkflowEditChat({ scope, file, content, step, disabled, inputRe
       onClose();
     }}>
     <div className="workflow-edit-chat-heading">
-      <h3 id="workflow-ai-heading">AIと作る</h3>
+      <h3 id="workflow-ai-heading">{CHAT_LABEL}</h3>
       <button type="button" ref={closeRef} aria-label="AIと作るを閉じる" onClick={onClose}>×</button>
     </div>
     <div className="workflow-edit-chat-messages" ref={transcript} role="log" tabIndex={0}>

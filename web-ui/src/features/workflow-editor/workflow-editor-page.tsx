@@ -11,7 +11,7 @@ import { WorkflowFlow, type WorkflowFlowHandle } from './components/workflow-flo
 import { WorkflowFilePicker } from './components/workflow-file-picker.js';
 import { useWorkflowProjects } from './use-workflow-projects.js';
 import { BUILTIN_SCOPE, projectAtScope, toScope } from './workflow-editor-scope.js';
-import { WorkflowEditChat } from './components/workflow-edit-chat.js';
+import { WorkflowEditChat, WorkflowEditChatToggle } from './components/workflow-edit-chat.js';
 import { WorkflowYamlEditor } from './components/workflow-yaml-editor.js';
 
 type WorkflowTarget = { file: string; draft: boolean };
@@ -82,6 +82,7 @@ export function WorkflowEditorPage({ headingRef, visible }: {
   const selectedStep = flowOutline?.steps.find((item) => workflowStepKey(item, flowOutline.bySource) === stepSelection);
   const activeStep = selectedStep ?? flowOutline?.initial ?? flowOutline?.steps[0];
   const showFlow = !editingYaml && !showBuiltinYaml && outline !== undefined;
+  const showDiagram = showFlow && outline.steps.length > 0;
   const canShowChat = saved !== undefined && !builtin;
   const chatVisible = visible && canShowChat && chatOpen && !expanded;
 
@@ -212,6 +213,7 @@ export function WorkflowEditorPage({ headingRef, visible }: {
     if (chatVisible) focusChat();
     else {
       focusNewChat.current = true;
+      setExpanded(false);
       setChatOpen(true);
     }
   }
@@ -223,7 +225,6 @@ export function WorkflowEditorPage({ headingRef, visible }: {
 
   function consultFromDetails(name: string) {
     setStep(name);
-    setExpanded(false);
     openChat();
   }
 
@@ -263,6 +264,9 @@ export function WorkflowEditorPage({ headingRef, visible }: {
       setSaving(false);
     }
   }
+
+  const chatToggle = canShowChat ? <WorkflowEditChatToggle ref={chatTrigger} canvas={showDiagram}
+    open={chatVisible} onToggle={chatVisible ? closeChat : openChat} /> : undefined;
 
   return <section className="workflow-editor-page" hidden={!visible} aria-labelledby="workflow-editor-heading">
     <h1 className="sr-only" id="workflow-editor-heading" ref={visible ? headingRef : null} tabIndex={-1}>Workflow</h1>
@@ -316,8 +320,7 @@ export function WorkflowEditorPage({ headingRef, visible }: {
               </button>}
               {(dirty || editingYaml) && <button type="button" className="primary" disabled={!dirty || saving || conflict || selectedProjectUnavailable}
                 onClick={() => { void save(); }}>{saving ? '保存中…' : '保存'}</button>}
-              {canShowChat && <button type="button" className="workflow-ai-toggle" ref={chatTrigger}
-                aria-expanded={chatVisible} aria-controls="workflow-ai-panel" onClick={chatOpen ? closeChat : openChat}>AIと作る</button>}
+              {!showDiagram && chatToggle}
             </div>}
           </div>
           {fileError !== '' && <p role="alert">{fileError}</p>}
@@ -336,7 +339,7 @@ export function WorkflowEditorPage({ headingRef, visible }: {
               {draftSteps.error !== undefined && <p role="alert">{draftSteps.error}</p>}
               <WorkflowFlow ref={flow} key={flowVersion} outline={flowOutline} visible={showFlow} selectedIndex={activeStep?.index}
                 onSelectStep={selectDiagramStep} onOpenCall={openCall} onConsult={builtin ? undefined : consultFromDetails}
-                expansion={{ expanded, onToggle: toggleExpansion }}
+                expansion={{ expanded, onToggle: toggleExpansion }} chatToggle={showDiagram ? chatToggle : undefined}
                 settings={settingsTrigger === undefined ? undefined : {
                   file: target.file, trigger: settingsTrigger, onClose: () => setSettingsTrigger(undefined),
                 }} />
