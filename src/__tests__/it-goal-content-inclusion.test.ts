@@ -245,7 +245,7 @@ it.each(histories)('rechecks real content inside the save operation after target
   const before = await store.get(goal.id);
   const update = GoalStore.prototype.update;
   const save = vi.spyOn(GoalStore.prototype, 'update').mockImplementationOnce(async function (this: GoalStore, id, transform) {
-    git(['update-ref', 'refs/heads/main', finalTarget, baseSha]);
+    git(['update-ref', 'refs/remotes/origin/main', finalTarget, baseSha]);
     return update.call(this, id, transform);
   });
 
@@ -350,7 +350,7 @@ it.each([false, true])('rechecks recorded gitlink inclusion=%s at the reopen sav
   const before = await store.get(goal.id);
   const update = GoalStore.prototype.update;
   const save = vi.spyOn(GoalStore.prototype, 'update').mockImplementationOnce(async function (this: GoalStore, id, transform) {
-    git(['update-ref', 'refs/heads/main', included ? includedTarget : missingTarget, missingTarget]);
+    git(['update-ref', 'refs/remotes/origin/main', included ? includedTarget : missingTarget, missingTarget]);
     return update.call(this, id, transform);
   });
 

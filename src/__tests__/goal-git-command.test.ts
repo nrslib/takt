@@ -171,6 +171,7 @@ it('forwards a supplied environment through branch resolution', async () => {
 });
 
 it('completes an ancestor without requesting content comparison', async () => {
+  processOutput([]);
   processOutput([Buffer.from(`${targetSha}\n`)]);
   processOutput([], 0);
 
@@ -178,6 +179,7 @@ it('completes an ancestor without requesting content comparison', async () => {
 });
 
 it('does not save completion after an ancestry check fails', async () => {
+  processOutput([]);
   processOutput([Buffer.from(`${targetSha}\n`)]);
   processOutput([], 128, 'missing object');
   const before = structuredClone(goal);
@@ -193,6 +195,7 @@ function contentGit(
   version: GitResponse | Error = { output: 'git version 2.37.3\n', code: 0 },
 ): void {
   const respond = (args: string[]): GitResponse => {
+    if (args.includes('remote')) return { output: '', code: 0 };
     if (args.includes('--version')) {
       if (version instanceof Error) throw version;
       return version;

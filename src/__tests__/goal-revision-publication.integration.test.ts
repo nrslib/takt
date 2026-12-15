@@ -18,6 +18,7 @@ const external = vi.hoisted(() => ({ sha: vi.fn(), command: vi.fn(), find: vi.fn
 vi.mock('../infra/goals/branch-sync.js', () => ({ synchronizeGoalBranch: vi.fn(async () => {}) }));
 vi.mock('../infra/goals/git-command.js', async original => ({ ...await original<typeof import('../infra/goals/git-command.js')>(),
   resolveGoalBranchSha: external.sha, fetchGoalIntegrationBranchSha: vi.fn(async () => 'b'.repeat(40)),
+  goalGitText: vi.fn(async () => ''),
   isGoalContentIncluded: vi.fn(async () => false), runGoalGit: vi.fn(async () => '') }));
 vi.mock('../infra/goals/diff-summary.js', () => ({ GOAL_DIFF_MAX_FILES: 50, readGoalDiffSummary: vi.fn(async () => ({
   filesChanged: 0, additions: 0, deletions: 0, files: [], truncated: false, totalsTruncated: false,
