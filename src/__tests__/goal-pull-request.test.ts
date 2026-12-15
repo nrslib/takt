@@ -78,7 +78,7 @@ beforeEach(() => {
 it.each(['ja', 'en'] as const)('publishes the reviewed SHA before creating the PR with %s review information', async (language) => {
   doubles.create.mockImplementation((options) => {
     expect(doubles.git).toHaveBeenNthCalledWith(2, '/project',
-      ['push', '--', 'origin', `${sha}:refs/heads/${goal.branch}`], 4096, signal);
+      ['push', '--no-follow-tags', '--', 'origin', `${sha}:refs/heads/${goal.branch}`], 4096, signal);
     expect(options).toMatchObject({ branch: goal.branch, base: 'main' });
     expect(options).toMatchObject({ title: goal.objective, body: expectedBody(language, completion.summary, 'Open the result') });
     return { success: true, url: pr.url };

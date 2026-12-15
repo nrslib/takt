@@ -33,6 +33,7 @@ import { getWorkflowSourcePath } from '../infra/config/loaders/workflowSourceMet
 import { getGlobalConfigDir, getRepertoireDir } from '../infra/config/paths.js';
 import { invalidateGlobalConfigCache, saveGlobalConfig } from '../infra/config/global/globalConfig.js';
 import { GoalStore } from '../infra/goals/store.js';
+import { FileAsyncLock } from '../infra/daemon/lock.js';
 import * as goalBranchSync from '../infra/goals/branch-sync.js';
 import { isGoalContentIncluded } from '../infra/goals/git-command.js';
 import { GoalSchema } from '../infra/goals/schema.js';
@@ -3321,10 +3322,11 @@ describe('goal completion without a pull request through manager MCP', () => {
     await setImmediate();
   });
 
-  function configure(mainMerge: string | undefined) {
+  function configure(mainMerge: string | undefined, options: { blockedNotifications?: boolean } = {}) {
     writeFileSync(join(cwd, '.takt', 'config.yaml'), [
       'provider: mock', 'branch_name_strategy: romaji', 'vcs_provider: github', 'manager:', '  auto_run: false',
-      ...(mainMerge === undefined ? [] : [`  main_merge: ${mainMerge}`]), '',
+      ...(mainMerge === undefined ? [] : [`  main_merge: ${mainMerge}`]),
+      ...(options.blockedNotifications === false ? ['  notifications:', '    blocked: false'] : []), '',
     ].join('\n'));
     invalidateResolvedConfigCache(cwd);
   }
@@ -3334,6 +3336,13 @@ describe('goal completion without a pull request through manager MCP', () => {
     const entries = git(cwd, ['ls-tree', parent]).split('\n').filter((line) => line !== '' && !line.endsWith(`\t${path}`));
     const tree = git(cwd, ['mktree'], [...entries, `100644 blob ${blob}\t${path}`, ''].join('\n'));
     return git(cwd, ['commit-tree', tree, '-p', parent, '-m', `change ${path}`]);
+  }
+
+  function commitUnrelatedFile(path: string, content: string): string {
+    const blob = git(cwd, ['hash-object', '-w', '--stdin'], content);
+    const entries = git(cwd, ['ls-tree', base]).split('\n').filter((line) => line !== '' && !line.endsWith(`\t${path}`));
+    const tree = git(cwd, ['mktree'], [...entries, `100644 blob ${blob}\t${path}`, ''].join('\n'));
+    return git(cwd, ['commit-tree', tree, '-m', `unrelated ${path}`]);
   }
 
   function complete(client: Client, overrides: Record<string, unknown> = {}) {
@@ -3379,6 +3388,68 @@ describe('goal completion without a pull request through manager MCP', () => {
     }
   }
 
+  async function waitsForGoalAgreementLock<T>(
+    start: () => Promise<T>,
+    whileHeld: () => Promise<void>,
+  ): Promise<T> {
+    const lockPath = join(cwd, '.takt', `goal-agreement-${goalId}.lock`);
+    const acquired = deferred<void>();
+    const done = deferred<void>();
+    const holding = new FileAsyncLock().exclusive(lockPath, async () => {
+      acquired.resolve();
+      await done.promise;
+    }, { signal: new AbortController().signal, timeoutMs: 30_000 });
+    await acquired.promise;
+    const waiting = deferred<void>();
+    const acquire = FileAsyncLock.prototype.acquire;
+    const spy = vi.spyOn(FileAsyncLock.prototype, 'acquire').mockImplementation(function (this: FileAsyncLock, path, options) {
+      if (path === lockPath) waiting.resolve();
+      return acquire.call(this, path, options);
+    });
+    let pending: Promise<T> | undefined;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    const release = async () => {
+      done.resolve();
+      await holding;
+    };
+    try {
+      pending = start();
+      const timeoutPromise = new Promise<{ kind: 'timeout' }>((resolve) => {
+        timeout = setTimeout(() => resolve({ kind: 'timeout' }), 3_000);
+      });
+      const outcome = await Promise.race([
+        waiting.promise.then(() => ({ kind: 'acquire' as const })),
+        pending.then(() => ({ kind: 'settled' as const }), () => ({ kind: 'settled' as const })),
+        timeoutPromise,
+      ]);
+      expect(outcome.kind).toBe('acquire');
+      await whileHeld();
+      await release();
+      return await pending;
+    } finally {
+      if (timeout !== undefined) clearTimeout(timeout);
+      spy.mockRestore();
+      await release();
+      if (pending !== undefined) await pending.catch(() => undefined);
+    }
+  }
+
+  function saveCompletedTaskResult(): { taskName: string; sha: string; source: string } {
+    const taskSha = commitFile(base, 'task-result.txt', 'task result\n');
+    const source = `takt/task-${taskSha.slice(0, 12)}`;
+    git(cwd, ['update-ref', `refs/heads/${source}`, taskSha]);
+    const runner = new TaskRunner(cwd);
+    const added = runner.addTask('fixture result', {
+      workflow: 'safe', worktree: false, goal_id: goalId, goal_purpose: 'fixture result', branch: source,
+    });
+    const claimed = runner.claimNextTasks(1)[0]!;
+    const task = runner.updateRunningTaskExecution(claimed.name, { runSlug: `run-${taskSha}`, branch: source });
+    runner.completeTask({ task, success: true, branch: source,
+      completion: { success: true, interrupted: false, branch: source, sha: taskSha },
+      response: 'fixture result', executionLog: [], startedAt: '2026-10-07T00:00:00Z', completedAt: '2026-10-07T00:01:00Z' });
+    return { taskName: added.name, sha: taskSha, source };
+  }
+
   it('pushes only the reviewed goal branch and completes without a PR in branch mode', async () => {
     configure('branch');
     const branches = localBranches();
@@ -3414,6 +3485,46 @@ describe('goal completion without a pull request through manager MCP', () => {
       expect(gitCommands.filter((args) => args.includes('push'))).toEqual([]);
       expect(localBranches()).toBe(branches);
       await expectNoPullRequest();
+    });
+  });
+
+  it('completes branch mode without changeSummary when the target and goal branch have no common ancestor', async () => {
+    configure('branch');
+    const unrelated = commitUnrelatedFile('goal-result.txt', 'unrelated goal result\n');
+    git(cwd, ['update-ref', `refs/heads/${branch}`, unrelated]);
+    sha = unrelated;
+    const branches = localBranches();
+
+    await withServer(cwd, 'manager', async (client) => {
+      const result = await complete(client);
+
+      expect(result.isError, firstTextContent(result.content)).toBeUndefined();
+      const saved = await new GoalStore(cwd).get(goalId);
+      expect(saved).toMatchObject({ status: 'completed', completion: {
+        goalBranch: branch, goalSha: unrelated, targetBranch: 'main', targetSha: unrelated, mode: 'branch',
+      } });
+      expect(saved.completion).not.toHaveProperty('changeSummary');
+      expect(git(cwd, ['rev-parse', 'main'])).toBe(base);
+      expect(remoteBranches()).toContain(`refs/heads/${branch} ${unrelated}`);
+      expect(localBranches()).toBe(branches);
+      await expectNoPullRequest();
+    });
+  });
+
+  it('pushes the goal branch without annotated tags when push.followTags is enabled', async () => {
+    configure('branch');
+    git(cwd, ['config', 'push.followTags', 'true']);
+    git(cwd, ['tag', '-a', 'release-candidate', '-m', 'annotated fixture tag', sha]);
+    expect(git(cwd, ['tag'])).toBe('release-candidate');
+
+    await withServer(cwd, 'manager', async (client) => {
+      const result = await complete(client);
+
+      expect(result.isError, firstTextContent(result.content)).toBeUndefined();
+      expect(await new GoalStore(cwd).get(goalId))
+        .toMatchObject({ status: 'completed', completion: { mode: 'branch', targetSha: sha } });
+      expect(remoteBranches()).toContain(`refs/heads/${branch} ${sha}`);
+      expect(git(remote, ['for-each-ref', '--format=%(refname) %(objectname)', 'refs/tags'])).toBe('');
     });
   });
 
@@ -3468,23 +3579,68 @@ describe('goal completion without a pull request through manager MCP', () => {
     });
   });
 
-  it('keeps the goal incomplete and records the reason and a blocked notice when the branch push fails', async () => {
+  it('keeps the goal incomplete and returns the reason with a blocked notice when the branch push fails', async () => {
     configure('branch');
     installPushHook(['echo "fixture push rejected" >&2', 'exit 1']);
     const branches = localBranches();
     const before = await new GoalStore(cwd).get(goalId);
 
     await withServer(cwd, 'manager', async (client) => {
-      await complete(client);
+      const result = await complete(client);
 
+      expect(result.isError, firstTextContent(result.content)).toBeUndefined();
+      const payload = JSON.parse(firstTextContent(result.content));
+      expect(payload).toMatchObject({ status: 'blocked', goal: { status: 'created' } });
+      expect(payload.reason).toContain('fixture push rejected');
       await expectNotCompleted();
       const saved = await new GoalStore(cwd).get(goalId);
       expect(saved.workLog.slice(before.workLog.length).map((entry) => entry.summary).join('\n')).toContain('fixture push rejected');
-      expect(saved.notifications?.at(-1)).toMatchObject({ kind: 'blocked' });
+      expect(payload.reason).toBe(saved.workLog.at(-1)?.summary);
+      expect(saved.notifications?.at(-1)).toMatchObject({ kind: 'blocked', body: payload.reason });
       expect(saved.notifications?.at(-1)).not.toHaveProperty('prFailure');
       expect(localBranches()).toBe(branches);
       expect(remoteBranches()).toEqual([`refs/heads/main ${base}`]);
       expect(githubPr.createPullRequest).not.toHaveBeenCalled();
+    });
+  });
+
+  it('returns the blocked reason without a blocked notification when blocked notifications are disabled', async () => {
+    configure('branch', { blockedNotifications: false });
+    installPushHook(['echo "fixture push rejected" >&2', 'exit 1']);
+
+    await withServer(cwd, 'manager', async (client) => {
+      const result = await complete(client);
+
+      expect(result.isError, firstTextContent(result.content)).toBeUndefined();
+      const payload = JSON.parse(firstTextContent(result.content));
+      expect(payload).toMatchObject({ status: 'blocked' });
+      expect(payload.reason).toContain('fixture push rejected');
+      await expectNotCompleted();
+      const saved = await new GoalStore(cwd).get(goalId);
+      expect(saved.workLog.at(-1)?.summary).toBe(payload.reason);
+      expect(saved.notifications?.some(({ kind }) => kind === 'blocked')).toBeFalsy();
+    });
+  });
+
+  it('does not complete in branch mode when the goal branch tip advances before the completion is saved', async () => {
+    configure('branch');
+    const advanced = commitFile(sha, 'advanced.txt', 'advanced goal work\n');
+    const script = join(cwd, '.takt', 'advance-goal.cjs');
+    writeFileSync(script, [
+      "const { execFileSync } = require('node:child_process');",
+      "const env = { ...process.env };",
+      "for (const key of Object.keys(env)) if (key.startsWith('GIT_')) delete env[key];",
+      `execFileSync('git', ['--git-dir', ${JSON.stringify(join(cwd, '.git'))}, 'update-ref', ${JSON.stringify(`refs/heads/${branch}`)}, ${JSON.stringify(advanced)}], { env });`,
+    ].join('\n'));
+    installPushHook([`"${process.execPath}" "${script}"`]);
+
+    await withServer(cwd, 'manager', async (client) => {
+      const result = await complete(client);
+
+      expect(result.isError).toBe(true);
+      await expectNotCompleted();
+      expect(git(cwd, ['rev-parse', 'main'])).toBe(base);
+      expect(git(cwd, ['rev-parse', branch])).toBe(advanced);
     });
   });
 
@@ -3607,12 +3763,13 @@ describe('goal completion without a pull request through manager MCP', () => {
     });
   });
 
-  it.each(['the goal is paused', 'the target is checked out', 'the target advances'])(
+  it.each(['the goal is paused', 'the target is checked out', 'the target advances', 'the goal branch advances'])(
     'does not update the local target when %s while the merge is being prepared', async (change) => {
     configure('local');
     // origin を外し、ゴールブランチの同期で Git の比較が先に走らないようにする。
     git(cwd, ['remote', 'remove', 'origin']);
     const advanced = commitFile(base, 'main-only.txt', 'concurrent main change\n');
+    const goalAdvanced = commitFile(sha, 'goal-only.txt', 'concurrent goal change\n');
     const goalFile = join(cwd, '.takt', 'goals', goalId, 'goal.json');
     const spawnManagedProcess = processRunner.spawnManagedProcess;
     let changed = false;
@@ -3625,8 +3782,10 @@ describe('goal completion without a pull request through manager MCP', () => {
           writeFileSync(goalFile, JSON.stringify({ ...JSON.parse(readFileSync(goalFile, 'utf-8')), executionStatus: 'paused' }));
         } else if (change === 'the target is checked out') {
           git(cwd, ['worktree', 'add', join(cwd, '.takt', 'human main'), 'main']);
-        } else {
+        } else if (change === 'the target advances') {
           git(cwd, ['update-ref', 'refs/heads/main', advanced]);
+        } else {
+          git(cwd, ['update-ref', `refs/heads/${branch}`, goalAdvanced]);
         }
       }
       return spawnManagedProcess(...args);
@@ -3655,6 +3814,51 @@ describe('goal completion without a pull request through manager MCP', () => {
       expect(saved.status === 'completed' || /conflict|衝突/i.test(firstTextContent(result.content)),
         firstTextContent(result.content)).toBe(true);
       expect(existsSync(marker)).toBe(false);
+    });
+  });
+
+  it.each(['branch', 'local'] as const)('waits for the goal agreement lock before completing in %s mode', async (mode) => {
+    configure(mode);
+    await withServer(cwd, 'manager', async (client) => {
+      const result = await waitsForGoalAgreementLock(
+        () => complete(client),
+        async () => {
+          const saved = await new GoalStore(cwd).get(goalId);
+          expect(saved.status).toBe('created');
+          expect(saved.notifications?.some(({ kind }) => kind === 'completed')).toBeFalsy();
+        },
+      );
+
+      expect(result.isError, firstTextContent(result.content)).toBeUndefined();
+      expect(await new GoalStore(cwd).get(goalId))
+        .toMatchObject({ status: 'completed', completion: { mode, targetSha: sha } });
+    });
+  });
+
+  it('waits for the goal agreement lock before integrating a task into the goal branch', async () => {
+    configure('branch');
+    mkdirSync(join(cwd, '.takt', 'workflows'), { recursive: true });
+    writeFileSync(join(cwd, '.takt', 'workflows', 'safe.yaml'), [
+      'name: safe', 'description: fixture', 'max_steps: 2', 'initial_step: work',
+      'steps:', '  - name: work', '    instruction: "{task}"', '    rules:',
+      '      - condition: when(true)', '        next: COMPLETE', '',
+    ].join('\n'));
+    const task = saveCompletedTaskResult();
+    const before = await new GoalStore(cwd).get(goalId);
+
+    await withServer(cwd, 'manager', async (client) => {
+      const result = await waitsForGoalAgreementLock(
+        () => client.callTool({ name: 'takt_merge_goal_task', arguments: { cwd, goalId, taskName: task.taskName, expectedSha: task.sha } }),
+        async () => {
+          expect(git(cwd, ['rev-parse', branch])).toBe(sha);
+          expect((await new GoalStore(cwd).get(goalId)).workLog).toEqual(before.workLog);
+        },
+      );
+
+      expect(result.isError, firstTextContent(result.content)).toBeUndefined();
+      expect(JSON.parse(firstTextContent(result.content))).toMatchObject({ status: 'merged' });
+      expect(git(cwd, ['merge-base', '--is-ancestor', task.sha, branch])).toBe('');
+      expect(git(cwd, ['rev-parse', 'main'])).toBe(base);
     });
   });
 

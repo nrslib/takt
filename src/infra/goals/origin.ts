@@ -8,5 +8,5 @@ export async function hasGoalOrigin(cwd: string, signal: AbortSignal | undefined
 export async function pushGoalBranchToOrigin(
   cwd: string, sha: string, branch: string, signal: AbortSignal | undefined,
 ): Promise<void> {
-  await runGoalGit(cwd, ['push', '--', 'origin', `${sha}:${toLocalBranchRef(branch)}`], 4096, signal);
+  await runGoalGit(cwd, ['push', '--no-follow-tags', '--', 'origin', `${sha}:${toLocalBranchRef(branch)}`], 4096, signal);
 }

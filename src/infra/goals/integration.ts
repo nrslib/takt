@@ -6,7 +6,7 @@ import { GoalStore } from './store.js';
 import type { Goal } from './schema.js';
 import { mergeGoalBranch, mergeGoalShaIntoLocalTarget, targetWorktrees } from './merge-git.js';
 import {
-  isGoalCommitIncluded, isGoalContentIncluded, isGoalContentIncludedSync,
+  hasGoalMergeBase, isGoalCommitIncluded, isGoalContentIncluded, isGoalContentIncludedSync,
   resolveGoalBranchSha, resolveGoalBranchShaSync,
   fetchGoalIntegrationBranchSha, resolveGoalRemoteBranchShaSync, runGoalGit,
 } from './git-command.js';
@@ -69,31 +69,34 @@ export async function integrateGoalTask(
   cwd: string, goalId: string, taskName: string, expectedSha: string, signal: AbortSignal | undefined,
   notifications: GoalNotificationPolicy, language: Language, preserveWorktree: boolean,
 ): Promise<Record<string, unknown>> {
-  const store = new GoalStore(cwd);
-  const goal = await store.get(goalId);
-  const sourceBranch = await getGoalTaskSource(cwd, goal, taskName);
-  await assertReviewedGoalSha(cwd, sourceBranch, expectedSha, signal);
-  await synchronizeGoalBranch(cwd, goal.branch, signal);
-  const targetSha = await resolveGoalBranchSha(cwd, goal.branch, signal);
-  // 成果取り込みは内容一致だけで省略せず、厳密な到達性を維持する。
-  if (await isGoalCommitIncluded(cwd, expectedSha, targetSha, signal)) {
-    return { status: 'merged', sha: targetSha, sourceBranch, expectedSha, targetBranch: goal.branch, goal,
-      ...cleanupIntegratedTaskClone(cwd, taskName, sourceBranch, preserveWorktree) };
-  }
-  if (goal.status !== 'created') throw new Error('Goal cannot integrate new work');
-  const task = new TaskRunner(cwd).listTaskStateItems().find((item) => item.name === taskName);
-  if (task === undefined || task.status === 'pending' || task.status === 'running') throw new Error('Task has not ended');
-  const purpose = task.goalPurpose;
-  if (purpose === undefined) throw new Error('Task has no saved work purpose');
-  const result = await mergeGoalBranch(cwd, expectedSha, goal.branch, signal);
-  let saved = goal;
-  if (result.status === 'merged') {
-    saved = await store.update(goalId, (current) => appendGoalNotification(appendGoalWorkLog(current, {
-      summary: `Integrated ${taskName} (${expectedSha}) into ${goal.branch}: ${purpose}`,
-    }), { kind: 'progress', body: formatIntegratedWorkNotification(purpose, language) }, notifications));
-  }
-  return { ...result, sourceBranch, expectedSha, targetBranch: goal.branch, goal: saved,
-    ...(result.status === 'merged' ? cleanupIntegratedTaskClone(cwd, taskName, sourceBranch, preserveWorktree) : {}) };
+  return withGoalAgreementLock(cwd, goalId, signal, async () => {
+    signal?.throwIfAborted();
+    const store = new GoalStore(cwd);
+    const goal = await store.get(goalId);
+    const sourceBranch = await getGoalTaskSource(cwd, goal, taskName);
+    await assertReviewedGoalSha(cwd, sourceBranch, expectedSha, signal);
+    await synchronizeGoalBranch(cwd, goal.branch, signal);
+    const targetSha = await resolveGoalBranchSha(cwd, goal.branch, signal);
+    // 成果取り込みは内容一致だけで省略せず、厳密な到達性を維持する。
+    if (await isGoalCommitIncluded(cwd, expectedSha, targetSha, signal)) {
+      return { status: 'merged', sha: targetSha, sourceBranch, expectedSha, targetBranch: goal.branch, goal,
+        ...cleanupIntegratedTaskClone(cwd, taskName, sourceBranch, preserveWorktree) };
+    }
+    if (goal.status !== 'created') throw new Error('Goal cannot integrate new work');
+    const task = new TaskRunner(cwd).listTaskStateItems().find((item) => item.name === taskName);
+    if (task === undefined || task.status === 'pending' || task.status === 'running') throw new Error('Task has not ended');
+    const purpose = task.goalPurpose;
+    if (purpose === undefined) throw new Error('Task has no saved work purpose');
+    const result = await mergeGoalBranch(cwd, expectedSha, goal.branch, signal);
+    let saved = goal;
+    if (result.status === 'merged') {
+      saved = await store.update(goalId, (current) => appendGoalNotification(appendGoalWorkLog(current, {
+        summary: `Integrated ${taskName} (${expectedSha}) into ${goal.branch}: ${purpose}`,
+      }), { kind: 'progress', body: formatIntegratedWorkNotification(purpose, language) }, notifications));
+    }
+    return { ...result, sourceBranch, expectedSha, targetBranch: goal.branch, goal: saved,
+      ...(result.status === 'merged' ? cleanupIntegratedTaskClone(cwd, taskName, sourceBranch, preserveWorktree) : {}) };
+  });
 }
 
 const includedGoalCompletionGuidance = 'To correct evidence for an approved goal SHA already included in the target branch, use takt_complete_goal with the same expectedSha and corrected summary only if that SHA is still the current goal branch tip. If the goal branch tip has advanced, review the new tip again and resubmit takt_complete_goal with the new expectedSha, summary, and humanChecks. Without evidence corrections, use takt_check_goal_completion.';
@@ -216,15 +219,22 @@ async function completeGoalWithoutPullRequest(
   const comparisonSha = mode === 'local'
     ? await resolveGoalBranchSha(cwd, targetBranch, signal)
     : await resolveBranchComparisonSha(cwd, targetBranch, signal);
-  const changeSummary = comparisonSha === undefined ? undefined
+  const changeSummary = comparisonSha === undefined
+    || (mode === 'branch' && !await hasGoalMergeBase(cwd, comparisonSha, expectedSha, signal))
+    ? undefined
     : await readGoalDiffSummary(cwd, comparisonSha, expectedSha, GOAL_DIFF_MAX_FILES, signal);
   const baseCompletion = completionRecord(goal, expectedSha, targetBranch, summary, changeSummary, [], mode);
   const completedBody = humanChecks === undefined ? summary : `${summary}\n\n${humanChecks}`;
   const saveCompleted = async (targetSha: string): Promise<Goal> => {
     const completion = { ...baseCompletion, targetSha, ...(humanChecks === undefined ? {} : { humanChecks }) };
+    const env = await buildSafeGitEnvironment(cwd, { allowGitHooks: false, allowGitFilters: false }, signal);
     return store.update(goal.id, (current) => {
       signal?.throwIfAborted();
       assertCompletionAllowed(current, goal);
+      const currentGoalSha = resolveGoalBranchShaSync(cwd, goal.branch, env);
+      if (currentGoalSha !== expectedSha) {
+        throw new Error(`Reviewed SHA changed: expected ${expectedSha}, current ${currentGoalSha}. Review the new goal branch tip and resubmit takt_complete_goal.`);
+      }
       return appendGoalNotification(withdrawPendingGoalQuestions({
         ...current, status: 'completed', completion,
       }, 'Goal was completed', new Date().toISOString()), { kind: 'completed', body: completedBody }, notifications);
@@ -243,7 +253,7 @@ async function completeGoalWithoutPullRequest(
           const logged = appendGoalWorkLog(current, { summary: detail });
           return appendGoalNotification(logged, { kind: 'blocked', severity: 'error', body: detail }, notifications, logged.workLog.at(-1)!.id);
         });
-        return { status: 'blocked', goal: saved };
+        return { status: 'blocked', reason: detail, goal: saved };
       }
     }
     const saved = await saveCompleted(expectedSha);
@@ -253,6 +263,7 @@ async function completeGoalWithoutPullRequest(
     signal?.throwIfAborted();
     const current = await store.get(goal.id);
     assertCompletionAllowed(current, goal);
+    await assertReviewedGoalSha(cwd, goal.branch, expectedSha, signal);
   });
   if (result.status === 'checked_out') {
     throw new Error(`Local completion stopped: the integration branch ${targetBranch} is checked out in a worktree (${result.worktrees.join(', ')}). Close that worktree or move its work, then resubmit.`);
