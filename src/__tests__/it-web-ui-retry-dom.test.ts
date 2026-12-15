@@ -782,6 +782,84 @@ describe('Web UI Retry 本番 DOM 経路', () => {
     ? it.skipIf(browserExecutablePath() === undefined)
     : it;
 
+  browserRegressionTest('resizes the chat input from its top edge', async () => {
+    const executablePath = browserExecutablePath();
+    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-composer-resize-'));
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let browser: Browser | undefined;
+    try {
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      browser = await chromium.launch({ executablePath, headless: true });
+      const page = await browser.newPage({ viewport: { width: 390, height: 800 }, isMobile: true, hasTouch: true });
+      page.setDefaultTimeout(10_000);
+      const manager = { id: `manager-${'a'.repeat(64)}`, name: 'Workspace', repositories: [{ id: 'repo', name: 'Project' }] };
+      const goalTitle = 'Resize the Board conversation';
+      const goal: Goal = { id: 'a'.repeat(64), goalId: 'resize', title: goalTitle, objective: 'Test the short composer',
+        managerId: manager.id, lane: 'work', repository: 'Project', repositoryId: 'repo', executionStatus: 'active' };
+      await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
+        const state: DashboardState = {
+          inventory: { managers: [manager], goals: [goal], inquiries: [], incomplete: false, running: false },
+          conversation: { messages: [], next: null, incomplete: false, running: false, proposals: [] },
+        };
+        return route.fulfill({ json: state });
+      });
+      await page.goto(origin);
+      const handle = page.getByRole('button', { name: '入力欄の高さを調整（上下キー）', exact: true });
+      const input = page.getByRole('textbox', { name: 'メッセージ', exact: true });
+      await handle.waitFor();
+      const grip = (await handle.boundingBox())!;
+      const composer = (await page.locator('#composer').boundingBox())!;
+      const initial = (await input.boundingBox())!;
+      expect(grip.y).toBeCloseTo(composer.y + 1, 0);
+      expect(grip.x + grip.width / 2).toBeCloseTo(composer.x + composer.width / 2, 0);
+      expect(grip.height).toBeGreaterThanOrEqual(24);
+      expect(grip.y + grip.height).toBeLessThanOrEqual(initial.y);
+      const send = (await page.getByRole('button', { name: '送信', exact: true }).boundingBox())!;
+      expect(grip.y + grip.height).toBeLessThan(send.y);
+      const x = grip.x + grip.width / 2;
+      const y = grip.y + grip.height / 2;
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x, y - 32);
+      await page.mouse.up();
+      await vi.waitFor(async () => expect((await input.boundingBox())!.height).toBeCloseTo(initial.height + 32, 0));
+      await handle.press('ArrowDown');
+      expect((await input.boundingBox())!.height).toBeCloseTo(initial.height + 16, 0);
+      await handle.press('ArrowUp');
+      expect((await input.boundingBox())!.height).toBeCloseTo(initial.height + 32, 0);
+
+      const movedGrip = (await handle.boundingBox())!;
+      const finger = { x: movedGrip.x + movedGrip.width / 2, y: movedGrip.y + movedGrip.height / 2 };
+      const session = await page.context().newCDPSession(page);
+      try {
+        await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [finger] });
+        await session.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: finger.x, y: finger.y - 24 }] });
+        await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      } finally {
+        await session.detach();
+      }
+      await vi.waitFor(async () => expect((await input.boundingBox())!.height).toBeCloseTo(initial.height + 56, 0));
+
+      await page.setViewportSize({ width: 390, height: 460 });
+      await page.getByRole('button', { name: 'Board', exact: true }).click();
+      await page.locator('#board').getByRole('button').filter({
+        has: page.locator('.goal-card-title').getByText(goalTitle, { exact: true }),
+      }).click();
+      const attachment = page.locator('#composer .composer-attachment');
+      await attachment.waitFor();
+      const boardGrip = (await handle.boundingBox())!;
+      const boardComposer = (await page.locator('#composer').boundingBox())!;
+      expect(boardGrip.y).toBeCloseTo(boardComposer.y + 1, 0);
+      expect(boardGrip.x + boardGrip.width / 2).toBeCloseTo(boardComposer.x + boardComposer.width / 2, 0);
+      expect(boardGrip.y + boardGrip.height).toBeLessThanOrEqual((await attachment.boundingBox())!.y);
+    } finally {
+      await closeBrowserFixture(browser, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   browserRegressionTest('opens builtin call previews and returns to the Workflow that opened them', async () => {
     const executablePath = browserExecutablePath();
     if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
@@ -3343,7 +3421,11 @@ steps:
         ...first, proposalId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', repository: 'api', title: 'Second proposal',
         objective: 'Second detailed objective',
       };
-      let proposals = [first, second];
+      const remaining: Proposal = { ...first, proposalId: randomUUID(), title: 'Remaining proposal' };
+      const currentGoalTitle = 'Current goal before approval';
+      const currentGoal: Goal = { id: 'c'.repeat(64), goalId: randomUUID(), managerId: `manager-${'a'.repeat(64)}`,
+        repository: 'docs', repositoryId: 'docs', title: currentGoalTitle, lane: 'work', objective: 'Continue existing work', executionStatus: 'active' };
+      let proposals = [first, second, remaining];
       const commands: unknown[] = [];
       const consultations: unknown[] = [];
       const receipts = new Map<string, { eventId: string; target: string; proposalId: string }>();
@@ -3352,7 +3434,7 @@ steps:
         const params = new URL(route.request().url()).searchParams;
         const older = params.has('beforeSequence');
         const state: DashboardState = {
-          inventory: { managers: [], goals: [], inquiries: [], running: false, incomplete: false },
+          inventory: { managers: [], goals: [currentGoal], inquiries: [], running: false, incomplete: false },
           boardProposals: proposals.map(({ proposalId, revision, title, repository }) => ({
             proposalId, revision, title, repository, repositoryId: repository,
           })),
@@ -3438,7 +3520,7 @@ steps:
       await approve.focus();
       expect(await focusedApprove.count()).toBe(1);
       const revised = { ...second, revision: second.revision + 1 };
-      proposals = [first, revised];
+      proposals = [first, revised, remaining];
       await page.locator('html').dispatchEvent('visibilitychange', { bubbles: true });
       const updateAttachment = page.getByRole('button', { name: '最新の版を添付', exact: true });
       await updateAttachment.waitFor();
@@ -3477,7 +3559,7 @@ steps:
       await page.getByText('確認待ちの操作 (1)', { exact: true }).click();
       const recheck = page.getByRole('button', { name: 'Second proposal · 結果を確認', exact: true });
       await recheck.click();
-      await recheck.waitFor({ state: 'hidden' });
+      await page.getByText('確認待ちの操作 (1)', { exact: true }).waitFor({ state: 'hidden' });
       await vi.waitFor(() => expect(lookups).toEqual([...receipts.keys(), [...receipts.keys()][0]]));
       expect(commands).toEqual([
         { kind: 'proposal', target: 'director', proposalId: revised.proposalId, revision: revised.revision, approve: true, createIssue },
@@ -3487,6 +3569,12 @@ steps:
       await page.getByRole('button', { name: '添付を外す', exact: true }).click();
       expect(await log.getByText('Older message').isVisible()).toBe(true);
       expect(await composer.inputValue()).toBe('Unsent Director draft');
+      await goalsButton.click();
+      await proposalPanel.getByText(`${first.title} · 完了しました。`, { exact: true }).waitFor();
+      expect(await goalsDrawer.getByText(`${second.title} · 完了しました。`, { exact: true }).count()).toBe(0);
+      expect(await secondChoice.count()).toBe(0);
+      expect(await goalsDrawer.getByTitle(remaining.title, { exact: true }).isVisible()).toBe(true);
+      expect(await goalsDrawer.getByTitle(currentGoalTitle, { exact: true }).isVisible()).toBe(true);
     } finally {
       await closeBrowserFixture(browser, server);
       rmSync(globalConfigDirectory, { recursive: true, force: true });
@@ -3660,6 +3748,7 @@ steps:
       expect(await page.evaluate('document.documentElement.scrollWidth <= document.documentElement.clientWidth')).toBe(true);
       const sidebar = page.getByRole('region', { name: 'Goals', exact: true });
       const goalButton = sidebar.getByRole('button', { name: /Current goal/u });
+      await goalButton.getByText(goal.repository, { exact: true }).waitFor();
       const chatNav = nav.getByRole('button', { name: 'Chat', exact: true });
       await page.setViewportSize({ width: 390, height: 760 });
       const compactChats = left.getByText('会話先', { exact: true });
@@ -3696,6 +3785,7 @@ steps:
       expect(await finishedButton.isVisible()).toBe(false);
       await sidebar.getByText('完了 (1)', { exact: true }).click();
       expect(await finishedButton.isVisible()).toBe(true);
+      await finishedButton.getByText(finished.repository, { exact: true }).waitFor();
       await goalButton.click();
       const attachment = page.locator('#composer').getByRole('button', { name: 'ゴール Current goal', exact: true });
       expect(await attachment.count()).toBe(0);
@@ -3730,7 +3820,9 @@ steps:
       await composer.fill('No longer available');
       expect(await send.isDisabled()).toBe(true);
 
-      await sidebar.getByRole('button', { name: /Next goal/u }).click();
+      const proposalButton = sidebar.getByTitle(proposal.title, { exact: true });
+      await proposalButton.getByText(proposal.repository, { exact: true }).waitFor();
+      await proposalButton.click();
       const proposalDetail = page.getByRole('complementary', { name: 'Goals', exact: true });
       await proposalDetail.getByText(proposal.objective, { exact: true }).waitFor();
       await proposalDetail.getByRole('button', { name: 'Directorと相談', exact: true }).click();
@@ -3902,6 +3994,104 @@ steps:
     }
   });
 
+  browserRegressionTest('copies individual code blocks only from Inbox operation request bodies', async () => {
+    const executablePath = browserExecutablePath();
+    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-inbox-command-copy-'));
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let browser: Browser | undefined;
+    try {
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      browser = await chromium.launch({ executablePath, headless: true });
+      const page = await browser.newPage({ viewport: { width: 390, height: 750 }, isMobile: true, hasTouch: true });
+      page.setDefaultTimeout(10_000);
+      await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
+      const fence = (code: string, indent = '', closingIndent = indent) => [
+        `${indent}\`\`\`sh`,
+        ...code.split('\n').map((line) => line === '' ? line : `${indent}${line}`),
+        `${closingIndent}\`\`\``,
+      ].join('\n');
+      const firstCommand = ["cat <<'EOF'", '    ```', 'literal text', 'EOF', 'git status --short'].join('\n');
+      const marker = '<ready>'.repeat(10);
+      const secondCommand = `pwd\n\nprintf '%s\\n' \\\n  '${marker}'`;
+      const operationTitle = 'Check the working tree';
+      const steps = ['Run the first command in the repository.', 'Then print the marker.'];
+      const report = 'Report the result after printing the marker.';
+      const operation: Inquiry = {
+        id: 'a'.repeat(64), kind: 'operation',
+        body: [operationTitle, fence(firstCommand, '', '   '), steps.map((step, index) => `${index + 1}. ${step}`).join('\n'),
+          fence(secondCommand, '    ', '     '), report, 'Use `pwd` if you need to confirm the current directory.'].join('\n\n'),
+        objective: fence('git log -1'),
+      };
+      const questionTitle = 'Which branch is checked out?';
+      const question: Inquiry = { id: 'b'.repeat(64), kind: 'question', body: `${questionTitle}\n\n${fence('git branch --show-current')}` };
+      await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
+        const state: DashboardState = {
+          inventory: { managers: [], goals: [], inquiries: [operation, question], incomplete: false, running: false },
+          conversation: { messages: [], next: null, incomplete: false, running: false, proposals: [] },
+        };
+        return route.fulfill({ json: state });
+      });
+      const commands: unknown[] = [];
+      await page.route('**/api/director/commands', (route) => {
+        commands.push(route.request().postDataJSON());
+        return route.fulfill({ status: 400 });
+      });
+
+      await page.goto(origin);
+      const readClipboard = () => page.evaluate<string>('navigator.clipboard.readText()');
+      await page.evaluate('navigator.clipboard.writeText("unchanged")');
+      await page.getByRole('button', { name: /^Inbox/u }).click();
+      const inbox = page.getByRole('region', { name: 'Inbox', exact: true });
+      await inbox.getByText(operationTitle, { exact: true }).click();
+      const operationCard = inbox.locator('details.inquiry').filter({ has: page.getByText(operationTitle, { exact: true }) });
+      const firstCopy = operationCard.getByRole('button', { name: 'コードをコピー（ブロック1）', exact: true });
+      const secondCopy = operationCard.getByRole('button', { name: 'コードをコピー（ブロック2）', exact: true });
+      const secondStatus = secondCopy.locator('..').getByRole('status');
+      await firstCopy.waitFor();
+      expect(await operationCard.locator('pre > code').allTextContents()).toEqual([firstCommand, secondCommand, 'git log -1']);
+      expect(await operationCard.locator('ol > li').allTextContents()).toEqual(steps);
+      await operationCard.getByText(report, { exact: true }).waitFor();
+      const secondBlock = operationCard.locator('pre').filter({ hasText: marker });
+      expect(await secondBlock.evaluate((block: { scrollWidth: number; clientWidth: number }) =>
+        block.scrollWidth > block.clientWidth)).toBe(true);
+      expect(await readClipboard()).toBe('unchanged');
+
+      await firstCopy.press('Enter');
+      await operationCard.getByRole('status').filter({ hasText: 'コピーしました' }).waitFor();
+      expect(await readClipboard()).toBe(firstCommand);
+      await secondCopy.click();
+      await secondStatus.filter({ hasText: 'コピーしました' }).waitFor();
+      expect(await readClipboard()).toBe(secondCommand);
+
+      await page.evaluate(`Object.defineProperty(navigator.clipboard, 'writeText', {
+        configurable: true,
+        value: () => Promise.reject(new DOMException('Clipboard write denied', 'NotAllowedError')),
+      })`);
+      await secondCopy.click();
+      await secondStatus.filter({ hasText: 'コピーできませんでした' }).waitFor();
+      expect(await readClipboard()).toBe(secondCommand);
+      await page.evaluate('Reflect.deleteProperty(navigator.clipboard, "writeText")');
+      await secondCopy.click();
+      await secondStatus.filter({ hasText: 'コピーしました' }).waitFor();
+
+      const objective = operationCard.locator('details').filter({ has: page.getByText('対象ゴール', { exact: true }) });
+      await objective.getByText('対象ゴール', { exact: true }).click();
+      await objective.getByText('git log -1', { exact: true }).waitFor();
+      expect(await objective.getByRole('button').count()).toBe(0);
+      await inbox.getByText(questionTitle, { exact: true }).click();
+      const questionCard = inbox.locator('details.inquiry').filter({ has: page.getByText(questionTitle, { exact: true }) });
+      await questionCard.getByText('git branch --show-current', { exact: true }).waitFor();
+      expect(await questionCard.getByRole('button', { name: /コピー/u }).count()).toBe(0);
+      expect(await operationCard.getByRole('button', { name: /コピー/u }).count()).toBe(2);
+      expect(commands).toEqual([]);
+    } finally {
+      await closeBrowserFixture(browser, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   browserRegressionTest('reuses the right conversation for Inbox consulting and shows saved attachments above sent messages', async () => {
     const executablePath = browserExecutablePath();
     if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
@@ -4021,6 +4211,288 @@ steps:
       const entry = page.getByRole('log', { name: '会話ログ' }).locator('article').filter({ hasText: 'What is next?' });
       await entry.getByText(notice.heading, { exact: true }).waitFor();
       expect(await entry.getByText(notice.id, { exact: false }).count()).toBe(0);
+    } finally {
+      await closeBrowserFixture(browser, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  browserRegressionTest('opens saved specifications from a registered goal', async () => {
+    const executablePath = browserExecutablePath();
+    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-goal-specifications-'));
+    const delayedRead = deferResponse();
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let browser: Browser | undefined;
+    try {
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      browser = await chromium.launch({ executablePath, headless: true });
+      const page = await browser.newPage({ viewport: { width: 1280, height: 760 } });
+      page.setDefaultTimeout(10_000);
+      const manager = { id: `manager-${'a'.repeat(64)}`, name: 'Project', repositories: [{ id: 'project', name: 'project' }] };
+      const title = 'Saved agreement';
+      const goal: Goal = { id: '2'.repeat(64), goalId: randomUUID(), managerId: manager.id, repository: 'project',
+        repositoryId: 'project', title, objective: 'Deliver the record', lane: 'work', executionStatus: 'active' };
+      const alternateTitle = 'Another agreement';
+      const alternate = { ...goal, id: '3'.repeat(64), goalId: randomUUID(), title: alternateTitle };
+      const gherkin = 'Feature: Stored agreement\n  Scenario: Retrieve the record';
+      const alternateGherkin = 'Feature: Another agreement';
+      const requests: string[] = [];
+      let delay = false;
+      let failNextRead = true;
+      await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
+        const state: DashboardState = { inventory: { managers: [manager], goals: [goal, alternate], inquiries: [], running: false, incomplete: false },
+          conversation: { messages: [], next: null, running: false, incomplete: false, proposals: [] } };
+        return route.fulfill({ json: state });
+      });
+      await page.route(/\/api\/director\/goal-specifications\?/u, async (route) => {
+        const id = new URL(route.request().url()).searchParams.get('goal');
+        if (id === alternate.id) {
+          requests.push(id);
+          return route.fulfill({ json: { specifications: { gherkin: alternateGherkin } } });
+        }
+        if (id !== goal.id) return route.fulfill({ status: 404, json: { error: 'Unknown goal' } });
+        requests.push(id);
+        if (failNextRead) {
+          failNextRead = false;
+          return route.fulfill({ status: 409, json: { error: 'Goal ownership changed' } });
+        }
+        if (delay) {
+          await delayedRead.promise;
+          return route.abort('aborted');
+        }
+        return route.fulfill({ json: { specifications: { gherkin } } });
+      });
+
+      await page.goto(origin);
+      await page.getByRole('button', { name: 'Goals', exact: true }).click();
+      const drawer = page.getByRole('region', { name: 'Goals', exact: true });
+      const goalButton = drawer.getByTitle(title, { exact: true });
+      await goalButton.waitFor();
+      expect(requests).toHaveLength(0);
+      await goalButton.click();
+      await drawer.getByText('ゴールの仕様を読み込めませんでした。', { exact: true }).waitFor();
+      expect(await drawer.getByRole('button', { name: 'ゴール情報を再取得', exact: true }).count()).toBe(0);
+      await drawer.getByRole('button', { name: '仕様を再取得', exact: true }).press('Enter');
+      await drawer.getByRole('heading', { name: title, exact: true }).and(page.locator(':focus')).waitFor();
+      const show = drawer.getByRole('button', { name: 'Gherkinを表示', exact: true });
+      await show.click();
+      const dialog = page.getByRole('dialog', { name: 'Gherkin', exact: true });
+      expect(await dialog.locator('pre > code').textContent()).toBe(gherkin);
+      await page.keyboard.press('Escape');
+      await show.and(page.locator(':focus')).waitFor();
+
+      delay = true;
+      await goalButton.click();
+      await goalButton.click();
+      await vi.waitFor(() => expect(requests).toEqual([goal.id, goal.id, goal.id]));
+      const aborted = page.waitForEvent('requestfailed', (request) => new URL(request.url()).searchParams.get('goal') === goal.id);
+      await drawer.getByTitle(alternateTitle, { exact: true }).click();
+      await aborted;
+      delayedRead.release();
+      delay = false;
+      await show.click();
+      expect(await dialog.locator('pre > code').textContent()).toBe(alternateGherkin);
+      await page.keyboard.press('Escape');
+      await show.and(page.locator(':focus')).waitFor();
+      await page.keyboard.press('Escape');
+
+      await page.setViewportSize({ width: 390, height: 410 });
+      await page.getByRole('button', { name: 'Board', exact: true }).click();
+      const board = page.getByRole('region', { name: 'Board', exact: true });
+      await board.getByRole('button').filter({ has: page.locator('.goal-card-title').getByText(title, { exact: true }) }).click();
+      failNextRead = true;
+      const details = page.locator('#goal-details');
+      const summary = details.locator('summary');
+      await summary.click();
+      await details.getByRole('button', { name: '仕様を再取得', exact: true }).press('Enter');
+      await summary.and(page.locator(':focus')).waitFor();
+      await details.getByRole('button', { name: 'Gherkinを表示', exact: true }).click();
+      expect(await dialog.locator('pre > code').textContent()).toBe(gherkin);
+      expect(requests).toEqual([goal.id, goal.id, goal.id, alternate.id, goal.id, goal.id]);
+    } finally {
+      delayedRead.release();
+      await closeBrowserFixture(browser, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  browserRegressionTest.each(['Goals', 'Board'])('refreshes saved goal specifications after its agreement changes in %s', async (surface) => {
+    const executablePath = browserExecutablePath();
+    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-goal-specification-version-'));
+    const superseded = deferResponse();
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let browser: Browser | undefined;
+    try {
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      browser = await chromium.launch({ executablePath, headless: true });
+      const page = await browser.newPage({ viewport: { width: 390, height: 760 } });
+      page.setDefaultTimeout(10_000);
+      await pauseBrowserClock(page);
+      const manager = { id: `manager-${'a'.repeat(64)}`, name: 'Workspace', repositories: [{ id: 'project', name: 'project' }] };
+      const title = 'Current agreement';
+      const goal: Goal = { id: 'a'.repeat(64), goalId: randomUUID(), managerId: manager.id, repository: 'project', repositoryId: 'project',
+        title, objective: 'Deliver the current agreement', lane: 'work', executionStatus: 'active' };
+      const firstGherkin = 'Feature: Original criteria';
+      const updatedGherkin = 'Feature: Updated criteria';
+      let acceptanceCriteriaVersion = 1;
+      let savedVersion = 1;
+      const reads: number[] = [];
+      await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
+        const state: DashboardState = { inventory: { managers: [manager], goals: [{ ...goal, acceptanceCriteriaVersion }],
+          inquiries: [], running: false, incomplete: false },
+        conversation: { messages: [], next: null, running: false, incomplete: false, proposals: [] } };
+        return route.fulfill({ json: state });
+      });
+      await page.route(/\/api\/director\/goal-specifications\?/u, async (route) => {
+        const version = Number(new URL(route.request().url()).searchParams.get('acceptanceCriteriaVersion'));
+        reads.push(version);
+        if (version !== savedVersion) return route.fulfill({ status: 412, json: { error: 'Goal agreement changed' } });
+        if (version === 2) {
+          await superseded.promise;
+          return route.abort('aborted');
+        }
+        return route.fulfill({ json: { specifications: { gherkin: version === 1 ? firstGherkin : updatedGherkin } } });
+      });
+
+      await page.goto(origin);
+      await page.getByRole('button', { name: surface, exact: true }).click();
+      const detail = surface === 'Goals' ? page.getByRole('region', { name: 'Goals', exact: true }) : page.locator('#goal-details');
+      const fallback = surface === 'Goals' ? detail.getByRole('heading', { name: title, exact: true }) : detail.locator('summary');
+      if (surface === 'Goals') {
+        await detail.getByTitle(title, { exact: true }).click();
+      } else {
+        await page.getByRole('region', { name: 'Board', exact: true }).getByRole('button')
+          .filter({ has: page.locator('.goal-card-title').getByText(title, { exact: true }) }).click();
+        await fallback.click();
+      }
+
+      const showGherkin = detail.getByRole('button', { name: 'Gherkinを表示', exact: true });
+      await showGherkin.click();
+      const dialog = page.getByRole('dialog', { name: 'Gherkin', exact: true });
+      expect(await dialog.locator('pre > code').textContent()).toBe(firstGherkin);
+
+      const refresh = () => page.locator('html').dispatchEvent('visibilitychange', { bubbles: true });
+      acceptanceCriteriaVersion = 2;
+      savedVersion = 2;
+      await refresh();
+      await dialog.waitFor({ state: 'hidden' });
+      await fallback.and(page.locator(':focus')).waitFor();
+      await vi.waitFor(() => expect(reads).toEqual([1, 2]));
+
+      const aborted = page.waitForEvent('requestfailed', (request) => new URL(request.url()).searchParams.get('goal') === goal.id);
+      acceptanceCriteriaVersion = 3;
+      savedVersion = 4;
+      await refresh();
+      await aborted;
+      superseded.release();
+      const refreshGoal = detail.getByRole('button', { name: 'ゴール情報を再取得', exact: true });
+      await refreshGoal.waitFor();
+      expect(reads).toEqual([1, 2, 3]);
+      expect(await showGherkin.count()).toBe(0);
+      expect(await dialog.count()).toBe(0);
+
+      acceptanceCriteriaVersion = savedVersion;
+      await refreshGoal.click();
+      await showGherkin.waitFor();
+      await fallback.and(page.locator(':focus')).waitFor();
+      expect(reads).toEqual([1, 2, 3, 4]);
+      expect(await dialog.count()).toBe(0);
+      await showGherkin.click();
+      expect(await dialog.locator('pre > code').textContent()).toBe(updatedGherkin);
+      await page.keyboard.press('Escape');
+      await showGherkin.and(page.locator(':focus')).waitFor();
+    } finally {
+      superseded.release();
+      await closeBrowserFixture(browser, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  browserRegressionTest('opens Director proposal specifications in a dialog and returns focus to their buttons', async () => {
+    const executablePath = browserExecutablePath();
+    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-proposal-specifications-'));
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let browser: Browser | undefined;
+    try {
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      browser = await chromium.launch({ executablePath, headless: true });
+      const page = await browser.newPage({ viewport: { width: 390, height: 760 }, isMobile: true, hasTouch: true });
+      page.setDefaultTimeout(10_000);
+      const gherkin = ['Feature: Delivery', ...Array.from({ length: 55 }, (_, index) => `  Scenario: Delivery ${index + 1}\n    Then it is confirmed`)].join('\n');
+      const specifications = { gherkin, quint: 'module Delivery { val accepted = true }', alloy: 'sig Delivery {}' };
+      const proposal: Proposal = { proposalId: randomUUID(), revision: 1, repository: 'project', title: 'Delivery agreement',
+        objective: 'Show the delivery agreement', acceptanceCriteria: [], outOfScope: [], constraints: [], specifications };
+      const partial = { ...proposal, proposalId: randomUUID(), title: 'Gherkin agreement', specifications: { gherkin } };
+      let currentProposal = proposal;
+      await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
+        const state: DashboardState = { inventory: { managers: [], goals: [], inquiries: [], running: false, incomplete: false },
+          conversation: { messages: [], next: null, running: false, incomplete: false, proposals: [currentProposal, partial] } };
+        return route.fulfill({ json: state });
+      });
+
+      await page.goto(origin);
+      await page.getByRole('button', { name: 'Goals', exact: true }).click();
+      const drawer = page.getByRole('region', { name: 'Goals', exact: true });
+      await drawer.getByTitle(proposal.title, { exact: true }).click();
+      const showGherkin = drawer.getByRole('button', { name: 'Gherkinを表示', exact: true });
+      await showGherkin.waitFor();
+      expect(await page.getByRole('dialog').count()).toBe(0);
+      expect(await drawer.locator('pre > code').count()).toBe(0);
+
+      await showGherkin.press('Enter');
+      const gherkinDialog = page.getByRole('dialog', { name: 'Gherkin', exact: true });
+      await gherkinDialog.getByRole('button', { name: '閉じる', exact: true }).and(page.locator(':focus')).waitFor();
+      expect(await gherkinDialog.locator('pre > code').textContent()).toBe(gherkin);
+      const bounds = (await gherkinDialog.boundingBox())!;
+      expect(bounds.x).toBeGreaterThanOrEqual(0);
+      expect(bounds.x + bounds.width).toBeLessThanOrEqual(390);
+      expect(await gherkinDialog.locator('pre').evaluate((element: { scrollHeight: number; clientHeight: number }) =>
+        element.scrollHeight > element.clientHeight)).toBe(true);
+      await page.keyboard.press('Escape');
+      await gherkinDialog.waitFor({ state: 'hidden' });
+      await showGherkin.and(page.locator(':focus')).waitFor();
+
+      await page.setViewportSize({ width: 980, height: 760 });
+      for (const [label, text] of [['Quint', specifications.quint], ['Alloy', specifications.alloy]] as const) {
+        const trigger = drawer.getByRole('button', { name: `${label}を表示`, exact: true });
+        await trigger.click();
+        const dialog = page.getByRole('dialog', { name: label, exact: true });
+        expect(await dialog.locator('pre > code').textContent()).toBe(text);
+        await dialog.getByRole('button', { name: '閉じる', exact: true }).click();
+        await dialog.waitFor({ state: 'hidden' });
+        await trigger.and(page.locator(':focus')).waitFor();
+      }
+
+      await showGherkin.click();
+      await gherkinDialog.waitFor();
+      const proposalHeading = drawer.getByRole('heading', { name: proposal.title, exact: true });
+      const refresh = () => page.locator('html').dispatchEvent('visibilitychange', { bubbles: true });
+      currentProposal = { ...proposal, revision: 2, objective: 'Review the delivery models', specifications: { quint: specifications.quint } };
+      await refresh();
+      await drawer.getByText(currentProposal.objective, { exact: true }).waitFor();
+      await gherkinDialog.waitFor({ state: 'hidden' });
+      expect(await showGherkin.count()).toBe(0);
+      await proposalHeading.and(page.locator(':focus')).waitFor();
+
+      const revisedGherkin = 'Feature: Delivery\n  Scenario: An updated delivery is confirmed';
+      currentProposal = { ...proposal, revision: 3, objective: 'Review the updated delivery examples', specifications: { gherkin: revisedGherkin } };
+      await refresh();
+      await drawer.getByText(currentProposal.objective, { exact: true }).waitFor();
+      expect(await gherkinDialog.count()).toBe(0);
+      await showGherkin.click();
+      expect(await gherkinDialog.locator('pre > code').textContent()).toBe(revisedGherkin);
+      await page.keyboard.press('Escape');
+      await gherkinDialog.waitFor({ state: 'hidden' });
+      await showGherkin.and(page.locator(':focus')).waitFor();
+
+      await drawer.getByTitle(partial.title, { exact: true }).click();
+      expect(await drawer.getByRole('button', { name: /^(?:Gherkin|Quint|Alloy)を表示$/u }).allTextContents()).toEqual(['Gherkinを表示']);
     } finally {
       await closeBrowserFixture(browser, server);
       rmSync(directory, { recursive: true, force: true });
@@ -5061,6 +5533,78 @@ steps:
       inventoryPhase = 'removed';
       await page.clock.runFor(4_000);
       await input.waitFor({ state: 'hidden' });
+    } finally {
+      await closeBrowserFixture(browser, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  browserRegressionTest('opens each active Board run in Agents without switching to the goal conversation', async () => {
+    const executablePath = browserExecutablePath();
+    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-board-runs-'));
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let browser: Browser | undefined;
+    try {
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      browser = await chromium.launch({ executablePath, headless: true });
+      const page = await browser.newPage({ viewport: { width: 1280, height: 760 } });
+      page.setDefaultTimeout(10_000);
+      const manager = { id: `manager-${'a'.repeat(64)}`, name: 'Project', repositories: [{ id: 'project', name: 'project' }] };
+      const local = { id: '1'.repeat(64), name: 'Local build', managerId: manager.id, repository: 'project', status: 'running' as const };
+      const remote = { ...local, id: '2'.repeat(64), name: 'Remote review' };
+      const taskName = 'Queued check';
+      let remoteAvailable = true;
+      const workers: Worker[] = [
+        { name: 'builtin', kind: 'builtin', status: 'ready', tasks: [local] },
+        { name: 'Remote node', kind: 'remote', status: 'connected', tasks: [remote] },
+      ];
+      const goal: Goal = { id: '3'.repeat(64), goalId: randomUUID(), managerId: manager.id, repository: 'project', repositoryId: 'project',
+        title: 'Parallel delivery', objective: 'Run the build and the review', lane: 'work', executionStatus: 'active',
+        activity: { status: 'running', tasks: [
+          { id: local.id, name: local.name, workflow: 'build', run: { taskId: local.id, workerName: workers[0]!.name } },
+          { id: remote.id, name: remote.name, workflow: 'review', run: { taskId: remote.id, workerName: workers[1]!.name } },
+          { id: '4'.repeat(64), name: taskName },
+        ] } };
+      const requestedLogs: Array<{ task: string | null; agent: string | null }> = [];
+      await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
+        const state: DashboardState = { inventory: { managers: [manager], goals: [goal], inquiries: [], running: false, incomplete: false },
+          conversation: { messages: [], next: null, running: false, incomplete: false, proposals: [] } };
+        return route.fulfill({ json: state });
+      });
+      await page.route('**/api/director/workers', (route) => route.fulfill({ json: {
+        workers: remoteAvailable ? workers : workers.map((worker) => worker.kind === 'remote' ? { ...worker, tasks: [] } : worker),
+      } }));
+      await page.route(/\/api\/director\/log\?/u, (route) => {
+        const params = new URL(route.request().url()).searchParams;
+        const task = params.get('task');
+        requestedLogs.push({ task, agent: params.get('agent') });
+        if (task === null) return route.fulfill({ json: { status: 'empty' } });
+        return route.fulfill({ json: { status: 'available', events: [{ type: 'output', message: `Log for ${task}` }] } });
+      });
+
+      await page.goto(origin);
+      const boardNav = page.getByRole('button', { name: 'Board', exact: true });
+      const board = page.getByRole('region', { name: 'Board', exact: true });
+      const agents = page.getByRole('region', { name: 'Agents', exact: true });
+      for (const task of [local, remote]) {
+        await boardNav.click();
+        await board.getByText(taskName, { exact: true }).waitFor();
+        expect(await board.getByRole('button', { name: new RegExp(taskName) }).count()).toBe(0);
+        await board.getByRole('button', { name: `${task.name} をAgentsで開く`, exact: true }).press('Enter');
+        await agents.getByRole('heading', { name: task.name, exact: true }).waitFor();
+        await agents.getByText(`Log for ${task.id}`, { exact: true }).waitFor();
+        expect(requestedLogs.at(-1)).toEqual({ task: task.id, agent: null });
+      }
+      remoteAvailable = false;
+      await boardNav.click();
+      await board.waitFor();
+      requestedLogs.length = 0;
+      await board.getByRole('button', { name: `${remote.name} をAgentsで開く`, exact: true }).click();
+      await agents.getByText('Boardで選んだ実行は終了したか、取得できません。', { exact: true }).waitFor();
+      expect(await agents.getByRole('button', { name: '会話を開く', exact: true }).count()).toBe(0);
+      expect(requestedLogs).toEqual([]);
     } finally {
       await closeBrowserFixture(browser, server);
       rmSync(directory, { recursive: true, force: true });

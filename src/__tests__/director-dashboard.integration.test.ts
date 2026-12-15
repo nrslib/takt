@@ -790,7 +790,7 @@ function changeAfterDirectorSnapshot(change: () => Promise<unknown>) {
   }));
 }
 
-it('projects selected Board runs without reading logs or exposing task instructions or workflow paths', async () => {
+it('projects Board tasks without reading logs or exposing task instructions or workflow paths', async () => {
   const store = new GoalStore(repository);
   const base = goalRecord();
   const completion = {
@@ -830,11 +830,13 @@ it('projects selected Board runs without reading logs or exposing task instructi
   expect((await json('state')).inventory.goals.every(({ activity }) => activity === undefined)).toBe(true);
   const board = await json('state?board=1');
   const byGoal = new Map(board.inventory.goals.filter(({ repository }) => repository === 'project').map((goal) => [goal.goalId, goal]));
-  expect(byGoal.get(running.id)).toMatchObject({ lane: 'work', activity: { status: 'running', taskCount: 2,
-    task: { name: 'merge-named-task', workflow: 'frontend/build' } } });
+  expect(byGoal.get(running.id)).toMatchObject({ lane: 'work', activity: { status: 'running',
+    tasks: [{ name: 'merge-named-task', workflow: 'frontend/build' }, { name: 'second-in-queue' }] } });
   expect(byGoal.get(finishing.id)?.lane).toBe('work');
-  expect(byGoal.get(finishing.id)?.activity).toEqual({ status: 'finishing', taskCount: 2, task: { name: 'push-branch' } });
-  expect(byGoal.get(queued.id)?.activity).toEqual({ status: 'queued', taskCount: 1, task: { name: 'queued-task' } });
+  expect(byGoal.get(finishing.id)?.activity).toEqual({ status: 'finishing', tasks: [
+    { id: expect.any(String), name: 'push-branch' }, { id: expect.any(String), name: 'ordinary-work' },
+  ] });
+  expect(byGoal.get(queued.id)?.activity).toEqual({ status: 'queued', tasks: [{ id: expect.any(String), name: 'queued-task' }] });
   expect(byGoal.get(waiting.id)?.activity).toEqual({ status: 'waiting' });
   expect(byGoal.get(merging.id)).toMatchObject({ lane: 'merge' });
   expect(byGoal.get(merging.id)?.activity).toBeUndefined();
@@ -854,14 +856,16 @@ it('projects selected Board runs without reading logs or exposing task instructi
     await saveBoardRun(clone, 'running-fixture', workflow);
     const current = await json('state?board=1');
     const activity = current.inventory.goals.find(({ goalId, repository }) => goalId === running.id && repository === 'project')?.activity;
-    expect(activity && 'task' in activity ? activity.task.workflow : null).toBe(shown);
+    expect(activity && 'tasks' in activity ? activity.tasks[0]?.workflow : null).toBe(shown);
   }
 
   await writeFile(filename, stringify({ tasks: tasks.map((item) => item.goal_id === running.id
     ? { ...item, worktree: true, worktree_path: alternateRepository } : item) }));
   const wrongClone = await json('state?board=1');
   expect(wrongClone.inventory.goals.find(({ goalId, repository }) => goalId === running.id && repository === 'project')?.activity)
-    .toEqual({ status: 'running', taskCount: 2, task: { name: 'merge-named-task' } });
+    .toEqual({ status: 'running', tasks: [
+      { id: expect.any(String), name: 'merge-named-task' }, { id: expect.any(String), name: 'second-in-queue' },
+    ] });
 
   await writeFile(filename, 'tasks: [invalid');
   const failed = await json('state?board=1');
@@ -942,18 +946,18 @@ it('updates Board lanes from the same tasks as activity when work changes after 
   await writeFile(file, stringify({ tasks: [preparingTask, preparedTask, malformedTask, failedTask, answeringTask] }));
   const before = await json('state?board=1');
   expect(before.inventory.goals).toEqual(expect.arrayContaining([
-    expect.objectContaining({ goalId: preparing.id, lane: 'work', activity: { status: 'finishing', task: { name: 'preparing' }, taskCount: 1 } }),
+    expect.objectContaining({ goalId: preparing.id, lane: 'work', activity: { status: 'finishing', tasks: [{ id: expect.any(String), name: 'preparing' }] } }),
     expect.objectContaining({ goalId: prepared.id, lane: 'merge', attentionReasons: ['paused'] }),
     expect.objectContaining({ goalId: malformed.id, lane: 'merge', preparedPrNumber: 7 }),
     expect.objectContaining({ goalId: failed.id, lane: 'work', attentionReasons: ['failed'] }),
     expect.objectContaining({ goalId: answering.id, lane: 'work', attentionReasons: ['answer'], activity: expect.objectContaining({ status: 'running' }) }),
     expect.objectContaining({ goalId: paused.id, lane: 'work', attentionReasons: ['paused'] }),
-    expect.objectContaining({ goalId: reopened.id, lane: 'merge', title: 'A named goal' }),
+    expect.objectContaining({ goalId: reopened.id, lane: 'merge', title: 'A named goal', acceptanceCriteriaVersion: 1 }),
   ]));
   expect(before.inventory.inquiries.map(({ body }) => body)).toContain(registeredQuestion.body);
   expect(before.inventory.inquiries.map(({ body }) => body)).not.toContain(laterQuestion.body);
   const snapshot = changeAfterDirectorSnapshot(async () => {
-    await store.update(reopened.id, (goal) => ({ ...goal, status: 'created' }));
+    await store.update(reopened.id, (goal) => ({ ...goal, status: 'created', acceptanceCriteriaVersion: goal.acceptanceCriteriaVersion + 1 }));
     await store.update(answering.id, (goal) => ({ ...goal, questions: [answerInquiry(registeredQuestion, 'Confirmed', 'tui', 'human')] }));
     await store.update(failed.id, (goal) => ({ ...goal, questions: [laterQuestion] }));
     await writeFile(file, stringify({ tasks: [
@@ -971,13 +975,13 @@ it('updates Board lanes from the same tasks as activity when work changes after 
     const byId = new Map(inventory.goals.map((item) => [item.goalId, item]));
     expect(byId.get(preparing.id)?.lane).toBe('merge');
     expect(byId.get(preparing.id)?.activity).toBeUndefined();
-    expect(byId.get(prepared.id)).toMatchObject({ lane: 'work', activity: { status: 'finishing', task: { name: 'new-finish' } } });
+    expect(byId.get(prepared.id)).toMatchObject({ lane: 'work', activity: { status: 'finishing', tasks: [{ name: 'new-finish' }] } });
     expect(byId.get(prepared.id)?.preparedPrNumber).toBeUndefined();
     expect(byId.get(malformed.id)).toMatchObject({ lane: 'merge' });
     expect(byId.get(malformed.id)?.preparedPrNumber).toBeUndefined();
     expect(byId.get(failed.id)).toMatchObject({ lane: 'work', attentionReasons: ['answer'], activity: { status: 'queued' } });
-    expect(byId.get(reopened.id)).toMatchObject({ lane: 'work', title: 'A named goal',
-      activity: { status: 'queued', task: { name: 'reopened-work' } } });
+    expect(byId.get(reopened.id)).toMatchObject({ lane: 'work', title: 'A named goal', acceptanceCriteriaVersion: 2,
+      activity: { status: 'queued', tasks: [{ name: 'reopened-work' }] } });
     expect(byId.get(answering.id)).toMatchObject({ lane: 'work', activity: { status: 'queued' } });
     expect(byId.get(answering.id)?.attentionReasons).toBeUndefined();
     expect(inventory.inquiries.map(({ body }) => body).sort()).toEqual([laterQuestion.body, 'Unrelated standalone question'].sort());
@@ -2762,6 +2766,86 @@ it('preserves a reserved attachment header pasted as an ordinary TUI or Slack me
   } finally { fixture.input.detach(opened.attachmentId); }
 });
 
+it('serves the selected registered goal specifications without including them in the inventory', async () => {
+  const accountInput = 'fixture-password';
+  const saved = { ...goalRecord(), specifications: {
+    gherkin: `Feature: Delivery\n  Given password="${accountInput}"`,
+    quint: 'module Delivery { val ready = true }',
+    quintTrace: 'private trace',
+    alloy: 'sig Delivery {}',
+  } };
+  await new GoalStore(repository).create(saved);
+  await new GoalStore(alternateRepository).create({ ...saved, specifications: { gherkin: 'Feature: Alternate' } });
+  const tui = await openTui(director);
+  const tuiGoal = tui.getSnapshot().items.find((item) => item.kind === 'director_goal' && item.goal.id === saved.id);
+  if (tuiGoal?.kind !== 'director_goal') throw new Error('Expected a goal in the TUI snapshot');
+  expect(tuiGoal.goal).not.toHaveProperty('acceptanceCriteriaVersion');
+  const { inventory } = await json('state');
+  const project = inventory.goals.find(({ goalId, repository }) => goalId === saved.id && repository === 'project')!;
+  const alternate = inventory.goals.find(({ goalId, repository }) => goalId === saved.id && repository === 'alternate')!;
+  expect(project).not.toHaveProperty('specifications');
+  expect(project.acceptanceCriteriaVersion).toBe(saved.acceptanceCriteriaVersion);
+  expect((await json('state?board=1')).inventory.goals.some((goal) => 'specifications' in goal)).toBe(false);
+  expect((await fetch(`${origin}/api/director/goal-specifications?goal=${project.id}`)).status).toBe(403);
+  expect((await api(`goal-specifications?goal=${project.id}&acceptanceCriteriaVersion=1.5`)).status).toBe(400);
+  const response = await api(`goal-specifications?goal=${project.id}&acceptanceCriteriaVersion=${saved.acceptanceCriteriaVersion}`);
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ specifications: {
+    gherkin: saved.specifications.gherkin.replace(accountInput, '[REDACTED]'),
+    quint: saved.specifications.quint, alloy: saved.specifications.alloy,
+  } });
+  const other = await api(`goal-specifications?goal=${alternate.id}`);
+  expect(await other.json()).toEqual({ specifications: { gherkin: 'Feature: Alternate' } });
+  expect((await api(`goal-specifications?goal=${'0'.repeat(64)}`)).status).toBe(404);
+  const snapshot = changeAfterDirectorSnapshot(() => createWorkspace({ globalConfigDirectory: directory,
+    name: 'New specifications owner', repositoryDirectories: [repository] }));
+  try {
+    expect((await api(`goal-specifications?goal=${project.id}`)).status).toBe(409);
+  } finally { snapshot.mockRestore(); }
+});
+
+it('serves goal specifications with a daemon that omits agreement versions from its IPC snapshots', async () => {
+  const legacy = useLegacyHello();
+  try {
+    const specifications = { gherkin: 'Feature: Saved legacy agreement' };
+    const saved = await new GoalStore(repository).create({ ...goalRecord(), specifications });
+    const { inventory } = await json('state');
+    const goal = inventory.goals.find(({ goalId }) => goalId === saved.id);
+    expect(goal).toBeDefined();
+    expect(goal?.acceptanceCriteriaVersion).toBeUndefined();
+    expect(await (await api(`goal-specifications?goal=${goal?.id}`)).json()).toEqual({ specifications });
+  } finally { legacy.mockRestore(); }
+});
+
+it('serves saved specifications for new Director proposals with sensitive text redacted', async () => {
+  const client = await openTui(director);
+  const objective = 'Show the delivery agreement';
+  const credential = 'fixture-credential-value';
+  const gherkin = `Feature: Delivery\n  Scenario: Approved delivery\n    Given password="${credential}"`;
+  const quint = 'module Delivery { val accepted = true }';
+  const alloy = 'sig Delivery {}';
+  const specifications = { gherkin, quint, alloy };
+  const managerId = conversationId(manager(repository));
+  const summary = { objective, repositoryDirectory: repository, managerId,
+    acceptanceCriteria: ['The delivery result is observable'], constraints: [], outOfScope: [], specifications };
+  proposalResponses.set(objective, { summary, proposalAction: { kind: 'create' } });
+  expect(await client.submit({ kind: 'message', text: objective, requestProposal: true })).toMatchObject({ kind: 'accepted' });
+  await fixture.settled();
+
+  const saved = (await fixture.store.read(conversationId(director)))!.record.proposals;
+  expect(saved[0]?.summary.specifications).toEqual(specifications);
+  const state = await json('state?target=director');
+  expect(state.conversation.proposals).toEqual([expect.objectContaining({
+    proposalId: saved[0]?.proposalId,
+    specifications: { gherkin: gherkin.replace(credential, '[REDACTED]'), quint, alloy },
+  })]);
+  expect(JSON.stringify(state)).not.toContain(credential);
+  expect(state.boardProposals).toEqual([{
+    proposalId: saved[0]?.proposalId, revision: saved[0]?.revision, title: objective, repository: 'project', managerId,
+    repositoryId: createHash('sha256').update(repository).digest('hex'),
+  }]);
+});
+
 it('shows the saved agreement and proposed changes before applying a Director revision through Web', async () => {
   const store = new GoalStore(repository);
   const previousQuint = 'module PreviousAgreement { val endOfPreviousModel = true }';
@@ -2778,9 +2862,13 @@ it('shows the saved agreement and proposed changes before applying a Director re
   const creation = await api('commands', { kind: 'create-proposal' });
   expect(creation.status, await creation.clone().text()).toBe(202);
   await fixture.settled();
-  const { conversation } = await json('state?target=director');
+  const { conversation, inventory } = await json('state?target=director');
   const [proposal] = conversation.proposals;
   if (proposal?.goalRevisionDetails === undefined) throw new Error('Expected a saved revision with details');
+  const original = inventory.goals.find(({ goalId }) => goalId === goal.id);
+  if (original === undefined) throw new Error('Expected an existing goal in the Director inventory');
+  expect(original.acceptanceCriteriaVersion).toBe(1);
+  expect(proposal.specifications).toBeUndefined();
   expect(conversation.proposalIssueChoice).toBe(true);
   const [proposed, previous] = proposal.goalRevisionDetails.split('変更前の合意');
   for (const value of [goal.id, 'v1 → v2', reason, summary.objective, summary.acceptanceCriteria[0], proposedGherkin]) {
@@ -2796,7 +2884,17 @@ it('shows the saved agreement and proposed changes before applying a Director re
   const receipt = receiptSchema.parse(await approved.json());
   await fixture.settled();
   expect(await json(operationPath(receipt))).toMatchObject({ status: 'completed' });
-  expect((await json('state?target=director')).conversation.proposals).toEqual([]);
+  const specificationsPath = `goal-specifications?goal=${original.id}`;
+  const stale = await api(`${specificationsPath}&acceptanceCriteriaVersion=${original.acceptanceCriteriaVersion}`);
+  expect(stale.status).toBe(412);
+  expect(await stale.json()).toEqual({ error: expect.any(String) });
+  const updated = await json('state?target=director');
+  expect(updated.conversation.proposals).toEqual([]);
+  const current = updated.inventory.goals.find(({ id }) => id === original.id);
+  expect(current?.acceptanceCriteriaVersion).toBe(2);
+  const fresh = await api(`${specificationsPath}&acceptanceCriteriaVersion=${current?.acceptanceCriteriaVersion}`);
+  expect(fresh.status).toBe(200);
+  expect(await fresh.json()).toEqual({ specifications: { gherkin: proposedGherkin } });
   expect(await store.get(goal.id)).toMatchObject({ id: goal.id, objective: summary.objective,
     acceptanceCriteriaVersion: 2, specifications: { gherkin: proposedGherkin },
     definitionHistory: [{ previousVersion: 1, version: 2, reason, previous: { specifications: { quint: previousQuint } } }],
@@ -2883,7 +2981,8 @@ it('verifies only the selected Director proposal revision and exposes its durabl
 
     expect(await json(operationPath(receipt))).toMatchObject({ status: 'completed', message: expect.stringContaining('Quint checks passed') });
     const updated = (await json('state?target=director')).conversation;
-    expect(updated.proposals).toEqual([other, { ...selected, revision: command.revision + 1, quintVerified: true }]);
+    expect(updated.proposals).toEqual([other, { ...selected, revision: command.revision + 1, quintVerified: true,
+      specifications: { quint: 'module example {}' } }]);
     expect(updated.verifyingProposal).toBeUndefined();
     const saved = (await fixture.store.read(conversationId(director)))!.record;
     expect(saved.approvals).toEqual([]);
@@ -3199,6 +3298,15 @@ it('shows the Worker assignment and its validated live log, then releases the re
     { name: 'remote', kind: 'remote', status: 'disconnected', tasks: [] },
   ]);
   const selected = workers[0]!.tasks[0]!.id;
+  const goal = await new GoalStore(repository).create(goalRecord());
+  const enqueue = { name: 'Waiting for a worker', goal_id: goal.id, status: 'pending',
+    created_at: taskRecord.created_at, started_at: null, completed_at: null };
+  await writeFile(taskFile, stringify({ tasks: [{ ...taskRecord, goal_id: goal.id }, enqueue] }));
+  const board = (await json('state?board=1')).inventory.goals.find(({ goalId }) => goalId === goal.id);
+  expect(board?.activity).toMatchObject({ status: 'running', tasks: [
+    { name: taskRecord.name, run: { taskId: selected, workerName: 'builtin' } }, { name: enqueue.name },
+  ] });
+  expect(board?.activity && 'tasks' in board.activity ? board.activity.tasks[1]?.run : null).toBeUndefined();
   expect(await json(`log?task=${selected}`)).toEqual({
     status: 'available', run: { workflow: 'test-workflow', currentStep: 'build', phase: 1 },
     events: [
@@ -3322,7 +3430,7 @@ it('reads state-relative merge logs for the current and most recent Local Worker
   expect(await json(`log?task=${idle.lastTask!.id}`)).toEqual(expected);
 });
 
-it('reads terminal remote Worker logs only for the current registration and recorded execution', async () => {
+it('links the active remote Board run and reads Worker logs only for the recorded execution', async () => {
   const runSlug = 'remote-completed';
   const runDirectory = join(repository, '.takt', 'runs', runSlug);
   await mkdir(join(runDirectory, 'logs'), { recursive: true });
@@ -3344,6 +3452,27 @@ it('reads terminal remote Worker logs only for the current registration and reco
     completed_at: completedAt, created_at: completedAt, started_at: completedAt, remote_assignment: assignment,
   };
   const taskFile = join(repository, '.takt', 'tasks.yaml');
+  const goal = await new GoalStore(repository).create(goalRecord());
+  const remoteWorker = { name: 'remote', kind: 'remote', status: 'connected', registrationGeneration: remoteGeneration } as const;
+  const running = { ...task, goal_id: goal.id, status: 'running', completed_at: null,
+    remote_assignment: { ...assignment, leaseExpiresAt: Date.now() + 3_600_000 } };
+  const inspection = vi.spyOn(dispatcher, 'inspectWorkers').mockReturnValue({ workers: [remoteWorker],
+    assignments: [{ projectId: repository, taskName, workerName: remoteWorker.name, registrationGeneration: remoteGeneration }] });
+  try {
+    await writeFile(taskFile, stringify({ tasks: [running] }));
+    const { workers } = await json('workers');
+    const workerTask = workers[0]?.tasks[0];
+    expect(workerTask).toMatchObject({ name: taskName, status: 'running' });
+    const board = (await json('state?board=1')).inventory.goals.find(({ goalId }) => goalId === goal.id);
+    expect(board?.activity).toMatchObject({ status: 'running', tasks: [{ name: taskName, run: { taskId: workerTask?.id, workerName: 'remote' } }] });
+    expect(await json(`log?task=${workerTask?.id}`)).toMatchObject({ status: 'available',
+      events: [{ type: 'step_complete', message: 'Remote work result' }],
+    });
+    await writeFile(taskFile, stringify({ tasks: [{ ...running, remote_assignment: { ...assignment, leaseExpiresAt: 1 } }] }));
+    const expired = (await json('state?board=1')).inventory.goals.find(({ goalId }) => goalId === goal.id)?.activity;
+    expect(expired && 'tasks' in expired ? expired.tasks[0]?.run : null).toBeUndefined();
+    expect(await json(`log?task=${workerTask?.id}`)).toEqual({ status: 'unavailable' });
+  } finally { inspection.mockRestore(); }
   await writeFile(taskFile, stringify({ tasks: [task] }));
   const current = (await json('workers')).workers.find(({ name }) => name === 'remote')!;
   expect(current.lastTask).toMatchObject({ name: taskName, completedAt, repository: 'project' });

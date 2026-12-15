@@ -41,11 +41,25 @@ function appendParagraph(container, lines, preserveLineBreaks) {
   container.append(paragraph);
 }
 
+function removeFenceIndent(line, indent) {
+  let length = 0;
+  while (length < indent.length && line[length] === indent[length]) length += 1;
+  return line.slice(length);
+}
+
+function countColumns(prefix) {
+  const tabWidth = 4;
+  let columns = 0;
+  for (const character of prefix) columns += character === '\t' ? tabWidth - columns % tabWidth : 1;
+  return columns;
+}
+
 export function renderMarkdown(source, { preserveLineBreaks = false } = {}) {
   const container = element('div', 'markdown-view');
   const lines = source.replaceAll('\r\n', '\n').split('\n');
   let paragraph = [];
   let list = null;
+  let listContentIndent = 0;
   let code = null;
 
   const flushParagraph = () => {
@@ -65,15 +79,31 @@ export function renderMarkdown(source, { preserveLineBreaks = false } = {}) {
   };
 
   for (const line of lines) {
+    const fence = line.match(/^([ \t]*)(`{3,})([^`]*)$/u);
     if (code !== null) {
-      if (line.startsWith('```')) flushCode();
-      else code.lines.push(line);
+      if (fence !== null
+        && (code.indent.startsWith(fence[1]) || countColumns(fence[1]) <= code.closingIndentLimit)
+        && fence[2].length >= code.fenceLength
+        && /^[ \t]*$/u.test(fence[3])) {
+        flushCode();
+      } else {
+        code.lines.push(removeFenceIndent(line, code.indent));
+      }
       continue;
     }
-    if (line.startsWith('```')) {
+    if (/^\s*$/u.test(line)) {
       flushParagraph();
       flushList();
-      code = { lines: [] };
+      // A blank line can separate blocks within the same list item.
+      continue;
+    }
+    if (listContentIndent > 0 && countColumns(line.match(/^[ \t]*/u)[0]) < listContentIndent) {
+      listContentIndent = 0;
+    }
+    if (fence !== null) {
+      flushParagraph();
+      flushList();
+      code = { indent: fence[1], closingIndentLimit: listContentIndent + 3, fenceLength: fence[2].length, lines: [] };
       continue;
     }
     const heading = line.match(/^(#{1,6})\s+(.+)$/u);
@@ -85,10 +115,11 @@ export function renderMarkdown(source, { preserveLineBreaks = false } = {}) {
       container.append(node);
       continue;
     }
-    const item = line.match(/^\s*(?:([-*+])|(\d+)\.)\s+(.+)$/u);
+    const item = line.match(/^(\s*(?:([-*+])|\d+\.)\s+)(.+)$/u);
     if (item !== null) {
       flushParagraph();
-      const tag = item[2] === undefined ? 'ul' : 'ol';
+      listContentIndent = countColumns(item[1]);
+      const tag = item[2] === undefined ? 'ol' : 'ul';
       if (list?.tagName.toLowerCase() !== tag) {
         flushList();
         list = element(tag, '');
@@ -96,11 +127,6 @@ export function renderMarkdown(source, { preserveLineBreaks = false } = {}) {
       const listItem = element('li', '');
       appendInline(listItem, item[3]);
       list.append(listItem);
-      continue;
-    }
-    if (/^\s*$/u.test(line)) {
-      flushParagraph();
-      flushList();
       continue;
     }
     flushList();

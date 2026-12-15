@@ -1,6 +1,6 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useReducer, useRef, useState, type ReactNode, type Ref } from 'react';
-import type { BoardProposal, Goal, Inquiry, PreparedNotice } from '../../../src/features/web-ui/director-api.js';
-import { agentLogSubject, describeAgent } from '../features/agents/agent-model.js';
+import type { BoardProposal, BoardRun, Goal, Inquiry, PreparedNotice } from '../../../src/features/web-ui/director-api.js';
+import { agentLogSubject, describeAgent, workerId } from '../features/agents/agent-model.js';
 import { Agents } from '../features/agents/agents.js';
 import { useAgentLog } from '../features/agents/use-agent-log.js';
 import { Conversation } from '../features/conversation/conversation.js';
@@ -53,7 +53,7 @@ export function DirectorDashboard() {
   const [proposalSelection, setProposalSelection] = useState<{ target: string; id: string }>();
   const [proposalListOpen, setProposalListOpen] = useState(false);
   const [proposalFocus, setProposalFocus] = useState<string>();
-  const [selection, setSelection] = useState<{ agent: string; task: string | null }>({ agent: DIRECTOR, task: null });
+  const [selection, setSelection] = useState<{ agent: string; task: string | null; fromBoard?: true }>({ agent: DIRECTOR, task: null });
   const heading = useRef<HTMLHeadingElement>(null);
   const inboxTrigger = useRef<HTMLButtonElement>(null);
   const boardRegion = useRef<HTMLElement>(null);
@@ -100,10 +100,12 @@ export function DirectorDashboard() {
   const agent = describeAgent(inventory, workers.workers, workerAvailability, selection.agent);
   const task = agent.kind === 'worker' && (agent.lastTask?.id === selection.task
     || agent.tasks.some(({ id }) => id === selection.task)) ? selection.task : null;
-  if (observingAgents && workerAvailability === 'available' && (selection.agent !== agent.id || selection.task !== task)) {
+  const boardRunUnavailable = selection.fromBoard === true && (task === null || workerAvailability !== 'available');
+  if (observingAgents && selection.fromBoard !== true && workerAvailability === 'available' && (selection.agent !== agent.id || selection.task !== task)) {
     setSelection({ agent: agent.id, task });
   }
-  const activity = useAgentLog(agentLogSubject(agent, task), observingAgents && hasSnapshot, workers.availability, refreshVersion);
+  const logSubject = boardRunUnavailable ? null : agentLogSubject(agent, task);
+  const activity = useAgentLog(logSubject, observingAgents && hasSnapshot, workers.availability, refreshVersion);
   const conversationAvailable = page !== null && !page.incomplete && !feedback.retry && !goalMissing;
   const history = useConversationHistory(target, page, conversationAvailable, refresh);
   const proposalControls = useProposals({
@@ -249,6 +251,11 @@ export function DirectorDashboard() {
   function openAgents() {
     closeOverlayForNavigation();
     navigate({ surface: 'agents' });
+  }
+
+  function openBoardRun({ taskId, workerName }: BoardRun) {
+    setSelection({ agent: workerId({ name: workerName }), task: taskId, fromBoard: true });
+    openAgents();
   }
 
   function selectRightItem(next: GoalsSelection) {
@@ -436,7 +443,7 @@ export function DirectorDashboard() {
           {feedback.retry && <button type="button" onClick={refresh}>再試行</button>}
         </div>
         <ProgressBoard inventory={inventory} proposals={boardProposals} visible={surface === 'board'} selectedGoal={goal?.id}
-          readStatus={boardReadStatus} onGoal={openGoal} onProposal={openProposal}
+          readStatus={boardReadStatus} onGoal={openGoal} onProposal={openProposal} onRun={openBoardRun}
           canAnswerGoal={(id) => inquiryByGoal.has(id)} onAnswerGoal={openGoalInquiry}
           boardRef={boardRegion} rowsRef={boardRows} headingRef={boardHeading} />
         <Conversation name={conversationName} target={target ?? DIRECTOR} scope={scope} goal={goal} goalTitle={goalTitle} isDirector={target === DIRECTOR}
@@ -462,7 +469,7 @@ export function DirectorDashboard() {
         {settingsOpened && <DashboardSettings visible={surface === 'settings'} headingRef={surface === 'settings' ? heading : null} onRestarted={refresh} />}
         <WorkflowEditorPage headingRef={heading} visible={surface === 'workflow'} />
         {observingAgents && <Agents inventory={inventory} workers={workers.workers} agent={agent} task={task} log={activity.log}
-          workerAvailability={workerAvailability} logError={activity.error} onRefresh={refresh}
+          workerAvailability={workerAvailability} boardRunUnavailable={boardRunUnavailable} logError={activity.error} onRefresh={refresh}
           headingRef={heading} onSelect={(agent, task) => setSelection({ agent, task })}
           onChat={openChatTarget} />}
         <DashboardInbox destination={view.surface === 'inbox' ? view.destination : undefined}
@@ -488,7 +495,7 @@ export function DirectorDashboard() {
           resize={<SidebarResizeHandle side="right" dimensions={layout.right} controls="selected-detail" />}>
           {showGoals ? <DashboardGoals goals={listedGoals} proposals={target === DIRECTOR && page !== null ? page.proposals : boardProposals} selection={goalsSelection} onSelect={selectRightItem}
             goalDetail={goalsSelection?.kind !== 'goal' ? null : <>
-              <GoalDetail goalId={goalsSelection.id} goal={rightGoal} controls={goalControls} executionAvailable={goalExecutionAvailable} />
+              <GoalDetail goalId={goalsSelection.id} goal={rightGoal} controls={goalControls} executionAvailable={goalExecutionAvailable} refresh={refresh} />
               {rightGoal !== undefined && <div className="goal-consult scope">
                 <button type="button" disabled={!inventoryAvailable} onClick={() => consultGoal(rightGoal.id, 'director')}>Directorと相談</button>
                 <button type="button" disabled={!hasAssignedManager(rightGoal)} onClick={() => consultGoal(rightGoal.id, 'manager')}>Managerと相談</button>
