@@ -7,7 +7,8 @@ import { sendDirectorCommand } from '../../../public/api.js';
 import type { useComposer } from './use-composer.js';
 import type { useConversationHistory } from './use-conversation-history.js';
 import { ConversationFeed, type FeedPosition } from './conversation-feed.js';
-import { ComposerAttachment, type AttachmentPreview } from './conversation-attachment.js';
+import { AttachmentLabel, type AttachmentPreview } from './conversation-attachment.js';
+import { ComposerAttachment } from '../../shared/composer-attachment.js';
 import { PendingOperations } from '../../shared/pending-operations.js';
 import { MarkdownView } from '../../shared/markdown-view.js';
 import { managerTargetLabel } from '../../shared/director-target.js';
@@ -160,13 +161,15 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
           event.preventDefault();
           composer.onSend();
         }}>
-          {attachment !== null && <ComposerAttachment attachment={attachment}
-            details={attachment.fromBoard ? 'goal-details' : 'selected-detail'} expanded={attachment.expanded}
-            openRef={attachment.openRef} onRemove={attachment.onRemove} onOpen={(button) => {
-              if (attachment.fromBoard && goalDetails.current !== null) {
-                goalDetails.current.open = true;
-                goalDetails.current.querySelector('summary')?.focus();
-              } else attachment.onOpen?.(button);
+          {attachment !== null && <ComposerAttachment label={<AttachmentLabel attachment={attachment} />}
+            onRemove={attachment.onRemove} disclosure={{
+              details: attachment.fromBoard ? 'goal-details' : 'selected-detail', expanded: attachment.expanded,
+              ref: attachment.openRef, onOpen: (button) => {
+                if (attachment.fromBoard && goalDetails.current !== null) {
+                  goalDetails.current.open = true;
+                  goalDetails.current.querySelector('summary')?.focus();
+                } else attachment.onOpen?.(button);
+              },
             }} />}
           {attachmentStatus !== undefined && <div className="small attachment-status">
             <p role="status">{attachmentStatus}</p>

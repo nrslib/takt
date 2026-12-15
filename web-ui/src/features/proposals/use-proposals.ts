@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import type { ConversationPage, DirectorCommand } from '../../../../src/features/web-ui/director-api.js';
+import { DIRECTOR } from '../../shared/director-target.js';
 import { canRecheck, canRelease, canRetry, canSubmit, isUnresolved, useDirectorOperations } from '../../shared/operations.js';
 
 export type ProposalAction = 'approve' | 'dismiss' | 'quint';
@@ -42,7 +43,8 @@ export function useProposals({ target, page, visible, listOpen, selectedProposal
   const canVerify = showVerification && canDecide && canSubmit(verification);
   const priorDecisions = [...proposalOperations].flatMap(([key, entry]) => {
     const result = submissions.get(key);
-    return result === undefined ? [] : [{ key, target: entry.target,
+    if (result === undefined || entry.target === DIRECTOR && entry.action === 'approve' && result.phase === 'completed') return [];
+    return [{ key, target: entry.target,
       title: entry.action === 'quint' ? `${entry.title} · Quint` : entry.title, result }];
   });
 

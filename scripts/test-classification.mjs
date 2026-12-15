@@ -302,6 +302,7 @@ export const fileSystemIntegrationTestFiles = Object.freeze([
   'src/__tests__/lstatIfExists.test.ts',
   'src/__tests__/managed-provider-retry-preflight.test.ts',
   'src/__tests__/managed-sdk-version-alignment.test.ts',
+  'src/__tests__/manager-quint-timeout-repair.test.ts',
   'src/__tests__/manager-refresh-interval.test.ts',
   'src/__tests__/manager-workspace-access-realpath.test.ts',
   'src/__tests__/mcp-entrypoint.test.ts',

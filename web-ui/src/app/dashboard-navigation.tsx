@@ -8,6 +8,7 @@ const navigationIcons = {
   Chat: 'M4 5h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H9l-5 4v-4H3V6a1 1 0 0 1 1-1Z',
   Board: 'M3 4h18v16H3zM9 4v16M15 4v16M5.5 8h1M11.5 8h1M17.5 8h1',
   Agents: 'M9 3h6v5H9zM3 16h6v5H3zM15 16h6v5h-6zM12 8v4M6 16v-4h12v4',
+  Workflow: 'M3 3h7v5H3zM14 16h7v5h-7zM6.5 8v10.5H14M12 12h6v4',
   設定: 'M4 6h16M4 12h16M4 18h16M8 3v6M16 9v6M10 15v6',
   Inbox: 'M5 4h14l3 9v6H2v-6l3-9Zm-3 9h6l1.5 3h5l1.5-3h6',
 };
@@ -20,7 +21,7 @@ function NavigationLabel({ label }: { label: keyof typeof navigationIcons }) {
   </span>;
 }
 
-export type DashboardPage = 'conversation' | 'board' | 'agents' | 'inbox' | 'settings';
+export type DashboardPage = 'conversation' | 'board' | 'agents' | 'inbox' | 'settings' | 'workflow';
 export type GoalContext = { kind: 'goal'; id: string; title: string };
 export type ProposalContext = { kind: 'proposal'; id: string; title: string; revision: number };
 export type ChatContext = GoalContext | ProposalContext | { kind: 'notice'; id: string; title: string; notice: PreparedNotice };
@@ -30,7 +31,7 @@ export function dashboardGoalTitle(goal: Goal): string {
 }
 
 export function DashboardNavigation({ current, managers, chatTarget, unread, inquiryCount, inboxRef, toggleRef, collapsed, onToggle,
-  onChatTarget, onBoard, onAgents, onInbox, onSettings, resize }: {
+  onChatTarget, onBoard, onAgents, onInbox, onSettings, onWorkflow, resize }: {
   current: DashboardPage;
   managers: Inventory['managers'];
   chatTarget: string | null;
@@ -45,6 +46,7 @@ export function DashboardNavigation({ current, managers, chatTarget, unread, inq
   onAgents: () => void;
   onInbox: () => void;
   onSettings: () => void;
+  onWorkflow: () => void;
   resize: ReactNode;
 }) {
   const compactChats = useRef<HTMLDetailsElement>(null);
@@ -61,6 +63,15 @@ export function DashboardNavigation({ current, managers, chatTarget, unread, inq
       onClick={() => choose(id)}><span className="sidebar-item-title">{name}</span></button>);
 
   const viewerLink = <a className="viewer-link" href="/viewer">旧Viewerを開く</a>;
+  const workflowButton = <button type="button" className="workflow-nav-button"
+    aria-current={current === 'workflow' ? 'page' : undefined} onClick={(event) => {
+      const menu = compactChats.current;
+      if (menu?.open) {
+        menu.open = false;
+        if (current === 'workflow' && menu.contains(event.currentTarget)) menu.querySelector('summary')?.focus();
+      }
+      onWorkflow();
+    }}><NavigationLabel label="Workflow" /></button>;
   const toggleLabel = collapsed ? 'サイドメニューを展開' : 'サイドメニューを折りたたむ';
   return <aside className="dashboard-navigation" aria-label="TAKT">
     <header className="toolbar-heading" data-collapsed={collapsed ? '' : undefined}>
@@ -91,7 +102,10 @@ export function DashboardNavigation({ current, managers, chatTarget, unread, inq
             {unread && <span className="inbox-new-notice"><span className="sr-only">新着通知</span></span>}
           </span>
         </button>
-        <button type="button" aria-current={current === 'settings' ? 'page' : undefined} onClick={onSettings}><NavigationLabel label="設定" /></button>
+        <div className="navigation-settings" role="group" aria-label="設定">
+          {workflowButton}
+          <button type="button" aria-current={current === 'settings' ? 'page' : undefined} onClick={onSettings}><NavigationLabel label="設定" /></button>
+        </div>
       </nav>
     </div>
     <div className="desktop-viewer-link" hidden={collapsed}>{viewerLink}</div>
@@ -105,6 +119,7 @@ export function DashboardNavigation({ current, managers, chatTarget, unread, inq
       <summary>会話先</summary>
       <div className="compact-chat-menu">
         <div className="chat-destinations" role="group" aria-label="会話相手">{chatDestinations}</div>
+        {workflowButton}
         {viewerLink}
       </div>
     </details>
