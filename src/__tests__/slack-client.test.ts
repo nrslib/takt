@@ -324,3 +324,20 @@ it('reconnects after a temporary Socket Mode failure without dispatching through
   await vi.advanceTimersByTimeAsync(60_000);
   expect(sdk.start).toHaveBeenCalledTimes(3);
 });
+
+it('honors the Slack rate limit when reconnecting Socket Mode', async () => {
+  vi.useFakeTimers();
+  const client = createSlackClient({ appToken: 'app', botToken: 'bot' });
+  await client.start(vi.fn());
+  const disconnected = sdk.on.mock.calls.find(([event]) => event === 'disconnected')![1] as () => void;
+  sdk.start.mockRejectedValueOnce(new WebAPIRateLimitedError(30));
+  disconnected();
+
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(sdk.start).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(29_999);
+  expect(sdk.start).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(sdk.start).toHaveBeenCalledTimes(3);
+  await client.close();
+});
