@@ -161,6 +161,25 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
           event.preventDefault();
           composer.onSend();
         }}>
+          <button type="button" className="composer-resize" aria-label="入力欄の高さを調整（上下キー）"
+            onKeyDown={(event) => {
+              const height = editor.current?.offsetHeight;
+              if (height === undefined || event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+              event.preventDefault();
+              resizeEditor(height + (event.key === 'ArrowUp' ? 16 : -16));
+            }}
+            onPointerDown={(event) => {
+              const height = editor.current?.offsetHeight;
+              if (height === undefined || !event.isPrimary || event.button !== 0) return;
+              drag.current = { y: event.clientY, height };
+              event.currentTarget.setPointerCapture(event.pointerId);
+            }}
+            onPointerMove={(event) => {
+              if (drag.current !== null && event.currentTarget.hasPointerCapture(event.pointerId)) {
+                resizeEditor(drag.current.height + drag.current.y - event.clientY);
+              }
+            }}
+            onLostPointerCapture={() => { drag.current = null; }} />
           {attachment !== null && <ComposerAttachment label={<AttachmentLabel attachment={attachment} />}
             onRemove={attachment.onRemove} disclosure={{
               details: attachment.fromBoard ? 'goal-details' : 'selected-detail', expanded: attachment.expanded,
@@ -214,25 +233,6 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
             }}>ゴール案を作成</button>}
             <button type="submit" className="primary" id="send" disabled={!composer.canSend}>送信</button>
           </div>
-          <button type="button" className="composer-resize" aria-label="入力欄の高さを調整（上下キー）"
-            onKeyDown={(event) => {
-              const height = editor.current?.offsetHeight;
-              if (height === undefined || event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
-              event.preventDefault();
-              resizeEditor(height + (event.key === 'ArrowUp' ? 16 : -16));
-            }}
-            onPointerDown={(event) => {
-              const height = editor.current?.offsetHeight;
-              if (height === undefined || event.button !== 0) return;
-              drag.current = { y: event.clientY, height };
-              event.currentTarget.setPointerCapture(event.pointerId);
-            }}
-            onPointerMove={(event) => {
-              if (drag.current !== null && event.currentTarget.hasPointerCapture(event.pointerId)) {
-                resizeEditor(drag.current.height + drag.current.y - event.clientY);
-              }
-            }}
-            onLostPointerCapture={() => { drag.current = null; }} />
         </form>
         {visible && proposal !== undefined && <GoalProposalDialog proposal={proposal} composerInput={editor} />}
         <p id="send-status" className="small" role="status">{composer.status}</p>
