@@ -643,6 +643,7 @@ manager:
 `branch` と `local` は、完成申請の成功でゴールが完成します。
 `humanChecks` は省略でき、渡すと完成の記録に残り、完成の通知に載ります。
 `branch` で push に失敗すると、ゴールは完成せず、理由を作業記録と `blocked` 通知に残します。
+blocked の応答にも、同じサニタイズ済みの理由を `reason` として返し、blocked 通知を無効にしていても返します。
 
 `until: prepare` は `merge.prepare_workflow`（未設定なら `merge-prepare`）を使います。`until: merge` は `merge.workflow`（未設定なら `merge-review-fix-simple`）を使い、manager はワークフロー名を指定しません。`merge.prepare_workflow` はこの manager の操作だけに適用され、`takt merge` の workflow 選択は変わりません。`merge.auto_start` は通常タスクの PR 公開後の起動を制御し、ゴール PR は manager が明示的にタスクを積みます。
 

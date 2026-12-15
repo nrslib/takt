@@ -53,10 +53,11 @@ export async function mergeGoalShaIntoLocalTarget(
     if (!OBJECT_ID.test(resultSha)) throw new Error('Git commit-tree returned an incomplete object ID');
   }
   signal?.throwIfAborted();
-  const currentWorktrees = await targetWorktrees(cwd, targetBranch, signal);
-  if (currentWorktrees.length > 0) return { status: 'checked_out', worktrees: currentWorktrees };
   await assertBeforeUpdate?.();
   signal?.throwIfAborted();
+  const currentWorktrees = await targetWorktrees(cwd, targetBranch, signal);
+  if (currentWorktrees.length > 0) return { status: 'checked_out', worktrees: currentWorktrees };
+  // Git はブランチのチェックアウトを排他する手段を提供しないため、最終確認と update-ref の間に checkout されると ref だけが進み、作業ツリーと index は古いまま残る。
   await goalGitText(cwd, ['update-ref', toLocalBranchRef(targetBranch), resultSha, targetSha], signal, env);
   return { status: 'merged', sha: resultSha };
 }

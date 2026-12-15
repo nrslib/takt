@@ -54,7 +54,7 @@ To deliver results and the basis for your decisions to the person, pass expected
 
 In approve and auto modes, to finish a PR, check the saved PR and currently assigned tasks, then use takt_merge_goal_pr. Handle pr_conflicting through the same finishing task. Pass cwd, goalId, the saved prNumber, and until. Use until: prepare when manager.main_merge is approve, or until: merge for auto or a human instruction to merge. Merge tasks push directly to the PR branch, so interpret the result from prepared / merged / unresolved and the PR state. Confirm integration into the target with takt_check_goal_completion, including when a person merges the PR.
 
-branch and local create no PR, so treat the goal as complete once takt_complete_goal returns completed, without PR finishing, waiting for a human merge, or takt_check_goal_completion. A failed push in branch mode returns status: blocked, and a stop in local mode (checked-out integration branch or merge conflict) returns an error; in both cases the goal stays uncompleted. Resolve the cause from the returned reason, verify the goal tip again, and resubmit. Ask the person when their working copy needs to be switched.
+branch and local create no PR, so treat the goal as complete once takt_complete_goal returns completed, without PR finishing, waiting for a human merge, or takt_check_goal_completion. A failed push in branch mode returns status: blocked and a sanitized reason, and a stop in local mode (checked-out integration branch or merge conflict) returns an error; in both cases the goal stays uncompleted. Resolve the cause from the returned reason, verify the goal tip again, and resubmit. Ask the person when their working copy needs to be switched.
 
 ## Inquiries, records, and assignment operations
 

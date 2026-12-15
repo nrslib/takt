@@ -647,6 +647,7 @@ Completion in these two modes does not merge locally, and PR creation failures h
 In `branch` and `local` modes, a successful completion submission completes the goal.
 `humanChecks` is optional; when supplied, it is saved in the completion record and included in the completed notification.
 A failed push in `branch` mode leaves the goal uncompleted and records the reason in the work log and a `blocked` notification.
+The blocked response also returns that sanitized reason as `reason`, even when blocked notifications are disabled.
 
 `until: prepare` uses `merge.prepare_workflow`, defaulting to `merge-prepare`. `until: merge` uses `merge.workflow`, defaulting to `merge-review-fix-simple`; manager does not select a workflow name. `merge.prepare_workflow` applies only to this manager operation and does not change workflow selection for `takt merge`. `merge.auto_start` controls startup after ordinary task PR publication. Manager explicitly enqueues goal PR merge tasks.
 

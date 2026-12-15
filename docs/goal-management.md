@@ -332,7 +332,9 @@ In `branch` and `local` modes, a successful completion submission moves the goal
 There is no PR finishing and no wait for a human merge.
 `humanChecks` is optional; when supplied, it is saved in the completion record and included in the completed notification.
 A failed push in `branch` mode leaves the goal uncompleted and records the reason in the work log and a `blocked` notification.
+The blocked response also returns that sanitized reason as `reason`, even when blocked notifications are disabled.
 In `local` mode, when the integration branch is checked out in any worktree or the merge conflicts, completion stops without changing that branch and returns the reason to manager as an error.
+Git provides no exclusion mechanism for checking out a branch, so if the integration branch is checked out between the final worktree check and the ref update, only the ref advances and the working tree and index remain stale.
 
 In both `approve` and `auto` modes, PR finishing is a separate `takt_merge_goal_pr` operation performed after completion submission.
 With the default `approve`, manager calls `takt_merge_goal_pr` with `until: prepare`, finishes preparation and waits for human merge.
