@@ -632,6 +632,7 @@
     "src/__tests__/manager-output-schema.test.ts",
     "src/__tests__/manager-permission-display.test.ts",
     "src/__tests__/manager-project-owner.test.ts",
+    "src/__tests__/manager-quint-timeout-repair.test.ts",
     "src/__tests__/manager-refresh-interval.test.ts",
     "src/__tests__/manager-runtime-assignment-selection.test.ts",
     "src/__tests__/manager-selection.test.ts",

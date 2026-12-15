@@ -35,6 +35,11 @@ const ALLOY_RECEIPT_FILE = 'receipt.json';
 const MAX_FAILURE_MESSAGE = 8_000;
 const TLC_TIMEOUT_GUIDANCE = 'TLC exhaustively explores the entire state space; --max-steps does not limit TLC. Bound all state variables, especially int variables, to finite ranges.';
 const TLC_OUTPUT_TRUNCATED_MESSAGE = 'TLC output was truncated at the capture limit; diagnostics may be missing.';
+// Both languages: the verification result has no language setting.
+const APALACHE_TIMEOUT_GUIDANCE = [
+  'Apalache checks up to 20 steps. To make the model smaller, reduce the choices at each step (`nondet` and `any` branches) and narrow the ranges of integers, sets, and maps.',
+  'Apalache は最大20ステップまで検査します。モデルを小さくするため、各ステップの選択肢（`nondet` や `any` の分岐）を減らし、整数・集合・Map の範囲を絞ってください。',
+].join('\n');
 // Each bounded process refreshes the workspace timestamp, so cleanup measures
 // inactivity rather than the total duration of sequential verification stages.
 const STALE_VERIFY_RUN_MAX_AGE_MS = 60 * 60 * 1000;
@@ -700,6 +705,26 @@ function tlcFailureMessage(result: ProcessResult): string {
   return formatProcessFailureMessage(result, output, notices.join('\n'));
 }
 
+function apalacheFailureMessage(result: ProcessResult): string {
+  // The guidance precedes the process output so that truncation cannot remove it.
+  return formatProcessFailureMessage(
+    result,
+    rawProcessOutput(result),
+    result.outcome === 'timeout' ? APALACHE_TIMEOUT_GUIDANCE : undefined,
+  );
+}
+
+function verificationFailureMessage(result: ProcessResult, backend: QuintVerificationBackend): string {
+  switch (backend) {
+    case 'tlc':
+      return tlcFailureMessage(result);
+    case 'apalache':
+      return apalacheFailureMessage(result);
+    case 'typescript':
+      return processFailureMessage(result);
+  }
+}
+
 function passedStage(): FormalSpecStageResult {
   return { status: 'passed' };
 }
@@ -729,7 +754,7 @@ function verificationProcessStage(
   if (isSuccessfulProcess(result)) {
     return passedStage();
   }
-  const message = backend === 'tlc' ? tlcFailureMessage(result) : processFailureMessage(result);
+  const message = verificationFailureMessage(result, backend);
   return result.outcome === 'exit' && result.status !== null
     ? { status: 'failed', message }
     : errorStage(message);
@@ -1538,7 +1563,9 @@ export async function runFormalSpecVerification(
       );
       let verify = verificationProcessStage(verifyProcess, verifyBackend);
       if (captureQuintFeedback && verify.status !== 'passed') {
-        if (verifyBackend === 'tlc') {
+        if (verifyProcess.outcome === 'timeout') {
+          modelIssue = { stage: 'verify', message: verificationFailureMessage(verifyProcess, verifyBackend) };
+        } else if (verifyBackend === 'tlc') {
           modelIssue = tlcReportedModelIssue(verifyProcess);
         } else if (report !== undefined) {
           const verificationReport = readQuintReport(report);
