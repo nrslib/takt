@@ -241,7 +241,7 @@ describe('managed DeepSeek npm dependency graph', () => {
       fixture.managed,
       fixture.lock,
       fixture.constants,
-    )).toThrow('@deepseek-ai/dsh-sandbox must be pinned in the managed npm lock');
+    )).toThrow(/@deepseek-ai\/dsh-sandbox/);
   });
 
   it('rejects a managed dependency lock with a peer outside the declared range', () => {

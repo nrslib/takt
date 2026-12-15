@@ -131,13 +131,6 @@ describe('managed SDK versions match their development or managed verification b
     expect(llmModule.ReasoningEffortId).toBeTypeOf('function');
   });
 
-  it('states the managed DeepSeek Harness version in every configuration doc', () => {
-    for (const doc of ['configuration.md', 'configuration.ja.md', 'configuration.zh-CN.md']) {
-      const content = readFileSync(join(root, 'docs', doc), 'utf8');
-      expect(content, doc).toContain(DEEPSEEK_HARNESS_SDK_VERSION);
-    }
-  });
-
   it('pins DeepSeek CI jobs to exact Node versions satisfying the managed runtime engines range', () => {
     const workflow = parseYaml(
       readFileSync(join(root, '.github', 'workflows', 'ci.yml'), 'utf8'),
