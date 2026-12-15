@@ -5,13 +5,16 @@ import { MarkdownView } from '../../../shared/markdown-view.js';
 
 interface Proposal { before: string; after: string }
 
-export function WorkflowEditChat({ scope, file, content, step, disabled, inputRef, onRemoveStep, onApply }: {
+export function WorkflowEditChat({ scope, file, content, step, disabled, inputRef, closeRef, open, onClose, onRemoveStep, onApply }: {
   scope: WorkflowEditorScope;
   file: string;
   content: string;
   step?: string;
   disabled: boolean;
   inputRef: Ref<HTMLTextAreaElement>;
+  closeRef: Ref<HTMLButtonElement>;
+  open: boolean;
+  onClose: () => void;
   onRemoveStep: () => void;
   onApply: (content: string) => void;
 }) {
@@ -25,8 +28,8 @@ export function WorkflowEditChat({ scope, file, content, step, disabled, inputRe
   const transcript = useRef<HTMLDivElement>(null);
   useEffect(() => () => request.current?.abort(), []);
   useEffect(() => {
-    if (transcript.current !== null) transcript.current.scrollTop = transcript.current.scrollHeight;
-  }, [messages, sending]);
+    if (open && transcript.current !== null) transcript.current.scrollTop = transcript.current.scrollHeight;
+  }, [messages, open, sending]);
 
   async function send() {
     const message = input.trim();
@@ -58,8 +61,17 @@ export function WorkflowEditChat({ scope, file, content, step, disabled, inputRe
   }
 
   const outdated = proposal !== undefined && proposal.before !== content;
-  return <aside className="workflow-edit-chat" aria-labelledby="workflow-ai-heading">
-    <h3 id="workflow-ai-heading">AIと作る</h3>
+  return <aside id="workflow-ai-panel" className="workflow-edit-chat" aria-labelledby="workflow-ai-heading" hidden={!open}
+    onKeyDown={(event) => {
+      if (event.key !== 'Escape' || event.nativeEvent.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      onClose();
+    }}>
+    <div className="workflow-edit-chat-heading">
+      <h3 id="workflow-ai-heading">AIと作る</h3>
+      <button type="button" ref={closeRef} aria-label="AIと作るを閉じる" onClick={onClose}>×</button>
+    </div>
     <div className="workflow-edit-chat-messages" ref={transcript} role="log" tabIndex={0}>
       {messages.map((message, index) => <div key={index} className="workflow-edit-chat-message" data-role={message.role}>
         {message.role === 'assistant' ? <MarkdownView text={message.text} /> : <p>{message.text}</p>}

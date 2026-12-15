@@ -1,4 +1,4 @@
-import { useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react';
+import { useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode, type Ref } from 'react';
 import { positionWorkflowCards, type WorkflowCardArrangement, type WorkflowCardMove, type WorkflowCardOffset } from '../workflow-card-layout.js';
 import { DiagramCard } from './workflow-diagram-card.js';
 
@@ -17,7 +17,7 @@ export interface WorkflowRouteSelection {
   toId: string;
 }
 
-export function WorkflowCardDiagram({ arrangement, selectedId, route, offsets, onOpenStep, onOpenCall, onMove, onReset, children }: {
+export function WorkflowCardDiagram({ arrangement, selectedId, route, offsets, onOpenStep, onOpenCall, onMove, onReset, expansion, children }: {
   arrangement: WorkflowCardArrangement;
   selectedId: string | undefined;
   route: WorkflowRouteSelection | undefined;
@@ -26,6 +26,7 @@ export function WorkflowCardDiagram({ arrangement, selectedId, route, offsets, o
   onOpenCall: (name: string, trigger: HTMLButtonElement) => void;
   onMove: (move: WorkflowCardMove) => void;
   onReset: () => void;
+  expansion?: { expanded: boolean; onToggle: () => void };
   children: ReactNode;
 }) {
   const viewport = useRef<HTMLDivElement>(null);
@@ -106,7 +107,8 @@ export function WorkflowCardDiagram({ arrangement, selectedId, route, offsets, o
   }, []);
 
   function fitScale(panel: HTMLElement) {
-    return Math.min(1, Math.max(1, panel.clientWidth) / layout.width, Math.max(1, panel.clientHeight) / layout.height);
+    const availableHeight = panel.clientHeight - Number.parseFloat(getComputedStyle(panel).paddingBottom);
+    return Math.min(1, Math.max(1, panel.clientWidth) / layout.width, Math.max(1, availableHeight) / layout.height);
   }
 
   function updateZoom(next: Zoom) {
@@ -207,19 +209,11 @@ export function WorkflowCardDiagram({ arrangement, selectedId, route, offsets, o
   }
 
   return <div className="workflow-card-diagram">
-    <div className="workflow-card-controls">
-      <button type="button" aria-label="縮小" onClick={() => zoomAtCenter(1 / 1.2)}>−</button>
-      <output aria-label="倍率">{Math.max(0.1, Math.round(scale * 1000) / 10)}%</output>
-      <button type="button" aria-label="拡大" onClick={() => zoomAtCenter(1.2)}>＋</button>
-      <button type="button" ref={fitButton} onClick={fit}>全体を表示</button>
-      {offsets.size > 0 && <button type="button" aria-label="自動配置に戻す" title="自動配置に戻す" onClick={() => {
+    <WorkflowCanvasControls scale={scale} expansion={expansion} fitRef={fitButton} onFit={fit} onZoom={zoomAtCenter}
+      onReset={offsets.size === 0 ? undefined : () => {
         onReset();
         fitButton.current?.focus({ preventScroll: true });
-      }}>
-        <span className="workflow-card-reset-label">自動配置に戻す</span>
-        <span className="workflow-card-reset-icon" aria-hidden="true">↺</span>
-      </button>}
-    </div>
+      }} />
     <div className="workflow-card-canvas">
       <div className="workflow-card-viewport" ref={viewport} tabIndex={0} role="region" aria-label="Workflow のフロー"
         data-panning={panning || undefined} data-moving={moving !== undefined || undefined}
@@ -251,6 +245,31 @@ export function WorkflowCardDiagram({ arrangement, selectedId, route, offsets, o
       </div>
       {children}
     </div>
+  </div>;
+}
+
+function WorkflowCanvasControls({ scale, expansion, fitRef, onFit, onZoom, onReset }: {
+  scale: number;
+  expansion: { expanded: boolean; onToggle: () => void } | undefined;
+  fitRef: Ref<HTMLButtonElement>;
+  onFit: () => void;
+  onZoom: (multiplier: number) => void;
+  onReset: (() => void) | undefined;
+}) {
+  const expandLabel = expansion?.expanded === true ? '元の表示' : 'フローを拡大';
+  return <div className="workflow-card-controls" role="group" aria-label="フローの表示操作">
+    <button type="button" className="workflow-card-icon-control" aria-label="縮小" onClick={() => onZoom(1 / 1.2)}>−</button>
+    <output aria-label="倍率">{Math.max(0.1, Math.round(scale * 1000) / 10)}%</output>
+    <button type="button" className="workflow-card-icon-control" aria-label="拡大" onClick={() => onZoom(1.2)}>＋</button>
+    <button type="button" ref={fitRef} onClick={onFit}>全体を表示</button>
+    {expansion !== undefined && <button type="button" className="workflow-card-icon-control" aria-label={expandLabel} title={expandLabel}
+      onClick={expansion.onToggle}>
+      <span aria-hidden="true">{expansion.expanded ? '↙' : '⛶'}</span>
+    </button>}
+    {onReset !== undefined && <button type="button" aria-label="自動配置に戻す" title="自動配置に戻す" onClick={onReset}>
+      <span className="workflow-card-reset-label">自動配置に戻す</span>
+      <span className="workflow-card-reset-icon" aria-hidden="true">↺</span>
+    </button>}
   </div>;
 }
 

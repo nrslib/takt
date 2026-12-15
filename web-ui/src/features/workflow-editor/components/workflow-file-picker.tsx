@@ -1,12 +1,18 @@
-import { useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef, type Ref } from 'react';
 import type { SettingsProject } from '../../../../public/api.js';
 
 import { BUILTIN_SCOPE } from '../workflow-editor-scope.js';
 
-export function WorkflowFileSidebar({
+export function WorkflowFilePicker({
+  open, dismissible, triggerRef, currentFile, onOpenChange,
   scopeValue, selectedProject, projects, projectUnavailable, projectRefresh, projectsError, listError,
   files, selectedFile, name, loadingSession, saving, onScopeChange, onNameChange, onCreate, onOpen, onRetry,
 }: {
+  open: boolean;
+  dismissible: boolean;
+  triggerRef: Ref<HTMLButtonElement>;
+  currentFile: string | undefined;
+  onOpenChange: (open: boolean) => void;
   scopeValue: string;
   selectedProject: SettingsProject | null;
   projects: readonly SettingsProject[] | undefined;
@@ -25,14 +31,51 @@ export function WorkflowFileSidebar({
   onOpen: (file: string, trigger: HTMLButtonElement) => void;
   onRetry: () => void;
 }) {
+  const picker = useRef<HTMLDivElement>(null);
+  const scopeSelect = useRef<HTMLSelectElement>(null);
+  const focusOnOpen = useRef(false);
   const createButton = useRef<HTMLButtonElement>(null);
   const confirmName = name.trim();
   const canCreate = !loadingSession && !saving && confirmName !== '' && !projectUnavailable;
-  return <div className="workflow-editor-sidebar">
-    <aside className="workflow-editor-files" aria-label="Workflow 一覧">
+  const location = scopeValue === BUILTIN_SCOPE ? '同梱' : selectedProject === null ? 'グローバル' : selectedProject.name;
+  const fileName = currentFile === undefined ? 'Workflow' : currentFile;
+
+  useLayoutEffect(() => {
+    if (!open || !focusOnOpen.current) return;
+    focusOnOpen.current = false;
+    scopeSelect.current?.focus();
+  }, [open]);
+
+  useEffect(() => {
+    if (!open || !dismissible) return;
+    const element = picker.current;
+    if (element === null) return;
+    const closeOnOutside = (event: PointerEvent) => {
+      if (event.target instanceof Node && !element.contains(event.target)) onOpenChange(false);
+    };
+    const document = element.ownerDocument;
+    document.addEventListener('pointerdown', closeOnOutside);
+    return () => document.removeEventListener('pointerdown', closeOnOutside);
+  }, [dismissible, onOpenChange, open]);
+
+  return <div className="workflow-file-picker" ref={picker}>
+    <h2 aria-label={currentFile}>
+      <button type="button" className="workflow-file-picker-toggle" ref={triggerRef}
+        aria-label={`${location} / ${fileName} を選択`} aria-expanded={open} aria-controls="workflow-file-list"
+        title={currentFile === undefined ? location : `${location} / ${currentFile}`}
+        onClick={() => {
+          if (!open) focusOnOpen.current = true;
+          onOpenChange(!open);
+        }}>
+        <span className="workflow-file-picker-location">{location} /</span>
+        <span className="workflow-file-picker-name">{currentFile === undefined ? 'Workflow を選択' : currentFile}</span>
+        <span aria-hidden="true" className="workflow-file-picker-caret">⌄</span>
+      </button>
+    </h2>
+    <aside id="workflow-file-list" className="workflow-editor-files" aria-label="Workflow 一覧" hidden={!open}>
       <div className="workflow-editor-scope">
         <label htmlFor="workflow-scope">場所</label>
-        <select id="workflow-scope" value={scopeValue} disabled={saving} onChange={(event) => {
+        <select ref={scopeSelect} id="workflow-scope" value={scopeValue} disabled={saving} onChange={(event) => {
           const picker = event.currentTarget;
           const next = picker.value;
           const label = picker.selectedOptions.item(0)?.label;
@@ -74,7 +117,7 @@ export function WorkflowFileSidebar({
           const selected = selectedFile === file;
           return <li key={file}>
             <button type="button" disabled={saving} aria-pressed={selected}
-              onClick={(event) => { if (!selected) onOpen(file, event.currentTarget); }}>{file}</button>
+              onClick={(event) => onOpen(file, event.currentTarget)}>{file}</button>
           </li>;
         })}
       </ul>}

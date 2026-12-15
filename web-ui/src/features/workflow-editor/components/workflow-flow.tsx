@@ -16,6 +16,7 @@ interface WorkflowFlowProps {
   onSelectStep: (index: number) => void;
   onOpenCall: (name: string, trigger: HTMLButtonElement) => void;
   onConsult?: (name: string) => void;
+  expansion?: { expanded: boolean; onToggle: () => void };
   settings?: { file: string; trigger: HTMLButtonElement; onClose: () => void };
 }
 
@@ -25,7 +26,7 @@ export function WorkflowFlow({ visible, ...props }: WorkflowFlowProps) {
   return <WorkflowFlowView {...props} offsets={offsets} onChangeOffsets={setOffsets} />;
 }
 
-function WorkflowFlowView({ ref, outline, selectedIndex, onSelectStep, onOpenCall, onConsult, settings, offsets, onChangeOffsets }: Omit<WorkflowFlowProps, 'visible'> & {
+function WorkflowFlowView({ ref, outline, selectedIndex, onSelectStep, onOpenCall, onConsult, expansion, settings, offsets, onChangeOffsets }: Omit<WorkflowFlowProps, 'visible'> & {
   offsets: ReadonlyMap<string, WorkflowCardOffset>;
   onChangeOffsets: (offsets: ReadonlyMap<string, WorkflowCardOffset>) => void;
 }) {
@@ -81,6 +82,16 @@ function WorkflowFlowView({ ref, outline, selectedIndex, onSelectStep, onOpenCal
       <p className="small">ステップはありません。</p>
       {details}
     </div> : <WorkflowCardDiagram arrangement={arrangement} selectedId={selectedId} route={route} offsets={offsets}
+      expansion={expansion === undefined ? undefined : {
+        expanded: expansion.expanded,
+        onToggle: () => {
+          if (settings !== undefined) {
+            setStepTrigger(undefined);
+            settings.onClose();
+          }
+          expansion.onToggle();
+        },
+      }}
       onOpenStep={(index, trigger) => {
         settings?.onClose();
         setStepTrigger(trigger);

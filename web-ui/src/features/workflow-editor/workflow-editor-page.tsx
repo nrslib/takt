@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useReducer, useRef, useState, type Ref } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type Ref } from 'react';
 import { isMap, parseDocument } from 'yaml';
 import {
   listEditableWorkflows, openEditableWorkflow, saveEditableWorkflow, type EditableWorkflow, type SettingsProject,
@@ -8,7 +8,7 @@ import { useWorkflowDraftSteps } from './use-workflow-draft-steps.js';
 import { describeWorkflow, workflowStepKey, type WorkflowOutline } from './workflow-outline.js';
 import { WorkflowCallDialog } from './components/workflow-call-dialog.js';
 import { WorkflowFlow, type WorkflowFlowHandle } from './components/workflow-flow.js';
-import { WorkflowFileSidebar } from './components/workflow-file-sidebar.js';
+import { WorkflowFilePicker } from './components/workflow-file-picker.js';
 import { useWorkflowProjects } from './use-workflow-projects.js';
 import { BUILTIN_SCOPE, projectAtScope, toScope } from './workflow-editor-scope.js';
 import { WorkflowEditChat } from './components/workflow-edit-chat.js';
@@ -50,6 +50,8 @@ export function WorkflowEditorPage({ headingRef, visible }: {
   const [flowVersion, resetFlow] = useReducer((version: number) => version + 1, 0);
   const [settingsTrigger, setSettingsTrigger] = useState<HTMLButtonElement>();
   const [expanded, setExpanded] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(true);
+  const [chatOpen, setChatOpen] = useState(false);
   const [fileError, setFileError] = useState('');
   const [listError, setListError] = useState('');
   const [conflict, setConflict] = useState(false);
@@ -57,8 +59,11 @@ export function WorkflowEditorPage({ headingRef, visible }: {
   const [savedNotice, setSavedNotice] = useState(false);
   const [confirmation, setConfirmation] = useState<WorkflowConfirmation>();
   const flow = useRef<WorkflowFlowHandle>(null);
-  const targetHeading = useRef<HTMLHeadingElement>(null);
+  const pickerTrigger = useRef<HTMLButtonElement>(null);
+  const chatTrigger = useRef<HTMLButtonElement>(null);
   const chatInput = useRef<HTMLTextAreaElement>(null);
+  const chatClose = useRef<HTMLButtonElement>(null);
+  const focusNewChat = useRef(false);
   const [listVersion, reloadList] = useReducer((version: number) => version + 1, 0);
   const [fileVersion, reloadFile] = useReducer((version: number) => version + 1, 0);
   const { sessionReady, projects, refreshing: projectRefresh, error: projectError, validated: latestProjects } =
@@ -77,8 +82,20 @@ export function WorkflowEditorPage({ headingRef, visible }: {
   const selectedStep = flowOutline?.steps.find((item) => workflowStepKey(item, flowOutline.bySource) === stepSelection);
   const activeStep = selectedStep ?? flowOutline?.initial ?? flowOutline?.steps[0];
   const showFlow = !editingYaml && !showBuiltinYaml && outline !== undefined;
-  const showDiagram = showFlow && outline.steps.length > 0;
-  const showChat = saved !== undefined && !builtin;
+  const canShowChat = saved !== undefined && !builtin;
+  const chatVisible = visible && canShowChat && chatOpen && !expanded;
+
+  const focusChat = useCallback(() => {
+    const composer = chatInput.current;
+    if (composer === null || composer.disabled) chatClose.current?.focus();
+    else composer.focus();
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!chatVisible || !focusNewChat.current) return;
+    focusNewChat.current = false;
+    focusChat();
+  }, [chatVisible, focusChat]);
 
   useEffect(() => {
     if (!visible || !sessionReady) return;
@@ -133,6 +150,8 @@ export function WorkflowEditorPage({ headingRef, visible }: {
     setShowBuiltinYaml(false);
     setSettingsTrigger(undefined);
     setExpanded(false);
+    setChatOpen(false);
+    focusNewChat.current = false;
     if (change.kind === 'reload') {
       if (conflict && target?.draft === true) {
         setTarget({ file: target.file, draft: false });
@@ -145,6 +164,8 @@ export function WorkflowEditorPage({ headingRef, visible }: {
     setLocation(change.scopeValue === BUILTIN_SCOPE ? BUILTIN_SCOPE : project);
     setTarget(change.target);
     setName('');
+    if (change.target === undefined) setPickerOpen(true);
+    else closePicker();
   }
 
   function changeContent(next: string) {
@@ -177,9 +198,33 @@ export function WorkflowEditorPage({ headingRef, visible }: {
     chatInput.current?.focus({ preventScroll: true });
   }
 
-  function consultStep(next: string | undefined) {
-    setStep(next);
-    chatInput.current?.focus();
+  function toggleExpansion() {
+    setPickerOpen(false);
+    setExpanded(!expanded);
+  }
+
+  function closePicker() {
+    setPickerOpen(false);
+    pickerTrigger.current?.focus({ preventScroll: true });
+  }
+
+  function openChat() {
+    if (chatVisible) focusChat();
+    else {
+      focusNewChat.current = true;
+      setChatOpen(true);
+    }
+  }
+
+  function closeChat() {
+    setChatOpen(false);
+    chatTrigger.current?.focus();
+  }
+
+  function consultFromDetails(name: string) {
+    setStep(name);
+    setExpanded(false);
+    openChat();
   }
 
   function selectDiagramStep(index: number) {
@@ -190,12 +235,6 @@ export function WorkflowEditorPage({ headingRef, visible }: {
 
   function jumpToStep(offset: number | undefined) {
     if (offset !== undefined && outline !== undefined) setYamlJump({ offset: content.slice(0, offset).replace(/\r\n?/gu, '\n').length });
-  }
-
-  function consultFromDetails(name: string) {
-    setExpanded(false);
-    consultStep(name);
-    if (expanded) requestAnimationFrame(() => chatInput.current?.focus());
   }
 
   function openCall(name: string, trigger: HTMLButtonElement) {
@@ -227,72 +266,77 @@ export function WorkflowEditorPage({ headingRef, visible }: {
 
   return <section className="workflow-editor-page" hidden={!visible} aria-labelledby="workflow-editor-heading">
     <h1 className="sr-only" id="workflow-editor-heading" ref={visible ? headingRef : null} tabIndex={-1}>Workflow</h1>
-    <div className="workflow-editor-layout" data-chat={showChat ? '' : undefined} data-expanded={expanded || undefined}>
-      <WorkflowFileSidebar scopeValue={scopeValue} selectedProject={selectedProject} projects={projects} projectRefresh={projectRefresh}
-        projectUnavailable={selectedProjectUnavailable} projectsError={projectError} listError={listError} files={files} selectedFile={target?.draft === false ? target.file : undefined}
-        name={name} loadingSession={!sessionReady} saving={saving} onNameChange={setName} onRetry={reloadList}
-        onScopeChange={(next, label, trigger) => {
-          requestChange({ kind: 'target', scopeValue: next }, `${label} の Workflow に切り替えますか？`, trigger);
-        }}
-        onCreate={(name, trigger) => {
-          const file = `${name}.yaml`;
-          requestChange({ kind: 'target', scopeValue, target: { file, draft: true } }, `${file} を新規作成しますか？`, trigger);
-        }}
-        onOpen={(file, trigger) => {
-          requestChange({ kind: 'target', scopeValue, target: { file, draft: false } }, `${file} を開きますか？`, trigger);
-        }} />
+    <div className="workflow-editor-layout" data-chat-open={chatVisible || undefined} data-expanded={expanded || undefined}>
       <div className="workflow-editor-body" onKeyDown={(event) => {
-        if (event.key !== 'Escape') return;
-        if (flow.current?.closeDetails() === true) {
-          event.preventDefault();
-          event.stopPropagation();
-        } else if (expanded) {
-          event.stopPropagation();
+        if (event.key !== 'Escape' || event.nativeEvent.isComposing) return;
+        if (!expanded && pickerOpen) closePicker();
+        else if (flow.current?.closeDetails() !== true) {
+          if (!expanded) return;
           setExpanded(false);
         }
+        event.preventDefault();
+        event.stopPropagation();
       }}>
-        {target === undefined ? <p>{builtin ? '同梱の Workflow を選んでください。' : 'Workflow を選ぶか、新規作成してください。'}</p> : <>
-          <header className="workflow-editor-heading" data-editing-yaml={editingYaml || undefined}>
-            <div className="scope workflow-editor-toolbar">
-              <h2 ref={targetHeading} tabIndex={-1}>{target.file}</h2>
-              {saved !== undefined && <div className="scope">
-                {outline !== undefined && !editingYaml && !showBuiltinYaml && <button type="button" aria-haspopup="dialog"
-                  onClick={(event) => setSettingsTrigger(event.currentTarget)}>Workflow の設定</button>}
-                {showDiagram && <button type="button" onClick={() => setExpanded(!expanded)}>
-                  {expanded ? '元の表示' : 'フローを拡大'}
-                </button>}
-                {editingYaml && flowOutline !== undefined && flowOutline.steps.length > 0 && <select
-                  aria-label="YAML でステップへ移動" value="" disabled={outline === undefined || saving}
-                  onChange={(event) => {
-                    const index = Number(event.currentTarget.value);
-                    selectDiagramStep(index);
-                    jumpToStep(outline?.steps[index]?.sourceOffset);
-                  }}>
-                  <option value="" disabled>ステップへ移動</option>
-                  {flowOutline.steps.map((item) => <option key={item.index} value={item.index}>{item.title}</option>)}
-                </select>}
-                {builtin ? <button type="button" onClick={() => { setShowBuiltinYaml(!showBuiltinYaml); setExpanded(false); setSettingsTrigger(undefined); }}>
-                  {showBuiltinYaml ? 'フローを表示' : 'YAML を表示'}
-                </button> : <button type="button" disabled={saving} onClick={toggleYamlEditing}>
-                  {editingYaml ? '編集を取り消す' : 'YAML を編集'}
-                </button>}
-                {(dirty || editingYaml) && <button type="button" className="primary" disabled={!dirty || saving || conflict || selectedProjectUnavailable}
-                  onClick={() => { void save(); }}>{saving ? '保存中…' : '保存'}</button>}
-              </div>}
-            </div>
-            {fileError !== '' && <p role="alert">{fileError}</p>}
-            {savedNotice && <p role="status">保存しました。</p>}
-            {fileError !== '' && (saved === undefined || conflict) && <button type="button" disabled={selectedProjectUnavailable}
-              onClick={(event) => {
-                requestChange({ kind: 'reload' }, `${target.file} を読み直しますか？`, event.currentTarget);
-              }}>読み直す</button>}
-          </header>
+        <header className="workflow-editor-heading" hidden={expanded}>
+          <div className="scope workflow-editor-toolbar">
+            <WorkflowFilePicker open={pickerOpen} dismissible={visible && confirmation === undefined}
+              triggerRef={pickerTrigger} currentFile={target?.file} onOpenChange={setPickerOpen}
+              scopeValue={scopeValue} selectedProject={selectedProject} projects={projects} projectRefresh={projectRefresh}
+              projectUnavailable={selectedProjectUnavailable} projectsError={projectError} listError={listError} files={files}
+              selectedFile={target?.draft === false ? target.file : undefined}
+              name={name} loadingSession={!sessionReady} saving={saving} onNameChange={setName} onRetry={reloadList}
+              onScopeChange={(next, label, trigger) => {
+                requestChange({ kind: 'target', scopeValue: next }, `${label} の Workflow に切り替えますか？`, trigger);
+              }}
+              onCreate={(name, trigger) => {
+                const file = `${name}.yaml`;
+                requestChange({ kind: 'target', scopeValue, target: { file, draft: true } }, `${file} を新規作成しますか？`, trigger);
+              }}
+              onOpen={(file, trigger) => {
+                if (target?.file === file && !target.draft) closePicker();
+                else requestChange({ kind: 'target', scopeValue, target: { file, draft: false } }, `${file} を開きますか？`, trigger);
+              }} />
+            {saved !== undefined && <div className="scope">
+              {outline !== undefined && !editingYaml && !showBuiltinYaml && <button type="button" aria-haspopup="dialog"
+                onClick={(event) => setSettingsTrigger(event.currentTarget)}>Workflow の設定</button>}
+              {editingYaml && flowOutline !== undefined && flowOutline.steps.length > 0 && <select
+                aria-label="YAML でステップへ移動" value="" disabled={outline === undefined || saving}
+                onChange={(event) => {
+                  const index = Number(event.currentTarget.value);
+                  selectDiagramStep(index);
+                  jumpToStep(outline?.steps[index]?.sourceOffset);
+                }}>
+                <option value="" disabled>ステップへ移動</option>
+                {flowOutline.steps.map((item) => <option key={item.index} value={item.index}>{item.title}</option>)}
+              </select>}
+              {builtin ? <button type="button" onClick={() => { setShowBuiltinYaml(!showBuiltinYaml); setExpanded(false); setSettingsTrigger(undefined); }}>
+                {showBuiltinYaml ? 'フローを表示' : 'YAML を表示'}
+              </button> : <button type="button" disabled={saving} onClick={toggleYamlEditing}>
+                {editingYaml ? '編集を取り消す' : 'YAML を編集'}
+              </button>}
+              {(dirty || editingYaml) && <button type="button" className="primary" disabled={!dirty || saving || conflict || selectedProjectUnavailable}
+                onClick={() => { void save(); }}>{saving ? '保存中…' : '保存'}</button>}
+              {canShowChat && <button type="button" className="workflow-ai-toggle" ref={chatTrigger}
+                aria-expanded={chatVisible} aria-controls="workflow-ai-panel" onClick={chatOpen ? closeChat : openChat}>AIと作る</button>}
+            </div>}
+          </div>
+          {fileError !== '' && <p role="alert">{fileError}</p>}
+          {savedNotice && <p role="status">保存しました。</p>}
+          {target !== undefined && fileError !== '' && (saved === undefined || conflict) && <button type="button" disabled={selectedProjectUnavailable}
+            onClick={(event) => {
+              requestChange({ kind: 'reload' }, `${target.file} を読み直しますか？`, event.currentTarget);
+            }}>読み直す</button>}
+        </header>
+        {target === undefined ? <p className="workflow-editor-placeholder">
+          {builtin ? '同梱の Workflow を選んでください。' : 'Workflow を選ぶか、新規作成してください。'}
+        </p> : <>
           {saved === undefined && fileError === '' && <p role="status">読み込んでいます…</p>}
           {saved !== undefined && <>
             {flowOutline !== undefined && <div className="workflow-editor-stage" hidden={!showFlow}>
               {draftSteps.error !== undefined && <p role="alert">{draftSteps.error}</p>}
               <WorkflowFlow ref={flow} key={flowVersion} outline={flowOutline} visible={showFlow} selectedIndex={activeStep?.index}
                 onSelectStep={selectDiagramStep} onOpenCall={openCall} onConsult={builtin ? undefined : consultFromDetails}
+                expansion={{ expanded, onToggle: toggleExpansion }}
                 settings={settingsTrigger === undefined ? undefined : {
                   file: target.file, trigger: settingsTrigger, onClose: () => setSettingsTrigger(undefined),
                 }} />
@@ -304,14 +348,15 @@ export function WorkflowEditorPage({ headingRef, visible }: {
           </>}
         </>}
       </div>
-      {showChat && <WorkflowEditChat key={JSON.stringify([scopeValue, saved.file, fileVersion])}
-        scope={scope} file={saved.file} content={content} step={step} inputRef={chatInput} onRemoveStep={() => consultStep(undefined)}
+      {canShowChat && <WorkflowEditChat key={JSON.stringify([scopeValue, saved.file, fileVersion])}
+        scope={scope} file={saved.file} content={content} step={step} inputRef={chatInput} closeRef={chatClose}
+        open={chatVisible} onClose={closeChat} onRemoveStep={() => { setStep(undefined); openChat(); }}
         disabled={saving || conflict || selectedProjectUnavailable} onApply={applyChatProposal} />}
     </div>
     {call !== undefined && saved !== undefined && <WorkflowCallDialog scope={scope} file={saved.file} content={content}
       firstCall={call} builtinRevision={builtin ? saved.revision : undefined} onClose={() => setCall(undefined)} />}
     {confirmation !== undefined && <ModalDialog title="未保存の変更があります" restoreFocusTo={confirmation.trigger}
-      fallbackFocus={targetHeading} onCancel={() => setConfirmation(undefined)}>
+      fallbackFocus={pickerTrigger} onCancel={() => setConfirmation(undefined)}>
       <p>{confirmation.prompt}</p>
       {destinationUnavailable && (projectRefresh ? <p role="status">保存先を確認しています…</p>
         : <p role="alert">選んだ保存先は現在利用できません。</p>)}
