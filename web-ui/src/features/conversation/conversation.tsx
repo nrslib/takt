@@ -12,6 +12,7 @@ import { ComposerAttachment } from '../../shared/composer-attachment.js';
 import { PendingOperations } from '../../shared/pending-operations.js';
 import { MarkdownView } from '../../shared/markdown-view.js';
 import { managerTargetLabel } from '../../shared/director-target.js';
+import { SavedGoalSpecifications } from '../goal-controls/saved-goal-specifications.js';
 
 const EDITOR_MIN_HEIGHT = 52;
 const EDITOR_MAX_HEIGHT = 240;
@@ -62,6 +63,9 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
   const editor = useRef<HTMLTextAreaElement>(null);
   const proposal = composer.proposal;
   const goalDetails = useRef<HTMLDetailsElement>(null);
+  const goalSummary = useRef<HTMLElement>(null);
+  const [expandedGoal, setExpandedGoal] = useState<string>();
+  if (expandedGoal !== undefined && expandedGoal !== goal?.id) setExpandedGoal(undefined);
   const feed = useRef<HTMLDivElement>(null);
   const feedPositions = useRef(new Map<string, FeedPosition>());
   const positionKey = goal === null ? target : `board:${target}`;
@@ -77,7 +81,7 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
   const interruptMessage = matchesInterrupt ? interrupt?.error : undefined;
   const interrupting = matchesInterrupt && interruptMessage === undefined;
   const heading = isDirector ? 'Director' : name === undefined ? 'Manager' : managerTargetLabel(name);
-  const task = goal?.activity !== undefined && 'task' in goal.activity ? goal.activity.task : undefined;
+  const task = goal?.activity !== undefined && 'tasks' in goal.activity ? goal.activity.tasks[0] : undefined;
 
   function interruptResponse(): void {
     if (!visible || response === undefined || isSameResponse(requestedInterrupts.current.get(target), response)) return;
@@ -115,8 +119,10 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
               {onAnswerGoal !== undefined && <button className="answer-goal" type="button" aria-controls="inbox"
                 onClick={(event) => onAnswerGoal(event.currentTarget)}>回答する</button>}
             </div>
-            <details id="goal-details" key={goal.id} ref={goalDetails}>
-              <summary><span className="goal-context">
+            <details id="goal-details" key={goal.id} ref={goalDetails} onToggle={(event) => {
+              if (event.currentTarget === event.target) setExpandedGoal(event.currentTarget.open ? goal.id : undefined);
+            }}>
+              <summary ref={goalSummary}><span className="goal-context">
                 <span>{goalTitle || goal.goalId}</span><span className="small">ゴールの詳細</span>
               </span></summary>
               <div id="goal-description" tabIndex={0}>
@@ -128,6 +134,8 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
                 <p className="small">{goal.repository} · {goal.goalId}</p>
                 {goalExecution}
               </div>
+              {expandedGoal === goal.id && <SavedGoalSpecifications key={JSON.stringify([goal.id, goal.acceptanceCriteriaVersion])}
+                goalId={goal.id} acceptanceCriteriaVersion={goal.acceptanceCriteriaVersion} fallbackFocus={goalSummary} refresh={refresh} />}
             </details>
           </div>
         )}
@@ -167,7 +175,7 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
               ref: attachment.openRef, onOpen: (button) => {
                 if (attachment.fromBoard && goalDetails.current !== null) {
                   goalDetails.current.open = true;
-                  goalDetails.current.querySelector('summary')?.focus();
+                  goalSummary.current?.focus();
                 } else attachment.onOpen?.(button);
               },
             }} />}

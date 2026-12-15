@@ -4041,6 +4041,201 @@ steps:
     }
   });
 
+  browserRegressionTest('opens saved specifications from a registered goal', async () => {
+    const executablePath = browserExecutablePath();
+    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-goal-specifications-'));
+    const delayedRead = deferResponse();
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let browser: Browser | undefined;
+    try {
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      browser = await chromium.launch({ executablePath, headless: true });
+      const page = await browser.newPage({ viewport: { width: 1280, height: 760 } });
+      page.setDefaultTimeout(10_000);
+      const manager = { id: `manager-${'a'.repeat(64)}`, name: 'Project', repositories: [{ id: 'project', name: 'project' }] };
+      const title = 'Saved agreement';
+      const goal: Goal = { id: '2'.repeat(64), goalId: randomUUID(), managerId: manager.id, repository: 'project',
+        repositoryId: 'project', title, objective: 'Deliver the record', lane: 'work', executionStatus: 'active' };
+      const alternateTitle = 'Another agreement';
+      const alternate = { ...goal, id: '3'.repeat(64), goalId: randomUUID(), title: alternateTitle };
+      const gherkin = 'Feature: Stored agreement\n  Scenario: Retrieve the record';
+      const alternateGherkin = 'Feature: Another agreement';
+      const requests: string[] = [];
+      let delay = false;
+      let failNextRead = true;
+      await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
+        const state: DashboardState = { inventory: { managers: [manager], goals: [goal, alternate], inquiries: [], running: false, incomplete: false },
+          conversation: { messages: [], next: null, running: false, incomplete: false, proposals: [] } };
+        return route.fulfill({ json: state });
+      });
+      await page.route(/\/api\/director\/goal-specifications\?/u, async (route) => {
+        const id = new URL(route.request().url()).searchParams.get('goal');
+        if (id === alternate.id) {
+          requests.push(id);
+          return route.fulfill({ json: { specifications: { gherkin: alternateGherkin } } });
+        }
+        if (id !== goal.id) return route.fulfill({ status: 404, json: { error: 'Unknown goal' } });
+        requests.push(id);
+        if (failNextRead) {
+          failNextRead = false;
+          return route.fulfill({ status: 409, json: { error: 'Goal ownership changed' } });
+        }
+        if (delay) {
+          await delayedRead.promise;
+          return route.abort('aborted');
+        }
+        return route.fulfill({ json: { specifications: { gherkin } } });
+      });
+
+      await page.goto(origin);
+      await page.getByRole('button', { name: 'Goals', exact: true }).click();
+      const drawer = page.getByRole('region', { name: 'Goals', exact: true });
+      const goalButton = drawer.getByTitle(title, { exact: true });
+      await goalButton.waitFor();
+      expect(requests).toHaveLength(0);
+      await goalButton.click();
+      await drawer.getByText('ゴールの仕様を読み込めませんでした。', { exact: true }).waitFor();
+      expect(await drawer.getByRole('button', { name: 'ゴール情報を再取得', exact: true }).count()).toBe(0);
+      await drawer.getByRole('button', { name: '仕様を再取得', exact: true }).press('Enter');
+      await drawer.getByRole('heading', { name: title, exact: true }).and(page.locator(':focus')).waitFor();
+      const show = drawer.getByRole('button', { name: 'Gherkinを表示', exact: true });
+      await show.click();
+      const dialog = page.getByRole('dialog', { name: 'Gherkin', exact: true });
+      expect(await dialog.locator('pre > code').textContent()).toBe(gherkin);
+      await page.keyboard.press('Escape');
+      await show.and(page.locator(':focus')).waitFor();
+
+      delay = true;
+      await goalButton.click();
+      await goalButton.click();
+      await vi.waitFor(() => expect(requests).toEqual([goal.id, goal.id, goal.id]));
+      const aborted = page.waitForEvent('requestfailed', (request) => new URL(request.url()).searchParams.get('goal') === goal.id);
+      await drawer.getByTitle(alternateTitle, { exact: true }).click();
+      await aborted;
+      delayedRead.release();
+      delay = false;
+      await show.click();
+      expect(await dialog.locator('pre > code').textContent()).toBe(alternateGherkin);
+      await page.keyboard.press('Escape');
+      await show.and(page.locator(':focus')).waitFor();
+      await page.keyboard.press('Escape');
+
+      await page.setViewportSize({ width: 390, height: 410 });
+      await page.getByRole('button', { name: 'Board', exact: true }).click();
+      const board = page.getByRole('region', { name: 'Board', exact: true });
+      await board.getByRole('button').filter({ has: page.locator('.goal-card-title').getByText(title, { exact: true }) }).click();
+      failNextRead = true;
+      const details = page.locator('#goal-details');
+      const summary = details.locator('summary');
+      await summary.click();
+      await details.getByRole('button', { name: '仕様を再取得', exact: true }).press('Enter');
+      await summary.and(page.locator(':focus')).waitFor();
+      await details.getByRole('button', { name: 'Gherkinを表示', exact: true }).click();
+      expect(await dialog.locator('pre > code').textContent()).toBe(gherkin);
+      expect(requests).toEqual([goal.id, goal.id, goal.id, alternate.id, goal.id, goal.id]);
+    } finally {
+      delayedRead.release();
+      await closeBrowserFixture(browser, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  browserRegressionTest.each(['Goals', 'Board'])('refreshes saved goal specifications after its agreement changes in %s', async (surface) => {
+    const executablePath = browserExecutablePath();
+    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-goal-specification-version-'));
+    const superseded = deferResponse();
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let browser: Browser | undefined;
+    try {
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      browser = await chromium.launch({ executablePath, headless: true });
+      const page = await browser.newPage({ viewport: { width: 390, height: 760 } });
+      page.setDefaultTimeout(10_000);
+      await pauseBrowserClock(page);
+      const manager = { id: `manager-${'a'.repeat(64)}`, name: 'Workspace', repositories: [{ id: 'project', name: 'project' }] };
+      const title = 'Current agreement';
+      const goal: Goal = { id: 'a'.repeat(64), goalId: randomUUID(), managerId: manager.id, repository: 'project', repositoryId: 'project',
+        title, objective: 'Deliver the current agreement', lane: 'work', executionStatus: 'active' };
+      const firstGherkin = 'Feature: Original criteria';
+      const updatedGherkin = 'Feature: Updated criteria';
+      let acceptanceCriteriaVersion = 1;
+      let savedVersion = 1;
+      const reads: number[] = [];
+      await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
+        const state: DashboardState = { inventory: { managers: [manager], goals: [{ ...goal, acceptanceCriteriaVersion }],
+          inquiries: [], running: false, incomplete: false },
+        conversation: { messages: [], next: null, running: false, incomplete: false, proposals: [] } };
+        return route.fulfill({ json: state });
+      });
+      await page.route(/\/api\/director\/goal-specifications\?/u, async (route) => {
+        const version = Number(new URL(route.request().url()).searchParams.get('acceptanceCriteriaVersion'));
+        reads.push(version);
+        if (version !== savedVersion) return route.fulfill({ status: 412, json: { error: 'Goal agreement changed' } });
+        if (version === 2) {
+          await superseded.promise;
+          return route.abort('aborted');
+        }
+        return route.fulfill({ json: { specifications: { gherkin: version === 1 ? firstGherkin : updatedGherkin } } });
+      });
+
+      await page.goto(origin);
+      await page.getByRole('button', { name: surface, exact: true }).click();
+      const detail = surface === 'Goals' ? page.getByRole('region', { name: 'Goals', exact: true }) : page.locator('#goal-details');
+      const fallback = surface === 'Goals' ? detail.getByRole('heading', { name: title, exact: true }) : detail.locator('summary');
+      if (surface === 'Goals') {
+        await detail.getByTitle(title, { exact: true }).click();
+      } else {
+        await page.getByRole('region', { name: 'Board', exact: true }).getByRole('button')
+          .filter({ has: page.locator('.goal-card-title').getByText(title, { exact: true }) }).click();
+        await fallback.click();
+      }
+
+      const showGherkin = detail.getByRole('button', { name: 'Gherkinを表示', exact: true });
+      await showGherkin.click();
+      const dialog = page.getByRole('dialog', { name: 'Gherkin', exact: true });
+      expect(await dialog.locator('pre > code').textContent()).toBe(firstGherkin);
+
+      const refresh = () => page.locator('html').dispatchEvent('visibilitychange', { bubbles: true });
+      acceptanceCriteriaVersion = 2;
+      savedVersion = 2;
+      await refresh();
+      await dialog.waitFor({ state: 'hidden' });
+      await fallback.and(page.locator(':focus')).waitFor();
+      await vi.waitFor(() => expect(reads).toEqual([1, 2]));
+
+      const aborted = page.waitForEvent('requestfailed', (request) => new URL(request.url()).searchParams.get('goal') === goal.id);
+      acceptanceCriteriaVersion = 3;
+      savedVersion = 4;
+      await refresh();
+      await aborted;
+      superseded.release();
+      const refreshGoal = detail.getByRole('button', { name: 'ゴール情報を再取得', exact: true });
+      await refreshGoal.waitFor();
+      expect(reads).toEqual([1, 2, 3]);
+      expect(await showGherkin.count()).toBe(0);
+      expect(await dialog.count()).toBe(0);
+
+      acceptanceCriteriaVersion = savedVersion;
+      await refreshGoal.click();
+      await showGherkin.waitFor();
+      await fallback.and(page.locator(':focus')).waitFor();
+      expect(reads).toEqual([1, 2, 3, 4]);
+      expect(await dialog.count()).toBe(0);
+      await showGherkin.click();
+      expect(await dialog.locator('pre > code').textContent()).toBe(updatedGherkin);
+      await page.keyboard.press('Escape');
+      await showGherkin.and(page.locator(':focus')).waitFor();
+    } finally {
+      superseded.release();
+      await closeBrowserFixture(browser, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   browserRegressionTest('opens Director proposal specifications in a dialog and returns focus to their buttons', async () => {
     const executablePath = browserExecutablePath();
     if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
@@ -5162,6 +5357,78 @@ steps:
       inventoryPhase = 'removed';
       await page.clock.runFor(4_000);
       await input.waitFor({ state: 'hidden' });
+    } finally {
+      await closeBrowserFixture(browser, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  browserRegressionTest('opens each active Board run in Agents without switching to the goal conversation', async () => {
+    const executablePath = browserExecutablePath();
+    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-board-runs-'));
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let browser: Browser | undefined;
+    try {
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      browser = await chromium.launch({ executablePath, headless: true });
+      const page = await browser.newPage({ viewport: { width: 1280, height: 760 } });
+      page.setDefaultTimeout(10_000);
+      const manager = { id: `manager-${'a'.repeat(64)}`, name: 'Project', repositories: [{ id: 'project', name: 'project' }] };
+      const local = { id: '1'.repeat(64), name: 'Local build', managerId: manager.id, repository: 'project', status: 'running' as const };
+      const remote = { ...local, id: '2'.repeat(64), name: 'Remote review' };
+      const taskName = 'Queued check';
+      let remoteAvailable = true;
+      const workers: Worker[] = [
+        { name: 'builtin', kind: 'builtin', status: 'ready', tasks: [local] },
+        { name: 'Remote node', kind: 'remote', status: 'connected', tasks: [remote] },
+      ];
+      const goal: Goal = { id: '3'.repeat(64), goalId: randomUUID(), managerId: manager.id, repository: 'project', repositoryId: 'project',
+        title: 'Parallel delivery', objective: 'Run the build and the review', lane: 'work', executionStatus: 'active',
+        activity: { status: 'running', tasks: [
+          { id: local.id, name: local.name, workflow: 'build', run: { taskId: local.id, workerName: workers[0]!.name } },
+          { id: remote.id, name: remote.name, workflow: 'review', run: { taskId: remote.id, workerName: workers[1]!.name } },
+          { id: '4'.repeat(64), name: taskName },
+        ] } };
+      const requestedLogs: Array<{ task: string | null; agent: string | null }> = [];
+      await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
+        const state: DashboardState = { inventory: { managers: [manager], goals: [goal], inquiries: [], running: false, incomplete: false },
+          conversation: { messages: [], next: null, running: false, incomplete: false, proposals: [] } };
+        return route.fulfill({ json: state });
+      });
+      await page.route('**/api/director/workers', (route) => route.fulfill({ json: {
+        workers: remoteAvailable ? workers : workers.map((worker) => worker.kind === 'remote' ? { ...worker, tasks: [] } : worker),
+      } }));
+      await page.route(/\/api\/director\/log\?/u, (route) => {
+        const params = new URL(route.request().url()).searchParams;
+        const task = params.get('task');
+        requestedLogs.push({ task, agent: params.get('agent') });
+        if (task === null) return route.fulfill({ json: { status: 'empty' } });
+        return route.fulfill({ json: { status: 'available', events: [{ type: 'output', message: `Log for ${task}` }] } });
+      });
+
+      await page.goto(origin);
+      const boardNav = page.getByRole('button', { name: 'Board', exact: true });
+      const board = page.getByRole('region', { name: 'Board', exact: true });
+      const agents = page.getByRole('region', { name: 'Agents', exact: true });
+      for (const task of [local, remote]) {
+        await boardNav.click();
+        await board.getByText(taskName, { exact: true }).waitFor();
+        expect(await board.getByRole('button', { name: new RegExp(taskName) }).count()).toBe(0);
+        await board.getByRole('button', { name: `${task.name} をAgentsで開く`, exact: true }).press('Enter');
+        await agents.getByRole('heading', { name: task.name, exact: true }).waitFor();
+        await agents.getByText(`Log for ${task.id}`, { exact: true }).waitFor();
+        expect(requestedLogs.at(-1)).toEqual({ task: task.id, agent: null });
+      }
+      remoteAvailable = false;
+      await boardNav.click();
+      await board.waitFor();
+      requestedLogs.length = 0;
+      await board.getByRole('button', { name: `${remote.name} をAgentsで開く`, exact: true }).click();
+      await agents.getByText('Boardで選んだ実行は終了したか、取得できません。', { exact: true }).waitFor();
+      expect(await agents.getByRole('button', { name: '会話を開く', exact: true }).count()).toBe(0);
+      expect(requestedLogs).toEqual([]);
     } finally {
       await closeBrowserFixture(browser, server);
       rmSync(directory, { recursive: true, force: true });

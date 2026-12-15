@@ -54,9 +54,12 @@ export type DirectorOperationResult = {
 };
 
 type NamedItem = { id: string; name: string };
+export type BoardRun = { taskId: string; workerName: string };
+export type BoardTask = { id: string; name: string; workflow?: string; run?: BoardRun };
 export type BoardActivity =
-  | { status: 'running' | 'finishing' | 'queued'; task: { name: string; workflow?: string }; taskCount: number }
+  | { status: 'running' | 'finishing' | 'queued'; tasks: readonly BoardTask[] }
   | { status: 'waiting' | 'unavailable' };
+export type DisplaySpecifications = { gherkin?: string; quint?: string; alloy?: string };
 export type GoalAttention = 'answer' | 'paused' | 'failed';
 export type Goal = {
   id: string;
@@ -66,6 +69,7 @@ export type Goal = {
   repositoryId: string;
   title?: string;
   objective: string;
+  acceptanceCriteriaVersion?: number;
   lane: 'work' | 'merge' | 'done';
   attentionReasons?: readonly GoalAttention[];
   executionStatus: 'active' | 'paused' | 'aborted';
@@ -103,7 +107,7 @@ export type Proposal = {
   acceptanceCriteria: readonly string[];
   constraints: readonly string[];
   outOfScope: readonly string[];
-  specifications?: { gherkin?: string; quint?: string; alloy?: string };
+  specifications?: DisplaySpecifications;
   quintVerified?: true;
   goalRevisionDetails?: string;
 };
