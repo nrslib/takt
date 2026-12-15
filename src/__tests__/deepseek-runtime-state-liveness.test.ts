@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+vi.mock('node:child_process', () => ({ spawnSync: vi.fn() }));
 import {
   assertDeepSeekRuntimeCreationAllowedLocked,
   withDeepSeekRuntimeStateFileLock,
@@ -75,7 +76,9 @@ describe('DeepSeek runtime liveness on Windows', () => {
     const runtimePid = unusedProcessPid();
     const barrierPath = join(stateDirectory, 'cleanup-blocked');
     await mkdir(stateDirectory, { recursive: true });
-    await writeFile(barrierPath, JSON.stringify({ runtimePids: [runtimePid], unknownRuntime: false }));
+    await writeFile(barrierPath, JSON.stringify({ runtimePids: [runtimePid], runtimeCreationTimes: [1000], unknownRuntime: false }));
+    const { spawnSync } = await import('node:child_process');
+    vi.mocked(spawnSync).mockReturnValue({ status: 0, stdout: JSON.stringify([{ ProcessId: runtimePid, ParentProcessId: 1, CreationDate: new Date(1000).toISOString() }]), stderr: '', error: null, signal: null, output: [] } as any);
     vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
       if (signal === 0 && pid === -runtimePid) {
         throw Object.assign(new Error('no such process group'), { code: 'ESRCH' });
@@ -99,7 +102,10 @@ describe('DeepSeek runtime liveness on Windows', () => {
       parentPid: process.pid,
       supervisorPid: process.pid,
       runtimePid,
+      runtimeCreatedAt: 1000,
     }));
+    const { spawnSync } = await import('node:child_process');
+    vi.mocked(spawnSync).mockReturnValue({ status: 0, stdout: '[]', stderr: '', error: null, signal: null, output: [] } as any);
     vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
       if (signal === 0 && pid === runtimePid) {
         throw Object.assign(new Error('no such process'), { code: 'ESRCH' });
@@ -118,7 +124,9 @@ describe('DeepSeek runtime liveness on Windows', () => {
     const runtimePid = unusedProcessPid();
     const barrierPath = join(stateDirectory, 'cleanup-blocked');
     await mkdir(stateDirectory, { recursive: true });
-    await writeFile(barrierPath, JSON.stringify({ runtimePids: [runtimePid], unknownRuntime: false }));
+    await writeFile(barrierPath, JSON.stringify({ runtimePids: [runtimePid], runtimeCreationTimes: [1000], unknownRuntime: false }));
+    const { spawnSync } = await import('node:child_process');
+    vi.mocked(spawnSync).mockReturnValue({ status: 0, stdout: '[]', stderr: '', error: null, signal: null, output: [] } as any);
     vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
       if (signal === 0 && pid === runtimePid) {
         throw Object.assign(new Error('no such process'), { code: 'ESRCH' });

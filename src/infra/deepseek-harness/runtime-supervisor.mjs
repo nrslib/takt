@@ -12,6 +12,9 @@ import { URL } from 'node:url';
 import {
   cleanupDeepSeekRuntimeResources,
   assertDeepSeekRuntimeCreationAllowedLocked,
+  collectWindowsDescendantPids,
+  isWindowsProcessTreeAlive,
+  listWindowsProcesses,
   markDeepSeekCleanupBarrierLocked,
   validateDeepSeekRuntimeCleanup,
   withDeepSeekRuntimeStateFileLock,
@@ -66,6 +69,7 @@ const runtimePackage = require('@deepseek-ai/dsh/package.json');
 const runtimeBin = require.resolve(`@deepseek-ai/dsh/${runtimePackage.bin.dsh}`);
 const ownerPath = join(ownerDirectory, `${process.pid}.json`);
 let runtime;
+let runtimeCreatedAt;
 let terminationPromise;
 let npmPluginLoadFailureObserved = false;
 let runtimeDiagnosticLine = '';
@@ -140,11 +144,15 @@ async function drainRuntimeStderr() {
 /** Atomically publish the supervised runtime PID and optional failed-cleanup marker. */
 async function writeOwner(cleanupFailure = false) {
   if (runtime?.pid === undefined) return;
+  if (process.platform === 'win32' && runtimeCreatedAt === undefined) {
+    runtimeCreatedAt = listWindowsProcesses()?.find((item) => item.pid === runtime.pid)?.createdAt;
+  }
   const tempPath = `${ownerPath}.${process.pid}.tmp`;
   const record = {
     parentPid,
     supervisorPid: process.pid,
     runtimePid: runtime.pid,
+    ...(process.platform === 'win32' ? { runtimeCreatedAt } : {}),
     ...(cleanupConfirmationPath === undefined ? {} : {
       cleanupPaths,
       cleanupConfirmationPath,
@@ -164,7 +172,11 @@ async function writeOwner(cleanupFailure = false) {
 
 /** Probe the whole runtime group, preserving uncertainty as distinct from exit. */
 function processGroupState(pid) {
-  if (process.platform === 'win32') return processState(pid);
+  if (process.platform === 'win32') {
+    const alive = isWindowsProcessTreeAlive(listWindowsProcesses(), pid, runtimeCreatedAt);
+    if (alive === undefined) return processState(pid);
+    return alive;
+  }
   try {
     process.kill(-pid, 0);
     return true;
@@ -213,12 +225,16 @@ function signalProcessGroup(pid, signal) {
 function terminateWindowsProcessTree(pid) {
   const systemRoot = process.env.SystemRoot ?? process.env.windir;
   const taskkill = systemRoot === undefined ? 'taskkill' : join(systemRoot, 'System32', 'taskkill.exe');
-  const result = spawnSync(taskkill, ['/PID', String(pid), '/T', '/F'], {
+  const leaderAlive = processState(pid);
+  const targets = leaderAlive === true ? [pid] : (collectWindowsDescendantPids(listWindowsProcesses(), pid, runtimeCreatedAt) ?? []);
+  if (targets.length === 0 && leaderAlive !== true) return true;
+  const args = targets.flatMap((targetPid) => ['/PID', String(targetPid), '/T', '/F']);
+  const result = spawnSync(taskkill, args.length > 0 ? args : ['/PID', String(pid), '/T', '/F'], {
     stdio: 'ignore',
     windowsHide: true,
     timeout: 10_000,
   });
-  if (result.error?.code === 'ENOENT') return processState(pid) === false;
+  if (result.error?.code === 'ENOENT') return processState(pid) === false && (collectWindowsDescendantPids(listWindowsProcesses(), pid, runtimeCreatedAt) ?? []).length === 0;
   return result.status === 0 || processState(pid) === false;
 }
 
