@@ -9,6 +9,7 @@ import { useConversationHistory } from '../features/conversation/use-conversatio
 import { GoalDeletion, useGoalDeletion } from '../features/goal-controls/goal-deletion.js';
 import { GoalDetail, GoalExecution, useGoalExecution } from '../features/goal-controls/goal-execution.js';
 import { WorkflowEditorPage } from '../features/workflow-editor/workflow-editor-page.js';
+import { SideDrawer } from '../shared/side-drawer.js';
 import { DashboardSettings } from '../features/settings/dashboard-settings.js';
 import { DashboardInbox, type InboxDestination } from '../features/inquiries/dashboard-inbox.js';
 import { PreparedNoticeBanner, PreparedNoticeDetail, usePreparedNoticeBanner } from '../features/inquiries/prepared-notices.js';
@@ -470,7 +471,7 @@ export function DirectorDashboard() {
           onConsultNotice={consultNotice} canConsultInquiry={(inquiry) => assignedInquiryGoal(inquiry) !== undefined}
           onConsultInquiry={consultInquiry} />
       </main>
-      {!configuring && <div className="goals-drawer" data-open={rightVisible ? '' : undefined}>
+      {!configuring && <SideDrawer className="goals-drawer" open={rightVisible} rail={
         <div className="goals-rail">
           <GoalsTab buttonRef={goalsToggle} expanded={showGoals} onToggle={(button) => {
             if (showGoals) closeDetail();
@@ -482,6 +483,7 @@ export function DirectorDashboard() {
             }
           }} />
         </div>
+      }>
         {rightVisible && <DetailPanel headingRef={detailHeading} title={showGoals ? 'Goals' : '仕上げ通知'} showCloseButton={!showGoals} onClose={closeDetail}
           resize={<SidebarResizeHandle side="right" dimensions={layout.right} controls="selected-detail" />}>
           {showGoals ? <DashboardGoals goals={listedGoals} proposals={target === DIRECTOR && page !== null ? page.proposals : boardProposals} selection={goalsSelection} onSelect={selectRightItem}
@@ -508,7 +510,7 @@ export function DirectorDashboard() {
             <h3>{context.notice.heading}</h3><PreparedNoticeDetail notice={context.notice} />
           </div>}
         </DetailPanel>}
-      </div>}
+      </SideDrawer>}
     </div>
   );
 }

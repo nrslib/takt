@@ -4,6 +4,7 @@ import {
   listEditableWorkflows, openEditableWorkflow, saveEditableWorkflow, type EditableWorkflow, type SettingsProject,
 } from '../../../public/api.js';
 import { ModalDialog } from '../../shared/modal-dialog.js';
+import { SideDrawer } from '../../shared/side-drawer.js';
 import { useWorkflowDraftSteps } from './use-workflow-draft-steps.js';
 import { describeWorkflow, workflowStepKey, type WorkflowOutline } from './workflow-outline.js';
 import { WorkflowCallDialog } from './components/workflow-call-dialog.js';
@@ -63,7 +64,7 @@ export function WorkflowEditorPage({ headingRef, visible }: {
   const chatTrigger = useRef<HTMLButtonElement>(null);
   const chatInput = useRef<HTMLTextAreaElement>(null);
   const chatClose = useRef<HTMLButtonElement>(null);
-  const focusNewChat = useRef(false);
+  const requestedChatFocus = useRef<'input' | 'trigger'>(undefined);
   const [listVersion, reloadList] = useReducer((version: number) => version + 1, 0);
   const [fileVersion, reloadFile] = useReducer((version: number) => version + 1, 0);
   const { sessionReady, projects, refreshing: projectRefresh, error: projectError, validated: latestProjects } =
@@ -88,14 +89,19 @@ export function WorkflowEditorPage({ headingRef, visible }: {
 
   const focusChat = useCallback(() => {
     const composer = chatInput.current;
-    if (composer === null || composer.disabled) chatClose.current?.focus();
-    else composer.focus();
+    const destination = composer === null || composer.disabled ? chatClose.current : composer;
+    destination?.focus({ preventScroll: true });
+    destination?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }, []);
 
   useLayoutEffect(() => {
-    if (!chatVisible || !focusNewChat.current) return;
-    focusNewChat.current = false;
-    focusChat();
+    if (chatVisible && requestedChatFocus.current === 'input') {
+      requestedChatFocus.current = undefined;
+      focusChat();
+    } else if (!chatVisible && requestedChatFocus.current === 'trigger') {
+      requestedChatFocus.current = undefined;
+      chatTrigger.current?.focus();
+    }
   }, [chatVisible, focusChat]);
 
   useEffect(() => {
@@ -152,7 +158,7 @@ export function WorkflowEditorPage({ headingRef, visible }: {
     setSettingsTrigger(undefined);
     setExpanded(false);
     setChatOpen(false);
-    focusNewChat.current = false;
+    requestedChatFocus.current = undefined;
     if (change.kind === 'reload') {
       if (conflict && target?.draft === true) {
         setTarget({ file: target.file, draft: false });
@@ -212,15 +218,15 @@ export function WorkflowEditorPage({ headingRef, visible }: {
   function openChat() {
     if (chatVisible) focusChat();
     else {
-      focusNewChat.current = true;
+      requestedChatFocus.current = 'input';
       setExpanded(false);
       setChatOpen(true);
     }
   }
 
   function closeChat() {
+    requestedChatFocus.current = 'trigger';
     setChatOpen(false);
-    chatTrigger.current?.focus();
   }
 
   function consultFromDetails(name: string) {
@@ -265,12 +271,13 @@ export function WorkflowEditorPage({ headingRef, visible }: {
     }
   }
 
-  const chatToggle = canShowChat ? <WorkflowEditChatToggle ref={chatTrigger} canvas={showDiagram}
-    open={chatVisible} onToggle={chatVisible ? closeChat : openChat} /> : undefined;
+  const chatToggle = canShowChat && !chatVisible
+    ? <WorkflowEditChatToggle ref={chatTrigger} canvas={showDiagram} onOpen={openChat} />
+    : undefined;
 
   return <section className="workflow-editor-page" hidden={!visible} aria-labelledby="workflow-editor-heading">
     <h1 className="sr-only" id="workflow-editor-heading" ref={visible ? headingRef : null} tabIndex={-1}>Workflow</h1>
-    <div className="workflow-editor-layout" data-chat-open={chatVisible || undefined} data-expanded={expanded || undefined}>
+    <div className="workflow-editor-layout" data-expanded={expanded || undefined}>
       <div className="workflow-editor-body" onKeyDown={(event) => {
         if (event.key !== 'Escape' || event.nativeEvent.isComposing) return;
         if (!expanded && pickerOpen) closePicker();
@@ -351,10 +358,12 @@ export function WorkflowEditorPage({ headingRef, visible }: {
           </>}
         </>}
       </div>
-      {canShowChat && <WorkflowEditChat key={JSON.stringify([scopeValue, saved.file, fileVersion])}
-        scope={scope} file={saved.file} content={content} step={step} inputRef={chatInput} closeRef={chatClose}
-        open={chatVisible} onClose={closeChat} onRemoveStep={() => { setStep(undefined); openChat(); }}
-        disabled={saving || conflict || selectedProjectUnavailable} onApply={applyChatProposal} />}
+      {canShowChat && <SideDrawer className="workflow-chat-drawer" open={chatVisible}>
+        <WorkflowEditChat key={JSON.stringify([scopeValue, saved.file, fileVersion])}
+          scope={scope} file={saved.file} content={content} step={step} inputRef={chatInput} closeRef={chatClose}
+          open={chatVisible} onClose={closeChat} onRemoveStep={() => { setStep(undefined); openChat(); }}
+          disabled={saving || conflict || selectedProjectUnavailable} onApply={applyChatProposal} />
+      </SideDrawer>}
     </div>
     {call !== undefined && saved !== undefined && <WorkflowCallDialog scope={scope} file={saved.file} content={content}
       firstCall={call} builtinRevision={builtin ? saved.revision : undefined} onClose={() => setCall(undefined)} />}

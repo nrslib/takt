@@ -7,15 +7,14 @@ interface Proposal { before: string; after: string }
 
 const CHAT_LABEL = 'AIと作る';
 
-export function WorkflowEditChatToggle({ ref, canvas, open, onToggle }: {
+export function WorkflowEditChatToggle({ ref, canvas, onOpen }: {
   ref: Ref<HTMLButtonElement>;
   canvas: boolean;
-  open: boolean;
-  onToggle: () => void;
+  onOpen: () => void;
 }) {
   return <button type="button" ref={ref} className={canvas ? 'workflow-card-chat-toggle' : 'workflow-ai-toggle'}
-    aria-label={CHAT_LABEL} aria-expanded={open} aria-controls="workflow-ai-panel"
-    title={canvas ? CHAT_LABEL : undefined} onClick={onToggle}>
+    aria-label={CHAT_LABEL} aria-expanded={false} aria-controls="workflow-ai-panel"
+    title={canvas ? CHAT_LABEL : undefined} onClick={onOpen}>
     {canvas ? <svg aria-hidden="true" width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor"
       strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
       <path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5H4l1.6-4.5a8.5 8.5 0 1 1 15.4-4Z" />
@@ -80,7 +79,7 @@ export function WorkflowEditChat({ scope, file, content, step, disabled, inputRe
   }
 
   const outdated = proposal !== undefined && proposal.before !== content;
-  return <aside id="workflow-ai-panel" className="workflow-edit-chat" aria-labelledby="workflow-ai-heading" hidden={!open}
+  return <aside id="workflow-ai-panel" className="workflow-edit-chat" aria-labelledby="workflow-ai-heading"
     onKeyDown={(event) => {
       if (event.key !== 'Escape' || event.nativeEvent.isComposing) return;
       event.preventDefault();
