@@ -36,7 +36,7 @@ import { decodeDirectorImages } from './director-images.js';
 import type { PastedImage } from '../interactive/inlineImagePaste.js';
 import { destination, directorCommand, directorImageCommand, directorImageRequest, DIRECTOR_ID, opaqueId, revision, type AcceptanceResult, type CommandReceipt, type DashboardState, type DirectorOperationResult, type WorkerListing } from './director-api.js';
 import { observeBoardGoals } from './director-board-activity.js';
-import { attachmentTitle, conversationLog, conversationPage, dashboardId, directorInventory, displayBoardProposals, displayInventory, goalMessage, preparedNoticeDisplay, preparedNotices, registrationIssueMessage, interruptibleResponse } from './director-view-data.js';
+import { attachmentTitle, conversationLog, conversationPage, dashboardId, directorInventory, displayBoardProposals, displayInventory, displaySpecifications, goalMessage, preparedNoticeDisplay, preparedNotices, registrationIssueMessage, interruptibleResponse } from './director-view-data.js';
 import { displayWorkers, workerLog } from './director-workers.js';
 
 const director = { kind: 'daemon' } as const;
@@ -44,6 +44,8 @@ const cursor = z.object({ sequence: revision, reply: z.boolean() });
 const query = z.object({ target: destination.optional(), before: cursor.optional(), board: z.literal('1').optional() });
 const acceptanceQuery = z.object({ id: z.uuid(), target: destination.optional() });
 const operationQuery = z.object({ target: destination, id: z.uuid(), eventId: z.uuid() });
+const goalSpecificationsQuery = z.object({ goal: opaqueId,
+  acceptanceCriteriaVersion: z.string().regex(/^[1-9]\d*$/u).transform(Number).pipe(revision).optional() });
 
 export class DirectorDashboardError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
@@ -370,6 +372,23 @@ export class DirectorDashboard {
       // A missing or unreadable record does not establish that the answer was unsaved.
     }
     return 'unconfirmed';
+  }
+
+  async goalSpecifications(params: URLSearchParams) {
+    const { goal: key, acceptanceCriteriaVersion } = parse(goalSpecificationsQuery, {
+      goal: params.get('goal'), acceptanceCriteriaVersion: params.get('acceptanceCriteriaVersion') ?? undefined,
+    });
+    const snapshot = await this.conversations.read(director);
+    if (snapshot.readStatus !== 'complete') throw new DirectorDashboardError(503, 'ゴールの一覧を読み込めませんでした。');
+    const inventory = directorInventory(snapshot);
+    const item = inventory.goals.find((candidate) => dashboardId(snapshotItemKey(candidate)) === key);
+    if (item === undefined) throw new DirectorDashboardError(404, 'ゴールを確認できません。');
+    const assignment = this.assignment(inventory, item.managerId);
+    const record = await this.verifyGoal(assignment, item.goal.repositoryDirectory, item.goal.id);
+    if (acceptanceCriteriaVersion !== undefined && acceptanceCriteriaVersion !== record.acceptanceCriteriaVersion) {
+      throw new DirectorDashboardError(412, 'ゴールの合意が更新されました。');
+    }
+    return { specifications: displaySpecifications(record.specifications) };
   }
 
   async workers(): Promise<WorkerListing> {

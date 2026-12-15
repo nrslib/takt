@@ -72,6 +72,7 @@ const displayManagerSchema = z.discriminatedUnion('kind', [
 ]);
 const displayGoalSchema = GoalRecordObjectSchema.pick({ id: true, title: true, objective: true, status: true, executionStatus: true })
   .extend({ repositoryDirectory: repository, awaitingHumanMerge: z.boolean() }).strict();
+const directorDisplayGoalSchema = displayGoalSchema.extend({ acceptanceCriteriaVersion: GoalRecordObjectSchema.shape.acceptanceCriteriaVersion.optional() });
 const preparedPrSchema = z.object({ number: z.number().int().safe().positive(), url: z.url(),
   head: z.string().regex(/^[a-f0-9]{40}$/iu) }).strict().refine((pr) => {
   try { return parseGitHubPullRequestTarget(pr.url).number === pr.number; }
@@ -100,7 +101,7 @@ const snapshotItemFor = (state: z.ZodType<ConversationState>) => z.discriminated
   z.object({ kind: z.literal('assignment'), assignment: displayAssignmentSchema }).strict(),
   z.object({ kind: z.literal('goal'), goal: displayGoalSchema }).strict(),
   z.object({ kind: z.literal('director_manager'), manager: displayManagerSchema }).strict(),
-  z.object({ kind: z.literal('director_goal'), goal: displayGoalSchema, managerId: z.string().regex(/^manager-[a-f0-9]{64}$/u),
+  z.object({ kind: z.literal('director_goal'), goal: directorDisplayGoalSchema, managerId: z.string().regex(/^manager-[a-f0-9]{64}$/u),
     needsAttention: z.boolean().optional(), preparedPr: preparedPrSchema.optional() }).strict().refine(({ goal, preparedPr }) =>
     preparedPr === undefined || goal.status === 'awaiting_merge' && goal.executionStatus === 'active'),
   z.object({ kind: z.literal('inquiry'), inquiry: inquirySchema }).strict(),

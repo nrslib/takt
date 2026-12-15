@@ -526,6 +526,7 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
 .goal-context > :first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .goal-context > .small { flex: none; }
 #goal-description { max-height: clamp(2rem, calc(100dvh - 430px), 30dvh); overflow: auto; overscroll-behavior: contain; padding-block: 6px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+#goal-details > .scope { margin-block-start: 6px; }
 .board, #agents { min-width: 0; }
 .board { container-type: inline-size; }
 .board .heading { border-bottom: 0; padding-bottom: 0; }
@@ -576,7 +577,15 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
   border: 1px solid currentColor; border-radius: 50%; color: var(--notice-text);
   font-size: 0.85em; font-weight: 700; line-height: 1;
 }
-.goal-activity { display: grid; gap: 2px; }
+.board-card-tasks { display: grid; gap: 5px; list-style: none; margin: 0 12px 10px; padding: 0; }
+.board-task-link {
+  display: flex; align-items: start; gap: 6px; justify-content: space-between;
+  min-height: 28px; width: 100%; padding: 3px 6px; text-align: left; overflow-wrap: anywhere;
+  color: var(--accent); background: transparent; border-color: transparent;
+}
+.board-task-link:hover { background: var(--hover); border-color: var(--rule); }
+.board-card-tasks .goal-workflow { margin-inline: 6px; }
+
 .goal-card .goal-activity-status { color: var(--lane-ink); font-weight: 650; }
 .goal-task-name, .goal-workflow { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 #surface[data-view="board"] .conversation {

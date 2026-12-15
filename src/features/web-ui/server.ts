@@ -914,6 +914,8 @@ export async function createWebUiServer(options: {
         try {
           if (method === 'GET' && url.pathname === '/api/director/state') {
             sendJson(response, 200, await director.read(url.searchParams));
+          } else if (method === 'GET' && url.pathname === '/api/director/goal-specifications') {
+            sendJson(response, 200, await director.goalSpecifications(url.searchParams));
           } else if (method === 'GET' && url.pathname === '/api/director/workers') {
             sendJson(response, 200, await director.workers());
           } else if (method === 'GET' && url.pathname === '/api/director/log') {
