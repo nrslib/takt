@@ -194,7 +194,7 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
 .goals-card-detail .proposal { border-inline-start: 0; background: transparent; }
 .sidebar-goals h3 { font-size: 12px; color: var(--quiet); }
 .goals-row { min-width: 0; min-height: 32px; padding-inline: 8px; }
-.goals-row-label { display: grid; min-width: 0; gap: 2px; }
+.goals-row-label { display: grid; min-width: 0; gap: 2px; overflow-wrap: anywhere; }
 .goal-record-id { overflow-wrap: anywhere; }
 .sidebar-item-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sidebar-goal-dot { flex: 0 0 7px; height: 7px; border-radius: 50%; background: var(--positive); }
@@ -683,6 +683,11 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
 :is(.goal-delete-dialog, .goal-proposal-dialog, .modal-dialog, .settings-dialog)::backdrop { background: #17191b66; }
 .modal-dialog { --dialog-width: 520px; overflow-wrap: anywhere; }
 .modal-dialog-actions { justify-content: flex-end; }
+.proposal-specification-dialog { --dialog-width: 780px; grid-template-rows: auto minmax(0, 1fr) auto; }
+.proposal-specification-dialog pre {
+  min-width: 0; min-height: 0; max-block-size: 62dvh; margin: 0; padding: 8px 10px; overflow: auto;
+  border: 1px solid var(--rule); border-radius: 6px; white-space: pre-wrap;
+}
 .workflow-card-diagram {
   --workflow-controls-inset: 16px;
   --workflow-controls-clearance: calc(var(--workflow-controls-inset) + 44px);

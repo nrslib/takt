@@ -79,6 +79,16 @@ function displayTitle(title: string | undefined): string | undefined {
 
 type SavedProposal = NonNullable<ConversationClientSnapshot['state']>['proposals'][number];
 
+function proposalSpecifications(saved: SavedProposal['summary']['specifications']): Proposal['specifications'] {
+  if (saved === undefined) return undefined;
+  const specifications: NonNullable<Proposal['specifications']> = {};
+  for (const notation of ['gherkin', 'quint', 'alloy'] as const) {
+    const text = saved[notation];
+    if (text !== undefined) specifications[notation] = sanitizeSensitiveText(stripAnsi(text));
+  }
+  return Object.keys(specifications).length > 0 ? specifications : undefined;
+}
+
 export function proposalHeader({ proposalId, repositoryDirectory, summary }: SavedProposal): Pick<Proposal, 'proposalId' | 'title' | 'repository'> {
   return {
     proposalId, repository: sanitizeSensitiveText(stripAnsi(basename(repositoryDirectory))),
@@ -327,6 +337,7 @@ export function interruptibleResponse(snapshot: ConversationClientSnapshot) {
 export function conversationPage(snapshot: ConversationClientSnapshot, before: HistoryCursor | undefined,
   goals: readonly DirectorGoal[], notices: readonly PreparedNotice[] | undefined,
   directorReports?: ReadonlyMap<string, DirectorReport>): ConversationPage {
+  const director = snapshot.state?.assignment.kind === 'daemon';
   const clearRequests = new Map<string, number>();
   for (const item of snapshot.items) {
     if (item.kind === 'user_message' && item.message.trim() === CLEAR_COMMAND) clearRequests.set(item.operationId, item.acceptedSequence);
@@ -372,12 +383,16 @@ export function conversationPage(snapshot: ConversationClientSnapshot, before: H
     ...(snapshot.state?.legacyProposalProtocol ? { proposalDecisionsUnavailable: true } : {}),
     verifyingProposal: snapshot.readStatus === 'complete' ? snapshot.state?.running?.verification : undefined,
     incomplete: snapshot.readStatus === 'incomplete',
-    proposals: snapshot.state?.proposals.map((proposal) => ({
-      ...proposalHeader(proposal), revision: proposal.revision,
-      objective: proposal.summary.objective, acceptanceCriteria: proposal.summary.acceptanceCriteria,
-      constraints: proposal.summary.constraints, outOfScope: proposal.summary.outOfScope,
-      ...(proposal.goalRevision === undefined ? {} : { goalRevisionDetails: sanitizeSensitiveText(formatGoalRevision(proposal, 'ja')) }),
-      ...(proposal.summary.specifications?.quintTrace === undefined ? {} : { quintVerified: true }),
-    })) ?? [],
+    proposals: snapshot.state?.proposals.map((proposal) => {
+      const specifications = director && proposal.goalRevision === undefined ? proposalSpecifications(proposal.summary.specifications) : undefined;
+      return {
+        ...proposalHeader(proposal), revision: proposal.revision,
+        objective: proposal.summary.objective, acceptanceCriteria: proposal.summary.acceptanceCriteria,
+        constraints: proposal.summary.constraints, outOfScope: proposal.summary.outOfScope,
+        ...(specifications === undefined ? {} : { specifications }),
+        ...(proposal.goalRevision === undefined ? {} : { goalRevisionDetails: sanitizeSensitiveText(formatGoalRevision(proposal, 'ja')) }),
+        ...(proposal.summary.specifications?.quintTrace === undefined ? {} : { quintVerified: true }),
+      };
+    }) ?? [],
   };
 }

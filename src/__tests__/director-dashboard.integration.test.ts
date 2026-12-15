@@ -2762,6 +2762,35 @@ it('preserves a reserved attachment header pasted as an ordinary TUI or Slack me
   } finally { fixture.input.detach(opened.attachmentId); }
 });
 
+it('serves saved specifications for new Director proposals with sensitive text redacted', async () => {
+  const client = await openTui(director);
+  const objective = 'Show the delivery agreement';
+  const credential = 'fixture-credential-value';
+  const gherkin = `Feature: Delivery\n  Scenario: Approved delivery\n    Given password="${credential}"`;
+  const quint = 'module Delivery { val accepted = true }';
+  const alloy = 'sig Delivery {}';
+  const specifications = { gherkin, quint, alloy };
+  const managerId = conversationId(manager(repository));
+  const summary = { objective, repositoryDirectory: repository, managerId,
+    acceptanceCriteria: ['The delivery result is observable'], constraints: [], outOfScope: [], specifications };
+  proposalResponses.set(objective, { summary, proposalAction: { kind: 'create' } });
+  expect(await client.submit({ kind: 'message', text: objective, requestProposal: true })).toMatchObject({ kind: 'accepted' });
+  await fixture.settled();
+
+  const saved = (await fixture.store.read(conversationId(director)))!.record.proposals;
+  expect(saved[0]?.summary.specifications).toEqual(specifications);
+  const state = await json('state?target=director');
+  expect(state.conversation.proposals).toEqual([expect.objectContaining({
+    proposalId: saved[0]?.proposalId,
+    specifications: { gherkin: gherkin.replace(credential, '[REDACTED]'), quint, alloy },
+  })]);
+  expect(JSON.stringify(state)).not.toContain(credential);
+  expect(state.boardProposals).toEqual([{
+    proposalId: saved[0]?.proposalId, revision: saved[0]?.revision, title: objective, repository: 'project', managerId,
+    repositoryId: createHash('sha256').update(repository).digest('hex'),
+  }]);
+});
+
 it('shows the saved agreement and proposed changes before applying a Director revision through Web', async () => {
   const store = new GoalStore(repository);
   const previousQuint = 'module PreviousAgreement { val endOfPreviousModel = true }';
@@ -2781,6 +2810,7 @@ it('shows the saved agreement and proposed changes before applying a Director re
   const { conversation } = await json('state?target=director');
   const [proposal] = conversation.proposals;
   if (proposal?.goalRevisionDetails === undefined) throw new Error('Expected a saved revision with details');
+  expect(proposal.specifications).toBeUndefined();
   expect(conversation.proposalIssueChoice).toBe(true);
   const [proposed, previous] = proposal.goalRevisionDetails.split('変更前の合意');
   for (const value of [goal.id, 'v1 → v2', reason, summary.objective, summary.acceptanceCriteria[0], proposedGherkin]) {
@@ -2883,7 +2913,8 @@ it('verifies only the selected Director proposal revision and exposes its durabl
 
     expect(await json(operationPath(receipt))).toMatchObject({ status: 'completed', message: expect.stringContaining('Quint checks passed') });
     const updated = (await json('state?target=director')).conversation;
-    expect(updated.proposals).toEqual([other, { ...selected, revision: command.revision + 1, quintVerified: true }]);
+    expect(updated.proposals).toEqual([other, { ...selected, revision: command.revision + 1, quintVerified: true,
+      specifications: { quint: 'module example {}' } }]);
     expect(updated.verifyingProposal).toBeUndefined();
     const saved = (await fixture.store.read(conversationId(director)))!.record;
     expect(saved.approvals).toEqual([]);

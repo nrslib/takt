@@ -103,6 +103,7 @@ export type Proposal = {
   acceptanceCriteria: readonly string[];
   constraints: readonly string[];
   outOfScope: readonly string[];
+  specifications?: { gherkin?: string; quint?: string; alloy?: string };
   quintVerified?: true;
   goalRevisionDetails?: string;
 };
