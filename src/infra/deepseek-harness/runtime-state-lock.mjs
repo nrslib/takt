@@ -73,6 +73,8 @@ export function listWindowsProcesses() {
   const entries = Array.isArray(parsed) ? parsed : [parsed];
   const normalized = [];
   for (const entry of entries) {
+    const pid = Number(entry?.ProcessId);
+    if (!Number.isInteger(pid) || pid <= 0) continue;
     const item = toWindowsProcess(entry);
     if (item === null) return undefined;
     normalized.push(item);

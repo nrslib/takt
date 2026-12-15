@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('node:child_process', () => ({ spawnSync: vi.fn() }));
 import {
   assertDeepSeekRuntimeCreationAllowedLocked,
+  listWindowsProcesses,
   withDeepSeekRuntimeStateFileLock,
 } from '../infra/deepseek-harness/runtime-state-lock.mjs';
 
@@ -162,5 +163,134 @@ describe('DeepSeek runtime liveness on Windows', () => {
       assertDeepSeekRuntimeCreationAllowedLocked(stateDirectory, ownerDirectory, process.pid, lock));
 
     expect(existsSync(barrierPath)).toBe(false);
+  });
+
+  it('keeps a cleanup barrier and owner when a live descendant remains on Windows', async () => {
+    overridePlatform('win32');
+    const runtimePid = unusedProcessPid();
+    const childPid = runtimePid + 1;
+    const createdAt = 1000;
+    const ownerPath = join(ownerDirectory, 'live-descendant-runtime.json');
+    await writeFile(ownerPath, JSON.stringify({
+      parentPid: process.pid,
+      supervisorPid: process.pid,
+      runtimePid,
+      runtimeCreatedAt: createdAt,
+    }));
+    const barrierPath = join(stateDirectory, 'cleanup-blocked');
+    await mkdir(stateDirectory, { recursive: true });
+    await writeFile(barrierPath, JSON.stringify({ runtimePids: [runtimePid], runtimeCreationTimes: [createdAt], unknownRuntime: false }));
+    const { spawnSync } = await import('node:child_process');
+    vi.mocked(spawnSync).mockReturnValue({
+      status: 0,
+      stdout: JSON.stringify([{ ProcessId: childPid, ParentProcessId: runtimePid, CreationDate: new Date(createdAt).toISOString() }]),
+      stderr: '',
+      error: null,
+      signal: null,
+      output: [],
+    } as any);
+    vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+      if (signal === 0 && pid === runtimePid) {
+        throw Object.assign(new Error('no such process'), { code: 'ESRCH' });
+      }
+      return realKill(pid, signal);
+    });
+
+    await expect(withDeepSeekRuntimeStateFileLock(stateDirectory, (lock) =>
+      assertDeepSeekRuntimeCreationAllowedLocked(stateDirectory, ownerDirectory, process.pid, lock)))
+      .rejects.toThrow('cleanup is unconfirmed');
+
+    expect(existsSync(barrierPath)).toBe(true);
+    expect(existsSync(ownerPath)).toBe(true);
+  });
+
+  it('treats an older child as PID reuse and clears the barrier on Windows', async () => {
+    overridePlatform('win32');
+    const runtimePid = unusedProcessPid();
+    const childPid = runtimePid + 1;
+    const createdAt = 1000;
+    const ownerPath = join(ownerDirectory, 'stale-descendant-runtime.json');
+    await writeFile(ownerPath, JSON.stringify({
+      parentPid: process.pid,
+      supervisorPid: process.pid,
+      runtimePid,
+      runtimeCreatedAt: createdAt,
+    }));
+    const barrierPath = join(stateDirectory, 'cleanup-blocked');
+    await mkdir(stateDirectory, { recursive: true });
+    await writeFile(barrierPath, JSON.stringify({ runtimePids: [runtimePid], runtimeCreationTimes: [createdAt], unknownRuntime: false }));
+    const { spawnSync } = await import('node:child_process');
+    vi.mocked(spawnSync).mockReturnValue({
+      status: 0,
+      stdout: JSON.stringify([{ ProcessId: childPid, ParentProcessId: runtimePid, CreationDate: new Date(createdAt - 100).toISOString() }]),
+      stderr: '',
+      error: null,
+      signal: null,
+      output: [],
+    } as any);
+    vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+      if (signal === 0 && pid === runtimePid) {
+        throw Object.assign(new Error('no such process'), { code: 'ESRCH' });
+      }
+      return realKill(pid, signal);
+    });
+
+    await withDeepSeekRuntimeStateFileLock(stateDirectory, (lock) =>
+      assertDeepSeekRuntimeCreationAllowedLocked(stateDirectory, ownerDirectory, process.pid, lock));
+
+    expect(existsSync(barrierPath)).toBe(false);
+    expect(existsSync(ownerPath)).toBe(false);
+  });
+
+  it('ignores an entry whose ProcessId is not a positive integer', async () => {
+    overridePlatform('win32');
+    const { spawnSync } = await import('node:child_process');
+    vi.mocked(spawnSync).mockReturnValue({
+      status: 0,
+      stdout: JSON.stringify([
+        { ProcessId: 0, ParentProcessId: 0, CreationDate: new Date().toISOString() },
+        { ProcessId: 123, ParentProcessId: 1, CreationDate: new Date(1000).toISOString() },
+      ]),
+      stderr: '',
+      error: null,
+      signal: null,
+      output: [],
+    } as any);
+
+    expect(listWindowsProcesses()).toEqual([{ pid: 123, ppid: 1, createdAt: 1000 }]);
+  });
+
+  it('fails closed when a positive ProcessId has an invalid ParentProcessId', async () => {
+    overridePlatform('win32');
+    const { spawnSync } = await import('node:child_process');
+    vi.mocked(spawnSync).mockReturnValue({
+      status: 0,
+      stdout: JSON.stringify([
+        { ProcessId: 123, ParentProcessId: -1, CreationDate: new Date(1000).toISOString() },
+      ]),
+      stderr: '',
+      error: null,
+      signal: null,
+      output: [],
+    } as any);
+
+    expect(listWindowsProcesses()).toBeUndefined();
+  });
+
+  it('fails closed when a positive ProcessId has an invalid CreationDate', async () => {
+    overridePlatform('win32');
+    const { spawnSync } = await import('node:child_process');
+    vi.mocked(spawnSync).mockReturnValue({
+      status: 0,
+      stdout: JSON.stringify([
+        { ProcessId: 123, ParentProcessId: 1, CreationDate: 'not-a-date' },
+      ]),
+      stderr: '',
+      error: null,
+      signal: null,
+      output: [],
+    } as any);
+
+    expect(listWindowsProcesses()).toBeUndefined();
   });
 });
