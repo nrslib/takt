@@ -75,7 +75,8 @@ export class GitHubProvider implements GitProvider {
   }
 
   findExistingPr(branch: string, cwd?: string, repo?: string): ExistingPr | undefined {
-    return findExistingPr(branch, cwd ?? process.cwd(), repo);
+    const directory = cwd ?? process.cwd();
+    return repo === undefined ? findExistingPr(branch, directory) : findExistingPr(branch, directory, repo);
   }
 
   createPullRequest(options: CreatePrOptions, cwd?: string): CreatePrResult {
