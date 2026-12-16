@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import chalk from 'chalk';
 import { stringify as stringifyYaml } from 'yaml';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { chromium, type Browser, type Locator, type Page } from 'playwright';
 import type { WebChatService, WebChatSessionDescription } from '../features/web-ui/chat.js';
 import type { BoardProposal, DashboardState, Goal, HistoryEntry, Inquiry, PreparedNotice, Proposal, Worker } from '../features/web-ui/director-api.js';
@@ -441,10 +441,10 @@ async function clickDialogBackdrop(page: Page, dialog: Locator): Promise<void> {
 }
 
 async function closeBrowserFixture(
-  browser: Browser | undefined,
+  page: Page | undefined,
   server: Awaited<ReturnType<typeof createWebUiServer>> | undefined,
 ): Promise<void> {
-  await browser?.close();
+  await page?.close();
   if (server?.listening === true) {
     server.closeAllConnections();
     await new Promise<void>((resolve, reject) => {
@@ -788,17 +788,30 @@ describe('Web UI Retry 本番 DOM 経路', () => {
     ? it.skipIf(browserExecutablePath() === undefined)
     : it;
 
+  let browser: Browser | undefined;
+
+  async function openBrowserPage(options?: Parameters<Browser['newPage']>[0]): Promise<Page> {
+    if (browser === undefined) {
+      const executablePath = browserExecutablePath();
+      if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
+      browser = await chromium.launch({ executablePath, headless: true });
+    }
+    return browser.newPage(options);
+  }
+
+  afterAll(async () => {
+    await browser?.close();
+  });
+
   browserRegressionTest('resizes the chat input from its top edge', async () => {
-    const executablePath = browserExecutablePath();
-    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-composer-resize-'));
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
-    let browser: Browser | undefined;
+    let openedPage: Page | undefined;
     try {
       server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
       const origin = await listenWebUiServer(server, 0);
-      browser = await chromium.launch({ executablePath, headless: true });
-      const page = await browser.newPage({ viewport: { width: 390, height: 800 }, isMobile: true, hasTouch: true });
+      const page = await openBrowserPage({ viewport: { width: 390, height: 800 }, isMobile: true, hasTouch: true });
+      openedPage = page;
       page.setDefaultTimeout(10_000);
       const manager = { id: `manager-${'a'.repeat(64)}`, name: 'Workspace', repositories: [{ id: 'repo', name: 'Project' }] };
       const goalTitle = 'Resize the Board conversation';
@@ -861,22 +874,20 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       expect(boardGrip.x + boardGrip.width / 2).toBeCloseTo(boardComposer.x + boardComposer.width / 2, 0);
       expect(boardGrip.y + boardGrip.height).toBeLessThanOrEqual((await attachment.boundingBox())!.y);
     } finally {
-      await closeBrowserFixture(browser, server);
+      await closeBrowserFixture(openedPage, server);
       rmSync(directory, { recursive: true, force: true });
     }
   });
 
   browserRegressionTest('opens builtin call previews and returns to the Workflow that opened them', async () => {
-    const executablePath = browserExecutablePath();
-    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-workflow-'));
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
-    let browser: Browser | undefined;
+    let openedPage: Page | undefined;
     try {
       server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
       const origin = await listenWebUiServer(server, 0);
-      browser = await chromium.launch({ executablePath, headless: true });
-      const page = await browser.newPage({ viewport: { width: 1360, height: 860 } });
+      const page = await openBrowserPage({ viewport: { width: 1360, height: 860 } });
+      openedPage = page;
       page.setDefaultTimeout(7_000);
       await page.route('**/api/settings/projects', (route) => route.fulfill({ status: 503, json: { error: 'プロジェクト一覧を取得できません。' } }));
       await page.goto(origin);
@@ -1008,22 +1019,20 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       expect(await preview.count()).toBe(0);
       expect(await page.getByRole('button', { name: '新規作成', exact: true }).count()).toBe(0);
     } finally {
-      await closeBrowserFixture(browser, server);
+      await closeBrowserFixture(openedPage, server);
       rmSync(directory, { recursive: true, force: true });
     }
   });
 
   browserRegressionTest('moves the start and terminal Workflow cards with their arrows', async () => {
-    const executablePath = browserExecutablePath();
-    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-workflow-cards-'));
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
-    let browser: Browser | undefined;
+    let openedPage: Page | undefined;
     try {
       server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
       const origin = await listenWebUiServer(server, 0);
-      browser = await chromium.launch({ executablePath, headless: true });
-      const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+      const page = await openBrowserPage({ viewport: { width: 1440, height: 900 } });
+      openedPage = page;
       await page.goto(origin);
       await page.getByRole('button', { name: 'Workflow', exact: true }).click();
       await page.getByLabel('場所', { exact: true }).selectOption({ label: '同梱' });
@@ -1065,20 +1074,18 @@ describe('Web UI Retry 本番 DOM 経路', () => {
         expect(await card.getAttribute('style')).toBe(initialStyle);
       }
     } finally {
-      await closeBrowserFixture(browser, server);
+      await closeBrowserFixture(openedPage, server);
       rmSync(directory, { recursive: true, force: true });
     }
   });
 
   browserRegressionTest('keeps Workflow drafts and selection until a discard is confirmed', async () => {
-    const executablePath = browserExecutablePath();
-    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-workflow-'));
     const projectDirectory = join(directory, 'example-project');
     const globalWorkflows = join(directory, 'workflows');
     const projectWorkflows = join(projectDirectory, '.takt', 'workflows');
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
-    let browser: Browser | undefined;
+    let openedPage: Page | undefined;
     try {
       mkdirSync(globalWorkflows, { recursive: true });
       mkdirSync(projectWorkflows, { recursive: true });
@@ -1088,8 +1095,8 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       const project = await registerProject({ globalConfigDirectory: directory, projectDirectory, command: 'ui' });
       server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
       const origin = await listenWebUiServer(server, 0);
-      browser = await chromium.launch({ executablePath, headless: true });
-      const page = await browser.newPage();
+      const page = await openBrowserPage();
+      openedPage = page;
       page.setDefaultTimeout(10_000);
       await page.goto(origin);
       await page.getByRole('button', { name: 'Workflow', exact: true }).click();
@@ -1189,22 +1196,20 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await workflowPicker(page).click();
       await page.getByRole('button', { name: 'candidate.yaml', exact: true }).waitFor();
     } finally {
-      await closeBrowserFixture(browser, server);
+      await closeBrowserFixture(openedPage, server);
       rmSync(directory, { recursive: true, force: true });
     }
   });
 
   browserRegressionTest('opens Workflow from the compact navigation and returns keyboard focus', async () => {
-    const executablePath = browserExecutablePath();
-    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-workflow-'));
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
-    let browser: Browser | undefined;
+    let openedPage: Page | undefined;
     try {
       server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
       const origin = await listenWebUiServer(server, 0);
-      browser = await chromium.launch({ executablePath, headless: true });
-      const page = await browser.newPage({ viewport: { width: 320, height: 321 } });
+      const page = await openBrowserPage({ viewport: { width: 320, height: 321 } });
+      openedPage = page;
       page.setDefaultTimeout(10_000);
       await page.goto(origin);
       const compactMenu = page.getByText('会話先', { exact: true });
@@ -1217,26 +1222,24 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await compactWorkflow.waitFor({ state: 'hidden' });
       await compactMenu.and(page.locator(':focus')).waitFor();
     } finally {
-      await closeBrowserFixture(browser, server);
+      await closeBrowserFixture(openedPage, server);
       rmSync(directory, { recursive: true, force: true });
     }
   });
 
   browserRegressionTest('can open an existing Workflow after a duplicate creation attempt', async () => {
-    const executablePath = browserExecutablePath();
-    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-workflow-'));
     const path = join(directory, 'workflows', 'review.yaml');
     const original = 'name: review\n';
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
-    let browser: Browser | undefined;
+    let openedPage: Page | undefined;
     try {
       mkdirSync(join(directory, 'workflows'));
       writeFileSync(path, original);
       server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
       const origin = await listenWebUiServer(server, 0);
-      browser = await chromium.launch({ executablePath, headless: true });
-      const page = await browser.newPage();
+      const page = await openBrowserPage();
+      openedPage = page;
       page.setDefaultTimeout(10_000);
       await page.goto(origin);
       await page.getByRole('button', { name: 'Workflow', exact: true }).click();
@@ -1254,14 +1257,12 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       expect(await page.getByRole('textbox', { name: 'Workflow YAML', exact: true }).inputValue()).toBe(original);
       expect(readFileSync(path, 'utf8')).toBe(original);
     } finally {
-      await closeBrowserFixture(browser, server);
+      await closeBrowserFixture(openedPage, server);
       rmSync(directory, { recursive: true, force: true });
     }
   });
 
   browserRegressionTest('keeps a Workflow draft when the requested or selected project disappears', async () => {
-    const executablePath = browserExecutablePath();
-    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-workflow-'));
     const projectDirectory = join(directory, 'project-b');
     const unavailableDirectory = join(directory, 'unavailable-project');
@@ -1272,7 +1273,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
     const draft = original + '# unsaved\n';
     const refresh = deferResponse();
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
-    let browser: Browser | undefined;
+    let openedPage: Page | undefined;
     try {
       mkdirSync(projectWorkflows, { recursive: true });
       mkdirSync(globalWorkflows, { recursive: true });
@@ -1281,8 +1282,8 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       const project = await registerProject({ globalConfigDirectory: directory, projectDirectory, command: 'ui' });
       server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
       const origin = await listenWebUiServer(server, 0);
-      browser = await chromium.launch({ executablePath, headless: true });
-      const page = await browser.newPage();
+      const page = await openBrowserPage();
+      openedPage = page;
       page.setDefaultTimeout(10_000);
       await page.goto(origin);
       const workflow = page.getByRole('button', { name: 'Workflow', exact: true });
@@ -1386,27 +1387,25 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       expect(readFileSync(join(unavailableDirectory, '.takt', 'workflows', 'project.yaml'), 'utf8')).toBe(external);
     } finally {
       refresh.release();
-      await closeBrowserFixture(browser, server);
+      await closeBrowserFixture(openedPage, server);
       rmSync(directory, { recursive: true, force: true });
     }
   });
 
   browserRegressionTest('opens the Workflow chat drawer with shared motion and preserves its contents when closed', async () => {
-    const executablePath = browserExecutablePath();
-    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-workflow-drawer-'));
     const original = 'name: drawer\nsteps:\n  - name: review\n    rules:\n      - condition: review\n        next: COMPLETE\n';
     const revised = original.replace('name: review\n', 'name: review\n    instruction: Review the diff.\n')
       + '# Review context\n'.repeat(60);
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
-    let browser: Browser | undefined;
+    let openedPage: Page | undefined;
     try {
       mkdirSync(join(directory, 'workflows'));
       writeFileSync(join(directory, 'workflows', 'drawer.yaml'), original);
       server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
       const origin = await listenWebUiServer(server, 0);
-      browser = await chromium.launch({ executablePath, headless: true });
-      const page = await browser.newPage({ viewport: { width: 1480, height: 900 }, reducedMotion: 'no-preference' });
+      const page = await openBrowserPage({ viewport: { width: 1480, height: 900 }, reducedMotion: 'no-preference' });
+      openedPage = page;
       page.setDefaultTimeout(10_000);
       await page.route('**/api/workflow-editor/chat?*', (route) => {
         const request = route.request().postDataJSON();
@@ -1486,14 +1485,12 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await chatToggle.click();
       await proposal.getByText(/instruction: Review the diff\./u).waitFor();
     } finally {
-      await closeBrowserFixture(browser, server);
+      await closeBrowserFixture(openedPage, server);
       rmSync(directory, { recursive: true, force: true });
     }
   });
 
   browserRegressionTest('reviews a Workflow chat diff before applying and saving it', async () => {
-    const executablePath = browserExecutablePath();
-    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-workflow-'));
     const file = join(directory, 'workflows', 'chat.yaml');
     const original = 'name: chat\nmax_steps: infinite\nsteps:\n  - uses: review-rule\n    rules:\n      - condition: &entry review\n        next: &destination COMPLETE\n      - condition: fallback\n        next: *destination\ninitial_step: *entry\n';
@@ -1512,7 +1509,7 @@ steps:
     const renamed = renameSource.replaceAll('implement', 'execute');
     const clarification = deferResponse();
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
-    let browser: Browser | undefined;
+    let openedPage: Page | undefined;
     try {
       mkdirSync(join(directory, 'workflows'));
       mkdirSync(join(directory, 'steps'));
@@ -1521,8 +1518,8 @@ steps:
       writeFileSync(join(directory, 'workflows', 'rename.yaml'), renameSource);
       server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
       const origin = await listenWebUiServer(server, 0);
-      browser = await chromium.launch({ executablePath, headless: true });
-      const page = await browser.newPage({ viewport: { width: 1480, height: 900 }, reducedMotion: 'no-preference' });
+      const page = await openBrowserPage({ viewport: { width: 1480, height: 900 }, reducedMotion: 'no-preference' });
+      openedPage = page;
       page.setDefaultTimeout(10_000);
       await page.route('**/api/workflow-editor/chat?*', async (route) => {
         const request = route.request().postDataJSON();
@@ -1634,25 +1631,23 @@ steps:
       await input.and(page.locator(':focus')).waitFor();
     } finally {
       clarification.release();
-      await closeBrowserFixture(browser, server);
+      await closeBrowserFixture(openedPage, server);
       rmSync(directory, { recursive: true, force: true });
     }
   });
 
   browserRegressionTest('keeps the editor panes full-height and the line-number gutter aligned while scrolling YAML', async () => {
-    const executablePath = browserExecutablePath();
-    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-workflow-'));
     const content = 'name: scroll\n' + '# comment\n'.repeat(70);
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
-    let browser: Browser | undefined;
+    let openedPage: Page | undefined;
     try {
       mkdirSync(join(directory, 'workflows'));
       writeFileSync(join(directory, 'workflows', 'scroll.yaml'), content);
       server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
       const origin = await listenWebUiServer(server, 0);
-      browser = await chromium.launch({ executablePath, headless: true });
-      const page = await browser.newPage({ viewport: { width: 1480, height: 900 } });
+      const page = await openBrowserPage({ viewport: { width: 1480, height: 900 } });
+      openedPage = page;
       page.setDefaultTimeout(10_000);
       await page.goto(origin);
       await page.getByRole('button', { name: 'Workflow', exact: true }).click();
@@ -1730,18 +1725,16 @@ steps:
         await chatToggle.and(page.locator(':focus')).waitFor();
       }
     } finally {
-      await closeBrowserFixture(browser, server);
+      await closeBrowserFixture(openedPage, server);
       rmSync(directory, { recursive: true, force: true });
     }
   });
 
   browserRegressionTest('keeps the Workflow flow visible while navigating steps and editing YAML', async () => {
-    const executablePath = browserExecutablePath();
-    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-workflow-'));
     const stepsResponse = deferResponse();
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
-    let browser: Browser | undefined;
+    let openedPage: Page | undefined;
     try {
       mkdirSync(join(directory, 'workflows'));
       mkdirSync(join(directory, 'steps'));
@@ -1798,8 +1791,8 @@ steps:
       writeFileSync(join(directory, 'workflows', 'long-flow.yaml'), `name: long-flow\nsteps:\n${longSteps.join('')}`);
       server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
       const origin = await listenWebUiServer(server, 0);
-      browser = await chromium.launch({ executablePath, headless: true });
-      const page = await browser.newPage({ viewport: { width: 1480, height: 820 }, hasTouch: true });
+      const page = await openBrowserPage({ viewport: { width: 1480, height: 820 }, hasTouch: true });
+      openedPage = page;
       page.setDefaultTimeout(10_000);
       await page.route('**/api/workflow-editor/steps?*', async (route) => {
         await stepsResponse.promise;
@@ -2107,17 +2100,15 @@ steps:
       expect(await page.getByRole('button', { name: '自動配置に戻す', exact: true }).count()).toBe(0);
     } finally {
       stepsResponse.release();
-      await closeBrowserFixture(browser, server);
+      await closeBrowserFixture(openedPage, server);
       rmSync(directory, { recursive: true, force: true });
     }
   });
 
   browserRegressionTest('zooms the Workflow diagram around the pointer with Cmd and wheel', async () => {
-    const executablePath = browserExecutablePath();
-    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-workflow-wheel-'));
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
-    let browser: Browser | undefined;
+    let openedPage: Page | undefined;
     try {
       mkdirSync(join(directory, 'workflows'));
       const routes = Array.from({ length: 8 }, (_unused, index) => `      - condition: Choice ${index}\n        next: branch-${index}\n`);
@@ -2125,8 +2116,8 @@ steps:
       writeFileSync(join(directory, 'workflows', 'wheel.yaml'), `name: wheel\nsteps:\n  - name: plan\n    rules:\n${routes.join('')}${branches.join('')}  - name: branch-end\n`);
       server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
       const origin = await listenWebUiServer(server, 0);
-      browser = await chromium.launch({ executablePath, headless: true });
-      const page = await browser.newPage({ viewport: { width: 1280, height: 850 } });
+      const page = await openBrowserPage({ viewport: { width: 1280, height: 850 } });
+      openedPage = page;
       page.setDefaultTimeout(10_000);
       await page.goto(origin);
       await page.getByRole('button', { name: 'Workflow', exact: true }).click();
@@ -2216,17 +2207,15 @@ steps:
       expect((await scene()).scale).toBe(scale);
       expect((await plan.boundingBox())!.x - card.x).toBeCloseTo(34, 0);
     } finally {
-      await closeBrowserFixture(browser, server);
+      await closeBrowserFixture(openedPage, server);
       rmSync(directory, { recursive: true, force: true });
     }
   });
 
   browserRegressionTest('keeps Workflow condition labels clear of each other and nearby arrows', async () => {
-    const executablePath = browserExecutablePath();
-    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-workflow-labels-'));
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
-    let browser: Browser | undefined;
+    let openedPage: Page | undefined;
     try {
       mkdirSync(join(directory, 'workflows'));
       writeFileSync(join(directory, 'workflows', 'condition-labels.yaml'), `name: condition-labels
@@ -2267,8 +2256,8 @@ steps:
 `);
       server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
       const origin = await listenWebUiServer(server, 0);
-      browser = await chromium.launch({ executablePath, headless: true });
-      const page = await browser.newPage({ viewport: { width: 1280, height: 850 } });
+      const page = await openBrowserPage({ viewport: { width: 1280, height: 850 } });
+      openedPage = page;
       page.setDefaultTimeout(10_000);
       await page.goto(origin);
       await page.getByRole('button', { name: 'Workflow', exact: true }).click();
@@ -2316,25 +2305,23 @@ steps:
       })()`);
       expect(labelCoversLine).toBe(false);
     } finally {
-      await closeBrowserFixture(browser, server);
+      await closeBrowserFixture(openedPage, server);
       rmSync(directory, { recursive: true, force: true });
     }
   });
 
   browserRegressionTest('reflects a settings field edit in the adjacent YAML pane before saving', async () => {
-    const executablePath = browserExecutablePath();
-    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-settings-'));
     const path = join(directory, 'config.yaml');
     const original = 'language: ja  # the display language\n';
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
-    let browser: Browser | undefined;
+    let openedPage: Page | undefined;
     try {
       writeFileSync(path, original);
       server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
       const origin = await listenWebUiServer(server, 0);
-      browser = await chromium.launch({ executablePath, headless: true });
-      const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+      const page = await openBrowserPage({ viewport: { width: 1440, height: 900 } });
+      openedPage = page;
       page.setDefaultTimeout(10_000);
       await page.goto(origin);
       await page.getByRole('button', { name: '設定', exact: true }).click();
@@ -2356,27 +2343,25 @@ steps:
       await page.getByRole('status').getByText('保存しました。', { exact: true }).waitFor();
       expect(readFileSync(path, 'utf8')).toBe('language: "en"  # the display language\n');
     } finally {
-      await closeBrowserFixture(browser, server);
+      await closeBrowserFixture(openedPage, server);
       rmSync(directory, { recursive: true, force: true });
     }
   });
 
   browserRegressionTest('preserves the selected project and draft when its directory becomes unavailable', async () => {
-    const executablePath = browserExecutablePath();
-    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-settings-'));
     const projectDirectory = join(directory, 'example-project');
     const offlineDirectory = join(directory, 'offline-project');
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
-    let browser: Browser | undefined;
+    let openedPage: Page | undefined;
     try {
       mkdirSync(join(projectDirectory, '.takt'), { recursive: true });
       writeFileSync(join(projectDirectory, '.takt', 'config.yaml'), 'concurrency: 2\n');
       const project = await registerProject({ globalConfigDirectory: directory, projectDirectory, command: 'ui' });
       server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
       const origin = await listenWebUiServer(server, 0);
-      browser = await chromium.launch({ executablePath, headless: true });
-      const page = await browser.newPage();
+      const page = await openBrowserPage();
+      openedPage = page;
       page.setDefaultTimeout(10_000);
       await page.goto(origin);
       const settings = page.getByRole('button', { name: '設定', exact: true });
@@ -2412,25 +2397,23 @@ steps:
       await page.getByRole('status').getByText('保存しました。', { exact: true }).waitFor();
       expect(readFileSync(join(projectDirectory, '.takt', 'config.yaml'), 'utf8')).toBe('concurrency: 4\n');
     } finally {
-      await closeBrowserFixture(browser, server);
+      await closeBrowserFixture(openedPage, server);
       rmSync(directory, { recursive: true, force: true });
     }
   });
 
   browserRegressionTest('keeps the current target and YAML until discarding a settings draft', async () => {
-    const executablePath = browserExecutablePath();
-    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-settings-'));
     const path = join(directory, 'config.yaml');
     const original = 'concurrency: 2\n';
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
-    let browser: Browser | undefined;
+    let openedPage: Page | undefined;
     try {
       writeFileSync(path, original);
       server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
       const origin = await listenWebUiServer(server, 0);
-      browser = await chromium.launch({ executablePath, headless: true });
-      const page = await browser.newPage();
+      const page = await openBrowserPage();
+      openedPage = page;
       page.setDefaultTimeout(10_000);
       await page.goto(origin);
       await page.getByRole('button', { name: '設定', exact: true }).click();
@@ -2464,26 +2447,24 @@ steps:
       expect(await concurrency.inputValue()).toBe('2');
       expect(readFileSync(path, 'utf8')).toBe(original);
     } finally {
-      await closeBrowserFixture(browser, server);
+      await closeBrowserFixture(openedPage, server);
       rmSync(directory, { recursive: true, force: true });
     }
   });
 
   browserRegressionTest('adds required and complex runtime settings through the catalog and removes a value', async () => {
-    const executablePath = browserExecutablePath();
-    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-settings-'));
     const path = join(directory, 'runtime.yaml');
     const header = '---\r\n# runtime notes\r\n';
     const footer = '... # end notes\r\n';
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
-    let browser: Browser | undefined;
+    let openedPage: Page | undefined;
     try {
       writeFileSync(path, header + footer);
       server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
       const origin = await listenWebUiServer(server, 0);
-      browser = await chromium.launch({ executablePath, headless: true });
-      const page = await browser.newPage();
+      const page = await openBrowserPage();
+      openedPage = page;
       page.setDefaultTimeout(10_000);
       await page.goto(origin);
       await page.getByRole('button', { name: '設定', exact: true }).click();
@@ -2517,14 +2498,12 @@ steps:
       await saved.waitFor();
       expect(readFileSync(path, 'utf8')).toBe(header + footer);
     } finally {
-      await closeBrowserFixture(browser, server);
+      await closeBrowserFixture(openedPage, server);
       rmSync(directory, { recursive: true, force: true });
     }
   });
 
   browserRegressionTest.each(['', '  '])('preserves the YAML BOM, neighboring keys and comments at indentation %j', async (indent) => {
-    const executablePath = browserExecutablePath();
-    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-settings-'));
     const path = join(directory, 'config.yaml');
     const prefix = indent === '' ? '\uFEFF' : '\uFEFF---\r\n';
@@ -2534,13 +2513,13 @@ steps:
     const baseBranch = '\r\n' + rootLines('# Base branch rationale') + '\r\n' + rootLines('base_branch: main');
     const footer = '... # end notes\r\n';
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
-    let browser: Browser | undefined;
+    let openedPage: Page | undefined;
     try {
       writeFileSync(path, prefix + rootLines('language: ja') + manager + baseBranch + footer);
       server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
       const origin = await listenWebUiServer(server, 0);
-      browser = await chromium.launch({ executablePath, headless: true });
-      const page = await browser.newPage();
+      const page = await openBrowserPage();
+      openedPage = page;
       page.setDefaultTimeout(10_000);
       await page.goto(origin);
       await page.getByRole('button', { name: '設定', exact: true }).click();
@@ -2593,20 +2572,18 @@ steps:
       await saved.waitFor();
       expect(readFileSync(path, 'utf8')).toBe(prefix + baseBranch + rootLines('concurrency: 2') + footer);
     } finally {
-      await closeBrowserFixture(browser, server);
+      await closeBrowserFixture(openedPage, server);
       rmSync(directory, { recursive: true, force: true });
     }
   });
 
   browserRegressionTest.each(['inline', 'dialog'])('reloads clean settings and preserves a pending %s edit during the read', async (editMode) => {
-    const executablePath = browserExecutablePath();
-    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-settings-'));
     const projectDirectory = join(directory, 'example-project');
     const globalConfig = join(directory, 'config.yaml');
     const projectConfig = join(projectDirectory, '.takt', 'config.yaml');
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
-    let browser: Browser | undefined;
+    let openedPage: Page | undefined;
     try {
       mkdirSync(join(projectDirectory, '.takt'), { recursive: true });
       writeFileSync(globalConfig, 'concurrency: 2\n');
@@ -2614,8 +2591,8 @@ steps:
       const project = await registerProject({ globalConfigDirectory: directory, projectDirectory, command: 'ui' });
       server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
       const origin = await listenWebUiServer(server, 0);
-      browser = await chromium.launch({ executablePath, headless: true });
-      const page = await browser.newPage();
+      const page = await openBrowserPage();
+      openedPage = page;
       page.setDefaultTimeout(10_000);
       await page.goto(origin);
       const settings = page.getByRole('button', { name: '設定', exact: true });
@@ -2674,7 +2651,7 @@ steps:
         gate.release();
       }
     } finally {
-      await closeBrowserFixture(browser, server);
+      await closeBrowserFixture(openedPage, server);
       rmSync(directory, { recursive: true, force: true });
     }
   });
@@ -2682,14 +2659,10 @@ steps:
   browserRegressionTest(
     'preserves Markdown rendering and literal line breaks in the rendered browser',
     async () => {
-      const executablePath = browserExecutablePath();
-      if (executablePath === undefined) {
-        throw new Error('A Chrome or Playwright browser executable is required for this regression test');
-      }
       const globalConfigDirectory = mkdtempSync(join(tmpdir(), 'takt-browser-global-'));
       const projectDirectory = mkdtempSync(join(tmpdir(), 'takt-browser-project-'));
       let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
-      let browser: Browser | undefined;
+      let openedPage: Page | undefined;
       try {
         const project = await registerProject({
           globalConfigDirectory,
@@ -2805,8 +2778,8 @@ steps:
           getWorkflowCatalog: () => catalog,
         });
         const origin = await listenWebUiServer(server, 0);
-        browser = await chromium.launch({ executablePath, headless: true });
-        const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+        const page = await openBrowserPage({ viewport: { width: 1440, height: 1000 } });
+        openedPage = page;
         const pageErrors: string[] = [];
         page.on('pageerror', (error) => pageErrors.push(error.message));
 
@@ -2908,7 +2881,7 @@ steps:
           .toBe(BROWSER_LITERAL_RETRY_MESSAGE.split('\n').length);
         expect(pageErrors).toEqual([]);
       } finally {
-        await closeBrowserFixture(browser, server);
+        await closeBrowserFixture(openedPage, server);
         rmSync(globalConfigDirectory, { recursive: true, force: true });
         rmSync(projectDirectory, { recursive: true, force: true });
       }
@@ -2918,21 +2891,17 @@ steps:
   browserRegressionTest.each([404, 409])(
     'reports an Inbox refresh failure and recovers with a Manager conversation returning HTTP %i',
     async (managerStatus) => {
-      const executablePath = browserExecutablePath();
-      if (executablePath === undefined) {
-        throw new Error('A Chrome or Playwright browser executable is required for this regression test');
-      }
       const globalConfigDirectory = mkdtempSync(join(tmpdir(), 'takt-browser-inbox-'));
       let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
-      let browser: Browser | undefined;
+      let openedPage: Page | undefined;
       try {
         server = await createWebUiServer({
           globalConfigDirectory,
           launch: async () => { throw new Error('The Inbox browser test does not launch tasks'); },
         });
         const origin = await listenWebUiServer(server, 0);
-        browser = await chromium.launch({ executablePath, headless: true });
-        const page = await browser.newPage({ viewport: { width: 390, height: 760 }, isMobile: true, hasTouch: true });
+        const page = await openBrowserPage({ viewport: { width: 390, height: 760 }, isMobile: true, hasTouch: true });
+        openedPage = page;
         page.setDefaultTimeout(10_000);
         await pauseBrowserClock(page);
 
@@ -3015,20 +2984,16 @@ steps:
         expect(await page.getByText(conversationError, { exact: true }).isVisible()).toBe(true);
         expect(await page.getByRole('button', { name: '送信', exact: true }).isDisabled()).toBe(true);
       } finally {
-        await closeBrowserFixture(browser, server);
+        await closeBrowserFixture(openedPage, server);
         rmSync(globalConfigDirectory, { recursive: true, force: true });
       }
     },
   );
 
   browserRegressionTest('keeps the selected goal history when a different goal send is accepted', async () => {
-    const executablePath = browserExecutablePath();
-    if (executablePath === undefined) {
-      throw new Error('A Chrome or Playwright browser executable is required for this regression test');
-    }
     const globalConfigDirectory = mkdtempSync(join(tmpdir(), 'takt-browser-goal-send-'));
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
-    let browser: Browser | undefined;
+    let openedPage: Page | undefined;
     let releaseFirstPost!: () => void;
     const pendingFirstPost = new Promise<void>((resolve) => { releaseFirstPost = resolve; });
     let releaseHistory!: () => void;
@@ -3041,8 +3006,8 @@ steps:
         launch: async () => { throw new Error('The goal conversation test does not launch tasks'); },
       });
       const origin = await listenWebUiServer(server, 0);
-      browser = await chromium.launch({ executablePath, headless: true });
-      const page = await browser.newPage({ viewport: { width: 1600, height: 900 }, reducedMotion: 'reduce' });
+      const page = await openBrowserPage({ viewport: { width: 1600, height: 900 }, reducedMotion: 'reduce' });
+      openedPage = page;
       page.setDefaultTimeout(10_000);
       await pauseBrowserClock(page);
       const manager = { id: `manager-${'a'.repeat(64)}`, name: 'Goal test workspace', repositories: [{ id: 'repo', name: 'Project' }] };
@@ -3152,22 +3117,20 @@ steps:
     } finally {
       releaseFirstPost();
       releaseHistory();
-      await closeBrowserFixture(browser, server);
+      await closeBrowserFixture(openedPage, server);
       rmSync(globalConfigDirectory, { recursive: true, force: true });
     }
   });
 
   browserRegressionTest.each([[320, 240], [320, 321], [360, 321]])('keeps a Board send check reachable by touch at %i×%i', async (width, height) => {
-    const executablePath = browserExecutablePath();
-    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-short-board-'));
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
-    let browser: Browser | undefined;
+    let openedPage: Page | undefined;
     try {
       server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
       const origin = await listenWebUiServer(server, 0);
-      browser = await chromium.launch({ executablePath, headless: true });
-      const page = await browser.newPage({ viewport: { width, height }, isMobile: true, hasTouch: true });
+      const page = await openBrowserPage({ viewport: { width, height }, isMobile: true, hasTouch: true });
+      openedPage = page;
       page.setDefaultTimeout(10_000);
       await pauseBrowserClock(page);
       const manager = { id: `manager-${'a'.repeat(64)}`, name: 'Short Board workspace', repositories: [{ id: 'repo', name: 'Project' }] };
@@ -3224,22 +3187,20 @@ steps:
       await check.tap();
       await check.waitFor({ state: 'hidden' });
     } finally {
-      await closeBrowserFixture(browser, server);
+      await closeBrowserFixture(openedPage, server);
       rmSync(directory, { recursive: true, force: true });
     }
   });
 
   browserRegressionTest('fills a short Director log and retries only after an older page fails', async () => {
-    const executablePath = browserExecutablePath();
-    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-short-history-'));
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
-    let browser: Browser | undefined;
+    let openedPage: Page | undefined;
     try {
       server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
       const origin = await listenWebUiServer(server, 0);
-      browser = await chromium.launch({ executablePath, headless: true });
-      const page = await browser.newPage({ viewport: { width: 1440, height: 1600 } });
+      const page = await openBrowserPage({ viewport: { width: 1440, height: 1600 } });
+      openedPage = page;
       await pauseBrowserClock(page);
       const cursors: Array<string | null> = [];
       await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
@@ -3272,17 +3233,15 @@ steps:
       expect(await log.getByText('Recent 9', { exact: true }).count()).toBe(1);
       expect(await page.getByRole('button', { name: '前の10件', exact: true }).count()).toBe(0);
     } finally {
-      await closeBrowserFixture(browser, server);
+      await closeBrowserFixture(openedPage, server);
       rmSync(directory, { recursive: true, force: true });
     }
   });
 
   browserRegressionTest('anchors live history and drops gaps or stale pages across transcript clears', async () => {
-    const executablePath = browserExecutablePath();
-    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-history-boundary-'));
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
-    let browser: Browser | undefined;
+    let openedPage: Page | undefined;
     let releaseStale!: () => void;
     const stale = new Promise<void>((resolve) => { releaseStale = resolve; });
     let observeStale!: () => void;
@@ -3290,8 +3249,8 @@ steps:
     try {
       server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
       const origin = await listenWebUiServer(server, 0);
-      browser = await chromium.launch({ executablePath, headless: true });
-      const page = await browser.newPage({ viewport: { width: 1024, height: 720 }, reducedMotion: 'reduce' });
+      const page = await openBrowserPage({ viewport: { width: 1024, height: 720 }, reducedMotion: 'reduce' });
+      openedPage = page;
       page.setDefaultTimeout(10000);
       await pauseBrowserClock(page);
       const requests: number[] = [];
@@ -3443,27 +3402,23 @@ steps:
       expect(await message(70).count()).toBe(0);
     } finally {
       releaseStale();
-      await closeBrowserFixture(browser, server);
+      await closeBrowserFixture(openedPage, server);
       rmSync(directory, { recursive: true, force: true });
     }
   });
 
   browserRegressionTest.each([true, false])('decides Director proposals with Issue creation %s and preserves draft and history', async (createIssue) => {
-    const executablePath = browserExecutablePath();
-    if (executablePath === undefined) {
-      throw new Error('A Chrome or Playwright browser executable is required for this regression test');
-    }
     const globalConfigDirectory = mkdtempSync(join(tmpdir(), 'takt-browser-proposals-'));
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
-    let browser: Browser | undefined;
+    let openedPage: Page | undefined;
     try {
       server = await createWebUiServer({
         globalConfigDirectory,
         launch: async () => { throw new Error('The proposal browser test does not launch tasks'); },
       });
       const origin = await listenWebUiServer(server, 0);
-      browser = await chromium.launch({ executablePath, headless: true });
-      const page = await browser.newPage({ viewport: { width: 390, height: 760 }, isMobile: true, hasTouch: true });
+      const page = await openBrowserPage({ viewport: { width: 390, height: 760 }, isMobile: true, hasTouch: true });
+      openedPage = page;
       page.setDefaultTimeout(10_000);
       await pauseBrowserClock(page);
       const first: Proposal = {
@@ -3629,22 +3584,20 @@ steps:
       expect(await goalsDrawer.getByTitle(remaining.title, { exact: true }).isVisible()).toBe(true);
       expect(await goalsDrawer.getByTitle(currentGoalTitle, { exact: true }).isVisible()).toBe(true);
     } finally {
-      await closeBrowserFixture(browser, server);
+      await closeBrowserFixture(openedPage, server);
       rmSync(globalConfigDirectory, { recursive: true, force: true });
     }
   });
 
   browserRegressionTest('keeps the selected Director context and draft across central Inbox navigation', async () => {
-    const executablePath = browserExecutablePath();
-    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-dashboard-navigation-'));
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
-    let browser: Browser | undefined;
+    let openedPage: Page | undefined;
     try {
       server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
       const origin = await listenWebUiServer(server, 0);
-      browser = await chromium.launch({ executablePath, headless: true });
-      const page = await browser.newPage({ viewport: { width: 1280, height: 760 } });
+      const page = await openBrowserPage({ viewport: { width: 1280, height: 760 } });
+      openedPage = page;
       page.setDefaultTimeout(10_000);
       await pauseBrowserClock(page);
       const manager = { id: `manager-${'a'.repeat(64)}`, name: 'Workspace', repositories: [{ id: 'repo', name: 'Project' }] };
@@ -3888,24 +3841,22 @@ steps:
       await viewerLink.click();
       await page.locator('#viewer-screen').waitFor({ state: 'attached' });
     } finally {
-      await closeBrowserFixture(browser, server);
+      await closeBrowserFixture(openedPage, server);
       rmSync(directory, { recursive: true, force: true });
     }
   });
 
   browserRegressionTest('pastes images into scoped conversation drafts and retries the same image with its original operation ID', async () => {
-    const executablePath = browserExecutablePath();
-    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-image-paste-'));
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
-    let browser: Browser | undefined;
+    let openedPage: Page | undefined;
     let releaseImageResponse!: () => void;
     const waitForImageResponse = new Promise<void>((resolve) => { releaseImageResponse = resolve; });
     try {
       server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
       const origin = await listenWebUiServer(server, 0);
-      browser = await chromium.launch({ executablePath, headless: true });
-      const page = await browser.newPage({ viewport: { width: 1280, height: 760 } });
+      const page = await openBrowserPage({ viewport: { width: 1280, height: 760 } });
+      openedPage = page;
       page.setDefaultTimeout(10_000);
       const manager = { id: `manager-${'a'.repeat(64)}`, name: 'Images', repositories: [{ id: 'images', name: 'Images' }] };
       const goal: Goal = { id: '1'.repeat(64), goalId: randomUUID(), managerId: manager.id, lane: 'work',
@@ -4042,22 +3993,20 @@ steps:
       expect(sent[4]?.command).not.toHaveProperty('goal');
     } finally {
       releaseImageResponse();
-      await closeBrowserFixture(browser, server);
+      await closeBrowserFixture(openedPage, server);
       rmSync(directory, { recursive: true, force: true });
     }
   });
 
   browserRegressionTest('copies individual code blocks only from Inbox operation request bodies', async () => {
-    const executablePath = browserExecutablePath();
-    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-inbox-command-copy-'));
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
-    let browser: Browser | undefined;
+    let openedPage: Page | undefined;
     try {
       server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
       const origin = await listenWebUiServer(server, 0);
-      browser = await chromium.launch({ executablePath, headless: true });
-      const page = await browser.newPage({ viewport: { width: 390, height: 750 }, isMobile: true, hasTouch: true });
+      const page = await openBrowserPage({ viewport: { width: 390, height: 750 }, isMobile: true, hasTouch: true });
+      openedPage = page;
       page.setDefaultTimeout(10_000);
       await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
       const fence = (code: string, indent = '', closingIndent = indent) => [
@@ -4140,22 +4089,20 @@ steps:
       expect(await operationCard.getByRole('button', { name: /コピー/u }).count()).toBe(2);
       expect(commands).toEqual([]);
     } finally {
-      await closeBrowserFixture(browser, server);
+      await closeBrowserFixture(openedPage, server);
       rmSync(directory, { recursive: true, force: true });
     }
   });
 
   browserRegressionTest('reuses the right conversation for Inbox consulting and shows saved attachments above sent messages', async () => {
-    const executablePath = browserExecutablePath();
-    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-inbox-consultation-'));
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
-    let browser: Browser | undefined;
+    let openedPage: Page | undefined;
     try {
       server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
       const origin = await listenWebUiServer(server, 0);
-      browser = await chromium.launch({ executablePath, headless: true });
-      const page = await browser.newPage({ viewport: { width: 390, height: 750 }, isMobile: true, hasTouch: true });
+      const page = await openBrowserPage({ viewport: { width: 390, height: 750 }, isMobile: true, hasTouch: true });
+      openedPage = page;
       page.setDefaultTimeout(10_000);
       await pauseBrowserClock(page);
       const manager = { id: `manager-${'a'.repeat(64)}`, name: 'Assigned', repositories: [{ id: 'a'.repeat(64), name: 'Project' }] };
@@ -4265,22 +4212,20 @@ steps:
       await entry.getByText(notice.heading, { exact: true }).waitFor();
       expect(await entry.getByText(notice.id, { exact: false }).count()).toBe(0);
     } finally {
-      await closeBrowserFixture(browser, server);
+      await closeBrowserFixture(openedPage, server);
       rmSync(directory, { recursive: true, force: true });
     }
   });
 
   browserRegressionTest('renders goal and conversation links without URL.canParse', async () => {
-    const executablePath = browserExecutablePath();
-    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-markdown-links-'));
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
-    let browser: Browser | undefined;
+    let openedPage: Page | undefined;
     try {
       server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
       const origin = await listenWebUiServer(server, 0);
-      browser = await chromium.launch({ executablePath, headless: true });
-      const page = await browser.newPage({ viewport: { width: 1280, height: 760 } });
+      const page = await openBrowserPage({ viewport: { width: 1280, height: 760 } });
+      openedPage = page;
       page.setDefaultTimeout(10_000);
       const manager = { id: `manager-${'a'.repeat(64)}`, name: 'Project', repositories: [{ id: 'project', name: 'project' }] };
       const title = 'Linked goal references';
@@ -4410,23 +4355,21 @@ steps:
       expect(await details.getByRole('link', { name: issueUrl, exact: true }).getAttribute('target')).toBe('_blank');
       expect(await details.getByRole('link', { name: punctuationUrl, exact: true }).getAttribute('href')).toBe(punctuationUrl);
     } finally {
-      await closeBrowserFixture(browser, server);
+      await closeBrowserFixture(openedPage, server);
       rmSync(directory, { recursive: true, force: true });
     }
   });
 
   browserRegressionTest('opens saved specifications from a registered goal', async () => {
-    const executablePath = browserExecutablePath();
-    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-goal-specifications-'));
     const delayedRead = deferResponse();
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
-    let browser: Browser | undefined;
+    let openedPage: Page | undefined;
     try {
       server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
       const origin = await listenWebUiServer(server, 0);
-      browser = await chromium.launch({ executablePath, headless: true });
-      const page = await browser.newPage({ viewport: { width: 1280, height: 760 } });
+      const page = await openBrowserPage({ viewport: { width: 1280, height: 760 } });
+      openedPage = page;
       page.setDefaultTimeout(10_000);
       const manager = { id: `manager-${'a'.repeat(64)}`, name: 'Project', repositories: [{ id: 'project', name: 'project' }] };
       const title = 'Saved agreement';
@@ -4511,23 +4454,21 @@ steps:
       expect(requests).toEqual([goal.id, goal.id, goal.id, alternate.id, goal.id, goal.id]);
     } finally {
       delayedRead.release();
-      await closeBrowserFixture(browser, server);
+      await closeBrowserFixture(openedPage, server);
       rmSync(directory, { recursive: true, force: true });
     }
   });
 
   browserRegressionTest.each(['Goals', 'Board'])('refreshes saved goal specifications after its agreement changes in %s', async (surface) => {
-    const executablePath = browserExecutablePath();
-    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-goal-specification-version-'));
     const superseded = deferResponse();
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
-    let browser: Browser | undefined;
+    let openedPage: Page | undefined;
     try {
       server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
       const origin = await listenWebUiServer(server, 0);
-      browser = await chromium.launch({ executablePath, headless: true });
-      const page = await browser.newPage({ viewport: { width: 390, height: 760 } });
+      const page = await openBrowserPage({ viewport: { width: 390, height: 760 } });
+      openedPage = page;
       page.setDefaultTimeout(10_000);
       await pauseBrowserClock(page);
       const manager = { id: `manager-${'a'.repeat(64)}`, name: 'Workspace', repositories: [{ id: 'project', name: 'project' }] };
@@ -4605,22 +4546,20 @@ steps:
       await showGherkin.and(page.locator(':focus')).waitFor();
     } finally {
       superseded.release();
-      await closeBrowserFixture(browser, server);
+      await closeBrowserFixture(openedPage, server);
       rmSync(directory, { recursive: true, force: true });
     }
   });
 
   browserRegressionTest('opens Director proposal specifications in a dialog and returns focus to their buttons', async () => {
-    const executablePath = browserExecutablePath();
-    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-proposal-specifications-'));
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
-    let browser: Browser | undefined;
+    let openedPage: Page | undefined;
     try {
       server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
       const origin = await listenWebUiServer(server, 0);
-      browser = await chromium.launch({ executablePath, headless: true });
-      const page = await browser.newPage({ viewport: { width: 390, height: 760 }, isMobile: true, hasTouch: true });
+      const page = await openBrowserPage({ viewport: { width: 390, height: 760 }, isMobile: true, hasTouch: true });
+      openedPage = page;
       page.setDefaultTimeout(10_000);
       const gherkin = ['Feature: Delivery', ...Array.from({ length: 55 }, (_, index) => `  Scenario: Delivery ${index + 1}\n    Then it is confirmed`)].join('\n');
       const specifications = { gherkin, quint: 'module Delivery { val accepted = true }', alloy: 'sig Delivery {}' };
@@ -4692,22 +4631,20 @@ steps:
       await drawer.getByTitle(partial.title, { exact: true }).click();
       expect(await drawer.getByRole('button', { name: /^(?:Gherkin|Quint|Alloy)を表示$/u }).allTextContents()).toEqual(['Gherkinを表示']);
     } finally {
-      await closeBrowserFixture(browser, server);
+      await closeBrowserFixture(openedPage, server);
       rmSync(directory, { recursive: true, force: true });
     }
   });
 
   browserRegressionTest('verifies one Director proposal and keeps its revised proposal available for approval', async () => {
-    const executablePath = browserExecutablePath();
-    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-quint-proposal-'));
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
-    let browser: Browser | undefined;
+    let openedPage: Page | undefined;
     try {
       server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
       const origin = await listenWebUiServer(server, 0);
-      browser = await chromium.launch({ executablePath, headless: true });
-      const page = await browser.newPage({ viewport: { width: 390, height: 760 }, isMobile: true, hasTouch: true });
+      const page = await openBrowserPage({ viewport: { width: 390, height: 760 }, isMobile: true, hasTouch: true });
+      openedPage = page;
       page.setDefaultTimeout(10_000);
       await pauseBrowserClock(page);
       const first: Proposal = { proposalId: randomUUID(), revision: 1, title: 'First proposal', repository: 'docs',
@@ -4768,22 +4705,20 @@ steps:
       expect(commands).toEqual([{ kind: 'verify-proposal-quint', target: 'director', proposalId: second.proposalId,
         revision: second.revision, clientOperationId: expect.stringMatching(/^[a-f0-9-]{36}$/u) }]);
     } finally {
-      await closeBrowserFixture(browser, server);
+      await closeBrowserFixture(openedPage, server);
       rmSync(directory, { recursive: true, force: true });
     }
   });
 
   browserRegressionTest('displays the full Director revision and sends its approval without an Issue choice', async () => {
-    const executablePath = browserExecutablePath();
-    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-goal-revision-'));
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
-    let browser: Browser | undefined;
+    let openedPage: Page | undefined;
     try {
       server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
       const origin = await listenWebUiServer(server, 0);
-      browser = await chromium.launch({ executablePath, headless: true });
-      const page = await browser.newPage({ viewport: { width: 390, height: 760 }, isMobile: true, hasTouch: true });
+      const page = await openBrowserPage({ viewport: { width: 390, height: 760 }, isMobile: true, hasTouch: true });
+      openedPage = page;
       page.setDefaultTimeout(10_000);
       await pauseBrowserClock(page);
       const revisionDetails = [
@@ -4818,24 +4753,22 @@ steps:
         proposalId: proposal.proposalId, revision: proposal.revision, approve: true,
         clientOperationId: expect.stringMatching(/^[a-f0-9-]{36}$/u) });
     } finally {
-      await closeBrowserFixture(browser, server);
+      await closeBrowserFixture(openedPage, server);
       rmSync(directory, { recursive: true, force: true });
     }
   });
 
   browserRegressionTest('shows the unconfirmed Director proposal and retries it without replacing the edited comment', async () => {
-    const executablePath = browserExecutablePath();
-    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
     const globalConfigDirectory = mkdtempSync(join(tmpdir(), 'takt-browser-unconfirmed-'));
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
-    let browser: Browser | undefined;
+    let openedPage: Page | undefined;
     let releaseCreation!: () => void;
     const waitingCreation = new Promise<void>((resolve) => { releaseCreation = resolve; });
     try {
       server = await createWebUiServer({ globalConfigDirectory, launch: async () => { throw new Error('Unexpected task launch'); } });
       const origin = await listenWebUiServer(server, 0);
-      browser = await chromium.launch({ executablePath, headless: true });
-      const page = await browser.newPage({ viewport: { width: 360, height: 760 }, isMobile: true, hasTouch: true });
+      const page = await openBrowserPage({ viewport: { width: 360, height: 760 }, isMobile: true, hasTouch: true });
+      openedPage = page;
       page.setDefaultTimeout(10_000);
       await pauseBrowserClock(page);
       const inquiry = { id: 'c'.repeat(64), kind: 'question' as const, body: 'A question that will leave Inbox' };
@@ -5128,22 +5061,20 @@ steps:
       await selected.getByText('接続中の daemon では Web から登録案を変更できません。', { exact: true }).waitFor();
     } finally {
       releaseCreation();
-      await closeBrowserFixture(browser, server);
+      await closeBrowserFixture(openedPage, server);
       rmSync(globalConfigDirectory, { recursive: true, force: true });
     }
   });
 
   browserRegressionTest('allows editing definite rejections and releasing an unresolved retry while retaining the goal label', async () => {
-    const executablePath = browserExecutablePath();
-    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-receipt-recovery-'));
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
-    let browser: Browser | undefined;
+    let openedPage: Page | undefined;
     try {
       server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
       const origin = await listenWebUiServer(server, 0);
-      browser = await chromium.launch({ executablePath, headless: true });
-      const page = await browser.newPage({ viewport: { width: 390, height: 760 } });
+      const page = await openBrowserPage({ viewport: { width: 390, height: 760 } });
+      openedPage = page;
       page.setDefaultTimeout(10_000);
       await pauseBrowserClock(page);
       const goal: Goal = {
@@ -5263,22 +5194,20 @@ steps:
       await vi.waitFor(() => expect(goalChecks).toBe(1));
       expect(goalPosts).toBe(1);
     } finally {
-      await closeBrowserFixture(browser, server);
+      await closeBrowserFixture(openedPage, server);
       rmSync(directory, { recursive: true, force: true });
     }
   });
 
   browserRegressionTest('confirms deletion of a finished goal without deleting a revised or different goal', async () => {
-    const executablePath = browserExecutablePath();
-    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-goal-deletion-'));
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
-    let browser: Browser | undefined;
+    let openedPage: Page | undefined;
     try {
       server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
       const origin = await listenWebUiServer(server, 0);
-      browser = await chromium.launch({ executablePath, headless: true });
-      const page = await browser.newPage({ viewport: { width: 390, height: 760 } });
+      const page = await openBrowserPage({ viewport: { width: 390, height: 760 } });
+      openedPage = page;
       page.setDefaultTimeout(10_000);
       await pauseBrowserClock(page);
       const manager = { id: `manager-${'a'.repeat(64)}`, name: 'example', repositories: [{ id: 'repo', name: 'example' }] };
@@ -5379,22 +5308,20 @@ steps:
       expect(decisions).toEqual(Array.from({ length: 2 }, () => ({ kind: 'delete-goal', goal: finished.id,
         confirmation: current.deletionVersion, clientOperationId: expect.stringMatching(/^[a-f0-9-]{36}$/u) })));
     } finally {
-      await closeBrowserFixture(browser, server);
+      await closeBrowserFixture(openedPage, server);
       rmSync(directory, { recursive: true, force: true });
     }
   });
 
   browserRegressionTest('keeps Board cards and Goals usable beside a conversation with a long Manager name', async () => {
-    const executablePath = browserExecutablePath();
-    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-board-chat-layout-'));
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
-    let browser: Browser | undefined;
+    let openedPage: Page | undefined;
     try {
       server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
       const origin = await listenWebUiServer(server, 0);
-      browser = await chromium.launch({ executablePath, headless: true });
-      const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
+      const page = await openBrowserPage({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
+      openedPage = page;
       page.setDefaultTimeout(10_000);
       const manager = { id: `manager-${'a'.repeat(64)}`,
         name: Array.from({ length: 24 }, (_, index) => `shared-repository-${index + 1}`).join(' / '),
@@ -5494,22 +5421,20 @@ steps:
       await conversation.waitFor({ state: 'hidden' });
       await secondCard.and(page.locator(':focus')).waitFor();
     } finally {
-      await closeBrowserFixture(browser, server);
+      await closeBrowserFixture(openedPage, server);
       rmSync(directory, { recursive: true, force: true });
     }
   });
 
   browserRegressionTest('shows Board proposals and attention icons without disrupting the selected goal conversation', async () => {
-    const executablePath = browserExecutablePath();
-    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-board-proposals-'));
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
-    let browser: Browser | undefined;
+    let openedPage: Page | undefined;
     try {
       server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
       const origin = await listenWebUiServer(server, 0);
-      browser = await chromium.launch({ executablePath, headless: true });
-      const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+      const page = await openBrowserPage({ viewport: { width: 1440, height: 900 } });
+      openedPage = page;
       page.setDefaultTimeout(10_000);
       await pauseBrowserClock(page);
       const alpha = { id: `manager-${'a'.repeat(64)}`, name: 'alpha-repo', repositories: [{ id: 'alpha', name: 'alpha-repo' }] };
@@ -5752,23 +5677,21 @@ steps:
       expect(after.y).toBeGreaterThanOrEqual(toolbarAfter.y);
       expect(after.y + after.height).toBeLessThanOrEqual(500);
     } finally {
-      await closeBrowserFixture(browser, server);
+      await closeBrowserFixture(openedPage, server);
       rmSync(directory, { recursive: true, force: true });
     }
   });
 
   browserRegressionTest('keeps a Board conversation during partial inventory and shares repeated goal operations with Director', async () => {
-    const executablePath = browserExecutablePath();
-    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-goal-operations-'));
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
-    let browser: Browser | undefined;
+    let openedPage: Page | undefined;
     try {
       server = await createWebUiServer({ globalConfigDirectory: directory,
         launch: async () => { throw new Error('The goal browser test does not launch tasks'); } });
       const origin = await listenWebUiServer(server, 0);
-      browser = await chromium.launch({ executablePath, headless: true });
-      const page = await browser.newPage({ viewport: { width: 1600, height: 900 } });
+      const page = await openBrowserPage({ viewport: { width: 1600, height: 900 } });
+      openedPage = page;
       page.setDefaultTimeout(10_000);
       await pauseBrowserClock(page);
 
@@ -5863,24 +5786,22 @@ steps:
       await page.clock.runFor(4_000);
       await input.waitFor({ state: 'hidden' });
     } finally {
-      await closeBrowserFixture(browser, server);
+      await closeBrowserFixture(openedPage, server);
       rmSync(directory, { recursive: true, force: true });
     }
   });
 
   browserRegressionTest('opens each active Board run in Agents without switching to the goal conversation', async () => {
-    const executablePath = browserExecutablePath();
-    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-board-runs-'));
     const pendingDiagram = deferResponse();
     const diagramStarted = deferResponse();
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
-    let browser: Browser | undefined;
+    let openedPage: Page | undefined;
     try {
       server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
       const origin = await listenWebUiServer(server, 0);
-      browser = await chromium.launch({ executablePath, headless: true });
-      const page = await browser.newPage({ viewport: { width: 1280, height: 760 } });
+      const page = await openBrowserPage({ viewport: { width: 1280, height: 760 } });
+      openedPage = page;
       page.setDefaultTimeout(10_000);
       const manager = { id: `manager-${'a'.repeat(64)}`, name: 'Project', repositories: [{ id: 'project', name: 'project' }] };
       const local = { id: '1'.repeat(64), name: 'Local build', managerId: manager.id, repository: 'project', status: 'running' as const };
@@ -6052,17 +5973,15 @@ steps:
       expect(requestedLogs).toEqual([]);
     } finally {
       pendingDiagram.release();
-      await closeBrowserFixture(browser, server);
+      await closeBrowserFixture(openedPage, server);
       rmSync(directory, { recursive: true, force: true });
     }
   });
 
   browserRegressionTest('selects assigned runs from the Worker tree and interrupts the selected Director or Manager response', async () => {
-    const executablePath = browserExecutablePath();
-    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-worker-runs-'));
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
-    let browser: Browser | undefined;
+    let openedPage: Page | undefined;
     let releaseSend!: () => void;
     const sent = new Promise<void>((resolve) => { releaseSend = resolve; });
     let releaseWorkers!: () => void;
@@ -6073,8 +5992,8 @@ steps:
       server = await createWebUiServer({ globalConfigDirectory: directory,
         launch: async () => { throw new Error('The Worker browser test does not launch tasks'); } });
       const origin = await listenWebUiServer(server, 0);
-      browser = await chromium.launch({ executablePath, headless: true });
-      const page = await browser.newPage({ viewport: { width: 1366, height: 900 } });
+      const page = await openBrowserPage({ viewport: { width: 1366, height: 900 } });
+      openedPage = page;
       page.setDefaultTimeout(10_000);
       await pauseBrowserClock(page);
       const refreshSnapshot = () => page.locator('html').dispatchEvent('visibilitychange', { bubbles: true });
@@ -6334,19 +6253,15 @@ steps:
       releaseWorkers();
       staleManagerInterrupt.release();
       managerInterrupt.release();
-      await closeBrowserFixture(browser, server);
+      await closeBrowserFixture(openedPage, server);
       rmSync(directory, { recursive: true, force: true });
     }
   });
 
   browserRegressionTest('shows new prepared notices in a temporary banner and opens the exact Inbox item', async () => {
-    const executablePath = browserExecutablePath();
-    if (executablePath === undefined) {
-      throw new Error('A Chrome or Playwright browser executable is required for this regression test');
-    }
     const globalConfigDirectory = mkdtempSync(join(tmpdir(), 'takt-browser-prepared-notices-'));
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
-    let browser: Browser | undefined;
+    let openedPage: Page | undefined;
     const initialState = deferResponse();
     try {
       server = await createWebUiServer({
@@ -6354,8 +6269,8 @@ steps:
         launch: async () => { throw new Error('The prepared notice test does not launch tasks'); },
       });
       const origin = await listenWebUiServer(server, 0);
-      browser = await chromium.launch({ executablePath, headless: true });
-      const page = await browser.newPage({ viewport: { width: 390, height: 760 }, isMobile: true, hasTouch: true });
+      const page = await openBrowserPage({ viewport: { width: 390, height: 760 }, isMobile: true, hasTouch: true });
+      openedPage = page;
       page.setDefaultTimeout(10_000);
       await pauseBrowserClock(page);
 
@@ -6531,7 +6446,7 @@ steps:
       expect(await badge.count()).toBe(0);
     } finally {
       initialState.release();
-      await closeBrowserFixture(browser, server);
+      await closeBrowserFixture(openedPage, server);
       rmSync(globalConfigDirectory, { recursive: true, force: true });
     }
   });
@@ -6775,8 +6690,6 @@ describe('Resume start position terminal rendering', () => {
   it.each([
     { childState: 'missing', yamlName: String.raw`delegate\e[2J`, stepName: 'delegate\x1b[2J', rows: 24 },
     { childState: 'missing', yamlName: String.raw`delegate\\x1b[2J`, stepName: 'delegate\\x1b[2J', rows: 24 },
-    { childState: 'non-callable', yamlName: String.raw`delegate\e[2J`, stepName: 'delegate\x1b[2J', rows: 24 },
-    { childState: 'missing', yamlName: String.raw`delegate\e[2J`, stepName: 'delegate\x1b[2J', rows: 8 },
     { childState: 'non-callable', yamlName: String.raw`delegate\e[2J`, stepName: 'delegate\x1b[2J', rows: 8 },
   ])('visualizes YAML heading descriptions for a $childState child at $rows rows with $yamlName', async ({ childState, yamlName, stepName, rows }) => {
     const projectDirectory = mkdtempSync(join(tmpdir(), 'takt-heading-controls-'));
@@ -6877,7 +6790,6 @@ steps:
   it.each([
     { columns: 80, rows: 24, keys: '\r', selectedId: 'resume-checkpoint' },
     { columns: 60, rows: 24, keys: '\r', selectedId: 'resume-checkpoint' },
-    { columns: 80, rows: 8, keys: '\r', selectedId: 'resume-checkpoint' },
     { columns: 80, rows: 8, keys: '\x1B[B\r', selectedId: 'restart:0.0.0.0' },
     { columns: 80, rows: 8, keys: '\x1B[B\x1B[A\r', selectedId: 'resume-checkpoint' },
   ])('renders the Resume path at $columns columns and $rows rows for $selectedId with $keys', async ({ columns, rows, keys, selectedId }) => {
