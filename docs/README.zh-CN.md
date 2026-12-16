@@ -122,7 +122,7 @@ TAKT 需要 Node.js `>=22.22.0` 和 Git `>=2.38`（目标完成判定使用 `git
 - `codex` — `@openai/codex-sdk`
 - `pi` — `@earendil-works/pi-coding-agent`
 
-`deepseek-harness` 使用官方 TypeScript SDK 和对应的 runtime。使用前请运行 `takt install deepseek-harness`。支持 glibc `>= 2.28` 的 Linux x64/arm64 和 macOS arm64 `>= 14.0`。runtime 退出后无法恢复 session 历史，请启动新的 TAKT session/run。认证、工具、权限、迁移与恢复步骤请参阅[配置指南](./configuration.zh-CN.md#deepseek-harness-deepseek-harness)。
+`deepseek-harness` 使用官方 TypeScript SDK 和对应的 runtime。需要 Node.js 24.22.3 或更高的 24.x 版本，或者 Node.js 26.13.1 或更高版本。请先将 Node.js 更新到受支持的版本，再运行 `takt install deepseek-harness` 安装，或者运行 `takt update deepseek-harness` 更新已安装的 SDK。支持 glibc `>= 2.28` 的 Linux x64/arm64 和 macOS arm64 `>= 14.0`。runtime 退出后无法恢复 session 历史，请启动新的 TAKT session/run。认证、工具、权限、迁移与恢复步骤请参阅[配置指南](./configuration.zh-CN.md#deepseek-harness-deepseek-harness)。
 
 以下 provider 需要外部 CLI：
 

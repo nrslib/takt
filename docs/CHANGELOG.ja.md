@@ -23,7 +23,8 @@
 ### Changed
 
 - `takt ui` のコマンド説明から実験的機能の表記を外しました。Web UI の本文のリンクは別のタブで開きます (#2265, #2273)。
-- Pi の管理 SDK を 1.10.0 に、DeepSeek Harness の管理 SDK を 0.3.0-rc.2 に更新しました。既存の管理 SDK は `takt update` で更新できます (#2225, #2242, #2258)。
+- Pi の管理 SDK を 1.10.0 に更新しました。導入済みの SDK は `takt update pi` で更新できます (#2225)。
+- **BREAKING:** DeepSeek Harness の管理 SDK 0.3.0-rc.2 には Node.js 24.22.3 以降の24系か 26.13.1 以降が必要です。必要に応じて Node.js を更新してから `takt update deepseek-harness` を実行してください (#2242, #2258)。
 
 ### Fixed
 

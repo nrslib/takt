@@ -23,7 +23,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 
 - Remove the experimental label from the `takt ui` command description. Open links in Web UI message bodies in a new tab (#2265, #2273).
-- Update the managed Pi SDK to 1.10.0 and the managed DeepSeek Harness SDK to 0.3.0-rc.2. Run `takt update` to update installed managed SDKs (#2225, #2242, #2258).
+- Update the managed Pi SDK to 1.10.0. Run `takt update pi` to update an existing installation (#2225).
+- **BREAKING:** The managed DeepSeek Harness SDK 0.3.0-rc.2 requires Node.js `^24.22.3 || >=26.13.1`. Upgrade Node.js to a supported version if needed, then run `takt update deepseek-harness` (#2242, #2258).
 
 ### Fixed
 

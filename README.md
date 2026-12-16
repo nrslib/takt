@@ -122,7 +122,7 @@ These providers run via SDK (no CLI required, Node.js only). The SDK is not bund
 - `codex` — `@openai/codex-sdk`
 - `pi` — `@earendil-works/pi-coding-agent`
 
-The `deepseek-harness` provider uses the official TypeScript SDK and its runtime. Run `takt install deepseek-harness` before use. It supports Linux x64/arm64 with glibc `>= 2.28` and macOS arm64 `>= 14.0`. Sessions cannot restore history after the runtime exits; start a new TAKT session or run after changing its settings. See the [configuration guide](./docs/configuration.md#deepseek-harness-deepseek-harness) for credentials, supported tools, permissions, migration, and recovery.
+The `deepseek-harness` provider uses the official TypeScript SDK and its runtime. It requires Node.js 24.22.3 or later in the 24.x series, or Node.js 26.13.1 or later. Upgrade Node.js first if needed, then run `takt install deepseek-harness` for a new installation or `takt update deepseek-harness` for an existing one. It supports Linux x64/arm64 with glibc `>= 2.28` and macOS arm64 `>= 14.0`. Sessions cannot restore history after the runtime exits; start a new TAKT session or run after changing its settings. See the [configuration guide](./docs/configuration.md#deepseek-harness-deepseek-harness) for credentials, supported tools, permissions, migration, and recovery.
 
 These providers require an external CLI:
 
