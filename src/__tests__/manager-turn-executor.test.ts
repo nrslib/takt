@@ -8,6 +8,7 @@ import * as mcpAdapters from '../infra/providers/mcp/index.js';
 import { MAX_PROCESS_PROGRESS_BYTES } from '../core/daemon/processProtocol.js';
 import type { Provider } from '../infra/providers/types.js';
 import { withProgressNotesGuidance } from '../shared/prompts/progress-notes.js';
+import { loadTemplate } from '../shared/prompts/index.js';
 import { expandImageAttachmentPlaceholders } from '../infra/providers/imageAttachmentPrompt.js';
 import { withExecutionEnvironment } from '../shared/utils/execution-env.js';
 import { toDisplayText } from '../features/tui/displayText.js';
@@ -26,6 +27,15 @@ function fixture() {
 }
 const success = { persona: 'manager', status: 'done' as const, content: '', timestamp: new Date(),
   structuredOutput: { message: 'reply', summary: null }, sessionId: 'fresh-session' };
+const childCliGuidance = loadTemplate('parts/noninteractive_child_cli', 'en').trim();
+
+it.each([undefined, 'prior-session'])('includes child CLI guidance in the turn for session %s', async (sessionId) => {
+  const { call, executor, input } = fixture();
+  call.mockResolvedValue(success);
+
+  expect(await executor.execute({ ...input, sessionId, recovery: undefined })).toMatchObject({ assignment: input.assignment });
+  expect(call).toHaveBeenCalledExactlyOnceWith(`${childCliGuidance}\n\n${input.prompt}`, expect.objectContaining({ sessionId }));
+});
 
 it('redacts scoped credentials before delivering tool events and the manager response', async () => {
   const f = fixture();
@@ -129,7 +139,7 @@ it.each(['opencode', 'mock'] as const)('forwards resolved workspace access only 
     expect(call.mock.calls[0]![0]).toMatch(/next turn/i);
   } else {
     expect(options).not.toHaveProperty('openCodeWorkspaceAccess');
-    expect(call.mock.calls[0]![0]).toBe(input.prompt);
+    expect(call.mock.calls[0]![0]).toBe(`${childCliGuidance}\n\n${input.prompt}`);
   }
 });
 
@@ -168,7 +178,7 @@ it.each([true, false])('delivers manager images according to native capability %
     expect(options.imageAttachments).toEqual(imageAttachments);
   } else {
     expect(options.imageAttachments ?? []).toEqual([]);
-    expect(prompt).toBe(expandImageAttachmentPlaceholders(input.prompt, imageAttachments));
+    expect(prompt).toBe(`${childCliGuidance}\n\n${expandImageAttachmentPlaceholders(input.prompt, imageAttachments)}`);
   }
   expect(options.cwd).toBe('/repository');
 });
@@ -192,6 +202,7 @@ it.each([true, false])('retains the same manager images during session recovery 
   expect(invalidateSession).toHaveBeenCalledOnce();
   expect(call.mock.calls.map(([, options]) => options.sessionId)).toEqual(['prior-session', undefined]);
   for (const [prompt, options] of call.mock.calls) {
+    expect(prompt).toContain(childCliGuidance);
     if (supportsNativeImageInput) expect(options.imageAttachments).toEqual(imageAttachments);
     else {
       expect(options.imageAttachments ?? []).toEqual([]);
@@ -256,7 +267,7 @@ it.each([true, false, undefined])('uses fresh business context only for patrols 
     if (patrol) {
       expect(prompt).toContain(input.prompt);
       expect(prompt).toContain(input.recovery!.context);
-    } else expect(prompt).toBe(input.prompt);
+    } else expect(prompt).toBe(`${childCliGuidance}\n\n${input.prompt}`);
   }
   expect(invalidateSession).not.toHaveBeenCalled();
 });
@@ -672,7 +683,7 @@ it('returns a successful reply containing the failure category name without inva
   const { call, executor, input, invalidateSession } = fixture();
   call.mockResolvedValueOnce({ ...success, structuredOutput: { message: 'session_continuation_unsupported', summary: null } });
   expect(await executor.execute(input)).toMatchObject({ message: 'session_continuation_unsupported' });
-  expect(call).toHaveBeenCalledExactlyOnceWith(input.prompt, expect.objectContaining({ sessionId: input.sessionId }));
+  expect(call).toHaveBeenCalledExactlyOnceWith(`${childCliGuidance}\n\n${input.prompt}`, expect.objectContaining({ sessionId: input.sessionId }));
   expect(invalidateSession).not.toHaveBeenCalled();
 });
 
