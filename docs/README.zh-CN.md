@@ -21,66 +21,49 @@
   <a href="./README.zh-CN.md">简体中文</a>
 </p>
 
+**告诉 TAKT 你想实现什么，由 TAKT 推进开发流程。**
+
+TAKT 是一款让 AI 智能体协作开发软件的开源工具。先在浏览器中告诉 Director 你想实现的结果。Director 会把对话整理成可供确认的目标提案。你批准后，负责的 Manager 会组织工作，Worker 则按工作流执行实现、审查和修复。
+
 <p align="center">
-  <a href="https://nrslib.github.io/takt/#tutorial">
-    <img src="./assets/tutorial-preview.gif" alt="展示描述任务、将任务加入队列并由多个 AI 智能体执行的 TAKT 教程预览" width="720">
-  </a>
+  <img src="./assets/director/chat.png" alt="TAKT 的 Director 对话界面，显示有关 JSON 输出的问题和审查意见的处理进展" width="840">
 </p>
 
-**不再日夜盯着 AI 编码智能体。**
-
-TAKT 是一个开源 CLI，可将 AI 编码智能体变成可重复的开发工作流。你可以在 YAML 中定义规划、实现、审查、修复循环、人工检查点、权限和输出契约，然后在隔离的 worktree 中执行任务并保留可追踪的日志。
-
-TAKT 为每个 step 分配角色、上下文和转移规则，由 workflow 管理编码工作以及向下一阶段的转移。
-
-![TAKT 控制 AI 编码智能体工作流](./assets/description/01-hero.png)
-
-- 将规划 → 实现 → 审查 → 修复循环定义为明确的 workflow step
-- 通过 step 专属的 persona、policy、knowledge、instruction 和 output contract 保持上下文聚焦
-- 在隔离的 worktree 中执行排队任务，并在之后查看日志和报告
-- 使用 Claude Code、Claude SDK、Codex SDK、OpenCode SDK、Pi SDK、官方 DeepSeek Harness SDK、Cursor、GitHub Copilot CLI 或 Kiro 作为 provider
-
-**T**AKT **A**gent **K**oordination **T**opology 通过审查循环、prompt 管理和按 step 划分的权限来编排多个 AI 智能体。
-
-先和 AI 对话描述需求，再将需求加入任务队列，最后运行 `takt run`。YAML workflow 文件定义规划、实现、审查和修复循环，各智能体按照分配的角色、权限和上下文工作。
-
-TAKT 主要用于 AI 编码工作流，但同样适用于任何需要多个 AI 智能体协作，或可以通过审查、判断和反馈循环提高质量的任务。
-
-TAKT 本身也是用 TAKT 开发的（dogfooding）。
-
-## 为什么选择 TAKT
-
-AI 编码智能体不会自动形成稳定的开发流程。在长时间工作中，它们可能忘记指令、积累被污染的上下文、混淆实现与审查职责，还会迫使人类反复提出相同的反馈。
-
-把更多规则写入 prompt、`CLAUDE.md` 或 skill 会有所帮助，却不能真正强制流程；规则是否被遵守仍取决于智能体自身的行为。
-
-TAKT 按照 workflow 中定义的阶段控制智能体的工作。每个 step 获得自己的 persona、policy、knowledge、instruction 和 output contract。workflow 指定实现、审查、修复和再次审查的顺序，以及需要修复时返回的阶段。把职责、知识和限制分开，只向当前 step 提供所需内容，可以避免上下文膨胀并提高任务质量。
-
-审查不会被静默跳过。发现问题后，工作会回到修复 step；需要时也可以请求人工判断。任务在隔离的 worktree 中运行，每个 step 都留下日志和报告，因此从任务到 PR 的路径可以追溯。
-
-TAKT 将这些环节组织为由角色、阶段、判断和反馈循环组成的可复用智能体流程；开发流程因此不依赖人类持续介入，保持可审查、可复现。
+[从浏览器开始](#5-分钟试用) · [在终端运行工作流](#快速开始)
 
 ## 5 分钟试用
 
-请在至少有一个 commit 的 Git 仓库中运行：
+以下命令会安装 TAKT，并使用 Claude Agent SDK 启动本地 Web UI。所用 provider 的认证方式请参阅[配置](#配置)。
 
 ```bash
 npm install -g takt
-
-# 安装默认 provider（claude-sdk）的 SDK
 takt install claude-sdk
-
-# 与 AI 对话描述任务，使用 /go，然后选择“加入任务队列”
-takt
-
-# 在隔离的 worktree 中执行排队任务
-takt run
-
-# 查看 diff、合并、重试、重新排队或删除任务分支
-takt list
+takt ui
 ```
 
-首次运行时，请在 `~/.takt/config.yaml` 中配置 provider，或使用[配置](#配置)中列出的 API key 环境变量。`claude-sdk`、`codex`、`opencode`、`pi` 和 `deepseek-harness` 等 SDK provider 在 Node.js 中运行，使用前需执行一次 `takt install <provider>`。基于 CLI 的 provider 需要对应的外部 CLI。
+在浏览器中打开终端显示的 URL，默认是 [http://127.0.0.1:20525](http://127.0.0.1:20525)。
+
+1. **在 Chat 中描述想要的结果。** 例如「让我们的 CLI 能以 JSON 格式输出 `list` 命令的结果」。告诉 Director 目标 Git 仓库。如果仓库还没有 Manager，可以提供仓库的绝对路径，让 Director 设置负责人。
+2. **确认目标提案。** 点击输入框下方的目标提案按钮（日文界面为「ゴール案を作成」）。确认仓库、范围和验收条件后批准提案（日文界面为「承認」），交给负责的 Manager。
+3. **跟踪进展并在需要时作决定。** Board 按仓库显示进行中、等待回答和等待合并的目标。Agents 显示当前工作流步骤和执行日志。已商定的规格能回答的问题由 Director 处理，需要你判断的问题会进入 Inbox。
+
+<p align="center">
+  <img src="./assets/director/board.png" alt="TAKT 进度看板的三个示例项目，分别展示审查修复正在进行、问题等待回答和拉取请求等待合并" width="840">
+</p>
+
+有关目标管理和在对话中继续讨论的方式，请参阅 [Web UI 指南（日文）](../web-ui/README.md#director)和 [Director 使用指南](./director.zh-CN.md)。
+
+## 为什么选择 TAKT
+
+你可以在工作流中定义规划、实现、审查和修复的顺序。审查智能体判断代码是否需要修改；如果有问题，工作流可以要求先修复，再进入下一轮审查。
+
+- 按步骤分配角色、上下文、权限和输出契约，分离实现与审查的职责，让长时间运行的任务仍能聚焦于当前工作。
+- 任务在隔离的 worktree 中执行。每个步骤都留下日志和报告，可以回溯执行过程及判断依据。
+- 已批准的目标为 Manager 和 Worker 提供一致的工作依据。需要人工判断时，可以向你确认。
+
+可以从[内置工作流](#推荐-workflow)开始，也可以在 YAML 中定义自己的流程。TAKT 支持 Claude Code、Claude SDK、Codex SDK、OpenCode SDK、Pi SDK、官方 DeepSeek Harness SDK、Cursor、GitHub Copilot CLI 和 Kiro。
+
+TAKT 的全称是 **T**AKT **A**gent **K**oordination **T**opology。我们也用它开发 TAKT 本身。
 
 ## CodeRabbit 审查循环
 
@@ -89,6 +72,12 @@ takt list
 合并 workflow 通过 `caccia` effect 执行同一循环。`caccia.enabled` 控制 effect 是否等待 CodeRabbit，默认禁用。启用后，worktree 任务的 `auto_pr` 和 Pipeline 的 `--auto-pr` 成功发布 PR 后也会执行循环。仅执行 Git push 不会启动循环。排除条件和执行顺序请参阅[配置指南](./configuration.zh-CN.md)，操作方法请参阅 [CLI 参考](./cli-reference.zh-CN.md#takt-caccia)。
 
 ### 视频教程
+
+<p align="center">
+  <a href="https://nrslib.github.io/takt/#tutorial">
+    <img src="./assets/tutorial-preview.gif" alt="展示描述任务、将任务加入队列并由多个 AI 智能体执行的 TAKT 教程预览" width="720">
+  </a>
+</p>
 
 请按照[文字教程](./tutorial.zh-CN.md)完成以下实践操作：
 
@@ -143,6 +132,8 @@ TAKT 需要 Node.js `>=22.22.0` 和 Git `>=2.38`（目标完成判定使用 `git
 > **关于 OAuth：** 是否可以使用 OAuth 取决于 provider 和使用场景。使用 TAKT 前请查看各 provider 的服务条款。
 
 ## 快速开始
+
+也可以用 CLI 创建和排队任务，直接运行工作流。请在至少有一个 commit 的 Git 仓库中执行以下操作。
 
 ### 安装
 
@@ -288,7 +279,7 @@ steps:
 | `takt add` | 通过 AI 对话完善任务并加入队列，也可从 GitHub Issue 创建 |
 | `takt run` | 执行所有待处理任务 |
 | `takt watch` | 监视任务队列并自动执行待处理任务 |
-| `takt ui` | 启动实验性 Web UI，在 `http://127.0.0.1:20525` 打开与 Director 的会话 |
+| `takt ui` | 启动本地 Web UI，在 `http://127.0.0.1:20525` 打开与 Director 的会话 |
 | `takt manager` | 启动目标对话 TUI，与 AI 讨论、加入队列并执行任务。参阅[目标管理（英文）](./goal-management.md) |
 | `takt director` | 打开统览所有 manager 的对话 TUI；参阅 [director](#director) |
 | `takt list` | 管理任务分支：合并、重试、重新排队、请求停止、强制失败、指导或删除 |
@@ -371,6 +362,8 @@ exec preset 的解析顺序是：项目 `.takt/exec/presets/` → 全局 `$TAKT_
 exec 输入支持图片附件。使用 `/paste-image` 或 macOS 上的 `Ctrl+V` 附加剪贴板图片；TAKT 会插入 `[Image #N]` 占位符。只有在 Assistant 消息或 `/go` 备注中引用该占位符时，图片才会随请求发送。支持 PNG、JPEG、GIF 和 WebP，内联及剪贴板图片限制为 10 MiB。
 
 ## director
+
+从浏览器开始，请参阅 [5 分钟试用](#5-分钟试用)。
 
 在交互终端中打开 director 对话 TUI：
 
