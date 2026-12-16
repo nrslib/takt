@@ -20,6 +20,12 @@ import { cleanupWorkflowEngine } from './engine-test-helpers.js';
 import { loadTemplate } from '../shared/prompts/index.js';
 
 vi.mock('../infra/managed-providers/loader.js', () => import('./helpers/managed-sdk.js'));
+vi.mock('../infra/codex/current-permission.js', () => ({
+  readCodexCurrentPermission: vi.fn(async () => ({ kind: 'profile', name: 'configured-user-profile' })),
+}));
+vi.mock('../infra/codex/cli-runtime.js', () => ({
+  resolveCodexSdkCli: (override?: string) => ({ executablePath: override ?? '/test/codex', pathDirs: [] }),
+}));
 vi.mock('../infra/codex/skill-config.js', () => ({ buildCodexSkillConfig: () => ({}) }));
 
 const { threads, turns, configs } = vi.hoisted(() => ({

@@ -1,4 +1,10 @@
 vi.mock('../infra/managed-providers/loader.js', () => import('./helpers/managed-sdk.js'));
+vi.mock('../infra/codex/current-permission.js', () => ({
+  readCodexCurrentPermission: vi.fn(async () => ({ kind: 'profile', name: 'configured-user-profile' })),
+}));
+vi.mock('../infra/codex/cli-runtime.js', () => ({
+  resolveCodexSdkCli: (override?: string) => ({ executablePath: override ?? '/test/codex', pathDirs: [] }),
+}));
 /**
  * Codex SDK layer structured output tests.
  *
@@ -1210,7 +1216,7 @@ describe('CodexClient — structuredOutput 抽出', () => {
     { networkAccess: true, sessionId: 'existing-thread' },
     { networkAccess: false, sessionId: 'existing-thread' },
   ])(
-    'permission_control=codex は network_access=$networkAccess の権限値を新規・再開 thread に渡さない (sessionId=$sessionId)',
+    'permission_control=codex は現在設定を尊重し TAKT の network_access=$networkAccess を渡さない (sessionId=$sessionId)',
     async ({ networkAccess, sessionId }) => {
       mockEvents = [
         { type: 'thread.started', thread_id: 'thread-1' },
@@ -1226,6 +1232,7 @@ describe('CodexClient — structuredOutput 抽出', () => {
         permissionControl: 'codex',
         networkAccess,
         sessionId,
+        codexPathOverride: '/test/codex',
       });
 
       const expectedThreadOptions = expect.objectContaining({
@@ -1246,6 +1253,9 @@ describe('CodexClient — structuredOutput 抽出', () => {
       expect(lastThreadOptions).not.toHaveProperty('networkAccessEnabled');
       expect(lastCodexConstructorOptions?.config).not.toHaveProperty('default_permissions');
       expect(lastCodexConstructorOptions?.config).not.toHaveProperty('permissions');
+      if (sessionId !== undefined) {
+        expect(lastCodexConstructorOptions?.configOverrides).toContain('default_permissions="configured-user-profile"');
+      }
       expect(mockLogger.warn).not.toHaveBeenCalled();
     },
   );
