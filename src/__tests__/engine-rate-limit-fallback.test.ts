@@ -203,6 +203,39 @@ function providerCallsByPersona(): Map<string, string[]> {
   }, new Map<string, string[]>());
 }
 
+function reviewFixReviewConfig(): WorkflowConfig {
+  return buildDefaultWorkflowConfig({
+    initialStep: 'reviewers',
+    maxSteps: 10,
+    steps: [
+      makeStep('reviewers', {
+        parallel: [makeStep('ai-review', { rules: [makeRule('done', 'COMPLETE')] })],
+        rules: [makeRule('any("done")', 'fix'), makeRule('all("done")', 'COMPLETE')],
+      }),
+      makeStep('fix', { rules: [makeRule('fixed', 'reviewers')] }),
+    ],
+  });
+}
+
+function mockFallbackThenReturnToOriginalProvider(): void {
+  mockRunAgentSequence([
+    makeRateLimitedResponse('codex', { persona: 'ai-review', sessionId: 'codex-limited' }),
+    makeResponse({ persona: 'ai-review', content: '[STEP:1] done', sessionId: 'claude-fallback' }),
+    makeResponse({ persona: 'fix', content: '[STEP:1] fixed', sessionId: 'fix' }),
+    makeResponse({ persona: 'ai-review', content: '[STEP:1] done', sessionId: 'codex-2' }),
+  ]);
+  mockRuleEvaluationSequence([
+    { index: 0, method: 'phase3_tag' }, { index: 0, method: 'aggregate' },
+    { index: 0, method: 'phase3_tag' },
+    { index: 0, method: 'phase3_tag' }, { index: 1, method: 'aggregate' },
+  ]);
+}
+
+const AI_REVIEW_PROVIDER_ROUTING = {
+  providerRouting: { steps: { 'ai-review': { provider: 'codex' as const, model: 'gpt-5' } } },
+  rateLimitFallback: { switchChain: [{ provider: 'claude' as const, model: 'sonnet' }] },
+};
+
 describe('WorkflowEngine rate limit fallback', () => {
   let tmpDir: string;
 
@@ -1847,5 +1880,141 @@ describe('WorkflowEngine rate limit fallback', () => {
       'codex',
       'codex',
     ]);
+  });
+
+  it('fallback で動いた provider の session を、元の provider の session として resume しない', async () => {
+    // Given
+    const engine = new WorkflowEngine(
+      reviewFixReviewConfig(), tmpDir, 'test task', createEngineOptions(tmpDir, AI_REVIEW_PROVIDER_ROUTING),
+    );
+    mockFallbackThenReturnToOriginalProvider();
+
+    // When
+    const state = await engine.run();
+
+    // Then
+    expect(state.status).toBe('completed');
+    const calls = providerCalls();
+    expect(calls.map((call) => call.resolvedProvider)).toEqual(['codex', 'claude', 'claude', 'codex']);
+    const secondReview = calls[3];
+    expect(secondReview?.resolvedProvider).toBe('codex');
+    expect(secondReview?.sessionId).not.toBe('claude-fallback');
+  });
+
+  it('parallel sub-step の fallback で動いた session id は、実際に動いた provider・model の session key に保存する', async () => {
+    // Given
+    const onSessionUpdate = vi.fn();
+    const engine = new WorkflowEngine(reviewFixReviewConfig(), tmpDir, 'test task', createEngineOptions(tmpDir, {
+      ...AI_REVIEW_PROVIDER_ROUTING,
+      onSessionUpdate,
+    }));
+    mockFallbackThenReturnToOriginalProvider();
+
+    // When
+    const state = await engine.run();
+
+    // Then
+    const fallbackSessionKeys = onSessionUpdate.mock.calls
+      .filter(([, sessionId]) => sessionId === 'claude-fallback')
+      .map(([key]) => JSON.parse(String(key)) as unknown[]);
+    expect(fallbackSessionKeys.length).toBeGreaterThan(0);
+    for (const key of fallbackSessionKeys) {
+      expect(key.slice(1, 3)).toEqual(['claude-sdk', 'sonnet']);
+      expect(key).not.toContain('codex');
+    }
+    const savedCodexKeys = [...state.personaSessions.entries()]
+      .filter(([key]) => (JSON.parse(key) as unknown[]).includes('codex'));
+    expect(savedCodexKeys.map(([, sessionId]) => sessionId)).not.toContain('claude-fallback');
+    expect(savedCodexKeys.map(([, sessionId]) => sessionId)).toContain('codex-2');
+  });
+
+  it('parallel sub-step の fallback のやり直しの使用量は、実際に動いた provider・model で記録し、fallback でない周回は元の provider で記録する', async () => {
+    // Given
+    const usage: Array<{ provider: string; providerModel: string; success: boolean }> = [];
+    const engine = new WorkflowEngine(reviewFixReviewConfig(), tmpDir, 'test task', createEngineOptions(tmpDir, {
+      ...AI_REVIEW_PROVIDER_ROUTING,
+      onDelegatedAgentUsage: (context, result) => {
+        if (context.step === 'ai-review') {
+          usage.push({ provider: context.provider, providerModel: context.providerModel, success: result.success });
+        }
+      },
+    }));
+    mockFallbackThenReturnToOriginalProvider();
+
+    // When
+    const state = await engine.run();
+
+    // Then
+    expect(state.status).toBe('completed');
+    expect(usage).toEqual([
+      { provider: 'codex', providerModel: 'gpt-5', success: false },
+      { provider: 'claude', providerModel: 'sonnet', success: true },
+      { provider: 'codex', providerModel: 'gpt-5', success: true },
+    ]);
+  });
+
+  it('fallback retry の parallel auto-routing でも、routing decision は自動ルーティングが選んだ provider・model と auto の解決元で発行する', async () => {
+    // Given
+    const config = buildDefaultWorkflowConfig({
+      initialStep: 'reviewers',
+      maxSteps: 3,
+      steps: [
+        makeStep('reviewers', {
+          parallel: [makeStep('arch-review', { rules: [makeRule('done', 'COMPLETE')] })],
+          rules: [makeRule('any("done")', 'COMPLETE')],
+        }),
+      ],
+    });
+    const autoRouting = parallelAutoRoutingConfig();
+    const estimate = vi.fn(async (_input: RoutingModelInput) => ({
+      requiredTier: 'low' as const,
+      reasonCodes: ['focused-change'],
+    }));
+    const engine = new WorkflowEngine(config, tmpDir, 'test task', createEngineOptions(tmpDir, {
+      provider: 'mock',
+      model: 'top-level-model',
+      providerSource: 'project',
+      modelSource: 'project',
+      autoRouting,
+      autoRoutingEstimator: { estimate },
+      rateLimitFallback: {
+        switchChain: [{ provider: 'opencode', model: 'opencode/big-pickle' }],
+      },
+    }));
+    const routingProviderInfos: Array<{
+      provider?: string;
+      model?: string;
+      providerSource?: string;
+      autoRoutingDecision?: { candidateName: string };
+    }> = [];
+    engine.on('routing:decision', (_step, _response, _instruction, providerInfo) => {
+      routingProviderInfos.push(providerInfo);
+    });
+    mockRunAgentSequence([
+      makeRateLimitedResponse('claude-sdk', { persona: 'arch-review' }),
+      makeResponse({ persona: 'arch-review', content: '[STEP:1] done' }),
+    ]);
+    mockRuleEvaluationSequence([
+      { index: 0, method: 'phase3_tag' },
+      { index: 0, method: 'aggregate' },
+    ]);
+
+    // When
+    const state = await engine.run();
+
+    // Then
+    expect(state.status).toBe('completed');
+    expect(providerCalls()[1]).toMatchObject({
+      resolvedProvider: 'opencode',
+      resolvedModel: 'opencode/big-pickle',
+    });
+    const retryDecision = routingProviderInfos.at(-1);
+    expect(routingProviderInfos).toHaveLength(2);
+    expect(retryDecision?.providerSource).toMatch(/^auto\./);
+    const candidate = autoRouting.candidates.find(
+      (entry) => entry.name === retryDecision?.autoRoutingDecision?.candidateName,
+    );
+    expect(candidate).toBeDefined();
+    expect(retryDecision).toMatchObject({ provider: candidate?.provider, model: candidate?.model });
   });
 });
