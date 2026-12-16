@@ -30,5 +30,5 @@ export async function withGithubAccountAsync<T>(account: string | undefined, act
   signal.throwIfAborted();
   const env = account === undefined ? {} : await githubAccountEnvironmentAsync(account, signal, deadlineAt);
   signal.throwIfAborted();
-  return withGithubAccountEnvironment(env, action);
+  return withGithubAccountEnvironment(env, () => account, action);
 }

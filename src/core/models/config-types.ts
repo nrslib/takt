@@ -19,6 +19,8 @@ export const MANAGER_NOTIFICATION_KINDS = ['question', 'awaiting_merge', 'comple
 export type ManagerNotificationKind = typeof MANAGER_NOTIFICATION_KINDS[number];
 export type ManagerNotifications = Partial<Record<ManagerNotificationKind, boolean>>;
 export type ManagerPermission = 'auto' | 'full';
+export const GOAL_PR_PUSH_AUTH_MODES = ['manager', 'repository'] as const;
+export type GoalPrPushAuth = typeof GOAL_PR_PUSH_AUTH_MODES[number];
 export type ManagerWorkflowsConfig = 'all' | (string | Record<string, string>)[];
 export type ManagerRuntimeAssignmentsConfig = (string | Record<string, string>)[];
 export type AutoRoutingStrategy = 'cost' | 'balanced' | 'performance';
@@ -370,7 +372,7 @@ export interface NotificationSoundEventsConfig {
  * Project-level configuration stored in .takt/config.yaml.
  */
 export interface ProjectConfig {
-  manager?: { permission?: ManagerPermission; providerPermissions?: Record<string, ManagerPermission>; patrolInterval?: number; refreshIntervalMs?: number; autoRun?: boolean; preserveGoalWorktree?: boolean; workflows?: ManagerWorkflowsConfig; runtimeAssignments?: ManagerRuntimeAssignmentsConfig; mainMerge?: 'auto' | 'approve'; notifications?: ManagerNotifications;
+  manager?: { permission?: ManagerPermission; providerPermissions?: Record<string, ManagerPermission>; patrolInterval?: number; refreshIntervalMs?: number; autoRun?: boolean; preserveGoalWorktree?: boolean; workflows?: ManagerWorkflowsConfig; runtimeAssignments?: ManagerRuntimeAssignmentsConfig; mainMerge?: 'auto' | 'approve'; goalPrPushAuth?: GoalPrPushAuth; notifications?: ManagerNotifications;
     slack?: { channelId: string } };
   /** UI / builtin resource language override for this project */
   language?: Language;

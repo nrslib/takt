@@ -36,13 +36,15 @@ export { fetchPrStatus } from './pr-status.js';
  * Find an open PR for the given branch.
  * Returns undefined if no PR exists.
  */
-export function findExistingPr(branch: string, cwd: string): ExistingPr | undefined {
+export function findExistingPr(branch: string, cwd: string, repo?: string): ExistingPr | undefined {
   const ghStatus = checkGhCli(cwd);
   if (!ghStatus.available) return undefined;
 
   try {
+    const args = ['pr', 'list', '--head', branch, '--state', 'open', '--json', 'number,url', '--limit', '1'];
+    if (repo !== undefined) args.push('--repo', repo);
     const output = execFileSync(
-      'gh', ['pr', 'list', '--head', branch, '--state', 'open', '--json', 'number,url', '--limit', '1'],
+      'gh', args,
       { cwd, env: buildChildProcessEnv(), encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'] },
     );
     const prs = JSON.parse(output) as ExistingPr[];

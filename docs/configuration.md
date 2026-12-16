@@ -630,6 +630,23 @@ Set project `.takt/config.yaml` `manager.main_merge` to `approve` (default) or `
 
 `until: prepare` uses `merge.prepare_workflow`, defaulting to `merge-prepare`. `until: merge` uses `merge.workflow`, defaulting to `merge-review-fix-simple`; manager does not select a workflow name. `merge.prepare_workflow` applies only to this manager operation and does not change workflow selection for `takt merge`. `merge.auto_start` controls startup after ordinary task PR publication. Manager explicitly enqueues goal PR merge tasks.
 
+## Goal PR push authentication
+
+Set `manager.goal_pr_push_auth` in the project's `.takt/config.yaml`. The default `manager` uses the assigned Manager account's `gh` credentials for GitHub. When no account is assigned, Git uses its existing authentication.
+
+Add the following setting to use the repository's existing SSH key for pushes that include changes such as GitHub Actions workflows.
+
+```yaml
+manager:
+  goal_pr_push_auth: repository
+```
+
+`repository` applies to the push of a goal branch to `origin` during completion submission. PR creation, lookup, and editing still use `gh` with the Manager's assigned account, when one is configured.
+
+With an assigned Manager account, the effective `origin` push URL must be a single GitHub.com SSH URL for the same repository as the fetch URL. TAKT uses OpenSSH on Unix-like systems and pushes over the same connection after verifying that the GitHub login at `github.com:22` or `ssh.github.com:443` matches the Manager account. Configure SSH host aliases in `~/.ssh/config` and select a key through `IdentityFile` or `ssh-agent`. Custom Git SSH commands, remote helpers, and HTTPS push URLs are unsupported with an assigned account in this mode. Push stops if TAKT cannot verify the connection and login.
+
+With an SSH host alias, you can keep `https://github.com/OWNER/REPO.git` as the fetch URL and use the alias in the push URL. If you use the same alias for fetching, set `vcs_provider: github`. TAKT explicitly identifies the verified repository to `gh` and stops before pushing if `GH_REPO` names another repository.
+
 ## Goal task worktree retention
 
 Set `manager.preserve_goal_worktree: true` in project `.takt/config.yaml` or global `~/.takt/config.yaml` to retain a goal task worktree after manager successfully integrates its result with `takt_merge_goal_task`. The project value overrides the global value. This applies both when the reviewed result was already included and when the operation performs a new merge.
