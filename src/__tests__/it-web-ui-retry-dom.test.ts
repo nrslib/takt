@@ -3407,7 +3407,7 @@ steps:
     }
   });
 
-  browserRegressionTest.each([true, false])('decides Director proposals with Issue creation %s and preserves draft and history', async (createIssue) => {
+  browserRegressionTest('decides Director proposals with both Issue choices and preserves draft and history', async () => {
     const globalConfigDirectory = mkdtempSync(join(tmpdir(), 'takt-browser-proposals-'));
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
     let openedPage: Page | undefined;
@@ -3430,10 +3430,11 @@ steps:
         objective: 'Second detailed objective',
       };
       const remaining: Proposal = { ...first, proposalId: randomUUID(), title: 'Remaining proposal' };
+      const withoutIssue: Proposal = { ...first, proposalId: randomUUID(), title: 'Approve without an issue' };
       const currentGoalTitle = 'Current goal before approval';
       const currentGoal: Goal = { id: 'c'.repeat(64), goalId: randomUUID(), managerId: `manager-${'a'.repeat(64)}`,
         repository: 'docs', repositoryId: 'docs', title: currentGoalTitle, lane: 'work', objective: 'Continue existing work', executionStatus: 'active' };
-      let proposals = [first, second, remaining];
+      let proposals = [first, second, remaining, withoutIssue];
       const commands: unknown[] = [];
       const consultations: unknown[] = [];
       const receipts = new Map<string, { eventId: string; target: string; proposalId: string }>();
@@ -3517,18 +3518,16 @@ steps:
       await consultProposal.click();
       await goalsDrawer.waitFor({ state: 'hidden' });
       await composer.fill('Draft about the attached revision');
-      if (createIssue) {
-        const conflict = page.getByRole('status').filter({ hasText: '切り替え先にも別の下書きがあります。' });
-        await page.getByRole('button', { name: '添付を外す', exact: true }).click();
-        await conflict.waitFor();
-        expect(await composer.inputValue()).toBe('Draft about the attached revision');
-      }
+      const conflict = page.getByRole('status').filter({ hasText: '切り替え先にも別の下書きがあります。' });
+      await page.getByRole('button', { name: '添付を外す', exact: true }).click();
+      await conflict.waitFor();
+      expect(await composer.inputValue()).toBe('Draft about the attached revision');
       await goalsButton.click();
       await createTrackingIssue.check();
       await approve.focus();
       expect(await focusedApprove.count()).toBe(1);
       const revised = { ...second, revision: second.revision + 1 };
-      proposals = [first, revised, remaining];
+      proposals = [first, revised, remaining, withoutIssue];
       await page.locator('html').dispatchEvent('visibilitychange', { bubbles: true });
       const updateAttachment = page.getByRole('button', { name: '最新の版を添付', exact: true });
       await updateAttachment.waitFor();
@@ -3547,19 +3546,17 @@ steps:
         text: 'Draft about the attached revision', proposalReference: { proposalId: revised.proposalId, revision: revised.revision },
       }]));
       await goalsButton.click();
-      if (createIssue) {
-        await createTrackingIssue.check();
-      }
+      await createTrackingIssue.check();
       await approve.click();
       await lookupPending.waitFor();
-      await page.clock.runFor(4_001);
+      await page.clock.fastForward(4_001);
       await proposalPanel.getByText(/Receipt not yet confirmed/u).waitFor();
       await secondChoice.waitFor({ state: 'hidden' });
       await firstChoice.click();
       await proposalPanel.getByText(first.objective, { exact: true }).waitFor();
       await proposalPanel.getByRole('button', { name: '見送る', exact: true }).click();
       await lookupPending.waitFor();
-      await page.clock.runFor(4_001);
+      await page.clock.fastForward(4_001);
       await proposalPanel.getByText(/First proposal · 完了しました。/u).waitFor();
       await page.getByRole('button', { name: 'Goals', exact: true }).click();
       await goalsDrawer.waitFor({ state: 'hidden' });
@@ -3570,7 +3567,7 @@ steps:
       await page.getByText('確認待ちの操作 (1)', { exact: true }).waitFor({ state: 'hidden' });
       await vi.waitFor(() => expect(lookups).toEqual([...receipts.keys(), [...receipts.keys()][0]]));
       expect(commands).toEqual([
-        { kind: 'proposal', target: 'director', proposalId: revised.proposalId, revision: revised.revision, approve: true, createIssue },
+        { kind: 'proposal', target: 'director', proposalId: revised.proposalId, revision: revised.revision, approve: true, createIssue: true },
         { kind: 'proposal', target: 'director', proposalId: first.proposalId, revision: first.revision, approve: false },
       ]);
       await page.getByRole('button', { name: 'Chat', exact: true }).click();
@@ -3583,6 +3580,18 @@ steps:
       expect(await secondChoice.count()).toBe(0);
       expect(await goalsDrawer.getByTitle(remaining.title, { exact: true }).isVisible()).toBe(true);
       expect(await goalsDrawer.getByTitle(currentGoalTitle, { exact: true }).isVisible()).toBe(true);
+      const withoutIssueChoice = page.locator('#sidebar-goals').getByTitle(withoutIssue.title, { exact: true });
+      await withoutIssueChoice.click();
+      expect(await skipIssue.isChecked()).toBe(true);
+      await approve.click();
+      await lookupPending.waitFor();
+      await page.clock.fastForward(4_001);
+      await withoutIssueChoice.waitFor({ state: 'hidden' });
+      expect(commands).toHaveLength(3);
+      expect(commands.at(-1)).toEqual({
+        kind: 'proposal', target: 'director', proposalId: withoutIssue.proposalId, revision: withoutIssue.revision,
+        approve: true, createIssue: false,
+      });
     } finally {
       await closeBrowserFixture(openedPage, server);
       rmSync(globalConfigDirectory, { recursive: true, force: true });
