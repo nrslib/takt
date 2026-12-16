@@ -62,25 +62,27 @@ TAKT runs all of this as a reusable agent process built from roles, phases, judg
 
 ## Director Web UI
 
-TAKT includes a web UI for requesting development work and tracking progress from your browser.
+TAKT includes a web UI for asking AI agents to work on a change and following their progress. Director coordinates work across projects.
 
-Start with the outcome you want. Tell Director, for example, “Let me get the results of our CLI's `list` command as JSON.” Director helps clarify the scope and acceptance criteria. Use the goal proposal button below the message field (「ゴール案を作成」) and approve the proposal (「承認」) to hand the work to the assigned Manager.
+In Chat, describe the outcome you want. For example, “Add JSON output to our CLI’s `list` command.” This is the goal. When the scope and acceptance criteria are clear, open the goal proposal dialog (「ゴール案を作成」) and request a proposal (「作成を依頼」). Review the proposal in Goals and approve it (「承認」) to hand it to the assigned Manager.
 
-<p align="center">
-  <img src="./docs/assets/director/chat-en.png" alt="Director chat in the TAKT Web UI showing a question about JSON output and an update on a review finding" width="840">
-</p>
-
-The Manager organizes the work and Workers run the configured workflows. The same workflow can send review findings back for fixes and require another review. Director can answer questions covered by the agreed requirements. When a decision needs your judgment, it goes to Inbox.
-
-Use Board to see which goals across repositories are in progress, waiting for an answer, or awaiting merge. Open a run in Agents to see its current workflow step and the log of how it got there.
+You can return to the same chat anytime and ask, “Is anything waiting for my input?”
 
 <p align="center">
-  <img src="./docs/assets/director/board-en.png" alt="TAKT Board with three sample projects showing a review fix in progress, a question awaiting an answer, and a pull request awaiting merge" width="840">
+  <img src="./docs/assets/director/chat-en.png" alt="Director answers a question about what needs the user’s input and reports progress on a review finding" width="840">
 </p>
 
-*The screenshots use sample data and English labels for illustration.*
+*These screenshots use sample projects and translated UI labels.*
 
-After installing TAKT and setting up a provider as shown below, run `takt ui` and open the URL printed in the terminal (default: `http://127.0.0.1:20525`). See the [Web UI guide](./web-ui/README.md#director) and [Director guide](./docs/director.md) for setup and use.
+Manager decides what tasks the goal needs, and Workers follow the configured workflow. In this example, the editor team is fixing a problem found in review. Director can answer questions covered by the agreed requirements. A decision about changing the CLI’s default output goes to Inbox.
+
+Across the three projects on Board, only the CLI goal needs an answer. Select **Awaiting answer** (「回答待ち」 in the Japanese UI) to open the question in Inbox. For running tasks, the arrow next to the task name opens the current workflow step and logs in Agents.
+
+<p align="center">
+  <img src="./docs/assets/director/board-en.png" alt="The Board shows an editor task fixing review findings, a CLI question awaiting an answer, and an SDK pull request awaiting merge" width="840">
+</p>
+
+After installing TAKT and configuring your provider, run `takt ui` and open the URL shown in the terminal (by default, `http://127.0.0.1:20525`). For a first request, give Director the absolute path to the Git repository. See the [Web UI guide (Japanese)](./web-ui/README.md#director) and the [Director guide](./docs/director.md).
 
 ## Try It in 5 Minutes
 

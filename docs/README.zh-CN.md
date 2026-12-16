@@ -62,25 +62,27 @@ TAKT 将这些环节组织为由角色、阶段、判断和反馈循环组成的
 
 ## Director Web UI
 
-TAKT 提供 Web 界面，可以在浏览器中提交开发需求并查看进度。
+TAKT 提供 Web 界面，可以在浏览器中提出开发需求并查看进度。Director 负责协调多个项目。
 
-告诉 Director 你想实现什么。例如「让我们的 CLI 能以 JSON 格式输出 `list` 命令的结果」。与 Director 明确范围和验收条件后，使用输入框下方的「ゴール案を作成」生成目标提案，确认内容并点击「承認」，就会把工作交给负责的 Manager。
+先在 Chat 中告诉 Director 你想实现什么，例如「为 CLI 的 `list` 命令添加 JSON 输出」。这就是开发目标。明确范围和验收条件后，打开目标提案窗口（「ゴール案を作成」），点击「作成を依頼」。在 Goals 中确认 Director 整理的提案并点击「承認」，即可将工作交给负责的 Manager。
 
-<p align="center">
-  <img src="./assets/director/chat-en.png" alt="TAKT 的 Director 对话界面，显示有关 JSON 输出的问题和审查意见的处理进展" width="840">
-</p>
-
-Manager 组织工作，Worker 运行已配置的工作流。工作流可以在审查发现问题后返回修复，并要求再次审查。已商定的规格能回答的问题由 Director 处理，需要你判断的问题会进入 Inbox。
-
-在 Board 中可以跨仓库查看进行中、等待回答和等待合并的目标。在 Agents 中可以查看当前工作流步骤和之前的执行日志。
+工作开始后，你还可以回到同一个对话询问：「现在有什么问题需要我回答吗？」
 
 <p align="center">
-  <img src="./assets/director/board-en.png" alt="TAKT 进度看板的三个示例项目，分别展示审查修复正在进行、问题等待回答和拉取请求等待合并" width="840">
+  <img src="./assets/director/chat-en.png" alt="Director 在对话中指出需要用户回答的问题，并说明审查意见的处理进展" width="840">
 </p>
 
-*截图采用示例数据和英文标签。*
+*截图使用示例数据，界面中的日文标签已译成英文。*
 
-按下文安装 TAKT 并配置 provider 后，运行 `takt ui`，在浏览器中打开终端显示的 URL（默认为 `http://127.0.0.1:20525`）。详情请参阅 [Web UI 指南（日文）](../web-ui/README.md#director)和 [Director 使用指南](./director.zh-CN.md)。
+Manager 决定实现目标所需的任务，Worker 按照工作流执行。示例中的编辑器团队正在修复审查发现的问题。如果根据已确认的需求就能回答问题，Director 会代你答复。像是否更改 CLI 的默认输出这类需要你决定的问题，会出现在 Inbox 中。
+
+Board 上的三个项目中，只有 CLI 的目标在等待回复。点击 **Awaiting answer**（日语界面中显示为「回答待ち」）可以在 Inbox 中打开问题。运行中任务名称旁的箭头会打开 Agents，查看当前步骤和日志。
+
+<p align="center">
+  <img src="./assets/director/board-en.png" alt="Board 显示正在处理审查意见的编辑器、等待回复的 CLI 和等待合并的 SDK" width="840">
+</p>
+
+安装 TAKT 并配置提供方后，运行 `takt ui`，并打开终端显示的网址（默认为 `http://127.0.0.1:20525`）。首次为某个 Git 仓库提出需求时，请把仓库的绝对路径告诉 Director。详见 [Web UI 指南（日语）](../web-ui/README.md#director)和 [Director 使用指南](./director.zh-CN.md)。
 
 ## 5 分钟试用
 
