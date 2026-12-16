@@ -24,7 +24,7 @@ describe('E2E: Sequential multi-step session log transitions (mock)', () => {
     try { isolatedEnv.cleanup(); } catch { /* best-effort */ }
   });
 
-  it('should record step_complete for both step-1 and step-2', () => {
+  it('should record both steps and pass the first response to the second step', () => {
     const workflowPath = resolve(__dirname, '../fixtures/workflows/mock-two-step.yaml');
     const scenarioPath = resolve(__dirname, '../fixtures/scenarios/two-step-done.json');
 
@@ -52,5 +52,9 @@ describe('E2E: Sequential multi-step session log transitions (mock)', () => {
     expect(completedSteps).toContain('step-1');
     expect(completedSteps).toContain('step-2');
     expect(records.some((r) => r.type === 'workflow_complete')).toBe(true);
+    const step2PhaseStart = records.find((record) =>
+      record.type === 'phase_start' && record.step === 'step-2' && record.phase === 1,
+    );
+    expect(step2PhaseStart?.instruction).toContain('Step 1 output text completed.');
   }, 240_000);
 });
