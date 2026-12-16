@@ -195,6 +195,17 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
 .sidebar-goals h3 { font-size: 12px; color: var(--quiet); }
 .goals-row { min-width: 0; min-height: 32px; padding-inline: 8px; }
 .goals-row-label { display: grid; min-width: 0; gap: 2px; overflow-wrap: anywhere; }
+.goals-row-metadata { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 6px; }
+.goals-row-metadata > .small { min-width: 0; }
+.goal-merge-badge {
+  padding-inline: 5px;
+  border-radius: 4px;
+  background: var(--selection);
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 650;
+  white-space: nowrap;
+}
 .goal-record-id { overflow-wrap: anywhere; }
 .sidebar-item-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sidebar-goal-dot { flex: 0 0 7px; height: 7px; border-radius: 50%; background: var(--positive); }
