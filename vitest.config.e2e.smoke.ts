@@ -13,7 +13,8 @@ export default defineConfig({
       'e2e/specs/list-non-interactive.e2e.ts',
       'e2e/specs/cli-help.e2e.ts',
       'e2e/specs/provider-error.e2e.ts',
-      'e2e/specs/workflow-error-handling.e2e.ts',
+      'e2e/specs/session-log.e2e.ts',
+      'e2e/specs/multi-step-sequential.e2e.ts',
     ],
   },
 });

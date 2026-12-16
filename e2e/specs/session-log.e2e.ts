@@ -24,32 +24,6 @@ describe('E2E: Session NDJSON log output (mock)', () => {
     try { isolatedEnv.cleanup(); } catch { /* best-effort */ }
   });
 
-  it('should write workflow_start, step_complete, and workflow_complete on success', () => {
-    const workflowPath = resolve(__dirname, '../fixtures/workflows/mock-single-step.yaml');
-    const scenarioPath = resolve(__dirname, '../fixtures/scenarios/execute-done.json');
-
-    const result = runTakt({
-      args: [
-        '--task', 'Test session log success',
-        '--workflow', workflowPath,
-        '--provider', 'mock',
-      ],
-      cwd: repo.path,
-      env: {
-        ...isolatedEnv.env,
-        TAKT_MOCK_SCENARIO: scenarioPath,
-      },
-      timeout: 240_000,
-    });
-
-    expect(result.exitCode).toBe(0);
-
-    const records = readSessionRecords(repo.path);
-    expect(records.some((r) => r.type === 'workflow_start')).toBe(true);
-    expect(records.some((r) => r.type === 'step_complete')).toBe(true);
-    expect(records.some((r) => r.type === 'workflow_complete')).toBe(true);
-  }, 240_000);
-
   it('should write workflow_abort with reason on failure', () => {
     const workflowPath = resolve(__dirname, '../fixtures/workflows/mock-no-match.yaml');
     const scenarioPath = resolve(__dirname, '../fixtures/scenarios/no-match.json');

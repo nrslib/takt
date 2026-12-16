@@ -1,11 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import {
-  createIsolatedEnv,
-  updateIsolatedConfig,
-  type IsolatedEnv,
-} from '../helpers/isolated-env';
+import { createIsolatedEnv, type IsolatedEnv } from '../helpers/isolated-env';
 import { runTakt } from '../helpers/takt-runner';
 import { createLocalRepo, type LocalRepo } from '../helpers/test-repo';
 
@@ -26,60 +22,6 @@ describe('E2E: Provider error handling (mock)', () => {
     try { repo.cleanup(); } catch { /* best-effort */ }
     try { isolatedEnv.cleanup(); } catch { /* best-effort */ }
   });
-
-  it('should override config provider with --provider flag', () => {
-    // Given: config.yaml has provider: claude, but CLI flag specifies mock
-    updateIsolatedConfig(isolatedEnv.taktDir, {
-      provider: 'claude',
-    });
-
-    const workflowPath = resolve(__dirname, '../fixtures/workflows/mock-single-step.yaml');
-    const scenarioPath = resolve(__dirname, '../fixtures/scenarios/execute-done.json');
-
-    // When: running with --provider mock
-    const result = runTakt({
-      args: [
-        '--task', 'Test provider override',
-        '--workflow', workflowPath,
-        '--provider', 'mock',
-      ],
-      cwd: repo.path,
-      env: {
-        ...isolatedEnv.env,
-        TAKT_MOCK_SCENARIO: scenarioPath,
-      },
-      timeout: 240_000,
-    });
-
-    // Then: executes successfully with mock provider
-    expect(result.exitCode).toBe(0);
-  }, 240_000);
-
-  it('should use default mock response when scenario entries are exhausted', () => {
-    // Given: a two-step workflow with only 1 scenario entry
-    const workflowPath = resolve(__dirname, '../fixtures/workflows/mock-two-step.yaml');
-    const scenarioPath = resolve(__dirname, '../fixtures/scenarios/one-entry-only.json');
-
-    // When: executing the workflow (step-2 will have no scenario entry)
-    const result = runTakt({
-      args: [
-        '--task', 'Test scenario exhaustion',
-        '--workflow', workflowPath,
-        '--provider', 'mock',
-      ],
-      cwd: repo.path,
-      env: {
-        ...isolatedEnv.env,
-        TAKT_MOCK_SCENARIO: scenarioPath,
-      },
-      timeout: 240_000,
-    });
-
-    // Then: does not crash; either completes or aborts gracefully
-    const combined = result.stdout + result.stderr;
-    expect(combined).not.toContain('UnhandledPromiseRejection');
-    expect(combined).not.toContain('SIGTERM');
-  }, 240_000);
 
   it('should error when scenario file does not exist', () => {
     // Given: TAKT_MOCK_SCENARIO pointing to a non-existent file

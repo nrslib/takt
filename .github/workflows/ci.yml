@@ -143,8 +143,8 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - run: npx --no-install playwright install --with-deps chromium
       - run: npm run build
+      # The browser suite uses the Chrome already installed on ubuntu-latest.
       - run: npm run test:it:heavy:parallel -- --shard=${{ matrix.shard }}/6
 
   heavy_it_serial:
