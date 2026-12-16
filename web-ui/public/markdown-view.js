@@ -16,6 +16,7 @@ function externalLink(label, href) {
 }
 
 const hostnameEndingWithJapanesePeriod = /^https?:\/{2,}[^/?#]*。$/iu;
+const trailingUrlPunctuation = /[.,!?;:]+$/u;
 
 function isValidInferredUrl(href) {
   if (hostnameEndingWithJapanesePeriod.test(href)) return false;
@@ -31,6 +32,10 @@ function bareUrl(source, start, end) {
   const boundary = /[\s<>"'`\\、。！？；：「」『』（）【】]/u;
   let parentheses = 0;
   let brackets = 0;
+  let authorityEnd;
+  let authorityValidated = false;
+  // The URL parser also accepts extra leading slashes before the host.
+  while (source[end] === '/') end += 1;
   for (; end < source.length; end += 1) {
     const character = source[end];
     if (boundary.test(character)) break;
@@ -39,10 +44,18 @@ function bareUrl(source, start, end) {
     if (character === ')') parentheses -= 1;
     if (character === ']') brackets -= 1;
     if (parentheses < 0 || brackets < 0) break;
+    if (!authorityValidated) {
+      if (authorityEnd === undefined && '/?#'.includes(character)) authorityEnd = end;
+      // A trailing question mark can be prose. Check once the suffix cannot be trimmed away.
+      if (authorityEnd !== undefined && !trailingUrlPunctuation.test(character)) {
+        if (!isValidInferredUrl(source.slice(start, authorityEnd))) return undefined;
+        authorityValidated = true;
+      }
+    }
   }
   // U+3002 can separate hostname labels. Never make the truncated host clickable.
   if (source[end] === '。' && hostnameEndingWithJapanesePeriod.test(source.slice(start, end + 1))) return undefined;
-  return source.slice(start, end).replace(/[.,!?;:]+$/u, '');
+  return source.slice(start, end).replace(trailingUrlPunctuation, '');
 }
 
 const codeSpan = /(?<!`)(?<ticks>`+)(?!`)(?<code>.+?)(?<!`)\k<ticks>(?!`)/u;

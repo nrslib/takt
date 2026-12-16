@@ -4217,11 +4217,10 @@ steps:
     }
   });
 
-  browserRegressionTest('opens saved specifications from a registered goal', async () => {
+  browserRegressionTest('renders goal and conversation links without URL.canParse', async () => {
     const executablePath = browserExecutablePath();
     if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
-    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-goal-specifications-'));
-    const delayedRead = deferResponse();
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-markdown-links-'));
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
     let browser: Browser | undefined;
     try {
@@ -4231,7 +4230,7 @@ steps:
       const page = await browser.newPage({ viewport: { width: 1280, height: 760 } });
       page.setDefaultTimeout(10_000);
       const manager = { id: `manager-${'a'.repeat(64)}`, name: 'Project', repositories: [{ id: 'project', name: 'project' }] };
-      const title = 'Saved agreement';
+      const title = 'Linked goal references';
       await page.addInitScript(() => { Reflect.deleteProperty(URL, 'canParse'); });
       const issueUrl = 'https://example.test/issues/42?tab=details#issue';
       const referenceUrl = 'https://example.test/wiki/Record_(example)';
@@ -4241,6 +4240,9 @@ steps:
       const italicUnicodeHostUrl = 'https://italic.test。suffix.test/path';
       const explicitHostUrl = 'https://reference.test。docs.test/path';
       const invalidUrl = 'https://invalid.test:65536/path';
+      const followingUrl = 'https://example.test/following';
+      const followingCodeUrl = 'https://example.test/following-code';
+      const punctuatedIpv6Url = 'https://[2001:db8::1]';
       const wildcardUrl = 'https://example.test/search?q=*';
       const boldUrl = 'https://example.test/filter?q=*';
       const italicUrl = 'https://example.test/italic';
@@ -4264,6 +4266,7 @@ steps:
           `Issue #42 (${issueUrl}) を直す。`, `See ${referenceUrl}.`, wildcardUrl, `**${boldUrl}**`,
           `参考は${punctuationUrl}。`, ambiguousHost, `*${ambiguousHost}*`, unicodeHostUrl, `**${unicodeHostUrl}**`, `*${italicUnicodeHostUrl}*`,
           `[参照先](${explicitHostUrl})`, invalidUrl, `*${invalidUrl}*`,
+          `${invalidUrl},${followingUrl} \`${followingCodeUrl}\``, `${punctuatedIpv6Url},?`,
           `*${italicUrl}*`, embeddedMarkersUrl, `(https://example.test/first)${adjacentUrl}`,
           `**${boldGlobUrl}**`, `*${italicGlobUrl}*`,
           adjacentStrongUrls.map((url) => `**${url}**`).join('/'),
@@ -4276,38 +4279,14 @@ steps:
           `**Run \`${globCommand}\` locally**`,
         ].join('\n'),
         lane: 'work', executionStatus: 'active' };
-      const alternateTitle = 'Another agreement';
-      const alternate = { ...goal, id: '3'.repeat(64), goalId: randomUUID(), title: alternateTitle };
-      const gherkin = 'Feature: Stored agreement\n  Scenario: Retrieve the record';
-      const alternateGherkin = 'Feature: Another agreement';
-      const requests: string[] = [];
-      let delay = false;
-      let failNextRead = true;
       await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
-        const state: DashboardState = { inventory: { managers: [manager], goals: [goal, alternate], inquiries: [], running: false, incomplete: false },
+        const state: DashboardState = { inventory: { managers: [manager], goals: [goal], inquiries: [], running: false, incomplete: false },
           conversation: { messages: [{ id: 'reply', sequence: 1, role: 'assistant', text: `参照先は${punctuationUrl}。` }],
             next: null, running: false, incomplete: false, proposals: [] } };
         return route.fulfill({ json: state });
       });
-      await page.route(/\/api\/director\/goal-specifications\?/u, async (route) => {
-        const id = new URL(route.request().url()).searchParams.get('goal');
-        if (id === alternate.id) {
-          requests.push(id);
-          return route.fulfill({ json: { specifications: { gherkin: alternateGherkin } } });
-        }
-        if (id !== goal.id) return route.fulfill({ status: 404, json: { error: 'Unknown goal' } });
-        requests.push(id);
-        if (failNextRead) {
-          failNextRead = false;
-          return route.fulfill({ status: 409, json: { error: 'Goal ownership changed' } });
-        }
-        if (delay) {
-          await delayedRead.promise;
-          return route.abort('aborted');
-        }
-        return route.fulfill({ json: { specifications: { gherkin } } });
-      });
-
+      await page.route(/\/api\/director\/goal-specifications\?/u, (route) =>
+        route.fulfill({ json: { specifications: {} } }));
       await page.context().route('https://example.test/**', (route) => route.fulfill({ body: 'Issue details' }));
       await page.goto(origin);
       expect(await page.evaluate(() => Reflect.has(URL, 'canParse'))).toBe(false);
@@ -4317,13 +4296,16 @@ steps:
       const drawer = page.getByRole('region', { name: 'Goals', exact: true });
       const goalButton = drawer.getByTitle(title, { exact: true });
       await goalButton.waitFor();
-      expect(requests).toHaveLength(0);
       await goalButton.click();
       const issueLink = drawer.getByRole('link', { name: issueUrl, exact: true });
       expect(await issueLink.getAttribute('href')).toBe(issueUrl);
       expect(await issueLink.getAttribute('rel')).toBe('noopener noreferrer');
       expect(await drawer.getByRole('link', { name: referenceUrl, exact: true }).getAttribute('href')).toBe(referenceUrl);
       expect(await drawer.getByRole('link', { name: punctuationUrl, exact: true }).getAttribute('href')).toBe(punctuationUrl);
+      expect(await drawer.getByRole('link', { name: punctuatedIpv6Url, exact: true }).getAttribute('href')).toBe(punctuatedIpv6Url);
+      expect(await drawer.getByRole('link', { name: followingUrl, exact: true }).getAttribute('href')).toBe(followingUrl);
+      expect(await drawer.locator('code').getByText(followingCodeUrl, { exact: true }).isVisible()).toBe(true);
+      expect(await drawer.getByRole('link', { name: followingCodeUrl, exact: true }).count()).toBe(0);
       expect(await drawer.getByRole('link', { name: '参照先', exact: true }).getAttribute('href')).toBe(explicitHostUrl);
       expect(await drawer.getByRole('link', { name: /^https:\/\/(ambiguous|unicode|invalid)\.test/u }).count()).toBe(0);
       expect(await drawer.locator('strong').getByText(unicodeHostUrl, { exact: true }).isVisible()).toBe(true);
@@ -4349,6 +4331,7 @@ steps:
         '**/*.ts', filePatterns, '*.ts と *.md', singleStarText, '**/*.ts と Boldtext',
         connectedStrongUrls.join('と'), connectedItalicUrls.join('または'), asciiConnectedItalicUrls.join('and'),
         `参考は${punctuationUrl}。`, ambiguousHost, `*${ambiguousHost}*`, unicodeHostUrl, invalidUrl, `*${invalidUrl}*`,
+        `${invalidUrl},${followingUrl} ${followingCodeUrl}`, `${punctuatedIpv6Url},?`,
       ]));
       expect(await objective.locator('strong').getByText('Bold', { exact: true }).isVisible()).toBe(true);
       expect(await drawer.locator('code').getByText(codeWithBacktick, { exact: true }).isVisible()).toBe(true);
@@ -4361,6 +4344,79 @@ steps:
       await issueTab.waitForURL(issueUrl);
       await issueTab.close();
       expect(page.url()).toBe(`${origin}/`);
+      await page.keyboard.press('Escape');
+      await drawer.waitFor({ state: 'hidden' });
+
+      await page.setViewportSize({ width: 390, height: 410 });
+      await page.getByRole('button', { name: 'Board', exact: true }).click();
+      const board = page.getByRole('region', { name: 'Board', exact: true });
+      await board.getByRole('button').filter({ has: page.locator('.goal-card-title').getByText(title, { exact: true }) }).click();
+      const details = page.locator('#goal-details');
+      const summary = details.locator('summary');
+      await summary.click();
+      expect(await details.getByRole('link', { name: issueUrl, exact: true }).getAttribute('target')).toBe('_blank');
+      expect(await details.getByRole('link', { name: punctuationUrl, exact: true }).getAttribute('href')).toBe(punctuationUrl);
+    } finally {
+      await closeBrowserFixture(browser, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  browserRegressionTest('opens saved specifications from a registered goal', async () => {
+    const executablePath = browserExecutablePath();
+    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-goal-specifications-'));
+    const delayedRead = deferResponse();
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let browser: Browser | undefined;
+    try {
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      browser = await chromium.launch({ executablePath, headless: true });
+      const page = await browser.newPage({ viewport: { width: 1280, height: 760 } });
+      page.setDefaultTimeout(10_000);
+      const manager = { id: `manager-${'a'.repeat(64)}`, name: 'Project', repositories: [{ id: 'project', name: 'project' }] };
+      const title = 'Saved agreement';
+      const goal: Goal = { id: '2'.repeat(64), goalId: randomUUID(), managerId: manager.id, repository: 'project',
+        repositoryId: 'project', title, objective: 'Deliver the saved agreement', lane: 'work', executionStatus: 'active' };
+      const alternateTitle = 'Another agreement';
+      const alternate = { ...goal, id: '3'.repeat(64), goalId: randomUUID(), title: alternateTitle };
+      const gherkin = 'Feature: Stored agreement\n  Scenario: Retrieve the record';
+      const alternateGherkin = 'Feature: Another agreement';
+      const requests: string[] = [];
+      let delay = false;
+      let failNextRead = true;
+      await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
+        const state: DashboardState = { inventory: { managers: [manager], goals: [goal, alternate], inquiries: [], running: false, incomplete: false },
+          conversation: { messages: [], next: null, running: false, incomplete: false, proposals: [] } };
+        return route.fulfill({ json: state });
+      });
+      await page.route(/\/api\/director\/goal-specifications\?/u, async (route) => {
+        const id = new URL(route.request().url()).searchParams.get('goal');
+        if (id === alternate.id) {
+          requests.push(id);
+          return route.fulfill({ json: { specifications: { gherkin: alternateGherkin } } });
+        }
+        if (id !== goal.id) return route.fulfill({ status: 404, json: { error: 'Unknown goal' } });
+        requests.push(id);
+        if (failNextRead) {
+          failNextRead = false;
+          return route.fulfill({ status: 409, json: { error: 'Goal ownership changed' } });
+        }
+        if (delay) {
+          await delayedRead.promise;
+          return route.abort('aborted');
+        }
+        return route.fulfill({ json: { specifications: { gherkin } } });
+      });
+
+      await page.goto(origin);
+      await page.getByRole('button', { name: 'Goals', exact: true }).click();
+      const drawer = page.getByRole('region', { name: 'Goals', exact: true });
+      const goalButton = drawer.getByTitle(title, { exact: true });
+      await goalButton.waitFor();
+      expect(requests).toHaveLength(0);
+      await goalButton.click();
       await drawer.getByText('ゴールの仕様を読み込めませんでした。', { exact: true }).waitFor();
       expect(await drawer.getByRole('button', { name: 'ゴール情報を再取得', exact: true }).count()).toBe(0);
       await drawer.getByRole('button', { name: '仕様を再取得', exact: true }).press('Enter');
@@ -4395,8 +4451,6 @@ steps:
       const details = page.locator('#goal-details');
       const summary = details.locator('summary');
       await summary.click();
-      expect(await details.getByRole('link', { name: issueUrl, exact: true }).getAttribute('target')).toBe('_blank');
-      expect(await details.getByRole('link', { name: punctuationUrl, exact: true }).getAttribute('href')).toBe(punctuationUrl);
       await details.getByRole('button', { name: '仕様を再取得', exact: true }).press('Enter');
       await summary.and(page.locator(':focus')).waitFor();
       await details.getByRole('button', { name: 'Gherkinを表示', exact: true }).click();
