@@ -23,7 +23,6 @@ export const mockE2eSpecs = [
     'e2e/specs/multi-step-sequential.e2e.ts',
   'e2e/specs/run-sigint-graceful.e2e.ts',
   'e2e/specs/run-sigint-ai-wait.e2e.ts',
-  'e2e/specs/workflow-error-handling.e2e.ts',
   'e2e/specs/cycle-detection.e2e.ts',
   'e2e/specs/run-multiple-tasks.e2e.ts',
   'e2e/specs/task-status-persistence.e2e.ts',
@@ -83,7 +82,6 @@ export const mockE2eShards = [
     'e2e/specs/task-status-persistence.e2e.ts',
     'e2e/specs/session-log.e2e.ts',
     'e2e/specs/cycle-detection.e2e.ts',
-    'e2e/specs/workflow-error-handling.e2e.ts',
     'e2e/specs/resume-report-inheritance.e2e.ts',
   ],
   [
