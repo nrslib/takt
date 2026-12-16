@@ -5250,9 +5250,10 @@ steps:
       const goalsTab = page.getByRole('button', { name: 'Goals', exact: true });
       await goalsTab.click();
       const goalList = page.getByRole('region', { name: 'Goals', exact: true });
-      const mergeRow = goalList.getByRole('button', { name: /^Prepared goal.*マージ待ち.*要対応/u });
+      const mergeRow = goalList.getByRole('button', { name: 'Prepared goal · api-repo · マージ待ち · 要対応', exact: true });
       await mergeRow.getByText('マージ待ち', { exact: true }).waitFor();
-      const ongoingRow = goalList.getByRole('button', { name: /^Alpha ongoing goal/u });
+      const ongoingRow = goalList.getByRole('button', { name: 'Alpha ongoing goal · alpha-repo · 要対応', exact: true });
+      await ongoingRow.waitFor();
       expect(await ongoingRow.getByText('マージ待ち', { exact: true }).count()).toBe(0);
       await goalsTab.click();
       const boardNav = page.getByRole('button', { name: 'Board', exact: true });
@@ -5335,7 +5336,8 @@ steps:
       const goalsDrawer = page.getByRole('complementary', { name: 'Goals', exact: true });
       const detail = goalsDrawer.getByRole('heading', { name: 'Proposal 1', exact: true });
       await detail.and(page.locator(':focus')).waitFor();
-      expect(await ongoingRow.getByText('マージ待ち', { exact: true }).isVisible()).toBe(true);
+      const newlyMergeableRow = goalList.getByRole('button', { name: 'Alpha ongoing goal · alpha-repo · マージ待ち · 要対応', exact: true });
+      expect(await newlyMergeableRow.getByText('マージ待ち', { exact: true }).isVisible()).toBe(true);
       expect(await page.getByRole('region', { name: 'Goals', exact: true }).getByRole('button', { name: /Proposal 1/u })
         .getAttribute('aria-expanded')).toBe('true');
       expect(await page.getByText('Proposal details 1', { exact: true }).isVisible()).toBe(true);
