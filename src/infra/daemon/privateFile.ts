@@ -2,11 +2,14 @@ import { constants, type BigIntStats } from 'node:fs';
 import { chmod, link, mkdir, open, unlink, type FileHandle } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { dirname, join, relative, sep } from 'node:path';
-import { renameWithRetry, type PublicationGuard } from '../../shared/utils/rename-with-retry.js';
+import { renameWithRetry } from '../../shared/utils/rename-with-retry.js';
 
 export function hasCode(error: unknown, code: string): boolean {
   return error instanceof Error && 'code' in error && error.code === code;
 }
+
+/** 公開前に対象ファイルとリビジョンを再確認するチェック。 */
+type PublicationGuard = () => Promise<void>;
 
 export async function ensurePrivateDirectory(path: string): Promise<void> {
   const first = await mkdir(path, { recursive: true, mode: 0o700 });

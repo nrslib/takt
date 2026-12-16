@@ -11,19 +11,14 @@ function isWindowsTransientRenameError(error: unknown): boolean {
 }
 
 /**
- * Publication guard: re-checks the target file and revision before each
- * publish attempt.
- */
-export type PublicationGuard = () => Promise<void>;
-
-/**
  * Rename a file or directory, retrying briefly on Windows when another
  * process momentarily holds the destination open (EPERM/EACCES/EBUSY).
- * `beforeAttempt` runs before every attempt, so a publication guard is
- * re-checked after each backoff instead of only once.
+ * `beforeAttempt` runs before every attempt, so a caller-supplied check
+ * (for example a publication guard) is re-run after each backoff instead
+ * of only once.
  */
 export async function renameWithRetry(from: string, to: string, signal?: AbortSignal,
-  beforeAttempt?: PublicationGuard): Promise<void> {
+  beforeAttempt?: () => Promise<void>): Promise<void> {
   for (let attempt = 0; ; attempt += 1) {
     signal?.throwIfAborted();
     await beforeAttempt?.();
