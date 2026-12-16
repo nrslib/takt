@@ -321,7 +321,7 @@ const assistantMarkdown = [
   '1. 番号付き',
   '2. 二つ目',
   '',
-  '**太字** と `インライン` と [リンク](https://example.com)',
+  '**Bold**text と `インライン` と [リンク](https://example.com)',
   '続き',
   '',
   '```js',
@@ -709,13 +709,13 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       .toEqual(['箇条書き', '二つ目']);
     expect(markdown.querySelector('ol')?.querySelectorAll('li').map((item) => item.textContent))
       .toEqual(['番号付き', '二つ目']);
-    expect(markdown.querySelector('strong')?.textContent).toBe('太字');
+    expect(markdown.querySelector('strong')?.textContent).toBe('Bold');
     expect(markdown.querySelectorAll('code')[0]?.textContent).toBe('インライン');
     const link = markdown.querySelector('a');
     if (link === null) throw new Error('Markdown link was not rendered');
     expect(link.textContent).toBe('リンク');
     expect(Reflect.get(link, 'href')).toBe('https://example.com');
-    expect(markdown.querySelector('p')?.textContent).toBe('太字 と インライン と リンク 続き');
+    expect(markdown.querySelector('p')?.textContent).toBe('Boldtext と インライン と リンク 続き');
     expect(markdown.querySelector('pre')?.querySelector('code')?.textContent)
       .toBe('const value = 1;');
   });
@@ -4217,6 +4217,151 @@ steps:
     }
   });
 
+  browserRegressionTest('renders goal and conversation links without URL.canParse', async () => {
+    const executablePath = browserExecutablePath();
+    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-markdown-links-'));
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let browser: Browser | undefined;
+    try {
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      browser = await chromium.launch({ executablePath, headless: true });
+      const page = await browser.newPage({ viewport: { width: 1280, height: 760 } });
+      page.setDefaultTimeout(10_000);
+      const manager = { id: `manager-${'a'.repeat(64)}`, name: 'Project', repositories: [{ id: 'project', name: 'project' }] };
+      const title = 'Linked goal references';
+      await page.addInitScript(() => { Reflect.deleteProperty(URL, 'canParse'); });
+      const issueUrl = 'https://example.test/issues/42?tab=details#issue';
+      const referenceUrl = 'https://example.test/wiki/Record_(example)';
+      const punctuationUrl = 'https://example.test/punctuation';
+      const ambiguousHost = 'https://ambiguous.test。';
+      const unicodeHostUrl = 'https://unicode.test。suffix.test/path';
+      const italicUnicodeHostUrl = 'https://italic.test。suffix.test/path';
+      const explicitHostUrl = 'https://reference.test。docs.test/path';
+      const invalidUrl = 'https://invalid.test:65536/path';
+      const followingUrl = 'https://example.test/following';
+      const followingCodeUrl = 'https://example.test/following-code';
+      const punctuatedIpv6Url = 'https://[2001:db8::1]';
+      const wildcardUrl = 'https://example.test/search?q=*';
+      const boldUrl = 'https://example.test/filter?q=*';
+      const italicUrl = 'https://example.test/italic';
+      const boldGlobUrl = 'https://example.test/**/index';
+      const italicGlobUrl = 'https://example.test/*.ts';
+      const embeddedMarkersUrl = 'https://example.test/**segment**';
+      const adjacentUrl = 'https://example.test/adjacent';
+      const adjacentStrongUrls = ['https://a.example.test/bold', 'https://b.example.test/bold'];
+      const adjacentItalicUrls = ['https://a.example.test/italic', 'https://b.example.test/italic'];
+      const connectedStrongUrls = ['https://a.example.test/**/index', 'https://b.example.test/two'];
+      const connectedItalicUrls = ['https://a.example.test/*.ts', 'https://b.example.test/two'];
+      const asciiConnectedItalicUrls = ['https://a.example.test/one', 'https://b.example.test/two'];
+      const codeUrl = 'https://example.test/code';
+      const codeWithBacktick = `文字 \` と ${codeUrl}`;
+      const globCodeUrl = 'https://example.test/?path=**/*.ts';
+      const globCommand = `curl ${globCodeUrl}`;
+      const filePatterns = '**/*.ts と *.md';
+      const singleStarText = '*plain*';
+      const goal: Goal = { id: '2'.repeat(64), goalId: randomUUID(), managerId: manager.id, repository: 'project',
+        repositoryId: 'project', title, objective: [
+          `Issue #42 (${issueUrl}) を直す。`, `See ${referenceUrl}.`, wildcardUrl, `**${boldUrl}**`,
+          `参考は${punctuationUrl}。`, ambiguousHost, `*${ambiguousHost}*`, unicodeHostUrl, `**${unicodeHostUrl}**`, `*${italicUnicodeHostUrl}*`,
+          `[参照先](${explicitHostUrl})`, invalidUrl, `*${invalidUrl}*`,
+          `${invalidUrl},${followingUrl} \`${followingCodeUrl}\``, `${punctuatedIpv6Url},?`,
+          `*${italicUrl}*`, embeddedMarkersUrl, `(https://example.test/first)${adjacentUrl}`,
+          `**${boldGlobUrl}**`, `*${italicGlobUrl}*`,
+          adjacentStrongUrls.map((url) => `**${url}**`).join('/'),
+          adjacentItalicUrls.map((url) => `*${url}*`).join('/'),
+          connectedStrongUrls.map((url) => `**${url}**`).join('と'),
+          connectedItalicUrls.map((url) => `*${url}*`).join('または'),
+          asciiConnectedItalicUrls.map((url) => `*${url}*`).join('and'),
+          '`https://example.test/literal`', '**See `https://example.test/inline` now**',
+          '**/*.ts', filePatterns, '*.ts と *.md', singleStarText, '**/*.ts と **Bold**text', `\`\`${codeWithBacktick}\`\``,
+          `**Run \`${globCommand}\` locally**`,
+        ].join('\n'),
+        lane: 'work', executionStatus: 'active' };
+      await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
+        const state: DashboardState = { inventory: { managers: [manager], goals: [goal], inquiries: [], running: false, incomplete: false },
+          conversation: { messages: [{ id: 'reply', sequence: 1, role: 'assistant', text: `参照先は${punctuationUrl}。` }],
+            next: null, running: false, incomplete: false, proposals: [] } };
+        return route.fulfill({ json: state });
+      });
+      await page.route(/\/api\/director\/goal-specifications\?/u, (route) =>
+        route.fulfill({ json: { specifications: {} } }));
+      await page.context().route('https://example.test/**', (route) => route.fulfill({ body: 'Issue details' }));
+      await page.goto(origin);
+      expect(await page.evaluate(() => Reflect.has(URL, 'canParse'))).toBe(false);
+      const conversation = page.getByRole('log', { name: '会話ログ' });
+      expect(await conversation.getByRole('link', { name: punctuationUrl, exact: true }).getAttribute('href')).toBe(punctuationUrl);
+      await page.getByRole('button', { name: 'Goals', exact: true }).click();
+      const drawer = page.getByRole('region', { name: 'Goals', exact: true });
+      const goalButton = drawer.getByTitle(title, { exact: true });
+      await goalButton.waitFor();
+      await goalButton.click();
+      const issueLink = drawer.getByRole('link', { name: issueUrl, exact: true });
+      expect(await issueLink.getAttribute('href')).toBe(issueUrl);
+      expect(await issueLink.getAttribute('rel')).toBe('noopener noreferrer');
+      expect(await drawer.getByRole('link', { name: referenceUrl, exact: true }).getAttribute('href')).toBe(referenceUrl);
+      expect(await drawer.getByRole('link', { name: punctuationUrl, exact: true }).getAttribute('href')).toBe(punctuationUrl);
+      expect(await drawer.getByRole('link', { name: punctuatedIpv6Url, exact: true }).getAttribute('href')).toBe(punctuatedIpv6Url);
+      expect(await drawer.getByRole('link', { name: followingUrl, exact: true }).getAttribute('href')).toBe(followingUrl);
+      expect(await drawer.locator('code').getByText(followingCodeUrl, { exact: true }).isVisible()).toBe(true);
+      expect(await drawer.getByRole('link', { name: followingCodeUrl, exact: true }).count()).toBe(0);
+      expect(await drawer.getByRole('link', { name: '参照先', exact: true }).getAttribute('href')).toBe(explicitHostUrl);
+      expect(await drawer.getByRole('link', { name: /^https:\/\/(ambiguous|unicode|invalid)\.test/u }).count()).toBe(0);
+      expect(await drawer.locator('strong').getByText(unicodeHostUrl, { exact: true }).isVisible()).toBe(true);
+      expect(await drawer.locator('em').getByRole('link', { name: italicUnicodeHostUrl, exact: true }).getAttribute('href')).toBe(italicUnicodeHostUrl);
+      expect(await drawer.getByRole('link', { name: wildcardUrl, exact: true }).getAttribute('href')).toBe(wildcardUrl);
+      expect(await drawer.locator('strong').getByRole('link', { name: boldUrl, exact: true }).getAttribute('href')).toBe(boldUrl);
+      expect(await drawer.locator('em').getByRole('link', { name: italicUrl, exact: true }).getAttribute('href')).toBe(italicUrl);
+      expect.soft(await drawer.locator(`strong a[href="${boldGlobUrl}"]`).count()).toBe(1);
+      expect.soft(await drawer.locator(`em a[href="${italicGlobUrl}"]`).count()).toBe(1);
+      expect(await drawer.getByRole('link', { name: embeddedMarkersUrl, exact: true }).getAttribute('href')).toBe(embeddedMarkersUrl);
+      expect(await drawer.getByRole('link', { name: adjacentUrl, exact: true }).getAttribute('href')).toBe(adjacentUrl);
+      for (const [tag, urls] of [
+        ['strong', [...adjacentStrongUrls, ...connectedStrongUrls]],
+        ['em', [...adjacentItalicUrls, ...connectedItalicUrls, ...asciiConnectedItalicUrls]],
+      ] as const) {
+        const links = await drawer.locator(`${tag} a[href*=".example.test/"]`).all();
+        expect.soft(await Promise.all(links.map((link) => link.getAttribute('href')))).toEqual(urls);
+      }
+      expect(await drawer.getByRole('link', { name: 'https://example.test/literal', exact: true }).count()).toBe(0);
+      expect(await drawer.locator('strong code').getByText('https://example.test/inline', { exact: true }).isVisible()).toBe(true);
+      const objective = drawer.locator('.markdown-view p').filter({ hasText: codeUrl });
+      expect((await objective.innerText()).split('\n')).toEqual(expect.arrayContaining([
+        '**/*.ts', filePatterns, '*.ts と *.md', singleStarText, '**/*.ts と Boldtext',
+        connectedStrongUrls.join('と'), connectedItalicUrls.join('または'), asciiConnectedItalicUrls.join('and'),
+        `参考は${punctuationUrl}。`, ambiguousHost, `*${ambiguousHost}*`, unicodeHostUrl, invalidUrl, `*${invalidUrl}*`,
+        `${invalidUrl},${followingUrl} ${followingCodeUrl}`, `${punctuatedIpv6Url},?`,
+      ]));
+      expect(await objective.locator('strong').getByText('Bold', { exact: true }).isVisible()).toBe(true);
+      expect(await drawer.locator('code').getByText(codeWithBacktick, { exact: true }).isVisible()).toBe(true);
+      expect(await drawer.getByRole('link', { name: codeUrl, exact: true }).count()).toBe(0);
+      const boldCommand = objective.locator('strong').filter({ hasText: 'Run curl' });
+      expect(await boldCommand.textContent()).toBe(`Run ${globCommand} locally`);
+      expect(await boldCommand.locator('code').textContent()).toBe(globCommand);
+      expect(await objective.getByRole('link', { name: /^https:\/\/example\.test\/\?path=/u }).count()).toBe(0);
+      const [issueTab] = await Promise.all([page.waitForEvent('popup'), issueLink.click()]);
+      await issueTab.waitForURL(issueUrl);
+      await issueTab.close();
+      expect(page.url()).toBe(`${origin}/`);
+      await page.keyboard.press('Escape');
+      await drawer.waitFor({ state: 'hidden' });
+
+      await page.setViewportSize({ width: 390, height: 410 });
+      await page.getByRole('button', { name: 'Board', exact: true }).click();
+      const board = page.getByRole('region', { name: 'Board', exact: true });
+      await board.getByRole('button').filter({ has: page.locator('.goal-card-title').getByText(title, { exact: true }) }).click();
+      const details = page.locator('#goal-details');
+      const summary = details.locator('summary');
+      await summary.click();
+      expect(await details.getByRole('link', { name: issueUrl, exact: true }).getAttribute('target')).toBe('_blank');
+      expect(await details.getByRole('link', { name: punctuationUrl, exact: true }).getAttribute('href')).toBe(punctuationUrl);
+    } finally {
+      await closeBrowserFixture(browser, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   browserRegressionTest('opens saved specifications from a registered goal', async () => {
     const executablePath = browserExecutablePath();
     if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
@@ -4233,7 +4378,7 @@ steps:
       const manager = { id: `manager-${'a'.repeat(64)}`, name: 'Project', repositories: [{ id: 'project', name: 'project' }] };
       const title = 'Saved agreement';
       const goal: Goal = { id: '2'.repeat(64), goalId: randomUUID(), managerId: manager.id, repository: 'project',
-        repositoryId: 'project', title, objective: 'Deliver the record', lane: 'work', executionStatus: 'active' };
+        repositoryId: 'project', title, objective: 'Deliver the saved agreement', lane: 'work', executionStatus: 'active' };
       const alternateTitle = 'Another agreement';
       const alternate = { ...goal, id: '3'.repeat(64), goalId: randomUUID(), title: alternateTitle };
       const gherkin = 'Feature: Stored agreement\n  Scenario: Retrieve the record';
