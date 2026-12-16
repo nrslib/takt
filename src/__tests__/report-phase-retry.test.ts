@@ -102,6 +102,7 @@ function createContext(
     // report phase では outputSchema を渡さない。
     buildResumeOptions: (_step, sessionId, overrides) => ({
       cwd: reportDir,
+      executionPhase: 2,
       resolvedProvider: primaryProvider,
       failureDir,
       sessionId,
@@ -111,6 +112,8 @@ function createContext(
     }),
     buildNewSessionReportOptions: (_step, overrides) => ({
       cwd: reportDir,
+      executionPhase: 2,
+      permissionMode: 'readonly',
       resolvedProvider: primaryProvider,
       failureDir,
       allowedTools: ['Read', 'Glob', 'Grep'],
