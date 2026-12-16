@@ -8,9 +8,34 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.81.0] - 2026-12-16
+
+### Added
+
+- Edit workflows in Director's Web UI. The Workflow screen shows step connections as a diagram alongside the YAML. You can also draft edits in chat and review them before saving (#2245).
+- Edit project settings in the Web UI while viewing the YAML. Restart the daemon from the settings screen to apply settings it reads at startup (#2243, #2246).
+- Discuss revisions to a registered standalone goal with Director. A person reviews and approves the proposed changes before they replace the current agreement (#2204, #2223).
+- View specifications for goals and pending proposals in Director's Web UI. The Goals list now also shows goals awaiting merge (#2262, #2264, #2274).
+- Open a goal's runs from Board in Agents and use the run details to open its workflow diagram. Watch tools run during a Director response and copy commands from operation requests in Inbox (#2261, #2264, #2272, #2275).
+- Choose repository SSH authentication for goal PR pushes with the project setting `manager.goal_pr_push_auth: repository`. When a Manager has an assigned GitHub account, TAKT checks that the SSH connection authenticates as that account (#2271).
+- Configure machine-check implementations and agent guidance by language. Read-only reviews can use required check results when the evidence matches the current source (#2244).
+
+### Changed
+
+- Remove the experimental label from the `takt ui` command description. Open links in Web UI message bodies in a new tab (#2265, #2273).
+- Update the managed Pi SDK to 1.10.0. Run `takt update pi` to update an existing installation (#2225).
+- **BREAKING:** The managed DeepSeek Harness SDK 0.3.0-rc.2 requires Node.js `^24.22.3 || >=26.13.1`. Upgrade Node.js to a supported version if needed, then run `takt update deepseek-harness` (#2242, #2258).
+
 ### Fixed
 
+- Display goal cards next to chat on Board, allow resizing chat from its top edge, and close dialogs when clicking the backdrop (#2260, #2277, #2278).
+- Avoid rereading an entire long Manager conversation on every refresh, which could cause daemon IPC requests to time out (#2212, #2241).
+- Keep the daemon running and retry when Slack reconnection fails (#2263).
+- Pass review reports to remediation in `simple`, `simple-core`, and `simple-mini`. Return timed-out Quint checks to revision and show guidance when Apalache times out (#2215, #2238, #2251).
+- Keep non-interactive child CLIs from waiting for stdin and avoid mistaking the current-step marker in workflow and step descriptions for a second active step (#2236, #2276).
+- Retain a live process's identity when the Linux clock is adjusted and acquire Web UI locks when Windows reports large inode values. Fix file-lock contention detection and recovery (#2218, #2221, #2239, #2259, #2270).
 - When a parallel step retries on a fallback provider after one sub-step hits a rate limit, sub-steps that finished with `done` and passed their quality gates keep their results and are not run again. Their `auto_routing` pool models are no longer raised by one tier. A sub-step that failed a quality gate runs again. When a live intervention instruction is delivered to the retry, every sub-step runs again so that all of them receive it (#2232).
+- When a parallel sub-step succeeds on a fallback provider after a rate limit, save its session ID under the provider and model that actually ran. Previously the ID was saved for the original provider, which then failed to resume it in the next review round and aborted the workflow. The report phase of the retry now continues the same session, and its usage is recorded for the provider that ran (#2266).
 
 ## [0.80.0] - 2026-12-11
 

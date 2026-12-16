@@ -18,8 +18,9 @@ import { currentPreparedGoalPr } from '../daemon/preparedGoalPrNotice.js';
 import { DaemonRouting } from '../daemon/routing.js';
 import { watchGoalDirectory } from '../daemon/watchers/goalPaths.js';
 import { resolveWatchTaskRunDirectory } from '../tasks/taskStateWorktreeOwnership.js';
-import type { BoardActivity } from './director-api.js';
-import { goalBoardState, type BoardGoalObservation, type DirectorGoal, type directorInventory } from './director-view-data.js';
+import type { BoardActivity, BoardTask } from './director-api.js';
+import { runningWorkerReference } from './director-workers.js';
+import { dashboardId, goalBoardState, type BoardGoalObservation, type DirectorGoal, type directorInventory } from './director-view-data.js';
 import { readLocalRunWorkflow } from './run-store.js';
 import { currentRepositoryOwners } from './director-repositories.js';
 
@@ -40,16 +41,24 @@ async function runWorkflow(repository: string, task: WatchTask): Promise<string 
   }
 }
 
-async function goalActivity(repository: string, tasks: readonly WatchTask[]): Promise<BoardActivity> {
-  const active = tasks.filter(({ status }) => status === 'pending' || status === 'running');
-  const finishing = active.find(({ status, merge_task }) => status === 'running' && merge_task === true);
-  const running = finishing ?? active.find(({ status }) => status === 'running');
-  const task = running ?? active[0];
-  if (task === undefined) return { status: 'waiting' };
+async function boardTask(repository: string, task: WatchTask): Promise<BoardTask> {
   return {
-    status: finishing !== undefined ? 'finishing' : running !== undefined ? 'running' : 'queued',
-    task: { name: sanitizeSensitiveText(stripAnsi(task.name)), workflow: await runWorkflow(repository, task) },
-    taskCount: active.length,
+    id: dashboardId(JSON.stringify([repository, task.name])),
+    name: sanitizeSensitiveText(stripAnsi(task.name)),
+    workflow: await runWorkflow(repository, task),
+    run: runningWorkerReference(repository, task),
+  };
+}
+
+async function goalActivity(repository: string, tasks: readonly WatchTask[]): Promise<BoardActivity> {
+  const running = tasks.filter(({ status }) => status === 'running');
+  const finishing = running.filter(({ merge_task }) => merge_task === true);
+  const queued = tasks.filter(({ status }) => status === 'pending');
+  const active = [...finishing, ...running.filter(({ merge_task }) => merge_task !== true), ...queued];
+  if (active.length === 0) return { status: 'waiting' };
+  return {
+    status: finishing.length > 0 ? 'finishing' : running.length > 0 ? 'running' : 'queued',
+    tasks: await Promise.all(active.map((task) => boardTask(repository, task))),
   };
 }
 
@@ -103,11 +112,11 @@ export async function observeBoardGoals({ goals, managers }: ReturnType<typeof d
             const folder = await watchGoalDirectory(repository, item.goal.id);
             const goal = await files.goal(join(folder, 'goal.json'));
             if (goal.id !== item.goal.id) throw new Error('Board goal identity mismatch');
-            const { title, objective, status, executionStatus } = goal;
+            const { title, objective, status, executionStatus, acceptanceCriteriaVersion } = goal;
             const current = { ...item, goal: { ...item.goal, title, objective, status, executionStatus } };
             const inquiries = [...goalInquiries(goal, repository)].filter(({ inquiry }) => isPendingHumanQuestion(inquiry.question));
             const state = goalBoardState(current, inquiries, tasks);
-            pending.set(item, { ...state, title, objective, executionStatus, inquiries, preparedPrNumber: retainedPrNumber(item, goal, tasks),
+            pending.set(item, { ...state, title, objective, executionStatus, acceptanceCriteriaVersion, inquiries, preparedPrNumber: retainedPrNumber(item, goal, tasks),
               deletionVersion: isGoalFinished(goal) ? goalDeletionVersion(item.managerId, repository, goal) : undefined,
               activity: state.lane === 'work' ? await goalActivity(repository, tasks) : undefined });
           } catch (error) {

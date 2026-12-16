@@ -46,7 +46,8 @@ vi.mock('../infra/config/resolveConfigValue.js', () => ({
 
 // --- Imports (after mocks) ---
 
-import { loadWorkflow } from '../infra/config/loaders/index.js';
+import { YAMLParseError } from 'yaml';
+import { loadWorkflow, loadWorkflowByIdentifier } from '../infra/config/loaders/index.js';
 import { loadWorkflowFromFile } from '../infra/config/loaders/workflowFileLoader.js';
 import { loadGlobalConfig } from '../infra/config/global/globalConfig.js';
 import { validateWorkflowConfig } from '../core/workflow/engine/WorkflowValidator.js';
@@ -749,13 +750,15 @@ describe('Workflow Loader IT: invalid YAML handling', () => {
     const workflowsDir = join(testDir, '.takt', 'workflows');
     mkdirSync(workflowsDir, { recursive: true });
 
-    writeFileSync(join(workflowsDir, 'broken.yaml'), `
+    const workflowPath = join(workflowsDir, 'broken.yaml');
+    writeFileSync(workflowPath, `
 name: broken
 this is not: valid yaml: [[[[
   - bad: {
 `);
 
-    expect(() => loadWorkflowConfig('broken', testDir)).toThrow();
+    expect(() => loadWorkflowConfig('broken', testDir)).toThrow(YAMLParseError);
+    expect(() => loadWorkflowByIdentifier(workflowPath, testDir)).toThrow(YAMLParseError);
   });
 
   it('should throw for workflow missing required fields', () => {

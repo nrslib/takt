@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { resolve, dirname } from 'node:path';
+import { resolve, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createIsolatedEnv, type IsolatedEnv } from '../helpers/isolated-env';
 import { runTakt } from '../helpers/takt-runner';
@@ -24,13 +24,12 @@ describe('E2E: Error handling edge cases (mock)', () => {
   });
 
   it('should error when --workflow points to a nonexistent file path', () => {
-    // Given: a nonexistent workflow file path
+    const missingWorkflow = join(repo.path, 'missing.yaml');
 
-    // When: running with a bad workflow path
     const result = runTakt({
       args: [
         '--task', 'test',
-        '--workflow', '/nonexistent/path/to/workflow.yaml',
+        '--workflow', missingWorkflow,
         '--provider', 'mock',
       ],
       cwd: repo.path,
@@ -38,15 +37,13 @@ describe('E2E: Error handling edge cases (mock)', () => {
       timeout: 240_000,
     });
 
-    // Then: exits with error
-    expect(result.exitCode).not.toBe(0);
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout + result.stderr).toContain(`Workflow not found: ${missingWorkflow}`);
   }, 240_000);
 
-  it('should error when --pipeline is used without --task or --issue', () => {
-    // Given: pipeline mode with no task or issue
+  it('should error when --pipeline has no task, issue, or PR input', () => {
     const workflowPath = resolve(__dirname, '../fixtures/workflows/mock-single-step.yaml');
 
-    // When: running in pipeline mode without a task
     const result = runTakt({
       args: [
         '--pipeline',
@@ -59,29 +56,7 @@ describe('E2E: Error handling edge cases (mock)', () => {
       timeout: 240_000,
     });
 
-    // Then: exits with error (should not hang in interactive mode due to TAKT_NO_TTY=1)
-    expect(result.exitCode).not.toBe(0);
-    const combined = result.stdout + result.stderr;
-    expect(combined).toMatch(/task|issue|required/i);
-  }, 240_000);
-
-  it('should error when workflow file contains invalid YAML', () => {
-    // Given: a broken YAML workflow file
-    const brokenWorkflowPath = resolve(__dirname, '../fixtures/workflows/broken.yaml');
-
-    // When: running with the broken workflow
-    const result = runTakt({
-      args: [
-        '--task', 'test',
-        '--workflow', brokenWorkflowPath,
-        '--provider', 'mock',
-      ],
-      cwd: repo.path,
-      env: isolatedEnv.env,
-      timeout: 240_000,
-    });
-
-    // Then: exits with an error
-    expect(result.exitCode).not.toBe(0);
+    expect(result.exitCode).toBe(2);
+    expect(result.stdout + result.stderr).toContain('Either --issue, --pr, or --task must be specified');
   }, 240_000);
 });

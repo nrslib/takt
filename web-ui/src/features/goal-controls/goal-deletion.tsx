@@ -3,6 +3,7 @@ import type { Goal } from '../../../../src/features/web-ui/director-api.js';
 import { deriveGoalTitle } from '../../../../src/shared/utils/goal-title.js';
 import { RELEASE_UNCONFIRMED_LABEL } from '../../shared/acceptance.js';
 import { markdownPreview } from '../../shared/markdown-view.js';
+import { useDialogBackdropDismiss } from '../../shared/modal-dialog.js';
 import { canRecheck, canRelease, canRetry, canSubmit, isUnresolved, useDirectorOperations } from '../../shared/operations.js';
 
 export function useGoalDeletion(available: boolean, refresh: () => void) {
@@ -52,13 +53,16 @@ export function GoalDeletion({ goal, control, available, inventoryAvailable }: {
   const canOpen = inventoryAvailable && control.canDelete && goal !== undefined && version !== undefined;
   const matches = canOpen && confirmation !== undefined && version === confirmation.version;
   const canConfirm = matches && confirmation.stale !== true;
+  const visible = goal?.lane === 'done' || control.message !== undefined || confirmation !== undefined;
+  const close = () => dialog.current?.close();
+  useDialogBackdropDismiss(dialog, close, visible);
   useLayoutEffect(() => {
     if (confirmation !== undefined && !matches && confirmation.stale !== true) {
       setConfirmation({ ...confirmation, stale: true });
     }
   }, [confirmation, matches]);
 
-  if (goal?.lane !== 'done' && control.message === undefined && confirmation === undefined) return null;
+  if (!visible) return null;
 
   return <div className="goal-consult small">
     {goal?.lane === 'done' && (available
@@ -85,7 +89,7 @@ export function GoalDeletion({ goal, control, available, inventoryAvailable }: {
       <p id="goal-delete-warning">ゴール、関連タスク、保存済みの Manager イベントの記録を削除します。削除は取り消せません。</p>
       {confirmation !== undefined && !canConfirm && <p role="status">ゴールの情報が変わりました。内容を確認し直してください。</p>}
       <div className="scope">
-        <button ref={cancel} type="button" onClick={() => dialog.current?.close()}>キャンセル</button>
+        <button ref={cancel} type="button" onClick={close}>キャンセル</button>
         <button type="button" disabled={!canConfirm} onClick={() => {
           if (!canConfirm) return;
           control.delete(goal, confirmation.version);

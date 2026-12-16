@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { createIsolatedEnv, type IsolatedEnv } from '../helpers/isolated-env';
 import { createTestRepo, type TestRepo } from '../helpers/test-repo';
 import { formatTaktRunResult, runTakt } from '../helpers/takt-runner';
+import { readSessionRecords } from '../helpers/session-log';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -31,7 +32,7 @@ describe('E2E: Direct task execution (--task)', () => {
     }
   });
 
-  it('should execute a direct task without worktree prompts', () => {
+  it('should execute a direct task without worktree prompts and log its completion', () => {
     const workflowPath = resolve(__dirname, '../fixtures/workflows/mock-single-step.yaml');
     const scenarioPath = resolve(__dirname, '../fixtures/scenarios/execute-done.json');
 
@@ -50,5 +51,9 @@ describe('E2E: Direct task execution (--task)', () => {
     });
 
     expect(result.exitCode, formatTaktRunResult(result)).toBe(0);
+    const records = readSessionRecords(testRepo.path);
+    expect(records.map((record) => record.type)).toEqual(expect.arrayContaining([
+      'workflow_start', 'step_complete', 'workflow_complete',
+    ]));
   }, 240_000);
 });

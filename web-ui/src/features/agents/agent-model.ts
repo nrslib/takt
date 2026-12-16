@@ -15,7 +15,7 @@ const WORKER_STATUS = {
   disconnected: '未接続',
 } satisfies Record<Worker['status'], string>;
 
-export function workerId(worker: Worker): string { return `worker:${worker.name}`; }
+export function workerId(worker: Pick<Worker, 'name'>): string { return `worker:${worker.name}`; }
 
 export function workerName(worker: Worker): string { return worker.kind === 'builtin' ? 'Local Worker' : worker.name; }
 

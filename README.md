@@ -122,7 +122,9 @@ These providers run via SDK (no CLI required, Node.js only). The SDK is not bund
 - `codex` — `@openai/codex-sdk`
 - `pi` — `@earendil-works/pi-coding-agent`
 
-The `deepseek-harness` provider uses the official TypeScript SDK and its runtime. Run `takt install deepseek-harness` before use. It supports Linux x64/arm64 with glibc `>= 2.28` and macOS arm64 `>= 14.0`. Sessions cannot restore history after the runtime exits; start a new TAKT session or run after changing its settings. See the [configuration guide](./docs/configuration.md#deepseek-harness-deepseek-harness) for credentials, supported tools, permissions, migration, and recovery.
+The `deepseek-harness` provider uses the official TypeScript SDK and its runtime. It requires Node.js 24.22.3 or later in the 24.x series, or Node.js 26.13.1 or later. Upgrade Node.js first if needed, then run `takt install deepseek-harness` for a new installation or `takt update deepseek-harness` for an existing one. It supports Linux x64/arm64 with glibc `>= 2.28` and macOS arm64 `>= 14.0`. Sessions cannot restore history after the runtime exits; start a new TAKT session or run after changing its settings. See the [configuration guide](./docs/configuration.md#deepseek-harness-deepseek-harness) for credentials, supported tools, permissions, migration, and recovery.
+
+After changing the Node.js version, run `takt daemon stop` to stop the existing daemon. Start Manager or Director with the new Node.js to start a new daemon. If you use a resident daemon, restart it with `takt daemon --resident`. On macOS arm64, use the npm installation of TAKT with an official Node.js build for DeepSeek Harness. The Nix build of Node.js fails to start the DeepSeek runtime there.
 
 These providers require an external CLI:
 
@@ -290,7 +292,7 @@ See the [Builtin Catalog](./docs/builtin-catalog.md) for all workflows and perso
 | `takt add` | Refine a task through AI conversation and queue it (also from GitHub Issues) |
 | `takt run` | Execute all pending tasks |
 | `takt watch` | Monitor the task queue and auto-execute pending tasks (resident process) |
-| `takt ui` | Start the experimental Web UI with the Director conversation at `http://127.0.0.1:20525` |
+| `takt ui` | Start the Web UI with the Director conversation at `http://127.0.0.1:20525` |
 | `takt manager` | Open the goal conversation TUI to discuss, queue, and run tasks with AI. See [Goal Management](./docs/goal-management.md) |
 | `takt director` | Open the conversation TUI for oversight across managers; see [Director](#director) |
 | `takt list` | Manage task branches (merge, retry, requeue, stop, force-fail, instruct, delete) |
@@ -347,6 +349,10 @@ takt list --non-interactive --action delete --status failed pr_failed --yes
 # Preview as JSON
 takt list --non-interactive --action delete --status failed pr_failed --format json
 ```
+
+In the Web UI sidebar, open **Workflow** to edit YAML alongside a workflow
+diagram, or open **Settings** to edit project settings and restart the daemon.
+See the [Web UI guide (Japanese)](./web-ui/README.md#workflow-と設定).
 
 Open the legacy Viewer (`/viewer`) from the bottom of the Director sidebar. On
 narrow screens, open the conversation picker (`会話先`). The Viewer defaults to

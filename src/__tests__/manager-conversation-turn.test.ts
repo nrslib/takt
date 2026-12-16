@@ -8,6 +8,7 @@ import { buildMcpServerSetIdentity } from '../infra/config/runtime-provider/mcp-
 import { acquireOpenCodeClient, resetSharedServerPool } from '../infra/opencode/server-pool.js';
 import type { ResolvedMcpServers } from '../infra/providers/mcp/types.js';
 import type { ProviderAgent } from '../infra/providers/types.js';
+import { loadTemplate } from '../shared/prompts/index.js';
 import { makeProvider } from './test-helpers.js';
 
 const server = vi.hoisted(() => ({ start: vi.fn(), close: vi.fn() }));
@@ -66,8 +67,11 @@ it.each((['claude', 'claude-sdk', 'codex', 'opencode'] as const).flatMap((provid
     strategy: { systemPrompt: 'manager' } });
   for (let turn = 0; turn < 3; turn++) await executor.execute(input);
   const expected = { [TAKT_MANAGER_MCP_SERVER_NAME]: withManagerAssignment(config, assignment) };
+  const expectedPrompt = `${loadTemplate('parts/noninteractive_child_cli', 'en').trim()}\n\n${input.prompt}`;
   expect(prepare.mock.calls.map(([servers]) => servers.identity)).toEqual(Array(3).fill(buildMcpServerSetIdentity(expected)));
-  for (const [, options] of call.mock.calls) {
+  expect(call).toHaveBeenCalledTimes(3);
+  for (const [prompt, options] of call.mock.calls) {
+    expect(prompt).toBe(expectedPrompt);
     expect(options.mcpServers).toEqual(expected);
     expect(options.callerManagedMcp).toBe(true);
     expect(options.preparedMcp).toEqual({ dispose });
@@ -81,7 +85,6 @@ it.each((['claude', 'claude-sdk', 'codex', 'opencode'] as const).flatMap((provid
       toolApprovalAllowlist: { [TAKT_MANAGER_MCP_SERVER_NAME]: expect.arrayContaining(['takt_get_goal']) },
     }));
   }
-  expect(call.mock.calls[2]![0]).toBe(input.prompt);
   expect(dispose).toHaveBeenCalledTimes(3);
   expect(config).toEqual(original);
 });

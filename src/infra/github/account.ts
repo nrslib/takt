@@ -34,7 +34,7 @@ export async function withGithubAccount<T>(account: string | undefined | (() => 
     }
     return env;
   };
-  return withGithubAccountEnvironment(resolve, async () => {
+  return withGithubAccountEnvironment(resolve, () => current, async () => {
     const result = await action();
     if (failure !== undefined) throw failure;
     return result;

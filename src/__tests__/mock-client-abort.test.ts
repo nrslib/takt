@@ -191,8 +191,12 @@ describe('callMock: abortSignal propagation during mock delay', () => {
 // callMock: response content and persona passthrough
 // ---------------------------------------------------------------------------
 
-describe('callMock: response content when no scenario is set', () => {
-  it('should return done with generic content when no scenario and no options', async () => {
+describe('callMock: default response content', () => {
+  it('should return done with generic content when the scenario is exhausted', async () => {
+    setMockScenario([{ status: 'done', content: 'Configured response' }]);
+    const configured = await callMock('coder', 'test prompt', { cwd: '/tmp/project' });
+    expect(configured.content).toBe('Configured response');
+
     const result = await callMock('coder', 'test prompt', {
       cwd: '/tmp/project',
     });
