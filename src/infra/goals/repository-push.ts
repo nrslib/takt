@@ -3,6 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runBoundedCommand } from '../../shared/utils/bounded-command-runner.js';
+import { createLogger } from '../../shared/utils/debug.js';
 import { lstatIfExists } from '../../shared/utils/pathBoundary.js';
 import { parseRemoteRepositoryUrl } from '../git/detect.js';
 import { runGoalGit } from './git-command.js';
@@ -12,6 +13,7 @@ const SSH_AUTH_TIMEOUT_MS = 20_000;
 const SSH_DESTINATION = /^git@([A-Za-z0-9][A-Za-z0-9.-]*):[^\s]+$/;
 const SSH_URL = /^(?:ssh|git\+ssh|ssh\+git):\/\/git@([A-Za-z0-9][A-Za-z0-9.-]*)(?::([0-9]{1,5}))?\/[^\s?#]+$/;
 const AUTHENTICATED_LOGIN = /^Hi ([a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?)! You've successfully authenticated, but GitHub does not provide shell access\.$/gim;
+const log = createLogger('goal-pr-ssh');
 
 interface SshDestination {
   host: string;
@@ -122,9 +124,14 @@ export async function prepareRepositoryGoalPrPush(
   const controlPath = socket.replaceAll('%', '%%');
   const close = async () => {
     try {
-      await ssh([...muxClientArgs(controlPath), '-O', 'exit', '--', host], SSH_CONFIG_TIMEOUT_MS, undefined);
-    } finally {
-      await rm(directory, { recursive: true, force: true });
+      try {
+        await ssh([...muxClientArgs(controlPath), '-O', 'exit', '--', host], SSH_CONFIG_TIMEOUT_MS, undefined);
+      } finally {
+        await rm(directory, { recursive: true, force: true });
+      }
+    } catch (error) {
+      const code = error instanceof Error && 'code' in error ? error.code : undefined;
+      log.warn('Failed to clean up the goal PR SSH connection', { code });
     }
   };
   try {

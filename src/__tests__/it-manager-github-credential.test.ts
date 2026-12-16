@@ -4,7 +4,8 @@ import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, existsSync, realpathSync } from 'node:fs';
-import { join } from 'node:path';
+import { rm } from 'node:fs/promises';
+import { basename, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { withGithubAccount } from '../infra/github/account.js';
 import { buildSafeGitEnvironment } from '../infra/task/git-environment.js';
@@ -28,6 +29,11 @@ import { BuiltinProjectRuntime } from '../features/workerPool/builtinProjectRunt
 import { TaskRunner } from '../infra/task/runner.js';
 import { executionIdentity } from '../core/worker-pool/remoteProtocol.js';
 
+vi.mock(import('node:fs/promises'), async (importOriginal) => {
+  const actual = await importOriginal();
+  return { ...actual, rm: vi.fn(actual.rm) };
+});
+
 let root: string;
 beforeEach(() => {
   root = realpathSync(mkdtempSync(join(tmpdir(), 'takt-manager-gh-credential-')));
@@ -35,6 +41,7 @@ beforeEach(() => {
   writeFileSync(join(bin, 'gh'), `#!${process.execPath}
 const args = process.argv.slice(2);
 const repo = args.includes('--repo') ? args[args.indexOf('--repo') + 1] : process.env.TAKT_FIXTURE_GH_DEFAULT_REPO;
+const prListUrl = process.env.TAKT_FIXTURE_PR_LIST_URL;
 const prDetails = process.env.TAKT_FIXTURE_PR_DETAILS ? JSON.parse(process.env.TAKT_FIXTURE_PR_DETAILS) : undefined;
 if (process.env.TAKT_FIXTURE_GH_CALLS && args[0] === 'pr') {
   require('node:fs').appendFileSync(process.env.TAKT_FIXTURE_GH_CALLS, JSON.stringify({
@@ -58,7 +65,7 @@ if (args[0] === 'auth' && args[1] === 'token') {
 } else if (args[0] === 'auth' && args[1] === 'status') {
   if (process.env.GH_TOKEN !== 'fixture-account-a-value') process.exit(92);
 } else if (args[0] === 'pr' && args[1] === 'list') {
-  process.stdout.write(JSON.stringify(prDetails ? [{ number: 9, url: prDetails.url }] : []));
+  process.stdout.write(JSON.stringify(prListUrl ? [{ number: 9, url: prListUrl }] : []));
 } else if (args[0] === 'pr' && args[1] === 'view' && prDetails) {
   process.stdout.write(JSON.stringify(prDetails));
 } else if (args[0] === 'pr' && args[1] === 'edit' && prDetails) {
@@ -489,7 +496,7 @@ it.each([false, true])('uses the assigned account at the HTTP goal publication b
 
 type RepositoryPushScenario = 'matched' | 'mismatched' | 'unknown-login' | 'expired-socket' | 'https' | 'other-repository'
   | 'custom-helper' | 'changed-goal-branch' | 'unassigned' | 'existing-with-alias' | 'gh-repo-mismatch' | 'existing-url-mismatch'
-  | 'created-url-mismatch';
+  | 'existing-base-mismatch' | 'created-url-mismatch' | 'cleanup-failed' | 'mismatch-with-cleanup-failed';
 
 interface RepositorySshCall {
   operation: 'config' | 'authenticate' | 'close' | 'push';
@@ -555,7 +562,7 @@ if (operation === 'config') {
         if (changed.status !== 0) process.exit(255);
       }
       if (scenario !== 'unknown-login') {
-        const login = scenario === 'mismatched' ? 'account-b' : 'ACCOUNT-A';
+        const login = scenario === 'mismatched' || scenario === 'mismatch-with-cleanup-failed' ? 'account-b' : 'ACCOUNT-A';
         process.stderr.write("Hi " + login + "! You've successfully authenticated, but GitHub does not provide shell access.\\n");
       }
       process.exit(1);
@@ -581,7 +588,8 @@ if (operation === 'config') {
 
 it.runIf(process.platform !== 'win32').each<RepositoryPushScenario>([
   'matched', 'mismatched', 'unknown-login', 'expired-socket', 'https', 'other-repository', 'custom-helper', 'changed-goal-branch', 'unassigned',
-  'existing-with-alias', 'gh-repo-mismatch', 'existing-url-mismatch', 'created-url-mismatch',
+  'existing-with-alias', 'gh-repo-mismatch', 'existing-url-mismatch', 'existing-base-mismatch', 'created-url-mismatch',
+  'cleanup-failed', 'mismatch-with-cleanup-failed',
 ])(
   'uses the repository push transport at the goal publication boundary (%s)', async (scenario) => {
     const { git, remote, goal, sha } = await createFixtureGoalPublication('  goal_pr_push_auth: repository\n');
@@ -611,10 +619,12 @@ it.runIf(process.platform !== 'win32').each<RepositoryPushScenario>([
     const expectedRepo = 'github.com/example/project';
     const expectedPr = `https://${expectedRepo}/pull/9`;
     const releaseNote = '<!-- This is an auto-generated comment: release notes by coderabbit.ai -->\nFixture note\n<!-- end of auto-generated comment: release notes by coderabbit.ai -->';
-    if (scenario === 'existing-with-alias' || scenario === 'existing-url-mismatch') {
+    if (scenario === 'existing-with-alias' || scenario === 'existing-url-mismatch' || scenario === 'existing-base-mismatch') {
+      const listedUrl = scenario === 'existing-url-mismatch' ? 'https://github.com:8443/example/project/pull/9' : expectedPr;
+      vi.stubEnv('TAKT_FIXTURE_PR_LIST_URL', listedUrl);
       vi.stubEnv('TAKT_FIXTURE_PR_DETAILS', JSON.stringify({
-        url: scenario === 'existing-with-alias' ? expectedPr : 'https://github.com:8443/example/project/pull/9',
-        headRefName: goal.branch, baseRefName: 'main', isCrossRepository: false,
+        url: expectedPr, headRefName: goal.branch,
+        baseRefName: scenario === 'existing-base-mismatch' ? 'other-base' : 'main', isCrossRepository: false,
         body: 'Before\n<!-- takt:goal-pr:start -->\nOld evidence\n<!-- takt:goal-pr:end -->\n' + releaseNote + '\nAfter',
       }));
     }
@@ -627,6 +637,18 @@ it.runIf(process.platform !== 'win32').each<RepositoryPushScenario>([
     writeRepositorySshFixture(remote, goal.branch, scenario, sshCalls);
 
     const connection = await connectTestManagerMcp(root);
+    const cleanupFails = scenario === 'cleanup-failed' || scenario === 'mismatch-with-cleanup-failed';
+    const remove = vi.mocked(rm).getMockImplementation()!;
+    let failedCleanupDirectory: string | undefined;
+    if (cleanupFails) {
+      vi.mocked(rm).mockImplementation(async (path, options) => {
+        if (typeof path === 'string' && basename(path).startsWith('takt-ssh-')) {
+          failedCleanupDirectory = path;
+          throw Object.assign(new Error('Fixture SSH cleanup denied'), { code: 'EACCES' });
+        }
+        await remove(path, options);
+      });
+    }
     try {
       const response = await connection.client.callTool({ name: 'takt_complete_goal', arguments: {
         cwd: root, goalId, expectedSha: sha, summary: 'Verified result', humanChecks: 'Inspect result.txt',
@@ -640,11 +662,15 @@ it.runIf(process.platform !== 'win32').each<RepositoryPushScenario>([
       if (scenario === 'changed-goal-branch') {
         expect(response.isError).toBe(true);
         expect(saved.status).toBe('created');
+      } else if (scenario === 'existing-base-mismatch') {
+        expect(response.isError).toBe(true);
       } else {
         expect(response.isError, firstTextContent(response.content)).not.toBe(true);
       }
-      const published = scenario === 'matched' || scenario === 'unassigned' || scenario === 'existing-with-alias';
-      const received = published || scenario === 'existing-url-mismatch' || scenario === 'created-url-mismatch';
+      const published = scenario === 'matched' || scenario === 'unassigned'
+        || scenario === 'existing-with-alias' || scenario === 'cleanup-failed';
+      const received = published || scenario === 'existing-url-mismatch'
+        || scenario === 'existing-base-mismatch' || scenario === 'created-url-mismatch';
       if (published) {
         expect(saved.pullRequest?.number).toBe(9);
       } else {
@@ -663,6 +689,12 @@ it.runIf(process.platform !== 'win32').each<RepositoryPushScenario>([
         expect(gh[2]?.body).toContain('Verified result');
         expect(gh[2]?.body).toContain('<!-- takt:goal-pr:end -->\n' + releaseNote + '\nAfter');
         expect(gh[2]?.body).not.toContain('Old evidence');
+      } else if (scenario === 'existing-base-mismatch') {
+        expect(gh.map(({ subcommand }) => subcommand)).toEqual(['list', 'view']);
+        expect(gh[0]?.repo).toBe(expectedRepo);
+        expect(gh[1]?.url).toBe(expectedPr);
+        expect(firstTextContent(response.content)).toContain('Existing PR does not match the goal head and integration branch');
+        expect(saved.workLog.at(-1)?.summary).toMatch(/Goal PR body read failed/);
       } else if (received) {
         const expectedCalls = scenario === 'existing-url-mismatch' ? ['list'] : ['list', 'create'];
         expect(gh.map(({ subcommand }) => subcommand)).toEqual(expectedCalls);
@@ -680,7 +712,7 @@ it.runIf(process.platform !== 'win32').each<RepositoryPushScenario>([
       } else {
         expect(gh).toEqual([]);
         const diagnosis = saved.workLog.at(-1)?.summary;
-        if (scenario === 'mismatched') expect(diagnosis).toMatch(/account-b.*account-a/);
+        if (scenario === 'mismatched' || scenario === 'mismatch-with-cleanup-failed') expect(diagnosis).toMatch(/account-b.*account-a/);
         else if (scenario === 'https') expect(diagnosis).toMatch(/HTTPS/);
         else if (scenario === 'other-repository') expect(diagnosis).toMatch(/same GitHub repository/);
         else if (scenario === 'custom-helper') expect(diagnosis).toMatch(/origin remote helper/);
@@ -707,8 +739,15 @@ it.runIf(process.platform !== 'win32').each<RepositoryPushScenario>([
         expect(push.args).toContain('-oProxyCommand=false');
         expect(push.args.at(-1)).toBe("git-receive-pack 'example/project.git'");
       }
-      expect(existsSync(authenticated.socket!)).toBe(false);
+      if (cleanupFails) {
+        expect(failedCleanupDirectory).toBeDefined();
+        expect(existsSync(failedCleanupDirectory!)).toBe(true);
+      } else {
+        expect(existsSync(authenticated.socket!)).toBe(false);
+      }
     } finally {
+      if (cleanupFails) vi.mocked(rm).mockImplementation(remove);
+      if (failedCleanupDirectory !== undefined) rmSync(failedCleanupDirectory, { recursive: true, force: true });
       await connection.dispose();
     }
   },
