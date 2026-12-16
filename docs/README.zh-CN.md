@@ -62,7 +62,9 @@ TAKT 将这些环节组织为由角色、阶段、判断和反馈循环组成的
 
 ## Director Web UI
 
-在浏览器中告诉 Director 你想实现什么。例如「让我们的 CLI 能以 JSON 格式输出 `list` 命令的结果」。与 Director 明确范围和验收条件后，使用输入框下方的「ゴール案を作成」生成目标提案，确认内容并点击「承認」，就会把工作交给负责的 Manager。
+TAKT 提供 Web 界面，可以在浏览器中提交开发需求并查看进度。
+
+告诉 Director 你想实现什么。例如「让我们的 CLI 能以 JSON 格式输出 `list` 命令的结果」。与 Director 明确范围和验收条件后，使用输入框下方的「ゴール案を作成」生成目标提案，确认内容并点击「承認」，就会把工作交给负责的 Manager。
 
 <p align="center">
   <img src="./assets/director/chat-en.png" alt="TAKT 的 Director 对话界面，显示有关 JSON 输出的问题和审查意见的处理进展" width="840">

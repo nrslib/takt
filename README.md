@@ -62,6 +62,8 @@ TAKT runs all of this as a reusable agent process built from roles, phases, judg
 
 ## Director Web UI
 
+TAKT includes a web UI for requesting development work and tracking progress from your browser.
+
 Start with the outcome you want. Tell Director, for example, “Let me get the results of our CLI's `list` command as JSON.” Director helps clarify the scope and acceptance criteria. Use the goal proposal button below the message field (「ゴール案を作成」) and approve the proposal (「承認」) to hand the work to the assigned Manager.
 
 <p align="center">
