@@ -4236,9 +4236,14 @@ steps:
       const referenceUrl = 'https://example.test/wiki/Record_(example)';
       const wildcardUrl = 'https://example.test/search?q=*';
       const boldUrl = 'https://example.test/filter?q=*';
+      const italicUrl = 'https://example.test/italic';
+      const embeddedMarkersUrl = 'https://example.test/**segment**';
+      const adjacentUrl = 'https://example.test/adjacent';
       const goal: Goal = { id: '2'.repeat(64), goalId: randomUUID(), managerId: manager.id, repository: 'project',
         repositoryId: 'project', title, objective: [
-          `Issue #42 (${issueUrl}) を直す。`, `See ${referenceUrl}.`, wildcardUrl, `**${boldUrl}**`, '`https://example.test/literal`',
+          `Issue #42 (${issueUrl}) を直す。`, `See ${referenceUrl}.`, wildcardUrl, `**${boldUrl}**`,
+          `*${italicUrl}*`, embeddedMarkersUrl, `(https://example.test/first)${adjacentUrl}`,
+          '`https://example.test/literal`', '**See `https://example.test/inline` now**',
         ].join('\n'),
         lane: 'work', executionStatus: 'active' };
       const alternateTitle = 'Another agreement';
@@ -4286,7 +4291,11 @@ steps:
       expect(await drawer.getByRole('link', { name: referenceUrl, exact: true }).getAttribute('href')).toBe(referenceUrl);
       expect(await drawer.getByRole('link', { name: wildcardUrl, exact: true }).getAttribute('href')).toBe(wildcardUrl);
       expect(await drawer.locator('strong').getByRole('link', { name: boldUrl, exact: true }).getAttribute('href')).toBe(boldUrl);
+      expect(await drawer.locator('em').getByRole('link', { name: italicUrl, exact: true }).getAttribute('href')).toBe(italicUrl);
+      expect(await drawer.getByRole('link', { name: embeddedMarkersUrl, exact: true }).getAttribute('href')).toBe(embeddedMarkersUrl);
+      expect(await drawer.getByRole('link', { name: adjacentUrl, exact: true }).getAttribute('href')).toBe(adjacentUrl);
       expect(await drawer.getByRole('link', { name: 'https://example.test/literal', exact: true }).count()).toBe(0);
+      expect(await drawer.locator('strong code').getByText('https://example.test/inline', { exact: true }).isVisible()).toBe(true);
       const [issueTab] = await Promise.all([page.waitForEvent('popup'), issueLink.click()]);
       await issueTab.waitForURL(issueUrl);
       await issueTab.close();

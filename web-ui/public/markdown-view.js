@@ -15,53 +15,48 @@ function externalLink(label, href) {
   return link;
 }
 
-function bareUrl(candidate) {
+function bareUrl(source, start, end) {
+  const boundary = /[\s<>"'`\\、。！？；：「」『』（）【】]/u;
   let parentheses = 0;
   let brackets = 0;
-  let end = 0;
-  for (; end < candidate.length; end += 1) {
-    const character = candidate[end];
+  for (; end < source.length; end += 1) {
+    const character = source[end];
+    if (boundary.test(character)) break;
     if (character === '(') parentheses += 1;
     if (character === '[') brackets += 1;
     if (character === ')') parentheses -= 1;
     if (character === ']') brackets -= 1;
     if (parentheses < 0 || brackets < 0) break;
   }
-  return candidate.slice(0, end).replace(/[.,!?;:]+$/u, '');
-}
-
-function appendTextWithLinks(parent, text) {
-  const pattern = /(?<![\w:/])https?:\/\/[^\s<>"'`\\、。！？；：「」『』（）【】]+/giu;
-  let cursor = 0;
-  for (const match of text.matchAll(pattern)) {
-    const href = bareUrl(match[0]);
-    if (!globalThis.URL.canParse(href)) continue;
-    parent.append(document.createTextNode(text.slice(cursor, match.index)), externalLink(href, href));
-    cursor = match.index + href.length;
-  }
-  if (cursor < text.length) parent.append(document.createTextNode(text.slice(cursor)));
+  return source.slice(start, end).replace(/[.,!?;:]+$/u, '');
 }
 
 function appendInline(parent, source) {
-  // A single asterisk can be part of the strong text, including just before its closing delimiter.
-  const pattern = /(`[^`]+`|\*\*[^*](?:[^*]|\*(?!\*))*\*?\*\*(?!\*)|\[[^\]]+\]\([^)]+\))/g;
+  const pattern = /`[^`]+`|(?<emphasis>\*{1,2})(?![\s*])(?<emphasized>.+?)\k<emphasis>(?![\w*])|\[[^\]]+\]\([^)]+\)|(?<scheme>(?<![\w:/])https?:\/\/)/giu;
   let cursor = 0;
-  for (const match of source.matchAll(pattern)) {
-    appendTextWithLinks(parent, source.slice(cursor, match.index));
-    const token = match[0];
-    if (token.startsWith('`')) {
-      parent.append(element('code', '', token.slice(1, -1)));
-    } else if (token.startsWith('**')) {
-      const strong = element('strong', '');
-      appendTextWithLinks(strong, token.slice(2, -2));
-      parent.append(strong);
+  let match;
+  while ((match = pattern.exec(source)) !== null) {
+    const [token] = match;
+    let node;
+    if (match.groups.scheme !== undefined) {
+      const href = bareUrl(source, match.index, pattern.lastIndex);
+      if (!globalThis.URL.canParse(href)) continue;
+      node = externalLink(href, href);
+      pattern.lastIndex = match.index + href.length;
+    } else if (token.startsWith('`')) {
+      node = element('code', '', token.slice(1, -1));
+    } else if (match.groups.emphasis !== undefined) {
+      node = element(match.groups.emphasis.length === 1 ? 'em' : 'strong', '');
+      appendInline(node, match.groups.emphasized);
     } else {
       const separator = token.lastIndexOf('](');
-      parent.append(externalLink(token.slice(1, separator), token.slice(separator + 2, -1)));
+      node = externalLink(token.slice(1, separator), token.slice(separator + 2, -1));
     }
-    cursor = match.index + token.length;
+    if (match.index > cursor) parent.append(document.createTextNode(source.slice(cursor, match.index)));
+    parent.append(node);
+    cursor = pattern.lastIndex;
   }
-  appendTextWithLinks(parent, source.slice(cursor));
+  if (cursor < source.length) parent.append(document.createTextNode(source.slice(cursor)));
 }
 
 function appendParagraph(container, lines, preserveLineBreaks) {
