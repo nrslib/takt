@@ -5,6 +5,7 @@ import { remoteGitCredentialHelper } from './git-credential-helper.js';
 interface SafeGitEnvironmentOptions {
   readonly allowGitHooks?: boolean;
   readonly allowGitFilters?: boolean;
+  readonly useRepositoryCredentials?: boolean;
 }
 
 export async function buildSafeGitEnvironment(
@@ -12,7 +13,7 @@ export async function buildSafeGitEnvironment(
   options: SafeGitEnvironmentOptions,
   signal?: AbortSignal,
 ): Promise<NodeJS.ProcessEnv> {
-  const environment = createGitEnvironment(false);
+  const environment = createGitEnvironment(false, options.useRepositoryCredentials);
   const filterNames = options.allowGitFilters ? [] : await getFilterConfigNames(cwd, environment, signal);
   configureSafeGitEnvironment(environment, { allowGitHooks: options.allowGitHooks, filterNames, review: false });
 

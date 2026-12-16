@@ -8,6 +8,7 @@ import { createAgentFailureError, isAgentFailureError } from '../../shared/types
 import { getErrorMessage } from '../../shared/utils/error.js';
 import { withoutDiagnosticLogging } from '../../shared/utils/diagnostic-context.js';
 import { withProgressNotesGuidance } from '../../shared/prompts/progress-notes.js';
+import { withNoninteractiveChildCliGuidance } from '../../shared/prompts/noninteractive-child-cli.js';
 import { getDirectorOutputSchema, parseDirectorResponse } from './turnResponse.js';
 import { createToolEventIdentifier, createTurnActivityReporter, reportTurnStream } from '../manager/turnActivity.js';
 import { expandImageAttachmentPlaceholders } from '../../infra/providers/imageAttachmentPrompt.js';
@@ -22,7 +23,8 @@ export function createDirectorTurnExecutor(plan: DirectorConversationPlan, confi
     const prepared = await adapter.prepare(resolved, { cwd: plan.cwd, permissionMode: 'readonly', abortSignal: input.abortSignal });
     try {
       const native = plan.ctx.provider.supportsNativeImageInput;
-      const prompt = native ? input.prompt : expandImageAttachmentPlaceholders(input.prompt, input.imageAttachments);
+      const turnPrompt = native ? input.prompt : expandImageAttachmentPlaceholders(input.prompt, input.imageAttachments);
+      const prompt = withNoninteractiveChildCliGuidance(turnPrompt, plan.ctx.lang);
       let sessionId = input.sessionId;
       let usedTools = false;
       const call = async () => {

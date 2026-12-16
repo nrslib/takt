@@ -1,8 +1,9 @@
-import { useRef, type ReactNode, type RefObject } from 'react';
+import { useRef, useState, type ReactNode, type RefObject } from 'react';
 import type { Inventory, Worker, WorkerLastTask } from '../../../../src/features/web-ui/director-api.js';
 import { DIRECTOR } from '../../shared/director-target.js';
 import { useFocusItem, useListFocus } from '../../shared/list-focus.js';
 import { MarkdownView } from '../../shared/markdown-view.js';
+import { WorkerWorkflowPreview } from './components/worker-workflow-preview.js';
 import { managerStatus, workerDescription, workerId, workerName, type Agent } from './agent-model.js';
 import type { DisplayLog, WorkerAvailability } from './use-agent-log.js';
 
@@ -36,13 +37,14 @@ const WORKER_EVENT_LABELS = new Map([
   ['phase_complete', 'フェーズ終了'],
 ]);
 
-export function Agents({ inventory, workers, agent, task, log, workerAvailability, logError, headingRef, onSelect, onChat, onRefresh }: {
+export function Agents({ inventory, workers, agent, task, log, workerAvailability, boardRunUnavailable, logError, headingRef, onSelect, onChat, onRefresh }: {
   inventory: Inventory;
   workers: readonly Worker[];
   agent: Agent;
   task: string | null;
   log: DisplayLog;
   workerAvailability: WorkerAvailability;
+  boardRunUnavailable: boolean;
   logError: string | undefined;
   headingRef: RefObject<HTMLHeadingElement | null>;
   onSelect: (id: string, task: string | null) => void;
@@ -51,19 +53,25 @@ export function Agents({ inventory, workers, agent, task, log, workerAvailabilit
 }) {
   const taskSwitches = useRef<HTMLDivElement>(null);
   const inspectorHeading = useRef<HTMLHeadingElement>(null);
+  const [preview, setPreview] = useState<{ task: string; name: string; trigger: HTMLButtonElement }>();
+  const previewChanged = preview !== undefined && workerAvailability === 'available' && preview.task !== task;
+  if (previewChanged) setPreview(undefined);
   const onFocusedTaskRemoval = useListFocus(taskSwitches, inspectorHeading);
+  const workflowName = log.run?.workflow;
   const selectedTask = agent.kind === 'worker' ? agent.tasks.find(({ id }) => id === task) : undefined;
   const recent = agent.kind === 'worker' && workerAvailability === 'available' ? agent.lastTask : undefined;
   const selectedRecent = recent !== undefined && recent.id === task;
-  const showWorkerOverview = agent.kind === 'worker' && workerAvailability === 'available' && selectedTask === undefined;
+  const showWorkerOverview = !boardRunUnavailable && agent.kind === 'worker' && workerAvailability === 'available' && selectedTask === undefined;
   const showWorkerLog = selectedRecent || selectedTask !== undefined && workerAvailability === 'available';
+  const showConversation = !boardRunUnavailable && agent.kind === 'conversation';
   const onFocusedRecentRemoval = useFocusItem(recent?.id ?? '', onFocusedTaskRemoval);
   return (
     <section id="agents" aria-labelledby="agents-title">
       <header className="heading"><h1 id="agents-title" tabIndex={-1} ref={headingRef}>Agents</h1></header>
       <div className="agent-layout">
         <div>
-          <AgentTree inventory={inventory} workers={workers} availability={workerAvailability} selected={task ?? agent.id} onSelect={onSelect} headingRef={headingRef} />
+          <AgentTree inventory={inventory} workers={workers} availability={workerAvailability} selected={boardRunUnavailable ? null : task ?? agent.id}
+            onSelect={onSelect} headingRef={headingRef} />
           {(workerAvailability === 'unavailable' || workerAvailability === 'unsupported') && <div className="worker-feedback actions">
             <p className="small" role="status">{workerAvailability === 'unsupported'
               ? '接続中の daemon は Worker の状態取得に対応していません。' : 'Worker の状態を取得できません。'}</p>
@@ -72,17 +80,20 @@ export function Agents({ inventory, workers, agent, task, log, workerAvailabilit
         </div>
         <section className="agent-inspector" aria-labelledby="agent-name">
           <div className="actions">
-            <h2 id="agent-name" tabIndex={-1} ref={inspectorHeading}>{agent.name}</h2>
-            {agent.kind === 'conversation' && <button type="button" onClick={() => onChat(agent.id)}>会話を開く</button>}
+            <h2 id="agent-name" tabIndex={-1} ref={inspectorHeading}>{boardRunUnavailable ? '実行ログ' : agent.name}</h2>
+            {showConversation && <button type="button" onClick={() => onChat(agent.id)}>会話を開く</button>}
           </div>
-          <p className="small" id="agent-meta">{agent.description}</p>
+          {!boardRunUnavailable && <p className="small" id="agent-meta">{agent.description}</p>}
           {agent.kind === 'worker' && workerAvailability === 'available' && selectedTask !== undefined && (
             <section id="agent-tasks" aria-label="現在のタスク">
               <h3>{selectedTask.name}</h3>
               <dl>
                 <dt>リポジトリ</dt><dd>{selectedTask.repository}</dd>
                 <dt>状態</dt><dd>{TASK_STATUS[selectedTask.status]}</dd>
-                {log.run !== undefined && <><dt>ワークフロー</dt><dd>{log.run.workflow}</dd></>}
+                {workflowName !== undefined && <><dt>ワークフロー</dt><dd>
+                  <button type="button" className="agent-workflow-link" aria-label={`${workflowName} のフローを表示`} aria-haspopup="dialog"
+                    onClick={(event) => setPreview({ task: selectedTask.id, name: workflowName, trigger: event.currentTarget })}>{workflowName}</button>
+                </dd></>}
                 {log.run?.currentStep !== undefined && <><dt>ステップ</dt><dd>{log.run.currentStep}</dd></>}
                 {log.run?.phase !== undefined && <><dt>フェーズ</dt><dd>{PHASE_LABELS.get(log.run.phase) ?? log.run.phase}</dd></>}
               </dl>
@@ -102,8 +113,12 @@ export function Agents({ inventory, workers, agent, task, log, workerAvailabilit
               </time></p>
             </section>}
           </>}
+          {boardRunUnavailable && workerAvailability === 'loading' && <p className="small" role="status">実行ログを読み込み中</p>}
+          {boardRunUnavailable && workerAvailability === 'available' && <p className="small" role="status">Boardで選んだ実行は終了したか、取得できません。</p>}
           {showWorkerLog && <h3>実行ログ</h3>}
-          {(agent.kind === 'conversation' || showWorkerLog) && <ActivityLog log={log} richText={agent.kind === 'conversation'} error={logError} onRetry={onRefresh} />}
+          {(showConversation || showWorkerLog) && <ActivityLog log={log} richText={showConversation} error={logError} onRetry={onRefresh} />}
+          {preview !== undefined && !previewChanged && <WorkerWorkflowPreview key={preview.task} {...preview}
+            fallbackFocus={inspectorHeading} onClose={() => setPreview(undefined)} />}
         </section>
       </div>
     </section>
@@ -114,7 +129,7 @@ function AgentTree({ inventory, workers, availability, selected, onSelect, headi
   inventory: Inventory;
   workers: readonly Worker[];
   availability: WorkerAvailability;
-  selected: string;
+  selected: string | null;
   onSelect: (id: string, task: string | null) => void;
   headingRef: RefObject<HTMLHeadingElement | null>;
 }) {
@@ -167,7 +182,7 @@ function AgentNode({ id, focusKey = id, name, status, selected, onSelect, onFocu
   focusKey?: string;
   name: string;
   status: string;
-  selected: string;
+  selected: string | null;
   onSelect: (id: string) => void;
   onFocusedRemoval: (key: string) => void;
   children?: ReactNode;

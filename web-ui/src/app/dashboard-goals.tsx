@@ -29,22 +29,28 @@ export function DashboardGoals({ goals, proposals, selection, onSelect, goalDeta
 
   function goalRows(items: readonly Goal[]) {
     return <ul className="goals-cards">{items.map((goal) => {
-      const { id, lane, attentionReasons } = goal;
+      const { id, lane, attentionReasons, repository } = goal;
       const title = dashboardGoalTitle(goal);
       const sameTitle = lane === 'done' ? doneByTitle.get(title) : undefined;
       const shortId = goal.goalId.slice(0, 8);
       const prefixCollision = sameTitle?.some((other) => other.id !== id && other.goalId.startsWith(shortId));
       const identifier = prefixCollision ? goal.goalId : shortId;
       const expanded = selection?.kind === 'goal' && selection.id === id;
-      const state = lane === 'done' ? '完了' : attentionReasons?.length ? '要対応' : lane === 'merge' ? '取り込み待ち' : '進行中';
+      const awaitingMerge = lane === 'merge';
+      const state = lane === 'done' ? '完了' : attentionReasons?.length ? '要対応' : awaitingMerge ? undefined : '進行中';
       return <li className="goals-card" key={id}>
         <button className="goals-row" type="button" title={title} aria-expanded={expanded}
           onClick={() => onSelect({ kind: 'goal', id })}>
           <span className="sidebar-goal-dot" aria-hidden="true" data-attention={attentionReasons?.length ? '' : undefined} />
           <span className="goals-row-label">
             <span className="sidebar-item-title">{title}</span>
+            <span className="goals-row-metadata">
+              <RepositoryLabel repository={repository} />
+              {awaitingMerge && <><span className="sr-only"> · </span><span className="goal-merge-badge">マージ待ち</span></>}
+            </span>
             {sameTitle !== undefined && sameTitle.length > 1 && <span className="small goal-record-id">ID {identifier}</span>}
-          </span><span className="sr-only"> · {state}</span>
+          </span>
+          {state !== undefined && <span className="sr-only"> · {state}</span>}
         </button>
         {expanded && <div className="goals-card-detail">{goalDetail}</div>}
       </li>;
@@ -60,7 +66,10 @@ export function DashboardGoals({ goals, proposals, selection, onSelect, goalDeta
       return <li className="goals-card" key={proposalId}>
         <button className="goals-row" type="button" title={title} aria-expanded={expanded}
           onClick={() => onSelect({ kind: 'proposal', id: proposalId })}>
-          <span className="sidebar-item-title">{title}</span><span className="sr-only"> · {repository}</span>
+          <span className="goals-row-label">
+            <span className="sidebar-item-title">{title}</span>
+            <RepositoryLabel repository={repository} />
+          </span>
         </button>
         {expanded && <div className="goals-card-detail">{proposalDetail}</div>}
       </li>;
@@ -71,4 +80,8 @@ export function DashboardGoals({ goals, proposals, selection, onSelect, goalDeta
       <summary>完了 ({done.length})</summary>{goalRows(done)}
     </details>}
   </section>;
+}
+
+function RepositoryLabel({ repository }: { repository: string }) {
+  return <><span className="sr-only"> · </span><span className="small">{repository}</span></>;
 }

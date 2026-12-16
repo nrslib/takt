@@ -199,7 +199,7 @@ function InquiryCard({ detailsRef, inquiry, open, answer, answerNumber, submissi
         <span className="inquiry-title">{title || (operation ? '操作依頼' : '質問')}</span>
       </summary>
       {open && <div className="inquiry-body">
-        <MarkdownView text={inquiry.body} />
+        <MarkdownView text={inquiry.body} copyCodeBlocks={operation} />
         {onConsult !== undefined && <button type="button" className="inquiry-consult" onClick={onConsult}>担当Managerに相談</button>}
       </div>}
       <form onSubmit={(event) => {

@@ -32,6 +32,7 @@ interface CiWorkflow {
 }
 
 interface PackageLock {
+  lockfileVersion?: number;
   packages: Record<string, {
     version?: string;
     dependencies?: Record<string, string>;
@@ -74,8 +75,14 @@ describe('managed SDK versions match their development or managed verification b
       expect(Object.keys(dependencies ?? {}).filter((name) => name.startsWith('@deepseek-ai/'))).toEqual([]);
     }
     expect(Object.keys(rootLock.packages).filter((path) => path.includes('node_modules/@deepseek-ai/'))).toEqual([]);
-    expect(DEEPSEEK_HARNESS_SDK_VERSION).toBe('0.3.0-rc.1');
+    expect(DEEPSEEK_HARNESS_SDK_VERSION).toBe('0.3.0-rc.2');
     expect(DEEPSEEK_HARNESS_RUNTIME_VERSION).toBe(DEEPSEEK_HARNESS_SDK_VERSION);
+    expect(lock.lockfileVersion).toBe(3);
+    expect(Object.keys(lock.packages).filter((path) => path.includes('dsh-cua-bundle'))).toEqual([]);
+    expect(
+      Object.entries(lock.packages).filter(([, entry]) => entry.version?.includes('0.3.0-rc.1')),
+      'managed lock entries still resolved to 0.3.0-rc.1',
+    ).toEqual([]);
 
     for (const [name, version] of Object.entries(managed.dependencies)) {
       if (name === '@deepseek-ai/dsh' || name.startsWith('@deepseek-ai/dsh-')) {

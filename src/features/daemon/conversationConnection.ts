@@ -3,7 +3,7 @@ import { type Socket } from 'node:net';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import type { DaemonOwner } from '../../infra/daemon/owner.js';
 import { IpcRequestTiming, type IpcTimingOutput } from '../../shared/utils/ipc-request-timing.js';
-import type { ConversationDelivery, ConversationInput, SnapshotRead } from '../manager/conversationPort.js';
+import type { ConversationDelivery, ConversationInput, SnapshotItem, SnapshotRead } from '../manager/conversationPort.js';
 import { conversationErrorResult, ConversationError } from '../manager/conversationErrors.js';
 import { createTuiConversationPort } from '../manager/tuiConversationPort.js';
 import { ConversationRequestSchema } from './conversationRequests.js';
@@ -14,6 +14,18 @@ import { ConversationFrameDecoder, conversationTransferFrames, snapshotMetadata,
 const INPUT_BATCH_BYTES = 16 * 1024;
 // Keep a short burst of notifications without retaining an unbounded backlog for a slow TUI.
 const OUTPUT_QUEUE_CAPACITY = 16;
+
+async function* snapshotWithoutGoalVersions(items: AsyncIterable<SnapshotItem>): AsyncGenerator<SnapshotItem> {
+  for await (const item of items) {
+    if (item.kind === 'director_goal') {
+      const goal = { ...item.goal };
+      delete goal.acceptanceCriteriaVersion;
+      yield { ...item, goal };
+    } else {
+      yield item;
+    }
+  }
+}
 
 export interface DaemonRestartControl {
   generation(): string | undefined;
@@ -27,6 +39,7 @@ export function attachConversationConnection(socket: Socket, service: Conversati
   const owned = new Map<string, 'daemon' | 'repository' | 'workspace'>();
   let authenticated = false;
   let directorWeb = false;
+  let goalAgreementVersions = false;
   let awaitingOpen = false;
   const finishInitializing = (): void => {
     if (!awaitingOpen) return;
@@ -112,7 +125,8 @@ export function attachConversationConnection(socket: Socket, service: Conversati
     enqueue({ read, replaceable, fail() { timing?.finish('transfer_dropped'); read.cancel(); }, async write() {
       timing?.mark('transferWriteStarted');
       try {
-        for await (const fragment of conversationTransferFrames(read.conversationId, read, 'snapshot', read.items)) {
+        const items = goalAgreementVersions ? read.items : snapshotWithoutGoalVersions(read.items);
+        for await (const fragment of conversationTransferFrames(read.conversationId, read, 'snapshot', items)) {
           await writeConversationFrame(socket, fragment.frame);
         }
         read.complete();
@@ -159,12 +173,14 @@ export function attachConversationConnection(socket: Socket, service: Conversati
       if (request.method === 'open') {
         onInitializingChange(1);
         try {
-          if (request.params.binding.port !== 'tui') throw new ConversationError('invalid_input');
-          const resolved = await port.resolve(request.params.assignment);
-          if (JSON.stringify(request.params.binding) !== JSON.stringify(resolved.binding)
-            || JSON.stringify(request.params.speaker) !== JSON.stringify(resolved.speaker)) throw new ConversationError('invalid_input');
+          const { goalAgreementVersions: wantsGoalVersions, ...input } = request.params;
+          if (input.binding.port !== 'tui') throw new ConversationError('invalid_input');
+          const resolved = await port.resolve(input.assignment);
+          if (JSON.stringify(input.binding) !== JSON.stringify(resolved.binding)
+            || JSON.stringify(input.speaker) !== JSON.stringify(resolved.speaker)) throw new ConversationError('invalid_input');
+          if (directorWeb && wantsGoalVersions === true && resolved.assignment.kind === 'daemon') goalAgreementVersions = true;
           // 応答は、それが知らせる read より先に届ける。
-          const opened = await service.open(request.params, port.delivery, (read, attachmentId) => {
+          const opened = await service.open(input, port.delivery, (read, attachmentId) => {
             owned.set(attachmentId, resolved.assignment.kind);
             finishInitializing();
             response({ attachmentId, read: snapshotMetadata(read) }, read);
@@ -238,7 +254,7 @@ export function attachConversationConnection(socket: Socket, service: Conversati
       directorWeb = request.requestId === DIRECTOR_HELLO_ID;
       const restartGeneration = daemonRestart?.generation();
       const result = directorWeb
-        ? { owner, features: { inheritAgentOverrides: true, workerStatus: inspectWorkers !== undefined, webOperationIds: true, quintProposalVerification: true, proposalIssueChoice: true, proposalDiscussion: true, directorGoalDeletion: true, directorProposalBatch: true,
+        ? { owner, features: { inheritAgentOverrides: true, workerStatus: inspectWorkers !== undefined, webOperationIds: true, quintProposalVerification: true, proposalIssueChoice: true, proposalDiscussion: true, directorGoalDeletion: true, directorProposalBatch: true, goalAgreementVersions: true,
           ...(restartGeneration === undefined ? {} : { restartGeneration }) } } : { owner };
       respond({ protocolVersion: 1, type: 'response', requestId: request.requestId, result }, timing, false);
       return;

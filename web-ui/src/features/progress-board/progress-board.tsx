@@ -1,5 +1,5 @@
 import { useMemo, useState, type RefObject } from 'react';
-import type { BoardActivity, BoardProposal, Goal, GoalAttention, Inventory } from '../../../../src/features/web-ui/director-api.js';
+import type { BoardActivity, BoardProposal, BoardRun, BoardTask, Goal, GoalAttention, Inventory } from '../../../../src/features/web-ui/director-api.js';
 import { deriveGoalTitle } from '../../../../src/shared/utils/goal-title.js';
 import type { BoardReadStatus } from '../../app/use-dashboard-data.js';
 import { useFocusItem, useListFocus } from '../../shared/list-focus.js';
@@ -25,16 +25,18 @@ const ATTENTION_BADGES = {
 
 type GoalSelection = (goal: Goal) => void;
 type ProposalSelection = (proposal: BoardProposal, focusKey: string) => void;
+type OpenRun = (run: BoardRun) => void;
 type AnswerGoal = (goalId: string, opener: HTMLButtonElement) => void;
 type InquiryActions = { canAnswerGoal: (goalId: string) => boolean; onAnswerGoal: AnswerGoal };
 
-export function ProgressBoard({ inventory, proposals, selectedGoal, readStatus, onGoal, onProposal, canAnswerGoal, onAnswerGoal, visible, boardRef, headingRef, rowsRef }: {
+export function ProgressBoard({ inventory, proposals, selectedGoal, readStatus, onGoal, onProposal, onRun, canAnswerGoal, onAnswerGoal, visible, boardRef, headingRef, rowsRef }: {
   inventory: Inventory;
   proposals: readonly BoardProposal[];
   selectedGoal: string | undefined;
   readStatus: BoardReadStatus;
   onGoal: GoalSelection;
   onProposal: ProposalSelection;
+  onRun: OpenRun;
   visible: boolean;
   boardRef: RefObject<HTMLElement | null>;
   headingRef: RefObject<HTMLHeadingElement | null>;
@@ -83,21 +85,21 @@ export function ProgressBoard({ inventory, proposals, selectedGoal, readStatus, 
         </div>
         <div id="board-rows" aria-label="Goal progress" ref={rowsRef}>
           <BoardLanes goals={goals} proposals={visibleProposals} selected={selectedGoal} readStatus={readStatus}
-            onGoal={onGoal} onProposal={onProposal} onFocusedRemoval={onFocusedRemoval}
+            onGoal={onGoal} onProposal={onProposal} onRun={onRun} onFocusedRemoval={onFocusedRemoval}
             canAnswerGoal={canAnswerGoal} onAnswerGoal={onAnswerGoal} overview />
           {managers.map(({ id, name, repositories }) => (
             <section className="board-row" key={id}>
               <h2>{name}</h2>
               <BoardLanes goals={goals.filter((goal) => goal.managerId === id)} proposals={visibleProposals.filter((proposal) => proposal.managerId === id)}
                 showRepository={repositories.length !== 1} selected={selectedGoal} readStatus={readStatus}
-                onGoal={onGoal} onProposal={onProposal} onFocusedRemoval={onFocusedRemoval}
+                onGoal={onGoal} onProposal={onProposal} onRun={onRun} onFocusedRemoval={onFocusedRemoval}
                 canAnswerGoal={canAnswerGoal} onAnswerGoal={onAnswerGoal} />
             </section>
           ))}
           {unassigned.length > 0 && <section className="board-row">
             <h2>Unassigned</h2>
             <BoardLanes goals={[]} proposals={unassigned} showRepository selected={undefined} readStatus={readStatus}
-              onGoal={onGoal} onProposal={onProposal} onFocusedRemoval={onFocusedRemoval}
+              onGoal={onGoal} onProposal={onProposal} onRun={onRun} onFocusedRemoval={onFocusedRemoval}
               canAnswerGoal={canAnswerGoal} onAnswerGoal={onAnswerGoal} />
           </section>}
           {goals.length === 0 && visibleProposals.length === 0 && <p className="small">No goals to display.</p>}
@@ -107,7 +109,7 @@ export function ProgressBoard({ inventory, proposals, selectedGoal, readStatus, 
   );
 }
 
-function BoardLanes({ goals, proposals, showRepository = false, selected, readStatus, onGoal, onProposal, onFocusedRemoval, canAnswerGoal, onAnswerGoal, overview = false }: {
+function BoardLanes({ goals, proposals, showRepository = false, selected, readStatus, onGoal, onProposal, onRun, onFocusedRemoval, canAnswerGoal, onAnswerGoal, overview = false }: {
   goals: readonly Goal[];
   proposals: readonly BoardProposal[];
   showRepository?: boolean;
@@ -115,6 +117,7 @@ function BoardLanes({ goals, proposals, showRepository = false, selected, readSt
   readStatus: BoardReadStatus;
   onGoal: GoalSelection;
   onProposal: ProposalSelection;
+  onRun: OpenRun;
   onFocusedRemoval: (key: string) => void;
   overview?: boolean;
 } & InquiryActions) {
@@ -129,7 +132,7 @@ function BoardLanes({ goals, proposals, showRepository = false, selected, readSt
               ? <BoardProposalCard key={member.proposalId} proposal={member} showRepository={showRepository}
                   onSelect={onProposal} onFocusedRemoval={onFocusedRemoval} />
               : <GoalCard key={member.id} goal={member} selected={member.id === selected} showRepository={showRepository}
-                  readStatus={readStatus} onSelect={onGoal} onFocusedRemoval={onFocusedRemoval}
+                  readStatus={readStatus} onSelect={onGoal} onRun={onRun} onFocusedRemoval={onFocusedRemoval}
                   onAnswer={canAnswerGoal(member.id) ? onAnswerGoal : undefined} />)}
           </section>
         );
@@ -154,18 +157,20 @@ function BoardProposalCard({ proposal, showRepository, onSelect, onFocusedRemova
   );
 }
 
-function GoalCard({ goal, selected, showRepository, readStatus, onSelect, onFocusedRemoval, onAnswer }: {
+function GoalCard({ goal, selected, showRepository, readStatus, onSelect, onRun, onFocusedRemoval, onAnswer }: {
   goal: Goal;
   showRepository: boolean;
   selected: boolean;
   readStatus: BoardReadStatus;
   onSelect: GoalSelection;
+  onRun: OpenRun;
   onAnswer?: AnswerGoal;
   onFocusedRemoval: (key: string) => void;
 }) {
   const ref = useFocusItem(goal.id, onFocusedRemoval);
   const preview = useMemo(() => markdownPreview(goal.title ?? deriveGoalTitle(goal.objective)), [goal.title, goal.objective]);
   const activity = readStatus === 'unavailable' ? undefined : goal.activity;
+  const tasks = activity !== undefined && 'tasks' in activity ? activity.tasks : [];
   const badges = goal.attentionReasons?.filter((reason) => reason !== 'answer') ?? [];
   const awaitingAnswer = onAnswer !== undefined || goal.attentionReasons?.includes('answer');
   return (
@@ -185,8 +190,12 @@ function GoalCard({ goal, selected, showRepository, readStatus, onSelect, onFocu
           {goal.preparedPrNumber !== undefined && `${showRepository ? ' · ' : ''}PR #${goal.preparedPrNumber}`}
         </span>}
         {(activity !== undefined || goal.lane === 'work' && goal.executionStatus === 'active')
-          && <GoalTaskActivity activity={activity} loading={readStatus === 'loading'} />}
+          && <span className="goal-activity-status small">{readStatus === 'loading' && activity === undefined
+            ? 'Updating…' : ACTIVITY_LABELS[activity?.status ?? 'unavailable']}</span>}
       </button>
+      {tasks.length > 0 && <ul className="board-card-tasks" aria-label="タスク">
+        {tasks.map((task) => <BoardTaskRow key={task.id} task={task} onRun={onRun} onFocusedRemoval={onFocusedRemoval} />)}
+      </ul>}
       {awaitingAnswer && (onAnswer === undefined
         ? <span className="goal-answer-label">回答待ち</span>
         : <button className="goal-answer-label" type="button" aria-controls="inbox"
@@ -195,17 +204,21 @@ function GoalCard({ goal, selected, showRepository, readStatus, onSelect, onFocu
   );
 }
 
-function GoalTaskActivity({ activity, loading }: { activity: BoardActivity | undefined; loading: boolean }) {
-  const hasTask = activity !== undefined && 'task' in activity;
-  return (
-    <span className="goal-activity small">
-      <span className="goal-activity-status">{loading && activity === undefined ? 'Updating…' : ACTIVITY_LABELS[activity?.status ?? 'unavailable']}
-        {hasTask && activity.taskCount > 1 && ` · +${activity.taskCount - 1} more`}
-      </span>
-      {hasTask && <>
-        <span className="goal-task-name" title={activity.task.name}>{activity.task.name}</span>
-        {activity.task.workflow !== undefined && <span className="goal-workflow" title={activity.task.workflow}>Workflow · {activity.task.workflow}</span>}
-      </>}
-    </span>
-  );
+function BoardTaskRow({ task, onRun, onFocusedRemoval }: {
+  task: BoardTask;
+  onRun: OpenRun;
+  onFocusedRemoval: (key: string) => void;
+}) {
+  const { id, name, workflow, run } = task;
+  const key = `run:${id}`;
+  const ref = useFocusItem(key, onFocusedRemoval);
+  return <li className="small">
+    {run === undefined
+      ? <span className="goal-task-name" title={name}>{name}</span>
+      : <button ref={ref} data-focus-key={key} className="board-task-link" type="button"
+          aria-label={`${name} をAgentsで開く`} onClick={() => onRun(run)}>
+          <span className="goal-task-name" title={name}>{name}</span><span aria-hidden="true">↗</span>
+        </button>}
+    {workflow !== undefined && <span className="goal-workflow" title={workflow}>Workflow · {workflow}</span>}
+  </li>;
 }

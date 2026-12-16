@@ -34,6 +34,7 @@ import { ManagerImageAttachments, resolveManagerImages } from '../features/manag
 import { FileEventStore } from '../infra/daemon/eventStore.js';
 import { buildChildProcessEnv } from '../shared/utils/child-process-env.js';
 import { getExecutionSecrets } from '../shared/utils/execution-secrets.js';
+import { loadTemplate } from '../shared/prompts/index.js';
 
 vi.mock('node:child_process', async (original) => {
   const actual = await original<typeof import('node:child_process')>();
@@ -540,8 +541,10 @@ it.each([false, true])('compares the saved system prompt fingerprint on the firs
     const next = await open();
     await next.submit('request after restart');
     await fixture.settled();
-    expect(call.mock.calls[1]![1].sessionId).toBe(changed ? undefined : 'session-1');
-    if (changed) expect(call.mock.calls[1]![0]).toContain('Business context (not approval):');
+    const [prompt, options] = call.mock.calls[1]!;
+    expect(options.sessionId).toBe(changed ? undefined : 'session-1');
+    expect(prompt).toContain(loadTemplate('parts/noninteractive_child_cli', 'en').trim());
+    if (changed) expect(prompt).toContain('Business context (not approval):');
     const restored = (await fixture.store.read(id))!.state.session;
     expect(restored.sessionId).toBe('session-2');
     if (changed) expect(restored.contextKey).not.toBe(saved.contextKey);

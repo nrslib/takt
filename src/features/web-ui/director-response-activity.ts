@@ -1,63 +1,58 @@
 import type { ConversationActivity } from '../../shared/types/conversation-activity.js';
+import { PROVIDER_NATIVE_STRUCTURED_OUTPUT_TOOL_NAME } from '../../shared/types/provider.js';
+import { projectToolActivity } from '../../shared/tool-activity/presentation.js';
 import type { ToolActivityEntry } from '../../shared/tool-activity/types.js';
+import { truncateUtf8 } from '../../shared/utils/utf8.js';
 import type { ConversationClientSnapshot } from '../manager/conversationIpcClient.js';
-import type { ResponseActivity } from './director-api.js';
+import type { ResponseProgress, ResponseToolActivity } from './director-api.js';
+import { dashboardId } from './director-view-data.js';
 
-const RECENT_EVENTS = 2;
-
-type ToolProgress = ResponseActivity['events'][number] & { sequence: number };
-
-function toolLabels(tool: string): { action: string; completion?: string } {
-  switch (tool.replace(/^mcp__takt_director__|^takt_director_(?=takt_)/u, '')) {
-    case 'takt_list_goals':
-    case 'takt_get_goal':
-    case 'takt_list_goal_activity': return { action: 'ゴールの状況を確認' };
-    case 'takt_list_manager_inquiries':
-    case 'takt_list_goal_questions':
-    case 'takt_get_goal_question': return { action: '問合せを確認' };
-    case 'takt_list_managers': return { action: '担当Managerを確認' };
-    case 'takt_tell_manager': return { action: '担当Managerに依頼', completion: '担当Managerへの依頼の受付結果が返りました' };
-    case 'takt_list_director_history':
-    case 'takt_get_director_history': return { action: 'これまでのやり取りを確認' };
-    case 'takt_get_github_item': return { action: 'GitHubの状況を確認', completion: 'GitHubの確認処理が終了' };
-    case 'takt_notify_human': return { action: 'お知らせを処理', completion: 'お知らせの処理が終了' };
-    case 'StructuredOutput': return { action: '返答を作成' };
-    default: return { action: '処理を実行', completion: '処理が終了' };
-  }
-}
+const RECENT_TOOLS = 3;
+const PREVIEW_BYTES = 240;
 
 function activityLabel(activity: ConversationActivity | undefined): string | undefined {
   switch (activity?.kind) {
     case 'thinking': return '内容を検討中';
     case 'responding': return '返答を作成中';
-    case 'tool': return `${toolLabels(activity.tool).action}中`;
+    case 'tool': return activity.tool === PROVIDER_NATIVE_STRUCTURED_OUTPUT_TOOL_NAME ? '返答を作成中' : 'ツールを実行中';
     default: return undefined;
   }
 }
 
-function toolEvents(entry: ToolActivityEntry): ToolProgress[] {
-  const { action, completion } = toolLabels(entry.tool);
-  const start = entry.startSequence === undefined || entry.startedAt === undefined
-    ? [] : [{ at: entry.startedAt, label: `${action}中`, sequence: entry.startSequence }];
-  if (entry.status === 'running' || entry.completionSequence === undefined || entry.completedAt === undefined) return start;
-  return [...start, {
-    at: entry.completedAt,
-    label: entry.status === 'failure' ? `${action}（エラー）` : completion ?? `${action}しました`,
-    sequence: entry.completionSequence,
-  }];
+function displayTool(entry: ToolActivityEntry): ResponseToolActivity {
+  const { tool, action, input, status, durationMs, result, transcriptSummaryOnly } = projectToolActivity(entry);
+  const row: ResponseToolActivity = { id: dashboardId(entry.key), tool, status, durationMs };
+  if (transcriptSummaryOnly) return row;
+  const operation = input || (action === tool ? undefined : action);
+  const line = result.text.split('\n').find((candidate) => candidate.trim() !== '');
+  if (line === undefined) return { ...row, operation };
+  const preview = truncateUtf8(line, PREVIEW_BYTES).value;
+  return { ...row, operation, preview: preview.length < line.length ? `${preview}…` : preview };
 }
 
-export function responseActivity(snapshot: ConversationClientSnapshot & { activity?: ConversationActivity }): ResponseActivity | undefined {
+function latestSequence(entry: ToolActivityEntry): number {
+  return entry.completionSequence ?? entry.startSequence ?? 0;
+}
+
+function compareRecency(a: ToolActivityEntry, b: ToolActivityEntry): number {
+  return latestSequence(a) - latestSequence(b);
+}
+
+export function responseProgress(snapshot: ConversationClientSnapshot & { activity?: ConversationActivity }): ResponseProgress | undefined {
   const running = snapshot.state?.running;
   if (snapshot.connection !== 'connected' || snapshot.readStatus !== 'complete' || running?.generation === undefined) return undefined;
 
-  const recentToolHistory = snapshot.items.find((item) => item.kind === 'tool_history' && !item.history.finished
+  const activeHistory = snapshot.items.find((item) => item.kind === 'tool_history' && !item.history.finished
     && item.history.operationId === running.operationId && item.history.generation === running.generation);
-  // The active snapshot keeps completed tools between polls, including tools that start and finish in one interval.
-  const events = recentToolHistory?.kind === 'tool_history'
-    ? recentToolHistory.history.history.entries.flatMap(toolEvents).sort((a, b) => a.sequence - b.sequence).slice(-RECENT_EVENTS)
-      .map(({ at, label }) => ({ at, label }))
+  // 実行中のツールが後から完了したツールに押し出されないようにする。
+  const tools = activeHistory?.kind === 'tool_history'
+    ? activeHistory.history.history.entries
+      .filter(({ tool }) => tool !== PROVIDER_NATIVE_STRUCTURED_OUTPUT_TOOL_NAME)
+      .sort((a, b) => Number(a.status === 'running') - Number(b.status === 'running') || compareRecency(a, b))
+      .slice(-RECENT_TOOLS)
+      .sort(compareRecency)
+      .map(displayTool)
     : [];
   const label = activityLabel(snapshot.activity);
-  return label === undefined && events.length === 0 ? undefined : { label, events };
+  return label === undefined && tools.length === 0 ? undefined : { label, tools };
 }

@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, type RefObject } from 'react';
 import { RELEASE_UNCONFIRMED_LABEL } from '../../shared/acceptance.js';
+import { useDialogBackdropDismiss } from '../../shared/modal-dialog.js';
 import type { useComposer } from './use-composer.js';
 
 export function GoalProposalDialog({ proposal, composerInput }: {
@@ -9,6 +10,7 @@ export function GoalProposalDialog({ proposal, composerInput }: {
   const dialog = useRef<HTMLDialogElement>(null);
   const comment = useRef<HTMLTextAreaElement>(null);
   const { open, canOpen, onCancel } = proposal;
+  useDialogBackdropDismiss(dialog, onCancel);
 
   useLayoutEffect(() => {
     const element = dialog.current;

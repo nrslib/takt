@@ -152,12 +152,22 @@ export function getDirectorState(target, before, signal, board = false) {
   return sessionQuery(`/api/director/state?${params}`, signal);
 }
 
+export function getDirectorGoalSpecifications(goal, signal, acceptanceCriteriaVersion) {
+  const query = new URLSearchParams({ goal });
+  if (acceptanceCriteriaVersion !== undefined) query.set('acceptanceCriteriaVersion', String(acceptanceCriteriaVersion));
+  return sessionQuery(`/api/director/goal-specifications?${query}`, signal);
+}
+
 export function getDirectorWorkers(signal) {
   return sessionQuery('/api/director/workers', signal);
 }
 
 export function getDirectorLog(subject, signal) {
   return sessionQuery(`/api/director/log?${new URLSearchParams(subject)}`, signal);
+}
+
+export function getDirectorWorkerWorkflow(task, signal) {
+  return sessionQuery(`/api/director/worker-workflow?${new URLSearchParams({ task })}`, signal);
 }
 
 export function getDirectorOperation({ operationId, eventId, target }, signal) {

@@ -914,10 +914,25 @@ export async function createWebUiServer(options: {
         try {
           if (method === 'GET' && url.pathname === '/api/director/state') {
             sendJson(response, 200, await director.read(url.searchParams));
+          } else if (method === 'GET' && url.pathname === '/api/director/goal-specifications') {
+            sendJson(response, 200, await director.goalSpecifications(url.searchParams));
           } else if (method === 'GET' && url.pathname === '/api/director/workers') {
             sendJson(response, 200, await director.workers());
           } else if (method === 'GET' && url.pathname === '/api/director/log') {
             sendJson(response, 200, await director.log(url.searchParams));
+          } else if (method === 'GET' && url.pathname === '/api/director/worker-workflow') {
+            const controller = new AbortController();
+            const stop = () => controller.abort();
+            response.once('close', stop);
+            try {
+              const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)]);
+              const workflow = await director.workflowForWorkerRun(url.searchParams, signal);
+              if (!response.destroyed) sendJson(response, 200, workflow);
+            } catch (error) {
+              if (!response.destroyed) throw error;
+            } finally {
+              response.removeListener('close', stop);
+            }
           } else if (method === 'GET' && url.pathname === '/api/director/operation') {
             sendJson(response, 200, await director.operation(url.searchParams));
           } else if (method === 'GET' && url.pathname === '/api/director/acceptance') {
