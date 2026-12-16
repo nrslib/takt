@@ -1,6 +1,7 @@
 import type { PrGitOperations } from '../../../core/workflow/system/pr-execution-context.js';
 import { runGitCommandAbortable } from '../../task/clone-exec.js';
 import { buildSafeGitEnvironment } from '../../task/git-environment.js';
+import { pushGoalPrCloneHead, type GoalPrClonePushIdentity } from '../../goals/repository-push.js';
 
 interface PrCloneGitOptions {
   readonly cwd: string;
@@ -10,6 +11,7 @@ interface PrCloneGitOptions {
   readonly allowGitHooks?: boolean;
   readonly allowGitFilters?: boolean;
   readonly abortSignal?: AbortSignal;
+  readonly goalPrClonePush?: GoalPrClonePushIdentity;
 }
 
 export async function createPrCloneGitOperations(options: PrCloneGitOptions): Promise<{
@@ -28,6 +30,10 @@ export async function createPrCloneGitOperations(options: PrCloneGitOptions): Pr
         await runGitCommandAbortable(options.cwd, ['fetch', '--force', remote === 'origin' ? options.headRepositoryUrl : options.baseRepositoryUrl, refspec], options.abortSignal, env);
       },
       async push(refspec) {
+        if (options.goalPrClonePush !== undefined) {
+          await pushGoalPrCloneHead(options, options.goalPrClonePush, refspec);
+          return;
+        }
         const env = await buildSafeGitEnvironment(options.cwd, options);
         for (const url of options.headRepositoryPushUrls) {
           await runGitCommandAbortable(options.cwd, ['push', url, refspec], options.abortSignal, env);
