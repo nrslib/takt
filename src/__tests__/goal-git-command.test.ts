@@ -74,6 +74,13 @@ it.each([0, 2])('propagates cancellation when remote branch inspection finishes 
 
   await expect(hasGoalRemoteBranch('/project', 'main', controller.signal)).rejects.toBe(error);
 });
+it.each([
+  ['refs/heads/main', true],
+  ['refs/heads/refs/heads/main', false],
+] as const)('checks the exact remote branch ref %s', async (advertisedRef, expected) => {
+  processOutput([Buffer.from(`${targetSha}\t${advertisedRef}\n`)]);
+  expect(await hasGoalRemoteBranch('/project', 'main', undefined)).toBe(expected);
+});
 
 it('retains only bounded bytes while draining arbitrary stdout chunks', async () => {
   processOutput([Buffer.from('abc'), Buffer.alloc(100000, 'd'), Buffer.alloc(100000, 'e')]);

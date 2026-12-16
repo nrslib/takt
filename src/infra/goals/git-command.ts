@@ -89,7 +89,11 @@ export async function hasGoalRemoteBranch(cwd: string, branch: string, signal: A
   const result = await runGoalGit(cwd, ['ls-remote', '--exit-code', '--heads', 'origin', ref], 4096, checkSignal, [0, 2]);
   checkSignal.throwIfAborted();
   if (result.truncated) throw new Error('Goal remote ref output exceeds the limit');
-  return result.code === 0;
+  const advertisedRefs = result.output.toString('utf8').split('\n').flatMap((line) => {
+    const tabIndex = line.indexOf('\t');
+    return tabIndex < 0 ? [] : [line.slice(tabIndex + 1)];
+  });
+  return result.code === 0 && advertisedRefs.includes(ref);
 }
 
 export async function fetchGoalIntegrationBranchSha(cwd: string, branch: string, signal: AbortSignal | undefined): Promise<string> {
