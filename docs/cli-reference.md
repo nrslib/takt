@@ -156,7 +156,7 @@ Messages sent through `takt_tell_manager` are saved even while manager is busy. 
 
 ## Web UI startup and execution records
 
-Run `takt ui` to start the experimental local Web UI on `http://127.0.0.1:20525`, or pass `--port`. The command warns that the experimental interface may change without notice. If an instance for the same `TAKT_CONFIG_DIR` is already running, the command prints its actual URL and PID without starting another process. Use `takt ui stop` for a graceful stop and `takt ui restart [--port <number>]` to stop and start it again.
+Run `takt ui` to start the local Web UI on `http://127.0.0.1:20525`, or pass `--port`. If an instance for the same `TAKT_CONFIG_DIR` is already running, the command prints its actual URL and PID without starting another process. Use `takt ui stop` for a graceful stop and `takt ui restart [--port <number>]` to stop and start it again.
 
 Director connects to the daemon running under the same `TAKT_CONFIG_DIR`. Its first connection starts a resident daemon if none is running. The daemon runs independently of the Web UI. Use `takt daemon stop` to stop it.
 

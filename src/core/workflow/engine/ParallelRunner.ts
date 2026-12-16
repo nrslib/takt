@@ -948,10 +948,14 @@ export class ParallelRunner {
             : undefined;
           subStepInstructionByName.set(subStep.name, phase1Instruction);
           const parentIteration = state.iteration;
-          const subPm = providerInfoByStep.get(subStep.name);
-          if (subPm === undefined) {
+          const preflightPm = providerInfoByStep.get(subStep.name);
+          if (preflightPm === undefined) {
             throw new Error(`Provider preflight result is missing for parallel sub-step "${subStep.name}"`);
           }
+          // A fallback retry runs on the fallback provider, so session keys and usage must follow it.
+          const subPm = subRuntime?.fallback === undefined
+            ? preflightPm
+            : this.deps.optionsBuilder.resolveStepProviderModel(executableSubStep, subRuntime);
           const subRuleCtx = {
             state,
             interactive: this.deps.getInteractive(),
@@ -1691,8 +1695,15 @@ export class ParallelRunner {
     });
     const executedSubResults = subResults.filter((result) => !reusedResults.has(result.subStep.name));
     this.mergeWorkflowCallSubStepEffects(step, executedSubResults, state, updatePersonaSessionForAttempt);
-    this.recordSubStepRoutingResults(step, executedSubResults);
-    this.emitSubStepRoutingDecisionEvents(executedSubResults, state.iteration);
+    // A fallback retry runs on the fallback provider, but the routing decision belongs to the routed provider.
+    const routingSubResults = executedSubResults.map((result) => {
+      const routedProviderInfo = providerInfoByStep.get(result.subStep.name);
+      return result.executionRejected === true || routedProviderInfo === undefined
+        ? result
+        : { ...result, providerInfo: routedProviderInfo };
+    });
+    this.recordSubStepRoutingResults(step, routingSubResults);
+    this.emitSubStepRoutingDecisionEvents(routingSubResults, state.iteration);
 
     const gateFailures = subResults.flatMap(({ subStep }) => {
       const failure = passedBeforeReportGates.has(subStep.name) ? undefined : pendingGateFailures.get(subStep.name);

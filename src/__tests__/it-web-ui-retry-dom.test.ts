@@ -6,7 +6,7 @@ import { stripVTControlCharacters } from 'node:util';
 import chalk from 'chalk';
 import { stringify as stringifyYaml } from 'yaml';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { chromium, type Browser, type Page } from 'playwright';
+import { chromium, type Browser, type Locator, type Page } from 'playwright';
 import type { WebChatService, WebChatSessionDescription } from '../features/web-ui/chat.js';
 import type { BoardProposal, DashboardState, Goal, HistoryEntry, Inquiry, PreparedNotice, Proposal, Worker } from '../features/web-ui/director-api.js';
 import { registerProject } from '../infra/config/global/projectRegistry.js';
@@ -321,7 +321,7 @@ const assistantMarkdown = [
   '1. 番号付き',
   '2. 二つ目',
   '',
-  '**太字** と `インライン` と [リンク](https://example.com)',
+  '**Bold**text と `インライン` と [リンク](https://example.com)',
   '続き',
   '',
   '```js',
@@ -432,6 +432,12 @@ async function pauseBrowserClock(page: Page): Promise<void> {
 
 function workflowPicker(page: Page) {
   return page.getByRole('button', { name: /^.+ \/ .+ を選択$/u });
+}
+
+async function clickDialogBackdrop(page: Page, dialog: Locator): Promise<void> {
+  await dialog.waitFor();
+  const bounds = (await dialog.boundingBox())!;
+  await page.mouse.click(bounds.x - 8, bounds.y + 20);
 }
 
 async function closeBrowserFixture(
@@ -709,13 +715,13 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       .toEqual(['箇条書き', '二つ目']);
     expect(markdown.querySelector('ol')?.querySelectorAll('li').map((item) => item.textContent))
       .toEqual(['番号付き', '二つ目']);
-    expect(markdown.querySelector('strong')?.textContent).toBe('太字');
+    expect(markdown.querySelector('strong')?.textContent).toBe('Bold');
     expect(markdown.querySelectorAll('code')[0]?.textContent).toBe('インライン');
     const link = markdown.querySelector('a');
     if (link === null) throw new Error('Markdown link was not rendered');
     expect(link.textContent).toBe('リンク');
     expect(Reflect.get(link, 'href')).toBe('https://example.com');
-    expect(markdown.querySelector('p')?.textContent).toBe('太字 と インライン と リンク 続き');
+    expect(markdown.querySelector('p')?.textContent).toBe('Boldtext と インライン と リンク 続き');
     expect(markdown.querySelector('pre')?.querySelector('code')?.textContent)
       .toBe('const value = 1;');
   });
@@ -916,6 +922,29 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await preview.getByRole('button', { name: '‹ backend.yaml に戻る', exact: true }).click();
       await child.and(page.locator(':focus')).waitFor();
 
+      await child.click();
+      await preview.getByRole('heading', { name: 'development-core', exact: true }).waitFor();
+      await implementation.click();
+      const nested = preview.getByRole('heading', { name: 'development-implement', exact: true });
+      await nested.waitFor();
+      await page.keyboard.press('Escape');
+      await implementation.and(page.locator(':focus')).waitFor();
+      await implementation.click();
+      await nested.waitFor();
+      const bounds = (await preview.boundingBox())!;
+      const padding = { x: bounds.x + 8, y: bounds.y + 8 };
+      const backdrop = { x: bounds.x - 8, y: bounds.y + 20 };
+      await page.mouse.click(padding.x, padding.y);
+      expect(await nested.isVisible()).toBe(true);
+      await page.mouse.move(padding.x, padding.y);
+      await page.mouse.down();
+      await page.mouse.move(backdrop.x, backdrop.y, { steps: 5 });
+      await page.mouse.up();
+      expect(await nested.isVisible()).toBe(true);
+      await page.mouse.click(backdrop.x, backdrop.y);
+      await preview.waitFor({ state: 'hidden' });
+      await child.and(page.locator(':focus')).waitFor();
+
       await workflowPicker(page).click();
       await page.getByRole('button', { name: 'cli.yaml', exact: true }).click();
       await child.click();
@@ -945,6 +974,18 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await finalGate.and(page.locator(':focus')).waitFor();
       await childDetails.waitFor({ state: 'hidden' });
       expect(await preview.getByRole('region', { name: '遷移', exact: true }).count()).toBe(0);
+      await finalGate.press('Enter');
+      await childDetails.getByRole('heading', { name: 'final-gate', exact: true }).waitFor();
+      const canvas = (await childFlow.boundingBox())!;
+      const background = { x: canvas.x + 8, y: canvas.y + 8 };
+      await page.mouse.move(background.x, background.y);
+      await page.mouse.down();
+      await page.mouse.move(background.x + 48, background.y + 24, { steps: 6 });
+      await page.mouse.up();
+      expect(await childDetails.isVisible()).toBe(true);
+      await page.mouse.click(background.x, background.y);
+      await childDetails.waitFor({ state: 'hidden' });
+      await finalGate.and(page.locator(':focus')).waitFor();
       await finalGate.press('Enter');
       await childDetails.getByRole('heading', { name: 'final-gate', exact: true }).waitFor();
       const yamlButton = preview.getByRole('button', { name: 'YAML を表示', exact: true });
@@ -1085,6 +1126,12 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       expect(await yaml.inputValue()).toBe('name: alpha\n# unsaved alpha\n');
       await page.keyboard.press('Escape');
       await beta.and(page.locator(':focus')).waitFor();
+      await beta.click();
+      await clickDialogBackdrop(page, confirmation);
+      await confirmation.waitFor({ state: 'hidden' });
+      await beta.and(page.locator(':focus')).waitFor();
+      expect(await alpha.getAttribute('aria-pressed')).toBe('true');
+      expect(await yaml.inputValue()).toBe('name: alpha\n# unsaved alpha\n');
       await beta.click();
       await discardSwitch.click();
       await page.getByRole('heading', { name: 'beta.yaml', exact: true }).waitFor();
@@ -2400,6 +2447,12 @@ steps:
       await page.keyboard.press('Escape');
       await confirmation.waitFor({ state: 'hidden' });
       expect(await runtime.evaluate((element) => element === document.activeElement)).toBe(true);
+      expect(await concurrency.inputValue()).toBe('4');
+
+      await runtime.click();
+      await clickDialogBackdrop(page, confirmation);
+      await confirmation.waitFor({ state: 'hidden' });
+      await runtime.and(page.locator(':focus')).waitFor();
       expect(await concurrency.inputValue()).toBe('4');
 
       await runtime.click();
@@ -3909,7 +3962,7 @@ steps:
       const proposalDialog = page.getByRole('dialog', { name: 'ゴール案を作成', exact: true });
       await proposalDialog.getByRole('textbox', { name: '補足コメント', exact: true }).waitFor();
       expect(await page.locator('#composer img').count()).toBe(1);
-      await proposalDialog.getByRole('button', { name: 'キャンセル', exact: true }).click();
+      await clickDialogBackdrop(page, proposalDialog);
       await proposalDialog.waitFor({ state: 'hidden' });
       await preview.waitFor();
       await vi.waitFor(async () => expect(await page.evaluate("document.querySelector('.composer-image img').naturalWidth")).toBe(1));
@@ -4217,6 +4270,151 @@ steps:
     }
   });
 
+  browserRegressionTest('renders goal and conversation links without URL.canParse', async () => {
+    const executablePath = browserExecutablePath();
+    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-markdown-links-'));
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let browser: Browser | undefined;
+    try {
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      browser = await chromium.launch({ executablePath, headless: true });
+      const page = await browser.newPage({ viewport: { width: 1280, height: 760 } });
+      page.setDefaultTimeout(10_000);
+      const manager = { id: `manager-${'a'.repeat(64)}`, name: 'Project', repositories: [{ id: 'project', name: 'project' }] };
+      const title = 'Linked goal references';
+      await page.addInitScript(() => { Reflect.deleteProperty(URL, 'canParse'); });
+      const issueUrl = 'https://example.test/issues/42?tab=details#issue';
+      const referenceUrl = 'https://example.test/wiki/Record_(example)';
+      const punctuationUrl = 'https://example.test/punctuation';
+      const ambiguousHost = 'https://ambiguous.test。';
+      const unicodeHostUrl = 'https://unicode.test。suffix.test/path';
+      const italicUnicodeHostUrl = 'https://italic.test。suffix.test/path';
+      const explicitHostUrl = 'https://reference.test。docs.test/path';
+      const invalidUrl = 'https://invalid.test:65536/path';
+      const followingUrl = 'https://example.test/following';
+      const followingCodeUrl = 'https://example.test/following-code';
+      const punctuatedIpv6Url = 'https://[2001:db8::1]';
+      const wildcardUrl = 'https://example.test/search?q=*';
+      const boldUrl = 'https://example.test/filter?q=*';
+      const italicUrl = 'https://example.test/italic';
+      const boldGlobUrl = 'https://example.test/**/index';
+      const italicGlobUrl = 'https://example.test/*.ts';
+      const embeddedMarkersUrl = 'https://example.test/**segment**';
+      const adjacentUrl = 'https://example.test/adjacent';
+      const adjacentStrongUrls = ['https://a.example.test/bold', 'https://b.example.test/bold'];
+      const adjacentItalicUrls = ['https://a.example.test/italic', 'https://b.example.test/italic'];
+      const connectedStrongUrls = ['https://a.example.test/**/index', 'https://b.example.test/two'];
+      const connectedItalicUrls = ['https://a.example.test/*.ts', 'https://b.example.test/two'];
+      const asciiConnectedItalicUrls = ['https://a.example.test/one', 'https://b.example.test/two'];
+      const codeUrl = 'https://example.test/code';
+      const codeWithBacktick = `文字 \` と ${codeUrl}`;
+      const globCodeUrl = 'https://example.test/?path=**/*.ts';
+      const globCommand = `curl ${globCodeUrl}`;
+      const filePatterns = '**/*.ts と *.md';
+      const singleStarText = '*plain*';
+      const goal: Goal = { id: '2'.repeat(64), goalId: randomUUID(), managerId: manager.id, repository: 'project',
+        repositoryId: 'project', title, objective: [
+          `Issue #42 (${issueUrl}) を直す。`, `See ${referenceUrl}.`, wildcardUrl, `**${boldUrl}**`,
+          `参考は${punctuationUrl}。`, ambiguousHost, `*${ambiguousHost}*`, unicodeHostUrl, `**${unicodeHostUrl}**`, `*${italicUnicodeHostUrl}*`,
+          `[参照先](${explicitHostUrl})`, invalidUrl, `*${invalidUrl}*`,
+          `${invalidUrl},${followingUrl} \`${followingCodeUrl}\``, `${punctuatedIpv6Url},?`,
+          `*${italicUrl}*`, embeddedMarkersUrl, `(https://example.test/first)${adjacentUrl}`,
+          `**${boldGlobUrl}**`, `*${italicGlobUrl}*`,
+          adjacentStrongUrls.map((url) => `**${url}**`).join('/'),
+          adjacentItalicUrls.map((url) => `*${url}*`).join('/'),
+          connectedStrongUrls.map((url) => `**${url}**`).join('と'),
+          connectedItalicUrls.map((url) => `*${url}*`).join('または'),
+          asciiConnectedItalicUrls.map((url) => `*${url}*`).join('and'),
+          '`https://example.test/literal`', '**See `https://example.test/inline` now**',
+          '**/*.ts', filePatterns, '*.ts と *.md', singleStarText, '**/*.ts と **Bold**text', `\`\`${codeWithBacktick}\`\``,
+          `**Run \`${globCommand}\` locally**`,
+        ].join('\n'),
+        lane: 'work', executionStatus: 'active' };
+      await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
+        const state: DashboardState = { inventory: { managers: [manager], goals: [goal], inquiries: [], running: false, incomplete: false },
+          conversation: { messages: [{ id: 'reply', sequence: 1, role: 'assistant', text: `参照先は${punctuationUrl}。` }],
+            next: null, running: false, incomplete: false, proposals: [] } };
+        return route.fulfill({ json: state });
+      });
+      await page.route(/\/api\/director\/goal-specifications\?/u, (route) =>
+        route.fulfill({ json: { specifications: {} } }));
+      await page.context().route('https://example.test/**', (route) => route.fulfill({ body: 'Issue details' }));
+      await page.goto(origin);
+      expect(await page.evaluate(() => Reflect.has(URL, 'canParse'))).toBe(false);
+      const conversation = page.getByRole('log', { name: '会話ログ' });
+      expect(await conversation.getByRole('link', { name: punctuationUrl, exact: true }).getAttribute('href')).toBe(punctuationUrl);
+      await page.getByRole('button', { name: 'Goals', exact: true }).click();
+      const drawer = page.getByRole('region', { name: 'Goals', exact: true });
+      const goalButton = drawer.getByTitle(title, { exact: true });
+      await goalButton.waitFor();
+      await goalButton.click();
+      const issueLink = drawer.getByRole('link', { name: issueUrl, exact: true });
+      expect(await issueLink.getAttribute('href')).toBe(issueUrl);
+      expect(await issueLink.getAttribute('rel')).toBe('noopener noreferrer');
+      expect(await drawer.getByRole('link', { name: referenceUrl, exact: true }).getAttribute('href')).toBe(referenceUrl);
+      expect(await drawer.getByRole('link', { name: punctuationUrl, exact: true }).getAttribute('href')).toBe(punctuationUrl);
+      expect(await drawer.getByRole('link', { name: punctuatedIpv6Url, exact: true }).getAttribute('href')).toBe(punctuatedIpv6Url);
+      expect(await drawer.getByRole('link', { name: followingUrl, exact: true }).getAttribute('href')).toBe(followingUrl);
+      expect(await drawer.locator('code').getByText(followingCodeUrl, { exact: true }).isVisible()).toBe(true);
+      expect(await drawer.getByRole('link', { name: followingCodeUrl, exact: true }).count()).toBe(0);
+      expect(await drawer.getByRole('link', { name: '参照先', exact: true }).getAttribute('href')).toBe(explicitHostUrl);
+      expect(await drawer.getByRole('link', { name: /^https:\/\/(ambiguous|unicode|invalid)\.test/u }).count()).toBe(0);
+      expect(await drawer.locator('strong').getByText(unicodeHostUrl, { exact: true }).isVisible()).toBe(true);
+      expect(await drawer.locator('em').getByRole('link', { name: italicUnicodeHostUrl, exact: true }).getAttribute('href')).toBe(italicUnicodeHostUrl);
+      expect(await drawer.getByRole('link', { name: wildcardUrl, exact: true }).getAttribute('href')).toBe(wildcardUrl);
+      expect(await drawer.locator('strong').getByRole('link', { name: boldUrl, exact: true }).getAttribute('href')).toBe(boldUrl);
+      expect(await drawer.locator('em').getByRole('link', { name: italicUrl, exact: true }).getAttribute('href')).toBe(italicUrl);
+      expect.soft(await drawer.locator(`strong a[href="${boldGlobUrl}"]`).count()).toBe(1);
+      expect.soft(await drawer.locator(`em a[href="${italicGlobUrl}"]`).count()).toBe(1);
+      expect(await drawer.getByRole('link', { name: embeddedMarkersUrl, exact: true }).getAttribute('href')).toBe(embeddedMarkersUrl);
+      expect(await drawer.getByRole('link', { name: adjacentUrl, exact: true }).getAttribute('href')).toBe(adjacentUrl);
+      for (const [tag, urls] of [
+        ['strong', [...adjacentStrongUrls, ...connectedStrongUrls]],
+        ['em', [...adjacentItalicUrls, ...connectedItalicUrls, ...asciiConnectedItalicUrls]],
+      ] as const) {
+        const links = await drawer.locator(`${tag} a[href*=".example.test/"]`).all();
+        expect.soft(await Promise.all(links.map((link) => link.getAttribute('href')))).toEqual(urls);
+      }
+      expect(await drawer.getByRole('link', { name: 'https://example.test/literal', exact: true }).count()).toBe(0);
+      expect(await drawer.locator('strong code').getByText('https://example.test/inline', { exact: true }).isVisible()).toBe(true);
+      const objective = drawer.locator('.markdown-view p').filter({ hasText: codeUrl });
+      expect((await objective.innerText()).split('\n')).toEqual(expect.arrayContaining([
+        '**/*.ts', filePatterns, '*.ts と *.md', singleStarText, '**/*.ts と Boldtext',
+        connectedStrongUrls.join('と'), connectedItalicUrls.join('または'), asciiConnectedItalicUrls.join('and'),
+        `参考は${punctuationUrl}。`, ambiguousHost, `*${ambiguousHost}*`, unicodeHostUrl, invalidUrl, `*${invalidUrl}*`,
+        `${invalidUrl},${followingUrl} ${followingCodeUrl}`, `${punctuatedIpv6Url},?`,
+      ]));
+      expect(await objective.locator('strong').getByText('Bold', { exact: true }).isVisible()).toBe(true);
+      expect(await drawer.locator('code').getByText(codeWithBacktick, { exact: true }).isVisible()).toBe(true);
+      expect(await drawer.getByRole('link', { name: codeUrl, exact: true }).count()).toBe(0);
+      const boldCommand = objective.locator('strong').filter({ hasText: 'Run curl' });
+      expect(await boldCommand.textContent()).toBe(`Run ${globCommand} locally`);
+      expect(await boldCommand.locator('code').textContent()).toBe(globCommand);
+      expect(await objective.getByRole('link', { name: /^https:\/\/example\.test\/\?path=/u }).count()).toBe(0);
+      const [issueTab] = await Promise.all([page.waitForEvent('popup'), issueLink.click()]);
+      await issueTab.waitForURL(issueUrl);
+      await issueTab.close();
+      expect(page.url()).toBe(`${origin}/`);
+      await page.keyboard.press('Escape');
+      await drawer.waitFor({ state: 'hidden' });
+
+      await page.setViewportSize({ width: 390, height: 410 });
+      await page.getByRole('button', { name: 'Board', exact: true }).click();
+      const board = page.getByRole('region', { name: 'Board', exact: true });
+      await board.getByRole('button').filter({ has: page.locator('.goal-card-title').getByText(title, { exact: true }) }).click();
+      const details = page.locator('#goal-details');
+      const summary = details.locator('summary');
+      await summary.click();
+      expect(await details.getByRole('link', { name: issueUrl, exact: true }).getAttribute('target')).toBe('_blank');
+      expect(await details.getByRole('link', { name: punctuationUrl, exact: true }).getAttribute('href')).toBe(punctuationUrl);
+    } finally {
+      await closeBrowserFixture(browser, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   browserRegressionTest('opens saved specifications from a registered goal', async () => {
     const executablePath = browserExecutablePath();
     if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
@@ -4233,7 +4431,7 @@ steps:
       const manager = { id: `manager-${'a'.repeat(64)}`, name: 'Project', repositories: [{ id: 'project', name: 'project' }] };
       const title = 'Saved agreement';
       const goal: Goal = { id: '2'.repeat(64), goalId: randomUUID(), managerId: manager.id, repository: 'project',
-        repositoryId: 'project', title, objective: 'Deliver the record', lane: 'work', executionStatus: 'active' };
+        repositoryId: 'project', title, objective: 'Deliver the saved agreement', lane: 'work', executionStatus: 'active' };
       const alternateTitle = 'Another agreement';
       const alternate = { ...goal, id: '3'.repeat(64), goalId: randomUUID(), title: alternateTitle };
       const gherkin = 'Feature: Stored agreement\n  Scenario: Retrieve the record';
@@ -5143,6 +5341,11 @@ steps:
       await confirmation.waitFor({ state: 'hidden' });
       await remove.and(page.locator(':focus')).waitFor();
       await remove.click();
+      await clickDialogBackdrop(page, confirmation);
+      await confirmation.waitFor({ state: 'hidden' });
+      await remove.and(page.locator(':focus')).waitFor();
+      expect(decisions).toEqual([]);
+      await remove.click();
       const submit = confirmation.getByRole('button', { name: '削除する', exact: true });
       current = { ...finished, objective: 'Revised finished goal objective', deletionVersion: 'b'.repeat(64) };
       await page.clock.runFor(4_000);
@@ -5175,6 +5378,121 @@ steps:
       expect(await panel.getByText('Finished goal was deleted.').count()).toBe(0);
       expect(decisions).toEqual(Array.from({ length: 2 }, () => ({ kind: 'delete-goal', goal: finished.id,
         confirmation: current.deletionVersion, clientOperationId: expect.stringMatching(/^[a-f0-9-]{36}$/u) })));
+    } finally {
+      await closeBrowserFixture(browser, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  browserRegressionTest('keeps Board cards and Goals usable beside a conversation with a long Manager name', async () => {
+    const executablePath = browserExecutablePath();
+    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-board-chat-layout-'));
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let browser: Browser | undefined;
+    try {
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      browser = await chromium.launch({ executablePath, headless: true });
+      const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
+      page.setDefaultTimeout(10_000);
+      const manager = { id: `manager-${'a'.repeat(64)}`,
+        name: Array.from({ length: 24 }, (_, index) => `shared-repository-${index + 1}`).join(' / '),
+        repositories: [{ id: 'project', name: 'project' }] };
+      const first: Goal = { id: '1'.repeat(64), goalId: randomUUID(), managerId: manager.id,
+        repository: 'project', repositoryId: 'project', title: 'Prepare release notes', objective: 'Prepare release notes',
+        lane: 'work', executionStatus: 'paused' };
+      const second: Goal = { ...first, id: '2'.repeat(64), goalId: randomUUID(), title: 'Publish documentation',
+        objective: 'Publish documentation', lane: 'done', executionStatus: 'active' };
+      await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
+        const target = new URL(route.request().url()).searchParams.get('target');
+        const state: DashboardState = {
+          inventory: { managers: [manager], goals: [first, second], inquiries: [], running: false, incomplete: false },
+          conversation: target === null ? undefined : { messages: [{ id: 'reply', sequence: 1, role: 'assistant', text: 'Previous conversation' }],
+            next: null, running: target === manager.id, incomplete: false, proposals: [] },
+        };
+        return route.fulfill({ json: state });
+      });
+      await page.route('**/api/director/commands', (route) =>
+        route.fulfill({ status: 202, json: { operationId: randomUUID(), target: manager.id } }));
+
+      await page.goto(origin);
+      await page.getByRole('button', { name: 'Board', exact: true }).click();
+      const board = page.getByRole('region', { name: 'Board', exact: true });
+      const firstCard = board.getByRole('button', { name: first.title, exact: true });
+      const secondCard = board.getByRole('button', { name: second.title, exact: true });
+      const laneCount = () => page.evaluate<number>(
+        'getComputedStyle(document.querySelector("#board .board-row .lanes")).gridTemplateColumns.split(" ").length',
+      );
+      await firstCard.waitFor();
+      expect(await laneCount()).toBe(4);
+      await firstCard.click();
+
+      const managerHeading = `Manager | ${manager.name}`;
+      const conversation = page.getByRole('region', { name: managerHeading, exact: true });
+      const heading = conversation.getByRole('heading', { name: managerHeading, exact: true });
+      const close = conversation.getByRole('button', { name: 'パネルを閉じる', exact: true });
+      await heading.and(page.locator(':focus')).waitFor();
+      await conversation.getByText('応答中', { exact: true }).waitFor();
+      const headingBox = (await heading.boundingBox())!;
+      const closeBox = (await close.boundingBox())!;
+      const chatBox = (await conversation.boundingBox())!;
+      const boardBox = (await board.boundingBox())!;
+      expect.soft(closeBox.x).toBeGreaterThanOrEqual(headingBox.x + headingBox.width);
+      expect.soft(closeBox.y).toBeLessThan(headingBox.y + 10);
+      expect.soft(chatBox.x).toBeGreaterThanOrEqual(boardBox.x + boardBox.width);
+      expect.soft(await laneCount()).toBe(2);
+
+      const goals = page.getByRole('button', { name: 'Goals', exact: true });
+      const drawer = page.getByRole('complementary', { name: 'Goals', exact: true });
+      await goals.click();
+      await drawer.waitFor();
+      expect(await goals.getAttribute('aria-expanded')).toBe('true');
+      const drawerBox = (await drawer.boundingBox())!;
+      const besideDrawer = (await conversation.boundingBox())!;
+      expect.soft(besideDrawer.x + besideDrawer.width).toBeLessThanOrEqual(drawerBox.x);
+      await secondCard.click();
+      expect(await secondCard.getAttribute('aria-pressed')).toBe('true');
+      expect(await firstCard.getAttribute('aria-pressed')).toBe('false');
+      await goals.click();
+      await drawer.waitFor({ state: 'hidden' });
+
+      await page.setViewportSize({ width: 720, height: 500 });
+      await page.evaluate('window.scrollTo(0, 0)');
+      const message = conversation.getByRole('textbox', { name: 'メッセージ', exact: true });
+      const send = conversation.getByRole('button', { name: '送信', exact: true });
+      for (const [control, selector] of [[close, 'button[aria-label="パネルを閉じる"]'], [message, '#message'], [send, '#send']] as const) {
+        const box = (await control.boundingBox())!;
+        const x = box.x + box.width / 2;
+        const y = box.y + box.height / 2;
+        expect(await page.evaluate<boolean>(
+          `Boolean(document.elementFromPoint(${x}, ${y})?.closest(${JSON.stringify(`#conversation ${selector}`)}))`,
+        ), `${selector} の中央を画面上で操作できる`).toBe(true);
+      }
+      await message.fill('Check the compact desktop conversation');
+      const [sent] = await Promise.all([
+        page.waitForRequest((request) => new URL(request.url()).pathname === '/api/director/commands'),
+        send.click(),
+      ]);
+      expect(sent.postDataJSON()).toMatchObject({ kind: 'message', target: manager.id, text: 'Check the compact desktop conversation' });
+      await close.click();
+      await secondCard.and(page.locator(':focus')).waitFor();
+      await secondCard.click();
+      await heading.and(page.locator(':focus')).waitFor();
+
+      await page.setViewportSize({ width: 375, height: 760 });
+      await board.waitFor({ state: 'hidden' });
+      expect(await conversation.getByRole('textbox', { name: 'メッセージ', exact: true }).isVisible()).toBe(true);
+      const mobileChatBox = (await conversation.boundingBox())!;
+      const mobileHeadingBox = (await heading.boundingBox())!;
+      const mobileCloseBox = (await close.boundingBox())!;
+      expect(mobileChatBox.x).toBe(0);
+      expect(mobileChatBox.height).toBeGreaterThan(650);
+      expect(mobileCloseBox.x).toBeGreaterThanOrEqual(mobileHeadingBox.x + mobileHeadingBox.width);
+      expect(mobileCloseBox.y).toBeLessThan(mobileHeadingBox.y + 10);
+      await close.click();
+      await conversation.waitFor({ state: 'hidden' });
+      await secondCard.and(page.locator(':focus')).waitFor();
     } finally {
       await closeBrowserFixture(browser, server);
       rmSync(directory, { recursive: true, force: true });
@@ -5247,6 +5565,15 @@ steps:
       });
 
       await page.goto(origin);
+      const goalsTab = page.getByRole('button', { name: 'Goals', exact: true });
+      await goalsTab.click();
+      const goalList = page.getByRole('region', { name: 'Goals', exact: true });
+      const mergeRow = goalList.getByRole('button', { name: 'Prepared goal · api-repo · マージ待ち · 要対応', exact: true });
+      await mergeRow.getByText('マージ待ち', { exact: true }).waitFor();
+      const ongoingRow = goalList.getByRole('button', { name: 'Alpha ongoing goal · alpha-repo · 要対応', exact: true });
+      await ongoingRow.waitFor();
+      expect(await ongoingRow.getByText('マージ待ち', { exact: true }).count()).toBe(0);
+      await goalsTab.click();
       const boardNav = page.getByRole('button', { name: 'Board', exact: true });
       await boardNav.click();
       const board = page.getByRole('region', { name: 'Board' });
@@ -5327,6 +5654,8 @@ steps:
       const goalsDrawer = page.getByRole('complementary', { name: 'Goals', exact: true });
       const detail = goalsDrawer.getByRole('heading', { name: 'Proposal 1', exact: true });
       await detail.and(page.locator(':focus')).waitFor();
+      const newlyMergeableRow = goalList.getByRole('button', { name: 'Alpha ongoing goal · alpha-repo · マージ待ち · 要対応', exact: true });
+      expect(await newlyMergeableRow.getByText('マージ待ち', { exact: true }).isVisible()).toBe(true);
       expect(await page.getByRole('region', { name: 'Goals', exact: true }).getByRole('button', { name: /Proposal 1/u })
         .getAttribute('aria-expanded')).toBe('true');
       expect(await page.getByText('Proposal details 1', { exact: true }).isVisible()).toBe(true);
@@ -5543,6 +5872,8 @@ steps:
     const executablePath = browserExecutablePath();
     if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-board-runs-'));
+    const pendingDiagram = deferResponse();
+    const diagramStarted = deferResponse();
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
     let browser: Browser | undefined;
     try {
@@ -5568,6 +5899,11 @@ steps:
           { id: '4'.repeat(64), name: taskName },
         ] } };
       const requestedLogs: Array<{ task: string | null; agent: string | null }> = [];
+      const requestedDiagrams: Array<string | null> = [];
+      const busyMessage = 'Workflowを読み取り中です。少し待ってからフローを開き直してください。';
+      let localDiagram: 'ready' | 'busy' | 'pending' = 'ready';
+      let cancelledDiagram: Promise<void> | undefined;
+      let logAvailable = true;
       await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
         const state: DashboardState = { inventory: { managers: [manager], goals: [goal], inquiries: [], running: false, incomplete: false },
           conversation: { messages: [], next: null, running: false, incomplete: false, proposals: [] } };
@@ -5581,7 +5917,28 @@ steps:
         const task = params.get('task');
         requestedLogs.push({ task, agent: params.get('agent') });
         if (task === null) return route.fulfill({ json: { status: 'empty' } });
-        return route.fulfill({ json: { status: 'available', events: [{ type: 'output', message: `Log for ${task}` }] } });
+        if (!logAvailable) return route.fulfill({ status: 503, json: { error: 'Temporary log error' } });
+        return route.fulfill({ json: {
+          status: 'available', run: { workflow: 'merge-prepare', currentStep: 'wait_ci' },
+          events: [{ type: 'output', message: `Log for ${task}` }],
+        } });
+      });
+      await page.route('**/api/director/worker-workflow?*', async (route) => {
+        const task = new URL(route.request().url()).searchParams.get('task');
+        requestedDiagrams.push(task);
+        if (task === local.id && localDiagram === 'busy') return route.fulfill({ status: 503, json: { error: busyMessage } });
+        if (task === local.id && localDiagram === 'pending') {
+          diagramStarted.release();
+          await pendingDiagram.promise;
+          return route.abort('aborted');
+        }
+        if (task === remote.id) return route.fulfill({ json: { name: 'review', initialStep: 'step:0', currentStep: 0,
+          steps: [{ name: 'step:0', title: 'publish' }] } });
+        return route.fulfill({ json: { name: 'merge-prepare', initialStep: 'step:0', currentStep: 1, steps: [
+          { name: 'step:0', title: 'sync', rules: [{ condition: 'Synced', next: 'step:1' }] },
+          { name: 'step:1', title: 'wait_ci', rules: [{ condition: 'CI passed', next: 'step:2' }] },
+          { name: 'step:2', title: 'finish', rules: [{ condition: 'Prepared', next: 'COMPLETE' }] },
+        ] } });
       });
 
       await page.goto(origin);
@@ -5596,6 +5953,94 @@ steps:
         await agents.getByRole('heading', { name: task.name, exact: true }).waitFor();
         await agents.getByText(`Log for ${task.id}`, { exact: true }).waitFor();
         expect(requestedLogs.at(-1)).toEqual({ task: task.id, agent: null });
+        expect(requestedDiagrams).toEqual(task === local ? [] : [local.id, local.id, local.id, local.id]);
+        if (task === local) {
+          const trigger = agents.getByRole('button', { name: 'merge-prepare のフローを表示' });
+          await trigger.click();
+          const dialog = page.getByRole('dialog', { name: 'merge-prepare のフロー' });
+          await dialog.getByText('現在のステップ（フローを開いた時点） wait_ci').waitFor();
+          const runningStep = dialog.getByRole('button', { name: 'wait_ci のステップを開く', exact: true });
+          const nextStep = dialog.getByRole('button', { name: 'finish のステップを開く', exact: true });
+          const stepDetails = dialog.getByRole('dialog', { name: 'ステップの詳細', exact: true });
+          const complete = dialog.locator('.workflow-diagram-card[data-kind="complete"]')
+            .filter({ has: page.getByText('完了', { exact: true }) });
+          const cardStyle = (card: Locator, property: 'boxShadow' | 'borderTopColor') => card.evaluate((element, propertyName) => {
+            const browser = globalThis as typeof globalThis & {
+              getComputedStyle(node: unknown): Record<typeof propertyName, string>;
+            };
+            return browser.getComputedStyle(element)[propertyName];
+          }, property);
+          const runningStepHighlight = await cardStyle(runningStep, 'boxShadow');
+          const runningStepBorder = await cardStyle(runningStep, 'borderTopColor');
+          const completeBorder = await cardStyle(complete, 'borderTopColor');
+          expect(runningStepHighlight).not.toBe('none');
+          expect(completeBorder).not.toBe(runningStepBorder);
+          expect(await runningStep.getAttribute('aria-current')).toBe('step');
+          await nextStep.press('Enter');
+          await stepDetails.getByRole('heading', { name: 'finish', exact: true }).waitFor();
+          expect(await runningStep.getAttribute('aria-current')).toBe('step');
+          expect(await nextStep.getAttribute('aria-current')).toBeNull();
+          await stepDetails.getByRole('button', { name: '閉じる', exact: true }).click();
+          await stepDetails.waitFor({ state: 'hidden' });
+          expect(await runningStep.getAttribute('aria-current')).toBe('step');
+          await runningStep.press('Enter');
+          await stepDetails.getByRole('button', { name: 'finish', exact: true }).press('Enter');
+          await nextStep.and(page.locator(':focus')).waitFor();
+          expect(await runningStep.getAttribute('aria-current')).toBe('step');
+          expect(await cardStyle(runningStep, 'boxShadow')).toBe(runningStepHighlight);
+          expect(await nextStep.getAttribute('aria-current')).toBeNull();
+          await nextStep.press('Enter');
+          await stepDetails.getByRole('button', { name: '完了', exact: true }).press('Enter');
+          await complete.and(page.locator(':focus')).waitFor();
+          expect(await cardStyle(complete, 'borderTopColor')).toBe(runningStepBorder);
+          expect(await runningStep.getAttribute('aria-current')).toBe('step');
+          expect(await cardStyle(runningStep, 'boxShadow')).toBe(runningStepHighlight);
+          await runningStep.press('Enter');
+          expect(await cardStyle(complete, 'borderTopColor')).toBe(completeBorder);
+          await stepDetails.getByRole('button', { name: '閉じる', exact: true }).click();
+          await page.keyboard.press('Escape');
+          await dialog.waitFor({ state: 'hidden' });
+          expect(await trigger.evaluate((element) => document.activeElement === element)).toBe(true);
+          await agents.getByText(`Log for ${task.id}`, { exact: true }).waitFor();
+
+          await trigger.click();
+          await dialog.getByText('現在のステップ（フローを開いた時点） wait_ci').waitFor();
+          logAvailable = false;
+          await page.locator('#agent-log').waitFor({ state: 'hidden' });
+          expect(await dialog.isVisible()).toBe(true);
+          expect(await runningStep.getAttribute('aria-current')).toBe('step');
+          await page.keyboard.press('Escape');
+          await dialog.waitFor({ state: 'hidden' });
+          await agents.getByRole('heading', { name: 'Local Worker', exact: true }).and(page.locator(':focus')).waitFor();
+          logAvailable = true;
+          await trigger.waitFor();
+
+          localDiagram = 'busy';
+          await trigger.click();
+          await dialog.getByText(busyMessage, { exact: true }).waitFor();
+          const close = dialog.getByRole('button', { name: '閉じる', exact: true });
+          await close.click();
+          await trigger.and(page.locator(':focus')).waitFor();
+
+          localDiagram = 'pending';
+          cancelledDiagram = page.waitForEvent('requestfailed', (request) => {
+            const url = new URL(request.url());
+            return url.pathname === '/api/director/worker-workflow' && url.searchParams.get('task') === local.id;
+          }).then(() => undefined);
+          await trigger.click();
+          await diagramStarted.promise;
+          await dialog.getByText('実行時のWorkflowを読み込み中').waitFor();
+          await close.click();
+          await dialog.waitFor({ state: 'hidden' });
+        } else {
+          await agents.getByRole('button', { name: 'merge-prepare のフローを表示' }).click();
+          const dialog = page.getByRole('dialog', { name: 'merge-prepare のフロー' });
+          await dialog.getByText('現在のステップ（フローを開いた時点） publish').waitFor();
+          expect(requestedDiagrams.at(-1)).toBe(remote.id);
+          await cancelledDiagram;
+          await page.keyboard.press('Escape');
+          await dialog.waitFor({ state: 'hidden' });
+        }
       }
       remoteAvailable = false;
       await boardNav.click();
@@ -5606,6 +6051,7 @@ steps:
       expect(await agents.getByRole('button', { name: '会話を開く', exact: true }).count()).toBe(0);
       expect(requestedLogs).toEqual([]);
     } finally {
+      pendingDiagram.release();
       await closeBrowserFixture(browser, server);
       rmSync(directory, { recursive: true, force: true });
     }
@@ -5657,7 +6103,10 @@ steps:
       let includeAccepted = false;
       const directorTurn = { operationId: randomUUID(), generation: 1 };
       let directorRunning = true;
-      let directorActivity: NonNullable<DashboardState['conversation']>['responseActivity'];
+      let directorProgress: NonNullable<DashboardState['conversation']>['responseProgress'];
+      const legacyActivity = { label: 'Previous progress', events: [{ label: 'Previous progress', at: Date.now() }] };
+      let includeLegacyActivity = true;
+      const managerTool = { id: 'manager-tool', tool: 'Grep', operation: 'example', status: 'running' as const };
       const currentError = 'Could not interrupt the current response';
       const staleError = 'Observed response already ended';
       const laterResponse = { operationId: randomUUID(), generation: 3 };
@@ -5669,7 +6118,9 @@ steps:
           inventory: { managers: [alpha, beta, gamma], goals: [], inquiries: [], running: false, incomplete: false },
           conversation: target === null ? undefined : { running: response !== undefined, incomplete: false, proposals: [], next: null,
             runningResponse: response, queuedMessages: target === alpha.id && includeAccepted && run === firstManagerTurn ? 1 : 0,
-            responseActivity: target === 'director' && directorRunning ? directorActivity : undefined,
+            responseProgress: target === 'director' && directorRunning ? directorProgress
+              : target === alpha.id && run === firstManagerTurn ? { tools: [managerTool] } : undefined,
+            ...(target === 'director' && includeLegacyActivity ? { responseActivity: legacyActivity } : {}),
             messages: [
               ...(includeAccepted ? [{ id: accepted, sequence: 1, role: 'user' as const, text: 'Next response' }] : []),
               ...(run === successor ? [{ id: successor.operationId, sequence: 2, role: 'assistant' as const, text: 'Successor is active' }] : []),
@@ -5714,6 +6165,13 @@ steps:
       await page.goto(origin);
       const responding = page.getByText('応答中', { exact: true });
       await responding.waitFor();
+      const directorComposer = page.getByRole('textbox', { name: 'メッセージ' });
+      await directorComposer.fill('Retain the Director draft');
+      const noProgressSnapshot = waitForSnapshot('director');
+      includeLegacyActivity = false;
+      await refreshSnapshot();
+      await (await noProgressSnapshot).finished();
+      expect(await directorComposer.inputValue()).toBe('Retain the Director draft');
       const animation = () => page.evaluate<string>(
         "getComputedStyle(document.querySelector('.response-indicator-dots > span')).animationName",
       );
@@ -5721,24 +6179,35 @@ steps:
       await page.emulateMedia({ reducedMotion: 'reduce' });
       expect(await animation()).toBe('none');
       const turnStatus = page.locator('#turn-status');
-      const thinkingAt = Date.parse('2026-12-09T00:00:00Z');
-      const goalCheck = { at: thinkingAt, label: 'ゴールの状況を確認しました' };
-      const managerContact = { at: thinkingAt + 1_000, label: '担当Managerに依頼中' };
-      directorActivity = { label: managerContact.label, events: [goalCheck, managerContact] };
+      const goalCheck = { id: 'read-tool', tool: 'Read', operation: 'goal.md', status: 'success' as const,
+        durationMs: 20, preview: 'Goal details' };
+      const managerContact = { id: 'manager-contact', tool: 'Bash', operation: 'printf ready', status: 'running' as const };
+      directorProgress = { label: 'ツールを実行中', tools: [goalCheck, managerContact] };
       await refreshSnapshot();
-      await turnStatus.getByText(goalCheck.label, { exact: true }).waitFor();
-      expect(await turnStatus.getByRole('listitem').allTextContents())
-        .toEqual([expect.stringContaining(goalCheck.label), expect.stringContaining(managerContact.label)]);
-      expect(await page.getByRole('log', { name: '会話ログ' }).getByText(goalCheck.label).count()).toBe(0);
+      const toolList = turnStatus.getByRole('list', { name: 'ツールの進行状況', exact: true });
+      const bashRow = toolList.getByRole('listitem').filter({ hasText: 'printf ready' });
+      const readRow = toolList.getByRole('listitem').filter({ hasText: 'goal.md' });
+      await bashRow.getByText('実行中', { exact: true }).waitFor();
+      expect(await readRow.getByText('成功', { exact: true }).isVisible()).toBe(true);
+      expect(await readRow.getByText('20 ms', { exact: true }).isVisible()).toBe(true);
+      expect(await readRow.getByText(goalCheck.preview, { exact: true }).isVisible()).toBe(true);
+      expect(await toolList.getByRole('listitem').count()).toBe(2);
+      expect(await page.getByRole('log', { name: '会話ログ' }).getByText(goalCheck.preview, { exact: true }).count()).toBe(0);
 
-      const finished = { at: thinkingAt + 2_000, label: '担当Managerへの依頼の受付結果が返りました' };
-      directorActivity = { label: '返答を作成中', events: [managerContact, finished] };
+      const finished = { ...managerContact, status: 'failure' as const, durationMs: 50, preview: 'Process failed' };
+      directorProgress = { label: '返答を作成中', tools: [goalCheck, finished] };
       await refreshSnapshot();
-      await turnStatus.getByText(finished.label, { exact: true }).waitFor();
-      expect(await turnStatus.getByRole('listitem').allTextContents())
-        .toEqual([expect.stringContaining(managerContact.label), expect.stringContaining(finished.label)]);
+      await bashRow.getByText('失敗', { exact: true }).waitFor();
+      expect(await bashRow.getByText(finished.preview, { exact: true }).isVisible()).toBe(true);
+      expect(await bashRow.getByText('実行中', { exact: true }).count()).toBe(0);
+      expect(await toolList.getByRole('listitem').count()).toBe(2);
+      directorProgress = undefined;
+      includeLegacyActivity = true;
+      await refreshSnapshot();
+      await toolList.waitFor({ state: 'hidden' });
+      await responding.waitFor();
+      expect(await directorComposer.inputValue()).toBe('Retain the Director draft');
       const stopping = turnStatus.getByText('中断中', { exact: true });
-      const directorComposer = page.getByRole('textbox', { name: 'メッセージ' });
       const directorAccepted = waitForInterrupt('director', 202);
       const directorSnapshot = waitForSnapshot('director');
       await directorComposer.press('Escape');
@@ -5794,6 +6263,8 @@ steps:
       await page.getByRole('button', { name: '会話を開く', exact: true }).click();
       const composer = page.getByRole('textbox', { name: 'メッセージ' });
       await page.getByText('応答中', { exact: true }).waitFor();
+      await toolList.getByText('Grep', { exact: true }).waitFor();
+      expect(await toolList.getByText('Bash', { exact: true }).count()).toBe(0);
       await composer.fill('Next response');
       await page.getByRole('button', { name: '送信', exact: true }).click();
       await page.getByText('送信中', { exact: true }).waitFor();
@@ -5829,6 +6300,7 @@ steps:
       run = successor;
       await refreshSnapshot();
       await page.getByText('Successor is active', { exact: true }).waitFor();
+      await toolList.waitFor({ state: 'hidden' });
       const afterStaleAbort = waitForSnapshot(alpha.id);
       staleManagerInterrupt.release();
       await staleAbort;

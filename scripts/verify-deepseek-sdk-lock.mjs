@@ -7,7 +7,7 @@ import { posix } from 'node:path';
 import process from 'node:process';
 import { satisfies } from 'semver';
 
-const sdkVersion = '0.3.0-rc.1';
+const sdkVersion = '0.3.0-rc.2';
 
 /** Resolve a peer at the declaring package's placement level, then at ancestor levels. */
 function resolvePeerEntry(packages, packagePath, peerName) {

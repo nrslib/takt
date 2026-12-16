@@ -11,6 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - When a parallel step retries on a fallback provider after one sub-step hits a rate limit, sub-steps that finished with `done` and passed their quality gates keep their results and are not run again. Their `auto_routing` pool models are no longer raised by one tier. A sub-step that failed a quality gate runs again. When a live intervention instruction is delivered to the retry, every sub-step runs again so that all of them receive it (#2232).
+- When a parallel sub-step succeeds on a fallback provider after a rate limit, save its session ID under the provider and model that actually ran. Previously the ID was saved for the original provider, which then failed to resume it in the next review round and aborted the workflow. The report phase of the retry now continues the same session, and its usage is recorded for the provider that ran (#2266).
 
 ## [0.80.0] - 2026-12-11
 

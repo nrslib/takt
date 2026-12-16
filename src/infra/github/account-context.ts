@@ -1,6 +1,10 @@
-import { executionEnvironmentSecrets, withExecutionEnvironment } from '../../shared/utils/execution-env.js';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { executionEnvironment, executionEnvironmentSecrets, hasAssignedGithubAccount, registerExecutionSecrets,
+  withExecutionEnvironment } from '../../shared/utils/execution-env.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
 import { GITHUB_ACCOUNT_GIT_CONFIG } from '../../shared/utils/github-account-git.js';
+
+const githubAccount = new AsyncLocalStorage<() => string | undefined>();
 
 export class GithubAccountUnavailableError extends Error {
   constructor(account: string) {
@@ -28,13 +32,28 @@ export function githubAccountTokenEnvironment(token: string): NodeJS.ProcessEnv 
     GIT_CONFIG_COUNT: String(count + GITHUB_ACCOUNT_GIT_CONFIG.length), GIT_TERMINAL_PROMPT: '0' };
 }
 
-export async function withGithubAccountEnvironment<T>(env: NodeJS.ProcessEnv | (() => NodeJS.ProcessEnv), action: () => Promise<T>): Promise<T> {
-  return withExecutionEnvironment(env, async () => {
+export function withGithubAccountEnvironment<T>(env: NodeJS.ProcessEnv | (() => NodeJS.ProcessEnv),
+  account: () => string | undefined, action: () => Promise<T>): Promise<T> {
+  return githubAccount.run(account, () => withExecutionEnvironment(env, async () => {
     try { return await action(); }
     catch (error) {
       if (error instanceof GithubAccountUnavailableError || executionEnvironmentSecrets().length === 0) throw error;
       // Child-process errors can contain credentials in stdout, stderr or their cause.
       throw new Error(sanitizeSensitiveText(error instanceof Error ? error.message : String(error)));
     }
-  });
+  }));
+}
+
+export function withPinnedGithubAccount<T>(action: (account: string | undefined) => Promise<T>): Promise<T> {
+  const env = executionEnvironment({});
+  const account = githubAccount.getStore()?.();
+  if (account === undefined && hasAssignedGithubAccount()) {
+    throw new Error('Cannot determine the assigned Manager GitHub login for goal PR push.');
+  }
+  if (account === undefined) return action(undefined);
+  const secrets = executionEnvironmentSecrets();
+  return githubAccount.run(() => account, () => withExecutionEnvironment(env, () => {
+    registerExecutionSecrets(secrets);
+    return action(account);
+  }));
 }

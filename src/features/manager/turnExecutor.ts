@@ -17,6 +17,7 @@ import type { ToolActivityEvent } from '../../shared/tool-activity/types.js';
 import type { ImageAttachmentReference } from '../../shared/types/image-attachments.js';
 import { expandImageAttachmentPlaceholders } from '../../infra/providers/imageAttachmentPrompt.js';
 import { withProgressNotesGuidance } from '../../shared/prompts/progress-notes.js';
+import { withNoninteractiveChildCliGuidance } from '../../shared/prompts/noninteractive-child-cli.js';
 import { getLabel } from '../../shared/i18n/index.js';
 import type { DirectorRegistrationContext } from '../../core/daemon/goalRegistration.js';
 import { redactExecutionValue } from '../../shared/utils/execution-secrets.js';
@@ -84,7 +85,8 @@ export function createManagerTurnExecutor(cwd: string, plan: ManagerConversation
           signal.throwIfAborted();
           const additions = new Set<string>();
           const native = plan.ctx.provider.supportsNativeImageInput;
-          const basePrompt = native ? input.prompt : expandImageAttachmentPlaceholders(input.prompt, input.imageAttachments);
+          const turnPrompt = native ? input.prompt : expandImageAttachmentPlaceholders(input.prompt, input.imageAttachments);
+          const basePrompt = withNoninteractiveChildCliGuidance(turnPrompt, plan.ctx.lang);
           const prompt = plan.ctx.providerType === 'opencode' && input.openCodeWorkspaceAccess !== undefined
             ? `${basePrompt}\n\n${getLabel('manager.workspaceAccessTiming', plan.ctx.lang)}` : basePrompt;
           if (!native && input.imageAttachments?.length) input.onText?.(`Provider "${plan.ctx.providerType}" does not support native image input; image paths were added to the prompt.`);

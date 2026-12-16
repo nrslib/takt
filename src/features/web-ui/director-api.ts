@@ -1,7 +1,9 @@
+import type { ResolvedWorkflowDraftStep } from './workflow-draft-step.js';
 import { DIRECTOR_IMAGE_BASE64_LIMIT, DIRECTOR_IMAGE_COUNT_LIMIT, DIRECTOR_TEXT_LIMIT } from '../../shared/types/director-command-limits.js';
 import { z } from 'zod/v4';
 import { preparedNoticeId, type MessageAttachment } from '../../shared/conversations/message-attachment.js';
 import type { InspectedWorker } from '../../core/worker-pool/inspection.js';
+import type { ToolActivityStatus } from '../../shared/tool-activity/types.js';
 
 export const DIRECTOR_ID = 'director';
 
@@ -123,9 +125,17 @@ export type PreparedNotice = {
   pullRequest?: { url: string; number: number };
 };
 export type RunningResponse = { operationId: string; generation: number };
-export type ResponseActivity = {
+export type ResponseToolActivity = {
+  id: string;
+  tool: string;
+  operation?: string;
+  status: ToolActivityStatus;
+  durationMs?: number;
+  preview?: string;
+};
+export type ResponseProgress = {
   label?: string;
-  events: readonly { label: string; at: number }[];
+  tools: readonly ResponseToolActivity[];
 };
 export type ConversationPage = {
   preparedNotices?: readonly PreparedNotice[];
@@ -136,7 +146,7 @@ export type ConversationPage = {
   incomplete: boolean;
   queuedMessages?: number;
   runningResponse?: RunningResponse;
-  responseActivity?: ResponseActivity;
+  responseProgress?: ResponseProgress;
   quintProposalVerification?: true;
   proposalIssueChoice?: true;
   proposalDiscussion?: true;
@@ -176,4 +186,11 @@ export type AgentLog = {
   status: 'available' | 'empty' | 'incomplete' | 'unavailable';
   events?: readonly AgentLogEvent[];
   run?: { workflow: string; currentStep?: string; phase?: number };
+};
+
+export type WorkerWorkflow = {
+  name: string;
+  initialStep: string;
+  currentStep?: number;
+  steps: readonly (ResolvedWorkflowDraftStep & { readonly title: string })[];
 };

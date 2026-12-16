@@ -15,6 +15,7 @@ import { ConversationStateStore } from '../infra/daemon/conversationStateStore.j
 import { FileEventStore } from '../infra/daemon/eventStore.js';
 import * as adapters from '../infra/providers/mcp/index.js';
 import type { ProviderAgent } from '../infra/providers/types.js';
+import { loadTemplate } from '../shared/prompts/index.js';
 import { conversationDaemon } from './helpers/conversation-daemon.js';
 import { directorConversationRecord } from './helpers/conversation-fixtures.js';
 import { makeProvider } from './test-helpers.js';
@@ -185,8 +186,8 @@ it('retains the first image added to a saved director session until /clear relea
   const image = await f.images.prepare(f.root, id, opened.attachmentId, f.source.tempPath);
   expect(await f.dispatch('Inspect ' + image.placeholder, [image.id])).toMatchObject({ kind: 'accepted' });
   await f.daemon.settled();
-  expect(f.call).toHaveBeenCalledOnce();
-  expect(f.call.mock.calls[0]![1].sessionId).toBe('existing-director-session');
+  expect(f.call).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(loadTemplate('parts/noninteractive_child_cli', 'en').trim()),
+    expect.objectContaining({ sessionId: 'existing-director-session', imageAttachments: [image] }));
   expect((await f.daemon.store.read(id))!.state.session.imageAttachmentIds).toEqual([image.id]);
   await f.images.cleanup(f.root, id, () => []);
   expect(await readFile(image.path)).toEqual(png);
