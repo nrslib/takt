@@ -6,7 +6,7 @@ import { stripVTControlCharacters } from 'node:util';
 import chalk from 'chalk';
 import { stringify as stringifyYaml } from 'yaml';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { chromium, type Browser, type Page } from 'playwright';
+import { chromium, type Browser, type Locator, type Page } from 'playwright';
 import type { WebChatService, WebChatSessionDescription } from '../features/web-ui/chat.js';
 import type { BoardProposal, DashboardState, Goal, HistoryEntry, Inquiry, PreparedNotice, Proposal, Worker } from '../features/web-ui/director-api.js';
 import { registerProject } from '../infra/config/global/projectRegistry.js';
@@ -5619,15 +5619,17 @@ steps:
           const runningStep = dialog.getByRole('button', { name: 'wait_ci のステップを開く', exact: true });
           const nextStep = dialog.getByRole('button', { name: 'finish のステップを開く', exact: true });
           const stepDetails = dialog.getByRole('dialog', { name: 'ステップの詳細', exact: true });
-          const currentSelector = '[aria-current="step"]';
-          const completeSelector = '[data-kind="complete"]';
-          const complete = dialog.locator(`.workflow-diagram-card${completeSelector}`);
-          const cardStyle = (selector: string, property: 'boxShadow' | 'borderTopColor') => page.evaluate<string>(
-            `getComputedStyle(document.querySelector(${JSON.stringify(`.workflow-call-dialog .workflow-diagram-card${selector}`)})).${property}`,
-          );
-          const runningStepHighlight = await cardStyle(currentSelector, 'boxShadow');
-          const runningStepBorder = await cardStyle(currentSelector, 'borderTopColor');
-          const completeBorder = await cardStyle(completeSelector, 'borderTopColor');
+          const complete = dialog.locator('.workflow-diagram-card[data-kind="complete"]')
+            .filter({ has: page.getByText('完了', { exact: true }) });
+          const cardStyle = (card: Locator, property: 'boxShadow' | 'borderTopColor') => card.evaluate((element, propertyName) => {
+            const browser = globalThis as typeof globalThis & {
+              getComputedStyle(node: unknown): Record<typeof propertyName, string>;
+            };
+            return browser.getComputedStyle(element)[propertyName];
+          }, property);
+          const runningStepHighlight = await cardStyle(runningStep, 'boxShadow');
+          const runningStepBorder = await cardStyle(runningStep, 'borderTopColor');
+          const completeBorder = await cardStyle(complete, 'borderTopColor');
           expect(runningStepHighlight).not.toBe('none');
           expect(completeBorder).not.toBe(runningStepBorder);
           expect(await runningStep.getAttribute('aria-current')).toBe('step');
@@ -5642,16 +5644,16 @@ steps:
           await stepDetails.getByRole('button', { name: 'finish', exact: true }).press('Enter');
           await nextStep.and(page.locator(':focus')).waitFor();
           expect(await runningStep.getAttribute('aria-current')).toBe('step');
-          expect(await cardStyle(currentSelector, 'boxShadow')).toBe(runningStepHighlight);
+          expect(await cardStyle(runningStep, 'boxShadow')).toBe(runningStepHighlight);
           expect(await nextStep.getAttribute('aria-current')).toBeNull();
           await nextStep.press('Enter');
           await stepDetails.getByRole('button', { name: '完了', exact: true }).press('Enter');
           await complete.and(page.locator(':focus')).waitFor();
-          expect(await cardStyle(completeSelector, 'borderTopColor')).toBe(runningStepBorder);
+          expect(await cardStyle(complete, 'borderTopColor')).toBe(runningStepBorder);
           expect(await runningStep.getAttribute('aria-current')).toBe('step');
-          expect(await cardStyle(currentSelector, 'boxShadow')).toBe(runningStepHighlight);
+          expect(await cardStyle(runningStep, 'boxShadow')).toBe(runningStepHighlight);
           await runningStep.press('Enter');
-          expect(await cardStyle(completeSelector, 'borderTopColor')).toBe(completeBorder);
+          expect(await cardStyle(complete, 'borderTopColor')).toBe(completeBorder);
           await stepDetails.getByRole('button', { name: '閉じる', exact: true }).click();
           await page.keyboard.press('Escape');
           await dialog.waitFor({ state: 'hidden' });
