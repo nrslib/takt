@@ -132,7 +132,7 @@ export type ResponseToolActivity = {
   durationMs?: number;
   preview?: string;
 };
-export type ResponseActivity = {
+export type ResponseProgress = {
   label?: string;
   tools: readonly ResponseToolActivity[];
 };
@@ -145,7 +145,7 @@ export type ConversationPage = {
   incomplete: boolean;
   queuedMessages?: number;
   runningResponse?: RunningResponse;
-  responseActivity?: ResponseActivity;
+  responseProgress?: ResponseProgress;
   quintProposalVerification?: true;
   proposalIssueChoice?: true;
   proposalDiscussion?: true;

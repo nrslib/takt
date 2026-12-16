@@ -3169,7 +3169,7 @@ it.each(['Director', 'Manager'])('shows recent %s tools during the active respon
       type: 'tool_result', data: { id, content, isError }, toolActivity: context,
     } }, signal);
     await fixture.conversations.progress(turn, { kind: 'thinking' }, signal);
-    await vi.waitFor(async () => expect((await json(path)).conversation.responseActivity).toEqual({ label: '内容を検討中', tools: [] }));
+    await vi.waitFor(async () => expect((await json(path)).conversation.responseProgress).toEqual({ label: '内容を検討中', tools: [] }));
     await start('shell', 'Bash', { command: 'printf ready', api_key: 'fixture-secret-value' });
     await start('older', 'Glob', { pattern: '*.md' });
     await finish('older', 'older output');
@@ -3185,19 +3185,20 @@ it.each(['Director', 'Manager'])('shows recent %s tools during the active respon
     const summary = { id: expect.stringMatching(/^[a-f0-9]{64}$/u), tool: 'Edit', status: 'success', durationMs: expect.any(Number) };
     const shell = { id: expect.stringMatching(/^[a-f0-9]{64}$/u), tool: 'Bash', operation: 'printf ready', status: 'running' };
     const active = await vi.waitFor(async () => {
-      const activity = (await json(path)).conversation.responseActivity;
-      expect(activity).toEqual({ label: '返答を作成中', tools: [shell, read, summary] });
-      return activity!;
+      const { conversation } = await json(path);
+      expect(conversation).not.toHaveProperty('responseActivity');
+      expect(conversation.responseProgress).toEqual({ label: '返答を作成中', tools: [shell, read, summary] });
+      return conversation.responseProgress!;
     });
     await finish('shell', JSON.stringify({ stdout: 'ready fixture-secret-value\nprivate-second-line', api_key: 'fixture-secret-value' }));
-    await vi.waitFor(async () => expect((await json(path)).conversation.responseActivity).toEqual({
+    await vi.waitFor(async () => expect((await json(path)).conversation.responseProgress).toEqual({
       label: '返答を作成中', tools: [read, summary, { ...shell, id: active.tools[0]!.id, status: 'success',
         durationMs: expect.any(Number), preview: 'ready [REDACTED]' }],
     }));
-    expect((await json(`${path}&beforeSequence=1&beforeRole=user`)).conversation.responseActivity).toBeUndefined();
+    expect((await json(`${path}&beforeSequence=1&beforeRole=user`)).conversation.responseProgress).toBeUndefined();
     gate.resolve();
     await fixture.settled();
-    expect((await json(path)).conversation.responseActivity).toBeUndefined();
+    expect((await json(path)).conversation.responseProgress).toBeUndefined();
   } finally {
     gate.resolve();
   }

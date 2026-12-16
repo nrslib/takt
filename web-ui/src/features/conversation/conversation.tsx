@@ -74,7 +74,7 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
   const editorHeight = editorSize?.scope === scope ? editorSize.height : undefined;
   const response = conversationAvailable ? page?.runningResponse : undefined;
   const running = conversationAvailable && page?.running === true;
-  const activity = running ? page?.responseActivity : undefined;
+  const progress = running ? page?.responseProgress : undefined;
   const queuedMessages = page?.queuedMessages ?? 0;
   const interrupt = interrupts.get(target);
   const matchesInterrupt = isSameResponse(interrupt?.response, response);
@@ -154,12 +154,12 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
           <div>
             {running && <span className="response-indicator">
               <span className="response-indicator-dots" aria-hidden="true"><span /><span /><span /></span>
-              {interrupting ? '中断中' : activity?.label ?? '応答中'}
+              {interrupting ? '中断中' : progress?.label ?? '応答中'}
             </span>}
             {queuedMessages > 0 && `${running ? ' · ' : ''}順番待ち ${queuedMessages}件`}
           </div>
-          {activity !== undefined && activity.tools.length > 0 && <ul className="conversation-tool-list" aria-label="ツールの進行状況">
-            {activity.tools.map((tool) => <ResponseToolRow key={tool.id} tool={tool} />)}
+          {progress !== undefined && progress.tools.length > 0 && <ul className="conversation-tool-list" aria-label="ツールの進行状況">
+            {progress.tools.map((tool) => <ResponseToolRow key={tool.id} tool={tool} />)}
           </ul>}
         </div>}
         <form id="composer" className="composer" onSubmit={(event) => {

@@ -4,7 +4,7 @@ import { projectToolActivity } from '../../shared/tool-activity/presentation.js'
 import type { ToolActivityEntry } from '../../shared/tool-activity/types.js';
 import { truncateUtf8 } from '../../shared/utils/utf8.js';
 import type { ConversationClientSnapshot } from '../manager/conversationIpcClient.js';
-import type { ResponseActivity, ResponseToolActivity } from './director-api.js';
+import type { ResponseProgress, ResponseToolActivity } from './director-api.js';
 import { dashboardId } from './director-view-data.js';
 
 const RECENT_TOOLS = 3;
@@ -38,7 +38,7 @@ function compareRecency(a: ToolActivityEntry, b: ToolActivityEntry): number {
   return latestSequence(a) - latestSequence(b);
 }
 
-export function responseActivity(snapshot: ConversationClientSnapshot & { activity?: ConversationActivity }): ResponseActivity | undefined {
+export function responseProgress(snapshot: ConversationClientSnapshot & { activity?: ConversationActivity }): ResponseProgress | undefined {
   const running = snapshot.state?.running;
   if (snapshot.connection !== 'connected' || snapshot.readStatus !== 'complete' || running?.generation === undefined) return undefined;
 
