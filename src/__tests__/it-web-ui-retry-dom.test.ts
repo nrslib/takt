@@ -321,7 +321,7 @@ const assistantMarkdown = [
   '1. 番号付き',
   '2. 二つ目',
   '',
-  '**太字** と `インライン` と [リンク](https://example.com)',
+  '**Bold**text と `インライン` と [リンク](https://example.com)',
   '続き',
   '',
   '```js',
@@ -709,13 +709,13 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       .toEqual(['箇条書き', '二つ目']);
     expect(markdown.querySelector('ol')?.querySelectorAll('li').map((item) => item.textContent))
       .toEqual(['番号付き', '二つ目']);
-    expect(markdown.querySelector('strong')?.textContent).toBe('太字');
+    expect(markdown.querySelector('strong')?.textContent).toBe('Bold');
     expect(markdown.querySelectorAll('code')[0]?.textContent).toBe('インライン');
     const link = markdown.querySelector('a');
     if (link === null) throw new Error('Markdown link was not rendered');
     expect(link.textContent).toBe('リンク');
     expect(Reflect.get(link, 'href')).toBe('https://example.com');
-    expect(markdown.querySelector('p')?.textContent).toBe('太字 と インライン と リンク 続き');
+    expect(markdown.querySelector('p')?.textContent).toBe('Boldtext と インライン と リンク 続き');
     expect(markdown.querySelector('pre')?.querySelector('code')?.textContent)
       .toBe('const value = 1;');
   });
@@ -4239,11 +4239,19 @@ steps:
       const italicUrl = 'https://example.test/italic';
       const embeddedMarkersUrl = 'https://example.test/**segment**';
       const adjacentUrl = 'https://example.test/adjacent';
+      const codeUrl = 'https://example.test/code';
+      const codeWithBacktick = `文字 \` と ${codeUrl}`;
+      const globCodeUrl = 'https://example.test/?path=**/*.ts';
+      const globCommand = `curl ${globCodeUrl}`;
+      const filePatterns = '**/*.ts と *.md';
+      const singleStarText = '*plain*';
       const goal: Goal = { id: '2'.repeat(64), goalId: randomUUID(), managerId: manager.id, repository: 'project',
         repositoryId: 'project', title, objective: [
           `Issue #42 (${issueUrl}) を直す。`, `See ${referenceUrl}.`, wildcardUrl, `**${boldUrl}**`,
           `*${italicUrl}*`, embeddedMarkersUrl, `(https://example.test/first)${adjacentUrl}`,
           '`https://example.test/literal`', '**See `https://example.test/inline` now**',
+          '**/*.ts', filePatterns, '*.ts と *.md', singleStarText, '**/*.ts と **Bold**text', `\`\`${codeWithBacktick}\`\``,
+          `**Run \`${globCommand}\` locally**`,
         ].join('\n'),
         lane: 'work', executionStatus: 'active' };
       const alternateTitle = 'Another agreement';
@@ -4296,6 +4304,17 @@ steps:
       expect(await drawer.getByRole('link', { name: adjacentUrl, exact: true }).getAttribute('href')).toBe(adjacentUrl);
       expect(await drawer.getByRole('link', { name: 'https://example.test/literal', exact: true }).count()).toBe(0);
       expect(await drawer.locator('strong code').getByText('https://example.test/inline', { exact: true }).isVisible()).toBe(true);
+      const objective = drawer.locator('.markdown-view p').filter({ hasText: codeUrl });
+      expect((await objective.innerText()).split('\n')).toEqual(expect.arrayContaining([
+        '**/*.ts', filePatterns, '*.ts と *.md', singleStarText, '**/*.ts と Boldtext',
+      ]));
+      expect(await objective.locator('strong').getByText('Bold', { exact: true }).isVisible()).toBe(true);
+      expect(await drawer.locator('code').getByText(codeWithBacktick, { exact: true }).isVisible()).toBe(true);
+      expect(await drawer.getByRole('link', { name: codeUrl, exact: true }).count()).toBe(0);
+      const boldCommand = objective.locator('strong').filter({ hasText: 'Run curl' });
+      expect(await boldCommand.textContent()).toBe(`Run ${globCommand} locally`);
+      expect(await boldCommand.locator('code').textContent()).toBe(globCommand);
+      expect(await objective.getByRole('link', { name: /^https:\/\/example\.test\/\?path=/u }).count()).toBe(0);
       const [issueTab] = await Promise.all([page.waitForEvent('popup'), issueLink.click()]);
       await issueTab.waitForURL(issueUrl);
       await issueTab.close();

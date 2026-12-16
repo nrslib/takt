@@ -31,8 +31,29 @@ function bareUrl(source, start, end) {
   return source.slice(start, end).replace(/[.,!?;:]+$/u, '');
 }
 
+const codeSpan = /(?<!`)(?<ticks>`+)(?!`)(?<code>.+?)(?<!`)\k<ticks>(?!`)/u;
+const inlineToken = new RegExp([
+  codeSpan.source,
+  /\*\*(?<strongUrl>https?:\/\/[^\s<>"'`\\]+)\*\*(?!\*)/.source,
+  /(?<strongStart>\*\*)/.source,
+  /(?<!\*)\*(?<italicUrl>https?:\/\/[^\s<>"'`\\]+)\*(?![\w*])/.source,
+  /\[[^\]]+\]\([^)]+\)/.source,
+  /(?<scheme>(?<![\w:/])https?:\/\/)/.source,
+].join('|'), 'giu');
+
+function readStrongText(source, start) {
+  const boundary = new RegExp(`${codeSpan.source}|\\*`, 'gu');
+  boundary.lastIndex = start;
+  let match = boundary.exec(source);
+  while (match?.groups.code !== undefined) match = boundary.exec(source);
+  if (match === null || match.index === start || !source.startsWith('**', match.index) || source[match.index + 2] === '*') {
+    return undefined;
+  }
+  return source.slice(start, match.index);
+}
+
 function appendInline(parent, source) {
-  const pattern = /`[^`]+`|(?<emphasis>\*{1,2})(?![\s*])(?<emphasized>.+?)\k<emphasis>(?![\w*])|\[[^\]]+\]\([^)]+\)|(?<scheme>(?<![\w:/])https?:\/\/)/giu;
+  const pattern = new RegExp(inlineToken);
   let cursor = 0;
   let match;
   while ((match = pattern.exec(source)) !== null) {
@@ -43,11 +64,22 @@ function appendInline(parent, source) {
       if (!globalThis.URL.canParse(href)) continue;
       node = externalLink(href, href);
       pattern.lastIndex = match.index + href.length;
-    } else if (token.startsWith('`')) {
-      node = element('code', '', token.slice(1, -1));
-    } else if (match.groups.emphasis !== undefined) {
-      node = element(match.groups.emphasis.length === 1 ? 'em' : 'strong', '');
-      appendInline(node, match.groups.emphasized);
+    } else if (match.groups.code !== undefined) {
+      node = element('code', '', match.groups.code);
+    } else if (match.groups.strongUrl !== undefined || match.groups.strongStart !== undefined) {
+      const content = match.groups.strongUrl ?? readStrongText(source, pattern.lastIndex);
+      if (content === undefined) {
+        pattern.lastIndex = match.index + 1;
+        continue;
+      }
+      node = element('strong', '');
+      appendInline(node, content);
+      pattern.lastIndex = match.index + content.length + 4;
+    } else if (match.groups.italicUrl !== undefined) {
+      const href = match.groups.italicUrl;
+      if (!globalThis.URL.canParse(href)) continue;
+      node = element('em', '');
+      node.append(externalLink(href, href));
     } else {
       const separator = token.lastIndexOf('](');
       node = externalLink(token.slice(1, separator), token.slice(separator + 2, -1));
