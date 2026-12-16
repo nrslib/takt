@@ -31,7 +31,7 @@ function bareUrl(candidate) {
 }
 
 function appendTextWithLinks(parent, text) {
-  const pattern = /(?<![\w:/])https?:\/\/[^\s<>"'`\\*、。！？；：「」『』（）【】]+/giu;
+  const pattern = /(?<![\w:/])https?:\/\/[^\s<>"'`\\、。！？；：「」『』（）【】]+/giu;
   let cursor = 0;
   for (const match of text.matchAll(pattern)) {
     const href = bareUrl(match[0]);
@@ -43,7 +43,8 @@ function appendTextWithLinks(parent, text) {
 }
 
 function appendInline(parent, source) {
-  const pattern = /(`[^`]+`|\*\*[^*]+\*\*|\[[^\]]+\]\([^)]+\))/g;
+  // A single asterisk can be part of the strong text, including just before its closing delimiter.
+  const pattern = /(`[^`]+`|\*\*[^*](?:[^*]|\*(?!\*))*\*?\*\*(?!\*)|\[[^\]]+\]\([^)]+\))/g;
   let cursor = 0;
   for (const match of source.matchAll(pattern)) {
     appendTextWithLinks(parent, source.slice(cursor, match.index));

@@ -4234,8 +4234,12 @@ steps:
       const title = 'Saved agreement';
       const issueUrl = 'https://example.test/issues/42?tab=details#issue';
       const referenceUrl = 'https://example.test/wiki/Record_(example)';
+      const wildcardUrl = 'https://example.test/search?q=*';
+      const boldUrl = 'https://example.test/filter?q=*';
       const goal: Goal = { id: '2'.repeat(64), goalId: randomUUID(), managerId: manager.id, repository: 'project',
-        repositoryId: 'project', title, objective: `Issue #42 (${issueUrl}) を直す。\nSee ${referenceUrl}.\n\`https://example.test/literal\``,
+        repositoryId: 'project', title, objective: [
+          `Issue #42 (${issueUrl}) を直す。`, `See ${referenceUrl}.`, wildcardUrl, `**${boldUrl}**`, '`https://example.test/literal`',
+        ].join('\n'),
         lane: 'work', executionStatus: 'active' };
       const alternateTitle = 'Another agreement';
       const alternate = { ...goal, id: '3'.repeat(64), goalId: randomUUID(), title: alternateTitle };
@@ -4280,6 +4284,8 @@ steps:
       expect(await issueLink.getAttribute('href')).toBe(issueUrl);
       expect(await issueLink.getAttribute('rel')).toBe('noopener noreferrer');
       expect(await drawer.getByRole('link', { name: referenceUrl, exact: true }).getAttribute('href')).toBe(referenceUrl);
+      expect(await drawer.getByRole('link', { name: wildcardUrl, exact: true }).getAttribute('href')).toBe(wildcardUrl);
+      expect(await drawer.locator('strong').getByRole('link', { name: boldUrl, exact: true }).getAttribute('href')).toBe(boldUrl);
       expect(await drawer.getByRole('link', { name: 'https://example.test/literal', exact: true }).count()).toBe(0);
       const [issueTab] = await Promise.all([page.waitForEvent('popup'), issueLink.click()]);
       await issueTab.waitForURL(issueUrl);
