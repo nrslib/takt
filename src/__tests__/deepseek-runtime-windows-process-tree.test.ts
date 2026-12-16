@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isWindowsProcessTreeAlive, collectWindowsDescendantPids } from '../infra/deepseek-harness/runtime-state-lock.mjs';
+import { isWindowsProcessTreeAlive, collectWindowsDescendantPids, planWindowsProcessTreeTermination } from '../infra/deepseek-harness/runtime-state-lock.mjs';
 
 const isAlive = isWindowsProcessTreeAlive;
 const collectDescendants = collectWindowsDescendantPids;
@@ -68,5 +68,53 @@ describe('Windows process tree liveness (pure)', () => {
 
   it.skipIf(!collectDescendants)('undefined process list => undefined', () => {
     expect(collectDescendants(undefined as any, 10, leaderCreated)).toBeUndefined();
+  });
+});
+
+
+const plan = planWindowsProcessTreeTermination;
+
+describe('Windows process tree termination plan (pure)', () => {
+  it.skipIf(!plan)('missing creation time but live runtime -> targets leader', () => {
+    const runtime = { exitCode: null, signalCode: null };
+    const result = plan(10, runtime, undefined, undefined);
+    expect(result).toEqual({ targets: [10], alreadyDone: false });
+  });
+
+  it.skipIf(!plan)('live runtime -> targets leader even when processes show reused pid', () => {
+    const runtime = { exitCode: null, signalCode: null };
+    const processes = [{ pid: 10, ppid: 1, createdAt: 9999 }];
+    const result = plan(10, runtime, 1000, processes);
+    expect(result).toEqual({ targets: [10], alreadyDone: false });
+  });
+
+  it.skipIf(!plan)('exited runtime with reused pid -> leader not targeted', () => {
+    const runtime = { exitCode: 0, signalCode: null };
+    const processes = [{ pid: 10, ppid: 1, createdAt: 9999 }];
+    const result = plan(10, runtime, 1000, processes);
+    expect(result?.targets).not.toContain(10);
+  });
+
+  it.skipIf(!plan)('exited runtime with no descendants -> alreadyDone', () => {
+    const runtime = { exitCode: 0, signalCode: null };
+    const processes: any[] = [];
+    const result = plan(10, runtime, 1000, processes);
+    expect(result).toEqual({ targets: [], alreadyDone: true });
+  });
+
+  it.skipIf(!plan)('exited runtime missing processes -> null', () => {
+    const runtime = { exitCode: 0, signalCode: null };
+    expect(plan(10, runtime, 1000, undefined)).toBeNull();
+  });
+
+  it.skipIf(!plan)('exited runtime missing creation time -> null', () => {
+    const runtime = { exitCode: 0, signalCode: null };
+    const processes = [{ pid: 10, ppid: 1, createdAt: 1000 }];
+    expect(plan(10, runtime, undefined, processes)).toBeNull();
+  });
+
+  it.skipIf(!plan)('null runtime treated as exited', () => {
+    const processes = [{ pid: 10, ppid: 1, createdAt: 1000 }];
+    expect(plan(10, null, 1000, processes)).toEqual({ targets: [], alreadyDone: true });
   });
 });

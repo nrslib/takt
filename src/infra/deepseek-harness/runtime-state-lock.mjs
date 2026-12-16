@@ -135,6 +135,27 @@ export function isWindowsProcessTreeAlive(processes, rootPid, rootCreatedAt) {
   return false;
 }
 
+/** Plan Windows process-tree termination targets from ChildProcess liveness.
+
+   When the runtime ChildProcess is still open (`exitCode` and `signalCode` are both
+   `null`), the leader PID is the supervisor's own live child and cannot have been
+   reused on Windows, so it is targeted even without `runtimeCreatedAt`. When the
+   child has already exited, the leader is excluded and only descendants whose
+   creation time is at/after `runtimeCreatedAt` are targeted; missing process list
+   or creation time makes the plan unavailable (`null`). */
+export function planWindowsProcessTreeTermination(pid, runtime, runtimeCreatedAt, processes) {
+  const runtimeAlive = runtime !== null && runtime !== undefined
+    && runtime.exitCode === null && runtime.signalCode === null;
+  if (runtimeAlive) {
+    return { targets: [pid], alreadyDone: false };
+  }
+  if (!Array.isArray(processes) || !Number.isFinite(runtimeCreatedAt)) return null;
+  const descendants = collectWindowsDescendantPids(processes, pid, runtimeCreatedAt);
+  if (descendants === undefined) return null;
+  if (descendants.length === 0) return { targets: [], alreadyDone: true };
+  return { targets: descendants, alreadyDone: false };
+}
+
 /** Probe a runtime; Windows uses descendant-aware check when creation time is supplied. */
 function isRuntimeAlive(pid, createdAt) {
   if (process.platform === 'win32') {

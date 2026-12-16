@@ -58,3 +58,10 @@ export function isWindowsProcessTreeAlive(
   rootPid: number,
   rootCreatedAt: number,
 ): boolean | undefined;
+
+export function planWindowsProcessTreeTermination(
+  pid: number,
+  runtime: { exitCode: number | null; signalCode: string | null } | null | undefined,
+  runtimeCreatedAt: number | undefined,
+  processes: { pid: number; ppid: number; createdAt: number }[] | undefined,
+): { targets: number[]; alreadyDone: boolean } | null;

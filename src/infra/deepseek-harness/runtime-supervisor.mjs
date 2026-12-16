@@ -12,7 +12,7 @@ import { URL } from 'node:url';
 import {
   cleanupDeepSeekRuntimeResources,
   assertDeepSeekRuntimeCreationAllowedLocked,
-  collectWindowsDescendantPids,
+  planWindowsProcessTreeTermination,
   isWindowsProcessTreeAlive,
   listWindowsProcesses,
   markDeepSeekCleanupBarrierLocked,
@@ -185,18 +185,6 @@ function processGroupState(pid) {
   }
 }
 
-/** Probe one process on Windows, where the runtime has no POSIX process group. */
-function processState(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    if (error?.code === 'ESRCH') return false;
-    if (error?.code === 'EPERM') return true;
-    return undefined;
-  }
-}
-
 /** Wait a bounded interval for every tool/runtime process in the group to exit. */
 async function waitForProcessGroupExit(pid, timeoutMs) {
   const deadline = Date.now() + timeoutMs;
@@ -224,20 +212,18 @@ function terminateWindowsProcessTree(pid) {
   const systemRoot = process.env.SystemRoot ?? process.env.windir;
   const taskkill = systemRoot === undefined ? 'taskkill' : join(systemRoot, 'System32', 'taskkill.exe');
   const processes = listWindowsProcesses();
-  if (processes === undefined || !Number.isFinite(runtimeCreatedAt)) return false;
-  const leaderEntry = processes.find((item) => item.pid === pid);
-  const leaderIdentityMatches = leaderEntry !== undefined && leaderEntry.createdAt === runtimeCreatedAt;
-  const leaderAlive = leaderIdentityMatches && processState(pid) === true;
-  const descendants = collectWindowsDescendantPids(processes, pid, runtimeCreatedAt);
-  if (leaderAlive !== true && descendants === undefined) return false;
-  const targets = leaderAlive === true ? [pid] : (descendants ?? []);
-  if (targets.length === 0 && leaderAlive === false) return true;
+  const plan = planWindowsProcessTreeTermination(pid, runtime, runtimeCreatedAt, processes);
+  if (plan === null) return false;
+  if (plan.alreadyDone) return true;
+  const targets = plan.targets;
+  if (targets.length === 0) return true;
   const args = targets.flatMap((targetPid) => ['/PID', String(targetPid), '/T', '/F']);
   const result = spawnSync(taskkill, args.length > 0 ? args : ['/PID', String(pid), '/T', '/F'], {
     stdio: 'ignore',
     windowsHide: true,
     timeout: 10_000,
   });
+  if (!Number.isFinite(runtimeCreatedAt)) return false;
   if (result.error?.code === 'ENOENT') return isWindowsProcessTreeAlive(listWindowsProcesses(), pid, runtimeCreatedAt) === false;
   return isWindowsProcessTreeAlive(listWindowsProcesses(), pid, runtimeCreatedAt) === false;
 }
