@@ -348,6 +348,10 @@ takt list --non-interactive --action delete --status failed pr_failed --yes
 takt list --non-interactive --action delete --status failed pr_failed --format json
 ```
 
+In the Web UI sidebar, open **Workflow** to edit YAML alongside a workflow
+diagram, or open **Settings** to edit project settings and restart the daemon.
+See the [Web UI guide (Japanese)](./web-ui/README.md#workflow-と設定).
+
 Open the legacy Viewer (`/viewer`) from the bottom of the Director sidebar. On
 narrow screens, open the conversation picker (`会話先`). The Viewer defaults to
 Japanese. Use its header to switch between Japanese and English. The browser

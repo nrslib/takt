@@ -288,7 +288,7 @@ steps:
 | `takt add` | 通过 AI 对话完善任务并加入队列，也可从 GitHub Issue 创建 |
 | `takt run` | 执行所有待处理任务 |
 | `takt watch` | 监视任务队列并自动执行待处理任务 |
-| `takt ui` | 启动实验性 Web UI，在 `http://127.0.0.1:20525` 打开与 Director 的会话 |
+| `takt ui` | 启动 Web UI，在 `http://127.0.0.1:20525` 打开与 Director 的会话 |
 | `takt manager` | 启动目标对话 TUI，与 AI 讨论、加入队列并执行任务。参阅[目标管理（英文）](./goal-management.md) |
 | `takt director` | 打开统览所有 manager 的对话 TUI；参阅 [director](#director) |
 | `takt list` | 管理任务分支：合并、重试、重新排队、请求停止、强制失败、指导或删除 |
@@ -345,6 +345,8 @@ takt list --non-interactive --action delete --status failed pr_failed --yes
 # 以 JSON 查看预览列表
 takt list --non-interactive --action delete --status failed pr_failed --format json
 ```
+
+在 Web UI 侧栏打开 **Workflow**，即可参照流程图编辑 YAML。打开「設定」可修改项目配置并重启 daemon。详见 [Web UI 指南（日文）](../web-ui/README.md#workflow-と設定)。
 
 可以通过 Web UI 的侧栏或在启动地址后追加 `/viewer` 打开原有 Viewer。Director 仪表板的用法详见 [Web UI 指南（日文）](../web-ui/README.md#director)。
 

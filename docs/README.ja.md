@@ -352,6 +352,8 @@ takt list --non-interactive --action delete --status failed pr_failed --yes
 takt list --non-interactive --action delete --status failed pr_failed --format json
 ```
 
+Web UI の「Workflow」では図でステップのつながりを確認しながらワークフローを編集できます。「設定」からはプロジェクトの設定を編集し、daemon を再起動できます。詳しくは [Web UI のガイド](../web-ui/README.md#workflow-と設定)を参照してください。
+
 Web UI のサイドバーから従来の Viewer を開けます。起動時の URL に `/viewer` を付けても開けます。Director ダッシュボードの使い方は [Web UI のガイド](../web-ui/README.md#director)を参照してください。
 
 クライアント連携用のコマンドも 2 つ同梱しています。`takt-acp` は TAKT を stdio JSON-RPC の [Agent Client Protocol](./cli-reference.ja.md#acp-agent) エージェントとして起動します。`takt-mcp` は stdio の [MCP サーバー](./cli-reference.ja.md#mcp-server)として起動し、MCP クライアント（Codex、Claude Code など）からタスクの追加、タスクや実行の状態確認、実行中の worktree clone への追加指示ができます。pending タスクの実行には `takt run` または `takt watch` を使用します。

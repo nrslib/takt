@@ -26,6 +26,12 @@ Director は同じ `TAKT_CONFIG_DIR` で稼働中の daemon に接続します�
 
 会話と問い合わせは daemon を経由して `takt director` や `takt manager` と共有します。「Board」のゴールを選ぶと担当 Manager との会話が開き、ゴールを参照したまま Director に切り替えられます。「Agents」では Director と Manager の活動履歴に加え、Worker の現在の割り当てと実行ログを確認できます。「Inbox」では問い合わせと操作依頼を開いて回答できます。
 
+## Workflow と設定
+
+サイドバーの「Workflow」からワークフローを開けます。ステップのつながりを図で確認しながら YAML を編集できます。チャットから編集案を作った場合は、差分を確認してから保存します。
+
+「設定」ではプロジェクトを選び、YAML を見ながら項目を編集できます。起動時に読み込む設定を変えた場合は、この画面から daemon を再起動できます。
+
 ## 保存先と実行上の制約
 
 Viewer から開始するタスクの実行記録は `TAKT_CONFIG_DIR/state/projects/<stateId>/` 以下に保存されます。Viewer と CLI のタスクを並行して実行する場合は、別々のプロジェクトを使います。異なる `TAKT_CONFIG_DIR` は別の管理領域です。
