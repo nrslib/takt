@@ -6,15 +6,22 @@ import { hasAssignedGithubAccount } from '../../shared/utils/execution-env.js';
 export const FILTER_CONFIG_ARGS = ['config', '--name-only', '--get-regexp', '^filter\\..*\\.(clean|smudge|process|required)$'];
 const assignedGithubAccountEnvironments = new WeakSet<NodeJS.ProcessEnv>();
 
-export function createGitEnvironment(preserveIndex: boolean): NodeJS.ProcessEnv {
+const VCS_TOKEN_KEYS = new Set([
+  'GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN', 'TAKT_REMOTE_GIT_TOKEN',
+]);
+
+export function createGitEnvironment(preserveIndex: boolean, useRepositoryCredentials = false): NodeJS.ProcessEnv {
   const environment: NodeJS.ProcessEnv = {
-    ...buildChildProcessEnv(),
+    ...(useRepositoryCredentials
+      ? buildChildProcessEnv(process.env, { executionEnvironmentSnapshot: {} })
+      : buildChildProcessEnv()),
     GIT_LITERAL_PATHSPECS: '1',
   };
-  if (hasAssignedGithubAccount()) assignedGithubAccountEnvironments.add(environment);
+  if (!useRepositoryCredentials && hasAssignedGithubAccount()) assignedGithubAccountEnvironments.add(environment);
   for (const key of Object.keys(environment)) {
     const normalizedKey = key.toUpperCase();
-    if (normalizedKey === 'GIT_CONFIG'
+    if ((useRepositoryCredentials && VCS_TOKEN_KEYS.has(normalizedKey))
+      || normalizedKey === 'GIT_CONFIG'
       || normalizedKey === 'GIT_CONFIG_COUNT'
       || normalizedKey === 'GIT_CONFIG_PARAMETERS'
       || normalizedKey.startsWith('GIT_CONFIG_KEY_')

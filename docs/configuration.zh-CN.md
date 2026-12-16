@@ -585,6 +585,23 @@ provider 优先使用 `vcs_provider`（项目覆盖全局），否则根据 `ori
 
 除了配置 key 覆盖外，`TAKT_NOTIFY_WEBHOOK` 设置 Slack Incoming Webhook URL。设置后，TAKT 会在 pipeline 完成和 `takt run` 任务批次结束时发送 Slack 通知。
 
+## Goal PR 推送认证
+
+在项目的 `.takt/config.yaml` 中设置 `manager.goal_pr_push_auth`。默认值 `manager` 使用已分配的 Manager 账号对应的 `gh` 凭据。未分配账号时，Git 使用原有的认证方式。
+
+使用以下设置即可通过仓库现有的 SSH 密钥推送包含 GitHub Actions 工作流等改动的分支。
+
+```yaml
+manager:
+  goal_pr_push_auth: repository
+```
+
+`repository` 仅用于提交 Goal 完成申请时将 Goal 分支推送到 `origin`。创建、查询和更新 PR 仍通过 `gh` 使用分配给 Manager 的账号。
+
+已分配 Manager 账号时，`origin` 的有效推送地址必须是与获取地址指向同一仓库的单个 GitHub.com SSH URL。TAKT 使用类 Unix 系统上的 OpenSSH 连接 `github.com:22` 或 `ssh.github.com:443`，确认 GitHub 登录名与 Manager 账号一致后通过同一连接推送。可以在 `~/.ssh/config` 中配置 SSH 主机别名，并通过 `IdentityFile` 或 `ssh-agent` 选择密钥。在此模式下，自定义 Git SSH 命令、远程助手和 HTTPS 推送地址无法用于已分配 Manager 账号的情况。如果无法验证 SSH 连接或登录名，TAKT 会停止推送。
+
+使用 SSH 主机别名时，可以保留 `https://github.com/OWNER/REPO.git` 作为获取地址，在推送地址中使用别名。如果获取地址也使用同一个别名，请设置 `vcs_provider: github`。TAKT 会向 `gh` 明确指定经过验证的仓库。如果 `GH_REPO` 指向另一个仓库，TAKT 会在推送前停止。
+
 ## Goal 任务 worktree 保留
 
 在项目 `.takt/config.yaml` 或全局 `~/.takt/config.yaml` 中设置 `manager.preserve_goal_worktree: true`，即可在 manager 通过 `takt_merge_goal_task` 成功取入 goal 任务成果后保留 worktree。项目值优先于全局值。无论审查过的成果此前已经取入，还是本次操作执行新的 merge，都适用此设置。
