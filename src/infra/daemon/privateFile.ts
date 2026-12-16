@@ -1,7 +1,8 @@
 import { constants, type BigIntStats } from 'node:fs';
-import { chmod, link, mkdir, open, rename, unlink, type FileHandle } from 'node:fs/promises';
+import { chmod, link, mkdir, open, unlink, type FileHandle } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { dirname, join, relative, sep } from 'node:path';
+import { renameWithRetry } from '../../shared/utils/rename-with-retry.js';
 
 export function hasCode(error: unknown, code: string): boolean {
   return error instanceof Error && 'code' in error && error.code === code;
@@ -143,10 +144,13 @@ export async function writePrivateFile(path: string, content: string | Uint8Arra
     } finally {
       await file.close();
     }
-    await options?.beforePublish?.();
-    signal?.throwIfAborted();
-    if (options?.overwrite === false) await link(temporary, path);
-    else await rename(temporary, path);
+    if (options?.overwrite === false) {
+      await options?.beforePublish?.();
+      signal?.throwIfAborted();
+      await link(temporary, path);
+    } else {
+      await renameWithRetry(temporary, path, signal, options?.beforePublish);
+    }
     published = true;
     await syncPrivateDirectory(directory);
   } catch (error) {
