@@ -7,7 +7,7 @@ vi.mock('node:child_process', async (original) => ({ ...await original<typeof im
 vi.mock('../shared/utils/spawn.js', () => ({ spawnManagedProcess: doubles.spawn }));
 vi.mock('../infra/task/git-environment.js', () => ({ buildSafeGitEnvironment: doubles.environment }));
 vi.mock('../infra/goals/store.js', () => ({ GoalStore: class { get = doubles.get; getSync() { return structuredClone(goal); } update = doubles.update; } }));
-import { fetchGoalIntegrationBranchSha, goalGitText, hasUnpublishedPrWork, isGoalCommitIncluded, isGoalContentIncluded, isGoalContentIncludedSync, resolveGoalBranchSha, runGoalGit } from '../infra/goals/git-command.js';
+import { fetchGoalIntegrationBranchSha, goalGitText, hasGoalRemoteBranch, hasUnpublishedPrWork, isGoalCommitIncluded, isGoalContentIncluded, isGoalContentIncludedSync, resolveGoalBranchSha, runGoalGit } from '../infra/goals/git-command.js';
 import { checkGoalCompletion } from '../infra/goals/integration.js';
 const sourceSha = 'a'.repeat(40);
 const targetSha = 'b'.repeat(40);
@@ -62,6 +62,19 @@ it.each(['fetch', 'resolve'] as const)('propagates a remote target %s failure wi
   expect(doubles.spawn).toHaveBeenCalledTimes(stage === 'fetch' ? 1 : 2);
   expect(doubles.spawn.mock.calls.every(([, args]) => !args.includes('refs/heads/main^{commit}'))).toBe(true);
 });
+it.each([0, 2])('propagates cancellation when remote branch inspection finishes with exit code %s', async (code) => {
+  const controller = new AbortController();
+  const error = new Error('inspection cancelled');
+  const process = managedOutput(code === 0 ? [Buffer.from(`${targetSha}\trefs/heads/main\n`)] : [], code, '');
+  doubles.spawn.mockReturnValueOnce({ ...process, wait: async () => {
+    const result = await process.wait();
+    controller.abort(error);
+    return result;
+  } });
+
+  await expect(hasGoalRemoteBranch('/project', 'main', controller.signal)).rejects.toBe(error);
+});
+
 it('retains only bounded bytes while draining arbitrary stdout chunks', async () => {
   processOutput([Buffer.from('abc'), Buffer.alloc(100000, 'd'), Buffer.alloc(100000, 'e')]);
   expect(await runGoalGit('/project', ['diff'], 5, undefined)).toEqual({ output: Buffer.from('abcdd'), truncated: true, code: 0 });
@@ -170,18 +183,23 @@ it('forwards a supplied environment through branch resolution', async () => {
   expect(doubles.spawn.mock.calls[0]![2]).toMatchObject({ env: environment });
 });
 
+function ancestryInspection(code: number) {
+  doubles.spawn.mockImplementation((_command: string, args: string[]) => {
+    if (args.includes('remote')) return managedOutput([], 0, '');
+    if (args.includes('rev-parse')) return managedOutput([Buffer.from(`${targetSha}\n`)], 0, '');
+    if (args.includes('--is-ancestor')) return managedOutput([], code, code === 0 ? '' : 'missing object');
+    throw new Error(`Unexpected Git command: ${args.join(' ')}`);
+  });
+}
+
 it('completes an ancestor without requesting content comparison', async () => {
-  processOutput([]);
-  processOutput([Buffer.from(`${targetSha}\n`)]);
-  processOutput([], 0);
+  ancestryInspection(0);
 
   expect(await checkGoalCompletion('/project', goal.id, undefined, policy)).toMatchObject({ included: true, targetSha });
 });
 
 it('does not save completion after an ancestry check fails', async () => {
-  processOutput([]);
-  processOutput([Buffer.from(`${targetSha}\n`)]);
-  processOutput([], 128, 'missing object');
+  ancestryInspection(128);
   const before = structuredClone(goal);
 
   await expect(checkGoalCompletion('/project', goal.id, undefined, policy)).rejects.toThrow();

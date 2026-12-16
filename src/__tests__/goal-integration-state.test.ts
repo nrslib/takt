@@ -8,12 +8,14 @@ import { synchronizeGoalBranch } from '../infra/goals/branch-sync.js';
 import { projectManagerDisplayEvents } from '../features/manager/savedEvents.js';
 import { GoalPullRequestUnavailableError, prepareGoalPullRequest } from '../infra/goals/pull-request.js';
 import { afterEach,beforeEach,describe,expect,it,vi } from 'vitest';
+import { PassThrough } from 'node:stream';
 import { checkGoalCompletion,completeGoal,integrateGoalTask,reopenGoal,updateGoalBranches } from '../infra/goals/integration.js';
 import type { Goal,GoalQuestion } from '../infra/goals/schema.js';
 import { goalRecord } from './helpers/goal-fixtures.js';
 import { goalAgreement, reviseGoalDefinition } from '../infra/goals/revision.js';
 import { conversationId } from '../infra/conversations/identity.js';
-const doubles = vi.hoisted(() => ({ get: vi.fn(), getSync: vi.fn(), list: vi.fn(), update: vi.fn(), tasks: vi.fn(), merge: vi.fn(), sha: vi.fn(), remoteSha: vi.fn(), gitText: vi.fn(), included: vi.fn(), contentIncluded: vi.fn(), worktrees: vi.fn(), diff: vi.fn(), environment: vi.fn(), gitSync: vi.fn() }));
+const doubles = vi.hoisted(() => ({ get: vi.fn(), getSync: vi.fn(), list: vi.fn(), update: vi.fn(), tasks: vi.fn(), merge: vi.fn(), sha: vi.fn(), remoteSha: vi.fn(), gitText: vi.fn(), included: vi.fn(), contentIncluded: vi.fn(), worktrees: vi.fn(), diff: vi.fn(), environment: vi.fn(), gitSync: vi.fn(), gitProcess: vi.fn() }));
+vi.mock('../shared/utils/spawn.js', () => ({ spawnManagedProcess: doubles.gitProcess }));
 const standalone = vi.hoisted(() => ({ construct: vi.fn(), create: vi.fn(), answer: vi.fn(), withdraw: vi.fn() }));
 const clones = vi.hoisted(() => ({ cleanup: vi.fn(), load: vi.fn() }));
 vi.mock('../infra/task/clone.js', () => ({ cleanupOrphanedClone: clones.cleanup }));
@@ -335,22 +337,37 @@ describe('completion from the saved merged PR', () => {
 });
 
 describe('completion target before PR publication', () => {
+  const localSha = 'c'.repeat(40);
+  function remoteBranchOutput(code: number, overflow = false) {
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    return { child: { stdout, stderr }, terminate: vi.fn(), wait: async () => {
+      const output = code === 0 ? `${targetSha}\trefs/heads/${goal.integrationBranch}\n` : '';
+      stdout.emit('data', overflow ? Buffer.alloc(8 * 1024 * 1024 + 1) : Buffer.from(output));
+      return { code, signal: null };
+    } };
+  }
   beforeEach(() => {
     doubles.gitText.mockResolvedValue('backup\norigin');
-    doubles.sha.mockImplementation(async (_cwd: string, branch: string) => branch === goal.branch ? sourceSha : 'c'.repeat(40));
+    doubles.sha.mockImplementation(async (_cwd: string, branch: string) => branch === goal.branch ? sourceSha : localSha);
     doubles.remoteSha.mockResolvedValue(targetSha);
+    doubles.gitProcess.mockImplementation((_command: string, args: string[]) => {
+      expect(args.slice(4)).toEqual(['ls-remote', '--exit-code', '--heads', 'origin', `refs/heads/${goal.integrationBranch}`]);
+      return remoteBranchOutput(0);
+    });
   });
 
-  it.each([false, true])('uses the fetched target for both inclusion and change summary (included: %s)', async (included) => {
-    doubles.contentIncluded.mockImplementation(async (_cwd, _source, target) => included && target === targetSha);
+  it.each([false, true])('uses local inclusion and the fetched change summary baseline (included: %s)', async (included) => {
+    doubles.contentIncluded.mockImplementation(async (_cwd, _source, target) => included && target === localSha);
 
     const result = await completeGoal('/project', goal.id, sourceSha, 'evidence', 'approve', undefined, policy, 'Check', 'ja');
 
-    expect(doubles.contentIncluded).toHaveBeenCalledExactlyOnceWith('/project', sourceSha, targetSha, undefined);
+    expect(doubles.contentIncluded).toHaveBeenCalledExactlyOnceWith('/project', sourceSha, localSha, undefined);
     expect(doubles.diff).toHaveBeenCalledExactlyOnceWith('/project', targetSha, sourceSha, 50, undefined);
     expect(result).toMatchObject({ goal: { status: included ? 'completed' : 'awaiting_merge' } });
     if (included) {
-      expect(goal.completion?.targetSha).toBe(targetSha);
+      expect(goal.completion?.targetSha).toBe(localSha);
+      expect(result).toMatchObject({ status: 'merged', sha: localSha });
       expect(prepareGoalPullRequest).not.toHaveBeenCalled();
     } else {
       expect(prepareGoalPullRequest).toHaveBeenCalledOnce();
@@ -360,6 +377,7 @@ describe('completion target before PR publication', () => {
   it.each(['failure', 'cancellation'] as const)('does not save or publish when target fetch ends in %s', async (failure) => {
     const controller = new AbortController();
     const error = new Error(failure);
+    doubles.contentIncluded.mockResolvedValue(true);
     doubles.remoteSha.mockImplementation(async () => {
       if (failure === 'cancellation') controller.abort(error);
       throw error;
@@ -377,7 +395,6 @@ describe('completion target before PR publication', () => {
 
   it('keeps local completion available when origin is absent and no PR is saved', async () => {
     doubles.gitText.mockResolvedValue('backup');
-    const localSha = 'c'.repeat(40);
 
     await completeGoal('/project', goal.id, sourceSha, 'evidence', 'approve', undefined, policy, 'Check', 'ja');
 
@@ -387,31 +404,88 @@ describe('completion target before PR publication', () => {
     expect(goal.status).toBe('awaiting_merge');
   });
 
-  it('checks remote inclusion without a saved PR before completing a waiting goal', async () => {
+  it('uses the local summary baseline when the origin target is absent', async () => {
+    doubles.gitProcess.mockImplementation(() => remoteBranchOutput(2));
+    doubles.contentIncluded.mockResolvedValue(true);
+
+    await completeGoal('/project', goal.id, sourceSha, 'evidence', 'approve', undefined, policy, 'Check', 'ja');
+
+    expect(doubles.remoteSha).not.toHaveBeenCalled();
+    expect(doubles.diff).toHaveBeenCalledExactlyOnceWith('/project', localSha, sourceSha, 50, undefined);
+    expect(goal).toMatchObject({ status: 'completed', completion: { targetSha: localSha } });
+  });
+
+  it.each(['failure', 'overflow', 'cancellation'] as const)('preserves the goal when origin target inspection ends in %s', async (failure) => {
+    const before = structuredClone(goal);
+    const controller = new AbortController();
+    doubles.contentIncluded.mockResolvedValue(true);
+    doubles.gitProcess.mockImplementation(() => {
+      if (failure === 'cancellation') {
+        controller.abort();
+        throw controller.signal.reason;
+      }
+      return remoteBranchOutput(failure === 'failure' ? 128 : 0, failure === 'overflow');
+    });
+
+    await expect(completeGoal('/project', goal.id, sourceSha, 'evidence', 'approve', controller.signal, policy, 'Check', 'ja'))
+      .rejects.toThrow();
+
+    expect(goal).toEqual(before);
+    expect(doubles.remoteSha).not.toHaveBeenCalled();
+    expect(doubles.diff).not.toHaveBeenCalled();
+    expect(doubles.update).not.toHaveBeenCalled();
+    expect(prepareGoalPullRequest).not.toHaveBeenCalled();
+  });
+
+  it('checks local inclusion without a saved PR before completing a waiting goal', async () => {
     await completeGoal('/project', goal.id, sourceSha, 'evidence', 'approve', undefined, policy, 'Check', 'ja');
     goal = { ...goal, pullRequest: undefined };
-    doubles.contentIncluded.mockImplementation(async (_cwd, _source, target) => target === targetSha);
+    doubles.remoteSha.mockClear();
+    doubles.gitProcess.mockClear();
+    doubles.contentIncluded.mockClear().mockImplementation(async (_cwd, _source, target) => target === localSha);
 
     const result = await checkGoalCompletion('/project', goal.id, undefined, policy);
 
-    expect(result).toMatchObject({ included: true, goal: { status: 'completed', completion: { targetSha } } });
+    expect(result).toMatchObject({ included: true, goal: { status: 'completed', completion: { targetSha: localSha } } });
+    expect(doubles.contentIncluded).toHaveBeenCalledExactlyOnceWith('/project', sourceSha, localSha, undefined);
+    expect(doubles.remoteSha).not.toHaveBeenCalled();
+    expect(doubles.gitProcess).not.toHaveBeenCalled();
   });
 
-  it('rechecks the selected remote target before reopening a goal without a saved PR', async () => {
+  it.each([false, true])('rechecks the local target advanced during save before reopening without a PR (included: %s)', async (included) => {
     await completeGoal('/project', goal.id, sourceSha, 'evidence', 'approve', undefined, policy, 'Check', 'ja');
     goal = { ...goal, pullRequest: undefined };
     const before = structuredClone(goal);
     const finalTarget = 'd'.repeat(40);
+    let currentTarget = localSha;
+    const update = doubles.update.getMockImplementation()!;
+    doubles.update.mockImplementationOnce(async (id: string, transform: (current: Goal) => Goal) => {
+      currentTarget = finalTarget;
+      return update(id, transform);
+    });
     doubles.contentIncluded.mockResolvedValue(false);
+    doubles.remoteSha.mockClear();
+    doubles.gitProcess.mockClear();
     doubles.gitSync.mockImplementation((_command: string, args: string[]) => {
       const remoteTarget = args.some((arg) => arg.includes('refs/remotes/origin/'));
-      return syncGitResult(args, remoteTarget ? finalTarget : 'c'.repeat(40), args.includes(finalTarget));
+      return syncGitResult(args, remoteTarget ? targetSha : currentTarget, included && args.includes(finalTarget));
     });
 
-    await expect(reopenGoal('/project', goal.id, 'more work', undefined)).rejects.toThrow();
-
-    expect(goal).toEqual(before);
-    expect(doubles.contentIncluded).toHaveBeenLastCalledWith('/project', sourceSha, targetSha, undefined);
+    if (included) {
+      await expect(reopenGoal('/project', goal.id, 'more work', undefined)).rejects.toThrow();
+      expect(goal).toEqual(before);
+    } else {
+      await reopenGoal('/project', goal.id, 'more work', undefined);
+      expect(goal).toEqual({ ...before, status: 'created', workLog: [
+        ...before.workLog, expect.objectContaining({ summary: 'more work' }),
+      ] });
+    }
+    expect(doubles.contentIncluded).toHaveBeenLastCalledWith('/project', sourceSha, localSha, undefined);
+    expect(doubles.remoteSha).not.toHaveBeenCalled();
+    expect(doubles.gitProcess).not.toHaveBeenCalled();
+    expect(doubles.gitSync).toHaveBeenCalledWith('git', expect.arrayContaining([
+      'rev-parse', '--verify', `refs/heads/${goal.integrationBranch}^{commit}`,
+    ]), expect.objectContaining({ cwd: '/project' }));
   });
 });
 

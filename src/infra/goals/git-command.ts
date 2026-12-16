@@ -82,6 +82,16 @@ export async function resolveGoalBranchSha(
   return goalGitText(cwd, ['rev-parse', '--verify', `${toLocalBranchRef(branch)}^{commit}`], signal, env);
 }
 
+export async function hasGoalRemoteBranch(cwd: string, branch: string, signal: AbortSignal | undefined): Promise<boolean> {
+  const ref = toLocalBranchRef(branch);
+  const timeout = AbortSignal.timeout(30_000);
+  const checkSignal = signal === undefined ? timeout : AbortSignal.any([signal, timeout]);
+  const result = await runGoalGit(cwd, ['ls-remote', '--exit-code', '--heads', 'origin', ref], 4096, checkSignal, [0, 2]);
+  checkSignal.throwIfAborted();
+  if (result.truncated) throw new Error('Goal remote ref output exceeds the limit');
+  return result.code === 0;
+}
+
 export async function fetchGoalIntegrationBranchSha(cwd: string, branch: string, signal: AbortSignal | undefined): Promise<string> {
   const localRef = toLocalBranchRef(branch);
   const remoteRef = toRemoteTrackingBranchRef(branch);
