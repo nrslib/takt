@@ -29,6 +29,7 @@ import { makeProvider } from './test-helpers.js';
 import * as ui from '../shared/ui/index.js';
 import * as workflowLoader from '../infra/config/loaders/workflowLoader.js';
 import * as configTrace from '../infra/config/traced/tracedConfigLoader.js';
+import { loadTemplate } from '../shared/prompts/index.js';
 
 const codex = vi.hoisted(() => ({ constructor: vi.fn(), startThread: vi.fn() }));
 vi.mock('@openai/codex-sdk', () => ({ Codex: class {
@@ -376,6 +377,7 @@ describe('manager conversation configuration and provider boundary', () => {
       }
       expect(setup.mock.calls[0]?.[0].systemPrompt).not.toContain('{{include:');
       const prompt = setup.mock.calls[0]![0].systemPrompt!;
+      expect(prompt).toContain(loadTemplate('parts/noninteractive_child_cli', language).trim());
       const settings = prompt.split('\n').filter((line) => line.startsWith('Repository manager.main_merge: '));
       expect(settings).toEqual([`Repository manager.main_merge: ${JSON.stringify(mainMerge)}`]);
       expect(prompt?.split('\n').filter((line) => line.startsWith('Concurrency limit: '))).toEqual(['Concurrency limit: 3']);

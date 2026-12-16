@@ -20,6 +20,7 @@ export function buildManagerSystemPrompt(input: ManagerSystemPromptInput): strin
   const { lang, facets } = input;
   return [
     loadTemplate('manager_system_context', lang).trim(),
+    loadTemplate('parts/noninteractive_child_cli', lang).trim(),
     facets.persona.trim(), facets.policy.trim(), facets.knowledge.trim(),
     renderTemplate(facets.instruction.trim(), {}),
     loadTemplate('manager_runtime_settings', lang, {

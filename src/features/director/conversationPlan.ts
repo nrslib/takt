@@ -4,6 +4,7 @@ import { resolveAssistantProviderModel } from '../interactive/assistantConfig.js
 import { resolveFacetByName, resolveFacetByNameWithSource, resolveRefToContent } from '../../infra/config/loaders/resource-resolver.js';
 import type { AssistantCliOverrides } from '../../core/config/provider-resolution.js';
 import type { ManagerConversationContext } from '../manager/conversationPlan.js';
+import { loadTemplate } from '../../shared/prompts/index.js';
 
 export interface DirectorConversationPlan {
   cwd: string;
@@ -27,7 +28,7 @@ export function createDirectorConversationPlan(configDirectory: string, override
   const source = resolveFacetByNameWithSource('director', 'instructions', context);
   const instruction = source === undefined ? undefined
     : resolveRefToContent('director', { director: source }, cwd, 'instructions', context);
-  const systemPrompt = [...facets, instruction].map((facet) => {
+  const systemPrompt = [...facets, instruction, loadTemplate('parts/noninteractive_child_cli', lang)].map((facet) => {
     if (facet === undefined) throw new Error('Director facets are missing');
     return facet.trim();
   }).join('\n\n');

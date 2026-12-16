@@ -39,6 +39,7 @@ import { createTuiConversationPort } from '../features/manager/tuiConversationPo
 import { createConversationIpcServer } from '../features/daemon/conversationIpcServer.js';
 import { createDaemonConversationRuntime } from '../features/director/conversationRuntime.js';
 import { createDirectorConversationPlan } from '../features/director/conversationPlan.js';
+import { createDirectorTurnExecutor } from '../features/director/turnExecutor.js';
 import { resolveFacetByName, resolveFacetByNameWithSource, resolveRefToContent } from '../infra/config/loaders/resource-resolver.js';
 import { resolveAssistantProviderModel } from '../features/interactive/assistantConfig.js';
 import { resolveNonWorkflowProviderOptions } from '../infra/config/index.js';
@@ -91,6 +92,7 @@ import * as githubCommands from '../infra/github/pr-command.js';
 import * as childProcess from 'node:child_process';
 import { saveManagerGithubAccount } from '../infra/config/global/managerGithubAccounts.js';
 import { buildChildProcessEnv } from '../shared/utils/child-process-env.js';
+import { loadTemplate } from '../shared/prompts/index.js';
 
 vi.mock('../infra/task/repositoryDirectory.js', async (original) => ({
   ...await original<typeof import('../infra/task/repositoryDirectory.js')>(), resolveGitRepositoryDirectory: async (value: string) => value,
@@ -971,6 +973,9 @@ it.each(['ja', 'en'] as const)('assembles the current %s director instructions a
   expect(plan.systemPrompt).toContain(instructions!.trim());
   expect(plan.systemPrompt).toContain(policy!.trim());
   expect(plan.ctx.lang).toBe(language);
+  const setup = vi.spyOn(plan.ctx.provider, 'setup');
+  createDirectorTurnExecutor(plan, { type: 'http', url: 'http://127.0.0.1:12345/' });
+  expect(setup.mock.calls[0]?.[0].systemPrompt).toContain(loadTemplate('parts/noninteractive_child_cli', language).trim());
 });
 
 it('uses global assistant settings and runtime profiles and rejects providers without strict tool support', () => {
