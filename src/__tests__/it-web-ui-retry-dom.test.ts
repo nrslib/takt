@@ -4232,8 +4232,11 @@ steps:
       page.setDefaultTimeout(10_000);
       const manager = { id: `manager-${'a'.repeat(64)}`, name: 'Project', repositories: [{ id: 'project', name: 'project' }] };
       const title = 'Saved agreement';
+      const issueUrl = 'https://example.test/issues/42?tab=details#issue';
+      const referenceUrl = 'https://example.test/wiki/Record_(example)';
       const goal: Goal = { id: '2'.repeat(64), goalId: randomUUID(), managerId: manager.id, repository: 'project',
-        repositoryId: 'project', title, objective: 'Deliver the record', lane: 'work', executionStatus: 'active' };
+        repositoryId: 'project', title, objective: `Issue #42 (${issueUrl}) を直す。\nSee ${referenceUrl}.\n\`https://example.test/literal\``,
+        lane: 'work', executionStatus: 'active' };
       const alternateTitle = 'Another agreement';
       const alternate = { ...goal, id: '3'.repeat(64), goalId: randomUUID(), title: alternateTitle };
       const gherkin = 'Feature: Stored agreement\n  Scenario: Retrieve the record';
@@ -4265,6 +4268,7 @@ steps:
         return route.fulfill({ json: { specifications: { gherkin } } });
       });
 
+      await page.context().route('https://example.test/**', (route) => route.fulfill({ body: 'Issue details' }));
       await page.goto(origin);
       await page.getByRole('button', { name: 'Goals', exact: true }).click();
       const drawer = page.getByRole('region', { name: 'Goals', exact: true });
@@ -4272,6 +4276,15 @@ steps:
       await goalButton.waitFor();
       expect(requests).toHaveLength(0);
       await goalButton.click();
+      const issueLink = drawer.getByRole('link', { name: issueUrl, exact: true });
+      expect(await issueLink.getAttribute('href')).toBe(issueUrl);
+      expect(await issueLink.getAttribute('rel')).toBe('noopener noreferrer');
+      expect(await drawer.getByRole('link', { name: referenceUrl, exact: true }).getAttribute('href')).toBe(referenceUrl);
+      expect(await drawer.getByRole('link', { name: 'https://example.test/literal', exact: true }).count()).toBe(0);
+      const [issueTab] = await Promise.all([page.waitForEvent('popup'), issueLink.click()]);
+      await issueTab.waitForURL(issueUrl);
+      await issueTab.close();
+      expect(page.url()).toBe(`${origin}/`);
       await drawer.getByText('ゴールの仕様を読み込めませんでした。', { exact: true }).waitFor();
       expect(await drawer.getByRole('button', { name: 'ゴール情報を再取得', exact: true }).count()).toBe(0);
       await drawer.getByRole('button', { name: '仕様を再取得', exact: true }).press('Enter');
@@ -4306,6 +4319,7 @@ steps:
       const details = page.locator('#goal-details');
       const summary = details.locator('summary');
       await summary.click();
+      expect(await details.getByRole('link', { name: issueUrl, exact: true }).getAttribute('target')).toBe('_blank');
       await details.getByRole('button', { name: '仕様を再取得', exact: true }).press('Enter');
       await summary.and(page.locator(':focus')).waitFor();
       await details.getByRole('button', { name: 'Gherkinを表示', exact: true }).click();

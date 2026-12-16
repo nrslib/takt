@@ -5,30 +5,62 @@ function element(tag, className, text) {
   return node;
 }
 
+function externalLink(label, href) {
+  const link = element('a', '', label);
+  if (/^https?:\/\//iu.test(href)) {
+    link.href = href;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+  }
+  return link;
+}
+
+function bareUrl(candidate) {
+  let parentheses = 0;
+  let brackets = 0;
+  let end = 0;
+  for (; end < candidate.length; end += 1) {
+    const character = candidate[end];
+    if (character === '(') parentheses += 1;
+    if (character === '[') brackets += 1;
+    if (character === ')') parentheses -= 1;
+    if (character === ']') brackets -= 1;
+    if (parentheses < 0 || brackets < 0) break;
+  }
+  return candidate.slice(0, end).replace(/[.,!?;:]+$/u, '');
+}
+
+function appendTextWithLinks(parent, text) {
+  const pattern = /(?<![\w:/])https?:\/\/[^\s<>"'`\\*、。！？；：「」『』（）【】]+/giu;
+  let cursor = 0;
+  for (const match of text.matchAll(pattern)) {
+    const href = bareUrl(match[0]);
+    if (!globalThis.URL.canParse(href)) continue;
+    parent.append(document.createTextNode(text.slice(cursor, match.index)), externalLink(href, href));
+    cursor = match.index + href.length;
+  }
+  if (cursor < text.length) parent.append(document.createTextNode(text.slice(cursor)));
+}
+
 function appendInline(parent, source) {
   const pattern = /(`[^`]+`|\*\*[^*]+\*\*|\[[^\]]+\]\([^)]+\))/g;
   let cursor = 0;
   for (const match of source.matchAll(pattern)) {
-    if (match.index > cursor) parent.append(document.createTextNode(source.slice(cursor, match.index)));
+    appendTextWithLinks(parent, source.slice(cursor, match.index));
     const token = match[0];
     if (token.startsWith('`')) {
       parent.append(element('code', '', token.slice(1, -1)));
     } else if (token.startsWith('**')) {
-      parent.append(element('strong', '', token.slice(2, -2)));
+      const strong = element('strong', '');
+      appendTextWithLinks(strong, token.slice(2, -2));
+      parent.append(strong);
     } else {
       const separator = token.lastIndexOf('](');
-      const href = token.slice(separator + 2, -1);
-      const link = element('a', '', token.slice(1, separator));
-      if (/^https?:\/\//u.test(href)) {
-        link.href = href;
-        link.target = '_blank';
-        link.rel = 'noreferrer';
-      }
-      parent.append(link);
+      parent.append(externalLink(token.slice(1, separator), token.slice(separator + 2, -1)));
     }
     cursor = match.index + token.length;
   }
-  if (cursor < source.length) parent.append(document.createTextNode(source.slice(cursor)));
+  appendTextWithLinks(parent, source.slice(cursor));
 }
 
 function appendParagraph(container, lines, preserveLineBreaks) {
