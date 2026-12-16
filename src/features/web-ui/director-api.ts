@@ -2,6 +2,7 @@ import { DIRECTOR_IMAGE_BASE64_LIMIT, DIRECTOR_IMAGE_COUNT_LIMIT, DIRECTOR_TEXT_
 import { z } from 'zod/v4';
 import { preparedNoticeId, type MessageAttachment } from '../../shared/conversations/message-attachment.js';
 import type { InspectedWorker } from '../../core/worker-pool/inspection.js';
+import type { ToolActivityStatus } from '../../shared/tool-activity/types.js';
 
 export const DIRECTOR_ID = 'director';
 
@@ -123,9 +124,17 @@ export type PreparedNotice = {
   pullRequest?: { url: string; number: number };
 };
 export type RunningResponse = { operationId: string; generation: number };
+export type ResponseToolActivity = {
+  id: string;
+  tool: string;
+  operation?: string;
+  status: ToolActivityStatus;
+  durationMs?: number;
+  preview?: string;
+};
 export type ResponseActivity = {
   label?: string;
-  events: readonly { label: string; at: number }[];
+  tools: readonly ResponseToolActivity[];
 };
 export type ConversationPage = {
   preparedNotices?: readonly PreparedNotice[];

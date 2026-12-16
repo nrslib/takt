@@ -3144,62 +3144,55 @@ it('pauses, resumes and pauses an authorized goal using a distinct durable recei
   expect((await store.get(goal.id)).executionStatus).toBe('paused');
 });
 
-it('shows two recent Director actions during the same response, with no raw tool data', async () => {
+it.each(['Director', 'Manager'])('shows recent %s tools during the active response using safe previews', async (role) => {
   const gate = deferred<void>();
   executionGate = gate.promise;
-  const path = 'state?target=director';
+  const id = conversationId(role === 'Director' ? director : manager(repository));
+  const target = role === 'Director' ? 'director' : id;
+  const path = `state?target=${target}` as const;
   try {
-    const accepted = await api('commands', { kind: 'message', target: 'director', text: 'What is happening?' });
+    const accepted = await api('commands', { kind: 'message', target, text: 'What is happening?' });
     expect(accepted.status).toBe(202);
     await fixture.executing(1);
     const turn = await vi.waitFor(async () => {
       const { conversation } = await json(path);
       expect(conversation.runningResponse).toBeDefined();
-      return { conversationId: conversationId(director), ...conversation.runningResponse! };
+      return { conversationId: id, ...conversation.runningResponse! };
     });
     const signal = new AbortController().signal;
     const context = { operationId: turn.operationId, generation: turn.generation, callId: randomUUID() };
-    const tell = 'takt_tell_manager';
-    const start = (id: string, tool: string) => fixture.conversations.progress(turn, { kind: 'tool_event', eventId: `${id}-start`, event: {
-      type: 'tool_use', data: { id, tool, input: { private: 'tool input is private' } }, toolActivity: context,
+    const start = (id: string, tool: string, input: Record<string, unknown>, transcriptSummaryOnly?: true) =>
+      fixture.conversations.progress(turn, { kind: 'tool_event', eventId: `${id}-start`, transcriptSummaryOnly, event: {
+      type: 'tool_use', data: { id, tool, input }, toolActivity: context,
     } }, signal);
-    const finish = (id: string, content: string) => fixture.conversations.progress(turn, { kind: 'tool_event', eventId: `${id}-end`, event: {
-      type: 'tool_result', data: { id, content, isError: false }, toolActivity: context,
+    const finish = (id: string, content: string, isError = false) => fixture.conversations.progress(turn, { kind: 'tool_event', eventId: `${id}-end`, event: {
+      type: 'tool_result', data: { id, content, isError }, toolActivity: context,
     } }, signal);
-    const at = Date.now();
-    const clock = vi.spyOn(Date, 'now').mockReturnValue(at);
-    try {
-      await start('goals', 'mcp__takt_director__takt_list_goals');
-      await start('github', 'takt_get_github_item');
-      await finish('github', '{"kind":"assigned","managerIds":["private-manager"]}');
-    } finally {
-      clock.mockRestore();
-    }
-    await vi.waitFor(async () => expect((await json(path)).conversation.responseActivity?.events).toEqual([
-      { at, label: 'GitHubの状況を確認中' },
-      { at, label: 'GitHubの確認処理が終了' },
-    ]));
-
-    await start('notice', 'takt_notify_human');
-    await finish('notice', '{"saved":false,"message":"tool result is private"}');
-    await start('manager', tell);
-    await fixture.conversations.progress(turn, { kind: 'tool', tool: tell }, signal);
-
-    await vi.waitFor(async () => {
-      const { conversation } = await json(path);
-      expect(conversation.responseActivity).toEqual({ label: '担当Managerに依頼中', events: [
-        { at: expect.any(Number), label: 'お知らせの処理が終了' },
-        { at: expect.any(Number), label: '担当Managerに依頼中' },
-      ] });
+    await fixture.conversations.progress(turn, { kind: 'thinking' }, signal);
+    await vi.waitFor(async () => expect((await json(path)).conversation.responseActivity).toEqual({ label: '内容を検討中', tools: [] }));
+    await start('shell', 'Bash', { command: 'printf ready', api_key: 'fixture-secret-value' });
+    await start('older', 'Glob', { pattern: '*.md' });
+    await finish('older', 'older output');
+    await start('read', 'Read', { file_path: 'draft.md', private: 'fixture private input' });
+    await finish('read', '\nfile is unavailable\n', true);
+    await start('summary', 'Edit', { file_path: 'private-path' }, true);
+    await finish('summary', 'private-summary');
+    await start('response', 'StructuredOutput', { input: 'private-answer' });
+    await fixture.conversations.progress(turn, { kind: 'tool', tool: 'StructuredOutput' }, signal);
+    await finish('response', 'private-answer');
+    const read = { id: expect.stringMatching(/^[a-f0-9]{64}$/u), tool: 'Read', operation: 'draft.md', status: 'failure',
+      durationMs: expect.any(Number), preview: 'file is unavailable' };
+    const summary = { id: expect.stringMatching(/^[a-f0-9]{64}$/u), tool: 'Edit', status: 'success', durationMs: expect.any(Number) };
+    const shell = { id: expect.stringMatching(/^[a-f0-9]{64}$/u), tool: 'Bash', operation: 'printf ready', status: 'running' };
+    const active = await vi.waitFor(async () => {
+      const activity = (await json(path)).conversation.responseActivity;
+      expect(activity).toEqual({ label: '返答を作成中', tools: [shell, read, summary] });
+      return activity!;
     });
-    await finish('manager', '{"kind":"accepted"}');
-    await finish('unknown', 'result arrived without start');
-    await fixture.conversations.progress(turn, { kind: 'responding' }, signal);
+    await finish('shell', JSON.stringify({ stdout: 'ready fixture-secret-value\nprivate-second-line', api_key: 'fixture-secret-value' }));
     await vi.waitFor(async () => expect((await json(path)).conversation.responseActivity).toEqual({
-      label: '返答を作成中', events: [
-        { at: expect.any(Number), label: '担当Managerへの依頼の受付結果が返りました' },
-        { at: expect.any(Number), label: '処理が終了' },
-      ],
+      label: '返答を作成中', tools: [read, summary, { ...shell, id: active.tools[0]!.id, status: 'success',
+        durationMs: expect.any(Number), preview: 'ready [REDACTED]' }],
     }));
     expect((await json(`${path}&beforeSequence=1&beforeRole=user`)).conversation.responseActivity).toBeUndefined();
     gate.resolve();
