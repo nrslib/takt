@@ -12,7 +12,6 @@ import type { AgentLog, AgentLogEvent, BoardRun, Worker, WorkerLastTask, WorkerW
 import { dashboardId } from './director-view-data.js';
 import type { RunLogEvent } from './run-log-cache.js';
 import { readLocalRunLogs, readLocalRunWorkflowDiagram } from './run-store.js';
-import { resolvedWorkflowSteps } from './workflow-draft-step.js';
 import { DaemonRouting } from '../daemon/routing.js';
 import { DirectorManagerStateStore } from '../../infra/director/managerState.js';
 import { currentRepositoryOwners } from './director-repositories.js';
@@ -224,8 +223,9 @@ export async function workerLog(inventory: WorkerPoolInspection, managers: reado
 }
 
 export async function workerWorkflow(inventory: WorkerPoolInspection, managers: readonly ManagerAssignment[],
-  routing: DaemonRouting, complete: boolean, id: string): Promise<WorkerWorkflow | undefined> {
-  const result = await readWorkerRun(inventory, managers, routing, complete, id, readLocalRunWorkflowDiagram);
+  routing: DaemonRouting, complete: boolean, id: string, signal: AbortSignal): Promise<WorkerWorkflow | undefined> {
+  const result = await readWorkerRun(inventory, managers, routing, complete, id,
+    (directory, slug) => readLocalRunWorkflowDiagram(directory, slug, signal), signal);
   if ('status' in result || result.value === undefined) return undefined;
   const { workflow, currentStep } = result.value;
   const index = workflow.steps.findIndex(({ name }) => name === currentStep);
@@ -241,7 +241,7 @@ export async function workerWorkflow(inventory: WorkerPoolInspection, managers: 
   return {
     name: displayText(workflow.name), initialStep,
     currentStep: index < 0 ? undefined : index,
-    steps: resolvedWorkflowSteps(workflow).map((step, stepIndex) => ({
+    steps: workflow.steps.map((step, stepIndex) => ({
       name: stepId(stepIndex), title: displayText(step.name), call: label(step.call), parallel: step.parallel,
       onTimeout: destination(step.onTimeout),
       rules: step.rules?.map(({ condition, next, returned }) => ({
@@ -252,9 +252,10 @@ export async function workerWorkflow(inventory: WorkerPoolInspection, managers: 
 }
 
 async function readWorkerRun<T>(inventory: WorkerPoolInspection, managers: readonly ManagerAssignment[],
-  routing: DaemonRouting, complete: boolean, id: string, read: (directory: string, slug: string) => Promise<T>):
+  routing: DaemonRouting, complete: boolean, id: string, read: (directory: string, slug: string) => Promise<T>, signal?: AbortSignal):
   Promise<{ value: T } | { status: 'unavailable' | 'incomplete' }> {
   const { projects, incomplete } = await observeWorkerProjects(managers, routing, complete);
+  signal?.throwIfAborted();
   const assigned = assignedTasks(inventory, projects);
   const selected = assigned.find(({ task }) => task.id === id);
   if (selected?.task.status === 'incomplete') return { status: 'incomplete' };
@@ -286,12 +287,14 @@ async function readWorkerRun<T>(inventory: WorkerPoolInspection, managers: reado
   try {
     const directory = resolveWatchTaskRunDirectory(project.directory, record);
     const value = await read(directory, record.run_slug);
+    signal?.throwIfAborted();
     const current = readCurrent(await readWatchTasks(project.directory));
     if (current === undefined
       || resolveWatchTaskRunDirectory(project.directory, current) !== directory
       || (await authorizedProjects([project], routing)).length === 0) return { status: 'unavailable' };
     return { value };
   } catch (error) {
+    signal?.throwIfAborted();
     if (hasCode(error, 'ENOENT')) return { status: 'unavailable' };
     log.warn('Cannot read Worker run', { project: project.directory, reason: getErrorMessage(error) });
     return { status: 'incomplete' };

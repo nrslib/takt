@@ -5543,6 +5543,8 @@ steps:
     const executablePath = browserExecutablePath();
     if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-board-runs-'));
+    const pendingDiagram = deferResponse();
+    const diagramStarted = deferResponse();
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
     let browser: Browser | undefined;
     try {
@@ -5569,6 +5571,9 @@ steps:
         ] } };
       const requestedLogs: Array<{ task: string | null; agent: string | null }> = [];
       const requestedDiagrams: Array<string | null> = [];
+      const busyMessage = 'Workflowを読み取り中です。少し待ってからフローを開き直してください。';
+      let localDiagram: 'ready' | 'busy' | 'pending' = 'ready';
+      let cancelledDiagram: Promise<void> | undefined;
       let logAvailable = true;
       await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
         const state: DashboardState = { inventory: { managers: [manager], goals: [goal], inquiries: [], running: false, incomplete: false },
@@ -5589,8 +5594,17 @@ steps:
           events: [{ type: 'output', message: `Log for ${task}` }],
         } });
       });
-      await page.route('**/api/director/worker-workflow?*', (route) => {
-        requestedDiagrams.push(new URL(route.request().url()).searchParams.get('task'));
+      await page.route('**/api/director/worker-workflow?*', async (route) => {
+        const task = new URL(route.request().url()).searchParams.get('task');
+        requestedDiagrams.push(task);
+        if (task === local.id && localDiagram === 'busy') return route.fulfill({ status: 503, json: { error: busyMessage } });
+        if (task === local.id && localDiagram === 'pending') {
+          diagramStarted.release();
+          await pendingDiagram.promise;
+          return route.abort('aborted');
+        }
+        if (task === remote.id) return route.fulfill({ json: { name: 'review', initialStep: 'step:0', currentStep: 0,
+          steps: [{ name: 'step:0', title: 'publish' }] } });
         return route.fulfill({ json: { name: 'merge-prepare', initialStep: 'step:0', currentStep: 1, steps: [
           { name: 'step:0', title: 'sync', rules: [{ condition: 'Synced', next: 'step:1' }] },
           { name: 'step:1', title: 'wait_ci', rules: [{ condition: 'CI passed', next: 'step:2' }] },
@@ -5610,7 +5624,7 @@ steps:
         await agents.getByRole('heading', { name: task.name, exact: true }).waitFor();
         await agents.getByText(`Log for ${task.id}`, { exact: true }).waitFor();
         expect(requestedLogs.at(-1)).toEqual({ task: task.id, agent: null });
-        expect(requestedDiagrams).toEqual(task === local ? [] : [local.id, local.id]);
+        expect(requestedDiagrams).toEqual(task === local ? [] : [local.id, local.id, local.id, local.id]);
         if (task === local) {
           const trigger = agents.getByRole('button', { name: 'merge-prepare のフローを表示' });
           await trigger.click();
@@ -5670,6 +5684,33 @@ steps:
           await dialog.waitFor({ state: 'hidden' });
           await agents.getByRole('heading', { name: 'Local Worker', exact: true }).and(page.locator(':focus')).waitFor();
           logAvailable = true;
+          await trigger.waitFor();
+
+          localDiagram = 'busy';
+          await trigger.click();
+          await dialog.getByText(busyMessage, { exact: true }).waitFor();
+          const close = dialog.getByRole('button', { name: '閉じる', exact: true });
+          await close.click();
+          await trigger.and(page.locator(':focus')).waitFor();
+
+          localDiagram = 'pending';
+          cancelledDiagram = page.waitForEvent('requestfailed', (request) => {
+            const url = new URL(request.url());
+            return url.pathname === '/api/director/worker-workflow' && url.searchParams.get('task') === local.id;
+          }).then(() => undefined);
+          await trigger.click();
+          await diagramStarted.promise;
+          await dialog.getByText('実行時のWorkflowを読み込み中').waitFor();
+          await close.click();
+          await dialog.waitFor({ state: 'hidden' });
+        } else {
+          await agents.getByRole('button', { name: 'merge-prepare のフローを表示' }).click();
+          const dialog = page.getByRole('dialog', { name: 'merge-prepare のフロー' });
+          await dialog.getByText('現在のステップ（フローを開いた時点） publish').waitFor();
+          expect(requestedDiagrams.at(-1)).toBe(remote.id);
+          await cancelledDiagram;
+          await page.keyboard.press('Escape');
+          await dialog.waitFor({ state: 'hidden' });
         }
       }
       remoteAvailable = false;
@@ -5681,6 +5722,7 @@ steps:
       expect(await agents.getByRole('button', { name: '会話を開く', exact: true }).count()).toBe(0);
       expect(requestedLogs).toEqual([]);
     } finally {
+      pendingDiagram.release();
       await closeBrowserFixture(browser, server);
       rmSync(directory, { recursive: true, force: true });
     }

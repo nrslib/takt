@@ -46,6 +46,7 @@ const acceptanceQuery = z.object({ id: z.uuid(), target: destination.optional() 
 const operationQuery = z.object({ target: destination, id: z.uuid(), eventId: z.uuid() });
 const goalSpecificationsQuery = z.object({ goal: opaqueId,
   acceptanceCriteriaVersion: z.string().regex(/^[1-9]\d*$/u).transform(Number).pipe(revision).optional() });
+const MAX_WORKER_WORKFLOW_READS = 2;
 
 export class DirectorDashboardError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
@@ -65,6 +66,7 @@ function managerIdentity(manager: ManagerAssignment) {
 export class DirectorDashboard {
   private readonly conversations: DirectorConversations;
   private readonly boardFiles = new DaemonDisplayFiles();
+  private workerWorkflowReads = 0;
 
   constructor(private readonly configDirectory: string) {
     this.conversations = new DirectorConversations(configDirectory);
@@ -417,15 +419,25 @@ export class DirectorDashboard {
       : workerLog(inspection, inventory.managers, await this.verifyAssignment(director), snapshot.readStatus === 'complete', taskId);
   }
 
-  async workflowForWorkerRun(params: URLSearchParams) {
+  async workflowForWorkerRun(params: URLSearchParams, signal: AbortSignal) {
     const taskId = parse(opaqueId, params.get('task'));
-    const snapshot = await this.conversations.read(director);
-    const inventory = directorInventory(snapshot);
-    const inspection = await this.conversations.workers();
-    const workflow = inspection === undefined ? undefined : await workerWorkflow(inspection, inventory.managers,
-      await this.verifyAssignment(director), snapshot.readStatus === 'complete', taskId);
-    if (workflow === undefined) throw new DirectorDashboardError(404, 'このrunのWorkflow定義を取得できません。');
-    return workflow;
+    signal.throwIfAborted();
+    if (this.workerWorkflowReads >= MAX_WORKER_WORKFLOW_READS) {
+      throw new DirectorDashboardError(503, 'Workflowを読み取り中です。少し待ってからフローを開き直してください。');
+    }
+    this.workerWorkflowReads += 1;
+    try {
+      const snapshot = await this.conversations.read(director);
+      const inventory = directorInventory(snapshot);
+      const inspection = await this.conversations.workers();
+      const workflow = inspection === undefined ? undefined : await workerWorkflow(inspection, inventory.managers,
+        await this.verifyAssignment(director), snapshot.readStatus === 'complete', taskId, signal);
+      signal.throwIfAborted();
+      if (workflow === undefined) throw new DirectorDashboardError(404, 'このrunのWorkflow定義を取得できません。');
+      return workflow;
+    } finally {
+      this.workerWorkflowReads -= 1;
+    }
   }
 
   private async inventoryWithStandalone(snapshot: ConversationClientSnapshot) {

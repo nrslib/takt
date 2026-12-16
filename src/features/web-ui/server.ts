@@ -921,7 +921,18 @@ export async function createWebUiServer(options: {
           } else if (method === 'GET' && url.pathname === '/api/director/log') {
             sendJson(response, 200, await director.log(url.searchParams));
           } else if (method === 'GET' && url.pathname === '/api/director/worker-workflow') {
-            sendJson(response, 200, await director.workflowForWorkerRun(url.searchParams));
+            const controller = new AbortController();
+            const stop = () => controller.abort();
+            response.once('close', stop);
+            try {
+              const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)]);
+              const workflow = await director.workflowForWorkerRun(url.searchParams, signal);
+              if (!response.destroyed) sendJson(response, 200, workflow);
+            } catch (error) {
+              if (!response.destroyed) throw error;
+            } finally {
+              response.removeListener('close', stop);
+            }
           } else if (method === 'GET' && url.pathname === '/api/director/operation') {
             sendJson(response, 200, await director.operation(url.searchParams));
           } else if (method === 'GET' && url.pathname === '/api/director/acceptance') {

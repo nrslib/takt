@@ -9,7 +9,9 @@ import { buildRunPaths, buildRunPathsFromRunsDirectory } from '../core/workflow/
 import { MAX_INLINE_IMAGE_BYTES } from '../shared/types/image-attachments.js';
 import { stripAnsi } from '../shared/utils/text.js';
 import { appendFile, mkdir, readFile, readdir, realpath, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import { once } from 'node:events';
 import type { Server } from 'node:http';
+import type { Worker as ThreadWorker, WorkerOptions } from 'node:worker_threads';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createHash, randomUUID } from 'node:crypto';
@@ -60,7 +62,19 @@ import { goalRecord } from './helpers/goal-fixtures.js';
 const doubles = vi.hoisted(() => ({
   ensure: vi.fn(),
   workflowLockRelease: undefined as { path: string; failures: number } | undefined,
+  pauseWorkflowReader: undefined as ((worker: ThreadWorker) => void) | undefined,
 }));
+vi.mock('node:worker_threads', async (original) => {
+  const threads = await original<typeof import('node:worker_threads')>();
+  const waitingWorker = new URL('data:text/javascript,import { parentPort } from "node:worker_threads"; parentPort.on("message", () => {});');
+  return { ...threads, Worker: class extends threads.Worker {
+    constructor(filename: string | URL, options?: WorkerOptions) {
+      const pause = String(filename).endsWith('/run-workflow-reader-worker.js') ? doubles.pauseWorkflowReader : undefined;
+      super(pause === undefined ? filename : waitingWorker, pause === undefined ? options : { execArgv: [] });
+      pause?.(this);
+    }
+  } };
+});
 vi.mock('node:fs/promises', async (original) => {
   const fs = await original<typeof import('node:fs/promises')>();
   return {
@@ -3440,6 +3454,48 @@ it('reads state-relative merge logs and the frozen workflow for the Local Worker
   });
   expect((await fetch(`${origin}/api/director/${diagram}`)).status).toBe(403);
   expect((await api(`worker-workflow?task=${'a'.repeat(64)}`)).status).toBe(404);
+
+  const manifestHash = await readFile(paths.workflowBundleManifestHashAbs);
+  await writeFile(paths.workflowBundleManifestHashAbs, '0'.repeat(64));
+  expect((await api(diagram)).status).toBe(404);
+  await writeFile(paths.workflowBundleManifestHashAbs, manifestHash);
+
+  const firstStarted = deferred<ThreadWorker>();
+  const secondStarted = deferred<ThreadWorker>();
+  const client = new AbortController();
+  const deadline = new AbortController();
+  const timeout = AbortSignal.timeout;
+  const mockTimeout = vi.spyOn(AbortSignal, 'timeout')
+    .mockImplementation((milliseconds) => milliseconds === 30_000 ? deadline.signal : timeout(milliseconds));
+  doubles.pauseWorkflowReader = firstStarted.resolve;
+  const first = api(diagram, undefined, client.signal).catch((error: unknown) => error);
+  try {
+    const firstWorker = await firstStarted.promise;
+    const firstExit = once(firstWorker, 'exit');
+    doubles.pauseWorkflowReader = secondStarted.resolve;
+    const second = api(diagram);
+    const secondWorker = await secondStarted.promise;
+    const secondExit = once(secondWorker, 'exit');
+    doubles.pauseWorkflowReader = undefined;
+
+    expect((await api('workers')).status).toBe(200);
+    expect((await api(diagram)).status).toBe(503);
+    client.abort();
+    expect(await first).toMatchObject({ name: 'AbortError' });
+    await firstExit;
+    expect((await api(diagram)).status).toBe(200);
+
+    deadline.abort(new DOMException('Workflow read timed out', 'TimeoutError'));
+    expect((await second).status).toBe(503);
+    await secondExit;
+    mockTimeout.mockRestore();
+    expect((await api(diagram)).status).toBe(200);
+  } finally {
+    doubles.pauseWorkflowReader = undefined;
+    client.abort();
+    deadline.abort();
+    mockTimeout.mockRestore();
+  }
 
   const otherRun = buildRunPathsFromRunsDirectory(runsDirectory, 'unrelated-run');
   await mkdir(otherRun.logsAbs, { recursive: true });
