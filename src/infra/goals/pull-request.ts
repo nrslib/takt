@@ -185,7 +185,9 @@ async function createOrUpdateGoalPullRequest(
 ): Promise<NonNullable<Goal['pullRequest']>> {
   await assertCurrent();
   const provider = new GitHubProvider();
-  const existing = provider.findExistingPr(goal.branch, cwd, githubRepo);
+  const existing = githubRepo === undefined
+    ? provider.findExistingPr(goal.branch, cwd)
+    : provider.findExistingPr(goal.branch, cwd, githubRepo);
   if (existing !== undefined) {
     const target = githubRepo === undefined ? undefined : requireGoalPullRequestRepository(existing.url, githubRepo, existing.number);
     if (target === undefined) {
