@@ -6,7 +6,7 @@ import { stripVTControlCharacters } from 'node:util';
 import chalk from 'chalk';
 import { stringify as stringifyYaml } from 'yaml';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { chromium, type Browser, type Page } from 'playwright';
+import { chromium, type Browser, type Locator, type Page } from 'playwright';
 import type { WebChatService, WebChatSessionDescription } from '../features/web-ui/chat.js';
 import type { BoardProposal, DashboardState, Goal, HistoryEntry, Inquiry, PreparedNotice, Proposal, Worker } from '../features/web-ui/director-api.js';
 import { registerProject } from '../infra/config/global/projectRegistry.js';
@@ -432,6 +432,12 @@ async function pauseBrowserClock(page: Page): Promise<void> {
 
 function workflowPicker(page: Page) {
   return page.getByRole('button', { name: /^.+ \/ .+ を選択$/u });
+}
+
+async function clickDialogBackdrop(page: Page, dialog: Locator): Promise<void> {
+  await dialog.waitFor();
+  const bounds = (await dialog.boundingBox())!;
+  await page.mouse.click(bounds.x - 8, bounds.y + 20);
 }
 
 async function closeBrowserFixture(
@@ -916,6 +922,29 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await preview.getByRole('button', { name: '‹ backend.yaml に戻る', exact: true }).click();
       await child.and(page.locator(':focus')).waitFor();
 
+      await child.click();
+      await preview.getByRole('heading', { name: 'development-core', exact: true }).waitFor();
+      await implementation.click();
+      const nested = preview.getByRole('heading', { name: 'development-implement', exact: true });
+      await nested.waitFor();
+      await page.keyboard.press('Escape');
+      await implementation.and(page.locator(':focus')).waitFor();
+      await implementation.click();
+      await nested.waitFor();
+      const bounds = (await preview.boundingBox())!;
+      const padding = { x: bounds.x + 8, y: bounds.y + 8 };
+      const backdrop = { x: bounds.x - 8, y: bounds.y + 20 };
+      await page.mouse.click(padding.x, padding.y);
+      expect(await nested.isVisible()).toBe(true);
+      await page.mouse.move(padding.x, padding.y);
+      await page.mouse.down();
+      await page.mouse.move(backdrop.x, backdrop.y, { steps: 5 });
+      await page.mouse.up();
+      expect(await nested.isVisible()).toBe(true);
+      await page.mouse.click(backdrop.x, backdrop.y);
+      await preview.waitFor({ state: 'hidden' });
+      await child.and(page.locator(':focus')).waitFor();
+
       await workflowPicker(page).click();
       await page.getByRole('button', { name: 'cli.yaml', exact: true }).click();
       await child.click();
@@ -945,6 +974,18 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await finalGate.and(page.locator(':focus')).waitFor();
       await childDetails.waitFor({ state: 'hidden' });
       expect(await preview.getByRole('region', { name: '遷移', exact: true }).count()).toBe(0);
+      await finalGate.press('Enter');
+      await childDetails.getByRole('heading', { name: 'final-gate', exact: true }).waitFor();
+      const canvas = (await childFlow.boundingBox())!;
+      const background = { x: canvas.x + 8, y: canvas.y + 8 };
+      await page.mouse.move(background.x, background.y);
+      await page.mouse.down();
+      await page.mouse.move(background.x + 48, background.y + 24, { steps: 6 });
+      await page.mouse.up();
+      expect(await childDetails.isVisible()).toBe(true);
+      await page.mouse.click(background.x, background.y);
+      await childDetails.waitFor({ state: 'hidden' });
+      await finalGate.and(page.locator(':focus')).waitFor();
       await finalGate.press('Enter');
       await childDetails.getByRole('heading', { name: 'final-gate', exact: true }).waitFor();
       const yamlButton = preview.getByRole('button', { name: 'YAML を表示', exact: true });
@@ -1085,6 +1126,12 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       expect(await yaml.inputValue()).toBe('name: alpha\n# unsaved alpha\n');
       await page.keyboard.press('Escape');
       await beta.and(page.locator(':focus')).waitFor();
+      await beta.click();
+      await clickDialogBackdrop(page, confirmation);
+      await confirmation.waitFor({ state: 'hidden' });
+      await beta.and(page.locator(':focus')).waitFor();
+      expect(await alpha.getAttribute('aria-pressed')).toBe('true');
+      expect(await yaml.inputValue()).toBe('name: alpha\n# unsaved alpha\n');
       await beta.click();
       await discardSwitch.click();
       await page.getByRole('heading', { name: 'beta.yaml', exact: true }).waitFor();
@@ -2400,6 +2447,12 @@ steps:
       await page.keyboard.press('Escape');
       await confirmation.waitFor({ state: 'hidden' });
       expect(await runtime.evaluate((element) => element === document.activeElement)).toBe(true);
+      expect(await concurrency.inputValue()).toBe('4');
+
+      await runtime.click();
+      await clickDialogBackdrop(page, confirmation);
+      await confirmation.waitFor({ state: 'hidden' });
+      await runtime.and(page.locator(':focus')).waitFor();
       expect(await concurrency.inputValue()).toBe('4');
 
       await runtime.click();
@@ -3909,7 +3962,7 @@ steps:
       const proposalDialog = page.getByRole('dialog', { name: 'ゴール案を作成', exact: true });
       await proposalDialog.getByRole('textbox', { name: '補足コメント', exact: true }).waitFor();
       expect(await page.locator('#composer img').count()).toBe(1);
-      await proposalDialog.getByRole('button', { name: 'キャンセル', exact: true }).click();
+      await clickDialogBackdrop(page, proposalDialog);
       await proposalDialog.waitFor({ state: 'hidden' });
       await preview.waitFor();
       await vi.waitFor(async () => expect(await page.evaluate("document.querySelector('.composer-image img').naturalWidth")).toBe(1));
@@ -5287,6 +5340,11 @@ steps:
       await page.keyboard.press('Escape');
       await confirmation.waitFor({ state: 'hidden' });
       await remove.and(page.locator(':focus')).waitFor();
+      await remove.click();
+      await clickDialogBackdrop(page, confirmation);
+      await confirmation.waitFor({ state: 'hidden' });
+      await remove.and(page.locator(':focus')).waitFor();
+      expect(decisions).toEqual([]);
       await remove.click();
       const submit = confirmation.getByRole('button', { name: '削除する', exact: true });
       current = { ...finished, objective: 'Revised finished goal objective', deletionVersion: 'b'.repeat(64) };

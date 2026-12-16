@@ -1,4 +1,4 @@
-import { useImperativeHandle, useMemo, useState, type ReactElement, type Ref } from 'react';
+import { useImperativeHandle, useMemo, useRef, useState, type ReactElement, type Ref } from 'react';
 import { layoutWorkflowCards, type WorkflowCardOffset, type WorkflowDiagramCard } from '../workflow-card-layout.js';
 import type { WorkflowOutline } from '../workflow-outline.js';
 import { WorkflowCardDiagram, type WorkflowRouteSelection } from './workflow-card-diagram.js';
@@ -6,6 +6,11 @@ import { WorkflowSettingsDetails, WorkflowStepDetails } from './workflow-details
 
 export interface WorkflowFlowHandle {
   closeDetails: () => boolean;
+}
+
+function hitsCanvasBackground(target: EventTarget): boolean {
+  return target instanceof Element
+    && target.closest('.workflow-editor-details, .workflow-card-actions, [data-card-id], [data-workflow-call]') === null;
 }
 
 interface WorkflowFlowProps {
@@ -35,6 +40,7 @@ function WorkflowFlowView({ ref, outline, selectedIndex, onSelectStep, onOpenCal
   const arrangement = useMemo(() => layoutWorkflowCards(steps, byName, initial), [steps, byName, initial]);
   const [stepTrigger, setStepTrigger] = useState<HTMLButtonElement>();
   const [route, setRoute] = useState<WorkflowRouteSelection>();
+  const backgroundPress = useRef<{ x: number; y: number }>(undefined);
   const selectedStep = selectedIndex === undefined ? undefined : arrangement.nodes.get(selectedIndex);
   const selectedId = route !== undefined && arrangement.cards.some(({ id }) => id === route.toId)
     ? route.toId : selectedStep?.id;
@@ -78,7 +84,17 @@ function WorkflowFlowView({ ref, outline, selectedIndex, onSelectStep, onOpenCal
     },
   }));
 
-  return <div className="workflow-flow">
+  return <div className="workflow-flow" onPointerDownCapture={(event) => {
+    backgroundPress.current = details !== undefined && event.isPrimary && event.button === 0 && hitsCanvasBackground(event.target)
+      ? { x: event.clientX, y: event.clientY } : undefined;
+  }} onPointerMoveCapture={(event) => {
+    const start = backgroundPress.current;
+    if (start !== undefined && Math.hypot(event.clientX - start.x, event.clientY - start.y) >= 5) backgroundPress.current = undefined;
+  }} onPointerCancelCapture={() => { backgroundPress.current = undefined; }} onClick={(event) => {
+    const shouldClose = backgroundPress.current !== undefined && event.detail > 0 && hitsCanvasBackground(event.target);
+    backgroundPress.current = undefined;
+    if (details !== undefined && shouldClose) closeDetails();
+  }}>
     {steps.length === 0 ? <div className="workflow-editor-empty">
       <p className="small">ステップはありません。</p>
       {details}

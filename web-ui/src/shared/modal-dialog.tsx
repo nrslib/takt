@@ -1,8 +1,40 @@
-import { useId, useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react';
+import { useEffectEvent, useId, useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react';
 
-export function ModalDialog({ title, onCancel, children, restoreFocusTo, fallbackFocus, className }: {
+export function useDialogBackdropDismiss(ref: RefObject<HTMLDialogElement | null>, onDismiss: () => void, enabled = true) {
+  const dismiss = useEffectEvent(onDismiss);
+  useLayoutEffect(() => {
+    const dialog = ref.current;
+    if (dialog === null || !enabled) return;
+    const controller = new AbortController();
+    const options = { signal: controller.signal };
+    let press: { x: number; y: number } | undefined;
+
+    const hitsBackdrop = (event: MouseEvent): boolean => {
+      if (event.target !== dialog) return false;
+      const { left, right, top, bottom } = dialog.getBoundingClientRect();
+      return event.clientX < left || event.clientX >= right || event.clientY < top || event.clientY >= bottom;
+    };
+
+    dialog.addEventListener('pointerdown', (event) => {
+      press = event.isPrimary && event.button === 0 && hitsBackdrop(event) ? { x: event.clientX, y: event.clientY } : undefined;
+    }, options);
+    dialog.addEventListener('pointercancel', () => { press = undefined; }, options);
+    dialog.addEventListener('click', (event) => {
+      const start = press;
+      press = undefined;
+      if (start === undefined || event.detail === 0 || !hitsBackdrop(event)
+        || Math.hypot(event.clientX - start.x, event.clientY - start.y) >= 5) return;
+      event.stopPropagation();
+      dismiss();
+    }, options);
+    return () => controller.abort();
+  }, [ref, enabled]);
+}
+
+export function ModalDialog({ title, onCancel, onBackdropDismiss, children, restoreFocusTo, fallbackFocus, className }: {
   title: string;
   onCancel: () => void;
+  onBackdropDismiss?: () => void;
   children: ReactNode;
   restoreFocusTo?: HTMLElement | null;
   fallbackFocus?: RefObject<HTMLElement | null>;
@@ -10,6 +42,7 @@ export function ModalDialog({ title, onCancel, children, restoreFocusTo, fallbac
 }) {
   const titleId = useId();
   const ref = useRef<HTMLDialogElement>(null);
+  useDialogBackdropDismiss(ref, onBackdropDismiss ?? onCancel);
 
   useLayoutEffect(() => {
     const dialog = ref.current;
