@@ -1142,9 +1142,19 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
   border-radius: 8px;
   background: var(--paper);
 }
-.conversation-turn-events { margin: 0; padding: 0; list-style: none; }
-.conversation-turn-events li { display: flex; gap: 8px; }
-.conversation-turn-events time { font-variant-numeric: tabular-nums; }
+.conversation-tool-list { margin: 4px 0 0; padding: 0; list-style: none; }
+.conversation-tool { display: flex; align-items: baseline; gap: 6px; white-space: nowrap; }
+.conversation-tool > :is(.conversation-tool-name, .conversation-tool-operation, .conversation-tool-preview) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.conversation-tool-name { max-width: 36%; }
+.conversation-tool-status, .conversation-tool-duration { flex-shrink: 0; }
+.conversation-tool[data-status="success"] .conversation-tool-status { color: var(--positive); }
+.conversation-tool[data-status="failure"] .conversation-tool-status { color: var(--notice-text); }
+.conversation-tool-duration, .conversation-tool-preview { color: var(--quiet); }
+.conversation-tool-duration { font-variant-numeric: tabular-nums; }
 .response-indicator, .response-indicator-dots {
   display: inline-flex;
   align-items: center;

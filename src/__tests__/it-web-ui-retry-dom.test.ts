@@ -5668,7 +5668,10 @@ steps:
       let includeAccepted = false;
       const directorTurn = { operationId: randomUUID(), generation: 1 };
       let directorRunning = true;
-      let directorActivity: NonNullable<DashboardState['conversation']>['responseActivity'];
+      let directorProgress: NonNullable<DashboardState['conversation']>['responseProgress'];
+      const legacyActivity = { label: 'Previous progress', events: [{ label: 'Previous progress', at: Date.now() }] };
+      let includeLegacyActivity = true;
+      const managerTool = { id: 'manager-tool', tool: 'Grep', operation: 'example', status: 'running' as const };
       const currentError = 'Could not interrupt the current response';
       const staleError = 'Observed response already ended';
       const laterResponse = { operationId: randomUUID(), generation: 3 };
@@ -5680,7 +5683,9 @@ steps:
           inventory: { managers: [alpha, beta, gamma], goals: [], inquiries: [], running: false, incomplete: false },
           conversation: target === null ? undefined : { running: response !== undefined, incomplete: false, proposals: [], next: null,
             runningResponse: response, queuedMessages: target === alpha.id && includeAccepted && run === firstManagerTurn ? 1 : 0,
-            responseActivity: target === 'director' && directorRunning ? directorActivity : undefined,
+            responseProgress: target === 'director' && directorRunning ? directorProgress
+              : target === alpha.id && run === firstManagerTurn ? { tools: [managerTool] } : undefined,
+            ...(target === 'director' && includeLegacyActivity ? { responseActivity: legacyActivity } : {}),
             messages: [
               ...(includeAccepted ? [{ id: accepted, sequence: 1, role: 'user' as const, text: 'Next response' }] : []),
               ...(run === successor ? [{ id: successor.operationId, sequence: 2, role: 'assistant' as const, text: 'Successor is active' }] : []),
@@ -5725,6 +5730,13 @@ steps:
       await page.goto(origin);
       const responding = page.getByText('応答中', { exact: true });
       await responding.waitFor();
+      const directorComposer = page.getByRole('textbox', { name: 'メッセージ' });
+      await directorComposer.fill('Retain the Director draft');
+      const noProgressSnapshot = waitForSnapshot('director');
+      includeLegacyActivity = false;
+      await refreshSnapshot();
+      await (await noProgressSnapshot).finished();
+      expect(await directorComposer.inputValue()).toBe('Retain the Director draft');
       const animation = () => page.evaluate<string>(
         "getComputedStyle(document.querySelector('.response-indicator-dots > span')).animationName",
       );
@@ -5732,24 +5744,35 @@ steps:
       await page.emulateMedia({ reducedMotion: 'reduce' });
       expect(await animation()).toBe('none');
       const turnStatus = page.locator('#turn-status');
-      const thinkingAt = Date.parse('2026-12-09T00:00:00Z');
-      const goalCheck = { at: thinkingAt, label: 'ゴールの状況を確認しました' };
-      const managerContact = { at: thinkingAt + 1_000, label: '担当Managerに依頼中' };
-      directorActivity = { label: managerContact.label, events: [goalCheck, managerContact] };
+      const goalCheck = { id: 'read-tool', tool: 'Read', operation: 'goal.md', status: 'success' as const,
+        durationMs: 20, preview: 'Goal details' };
+      const managerContact = { id: 'manager-contact', tool: 'Bash', operation: 'printf ready', status: 'running' as const };
+      directorProgress = { label: 'ツールを実行中', tools: [goalCheck, managerContact] };
       await refreshSnapshot();
-      await turnStatus.getByText(goalCheck.label, { exact: true }).waitFor();
-      expect(await turnStatus.getByRole('listitem').allTextContents())
-        .toEqual([expect.stringContaining(goalCheck.label), expect.stringContaining(managerContact.label)]);
-      expect(await page.getByRole('log', { name: '会話ログ' }).getByText(goalCheck.label).count()).toBe(0);
+      const toolList = turnStatus.getByRole('list', { name: 'ツールの進行状況', exact: true });
+      const bashRow = toolList.getByRole('listitem').filter({ hasText: 'printf ready' });
+      const readRow = toolList.getByRole('listitem').filter({ hasText: 'goal.md' });
+      await bashRow.getByText('実行中', { exact: true }).waitFor();
+      expect(await readRow.getByText('成功', { exact: true }).isVisible()).toBe(true);
+      expect(await readRow.getByText('20 ms', { exact: true }).isVisible()).toBe(true);
+      expect(await readRow.getByText(goalCheck.preview, { exact: true }).isVisible()).toBe(true);
+      expect(await toolList.getByRole('listitem').count()).toBe(2);
+      expect(await page.getByRole('log', { name: '会話ログ' }).getByText(goalCheck.preview, { exact: true }).count()).toBe(0);
 
-      const finished = { at: thinkingAt + 2_000, label: '担当Managerへの依頼の受付結果が返りました' };
-      directorActivity = { label: '返答を作成中', events: [managerContact, finished] };
+      const finished = { ...managerContact, status: 'failure' as const, durationMs: 50, preview: 'Process failed' };
+      directorProgress = { label: '返答を作成中', tools: [goalCheck, finished] };
       await refreshSnapshot();
-      await turnStatus.getByText(finished.label, { exact: true }).waitFor();
-      expect(await turnStatus.getByRole('listitem').allTextContents())
-        .toEqual([expect.stringContaining(managerContact.label), expect.stringContaining(finished.label)]);
+      await bashRow.getByText('失敗', { exact: true }).waitFor();
+      expect(await bashRow.getByText(finished.preview, { exact: true }).isVisible()).toBe(true);
+      expect(await bashRow.getByText('実行中', { exact: true }).count()).toBe(0);
+      expect(await toolList.getByRole('listitem').count()).toBe(2);
+      directorProgress = undefined;
+      includeLegacyActivity = true;
+      await refreshSnapshot();
+      await toolList.waitFor({ state: 'hidden' });
+      await responding.waitFor();
+      expect(await directorComposer.inputValue()).toBe('Retain the Director draft');
       const stopping = turnStatus.getByText('中断中', { exact: true });
-      const directorComposer = page.getByRole('textbox', { name: 'メッセージ' });
       const directorAccepted = waitForInterrupt('director', 202);
       const directorSnapshot = waitForSnapshot('director');
       await directorComposer.press('Escape');
@@ -5805,6 +5828,8 @@ steps:
       await page.getByRole('button', { name: '会話を開く', exact: true }).click();
       const composer = page.getByRole('textbox', { name: 'メッセージ' });
       await page.getByText('応答中', { exact: true }).waitFor();
+      await toolList.getByText('Grep', { exact: true }).waitFor();
+      expect(await toolList.getByText('Bash', { exact: true }).count()).toBe(0);
       await composer.fill('Next response');
       await page.getByRole('button', { name: '送信', exact: true }).click();
       await page.getByText('送信中', { exact: true }).waitFor();
@@ -5840,6 +5865,7 @@ steps:
       run = successor;
       await refreshSnapshot();
       await page.getByText('Successor is active', { exact: true }).waitFor();
+      await toolList.waitFor({ state: 'hidden' });
       const afterStaleAbort = waitForSnapshot(alpha.id);
       staleManagerInterrupt.release();
       await staleAbort;

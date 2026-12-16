@@ -7,6 +7,7 @@ import { sendDirectorCommand } from '../../../public/api.js';
 import type { useComposer } from './use-composer.js';
 import type { useConversationHistory } from './use-conversation-history.js';
 import { ConversationFeed, type FeedPosition } from './conversation-feed.js';
+import { ResponseToolRow } from './response-tool-row.js';
 import { AttachmentLabel, type AttachmentPreview } from './conversation-attachment.js';
 import { ComposerAttachment } from '../../shared/composer-attachment.js';
 import { PendingOperations } from '../../shared/pending-operations.js';
@@ -16,7 +17,6 @@ import { SavedGoalSpecifications } from '../goal-controls/saved-goal-specificati
 
 const EDITOR_MIN_HEIGHT = 52;
 const EDITOR_MAX_HEIGHT = 240;
-const ACTIVITY_TIME = new Intl.DateTimeFormat('ja-JP', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
 type InterruptAttempt = { response: RunningResponse; error?: string };
 
@@ -74,7 +74,7 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
   const editorHeight = editorSize?.scope === scope ? editorSize.height : undefined;
   const response = conversationAvailable ? page?.runningResponse : undefined;
   const running = conversationAvailable && page?.running === true;
-  const activity = running ? page?.responseActivity : undefined;
+  const progress = running ? page?.responseProgress : undefined;
   const queuedMessages = page?.queuedMessages ?? 0;
   const interrupt = interrupts.get(target);
   const matchesInterrupt = isSameResponse(interrupt?.response, response);
@@ -154,15 +154,12 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
           <div>
             {running && <span className="response-indicator">
               <span className="response-indicator-dots" aria-hidden="true"><span /><span /><span /></span>
-              {interrupting ? '中断中' : activity?.label ?? '応答中'}
+              {interrupting ? '中断中' : progress?.label ?? '応答中'}
             </span>}
             {queuedMessages > 0 && `${running ? ' · ' : ''}順番待ち ${queuedMessages}件`}
           </div>
-          {activity !== undefined && activity.events.length > 0 && <ul className="conversation-turn-events">
-            {activity.events.map(({ at, label }, index) => <li key={`${at}:${label}:${index}`}>
-              <time dateTime={new Date(at).toISOString()}>{ACTIVITY_TIME.format(at)}</time>
-              <span>{label}</span>
-            </li>)}
+          {progress !== undefined && progress.tools.length > 0 && <ul className="conversation-tool-list" aria-label="ツールの進行状況">
+            {progress.tools.map((tool) => <ResponseToolRow key={tool.id} tool={tool} />)}
           </ul>}
         </div>}
         <form id="composer" className="composer" onSubmit={(event) => {
