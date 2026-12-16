@@ -13,6 +13,7 @@ interface WorkflowFlowProps {
   outline: WorkflowOutline;
   visible: boolean;
   selectedIndex: number | undefined;
+  execution?: { stepIndex: number | undefined };
   onSelectStep: (index: number) => void;
   onOpenCall?: (name: string, trigger: HTMLButtonElement) => void;
   onConsult?: (name: string) => void;
@@ -27,7 +28,7 @@ export function WorkflowFlow({ visible, ...props }: WorkflowFlowProps) {
   return <WorkflowFlowView {...props} offsets={offsets} onChangeOffsets={setOffsets} />;
 }
 
-function WorkflowFlowView({ ref, outline, selectedIndex, onSelectStep, onOpenCall, onConsult, expansion, chatToggle, settings, offsets, onChangeOffsets }: Omit<WorkflowFlowProps, 'visible'> & {
+function WorkflowFlowView({ ref, outline, selectedIndex, execution, onSelectStep, onOpenCall, onConsult, expansion, chatToggle, settings, offsets, onChangeOffsets }: Omit<WorkflowFlowProps, 'visible'> & {
   offsets: ReadonlyMap<string, WorkflowCardOffset>;
   onChangeOffsets: (offsets: ReadonlyMap<string, WorkflowCardOffset>) => void;
 }) {
@@ -38,6 +39,9 @@ function WorkflowFlowView({ ref, outline, selectedIndex, onSelectStep, onOpenCal
   const selectedStep = selectedIndex === undefined ? undefined : arrangement.nodes.get(selectedIndex);
   const selectedId = route !== undefined && arrangement.cards.some(({ id }) => id === route.toId)
     ? route.toId : selectedStep?.id;
+  const executionIndex = execution?.stepIndex;
+  const executionStep = executionIndex === undefined ? undefined : arrangement.nodes.get(executionIndex);
+  const currentId = execution === undefined ? selectedId : executionStep?.id;
 
   function closeStep() {
     setStepTrigger(undefined);
@@ -82,7 +86,7 @@ function WorkflowFlowView({ ref, outline, selectedIndex, onSelectStep, onOpenCal
     {steps.length === 0 ? <div className="workflow-editor-empty">
       <p className="small">ステップはありません。</p>
       {details}
-    </div> : <WorkflowCardDiagram arrangement={arrangement} selectedId={selectedId} route={route} offsets={offsets}
+    </div> : <WorkflowCardDiagram arrangement={arrangement} selectedId={selectedId} currentId={currentId} route={route} offsets={offsets}
       chatToggle={chatToggle} expansion={expansion === undefined ? undefined : {
         expanded: expansion.expanded,
         onToggle: () => {

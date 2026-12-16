@@ -43,7 +43,7 @@ export function WorkerWorkflowPreview({ task, name, trigger, fallbackFocus, onCl
 
 function WorkerWorkflowDiagram({ workflow }: { workflow: WorkerWorkflow }) {
   const flow = useRef<WorkflowFlowHandle>(null);
-  const [selection, setSelection] = useState<number>();
+  const [selection, setSelection] = useState(workflow.currentStep);
   const outline = useMemo(() => describeWorkflow(new Document({
     name: workflow.name, initial_step: workflow.initialStep, steps: workflow.steps.map(({ name }) => ({ name })),
   }), workflow.steps), [workflow]);
@@ -54,7 +54,8 @@ function WorkerWorkflowDiagram({ workflow }: { workflow: WorkerWorkflow }) {
     event.preventDefault();
     event.stopPropagation();
   }}>
-    {current !== undefined && <p className="small">現在のステップ {current}</p>}
-    <WorkflowFlow ref={flow} outline={outline} visible selectedIndex={selection ?? workflow.currentStep} onSelectStep={setSelection} />
+    {current !== undefined && <p className="small">現在のステップ（フローを開いた時点） {current}</p>}
+    <WorkflowFlow ref={flow} outline={outline} visible selectedIndex={selection} execution={{ stepIndex: workflow.currentStep }}
+      onSelectStep={setSelection} />
   </div>;
 }
