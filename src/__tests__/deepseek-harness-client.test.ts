@@ -3318,7 +3318,7 @@ describe('DeepSeek Harness TypeScript SDK client', () => {
       '  return child;',
       '};',
       'childProcess.spawnSync = (command, args) => {',
-      '  const commandName = String(command).replace(/\\/g, "/").toLowerCase().split("/").pop();',
+      '  const commandName = String(command).replace(/\\\\/g, "/").toLowerCase().split("/").pop();',
       '  if (commandName === "powershell.exe" || commandName === "powershell") {',
       `    let runtimePid = 0;`,
       `    try { runtimePid = Number(fs.readFileSync(${JSON.stringify(pidRecordPath)}, "utf8")); } catch {}`,
