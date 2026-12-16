@@ -9,7 +9,9 @@ import { buildRunPaths, buildRunPathsFromRunsDirectory } from '../core/workflow/
 import { MAX_INLINE_IMAGE_BYTES } from '../shared/types/image-attachments.js';
 import { stripAnsi } from '../shared/utils/text.js';
 import { appendFile, mkdir, readFile, readdir, realpath, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import { once } from 'node:events';
 import type { Server } from 'node:http';
+import type { Worker as ThreadWorker, WorkerOptions } from 'node:worker_threads';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createHash, randomUUID } from 'node:crypto';
@@ -32,6 +34,7 @@ import { ConversationReadMetadataSchema } from '../features/manager/conversation
 import { ConversationIpcClient } from '../features/manager/conversationIpcClient.js';
 import type { PreparedConversationRuntime } from '../features/manager/conversationRuntime.js';
 import { RunMetaManager } from '../features/tasks/execute/runMeta.js';
+import { prepareWorkflowExecutionBundle, publishWorkflowExecutionBundle } from '../features/tasks/execute/workflowExecutionBundle.js';
 import { createWebUiServer, listenWebUiServer } from '../features/web-ui/server.js';
 import { DirectorConversations } from '../features/web-ui/director-conversations.js';
 import { DirectorDashboard } from '../features/web-ui/director-dashboard.js';
@@ -59,7 +62,22 @@ import { goalRecord } from './helpers/goal-fixtures.js';
 const doubles = vi.hoisted(() => ({
   ensure: vi.fn(),
   workflowLockRelease: undefined as { path: string; failures: number } | undefined,
+  pauseWorkflowReader: undefined as ((worker: ThreadWorker) => void) | undefined,
 }));
+vi.mock('node:worker_threads', async (original) => {
+  const threads = await original<typeof import('node:worker_threads')>();
+  const waitingWorker = new URL(`data:text/javascript,${encodeURIComponent(`
+    import { parentPort } from 'node:worker_threads';
+    parentPort.once('message', (code) => { throw Object.assign(new Error('Fixture workflow reader failure'), { code }); });
+  `)}`);
+  return { ...threads, Worker: class extends threads.Worker {
+    constructor(filename: string | URL, options?: WorkerOptions) {
+      const pause = String(filename).endsWith('/run-workflow-reader-worker.js') ? doubles.pauseWorkflowReader : undefined;
+      super(pause === undefined ? filename : waitingWorker, pause === undefined ? options : { ...options, execArgv: [] });
+      pause?.(this);
+    }
+  } };
+});
 vi.mock('node:fs/promises', async (original) => {
   const fs = await original<typeof import('node:fs/promises')>();
   return {
@@ -3375,7 +3393,7 @@ it('shows the Worker assignment and its validated live log, then releases the re
   expect(currentOwner.lastTask?.id).not.toBe(last);
 });
 
-it('reads state-relative merge logs for the current and most recent Local Worker task', async () => {
+it('reads state-relative merge logs and the frozen workflow for the Local Worker task', async () => {
   await dispatcher.restore();
   const task = dispatcher.pull('builtin')!;
   const runSlug = 'merge-worker-run';
@@ -3386,7 +3404,10 @@ it('reads state-relative merge logs for the current and most recent Local Worker
   await mkdir(paths.logsAbs, { recursive: true });
   const startedAt = '2026-11-02T10:00:00Z';
   const completedAt = '2026-11-02T10:05:00.000Z';
+  const before = 'token=first-fixture';
+  const current = 'token=second-fixture';
   const meta = new RunMetaManager(paths, 'Merge instructions', 'merge-workflow', undefined, { startTime: startedAt });
+  meta.updateStep(current, 1);
   await writeFile(join(paths.logsAbs, 'session.jsonl'), JSON.stringify({
     type: 'step_complete', content: 'Merge result',
   }) + '\n');
@@ -3401,10 +3422,84 @@ it('reads state-relative merge logs for the current and most recent Local Worker
   const active = (await json('workers')).workers.find(({ name }) => name === 'builtin')!;
   const activeId = active.tasks[0]!.id;
   const expected = {
-    status: 'available', run: { workflow: 'merge-workflow' },
+    status: 'available', run: { workflow: 'merge-workflow', currentStep: 'token=[REDACTED]' },
     events: [{ type: 'step_complete', message: 'Merge result' }],
   };
   expect(await json(`log?task=${activeId}`)).toEqual(expected);
+  const diagram = `worker-workflow?task=${activeId}`;
+  expect((await api(diagram)).status).toBe(404);
+
+  publishWorkflowExecutionBundle(paths, prepareWorkflowExecutionBundle({
+    rootWorkflow: { name: 'merge-workflow', initialStep: before, maxSteps: 4, steps: [
+      { name: before, kind: 'agent', persona: 'prompt', personaDisplayName: 'sync', instruction: 'Internal instructions',
+        rules: [{ condition: { kind: 'semantic', label: 'Ready' }, next: current }] },
+      { name: current, kind: 'agent', persona: 'prompt', personaDisplayName: 'wait', instruction: 'Internal instructions',
+        rules: [{ condition: { kind: 'semantic', label: 'CI passed' }, next: 'COMPLETE' }] },
+    ] },
+    workflowCallResolver: () => null,
+    projectCwd: repository,
+    lookupCwd: repository,
+  }));
+  const response = await api(diagram);
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({
+    name: 'merge-workflow', initialStep: 'step:0', currentStep: 1,
+    steps: [
+      { name: 'step:0', title: 'token=[REDACTED]', rules: [{ condition: 'Ready', next: 'step:1' }] },
+      { name: 'step:1', title: 'token=[REDACTED]', rules: [{ condition: 'CI passed', next: 'COMPLETE' }] },
+    ],
+  });
+  expect((await fetch(`${origin}/api/director/${diagram}`)).status).toBe(403);
+  expect((await api(`worker-workflow?task=${'a'.repeat(64)}`)).status).toBe(404);
+
+  const manifestHash = await readFile(paths.workflowBundleManifestHashAbs);
+  await writeFile(paths.workflowBundleManifestHashAbs, '0'.repeat(64));
+  expect((await api(diagram)).status).toBe(404);
+  await writeFile(paths.workflowBundleManifestHashAbs, manifestHash);
+
+  const firstStarted = deferred<ThreadWorker>();
+  const secondStarted = deferred<ThreadWorker>();
+  const client = new AbortController();
+  const deadline = new AbortController();
+  const timeout = AbortSignal.timeout;
+  const mockTimeout = vi.spyOn(AbortSignal, 'timeout')
+    .mockImplementation((milliseconds) => milliseconds === 30_000 ? deadline.signal : timeout(milliseconds));
+  doubles.pauseWorkflowReader = firstStarted.resolve;
+  const first = api(diagram, undefined, client.signal).catch((error: unknown) => error);
+  try {
+    const firstWorker = await firstStarted.promise;
+    const firstExit = once(firstWorker, 'exit');
+    expect(firstWorker.resourceLimits).toMatchObject({ maxOldGenerationSizeMb: 256, maxYoungGenerationSizeMb: 16 });
+    doubles.pauseWorkflowReader = secondStarted.resolve;
+    const second = api(diagram);
+    const secondWorker = await secondStarted.promise;
+    const secondExit = once(secondWorker, 'exit');
+    doubles.pauseWorkflowReader = undefined;
+
+    expect((await api('workers')).status).toBe(200);
+    expect((await api(diagram)).status).toBe(503);
+    client.abort();
+    expect(await first).toMatchObject({ name: 'AbortError' });
+    await firstExit;
+
+    doubles.pauseWorkflowReader = (worker) => worker.postMessage('ERR_WORKER_OUT_OF_MEMORY');
+    const failedDiagram = await api(diagram);
+    expect(failedDiagram.status).toBe(404);
+    expect(await failedDiagram.json()).toEqual({ error: 'このrunのWorkflow定義を取得できません。' });
+    doubles.pauseWorkflowReader = undefined;
+    expect((await api(diagram)).status).toBe(200);
+
+    deadline.abort(new DOMException('Workflow read timed out', 'TimeoutError'));
+    expect((await second).status).toBe(503);
+    await secondExit;
+    mockTimeout.mockRestore();
+    expect((await api(diagram)).status).toBe(200);
+  } finally {
+    doubles.pauseWorkflowReader = undefined;
+    client.abort();
+    deadline.abort();
+    mockTimeout.mockRestore();
+  }
 
   const otherRun = buildRunPathsFromRunsDirectory(runsDirectory, 'unrelated-run');
   await mkdir(otherRun.logsAbs, { recursive: true });

@@ -1,3 +1,4 @@
+import type { ResolvedWorkflowDraftStep } from './workflow-draft-step.js';
 import { DIRECTOR_IMAGE_BASE64_LIMIT, DIRECTOR_IMAGE_COUNT_LIMIT, DIRECTOR_TEXT_LIMIT } from '../../shared/types/director-command-limits.js';
 import { z } from 'zod/v4';
 import { preparedNoticeId, type MessageAttachment } from '../../shared/conversations/message-attachment.js';
@@ -185,4 +186,11 @@ export type AgentLog = {
   status: 'available' | 'empty' | 'incomplete' | 'unavailable';
   events?: readonly AgentLogEvent[];
   run?: { workflow: string; currentStep?: string; phase?: number };
+};
+
+export type WorkerWorkflow = {
+  name: string;
+  initialStep: string;
+  currentStep?: number;
+  steps: readonly (ResolvedWorkflowDraftStep & { readonly title: string })[];
 };

@@ -166,6 +166,10 @@ export function getDirectorLog(subject, signal) {
   return sessionQuery(`/api/director/log?${new URLSearchParams(subject)}`, signal);
 }
 
+export function getDirectorWorkerWorkflow(task, signal) {
+  return sessionQuery(`/api/director/worker-workflow?${new URLSearchParams({ task })}`, signal);
+}
+
 export function getDirectorOperation({ operationId, eventId, target }, signal) {
   return sessionQuery(`/api/director/operation?${new URLSearchParams({ id: operationId, eventId, target })}`, signal);
 }

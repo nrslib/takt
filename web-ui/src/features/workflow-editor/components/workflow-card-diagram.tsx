@@ -17,13 +17,14 @@ export interface WorkflowRouteSelection {
   toId: string;
 }
 
-export function WorkflowCardDiagram({ arrangement, selectedId, route, offsets, onOpenStep, onOpenCall, onMove, onReset, expansion, chatToggle, children }: {
+export function WorkflowCardDiagram({ arrangement, selectedId, currentId, route, offsets, onOpenStep, onOpenCall, onMove, onReset, expansion, chatToggle, children }: {
   arrangement: WorkflowCardArrangement;
   selectedId: string | undefined;
+  currentId: string | undefined;
   route: WorkflowRouteSelection | undefined;
   offsets: ReadonlyMap<string, WorkflowCardOffset>;
   onOpenStep: (index: number, trigger: HTMLButtonElement) => void;
-  onOpenCall: (name: string, trigger: HTMLButtonElement) => void;
+  onOpenCall?: (name: string, trigger: HTMLButtonElement) => void;
   onMove: (move: WorkflowCardMove) => void;
   onReset: () => void;
   expansion?: { expanded: boolean; onToggle: () => void };
@@ -238,7 +239,7 @@ export function WorkflowCardDiagram({ arrangement, selectedId, route, offsets, o
               {layout.edges.map((edge, index) => isActiveEdge(edge) ? <Path key={index} edge={edge} active /> : null)}
             </svg>
             {layout.cards.map((node) => <DiagramCard key={node.id} card={node} selected={node === selected}
-              moving={node.id === moving?.id}
+              current={node.id === currentId} moving={node.id === moving?.id}
               destination={destinations.has(node)} onOpen={onOpenStep} onOpenCall={onOpenCall} />)}
             {links.map(({ conditions, labelX, labelY, labelBelow }, index) => <span key={index} className="workflow-card-condition"
               aria-hidden="true" data-below={labelBelow || undefined} style={{ left: labelX, top: labelY }}>
