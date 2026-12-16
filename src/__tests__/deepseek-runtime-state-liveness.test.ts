@@ -49,6 +49,26 @@ function unusedProcessPid(): number {
 }
 
 describe('DeepSeek runtime liveness on Windows', () => {
+  let savedSystemRoot: string | undefined;
+  let savedWindir: string | undefined;
+  beforeEach(() => {
+    savedSystemRoot = process.env.SystemRoot;
+    savedWindir = process.env.windir;
+    process.env.SystemRoot = 'C:\\Windows';
+  });
+  afterEach(() => {
+    if (savedSystemRoot === undefined) {
+      delete process.env.SystemRoot;
+    } else {
+      process.env.SystemRoot = savedSystemRoot;
+    }
+    if (savedWindir === undefined) {
+      delete process.env.windir;
+    } else {
+      process.env.windir = savedWindir;
+    }
+  });
+
   it('keeps a live owner when a POSIX process-group probe would report the group exited', async () => {
     overridePlatform('win32');
     const deadParentPid = unusedProcessPid();
@@ -306,7 +326,6 @@ describe('DeepSeek runtime liveness on Windows', () => {
     expect(vi.mocked(childProcess.spawnSync).mock.calls.at(-1)?.[0]).toBe(
       join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
     );
-    delete process.env.SystemRoot;
   });
 
   it('falls back to windir for the PowerShell absolute path', async () => {
@@ -320,7 +339,6 @@ describe('DeepSeek runtime liveness on Windows', () => {
     expect(vi.mocked(childProcess.spawnSync).mock.calls.at(-1)?.[0]).toBe(
       join(windir, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
     );
-    delete process.env.windir;
   });
 
   it('returns undefined when neither SystemRoot nor windir is set', () => {
