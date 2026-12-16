@@ -5619,9 +5619,17 @@ steps:
           const runningStep = dialog.getByRole('button', { name: 'wait_ci のステップを開く', exact: true });
           const nextStep = dialog.getByRole('button', { name: 'finish のステップを開く', exact: true });
           const stepDetails = dialog.getByRole('dialog', { name: 'ステップの詳細', exact: true });
-          const readBoxShadow = '(element) => getComputedStyle(element).boxShadow';
-          const runningStepHighlight = await runningStep.evaluate(readBoxShadow);
+          const currentSelector = '[aria-current="step"]';
+          const completeSelector = '[data-kind="complete"]';
+          const complete = dialog.locator(`.workflow-diagram-card${completeSelector}`);
+          const cardStyle = (selector: string, property: 'boxShadow' | 'borderTopColor') => page.evaluate<string>(
+            `getComputedStyle(document.querySelector(${JSON.stringify(`.workflow-call-dialog .workflow-diagram-card${selector}`)})).${property}`,
+          );
+          const runningStepHighlight = await cardStyle(currentSelector, 'boxShadow');
+          const runningStepBorder = await cardStyle(currentSelector, 'borderTopColor');
+          const completeBorder = await cardStyle(completeSelector, 'borderTopColor');
           expect(runningStepHighlight).not.toBe('none');
+          expect(completeBorder).not.toBe(runningStepBorder);
           expect(await runningStep.getAttribute('aria-current')).toBe('step');
           await nextStep.press('Enter');
           await stepDetails.getByRole('heading', { name: 'finish', exact: true }).waitFor();
@@ -5634,8 +5642,17 @@ steps:
           await stepDetails.getByRole('button', { name: 'finish', exact: true }).press('Enter');
           await nextStep.and(page.locator(':focus')).waitFor();
           expect(await runningStep.getAttribute('aria-current')).toBe('step');
-          expect(await runningStep.evaluate(readBoxShadow)).toBe(runningStepHighlight);
+          expect(await cardStyle(currentSelector, 'boxShadow')).toBe(runningStepHighlight);
           expect(await nextStep.getAttribute('aria-current')).toBeNull();
+          await nextStep.press('Enter');
+          await stepDetails.getByRole('button', { name: '完了', exact: true }).press('Enter');
+          await complete.and(page.locator(':focus')).waitFor();
+          expect(await cardStyle(completeSelector, 'borderTopColor')).toBe(runningStepBorder);
+          expect(await runningStep.getAttribute('aria-current')).toBe('step');
+          expect(await cardStyle(currentSelector, 'boxShadow')).toBe(runningStepHighlight);
+          await runningStep.press('Enter');
+          expect(await cardStyle(completeSelector, 'borderTopColor')).toBe(completeBorder);
+          await stepDetails.getByRole('button', { name: '閉じる', exact: true }).click();
           await page.keyboard.press('Escape');
           await dialog.waitFor({ state: 'hidden' });
           expect(await trigger.evaluate((element) => document.activeElement === element)).toBe(true);

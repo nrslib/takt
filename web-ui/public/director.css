@@ -828,7 +828,6 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
 }
 .workflow-diagram-card[aria-current] strong::before { background: var(--accent); border-color: var(--accent); }
 .workflow-diagram-card[data-destination] { border-color: color-mix(in srgb, var(--accent) 62%, var(--edge)); }
-.workflow-diagram-card[data-selected]:not([aria-current]) { border-color: var(--accent); }
 .workflow-diagram-card[data-kind="step"]:hover:not(:disabled) { border-color: var(--accent); }
 .workflow-diagram-card[data-card-id] { touch-action: none; cursor: grab; }
 .workflow-diagram-card[data-moving] { z-index: 2; cursor: grabbing; }
@@ -846,6 +845,7 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
   background: color-mix(in srgb, currentColor 9%, var(--canvas));
   border-color: color-mix(in srgb, currentColor 40%, var(--canvas));
 }
+.workflow-diagram-card[data-selected]:not([aria-current]) { border-color: var(--accent); }
 .workflow-diagram-card:is([data-kind="abort"], [data-kind="unknown"]) { color: var(--notice-text); }
 .workflow-diagram-card[data-kind="unknown"] { background: var(--notice); }
 .workflow-card-call { position: absolute; }
