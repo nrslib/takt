@@ -66,11 +66,14 @@ const doubles = vi.hoisted(() => ({
 }));
 vi.mock('node:worker_threads', async (original) => {
   const threads = await original<typeof import('node:worker_threads')>();
-  const waitingWorker = new URL('data:text/javascript,import { parentPort } from "node:worker_threads"; parentPort.on("message", () => {});');
+  const waitingWorker = new URL(`data:text/javascript,${encodeURIComponent(`
+    import { parentPort } from 'node:worker_threads';
+    parentPort.once('message', (code) => { throw Object.assign(new Error('Fixture workflow reader failure'), { code }); });
+  `)}`);
   return { ...threads, Worker: class extends threads.Worker {
     constructor(filename: string | URL, options?: WorkerOptions) {
       const pause = String(filename).endsWith('/run-workflow-reader-worker.js') ? doubles.pauseWorkflowReader : undefined;
-      super(pause === undefined ? filename : waitingWorker, pause === undefined ? options : { execArgv: [] });
+      super(pause === undefined ? filename : waitingWorker, pause === undefined ? options : { ...options, execArgv: [] });
       pause?.(this);
     }
   } };
@@ -3472,6 +3475,7 @@ it('reads state-relative merge logs and the frozen workflow for the Local Worker
   try {
     const firstWorker = await firstStarted.promise;
     const firstExit = once(firstWorker, 'exit');
+    expect(firstWorker.resourceLimits).toMatchObject({ maxOldGenerationSizeMb: 256, maxYoungGenerationSizeMb: 16 });
     doubles.pauseWorkflowReader = secondStarted.resolve;
     const second = api(diagram);
     const secondWorker = await secondStarted.promise;
@@ -3483,6 +3487,12 @@ it('reads state-relative merge logs and the frozen workflow for the Local Worker
     client.abort();
     expect(await first).toMatchObject({ name: 'AbortError' });
     await firstExit;
+
+    doubles.pauseWorkflowReader = (worker) => worker.postMessage('ERR_WORKER_OUT_OF_MEMORY');
+    const failedDiagram = await api(diagram);
+    expect(failedDiagram.status).toBe(404);
+    expect(await failedDiagram.json()).toEqual({ error: 'このrunのWorkflow定義を取得できません。' });
+    doubles.pauseWorkflowReader = undefined;
     expect((await api(diagram)).status).toBe(200);
 
     deadline.abort(new DOMException('Workflow read timed out', 'TimeoutError'));

@@ -13,6 +13,8 @@ export async function readRunWorkflowInWorker(paths: RunPaths, signal: AbortSign
   const worker = new Worker(new URL('./run-workflow-reader-worker.js', import.meta.url), {
     workerData: paths,
     execArgv: import.meta.url.endsWith('.ts') ? ['--import', 'tsx'] : [],
+    // Limit the V8 heap used by parsed bundle data. The validator bounds file reads separately.
+    resourceLimits: { maxOldGenerationSizeMb: 256, maxYoungGenerationSizeMb: 16 },
   });
   let stop: (() => void) | undefined;
   try {
