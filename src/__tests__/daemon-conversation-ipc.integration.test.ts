@@ -3,6 +3,7 @@ import { registerProject } from '../infra/config/global/projectRegistry.js';
 import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Socket } from 'node:net';
+import { setImmediate } from 'node:timers/promises';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { Client } from './helpers/conversation-ipc-client.js';
 import { createConversationIpcServer } from '../features/daemon/conversationIpcServer.js';
@@ -297,23 +298,40 @@ it('sends the initial state before activity that arrives while that state is sti
 });
 
 it('bounds admitted requests across input batches while responses are pending', async () => {
-  const value = await authenticated(); const initial = await opened(value); await value.items(initial.read.transferId);
-  let resume!: () => void;
-  const gate = new Promise<void>((resolve) => { resume = resolve; });
-  const snapshot = service.snapshot.bind(service);
-  const reading = vi.spyOn(service, 'snapshot').mockImplementation(async (id, request) => { await gate; return snapshot(id, request); });
-  const frames = Array.from({ length: 1000 }, (_, index) => encodeConversationFrame({ protocolVersion: 1, type: 'request',
-    requestId: `bounded-${index}`, method: 'snapshot', params: { attachmentId: initial.attachmentId } }));
+  const value = await authenticated();
+  const initial = await opened(value);
+  await value.items(initial.read.transferId);
+  const gate = deferred<void>();
+  const reply = { kind: 'error', code: 'queue_full', message: 'Queue capacity reached' } as const;
+  const submitting = vi.spyOn(service, 'submit').mockImplementation(async () => {
+    await gate.promise;
+    return reply;
+  });
+  const inputBatchBytes = 16 * 1024;
+  const requestIds = Array.from({ length: 12 }, (_, index) => `bounded-${String(index).padStart(2, '0')}`);
+  const frames = requestIds.map((requestId) => encodeConversationFrame({
+    protocolVersion: 1, type: 'request', requestId, method: 'submit',
+    params: { attachmentId: initial.attachmentId, speaker: selected.speaker,
+      command: { kind: 'message', text: 'x'.repeat(4 * 1024) } },
+  }));
+  const requestBytes = frames[0]!.length;
+  const responses = () => value.frames.filter((frame) => frame.requestId?.startsWith('bounded-'));
   try {
     value.socket.write(Buffer.concat(frames));
-    await vi.waitFor(() => expect(reading.mock.calls.length).toBeGreaterThan(1));
-    await new Promise<void>((resolve) => { setTimeout(resolve, 100); });
-    const bound = Math.ceil(2 * 16 * 1024 / Math.min(...frames.map((frame) => frame.length))) + 1;
-    expect(reading.mock.calls.length).toBeLessThanOrEqual(bound);
-    resume();
-    await vi.waitFor(() => expect(value.frames.filter((frame) => frame.requestId?.startsWith('bounded-'))).toHaveLength(frames.length), { timeout: 10000 });
+    await vi.waitFor(() => expect(submitting.mock.calls.length * requestBytes).toBeGreaterThanOrEqual(inputBatchBytes));
+    await setImmediate();
+    expect(submitting.mock.calls.length * requestBytes).toBeLessThan(2 * inputBatchBytes);
+    expect(responses()).toHaveLength(0);
+
+    gate.resolve();
+    await vi.waitFor(() => expect(responses()).toHaveLength(requestIds.length));
+    expect(responses().map((frame) => frame.requestId).sort()).toEqual(requestIds);
+    expect(responses().map((frame) => frame.result)).toEqual(requestIds.map(() => reply));
     expect(value.socket.destroyed).toBe(false);
-  } finally { resume(); reading.mockRestore(); }
+  } finally {
+    gate.resolve();
+    submitting.mockRestore();
+  }
 });
 
 it('admits a second large request but bounds further pending frames', async () => {
