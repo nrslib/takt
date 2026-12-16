@@ -5181,6 +5181,121 @@ steps:
     }
   });
 
+  browserRegressionTest('keeps Board cards and Goals usable beside a conversation with a long Manager name', async () => {
+    const executablePath = browserExecutablePath();
+    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-board-chat-layout-'));
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let browser: Browser | undefined;
+    try {
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      browser = await chromium.launch({ executablePath, headless: true });
+      const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
+      page.setDefaultTimeout(10_000);
+      const manager = { id: `manager-${'a'.repeat(64)}`,
+        name: Array.from({ length: 24 }, (_, index) => `shared-repository-${index + 1}`).join(' / '),
+        repositories: [{ id: 'project', name: 'project' }] };
+      const first: Goal = { id: '1'.repeat(64), goalId: randomUUID(), managerId: manager.id,
+        repository: 'project', repositoryId: 'project', title: 'Prepare release notes', objective: 'Prepare release notes',
+        lane: 'work', executionStatus: 'paused' };
+      const second: Goal = { ...first, id: '2'.repeat(64), goalId: randomUUID(), title: 'Publish documentation',
+        objective: 'Publish documentation', lane: 'done', executionStatus: 'active' };
+      await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
+        const target = new URL(route.request().url()).searchParams.get('target');
+        const state: DashboardState = {
+          inventory: { managers: [manager], goals: [first, second], inquiries: [], running: false, incomplete: false },
+          conversation: target === null ? undefined : { messages: [{ id: 'reply', sequence: 1, role: 'assistant', text: 'Previous conversation' }],
+            next: null, running: target === manager.id, incomplete: false, proposals: [] },
+        };
+        return route.fulfill({ json: state });
+      });
+      await page.route('**/api/director/commands', (route) =>
+        route.fulfill({ status: 202, json: { operationId: randomUUID(), target: manager.id } }));
+
+      await page.goto(origin);
+      await page.getByRole('button', { name: 'Board', exact: true }).click();
+      const board = page.getByRole('region', { name: 'Board', exact: true });
+      const firstCard = board.getByRole('button', { name: first.title, exact: true });
+      const secondCard = board.getByRole('button', { name: second.title, exact: true });
+      const laneCount = () => page.evaluate<number>(
+        'getComputedStyle(document.querySelector("#board .board-row .lanes")).gridTemplateColumns.split(" ").length',
+      );
+      await firstCard.waitFor();
+      expect(await laneCount()).toBe(4);
+      await firstCard.click();
+
+      const managerHeading = `Manager | ${manager.name}`;
+      const conversation = page.getByRole('region', { name: managerHeading, exact: true });
+      const heading = conversation.getByRole('heading', { name: managerHeading, exact: true });
+      const close = conversation.getByRole('button', { name: 'パネルを閉じる', exact: true });
+      await heading.and(page.locator(':focus')).waitFor();
+      await conversation.getByText('応答中', { exact: true }).waitFor();
+      const headingBox = (await heading.boundingBox())!;
+      const closeBox = (await close.boundingBox())!;
+      const chatBox = (await conversation.boundingBox())!;
+      const boardBox = (await board.boundingBox())!;
+      expect.soft(closeBox.x).toBeGreaterThanOrEqual(headingBox.x + headingBox.width);
+      expect.soft(closeBox.y).toBeLessThan(headingBox.y + 10);
+      expect.soft(chatBox.x).toBeGreaterThanOrEqual(boardBox.x + boardBox.width);
+      expect.soft(await laneCount()).toBe(2);
+
+      const goals = page.getByRole('button', { name: 'Goals', exact: true });
+      const drawer = page.getByRole('complementary', { name: 'Goals', exact: true });
+      await goals.click();
+      await drawer.waitFor();
+      expect(await goals.getAttribute('aria-expanded')).toBe('true');
+      const drawerBox = (await drawer.boundingBox())!;
+      const besideDrawer = (await conversation.boundingBox())!;
+      expect.soft(besideDrawer.x + besideDrawer.width).toBeLessThanOrEqual(drawerBox.x);
+      await secondCard.click();
+      expect(await secondCard.getAttribute('aria-pressed')).toBe('true');
+      expect(await firstCard.getAttribute('aria-pressed')).toBe('false');
+      await goals.click();
+      await drawer.waitFor({ state: 'hidden' });
+
+      await page.setViewportSize({ width: 720, height: 500 });
+      await page.evaluate('window.scrollTo(0, 0)');
+      const message = conversation.getByRole('textbox', { name: 'メッセージ', exact: true });
+      const send = conversation.getByRole('button', { name: '送信', exact: true });
+      for (const [control, selector] of [[close, 'button[aria-label="パネルを閉じる"]'], [message, '#message'], [send, '#send']] as const) {
+        const box = (await control.boundingBox())!;
+        const x = box.x + box.width / 2;
+        const y = box.y + box.height / 2;
+        expect(await page.evaluate<boolean>(
+          `Boolean(document.elementFromPoint(${x}, ${y})?.closest(${JSON.stringify(`#conversation ${selector}`)}))`,
+        ), `${selector} の中央を画面上で操作できる`).toBe(true);
+      }
+      await message.fill('Check the compact desktop conversation');
+      const [sent] = await Promise.all([
+        page.waitForRequest((request) => new URL(request.url()).pathname === '/api/director/commands'),
+        send.click(),
+      ]);
+      expect(sent.postDataJSON()).toMatchObject({ kind: 'message', target: manager.id, text: 'Check the compact desktop conversation' });
+      await close.click();
+      await secondCard.and(page.locator(':focus')).waitFor();
+      await secondCard.click();
+      await heading.and(page.locator(':focus')).waitFor();
+
+      await page.setViewportSize({ width: 375, height: 760 });
+      await board.waitFor({ state: 'hidden' });
+      expect(await conversation.getByRole('textbox', { name: 'メッセージ', exact: true }).isVisible()).toBe(true);
+      const mobileChatBox = (await conversation.boundingBox())!;
+      const mobileHeadingBox = (await heading.boundingBox())!;
+      const mobileCloseBox = (await close.boundingBox())!;
+      expect(mobileChatBox.x).toBe(0);
+      expect(mobileChatBox.height).toBeGreaterThan(650);
+      expect(mobileCloseBox.x).toBeGreaterThanOrEqual(mobileHeadingBox.x + mobileHeadingBox.width);
+      expect(mobileCloseBox.y).toBeLessThan(mobileHeadingBox.y + 10);
+      await close.click();
+      await conversation.waitFor({ state: 'hidden' });
+      await secondCard.and(page.locator(':focus')).waitFor();
+    } finally {
+      await closeBrowserFixture(browser, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   browserRegressionTest('shows Board proposals and attention icons without disrupting the selected goal conversation', async () => {
     const executablePath = browserExecutablePath();
     if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');

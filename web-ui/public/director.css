@@ -620,19 +620,20 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
 
 .goal-card .goal-activity-status { color: var(--lane-ink); font-weight: 650; }
 .goal-task-name, .goal-workflow { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
-#surface[data-view="board"] .conversation {
-  position: fixed;
-  z-index: 1;
-  top: max(72px, calc(var(--toolbar-height) + var(--space)));
-  bottom: 12px;
-  right: max(12px, var(--dashboard-inset));
-  width: min(480px, calc(100% - 24px));
-  overflow: hidden;
-  border: 1px solid var(--rule);
-  border-radius: 12px;
-  box-shadow: 0 16px 48px #17191b38;
+#surface[data-view="board"] .conversation { overflow: hidden; }
+#surface[data-view="board"] .conversation-header > .heading {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  border-bottom: 0;
+  padding-bottom: 8px;
 }
-#surface[data-view="board"] .conversation .heading { border-bottom: 0; padding-bottom: 8px; }
+#surface[data-view="board"] .conversation-header h1 {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
 #surface[data-view="board"] .conversation-header { flex: none; }
 #surface[data-view="board"] .conversation-content { min-height: 0; }
 #surface[data-view="board"] .conversation-content > :not(.conversation-feed-frame) { flex: none; }
@@ -1032,6 +1033,26 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
 @container (max-width: 410px) {
   .lanes { grid-template-columns: minmax(0, 1fr); }
 }
+@media (min-width: 681px) {
+  #surface[data-board-chat] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) min(480px, 50%);
+    align-content: start;
+    align-items: start;
+  }
+  #surface[data-board-chat] > .pending-operations { grid-column: 1 / -1; }
+  #surface[data-board-chat] .board-content { grid-template-columns: minmax(0, 1fr); }
+  #surface[data-board-chat] .board-filter { min-width: 0; max-width: 100%; }
+  #surface[data-board-chat] .board-filter select { min-width: 0; }
+  #surface[data-board-chat] > .conversation {
+    position: sticky;
+    inset-block-start: var(--space);
+    height: calc(100dvh - 2 * var(--space));
+    margin-block: var(--space);
+    border: 1px solid var(--rule);
+    border-radius: 12px;
+  }
+}
 @media (min-width: 961px) {
   .dashboard[data-right-open] .prepared-notice-banner { inset-inline-end: calc(var(--goals-rail-width) + var(--right-sidebar-width) + 8px); }
 }
@@ -1085,7 +1106,7 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
   .prepared-notice-banner { max-inline-size: calc(100% - var(--goals-rail-width) - var(--space) - 8px); }
   .agent-layout { grid-template-columns: minmax(0, 1fr); }
   #surface[data-board-chat] { display: flex; flex-direction: column; height: calc(100dvh - var(--toolbar-height) - 1px); min-height: 0; }
-  #surface[data-board-chat] .conversation { position: static; width: auto; min-height: 0; flex: 1; scroll-margin-top: calc(var(--toolbar-height) + 1px); border: 0; border-radius: 0; box-shadow: none; }
+  #surface[data-board-chat] .conversation { min-height: 0; flex: 1; scroll-margin-top: calc(var(--toolbar-height) + 1px); border-radius: 0; }
   #surface[data-board-chat] .board { display: none; }
 }
 @media (max-width: 350px) {
