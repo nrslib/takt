@@ -14,7 +14,7 @@ interface WorkflowFlowProps {
   visible: boolean;
   selectedIndex: number | undefined;
   onSelectStep: (index: number) => void;
-  onOpenCall: (name: string, trigger: HTMLButtonElement) => void;
+  onOpenCall?: (name: string, trigger: HTMLButtonElement) => void;
   onConsult?: (name: string) => void;
   expansion?: { expanded: boolean; onToggle: () => void };
   chatToggle?: ReactElement;

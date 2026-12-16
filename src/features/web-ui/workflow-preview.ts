@@ -4,8 +4,6 @@ import { realpath } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { z } from 'zod/v4';
 import type { WorkflowConfig } from '../../core/models/index.js';
-import { isDynamicParallelSubSteps } from '../../core/models/types.js';
-import { formatWorkflowRuleCondition } from '../../core/models/workflow-rule-condition.js';
 import { invalidateGlobalConfigCache } from '../../infra/config/global/globalConfig.js';
 import { hasCode } from '../../infra/daemon/privateFile.js';
 import { resolveWorkflowCallTarget } from '../../infra/config/loaders/workflowCallResolver.js';
@@ -14,7 +12,7 @@ import { getWorkflowSourcePath } from '../../infra/config/loaders/workflowSource
 import { getBuiltinWorkflowsDir, getProjectWorkflowsDir, getRepertoireDir, isPathSafe,
   withGlobalConfigDirOverride } from '../../infra/config/paths.js';
 import { resolveConfigValueWithSource } from '../../infra/config/resolveConfigValue.js';
-import type { WorkflowCallPreview } from './workflow-draft-step.js';
+import { resolvedWorkflowSteps, type WorkflowCallPreview } from './workflow-draft-step.js';
 import { MAX_WORKFLOW_BYTES, readSource, WORKFLOW_EDITOR_REQUEST_BYTES, WorkflowEditorError, workflowTarget, type WorkflowEditorScope } from './workflow-editor.js';
 
 const previewCapacityMessage = 'Workflow は 256 KiB まで表示できます。';
@@ -142,16 +140,7 @@ export async function resolveWorkflowCallPreview(directory: string, file: string
     });
     return { name: workflow.name, file: basename(path), content: source.content,
       revision: previewRevision(source.sourceRevision, workflow),
-      steps: workflow.steps.map((step) => ({
-        name: step.name,
-        call: step.kind === 'workflow_call' ? step.call : undefined,
-        parallel: step.parallel === undefined ? undefined
-          : isDynamicParallelSubSteps(step.parallel) ? 'dynamic' : 'static',
-        onTimeout: 'wait' in step ? step.wait?.onTimeout : undefined,
-        rules: step.rules?.map(({ condition, next, returnValue }) => ({
-          condition: formatWorkflowRuleCondition(condition), next, returned: returnValue,
-        })),
-      })),
+      steps: resolvedWorkflowSteps(workflow),
     };
   } catch (error) {
     if (error instanceof WorkflowEditorError) throw error;

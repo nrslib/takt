@@ -3,6 +3,7 @@ import type { Inventory, Worker, WorkerLastTask } from '../../../../src/features
 import { DIRECTOR } from '../../shared/director-target.js';
 import { useFocusItem, useListFocus } from '../../shared/list-focus.js';
 import { MarkdownView } from '../../shared/markdown-view.js';
+import { WorkerWorkflowPreview } from './components/worker-workflow-preview.js';
 import { managerStatus, workerDescription, workerId, workerName, type Agent } from './agent-model.js';
 import type { DisplayLog, WorkerAvailability } from './use-agent-log.js';
 
@@ -85,7 +86,9 @@ export function Agents({ inventory, workers, agent, task, log, workerAvailabilit
               <dl>
                 <dt>リポジトリ</dt><dd>{selectedTask.repository}</dd>
                 <dt>状態</dt><dd>{TASK_STATUS[selectedTask.status]}</dd>
-                {log.run !== undefined && <><dt>ワークフロー</dt><dd>{log.run.workflow}</dd></>}
+                {log.run !== undefined && <><dt>ワークフロー</dt><dd>
+                  <WorkerWorkflowPreview key={selectedTask.id} task={selectedTask.id} name={log.run.workflow} fallbackFocus={inspectorHeading} />
+                </dd></>}
                 {log.run?.currentStep !== undefined && <><dt>ステップ</dt><dd>{log.run.currentStep}</dd></>}
                 {log.run?.phase !== undefined && <><dt>フェーズ</dt><dd>{PHASE_LABELS.get(log.run.phase) ?? log.run.phase}</dd></>}
               </dl>

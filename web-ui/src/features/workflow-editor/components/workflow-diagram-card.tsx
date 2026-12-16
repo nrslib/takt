@@ -6,7 +6,7 @@ export function DiagramCard({ card, selected, moving, destination, onOpen, onOpe
   moving: boolean;
   destination: boolean;
   onOpen: (index: number, trigger: HTMLButtonElement) => void;
-  onOpenCall: (name: string, trigger: HTMLButtonElement) => void;
+  onOpenCall?: (name: string, trigger: HTMLButtonElement) => void;
 }) {
   const style = { left: card.x, top: card.y, width: card.width, height: card.height };
   const step = card.step;
@@ -33,8 +33,9 @@ export function DiagramCard({ card, selected, moving, destination, onOpen, onOpe
   if (child === undefined) return button;
   return <div className="workflow-card-call" data-moving={moving || undefined} style={style}>
     {button}
-    <button type="button" className="workflow-card-call-link" data-workflow-call="" aria-haspopup="dialog"
+    {onOpenCall === undefined ? <span className="workflow-card-call-label" title={child.title}>{child.title}</span>
+      : <button type="button" className="workflow-card-call-link" data-workflow-call="" aria-haspopup="dialog"
       aria-label={`サブ Workflow ${child.title} を開く`} title={child.title}
-      onClick={(event) => onOpenCall(child.from, event.currentTarget)}>{child.title} <span aria-hidden="true">›</span></button>
+      onClick={(event) => onOpenCall(child.from, event.currentTarget)}>{child.title} <span aria-hidden="true">›</span></button>}
   </div>;
 }

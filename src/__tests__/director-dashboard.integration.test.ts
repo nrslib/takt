@@ -32,6 +32,7 @@ import { ConversationReadMetadataSchema } from '../features/manager/conversation
 import { ConversationIpcClient } from '../features/manager/conversationIpcClient.js';
 import type { PreparedConversationRuntime } from '../features/manager/conversationRuntime.js';
 import { RunMetaManager } from '../features/tasks/execute/runMeta.js';
+import { prepareWorkflowExecutionBundle, publishWorkflowExecutionBundle } from '../features/tasks/execute/workflowExecutionBundle.js';
 import { createWebUiServer, listenWebUiServer } from '../features/web-ui/server.js';
 import { DirectorConversations } from '../features/web-ui/director-conversations.js';
 import { DirectorDashboard } from '../features/web-ui/director-dashboard.js';
@@ -3381,7 +3382,7 @@ it('shows the Worker assignment and its validated live log, then releases the re
   expect(currentOwner.lastTask?.id).not.toBe(last);
 });
 
-it('reads state-relative merge logs for the current and most recent Local Worker task', async () => {
+it('reads state-relative merge logs and the frozen workflow for the Local Worker task', async () => {
   await dispatcher.restore();
   const task = dispatcher.pull('builtin')!;
   const runSlug = 'merge-worker-run';
@@ -3393,6 +3394,7 @@ it('reads state-relative merge logs for the current and most recent Local Worker
   const startedAt = '2026-11-02T10:00:00Z';
   const completedAt = '2026-11-02T10:05:00.000Z';
   const meta = new RunMetaManager(paths, 'Merge instructions', 'merge-workflow', undefined, { startTime: startedAt });
+  meta.updateStep('wait_ci', 1);
   await writeFile(join(paths.logsAbs, 'session.jsonl'), JSON.stringify({
     type: 'step_complete', content: 'Merge result',
   }) + '\n');
@@ -3407,10 +3409,35 @@ it('reads state-relative merge logs for the current and most recent Local Worker
   const active = (await json('workers')).workers.find(({ name }) => name === 'builtin')!;
   const activeId = active.tasks[0]!.id;
   const expected = {
-    status: 'available', run: { workflow: 'merge-workflow' },
+    status: 'available', run: { workflow: 'merge-workflow', currentStep: 'wait_ci' },
     events: [{ type: 'step_complete', message: 'Merge result' }],
   };
   expect(await json(`log?task=${activeId}`)).toEqual(expected);
+  const diagram = `worker-workflow?task=${activeId}`;
+  expect((await api(diagram)).status).toBe(404);
+
+  publishWorkflowExecutionBundle(paths, prepareWorkflowExecutionBundle({
+    rootWorkflow: { name: 'merge-workflow', initialStep: 'sync', maxSteps: 4, steps: [
+      { name: 'sync', kind: 'agent', persona: 'prompt', personaDisplayName: 'sync', instruction: 'Internal instructions',
+        rules: [{ condition: { kind: 'semantic', label: 'Ready' }, next: 'wait_ci' }] },
+      { name: 'wait_ci', kind: 'agent', persona: 'prompt', personaDisplayName: 'wait', instruction: 'Internal instructions',
+        rules: [{ condition: { kind: 'semantic', label: 'CI passed' }, next: 'COMPLETE' }] },
+    ] },
+    workflowCallResolver: () => null,
+    projectCwd: repository,
+    lookupCwd: repository,
+  }));
+  const response = await api(diagram);
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({
+    name: 'merge-workflow', initialStep: 'sync', currentStep: 1,
+    steps: [
+      { name: 'sync', rules: [{ condition: 'Ready', next: 'wait_ci' }] },
+      { name: 'wait_ci', rules: [{ condition: 'CI passed', next: 'COMPLETE' }] },
+    ],
+  });
+  expect((await fetch(`${origin}/api/director/${diagram}`)).status).toBe(403);
+  expect((await api(`worker-workflow?task=${'a'.repeat(64)}`)).status).toBe(404);
 
   const otherRun = buildRunPathsFromRunsDirectory(runsDirectory, 'unrelated-run');
   await mkdir(otherRun.logsAbs, { recursive: true });

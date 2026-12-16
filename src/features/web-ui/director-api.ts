@@ -2,6 +2,7 @@ import { DIRECTOR_IMAGE_BASE64_LIMIT, DIRECTOR_IMAGE_COUNT_LIMIT, DIRECTOR_TEXT_
 import { z } from 'zod/v4';
 import { preparedNoticeId, type MessageAttachment } from '../../shared/conversations/message-attachment.js';
 import type { InspectedWorker } from '../../core/worker-pool/inspection.js';
+import type { ResolvedWorkflowDraftStep } from './workflow-draft-step.js';
 
 export const DIRECTOR_ID = 'director';
 
@@ -176,4 +177,11 @@ export type AgentLog = {
   status: 'available' | 'empty' | 'incomplete' | 'unavailable';
   events?: readonly AgentLogEvent[];
   run?: { workflow: string; currentStep?: string; phase?: number };
+};
+
+export type WorkerWorkflow = {
+  name: string;
+  initialStep: string;
+  currentStep?: number;
+  steps: readonly ResolvedWorkflowDraftStep[];
 };

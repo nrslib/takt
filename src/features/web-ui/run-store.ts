@@ -1129,6 +1129,14 @@ export async function readLocalRunWorkflow(projectDirectory: string, slug: strin
   return (await openLocalRun(projectDirectory, slug)).meta.workflow;
 }
 
+export async function readLocalRunWorkflowDiagram(projectDirectory: string, slug: string) {
+  const { location, snapshot, meta } = await openLocalRun(projectDirectory, slug);
+  const bundle = tryLoadWorkflowExecutionBundleMetadata(buildRunPathsFromRunsDirectory(snapshot.directory, meta.runSlug));
+  await verifyRunsRootSnapshot(location, snapshot);
+  if (bundle === undefined) return undefined;
+  return { workflow: bundle.rootWorkflow, currentStep: meta.resumePoint?.stack[0]?.step ?? meta.currentStep };
+}
+
 export async function readLocalRunLogs(projectDirectory: string, slug: string): Promise<{ meta: RunMeta; logs: RunLogArtifacts }> {
   const { location, snapshot, meta } = await openLocalRun(projectDirectory, slug);
   // Local execution can persist log paths relative to the project or relative to its state directory.

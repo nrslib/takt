@@ -37,7 +37,7 @@ import type { PastedImage } from '../interactive/inlineImagePaste.js';
 import { destination, directorCommand, directorImageCommand, directorImageRequest, DIRECTOR_ID, opaqueId, revision, type AcceptanceResult, type CommandReceipt, type DashboardState, type DirectorOperationResult, type WorkerListing } from './director-api.js';
 import { observeBoardGoals } from './director-board-activity.js';
 import { attachmentTitle, conversationLog, conversationPage, dashboardId, directorInventory, displayBoardProposals, displayInventory, displaySpecifications, goalMessage, preparedNoticeDisplay, preparedNotices, registrationIssueMessage, interruptibleResponse } from './director-view-data.js';
-import { displayWorkers, workerLog } from './director-workers.js';
+import { displayWorkers, workerLog, workerWorkflow } from './director-workers.js';
 
 const director = { kind: 'daemon' } as const;
 const cursor = z.object({ sequence: revision, reply: z.boolean() });
@@ -415,6 +415,17 @@ export class DirectorDashboard {
     const inspection = await this.conversations.workers();
     return inspection === undefined ? { status: 'unavailable' as const }
       : workerLog(inspection, inventory.managers, await this.verifyAssignment(director), snapshot.readStatus === 'complete', taskId);
+  }
+
+  async workflowForWorkerRun(params: URLSearchParams) {
+    const taskId = parse(opaqueId, params.get('task'));
+    const snapshot = await this.conversations.read(director);
+    const inventory = directorInventory(snapshot);
+    const inspection = await this.conversations.workers();
+    const workflow = inspection === undefined ? undefined : await workerWorkflow(inspection, inventory.managers,
+      await this.verifyAssignment(director), snapshot.readStatus === 'complete', taskId);
+    if (workflow === undefined) throw new DirectorDashboardError(404, 'このrunのWorkflow定義を取得できません。');
+    return workflow;
   }
 
   private async inventoryWithStandalone(snapshot: ConversationClientSnapshot) {

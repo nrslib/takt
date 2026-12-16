@@ -23,7 +23,7 @@ export function WorkflowCardDiagram({ arrangement, selectedId, route, offsets, o
   route: WorkflowRouteSelection | undefined;
   offsets: ReadonlyMap<string, WorkflowCardOffset>;
   onOpenStep: (index: number, trigger: HTMLButtonElement) => void;
-  onOpenCall: (name: string, trigger: HTMLButtonElement) => void;
+  onOpenCall?: (name: string, trigger: HTMLButtonElement) => void;
   onMove: (move: WorkflowCardMove) => void;
   onReset: () => void;
   expansion?: { expanded: boolean; onToggle: () => void };
