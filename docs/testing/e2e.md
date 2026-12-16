@@ -371,7 +371,7 @@ GitHub Actions の CI（`ci.yml`）が実行する E2E は `test:e2e:mock` の�
 - Model override（`e2e/specs/model-override.e2e.ts`）
   - 目的: `--model` オプションが通常実行/`--pipeline --skip-git` で反映されることを確認。
 - Error handling edge cases（`e2e/specs/error-handling.e2e.ts`）
-  - 目的: workflow パスの欠落、不正 YAML、`--pipeline` の入力不足を確認。廃止済み `--create-worktree` の拒否は `e2e/specs/worktree.e2e.ts` で確認する。
+  - 目的: 存在しない workflow パスと `--pipeline` の入力不足に対する終了コードとエラー表示を確認する。不正 YAML の拒否は `src/__tests__/it-workflow-loader.test.ts` で確認する。廃止済み `--create-worktree` の拒否は `e2e/specs/worktree.e2e.ts` で確認する。
 - Quiet mode（`e2e/specs/quiet-mode.e2e.ts`）
   - 目的: `--quiet` でAIストリーム出力が抑制されることを確認。
 - Catalog command（`e2e/specs/cli-catalog.e2e.ts`）
