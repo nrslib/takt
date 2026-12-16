@@ -8,7 +8,7 @@ import { mergeGoalBranch, targetWorktrees } from './merge-git.js';
 import {
   isGoalCommitIncluded, isGoalContentIncluded, isGoalContentIncludedSync,
   resolveGoalBranchSha, resolveGoalBranchShaSync,
-  fetchGoalIntegrationBranchSha, goalGitText, resolveGoalRemoteBranchShaSync,
+  fetchGoalIntegrationBranchSha, goalGitText, hasGoalRemoteBranch, resolveGoalRemoteBranchShaSync,
 } from './git-command.js';
 import { GOAL_DIFF_MAX_FILES, readGoalDiffSummary } from './diff-summary.js';
 import { appendGoalNotification, formatIntegratedWorkNotification, type GoalNotificationPolicy } from './notifications.js';
@@ -143,12 +143,18 @@ async function resolveCompletionTarget(cwd: string, goal: Goal, signal: AbortSig
   sha: string; source: 'local' | 'origin';
 }> {
   if (goal.pullRequest === undefined) {
-    const remotes = (await goalGitText(cwd, ['remote'], signal)).split('\n');
-    if (!remotes.includes('origin')) {
-      return { sha: await resolveGoalBranchSha(cwd, goal.integrationBranch, signal), source: 'local' };
-    }
+    return { sha: await resolveGoalBranchSha(cwd, goal.integrationBranch, signal), source: 'local' };
   }
   return { sha: await fetchGoalIntegrationBranchSha(cwd, goal.integrationBranch, signal), source: 'origin' };
+}
+
+async function resolveChangeSummaryTargetSha(
+  cwd: string, goal: Goal, targetSha: string, signal: AbortSignal | undefined,
+): Promise<string> {
+  if (goal.pullRequest !== undefined) return targetSha;
+  const remotes = (await goalGitText(cwd, ['remote'], signal)).split('\n');
+  if (!remotes.includes('origin') || !await hasGoalRemoteBranch(cwd, goal.integrationBranch, signal)) return targetSha;
+  return fetchGoalIntegrationBranchSha(cwd, goal.integrationBranch, signal);
 }
 
 async function prepareCompletionPullRequest(
@@ -240,7 +246,8 @@ export async function completeGoal(
           ...(bodyFailure === undefined ? {} : { pullRequestBodyError: bodyFailure }) };
       }
     }
-    const changeSummary = await readGoalDiffSummary(cwd, targetSha, expectedSha, GOAL_DIFF_MAX_FILES, signal);
+    const comparisonSha = await resolveChangeSummaryTargetSha(cwd, goal, targetSha, signal);
+    const changeSummary = await readGoalDiffSummary(cwd, comparisonSha, expectedSha, GOAL_DIFF_MAX_FILES, signal);
     const completion = completionRecord(goal, expectedSha, targetBranch, summary, changeSummary, []);
     const result = included ? { status: 'merged' as const, sha: targetSha } : undefined;
     if (result?.status === 'merged') {

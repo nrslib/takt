@@ -238,19 +238,19 @@ it('does not ignore missing changes beyond the displayed diff summary', async ()
   expect(await store.get(goal.id)).toEqual(before);
 });
 
-it.each(histories)('rechecks real content inside the save operation after target changes: $name', async ({ name, included, ancestor }) => {
+it.each(histories)('rechecks real local content inside the save operation after target changes: $name', async ({ name, included, ancestor }) => {
   const finalTarget = prepareHistory(name);
   expect(await isGoalCommitIncluded(cwd, sourceSha, finalTarget, undefined)).toBe(ancestor);
   git(['update-ref', 'refs/heads/main', baseSha]);
   const before = await store.get(goal.id);
   const update = GoalStore.prototype.update;
   const save = vi.spyOn(GoalStore.prototype, 'update').mockImplementationOnce(async function (this: GoalStore, id, transform) {
-    git(['update-ref', 'refs/remotes/origin/main', finalTarget, baseSha]);
+    git(['update-ref', 'refs/heads/main', finalTarget, baseSha]);
     return update.call(this, id, transform);
   });
 
   if (included) {
-    await expect(reopenGoal(cwd, goal.id, '追加の修正', undefined)).rejects.toThrow();
+    await expect(reopenGoal(cwd, goal.id, '追加の修正', undefined)).rejects.toThrow('takt_check_goal_completion');
     expect(await store.get(goal.id)).toEqual(before);
   } else {
     await expect(reopenGoal(cwd, goal.id, '追加の修正', undefined)).resolves.toMatchObject({ goal: { status: 'created' } });
@@ -345,17 +345,17 @@ it.each([false, true])('checks reopening with ignored submodules and recorded gi
   }
 });
 
-it.each([false, true])('rechecks recorded gitlink inclusion=%s at the reopen save boundary', async (included) => {
+it.each([false, true])('rechecks recorded local gitlink inclusion=%s at the reopen save boundary', async (included) => {
   const { missingTarget, includedTarget } = await prepareGitlinkHistory();
   const before = await store.get(goal.id);
   const update = GoalStore.prototype.update;
   const save = vi.spyOn(GoalStore.prototype, 'update').mockImplementationOnce(async function (this: GoalStore, id, transform) {
-    git(['update-ref', 'refs/remotes/origin/main', included ? includedTarget : missingTarget, missingTarget]);
+    git(['update-ref', 'refs/heads/main', included ? includedTarget : missingTarget, missingTarget]);
     return update.call(this, id, transform);
   });
 
   if (included) {
-    await expect(reopenGoal(cwd, goal.id, '追加の修正', undefined)).rejects.toThrow();
+    await expect(reopenGoal(cwd, goal.id, '追加の修正', undefined)).rejects.toThrow('takt_check_goal_completion');
     expect(await store.get(goal.id)).toEqual(before);
   } else {
     await expect(reopenGoal(cwd, goal.id, '追加の修正', undefined)).resolves.toMatchObject({ goal: { status: 'created' } });
