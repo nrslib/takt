@@ -2,7 +2,7 @@ import { constants, type BigIntStats } from 'node:fs';
 import { chmod, link, mkdir, open, unlink, type FileHandle } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { dirname, join, relative, sep } from 'node:path';
-import { renameWithRetry } from '../../shared/utils/rename-with-retry.js';
+import { renameWithRetry, type PublicationGuard } from '../../shared/utils/rename-with-retry.js';
 
 export function hasCode(error: unknown, code: string): boolean {
   return error instanceof Error && 'code' in error && error.code === code;
@@ -126,7 +126,7 @@ export class PrivateFileWriteError extends Error {
 }
 
 export async function writePrivateFile(path: string, content: string | Uint8Array, signal?: AbortSignal,
-  options?: { directoryExists: true; mode?: number; beforePublish?: () => Promise<void>; overwrite?: boolean;
+  options?: { directoryExists: true; mode?: number; beforePublish?: PublicationGuard; overwrite?: boolean;
     reportPublication?: true }): Promise<void> {
   signal?.throwIfAborted();
   const directory = dirname(path);
