@@ -15,6 +15,18 @@ function externalLink(label, href) {
   return link;
 }
 
+const hostnameEndingWithJapanesePeriod = /^https?:\/{2,}[^/?#]*。$/iu;
+
+function isValidInferredUrl(href) {
+  if (hostnameEndingWithJapanesePeriod.test(href)) return false;
+  try {
+    new globalThis.URL(href);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function bareUrl(source, start, end) {
   const boundary = /[\s<>"'`\\、。！？；：「」『』（）【】]/u;
   let parentheses = 0;
@@ -28,6 +40,8 @@ function bareUrl(source, start, end) {
     if (character === ']') brackets -= 1;
     if (parentheses < 0 || brackets < 0) break;
   }
+  // U+3002 can separate hostname labels. Never make the truncated host clickable.
+  if (source[end] === '。' && hostnameEndingWithJapanesePeriod.test(source.slice(start, end + 1))) return undefined;
   return source.slice(start, end).replace(/[.,!?;:]+$/u, '');
 }
 
@@ -64,7 +78,7 @@ function appendInline(parent, source) {
     let node;
     if (match.groups.scheme !== undefined) {
       const href = bareUrl(source, match.index, pattern.lastIndex);
-      if (!globalThis.URL.canParse(href)) continue;
+      if (href === undefined || !isValidInferredUrl(href)) continue;
       node = externalLink(href, href);
       pattern.lastIndex = match.index + href.length;
     } else if (match.groups.code !== undefined) {
@@ -80,7 +94,7 @@ function appendInline(parent, source) {
       pattern.lastIndex = match.index + content.length + 4;
     } else if (match.groups.italicUrl !== undefined) {
       const href = match.groups.italicUrl;
-      if (!globalThis.URL.canParse(href)) continue;
+      if (!isValidInferredUrl(href)) continue;
       node = element('em', '');
       node.append(externalLink(href, href));
     } else {

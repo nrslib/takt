@@ -4232,8 +4232,15 @@ steps:
       page.setDefaultTimeout(10_000);
       const manager = { id: `manager-${'a'.repeat(64)}`, name: 'Project', repositories: [{ id: 'project', name: 'project' }] };
       const title = 'Saved agreement';
+      await page.addInitScript(() => { Reflect.deleteProperty(URL, 'canParse'); });
       const issueUrl = 'https://example.test/issues/42?tab=details#issue';
       const referenceUrl = 'https://example.test/wiki/Record_(example)';
+      const punctuationUrl = 'https://example.test/punctuation';
+      const ambiguousHost = 'https://ambiguous.test。';
+      const unicodeHostUrl = 'https://unicode.test。suffix.test/path';
+      const italicUnicodeHostUrl = 'https://italic.test。suffix.test/path';
+      const explicitHostUrl = 'https://reference.test。docs.test/path';
+      const invalidUrl = 'https://invalid.test:65536/path';
       const wildcardUrl = 'https://example.test/search?q=*';
       const boldUrl = 'https://example.test/filter?q=*';
       const italicUrl = 'https://example.test/italic';
@@ -4255,6 +4262,8 @@ steps:
       const goal: Goal = { id: '2'.repeat(64), goalId: randomUUID(), managerId: manager.id, repository: 'project',
         repositoryId: 'project', title, objective: [
           `Issue #42 (${issueUrl}) を直す。`, `See ${referenceUrl}.`, wildcardUrl, `**${boldUrl}**`,
+          `参考は${punctuationUrl}。`, ambiguousHost, `*${ambiguousHost}*`, unicodeHostUrl, `**${unicodeHostUrl}**`, `*${italicUnicodeHostUrl}*`,
+          `[参照先](${explicitHostUrl})`, invalidUrl, `*${invalidUrl}*`,
           `*${italicUrl}*`, embeddedMarkersUrl, `(https://example.test/first)${adjacentUrl}`,
           `**${boldGlobUrl}**`, `*${italicGlobUrl}*`,
           adjacentStrongUrls.map((url) => `**${url}**`).join('/'),
@@ -4276,7 +4285,8 @@ steps:
       let failNextRead = true;
       await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
         const state: DashboardState = { inventory: { managers: [manager], goals: [goal, alternate], inquiries: [], running: false, incomplete: false },
-          conversation: { messages: [], next: null, running: false, incomplete: false, proposals: [] } };
+          conversation: { messages: [{ id: 'reply', sequence: 1, role: 'assistant', text: `参照先は${punctuationUrl}。` }],
+            next: null, running: false, incomplete: false, proposals: [] } };
         return route.fulfill({ json: state });
       });
       await page.route(/\/api\/director\/goal-specifications\?/u, async (route) => {
@@ -4300,6 +4310,9 @@ steps:
 
       await page.context().route('https://example.test/**', (route) => route.fulfill({ body: 'Issue details' }));
       await page.goto(origin);
+      expect(await page.evaluate(() => Reflect.has(URL, 'canParse'))).toBe(false);
+      const conversation = page.getByRole('log', { name: '会話ログ' });
+      expect(await conversation.getByRole('link', { name: punctuationUrl, exact: true }).getAttribute('href')).toBe(punctuationUrl);
       await page.getByRole('button', { name: 'Goals', exact: true }).click();
       const drawer = page.getByRole('region', { name: 'Goals', exact: true });
       const goalButton = drawer.getByTitle(title, { exact: true });
@@ -4310,6 +4323,11 @@ steps:
       expect(await issueLink.getAttribute('href')).toBe(issueUrl);
       expect(await issueLink.getAttribute('rel')).toBe('noopener noreferrer');
       expect(await drawer.getByRole('link', { name: referenceUrl, exact: true }).getAttribute('href')).toBe(referenceUrl);
+      expect(await drawer.getByRole('link', { name: punctuationUrl, exact: true }).getAttribute('href')).toBe(punctuationUrl);
+      expect(await drawer.getByRole('link', { name: '参照先', exact: true }).getAttribute('href')).toBe(explicitHostUrl);
+      expect(await drawer.getByRole('link', { name: /^https:\/\/(ambiguous|unicode|invalid)\.test/u }).count()).toBe(0);
+      expect(await drawer.locator('strong').getByText(unicodeHostUrl, { exact: true }).isVisible()).toBe(true);
+      expect(await drawer.locator('em').getByRole('link', { name: italicUnicodeHostUrl, exact: true }).getAttribute('href')).toBe(italicUnicodeHostUrl);
       expect(await drawer.getByRole('link', { name: wildcardUrl, exact: true }).getAttribute('href')).toBe(wildcardUrl);
       expect(await drawer.locator('strong').getByRole('link', { name: boldUrl, exact: true }).getAttribute('href')).toBe(boldUrl);
       expect(await drawer.locator('em').getByRole('link', { name: italicUrl, exact: true }).getAttribute('href')).toBe(italicUrl);
@@ -4330,6 +4348,7 @@ steps:
       expect((await objective.innerText()).split('\n')).toEqual(expect.arrayContaining([
         '**/*.ts', filePatterns, '*.ts と *.md', singleStarText, '**/*.ts と Boldtext',
         connectedStrongUrls.join('と'), connectedItalicUrls.join('または'), asciiConnectedItalicUrls.join('and'),
+        `参考は${punctuationUrl}。`, ambiguousHost, `*${ambiguousHost}*`, unicodeHostUrl, invalidUrl, `*${invalidUrl}*`,
       ]));
       expect(await objective.locator('strong').getByText('Bold', { exact: true }).isVisible()).toBe(true);
       expect(await drawer.locator('code').getByText(codeWithBacktick, { exact: true }).isVisible()).toBe(true);
@@ -4377,6 +4396,7 @@ steps:
       const summary = details.locator('summary');
       await summary.click();
       expect(await details.getByRole('link', { name: issueUrl, exact: true }).getAttribute('target')).toBe('_blank');
+      expect(await details.getByRole('link', { name: punctuationUrl, exact: true }).getAttribute('href')).toBe(punctuationUrl);
       await details.getByRole('button', { name: '仕様を再取得', exact: true }).press('Enter');
       await summary.and(page.locator(':focus')).waitFor();
       await details.getByRole('button', { name: 'Gherkinを表示', exact: true }).click();
