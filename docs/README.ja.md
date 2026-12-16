@@ -21,49 +21,86 @@
   <a href="./README.zh-CN.md">简体中文</a>
 </p>
 
-**どうなってほしいかを伝えると、TAKT が開発を進めます。**
+<p align="center">
+  <a href="https://nrslib.github.io/takt/#tutorial">
+    <img src="./assets/tutorial-preview.ja.gif" alt="タスクの説明、キューへの追加、複数の AI エージェントによる実行を示す TAKT チュートリアル" width="720">
+  </a>
+</p>
 
-TAKT は AI エージェントにソフトウェア開発を任せるための OSS です。まずブラウザで Director に「こうなってほしい」と伝えます。Director が会話をゴール案にまとめ、承認すると担当 Manager が作業を組み立てます。Worker はワークフローに沿って実装、レビュー、修正を進めます。
+**AI コーディングエージェントの見張り番をやめる。**
+
+TAKT は AI コーディングエージェントの開発手順を定義し、繰り返し実行できる OSS CLI です。計画、実装、レビュー、修正ループ、人間への確認、権限、出力契約を YAML に記述します。タスクは隔離された worktree で実行され、作業の経緯をログで確認できます。
+
+各 step のエージェントに役割、文脈、遷移ルールを与え、コードを書く作業から次の工程への移行までを workflow で管理します。
+
+![AI コーディングエージェントのワークフローを制御する TAKT](./assets/description/01-hero.png)
+
+- 計画 → 実装 → レビュー → 修正ループを明示的な workflow step として実行
+- step ごとに persona、policy、knowledge、instruction、output contract を分け、コンテキストを肥大化させない
+- 積んだタスクを隔離された worktree で実行し、後からログとレポートを確認できる
+- Claude Code、Claude SDK、Codex SDK、OpenCode SDK、Pi SDK、公式 DeepSeek Harness SDK、Cursor、GitHub Copilot CLI、Kiro を provider として利用できる
+
+**T**AKT **A**gent **K**oordination **T**opology は複数の AI エージェントをレビューループ、プロンプト管理、step ごとの権限でオーケストレーションするツールです。
+
+AI と会話してやりたいことを決め、タスクとして積み、`takt run` で実行します。YAML の workflow ファイルに従って計画・実装・レビュー・修正を繰り返し、各エージェントはそれぞれに割り当てられた役割・権限・文脈で作業します。
+
+主な用途は AI によるコーディングです。ほかにも、複数の AI エージェントが協力するタスクや、レビュー・判定・フィードバックを繰り返して精度を高めたい作業に使えます。
+
+TAKT は TAKT 自身で開発しています（ドッグフーディング）。
+
+## なぜ TAKT か
+
+AI コーディングエージェントに長い作業を任せると、指示を忘れたり、不要なコンテキストが蓄積したり、実装とレビューの役割が混ざったりします。人間が同じ指摘を何度も繰り返すこともあり、開発手順を安定して続けるのが難しくなります。
+
+プロンプトや `CLAUDE.md`、スキルにルールを書き足せば指示を補えますが、手順を守るかどうかはエージェントの判断に委ねられます。
+
+TAKT は workflow に定義した工程に従ってエージェントの作業を制御します。persona・policy・knowledge・instruction・output contract を step ごとに与え、実装、レビュー、修正、再レビューの順序や戻り先を指定できます。役割・知識・制約を分けて各 step に必要なものだけを渡し、コンテキストの肥大化を防ぎながらタスクの精度を高めます。
+
+レビューを必須の工程にし、問題があれば修正へ戻し、必要に応じて人間に判断を求めます。タスクは隔離されたワークツリーで実行され、各 step の結果がログとレポートに残るため、タスクから PR までの経緯を後から確認できます。
+
+役割、工程、判定、フィードバックループを定義した workflow は再利用でき、人間が付き添い続けなくても、開発手順を確認し、同じ手順で再実行できます。
+
+## Director Web UI
+
+ブラウザで Director に「こうなってほしい」と伝えます。たとえば「CLI の `list` コマンドの結果を JSON で取得できるようにして」と相談し、変更範囲や受け入れ条件を決めます。入力欄の「ゴール案を作成」から案を作り、内容を確認して「承認」を押すと担当 Manager に渡ります。
 
 <p align="center">
   <img src="./assets/director/chat.png" alt="TAKT の Director チャット。JSON 出力についての質問とレビュー指摘への対応状況が表示されている" width="840">
 </p>
 
-[ブラウザで始める](#5分で試す) · [ターミナルでワークフローを実行する](#クイックスタート)
+Manager が作業を組み立て、Worker が設定済みのワークフローを実行します。レビューで指摘があれば修正へ戻し、修正後に再レビューする流れもそのまま使えます。合意済みの仕様で答えられる質問は Director が扱い、人の判断が必要なものは Inbox に届きます。
 
-## 5分で試す
-
-Claude Agent SDK を使う場合は、次のコマンドで Web UI を起動できます。利用するプロバイダーの認証は[設定](#設定)を参照してください。
-
-```bash
-npm install -g takt
-takt install claude-sdk
-takt ui
-```
-
-ターミナルに表示された URL をブラウザで開きます。既定では [http://127.0.0.1:20525](http://127.0.0.1:20525) です。
-
-1. **Chat で Director に依頼する。** たとえば「CLI の `list` コマンドの結果を JSON で取得できるようにして」と伝えます。担当 Manager がいない場合は、対象の Git リポジトリの絶対パスを伝えて担当を作るよう頼めます。
-2. **ゴール案を確認する。** 入力欄の「ゴール案を作成」を押します。対象のリポジトリ、変更範囲、受け入れ条件を確認して「承認」を押すと、案が担当 Manager に渡ります。
-3. **進捗を見て必要な判断をする。** Board ではリポジトリごとに作業中、回答待ち、マージ待ちのゴールを確認できます。Agents には実行中のステップとログが表示されます。合意済みの仕様で答えられる質問は Director が扱い、人の判断が必要なものは Inbox に届きます。
+Board を開くとリポジトリをまたいで作業中、回答待ち、マージ待ちのゴールを確認できます。Agents では実行中のステップと、そこに至るまでのログを確認できます。
 
 <p align="center">
   <img src="./assets/director/board.png" alt="TAKT の進捗ボード。3つのサンプルプロジェクトでレビュー指摘の修正中、回答待ち、マージ待ちのゴールが表示されている" width="840">
 </p>
 
-ゴールの管理やチャットでの追加相談は [Web UI のガイド](../web-ui/README.md#director)と [Director の使い方](./director.ja.md)を参照してください。
+*画面は説明用のデータで撮影したものです。*
 
-## なぜ TAKT か
+下の手順で TAKT をインストールしてプロバイダーを設定したら、`takt ui` を実行します。ターミナルに表示された URL（既定は `http://127.0.0.1:20525`）をブラウザで開きます。詳しくは [Web UI のガイド](../web-ui/README.md#director)と [Director の使い方](./director.ja.md)を参照してください。
 
-計画、実装、レビュー、修正をどの順番で進めるかはワークフローで定義します。修正が必要かどうかはレビュー担当の AI が判断します。指摘があれば修正に戻り、修正後は再レビューするところまでワークフローに書いておけます。
+## 5分で試す
 
-- ステップごとに役割、渡す情報、権限、成果物の形式を分けます。実装とレビューの責務を分け、長い作業でも各担当に必要な文脈を保てます。
-- タスクは隔離されたワークツリーで実行します。各ステップのログとレポートから、何を行い、どう判断したかを後から追えます。
-- 承認したゴールを作業の基準にできます。仕様にない判断が必要になれば、人に確認できます。
+少なくとも1回 commit 済みの Git リポジトリで実行します。
 
-[同梱のワークフロー](#おすすめワークフロー)から始めて、必要に応じて YAML で手順を定義できます。Claude Code、Claude SDK、Codex SDK、OpenCode SDK、Pi SDK、公式 DeepSeek Harness SDK、Cursor、GitHub Copilot CLI、Kiro に対応しています。
+```bash
+npm install -g takt
 
-**T**AKT **A**gent **K**oordination **T**opology の開発にも TAKT を使っています。
+# 既定の provider(claude-sdk)の SDK をインストールします
+takt install claude-sdk
+
+# AI と会話し、タスクを説明し、/go の後に「タスクにつむ」を選びます
+takt
+
+# 積んだタスクを隔離された worktree で実行します
+takt run
+
+# diff の確認、マージ、リトライ、リキュー、タスクブランチ削除を行います
+takt list
+```
+
+初回実行時は `~/.takt/config.yaml` で provider を設定するか、[設定](#設定) にある API キー用の環境変数を使います。SDK 経由 provider の `claude-sdk`、`codex`、`opencode`、`pi`、`deepseek-harness` は Node.js で動きます。使う前に一度 `takt install <provider>` を実行してください。CLI 経由 provider には対応する外部 CLI が必要です。
 
 ## CodeRabbit レビューループ
 
@@ -72,12 +109,6 @@ GitHub PR に対して `takt caccia <PR番号>` を実行すると、CodeRabbit 
 マージ用 workflow からは `caccia` 効果でこのループを実行します。効果が CodeRabbit を待つかどうかは `caccia.enabled` で設定でき、既定では無効です。有効にすると、worktree タスクの `auto_pr` と Pipeline の `--auto-pr` による PR 公開後にもループが実行されます。Git の push だけでは起動しません。除外条件や実行順序は[設定ガイド](./configuration.ja.md)、操作方法は[CLI リファレンス](./cli-reference.ja.md#takt-caccia)を参照してください。
 
 ### 動画チュートリアル
-
-<p align="center">
-  <a href="https://nrslib.github.io/takt/#tutorial">
-    <img src="./assets/tutorial-preview.ja.gif" alt="タスクの説明、キューへの追加、複数の AI エージェントによる実行を示す TAKT チュートリアル" width="720">
-  </a>
-</p>
 
 [文章版チュートリアル](./tutorial.ja.md)に沿って実際に操作する様子を次の動画で確認できます。
 
@@ -134,8 +165,6 @@ TAKT の実行には Node.js `>=22.22.0` と Git `>=2.38` が必要です。ゴ�
 > **OAuth の利用について:** OAuth が利用可能かどうかはプロバイダーや用途によって異なります。TAKT を利用する際には各プロバイダーの利用規約をご確認ください。
 
 ## クイックスタート
-
-CLI からもタスクを作成し、ワークフローを直接実行できます。少なくとも1回コミット済みの Git リポジトリで次の手順を試せます。
 
 ### インストール
 
@@ -366,8 +395,6 @@ exec は前回の設定から開始するか、初回実行時はデフォルト
 プリセットの解決順序、`/setup` の保存先、画像の制限、`session_key` の挙動は [CLI Reference](./cli-reference.ja.md) の Instant Exec モードを参照してください。
 
 ## director
-
-ブラウザから始める場合は[5分で試す](#5分で試す)を参照してください。
 
 対話端末で director と会話する TUI を開きます。
 

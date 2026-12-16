@@ -21,61 +21,92 @@
   <a href="./docs/README.zh-CN.md">简体中文</a>
 </p>
 
-**Describe the change you want. TAKT runs the development workflow.**
-
-TAKT is an open-source tool for developing software with AI agents. Start in the Director Web UI with the outcome you want. Director turns the conversation into a goal proposal you can review. After you approve it, the assigned Manager organizes the work and Workers run the implementation, review, and fixes.
-
 <p align="center">
-  <img src="./docs/assets/director/chat.png" alt="Director chat in the TAKT Web UI, showing a question about JSON output and an update on a review finding" width="840">
+  <a href="https://nrslib.github.io/takt/#tutorial">
+    <img src="./docs/assets/tutorial-preview.gif" alt="TAKT tutorial preview showing a task being described, queued, and executed by multiple AI agents" width="720">
+  </a>
 </p>
 
-[Start in the browser](#try-it-in-5-minutes) · [Run workflows from the terminal](#quick-start)
+**Stop babysitting AI coding agents.**
 
-## Try It in 5 Minutes
+TAKT is an open-source CLI that turns AI coding agents into repeatable development workflows. Define planning, implementation, review, fix loops, human checkpoints, permissions, and output contracts in YAML, then run tasks with isolated worktrees and traceable logs.
 
-The following commands install TAKT and start the local Web UI with Claude Agent SDK. Configure your provider credentials as described in [Configuration](#configuration).
+TAKT gives each step its own role, context, and transition rules. The workflow manages both the coding work and the transition to the next phase.
 
-```bash
-npm install -g takt
-takt install claude-sdk
-takt ui
-```
+![TAKT workflow control for AI coding agents](./docs/assets/description/01-hero.png)
 
-Open the URL printed in the terminal, usually [http://127.0.0.1:20525](http://127.0.0.1:20525).
+- Run plan → implement → review → fix loops as explicit workflow steps
+- Keep context focused with step-specific personas, policies, knowledge, instructions, and output contracts
+- Execute queued tasks in isolated worktrees and inspect logs and reports afterward
+- Use Claude Code, Claude SDK, Codex SDK, OpenCode SDK, Pi SDK, the official DeepSeek Harness SDK, Cursor, GitHub Copilot CLI, or Kiro as providers
 
-1. **Describe the outcome in Chat.** For example, “Let me get the results of our CLI's `list` command as JSON.” Tell Director which Git repository to use. If it has no Manager yet, give Director the repository's absolute path and ask it to set one up.
-2. **Review the goal before work starts.** Use the goal proposal button below the message field (「ゴール案を作成」). Check the repository, scope, and acceptance criteria, then approve the proposal (「承認」) to hand it to the assigned Manager.
-3. **Follow the work and make decisions.** Board shows goals across repositories, including work in progress, questions waiting for an answer, and pull requests awaiting merge. Agents shows the current workflow step and execution logs. Director can answer questions covered by the agreed requirements and sends questions that need your judgment to Inbox.
+**T**AKT **A**gent **K**oordination **T**opology orchestrates multiple AI agents with review loops, managed prompts, and per-step permissions.
 
-<p align="center">
-  <img src="./docs/assets/director/board.png" alt="TAKT Board with three sample projects: a review fix in progress, a question awaiting an answer, and a pull request awaiting merge" width="840">
-</p>
+Talk to AI to define what you want, queue it as a task, and run it with `takt run`. YAML workflow files define the planning, implementation, review, and fix loops. Each agent works with its assigned role, permissions, and context.
 
-See the [Web UI guide](./web-ui/README.md#director) and the [Director guide](./docs/director.md) for more on managing goals and following up in chat.
+TAKT is built primarily for AI coding workflows, but the same model applies beyond coding: any task where multiple AI agents need to coordinate, or where review, judgment, and feedback loops can improve task quality.
+
+TAKT is built with TAKT itself (dogfooding).
 
 ## Why TAKT
 
-Each task follows a workflow. You can define the order of planning, implementation, review, and fixes in YAML. The review agent judges whether the code needs changes. If it does, the workflow can route the task to a fix step and then require another review.
+AI coding agents do not automatically create a stable development process. In long-running work, they forget instructions, accumulate polluted context, blur implementation and review responsibilities, and often force humans to repeat the same feedback again and again.
 
-- Step-specific roles, context, permissions, and output contracts separate implementation from review and keep long-running work focused.
-- Tasks run in isolated worktrees. Logs and reports record what each step did and why the work reached its current state.
-- The approved goal gives the Manager and Workers a consistent target. Human decisions can be requested when the workflow needs them.
+Adding more rules to prompts, `CLAUDE.md`, or skills can help, but it cannot enforce the process. Whether the rules are followed is still left to the agent's behavior.
 
-Start with a [built-in workflow](#recommended-workflows) or define your own. TAKT works with Claude Code, Claude SDK, Codex SDK, OpenCode SDK, Pi SDK, the official DeepSeek Harness SDK, Cursor, GitHub Copilot CLI, and Kiro.
+TAKT controls agent work through the phases defined in a workflow. Each step receives its own persona, policy, knowledge, instruction, and output contract. The workflow specifies the order of implementation, review, fixes, and re-review, including where to return when fixes are needed. By separating responsibilities, knowledge, and constraints, then giving each agent only what it needs for the current step, TAKT improves task quality without bloating context.
 
-TAKT stands for **T**AKT **A**gent **K**oordination **T**opology. We use it to develop TAKT itself.
+Reviews cannot be silently skipped. Findings route work back to fix steps, and human judgment can be requested when needed. Tasks run in isolated worktrees, and each step leaves logs and reports so the path from task to PR remains traceable.
+
+TAKT runs all of this as a reusable agent process built from roles, phases, judgments, and feedback loops, so the development process stays reviewable and reproducible without constant human intervention.
+
+## Director Web UI
+
+Start with the outcome you want. Tell Director, for example, “Let me get the results of our CLI's `list` command as JSON.” Director helps clarify the scope and acceptance criteria. Use the goal proposal button below the message field (「ゴール案を作成」) and approve the proposal (「承認」) to hand the work to the assigned Manager.
+
+<p align="center">
+  <img src="./docs/assets/director/chat-en.png" alt="Director chat in the TAKT Web UI showing a question about JSON output and an update on a review finding" width="840">
+</p>
+
+The Manager organizes the work and Workers run the configured workflows. The same workflow can send review findings back for fixes and require another review. Director can answer questions covered by the agreed requirements. When a decision needs your judgment, it goes to Inbox.
+
+Use Board to see which goals across repositories are in progress, waiting for an answer, or awaiting merge. Open a run in Agents to see its current workflow step and the log of how it got there.
+
+<p align="center">
+  <img src="./docs/assets/director/board-en.png" alt="TAKT Board with three sample projects showing a review fix in progress, a question awaiting an answer, and a pull request awaiting merge" width="840">
+</p>
+
+*The screenshots use sample data and English labels for illustration.*
+
+After installing TAKT and setting up a provider as shown below, run `takt ui` and open the URL printed in the terminal (default: `http://127.0.0.1:20525`). See the [Web UI guide](./web-ui/README.md#director) and [Director guide](./docs/director.md) for setup and use.
+
+## Try It in 5 Minutes
+
+From a Git repository with at least one commit:
+
+```bash
+npm install -g takt
+
+# Install the SDK for the default provider (claude-sdk)
+takt install claude-sdk
+
+# Talk to AI, describe a task, use /go, then choose "Save as Task"
+takt
+
+# Execute queued tasks in isolated worktrees
+takt run
+
+# Review diffs, merge, retry, requeue, or delete task branches
+takt list
+```
+
+If this is your first run, configure a provider in `~/.takt/config.yaml` or use the API key environment variables listed in [Configuration](#configuration). SDK-based providers (`claude-sdk`, `codex`, `opencode`, `pi`, and `deepseek-harness`) run with Node.js; run `takt install <provider>` once before using one. CLI-based providers require their external CLIs.
 
 ## CodeRabbit Review Loop
 
 On GitHub, run `takt caccia <PR-number>` to wait for CodeRabbit reviews, handle unresolved bot threads in isolated clones, and keep a decision report for each iteration. Merge workflows call the loop through an explicit `caccia` effect. `caccia.enabled` controls whether that effect waits for CodeRabbit and defaults to false. Git push itself does not start Caccia. When enabled, worktree tasks with `auto_pr` and Pipeline with `--auto-pr` also run Caccia after successful PR publication, subject to the exclusions and ordering rules in the configuration guide. See the [CLI reference](./docs/cli-reference.md#takt-caccia) and [configuration guide](./docs/configuration.md#caccia-review-loop).
 
 ### Video Tutorial
-
-<p align="center">
-  <a href="https://nrslib.github.io/takt/#tutorial">
-    <img src="./docs/assets/tutorial-preview.gif" alt="TAKT tutorial preview showing a task being described, queued, and executed by multiple AI agents" width="720">
-  </a>
-</p>
 
 Follow the [written tutorial](./docs/tutorial.md) with these hands-on walkthroughs:
 
@@ -132,8 +163,6 @@ Optional:
 > **OAuth usage:** Whether OAuth is permitted varies by provider and use case. Check each provider's terms of service before using TAKT.
 
 ## Quick Start
-
-Use the CLI to describe, queue, and run tasks directly against a workflow. Run the following commands from a Git repository with at least one commit.
 
 ### Install
 
@@ -368,8 +397,6 @@ Exec starts from the previous exec configuration, or the default configuration o
 See [Instant Exec Mode](./docs/cli-reference.md#instant-exec-mode) in the CLI Reference for preset resolution order, `/setup` persistence, image handling limits, and `session_key` behavior.
 
 ## Director
-
-The browser is the quickest way to get started. See [Try It in 5 Minutes](#try-it-in-5-minutes).
 
 Open the director conversation TUI in an interactive terminal:
 
