@@ -126,6 +126,8 @@ TAKT の実行には Node.js `>=22.22.0` と Git `>=2.38` が必要です。ゴ�
 
 `deepseek-harness` は公式 TypeScript SDK と対応する runtime を使います。Node.js は 24.22.3 以降の24系か 26.13.1 以降が必要です。必要に応じて Node.js を更新してから、新規導入では `takt install deepseek-harness`、導入済みの環境では `takt update deepseek-harness` を実行してください。対応環境は glibc `>= 2.28` の Linux x64/arm64 と macOS arm64 `>= 14.0` です。runtime 終了後は session 履歴を復元できないため、新しい TAKT session/run を開始します。認証、利用できる tool、権限、旧環境からの移行と復旧手順は[設定ガイド](./configuration.ja.md#deepseek-harness-deepseek-harness)を参照してください。
 
+Node.js を入れ替えたときは、進行中の処理が終わってから `takt daemon stop` で daemon を停止します。新しい Node.js で Manager または Director を開くと daemon が起動します。常駐 daemon は `takt daemon --resident` で起動し直してください。macOS arm64 で DeepSeek Harness を使う場合は、公式配布の Node.js と npm 版の TAKT を使ってください。Nix 版では DeepSeek のランタイムを起動できません。
+
 次のプロバイダーには外部 CLI のインストールが必要です。
 
 - `opencode`: [OpenCode v2](https://opencode.ai/) CLI。SDK 用に `takt install opencode` も必要です。
