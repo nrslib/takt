@@ -8,21 +8,7 @@ import { WorkflowFlow, type WorkflowFlowHandle } from '../../workflow-editor/com
 
 type ReadState = { kind: 'loading' } | { kind: 'loaded'; workflow: WorkerWorkflow } | { kind: 'failed'; message: string };
 
-export function WorkerWorkflowPreview({ task, name, fallbackFocus }: {
-  task: string;
-  name: string;
-  fallbackFocus: RefObject<HTMLElement | null>;
-}) {
-  const [trigger, setTrigger] = useState<HTMLButtonElement>();
-  return <>
-    <button type="button" className="agent-workflow-link" aria-label={`${name} のフローを表示`} aria-haspopup="dialog"
-      onClick={(event) => setTrigger(event.currentTarget)}>{name}</button>
-    {trigger !== undefined && <WorkerWorkflowDialog task={task} name={name} trigger={trigger} fallbackFocus={fallbackFocus}
-      onClose={() => setTrigger(undefined)} />}
-  </>;
-}
-
-function WorkerWorkflowDialog({ task, name, trigger, fallbackFocus, onClose }: {
+export function WorkerWorkflowPreview({ task, name, trigger, fallbackFocus, onClose }: {
   task: string;
   name: string;
   trigger: HTMLButtonElement;
@@ -61,7 +47,7 @@ function WorkerWorkflowDiagram({ workflow }: { workflow: WorkerWorkflow }) {
   const outline = useMemo(() => describeWorkflow(new Document({
     name: workflow.name, initial_step: workflow.initialStep, steps: workflow.steps.map(({ name }) => ({ name })),
   }), workflow.steps), [workflow]);
-  const current = workflow.currentStep === undefined ? undefined : workflow.steps[workflow.currentStep]?.name;
+  const current = workflow.currentStep === undefined ? undefined : workflow.steps[workflow.currentStep]?.title;
   if (outline === undefined) return null;
   return <div onKeyDown={(event) => {
     if (event.key !== 'Escape' || flow.current?.closeDetails() !== true) return;

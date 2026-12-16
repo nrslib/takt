@@ -229,15 +229,23 @@ export async function workerWorkflow(inventory: WorkerPoolInspection, managers: 
   if ('status' in result || result.value === undefined) return undefined;
   const { workflow, currentStep } = result.value;
   const index = workflow.steps.findIndex(({ name }) => name === currentStep);
+  const stepId = (stepIndex: number) => `step:${stepIndex}`;
+  const stepIds = new Map(workflow.steps.map(({ name }, stepIndex) => [name, stepId(stepIndex)]));
+  const initialStep = stepIds.get(workflow.initialStep);
+  if (initialStep === undefined) return undefined;
   const label = (value: string | undefined) => value === undefined ? undefined : displayText(value);
+  function destination(value: string | undefined) {
+    if (value === undefined || value === 'COMPLETE' || value === 'ABORT') return value;
+    return stepIds.get(value) ?? `不明なステップ ${displayText(value)}`;
+  }
   return {
-    name: displayText(workflow.name), initialStep: displayText(workflow.initialStep),
+    name: displayText(workflow.name), initialStep,
     currentStep: index < 0 ? undefined : index,
-    steps: resolvedWorkflowSteps(workflow).map((step) => ({
-      name: displayText(step.name), call: label(step.call), parallel: step.parallel,
-      onTimeout: label(step.onTimeout),
+    steps: resolvedWorkflowSteps(workflow).map((step, stepIndex) => ({
+      name: stepId(stepIndex), title: displayText(step.name), call: label(step.call), parallel: step.parallel,
+      onTimeout: destination(step.onTimeout),
       rules: step.rules?.map(({ condition, next, returned }) => ({
-        condition: displayText(condition), next: label(next), returned: label(returned),
+        condition: displayText(condition), next: destination(next), returned: label(returned),
       })),
     })),
   };

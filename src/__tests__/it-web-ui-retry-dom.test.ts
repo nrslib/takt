@@ -5569,6 +5569,7 @@ steps:
         ] } };
       const requestedLogs: Array<{ task: string | null; agent: string | null }> = [];
       const requestedDiagrams: Array<string | null> = [];
+      let logAvailable = true;
       await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
         const state: DashboardState = { inventory: { managers: [manager], goals: [goal], inquiries: [], running: false, incomplete: false },
           conversation: { messages: [], next: null, running: false, incomplete: false, proposals: [] } };
@@ -5582,6 +5583,7 @@ steps:
         const task = params.get('task');
         requestedLogs.push({ task, agent: params.get('agent') });
         if (task === null) return route.fulfill({ json: { status: 'empty' } });
+        if (!logAvailable) return route.fulfill({ status: 503, json: { error: 'Temporary log error' } });
         return route.fulfill({ json: {
           status: 'available', run: { workflow: 'merge-prepare', currentStep: 'wait_ci' },
           events: [{ type: 'output', message: `Log for ${task}` }],
@@ -5589,10 +5591,10 @@ steps:
       });
       await page.route('**/api/director/worker-workflow?*', (route) => {
         requestedDiagrams.push(new URL(route.request().url()).searchParams.get('task'));
-        return route.fulfill({ json: { name: 'merge-prepare', initialStep: 'sync', currentStep: 1, steps: [
-          { name: 'sync', rules: [{ condition: 'Synced', next: 'wait_ci' }] },
-          { name: 'wait_ci', rules: [{ condition: 'CI passed', next: 'finish' }] },
-          { name: 'finish', rules: [{ condition: 'Prepared', next: 'COMPLETE' }] },
+        return route.fulfill({ json: { name: 'merge-prepare', initialStep: 'step:0', currentStep: 1, steps: [
+          { name: 'step:0', title: 'sync', rules: [{ condition: 'Synced', next: 'step:1' }] },
+          { name: 'step:1', title: 'wait_ci', rules: [{ condition: 'CI passed', next: 'step:2' }] },
+          { name: 'step:2', title: 'finish', rules: [{ condition: 'Prepared', next: 'COMPLETE' }] },
         ] } });
       });
 
@@ -5608,7 +5610,7 @@ steps:
         await agents.getByRole('heading', { name: task.name, exact: true }).waitFor();
         await agents.getByText(`Log for ${task.id}`, { exact: true }).waitFor();
         expect(requestedLogs.at(-1)).toEqual({ task: task.id, agent: null });
-        expect(requestedDiagrams).toEqual(task === local ? [] : [local.id]);
+        expect(requestedDiagrams).toEqual(task === local ? [] : [local.id, local.id]);
         if (task === local) {
           const trigger = agents.getByRole('button', { name: 'merge-prepare のフローを表示' });
           await trigger.click();
@@ -5620,6 +5622,17 @@ steps:
           await dialog.waitFor({ state: 'hidden' });
           expect(await trigger.evaluate((element) => document.activeElement === element)).toBe(true);
           await agents.getByText(`Log for ${task.id}`, { exact: true }).waitFor();
+
+          await trigger.click();
+          await dialog.getByText('現在のステップ wait_ci').waitFor();
+          logAvailable = false;
+          await page.locator('#agent-log').waitFor({ state: 'hidden' });
+          expect(await dialog.isVisible()).toBe(true);
+          expect(await dialog.getByRole('button', { name: 'wait_ci のステップを開く' }).getAttribute('aria-current')).toBe('step');
+          await page.keyboard.press('Escape');
+          await dialog.waitFor({ state: 'hidden' });
+          await agents.getByRole('heading', { name: 'Local Worker', exact: true }).and(page.locator(':focus')).waitFor();
+          logAvailable = true;
         }
       }
       remoteAvailable = false;

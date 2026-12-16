@@ -183,5 +183,5 @@ export type WorkerWorkflow = {
   name: string;
   initialStep: string;
   currentStep?: number;
-  steps: readonly ResolvedWorkflowDraftStep[];
+  steps: readonly (ResolvedWorkflowDraftStep & { readonly title: string })[];
 };

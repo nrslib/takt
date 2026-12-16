@@ -1,4 +1,4 @@
-import { useRef, type ReactNode, type RefObject } from 'react';
+import { useRef, useState, type ReactNode, type RefObject } from 'react';
 import type { Inventory, Worker, WorkerLastTask } from '../../../../src/features/web-ui/director-api.js';
 import { DIRECTOR } from '../../shared/director-target.js';
 import { useFocusItem, useListFocus } from '../../shared/list-focus.js';
@@ -53,7 +53,11 @@ export function Agents({ inventory, workers, agent, task, log, workerAvailabilit
 }) {
   const taskSwitches = useRef<HTMLDivElement>(null);
   const inspectorHeading = useRef<HTMLHeadingElement>(null);
+  const [preview, setPreview] = useState<{ task: string; name: string; trigger: HTMLButtonElement }>();
+  const previewChanged = preview !== undefined && workerAvailability === 'available' && preview.task !== task;
+  if (previewChanged) setPreview(undefined);
   const onFocusedTaskRemoval = useListFocus(taskSwitches, inspectorHeading);
+  const workflowName = log.run?.workflow;
   const selectedTask = agent.kind === 'worker' ? agent.tasks.find(({ id }) => id === task) : undefined;
   const recent = agent.kind === 'worker' && workerAvailability === 'available' ? agent.lastTask : undefined;
   const selectedRecent = recent !== undefined && recent.id === task;
@@ -86,8 +90,9 @@ export function Agents({ inventory, workers, agent, task, log, workerAvailabilit
               <dl>
                 <dt>リポジトリ</dt><dd>{selectedTask.repository}</dd>
                 <dt>状態</dt><dd>{TASK_STATUS[selectedTask.status]}</dd>
-                {log.run !== undefined && <><dt>ワークフロー</dt><dd>
-                  <WorkerWorkflowPreview key={selectedTask.id} task={selectedTask.id} name={log.run.workflow} fallbackFocus={inspectorHeading} />
+                {workflowName !== undefined && <><dt>ワークフロー</dt><dd>
+                  <button type="button" className="agent-workflow-link" aria-label={`${workflowName} のフローを表示`} aria-haspopup="dialog"
+                    onClick={(event) => setPreview({ task: selectedTask.id, name: workflowName, trigger: event.currentTarget })}>{workflowName}</button>
                 </dd></>}
                 {log.run?.currentStep !== undefined && <><dt>ステップ</dt><dd>{log.run.currentStep}</dd></>}
                 {log.run?.phase !== undefined && <><dt>フェーズ</dt><dd>{PHASE_LABELS.get(log.run.phase) ?? log.run.phase}</dd></>}
@@ -112,6 +117,8 @@ export function Agents({ inventory, workers, agent, task, log, workerAvailabilit
           {boardRunUnavailable && workerAvailability === 'available' && <p className="small" role="status">Boardで選んだ実行は終了したか、取得できません。</p>}
           {showWorkerLog && <h3>実行ログ</h3>}
           {(showConversation || showWorkerLog) && <ActivityLog log={log} richText={showConversation} error={logError} onRetry={onRefresh} />}
+          {preview !== undefined && !previewChanged && <WorkerWorkflowPreview key={preview.task} {...preview}
+            fallbackFocus={inspectorHeading} onClose={() => setPreview(undefined)} />}
         </section>
       </div>
     </section>

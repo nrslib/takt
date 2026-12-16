@@ -3393,8 +3393,10 @@ it('reads state-relative merge logs and the frozen workflow for the Local Worker
   await mkdir(paths.logsAbs, { recursive: true });
   const startedAt = '2026-11-02T10:00:00Z';
   const completedAt = '2026-11-02T10:05:00.000Z';
+  const before = 'token=first-fixture';
+  const current = 'token=second-fixture';
   const meta = new RunMetaManager(paths, 'Merge instructions', 'merge-workflow', undefined, { startTime: startedAt });
-  meta.updateStep('wait_ci', 1);
+  meta.updateStep(current, 1);
   await writeFile(join(paths.logsAbs, 'session.jsonl'), JSON.stringify({
     type: 'step_complete', content: 'Merge result',
   }) + '\n');
@@ -3409,7 +3411,7 @@ it('reads state-relative merge logs and the frozen workflow for the Local Worker
   const active = (await json('workers')).workers.find(({ name }) => name === 'builtin')!;
   const activeId = active.tasks[0]!.id;
   const expected = {
-    status: 'available', run: { workflow: 'merge-workflow', currentStep: 'wait_ci' },
+    status: 'available', run: { workflow: 'merge-workflow', currentStep: 'token=[REDACTED]' },
     events: [{ type: 'step_complete', message: 'Merge result' }],
   };
   expect(await json(`log?task=${activeId}`)).toEqual(expected);
@@ -3417,10 +3419,10 @@ it('reads state-relative merge logs and the frozen workflow for the Local Worker
   expect((await api(diagram)).status).toBe(404);
 
   publishWorkflowExecutionBundle(paths, prepareWorkflowExecutionBundle({
-    rootWorkflow: { name: 'merge-workflow', initialStep: 'sync', maxSteps: 4, steps: [
-      { name: 'sync', kind: 'agent', persona: 'prompt', personaDisplayName: 'sync', instruction: 'Internal instructions',
-        rules: [{ condition: { kind: 'semantic', label: 'Ready' }, next: 'wait_ci' }] },
-      { name: 'wait_ci', kind: 'agent', persona: 'prompt', personaDisplayName: 'wait', instruction: 'Internal instructions',
+    rootWorkflow: { name: 'merge-workflow', initialStep: before, maxSteps: 4, steps: [
+      { name: before, kind: 'agent', persona: 'prompt', personaDisplayName: 'sync', instruction: 'Internal instructions',
+        rules: [{ condition: { kind: 'semantic', label: 'Ready' }, next: current }] },
+      { name: current, kind: 'agent', persona: 'prompt', personaDisplayName: 'wait', instruction: 'Internal instructions',
         rules: [{ condition: { kind: 'semantic', label: 'CI passed' }, next: 'COMPLETE' }] },
     ] },
     workflowCallResolver: () => null,
@@ -3430,10 +3432,10 @@ it('reads state-relative merge logs and the frozen workflow for the Local Worker
   const response = await api(diagram);
   expect(response.status).toBe(200);
   expect(await response.json()).toEqual({
-    name: 'merge-workflow', initialStep: 'sync', currentStep: 1,
+    name: 'merge-workflow', initialStep: 'step:0', currentStep: 1,
     steps: [
-      { name: 'sync', rules: [{ condition: 'Ready', next: 'wait_ci' }] },
-      { name: 'wait_ci', rules: [{ condition: 'CI passed', next: 'COMPLETE' }] },
+      { name: 'step:0', title: 'token=[REDACTED]', rules: [{ condition: 'Ready', next: 'step:1' }] },
+      { name: 'step:1', title: 'token=[REDACTED]', rules: [{ condition: 'CI passed', next: 'COMPLETE' }] },
     ],
   });
   expect((await fetch(`${origin}/api/director/${diagram}`)).status).toBe(403);
