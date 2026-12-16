@@ -7,6 +7,7 @@ vi.mock('node:child_process', () => ({ spawnSync: vi.fn() }));
 import {
   assertDeepSeekRuntimeCreationAllowedLocked,
   listWindowsProcesses,
+  markDeepSeekCleanupBarrierLocked,
   withDeepSeekRuntimeStateFileLock,
 } from '../infra/deepseek-harness/runtime-state-lock.mjs';
 
@@ -292,5 +293,68 @@ describe('DeepSeek runtime liveness on Windows', () => {
     } as any);
 
     expect(listWindowsProcesses()).toBeUndefined();
+  });
+
+  it('uses the SystemRoot-based PowerShell absolute path', async () => {
+    overridePlatform('win32');
+    const systemRoot = 'C:\\Windows';
+    process.env.SystemRoot = systemRoot;
+    const childProcess = await import('node:child_process');
+    vi.mocked(childProcess.spawnSync).mockReturnValue({ status: 0, stdout: '[]', stderr: '', error: null, signal: null, output: [] } as any);
+    listWindowsProcesses();
+    expect(vi.mocked(childProcess.spawnSync)).toHaveBeenCalled();
+    expect(vi.mocked(childProcess.spawnSync).mock.calls.at(-1)?.[0]).toBe(
+      join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+    );
+    delete process.env.SystemRoot;
+  });
+
+  it('falls back to windir for the PowerShell absolute path', async () => {
+    overridePlatform('win32');
+    const windir = 'C:\\Windows';
+    delete process.env.SystemRoot;
+    process.env.windir = windir;
+    const childProcess = await import('node:child_process');
+    vi.mocked(childProcess.spawnSync).mockReturnValue({ status: 0, stdout: '[]', stderr: '', error: null, signal: null, output: [] } as any);
+    listWindowsProcesses();
+    expect(vi.mocked(childProcess.spawnSync).mock.calls.at(-1)?.[0]).toBe(
+      join(windir, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+    );
+    delete process.env.windir;
+  });
+
+  it('returns undefined when neither SystemRoot nor windir is set', () => {
+    overridePlatform('win32');
+    delete process.env.SystemRoot;
+    delete process.env.windir;
+    expect(listWindowsProcesses()).toBeUndefined();
+  });
+
+  it('does not duplicate an already-registered runtime pid in the cleanup barrier', async () => {
+    overridePlatform('win32');
+    const runtimePid = unusedProcessPid();
+    const createdAt = 12345;
+    const ownerPath = join(ownerDirectory, 'owner.json');
+    await writeFile(ownerPath, JSON.stringify({
+      parentPid: process.pid,
+      supervisorPid: process.pid,
+      runtimePid,
+      runtimeCreatedAt: createdAt,
+    }));
+    await withDeepSeekRuntimeStateFileLock(stateDirectory, (lock) =>
+      markDeepSeekCleanupBarrierLocked(stateDirectory, ownerDirectory, runtimePid));
+    const barrier = JSON.parse(await readFile(join(stateDirectory, 'cleanup-blocked'), 'utf8'));
+    expect(barrier.runtimePids).toEqual([runtimePid]);
+    expect(barrier.runtimeCreationTimes).toEqual([createdAt]);
+
+    const childProcess = await import('node:child_process');
+    vi.mocked(childProcess.spawnSync).mockReturnValue({ status: 0, stdout: '[]', stderr: '', error: null, signal: null, output: [] } as any);
+    vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+      if (signal === 0 && pid === runtimePid) {
+        throw Object.assign(new Error('no such process'), { code: 'ESRCH' });
+      }
+      return realKill(pid, signal);
+    });
+
   });
 });

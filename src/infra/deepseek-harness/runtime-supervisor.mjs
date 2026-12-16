@@ -223,8 +223,12 @@ function signalProcessGroup(pid, signal) {
 function terminateWindowsProcessTree(pid) {
   const systemRoot = process.env.SystemRoot ?? process.env.windir;
   const taskkill = systemRoot === undefined ? 'taskkill' : join(systemRoot, 'System32', 'taskkill.exe');
-  const leaderAlive = processState(pid);
-  const descendants = collectWindowsDescendantPids(listWindowsProcesses(), pid, runtimeCreatedAt);
+  const processes = listWindowsProcesses();
+  if (processes === undefined || !Number.isFinite(runtimeCreatedAt)) return false;
+  const leaderEntry = processes.find((item) => item.pid === pid);
+  const leaderIdentityMatches = leaderEntry !== undefined && leaderEntry.createdAt === runtimeCreatedAt;
+  const leaderAlive = leaderIdentityMatches && processState(pid) === true;
+  const descendants = collectWindowsDescendantPids(processes, pid, runtimeCreatedAt);
   if (leaderAlive !== true && descendants === undefined) return false;
   const targets = leaderAlive === true ? [pid] : (descendants ?? []);
   if (targets.length === 0 && leaderAlive === false) return true;

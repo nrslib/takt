@@ -3318,7 +3318,7 @@ describe('DeepSeek Harness TypeScript SDK client', () => {
       '  return child;',
       '};',
       'childProcess.spawnSync = (command, args) => {',
-      '  const commandName = String(command).toLowerCase().split(/[\/]/).pop();',
+      '  const commandName = String(command).replace(/\\/g, "/").toLowerCase().split("/").pop();',
       '  if (commandName === "powershell.exe" || commandName === "powershell") {',
       `    let runtimePid = 0;`,
       `    try { runtimePid = Number(fs.readFileSync(${JSON.stringify(pidRecordPath)}, "utf8")); } catch {}`,
@@ -3376,6 +3376,8 @@ describe('DeepSeek Harness TypeScript SDK client', () => {
       TAKT_DSH_STATE_DIRECTORY: paths.state,
       TAKT_DSH_PARENT_PID: String(process.pid),
       TAKT_DSH_MANAGED_PACKAGE_DIRECTORY: managedTestModules.directory,
+      SystemRoot: process.env.SystemRoot ?? 'C:\\Windows',
+      windir: process.env.windir ?? process.env.SystemRoot ?? 'C:\\Windows',
     }, 20_000, true);
     return {
       result,

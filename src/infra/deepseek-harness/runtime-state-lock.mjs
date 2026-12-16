@@ -56,8 +56,11 @@ function toWindowsProcess(entry) {
 /** Enumerate Windows processes via PowerShell without native code. */
 export function listWindowsProcesses() {
   if (process.platform !== 'win32') return undefined;
+  const systemRoot = process.env.SystemRoot ?? process.env.windir;
+  if (systemRoot === undefined) return undefined;
+  const powershell = join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const result = spawnSync(
-    'powershell.exe',
+    powershell,
     ['-NoProfile', '-NonInteractive', '-Command', "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,@{Name='CreationDate';Expression={$_.CreationDate.ToUniversalTime().ToString('o')}} | ConvertTo-Json -Compress"],
     { encoding: 'utf8', timeout: 5000, windowsHide: true },
   );
@@ -535,8 +538,10 @@ export async function markDeepSeekCleanupBarrierLocked(stateDirectory, ownerDire
   }
   if (unregisteredRuntimePid !== undefined) {
     if (Number.isSafeInteger(unregisteredRuntimePid) && unregisteredRuntimePid > 0) {
-      runtimePids.push(unregisteredRuntimePid);
-      runtimeCreationTimes.push(undefined);
+      if (!runtimePids.includes(unregisteredRuntimePid)) {
+        runtimePids.push(unregisteredRuntimePid);
+        runtimeCreationTimes.push(undefined);
+      }
     } else {
       unknownRuntime = true;
     }
