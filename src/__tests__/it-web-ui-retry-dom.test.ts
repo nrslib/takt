@@ -4237,8 +4237,15 @@ steps:
       const wildcardUrl = 'https://example.test/search?q=*';
       const boldUrl = 'https://example.test/filter?q=*';
       const italicUrl = 'https://example.test/italic';
+      const boldGlobUrl = 'https://example.test/**/index';
+      const italicGlobUrl = 'https://example.test/*.ts';
       const embeddedMarkersUrl = 'https://example.test/**segment**';
       const adjacentUrl = 'https://example.test/adjacent';
+      const adjacentStrongUrls = ['https://a.example.test/bold', 'https://b.example.test/bold'];
+      const adjacentItalicUrls = ['https://a.example.test/italic', 'https://b.example.test/italic'];
+      const connectedStrongUrls = ['https://a.example.test/**/index', 'https://b.example.test/two'];
+      const connectedItalicUrls = ['https://a.example.test/*.ts', 'https://b.example.test/two'];
+      const asciiConnectedItalicUrls = ['https://a.example.test/one', 'https://b.example.test/two'];
       const codeUrl = 'https://example.test/code';
       const codeWithBacktick = `文字 \` と ${codeUrl}`;
       const globCodeUrl = 'https://example.test/?path=**/*.ts';
@@ -4249,6 +4256,12 @@ steps:
         repositoryId: 'project', title, objective: [
           `Issue #42 (${issueUrl}) を直す。`, `See ${referenceUrl}.`, wildcardUrl, `**${boldUrl}**`,
           `*${italicUrl}*`, embeddedMarkersUrl, `(https://example.test/first)${adjacentUrl}`,
+          `**${boldGlobUrl}**`, `*${italicGlobUrl}*`,
+          adjacentStrongUrls.map((url) => `**${url}**`).join('/'),
+          adjacentItalicUrls.map((url) => `*${url}*`).join('/'),
+          connectedStrongUrls.map((url) => `**${url}**`).join('と'),
+          connectedItalicUrls.map((url) => `*${url}*`).join('または'),
+          asciiConnectedItalicUrls.map((url) => `*${url}*`).join('and'),
           '`https://example.test/literal`', '**See `https://example.test/inline` now**',
           '**/*.ts', filePatterns, '*.ts と *.md', singleStarText, '**/*.ts と **Bold**text', `\`\`${codeWithBacktick}\`\``,
           `**Run \`${globCommand}\` locally**`,
@@ -4300,13 +4313,23 @@ steps:
       expect(await drawer.getByRole('link', { name: wildcardUrl, exact: true }).getAttribute('href')).toBe(wildcardUrl);
       expect(await drawer.locator('strong').getByRole('link', { name: boldUrl, exact: true }).getAttribute('href')).toBe(boldUrl);
       expect(await drawer.locator('em').getByRole('link', { name: italicUrl, exact: true }).getAttribute('href')).toBe(italicUrl);
+      expect.soft(await drawer.locator(`strong a[href="${boldGlobUrl}"]`).count()).toBe(1);
+      expect.soft(await drawer.locator(`em a[href="${italicGlobUrl}"]`).count()).toBe(1);
       expect(await drawer.getByRole('link', { name: embeddedMarkersUrl, exact: true }).getAttribute('href')).toBe(embeddedMarkersUrl);
       expect(await drawer.getByRole('link', { name: adjacentUrl, exact: true }).getAttribute('href')).toBe(adjacentUrl);
+      for (const [tag, urls] of [
+        ['strong', [...adjacentStrongUrls, ...connectedStrongUrls]],
+        ['em', [...adjacentItalicUrls, ...connectedItalicUrls, ...asciiConnectedItalicUrls]],
+      ] as const) {
+        const links = await drawer.locator(`${tag} a[href*=".example.test/"]`).all();
+        expect.soft(await Promise.all(links.map((link) => link.getAttribute('href')))).toEqual(urls);
+      }
       expect(await drawer.getByRole('link', { name: 'https://example.test/literal', exact: true }).count()).toBe(0);
       expect(await drawer.locator('strong code').getByText('https://example.test/inline', { exact: true }).isVisible()).toBe(true);
       const objective = drawer.locator('.markdown-view p').filter({ hasText: codeUrl });
       expect((await objective.innerText()).split('\n')).toEqual(expect.arrayContaining([
         '**/*.ts', filePatterns, '*.ts と *.md', singleStarText, '**/*.ts と Boldtext',
+        connectedStrongUrls.join('と'), connectedItalicUrls.join('または'), asciiConnectedItalicUrls.join('and'),
       ]));
       expect(await objective.locator('strong').getByText('Bold', { exact: true }).isVisible()).toBe(true);
       expect(await drawer.locator('code').getByText(codeWithBacktick, { exact: true }).isVisible()).toBe(true);

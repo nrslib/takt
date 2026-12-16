@@ -32,11 +32,14 @@ function bareUrl(source, start, end) {
 }
 
 const codeSpan = /(?<!`)(?<ticks>`+)(?!`)(?<code>.+?)(?<!`)\k<ticks>(?!`)/u;
+const urlCharacter = /[^\s<>"'`\\]/u.source;
+// A closing marker before a separator and another URL opener takes priority over URL wildcards.
+const nextEmphasizedUrl = /[^\s*]*\*{1,2}https?:\/\//u.source;
 const inlineToken = new RegExp([
   codeSpan.source,
-  /\*\*(?<strongUrl>https?:\/\/[^\s<>"'`\\]+)\*\*(?!\*)/.source,
+  `\\*\\*(?<strongUrl>https?://(?:(?!\\*\\*${nextEmphasizedUrl})${urlCharacter})+)\\*\\*(?!\\*)`,
   /(?<strongStart>\*\*)/.source,
-  /(?<!\*)\*(?<italicUrl>https?:\/\/[^\s<>"'`\\]+)\*(?![\w*])/.source,
+  `(?<!\\*)\\*(?<italicUrl>https?://(?:(?!\\*${nextEmphasizedUrl})${urlCharacter})+)\\*(?:(?=${nextEmphasizedUrl})|(?![\\w*]))`,
   /\[[^\]]+\]\([^)]+\)/.source,
   /(?<scheme>(?<![\w:/])https?:\/\/)/.source,
 ].join('|'), 'giu');
