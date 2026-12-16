@@ -105,10 +105,15 @@ function assertPublishedPushUrl(url: string, githubRepo: string, identity: GoalP
   const { pullRequest, headRepositoryPushUrls } = identity;
   const { host } = new URL(pullRequest.url);
   const repository = `${pullRequest.owner}/${pullRequest.repo}`;
-  // PR discovery normalizes some origin spellings (including SSH aliases) to the published GitHub URL.
-  const observedUrl = resolvePublishedPrRepositoryUrl(url, `git@${host}:${repository}.git`, pullRequest);
+  const [savedPushUrl] = headRepositoryPushUrls;
+  const sshPrefix = `git@${host}:`;
+  const publishedSshUrl = `${sshPrefix}${repository}.git`;
+  // When resolving an SSH alias, PR discovery uses the path spelling returned by GitHub.
+  const repositorySshUrl = savedPushUrl?.startsWith(sshPrefix) && savedPushUrl.endsWith('.git')
+    && savedPushUrl.toLowerCase() === publishedSshUrl.toLowerCase() ? savedPushUrl : publishedSshUrl;
+  const observedUrl = resolvePublishedPrRepositoryUrl(url, repositorySshUrl, pullRequest);
   if (githubRepo.toLowerCase() !== `${host}/${repository}`.toLowerCase()
-    || headRepositoryPushUrls.length !== 1 || headRepositoryPushUrls[0] !== observedUrl) {
+    || headRepositoryPushUrls.length !== 1 || savedPushUrl !== observedUrl) {
     throw new Error('The origin SSH push URL no longer matches the published goal PR destination.');
   }
 }

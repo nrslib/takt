@@ -95,7 +95,7 @@ if (args[0] === 'auth' && args[1] === 'token') {
   const page = nodes => ({pageInfo:{hasNextPage:false,endCursor:null},nodes});
   const author = { login: 'coderabbitai' };
   const pullRequest = { number: 9, title: 'Fixture PR', body: '', headRefName: finishPr.branch, headRefOid,
-    headRepository: { sshUrl: 'git@github.com:example/project.git' },
+    headRepository: { sshUrl: finishPr.repositorySshUrl },
     reviews: page([{ author, state:'COMMENTED', submittedAt:'2026-01-01T00:00:00Z', commit:{oid:headRefOid} }]),
     reviewThreads: page(!finishPr.resolved || fs.existsSync(finishPr.resolved) ? [] : [{
       id:'fixture-thread', isResolved:false, isOutdated:false, comments:page([{ author, body:'Check the result file',
@@ -896,12 +896,15 @@ ${repairsReview ? `  - name: review
         changeSummary: { filesChanged: 1, additions: 1, deletions: 0, files: [], truncated: false, totalsTruncated: false } },
     }));
     git(['remote', 'set-url', 'origin', 'https://github.com/example/project.git']);
-    git(['remote', 'set-url', '--push', 'origin', 'git@github.com:example/project.git']);
+    const pushHost = repairsReview ? 'github-fixture' : 'github.com';
+    const publishedPath = repairsReview ? 'Example/Project.git' : 'example/project.git';
+    git(['remote', 'set-url', '--push', 'origin', `git@${pushHost}:example/project.git`]);
     const sshCalls = join(root, 'ssh-calls');
     const ghCalls = join(root, 'gh-calls');
     assignFixtureAccount('account-a');
     const resolved = repairsReview ? join(root, 'resolved-review') : undefined;
-    vi.stubEnv('TAKT_FIXTURE_FINISH_PR', JSON.stringify({ remote, branch: goal.branch, resolved }));
+    vi.stubEnv('TAKT_FIXTURE_FINISH_PR', JSON.stringify({ remote, branch: goal.branch, resolved,
+      repositorySshUrl: `git@github.com:${publishedPath}` }));
     vi.stubEnv('TAKT_FIXTURE_GH_CALLS', ghCalls);
     vi.stubEnv('GIT_ALLOW_PROTOCOL', 'file:ssh');
     vi.stubEnv('GIT_SSH', undefined);
@@ -938,7 +941,7 @@ ${repairsReview ? `  - name: review
       expect(failed.data?.merge_clone_prepared).toBe(true);
       expect(git(['--git-dir', remote, 'rev-parse', goal.branch])).toBe(sha);
       expect(existsSync(join(root, 'https-push-calls')), readFileSync(ghCalls, 'utf8')).toBe(true);
-      expect(readFileSync(join(root, 'https-push-calls'), 'utf8').trim()).toBe('https://github.com/example/project.git');
+      expect(readFileSync(join(root, 'https-push-calls'), 'utf8').trim()).toBe(`https://github.com/${publishedPath}`);
       expect(existsSync(sshCalls)).toBe(false);
 
       writeFileSync(configPath, projectConfig(true));
@@ -954,6 +957,7 @@ ${repairsReview ? `  - name: review
       const operations = ['config', 'authenticate', 'push', 'close'];
       expect(ssh.map((call) => call.operation)).toEqual(repairsReview ? [...operations, ...operations] : operations);
       for (const [index, call] of ssh.entries()) {
+        if (call.operation === 'authenticate') expect(call.args.at(-1)).toBe(`git@${pushHost}`);
         if (call.operation === 'push') {
           expect(call.socket).toBe(ssh[index - 1]?.socket);
           expect(call.args.at(-1)).toBe("git-receive-pack 'example/project.git'");
