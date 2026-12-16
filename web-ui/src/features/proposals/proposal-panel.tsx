@@ -1,8 +1,8 @@
-import { Fragment, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { Fragment, useId, useLayoutEffect, useRef, type RefObject } from 'react';
 import type { Proposal } from '../../../../src/features/web-ui/director-api.js';
 import { RELEASE_UNCONFIRMED_LABEL } from '../../shared/acceptance.js';
 import { MarkdownView } from '../../shared/markdown-view.js';
-import { ModalDialog } from '../../shared/modal-dialog.js';
+import { SpecificationButtons } from '../../shared/specification-buttons.js';
 import type { ProposalAction, useProposals } from './use-proposals.js';
 
 type Placement = { kind: 'detail' } | { kind: 'inline'; open: boolean; onToggle: (open: boolean) => void };
@@ -101,7 +101,7 @@ function ProposalCard({ proposal, headingRef, canDecide, showDecisions, createIs
         </dd></Fragment>)}
       </dl>
       {goalRevisionDetails === undefined && specifications !== undefined && (
-        <ProposalSpecifications key={JSON.stringify([proposal.proposalId, proposal.revision])} specifications={specifications} fallbackFocus={headingRef} />
+        <SpecificationButtons key={JSON.stringify([proposal.proposalId, proposal.revision])} specifications={specifications} fallbackFocus={headingRef} />
       )}
       {showDecisions && createIssue !== undefined && <fieldset className="scope proposal-issue" disabled={!canDecide}>
         <legend>追跡用 Issue</legend>
@@ -122,36 +122,4 @@ function ProposalCard({ proposal, headingRef, canDecide, showDecisions, createIs
       </div>
     </section>
   );
-}
-
-const NOTATIONS = [
-  { key: 'gherkin', label: 'Gherkin' },
-  { key: 'quint', label: 'Quint' },
-  { key: 'alloy', label: 'Alloy' },
-] as const;
-type Notation = (typeof NOTATIONS)[number];
-
-function ProposalSpecifications({ specifications, fallbackFocus }: {
-  specifications: NonNullable<Proposal['specifications']>;
-  fallbackFocus: RefObject<HTMLElement | null>;
-}) {
-  const [selected, setSelected] = useState<{ notation: Notation; trigger: HTMLButtonElement }>();
-  const text = selected === undefined ? undefined : specifications[selected.notation.key];
-  const close = () => setSelected(undefined);
-  return <>
-    <div className="scope">
-      {NOTATIONS.map((notation) => {
-        const { key, label } = notation;
-        return specifications[key] === undefined ? null : <button type="button" key={key} aria-haspopup="dialog"
-          onClick={({ currentTarget }) => setSelected({ notation, trigger: currentTarget })}>{label}を表示</button>;
-      })}
-    </div>
-    {selected !== undefined && text !== undefined && <ModalDialog title={selected.notation.label} className="proposal-specification-dialog"
-      onCancel={close} restoreFocusTo={selected.trigger} fallbackFocus={fallbackFocus}>
-      <pre tabIndex={0}><code>{text}</code></pre>
-      <div className="scope modal-dialog-actions">
-        <button type="button" data-initial-focus onClick={close}>閉じる</button>
-      </div>
-    </ModalDialog>}
-  </>;
 }

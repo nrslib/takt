@@ -22,7 +22,7 @@ function createFixture() {
   };
 }
 
-const SDK_VERSION = '0.3.0-rc.1';
+const SDK_VERSION = '0.3.0-rc.2';
 const CORDIS_VERSION = '4.2.0';
 const CORDIS_PLUGIN_GROUP_VERSION = '1.2.0';
 const CORDIS_PLUGIN_LOADER_VERSION = '1.2.0';
@@ -224,7 +224,24 @@ describe('managed DeepSeek npm dependency graph', () => {
       fixture.managed,
       fixture.lock,
       fixture.constants,
-    )).toThrow('@deepseek-ai/dsh-sandbox must be pinned to 0.3.0-rc.1');
+    )).toThrow('@deepseek-ai/dsh-sandbox must be pinned to 0.3.0-rc.2');
+  });
+
+  it.each(['root dependency map', 'package resolution'])('rejects a stale %s in the managed lock', (target) => {
+    const fixture = createDeepSeekFixture();
+    if (target === 'root dependency map') {
+      fixture.lock.packages['']!.dependencies!['@deepseek-ai/dsh-sandbox'] = STALE_VERSION;
+    } else {
+      fixture.lock.packages['node_modules/@deepseek-ai/dsh-sandbox']!.version = STALE_VERSION;
+    }
+
+    expect(() => verifyDeepSeekManagedLock(
+      fixture.root,
+      fixture.rootLock,
+      fixture.managed,
+      fixture.lock,
+      fixture.constants,
+    )).toThrow(/@deepseek-ai\/dsh-sandbox/);
   });
 
   it('rejects a managed dependency lock with a peer outside the declared range', () => {

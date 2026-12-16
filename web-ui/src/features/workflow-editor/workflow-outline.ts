@@ -22,7 +22,9 @@ export interface WorkflowStepOutline {
   fields: readonly { label: string; value: unknown }[];
 }
 
-export function describeWorkflow(document: Document, resolvedSteps: readonly ResolvedWorkflowDraftStep[] | undefined) {
+type ResolvedWorkflowStep = ResolvedWorkflowDraftStep & { readonly title?: string };
+
+export function describeWorkflow(document: Document, resolvedSteps: readonly ResolvedWorkflowStep[] | undefined) {
   if (document.errors.length > 0 || !isMap(document.contents)) return undefined;
   const workflow = document.contents;
   const read = (key: string) => workflowYamlValue(document, workflow.get(key, true));
@@ -66,13 +68,13 @@ function stringValue(value: unknown) {
   return typeof value === 'string' && value.trim() !== '' ? value : undefined;
 }
 
-function describeWorkflowStep(document: Document, item: unknown, index: number, resolved?: ResolvedWorkflowDraftStep): WorkflowStepOutline {
+function describeWorkflowStep(document: Document, item: unknown, index: number, resolved?: ResolvedWorkflowStep): WorkflowStepOutline {
   const mapping = isMap(item) ? item : undefined;
   const read = (key: string) => workflowYamlValue(document, mapping?.get(key, true));
   const localName = stringValue(read('name'));
   const uses = stringValue(read('uses'));
   const name = resolved?.name ?? localName;
-  const title = name ?? uses ?? `ステップ ${index + 1}`;
+  const title = resolved?.title ?? name ?? uses ?? `ステップ ${index + 1}`;
   const sourceIdentity = localName !== undefined ? `name:${localName}`
     : uses !== undefined ? `uses:${uses}` : undefined;
   const rawRules = read('rules');

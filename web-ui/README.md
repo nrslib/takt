@@ -10,7 +10,7 @@ takt ui restart
 takt ui restart --port 4180
 ```
 
-既定では `http://127.0.0.1:20525` で起動します。ブラウザーで開くと Director との会話が表示されます。起動時には、実験的機能のため予告なく仕様が変わる可能性があることを表示します。同じ `TAKT_CONFIG_DIR` の Web UI がすでに動いている場合、`takt ui` は二重に起動せず、既存インスタンスの URL と PID を表示します。`stop` はそのインスタンスをグレースフルに停止し、`restart` は停止完了後に同じ端末で起動し直します。
+既定では `http://127.0.0.1:20525` で起動します。ブラウザーで開くと Director との会話が表示されます。同じ `TAKT_CONFIG_DIR` の Web UI がすでに動いている場合、`takt ui` は二重に起動せず、既存インスタンスの URL と PID を表示します。`stop` はそのインスタンスをグレースフルに停止し、`restart` は停止完了後に同じ端末で起動し直します。
 
 従来の Viewer は左サイドメニュー下部の「旧Viewerを開く」から開けます。狭い画面では「会話先」を開くとリンクが表示されます。起動時の URL の末尾に `/viewer` を付けると直接開けます。Viewer 上部の「Director」から会話に戻れます。
 
@@ -25,6 +25,12 @@ Director との会話は起動時に表示される URL の末尾に `/director`
 Director は同じ `TAKT_CONFIG_DIR` で稼働中の daemon に接続します。daemon がなければ、最初の接続で常駐 daemon を自動で起動します。`takt ui stop` と `takt ui restart` は Web UI のプロセスを操作します。daemon を停止するときは `takt daemon stop` を使います。
 
 会話と問い合わせは daemon を経由して `takt director` や `takt manager` と共有します。「Board」のゴールを選ぶと担当 Manager との会話が開き、ゴールを参照したまま Director に切り替えられます。「Agents」では Director と Manager の活動履歴に加え、Worker の現在の割り当てと実行ログを確認できます。「Inbox」では問い合わせと操作依頼を開いて回答できます。
+
+## Workflow と設定
+
+サイドバーの「Workflow」からワークフローを開けます。ステップのつながりを図で確認しながら YAML を編集できます。チャットから編集案を作った場合は、差分を確認してから保存します。
+
+「設定」ではプロジェクトを選び、YAML を見ながら項目を編集できます。起動時に読み込む設定を変えた場合は、この画面から daemon を再起動できます。
 
 ## 保存先と実行上の制約
 

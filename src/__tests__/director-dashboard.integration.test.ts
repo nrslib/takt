@@ -9,7 +9,9 @@ import { buildRunPaths, buildRunPathsFromRunsDirectory } from '../core/workflow/
 import { MAX_INLINE_IMAGE_BYTES } from '../shared/types/image-attachments.js';
 import { stripAnsi } from '../shared/utils/text.js';
 import { appendFile, mkdir, readFile, readdir, realpath, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import { once } from 'node:events';
 import type { Server } from 'node:http';
+import type { Worker as ThreadWorker, WorkerOptions } from 'node:worker_threads';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createHash, randomUUID } from 'node:crypto';
@@ -32,6 +34,7 @@ import { ConversationReadMetadataSchema } from '../features/manager/conversation
 import { ConversationIpcClient } from '../features/manager/conversationIpcClient.js';
 import type { PreparedConversationRuntime } from '../features/manager/conversationRuntime.js';
 import { RunMetaManager } from '../features/tasks/execute/runMeta.js';
+import { prepareWorkflowExecutionBundle, publishWorkflowExecutionBundle } from '../features/tasks/execute/workflowExecutionBundle.js';
 import { createWebUiServer, listenWebUiServer } from '../features/web-ui/server.js';
 import { DirectorConversations } from '../features/web-ui/director-conversations.js';
 import { DirectorDashboard } from '../features/web-ui/director-dashboard.js';
@@ -59,7 +62,22 @@ import { goalRecord } from './helpers/goal-fixtures.js';
 const doubles = vi.hoisted(() => ({
   ensure: vi.fn(),
   workflowLockRelease: undefined as { path: string; failures: number } | undefined,
+  pauseWorkflowReader: undefined as ((worker: ThreadWorker) => void) | undefined,
 }));
+vi.mock('node:worker_threads', async (original) => {
+  const threads = await original<typeof import('node:worker_threads')>();
+  const waitingWorker = new URL(`data:text/javascript,${encodeURIComponent(`
+    import { parentPort } from 'node:worker_threads';
+    parentPort.once('message', (code) => { throw Object.assign(new Error('Fixture workflow reader failure'), { code }); });
+  `)}`);
+  return { ...threads, Worker: class extends threads.Worker {
+    constructor(filename: string | URL, options?: WorkerOptions) {
+      const pause = String(filename).endsWith('/run-workflow-reader-worker.js') ? doubles.pauseWorkflowReader : undefined;
+      super(pause === undefined ? filename : waitingWorker, pause === undefined ? options : { ...options, execArgv: [] });
+      pause?.(this);
+    }
+  } };
+});
 vi.mock('node:fs/promises', async (original) => {
   const fs = await original<typeof import('node:fs/promises')>();
   return {
@@ -790,7 +808,7 @@ function changeAfterDirectorSnapshot(change: () => Promise<unknown>) {
   }));
 }
 
-it('projects selected Board runs without reading logs or exposing task instructions or workflow paths', async () => {
+it('projects Board tasks without reading logs or exposing task instructions or workflow paths', async () => {
   const store = new GoalStore(repository);
   const base = goalRecord();
   const completion = {
@@ -830,11 +848,13 @@ it('projects selected Board runs without reading logs or exposing task instructi
   expect((await json('state')).inventory.goals.every(({ activity }) => activity === undefined)).toBe(true);
   const board = await json('state?board=1');
   const byGoal = new Map(board.inventory.goals.filter(({ repository }) => repository === 'project').map((goal) => [goal.goalId, goal]));
-  expect(byGoal.get(running.id)).toMatchObject({ lane: 'work', activity: { status: 'running', taskCount: 2,
-    task: { name: 'merge-named-task', workflow: 'frontend/build' } } });
+  expect(byGoal.get(running.id)).toMatchObject({ lane: 'work', activity: { status: 'running',
+    tasks: [{ name: 'merge-named-task', workflow: 'frontend/build' }, { name: 'second-in-queue' }] } });
   expect(byGoal.get(finishing.id)?.lane).toBe('work');
-  expect(byGoal.get(finishing.id)?.activity).toEqual({ status: 'finishing', taskCount: 2, task: { name: 'push-branch' } });
-  expect(byGoal.get(queued.id)?.activity).toEqual({ status: 'queued', taskCount: 1, task: { name: 'queued-task' } });
+  expect(byGoal.get(finishing.id)?.activity).toEqual({ status: 'finishing', tasks: [
+    { id: expect.any(String), name: 'push-branch' }, { id: expect.any(String), name: 'ordinary-work' },
+  ] });
+  expect(byGoal.get(queued.id)?.activity).toEqual({ status: 'queued', tasks: [{ id: expect.any(String), name: 'queued-task' }] });
   expect(byGoal.get(waiting.id)?.activity).toEqual({ status: 'waiting' });
   expect(byGoal.get(merging.id)).toMatchObject({ lane: 'merge' });
   expect(byGoal.get(merging.id)?.activity).toBeUndefined();
@@ -854,14 +874,16 @@ it('projects selected Board runs without reading logs or exposing task instructi
     await saveBoardRun(clone, 'running-fixture', workflow);
     const current = await json('state?board=1');
     const activity = current.inventory.goals.find(({ goalId, repository }) => goalId === running.id && repository === 'project')?.activity;
-    expect(activity && 'task' in activity ? activity.task.workflow : null).toBe(shown);
+    expect(activity && 'tasks' in activity ? activity.tasks[0]?.workflow : null).toBe(shown);
   }
 
   await writeFile(filename, stringify({ tasks: tasks.map((item) => item.goal_id === running.id
     ? { ...item, worktree: true, worktree_path: alternateRepository } : item) }));
   const wrongClone = await json('state?board=1');
   expect(wrongClone.inventory.goals.find(({ goalId, repository }) => goalId === running.id && repository === 'project')?.activity)
-    .toEqual({ status: 'running', taskCount: 2, task: { name: 'merge-named-task' } });
+    .toEqual({ status: 'running', tasks: [
+      { id: expect.any(String), name: 'merge-named-task' }, { id: expect.any(String), name: 'second-in-queue' },
+    ] });
 
   await writeFile(filename, 'tasks: [invalid');
   const failed = await json('state?board=1');
@@ -942,18 +964,18 @@ it('updates Board lanes from the same tasks as activity when work changes after 
   await writeFile(file, stringify({ tasks: [preparingTask, preparedTask, malformedTask, failedTask, answeringTask] }));
   const before = await json('state?board=1');
   expect(before.inventory.goals).toEqual(expect.arrayContaining([
-    expect.objectContaining({ goalId: preparing.id, lane: 'work', activity: { status: 'finishing', task: { name: 'preparing' }, taskCount: 1 } }),
+    expect.objectContaining({ goalId: preparing.id, lane: 'work', activity: { status: 'finishing', tasks: [{ id: expect.any(String), name: 'preparing' }] } }),
     expect.objectContaining({ goalId: prepared.id, lane: 'merge', attentionReasons: ['paused'] }),
     expect.objectContaining({ goalId: malformed.id, lane: 'merge', preparedPrNumber: 7 }),
     expect.objectContaining({ goalId: failed.id, lane: 'work', attentionReasons: ['failed'] }),
     expect.objectContaining({ goalId: answering.id, lane: 'work', attentionReasons: ['answer'], activity: expect.objectContaining({ status: 'running' }) }),
     expect.objectContaining({ goalId: paused.id, lane: 'work', attentionReasons: ['paused'] }),
-    expect.objectContaining({ goalId: reopened.id, lane: 'merge', title: 'A named goal' }),
+    expect.objectContaining({ goalId: reopened.id, lane: 'merge', title: 'A named goal', acceptanceCriteriaVersion: 1 }),
   ]));
   expect(before.inventory.inquiries.map(({ body }) => body)).toContain(registeredQuestion.body);
   expect(before.inventory.inquiries.map(({ body }) => body)).not.toContain(laterQuestion.body);
   const snapshot = changeAfterDirectorSnapshot(async () => {
-    await store.update(reopened.id, (goal) => ({ ...goal, status: 'created' }));
+    await store.update(reopened.id, (goal) => ({ ...goal, status: 'created', acceptanceCriteriaVersion: goal.acceptanceCriteriaVersion + 1 }));
     await store.update(answering.id, (goal) => ({ ...goal, questions: [answerInquiry(registeredQuestion, 'Confirmed', 'tui', 'human')] }));
     await store.update(failed.id, (goal) => ({ ...goal, questions: [laterQuestion] }));
     await writeFile(file, stringify({ tasks: [
@@ -971,13 +993,13 @@ it('updates Board lanes from the same tasks as activity when work changes after 
     const byId = new Map(inventory.goals.map((item) => [item.goalId, item]));
     expect(byId.get(preparing.id)?.lane).toBe('merge');
     expect(byId.get(preparing.id)?.activity).toBeUndefined();
-    expect(byId.get(prepared.id)).toMatchObject({ lane: 'work', activity: { status: 'finishing', task: { name: 'new-finish' } } });
+    expect(byId.get(prepared.id)).toMatchObject({ lane: 'work', activity: { status: 'finishing', tasks: [{ name: 'new-finish' }] } });
     expect(byId.get(prepared.id)?.preparedPrNumber).toBeUndefined();
     expect(byId.get(malformed.id)).toMatchObject({ lane: 'merge' });
     expect(byId.get(malformed.id)?.preparedPrNumber).toBeUndefined();
     expect(byId.get(failed.id)).toMatchObject({ lane: 'work', attentionReasons: ['answer'], activity: { status: 'queued' } });
-    expect(byId.get(reopened.id)).toMatchObject({ lane: 'work', title: 'A named goal',
-      activity: { status: 'queued', task: { name: 'reopened-work' } } });
+    expect(byId.get(reopened.id)).toMatchObject({ lane: 'work', title: 'A named goal', acceptanceCriteriaVersion: 2,
+      activity: { status: 'queued', tasks: [{ name: 'reopened-work' }] } });
     expect(byId.get(answering.id)).toMatchObject({ lane: 'work', activity: { status: 'queued' } });
     expect(byId.get(answering.id)?.attentionReasons).toBeUndefined();
     expect(inventory.inquiries.map(({ body }) => body).sort()).toEqual([laterQuestion.body, 'Unrelated standalone question'].sort());
@@ -2762,6 +2784,57 @@ it('preserves a reserved attachment header pasted as an ordinary TUI or Slack me
   } finally { fixture.input.detach(opened.attachmentId); }
 });
 
+it('serves the selected registered goal specifications without including them in the inventory', async () => {
+  const accountInput = 'fixture-password';
+  const saved = { ...goalRecord(), specifications: {
+    gherkin: `Feature: Delivery\n  Given password="${accountInput}"`,
+    quint: 'module Delivery { val ready = true }',
+    quintTrace: 'private trace',
+    alloy: 'sig Delivery {}',
+  } };
+  await new GoalStore(repository).create(saved);
+  await new GoalStore(alternateRepository).create({ ...saved, specifications: { gherkin: 'Feature: Alternate' } });
+  const tui = await openTui(director);
+  const tuiGoal = tui.getSnapshot().items.find((item) => item.kind === 'director_goal' && item.goal.id === saved.id);
+  if (tuiGoal?.kind !== 'director_goal') throw new Error('Expected a goal in the TUI snapshot');
+  expect(tuiGoal.goal).not.toHaveProperty('acceptanceCriteriaVersion');
+  const { inventory } = await json('state');
+  const project = inventory.goals.find(({ goalId, repository }) => goalId === saved.id && repository === 'project')!;
+  const alternate = inventory.goals.find(({ goalId, repository }) => goalId === saved.id && repository === 'alternate')!;
+  expect(project).not.toHaveProperty('specifications');
+  expect(project.acceptanceCriteriaVersion).toBe(saved.acceptanceCriteriaVersion);
+  expect((await json('state?board=1')).inventory.goals.some((goal) => 'specifications' in goal)).toBe(false);
+  expect((await fetch(`${origin}/api/director/goal-specifications?goal=${project.id}`)).status).toBe(403);
+  expect((await api(`goal-specifications?goal=${project.id}&acceptanceCriteriaVersion=1.5`)).status).toBe(400);
+  const response = await api(`goal-specifications?goal=${project.id}&acceptanceCriteriaVersion=${saved.acceptanceCriteriaVersion}`);
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ specifications: {
+    gherkin: saved.specifications.gherkin.replace(accountInput, '[REDACTED]'),
+    quint: saved.specifications.quint, alloy: saved.specifications.alloy,
+  } });
+  const other = await api(`goal-specifications?goal=${alternate.id}`);
+  expect(await other.json()).toEqual({ specifications: { gherkin: 'Feature: Alternate' } });
+  expect((await api(`goal-specifications?goal=${'0'.repeat(64)}`)).status).toBe(404);
+  const snapshot = changeAfterDirectorSnapshot(() => createWorkspace({ globalConfigDirectory: directory,
+    name: 'New specifications owner', repositoryDirectories: [repository] }));
+  try {
+    expect((await api(`goal-specifications?goal=${project.id}`)).status).toBe(409);
+  } finally { snapshot.mockRestore(); }
+});
+
+it('serves goal specifications with a daemon that omits agreement versions from its IPC snapshots', async () => {
+  const legacy = useLegacyHello();
+  try {
+    const specifications = { gherkin: 'Feature: Saved legacy agreement' };
+    const saved = await new GoalStore(repository).create({ ...goalRecord(), specifications });
+    const { inventory } = await json('state');
+    const goal = inventory.goals.find(({ goalId }) => goalId === saved.id);
+    expect(goal).toBeDefined();
+    expect(goal?.acceptanceCriteriaVersion).toBeUndefined();
+    expect(await (await api(`goal-specifications?goal=${goal?.id}`)).json()).toEqual({ specifications });
+  } finally { legacy.mockRestore(); }
+});
+
 it('serves saved specifications for new Director proposals with sensitive text redacted', async () => {
   const client = await openTui(director);
   const objective = 'Show the delivery agreement';
@@ -2807,9 +2880,12 @@ it('shows the saved agreement and proposed changes before applying a Director re
   const creation = await api('commands', { kind: 'create-proposal' });
   expect(creation.status, await creation.clone().text()).toBe(202);
   await fixture.settled();
-  const { conversation } = await json('state?target=director');
+  const { conversation, inventory } = await json('state?target=director');
   const [proposal] = conversation.proposals;
   if (proposal?.goalRevisionDetails === undefined) throw new Error('Expected a saved revision with details');
+  const original = inventory.goals.find(({ goalId }) => goalId === goal.id);
+  if (original === undefined) throw new Error('Expected an existing goal in the Director inventory');
+  expect(original.acceptanceCriteriaVersion).toBe(1);
   expect(proposal.specifications).toBeUndefined();
   expect(conversation.proposalIssueChoice).toBe(true);
   const [proposed, previous] = proposal.goalRevisionDetails.split('変更前の合意');
@@ -2826,7 +2902,17 @@ it('shows the saved agreement and proposed changes before applying a Director re
   const receipt = receiptSchema.parse(await approved.json());
   await fixture.settled();
   expect(await json(operationPath(receipt))).toMatchObject({ status: 'completed' });
-  expect((await json('state?target=director')).conversation.proposals).toEqual([]);
+  const specificationsPath = `goal-specifications?goal=${original.id}`;
+  const stale = await api(`${specificationsPath}&acceptanceCriteriaVersion=${original.acceptanceCriteriaVersion}`);
+  expect(stale.status).toBe(412);
+  expect(await stale.json()).toEqual({ error: expect.any(String) });
+  const updated = await json('state?target=director');
+  expect(updated.conversation.proposals).toEqual([]);
+  const current = updated.inventory.goals.find(({ id }) => id === original.id);
+  expect(current?.acceptanceCriteriaVersion).toBe(2);
+  const fresh = await api(`${specificationsPath}&acceptanceCriteriaVersion=${current?.acceptanceCriteriaVersion}`);
+  expect(fresh.status).toBe(200);
+  expect(await fresh.json()).toEqual({ specifications: { gherkin: proposedGherkin } });
   expect(await store.get(goal.id)).toMatchObject({ id: goal.id, objective: summary.objective,
     acceptanceCriteriaVersion: 2, specifications: { gherkin: proposedGherkin },
     definitionHistory: [{ previousVersion: 1, version: 2, reason, previous: { specifications: { quint: previousQuint } } }],
@@ -3076,67 +3162,61 @@ it('pauses, resumes and pauses an authorized goal using a distinct durable recei
   expect((await store.get(goal.id)).executionStatus).toBe('paused');
 });
 
-it('shows two recent Director actions during the same response, with no raw tool data', async () => {
+it.each(['Director', 'Manager'])('shows recent %s tools during the active response using safe previews', async (role) => {
   const gate = deferred<void>();
   executionGate = gate.promise;
-  const path = 'state?target=director';
+  const id = conversationId(role === 'Director' ? director : manager(repository));
+  const target = role === 'Director' ? 'director' : id;
+  const path = `state?target=${target}` as const;
   try {
-    const accepted = await api('commands', { kind: 'message', target: 'director', text: 'What is happening?' });
+    const accepted = await api('commands', { kind: 'message', target, text: 'What is happening?' });
     expect(accepted.status).toBe(202);
     await fixture.executing(1);
     const turn = await vi.waitFor(async () => {
       const { conversation } = await json(path);
       expect(conversation.runningResponse).toBeDefined();
-      return { conversationId: conversationId(director), ...conversation.runningResponse! };
+      return { conversationId: id, ...conversation.runningResponse! };
     });
     const signal = new AbortController().signal;
     const context = { operationId: turn.operationId, generation: turn.generation, callId: randomUUID() };
-    const tell = 'takt_tell_manager';
-    const start = (id: string, tool: string) => fixture.conversations.progress(turn, { kind: 'tool_event', eventId: `${id}-start`, event: {
-      type: 'tool_use', data: { id, tool, input: { private: 'tool input is private' } }, toolActivity: context,
+    const start = (id: string, tool: string, input: Record<string, unknown>, transcriptSummaryOnly?: true) =>
+      fixture.conversations.progress(turn, { kind: 'tool_event', eventId: `${id}-start`, transcriptSummaryOnly, event: {
+      type: 'tool_use', data: { id, tool, input }, toolActivity: context,
     } }, signal);
-    const finish = (id: string, content: string) => fixture.conversations.progress(turn, { kind: 'tool_event', eventId: `${id}-end`, event: {
-      type: 'tool_result', data: { id, content, isError: false }, toolActivity: context,
+    const finish = (id: string, content: string, isError = false) => fixture.conversations.progress(turn, { kind: 'tool_event', eventId: `${id}-end`, event: {
+      type: 'tool_result', data: { id, content, isError }, toolActivity: context,
     } }, signal);
-    const at = Date.now();
-    const clock = vi.spyOn(Date, 'now').mockReturnValue(at);
-    try {
-      await start('goals', 'mcp__takt_director__takt_list_goals');
-      await start('github', 'takt_get_github_item');
-      await finish('github', '{"kind":"assigned","managerIds":["private-manager"]}');
-    } finally {
-      clock.mockRestore();
-    }
-    await vi.waitFor(async () => expect((await json(path)).conversation.responseActivity?.events).toEqual([
-      { at, label: 'GitHubの状況を確認中' },
-      { at, label: 'GitHubの確認処理が終了' },
-    ]));
-
-    await start('notice', 'takt_notify_human');
-    await finish('notice', '{"saved":false,"message":"tool result is private"}');
-    await start('manager', tell);
-    await fixture.conversations.progress(turn, { kind: 'tool', tool: tell }, signal);
-
-    await vi.waitFor(async () => {
+    await fixture.conversations.progress(turn, { kind: 'thinking' }, signal);
+    await vi.waitFor(async () => expect((await json(path)).conversation.responseProgress).toEqual({ label: '内容を検討中', tools: [] }));
+    await start('shell', 'Bash', { command: 'printf ready', api_key: 'fixture-secret-value' });
+    await start('older', 'Glob', { pattern: '*.md' });
+    await finish('older', 'older output');
+    await start('read', 'Read', { file_path: 'draft.md', private: 'fixture private input' });
+    await finish('read', '\nfile is unavailable\n', true);
+    await start('summary', 'Edit', { file_path: 'private-path' }, true);
+    await finish('summary', 'private-summary');
+    await start('response', 'StructuredOutput', { input: 'private-answer' });
+    await fixture.conversations.progress(turn, { kind: 'tool', tool: 'StructuredOutput' }, signal);
+    await finish('response', 'private-answer');
+    const read = { id: expect.stringMatching(/^[a-f0-9]{64}$/u), tool: 'Read', operation: 'draft.md', status: 'failure',
+      durationMs: expect.any(Number), preview: 'file is unavailable' };
+    const summary = { id: expect.stringMatching(/^[a-f0-9]{64}$/u), tool: 'Edit', status: 'success', durationMs: expect.any(Number) };
+    const shell = { id: expect.stringMatching(/^[a-f0-9]{64}$/u), tool: 'Bash', operation: 'printf ready', status: 'running' };
+    const active = await vi.waitFor(async () => {
       const { conversation } = await json(path);
-      expect(conversation.responseActivity).toEqual({ label: '担当Managerに依頼中', events: [
-        { at: expect.any(Number), label: 'お知らせの処理が終了' },
-        { at: expect.any(Number), label: '担当Managerに依頼中' },
-      ] });
+      expect(conversation).not.toHaveProperty('responseActivity');
+      expect(conversation.responseProgress).toEqual({ label: '返答を作成中', tools: [shell, read, summary] });
+      return conversation.responseProgress!;
     });
-    await finish('manager', '{"kind":"accepted"}');
-    await finish('unknown', 'result arrived without start');
-    await fixture.conversations.progress(turn, { kind: 'responding' }, signal);
-    await vi.waitFor(async () => expect((await json(path)).conversation.responseActivity).toEqual({
-      label: '返答を作成中', events: [
-        { at: expect.any(Number), label: '担当Managerへの依頼の受付結果が返りました' },
-        { at: expect.any(Number), label: '処理が終了' },
-      ],
+    await finish('shell', JSON.stringify({ stdout: 'ready fixture-secret-value\nprivate-second-line', api_key: 'fixture-secret-value' }));
+    await vi.waitFor(async () => expect((await json(path)).conversation.responseProgress).toEqual({
+      label: '返答を作成中', tools: [read, summary, { ...shell, id: active.tools[0]!.id, status: 'success',
+        durationMs: expect.any(Number), preview: 'ready [REDACTED]' }],
     }));
-    expect((await json(`${path}&beforeSequence=1&beforeRole=user`)).conversation.responseActivity).toBeUndefined();
+    expect((await json(`${path}&beforeSequence=1&beforeRole=user`)).conversation.responseProgress).toBeUndefined();
     gate.resolve();
     await fixture.settled();
-    expect((await json(path)).conversation.responseActivity).toBeUndefined();
+    expect((await json(path)).conversation.responseProgress).toBeUndefined();
   } finally {
     gate.resolve();
   }
@@ -3230,6 +3310,15 @@ it('shows the Worker assignment and its validated live log, then releases the re
     { name: 'remote', kind: 'remote', status: 'disconnected', tasks: [] },
   ]);
   const selected = workers[0]!.tasks[0]!.id;
+  const goal = await new GoalStore(repository).create(goalRecord());
+  const enqueue = { name: 'Waiting for a worker', goal_id: goal.id, status: 'pending',
+    created_at: taskRecord.created_at, started_at: null, completed_at: null };
+  await writeFile(taskFile, stringify({ tasks: [{ ...taskRecord, goal_id: goal.id }, enqueue] }));
+  const board = (await json('state?board=1')).inventory.goals.find(({ goalId }) => goalId === goal.id);
+  expect(board?.activity).toMatchObject({ status: 'running', tasks: [
+    { name: taskRecord.name, run: { taskId: selected, workerName: 'builtin' } }, { name: enqueue.name },
+  ] });
+  expect(board?.activity && 'tasks' in board.activity ? board.activity.tasks[1]?.run : null).toBeUndefined();
   expect(await json(`log?task=${selected}`)).toEqual({
     status: 'available', run: { workflow: 'test-workflow', currentStep: 'build', phase: 1 },
     events: [
@@ -3304,7 +3393,7 @@ it('shows the Worker assignment and its validated live log, then releases the re
   expect(currentOwner.lastTask?.id).not.toBe(last);
 });
 
-it('reads state-relative merge logs for the current and most recent Local Worker task', async () => {
+it('reads state-relative merge logs and the frozen workflow for the Local Worker task', async () => {
   await dispatcher.restore();
   const task = dispatcher.pull('builtin')!;
   const runSlug = 'merge-worker-run';
@@ -3315,7 +3404,10 @@ it('reads state-relative merge logs for the current and most recent Local Worker
   await mkdir(paths.logsAbs, { recursive: true });
   const startedAt = '2026-11-02T10:00:00Z';
   const completedAt = '2026-11-02T10:05:00.000Z';
+  const before = 'token=first-fixture';
+  const current = 'token=second-fixture';
   const meta = new RunMetaManager(paths, 'Merge instructions', 'merge-workflow', undefined, { startTime: startedAt });
+  meta.updateStep(current, 1);
   await writeFile(join(paths.logsAbs, 'session.jsonl'), JSON.stringify({
     type: 'step_complete', content: 'Merge result',
   }) + '\n');
@@ -3330,10 +3422,84 @@ it('reads state-relative merge logs for the current and most recent Local Worker
   const active = (await json('workers')).workers.find(({ name }) => name === 'builtin')!;
   const activeId = active.tasks[0]!.id;
   const expected = {
-    status: 'available', run: { workflow: 'merge-workflow' },
+    status: 'available', run: { workflow: 'merge-workflow', currentStep: 'token=[REDACTED]' },
     events: [{ type: 'step_complete', message: 'Merge result' }],
   };
   expect(await json(`log?task=${activeId}`)).toEqual(expected);
+  const diagram = `worker-workflow?task=${activeId}`;
+  expect((await api(diagram)).status).toBe(404);
+
+  publishWorkflowExecutionBundle(paths, prepareWorkflowExecutionBundle({
+    rootWorkflow: { name: 'merge-workflow', initialStep: before, maxSteps: 4, steps: [
+      { name: before, kind: 'agent', persona: 'prompt', personaDisplayName: 'sync', instruction: 'Internal instructions',
+        rules: [{ condition: { kind: 'semantic', label: 'Ready' }, next: current }] },
+      { name: current, kind: 'agent', persona: 'prompt', personaDisplayName: 'wait', instruction: 'Internal instructions',
+        rules: [{ condition: { kind: 'semantic', label: 'CI passed' }, next: 'COMPLETE' }] },
+    ] },
+    workflowCallResolver: () => null,
+    projectCwd: repository,
+    lookupCwd: repository,
+  }));
+  const response = await api(diagram);
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({
+    name: 'merge-workflow', initialStep: 'step:0', currentStep: 1,
+    steps: [
+      { name: 'step:0', title: 'token=[REDACTED]', rules: [{ condition: 'Ready', next: 'step:1' }] },
+      { name: 'step:1', title: 'token=[REDACTED]', rules: [{ condition: 'CI passed', next: 'COMPLETE' }] },
+    ],
+  });
+  expect((await fetch(`${origin}/api/director/${diagram}`)).status).toBe(403);
+  expect((await api(`worker-workflow?task=${'a'.repeat(64)}`)).status).toBe(404);
+
+  const manifestHash = await readFile(paths.workflowBundleManifestHashAbs);
+  await writeFile(paths.workflowBundleManifestHashAbs, '0'.repeat(64));
+  expect((await api(diagram)).status).toBe(404);
+  await writeFile(paths.workflowBundleManifestHashAbs, manifestHash);
+
+  const firstStarted = deferred<ThreadWorker>();
+  const secondStarted = deferred<ThreadWorker>();
+  const client = new AbortController();
+  const deadline = new AbortController();
+  const timeout = AbortSignal.timeout;
+  const mockTimeout = vi.spyOn(AbortSignal, 'timeout')
+    .mockImplementation((milliseconds) => milliseconds === 30_000 ? deadline.signal : timeout(milliseconds));
+  doubles.pauseWorkflowReader = firstStarted.resolve;
+  const first = api(diagram, undefined, client.signal).catch((error: unknown) => error);
+  try {
+    const firstWorker = await firstStarted.promise;
+    const firstExit = once(firstWorker, 'exit');
+    expect(firstWorker.resourceLimits).toMatchObject({ maxOldGenerationSizeMb: 256, maxYoungGenerationSizeMb: 16 });
+    doubles.pauseWorkflowReader = secondStarted.resolve;
+    const second = api(diagram);
+    const secondWorker = await secondStarted.promise;
+    const secondExit = once(secondWorker, 'exit');
+    doubles.pauseWorkflowReader = undefined;
+
+    expect((await api('workers')).status).toBe(200);
+    expect((await api(diagram)).status).toBe(503);
+    client.abort();
+    expect(await first).toMatchObject({ name: 'AbortError' });
+    await firstExit;
+
+    doubles.pauseWorkflowReader = (worker) => worker.postMessage('ERR_WORKER_OUT_OF_MEMORY');
+    const failedDiagram = await api(diagram);
+    expect(failedDiagram.status).toBe(404);
+    expect(await failedDiagram.json()).toEqual({ error: 'このrunのWorkflow定義を取得できません。' });
+    doubles.pauseWorkflowReader = undefined;
+    expect((await api(diagram)).status).toBe(200);
+
+    deadline.abort(new DOMException('Workflow read timed out', 'TimeoutError'));
+    expect((await second).status).toBe(503);
+    await secondExit;
+    mockTimeout.mockRestore();
+    expect((await api(diagram)).status).toBe(200);
+  } finally {
+    doubles.pauseWorkflowReader = undefined;
+    client.abort();
+    deadline.abort();
+    mockTimeout.mockRestore();
+  }
 
   const otherRun = buildRunPathsFromRunsDirectory(runsDirectory, 'unrelated-run');
   await mkdir(otherRun.logsAbs, { recursive: true });
@@ -3353,7 +3519,7 @@ it('reads state-relative merge logs for the current and most recent Local Worker
   expect(await json(`log?task=${idle.lastTask!.id}`)).toEqual(expected);
 });
 
-it('reads terminal remote Worker logs only for the current registration and recorded execution', async () => {
+it('links the active remote Board run and reads Worker logs only for the recorded execution', async () => {
   const runSlug = 'remote-completed';
   const runDirectory = join(repository, '.takt', 'runs', runSlug);
   await mkdir(join(runDirectory, 'logs'), { recursive: true });
@@ -3375,6 +3541,27 @@ it('reads terminal remote Worker logs only for the current registration and reco
     completed_at: completedAt, created_at: completedAt, started_at: completedAt, remote_assignment: assignment,
   };
   const taskFile = join(repository, '.takt', 'tasks.yaml');
+  const goal = await new GoalStore(repository).create(goalRecord());
+  const remoteWorker = { name: 'remote', kind: 'remote', status: 'connected', registrationGeneration: remoteGeneration } as const;
+  const running = { ...task, goal_id: goal.id, status: 'running', completed_at: null,
+    remote_assignment: { ...assignment, leaseExpiresAt: Date.now() + 3_600_000 } };
+  const inspection = vi.spyOn(dispatcher, 'inspectWorkers').mockReturnValue({ workers: [remoteWorker],
+    assignments: [{ projectId: repository, taskName, workerName: remoteWorker.name, registrationGeneration: remoteGeneration }] });
+  try {
+    await writeFile(taskFile, stringify({ tasks: [running] }));
+    const { workers } = await json('workers');
+    const workerTask = workers[0]?.tasks[0];
+    expect(workerTask).toMatchObject({ name: taskName, status: 'running' });
+    const board = (await json('state?board=1')).inventory.goals.find(({ goalId }) => goalId === goal.id);
+    expect(board?.activity).toMatchObject({ status: 'running', tasks: [{ name: taskName, run: { taskId: workerTask?.id, workerName: 'remote' } }] });
+    expect(await json(`log?task=${workerTask?.id}`)).toMatchObject({ status: 'available',
+      events: [{ type: 'step_complete', message: 'Remote work result' }],
+    });
+    await writeFile(taskFile, stringify({ tasks: [{ ...running, remote_assignment: { ...assignment, leaseExpiresAt: 1 } }] }));
+    const expired = (await json('state?board=1')).inventory.goals.find(({ goalId }) => goalId === goal.id)?.activity;
+    expect(expired && 'tasks' in expired ? expired.tasks[0]?.run : null).toBeUndefined();
+    expect(await json(`log?task=${workerTask?.id}`)).toEqual({ status: 'unavailable' });
+  } finally { inspection.mockRestore(); }
   await writeFile(taskFile, stringify({ tasks: [task] }));
   const current = (await json('workers')).workers.find(({ name }) => name === 'remote')!;
   expect(current.lastTask).toMatchObject({ name: taskName, completedAt, repository: 'project' });

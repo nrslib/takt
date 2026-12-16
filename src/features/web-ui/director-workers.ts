@@ -8,10 +8,10 @@ import { stripAnsi } from '../../shared/utils/text.js';
 import { createLogger } from '../../shared/utils/debug.js';
 import { getErrorMessage } from '../../shared/utils/error.js';
 import { hasCode } from '../../infra/daemon/privateFile.js';
-import type { AgentLog, AgentLogEvent, Worker, WorkerLastTask } from './director-api.js';
+import type { AgentLog, AgentLogEvent, BoardRun, Worker, WorkerLastTask, WorkerWorkflow } from './director-api.js';
 import { dashboardId } from './director-view-data.js';
 import type { RunLogEvent } from './run-log-cache.js';
-import { readLocalRunLogs } from './run-store.js';
+import { readLocalRunLogs, readLocalRunWorkflowDiagram } from './run-store.js';
 import { DaemonRouting } from '../daemon/routing.js';
 import { DirectorManagerStateStore } from '../../infra/director/managerState.js';
 import { currentRepositoryOwners } from './director-repositories.js';
@@ -68,6 +68,16 @@ function taskKey(assignment: Assignment, task: WatchTask | undefined): string {
 function hasLiveRun(task: WatchTask | undefined): task is WatchTask & { execution_id: string; run_slug: string } {
   return task?.execution_id !== undefined && task.run_slug !== undefined
     && (task.remote_assignment === undefined || task.remote_assignment.leaseExpiresAt > Date.now());
+}
+
+export function runningWorkerReference(projectId: string, task: WatchTask): BoardRun | undefined {
+  const workerName = task.worker_name;
+  if (task.status !== 'running' || workerName === undefined || !hasLiveRun(task)) return undefined;
+  const remote = task.remote_assignment;
+  if (remote !== undefined && (remote.projectId !== projectId || remote.taskName !== task.name
+    || remote.workerName !== workerName || remote.workerId !== workerName || remote.executionId !== task.execution_id)) return undefined;
+  const taskId = taskKey({ projectId, taskName: task.name, workerName, registrationGeneration: remote?.registrationGeneration }, task);
+  return { taskId, workerName };
 }
 
 function runningTask(tasks: readonly WatchTask[], assignment: Assignment): WatchTask | undefined {
@@ -197,7 +207,55 @@ export async function displayWorkers(inventory: WorkerPoolInspection, managers: 
 
 export async function workerLog(inventory: WorkerPoolInspection, managers: readonly ManagerAssignment[],
   routing: DaemonRouting, complete: boolean, id: string): Promise<AgentLog> {
+  const result = await readWorkerRun(inventory, managers, routing, complete, id, readLocalRunLogs);
+  if ('status' in result) return result;
+  const { meta, logs } = result.value;
+  const events = logs.events.map(displayEvent).filter((event) => event !== undefined);
+  return {
+    status: logs.warnings.length > 0 ? 'incomplete' : events.length > 0 ? 'available' : 'empty',
+    events,
+    run: {
+      workflow: displayText(meta.workflow),
+      currentStep: meta.currentStep === undefined ? undefined : displayText(meta.currentStep),
+      phase: meta.phase,
+    },
+  };
+}
+
+export async function workerWorkflow(inventory: WorkerPoolInspection, managers: readonly ManagerAssignment[],
+  routing: DaemonRouting, complete: boolean, id: string, signal: AbortSignal): Promise<WorkerWorkflow | undefined> {
+  const result = await readWorkerRun(inventory, managers, routing, complete, id,
+    (directory, slug) => readLocalRunWorkflowDiagram(directory, slug, signal), signal);
+  if ('status' in result || result.value === undefined) return undefined;
+  const { workflow, currentStep } = result.value;
+  const index = workflow.steps.findIndex(({ name }) => name === currentStep);
+  const stepId = (stepIndex: number) => `step:${stepIndex}`;
+  const stepIds = new Map(workflow.steps.map(({ name }, stepIndex) => [name, stepId(stepIndex)]));
+  const initialStep = stepIds.get(workflow.initialStep);
+  if (initialStep === undefined) return undefined;
+  const label = (value: string | undefined) => value === undefined ? undefined : displayText(value);
+  function destination(value: string | undefined) {
+    if (value === undefined || value === 'COMPLETE' || value === 'ABORT') return value;
+    return stepIds.get(value) ?? `不明なステップ ${displayText(value)}`;
+  }
+  return {
+    name: displayText(workflow.name), initialStep,
+    currentStep: index < 0 ? undefined : index,
+    steps: workflow.steps.map((step, stepIndex) => ({
+      name: stepId(stepIndex), title: displayText(step.name), call: label(step.call), parallel: step.parallel,
+      onTimeout: destination(step.onTimeout),
+      rules: step.rules?.map(({ condition, next, returned }) => ({
+        condition: displayText(condition), next: destination(next), returned: label(returned),
+      })),
+    })),
+  };
+}
+
+async function readWorkerRun<T>(inventory: WorkerPoolInspection, managers: readonly ManagerAssignment[],
+  routing: DaemonRouting, complete: boolean, id: string, read: (directory: string, slug: string) => Promise<T>, signal?: AbortSignal):
+  Promise<{ value: T } | { status: 'unavailable' | 'incomplete' }> {
   const { projects, incomplete } = await observeWorkerProjects(managers, routing, complete);
+  signal?.throwIfAborted();
   const assigned = assignedTasks(inventory, projects);
   const selected = assigned.find(({ task }) => task.id === id);
   if (selected?.task.status === 'incomplete') return { status: 'incomplete' };
@@ -228,24 +286,17 @@ export async function workerLog(inventory: WorkerPoolInspection, managers: reado
   if (record?.execution_id === undefined || record.run_slug === undefined) return { status: 'unavailable' };
   try {
     const directory = resolveWatchTaskRunDirectory(project.directory, record);
-    const { meta, logs } = await readLocalRunLogs(directory, record.run_slug);
+    const value = await read(directory, record.run_slug);
+    signal?.throwIfAborted();
     const current = readCurrent(await readWatchTasks(project.directory));
     if (current === undefined
       || resolveWatchTaskRunDirectory(project.directory, current) !== directory
       || (await authorizedProjects([project], routing)).length === 0) return { status: 'unavailable' };
-    const events = logs.events.map(displayEvent).filter((event) => event !== undefined);
-    return {
-      status: logs.warnings.length > 0 ? 'incomplete' : events.length > 0 ? 'available' : 'empty',
-      events,
-      run: {
-        workflow: displayText(meta.workflow),
-        currentStep: meta.currentStep === undefined ? undefined : displayText(meta.currentStep),
-        phase: meta.phase,
-      },
-    };
+    return { value };
   } catch (error) {
+    signal?.throwIfAborted();
     if (hasCode(error, 'ENOENT')) return { status: 'unavailable' };
-    log.warn('Cannot read Worker run log', { project: project.directory, reason: getErrorMessage(error) });
+    log.warn('Cannot read Worker run', { project: project.directory, reason: getErrorMessage(error) });
     return { status: 'incomplete' };
   }
 }

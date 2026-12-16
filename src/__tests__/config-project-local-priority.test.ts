@@ -8,6 +8,7 @@ import { loadProjectConfig, saveProjectConfig } from '../infra/config/project/pr
 import { getGlobalTracedSchema, getProjectTracedSchema } from '../infra/config/traced/tracedConfigSchema.js';
 import { loadTraceEntriesViaRuntime } from '../infra/config/traced/tracedConfigRuntimeBridge.js';
 import { GlobalConfigManager } from '../infra/config/global/globalConfigCore.js';
+import { GlobalConfigSchema } from '../core/models/config-schemas.js';
 import { getGlobalConfigPath } from '../infra/config/paths.js';
 import { resolveCacciaSettings } from '../features/caccia/index.js';
 
@@ -321,6 +322,25 @@ describe('IT: project-local config keys should prefer project over global', () =
       ] as const) {
         expect(entries.get(key)).toMatchObject({ value, origin: 'local' });
       }
+    });
+  });
+
+  describe('goal PR push authentication', () => {
+    it.each(['manager', 'repository'] as const)('round-trips project mode %s through the config loader and saver', (mode) => {
+      writeFileSync(join(projectDir, '.takt', 'config.yaml'), `manager:\n  goal_pr_push_auth: ${mode}\n`);
+      const config = loadProjectConfig(projectDir);
+      expect(config.manager?.goalPrPushAuth).toBe(mode);
+
+      saveProjectConfig(projectDir, config);
+
+      expect(loadProjectConfig(projectDir).manager?.goalPrPushAuth).toBe(mode);
+    });
+
+    it('rejects an unrecognized mode and any global setting', () => {
+      writeFileSync(join(projectDir, '.takt', 'config.yaml'), 'manager:\n  goal_pr_push_auth: automatic\n');
+
+      expect(() => loadProjectConfig(projectDir)).toThrow(/goal_pr_push_auth/);
+      expect(GlobalConfigSchema.safeParse({ manager: { goal_pr_push_auth: 'repository' } }).success).toBe(false);
     });
   });
 });

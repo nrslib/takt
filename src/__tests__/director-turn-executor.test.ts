@@ -7,12 +7,14 @@ import { makeProvider } from './test-helpers.js';
 import * as adapters from '../infra/providers/mcp/index.js';
 import { buildSdkOptions } from '../infra/claude/options-builder.js';
 import { withProgressNotesGuidance } from '../shared/prompts/progress-notes.js';
+import { loadTemplate } from '../shared/prompts/index.js';
 import { validateStructuredOutputAgainstSchema } from '../core/workflow/engine/structured-output-schema-validator.js';
 import { PROVIDER_NATIVE_STRUCTURED_OUTPUT_TOOL_NAME, type StreamEvent } from '../shared/types/provider.js';
 import { MAX_CONVERSATION_TEXT_BYTES } from '../shared/types/conversation-activity.js';
 
 afterEach(() => vi.restoreAllMocks());
 const success = { persona: 'director', status: 'done' as const, content: 'reply', timestamp: new Date(), sessionId: 'next-session' };
+const childCliGuidance = loadTemplate('parts/noninteractive_child_cli', 'ja').trim();
 function fixture(providerType: ProviderType = 'mock', supportsNativeImageInput = false) {
   const call = vi.fn<ProviderAgent['call']>().mockResolvedValue(success);
   const dispose = vi.fn(async () => {});
@@ -120,7 +122,7 @@ it.each(['claude', 'claude-sdk', 'mock'] as const)('passes native images unchang
   await f.executor.execute({ ...f.input, prompt: 'Inspect [Image #1]', imageAttachments: [image] });
 
   expect(f.call).toHaveBeenCalledOnce();
-  expect(f.call.mock.calls[0]![0]).toBe('Inspect [Image #1]');
+  expect(f.call.mock.calls[0]![0]).toBe(`${childCliGuidance}\n\nInspect [Image #1]`);
   expect(f.call.mock.calls[0]![1]).toMatchObject({ imageAttachments: [image], permissionMode: 'readonly',
     strictToolAllowlist: DIRECTOR_TOOL_ALLOWLIST });
 });
@@ -137,12 +139,15 @@ it.each(['opencode', 'mock'] as const)('expands image references into paths for 
   expect(options.allowReadonlyFileRead).toBeUndefined();
 });
 
-it.each([false, true])('keeps a text-only prompt and omits image options (native: %s)', async (native) => {
-  const f = fixture('mock', native);
-  await f.executor.execute(f.input);
-  expect(f.call.mock.calls[0]![0]).toBe(f.input.prompt);
-  expect(f.call.mock.calls[0]![1].imageAttachments).toBeUndefined();
-});
+it.each([[false, undefined], [true, 'prior-session']] as const)(
+  'adds child CLI guidance to a text-only prompt (native: %s, session: %s)', async (native, sessionId) => {
+    const f = fixture('mock', native);
+    await f.executor.execute({ ...f.input, sessionId });
+    expect(f.call).toHaveBeenCalledExactlyOnceWith(`${childCliGuidance}\n\n${f.input.prompt}`,
+      expect.objectContaining({ sessionId }));
+    expect(f.call.mock.calls[0]![1].imageAttachments).toBeUndefined();
+  },
+);
 
 it.each([false, true].flatMap((native) => ['overflow', 'rejected resume'].map((failure) => ({ native, failure }))))(
   'preserves images and readonly restrictions on $failure retry (native: $native)', async ({ native, failure }) => {
@@ -154,6 +159,7 @@ it.each([false, true].flatMap((native) => ['overflow', 'rejected resume'].map((f
 
     expect(f.call).toHaveBeenCalledTimes(2);
     for (const [prompt, options] of f.call.mock.calls) {
+      expect(prompt).toContain(childCliGuidance);
       expect(prompt).toContain(native ? '[Image #1]' : image.path);
       expect(options.imageAttachments).toEqual(native ? [image] : undefined);
       expect(options.permissionMode).toBe('readonly');
@@ -161,6 +167,7 @@ it.each([false, true].flatMap((native) => ['overflow', 'rejected resume'].map((f
       expect(options.allowedTools).toBeUndefined();
       expect(options.allowReadonlyFileRead).toBeUndefined();
     }
+    expect(f.call.mock.calls[0]![1].sessionId).toBe(f.input.sessionId);
     expect(f.call.mock.calls[1]![1].sessionId).toBeUndefined();
     expect(f.invalidateSession).toHaveBeenCalledOnce();
   },

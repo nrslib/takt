@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { basename } from 'node:path';
 import { conversationId } from '../../infra/conversations/identity.js';
 import { hasFailedGoalWork, isGoalAwaitingHumanMerge, isGoalFinished } from '../../infra/goals/activity.js';
+import type { GoalSpecifications } from '../../infra/goals/schema.js';
 import { compareInquiries } from '../../infra/goals/inquiry-order.js';
 import type { WatchTask } from '../../infra/task/taskStateReader.js';
 import type { ConversationClientSnapshot } from '../manager/conversationIpcClient.js';
@@ -20,13 +21,13 @@ import { sanitizeSensitiveText } from '../../shared/utils/sensitive-text.js';
 import { displayedConversationMessage, GOAL_DISCUSSION, messageWithAttachment, type MessageAttachment } from '../../shared/conversations/message-attachment.js';
 import { stripAnsi } from '../../shared/utils/text.js';
 import type { DirectorReport } from './director-report-history.js';
-import type { AgentLog, AgentLogEvent, BoardActivity, BoardProposal, ConversationPage, Goal, GoalAttention, HistoryCursor, HistoryEntry, Inventory, PreparedNotice, Proposal } from './director-api.js';
+import type { AgentLog, AgentLogEvent, BoardActivity, BoardProposal, ConversationPage, DisplaySpecifications, Goal, GoalAttention, HistoryCursor, HistoryEntry, Inventory, PreparedNotice, Proposal } from './director-api.js';
 
 export const HISTORY_PAGE_SIZE = 10;
 export type DirectorGoal = Extract<SnapshotDisplayItem, { kind: 'director_goal' }>;
 export type DirectorInquiry = Extract<SnapshotDisplayItem, { kind: 'inquiry' }>;
 type BoardGoalState = Pick<Goal, 'lane' | 'attentionReasons'>;
-export type BoardGoalObservation = BoardGoalState & Pick<Goal, 'preparedPrNumber' | 'title' | 'executionStatus' | 'objective' | 'deletionVersion'> & { activity?: BoardActivity; inquiries: readonly DirectorInquiry[] };
+export type BoardGoalObservation = BoardGoalState & Pick<Goal, 'preparedPrNumber' | 'title' | 'executionStatus' | 'objective' | 'deletionVersion' | 'acceptanceCriteriaVersion'> & { activity?: BoardActivity; inquiries: readonly DirectorInquiry[] };
 
 export function dashboardId(key: string): string {
   return createHash('sha256').update(key).digest('hex');
@@ -79,9 +80,9 @@ function displayTitle(title: string | undefined): string | undefined {
 
 type SavedProposal = NonNullable<ConversationClientSnapshot['state']>['proposals'][number];
 
-function proposalSpecifications(saved: SavedProposal['summary']['specifications']): Proposal['specifications'] {
+export function displaySpecifications(saved: GoalSpecifications | undefined): DisplaySpecifications | undefined {
   if (saved === undefined) return undefined;
-  const specifications: NonNullable<Proposal['specifications']> = {};
+  const specifications: DisplaySpecifications = {};
   for (const notation of ['gherkin', 'quint', 'alloy'] as const) {
     const text = saved[notation];
     if (text !== undefined) specifications[notation] = sanitizeSensitiveText(stripAnsi(text));
@@ -172,6 +173,7 @@ export function displayInventory(inventory: DirectorInventory,
         repositoryId: dashboardId(item.goal.repositoryDirectory),
         title: displayTitle(observed === undefined ? item.goal.title : observed.title),
         objective: observed?.objective ?? item.goal.objective,
+        acceptanceCriteriaVersion: observed?.acceptanceCriteriaVersion ?? item.goal.acceptanceCriteriaVersion,
         lane, attentionReasons,
         executionStatus: observed?.executionStatus ?? item.goal.executionStatus,
         ...(!incomplete && deletionVersion !== undefined ? { deletionVersion } : {}),
@@ -384,7 +386,7 @@ export function conversationPage(snapshot: ConversationClientSnapshot, before: H
     verifyingProposal: snapshot.readStatus === 'complete' ? snapshot.state?.running?.verification : undefined,
     incomplete: snapshot.readStatus === 'incomplete',
     proposals: snapshot.state?.proposals.map((proposal) => {
-      const specifications = director && proposal.goalRevision === undefined ? proposalSpecifications(proposal.summary.specifications) : undefined;
+      const specifications = director && proposal.goalRevision === undefined ? displaySpecifications(proposal.summary.specifications) : undefined;
       return {
         ...proposalHeader(proposal), revision: proposal.revision,
         objective: proposal.summary.objective, acceptanceCriteria: proposal.summary.acceptanceCriteria,

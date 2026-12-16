@@ -41,7 +41,7 @@ export function WorkflowStepDetails({ step, onClose, onConsult, onOpenCall, tran
   step: WorkflowStepOutline;
   onClose: () => void;
   onConsult?: (name: string) => void;
-  onOpenCall: (name: string, trigger: HTMLButtonElement) => void;
+  onOpenCall?: (name: string, trigger: HTMLButtonElement) => void;
   transitions: readonly WorkflowStepTransition[];
   onFollow: (to: WorkflowDiagramCard) => void;
 }) {
@@ -49,8 +49,8 @@ export function WorkflowStepDetails({ step, onClose, onConsult, onOpenCall, tran
   return <WorkflowDetails title={step.title} label="ステップの詳細" onClose={onClose}>
     <div className="workflow-tree">
       {step.description !== undefined && <p className="workflow-description">{step.description}</p>}
-      {name !== undefined && (step.call !== undefined || onConsult !== undefined) && <div className="scope">
-        {step.call !== undefined && <button type="button" aria-haspopup="dialog"
+      {name !== undefined && ((step.call !== undefined && onOpenCall !== undefined) || onConsult !== undefined) && <div className="scope">
+        {step.call !== undefined && onOpenCall !== undefined && <button type="button" aria-haspopup="dialog"
           onClick={(event) => onOpenCall(name, event.currentTarget)}>{step.call} を開く</button>}
         {onConsult !== undefined && <button type="button"
           aria-label={`${name} についてAIに相談`} onClick={() => onConsult(name)}>AIに相談</button>}

@@ -688,4 +688,64 @@ describe('WorkflowEngine report fallback integration', () => {
     expect(executionLogs[1]).not.toContain('evidence-run-1');
     expect(new Set(reportPrompts.map((prompt) => prompt.match(/^- Path: (.+)$/m)?.[1])).size).toBe(2);
   });
+
+  it('resumes the fallback provider Phase 1 session in the report phase of a rate-limited parallel sub-step', async () => {
+    const config: WorkflowConfig = {
+      name: 'parallel-rate-limit-report-session', maxSteps: 3, initialStep: 'reviewers',
+      steps: [{
+        name: 'reviewers', personaDisplayName: 'Reviewers', instruction: '',
+        parallel: [{
+          name: 'ai-review', persona: 'ai-review', personaDisplayName: 'AI Review', instruction: 'Review the change',
+          passPreviousResponse: false,
+          outputContracts: [{ name: 'ai-review.md', format: '# Review' }],
+          rules: [normalizeRule({ condition: 'done', next: 'COMPLETE' })],
+        }],
+        rules: [normalizeRule({ condition: 'all("done")', next: 'COMPLETE' })],
+      }],
+    };
+    let workCalls = 0;
+    vi.mocked(runAgent).mockImplementation(async (persona, prompt, options) => {
+      options?.onPromptResolved?.({ systemPrompt: String(persona), userInstruction: prompt });
+      options?.onDispatch?.(options.permissionMode);
+      if (options?.executionPhase === 2) {
+        return response({ persona: String(persona), content: '# Review report' });
+      }
+      workCalls += 1;
+      if (workCalls === 1) {
+        return response({
+          persona: String(persona),
+          status: 'rate_limited',
+          content: '',
+          error: 'Rate limit exceeded. Please try again later.',
+          errorKind: 'rate_limit',
+          sessionId: 'codex-limited',
+          rateLimitInfo: {
+            provider: 'codex',
+            detectedAt: new Date('2026-06-28T00:00:00Z'),
+            source: 'stream_marker',
+            resetAtRaw: '2:30pm (Asia/Tokyo)',
+          },
+        } as Partial<AgentResponse>);
+      }
+      return response({ persona: String(persona), content: 'Review completed.', sessionId: 'claude-fallback' });
+    });
+    const structuredCaller: StructuredCaller = {
+      judgeStatus: vi.fn().mockResolvedValue({ candidateIndex: 0, method: 'structured_output' }),
+      evaluateCondition: vi.fn(), decomposeTask: vi.fn(), requestMoreParts: vi.fn(),
+    };
+    const engine = new WorkflowEngine(config, tmpRoot, 'Review the change', {
+      projectCwd: tmpRoot, provider: 'claude', model: 'claude-sonnet', reportDirName: 'parallel-rate-limit-report-session',
+      structuredCaller,
+      providerRouting: { steps: { 'ai-review': { provider: 'codex', model: 'gpt-5' } } },
+      rateLimitFallback: { switchChain: [{ provider: 'claude', model: 'sonnet' }] },
+    });
+
+    expect((await engine.run()).status).toBe('completed');
+
+    const firstReportCall = vi.mocked(runAgent).mock.calls.find(([, , options]) => options?.executionPhase === 2);
+    const reportOptions = firstReportCall?.[2];
+    expect(reportOptions?.resolvedExecution?.provider ?? reportOptions?.resolvedProvider).toBe('claude');
+    expect(reportOptions?.resolvedExecution?.model ?? reportOptions?.resolvedModel).toBe('sonnet');
+    expect(reportOptions?.sessionId).toBe('claude-fallback');
+  });
 });

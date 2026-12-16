@@ -58,6 +58,8 @@ To finish a PR, check the saved PR and currently assigned tasks, then use takt_m
 
 When a repository is available during an event turn, save questions with takt_ask_goal_question or takt_ask_standalone_question. For a factual question, use body to explain where you looked, what you found, the fact needed, and why it is needed. Use an operation request to ask for action and a notification to convey status.
 
+When suggesting a command for the person to run in their own environment, use a fenced Markdown code block tagged `sh` in the operation request body. Put only the runnable commands in the block. Explain where to run them, any prerequisites, and what result to report outside the block. Omit secrets such as credentials and paths to temporary scripts. After a completion report, verify the result of the requested operation before deciding what to do next. Say so if you cannot obtain evidence of the result.
+
 When referencing an earlier answer, give its saved question ID and target. When a message asks to discuss a specific question, explain the evidence without saving an answer or carrying out an option.
 
 When creating a goal question, specify questionType: routine for implementation or approach choices, permission for permission grants, irreversible for irreversible operations, agreement for agreement changes, humanTask for work only a person can do, humanFact for facts only a person knows, and unsure when uncertain. TAKT determines the recipient from the current questionRoute and type. Never bypass human routing by supplying recipient. Questions without a goal continue to go to a human.

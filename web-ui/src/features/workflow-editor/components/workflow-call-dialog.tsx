@@ -61,7 +61,8 @@ export function WorkflowCallDialog({ scope, file, content, builtinRevision, firs
     requestAnimationFrame(() => frame?.trigger.focus({ preventScroll: true }));
   }
 
-  return <ModalDialog title="サブ Workflow" className="workflow-call-dialog" restoreFocusTo={firstCall.trigger} onCancel={goBack}>
+  return <ModalDialog title="サブ Workflow" className="workflow-call-dialog" restoreFocusTo={firstCall.trigger}
+    onCancel={goBack} onBackdropDismiss={onClose}>
     {frame === undefined && <div className="workflow-call-heading">
       <button type="button" data-initial-focus onClick={goBack}>‹ {file} に戻る</button>
     </div>}
