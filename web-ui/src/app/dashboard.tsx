@@ -322,7 +322,9 @@ export function DirectorDashboard() {
   function returnToConversationDraft() {
     restoreGoalFocus.current = false;
     setGoalsSelection(null);
-    closeOverlayForNavigation();
+    if (view.surface === 'inbox') leaveInbox();
+    if (drawer === 'inbox') setDrawer(null);
+    else closeOverlayForNavigation();
     nextFocus.current = 'heading';
   }
 

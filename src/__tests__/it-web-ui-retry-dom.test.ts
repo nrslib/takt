@@ -3612,14 +3612,14 @@ steps:
     }
   });
 
-  browserRegressionTest('explains a pending image draft conflict inside the revised proposal dialog', async () => {
+  browserRegressionTest.each(['page', 'drawer'])('returns to the conflicting proposal draft from Inbox %s', async (placement) => {
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-proposal-draft-conflict-'));
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
     let openedPage: Page | undefined;
     try {
       server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
       const origin = await listenWebUiServer(server, 0);
-      const page = await openBrowserPage({ viewport: { width: 390, height: 760 } });
+      const page = await openBrowserPage({ viewport: { width: placement === 'page' ? 390 : 1280, height: 760 } });
       openedPage = page;
       page.setDefaultTimeout(10_000);
       const proposal: Proposal = { proposalId: randomUUID(), revision: 1, repository: 'docs', title: 'Delivery proposal',
@@ -3644,6 +3644,8 @@ steps:
       const proposalRow = page.getByRole('region', { name: 'Goals', exact: true }).getByTitle(proposal.title, { exact: true });
       const detail = page.getByRole('dialog', { name: '登録案の詳細', exact: true });
       const consult = detail.getByRole('button', { name: 'Directorと相談', exact: true });
+      const attachedProposal = page.getByRole('button', { name: `登録案 ${proposal.title} · 第1版`, exact: true });
+      const attachedImage = page.getByRole('img', { name: '貼り付けた画像 1', exact: true });
       const composer = page.getByRole('textbox', { name: 'メッセージ', exact: true });
 
       await goalsButton.click();
@@ -3658,7 +3660,7 @@ steps:
           clipboardData: data, bubbles: true, cancelable: true
         }));
       })()`);
-      await page.getByRole('img', { name: '貼り付けた画像 1', exact: true }).waitFor();
+      await attachedImage.waitFor();
       await page.getByRole('button', { name: '送信', exact: true }).click();
       const recheck = page.getByRole('button', { name: '送信の受付を確認', exact: true });
       await recheck.waitFor();
@@ -3666,13 +3668,28 @@ steps:
       revision = 2;
       await page.locator('html').dispatchEvent('visibilitychange', { bubbles: true });
       await page.getByRole('button', { name: '最新の版を添付', exact: true }).waitFor();
-      await goalsButton.click();
-      await proposalRow.click();
+      if (placement === 'page') {
+        await page.getByRole('navigation', { name: '画面の切り替え', exact: true }).getByRole('button', { name: 'Inbox', exact: true }).click();
+      } else {
+        await page.getByRole('button', { name: 'Inbox を開く', exact: true }).click();
+      }
+      const inbox = page.getByRole('region', { name: 'Inbox', exact: true });
+      await inbox.waitFor();
+      if (placement === 'page') {
+        await goalsButton.click();
+        await proposalRow.click();
+      } else {
+        await attachedProposal.click();
+      }
       await consult.click();
       await detail.getByRole('status').filter({ hasText: '送信の受付を確認するまで、送信中の画像を別の下書きに移せません。' }).waitFor();
       await detail.getByRole('button', { name: '会話に戻る', exact: true }).click();
       await detail.waitFor({ state: 'hidden' });
+      await inbox.waitFor({ state: 'hidden' });
+      await page.getByRole('heading', { name: 'Director', exact: true }).and(page.locator(':focus')).waitFor();
       await recheck.waitFor();
+      await attachedProposal.waitFor();
+      await attachedImage.waitFor();
       expect(await composer.inputValue()).toBe('Keep editing the original draft');
       expect(posts).toHaveLength(1);
       expect(posts[0]).toMatchObject({ command: { proposalReference: { proposalId: proposal.proposalId, revision: 1 } } });
