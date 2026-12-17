@@ -83,17 +83,26 @@ export async function writePrivateFileWithModeAsync(path: string, content: strin
         throw error;
       }
     }, () => handle.close());
-    const current = await fileStat(absolute);
-    if (original === undefined ? current !== undefined : current === undefined || !hasMatchingIdentity(original, current)) {
-      throw new PrivateArtifactPublicationConflictError(`Private file changed before publication: ${absolute}`);
-    }
-    const temporaryStat = await fileStat(temporary);
-    if (temporaryStat === undefined || !hasMatchingIdentity(written, temporaryStat)) throw new PrivateArtifactPublicationConflictError(`Temporary private file changed: ${temporary}`);
-    const readOnly = process.platform === 'win32' && current !== undefined && (current.mode & 0o200) === 0;
-    if (readOnly) await chmod(absolute, 0o600);
-    try { await renameWithRetry(temporary, absolute); }
+    let chmodApplied = false;
+    let readOnly = false;
+    let currentMode: number | undefined;
+    const checkPublicationIdentity = async (): Promise<void> => {
+      const current = await fileStat(absolute);
+      if (original === undefined ? current !== undefined : current === undefined || !hasMatchingIdentity(original, current)) {
+        throw new PrivateArtifactPublicationConflictError(`Private file changed before publication: ${absolute}`);
+      }
+      const temporaryStat = await fileStat(temporary);
+      if (temporaryStat === undefined || !hasMatchingIdentity(written, temporaryStat)) throw new PrivateArtifactPublicationConflictError(`Temporary private file changed: ${temporary}`);
+      if (!chmodApplied) {
+        readOnly = process.platform === 'win32' && current !== undefined && (current.mode & 0o200) === 0;
+        if (readOnly) await chmod(absolute, 0o600);
+        chmodApplied = true;
+        currentMode = current?.mode;
+      }
+    };
+    try { await renameWithRetry(temporary, absolute, undefined, checkPublicationIdentity); }
     catch (error) {
-      if (readOnly) await chmod(absolute, current.mode);
+      if (readOnly) await chmod(absolute, currentMode as number);
       throw error;
     }
   }, async () => {
@@ -118,10 +127,12 @@ export async function assertPrivateDirectoryReadSnapshotAsync(snapshot: PrivateD
 
 export async function publishPrivateDirectoryAsync(parentPath: string, staging: string, target: string, stagingStat: Stats, targetStat: Stats | undefined): Promise<void> {
   if (dirname(resolve(staging)) !== resolve(parentPath) || dirname(resolve(target)) !== resolve(parentPath)) throw new Error('Private directory must be an immediate child');
-  if (!hasMatchingDirectoryIdentity(stagingStat, await lstat(staging))) throw new Error('Staging directory changed');
-  const current = await lstatOrUndefinedAsync(target);
-  if (targetStat === undefined ? current !== undefined : current === undefined || !hasMatchingDirectoryIdentity(targetStat, current)) throw new Error('Publication directory changed');
-  await renameWithRetry(staging, target);
+  const checkPublicationIdentity = async (): Promise<void> => {
+    if (!hasMatchingDirectoryIdentity(stagingStat, await lstat(staging))) throw new Error('Staging directory changed');
+    const current = await lstatOrUndefinedAsync(target);
+    if (targetStat === undefined ? current !== undefined : current === undefined || !hasMatchingDirectoryIdentity(targetStat, current)) throw new Error('Publication directory changed');
+  };
+  await renameWithRetry(staging, target, undefined, checkPublicationIdentity);
 }
 
 export async function removePrivateDirectoryAsync(parentPath: string, staging: string, stagingStat: Stats): Promise<void> {

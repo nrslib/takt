@@ -20,6 +20,11 @@ function stat(kind: 'file' | 'directory', ino = 1): Stats {
     isFile: () => kind === 'file', isDirectory: () => kind === 'directory', isSymbolicLink: () => false } as Stats;
 }
 const missing = () => Object.assign(new Error('missing'), { code: 'ENOENT' });
+const codeError = (code: string) => Object.assign(new Error(`rename failed: ${code}`), { code });
+const originalPlatform = process.platform;
+function setPlatform(platform: NodeJS.Platform): void {
+  Object.defineProperty(process, 'platform', { configurable: true, value: platform });
+}
 
 function deferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -147,5 +152,37 @@ describe('asynchronous private file operations', () => {
     io.rm.mockClear();
     await expect(removePrivateDirectoryAsync('/run', '/outside', stat('directory'))).rejects.toThrow();
     expect(io.rm).not.toHaveBeenCalled();
+  });
+
+  it('re-checks file identity before retrying a transient Windows rename', async () => {
+    setPlatform('win32');
+    try {
+      io.lstat
+        .mockRejectedValueOnce(missing())
+        .mockRejectedValueOnce(missing())
+        .mockResolvedValueOnce(stat('file'))
+        .mockResolvedValueOnce(stat('file', 2));
+      io.rename.mockRejectedValueOnce(codeError('EPERM'));
+      await expect(writePrivateFileWithModeAsync('/report', 'body', 0o600)).rejects.toBeInstanceOf(PrivateArtifactPublicationConflictError);
+      expect(io.rename).toHaveBeenCalledTimes(1);
+    } finally {
+      setPlatform(originalPlatform);
+    }
+  });
+
+  it('re-checks directory identity before retrying a transient Windows rename', async () => {
+    setPlatform('win32');
+    try {
+      io.lstat
+        .mockResolvedValueOnce(stat('directory'))
+        .mockRejectedValueOnce(missing())
+        .mockResolvedValueOnce(stat('directory'))
+        .mockResolvedValueOnce(stat('directory', 2));
+      io.rename.mockRejectedValueOnce(codeError('EPERM'));
+      await expect(publishPrivateDirectoryAsync('/run', '/run/staging', '/run/reports', stat('directory'), undefined)).rejects.toThrow();
+      expect(io.rename).toHaveBeenCalledTimes(1);
+    } finally {
+      setPlatform(originalPlatform);
+    }
   });
 });
