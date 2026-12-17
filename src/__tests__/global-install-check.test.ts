@@ -114,6 +114,7 @@ describe('global installation gate', () => {
   afterEach(() => {
     process.argv = [...originalArgv];
     process.exitCode = originalExitCode;
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
   });
 
@@ -170,6 +171,26 @@ describe('global installation gate', () => {
       const positionalArguments = argumentsAfterLs.filter((arg, index) => !arg.startsWith('-')
         && !['--prefix', '--cache'].includes(argumentsAfterLs[index - 1] ?? ''));
       expect(positionalArguments).toEqual([]);
+    }
+  });
+
+  it.each([undefined, '/explicit/quint-home'])('should use the caller Quint home or isolate it per npm version (%s)', async (quintHome) => {
+    vi.stubEnv('QUINT_HOME', quintHome);
+
+    await runGate();
+
+    const checks = execute.mock.calls.filter(([, args]) =>
+      (args as string[]).some((arg) => arg.endsWith('global-install-quint-smoke.mjs')));
+    expect(checks).toHaveLength(6);
+    const homes = checks.map(([, , options]) => (options as { env: NodeJS.ProcessEnv }).env.QUINT_HOME);
+    expect(homes).toEqual(homes.map(() => expect.any(String)));
+    if (quintHome !== undefined) {
+      expect(homes).toEqual(Array(6).fill(quintHome));
+    } else {
+      expect(new Set(homes).size).toBe(3);
+      expect(homes[0]).toBe(homes[1]);
+      expect(homes[2]).toBe(homes[3]);
+      expect(homes[4]).toBe(homes[5]);
     }
   });
 

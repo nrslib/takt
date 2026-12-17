@@ -90,9 +90,10 @@ try {
   if (historyVersion !== undefined && !VERSION_PATTERN.test(historyVersion)) throw new Error(`Invalid history version: ${historyVersion}`);
   process.stdout.write(`[takt] starting version: ${fromVersion}; tarball: ${tarball}; Node: ${process.version}\n`);
   writeFileSync(join(logRoot, 'input.json'), JSON.stringify({ fromVersion, historyVersion, tarball, versions, routes, node: process.version }, null, 2));
-  const env = { ...process.env, QUINT_HOME: process.env.QUINT_HOME ?? join(workRoot, 'quint-home') };
+  const quintHome = process.env.QUINT_HOME;
   let failed = false;
   for (const version of versions) {
+    const env = { ...process.env, QUINT_HOME: quintHome ?? join(workRoot, `quint-home-${version}`) };
     for (const route of routes) {
       const name = `npm-${version}-${route}`;
       const prefix = join(workRoot, name);
