@@ -1,5 +1,5 @@
 import type {
-  AcceptanceResult, AgentLog, CommandReceipt, DashboardState, DirectorCommand, DirectorOperationResult, DisplaySpecifications, HistoryCursor, LogSubject, OperationReceipt, WorkerListing, WorkerWorkflow,
+  AcceptanceResult, AgentLog, CommandReceipt, DashboardState, DirectorCommand, DirectorOperationResult, HistoryCursor, LogSubject, OperationReceipt, SavedGoalDetails, WorkerListing, WorkerWorkflow,
 } from '../../src/features/web-ui/director-api.js';
 
 import type { SettingsChatReply, SettingsChatRequest, SettingsField, SettingsYamlFile, SettingsYamlSnapshot } from '../../src/core/models/settings-yaml.js';
@@ -32,7 +32,7 @@ export function saveDashboardSettingsYaml(file: SettingsYamlFile, project: strin
 export function requestSettingsChat(file: SettingsYamlFile, project: string | null, request: SettingsChatRequest, signal: AbortSignal): Promise<SettingsChatReply>;
 export function restartDashboardDaemon(): Promise<{ restarted: true }>;
 export function getDirectorState(target: string | null, before: HistoryCursor | null, signal: AbortSignal, board?: boolean): Promise<DashboardState>;
-export function getDirectorGoalSpecifications(goal: string, signal: AbortSignal, acceptanceCriteriaVersion?: number): Promise<{ specifications?: DisplaySpecifications }>;
+export function getDirectorSavedGoalDetails(goal: string, signal: AbortSignal, acceptanceCriteriaVersion?: number): Promise<SavedGoalDetails>;
 export function getDirectorWorkers(signal: AbortSignal): Promise<WorkerListing>;
 export function getDirectorLog(subject: LogSubject, signal: AbortSignal): Promise<AgentLog>;
 export function getDirectorWorkerWorkflow(task: string, signal: AbortSignal): Promise<WorkerWorkflow>;

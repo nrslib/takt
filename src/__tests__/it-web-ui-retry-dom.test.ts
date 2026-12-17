@@ -866,6 +866,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await page.locator('#board').getByRole('button').filter({
         has: page.locator('.goal-card-title').getByText(goalTitle, { exact: true }),
       }).click();
+      await page.getByRole('dialog', { name: 'ゴールの詳細', exact: true }).getByRole('button', { name: 'Managerと会話', exact: true }).click();
       const attachment = page.locator('#composer .composer-attachment');
       await attachment.waitFor();
       const boardGrip = (await handle.boundingBox())!;
@@ -3106,7 +3107,7 @@ steps:
         await managerProposals.getByText(managerProposal.objective, { exact: true }).waitFor();
         const composer = page.getByRole('textbox', { name: 'メッセージ' });
         await composer.fill(draft);
-        await page.getByRole('button', { name: /^Inbox/u }).click();
+        await page.getByRole('navigation', { name: '画面の切り替え' }).getByRole('button', { name: /^Inbox/u }).click();
         const inbox = page.getByRole('region', { name: 'Inbox', exact: true });
         const inboxError = inbox.getByRole('status').filter({ hasText: inventoryError });
         await inbox.getByText(previousQuestion.body).waitFor();
@@ -3212,6 +3213,7 @@ steps:
       const send = page.getByRole('button', { name: '送信', exact: true });
       const latest = page.getByRole('button', { name: '最新の発言へ戻る', exact: true });
       await card(first.title!).click();
+      await page.getByRole('dialog', { name: 'ゴールの詳細', exact: true }).getByRole('button', { name: 'Managerと会話', exact: true }).click();
       await messages.getByText('Latest response 0 message 4').waitFor();
       await input.fill('Held first goal message');
       const firstPost = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/api/director/commands'));
@@ -3220,6 +3222,7 @@ steps:
 
       const readCount = managerReads.length;
       await card(second.title!).click();
+      await page.getByRole('dialog', { name: 'ゴールの詳細', exact: true }).getByRole('button', { name: 'Managerと会話', exact: true }).click();
       const context = page.locator('#goal-details summary');
       await context.getByText(second.title!, { exact: true }).waitFor();
       await input.fill('Second goal draft');
@@ -3257,6 +3260,7 @@ steps:
       expect(await context.getByText(second.title!, { exact: true }).isVisible()).toBe(true);
 
       await card(first.title!).click();
+      await page.getByRole('dialog', { name: 'ゴールの詳細', exact: true }).getByRole('button', { name: 'Managerと会話', exact: true }).click();
       expect(await feed.evaluate((node: { scrollTop: number }) => node.scrollTop)).toBe(readingOlder);
       expect(await input.inputValue()).toBe('');
       await input.fill('Active first goal message');
@@ -3306,6 +3310,7 @@ steps:
       await page.goto(origin);
       await page.getByRole('button', { name: 'Board', exact: true }).tap();
       await page.getByRole('button', { name: /Short Board goal/u }).tap();
+      await page.getByRole('dialog', { name: 'ゴールの詳細', exact: true }).getByRole('button', { name: 'Managerと会話', exact: true }).tap();
       await page.getByText('Existing conversation', { exact: true }).waitFor();
       const feed = page.getByRole('region', { name: '会話と登録案' });
       const latest = page.getByRole('button', { name: '最新の発言へ戻る', exact: true });
@@ -3649,7 +3654,8 @@ steps:
       const goalsButton = page.getByRole('button', { name: 'Goals', exact: true });
       await goalsButton.click();
       const goalsDrawer = page.getByRole('complementary', { name: 'Goals', exact: true });
-      const proposalPanel = goalsDrawer.locator('#proposal');
+      const proposalDialog = page.getByRole('dialog', { name: '登録案の詳細', exact: true });
+      const proposalPanel = proposalDialog.locator('#proposal');
       const lookupPending = proposalPanel.getByRole('status').filter({ hasText: '処理結果を確認' });
       const firstChoice = page.locator('#sidebar-goals').getByTitle('First proposal', { exact: true });
       const secondChoice = page.locator('#sidebar-goals').getByTitle('Second proposal', { exact: true });
@@ -3660,14 +3666,16 @@ steps:
       const createTrackingIssue = proposalPanel.getByRole('radio', { name: '作る', exact: true });
       expect(await skipIssue.isChecked()).toBe(true);
       await createTrackingIssue.check();
+      await page.keyboard.press('Escape');
       await firstChoice.click();
       expect(await skipIssue.isChecked()).toBe(true);
+      await page.keyboard.press('Escape');
       await secondChoice.click();
       expect(await skipIssue.isChecked()).toBe(true);
       await createTrackingIssue.check();
       const approve = proposalPanel.getByRole('button', { name: '承認', exact: true });
       const focusedApprove = approve.and(page.locator(':focus'));
-      const consultProposal = goalsDrawer.getByRole('button', { name: 'Directorと相談', exact: true });
+      const consultProposal = proposalDialog.getByRole('button', { name: 'Directorと相談', exact: true });
       await consultProposal.click();
       await goalsDrawer.waitFor({ state: 'hidden' });
       await composer.fill('Draft about the attached revision');
@@ -3676,6 +3684,7 @@ steps:
       await conflict.waitFor();
       expect(await composer.inputValue()).toBe('Draft about the attached revision');
       await goalsButton.click();
+      await secondChoice.click();
       await createTrackingIssue.check();
       await approve.focus();
       expect(await focusedApprove.count()).toBe(1);
@@ -3683,10 +3692,12 @@ steps:
       proposals = [first, revised, remaining, withoutIssue];
       await page.locator('html').dispatchEvent('visibilitychange', { bubbles: true });
       const updateAttachment = page.getByRole('button', { name: '最新の版を添付', exact: true });
-      await updateAttachment.waitFor();
+      await updateAttachment.waitFor({ state: 'attached' });
       expect(await skipIssue.isChecked()).toBe(true);
       expect(await focusedApprove.count()).toBe(1);
       await page.keyboard.press('Escape');
+      await proposalDialog.waitFor({ state: 'hidden' });
+      await goalsButton.click();
       await goalsDrawer.waitFor({ state: 'hidden' });
       const send = page.getByRole('button', { name: '送信', exact: true });
       expect(await send.isDisabled()).toBe(true);
@@ -3699,19 +3710,22 @@ steps:
         text: 'Draft about the attached revision', proposalReference: { proposalId: revised.proposalId, revision: revised.revision },
       }]));
       await goalsButton.click();
+      await secondChoice.click();
       await createTrackingIssue.check();
       await approve.click();
       await lookupPending.waitFor();
       await page.clock.fastForward(4_001);
       await proposalPanel.getByText(/Receipt not yet confirmed/u).waitFor();
-      await secondChoice.waitFor({ state: 'hidden' });
+      await secondChoice.waitFor({ state: 'detached' });
+      await page.keyboard.press('Escape');
       await firstChoice.click();
       await proposalPanel.getByText(first.objective, { exact: true }).waitFor();
       await proposalPanel.getByRole('button', { name: '見送る', exact: true }).click();
       await lookupPending.waitFor();
       await page.clock.fastForward(4_001);
       await proposalPanel.getByText(/First proposal · 完了しました。/u).waitFor();
-      await page.getByRole('button', { name: 'Goals', exact: true }).click();
+      await page.keyboard.press('Escape');
+      await goalsButton.click();
       await goalsDrawer.waitFor({ state: 'hidden' });
       await page.getByRole('button', { name: 'Board', exact: true }).click();
       await page.getByText('確認待ちの操作 (1)', { exact: true }).click();
@@ -3728,13 +3742,13 @@ steps:
       expect(await log.getByText('Older message').isVisible()).toBe(true);
       expect(await composer.inputValue()).toBe('Unsent Director draft');
       await goalsButton.click();
-      await proposalPanel.getByText(`${first.title} · 完了しました。`, { exact: true }).waitFor();
-      expect(await goalsDrawer.getByText(`${second.title} · 完了しました。`, { exact: true }).count()).toBe(0);
       expect(await secondChoice.count()).toBe(0);
       expect(await goalsDrawer.getByTitle(remaining.title, { exact: true }).isVisible()).toBe(true);
       expect(await goalsDrawer.getByTitle(currentGoalTitle, { exact: true }).isVisible()).toBe(true);
       const withoutIssueChoice = page.locator('#sidebar-goals').getByTitle(withoutIssue.title, { exact: true });
       await withoutIssueChoice.click();
+      await proposalPanel.getByText(`${first.title} · 完了しました。`, { exact: true }).waitFor();
+      expect(await proposalPanel.getByText(`${second.title} · 完了しました。`, { exact: true }).count()).toBe(0);
       expect(await skipIssue.isChecked()).toBe(true);
       await approve.click();
       await lookupPending.waitFor();
@@ -3748,6 +3762,236 @@ steps:
     } finally {
       await closeBrowserFixture(openedPage, server);
       rmSync(globalConfigDirectory, { recursive: true, force: true });
+    }
+  });
+
+  browserRegressionTest.each(['page', 'drawer'])('returns to the conflicting proposal draft from Inbox %s', async (placement) => {
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-proposal-draft-conflict-'));
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let openedPage: Page | undefined;
+    try {
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      const page = await openBrowserPage({ viewport: { width: placement === 'page' ? 390 : 1280, height: 760 } });
+      openedPage = page;
+      page.setDefaultTimeout(10_000);
+      const proposal: Proposal = { proposalId: randomUUID(), revision: 1, repository: 'docs', title: 'Delivery proposal',
+        objective: 'Review the current agreement', acceptanceCriteria: [], constraints: [], outOfScope: [] };
+      let revision = 1;
+      const posts: unknown[] = [];
+      await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
+        const state: DashboardState = {
+          webOperationIds: true,
+          inventory: { managers: [], goals: [], inquiries: [], running: false, incomplete: false },
+          conversation: { messages: [], next: null, running: false, incomplete: false, proposalDiscussion: true,
+            proposals: [{ ...proposal, revision }] },
+        };
+        return route.fulfill({ json: state });
+      });
+      await page.route('**/api/director/image-message', (route) => {
+        posts.push(route.request().postDataJSON());
+        return route.abort('connectionreset');
+      });
+      await page.goto(origin);
+      const goalsButton = page.getByRole('button', { name: 'Goals', exact: true });
+      const proposalRow = page.getByRole('region', { name: 'Goals', exact: true }).getByTitle(proposal.title, { exact: true });
+      const detail = page.getByRole('dialog', { name: '登録案の詳細', exact: true });
+      const consult = detail.getByRole('button', { name: 'Directorと相談', exact: true });
+      const attachedProposal = page.getByRole('button', { name: `登録案 ${proposal.title} · 第1版`, exact: true });
+      const attachedImage = page.getByRole('img', { name: '貼り付けた画像 1', exact: true });
+      const composer = page.getByRole('textbox', { name: 'メッセージ', exact: true });
+
+      await goalsButton.click();
+      await proposalRow.click();
+      await consult.click();
+      await composer.fill('Older revision with image');
+      await page.evaluate(`(() => {
+        const data = new DataTransfer();
+        const image = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a2ioAAAAASUVORK5CYII='), (character) => character.charCodeAt(0));
+        data.items.add(new File([image], 'pasted.png', { type: 'image/png' }));
+        return document.querySelector('#message').dispatchEvent(new ClipboardEvent('paste', {
+          clipboardData: data, bubbles: true, cancelable: true
+        }));
+      })()`);
+      await attachedImage.waitFor();
+      await page.getByRole('button', { name: '送信', exact: true }).click();
+      const recheck = page.getByRole('button', { name: '送信の受付を確認', exact: true });
+      await recheck.waitFor();
+      await composer.fill('Keep editing the original draft');
+      revision = 2;
+      await page.locator('html').dispatchEvent('visibilitychange', { bubbles: true });
+      await page.getByRole('button', { name: '最新の版を添付', exact: true }).waitFor();
+      if (placement === 'page') {
+        await page.getByRole('navigation', { name: '画面の切り替え', exact: true }).getByRole('button', { name: 'Inbox', exact: true }).click();
+      } else {
+        await page.getByRole('button', { name: 'Inbox を開く', exact: true }).click();
+      }
+      const inbox = page.getByRole('region', { name: 'Inbox', exact: true });
+      await inbox.waitFor();
+      if (placement === 'page') {
+        await goalsButton.click();
+        await proposalRow.click();
+      } else {
+        await attachedProposal.click();
+      }
+      await consult.click();
+      await detail.getByRole('status').filter({ hasText: '送信の受付を確認するまで、送信中の画像を別の下書きに移せません。' }).waitFor();
+      await detail.getByRole('button', { name: '会話に戻る', exact: true }).click();
+      await detail.waitFor({ state: 'hidden' });
+      await inbox.waitFor({ state: 'hidden' });
+      await page.getByRole('heading', { name: 'Director', exact: true }).and(page.locator(':focus')).waitFor();
+      await recheck.waitFor();
+      await attachedProposal.waitFor();
+      await attachedImage.waitFor();
+      expect(await composer.inputValue()).toBe('Keep editing the original draft');
+      expect(posts).toHaveLength(1);
+      expect(posts[0]).toMatchObject({ command: { proposalReference: { proposalId: proposal.proposalId, revision: 1 } } });
+    } finally {
+      await closeBrowserFixture(openedPage, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  browserRegressionTest('opens distinguishable Goals in a modal and restores the drawer row and scroll', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-goal-popup-'));
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let openedPage: Page | undefined;
+    try {
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      const page = await openBrowserPage({ viewport: { width: 390, height: 650 }, isMobile: true, hasTouch: true, reducedMotion: 'reduce' });
+      openedPage = page;
+      page.setDefaultTimeout(10_000);
+      const title = '#792 Preserve agreement context when opening a longstanding delivery issue from a very narrow Goals drawer';
+      const alpha: Goal = { id: 'a'.repeat(64), goalId: 'alpha-goal', managerId: 'alpha-manager', repository: 'alpha/repo',
+        repositoryId: 'alpha-repo', title, objective: 'Alpha objective', lane: 'work', executionStatus: 'active' };
+      const beta: Goal = { ...alpha, id: 'b'.repeat(64), goalId: 'beta-goal', managerId: 'beta-manager', repository: 'beta/repo',
+        repositoryId: 'beta-repo', objective: 'Beta objective', executionStatus: 'paused' };
+      const goals = [alpha, ...Array.from({ length: 20 }, (_, index) => ({
+        ...alpha, id: index.toString(16).padStart(64, '0'), goalId: `past-${index}`, title: `Earlier goal ${index + 1}`,
+      })), beta];
+      const state: DashboardState = {
+        inventory: { managers: [], goals, inquiries: [], running: false, incomplete: false },
+        conversation: { messages: [], next: null, proposals: [], running: false, incomplete: false },
+      };
+      await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => route.fulfill({ json: state }));
+      await page.route(/\/api\/director\/goal-specifications\?/u, (route) => route.fulfill({ json: { specifications: {} } }));
+      await page.goto(origin);
+
+      await page.getByRole('button', { name: 'Goals', exact: true }).tap();
+      const list = page.getByRole('region', { name: 'Goals', exact: true });
+      await list.getByRole('button', { name: `${title} · alpha/repo · 進行中`, exact: true }).waitFor();
+      expect(await list.getByRole('heading', { name: '登録案', exact: true }).count()).toBe(0);
+      const row = list.getByRole('button', { name: `${title} · beta/repo · 停止中`, exact: true });
+      const scroll = () => list.locator('..').evaluate((element: { scrollTop: number }) => element.scrollTop);
+      await row.scrollIntoViewIfNeeded();
+      const previousScroll = await scroll();
+      expect(previousScroll).toBeGreaterThan(0);
+      await row.tap();
+      const popup = page.getByRole('dialog', { name: 'ゴールの詳細', exact: true });
+      await popup.getByRole('heading', { name: title, exact: true }).waitFor();
+      await popup.getByText(beta.objective, { exact: true }).waitFor();
+      expect(await popup.getByText(alpha.objective, { exact: true }).count()).toBe(0);
+      await popup.getByRole('button', { name: '詳細を閉じる', exact: true }).tap();
+      await row.and(page.locator(':focus')).waitFor();
+      expect(await scroll()).toBe(previousScroll);
+      expect(await page.getByRole('button', { name: '添付を外す', exact: true }).count()).toBe(0);
+    } finally {
+      await closeBrowserFixture(openedPage, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  browserRegressionTest('switches the right drawer between Goals and Inbox without losing the answer or chat draft', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-right-inbox-'));
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let openedPage: Page | undefined;
+    try {
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      const page = await openBrowserPage({ viewport: { width: 1280, height: 740 }, hasTouch: true, reducedMotion: 'reduce' });
+      openedPage = page;
+      page.setDefaultTimeout(10_000);
+      await pauseBrowserClock(page);
+      const question: Inquiry = { id: 'q'.repeat(64), kind: 'question', body: 'Confirm the delivery date' };
+      const operation: Inquiry = { id: 'o'.repeat(64), kind: 'operation', body: 'Run the delivery checklist' };
+      const notice: PreparedNotice = { id: 'latest', heading: 'Delivery is ready to review', detail: 'The final checks passed.',
+        recordedAt: '2026-12-15T00:00:00Z' };
+      let inquiries = [question, operation];
+      const receipt = { status: 'pending', operationId: randomUUID(), eventId: randomUUID(), target: 'director' };
+      const commands: unknown[] = [];
+      await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
+        const state: DashboardState = {
+          inventory: { managers: [], goals: [], inquiries, running: false, incomplete: false },
+          conversation: { messages: [], next: null, proposals: [], running: false, incomplete: false },
+          preparedNotices: [notice],
+        };
+        return route.fulfill({ json: state });
+      });
+      await page.route('**/api/director/commands', (route) => {
+        commands.push(route.request().postDataJSON());
+        return route.fulfill({ status: 202, json: receipt });
+      });
+      await page.route(/\/api\/director\/operation\?/u, (route) => {
+        inquiries = [operation];
+        return route.fulfill({ json: { status: 'saved' } });
+      });
+      await page.goto(origin);
+      const goals = page.getByRole('button', { name: 'Goals', exact: true });
+      const inboxButton = page.getByRole('button', { name: 'Inbox を開く', exact: true });
+      const closeInbox = page.getByRole('button', { name: 'Inbox を閉じる', exact: true });
+      const centralInboxButton = page.getByRole('navigation', { name: '画面の切り替え' }).getByRole('button', { name: /^Inbox/u });
+      const inbox = page.getByRole('region', { name: 'Inbox', exact: true });
+      const composer = page.getByRole('textbox', { name: 'メッセージ', exact: true });
+      const answer = inbox.getByRole('textbox', { name: '回答', exact: true });
+
+      await inboxButton.getByText('2', { exact: true }).waitFor();
+      expect(await inboxButton.getByText('新着通知', { exact: true }).count()).toBe(1);
+      await goals.tap();
+      await page.getByRole('region', { name: 'Goals', exact: true }).waitFor();
+      await inboxButton.tap();
+      await inbox.getByText(notice.heading, { exact: false }).waitFor();
+      expect(await page.getByRole('region', { name: 'Goals', exact: true }).count()).toBe(0);
+      await page.getByRole('separator', { name: 'Inbox の幅', exact: true }).waitFor();
+      expect(await closeInbox.getAttribute('aria-expanded')).toBe('true');
+      expect(await closeInbox.getByText('新着通知', { exact: true }).count()).toBe(0);
+      await composer.fill('Director draft while Inbox is open');
+      await inbox.getByText(question.body, { exact: true }).click();
+      await answer.fill('Friday');
+      await goals.tap();
+      await inbox.waitFor({ state: 'hidden' });
+      await inboxButton.tap();
+      expect(await answer.inputValue()).toBe('Friday');
+      await closeInbox.tap();
+      await inbox.waitFor({ state: 'hidden' });
+      await inboxButton.and(page.locator(':focus')).waitFor();
+      await inboxButton.tap();
+
+      await centralInboxButton.click();
+      await inbox.waitFor();
+      expect(await composer.isVisible()).toBe(false);
+      expect(await answer.inputValue()).toBe('Friday');
+      await page.keyboard.press('Escape');
+      await inbox.waitFor({ state: 'hidden' });
+      expect(await composer.inputValue()).toBe('Director draft while Inbox is open');
+      await page.setViewportSize({ width: 390, height: 700 });
+      await inboxButton.tap();
+      expect(await answer.inputValue()).toBe('Friday');
+      const submit = answer.locator('xpath=ancestor::form').getByRole('button', { name: '回答を送信', exact: true });
+      await submit.tap();
+      await inbox.getByText('処理結果を確認しています。', { exact: true }).waitFor();
+      await page.clock.runFor(4_000);
+      await inbox.getByText(/回答が保存されました。/u).waitFor();
+      expect(commands).toEqual([{ kind: 'inquiry', inquiry: question.id, text: 'Friday' }]);
+      await inbox.getByText(operation.body, { exact: true }).click();
+      const operationReport = inbox.getByRole('combobox', { name: '結果', exact: true });
+      await operationReport.selectOption('completed');
+      await operationReport.press('Escape');
+      await inboxButton.and(page.locator(':focus')).waitFor();
+      expect(await composer.inputValue()).toBe('Director draft while Inbox is open');
+    } finally {
+      await closeBrowserFixture(openedPage, server);
+      rmSync(directory, { recursive: true, force: true });
     }
   });
 
@@ -3926,12 +4170,13 @@ steps:
       await viewerLink.press('Escape');
       expect(await viewerLink.isVisible()).toBe(false);
       await goalButton.click();
+      await page.keyboard.press('Escape');
       await chatNav.click();
       expect(await goalsToggle.getAttribute('aria-expanded')).toBe('false');
       await composer.click();
       await composer.fill('Keep the narrow layout draft');
       await goalsToggle.click();
-      expect(await goalButton.getAttribute('aria-expanded')).toBe('true');
+      expect(await goalButton.getAttribute('aria-haspopup')).toBe('dialog');
       await nav.getByRole('button', { name: 'Board', exact: true }).click();
       await page.getByRole('heading', { name: 'Board', exact: true }).waitFor();
       expect(await sidebar.isVisible()).toBe(false);
@@ -3946,8 +4191,7 @@ steps:
       await composer.fill('');
       await page.setViewportSize({ width: 1280, height: 760 });
       await goalsToggle.click();
-      expect(await goalButton.getAttribute('aria-expanded')).toBe('true');
-      await goalButton.click();
+      expect(await goalButton.getAttribute('aria-haspopup')).toBe('dialog');
       const finishedButton = sidebar.getByRole('button', { name: /Finished goal/u });
       await goalButton.waitFor();
       expect(await finishedButton.isVisible()).toBe(false);
@@ -3957,13 +4201,14 @@ steps:
       await goalButton.click();
       const attachment = page.locator('#composer').getByRole('button', { name: 'ゴール Current goal', exact: true });
       expect(await attachment.count()).toBe(0);
-      const goalDetail = page.getByRole('complementary', { name: 'Goals', exact: true });
+      const goalDetail = page.getByRole('dialog', { name: 'ゴールの詳細', exact: true });
       await goalDetail.getByText(goal.objective, { exact: true }).waitFor();
       expect(sent).toHaveLength(0);
       await goalDetail.getByRole('button', { name: 'Managerと相談', exact: true }).click();
       await page.getByRole('heading', { name: 'Manager | Workspace', exact: true }).waitFor();
       await attachment.waitFor();
       expect(sent).toHaveLength(0);
+      await goalButton.click();
       await goalDetail.getByRole('button', { name: 'Directorと相談', exact: true }).click();
       await attachment.waitFor();
       await composer.fill('Keep the goal draft');
@@ -3976,7 +4221,7 @@ steps:
       expect(await inbox.getByRole('button', { name: '前の画面に戻る' }).count()).toBe(0);
       await nav.getByRole('button', { name: 'Chat', exact: true }).click();
       expect(await composer.inputValue()).toBe('Keep the goal draft');
-      expect(await goalButton.getAttribute('aria-expanded')).toBe('true');
+      expect(await goalButton.getAttribute('aria-haspopup')).toBe('dialog');
       expect(await page.getByText('Earlier Director reply', { exact: true }).isVisible()).toBe(true);
 
       const send = page.getByRole('button', { name: '送信', exact: true });
@@ -3991,7 +4236,7 @@ steps:
       const proposalButton = sidebar.getByTitle(proposal.title, { exact: true });
       await proposalButton.getByText(proposal.repository, { exact: true }).waitFor();
       await proposalButton.click();
-      const proposalDetail = page.getByRole('complementary', { name: 'Goals', exact: true });
+      const proposalDetail = page.getByRole('dialog', { name: '登録案の詳細', exact: true });
       await proposalDetail.getByText(proposal.objective, { exact: true }).waitFor();
       await proposalDetail.getByRole('button', { name: 'Directorと相談', exact: true }).click();
       await composer.fill('Consult about the proposal');
@@ -4109,6 +4354,7 @@ steps:
 
       await page.getByRole('button', { name: 'Board', exact: true }).click();
       await page.getByRole('button', { name: /Image review/u }).click();
+      await page.getByRole('dialog', { name: 'ゴールの詳細', exact: true }).getByRole('button', { name: 'Managerと会話', exact: true }).click();
       await page.getByRole('heading', { name: 'Manager | Images', exact: true }).waitFor();
       await composer.fill('Please check the image');
       await pasteImage();
@@ -4124,7 +4370,7 @@ steps:
       await page.getByRole('button', { name: 'Goals', exact: true }).click();
       const goalsDrawer = page.getByRole('complementary', { name: 'Goals', exact: true });
       await goalsDrawer.getByRole('button', { name: /Image review/u }).click();
-      await goalsDrawer.getByRole('button', { name: 'Directorと相談', exact: true }).click();
+      await page.getByRole('dialog', { name: 'ゴールの詳細', exact: true }).getByRole('button', { name: 'Directorと相談', exact: true }).click();
       await page.getByRole('button', { name: 'Goals', exact: true }).click();
       await goalsDrawer.waitFor({ state: 'hidden' });
       const attachedGoal = page.locator('#composer').getByRole('button', { name: 'ゴール Image review', exact: true });
@@ -4206,7 +4452,7 @@ steps:
       await page.goto(origin);
       const readClipboard = () => page.evaluate<string>('navigator.clipboard.readText()');
       await page.evaluate('navigator.clipboard.writeText("unchanged")');
-      await page.getByRole('button', { name: /^Inbox/u }).click();
+      await page.getByRole('navigation', { name: '画面の切り替え' }).getByRole('button', { name: /^Inbox/u }).click();
       const inbox = page.getByRole('region', { name: 'Inbox', exact: true });
       await inbox.getByText(operationTitle, { exact: true }).click();
       const operationCard = inbox.locator('details.inquiry').filter({ has: page.getByText(operationTitle, { exact: true }) });
@@ -4308,7 +4554,7 @@ steps:
         return route.fulfill({ json: { status: 'unconfirmed' } });
       });
       await page.goto(origin);
-      const inboxButton = page.getByRole('button', { name: /^Inbox/u });
+      const inboxButton = page.getByRole('navigation', { name: '画面の切り替え' }).getByRole('button', { name: /^Inbox/u });
       const inbox = page.getByRole('region', { name: 'Inbox', exact: true });
       await inboxButton.click();
       const unassigned = inbox.locator(`[data-inquiry="${standalone.id}"]`);
@@ -4373,6 +4619,86 @@ steps:
       const entry = page.getByRole('log', { name: '会話ログ' }).locator('article').filter({ hasText: 'What is next?' });
       await entry.getByText(notice.heading, { exact: true }).waitFor();
       expect(await entry.getByText(notice.id, { exact: false }).count()).toBe(0);
+    } finally {
+      await closeBrowserFixture(openedPage, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  browserRegressionTest('updates saved goal links while open and opens them in new tabs', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-goal-github-links-'));
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let openedPage: Page | undefined;
+    try {
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      const page = await openBrowserPage({ viewport: { width: 390, height: 760 }, reducedMotion: 'reduce' });
+      openedPage = page;
+      page.setDefaultTimeout(10_000);
+      await pauseBrowserClock(page);
+      const manager = { id: `manager-${'a'.repeat(64)}`, name: 'Project', repositories: [{ id: 'project', name: 'project' }] };
+      const title = 'Release agreement';
+      const goal: Goal = { id: '2'.repeat(64), goalId: randomUUID(), managerId: manager.id, repository: 'project',
+        repositoryId: 'project', title, objective: 'Deliver the saved agreement', lane: 'work', executionStatus: 'active' };
+      const pullRequest = { number: 42, url: 'https://github.example.test/team/project/pull/42' };
+      const trackingIssue = { number: 7, url: 'https://github.example.test/team/project/issues/7' };
+      const requests: string[] = [];
+      let published = false;
+      let unavailable = false;
+      await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
+        const state: DashboardState = { inventory: { managers: [manager], goals: [goal], inquiries: [], running: false, incomplete: false },
+          conversation: { messages: [], next: null, running: false, incomplete: false, proposals: [] } };
+        return route.fulfill({ json: state });
+      });
+      await page.route(/\/api\/director\/goal-specifications\?/u, (route) => {
+        const id = new URL(route.request().url()).searchParams.get('goal');
+        if (id !== goal.id) return route.fulfill({ status: 404, json: { error: 'Unknown goal' } });
+        requests.push(id);
+        if (unavailable) return route.fulfill({ status: 503, json: { error: 'Temporary outage' } });
+        return route.fulfill({ json: { pullRequest: published ? pullRequest : undefined, trackingIssue } });
+      });
+      await page.context().route('https://github.example.test/**', (route) => route.fulfill({ body: 'GitHub target' }));
+
+      await page.goto(origin);
+      await page.getByRole('button', { name: 'Goals', exact: true }).click();
+      const drawer = page.getByRole('region', { name: 'Goals', exact: true });
+      await drawer.getByTitle(title, { exact: true }).click();
+
+      const issue = page.getByRole('link', { name: `Issue #${trackingIssue.number}`, exact: true });
+      const pr = page.getByRole('link', { name: `PR #${pullRequest.number}`, exact: true });
+      await issue.focus();
+      expect(await pr.count()).toBe(0);
+      expect(requests).toEqual([goal.id]);
+
+      unavailable = true;
+      const failure = page.waitForResponse((response) => response.url().includes('/api/director/goal-specifications?') && response.status() === 503);
+      await page.clock.runFor(15_000);
+      await (await failure).finished();
+      await issue.and(page.locator(':focus')).waitFor();
+
+      unavailable = false;
+      published = true;
+      await vi.waitFor(async () => {
+        await page.clock.fastForward(15_001);
+        expect(await pr.count()).toBe(1);
+      });
+      await issue.and(page.locator(':focus')).waitFor();
+
+      for (const [label, url] of [[`PR #${pullRequest.number}`, pullRequest.url], [`Issue #${trackingIssue.number}`, trackingIssue.url]] as const) {
+        const link = page.getByRole('link', { name: label, exact: true });
+        expect(await link.getAttribute('href')).toBe(url);
+        expect(await link.getAttribute('target')).toBe('_blank');
+        expect(await link.getAttribute('rel')).toBe('noopener noreferrer');
+        const [tab] = await Promise.all([page.waitForEvent('popup'), link.click()]);
+        await tab.waitForURL(url);
+        await tab.close();
+      }
+      expect(page.url()).toBe(`${origin}/`);
+      await issue.press('Escape');
+      await issue.waitFor({ state: 'detached' });
+      const readsWhileOpen = requests.length;
+      await page.clock.runFor(30_001);
+      expect(requests).toHaveLength(readsWhileOpen);
     } finally {
       await closeBrowserFixture(openedPage, server);
       rmSync(directory, { recursive: true, force: true });
@@ -4457,36 +4783,37 @@ steps:
       const goalButton = drawer.getByTitle(title, { exact: true });
       await goalButton.waitFor();
       await goalButton.click();
-      const issueLink = drawer.getByRole('link', { name: issueUrl, exact: true });
+      const goalDialog = page.getByRole('dialog', { name: 'ゴールの詳細', exact: true });
+      const issueLink = goalDialog.getByRole('link', { name: issueUrl, exact: true });
       expect(await issueLink.getAttribute('href')).toBe(issueUrl);
       expect(await issueLink.getAttribute('rel')).toBe('noopener noreferrer');
-      expect(await drawer.getByRole('link', { name: referenceUrl, exact: true }).getAttribute('href')).toBe(referenceUrl);
-      expect(await drawer.getByRole('link', { name: punctuationUrl, exact: true }).getAttribute('href')).toBe(punctuationUrl);
-      expect(await drawer.getByRole('link', { name: punctuatedIpv6Url, exact: true }).getAttribute('href')).toBe(punctuatedIpv6Url);
-      expect(await drawer.getByRole('link', { name: followingUrl, exact: true }).getAttribute('href')).toBe(followingUrl);
-      expect(await drawer.locator('code').getByText(followingCodeUrl, { exact: true }).isVisible()).toBe(true);
-      expect(await drawer.getByRole('link', { name: followingCodeUrl, exact: true }).count()).toBe(0);
-      expect(await drawer.getByRole('link', { name: '参照先', exact: true }).getAttribute('href')).toBe(explicitHostUrl);
-      expect(await drawer.getByRole('link', { name: /^https:\/\/(ambiguous|unicode|invalid)\.test/u }).count()).toBe(0);
-      expect(await drawer.locator('strong').getByText(unicodeHostUrl, { exact: true }).isVisible()).toBe(true);
-      expect(await drawer.locator('em').getByRole('link', { name: italicUnicodeHostUrl, exact: true }).getAttribute('href')).toBe(italicUnicodeHostUrl);
-      expect(await drawer.getByRole('link', { name: wildcardUrl, exact: true }).getAttribute('href')).toBe(wildcardUrl);
-      expect(await drawer.locator('strong').getByRole('link', { name: boldUrl, exact: true }).getAttribute('href')).toBe(boldUrl);
-      expect(await drawer.locator('em').getByRole('link', { name: italicUrl, exact: true }).getAttribute('href')).toBe(italicUrl);
-      expect.soft(await drawer.locator(`strong a[href="${boldGlobUrl}"]`).count()).toBe(1);
-      expect.soft(await drawer.locator(`em a[href="${italicGlobUrl}"]`).count()).toBe(1);
-      expect(await drawer.getByRole('link', { name: embeddedMarkersUrl, exact: true }).getAttribute('href')).toBe(embeddedMarkersUrl);
-      expect(await drawer.getByRole('link', { name: adjacentUrl, exact: true }).getAttribute('href')).toBe(adjacentUrl);
+      expect(await goalDialog.getByRole('link', { name: referenceUrl, exact: true }).getAttribute('href')).toBe(referenceUrl);
+      expect(await goalDialog.getByRole('link', { name: punctuationUrl, exact: true }).getAttribute('href')).toBe(punctuationUrl);
+      expect(await goalDialog.getByRole('link', { name: punctuatedIpv6Url, exact: true }).getAttribute('href')).toBe(punctuatedIpv6Url);
+      expect(await goalDialog.getByRole('link', { name: followingUrl, exact: true }).getAttribute('href')).toBe(followingUrl);
+      expect(await goalDialog.locator('code').getByText(followingCodeUrl, { exact: true }).isVisible()).toBe(true);
+      expect(await goalDialog.getByRole('link', { name: followingCodeUrl, exact: true }).count()).toBe(0);
+      expect(await goalDialog.getByRole('link', { name: '参照先', exact: true }).getAttribute('href')).toBe(explicitHostUrl);
+      expect(await goalDialog.getByRole('link', { name: /^https:\/\/(ambiguous|unicode|invalid)\.test/u }).count()).toBe(0);
+      expect(await goalDialog.locator('strong').getByText(unicodeHostUrl, { exact: true }).isVisible()).toBe(true);
+      expect(await goalDialog.locator('em').getByRole('link', { name: italicUnicodeHostUrl, exact: true }).getAttribute('href')).toBe(italicUnicodeHostUrl);
+      expect(await goalDialog.getByRole('link', { name: wildcardUrl, exact: true }).getAttribute('href')).toBe(wildcardUrl);
+      expect(await goalDialog.locator('strong').getByRole('link', { name: boldUrl, exact: true }).getAttribute('href')).toBe(boldUrl);
+      expect(await goalDialog.locator('em').getByRole('link', { name: italicUrl, exact: true }).getAttribute('href')).toBe(italicUrl);
+      expect.soft(await goalDialog.locator(`strong a[href="${boldGlobUrl}"]`).count()).toBe(1);
+      expect.soft(await goalDialog.locator(`em a[href="${italicGlobUrl}"]`).count()).toBe(1);
+      expect(await goalDialog.getByRole('link', { name: embeddedMarkersUrl, exact: true }).getAttribute('href')).toBe(embeddedMarkersUrl);
+      expect(await goalDialog.getByRole('link', { name: adjacentUrl, exact: true }).getAttribute('href')).toBe(adjacentUrl);
       for (const [tag, urls] of [
         ['strong', [...adjacentStrongUrls, ...connectedStrongUrls]],
         ['em', [...adjacentItalicUrls, ...connectedItalicUrls, ...asciiConnectedItalicUrls]],
       ] as const) {
-        const links = await drawer.locator(`${tag} a[href*=".example.test/"]`).all();
+        const links = await goalDialog.locator(`${tag} a[href*=".example.test/"]`).all();
         expect.soft(await Promise.all(links.map((link) => link.getAttribute('href')))).toEqual(urls);
       }
-      expect(await drawer.getByRole('link', { name: 'https://example.test/literal', exact: true }).count()).toBe(0);
-      expect(await drawer.locator('strong code').getByText('https://example.test/inline', { exact: true }).isVisible()).toBe(true);
-      const objective = drawer.locator('.markdown-view p').filter({ hasText: codeUrl });
+      expect(await goalDialog.getByRole('link', { name: 'https://example.test/literal', exact: true }).count()).toBe(0);
+      expect(await goalDialog.locator('strong code').getByText('https://example.test/inline', { exact: true }).isVisible()).toBe(true);
+      const objective = goalDialog.locator('.markdown-view p').filter({ hasText: codeUrl });
       expect((await objective.innerText()).split('\n')).toEqual(expect.arrayContaining([
         '**/*.ts', filePatterns, '*.ts と *.md', singleStarText, '**/*.ts と Boldtext',
         connectedStrongUrls.join('と'), connectedItalicUrls.join('または'), asciiConnectedItalicUrls.join('and'),
@@ -4494,8 +4821,8 @@ steps:
         `${invalidUrl},${followingUrl} ${followingCodeUrl}`, `${punctuatedIpv6Url},?`,
       ]));
       expect(await objective.locator('strong').getByText('Bold', { exact: true }).isVisible()).toBe(true);
-      expect(await drawer.locator('code').getByText(codeWithBacktick, { exact: true }).isVisible()).toBe(true);
-      expect(await drawer.getByRole('link', { name: codeUrl, exact: true }).count()).toBe(0);
+      expect(await goalDialog.locator('code').getByText(codeWithBacktick, { exact: true }).isVisible()).toBe(true);
+      expect(await goalDialog.getByRole('link', { name: codeUrl, exact: true }).count()).toBe(0);
       const boldCommand = objective.locator('strong').filter({ hasText: 'Run curl' });
       expect(await boldCommand.textContent()).toBe(`Run ${globCommand} locally`);
       expect(await boldCommand.locator('code').textContent()).toBe(globCommand);
@@ -4505,12 +4832,13 @@ steps:
       await issueTab.close();
       expect(page.url()).toBe(`${origin}/`);
       await page.keyboard.press('Escape');
-      await drawer.waitFor({ state: 'hidden' });
+      await goalDialog.waitFor({ state: 'hidden' });
 
       await page.setViewportSize({ width: 390, height: 410 });
       await page.getByRole('button', { name: 'Board', exact: true }).click();
       const board = page.getByRole('region', { name: 'Board', exact: true });
       await board.getByRole('button').filter({ has: page.locator('.goal-card-title').getByText(title, { exact: true }) }).click();
+      await page.getByRole('dialog', { name: 'ゴールの詳細', exact: true }).getByRole('button', { name: 'Managerと会話', exact: true }).click();
       const details = page.locator('#goal-details');
       const summary = details.locator('summary');
       await summary.click();
@@ -4539,7 +4867,10 @@ steps:
         repositoryId: 'project', title, objective: 'Deliver the saved agreement', lane: 'work', executionStatus: 'active' };
       const alternateTitle = 'Another agreement';
       const alternate = { ...goal, id: '3'.repeat(64), goalId: randomUUID(), title: alternateTitle };
-      const gherkin = 'Feature: Stored agreement\n  Scenario: Retrieve the record';
+      const gherkin = [
+        'Feature: Stored agreement', 'Rule: Use saved data', 'Scenario: Retrieve the record',
+        'Given a saved record', '      And\tpermission to read it', '  When   it is requested', 'Then it is shown',
+      ].join('\n');
       const alternateGherkin = 'Feature: Another agreement';
       const requests: string[] = [];
       let delay = false;
@@ -4575,24 +4906,42 @@ steps:
       await goalButton.waitFor();
       expect(requests).toHaveLength(0);
       await goalButton.click();
-      await drawer.getByText('ゴールの仕様を読み込めませんでした。', { exact: true }).waitFor();
-      expect(await drawer.getByRole('button', { name: 'ゴール情報を再取得', exact: true }).count()).toBe(0);
-      await drawer.getByRole('button', { name: '仕様を再取得', exact: true }).press('Enter');
-      await drawer.getByRole('heading', { name: title, exact: true }).and(page.locator(':focus')).waitFor();
-      const show = drawer.getByRole('button', { name: 'Gherkinを表示', exact: true });
+      const goalDialog = page.getByRole('dialog', { name: 'ゴールの詳細', exact: true });
+      await goalDialog.getByText('ゴールの仕様を読み込めませんでした。', { exact: true }).waitFor();
+      expect(await goalDialog.getByRole('button', { name: 'ゴール情報を再取得', exact: true }).count()).toBe(0);
+      await goalDialog.getByRole('button', { name: '仕様を再取得', exact: true }).press('Enter');
+      await goalDialog.getByRole('heading', { name: title, exact: true }).and(page.locator(':focus')).waitFor();
+      const show = goalDialog.getByRole('button', { name: 'Gherkinを表示', exact: true });
       await show.click();
       const dialog = page.getByRole('dialog', { name: 'Gherkin', exact: true });
-      expect(await dialog.locator('pre > code').textContent()).toBe(gherkin);
+      const code = dialog.locator('pre > code');
+      const formattedGherkin = [
+        'Feature: Stored agreement', '  Rule: Use saved data', '    Scenario: Retrieve the record',
+        '      Given a saved record', '      And permission to read it', '      When it is requested', '      Then it is shown',
+      ].join('\n');
+      expect(await code.textContent()).toBe(formattedGherkin);
+      const keywords = code.locator('span');
+      expect(await keywords.allTextContents()).toEqual(['Feature', 'Rule', 'Scenario', 'Given', 'And', 'When', 'Then']);
+      const positions = await page.evaluate<Array<{ left: number; right: number; color: string }>>(`
+        Array.from(document.querySelectorAll('dialog[open] .gherkin-step'), (step) => {
+          const { left, right } = step.getBoundingClientRect();
+          return { left, right, color: getComputedStyle(step).color };
+        })
+      `);
+      expect(new Set(positions.map(({ left }) => left)).size).toBe(1);
+      expect(new Set(positions.map(({ right }) => right)).size).toBe(1);
+      expect(new Set(positions.map(({ color }) => color)).size).toBe(4);
       await page.keyboard.press('Escape');
       await show.and(page.locator(':focus')).waitFor();
 
       delay = true;
-      await goalButton.click();
+      await page.keyboard.press('Escape');
       await goalButton.click();
       await vi.waitFor(() => expect(requests).toEqual([goal.id, goal.id, goal.id]));
       const aborted = page.waitForEvent('requestfailed', (request) => new URL(request.url()).searchParams.get('goal') === goal.id);
-      await drawer.getByTitle(alternateTitle, { exact: true }).click();
+      await page.keyboard.press('Escape');
       await aborted;
+      await drawer.getByTitle(alternateTitle, { exact: true }).click();
       delayedRead.release();
       delay = false;
       await show.click();
@@ -4605,6 +4954,8 @@ steps:
       await page.getByRole('button', { name: 'Board', exact: true }).click();
       const board = page.getByRole('region', { name: 'Board', exact: true });
       await board.getByRole('button').filter({ has: page.locator('.goal-card-title').getByText(title, { exact: true }) }).click();
+      await goalDialog.getByRole('button', { name: 'Gherkinを表示', exact: true }).waitFor();
+      await goalDialog.getByRole('button', { name: 'Managerと会話', exact: true }).click();
       failNextRead = true;
       const details = page.locator('#goal-details');
       const summary = details.locator('summary');
@@ -4612,8 +4963,8 @@ steps:
       await details.getByRole('button', { name: '仕様を再取得', exact: true }).press('Enter');
       await summary.and(page.locator(':focus')).waitFor();
       await details.getByRole('button', { name: 'Gherkinを表示', exact: true }).click();
-      expect(await dialog.locator('pre > code').textContent()).toBe(gherkin);
-      expect(requests).toEqual([goal.id, goal.id, goal.id, alternate.id, goal.id, goal.id]);
+      expect(await dialog.locator('pre > code').textContent()).toBe(formattedGherkin);
+      expect(requests).toEqual([goal.id, goal.id, goal.id, alternate.id, goal.id, goal.id, goal.id]);
     } finally {
       delayedRead.release();
       await closeBrowserFixture(openedPage, server);
@@ -4661,28 +5012,32 @@ steps:
 
       await page.goto(origin);
       await page.getByRole('button', { name: surface, exact: true }).click();
-      const detail = surface === 'Goals' ? page.getByRole('region', { name: 'Goals', exact: true }) : page.locator('#goal-details');
+      const detail = surface === 'Goals' ? page.getByRole('dialog', { name: 'ゴールの詳細', exact: true }) : page.locator('#goal-details');
       const fallback = surface === 'Goals' ? detail.getByRole('heading', { name: title, exact: true }) : detail.locator('summary');
       if (surface === 'Goals') {
-        await detail.getByTitle(title, { exact: true }).click();
+        await page.getByRole('region', { name: 'Goals', exact: true }).getByTitle(title, { exact: true }).click();
       } else {
         await page.getByRole('region', { name: 'Board', exact: true }).getByRole('button')
           .filter({ has: page.locator('.goal-card-title').getByText(title, { exact: true }) }).click();
+        const popup = page.getByRole('dialog', { name: 'ゴールの詳細', exact: true });
+        await popup.getByRole('button', { name: 'Gherkinを表示', exact: true }).waitFor();
+        await popup.getByRole('button', { name: 'Managerと会話', exact: true }).click();
         await fallback.click();
       }
 
+      const initialReads = surface === 'Goals' ? [1] : [1, 1];
       const showGherkin = detail.getByRole('button', { name: 'Gherkinを表示', exact: true });
       await showGherkin.click();
       const dialog = page.getByRole('dialog', { name: 'Gherkin', exact: true });
       expect(await dialog.locator('pre > code').textContent()).toBe(firstGherkin);
 
-      const refresh = () => page.locator('html').dispatchEvent('visibilitychange', { bubbles: true });
+      const refresh = () => page.clock.runFor(4_000);
       acceptanceCriteriaVersion = 2;
       savedVersion = 2;
       await refresh();
       await dialog.waitFor({ state: 'hidden' });
       await fallback.and(page.locator(':focus')).waitFor();
-      await vi.waitFor(() => expect(reads).toEqual([1, 2]));
+      await vi.waitFor(() => expect(reads).toEqual([...initialReads, 2]));
 
       const aborted = page.waitForEvent('requestfailed', (request) => new URL(request.url()).searchParams.get('goal') === goal.id);
       acceptanceCriteriaVersion = 3;
@@ -4692,7 +5047,7 @@ steps:
       superseded.release();
       const refreshGoal = detail.getByRole('button', { name: 'ゴール情報を再取得', exact: true });
       await refreshGoal.waitFor();
-      expect(reads).toEqual([1, 2, 3]);
+      expect(reads).toEqual([...initialReads, 2, 3]);
       expect(await showGherkin.count()).toBe(0);
       expect(await dialog.count()).toBe(0);
 
@@ -4700,12 +5055,24 @@ steps:
       await refreshGoal.click();
       await showGherkin.waitFor();
       await fallback.and(page.locator(':focus')).waitFor();
-      expect(reads).toEqual([1, 2, 3, 4]);
+      expect(reads).toEqual([...initialReads, 2, 3, 4]);
       expect(await dialog.count()).toBe(0);
       await showGherkin.click();
       expect(await dialog.locator('pre > code').textContent()).toBe(updatedGherkin);
       await page.keyboard.press('Escape');
       await showGherkin.and(page.locator(':focus')).waitFor();
+
+      if (surface === 'Board') {
+        const navigation = page.getByRole('navigation', { name: '画面の切り替え', exact: true });
+        await navigation.getByRole('button', { name: 'Inbox', exact: true }).click();
+        await page.getByRole('region', { name: 'Inbox', exact: true }).waitFor();
+        await page.clock.runFor(15_001);
+        expect(reads).toEqual([1, 2, 3, 4]);
+
+        await page.keyboard.press('Escape');
+        await showGherkin.waitFor();
+        expect(reads).toEqual([1, 2, 3, 4, 4]);
+      }
     } finally {
       superseded.release();
       await closeBrowserFixture(openedPage, server);
@@ -4739,10 +5106,11 @@ steps:
       await page.getByRole('button', { name: 'Goals', exact: true }).click();
       const drawer = page.getByRole('region', { name: 'Goals', exact: true });
       await drawer.getByTitle(proposal.title, { exact: true }).click();
-      const showGherkin = drawer.getByRole('button', { name: 'Gherkinを表示', exact: true });
+      const proposalDialog = page.getByRole('dialog', { name: '登録案の詳細', exact: true });
+      const showGherkin = proposalDialog.getByRole('button', { name: 'Gherkinを表示', exact: true });
       await showGherkin.waitFor();
-      expect(await page.getByRole('dialog').count()).toBe(0);
-      expect(await drawer.locator('pre > code').count()).toBe(0);
+      expect(await page.getByRole('dialog', { name: 'Gherkin', exact: true }).count()).toBe(0);
+      expect(await proposalDialog.locator('pre > code').count()).toBe(0);
 
       await showGherkin.press('Enter');
       const gherkinDialog = page.getByRole('dialog', { name: 'Gherkin', exact: true });
@@ -4759,7 +5127,7 @@ steps:
 
       await page.setViewportSize({ width: 980, height: 760 });
       for (const [label, text] of [['Quint', specifications.quint], ['Alloy', specifications.alloy]] as const) {
-        const trigger = drawer.getByRole('button', { name: `${label}を表示`, exact: true });
+        const trigger = proposalDialog.getByRole('button', { name: `${label}を表示`, exact: true });
         await trigger.click();
         const dialog = page.getByRole('dialog', { name: label, exact: true });
         expect(await dialog.locator('pre > code').textContent()).toBe(text);
@@ -4770,11 +5138,11 @@ steps:
 
       await showGherkin.click();
       await gherkinDialog.waitFor();
-      const proposalHeading = drawer.getByRole('heading', { name: proposal.title, exact: true });
+      const proposalHeading = proposalDialog.getByRole('heading', { name: proposal.title, exact: true });
       const refresh = () => page.locator('html').dispatchEvent('visibilitychange', { bubbles: true });
       currentProposal = { ...proposal, revision: 2, objective: 'Review the delivery models', specifications: { quint: specifications.quint } };
       await refresh();
-      await drawer.getByText(currentProposal.objective, { exact: true }).waitFor();
+      await proposalDialog.getByText(currentProposal.objective, { exact: true }).waitFor();
       await gherkinDialog.waitFor({ state: 'hidden' });
       expect(await showGherkin.count()).toBe(0);
       await proposalHeading.and(page.locator(':focus')).waitFor();
@@ -4782,7 +5150,7 @@ steps:
       const revisedGherkin = 'Feature: Delivery\n  Scenario: An updated delivery is confirmed';
       currentProposal = { ...proposal, revision: 3, objective: 'Review the updated delivery examples', specifications: { gherkin: revisedGherkin } };
       await refresh();
-      await drawer.getByText(currentProposal.objective, { exact: true }).waitFor();
+      await proposalDialog.getByText(currentProposal.objective, { exact: true }).waitFor();
       expect(await gherkinDialog.count()).toBe(0);
       await showGherkin.click();
       expect(await gherkinDialog.locator('pre > code').textContent()).toBe(revisedGherkin);
@@ -4790,8 +5158,9 @@ steps:
       await gherkinDialog.waitFor({ state: 'hidden' });
       await showGherkin.and(page.locator(':focus')).waitFor();
 
+      await page.keyboard.press('Escape');
       await drawer.getByTitle(partial.title, { exact: true }).click();
-      expect(await drawer.getByRole('button', { name: /^(?:Gherkin|Quint|Alloy)を表示$/u }).allTextContents()).toEqual(['Gherkinを表示']);
+      expect(await proposalDialog.getByRole('button', { name: /^(?:Gherkin|Quint|Alloy)を表示$/u }).allTextContents()).toEqual(['Gherkinを表示']);
     } finally {
       await closeBrowserFixture(openedPage, server);
       rmSync(directory, { recursive: true, force: true });
@@ -4850,9 +5219,11 @@ steps:
       expect(await approve.isDisabled()).toBe(true);
       await page.locator('html').dispatchEvent('visibilitychange', { bubbles: true });
       await page.getByText('Quintで検証中', { exact: true }).waitFor();
+      await page.keyboard.press('Escape');
       await firstChoice.click();
       expect(await approve.isEnabled()).toBe(true);
       expect(await page.getByText('Quintで検証中', { exact: true }).count()).toBe(0);
+      await page.keyboard.press('Escape');
       await secondChoice.click();
       finished = true;
       running = false;
@@ -4860,7 +5231,8 @@ steps:
       await page.getByText('検証済み', { exact: true }).waitFor();
       await page.getByRole('status').filter({ hasText: 'Second proposal verified' }).waitFor();
       expect(await approve.isEnabled()).toBe(true);
-      await page.getByRole('button', { name: 'Goals', exact: true }).click();
+      await page.keyboard.press('Escape');
+      await goalsButton.click();
       await goalsDrawer.waitFor({ state: 'hidden' });
       expect(await page.getByRole('button', { name: '添付を外す', exact: true }).count()).toBe(0);
       expect(await composer.inputValue()).toBe('Keep this draft');
@@ -4903,12 +5275,13 @@ steps:
       await page.getByRole('button', { name: 'Goals', exact: true }).click();
       const drawer = page.locator('#sidebar-goals');
       await drawer.getByTitle(proposal.title, { exact: true }).click();
-      const details = drawer.getByText('End of the previous model', { exact: false });
+      const proposalDialog = page.getByRole('dialog', { name: '登録案の詳細', exact: true });
+      const details = proposalDialog.getByText('End of the previous model', { exact: false });
       expect(await details.textContent()).toBe(revisionDetails);
       expect(await details.evaluate((element: { scrollWidth: number; clientWidth: number }) => element.scrollWidth <= element.clientWidth)).toBe(true);
-      await drawer.getByRole('button', { name: 'Quintで検証', exact: true }).waitFor();
-      expect(await drawer.getByRole('group', { name: '追跡用 Issue', exact: true }).count()).toBe(0);
-      const approval = drawer.getByRole('button', { name: '書き直しを承認する', exact: true });
+      await proposalDialog.getByRole('button', { name: 'Quintで検証', exact: true }).waitFor();
+      expect(await proposalDialog.getByRole('group', { name: '追跡用 Issue', exact: true }).count()).toBe(0);
+      const approval = proposalDialog.getByRole('button', { name: '書き直しを承認する', exact: true });
       const submitted = page.waitForRequest((request) => request.url().endsWith('/api/director/commands') && request.method() === 'POST');
       await approval.click();
       expect((await submitted).postDataJSON()).toEqual({ kind: 'proposal', target: 'director',
@@ -5177,7 +5550,7 @@ steps:
       expect(await composer.inputValue()).toBe('A new unsent draft');
       expect(acceptedMessages).toBe(1);
 
-      await page.getByRole('button', { name: /^Inbox/u }).click();
+      await page.getByRole('navigation', { name: '画面の切り替え' }).getByRole('button', { name: /^Inbox/u }).click();
       const inbox = page.getByRole('region', { name: 'Inbox', exact: true });
       const inquiryTitle = inbox.locator('summary').filter({ hasText: inquiry.body });
       await inquiryTitle.click();
@@ -5219,7 +5592,7 @@ steps:
       expect(legacySends).toBe(2);
       await goalsList.click();
       await sidebarGoals.getByRole('button', { name: /Created from the button/u }).click();
-      const selected = page.getByRole('complementary', { name: 'Goals', exact: true });
+      const selected = page.getByRole('dialog', { name: '登録案の詳細', exact: true });
       await selected.getByText('接続中の daemon では Web から登録案を変更できません。', { exact: true }).waitFor();
     } finally {
       releaseCreation();
@@ -5342,13 +5715,13 @@ steps:
       await page.getByRole('button', { name: 'Goals', exact: true }).click();
       const sidebar = page.getByRole('region', { name: 'Goals', exact: true });
       await sidebar.getByRole('button', { name: /Earlier goal title/u }).click();
-      const goals = page.getByRole('complementary', { name: 'Goals', exact: true });
+      const goals = page.getByRole('dialog', { name: 'ゴールの詳細', exact: true });
       await goals.getByRole('button', { name: '一時停止', exact: true }).click();
       await goals.getByText('送信の受付を確認できませんでした。', { exact: true }).waitFor();
       await page.clock.runFor(4_000);
       await goals.getByRole('heading', { name: goal.title }).waitFor({ state: 'hidden' });
       await goals.getByText('Earlier goal title · Example repository', { exact: true }).waitFor();
-      await page.getByRole('button', { name: 'Goals', exact: true }).click();
+      await page.keyboard.press('Escape');
       await goals.waitFor({ state: 'hidden' });
       await page.getByRole('button', { name: 'Board', exact: true }).click();
       await page.getByText('確認待ちの操作 (1)', { exact: true }).click();
@@ -5405,11 +5778,13 @@ steps:
       await page.goto(origin);
       await page.getByRole('button', { name: 'Goals', exact: true }).click();
       const panel = page.getByRole('complementary', { name: 'Goals', exact: true });
-      const unavailable = panel.getByText('接続中の daemon では Web からゴールを削除できません。');
-      const remove = panel.getByRole('button', { name: 'ゴールを削除', exact: true });
+      const goalDialog = page.getByRole('dialog', { name: 'ゴールの詳細', exact: true });
+      const unavailable = goalDialog.getByText('接続中の daemon では Web からゴールを削除できません。');
+      const remove = goalDialog.getByRole('button', { name: 'ゴールを削除', exact: true });
       await panel.getByRole('button', { name: /^Active goal/u }).click();
       expect(await unavailable.count()).toBe(0);
       expect(await remove.count()).toBe(0);
+      await page.keyboard.press('Escape');
       const completed = panel.getByText('完了 (2)', { exact: true });
       await completed.click();
       const sameTitle = panel.getByRole('button', { name: /^Same finished goal/u });
@@ -5417,6 +5792,7 @@ steps:
       const other = sameTitle.filter({ hasText: duplicate.goalId });
       await expect.poll(() => selected.count()).toBe(1);
       expect(await other.count()).toBe(1);
+      expect(await selected.getByText('中止', { exact: true }).isVisible()).toBe(true);
       const idBox = (await selected.getByText(`ID ${finished.goalId}`, { exact: true }).boundingBox())!;
       expect(idBox.x + idBox.width).toBeLessThanOrEqual(390);
       await selected.click();
@@ -5448,25 +5824,37 @@ steps:
       await confirmation.getByText('Same finished goal · example', { exact: true }).waitFor();
       await confirmation.getByText(`ID ${finished.goalId}`, { exact: true }).waitFor();
       await submit.click();
-      await panel.getByText('処理結果を確認しています。', { exact: true }).waitFor();
+      await goalDialog.getByText('処理結果を確認しています。', { exact: true }).waitFor();
       await page.clock.runFor(4_000);
-      await panel.getByText('A task still prevents deletion.').waitFor();
+      await goalDialog.getByText('A task still prevents deletion.').waitFor();
+      await page.keyboard.press('Escape');
       expect(await selected.isVisible()).toBe(true);
       expect(await other.isVisible()).toBe(true);
 
+      await page.getByRole('button', { name: 'Board', exact: true }).click();
+      const board = page.getByRole('region', { name: 'Board', exact: true });
+      const selectedCard = board.getByRole('button', { name: /^Same finished goal/u }).and(page.locator(`[data-focus-key="${finished.id}"]`));
+      await selectedCard.click();
       failure = false;
       await remove.click();
       await submit.click();
-      await panel.getByText('処理結果を確認しています。', { exact: true }).waitFor();
+      await goalDialog.getByText('処理結果を確認しています。', { exact: true }).waitFor();
       await page.clock.runFor(4_000);
-      await panel.getByText('Finished goal was deleted.').waitFor();
+      await goalDialog.getByText('Finished goal was deleted.').waitFor();
+      await page.keyboard.press('Escape');
+      await board.getByRole('heading', { name: 'Board', exact: true }).and(page.locator(':focus')).waitFor();
+      expect(await selectedCard.count()).toBe(0);
+      expect(await board.getByRole('button', { name: /^Same finished goal/u }).count()).toBe(1);
+      await page.getByRole('button', { name: 'Goals', exact: true }).click();
+      await panel.getByText('完了 (1)', { exact: true }).click();
       expect(await selected.count()).toBe(0);
       expect(await sameTitle.count()).toBe(1);
       await sameTitle.click();
-      expect(await panel.getByText(`example · ${duplicate.goalId}`, { exact: true }).isVisible()).toBe(true);
+      expect(await goalDialog.getByText(`example · ${duplicate.goalId}`, { exact: true }).isVisible()).toBe(true);
+      await page.keyboard.press('Escape');
       await panel.getByRole('button', { name: /^Active goal/u }).click();
       expect(await remove.count()).toBe(0);
-      expect(await panel.getByText('Finished goal was deleted.').count()).toBe(0);
+      expect(await goalDialog.getByText('Finished goal was deleted.').count()).toBe(0);
       expect(decisions).toEqual(Array.from({ length: 2 }, () => ({ kind: 'delete-goal', goal: finished.id,
         confirmation: current.deletionVersion, clientOperationId: expect.stringMatching(/^[a-f0-9-]{36}$/u) })));
     } finally {
@@ -5516,6 +5904,32 @@ steps:
       await firstCard.waitFor();
       expect(await laneCount()).toBe(4);
       await firstCard.click();
+      const goalPopup = page.getByRole('dialog', { name: 'ゴールの詳細', exact: true });
+      await goalPopup.getByRole('heading', { name: first.title, exact: true }).waitFor();
+      expect(await page.locator('#surface').getAttribute('data-board-chat')).toBeNull();
+      await page.keyboard.press('Escape');
+      await firstCard.and(page.locator(':focus')).waitFor();
+      await firstCard.click();
+      await page.emulateMedia({ reducedMotion: 'no-preference' });
+      const widths = await page.evaluateHandle<number[]>(`
+        (() => {
+          const surface = document.querySelector('#surface');
+          const widths = [];
+          for (const event of ['transitionstart', 'transitionend']) {
+            surface.addEventListener(event, (transition) => {
+              if (transition.propertyName === '--board-chat-expansion') {
+                widths.push(Number.parseFloat(getComputedStyle(surface).gridTemplateColumns.split(' ')[1]));
+              }
+            });
+          }
+          return widths;
+        })()
+      `);
+      await goalPopup.getByRole('button', { name: 'Managerと会話', exact: true }).click();
+      await expect.poll(() => widths.jsonValue()).toHaveLength(2);
+      const [from, to] = await widths.jsonValue();
+      expect(to).toBeGreaterThan(from!);
+      await page.emulateMedia({ reducedMotion: 'reduce' });
 
       const managerHeading = `Manager | ${manager.name}`;
       const conversation = page.getByRole('region', { name: managerHeading, exact: true });
@@ -5541,6 +5955,7 @@ steps:
       const besideDrawer = (await conversation.boundingBox())!;
       expect.soft(besideDrawer.x + besideDrawer.width).toBeLessThanOrEqual(drawerBox.x);
       await secondCard.click();
+      await page.getByRole('dialog', { name: 'ゴールの詳細', exact: true }).getByRole('button', { name: 'Managerと会話', exact: true }).click();
       expect(await secondCard.getAttribute('aria-pressed')).toBe('true');
       expect(await firstCard.getAttribute('aria-pressed')).toBe('false');
       await goals.click();
@@ -5567,6 +5982,7 @@ steps:
       await close.click();
       await secondCard.and(page.locator(':focus')).waitFor();
       await secondCard.click();
+      await page.getByRole('dialog', { name: 'ゴールの詳細', exact: true }).getByRole('button', { name: 'Managerと会話', exact: true }).click();
       await heading.and(page.locator(':focus')).waitFor();
 
       await page.setViewportSize({ width: 375, height: 760 });
@@ -5582,6 +5998,11 @@ steps:
       await close.click();
       await conversation.waitFor({ state: 'hidden' });
       await secondCard.and(page.locator(':focus')).waitFor();
+      await secondCard.click();
+      await goalPopup.getByRole('button', { name: 'Directorと会話', exact: true }).click();
+      await page.getByRole('region', { name: 'Director', exact: true }).getByRole('heading', { name: 'Director', exact: true })
+        .and(page.locator(':focus')).waitFor();
+      await page.locator('#goal-details summary').getByText(second.title!, { exact: true }).waitFor();
     } finally {
       await closeBrowserFixture(openedPage, server);
       rmSync(directory, { recursive: true, force: true });
@@ -5657,7 +6078,7 @@ steps:
       const goalList = page.getByRole('region', { name: 'Goals', exact: true });
       const mergeRow = goalList.getByRole('button', { name: 'Prepared goal · api-repo · マージ待ち · 要対応', exact: true });
       await mergeRow.getByText('マージ待ち', { exact: true }).waitFor();
-      const ongoingRow = goalList.getByRole('button', { name: 'Alpha ongoing goal · alpha-repo · 要対応', exact: true });
+      const ongoingRow = goalList.getByRole('button', { name: 'Alpha ongoing goal · alpha-repo · 要対応 · 停止中', exact: true });
       await ongoingRow.waitFor();
       expect(await ongoingRow.getByText('マージ待ち', { exact: true }).count()).toBe(0);
       await goalsTab.click();
@@ -5712,6 +6133,7 @@ steps:
       expect(await goalCard.getAttribute('aria-pressed')).toBe('false');
 
       await goalCard.click();
+      await page.getByRole('dialog', { name: 'ゴールの詳細', exact: true }).getByRole('button', { name: 'Managerと会話', exact: true }).click();
       expect(await inbox.isVisible()).toBe(false);
       await page.getByRole('log', { name: '会話ログ' }).getByText('Previous conversation', { exact: true }).waitFor();
       const composer = page.getByRole('textbox', { name: 'メッセージ' });
@@ -5728,7 +6150,7 @@ steps:
       await page.clock.runFor(4_000);
       await selectedInquiry.waitFor({ state: 'detached' });
       await page.keyboard.press('Escape');
-      await page.getByRole('button', { name: /^Inbox/u }).and(page.locator(':focus')).waitFor();
+      await page.getByRole('navigation', { name: '画面の切り替え' }).getByRole('button', { name: /^Inbox/u }).and(page.locator(':focus')).waitFor();
       expect(await composer.inputValue()).toBe('Keep the selected goal draft');
       expect(await conversationAnswer.count()).toBe(0);
       current = { ...current, lane: 'merge', attentionReasons: ['answer', 'paused'] };
@@ -5738,13 +6160,9 @@ steps:
       expect(await composer.inputValue()).toBe('Keep the selected goal draft');
       await first.click();
 
-      const goalsDrawer = page.getByRole('complementary', { name: 'Goals', exact: true });
-      const detail = goalsDrawer.getByRole('heading', { name: 'Proposal 1', exact: true });
-      await detail.and(page.locator(':focus')).waitFor();
-      const newlyMergeableRow = goalList.getByRole('button', { name: 'Alpha ongoing goal · alpha-repo · マージ待ち · 要対応', exact: true });
-      expect(await newlyMergeableRow.getByText('マージ待ち', { exact: true }).isVisible()).toBe(true);
-      expect(await page.getByRole('region', { name: 'Goals', exact: true }).getByRole('button', { name: /Proposal 1/u })
-        .getAttribute('aria-expanded')).toBe('true');
+      const goalsDrawer = page.getByRole('dialog', { name: '登録案の詳細', exact: true });
+      await goalsDrawer.getByRole('heading', { name: 'Proposal 1', exact: true }).waitFor();
+      expect(await goalsDrawer.getByRole('button', { name: '詳細を閉じる', exact: true }).and(page.locator(':focus')).isVisible()).toBe(true);
       expect(await page.getByText('Proposal details 1', { exact: true }).isVisible()).toBe(true);
       expect(await page.getByRole('button', { name: '承認', exact: true }).isEnabled()).toBe(true);
       await page.getByRole('button', { name: '見送る', exact: true }).click();
@@ -5771,13 +6189,19 @@ steps:
       const retainedProposal = board.getByRole('button', { name: /Proposal 2/u });
       await retainedProposal.scrollIntoViewIfNeeded();
       await retainedProposal.focus();
+      const initialCard = (await retainedProposal.boundingBox())!;
+      const viewportHeight = await page.evaluate<number>('window.innerHeight');
+      await page.evaluate(`window.scrollBy(0, ${initialCard.y + initialCard.height / 2 - viewportHeight})`);
+      const clippedCard = (await retainedProposal.boundingBox())!;
+      expect(clippedCard.y).toBeLessThan(viewportHeight);
+      expect(clippedCard.y + clippedCard.height).toBeGreaterThan(viewportHeight);
       const boardScroll = await page.evaluate<number>('window.scrollY');
       expect(boardScroll).toBeGreaterThan(0);
-      await retainedProposal.press('Enter');
-      await goalsDrawer.getByRole('heading', { name: 'Proposal 2', exact: true }).and(page.locator(':focus')).waitFor();
+      await page.keyboard.press('Enter');
+      await goalsDrawer.getByRole('heading', { name: 'Proposal 2', exact: true }).waitFor();
       await page.keyboard.press('Escape');
       const focusedCard = retainedProposal.and(page.locator(':focus'));
-      const focusedProposal = goalsDrawer.getByRole('heading', { name: 'Proposal 2', exact: true }).and(page.locator(':focus'));
+      const focusedProposal = goalsDrawer.getByRole('button', { name: '詳細を閉じる', exact: true }).and(page.locator(':focus'));
       await focusedCard.waitFor();
       expect(await page.evaluate('window.scrollY')).toBe(boardScroll);
 
@@ -5906,15 +6330,14 @@ steps:
       const navigationBox = (await leftNav.boundingBox())!;
       expect(navigationBox.x + navigationBox.width).toBeLessThanOrEqual((await surface.boundingBox())!.x);
       await listButton.click();
-      const dialog = page.getByRole('complementary', { name: 'Goals', exact: true });
-      const surfaceBox = (await surface.boundingBox())!;
-      expect((await dialog.boundingBox())!.x).toBeGreaterThanOrEqual(surfaceBox.x + surfaceBox.width);
+      const dialog = page.getByRole('dialog', { name: 'ゴールの詳細', exact: true });
       await dialog.getByRole('button', { name: '一時停止', exact: true }).click();
       await dialog.getByText('処理結果を確認しています。').waitFor();
       await page.keyboard.press('Escape');
-      await page.getByRole('button', { name: 'Goals', exact: true }).and(page.locator(':focus')).waitFor();
+      await listButton.and(page.locator(':focus')).waitFor();
       await page.getByRole('button', { name: 'Board', exact: true }).click();
       await page.locator('#board').getByRole('button', { name: /Goal selected on the Board/u }).click();
+      await page.getByRole('dialog', { name: 'ゴールの詳細', exact: true }).getByRole('button', { name: 'Managerと会話', exact: true }).click();
       const details = page.locator('#goal-details');
       const log = page.getByRole('log', { name: '会話ログ' });
       await log.getByText('Manager retained reply').waitFor();
@@ -6356,7 +6779,7 @@ steps:
       await page.getByText(/順番待ち 1件/u).waitFor();
       expect(await page.getByText('受付済み', { exact: true }).count()).toBe(0);
 
-      await page.getByRole('button', { name: /^Inbox/u }).click();
+      await page.getByRole('navigation', { name: '画面の切り替え' }).getByRole('button', { name: /^Inbox/u }).click();
       await page.keyboard.press('Escape');
       await page.getByRole('region', { name: 'Inbox', exact: true }).waitFor({ state: 'hidden' });
       await page.locator('.inbox-button:focus').waitFor();
@@ -6484,7 +6907,7 @@ steps:
 
       await page.goto(origin);
       const banner = page.locator('.prepared-notice-banner');
-      const inboxButton = page.getByRole('button', { name: /^Inbox/u });
+      const inboxButton = page.getByRole('navigation', { name: '画面の切り替え' }).getByRole('button', { name: /^Inbox/u });
       const badge = inboxButton.getByText('新着通知', { exact: true });
       const focusedInboxButton = inboxButton.and(page.locator(':focus'));
       const inbox = page.getByRole('region', { name: 'Inbox', exact: true });

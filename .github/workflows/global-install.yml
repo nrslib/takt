@@ -26,7 +26,6 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-15]
-        npm: ['10.9.4', '11.16.0', '12.2.0']
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
@@ -66,17 +65,15 @@ jobs:
       - name: Check the requested published package
         env:
           TAKT_VERSION: ${{ inputs.version || 'latest' }}
-          QUINT_HOME: ${{ runner.temp }}/takt-quint
         run: |
           tarball=$(npm pack "takt@${TAKT_VERSION}" --pack-destination "$RUNNER_TEMP" --silent)
-          node scripts/global-install-check.mjs --tarball "$RUNNER_TEMP/$tarball" \
-            --npm-versions '${{ matrix.npm }}' --log-dir "$RUNNER_TEMP/takt-global-logs"
+          npm run test:global-install -- --tarball "$RUNNER_TEMP/$tarball" --log-dir "$RUNNER_TEMP/takt-global-logs"
 
       - name: Upload npm logs on failure
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: global-install-logs-${{ matrix.os }}-${{ matrix.npm }}
+          name: global-install-logs-${{ matrix.os }}
           path: |
             ${{ runner.temp }}/takt-global-npm-cache/_logs
             ${{ runner.temp }}/takt-global-logs
