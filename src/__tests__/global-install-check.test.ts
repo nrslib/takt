@@ -157,6 +157,18 @@ describe('global installation gate', () => {
     }
   });
 
+  it('should retain npm debug logs across the combined version and route checks', async () => {
+    vi.stubEnv('npm_config_logs_max', '10');
+
+    await runGate();
+
+    const npmCalls = execute.mock.calls.filter(([command]) => command === 'npm' || command === 'npx');
+    expect(npmCalls.length).toBeGreaterThan(10);
+    for (const [, , options] of npmCalls) {
+      expect((options as { env?: NodeJS.ProcessEnv }).env?.npm_config_logs_max).toBe('64');
+    }
+  });
+
   it('should inspect every installed dependency with the installing npm and prefix', async () => {
     await runGate();
 
@@ -243,6 +255,26 @@ describe('global installation gate', () => {
     expect(installations.map((entry) => entry.npm)).toEqual(['npm@10.9.4', 'npm@11.16.0']);
     expect(diagnostics).toContain('npm-10.9.4-overwrite-initial (takt@0.71.0)');
     expect(diagnostics).toContain(detail);
+  });
+
+  it('should continue with the next npm version when a starting installation tree cannot be read', async () => {
+    process.argv.push('--npm-versions', '10.9.4,11.16.0', '--route', 'overwrite');
+    const readDirectory = listDirectory.getMockImplementation()!;
+    listDirectory.mockImplementation((path: string, options?: { withFileTypes?: boolean }) => {
+      if (path.includes('/npm-10.9.4-overwrite/') && path.endsWith('/node_modules')) {
+        throw new Error('ENOENT: installed node_modules');
+      }
+      return readDirectory(path, options);
+    });
+
+    expect(await runGate()).toBe(1);
+    expect(installations.map(({ npm, target }) => [npm, target])).toEqual([
+      ['npm@10.9.4', 'takt@0.71.0'],
+      ['npm@11.16.0', 'takt@0.71.0'],
+      ['npm@11.16.0', expect.stringMatching(/\.tgz$/)],
+    ]);
+    expect(diagnostics).toContain('npm-10.9.4-overwrite-initial (takt@0.71.0): ENOENT: installed node_modules');
+    expect(callsWith('ls')).toHaveLength(1);
   });
 
   it('should report the requested history version and overwrite stage when its manifest mismatches', async () => {
