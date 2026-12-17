@@ -596,7 +596,7 @@ manager:
   goal_pr_push_auth: repository
 ```
 
-`repository` 仅用于提交 Goal 完成申请时将 Goal 分支推送到 `origin`。创建、查询和更新 PR 仍通过 `gh` 使用分配给 Manager 的账号。
+`repository` 适用于提交 Goal 完成申请时的分支推送，以及通过 `takt_merge_goal_pr` 收尾同一 PR 时的推送，包括 Caccia 推送的审查修复。重试收尾任务时会读取当前项目设置，并核对已保存的 PR 推送目标和分支。创建、查询、更新和合并 PR 仍通过 `gh` 使用分配给 Manager 的账号。
 
 已分配 Manager 账号时，`origin` 的有效推送地址必须是与获取地址指向同一仓库的单个 GitHub.com SSH URL。TAKT 使用类 Unix 系统上的 OpenSSH 连接 `github.com:22` 或 `ssh.github.com:443`，确认 GitHub 登录名与 Manager 账号一致后通过同一连接推送。可以在 `~/.ssh/config` 中配置 SSH 主机别名，并通过 `IdentityFile` 或 `ssh-agent` 选择密钥。在此模式下，自定义 Git SSH 命令、远程助手和 HTTPS 推送地址无法用于已分配 Manager 账号的情况。如果无法验证 SSH 连接或登录名，TAKT 会停止推送。
 
