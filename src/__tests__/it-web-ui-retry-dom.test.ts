@@ -1125,6 +1125,15 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await editYaml.click();
       expect(await yaml.inputValue()).toBe('name: alpha\n');
       await yaml.fill('name: alpha\n# unsaved alpha\n');
+      const inboxTab = page.getByRole('button', { name: 'Inbox を開く', exact: true });
+      await inboxTab.click();
+      const inbox = page.getByRole('complementary', { name: 'Inbox', exact: true });
+      await inbox.waitFor();
+      expect(await page.getByRole('button', { name: 'Goals', exact: true }).count()).toBe(0);
+      await inbox.getByRole('button', { name: '詳細を閉じる', exact: true }).click();
+      await inboxTab.and(page.locator(':focus')).waitFor();
+      await inbox.waitFor({ state: 'hidden' });
+      expect(await yaml.inputValue()).toBe('name: alpha\n# unsaved alpha\n');
       await workflowPicker(page).press('Enter');
       await picker.and(page.locator(':focus')).waitFor();
       await beta.click();
@@ -1875,6 +1884,11 @@ steps:
       const expandedFlow = (await flow.boundingBox())!;
       expect(expandedFlow.width).toBeGreaterThan(initialFlow.width);
       expect(expandedFlow.height).toBeGreaterThan(initialFlow.height);
+      const inboxTab = page.getByRole('button', { name: 'Inbox を開く', exact: true });
+      await inboxTab.click();
+      await page.getByRole('complementary', { name: 'Inbox', exact: true }).waitFor();
+      await page.keyboard.press('Escape');
+      await inboxTab.and(page.locator(':focus')).waitFor();
       await selectedReturn.waitFor();
       await page.getByRole('button', { name: '元の表示', exact: true }).click();
       await selectedReturn.waitFor();
@@ -2424,6 +2438,21 @@ steps:
       const runtime = page.getByRole('button', { name: 'runtime.yaml', exact: true });
       const confirmation = page.getByRole('dialog', { name: '未保存の変更があります', exact: true });
       await concurrency.fill('4');
+      const desktop = page.viewportSize()!;
+      const inboxTab = page.getByRole('button', { name: 'Inbox を開く', exact: true });
+      const inbox = page.getByRole('complementary', { name: 'Inbox', exact: true });
+      for (const width of [desktop.width, 390]) {
+        await page.setViewportSize({ width, height: desktop.height });
+        await inboxTab.click();
+        await inbox.getByRole('heading', { name: 'Inbox', exact: true }).and(page.locator(':focus')).waitFor();
+        expect(await page.getByRole('button', { name: 'Goals', exact: true }).count()).toBe(0);
+        await page.keyboard.press('Escape');
+        await inboxTab.and(page.locator(':focus')).waitFor();
+        await inbox.waitFor({ state: 'hidden' });
+        expect(await concurrency.inputValue()).toBe('4');
+        expect(await config.getAttribute('aria-pressed')).toBe('true');
+      }
+      await page.setViewportSize(desktop);
       await runtime.click();
       await confirmation.waitFor();
       expect(await config.getAttribute('aria-pressed')).toBe('true');
@@ -2954,7 +2983,7 @@ steps:
         await managerProposals.getByText(managerProposal.objective, { exact: true }).waitFor();
         const composer = page.getByRole('textbox', { name: 'メッセージ' });
         await composer.fill(draft);
-        await page.getByRole('navigation', { name: '画面の切り替え' }).getByRole('button', { name: /^Inbox/u }).click();
+        await page.getByRole('button', { name: /^Inbox を/u }).click();
         const inbox = page.getByRole('region', { name: 'Inbox', exact: true });
         const inboxError = inbox.getByRole('status').filter({ hasText: inventoryError });
         await inbox.getByText(previousQuestion.body).waitFor();
@@ -3612,24 +3641,25 @@ steps:
     }
   });
 
-  browserRegressionTest.each(['page', 'drawer'])('returns to the conflicting proposal draft from Inbox %s', async (placement) => {
+  browserRegressionTest.each([390, 1280])('returns to the conflicting proposal draft after inspecting Inbox at %ipx', async (width) => {
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-proposal-draft-conflict-'));
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
     let openedPage: Page | undefined;
     try {
       server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
       const origin = await listenWebUiServer(server, 0);
-      const page = await openBrowserPage({ viewport: { width: placement === 'page' ? 390 : 1280, height: 760 } });
+      const page = await openBrowserPage({ viewport: { width, height: 760 } });
       openedPage = page;
       page.setDefaultTimeout(10_000);
       const proposal: Proposal = { proposalId: randomUUID(), revision: 1, repository: 'docs', title: 'Delivery proposal',
         objective: 'Review the current agreement', acceptanceCriteria: [], constraints: [], outOfScope: [] };
+      const inquiry: Inquiry = { id: 'a'.repeat(64), kind: 'question', body: 'Do we have approval?' };
       let revision = 1;
       const posts: unknown[] = [];
       await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
         const state: DashboardState = {
           webOperationIds: true,
-          inventory: { managers: [], goals: [], inquiries: [], running: false, incomplete: false },
+          inventory: { managers: [], goals: [], inquiries: [inquiry], running: false, incomplete: false },
           conversation: { messages: [], next: null, running: false, incomplete: false, proposalDiscussion: true,
             proposals: [{ ...proposal, revision }] },
         };
@@ -3668,14 +3698,13 @@ steps:
       revision = 2;
       await page.locator('html').dispatchEvent('visibilitychange', { bubbles: true });
       await page.getByRole('button', { name: '最新の版を添付', exact: true }).waitFor();
-      if (placement === 'page') {
-        await page.getByRole('navigation', { name: '画面の切り替え', exact: true }).getByRole('button', { name: 'Inbox', exact: true }).click();
-      } else {
-        await page.getByRole('button', { name: 'Inbox を開く', exact: true }).click();
-      }
+      await page.getByRole('button', { name: 'Inbox を開く', exact: true }).click();
       const inbox = page.getByRole('region', { name: 'Inbox', exact: true });
-      await inbox.waitFor();
-      if (placement === 'page') {
+      await inbox.getByTitle(inquiry.body, { exact: true }).click();
+      const question = page.getByRole('dialog', { name: '質問', exact: true });
+      await question.getByText(inquiry.body, { exact: true }).waitFor();
+      await page.keyboard.press('Escape');
+      if (width === 390) {
         await goalsButton.click();
         await proposalRow.click();
       } else {
@@ -3787,10 +3816,10 @@ steps:
       const goals = page.getByRole('button', { name: 'Goals', exact: true });
       const inboxButton = page.getByRole('button', { name: 'Inbox を開く', exact: true });
       const closeInbox = page.getByRole('button', { name: 'Inbox を閉じる', exact: true });
-      const centralInboxButton = page.getByRole('navigation', { name: '画面の切り替え' }).getByRole('button', { name: /^Inbox/u });
       const inbox = page.getByRole('region', { name: 'Inbox', exact: true });
       const composer = page.getByRole('textbox', { name: 'メッセージ', exact: true });
-      const answer = inbox.getByRole('textbox', { name: '回答', exact: true });
+      const questionDialog = page.getByRole('dialog', { name: '質問', exact: true });
+      const answer = questionDialog.getByRole('textbox', { name: '回答', exact: true });
 
       await inboxButton.getByText('2', { exact: true }).waitFor();
       expect(await inboxButton.getByText('新着通知', { exact: true }).count()).toBe(1);
@@ -3803,37 +3832,43 @@ steps:
       expect(await closeInbox.getAttribute('aria-expanded')).toBe('true');
       expect(await closeInbox.getByText('新着通知', { exact: true }).count()).toBe(0);
       await composer.fill('Director draft while Inbox is open');
-      await inbox.getByText(question.body, { exact: true }).click();
+      const questionCard = inbox.getByTitle(question.body, { exact: true });
+      expect(await page.getByRole('navigation', { name: '画面の切り替え' }).getByRole('button', { name: /^Inbox/u }).count()).toBe(0);
+      expect(await inbox.getByRole('textbox').count()).toBe(0);
+      await questionCard.click();
       await answer.fill('Friday');
+      await clickDialogBackdrop(page, questionDialog);
+      await questionCard.and(page.locator(':focus')).waitFor();
       await goals.tap();
       await inbox.waitFor({ state: 'hidden' });
       await inboxButton.tap();
+      await questionCard.tap();
       expect(await answer.inputValue()).toBe('Friday');
+      await page.keyboard.press('Escape');
+      await questionCard.and(page.locator(':focus')).waitFor();
       await closeInbox.tap();
       await inbox.waitFor({ state: 'hidden' });
       await inboxButton.and(page.locator(':focus')).waitFor();
-      await inboxButton.tap();
-
-      await centralInboxButton.click();
-      await inbox.waitFor();
-      expect(await composer.isVisible()).toBe(false);
-      expect(await answer.inputValue()).toBe('Friday');
-      await page.keyboard.press('Escape');
-      await inbox.waitFor({ state: 'hidden' });
       expect(await composer.inputValue()).toBe('Director draft while Inbox is open');
       await page.setViewportSize({ width: 390, height: 700 });
       await inboxButton.tap();
+      await questionCard.tap();
       expect(await answer.inputValue()).toBe('Friday');
       const submit = answer.locator('xpath=ancestor::form').getByRole('button', { name: '回答を送信', exact: true });
       await submit.tap();
-      await inbox.getByText('処理結果を確認しています。', { exact: true }).waitFor();
+      await questionDialog.getByText('処理結果を確認しています。', { exact: true }).waitFor();
       await page.clock.runFor(4_000);
-      await inbox.getByText(/回答が保存されました。/u).waitFor();
+      await questionDialog.getByText(/回答が保存されました。/u).waitFor();
+      await page.keyboard.press('Escape');
+      await closeInbox.and(page.locator(':focus')).waitFor();
       expect(commands).toEqual([{ kind: 'inquiry', inquiry: question.id, text: 'Friday' }]);
-      await inbox.getByText(operation.body, { exact: true }).click();
-      const operationReport = inbox.getByRole('combobox', { name: '結果', exact: true });
+      const operationCard = inbox.getByTitle(operation.body, { exact: true });
+      await operationCard.click();
+      const operationReport = page.getByRole('dialog', { name: '操作依頼', exact: true }).getByRole('combobox', { name: '結果', exact: true });
       await operationReport.selectOption('completed');
       await operationReport.press('Escape');
+      await operationCard.and(page.locator(':focus')).waitFor();
+      await closeInbox.tap();
       await inboxButton.and(page.locator(':focus')).waitFor();
       expect(await composer.inputValue()).toBe('Director draft while Inbox is open');
     } finally {
@@ -3842,7 +3877,7 @@ steps:
     }
   });
 
-  browserRegressionTest('keeps the selected Director context and draft across central Inbox navigation', async () => {
+  browserRegressionTest('keeps the selected Director context and draft while the right Inbox is open', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-dashboard-navigation-'));
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
     let openedPage: Page | undefined;
@@ -4041,8 +4076,9 @@ steps:
       expect(await goalButton.getAttribute('aria-haspopup')).toBe('dialog');
       const finishedButton = sidebar.getByRole('button', { name: /Finished goal/u });
       await goalButton.waitFor();
-      expect(await finishedButton.isVisible()).toBe(false);
-      await sidebar.getByText('完了 (1)', { exact: true }).click();
+      await sidebar.getByRole('heading', { name: '進行中', exact: true }).waitFor();
+      await sidebar.getByRole('heading', { name: '登録案', exact: true }).waitFor();
+      await sidebar.getByRole('heading', { name: '完了 (1)', exact: true }).waitFor();
       expect(await finishedButton.isVisible()).toBe(true);
       await finishedButton.getByText(finished.repository, { exact: true }).waitFor();
       await goalButton.click();
@@ -4059,14 +4095,14 @@ steps:
       await goalDetail.getByRole('button', { name: 'Directorと相談', exact: true }).click();
       await attachment.waitFor();
       await composer.fill('Keep the goal draft');
-      const inboxButton = nav.getByRole('button', { name: /^Inbox/u });
+      const inboxButton = page.getByRole('button', { name: /^Inbox を/u });
       await inboxButton.click();
       const inbox = page.getByRole('region', { name: 'Inbox', exact: true });
       await inbox.waitFor();
-      expect(await sidebar.isVisible()).toBe(true);
-      expect(await composer.count()).toBe(0);
-      expect(await inbox.getByRole('button', { name: '前の画面に戻る' }).count()).toBe(0);
-      await nav.getByRole('button', { name: 'Chat', exact: true }).click();
+      expect(await composer.isVisible()).toBe(true);
+      expect(await nav.getByRole('button', { name: 'Chat', exact: true }).getAttribute('aria-current')).toBe('page');
+      await page.getByRole('button', { name: 'Inbox を閉じる', exact: true }).click();
+      await goalsToggle.click();
       expect(await composer.inputValue()).toBe('Keep the goal draft');
       expect(await goalButton.getAttribute('aria-haspopup')).toBe('dialog');
       expect(await page.getByText('Earlier Director reply', { exact: true }).isVisible()).toBe(true);
@@ -4299,10 +4335,10 @@ steps:
       await page.goto(origin);
       const readClipboard = () => page.evaluate<string>('navigator.clipboard.readText()');
       await page.evaluate('navigator.clipboard.writeText("unchanged")');
-      await page.getByRole('navigation', { name: '画面の切り替え' }).getByRole('button', { name: /^Inbox/u }).click();
+      await page.getByRole('button', { name: /^Inbox を/u }).click();
       const inbox = page.getByRole('region', { name: 'Inbox', exact: true });
-      await inbox.getByText(operationTitle, { exact: true }).click();
-      const operationCard = inbox.locator('details.inquiry').filter({ has: page.getByText(operationTitle, { exact: true }) });
+      await inbox.getByTitle(operationTitle, { exact: true }).click();
+      const operationCard = page.getByRole('dialog', { name: '操作依頼', exact: true });
       const firstCopy = operationCard.getByRole('button', { name: 'コードをコピー（ブロック1）', exact: true });
       const secondCopy = operationCard.getByRole('button', { name: 'コードをコピー（ブロック2）', exact: true });
       const secondStatus = secondCopy.locator('..').getByRole('status');
@@ -4337,11 +4373,12 @@ steps:
       await objective.getByText('対象ゴール', { exact: true }).click();
       await objective.getByText('git log -1', { exact: true }).waitFor();
       expect(await objective.getByRole('button').count()).toBe(0);
-      await inbox.getByText(questionTitle, { exact: true }).click();
-      const questionCard = inbox.locator('details.inquiry').filter({ has: page.getByText(questionTitle, { exact: true }) });
+      expect(await operationCard.getByRole('button', { name: /コピー/u }).count()).toBe(2);
+      await page.keyboard.press('Escape');
+      await inbox.getByTitle(questionTitle, { exact: true }).click();
+      const questionCard = page.getByRole('dialog', { name: '質問', exact: true });
       await questionCard.getByText('git branch --show-current', { exact: true }).waitFor();
       expect(await questionCard.getByRole('button', { name: /コピー/u }).count()).toBe(0);
-      expect(await operationCard.getByRole('button', { name: /コピー/u }).count()).toBe(2);
       expect(commands).toEqual([]);
     } finally {
       await closeBrowserFixture(openedPage, server);
@@ -4401,14 +4438,18 @@ steps:
         return route.fulfill({ json: { status: 'unconfirmed' } });
       });
       await page.goto(origin);
-      const inboxButton = page.getByRole('navigation', { name: '画面の切り替え' }).getByRole('button', { name: /^Inbox/u });
+      const inboxButton = page.getByRole('button', { name: /^Inbox を/u });
       const inbox = page.getByRole('region', { name: 'Inbox', exact: true });
       await inboxButton.click();
-      const unassigned = inbox.locator(`[data-inquiry="${standalone.id}"]`);
-      await unassigned.getByText(standalone.body, { exact: true }).click();
+      await inbox.getByTitle(standalone.body, { exact: true }).click();
+      const unassigned = page.getByRole('dialog', { name: '質問', exact: true });
+      await unassigned.getByText(standalone.body, { exact: true }).waitFor();
       expect(await unassigned.getByRole('button', { name: '担当Managerに相談' }).count()).toBe(0);
-      const assigned = inbox.locator(`[data-inquiry="${question.id}"]`);
-      await assigned.getByText(question.body, { exact: true }).click();
+      await page.keyboard.press('Escape');
+      const assignedCard = inbox.getByTitle(question.body, { exact: true });
+      await assignedCard.click();
+      const assigned = page.getByRole('dialog', { name: '質問', exact: true });
+      await assigned.getByText(question.body, { exact: true }).waitFor();
       await assigned.getByRole('textbox', { name: '回答', exact: true }).fill('Hold this formal answer');
       await assigned.getByRole('button', { name: '担当Managerに相談', exact: true }).click();
       await page.getByRole('heading', { name: 'Manager | Assigned', exact: true }).waitFor();
@@ -4425,9 +4466,11 @@ steps:
 
       expect(sent[1]).not.toHaveProperty('goal');
       await inboxButton.click();
+      await assignedCard.click();
       expect(await assigned.getByRole('textbox', { name: '回答', exact: true }).inputValue()).toBe('Hold this formal answer');
-      await inbox.getByText(notice.heading, { exact: true }).click();
-      await inbox.getByRole('button', { name: 'Directorに相談', exact: true }).click();
+      await page.keyboard.press('Escape');
+      await inbox.getByTitle(notice.heading, { exact: true }).click();
+      await page.getByRole('dialog', { name: notice.heading, exact: true }).getByRole('button', { name: 'Directorに相談', exact: true }).click();
       const attachment = page.locator('#composer').getByRole('button', { name: `仕上げ通知 ${notice.heading}`, exact: true });
       await attachment.waitFor();
       const detail = page.getByRole('complementary', { name: '仕上げ通知', exact: true });
@@ -4910,15 +4953,15 @@ steps:
       await showGherkin.and(page.locator(':focus')).waitFor();
 
       if (surface === 'Board') {
-        const navigation = page.getByRole('navigation', { name: '画面の切り替え', exact: true });
-        await navigation.getByRole('button', { name: 'Inbox', exact: true }).click();
+        await page.getByRole('button', { name: 'Inbox を開く', exact: true }).click();
         await page.getByRole('region', { name: 'Inbox', exact: true }).waitFor();
         await page.clock.runFor(15_001);
-        expect(reads).toEqual([1, 2, 3, 4]);
+        await vi.waitFor(() => expect(reads).toEqual([...initialReads, 2, 3, 4, 4]));
+        await showGherkin.waitFor();
 
         await page.keyboard.press('Escape');
         await showGherkin.waitFor();
-        expect(reads).toEqual([1, 2, 3, 4, 4]);
+        expect(reads).toEqual([...initialReads, 2, 3, 4, 4]);
       }
     } finally {
       superseded.release();
@@ -5258,10 +5301,10 @@ steps:
       const chat = nav.getByRole('button', { name: 'Chat', exact: true });
       expect(await chat.getAttribute('aria-current')).toBe('page');
       const goalsList = page.getByRole('button', { name: 'Goals', exact: true });
-      const inboxNavigation = nav.getByRole('button', { name: /^Inbox/u });
-      await nav.getByRole('button', { name: /^Inbox 1/u }).waitFor();
+      const inboxNavigation = page.getByRole('button', { name: /^Inbox を/u });
+      await inboxNavigation.getByText('1', { exact: true }).waitFor();
       await inboxNavigation.getByText('新着通知', { exact: true }).waitFor();
-      for (const label of ['Chat', 'Board', 'Agents', /^Inbox/u]) {
+      for (const label of ['Chat', 'Board', 'Agents']) {
         expect(await nav.getByRole('button', { name: label, exact: true }).locator('svg[aria-hidden="true"]').count()).toBe(1);
       }
       for (const width of [320, 328, 360, 375, 381, 390, 421]) {
@@ -5272,7 +5315,7 @@ steps:
         expect(goalsBox.x + goalsBox.width).toBeLessThanOrEqual(width);
         expect(inboxBox.x + inboxBox.width).toBeLessThanOrEqual(width);
         expect(goalsBox.height).toBeGreaterThan(goalsBox.width);
-        expect(goalsBox.y).toBeGreaterThanOrEqual(inboxBox.y + inboxBox.height);
+        expect(inboxBox.y).toBeGreaterThanOrEqual(goalsBox.y + goalsBox.height);
         expect(Math.min(goalsBox.width, goalsBox.height, inboxBox.width, inboxBox.height)).toBeGreaterThanOrEqual(44);
       }
       await page.setViewportSize({ width: 320, height: 760 });
@@ -5397,15 +5440,17 @@ steps:
       expect(await composer.inputValue()).toBe('A new unsent draft');
       expect(acceptedMessages).toBe(1);
 
-      await page.getByRole('navigation', { name: '画面の切り替え' }).getByRole('button', { name: /^Inbox/u }).click();
+      await page.getByRole('button', { name: /^Inbox を/u }).click();
       const inbox = page.getByRole('region', { name: 'Inbox', exact: true });
-      const inquiryTitle = inbox.locator('summary').filter({ hasText: inquiry.body });
-      await inquiryTitle.click();
-      await inbox.getByRole('textbox').fill('Keep this answer');
-      await inbox.getByRole('button', { name: '回答を送信' }).click();
-      await inbox.getByText('送信の受付を確認できませんでした。', { exact: true }).waitFor();
+      const inquiryCard = inbox.getByTitle(inquiry.body, { exact: true });
+      const inquiryDetail = page.getByRole('dialog', { name: '質問', exact: true });
+      await inquiryCard.click();
+      await inquiryDetail.getByRole('textbox').fill('Keep this answer');
+      await inquiryDetail.getByRole('button', { name: '回答を送信' }).click();
+      await inquiryDetail.getByText('送信の受付を確認できませんでした。', { exact: true }).waitFor();
+      await page.keyboard.press('Escape');
       await page.clock.runFor(4000);
-      await inquiryTitle.waitFor({ state: 'hidden' });
+      await inquiryCard.waitFor({ state: 'hidden' });
       await inbox.getByRole('button', { name: '結果を確認' }).click();
       await inbox.getByText(/回答が保存されました。/u).waitFor();
       stateUnavailable = true;
@@ -5420,7 +5465,6 @@ steps:
       legacy = true;
       await page.keyboard.press('Escape');
       await inbox.waitFor({ state: 'hidden' });
-      await chat.click();
       const send = page.getByRole('button', { name: '送信', exact: true });
       await send.click();
       const release = page.getByRole('button', { name: '確認待ちを解除', exact: true });
@@ -5632,8 +5676,7 @@ steps:
       expect(await unavailable.count()).toBe(0);
       expect(await remove.count()).toBe(0);
       await page.keyboard.press('Escape');
-      const completed = panel.getByText('完了 (2)', { exact: true });
-      await completed.click();
+      await panel.getByRole('heading', { name: '完了 (2)', exact: true }).waitFor();
       const sameTitle = panel.getByRole('button', { name: /^Same finished goal/u });
       const selected = sameTitle.filter({ hasText: finished.goalId });
       const other = sameTitle.filter({ hasText: duplicate.goalId });
@@ -5693,7 +5736,7 @@ steps:
       expect(await selectedCard.count()).toBe(0);
       expect(await board.getByRole('button', { name: /^Same finished goal/u }).count()).toBe(1);
       await page.getByRole('button', { name: 'Goals', exact: true }).click();
-      await panel.getByText('完了 (1)', { exact: true }).click();
+      await panel.getByRole('heading', { name: '完了 (1)', exact: true }).waitFor();
       expect(await selected.count()).toBe(0);
       expect(await sameTitle.count()).toBe(1);
       await sameTitle.click();
@@ -5965,19 +6008,27 @@ steps:
       const inbox = page.getByRole('region', { name: 'Inbox', exact: true });
       await cardAnswer.press('Enter');
       expect(await page.locator('#surface').getAttribute('data-board-chat')).toBeNull();
-      const selectedInquiry = inbox.locator(`[data-inquiry="${question.id}"]`);
-      const selectedSummary = selectedInquiry.locator('summary').first();
-      await selectedSummary.and(page.locator(':focus')).waitFor();
+      const selectedInquiry = page.getByRole('dialog', { name: '質問', exact: true });
+      const closeQuestion = selectedInquiry.getByRole('button', { name: '詳細を閉じる', exact: true });
+      await closeQuestion.and(page.locator(':focus')).waitFor();
       const markdown = selectedInquiry.getByText('Observed output', { exact: true });
       const answer = selectedInquiry.getByRole('textbox', { name: '回答', exact: true });
       await markdown.waitFor();
       expect((await markdown.boundingBox())!.y).toBeLessThan((await answer.boundingBox())!.y);
-      expect(await inbox.getByText('Run the final check', { exact: true }).isVisible()).toBe(true);
+      expect(await page.locator('#inbox').getByTitle(operation.body, { exact: true }).isVisible()).toBe(true);
       expect(await selectedInquiry.getByText('Original objective', { exact: true }).isVisible()).toBe(false);
       await answer.fill('Keep the answer draft');
       await page.keyboard.press('Escape');
       await cardAnswer.and(page.locator(':focus')).waitFor();
       expect(await goalCard.getAttribute('aria-pressed')).toBe('false');
+
+      await page.getByRole('button', { name: 'Inbox を開く', exact: true }).click();
+      await cardAnswer.press('Enter');
+      await closeQuestion.and(page.locator(':focus')).waitFor();
+      await page.keyboard.press('Escape');
+      await cardAnswer.and(page.locator(':focus')).waitFor();
+      expect(await inbox.isVisible()).toBe(true);
+      await page.getByRole('button', { name: 'Inbox を閉じる', exact: true }).click();
 
       await goalCard.click();
       await page.getByRole('dialog', { name: 'ゴールの詳細', exact: true }).getByRole('button', { name: 'Managerと会話', exact: true }).click();
@@ -5987,7 +6038,7 @@ steps:
       await composer.fill('Keep the selected goal draft');
       const conversationAnswer = page.getByRole('button', { name: '回答する', exact: true });
       await conversationAnswer.click();
-      await selectedSummary.and(page.locator(':focus')).waitFor();
+      await closeQuestion.and(page.locator(':focus')).waitFor();
       expect(await answer.inputValue()).toBe('Keep the answer draft');
       await page.keyboard.press('Escape');
       await conversationAnswer.and(page.locator(':focus')).waitFor();
@@ -5995,9 +6046,9 @@ steps:
       await conversationAnswer.click();
       inquiries = [];
       await page.clock.runFor(4_000);
-      await selectedInquiry.waitFor({ state: 'detached' });
+      await selectedInquiry.getByRole('textbox', { name: '回答', exact: true }).waitFor({ state: 'hidden' });
       await page.keyboard.press('Escape');
-      await page.getByRole('navigation', { name: '画面の切り替え' }).getByRole('button', { name: /^Inbox/u }).and(page.locator(':focus')).waitFor();
+      await page.getByRole('button', { name: /^Inbox を/u }).and(page.locator(':focus')).waitFor();
       expect(await composer.inputValue()).toBe('Keep the selected goal draft');
       expect(await conversationAnswer.count()).toBe(0);
       current = { ...current, lane: 'merge', attentionReasons: ['answer', 'paused'] };
@@ -6087,7 +6138,7 @@ steps:
       await page.clock.runFor(4_000);
       const banner = page.getByRole('button', { name: preparedNotices[0]!.heading, exact: true });
       const nav = page.getByRole('navigation', { name: '画面の切り替え' });
-      const inboxTrigger = nav.getByRole('button', { name: /^Inbox/u });
+      const inboxTrigger = page.getByRole('button', { name: /^Inbox を/u });
       await banner.waitFor();
       const bannerBox = (await banner.boundingBox())!;
       const navigationBox = (await nav.boundingBox())!;
@@ -6095,20 +6146,24 @@ steps:
 
       await page.setViewportSize({ width: 390, height: 500 });
       await cardAnswer.click();
-      await selectedSummary.and(page.locator(':focus')).waitFor();
-      const toolbar = page.locator('.toolbar');
-      const before = (await page.locator('.inbox-button').boundingBox())!;
-      const toolbarBefore = (await toolbar.boundingBox())!;
-      expect(before.y).toBeGreaterThanOrEqual(toolbarBefore.y);
+      await closeQuestion.and(page.locator(':focus')).waitFor();
+      const before = (await inboxTrigger.boundingBox())!;
+      expect(before.x + before.width).toBeLessThanOrEqual(390);
       inquiries = [];
       await page.clock.runFor(4_000);
-      await selectedInquiry.waitFor({ state: 'detached' });
+      await selectedInquiry.getByRole('textbox', { name: '回答', exact: true }).waitFor({ state: 'hidden' });
       await page.keyboard.press('Escape');
       await inboxTrigger.and(page.locator(':focus')).waitFor();
       const after = (await inboxTrigger.boundingBox())!;
-      const toolbarAfter = (await toolbar.boundingBox())!;
-      expect(after.y).toBeGreaterThanOrEqual(toolbarAfter.y);
+      expect(after.x + after.width).toBeLessThanOrEqual(390);
       expect(after.y + after.height).toBeLessThanOrEqual(500);
+      const unread = inboxTrigger.getByText('新着通知', { exact: true });
+      await unread.waitFor();
+      await banner.waitFor();
+      await inboxTrigger.click();
+      await inbox.getByTitle(preparedNotices[0]!.heading, { exact: true }).waitFor();
+      expect(await unread.count()).toBe(0);
+      expect(await banner.count()).toBe(0);
     } finally {
       await closeBrowserFixture(openedPage, server);
       rmSync(directory, { recursive: true, force: true });
@@ -6626,10 +6681,10 @@ steps:
       await page.getByText(/順番待ち 1件/u).waitFor();
       expect(await page.getByText('受付済み', { exact: true }).count()).toBe(0);
 
-      await page.getByRole('navigation', { name: '画面の切り替え' }).getByRole('button', { name: /^Inbox/u }).click();
+      await page.getByRole('button', { name: /^Inbox を/u }).click();
       await page.keyboard.press('Escape');
       await page.getByRole('region', { name: 'Inbox', exact: true }).waitFor({ state: 'hidden' });
-      await page.locator('.inbox-button:focus').waitFor();
+      await page.getByRole('button', { name: 'Inbox を開く', exact: true }).and(page.locator(':focus')).waitFor();
       expect(aborts).toHaveLength(1);
       await composer.focus();
       const input = await page.context().newCDPSession(page);
@@ -6754,7 +6809,7 @@ steps:
 
       await page.goto(origin);
       const banner = page.locator('.prepared-notice-banner');
-      const inboxButton = page.getByRole('navigation', { name: '画面の切り替え' }).getByRole('button', { name: /^Inbox/u });
+      const inboxButton = page.getByRole('button', { name: /^Inbox を/u });
       const badge = inboxButton.getByText('新着通知', { exact: true });
       const focusedInboxButton = inboxButton.and(page.locator(':focus'));
       const inbox = page.getByRole('region', { name: 'Inbox', exact: true });
@@ -6777,8 +6832,13 @@ steps:
       await firstNotice.waitFor();
       expect(await badge.count()).toBe(0);
       await firstNotice.click();
-      expect(await notices.getByText('確認済みの変更', { exact: true }).isVisible()).toBe(true);
-      expect(await notices.getByRole('link', { name: 'PR #7' }).getAttribute('href')).toBe(notice.pullRequest?.url);
+      const firstDetail = page.getByRole('dialog', { name: notice.heading, exact: true });
+      await firstDetail.getByText('確認済みの変更', { exact: true }).waitFor();
+      const firstPullRequest = firstDetail.getByRole('link', { name: 'PR #7' });
+      expect(await firstPullRequest.getAttribute('href')).toBe(notice.pullRequest?.url);
+      expect(await firstPullRequest.getAttribute('target')).toBe('_blank');
+      await page.keyboard.press('Escape');
+      await notices.getByTitle(notice.heading, { exact: true }).and(page.locator(':focus')).waitFor();
       expect(await notices.locator('time').getAttribute('datetime')).toBe(notice.recordedAt);
 
       preparedNotices = [incoming, notice];
@@ -6850,27 +6910,32 @@ steps:
       await page.clock.runFor(5_000);
       await clickedBanner.focus();
       inquiries = [task];
-      preparedNotices = [discarded, clicked, queued, held, simultaneous];
+      preparedNotices = [discarded, queued, held, simultaneous, expiring];
       await page.clock.fastForward(5_000);
       await inboxButton.getByText('1', { exact: true }).waitFor();
       await clickedBanner.and(page.locator(':focus')).waitFor();
       await clickedBanner.press('Enter');
-      await inbox.getByText('通知から開いた変更', { exact: true }).waitFor();
-      const selected = notices.locator('summary').filter({ hasText: clicked.heading });
-      expect(await selected.and(page.locator(':focus')).count()).toBe(1);
-      expect(await notices.getByRole('link', { name: 'PR #12' }).getAttribute('href')).toBe(clicked.pullRequest.url);
+      const noticeDetail = page.getByRole('dialog', { name: clicked.heading, exact: true });
+      await noticeDetail.getByText('通知から開いた変更', { exact: true }).waitFor();
+      await noticeDetail.getByRole('button', { name: '詳細を閉じる', exact: true }).and(page.locator(':focus')).waitFor();
+      expect(await noticeDetail.getByRole('link', { name: 'PR #12' }).getAttribute('href')).toBe(clicked.pullRequest.url);
+      await page.keyboard.press('Escape');
+      await focusedInboxButton.waitFor();
       expect(await notices.getByRole('listitem').count()).toBe(5);
       expect(await notices.getByRole('listitem').first().getByText(discarded.heading, { exact: true }).isVisible()).toBe(true);
       const waiting = inbox.getByRole('region', { name: '回答待ち' });
       expect((await waiting.boundingBox())!.y).toBeLessThan((await notices.boundingBox())!.y);
-      await waiting.getByText(task.body, { exact: true }).click();
-      await waiting.getByLabel('結果').selectOption('completed');
-      await waiting.getByRole('button', { name: '回答を送信' }).click();
-      await waiting.getByRole('status').filter({ hasText: '処理結果を確認' }).waitFor();
+      await waiting.getByTitle(task.body, { exact: true }).click();
+      const operation = page.getByRole('dialog', { name: '操作依頼', exact: true });
+      await operation.getByLabel('結果').selectOption('completed');
+      await operation.getByRole('button', { name: '回答を送信' }).click();
+      await operation.getByRole('status').filter({ hasText: '処理結果を確認' }).waitFor();
       await page.clock.runFor(4_001);
-      await inbox.getByText(/回答が保存されました。/u).waitFor();
-      expect(commands).toEqual([{ kind: 'inquiry', inquiry: task.id, report: 'completed' }]);
+      await operation.getByText(/回答が保存されました。/u).waitFor();
       await page.keyboard.press('Escape');
+      await focusedInboxButton.waitFor();
+      expect(commands).toEqual([{ kind: 'inquiry', inquiry: task.id, report: 'completed' }]);
+      await inboxButton.click();
       await inbox.waitFor({ state: 'hidden' });
       await focusedInboxButton.waitFor();
       await page.clock.fastForward(5_000);
