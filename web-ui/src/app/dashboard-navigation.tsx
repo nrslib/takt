@@ -25,7 +25,7 @@ export function DashboardIcon({ name }: { name: keyof typeof navigationIcons }) 
     strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d={navigationIcons[name]} /></svg>;
 }
 
-export type DashboardPage = 'conversation' | 'board' | 'agents' | 'inbox' | 'settings' | 'workflow';
+export type DashboardPage = 'conversation' | 'board' | 'agents' | 'settings' | 'workflow';
 export type GoalContext = { kind: 'goal'; id: string; title: string };
 export type ProposalContext = { kind: 'proposal'; id: string; title: string; revision: number };
 export type ChatContext = GoalContext | ProposalContext | { kind: 'notice'; id: string; title: string; notice: PreparedNotice };
@@ -34,21 +34,17 @@ export function dashboardGoalTitle(goal: Goal): string {
   return markdownPreview(goal.title ?? deriveGoalTitle(goal.objective));
 }
 
-export function DashboardNavigation({ current, managers, chatTarget, unread, inquiryCount, inboxRef, toggleRef, collapsed, onToggle,
-  onChatTarget, onBoard, onAgents, onInbox, onSettings, onWorkflow, resize }: {
+export function DashboardNavigation({ current, managers, chatTarget, toggleRef, collapsed, onToggle,
+  onChatTarget, onBoard, onAgents, onSettings, onWorkflow, resize }: {
   current: DashboardPage;
   managers: Inventory['managers'];
   chatTarget: string | null;
-  unread: boolean;
-  inquiryCount: number;
-  inboxRef: Ref<HTMLButtonElement>;
   toggleRef: Ref<HTMLButtonElement>;
   collapsed: boolean;
   onToggle: () => void;
   onChatTarget: (target: string) => void;
   onBoard: () => void;
   onAgents: () => void;
-  onInbox: () => void;
   onSettings: () => void;
   onWorkflow: () => void;
   resize: ReactNode;
@@ -98,14 +94,6 @@ export function DashboardNavigation({ current, managers, chatTarget, unread, inq
         <div className="chat-destinations desktop-destinations" role="group" aria-label="会話相手">{chatDestinations}</div>
         <button type="button" aria-current={current === 'board' ? 'page' : undefined} onClick={onBoard}><NavigationLabel label="Board" /></button>
         <button type="button" aria-current={current === 'agents' ? 'page' : undefined} onClick={onAgents}><NavigationLabel label="Agents" /></button>
-        <button ref={inboxRef} className="inbox-button" type="button" aria-controls="inbox" aria-current={current === 'inbox' ? 'page' : undefined}
-          onClick={onInbox}>
-          <NavigationLabel label="Inbox" />
-          <span className="inbox-indicators">
-            <span className="inquiry-count" hidden={inquiryCount === 0}>{inquiryCount}</span>
-            {unread && <span className="inbox-new-notice"><span className="sr-only">新着通知</span></span>}
-          </span>
-        </button>
         <div className="navigation-settings" role="group" aria-label="設定">
           {workflowButton}
           <button type="button" aria-current={current === 'settings' ? 'page' : undefined} onClick={onSettings}><NavigationLabel label="設定" /></button>

@@ -1,5 +1,6 @@
 import { Fragment } from 'react';
 import type { Goal, Proposal } from '../../../src/features/web-ui/director-api.js';
+import { DrawerCard } from '../shared/drawer-card.js';
 import { dashboardGoalTitle } from './dashboard-navigation.js';
 
 export type GoalsSelection = { kind: 'goal' | 'proposal'; id: string };
@@ -20,33 +21,36 @@ export function DashboardGoals({ goals, proposals, onSelect }: {
   }
 
   function goalRows(items: readonly Goal[]) {
-    return <ul className="goals-cards">{items.map((goal) => {
+    return <ul className="drawer-cards">{items.map((goal) => {
       const { id, lane, repository } = goal;
       const title = dashboardGoalTitle(goal);
       const sameTitle = lane === 'done' ? doneByTitle.get(title) : undefined;
       const shortId = goal.goalId.slice(0, 8);
       const prefixCollision = sameTitle?.some((other) => other.id !== id && other.goalId.startsWith(shortId));
       const identifier = prefixCollision ? goal.goalId : shortId;
-      return <li className="goals-card" key={id}>
-        <GoalRow title={title} repository={repository} states={goalStates(goal)}
-          onOpen={(opener) => onSelect({ kind: 'goal', id }, opener)}
+      return <DrawerCard key={id} title={title} onOpen={(opener) => onSelect({ kind: 'goal', id }, opener)}>
+        <GoalMetadata repository={repository} states={goalStates(goal)}
           identifier={sameTitle !== undefined && sameTitle.length > 1 ? identifier : undefined} />
-      </li>;
+      </DrawerCard>;
     })}</ul>;
   }
 
   return <section id="sidebar-goals" className="sidebar-goals" aria-label="Goals">
-    {active.length > 0 && goalRows(active)}
-    {proposals.length > 0 && <>
+    {active.length > 0 && <section>
+      <h3>進行中</h3>
+      {goalRows(active)}
+    </section>}
+    {proposals.length > 0 && <section>
       <h3>登録案</h3>
-      <ul className="goals-cards">{proposals.map(({ proposalId, title, repository }) =>
-        <li className="goals-card" key={proposalId}>
-          <GoalRow title={title} repository={repository} onOpen={(opener) => onSelect({ kind: 'proposal', id: proposalId }, opener)} />
-        </li>)}</ul>
-    </>}
-    {done.length > 0 && <details>
-      <summary>完了 ({done.length})</summary>{goalRows(done)}
-    </details>}
+      <ul className="drawer-cards">{proposals.map(({ proposalId, title, repository }) =>
+        <DrawerCard key={proposalId} title={title} onOpen={(opener) => onSelect({ kind: 'proposal', id: proposalId }, opener)}>
+          <GoalMetadata repository={repository} />
+        </DrawerCard>)}</ul>
+    </section>}
+    {done.length > 0 && <section>
+      <h3>完了 ({done.length})</h3>
+      {goalRows(done)}
+    </section>}
     {goals.length === 0 && proposals.length === 0 && <p className="small">ゴールはありません。</p>}
   </section>;
 }
@@ -61,16 +65,12 @@ function goalStates({ lane, attentionReasons, executionStatus }: Goal): string[]
   return states.length > 0 ? states : ['進行中'];
 }
 
-function GoalRow({ title, repository, states, identifier, onOpen }: {
-  title: string;
+function GoalMetadata({ repository, states, identifier }: {
   repository: string;
   states?: readonly string[];
   identifier?: string;
-  onOpen: (opener: HTMLButtonElement) => void;
 }) {
-  return <button className="goals-row" type="button" title={title} aria-haspopup="dialog"
-    onClick={(event) => onOpen(event.currentTarget)}>
-    <span className="goals-row-title">{title}</span>
+  return <>
     <span className="goals-row-metadata">
       <span className="sr-only"> · </span><span className="small">{repository}</span>
       {states?.map((state) => <Fragment key={state}>
@@ -78,5 +78,5 @@ function GoalRow({ title, repository, states, identifier, onOpen }: {
       </Fragment>)}
     </span>
     {identifier !== undefined && <span className="small goal-record-id">ID {identifier}</span>}
-  </button>;
+  </>;
 }
