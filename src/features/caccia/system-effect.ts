@@ -17,6 +17,7 @@ import { createCacciaOutput, type CacciaDisplayOptions } from './output.js';
 import type { WorkflowExecutionEventSink } from '../tasks/execute/types.js';
 import { parseGitHubPullRequestTarget } from '../../infra/github/pull-request-target.js';
 import { hasCodeRabbitReviewThreads } from '../../infra/github/pr.js';
+import type { GoalPrClonePushIdentity } from '../../infra/goals/repository-push.js';
 
 import { CacciaWorkflowError } from './workflow-report.js';
 
@@ -28,6 +29,7 @@ interface CacciaEffectOptions extends Omit<SystemStepServicesOptions, 'gitProvid
   readonly eventSink?: WorkflowExecutionEventSink;
   readonly gitProvider?: GitProvider;
   readonly prContext?: PullRequestContext;
+  readonly goalPrClonePush?: GoalPrClonePushIdentity;
 }
 
 function assertPrIdentity(context: PrExecutionContext, details: PrDetails): void {
@@ -155,6 +157,7 @@ export async function cacciaEffect(
       entry: 'linked', prNumber, projectCwd: options.projectCwd, settings,
       ...(pullRequest === undefined ? {} : { pullRequest }),
       expectedInitialHeadSha: initialHeadSha, abortSignal: options.abortSignal,
+      ...(options.goalPrClonePush === undefined ? {} : { goalPrClonePush: options.goalPrClonePush }),
       onPushedHead: (headSha) => {
         options.prMergePushRecorder?.record(headSha, expectedHeadSha, context);
         expectedHeadSha = headSha;
