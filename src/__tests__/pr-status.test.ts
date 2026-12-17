@@ -7,6 +7,7 @@ import { parseGitHubPullRequestTarget } from '../infra/github/pull-request-targe
 const { response, execFile, checkGhCli } = vi.hoisted(() => ({ response: vi.fn(), execFile: vi.fn(), checkGhCli: vi.fn() }));
 vi.mock('node:child_process', () => ({ execFileSync: vi.fn(), execFile }));
 vi.mock('../infra/github/issue.js', () => ({ checkGhCli }));
+vi.mock('../infra/git/pr-ci-observation.js', () => ({ observePrCi: vi.fn(async () => undefined) }));
 
 function status(checks: unknown, overrides: Record<string, unknown> = {}) {
   return { number: 123, headRefOid: 'a'.repeat(40), state: 'OPEN', mergeable: 'MERGEABLE',
@@ -725,6 +726,31 @@ describe('PR status acquisition', () => {
 
     expect(result.ci).toMatchObject({ finished: false, passed: false });
     expect(execFile.mock.calls.filter(([, args]) => args[0] === 'run')).toHaveLength(1);
+  });
+
+  it.each(['auto', 'wait', 'skip'] as const)('再実行attempt待ちでもCIモード%sの区別を維持する', async (ci) => {
+    const headSha = 'a'.repeat(40);
+    const url = 'https://github.com/org/repo/actions/runs/10';
+    response.mockImplementation((args: string[]) => args[0] === 'pr'
+      ? JSON.stringify(status([{ ...check('COMPLETED', 'FAILURE'), detailsUrl: `${url}/job/20` }]))
+      : JSON.stringify({ databaseId: 10, url, headSha, attempt: 1, status: 'completed', conclusion: 'failure', jobs: [] }));
+    const result = await fetchPrStatus(123, '/project', {
+      ...{ ci }, rerun: { number: 123, headSha, runs: [{ id: 10, attempt: 1, url }] },
+    });
+    expect(result.ci).toMatchObject({ finished: false, passed: false });
+    expect(result.ci).not.toMatchObject({ none: true });
+    if (ci === 'skip') expect(result.ci).toMatchObject({ skipped: true });
+    else expect(result.ci).not.toMatchObject({ skipped: true });
+  });
+
+  it('skipでも再実行後のhead変更を隠さない', async () => {
+    response.mockReturnValue(JSON.stringify(status([check('COMPLETED', 'SUCCESS')], { headRefOid: 'b'.repeat(40) })));
+    const result = await fetchPrStatus(123, '/project', {
+      ...{ ci: 'skip' as const }, rerun: { number: 123, headSha: 'a'.repeat(40), runs: [{ id: 10, attempt: 1 }] },
+    });
+    expect(result).toMatchObject({ headSha: 'b'.repeat(40), ci: { finished: false, passed: false,
+      rerunHeadChange: { reason: expect.any(String) } } });
+    expect(result.ci).not.toMatchObject({ none: true });
   });
 
   it.each(['success', 'failure'])('複数の再実行では置換済みrunだけを除外し残りの%sを反映する', async (conclusion) => {

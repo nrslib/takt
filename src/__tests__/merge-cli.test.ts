@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { runMerge, resolveMergeSettings, ui, resolveConfigValue } = vi.hoisted(() => ({
-  runMerge: vi.fn(), resolveMergeSettings: vi.fn(), resolveConfigValue: vi.fn(),
+const { runMerge, ui, resolveConfigValue } = vi.hoisted(() => ({
+  runMerge: vi.fn(), resolveConfigValue: vi.fn(),
   ui: { info: vi.fn(), success: vi.fn(), warn: vi.fn(), error: vi.fn(), status: vi.fn() },
 }));
 vi.mock('../app/cli/initialization.js', () => ({
@@ -11,7 +11,9 @@ vi.mock('../app/cli/initialization.js', () => ({
 }));
 vi.mock('../app/cli/updateCheck.js', () => ({ runUpdateCheck: vi.fn(async () => undefined) }));
 vi.mock('../infra/config/index.js', () => ({ resolveConfigValue }));
-vi.mock('../features/merge/index.js', () => ({ runMerge, resolveMergeSettings }));
+vi.mock('../features/merge/index.js', async () => ({
+  runMerge, resolveMergeSettings: (await import('../features/merge/settings.js')).resolveMergeSettings,
+}));
 vi.mock('../shared/ui/index.js', () => ui);
 vi.mock('../shared/i18n/index.js', () => ({
   getLabel: (key: string, _language: string, values?: Record<string, string>) => `${key} ${JSON.stringify(values)}`,
@@ -31,12 +33,12 @@ function mergeCommand() {
 const previousExitCode = process.exitCode;
 
 describe('takt merge CLI', () => {
+  let config: Record<string, unknown>;
   beforeEach(() => {
     vi.clearAllMocks();
     process.exitCode = undefined;
-    const config: Record<string, unknown> = { language: 'en', concurrency: 3 };
+    config = { language: 'en', concurrency: 3, merge: { concurrency: 4 } };
     resolveConfigValue.mockImplementation((_cwd: string, key: string) => config[key]);
-    resolveMergeSettings.mockReturnValue({ workflow: 'merge-review-fix-simple', method: 'squash', concurrency: 4, autoStart: false, includeDraft: false });
     runMerge.mockResolvedValue({ processedCount: 2, mergedCount: 2, preparedCount: 0, exitCode: 0 });
     const command = program.commands.find((candidate) => candidate.name() === 'merge');
     for (const option of command?.options ?? []) {
@@ -55,6 +57,14 @@ describe('takt merge CLI', () => {
   it('CLIのconcurrencyをmerge設定より優先する', async () => {
     await mergeCommand().parseAsync(['--concurrency', '5'], { from: 'user' });
     expect(runMerge.mock.calls[0]?.[0]).toMatchObject({ concurrency: 5 });
+  });
+
+  it.each(['wait', 'skip'] as const)('設定したCIモード%sをCLIからrunMergeへ渡す', async (ci) => {
+    config.merge = { concurrency: 4, ci };
+    await mergeCommand().parseAsync([], { from: 'user' });
+    expect(runMerge).toHaveBeenCalledOnce();
+    expect(runMerge.mock.calls[0]?.[0]).toMatchObject({ settings: { ci } });
+    expect(process.exitCode).toBe(0);
   });
 
   it('PR番号と全条件・workflowオプションを受け付ける', async () => {

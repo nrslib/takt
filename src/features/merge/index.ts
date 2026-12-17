@@ -428,6 +428,7 @@ async function runPrMergeWorkflow(
       resumeMode: task.resumeMode,
     } }),
     prContext, prExecutionContext: {
+      ci: request.settings.ci,
       prNumber: request.prNumber, headBranch: details.headBranch, baseBranch: details.baseBranch,
       ...(request.pullRequest === undefined ? {} : { prUrl: request.pullRequest.url }),
       headSha,

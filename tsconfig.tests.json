@@ -734,6 +734,8 @@
     "src/__tests__/pipeline-steps.test.ts",
     "src/__tests__/pipelineExecution.test.ts",
     "src/__tests__/postExecution.test.ts",
+    "src/__tests__/pr-ci-observation.test.ts",
+    "src/__tests__/pr-ci-policy.test.ts",
     "src/__tests__/pr-clone-effects.test.ts",
     "src/__tests__/pr-merge-drivers.integration.test.ts",
     "src/__tests__/pr-status.integration.test.ts",

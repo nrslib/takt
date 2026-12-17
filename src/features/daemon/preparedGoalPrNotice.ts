@@ -20,6 +20,7 @@ import { ConversationError } from '../manager/conversationErrors.js';
 import type { DaemonConversations } from './conversationState.js';
 import { iterateWatchEntries } from './watchers/files.js';
 import { readWatchTasks, type WatchTask } from './watchers/state.js';
+import { resolveMergeSettings } from '../merge/settings.js';
 
 const PREFIX = 'prepared-pr-';
 const BATCH_LIMIT = 8;
@@ -208,7 +209,8 @@ export class PreparedGoalPrNotices {
     const canPost = sender !== undefined && sender.channelId === channelId;
     const saved = await this.conversations.notifications.read(preparedNoticeId);
     if (saved !== undefined && !canPost) return channelId === undefined;
-    const options = { signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]) };
+    const options = { signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
+      ci: resolveMergeSettings(project.merge ?? global.merge).ci };
     const observation = await withManagerGithubAccount(configDirectory, evidence.managerId,
       () => fetchPreparedPrObservation(prepared.pr, repositoryDirectory, options, prepared).catch((error: unknown) => {
         if (error instanceof GithubAccountUnavailableError) throw error;
@@ -262,7 +264,8 @@ function preparedPrMessage(candidate: Candidate, goal: Goal, prepared: PreparedP
   if (status === undefined) lines.push(label('statusUnavailable'));
   else {
     const count = status.ci.checks?.length ?? 0;
-    const ci = count === 0 ? 'unconfirmed' : !status.ci.finished ? 'pending' : status.ci.passed ? 'passed' : 'failed';
+    const ci = status.ci.none === true ? 'none' : status.ci.skipped === true ? 'skipped'
+      : count === 0 ? 'unconfirmed' : !status.ci.finished ? 'pending' : status.ci.passed ? 'passed' : 'failed';
     const review = status.reviewDecision === 'APPROVED' ? 'approved'
       : status.reviewDecision === 'CHANGES_REQUESTED' ? 'changes' : status.reviewDecision === 'REVIEW_REQUIRED' ? 'required' : 'unconfirmed';
     lines.push(label('ci.' + ci, { count: String(count) }), label('review.' + review));

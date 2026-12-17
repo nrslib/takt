@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSyn
 import { execFileSync } from 'node:child_process';
 import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setImmediate } from 'node:timers/promises';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WorkflowConfig, WorkflowEffect, WorkflowState, WorkflowStep } from '../core/models/types.js';
 import { WorkflowEngine } from '../core/workflow/index.js';
@@ -13,6 +14,7 @@ import { cacciaEffect } from '../features/caccia/system-effect.js';
 import { createDefaultSystemStepServices } from '../infra/workflow/system/DefaultSystemStepServices.js';
 import { buildEditRule } from '../core/workflow/instruction/instruction-context.js';
 import { GitHubProvider } from '../infra/github/GitHubProvider.js';
+import { GitLabProvider } from '../infra/gitlab/GitLabProvider.js';
 import { hasCodeRabbitReviewThreads } from '../infra/github/pr.js';
 import { runPrCommand } from '../infra/github/pr-command.js';
 import { marked } from 'marked';
@@ -23,6 +25,20 @@ import { isRealPathInside } from '../shared/utils/pathBoundary.js';
 import { GoalStore } from '../infra/goals/store.js';
 import { GoalAbortMonitor } from '../features/tasks/execute/goalAbortMonitor.js';
 import { goalId, goalRecord } from './helpers/goal-fixtures.js';
+import { resolveConfigValue } from '../infra/config/resolveConfigValue.js';
+import { resolveMergeSettings } from '../features/merge/settings.js';
+
+const gitlabTransport = vi.hoisted(() => ({ enabled: false, command: vi.fn() }));
+vi.mock('node:child_process', async (importOriginal) => {
+  const original = await importOriginal<typeof import('node:child_process')>();
+  const { promisify } = await import('node:util');
+  const execFile = (file: string, ...args: unknown[]) =>
+    gitlabTransport.enabled && (file === 'glab' || file === 'git')
+      ? gitlabTransport.command(file, ...args)
+      : Reflect.apply(original.execFile, undefined, [file, ...args]);
+  Object.defineProperty(execFile, promisify.custom, { value: Reflect.get(original.execFile, promisify.custom) });
+  return { ...original, execFile };
+});
 
 vi.mock('../infra/workflow/system/system-sync-effects.js', () => ({
   syncWithRootEffect: vi.fn(), resolveConflictsWithAiEffect: vi.fn(),
@@ -83,6 +99,11 @@ interface SyncReviewFinding {
 }
 
 interface Scenario {
+  vcs?: 'github' | 'gitlab';
+  ciChecks?: 'none';
+  ciMode?: 'auto' | 'wait' | 'skip';
+  actionsRun?: boolean;
+  actionsUnavailable?: boolean;
   syncReviewFindings?: readonly SyncReviewFinding[];
   headChangesDuringCi?: boolean;
   concurrency?: number;
@@ -135,16 +156,44 @@ function cacciaWithoutReviewThreads(headSha: string) {
 
 describe('Builtin PR merge workflow execution', () => {
   let project: string;
+  let clockOrigin: number;
+  const pendingPrStatus = new Set<Promise<unknown>>();
   beforeEach(() => {
     project = mkdtempSync(join(tmpdir(), 'takt-merge-workflows-'));
     vi.clearAllMocks();
+    gitlabTransport.enabled = false;
+    gitlabTransport.command.mockReset();
     vi.mocked(hasCodeRabbitReviewThreads).mockReset().mockResolvedValue(false);
     vi.useFakeTimers();
+    clockOrigin = Date.now();
   });
   afterEach(() => {
+    gitlabTransport.enabled = false;
     vi.useRealTimers();
     rmSync(project, { recursive: true, force: true });
   });
+
+  async function settlePrStatus(): Promise<void> {
+    do {
+      await Promise.all([...pendingPrStatus]);
+      await setImmediate();
+    } while (pendingPrStatus.size > 0);
+  }
+
+  async function advanceWorkflowTime(milliseconds: number): Promise<void> {
+    // Let real observation I/O finish before advancing its acquisition deadline or the next poll.
+    await settlePrStatus();
+    let remaining = milliseconds;
+    while (remaining > 0) {
+      const untilPoll = 15_000 - (Date.now() - clockOrigin) % 15_000;
+      const elapsed = Math.min(remaining, untilPoll);
+      await vi.advanceTimersByTimeAsync(elapsed);
+      remaining -= elapsed;
+      await settlePrStatus();
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    await settlePrStatus();
+  }
 
   function nextStepStart(engine: WorkflowEngine, name: string, occurrence = 1): Promise<void> {
     return new Promise((resolve) => {
@@ -170,6 +219,20 @@ describe('Builtin PR merge workflow execution', () => {
     });
   }
 
+  it.each(['merge-prepare', 'merge-review-fix-simple', 'merge-review-fix', 'merge-review', 'merge-review-ci'])(
+    '%sの日英builtinでsystem stepの待機条件と決定的な分岐を一致させる', (name) => {
+      const conditions = (language: 'ja' | 'en') => {
+        const workflow = loadWorkflowByIdentifier(join(process.cwd(), 'builtins', language, 'workflows', `${name}.yaml`), project);
+        if (!workflow) throw new Error(`Missing builtin workflow: ${name}`);
+        return workflow.steps.filter((step) => step.kind === 'system').map((step) => ({
+          name: step.name, wait: step.wait,
+          rules: step.rules?.filter((rule) => rule.condition.kind === 'when'),
+        }));
+      };
+      expect(conditions('ja')).toEqual(conditions('en'));
+    },
+  );
+
   it.each(['ja', 'en'] as const)('%sのsingle-review-suiteは編集しない1体のレビュアーだけを持つ', (language) => {
     const suite = loadWorkflowByIdentifier(join(process.cwd(), 'builtins', language, 'workflows', 'single-review-suite.yaml'), project);
     expect(suite?.steps).toHaveLength(1);
@@ -188,6 +251,11 @@ describe('Builtin PR merge workflow execution', () => {
     const actualReview = simple || scenario.fullInitialReview === true;
     mkdirSync(join(project, '.takt'), { recursive: true });
     writeFileSync(join(project, '.takt', 'config.yaml'), `language: ${language}\n`);
+    if (scenario.ciMode !== undefined) {
+      writeFileSync(join(project, '.takt', 'config.yaml'), `language: ${language}\nmerge:\n  ci: ${scenario.ciMode}\n`);
+    }
+    const mergeSettings = resolveMergeSettings(resolveConfigValue(project, 'merge')) as
+      ReturnType<typeof resolveMergeSettings> & { ci: 'auto' | 'wait' | 'skip' };
     const prNumber = scenario.prNumber ?? 123;
     const workflow = loadWorkflowByIdentifier(join(process.cwd(), 'builtins', language, 'workflows', `${name}.yaml`), project);
     if (!workflow) throw new Error(`Missing builtin workflow: ${name}`);
@@ -360,12 +428,16 @@ describe('Builtin PR merge workflow execution', () => {
     vi.mocked(runPrCommand).mockImplementation(async (args) => {
       if (args[0] === 'pr' && args[1] === 'view') {
         const status = currentPrStatus();
-        return JSON.stringify({ number: prNumber, headRefOid: status.headSha, state: 'OPEN',
+        return JSON.stringify({ number: prNumber, url: `https://github.com/org/repo/pull/${prNumber}`, headRefOid: status.headSha, state: 'OPEN',
           mergeable: status.mergeable, mergeStateStatus: status.mergeStateStatus, reviewDecision: status.reviewDecision,
-          statusCheckRollup: [{ __typename: 'CheckRun', name: `unit-round-${pushes}`,
+          statusCheckRollup: scenario.ciChecks === 'none' ? [] : [{ __typename: 'CheckRun', name: `unit-round-${pushes}`,
             detailsUrl: `https://github.com/org/repo/actions/runs/${10 + pushes}`,
             status: status.ci.finished ? 'COMPLETED' : 'IN_PROGRESS',
             conclusion: status.ci.passed ? 'SUCCESS' : 'FAILURE' }] });
+      }
+      if (args[0] === 'run' && args[1] === 'list') {
+        if (scenario.actionsUnavailable) throw new Error('HTTP 403: Actions unavailable');
+        return JSON.stringify(scenario.actionsRun ? [{ databaseId: 99, headSha }] : []);
       }
       if (args[0] === 'run' && args[1] === 'view') {
         if (scenario.headChangesDuringRunValidation) remoteHeadOverride = 'f'.repeat(40);
@@ -455,10 +527,30 @@ describe('Builtin PR merge workflow execution', () => {
         unavailable: complete ? [] : [{ name: scenario.ciName?.field === 'unavailable' ? scenario.ciName.value : `unit-round-${pushes}`, reason: 'HTTP 403: cannot read logs' }] };
     });
     const githubProvider = new GitHubProvider();
+    const statusProvider = scenario.vcs === 'gitlab' ? new GitLabProvider() : githubProvider;
+    if (scenario.vcs === 'gitlab') {
+      gitlabTransport.enabled = true;
+      gitlabTransport.command.mockImplementation((file, args, _options, callback) => {
+        let response: string;
+        if (file === 'git') {
+          expect(args).toEqual(['remote', 'get-url', 'origin']);
+          response = 'git@gitlab.example:org/repo.git';
+        } else {
+          expect(args).toEqual(['api', '--hostname', 'gitlab.example', `projects/org%2Frepo/merge_requests/${prNumber}`]);
+          const status = currentPrStatus();
+          response = JSON.stringify({ iid: prNumber, project_id: 1, source_project_id: 1, target_project_id: 1,
+            source_branch: 'feature/pr', target_branch: 'main', sha: status.headSha, state: 'opened',
+            detailed_merge_status: 'mergeable', head_pipeline: null });
+        }
+        queueMicrotask(() => callback(null, response, ''));
+        return { kill: vi.fn() };
+      });
+    }
     const rerunPrCi = vi.fn(githubProvider.rerunPrCi.bind(githubProvider));
     const recoveryServices = createDefaultSystemStepServices({ cwd: cloneCwd, projectCwd: project, task: 'Review PR',
       runPaths: buildRunPaths(project, 'merge-workflow-report'),
       prExecutionContext: { prNumber, headBranch: 'feature/pr', baseBranch: 'main', headSha: 'a'.repeat(40),
+        ...{ ci: mergeSettings.ci },
         headRepositoryUrl: '/remote', headRepositoryPushUrls: ['/remote'],
         ...{ mergeConcurrency: scenario.concurrency ?? 2 } },
       gitProvider: { checkCliStatus: vi.fn(), fetchIssue: vi.fn(), createIssue: vi.fn(), closeIssue: vi.fn(),
@@ -467,7 +559,7 @@ describe('Builtin PR merge workflow execution', () => {
           comments.push(body);
           return scenario.commentFails ? { success: false, error: 'comment denied' } : { success: true };
         }), closePr: vi.fn(), mergePr: vi.fn(), ...{ fetchPrCiFailure, rerunPrCi },
-        fetchPrStatus: githubProvider.fetchPrStatus.bind(githubProvider),
+        fetchPrStatus: statusProvider.fetchPrStatus.bind(statusProvider),
       },
     });
     const engineOptions: ConstructorParameters<typeof WorkflowEngine>[3] = {
@@ -479,6 +571,7 @@ describe('Builtin PR merge workflow execution', () => {
       runPathsDirectory: join(project, '.takt', 'runs'),
       prContext: { source: 'pr_review', prNumber, baseBranch: 'main', headBranch: 'feature/pr', baseBranchSource: 'pull_request' },
       ...{ prExecutionContext: { prNumber, headBranch: 'feature/pr', baseBranch: 'main',
+        ...{ ci: mergeSettings.ci },
         headSha, headRepositoryUrl: 'https://github.com/author/repo.git',
         headRepositoryPushUrls: ['https://github.com/author/repo.git'] } },
       workflowCallResolver: resolveChild,
@@ -509,7 +602,11 @@ describe('Builtin PR merge workflow execution', () => {
           }
           if (input.type === 'task_context') return { exists: true, body: `Review PR ${prNumber}` };
           if (input.type === 'branch_context') return { exists: true, name: 'feature/pr' };
-          return recoveryServices.resolveSystemInput(input, state, stepName, resolutionContext);
+          const result = recoveryServices.resolveSystemInput(input, state, stepName, resolutionContext);
+          if (input.type !== 'pr_status') return result;
+          const pending = Promise.resolve(result);
+          pendingPrStatus.add(pending);
+          return pending.finally(() => pendingPrStatus.delete(pending));
         },
         executeEffect: (effect, payload, state: WorkflowState) => {
           if (String(effect.type) === 'rerun_ci') {
@@ -544,6 +641,107 @@ describe('Builtin PR merge workflow execution', () => {
       },
       finishCi: () => { ciFinished = true; } };
   }
+
+  describe.each((['ja', 'en'] as const).flatMap((language) =>
+    ['merge-prepare', 'merge-review-fix-simple'].map((name) => ({ language, name })),
+  ))('$languageの$nameのCI対象なし判定', ({ language, name }) => {
+    it.each(['github', 'gitlab'] as const)('%sの同一engineで3分未満は待機し、3分後に対象なしとして完了する', async (vcs) => {
+      const h = harness(name, { vcs, ciChecks: 'none', caccia: cacciaWithoutReviewThreads('b'.repeat(40)) }, language);
+      const running = h.engine.run();
+      try {
+        await advanceWorkflowTime(179_999);
+        const before = h.engine.getState();
+        expect(before.status).toBe('running');
+        expect(before.systemContexts.get('wait_ci')).toMatchObject({ status: { ci: { finished: false, passed: false } } });
+        expect(h.calls).not.toContain('merge_pr');
+        expect(h.comments).toEqual([]);
+        await advanceWorkflowTime(1);
+        const atThreeMinutes = h.engine.getState().status;
+        // 修正前にも有限時間で結果を得て、import失敗ではなくtimeoutを再現する。
+        await advanceWorkflowTime(1_800_000);
+        const state = await running;
+        expect(atThreeMinutes, h.comments.join('\n')).toBe('completed');
+        expect(state.status, h.comments.join('\n')).toBe('completed');
+        expect(state.systemContexts.get('wait_ci')).toMatchObject({ status: {
+          ci: { none: true, finished: false, passed: false }, ciWaitFinished: true, ciAccepted: true,
+        } });
+        expect(h.fetchPrCiFailure).not.toHaveBeenCalled();
+        expect(h.calls.filter((call) => call === 'merge_pr')).toHaveLength(name === 'merge-prepare' ? 0 : 1);
+        expect(hasCodeRabbitReviewThreads).toHaveBeenCalled();
+        expect(h.comments.at(-1)).toMatch(language === 'ja' ? /CI\s*対象なし/u : /no CI|CI not applicable/i);
+        expect(h.comments.at(-1)).not.toMatch(/CI passed|CI\s*通過/u);
+        if (vcs === 'gitlab') {
+          expect(gitlabTransport.command.mock.calls.some(([file]) => file === 'glab')).toBe(true);
+        }
+      } finally {
+        if (h.engine.getState().status === 'running') h.engine.abort();
+        await advanceWorkflowTime(0);
+        await running;
+      }
+    });
+
+    it.each(['BLOCKED', 'UNKNOWN'])('チェック0件でも%sでは3分後も待機する', async (mergeStateStatus) => {
+      const h = harness(name, { ciChecks: 'none', mergeStateStatus }, language);
+      const running = h.engine.run();
+      try {
+        await advanceWorkflowTime(180_000);
+        expect(h.engine.getState().status).toBe('running');
+        expect(h.engine.getState().systemContexts.get('wait_ci')).toMatchObject({ status: { ci: { finished: false, passed: false } } });
+        expect(h.calls).not.toContain('merge_pr');
+        expect(h.comments).toEqual([]);
+      } finally {
+        h.engine.abort();
+        await advanceWorkflowTime(0);
+        await running;
+      }
+    });
+
+    it.each(['run', 'unavailable'])('Actionsが%sならチェック0件でも対象なしにしない', async (actions) => {
+      const h = harness(name, { ciChecks: 'none', actionsRun: actions === 'run', actionsUnavailable: actions === 'unavailable' }, language);
+      const running = h.engine.run();
+      try {
+        await advanceWorkflowTime(180_000);
+        expect(h.engine.getState().status).toBe('running');
+        expect(h.calls).not.toContain('merge_pr');
+        expect(h.comments).toEqual([]);
+      } finally {
+        h.engine.abort();
+        await advanceWorkflowTime(0);
+        await running;
+      }
+    });
+
+    it('merge.ciがwaitならチェック0件のまま3分を超えても待機する', async () => {
+      const h = harness(name, { ciChecks: 'none', ciMode: 'wait' }, language);
+      const running = h.engine.run();
+      try {
+        await advanceWorkflowTime(195_000);
+        expect(h.engine.getState().status).toBe('running');
+        expect(h.calls).not.toContain('merge_pr');
+        expect(h.comments).toEqual([]);
+      } finally {
+        h.engine.abort();
+        await advanceWorkflowTime(0);
+        await running;
+      }
+    });
+
+    it.each(['none', 'running', 'failure'] as const)('merge.ciがskipなら%sのCIを待たず修復せず完了する', async (ci) => {
+      const h = harness(name, { ciMode: 'skip', ...(ci === 'none' ? { ciChecks: 'none' as const }
+        : ci === 'running' ? { ciRunning: true } : { ciPassed: false }) }, language);
+      const running = h.engine.run();
+      await advanceWorkflowTime(0);
+      const beforeTimeout = h.engine.getState().status;
+      await advanceWorkflowTime(1_800_000);
+      await running;
+      expect(beforeTimeout, h.comments.join('\n')).toBe('completed');
+      expect(h.engine.getState().systemContexts.get('wait_ci')).toMatchObject({ status: { ci: { skipped: true, passed: false } } });
+      expect(h.fetchPrCiFailure).not.toHaveBeenCalled();
+      expect(h.rerunPrCi).not.toHaveBeenCalled();
+      expect(h.calls.filter((call) => call === 'merge_pr')).toHaveLength(name === 'merge-prepare' ? 0 : 1);
+      expect(h.comments.at(-1)).not.toMatch(/CI passed|CI\s*通過/u);
+    });
+  });
 
   const syncDefects: readonly SyncReviewFinding[] = [
     { id: 'coding-001', problem: '衝突解消でPR側の変更が消失した', shouldFix: true,
@@ -721,7 +919,7 @@ describe('Builtin PR merge workflow execution', () => {
     const running = h.engine.run();
     try {
       await ciWait;
-      await vi.advanceTimersByTimeAsync(0);
+      await advanceWorkflowTime(0);
       expect(h.engine.getState().status).toBe('running');
       expect(h.engine.getState().systemContexts.get('wait_ci')?.status)
         .toMatchObject({ ci: { finished: false } });
@@ -730,14 +928,14 @@ describe('Builtin PR merge workflow execution', () => {
       const effectsBeforeChange = [...h.calls];
 
       if (status === 'created') await goals.update(goalId, (goal) => ({ ...goal, status }));
-      await vi.advanceTimersByTimeAsync(500);
+      await advanceWorkflowTime(500);
 
       expect(controller.signal.aborted).toBe(status === 'created');
       if (status === 'created') {
         expect((await running).status).toBe('aborted');
         expect(controller.signal.reason.message).toContain('awaiting_merge');
         h.finishCi();
-        await vi.advanceTimersByTimeAsync(15_000);
+        await advanceWorkflowTime(15_000);
         expect(started).toEqual(stepsBeforeChange);
         expect(h.calls).toEqual(effectsBeforeChange);
         expect(h.executeEffect.mock.calls.filter(([effect]) => effect.type === 'merge_pr')).toEqual([]);
@@ -745,7 +943,7 @@ describe('Builtin PR merge workflow execution', () => {
       } else {
         expect(h.engine.getState().status).toBe('running');
         h.finishCi();
-        await vi.advanceTimersByTimeAsync(15_000);
+        await advanceWorkflowTime(15_000);
         expect((await running).status).toBe('completed');
         expect(h.calls.filter((call) => call === 'merge_pr')).toHaveLength(1);
         expect(h.failures).toEqual([]);
@@ -767,7 +965,7 @@ describe('Builtin PR merge workflow execution', () => {
       const ciWait = nextStepStart(h.engine, 'wait_ci');
       const running = h.engine.run();
       await ciWait;
-      await vi.advanceTimersByTimeAsync(0);
+      await advanceWorkflowTime(0);
       const reviewCall = `call:${name === 'merge-review-fix' ? 'review-fix' : 'review-fix-simple'}`;
       expect(h.calls.filter((call) => call === reviewCall)).toHaveLength(Number(syncFailed));
       expect(h.calls.filter((call) => call === 'sync_with_root')).toHaveLength(1);
@@ -788,7 +986,7 @@ describe('Builtin PR merge workflow execution', () => {
       }
 
       h.finishCi();
-      await vi.advanceTimersByTimeAsync(15_000);
+      await advanceWorkflowTime(15_000);
       expect((await running).status).toBe('completed');
       expect(h.failures).toEqual([]);
       expect(h.calls.filter((call) => call === reviewCall)).toHaveLength(Number(syncFailed));
@@ -811,7 +1009,7 @@ describe('Builtin PR merge workflow execution', () => {
       const firstCiWait = nextStepStart(h.engine, 'wait_ci');
       const running = h.engine.run();
       await firstCiWait;
-      await vi.advanceTimersByTimeAsync(0);
+      await advanceWorkflowTime(0);
       expect(h.engine.getState().systemContexts.get('wait_ci')?.status)
         .toMatchObject({ headSha: 'b'.repeat(40), ci: { finished: false } });
       expect(vi.getTimerCount()).toBeGreaterThan(0);
@@ -820,9 +1018,9 @@ describe('Builtin PR merge workflow execution', () => {
       expect(h.calls).not.toContain('merge_pr');
       const secondCiWait = nextStepStart(h.engine, 'wait_ci');
       h.finishCi();
-      await vi.advanceTimersByTimeAsync(15_000);
+      await advanceWorkflowTime(15_000);
       await secondCiWait;
-      await vi.advanceTimersByTimeAsync(0);
+      await advanceWorkflowTime(0);
       expect(h.engine.getState().systemContexts.get('wait_ci')?.status)
         .toMatchObject({ headSha: 'c'.repeat(40), ci: { finished: false } });
       expect(vi.getTimerCount()).toBeGreaterThan(0);
@@ -841,7 +1039,7 @@ describe('Builtin PR merge workflow execution', () => {
       expect(h.calls).not.toContain('merge_pr');
       expect(h.comments).toEqual([]);
       h.finishCi();
-      await vi.advanceTimersByTimeAsync(15_000);
+      await advanceWorkflowTime(15_000);
       const state = await running;
       expect(state.status).toBe('completed');
       expect(h.failures).toEqual([]);
@@ -915,11 +1113,11 @@ describe('Builtin PR merge workflow execution', () => {
       const rerunCiWait = nextStepStart(h.engine, 'wait_ci', 2);
       const running = h.engine.run();
       await rerunCiWait;
-      await vi.advanceTimersByTimeAsync(0);
+      await advanceWorkflowTime(0);
       expect(h.rerunPrCi).toHaveBeenCalledOnce();
       expect(vi.getTimerCount()).toBeGreaterThan(0);
       h.setRerun(2, 'completed', 'success');
-      await vi.advanceTimersByTimeAsync(15_000);
+      await advanceWorkflowTime(15_000);
       expect((await running).status).toBe(ciFailsAfterResync ? 'aborted' : 'completed');
       expect(h.calls.filter((call) => call === 'sync_with_root')).toHaveLength(2);
       expect(h.fetchPrCiFailure.mock.calls.map(([, head]) => head))
@@ -964,13 +1162,13 @@ describe('Builtin PR merge workflow execution', () => {
         const ciWait = nextStepStart(h.engine, 'wait_ci');
         const running = h.engine.run();
         await ciWait;
-        await vi.advanceTimersByTimeAsync(0);
+        await advanceWorkflowTime(0);
         expect(vi.getTimerCount()).toBeGreaterThan(0);
         expect(h.calls.filter((call) => call === 'caccia')).toHaveLength(1);
         expect(h.calls).not.toContain('merge_pr');
         expect(h.comments).toEqual([]);
         h.finishCi();
-        await vi.advanceTimersByTimeAsync(15_000);
+        await advanceWorkflowTime(15_000);
         expect((await running).status).toBe('completed');
         expect(h.failures).toEqual([]);
         expect(h.observedStatuses.at(-1)?.headSha).toBe(updatedHead);
@@ -1043,7 +1241,7 @@ describe('Builtin PR merge workflow execution', () => {
     const firstWait = nextStepStart(h.engine, 'wait_ci');
     const running = h.engine.run();
     await firstWait;
-    await vi.advanceTimersByTimeAsync(0);
+    await advanceWorkflowTime(0);
     const reviewedHead = h.observedStatuses.at(-1)?.headSha;
     expect(caccia).toHaveBeenCalledExactlyOnceWith(reviewedHead);
     expect(h.observedStatuses.at(-1)).toMatchObject({ finished: false });
@@ -1051,7 +1249,7 @@ describe('Builtin PR merge workflow execution', () => {
 
     vi.mocked(hasCodeRabbitReviewThreads).mockResolvedValueOnce(true).mockResolvedValueOnce(false);
     h.finishCi();
-    await vi.advanceTimersByTimeAsync(15_000);
+    await advanceWorkflowTime(15_000);
 
     expect(caccia.mock.calls).toEqual([[reviewedHead], [reviewedHead]]);
     expect(hasCodeRabbitReviewThreads).toHaveBeenCalledExactlyOnceWith(
@@ -1062,7 +1260,7 @@ describe('Builtin PR merge workflow execution', () => {
     expect(h.comments).toEqual([]);
 
     h.finishCi();
-    await vi.advanceTimersByTimeAsync(15_000);
+    await advanceWorkflowTime(15_000);
     expect((await running).status, h.failures.join('\n')).toBe('completed');
     expect(hasCodeRabbitReviewThreads).toHaveBeenCalledTimes(2);
     expect(hasCodeRabbitReviewThreads).toHaveBeenLastCalledWith(
@@ -1100,13 +1298,13 @@ describe('Builtin PR merge workflow execution', () => {
     const ciWait = nextStepStart(h.engine, 'wait_ci');
     const running = h.engine.run();
     await ciWait;
-    await vi.advanceTimersByTimeAsync(0);
+    await advanceWorkflowTime(0);
     expect(vi.getTimerCount()).toBeGreaterThan(0);
     expect(h.failures).toEqual([]);
     expect(h.calls, JSON.stringify(h.engine.getState().stepOutputs.get('review'))).toContain('commit_and_push');
     expect(h.calls).not.toContain('merge_pr');
     h.finishCi();
-    await vi.advanceTimersByTimeAsync(15_000);
+    await advanceWorkflowTime(15_000);
     expect((await running).status).toBe('completed');
     expect(h.failures).toEqual([]);
     expect(h.calls).toContain('call:review-fix-simple');
@@ -1280,11 +1478,11 @@ describe('Builtin PR merge workflow execution', () => {
     const ciWait = nextStepStart(h.engine, 'wait_ci');
     const running = h.engine.run();
     await ciWait;
-    await vi.advanceTimersByTimeAsync(0);
+    await advanceWorkflowTime(0);
     expect(vi.getTimerCount()).toBeGreaterThan(0);
     const commentsBeforeCi = h.comments.length;
     h.finishCi();
-    await vi.advanceTimersByTimeAsync(15_000);
+    await advanceWorkflowTime(15_000);
     const state = await running;
     expect(h.failures).toEqual(approved ? [] : [expect.any(String)]);
     expect(state.status).toBe(approved ? 'completed' : 'aborted');
@@ -1308,11 +1506,11 @@ describe('Builtin PR merge workflow execution', () => {
     const ciWait = nextStepStart(h.engine, 'wait_ci');
     const running = h.engine.run();
     await ciWait;
-    await vi.advanceTimersByTimeAsync(0);
+    await advanceWorkflowTime(0);
     expect(vi.getTimerCount()).toBeGreaterThan(0);
     const mergedBeforeCi = h.calls.includes('merge_pr');
     h.finishCi();
-    await vi.advanceTimersByTimeAsync(15_000);
+    await advanceWorkflowTime(15_000);
     await running;
     expect(mergedBeforeCi).toBe(false);
     expect(h.calls).toContain('call:review-fix');
@@ -1387,9 +1585,9 @@ describe('Builtin PR merge workflow execution', () => {
       const ciWait = nextStepStart(h.engine, 'wait_ci');
       const running = h.engine.run();
       await ciWait;
-      await vi.advanceTimersByTimeAsync(0);
+      await advanceWorkflowTime(0);
       expect(vi.getTimerCount()).toBeGreaterThan(0);
-      await vi.advanceTimersByTimeAsync(1_800_000);
+      await advanceWorkflowTime(1_800_000);
       await running;
       expect(h.comments).toHaveLength(1);
       expect(h.comments[0]).toContain('waiting for CI exceeded');
@@ -1420,10 +1618,10 @@ describe('Builtin PR merge workflow execution', () => {
       const reachedRerun = await Promise.race([rerunComplete.then(() => true), running.then(() => false)]);
       if (reachedRerun && (h.engine.getState().effectResults.get('rerun_ci')?.rerun_ci as { success?: boolean })?.success) {
         await rerunCiWait;
-        await vi.advanceTimersByTimeAsync(0);
+        await advanceWorkflowTime(0);
         expect(vi.getTimerCount()).toBeGreaterThan(0);
         h.setRerun(2, 'completed', scenario.rerunFails ? 'failure' : 'success');
-        await vi.advanceTimersByTimeAsync(45_000);
+        await advanceWorkflowTime(45_000);
       }
       const state = await running;
       expect(h.failures.every((reason) => !/iteration.limit|maximum.*steps/i.test(reason))).toBe(true);
@@ -1588,14 +1786,14 @@ describe('Builtin PR merge workflow execution', () => {
       const rerunCiWait = nextStepStart(h.engine, 'wait_ci', 2 + fixRounds);
       const running = h.engine.run();
       await rerunCiWait;
-      await vi.advanceTimersByTimeAsync(0);
+      await advanceWorkflowTime(0);
       expect(h.rerunPrCi).toHaveBeenCalledOnce();
       expect(vi.getTimerCount()).toBeGreaterThan(0);
       const investigations = h.calls.filter((call) => call === 'agent:investigate_ci').length;
       const targetHead = h.engine.getState().effectResults.get('caccia')?.caccia;
       for (const [attempt, status, conclusion] of [[1, 'completed', 'failure'], [2, 'in_progress', 'success']] as const) {
         h.setRerun(attempt, status, conclusion);
-        await vi.advanceTimersByTimeAsync(15_000);
+        await advanceWorkflowTime(15_000);
         expect(h.engine.getState().status).toBe('running');
         expect(h.engine.getState().effectResults.get('caccia')?.caccia).toEqual(targetHead);
         expect(h.calls).not.toContain('merge_pr');
@@ -1603,7 +1801,7 @@ describe('Builtin PR merge workflow execution', () => {
         expect(h.comments).toEqual([]);
       }
       h.setRerun(2, 'completed', 'success');
-      await vi.advanceTimersByTimeAsync(15_000);
+      await advanceWorkflowTime(15_000);
       expect((await running).status).toBe('completed');
       expect(h.rerunPrCi).toHaveBeenCalledOnce();
       expect(h.calls.filter((call) => call === 'agent:fix_ci')).toHaveLength(fixRounds);
@@ -1659,11 +1857,11 @@ describe('Builtin PR merge workflow execution', () => {
       const rerunCiWait = nextStepStart(h.engine, 'wait_ci', 2);
       const running = h.engine.run();
       await rerunCiWait;
-      await vi.advanceTimersByTimeAsync(0);
+      await advanceWorkflowTime(0);
       expect(h.rerunPrCi).toHaveBeenCalledOnce();
       expect(vi.getTimerCount()).toBeGreaterThan(0);
       h.setRemoteHead('f'.repeat(40));
-      await vi.advanceTimersByTimeAsync(15_000);
+      await advanceWorkflowTime(15_000);
       const state = await running;
       if (name === 'merge-prepare') {
         expect(state.status).toBe('aborted');

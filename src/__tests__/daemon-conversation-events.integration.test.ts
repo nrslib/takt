@@ -2678,7 +2678,7 @@ it('delivers a saved PR publication failure through inbox admission to the manag
 });
 
 
-it.each(['verified', 'offline', 'missing-account', 'missing-account-new-run', 'stale-head', 'closed', 'disabled', 'superseded', 'retry-storage', 'no-slack', 'configured-offline', 'post-in-flight', 'same-head-new-run', 'retry', 'retry-closed'] as const)(
+it.each(['verified', 'no-ci', 'skip-ci', 'empty-ci', 'offline', 'missing-account', 'missing-account-new-run', 'stale-head', 'closed', 'disabled', 'superseded', 'retry-storage', 'no-slack', 'configured-offline', 'post-in-flight', 'same-head-new-run', 'retry', 'retry-closed'] as const)(
   'routes the saved preparation result to Director independently of the manager turn (%s)', async (condition) => {
     let manualOwner: PreparedGoalPrNotices | undefined;
     let automaticChecksEnabled = false;
@@ -2732,6 +2732,11 @@ it.each(['verified', 'offline', 'missing-account', 'missing-account-new-run', 's
       status: { number: pullRequest.number, headSha: preparedHead,
         merged: false, mergeable: 'MERGEABLE', mergeStateStatus: 'BLOCKED', reviewDecision: 'REVIEW_REQUIRED',
         ci: { finished: false, passed: false, checks: [{ kind: 'CheckRun' as const, name: 'build', url: null, passed: false, finished: false }] } } };
+    if (condition === 'no-ci' || condition === 'skip-ci' || condition === 'empty-ci') {
+      observed.status.mergeStateStatus = 'CLEAN';
+      observed.status.ci = { finished: false, passed: false, checks: [],
+        ...{ none: condition === 'no-ci', skipped: condition === 'skip-ci' } };
+    }
     const observation = vi.spyOn(prStatusModule, 'fetchPreparedPrObservation').mockResolvedValue(observed);
     const finishObservation = deferred<typeof observed>();
     const observationEntered = deferred<void>();
@@ -2748,7 +2753,8 @@ it.each(['verified', 'offline', 'missing-account', 'missing-account-new-run', 's
     const initialPosts = condition === 'configured-offline' || condition === 'no-slack' ? 0 : 1;
     const f = await fixture(async (directory) => {
       if (condition !== 'no-slack') await writeFile(join(directory, 'config.yaml'),
-        'director:\n  slack:\n    channel_id: C-DIRECTOR\n    allowed_user_ids: [U-OPERATOR]\n');
+        'director:\n  slack:\n    channel_id: C-DIRECTOR\n    allowed_user_ids: [U-OPERATOR]\n'
+        + (condition === 'skip-ci' ? 'merge:\n  ci: skip\n' : ''));
     });
     const directory = join(f.repository, '.takt', 'goals', goal.id);
     await mkdir(directory, { recursive: true });
@@ -2876,7 +2882,7 @@ it.each(['verified', 'offline', 'missing-account', 'missing-account-new-run', 's
     for await (const notice of new DaemonNotifications(f.directory).iterate()) {
       if (notice.conversationId === director && notice.id.startsWith('prepared-pr-')) notices.push(notice);
     }
-    if (condition !== 'verified' && condition !== 'offline' && condition !== 'no-slack' && condition !== 'post-in-flight' && condition !== 'retry-storage' && condition !== 'same-head-new-run' && !retrying) {
+    if (condition !== 'verified' && condition !== 'no-ci' && condition !== 'skip-ci' && condition !== 'empty-ci' && condition !== 'offline' && condition !== 'no-slack' && condition !== 'post-in-flight' && condition !== 'retry-storage' && condition !== 'same-head-new-run' && !retrying) {
       expect(notices).toEqual([]);
       expect(post).not.toHaveBeenCalled();
       expect(ordinary.mock.calls.flatMap(([batch]) => batch)).toEqual([]);
@@ -2887,7 +2893,15 @@ it.each(['verified', 'offline', 'missing-account', 'missing-account-new-run', 's
     expect(notice.message).toContain('PR #313');
     expect(notice.message).toContain(preparedHead);
     expect(notice.message).toContain(pullRequest.url);
-    expect(notice.message).toContain(condition === 'offline' ? 'could not be verified' : 'checks are pending');
+    if (condition === 'no-ci') {
+      expect(notice.message).toMatch(/no CI|CI not applicable/i);
+      expect(notice.message).not.toMatch(/CI.*passed|CI.*unconfirmed|checks are pending/i);
+    } else if (condition === 'skip-ci') {
+      expect(notice.message).toMatch(/CI: waiting explicitly skipped/i);
+    } else if (condition === 'empty-ci') {
+      expect(notice.message).not.toMatch(/no CI|CI not applicable/i);
+      expect(notice.message).toMatch(/CI.*no checks could be confirmed/i);
+    } else expect(notice.message).toContain(condition === 'offline' ? 'could not be verified' : 'checks are pending');
     expect(notice.message).not.toMatch(/ready for merge|Caccia/iu);
     await vi.waitFor(() => {
       if (condition !== 'post-in-flight') expect(ordinary.mock.calls.flatMap(([batch]) => batch)).toEqual([]);
@@ -2896,6 +2910,7 @@ it.each(['verified', 'offline', 'missing-account', 'missing-account-new-run', 's
     });
     expect(post.mock.calls).toEqual(initialPosts === 1 ? [[notice.message]] : []);
     expect(observation).toHaveBeenCalledOnce();
+    expect(observation.mock.calls[0]?.[2]).toMatchObject({ ci: condition === 'skip-ci' ? 'skip' : 'auto' });
     if (!retrying) {
       await enqueue();
       await prepared.check(sender, signal);

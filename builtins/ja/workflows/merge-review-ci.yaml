@@ -1,5 +1,5 @@
 name: merge-review-ci
-description: CI成功済みのPRだけをレビューし、評価をコメントする
+description: CIの待機方針を満たすPRをレビューし、評価をコメントする
 max_steps: 51
 initial_step: check_ci
 steps:
@@ -11,7 +11,24 @@ steps:
         source: current_pr
         as: status
     rules:
-      - condition: when(context.check_ci.status.ci.finished == true && context.check_ci.status.ci.passed == true)
+      - condition: when(context.check_ci.status.ciMode == "wait" && context.check_ci.status.ciWaitFinished == false)
+        next: wait_ci
+      - condition: when(context.check_ci.status.ciAccepted == true)
+        next: merge_review
+      - condition: when(true)
+        next: COMPLETE
+  - name: wait_ci
+    description: 明示指定に従ってCIの完了を待つ
+    mode: system
+    system_inputs:
+      - type: pr_status
+        source: current_pr
+        as: status
+    wait:
+      until: when(context.wait_ci.status.ciWaitFinished == true)
+      on_timeout: ABORT
+    rules:
+      - condition: when(context.wait_ci.status.ciAccepted == true)
         next: merge_review
       - condition: when(true)
         next: COMPLETE

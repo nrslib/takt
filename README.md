@@ -347,6 +347,8 @@ See the [Builtin Catalog](./docs/builtin-catalog.md) for all workflows and perso
 | `takt telemetry status`, `takt telemetry enable`, `takt telemetry disable` | Inspect or change local routing event recording |
 | `takt repertoire remove`, `takt repertoire list` | Remove or list installed repertoire packages |
 
+`merge.ci` controls CI waiting in PR finishing workflows: `auto` (default) confirms no CI after three minutes of head observation, `wait` always waits, and explicit `skip` bypasses CI waiting. See [configuration](./docs/configuration.md#merge-selection).
+
 Manager conversations run in the daemon, so work continues after you close the TUI. Reopen it for the same repository or workspace to continue the conversation. See [Goal Management](./docs/goal-management.md) for goal registration, conversation recovery, and interruption. Use `takt daemon stop` to stop the daemon.
 
 Manager accepts pasted images and keeps referenced images with the conversation. When manager includes a saved image path in a task's instructions, TAKT copies the image into the task's attachments for the workflow to read. Finished goals stay out of the active goal context; use `Ctrl+G` to find them and choose Delete.

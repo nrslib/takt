@@ -82,6 +82,7 @@ export async function resolveTaskPrExecutionContext(
     }
   }
   return { prExecutionContext: {
+    ci: settings.ci,
     prNumber: context.prNumber, headBranch: details.headBranch, baseBranch: details.baseBranch,
     headSha: details.headSha, headRepositoryUrl: cloneGit.headRepositoryUrl,
     headRepositoryPushUrls: cloneGit.headRepositoryPushUrls,

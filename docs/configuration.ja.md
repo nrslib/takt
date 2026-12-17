@@ -2368,6 +2368,21 @@ takt update codex     # 指定対象だけを更新
 
 ## PR マージ workflow の設定
 
+`pr_status` は確認済みのCI対象なしを `ci.none`、明示skipを `ci.skipped` で表します。カスタムworkflowの待機条件には `ciWaitFinished`、CIを理由に次へ進めるかの判定には `ciAccepted` を使えます。従来の `ci.finished` と `ci.passed` は実際のチェック結果を表します。
+
+`merge.ci` はCI待機の方針です。`auto`（既定）、`wait`、`skip` を指定できます。
+
+```yaml
+merge:
+  ci: auto
+```
+
+`auto` ではGitHubのheadのチェックが0件で、同じheadのActions実行もなく、`mergeStateStatus: CLEAN` のときに3分経過後のCI対象なし判定を行います。`BLOCKED` と `UNKNOWN` では待機を続けます。GitLabではheadのpipelineがなく、MRがマージ可能な状態を3分間継続して観測するとCI対象なしにします。
+
+3分の起点はTAKTが検証済みのheadを初めて観測した時刻です。元プロジェクトの `.takt/pr-ci-observations/` に保存し、head変更時に取り直します。GitLabではマージ不能を観測した場合も継続期間を取り直します。実際のpushより後に観測を始めるため、待機が3分より長くなることがあります。観測の間に同じSHAへ再pushされ、head変更も観測できなかった場合は起点を正確に復元できません。
+
+Actionsの不在確認には既存のActions状態取得や再実行と同じ `gh` の認証を使います。検証済みの空応答だけを不在の根拠にします。権限不足、ネットワーク障害、不正応答、観測記録の異常では追加権限を要求せずにCIの結果待ちを続けます。このような環境ではCIのないリポジトリでも既定の待機上限で時間切れになることがあります。チェックがある場合の完了・成功判定は従来どおりです。`wait` では0件でもCI完了を待ちます。明示的な `skip` では実行中・失敗済みのチェックがあっても待機とCI修復を省きます。head一致、レビュー、競合、準備済みPRの制約は維持します。コメントと仕上げ完了通知ではCI通過、CI対象なし、明示skipを区別し、実際の `ci.finished` と `ci.passed` を書き換えません。待機間隔15秒と上限120回は変わりません。
+
 project と global に `merge` を保存できます。project のブロックが global 全体に優先し、省略項目は既定値になります。
 
 ```yaml

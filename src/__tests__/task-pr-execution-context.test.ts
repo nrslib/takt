@@ -12,6 +12,7 @@ vi.mock('../features/merge/threat-check.js', async (original) => ({
   ...await original<typeof import('../features/merge/threat-check.js')>(), checkForkThreats: mocks.threat,
 }));
 import { getGitProvider } from '../infra/git/index.js';
+import { resolveConfigValue } from '../infra/config/index.js';
 import { resolveTaskPrExecutionContext } from '../features/tasks/execute/prExecutionContext.js';
 import type { PullRequestContext } from '../core/workflow/pr-context.js';
 
@@ -52,6 +53,10 @@ describe('Task PR execution context', () => {
       cwd: '/clone', headRepositoryUrl: '/remote', baseRepositoryUrl: '/remote',
     }));
     expect(mocks.git.mock.calls.some(([, args]) => args.includes('set-url'))).toBe(false);
+  });
+  it.each(['auto', 'wait', 'skip'] as const)('passes the resolved %s CI policy into the task context', async (ci) => {
+    vi.mocked(resolveConfigValue).mockImplementation((_cwd, key) => key === 'merge' ? { ci } : undefined);
+    expect(await resolveTaskPrExecutionContext(input)).toMatchObject({ prExecutionContext: { ci } });
   });
   it.each(['number', 'headBranch'] as const)('rejects changed PR %s', async (field) => {
     mocks.details.mockResolvedValue({ ...details, [field]: field === 'number' ? 456 : 'other' });

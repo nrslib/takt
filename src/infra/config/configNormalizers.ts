@@ -72,6 +72,7 @@ export function denormalizeCacciaConfig(config: CacciaConfig | undefined): Recor
 export function denormalizeMergeConfig(config: MergeConfig | undefined): Record<string, unknown> | undefined {
   if (config === undefined) return undefined;
   return {
+    ...(config.ci === undefined ? {} : { ci: config.ci }),
     ...(config.workflow === undefined ? {} : { workflow: config.workflow }),
     ...(config.prepareWorkflow === undefined ? {} : { prepare_workflow: config.prepareWorkflow }),
     ...(config.method === undefined ? {} : { method: config.method }),
