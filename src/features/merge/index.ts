@@ -9,9 +9,11 @@ import { createPullRequestContext } from '../../core/workflow/pr-context.js';
 import { getGitProvider } from '../../infra/git/index.js';
 import { detectVcsProvider } from '../../infra/git/detect.js';
 import { GitHubProvider } from '../../infra/github/GitHubProvider.js';
+import { withPinnedGithubAccount } from '../../infra/github/account-context.js';
 import { parseGitHubPullRequestTarget, type GitHubPullRequestTarget } from '../../infra/github/pull-request-target.js';
 import type { PrListItem } from '../../infra/git/types.js';
 import { isWorkflowPath, resolveConfigValue } from '../../infra/config/index.js';
+import { loadProjectConfig } from '../../infra/config/project/projectConfig.js';
 import { cloneAndIsolateAbortable, runGitCommandAbortable } from '../../infra/task/clone-exec.js';
 import { buildSafeGitEnvironment } from '../../infra/task/git-environment.js';
 import { createPrCloneGitOperations } from '../../infra/workflow/system/pr-clone-git.js';
@@ -36,6 +38,7 @@ import type { GoalBranchSync, GoalTaskResult } from '../../infra/goals/schema.js
 import { TaskStoppedError } from '../../infra/task/taskStop.js';
 import { GoalBranchSyncError, synchronizeGoalBranch } from '../../infra/goals/branch-sync.js';
 import { hasUnpublishedPrWork } from '../../infra/goals/git-command.js';
+import type { GoalPrClonePushIdentity } from '../../infra/goals/repository-push.js';
 import { GoalStore } from '../../infra/goals/store.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
 import { synchronizeRetryPrHead } from './retry-sync.js';
@@ -173,14 +176,17 @@ export async function executePersistedPrMergeTask(
       }
     }
     const settings = resolveMergeSettings(resolveConfigValue(projectCwd, 'merge'));
-    const execution = await runPrMergeWorkflow({
+    const request: PrWorkflowRequest = {
       projectCwd, prNumber: data.pr_number, workflow: data.workflow,
       ...(task.prUrl === undefined ? {} : { pullRequest: parseGitHubPullRequestTarget(task.prUrl) }),
       settings: { ...settings, method: data.merge_method,
         concurrency: data.merge_concurrency ?? settings.concurrency,
         threatCheckMaxDiffBytes: data.merge_threat_check_max_diff_bytes ?? settings.threatCheckMaxDiffBytes },
       abortSignal: signal, display,
-    }, runningTask, runner, runSlug).then(
+    };
+    const run = (account: string | undefined) => runPrMergeWorkflow(request, runningTask, runner, runSlug, account);
+    const useRepositoryPush = data.goal_id !== undefined && loadProjectConfig(projectCwd).manager?.goalPrPushAuth === 'repository';
+    const execution = await (useRepositoryPush ? withPinnedGithubAccount(run) : run(undefined)).then(
       (result) => ({ ok: true as const, result }),
       (error: unknown) => ({ ok: false as const, error }),
     );
@@ -270,6 +276,7 @@ export async function executePersistedPrMergeTask(
 
 async function runPrMergeWorkflow(
   request: PrWorkflowRequest, task: TaskInfo, runner: TaskRunner, runSlug: string,
+  repositoryPushAccount: string | undefined,
 ): Promise<PrMergeResult & { headSha?: string; failureReason?: string; preparedPrHeadSha?: string }> {
   const provider = request.pullRequest === undefined ? getGitProvider() : new GitHubProvider(request.pullRequest);
   if (!provider.fetchPrDetails || !provider.fetchPrStatus) throw new Error('The VCS provider does not support PR merge workflow execution');
@@ -277,6 +284,15 @@ async function runPrMergeWorkflow(
   const data = task.data;
   if (data === null) throw new Error('Saved PR merge task has no data');
   assertSavedPrMergeIdentity(data, details, request.prNumber);
+  let goalPrClonePush: GoalPrClonePushIdentity | undefined;
+  if (repositoryPushAccount !== undefined) {
+    if (!details.sameRepository || request.pullRequest === undefined) {
+      throw new Error('Repository authentication requires a published goal PR in the same repository.');
+    }
+    goalPrClonePush = { projectCwd: request.projectCwd, pullRequest: request.pullRequest, account: repositoryPushAccount,
+      headBranch: details.headBranch, headRepositoryUrl: details.headRepositoryUrl,
+      headRepositoryPushUrls: details.headRepositoryPushUrls };
+  }
   const prContext = createPullRequestContext({
     source: 'pr_review', prNumber: request.prNumber, baseBranch: details.baseBranch,
     headBranch: details.headBranch, baseBranchSource: 'pull_request',
@@ -329,7 +345,7 @@ async function runPrMergeWorkflow(
     cwd,
     headRepositoryUrl: details.headRepositoryUrl, headRepositoryPushUrls: details.headRepositoryPushUrls,
     baseRepositoryUrl: baseUrl, allowGitHooks: gitSafety,
-    allowGitFilters, abortSignal: request.abortSignal,
+    allowGitFilters, abortSignal: request.abortSignal, goalPrClonePush,
   });
   const headRef = toLocalBranchRef(details.headBranch);
   if (!isRetry) {
@@ -441,6 +457,7 @@ async function runPrMergeWorkflow(
     },
     prGitOperations: cloneGit.operations,
     cacciaExecutionSource: 'merge',
+    ...(goalPrClonePush === undefined ? {} : { goalPrClonePush }),
     prMergePushRecorder: {
       record: (pushedHeadSha, previousRemoteHeadSha) =>
         runner.recordPrMergePushedHead(task.name, pushedHeadSha, previousRemoteHeadSha, 'caccia', task.executionId),

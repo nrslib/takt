@@ -36,7 +36,7 @@ import { decodeDirectorImages } from './director-images.js';
 import type { PastedImage } from '../interactive/inlineImagePaste.js';
 import { destination, directorCommand, directorImageCommand, directorImageRequest, DIRECTOR_ID, opaqueId, revision, type AcceptanceResult, type CommandReceipt, type DashboardState, type DirectorOperationResult, type WorkerListing } from './director-api.js';
 import { observeBoardGoals } from './director-board-activity.js';
-import { attachmentTitle, conversationLog, conversationPage, dashboardId, directorInventory, displayBoardProposals, displayInventory, displaySpecifications, goalMessage, preparedNoticeDisplay, preparedNotices, registrationIssueMessage, interruptibleResponse } from './director-view-data.js';
+import { attachmentTitle, conversationLog, conversationPage, dashboardId, directorInventory, displayBoardProposals, displayInventory, displaySavedGoalDetails, goalMessage, preparedNoticeDisplay, preparedNotices, registrationIssueMessage, interruptibleResponse } from './director-view-data.js';
 import { displayWorkers, workerLog, workerWorkflow } from './director-workers.js';
 
 const director = { kind: 'daemon' } as const;
@@ -390,7 +390,7 @@ export class DirectorDashboard {
     if (acceptanceCriteriaVersion !== undefined && acceptanceCriteriaVersion !== record.acceptanceCriteriaVersion) {
       throw new DirectorDashboardError(412, 'ゴールの合意が更新されました。');
     }
-    return { specifications: displaySpecifications(record.specifications) };
+    return displaySavedGoalDetails(record);
   }
 
   async workers(): Promise<WorkerListing> {

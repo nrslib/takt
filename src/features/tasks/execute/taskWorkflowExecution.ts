@@ -150,6 +150,7 @@ export async function executeTaskWorkflow(
     currentTaskIssueNumber,
     prContext,
     cacciaExecutionSource,
+    goalPrClonePush,
     cacciaPushedHead,
     prMergePushRecorder,
     prExecutionContext,
@@ -261,6 +262,7 @@ export async function executeTaskWorkflow(
     traceTaskMetadata,
     ...(prContext ? { prContext } : {}),
     cacciaExecutionSource,
+    ...(goalPrClonePush === undefined ? {} : { goalPrClonePush }),
     cacciaPushedHead,
     prMergePushRecorder,
     prExecutionContext: prExecutionContext?.preparedHeadSha !== undefined && !preparedHeadCanBeReused

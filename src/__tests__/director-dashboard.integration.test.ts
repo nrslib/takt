@@ -2829,6 +2829,39 @@ it('serves the selected registered goal specifications without including them in
   } finally { snapshot.mockRestore(); }
 });
 
+it('serves saved pull request and issue links for active and completed goals without adding them to the inventory', async () => {
+  const store = new GoalStore(repository);
+  const pullRequest = { number: 42, url: 'https://github.example.test/team/project/pull/42' };
+  const trackingIssue = { number: 7, url: 'http://github.example.test/team/project/issues/7' };
+  const active = await store.create({ ...goalRecord(), pullRequest, trackingIssue });
+  const completed = await store.create({ ...goalRecord(), id: randomUUID(), status: 'completed', pullRequest,
+    completion: { goalBranch: goalRecord().branch, goalSha: 'a'.repeat(40), targetBranch: 'main', targetSha: 'b'.repeat(40),
+      summary: 'Delivered the agreement', instructions: [],
+      changeSummary: { filesChanged: 0, additions: 0, deletions: 0, files: [], truncated: false, totalsTruncated: false } },
+  });
+  const issueOnly = await store.create({ ...goalRecord(), id: randomUUID(), trackingIssue,
+    pullRequest: { number: 42, url: 'ftp://github.example.test/team/project/pull/42' } });
+  const noLinks = await store.create({ ...goalRecord(), id: randomUUID(), objective: `Review ${trackingIssue.url}`,
+    pullRequest: { number: 42, url: `${pullRequest.url}?token=test-secret` } });
+
+  const { inventory } = await json('state?board=1');
+  for (const [record, lane, links] of [
+    [active, 'work', { pullRequest, trackingIssue }],
+    [completed, 'done', { pullRequest }],
+    [issueOnly, 'work', { trackingIssue }],
+    [noLinks, 'work', {}],
+  ] as const) {
+    const entry = inventory.goals.find(({ goalId }) => goalId === record.id);
+    expect(entry).toMatchObject({ lane });
+    expect(entry).not.toHaveProperty('pullRequest');
+    expect(entry).not.toHaveProperty('trackingIssue');
+    expect(entry).not.toHaveProperty('preparedPrNumber');
+    const response = await api(`goal-specifications?goal=${entry?.id}`);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual(links);
+  }
+});
+
 it('serves goal specifications with a daemon that omits agreement versions from its IPC snapshots', async () => {
   const legacy = useLegacyHello();
   try {
