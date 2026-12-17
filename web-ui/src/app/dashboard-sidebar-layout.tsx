@@ -71,7 +71,7 @@ export function useDashboardSidebarLayout() {
   return { left, right, overlay, collapsed, toggle: () => setCollapsed((current) => !current), style };
 }
 
-export function SidebarResizeHandle({ side, dimensions, controls }: { side: Side; dimensions: Dimensions; controls: string }) {
+export function SidebarResizeHandle({ side, dimensions, controls, label }: { side: Side; dimensions: Dimensions; controls: string; label: string }) {
   const { width, min, max, resize } = dimensions;
   const drag = useRef<{ pointer: number; x: number; width: number; current: number } | null>(null);
   const direction = side === 'left' ? 1 : -1;
@@ -107,7 +107,7 @@ export function SidebarResizeHandle({ side, dimensions, controls }: { side: Side
   }
 
   return <div className={`sidebar-resize sidebar-resize-${side}`} role="separator" tabIndex={0}
-    aria-controls={controls} aria-orientation="vertical" aria-label={side === 'left' ? 'サイドメニューの幅' : 'Goals の幅'}
+    aria-controls={controls} aria-orientation="vertical" aria-label={label}
     aria-valuemin={min} aria-valuemax={max} aria-valuenow={width} aria-valuetext={`${width} px`}
     onPointerDown={start} onPointerMove={move} onPointerUp={finish} onPointerCancel={finish} onLostPointerCapture={finish} onKeyDown={keyDown} />;
 }

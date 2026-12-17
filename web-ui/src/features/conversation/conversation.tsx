@@ -187,7 +187,8 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
             onLostPointerCapture={() => { drag.current = null; }} />
           {attachment !== null && <ComposerAttachment label={<AttachmentLabel attachment={attachment} />}
             onRemove={attachment.onRemove} disclosure={{
-              details: attachment.fromBoard ? 'goal-details' : 'selected-detail', expanded: attachment.expanded,
+              details: attachment.fromBoard ? 'goal-details' : attachment.kind === 'notice' ? 'selected-detail' : 'goal-popup',
+              expanded: attachment.expanded,
               ref: attachment.openRef, onOpen: (button) => {
                 if (attachment.fromBoard && goalDetails.current !== null) {
                   goalDetails.current.open = true;
