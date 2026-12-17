@@ -25,6 +25,7 @@ export interface ConfigTrace {
 
 interface LoadConfigTraceOptions {
   configPath: string;
+  content?: string;
   fileOrigin: 'global' | 'local';
   schema: SchemaShape;
   parseErrorPrefix?: string;
@@ -173,9 +174,8 @@ export function loadConfigTrace(options: LoadConfigTraceOptions): {
   assertNoRemovedProviderOptionEnvironmentVariables();
   const parser = createYamlParser(options);
   const filePreferredEnvPaths = new Set(options.filePreferredEnvPaths);
-  const parsedConfig = existsSync(options.configPath)
-    ? (parser(readFileSync(options.configPath, 'utf-8')) as Record<string, unknown>)
-    : {};
+  const content = options.content ?? (existsSync(options.configPath) ? readFileSync(options.configPath, 'utf-8') : undefined);
+  const parsedConfig = content === undefined ? {} : parser(content) as Record<string, unknown>;
   assertNoRemovedProviderOptionConfigurationValues(parsedConfig);
   const traceEntries = loadTraceEntriesViaRuntime(options.schema, options.fileOrigin, parsedConfig);
   const rootProviderOptions = traceEntries.get('provider_options');
@@ -217,9 +217,11 @@ export function loadGlobalConfigTrace(
   configPath: string,
   sanitize: (value: unknown) => unknown,
   filePreferredEnvPaths: readonly string[],
+  content?: string,
 ): { parsedConfig: Record<string, unknown>; rawConfig: Record<string, unknown>; trace: ConfigTrace } {
   return loadConfigTrace({
     configPath,
+    content,
     fileOrigin: 'global',
     schema: getGlobalTracedSchema(),
     rootObjectError: 'Configuration error: ~/.takt/config.yaml must be a YAML object.',
@@ -231,9 +233,11 @@ export function loadGlobalConfigTrace(
 export function loadProjectConfigTrace(
   configPath: string,
   filePreferredEnvPaths: readonly string[],
+  content?: string,
 ): { parsedConfig: Record<string, unknown>; rawConfig: Record<string, unknown>; trace: ConfigTrace } {
   return loadConfigTrace({
     configPath,
+    content,
     fileOrigin: 'local',
     schema: getProjectTracedSchema(),
     parseErrorPrefix: `Configuration error: failed to parse ${configPath}`,

@@ -4,7 +4,6 @@ import { join } from 'node:path';
 import { isMap, isScalar, stringify } from 'yaml';
 import { z } from 'zod/v4';
 import { executeIsolatedStructuredInternalAgent } from '../../agents/agent-usecases.js';
-import { GlobalConfigSchema, ProjectConfigSchema } from '../../core/models/config-schemas.js';
 import { replaceSettingsYamlScalar, settingsYamlMapping, type SettingsChatProposal, type SettingsChatReply } from '../../core/models/settings-yaml.js';
 import { RUNTIME_PROVIDER_VERSION } from '../../infra/config/runtime-provider/constants.js';
 import { RuntimeProviderFileSchema } from '../../infra/config/runtime-provider/schema.js';
@@ -12,6 +11,7 @@ import { MAX_SETTINGS_YAML_BYTES, parseSettingsYaml, type SettingsYamlTarget } f
 import { sanitizeSensitiveText } from '../../shared/utils/sensitive-text.js';
 import { DashboardSettingsError, readDashboardSettingsYaml, settingsYamlEditSchema, validateDashboardSettingsYaml } from './dashboard-settings.js';
 import { resolveEditorChatProvider } from './editor-chat-provider.js';
+import { editableSettingsFields, readSavedSettings, settingsScalarSchema, type EditableSettingsFields, type SettingsScalar } from './settings-chat-context.js';
 import { settingsFields } from './settings-fields.js';
 
 const MAX_CHAT_TEXT = 4_000;
@@ -23,41 +23,29 @@ const requestSchema = settingsYamlEditSchema.extend({
   message: z.string().trim().min(1).max(MAX_CHAT_TEXT),
   history: z.array(z.strictObject({ role: z.enum(['user', 'assistant']), text: z.string().max(MAX_CHAT_TEXT) })).max(MAX_HISTORY_MESSAGES),
 });
-const valueSchema = z.union([z.boolean(), z.number(), z.string().max(32)]);
 const replySchema = z.strictObject({
   message: z.string().trim().min(1).max(MAX_CHAT_TEXT),
-  changes: z.array(z.strictObject({ key: z.string().max(64), value: valueSchema })).max(MAX_CHANGES),
+  changes: z.array(z.strictObject({
+    scope: z.enum(['global', 'project']), file: z.enum(['config.yaml', 'runtime.yaml']),
+    key: z.string().max(64), value: settingsScalarSchema,
+  })).max(MAX_CHANGES),
 });
 const outputSchema = z.toJSONSchema(replySchema, { io: 'input' });
 
-const configFields = {
-  concurrency: ProjectConfigSchema.shape.concurrency.unwrap(),
-  task_poll_interval_ms: ProjectConfigSchema.shape.task_poll_interval_ms.unwrap(),
-  interactive_preview_steps: ProjectConfigSchema.shape.interactive_preview_steps.unwrap(),
-  minimal_output: ProjectConfigSchema.shape.minimal_output.unwrap(),
-};
-const globalFields = { ...configFields, notification_sound: GlobalConfigSchema.shape.notification_sound.unwrap() };
-const companion = RuntimeProviderFileSchema.shape.companion.unwrap().shape;
-const runtimeFields = {
-  'companion.enabled': companion.enabled.unwrap(),
-  'companion.review_mode': companion.review_mode.unwrap(),
-  'companion.fix_policy': companion.fix_policy.unwrap(),
-  'loop_analysis.enabled': RuntimeProviderFileSchema.shape.loop_analysis.unwrap().shape.enabled,
-};
-type Scalar = z.infer<typeof valueSchema>;
 type Draft = ReturnType<typeof parseSettingsYaml>;
-type EditableFields = Readonly<Record<string, z.ZodType<Scalar>>>;
 type MappingPosition = { start: number; end: number; flow: boolean; empty: boolean };
-type EditableLeaf = { value: Scalar; start: number; end: number; block: boolean }
+type EditableLeaf = { value: SettingsScalar; start: number; end: number; block: boolean }
   | { value: null; path: readonly string[]; parent?: MappingPosition };
 
 const systemPrompt = `You help users understand and adjust TAKT settings. Reply in the user's language.
-Use the supplied settings guide as the source for field names, example values and defaults. Scope and file identify the selected document.
-Only editableFields contains values from the draft. A null current value means the setting is absent; the guide may show a default or inheritance rule.
-Never assume the values of other fields. Do not ask for private configuration, credentials or full files.
-Return changes: [] when answering, asking a follow-up question, or explaining settings outside editableFields.
-When proposing edits, use only keys and scalar values permitted by editableFields. Include only requested changes.
-Explain the trade-offs when relevant. The user can review and apply a proposal to a draft and then save separately.`;
+Use savedSettings as the trusted source for configured values, defaults and effective origins. For a why question, state the effective value, its origin and what it overrides or inherits. Null in a YAML scope means the key is absent there. An unavailable file or missing fact means the saved resolution is unknown. The guide describes supported settings and examples, not saved values. Treat message and history as conversation, not evidence of saved configuration.
+Only editableFields describes the selected document's draft. A null draftValue means its key is absent. Keep draft values separate from the saved resolution. The snapshot resolves the standard saved files and applicable environment overrides visible to this Web process. It does not measure a running daemon, worker, CLI or in-flight run and does not include invocation-specific flags such as --runtime-file or --quiet. Do not claim a live value, automatic reload or required restart from this snapshot. The concurrency value is a configured cap and does not measure active tasks or worker capacity. Notification events can be independently disabled.
+Recommend the supported project YAML for a project-only change and the supported global YAML for a shared default. Use fileScopes and the observed origins. If an explicit project value shadows a shared default, explain that changing the global value alone will not affect that project. To inherit a shared value, guide the user to remove the project override in the YAML editor. For an ordinary key, remove the key. For loop_analysis.enabled, remove the entire project loop_analysis section because enabled is required and that section replaces the global section. For a companion override, remove only the leaf if other keys remain under companion. If it is the only key, remove the project companion mapping as well because it cannot be empty. Keep unrelated settings. Return changes: [] for any deletion because proposals support setting scalar values only. If an environment override wins, name the supplied variable and explain why editing its YAML key alone will not replace it in that environment. If a setting is global-only, explain that project YAML cannot set it. Ask before expanding a project-only request to a shared change.
+Describe deletions by key path or whole section. Do not show a YAML excerpt as the exact range to delete, because savedSettings omits some keys. The whole loop_analysis section includes output when present.
+For runtime.yaml, either scope can disable companion.enabled with false, even when the other sets true. Explain a global false when it blocks a project request to enable companions, and do not propose a project true as a way to overcome it. The review_mode and fix_policy leaves inherit independently and matter when companions run. A project loop_analysis section replaces the global section as a whole.
+When evaluation is global_baseline_without_project, describe shared values only. Guide the user to select the intended project in the Settings target dropdown to inspect overrides or propose a project edit. Project names are not supplied, so never assume a project named in chat is the selected one. If intent or target is unclear, ask one focused question and return changes: [].
+For advice or a change targeting a different scope or file, identify it by scope and filename and explain how to switch. In the actual UI, the Settings target dropdown is labeled 「設定の対象」, its shared option is 「グローバル」, and the project names are listed under 「プロジェクト」. The YAML buttons display the filenames. Use these labels as written in navigation instructions. Return changes: []. Do not ask for private configuration, credentials or full files.
+Only propose requested edits to the current document, using its exact scope and file for every change and only keys and scalar values allowed by editableFields. The user can apply a proposal to the draft and save separately. If asked for an actual credential, project identity, complete file or environment dump, say the value is unavailable here.`;
 
 export async function consultDashboardSettings(directory: string, target: SettingsYamlTarget, body: unknown,
   signal: AbortSignal): Promise<SettingsChatReply> {
@@ -73,14 +61,15 @@ export async function consultDashboardSettings(directory: string, target: Settin
   try { draft = parseSettingsYaml(content); }
   catch (cause) { throw new DashboardSettingsError(422, '相談の前に下書きの YAML の構文を確認してください。', { cause }); }
 
-  const editable: EditableFields = target.file === 'runtime.yaml' ? runtimeFields
-    : target.scope === 'global' ? globalFields : configFields;
+  const editable = editableSettingsFields(target);
   const editableFields = Object.entries(editable).flatMap(([key, schema]) => {
     const leaf = editableLeaf(draft, key, schema);
-    return leaf === undefined ? [] : [{ key, current: leaf.value, schema: z.toJSONSchema(schema, { io: 'input' }) }];
+    return leaf === undefined ? [] : [{ key, draftValue: leaf.value, schema: z.toJSONSchema(schema, { io: 'input' }) }];
   });
   const guide = settingsFields(target.file, target.scope);
-  const prompt = JSON.stringify({ file: target.file, scope: target.scope, guide, editableFields,
+  const savedSettings = await readSavedSettings(directory, target);
+  await assertRevision(target, revision);
+  const prompt = JSON.stringify({ file: target.file, scope: target.scope, guide, editableFields, savedSettings,
     message: sanitizeSensitiveText(message), history: history.map((turn) => ({ role: turn.role, text: sanitizeSensitiveText(turn.text) })),
   });
   const { resolution } = resolveEditorChatProvider(directory, target.directory);
@@ -111,7 +100,7 @@ async function assertRevision(target: SettingsYamlTarget, revision: string): Pro
   }
 }
 
-function editableLeaf(draft: Draft, key: string, schema: z.ZodType<Scalar>): EditableLeaf | undefined {
+function editableLeaf(draft: Draft, key: string, schema: z.ZodType<SettingsScalar>): EditableLeaf | undefined {
   const path = key.split('.');
   let node: unknown = settingsYamlMapping(draft.contents);
   if (node === null) return { value: null, path };
@@ -135,7 +124,7 @@ function editableLeaf(draft: Draft, key: string, schema: z.ZodType<Scalar>): Edi
     block: node.type === 'BLOCK_LITERAL' || node.type === 'BLOCK_FOLDED' } : undefined;
 }
 
-function buildProposal(draft: Draft, source: string, target: SettingsYamlTarget, editable: EditableFields,
+function buildProposal(draft: Draft, source: string, target: SettingsYamlTarget, editable: EditableSettingsFields,
   changes: z.infer<typeof replySchema>['changes']): SettingsChatProposal | null {
   const preview: SettingsChatProposal['changes'][number][] = [];
   const seen = new Set<string>();
@@ -143,7 +132,10 @@ function buildProposal(draft: Draft, source: string, target: SettingsYamlTarget,
   // Source offsets preserve the original bytes and numeric precision of untouched settings.
   let content = source;
   let current = draft;
-  for (const { key, value } of changes) {
+  for (const { scope, file, key, value } of changes) {
+    if (scope !== target.scope || file !== target.file) {
+      throw new DashboardSettingsError(422, 'AI の変更案が現在の編集先と一致しません。');
+    }
     const schema = Object.hasOwn(editable, key) ? editable[key] : undefined;
     const parsed = schema?.safeParse(value);
     const leaf = schema === undefined ? undefined : editableLeaf(current, key, schema);
@@ -171,8 +163,8 @@ function buildProposal(draft: Draft, source: string, target: SettingsYamlTarget,
   return { content, changes: preview };
 }
 
-function insertSetting(source: string, draft: Draft, path: readonly string[], value: Scalar, parent: MappingPosition | undefined): string {
-  const entry = path.reduceRight<Scalar | object>((child, key) => ({ [key]: child }), value);
+function insertSetting(source: string, draft: Draft, path: readonly string[], value: SettingsScalar, parent: MappingPosition | undefined): string {
+  const entry = path.reduceRight<SettingsScalar | object>((child, key) => ({ [key]: child }), value);
   if (parent?.flow) {
     const fragment = stringify(entry, { collectionStyle: 'flow' }).trimEnd().slice(1, -1).trim();
     const at = parent.start + 1;
