@@ -434,7 +434,7 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
 .markdown-copyable-code pre { border: 0; }
 .markdown-code-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 0 8px; padding-inline: 8px; }
 .markdown-code-actions button { background: transparent; border-color: transparent; color: var(--quiet); }
-.markdown-view a[href] { color: var(--link); }
+.markdown-view a[href], .goal-reference-links a[href] { color: var(--link); }
 
 .conversation {
   color: var(--ink);

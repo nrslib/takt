@@ -4472,6 +4472,86 @@ steps:
     }
   });
 
+  browserRegressionTest('updates saved goal links while open and opens them in new tabs', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-goal-github-links-'));
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let openedPage: Page | undefined;
+    try {
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      const page = await openBrowserPage({ viewport: { width: 390, height: 760 }, reducedMotion: 'reduce' });
+      openedPage = page;
+      page.setDefaultTimeout(10_000);
+      await pauseBrowserClock(page);
+      const manager = { id: `manager-${'a'.repeat(64)}`, name: 'Project', repositories: [{ id: 'project', name: 'project' }] };
+      const title = 'Release agreement';
+      const goal: Goal = { id: '2'.repeat(64), goalId: randomUUID(), managerId: manager.id, repository: 'project',
+        repositoryId: 'project', title, objective: 'Deliver the saved agreement', lane: 'work', executionStatus: 'active' };
+      const pullRequest = { number: 42, url: 'https://github.example.test/team/project/pull/42' };
+      const trackingIssue = { number: 7, url: 'https://github.example.test/team/project/issues/7' };
+      const requests: string[] = [];
+      let published = false;
+      let unavailable = false;
+      await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
+        const state: DashboardState = { inventory: { managers: [manager], goals: [goal], inquiries: [], running: false, incomplete: false },
+          conversation: { messages: [], next: null, running: false, incomplete: false, proposals: [] } };
+        return route.fulfill({ json: state });
+      });
+      await page.route(/\/api\/director\/goal-specifications\?/u, (route) => {
+        const id = new URL(route.request().url()).searchParams.get('goal');
+        if (id !== goal.id) return route.fulfill({ status: 404, json: { error: 'Unknown goal' } });
+        requests.push(id);
+        if (unavailable) return route.fulfill({ status: 503, json: { error: 'Temporary outage' } });
+        return route.fulfill({ json: { pullRequest: published ? pullRequest : undefined, trackingIssue } });
+      });
+      await page.context().route('https://github.example.test/**', (route) => route.fulfill({ body: 'GitHub target' }));
+
+      await page.goto(origin);
+      await page.getByRole('button', { name: 'Goals', exact: true }).click();
+      const drawer = page.getByRole('region', { name: 'Goals', exact: true });
+      await drawer.getByTitle(title, { exact: true }).click();
+
+      const issue = page.getByRole('link', { name: `Issue #${trackingIssue.number}`, exact: true });
+      const pr = page.getByRole('link', { name: `PR #${pullRequest.number}`, exact: true });
+      await issue.focus();
+      expect(await pr.count()).toBe(0);
+      expect(requests).toEqual([goal.id]);
+
+      unavailable = true;
+      const failure = page.waitForResponse((response) => response.url().includes('/api/director/goal-specifications?') && response.status() === 503);
+      await page.clock.runFor(15_000);
+      await (await failure).finished();
+      await issue.and(page.locator(':focus')).waitFor();
+
+      unavailable = false;
+      published = true;
+      await vi.waitFor(async () => {
+        await page.clock.fastForward(15_001);
+        expect(await pr.count()).toBe(1);
+      });
+      await issue.and(page.locator(':focus')).waitFor();
+
+      for (const [label, url] of [[`PR #${pullRequest.number}`, pullRequest.url], [`Issue #${trackingIssue.number}`, trackingIssue.url]] as const) {
+        const link = page.getByRole('link', { name: label, exact: true });
+        expect(await link.getAttribute('href')).toBe(url);
+        expect(await link.getAttribute('target')).toBe('_blank');
+        expect(await link.getAttribute('rel')).toBe('noopener noreferrer');
+        const [tab] = await Promise.all([page.waitForEvent('popup'), link.click()]);
+        await tab.waitForURL(url);
+        await tab.close();
+      }
+      expect(page.url()).toBe(`${origin}/`);
+      await issue.press('Escape');
+      await issue.waitFor({ state: 'detached' });
+      const readsWhileOpen = requests.length;
+      await page.clock.runFor(30_001);
+      expect(requests).toHaveLength(readsWhileOpen);
+    } finally {
+      await closeBrowserFixture(openedPage, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   browserRegressionTest('renders goal and conversation links without URL.canParse', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-markdown-links-'));
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
@@ -4798,7 +4878,7 @@ steps:
       const dialog = page.getByRole('dialog', { name: 'Gherkin', exact: true });
       expect(await dialog.locator('pre > code').textContent()).toBe(firstGherkin);
 
-      const refresh = () => page.locator('html').dispatchEvent('visibilitychange', { bubbles: true });
+      const refresh = () => page.clock.runFor(4_000);
       acceptanceCriteriaVersion = 2;
       savedVersion = 2;
       await refresh();
@@ -4828,6 +4908,18 @@ steps:
       expect(await dialog.locator('pre > code').textContent()).toBe(updatedGherkin);
       await page.keyboard.press('Escape');
       await showGherkin.and(page.locator(':focus')).waitFor();
+
+      if (surface === 'Board') {
+        const navigation = page.getByRole('navigation', { name: '画面の切り替え', exact: true });
+        await navigation.getByRole('button', { name: 'Inbox', exact: true }).click();
+        await page.getByRole('region', { name: 'Inbox', exact: true }).waitFor();
+        await page.clock.runFor(15_001);
+        expect(reads).toEqual([1, 2, 3, 4]);
+
+        await page.keyboard.press('Escape');
+        await showGherkin.waitFor();
+        expect(reads).toEqual([1, 2, 3, 4, 4]);
+      }
     } finally {
       superseded.release();
       await closeBrowserFixture(openedPage, server);
