@@ -10,13 +10,18 @@ import { PrStatusTimeoutError, type PrStatus } from '../core/workflow/system/pr-
 import { normalizeWorkflowConfig } from '../infra/config/loaders/workflowParser.js';
 import { createInitialState } from '../core/workflow/engine/state-manager.js';
 import { buildRunPaths } from '../core/workflow/run/run-paths.js';
+import { GitLabProvider } from '../infra/gitlab/GitLabProvider.js';
+import { fetchPrStatus as fetchGitHubPrStatus } from '../infra/github/pr-status.js';
 
 const ghCommand = vi.hoisted(() => vi.fn());
+const gitlabTransport = vi.hoisted(() => ({ enabled: false, command: vi.fn() }));
 vi.mock('node:child_process', async (importOriginal) => {
   const original = await importOriginal<typeof import('node:child_process')>();
   const { promisify } = await import('node:util');
   const execFile = (file: string, ...args: unknown[]) =>
-    file === 'gh' ? ghCommand(file, ...args) : Reflect.apply(original.execFile, undefined, [file, ...args]);
+    file === 'gh' ? ghCommand(file, ...args)
+      : gitlabTransport.enabled && (file === 'glab' || file === 'git') ? gitlabTransport.command(file, ...args)
+        : Reflect.apply(original.execFile, undefined, [file, ...args]);
   Object.defineProperty(execFile, promisify.custom, { value: Reflect.get(original.execFile, promisify.custom) });
   return { ...original, execFile };
 });
@@ -34,6 +39,163 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   } };
 });
 
+describe('CI absence from current VCS observations', () => {
+  let project: string;
+  const head = 'a'.repeat(40);
+  const changedHead = 'b'.repeat(40);
+  const startedAt = new Date('2026-12-17T00:00:00Z');
+  beforeEach(() => {
+    project = mkdtempSync(join(tmpdir(), 'takt-no-ci-observation-'));
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(startedAt);
+    ghCommand.mockReset();
+    gitlabTransport.command.mockReset();
+  });
+  afterEach(() => {
+    gitlabTransport.enabled = false;
+    vi.useRealTimers();
+    rmSync(project, { recursive: true, force: true });
+  });
+
+  function gitlab() {
+    let sha = head;
+    let mergeStatus = 'mergeable';
+    let pipeline: Record<string, unknown> | null = null;
+    gitlabTransport.enabled = true;
+    gitlabTransport.command.mockImplementation((file, args, _options, callback) => {
+      const response = file === 'git' ? 'git@gitlab.example:org/repo.git'
+        : args[0] === 'config' ? '' : JSON.stringify({ iid: 123, project_id: 1, source_project_id: 1,
+          target_project_id: 1, source_branch: 'feature/pr', target_branch: 'main',
+          sha, state: 'opened', detailed_merge_status: mergeStatus, head_pipeline: pipeline });
+      queueMicrotask(() => callback(null, response, ''));
+      return { kill: vi.fn() };
+    });
+    const provider = new GitLabProvider();
+    return {
+      read: (ci?: 'auto' | 'wait' | 'skip') => provider.fetchPrStatus(123, project, { signal: undefined, ...{ ci } }),
+      setHead: (value: string) => { sha = value; },
+      setMergeStatus: (value: string) => { mergeStatus = value; },
+      setPipeline: (value: Record<string, unknown>) => { pipeline = value; },
+    };
+  }
+
+  it('GitLabでは同一headのマージ可能状態を3分観測して対象なしにする', async () => {
+    const h = gitlab();
+    expect((await h.read()).ci).not.toMatchObject({ none: true });
+    vi.setSystemTime(startedAt.getTime() + 179_999);
+    expect((await h.read()).ci).not.toMatchObject({ none: true });
+    vi.setSystemTime(startedAt.getTime() + 180_000);
+    expect((await h.read()).ci).toMatchObject({ none: true, finished: false, passed: false });
+    const restoredProvider = new GitLabProvider();
+    expect((await restoredProvider.fetchPrStatus(123, project)).ci).toMatchObject({ none: true });
+  });
+
+  it('GitLabではheadが変わると3分の観測を取り直す', async () => {
+    const h = gitlab();
+    await h.read();
+    vi.setSystemTime(startedAt.getTime() + 180_000);
+    h.setHead(changedHead);
+    expect((await h.read()).ci).not.toMatchObject({ none: true });
+    vi.setSystemTime(startedAt.getTime() + 360_000);
+    expect((await h.read()).ci).toMatchObject({ none: true, passed: false });
+  });
+
+  it('GitLabでマージ不能を観測した後はマージ可能状態の継続期間を取り直す', async () => {
+    const h = gitlab();
+    await h.read();
+    vi.setSystemTime(startedAt.getTime() + 180_000);
+    h.setMergeStatus('blocked_status');
+    expect((await h.read()).ci).not.toMatchObject({ none: true });
+    h.setMergeStatus('mergeable');
+    expect((await h.read()).ci).not.toMatchObject({ none: true });
+    vi.setSystemTime(startedAt.getTime() + 360_000);
+    expect((await h.read()).ci).toMatchObject({ none: true });
+  });
+
+  it.each(['wait', 'skip'] as const)('GitLabの%s指定でCI待機を上書きする', async (ci) => {
+    const h = gitlab();
+    await h.read(ci);
+    vi.setSystemTime(startedAt.getTime() + 180_000);
+    const result = await h.read(ci);
+    expect(result.ci).toMatchObject({ finished: false, passed: false });
+    expect(result.ci).not.toMatchObject({ none: true });
+    if (ci === 'skip') expect(result.ci).toMatchObject({ skipped: true });
+    else expect(result.ci).not.toMatchObject({ skipped: true });
+  });
+
+  it.each([head, changedHead])('GitLabでpipelineが現れたら対象なしを使い回さない: %s', async (sha) => {
+    const h = gitlab();
+    await h.read();
+    vi.setSystemTime(startedAt.getTime() + 180_000);
+    expect((await h.read()).ci).toMatchObject({ none: true });
+    h.setPipeline({ sha, project_id: 1, status: 'running', ref: 'feature/pr', source: 'push' });
+    const result = await h.read();
+    expect(result.ci).not.toMatchObject({ none: true });
+    expect(result.ci).toMatchObject({ finished: false, passed: false });
+  });
+
+  function github() {
+    let sha = head;
+    let checks: unknown[] = [];
+    let actions: unknown = [];
+    ghCommand.mockImplementation((_file, args, _options, callback) => {
+      const response = args[0] === 'pr' ? { number: 123, url: 'https://github.com/org/repo/pull/123', headRefOid: sha,
+        state: 'OPEN', mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', reviewDecision: 'APPROVED', statusCheckRollup: checks }
+        : actions;
+      queueMicrotask(() => callback(null, JSON.stringify(response), ''));
+      return { kill: vi.fn() };
+    });
+    return {
+      read: () => fetchGitHubPrStatus(123, project),
+      setHead: (value: string) => { sha = value; },
+      setChecks: (value: unknown[]) => { checks = value; },
+      setActions: (value: unknown) => { actions = value; },
+    };
+  }
+
+  it('GitHubでは3分後も対象headとリポジトリのActions不在を確認する', async () => {
+    const h = github();
+    expect((await h.read()).ci).not.toMatchObject({ none: true });
+    vi.setSystemTime(startedAt.getTime() + 180_000);
+    expect((await h.read()).ci).toMatchObject({ none: true, finished: false, passed: false });
+    const runCalls = ghCommand.mock.calls.filter(([, args]) => args[0] === 'run' && args[1] === 'list');
+    expect(runCalls.length).toBeGreaterThan(0);
+    for (const [, args] of runCalls) {
+      expect(args).toEqual(expect.arrayContaining(['--commit', head, '--repo', 'github.com/org/repo']));
+      expect(args).not.toContain('--status');
+      expect(args).not.toContain('--workflow');
+    }
+  });
+
+  it('GitHubではhead変更後に新headを3分観測する', async () => {
+    const h = github();
+    await h.read();
+    vi.setSystemTime(startedAt.getTime() + 180_000);
+    h.setHead(changedHead);
+    expect((await h.read()).ci).not.toMatchObject({ none: true });
+    vi.setSystemTime(startedAt.getTime() + 360_000);
+    expect((await h.read()).ci).toMatchObject({ none: true });
+  });
+
+  it('GitHubで後からチェックが現れたら対象なしの結果を破棄する', async () => {
+    const h = github();
+    await h.read();
+    vi.setSystemTime(startedAt.getTime() + 180_000);
+    expect((await h.read()).ci).toMatchObject({ none: true });
+    h.setChecks([{ __typename: 'CheckRun', name: 'build', status: 'IN_PROGRESS', conclusion: null }]);
+    expect((await h.read()).ci).toMatchObject({ finished: false, passed: false });
+    expect((await h.read()).ci).not.toMatchObject({ none: true });
+  });
+
+  it.each([{}, null, [{ databaseId: 1, headSha: changedHead }]])('GitHubでActionsの不在を確認できない応答%jを対象なしにしない', async (actions) => {
+    const h = github();
+    await h.read();
+    vi.setSystemTime(startedAt.getTime() + 180_000);
+    h.setActions(actions);
+    expect((await h.read()).ci).not.toMatchObject({ none: true });
+  });
+});
+
 describe('PR status system input target ownership', () => {
   const fetchPrStatus = vi.fn();
   const findExistingPr = vi.fn();
@@ -46,7 +208,7 @@ describe('PR status system input target ownership', () => {
       mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN', reviewDecision: 'REVIEW_REQUIRED', merged: false });
   });
 
-  function services(withContext: boolean) {
+  function services(withContext: boolean, ci?: 'auto' | 'wait' | 'skip') {
     const gitProvider = {
       checkCliStatus: () => ({ available: true as const }),
       fetchIssue: vi.fn(), createIssue: vi.fn(), closeIssue: vi.fn(), fetchPrReviewComments: vi.fn(),
@@ -55,6 +217,7 @@ describe('PR status system input target ownership', () => {
     };
     return createDefaultSystemStepServices({ cwd: '/clone', projectCwd: '/project', task: 'Review PR 123', gitProvider,
       ...(withContext ? { prExecutionContext: { prNumber: 123, headBranch: 'feature/pr', baseBranch: 'main',
+        ...(ci === undefined ? {} : { ci }),
         headSha: 'a'.repeat(40), headRepositoryUrl: 'https://github.com/author/repo.git',
         headRepositoryPushUrls: ['https://github.com/author/repo.git'] } } : {}),
     });
@@ -65,8 +228,8 @@ describe('PR status system input target ownership', () => {
   }
 
   it('実行contextのPR番号を元リポジトリで取得しbranchの別PRへ置き換えない', async () => {
-    expect(await resolve(services(true))).toMatchObject({ number: 123, ci: { finished: false, passed: false } });
-    expect(fetchPrStatus).toHaveBeenCalledWith(123, '/project', { signal: undefined });
+    expect(await resolve(services(true))).toMatchObject({ number: 123, ciMode: 'auto', ci: { finished: false, passed: false } });
+    expect(fetchPrStatus).toHaveBeenCalledWith(123, '/project', { ci: 'auto', signal: undefined });
     expect(findExistingPr).not.toHaveBeenCalled();
   });
 
@@ -89,7 +252,7 @@ describe('PR status system input target ownership', () => {
   it('取得例外をCI成功に変換しない', async () => {
     fetchPrStatus.mockRejectedValue(new Error('status unavailable'));
     await expect(resolve(services(true))).rejects.toThrow();
-    expect(fetchPrStatus).toHaveBeenCalledWith(123, '/project', { signal: undefined });
+    expect(fetchPrStatus).toHaveBeenCalledWith(123, '/project', { ci: 'auto', signal: undefined });
   });
 
   it('取得期限とsignalをProviderへ渡す', async () => {
@@ -98,7 +261,7 @@ describe('PR status system input target ownership', () => {
     await service.resolveSystemInput({ type: 'pr_status', source: 'current_pr', as: 'status' }, undefined, 'wait', {
       cache: new Map(), resolvedBindings: new Map(), prStatusFetchOptions,
     });
-    expect(fetchPrStatus).toHaveBeenCalledWith(123, '/project', prStatusFetchOptions);
+    expect(fetchPrStatus).toHaveBeenCalledWith(123, '/project', { ...prStatusFetchOptions, ci: 'auto' });
   });
 
   function resolveCacciaStatus() {
@@ -118,6 +281,22 @@ describe('PR status system input target ownership', () => {
   const passedStatus: PrStatus = { number: 123, headSha, ci: { finished: true, passed: true },
     mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', reviewDecision: 'APPROVED', merged: false };
 
+  it.each(['auto', 'wait', 'skip'] as const)('解決済みCIモード%sをprovider取得とsystem inputへ渡す', async (ci) => {
+    expect(await resolve(services(true, ci))).toMatchObject({ ciMode: ci });
+    expect(fetchPrStatus).toHaveBeenCalledWith(123, '/project', expect.objectContaining({ ci }));
+  });
+
+  it.each([
+    { ci: { finished: false, passed: false, none: true }, ciWaitFinished: true, ciAccepted: true },
+    { ci: { finished: false, passed: false, skipped: true }, ciWaitFinished: true, ciAccepted: true },
+    { ci: { finished: true, passed: false }, ciWaitFinished: true, ciAccepted: false },
+    { ci: { finished: false, passed: false }, ciWaitFinished: false, ciAccepted: false },
+    { ci: { finished: true, passed: true }, ciWaitFinished: true, ciAccepted: true },
+  ])('CIの事実を維持したまま待機と受入を導出する: $ci', async ({ ci, ciWaitFinished, ciAccepted }) => {
+    fetchPrStatus.mockResolvedValue({ ...passedStatus, ci });
+    expect(await resolve(services(true))).toMatchObject({ ci, ciWaitFinished, ciAccepted });
+  });
+
   function replyToGh(args: string[], output: unknown) {
     ghCommand.mockImplementationOnce((_file, actualArgs, _options, callback) => {
       expect(actualArgs.slice(0, args.length)).toEqual(args);
@@ -131,6 +310,16 @@ describe('PR status system input target ownership', () => {
       reviewThreads: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
     } } } });
   }
+
+  it.each(['none', 'skipped'] as const)('CIが%sでも同じheadのCodeRabbitスレッドを再確認する', async (kind) => {
+    fetchPrStatus.mockResolvedValue({ ...passedStatus, ci: { finished: false, passed: false, [kind]: true } });
+    replyToGh(['pr', 'view', '123'], { url: 'https://github.com/org/repo/pull/123', headRefOid: headSha });
+    replyToGh(['api', 'graphql'], { data: { repository: { pullRequest: { headRefOid: headSha,
+      reviewThreads: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
+    } } } });
+    expect(await resolveCacciaStatus()).toMatchObject({ ciAccepted: true, hasLateCodeRabbitReviewThreads: false });
+    expect(ghCommand).toHaveBeenCalledTimes(2);
+  });
 
   it('スレッドの取得中にheadが変わると新headのCI状態を返す', async () => {
     const refreshedStatus = { ...passedStatus, headSha: changedHeadSha, ci: { finished: false, passed: false } };
@@ -211,11 +400,11 @@ describe('CI failure system input and rerun effect', () => {
     const statusInput: WorkflowSystemInput = { type: 'pr_status', source: 'current_pr', as: 'status',
       rerun_from: '{effect:rerun_ci.rerun_ci.rerun}' };
     expect(await h.service.resolveSystemInput(statusInput, h.state)).toMatchObject({ rerunHeadChanged: false, rerunHeadChangeReason: '' });
-    expect(h.fetchPrStatus).toHaveBeenLastCalledWith(123, '/project', { signal: undefined });
+    expect(h.fetchPrStatus).toHaveBeenLastCalledWith(123, '/project', { ci: 'auto', signal: undefined });
     const rerun = { number: 123, headSha, runs: [{ id: 10, attempt: 1 }] };
     h.state.effectResults.set('rerun_ci', { rerun_ci: { success: true, rerun } });
     await h.service.resolveSystemInput(statusInput, h.state);
-    expect(h.fetchPrStatus).toHaveBeenLastCalledWith(123, '/project', { signal: undefined, rerun });
+    expect(h.fetchPrStatus).toHaveBeenLastCalledWith(123, '/project', { ci: 'auto', signal: undefined, rerun });
   });
 
   it('再実行が失敗して結果にrerunがない場合も現在のPR状態を取得する', async () => {
@@ -225,7 +414,7 @@ describe('CI failure system input and rerun effect', () => {
       rerun_from: '{effect:rerun_ci.rerun_ci.rerun}' };
 
     expect(await h.service.resolveSystemInput(statusInput, h.state)).toMatchObject({ number: 123, headSha });
-    expect(h.fetchPrStatus).toHaveBeenCalledWith(123, '/project', { signal: undefined });
+    expect(h.fetchPrStatus).toHaveBeenCalledWith(123, '/project', { ci: 'auto', signal: undefined });
   });
 
   it('停止コメント用の参照情報にログ全文を複製せず再実行エラーは調査へ渡す', async () => {
@@ -592,7 +781,7 @@ describe('CI failure system input and rerun effect', () => {
     h.state.effectResults.set('caccia', { caccia: { success: true, headSha } });
     h.state.effectResults.set('rerun_ci', { rerun_ci: { success: true, rerun } });
     await h.service.resolveSystemInput(statusInput, h.state);
-    expect(h.fetchPrStatus).toHaveBeenLastCalledWith(123, '/project', { signal: undefined, rerun });
+    expect(h.fetchPrStatus).toHaveBeenLastCalledWith(123, '/project', { ci: 'auto', signal: undefined, rerun });
 
     const newHead = 'c'.repeat(40);
     h.state.effectResults.set('caccia', { caccia: { success: true, headSha: newHead } });
@@ -603,7 +792,7 @@ describe('CI failure system input and rerun effect', () => {
       checks: [{ ...failure().checks[0]!, run: { ...failure().checks[0]!.run, headSha: newHead, id: 11 } }] };
     h.fetchPrCiFailure.mockResolvedValue(latestFailure);
     await h.service.resolveSystemInput(statusInput, h.state);
-    expect(h.fetchPrStatus).toHaveBeenLastCalledWith(123, '/project', { signal: undefined });
+    expect(h.fetchPrStatus).toHaveBeenLastCalledWith(123, '/project', { ci: 'auto', signal: undefined });
     h.state.systemContexts.set('wait_ci', { status: { headSha: newHead, ci: { finished: true, passed: false } } });
     const latestInput: WorkflowSystemInput = { ...input, head_sha: '{effect:caccia.caccia.headSha}' };
     expect(await h.service.resolveSystemInput(latestInput, h.state)).toMatchObject({ headSha: newHead,

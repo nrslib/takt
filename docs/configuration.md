@@ -2405,6 +2405,19 @@ Pi's exception handler does not add update advice. If you are using an older SDK
 
 ## Merge selection
 
+`pr_status` exposes `ci.none` for confirmed no CI and `ci.skipped` for an explicit skip. Custom workflows can use `ciWaitFinished` to end waiting and `ciAccepted` to decide whether CI permits the next step. The original `ci.finished` and `ci.passed` continue to describe actual checks.
+
+`merge.ci` controls CI waiting: `auto` (default), `wait`, or `skip`. For example:
+
+```yaml
+merge:
+  ci: auto
+```
+
+In `auto`, GitHub requires zero head checks, no Actions runs for that head, and `mergeStateStatus: CLEAN` after at least three minutes of observation. `BLOCKED` and `UNKNOWN` keep waiting. GitLab requires no head pipeline and a continuously mergeable MR for three minutes. TAKT uses the first observation of the verified head as the time origin, stored under the original project's `.takt/pr-ci-observations/`. A head change resets it; losing GitLab mergeability resets its continuous observation period. This can wait longer than three minutes after the actual push. A same-SHA re-push between observations cannot be detected reliably.
+
+Actions absence is checked using the same `gh` authentication as existing Actions status and rerun operations. Only a verified empty Actions response establishes absence. Insufficient permissions, network failures, invalid responses, or invalid observations keep CI pending without requesting additional permissions. In these environments, waiting can reach the existing timeout even when the repository has no CI. Existing checks keep their normal completion and success rules. `wait` always waits, including with zero checks. Explicit `skip` bypasses CI waiting and recovery even with running or failed checks; head, review, conflict and prepared-PR constraints still apply. Comments and preparation notices distinguish passed checks, no CI, and an explicit skip. No CI and skip do not change the actual `ci.finished` or `ci.passed` values. Polling remains 15 seconds with 120 retries.
+
 GitLab supports MR details, CI status acquisition, and bulk selection. When Caccia is enabled, its effect in `takt merge` and `from_pr` tasks returns `skipped` with `github_unavailable` and continues to CI on the returned head. Merged results pipelines are matched through the merge commit's second parent and the source head. Missing pipelines and pipelines for an older head do not pass CI. Selecting a merge method or constraining the head is still unsupported: `merge_pr` fails when either is supplied. Completing the CI wait does not imply a successful merge.
 
 The default `merge.workflow` is `merge-review-fix-simple`. After AI conflict resolution, it gathers context, runs one read-only reviewer with dynamic facets, then adjudicates findings and handles fixes and verification in separate steps before the shared push, CI, CHANGES_REQUESTED, and merge flow. A clean sync skips this full review and proceeds to push, Caccia, and CI. Set `merge.workflow: merge-review-fix` to use parallel review. A CLI `--workflow` overrides this setting.

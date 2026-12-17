@@ -4,6 +4,8 @@ import { PR_STATUS_TIMEOUT_MS, PrStatusTimeoutError,
   type PrDetails, type PrStatus, type PrStatusFetchOptions } from '../../core/workflow/system/pr-execution-context.js';
 import { isTaktManagedPrBody } from '../git/format.js';
 import type { PrListItem, PrSelectionData } from '../git/types.js';
+import { observePrCi } from '../git/pr-ci-observation.js';
+import { PR_CI_OBSERVATION_WINDOW_MS } from '../../core/workflow/system/pr-ci-policy.js';
 
 const Id = z.number().int().positive().safe();
 const Sha = z.string().regex(/^[0-9a-f]{40}$/u);
@@ -179,7 +181,12 @@ export async function fetchMrStatus(number: number, cwd: string, options?: PrSta
     matchesHead = commit.id === pipeline.sha && commit.parent_ids.length === 2 && commit.parent_ids[1] === mr.sha;
   }
   const finished = matchesHead && pipeline !== null && ['success', 'failed', 'canceled', 'skipped'].includes(pipeline.status);
-  return { number: mr.iid, headSha: mr.sha, ci: { finished, passed: finished && pipeline?.status === 'success' },
+  const elapsedMs = await observePrCi(cwd, ['gitlab', origin.host, origin.projectPath, mr.iid], mr.sha,
+    mr.state === 'opened' && mr.detailed_merge_status === 'mergeable');
+  const none = (options?.ci ?? 'auto') === 'auto' && pipeline === null
+    && elapsedMs !== undefined && elapsedMs >= PR_CI_OBSERVATION_WINDOW_MS;
+  return { number: mr.iid, headSha: mr.sha, ci: { finished, passed: finished && pipeline?.status === 'success',
+    ...(none ? { none: true } : {}), ...(options?.ci === 'skip' ? { skipped: true } : {}) },
     mergeable: mr.detailed_merge_status === 'mergeable' ? 'MERGEABLE' : mr.detailed_merge_status === 'conflict' ? 'CONFLICTING' : 'UNKNOWN',
     mergeStateStatus: mr.detailed_merge_status === 'mergeable' ? 'CLEAN' : mr.detailed_merge_status,
     reviewDecision: '', merged: mr.state === 'merged' };

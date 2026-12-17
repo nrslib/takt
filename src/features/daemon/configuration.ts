@@ -7,7 +7,7 @@ import { envVarNameFromPath, GLOBAL_ENV_SPECS, parseEnvValue, setNestedConfigVal
 import { isDebugLoggingConfigured } from '../../infra/config/debugLogging.js';
 import { DaemonConfigSchema } from '../../core/models/daemon-config-schema.js';
 import { LoggingConfigSchema } from '../../core/models/schema-base.js';
-import { DirectorSlackConfigSchema, GlobalManagerSlackConfigSchema, ProjectManagerSlackConfigSchema } from '../../core/models/config-schemas.js';
+import { DirectorSlackConfigSchema, GlobalManagerSlackConfigSchema, ProjectManagerSlackConfigSchema, MergeConfigSchema } from '../../core/models/config-schemas.js';
 import { getErrorMessage } from '../../shared/utils/error.js';
 
 const maxConfigBytes = 256 * 1024;
@@ -16,6 +16,7 @@ const logging = LoggingConfigSchema.pick({ debug: true, trace: true, level: true
 const debugEnvSpecs = GLOBAL_ENV_SPECS.filter(({ path }) =>
   path === 'logging' || path === 'logging.debug' || path === 'logging.trace' || path === 'logging.level');
 const config = z.object({
+  merge: MergeConfigSchema.in.pick({ ci: true }).strip().optional(),
   daemon: DaemonConfigSchema.optional(),
   language: z.enum(['ja', 'en']).optional(),
   logging,

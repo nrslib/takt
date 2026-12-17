@@ -275,6 +275,23 @@ describe('Merge workflows own Caccia execution', () => {
       completion: { success: true, workflowResult: 'completed', mergeOutcome: 'prepared' } });
   });
 
+  it.each(['wait', 'skip'] as const)('既定merge経路がCIモード%sをPR実行contextへ渡す', async (ci) => {
+    const mergeConfig = { ci };
+    const configImplementation = mocks.config.getMockImplementation()!;
+    mocks.config.mockImplementation((cwd: string, key: string) => key === 'merge'
+      ? mergeConfig : configImplementation(cwd, key));
+    mocks.workflow.mockResolvedValue({ success: true });
+    mocks.status.mockResolvedValue({ merged: false });
+
+    const result = await runMerge({ projectCwd: project, prNumber: 123, workflow: 'merge-review-ci', concurrency: 1,
+      settings: resolveMergeSettings(mergeConfig) });
+
+    expect(mocks.workflow).toHaveBeenCalledOnce();
+    const request = mocks.workflow.mock.calls[0]![0] as WorkflowExecutionRequest;
+    expect(request).toMatchObject({ workflowIdentifier: 'merge-review-ci', prExecutionContext: { prNumber: 123, ci } });
+    expect(result).toEqual({ exitCode: 0, processedCount: 1, mergedCount: 0, preparedCount: 1 });
+  });
+
   it.each(['paused', 'aborted'] as const)('ゴールの %s でマージを止め、監視を解放して clone を保持する', async (status) => {
     mocks.workflow.mockRejectedValueOnce(new Error('initial failure'));
     await expect(run()).rejects.toThrow('initial failure');
