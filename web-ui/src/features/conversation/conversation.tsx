@@ -116,7 +116,7 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
             <div className="scope" role="group" aria-label="相談相手">
               <button type="button" aria-pressed={!isDirector} onClick={onManager}>担当Manager</button>
               <button type="button" aria-pressed={isDirector} onClick={onDirector}>Director</button>
-              {onAnswerGoal !== undefined && <button className="answer-goal" type="button" aria-controls="inbox"
+              {onAnswerGoal !== undefined && <button className="answer-goal" type="button" aria-haspopup="dialog"
                 onClick={(event) => onAnswerGoal(event.currentTarget)}>回答する</button>}
             </div>
             <details id="goal-details" key={goal.id} ref={goalDetails} onToggle={(event) => {
