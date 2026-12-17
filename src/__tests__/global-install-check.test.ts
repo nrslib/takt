@@ -114,6 +114,7 @@ describe('global installation gate', () => {
   afterEach(() => {
     process.argv = [...originalArgv];
     process.exitCode = originalExitCode;
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
   });
 
@@ -156,6 +157,18 @@ describe('global installation gate', () => {
     }
   });
 
+  it('should retain npm debug logs across the combined version and route checks', async () => {
+    vi.stubEnv('npm_config_logs_max', '10');
+
+    await runGate();
+
+    const npmCalls = execute.mock.calls.filter(([command]) => command === 'npm' || command === 'npx');
+    expect(npmCalls.length).toBeGreaterThan(10);
+    for (const [, , options] of npmCalls) {
+      expect((options as { env?: NodeJS.ProcessEnv }).env?.npm_config_logs_max).toBe('64');
+    }
+  });
+
   it('should inspect every installed dependency with the installing npm and prefix', async () => {
     await runGate();
 
@@ -170,6 +183,26 @@ describe('global installation gate', () => {
       const positionalArguments = argumentsAfterLs.filter((arg, index) => !arg.startsWith('-')
         && !['--prefix', '--cache'].includes(argumentsAfterLs[index - 1] ?? ''));
       expect(positionalArguments).toEqual([]);
+    }
+  });
+
+  it.each([undefined, '/explicit/quint-home'])('should use the caller Quint home or isolate it per npm version (%s)', async (quintHome) => {
+    vi.stubEnv('QUINT_HOME', quintHome);
+
+    await runGate();
+
+    const checks = execute.mock.calls.filter(([, args]) =>
+      (args as string[]).some((arg) => arg.endsWith('global-install-quint-smoke.mjs')));
+    expect(checks).toHaveLength(6);
+    const homes = checks.map(([, , options]) => (options as { env: NodeJS.ProcessEnv }).env.QUINT_HOME);
+    expect(homes).toEqual(homes.map(() => expect.any(String)));
+    if (quintHome !== undefined) {
+      expect(homes).toEqual(Array(6).fill(quintHome));
+    } else {
+      expect(new Set(homes).size).toBe(3);
+      expect(homes[0]).toBe(homes[1]);
+      expect(homes[2]).toBe(homes[3]);
+      expect(homes[4]).toBe(homes[5]);
     }
   });
 
@@ -222,6 +255,26 @@ describe('global installation gate', () => {
     expect(installations.map((entry) => entry.npm)).toEqual(['npm@10.9.4', 'npm@11.16.0']);
     expect(diagnostics).toContain('npm-10.9.4-overwrite-initial (takt@0.71.0)');
     expect(diagnostics).toContain(detail);
+  });
+
+  it('should continue with the next npm version when a starting installation tree cannot be read', async () => {
+    process.argv.push('--npm-versions', '10.9.4,11.16.0', '--route', 'overwrite');
+    const readDirectory = listDirectory.getMockImplementation()!;
+    listDirectory.mockImplementation((path: string, options?: { withFileTypes?: boolean }) => {
+      if (path.includes('/npm-10.9.4-overwrite/') && path.endsWith('/node_modules')) {
+        throw new Error('ENOENT: installed node_modules');
+      }
+      return readDirectory(path, options);
+    });
+
+    expect(await runGate()).toBe(1);
+    expect(installations.map(({ npm, target }) => [npm, target])).toEqual([
+      ['npm@10.9.4', 'takt@0.71.0'],
+      ['npm@11.16.0', 'takt@0.71.0'],
+      ['npm@11.16.0', expect.stringMatching(/\.tgz$/)],
+    ]);
+    expect(diagnostics).toContain('npm-10.9.4-overwrite-initial (takt@0.71.0): ENOENT: installed node_modules');
+    expect(callsWith('ls')).toHaveLength(1);
   });
 
   it('should report the requested history version and overwrite stage when its manifest mismatches', async () => {

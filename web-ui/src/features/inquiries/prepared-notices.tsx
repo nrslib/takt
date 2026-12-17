@@ -1,5 +1,6 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { PreparedNotice } from '../../../../src/features/web-ui/director-api.js';
+import { DrawerCard } from '../../shared/drawer-card.js';
 import { MarkdownView } from '../../shared/markdown-view.js';
 
 const BANNER_TIME_MS = 6_000;
@@ -55,50 +56,33 @@ export function usePreparedNoticeBanner(notices: readonly PreparedNotice[], read
 
 export function PreparedNoticeBanner({ notice, onOpen, onFocus }: {
   notice: PreparedNotice | undefined;
-  onOpen: (notice: PreparedNotice) => void;
+  onOpen: (notice: PreparedNotice, opener: HTMLButtonElement) => void;
   onFocus: (focused: boolean) => void;
 }) {
   return <>
     <span className="sr-only" role="status">{notice?.heading}</span>
     {notice !== undefined && <button key={notice.id} type="button" className="prepared-notice-banner"
-      aria-controls="inbox" onClick={() => onOpen(notice)} onFocus={() => onFocus(true)} onBlur={() => onFocus(false)}>
+      aria-haspopup="dialog" onClick={(event) => onOpen(notice, event.currentTarget)} onFocus={() => onFocus(true)} onBlur={() => onFocus(false)}>
       {notice.heading}
     </button>}
   </>;
 }
 
-export function PreparedNotices({ notices, destination, onConsult }: {
+export function PreparedNotices({ notices, selected, onOpen }: {
   notices: readonly PreparedNotice[];
-  destination?: PreparedNotice;
-  onConsult: (notice: PreparedNotice) => void;
+  selected: PreparedNotice | undefined;
+  onOpen: (notice: PreparedNotice, opener: HTMLButtonElement) => void;
 }) {
-  const selected = useRef<HTMLDetailsElement>(null);
-  const destinationId = destination?.id;
-  useLayoutEffect(() => {
-    const details = selected.current;
-    if (destinationId === undefined || details === null) return;
-    details.open = true;
-    const summary = details.querySelector('summary');
-    summary?.scrollIntoView({ block: 'nearest' });
-    summary?.focus({ preventScroll: true });
-  }, [destinationId]);
-
   // A focused banner can outlive the server's five latest notices.
-  const items = destination !== undefined && !notices.some(({ id }) => id === destination.id)
-    ? [...notices, destination].sort(compareNotices) : notices;
+  const items = selected !== undefined && !notices.some(({ id }) => id === selected.id)
+    ? [...notices, selected].sort(compareNotices) : notices;
   if (items.length === 0) return null;
-  return <section className="prepared-notices" aria-labelledby="prepared-notices-title">
-    <h2 id="prepared-notices-title">仕上げ完了の通知</h2>
-    <ul>
-      {items.map((notice) => <li key={notice.id}>
-        <details ref={notice.id === destinationId ? selected : undefined}>
-          <summary><strong>{notice.heading}</strong> <time dateTime={notice.recordedAt}>{NOTICE_TIME.format(new Date(notice.recordedAt))}</time></summary>
-          <div className="prepared-notice-detail" tabIndex={0}>
-            <PreparedNoticeDetail notice={notice} />
-            {notice.pullRequest !== undefined && <button type="button" onClick={() => onConsult(notice)}>Directorに相談</button>}
-          </div>
-        </details>
-      </li>)}
+  return <section className="inbox-section prepared-notices" aria-labelledby="prepared-notices-title">
+    <h3 id="prepared-notices-title">仕上げ完了の通知</h3>
+    <ul className="drawer-cards">
+      {items.map((notice) => <DrawerCard key={notice.id} title={notice.heading} onOpen={(opener) => onOpen(notice, opener)}>
+        <time className="small" dateTime={notice.recordedAt}>{NOTICE_TIME.format(new Date(notice.recordedAt))}</time>
+      </DrawerCard>)}
     </ul>
   </section>;
 }

@@ -1,10 +1,14 @@
-import { useRef, type PointerEvent, type Ref } from 'react';
+import { useRef, type PointerEvent, type ReactNode, type Ref } from 'react';
 
 const SWIPE_DISTANCE = 20;
 
-export function GoalsTab({ buttonRef, expanded, onToggle }: {
-  buttonRef: Ref<HTMLButtonElement>;
+export function DrawerTab({ buttonRef, expanded, label, title, description, children, onToggle }: {
+  buttonRef?: Ref<HTMLButtonElement>;
   expanded: boolean;
+  label: string;
+  title: string;
+  description?: string;
+  children: ReactNode;
   onToggle: (button: HTMLButtonElement) => void;
 }) {
   const start = useRef<{ pointerId: number; x: number; y: number } | null>(null);
@@ -33,7 +37,7 @@ export function GoalsTab({ buttonRef, expanded, onToggle }: {
     if (Math.abs(dx) > Math.abs(dy) && (expanded ? dx > 0 : dx < 0)) onToggle(event.currentTarget);
   }
 
-  return <button ref={buttonRef} className="goals-tab" type="button" aria-label="Goals" title={expanded ? 'Goalsを閉じる' : 'Goalsを開く'}
+  return <button ref={buttonRef} className="drawer-tab" type="button" aria-label={label} aria-description={description} title={title}
     aria-controls="selected-detail" aria-expanded={expanded}
     onPointerDown={startSwipe} onPointerUp={completeSwipe} onPointerCancel={stopSwipe} onLostPointerCapture={stopSwipe}
     onClick={(event) => {
@@ -43,10 +47,6 @@ export function GoalsTab({ buttonRef, expanded, onToggle }: {
       }
       onToggle(event.currentTarget);
     }}>
-    <svg aria-hidden="true" width="20" height="29" viewBox="0 0 24 35" fill="none" stroke="currentColor"
-      strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-      <path d="m3 5 1.5 1.5L7.5 3M11 5h10M3 11l1.5 1.5 3-3M11 11h10M3 17l1.5 1.5 3-3M11 17h10" />
-      <path d={expanded ? 'm10 25 4 4-4 4' : 'm14 25-4 4 4 4'} />
-    </svg>
+    {children}
   </button>;
 }
