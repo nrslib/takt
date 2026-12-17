@@ -556,7 +556,7 @@ function writeRepositorySshFixture(
   writeFileSync(join(root, 'bin', 'git'), `#!${process.execPath}
 const args = process.argv.slice(2);
 const cp = require('node:child_process');
-const lookup = args.indexOf('ls-remote');
+const lookup = args.findIndex((arg) => arg === 'ls-remote' || arg === 'fetch');
 const origin = lookup < 0 ? -1 : args.indexOf('origin', lookup + 1);
 if (origin >= 0) args[origin] = ${JSON.stringify(remote)};
 if (process.env.TAKT_FIXTURE_FINISH_PR) {
