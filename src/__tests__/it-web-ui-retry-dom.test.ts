@@ -4386,7 +4386,10 @@ steps:
         repositoryId: 'project', title, objective: 'Deliver the saved agreement', lane: 'work', executionStatus: 'active' };
       const alternateTitle = 'Another agreement';
       const alternate = { ...goal, id: '3'.repeat(64), goalId: randomUUID(), title: alternateTitle };
-      const gherkin = 'Feature: Stored agreement\n  Scenario: Retrieve the record';
+      const gherkin = [
+        'Feature: Stored agreement', 'Rule: Use saved data', 'Scenario: Retrieve the record',
+        'Given a saved record', '      And permission to read it', '  When it is requested', 'Then it is shown',
+      ].join('\n');
       const alternateGherkin = 'Feature: Another agreement';
       const requests: string[] = [];
       let delay = false;
@@ -4429,7 +4432,23 @@ steps:
       const show = drawer.getByRole('button', { name: 'Gherkinを表示', exact: true });
       await show.click();
       const dialog = page.getByRole('dialog', { name: 'Gherkin', exact: true });
-      expect(await dialog.locator('pre > code').textContent()).toBe(gherkin);
+      const code = dialog.locator('pre > code');
+      const formattedGherkin = [
+        'Feature: Stored agreement', '  Rule: Use saved data', '    Scenario: Retrieve the record',
+        '      Given a saved record', '      And permission to read it', '      When it is requested', '      Then it is shown',
+      ].join('\n');
+      expect(await code.textContent()).toBe(formattedGherkin);
+      const keywords = code.locator('span');
+      expect(await keywords.allTextContents()).toEqual(['Feature', 'Rule', 'Scenario', 'Given', 'And', 'When', 'Then']);
+      const positions = await page.evaluate<Array<{ left: number; right: number; color: string }>>(`
+        Array.from(document.querySelectorAll('dialog[open] .gherkin-step'), (step) => {
+          const { left, right } = step.getBoundingClientRect();
+          return { left, right, color: getComputedStyle(step).color };
+        })
+      `);
+      expect(new Set(positions.map(({ left }) => left)).size).toBe(1);
+      expect(new Set(positions.map(({ right }) => right)).size).toBe(1);
+      expect(new Set(positions.map(({ color }) => color)).size).toBe(4);
       await page.keyboard.press('Escape');
       await show.and(page.locator(':focus')).waitFor();
 
@@ -4459,7 +4478,7 @@ steps:
       await details.getByRole('button', { name: '仕様を再取得', exact: true }).press('Enter');
       await summary.and(page.locator(':focus')).waitFor();
       await details.getByRole('button', { name: 'Gherkinを表示', exact: true }).click();
-      expect(await dialog.locator('pre > code').textContent()).toBe(gherkin);
+      expect(await dialog.locator('pre > code').textContent()).toBe(formattedGherkin);
       expect(requests).toEqual([goal.id, goal.id, goal.id, alternate.id, goal.id, goal.id]);
     } finally {
       delayedRead.release();

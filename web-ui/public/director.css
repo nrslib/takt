@@ -730,6 +730,26 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
   min-width: 0; min-height: 0; max-block-size: 62dvh; margin: 0; padding: 8px 10px; overflow: auto;
   border: 1px solid var(--rule); border-radius: 6px; white-space: pre-wrap;
 }
+.gherkin-code {
+  --gherkin-heading: #284c80;
+  --gherkin-given: #1b6557;
+  --gherkin-when: #784d17;
+  --gherkin-then: #6b408b;
+  font-family: var(--mono);
+}
+.gherkin-heading { color: var(--gherkin-heading); font-weight: 750; }
+.gherkin-step { color: var(--gherkin-heading); font-weight: 650; display: inline-block; min-inline-size: 5ch; }
+.gherkin-step[data-keyword="Given"] { color: var(--gherkin-given); }
+.gherkin-step[data-keyword="When"] { color: var(--gherkin-when); }
+.gherkin-step[data-keyword="Then"] { color: var(--gherkin-then); }
+@media (prefers-color-scheme: dark) {
+  .gherkin-code {
+    --gherkin-heading: #a7ccfd;
+    --gherkin-given: #88d4be;
+    --gherkin-when: #edc28d;
+    --gherkin-then: #d3b2ff;
+  }
+}
 .workflow-card-diagram {
   --workflow-controls-inset: 16px;
   --workflow-controls-clearance: calc(var(--workflow-controls-inset) + 44px);
