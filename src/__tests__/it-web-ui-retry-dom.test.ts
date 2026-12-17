@@ -3590,8 +3590,10 @@ steps:
       await createTrackingIssue.check();
       await approve.click();
       await lookupPending.waitFor();
+      expect(await proposalDialog.isVisible()).toBe(true);
       await page.clock.fastForward(4_001);
       await proposalPanel.getByText(/Receipt not yet confirmed/u).waitFor();
+      expect(await proposalDialog.isVisible()).toBe(true);
       await secondChoice.waitFor({ state: 'detached' });
       await page.keyboard.press('Escape');
       await firstChoice.click();
@@ -3629,7 +3631,9 @@ steps:
       await approve.click();
       await lookupPending.waitFor();
       await page.clock.fastForward(4_001);
+      await proposalDialog.waitFor({ state: 'hidden' });
       await withoutIssueChoice.waitFor({ state: 'hidden' });
+      await goalsButton.and(page.locator(':focus')).waitFor();
       expect(commands).toHaveLength(3);
       expect(commands.at(-1)).toEqual({
         kind: 'proposal', target: 'director', proposalId: withoutIssue.proposalId, revision: withoutIssue.revision,
@@ -5162,9 +5166,11 @@ steps:
       await page.route(/\/api\/director\/operation\?/u, (route) => route.fulfill({ json: { status: 'completed', message: 'Agreement updated' } }));
 
       await page.goto(origin);
-      await page.getByRole('button', { name: 'Goals', exact: true }).click();
+      const goalsButton = page.getByRole('button', { name: 'Goals', exact: true });
+      await goalsButton.click();
       const drawer = page.locator('#sidebar-goals');
-      await drawer.getByTitle(proposal.title, { exact: true }).click();
+      const proposalChoice = drawer.getByTitle(proposal.title, { exact: true });
+      await proposalChoice.click();
       const proposalDialog = page.getByRole('dialog', { name: '登録案の詳細', exact: true });
       const details = proposalDialog.getByText('End of the previous model', { exact: false });
       expect(await details.textContent()).toBe(revisionDetails);
@@ -5177,6 +5183,11 @@ steps:
       expect((await submitted).postDataJSON()).toEqual({ kind: 'proposal', target: 'director',
         proposalId: proposal.proposalId, revision: proposal.revision, approve: true,
         clientOperationId: expect.stringMatching(/^[a-f0-9-]{36}$/u) });
+      await proposalDialog.getByRole('status').filter({ hasText: '処理結果を確認しています。' }).waitFor();
+      await page.clock.runFor(4_001);
+      await proposalDialog.waitFor({ state: 'hidden' });
+      await proposalChoice.waitFor({ state: 'detached' });
+      await goalsButton.and(page.locator(':focus')).waitFor();
     } finally {
       await closeBrowserFixture(openedPage, server);
       rmSync(directory, { recursive: true, force: true });
@@ -5991,8 +6002,8 @@ steps:
       expect(await mergeLane.getByText('回答待ち', { exact: true }).isVisible()).toBe(true);
       expect(await mergeLane.getByRole('button', { name: '回答待ち', exact: true }).count()).toBe(0);
       const first = board.getByRole('button', { name: 'Proposal 1', exact: true });
-      expect(await first.isVisible()).toBe(true);
-      expect(await board.getByRole('button', { name: /Proposal 3/u }).isVisible()).toBe(true);
+      await first.waitFor();
+      await board.getByRole('button', { name: /Proposal 3/u }).waitFor();
 
       const manager = board.getByLabel('Manager', { exact: true });
       await manager.selectOption(beta.id);
@@ -6062,15 +6073,12 @@ steps:
       await goalsDrawer.getByRole('heading', { name: 'Proposal 1', exact: true }).waitFor();
       expect(await goalsDrawer.getByRole('button', { name: '詳細を閉じる', exact: true }).and(page.locator(':focus')).isVisible()).toBe(true);
       expect(await page.getByText('Proposal details 1', { exact: true }).isVisible()).toBe(true);
-      expect(await page.getByRole('button', { name: '承認', exact: true }).isEnabled()).toBe(true);
-      await page.getByRole('button', { name: '見送る', exact: true }).click();
+      await goalsDrawer.getByRole('button', { name: '承認', exact: true }).click();
       await page.getByText('処理結果を確認しています。', { exact: true }).waitFor();
       await page.clock.runFor(4000);
-      await page.locator('#proposal').getByRole('status').filter({ hasText: '完了しました。' }).waitFor();
-      expect(decisions).toEqual([{ kind: 'proposal', target: 'director', proposalId: summaries[0]!.proposal.proposalId,
-        revision: 1, approve: false }]);
-      await page.keyboard.press('Escape');
       await goalsDrawer.waitFor({ state: 'hidden' });
+      expect(decisions).toEqual([{ kind: 'proposal', target: 'director', proposalId: summaries[0]!.proposal.proposalId,
+        revision: 1, approve: true }]);
       await goalCard.waitFor();
       await page.getByRole('heading', { name: 'Manager | alpha-repo', exact: true }).and(page.locator(':focus')).waitFor();
       expect(await goalCard.getAttribute('aria-pressed')).toBe('true');

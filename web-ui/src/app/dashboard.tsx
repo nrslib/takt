@@ -125,6 +125,9 @@ export function DirectorDashboard() {
     selectedProposalId: goalsSelection?.kind === 'proposal' ? goalsSelection.id : undefined,
     visible: proposalPanelVisible, listOpen: true,
   });
+  const visibleBoardProposals = boardProposals.filter((proposal) => !proposalControls.isApproved(proposal));
+  const visibleGoalProposals = target === DIRECTOR && page !== null
+    ? page.proposals.filter((proposal) => !proposalControls.isApproved(proposal)) : visibleBoardProposals;
   const managerProposalControls = useProposals({
     target: target ?? DIRECTOR, page: target === DIRECTOR ? null : page, conversationAvailable, operationIds: webOperationIds, refresh,
     selectedProposalId: proposalSelection?.target === target ? proposalSelection?.id : undefined,
@@ -266,6 +269,11 @@ export function DirectorDashboard() {
     setGoalsSelection(null);
   }
 
+  const closeApprovedProposal = useEffectEvent(closeGoalDetails);
+  useLayoutEffect(() => {
+    if (proposalPanelVisible && proposalControls.approvalCompleted) closeApprovedProposal();
+  }, [proposalPanelVisible, proposalControls.approvalCompleted]);
+
   function showDetail(context: ChatContext, opener: HTMLButtonElement) {
     if (context.kind === 'notice') {
       detailOpener.current = opener;
@@ -350,7 +358,7 @@ export function DirectorDashboard() {
   }
 
   function openProposal(proposal: BoardProposal, focusKey: string) {
-    if (view.surface !== 'board' || !boardProposals.some(({ proposalId }) => proposalId === proposal.proposalId)) return;
+    if (view.surface !== 'board' || !visibleBoardProposals.some(({ proposalId }) => proposalId === proposal.proposalId)) return;
     openGoalDetails({ kind: 'proposal', id: proposal.proposalId }, { focusKey, scrollY: window.scrollY });
   }
 
@@ -476,7 +484,7 @@ export function DirectorDashboard() {
           <p role="status">{feedback.message}</p>
           {feedback.retry && <button type="button" onClick={refresh}>再試行</button>}
         </div>
-        <ProgressBoard inventory={visibleInventory} proposals={boardProposals} visible={surface === 'board'} selectedGoal={goal?.id}
+        <ProgressBoard inventory={visibleInventory} proposals={visibleBoardProposals} visible={surface === 'board'} selectedGoal={goal?.id}
           readStatus={boardReadStatus} onGoal={openBoardGoal} onProposal={openProposal} onRun={openBoardRun}
           canAnswerGoal={(id) => inquiryByGoal.has(id)} onAnswerGoal={openGoalInquiry}
           boardRef={boardRegion} rowsRef={boardRows} headingRef={boardHeading} />
@@ -527,7 +535,7 @@ export function DirectorDashboard() {
         {rightVisible && <DetailPanel headingRef={detailHeading} title={detailTitle} showCloseButton={drawer !== 'goals'} onClose={closeDrawer}
           resize={<SidebarResizeHandle side="right" dimensions={layout.right} controls="selected-detail" label={`${detailTitle} の幅`} />}>
           {drawer === 'goals' && <DashboardGoals goals={listedGoals}
-            proposals={target === DIRECTOR && page !== null ? page.proposals : boardProposals} onSelect={openGoalDetails} />}
+            proposals={visibleGoalProposals} onSelect={openGoalDetails} />}
           {inboxOpen && <DashboardInbox inquiries={inventory.inquiries} notices={preparedNotices}
             selectedNotice={selectedInboxItem?.kind === 'notice' ? selectedInboxItem.notice : undefined}
             available={inventoryAvailable} status={inboxStatus} answers={inquiryAnswers}
