@@ -5067,11 +5067,11 @@ steps:
         await navigation.getByRole('button', { name: 'Inbox', exact: true }).click();
         await page.getByRole('region', { name: 'Inbox', exact: true }).waitFor();
         await page.clock.runFor(15_001);
-        expect(reads).toEqual([1, 2, 3, 4]);
+        expect(reads).toEqual([...initialReads, 2, 3, 4]);
 
         await page.keyboard.press('Escape');
         await showGherkin.waitFor();
-        expect(reads).toEqual([1, 2, 3, 4, 4]);
+        expect(reads).toEqual([...initialReads, 2, 3, 4, 4]);
       }
     } finally {
       superseded.release();

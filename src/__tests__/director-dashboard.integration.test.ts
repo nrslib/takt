@@ -38,6 +38,7 @@ import { prepareWorkflowExecutionBundle, publishWorkflowExecutionBundle } from '
 import { createWebUiServer, listenWebUiServer } from '../features/web-ui/server.js';
 import { DirectorConversations } from '../features/web-ui/director-conversations.js';
 import { DirectorDashboard } from '../features/web-ui/director-dashboard.js';
+import { settingsFields } from '../features/web-ui/settings-fields.js';
 import * as runStore from '../features/web-ui/run-store.js';
 import { registerProject } from '../infra/config/global/projectRegistry.js';
 import { createWorkspace, removeWorkspaceRepository } from '../infra/config/global/workspaceRegistry.js';
@@ -466,6 +467,37 @@ it('validates Workflow chat proposals and keeps edits in the draft until saving'
   } finally { agent.mockRestore(); }
 });
 
+type SettingsTestScalar = string | number | boolean;
+
+function savedSetting(defaultValue: SettingsTestScalar, layers: { global: SettingsTestScalar | null; project?: SettingsTestScalar | null },
+  effective: { value: SettingsTestScalar; origins: string[]; environmentVariable?: string } = { value: defaultValue, origins: ['default'] },
+  fileScopes = ['global', 'project']) {
+  return { fileScopes, ...layers, defaultValue, effective };
+}
+
+function unconfiguredRuntimeSettings(projectSelected: boolean) {
+  const layers = projectSelected ? { global: null, project: null } : { global: null };
+  return { status: 'resolved', fields: {
+    'companion.enabled': savedSetting(false, layers),
+    'companion.review_mode': savedSetting('completion', layers),
+    'companion.fix_policy': savedSetting('single', layers),
+    'loop_analysis.enabled': savedSetting(false, layers),
+  } };
+}
+
+function editableConfigSettings(concurrency: number, scope: 'global' | 'project') {
+  const draftField = (key: string, draftValue: SettingsTestScalar | null, schema: { type: string; minimum?: number; maximum?: number }) => ({
+    key, draftValue, schema: { $schema: 'https://json-schema.org/draft/2020-12/schema', ...schema },
+  });
+  return [
+    draftField('concurrency', concurrency, { type: 'integer', minimum: 1, maximum: 10 }),
+    draftField('task_poll_interval_ms', null, { type: 'integer', minimum: 100, maximum: 5000 }),
+    draftField('interactive_preview_steps', null, { type: 'integer', minimum: 0, maximum: 10 }),
+    draftField('minimal_output', null, { type: 'boolean' }),
+    ...(scope === 'global' ? [draftField('notification_sound', null, { type: 'boolean' })] : []),
+  ];
+}
+
 it('sends only allowed Settings values to the provider and leaves files unchanged until the normal save', async () => {
   const path = join(directory, 'config.yaml');
   const source = '# Parallel jobs\nprovider: mock\nconcurrency: 2 # Keep this note\nopenai_api_key: test-key-value\nworktree_dir: /private/test-worktree\n';
@@ -480,7 +512,8 @@ it('sends only allowed Settings values to the provider and leaves files unchange
   const snapshot = z.object({ content: z.string(), revision: z.string() }).parse(await (await fetch(settingsUrl, { headers })).json());
   const send = (content: string, requestHeaders = headers) => fetch(`${origin}/api/settings/chat${query}&project=${encodeURIComponent(project.id)}`, {
     method: 'POST', headers: requestHeaders, body: JSON.stringify({
-      content, revision: snapshot.revision, message: '並列実行数は？', history: [{ role: 'user', text: 'openai_api_key: typed-key-value' }],
+      content, revision: snapshot.revision, message: '並列実行数は？\nopenai_api_key: typed-message-key',
+      history: [{ role: 'user', text: 'openai_api_key: typed-key-value' }],
     }),
   });
   const reply = (changes: readonly { key: string; value: unknown }[]) => ({
@@ -504,21 +537,24 @@ it('sends only allowed Settings values to the provider and leaves files unchange
     await expect(answer.json()).resolves.toEqual({ message: '並列実行数について', proposal: null });
 
     const [, prompt, , options] = agent.mock.calls[0]!;
-    expect(JSON.parse(prompt)).toMatchObject({
-      file: 'config.yaml', scope: 'global', guide: expect.arrayContaining([expect.objectContaining({ name: 'concurrency' })]),
-      editableFields: [
-        { key: 'concurrency', draftValue: 2 },
-        { key: 'task_poll_interval_ms', draftValue: null },
-        { key: 'interactive_preview_steps', draftValue: null },
-        { key: 'minimal_output', draftValue: null },
-        { key: 'notification_sound', draftValue: null },
-      ], message: '並列実行数は？', history: [{ role: 'user', text: 'openai_api_key: [REDACTED]' }],
+    expect(JSON.parse(prompt)).toStrictEqual({
+      file: 'config.yaml', scope: 'global', guide: JSON.parse(JSON.stringify(settingsFields('config.yaml', 'global'))),
+      editableFields: editableConfigSettings(2, 'global'),
+      savedSettings: {
+        evaluation: 'global_baseline_without_project',
+        'config.yaml': { status: 'resolved', fields: {
+          concurrency: savedSetting(1, { global: 2 }, { value: 2, origins: ['global'] }),
+          task_poll_interval_ms: savedSetting(500, { global: null }),
+          interactive_preview_steps: savedSetting(3, { global: null }),
+          minimal_output: savedSetting(false, { global: null }),
+          notification_sound: savedSetting(true, { global: null }, undefined, ['global']),
+        } },
+        'runtime.yaml': unconfiguredRuntimeSettings(false),
+      },
+      message: '並列実行数は？\nopenai_api_key: [REDACTED]', history: [{ role: 'user', text: 'openai_api_key: [REDACTED]' }],
     });
-    const facts = JSON.parse(prompt).savedSettings;
-    expect(facts.evaluation).toBe('global_baseline_without_project');
-    expect(facts['config.yaml'].fields.concurrency).toEqual({ fileScopes: ['global', 'project'], global: 2, defaultValue: 1,
-      effective: { value: 2, origins: ['global'] } });
-    for (const privateValue of ['test-key-value', '/private/test-worktree', 'Keep this note', 'extra_field', 'arbitrary-private-value', 'typed-key-value', directory]) {
+    for (const privateValue of ['test-key-value', '/private/test-worktree', 'Keep this note', 'extra_field', 'arbitrary-private-value',
+      'typed-message-key', 'typed-key-value', directory, repository, project.id]) {
       expect(prompt).not.toContain(privateValue);
     }
     expect(options.cwd).not.toBe(directory);
@@ -575,34 +611,42 @@ it('resolves saved Settings from the checked snapshots and keeps them distinct f
       .parse(await (await fetch(`${origin}/api/settings/yaml?${query}`, { headers })).json());
     const response = await fetch(`${origin}/api/settings/chat?${query}`, { method: 'POST', headers,
       body: JSON.stringify({ ...snapshot, content: 'concurrency: 9\n',
-        message: '並列実行数とプレビュー数はなぜ今の値ですか？', history: [] }) });
+        message: '並列実行数とプレビュー数はなぜ今の値ですか？\nopenai_api_key: typed-project-message',
+        history: [{ role: 'user', text: 'token: typed-project-history' }] }) });
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toMatchObject({ proposal: null });
   };
+  const expectedPrompt = (concurrency: number, pollInterval: number) => ({
+    file: 'config.yaml', scope: 'project', guide: JSON.parse(JSON.stringify(settingsFields('config.yaml', 'project'))),
+    editableFields: editableConfigSettings(9, 'project'),
+    savedSettings: {
+      evaluation: 'selected_project',
+      'config.yaml': { status: 'resolved', fields: {
+        concurrency: savedSetting(1, { global: 2, project: concurrency }, { value: concurrency, origins: ['project'] }),
+        task_poll_interval_ms: savedSetting(500, { global: pollInterval, project: null }, { value: pollInterval, origins: ['global'] }),
+        interactive_preview_steps: savedSetting(3, { global: null, project: 2 }, { value: 5, origins: ['environment'],
+          environmentVariable: 'TAKT_INTERACTIVE_PREVIEW_STEPS' }),
+        minimal_output: savedSetting(false, { global: null, project: null }),
+        notification_sound: savedSetting(true, { global: false }, { value: false, origins: ['global'] }, ['global']),
+      } },
+      'runtime.yaml': unconfiguredRuntimeSettings(true),
+    },
+    message: '並列実行数とプレビュー数はなぜ今の値ですか？\nopenai_api_key: [REDACTED]',
+    history: [{ role: 'user', text: 'token: [REDACTED]' }],
+  });
   try {
     await consult();
     expect(replacedGlobal).toBe(true);
     const [, prompt] = agent.mock.calls[0]!;
-    const input = JSON.parse(prompt);
-    expect(input.editableFields).toContainEqual(expect.objectContaining({ key: 'concurrency', draftValue: 9 }));
-    expect(input.savedSettings).toMatchObject({ evaluation: 'selected_project', 'config.yaml': { status: 'resolved', fields: {
-      concurrency: { global: 2, project: 4, defaultValue: 1, effective: { value: 4, origins: ['project'] } },
-      task_poll_interval_ms: { global: 700, project: null, effective: { value: 700, origins: ['global'] } },
-      minimal_output: { global: null, project: null, effective: { value: false, origins: ['default'] } },
-      interactive_preview_steps: { project: 2, effective: { value: 5, origins: ['environment'],
-        environmentVariable: 'TAKT_INTERACTIVE_PREVIEW_STEPS' } },
-      notification_sound: { fileScopes: ['global'], global: false, effective: { value: false, origins: ['global'] } },
-    } } });
-    expect(input.savedSettings['config.yaml'].fields.notification_sound).not.toHaveProperty('project');
-    for (const value of [projectDirectory, project.id, '/private/project-setting']) expect(prompt).not.toContain(value);
+    expect(JSON.parse(prompt)).toStrictEqual(expectedPrompt(4, 700));
+    for (const value of [projectDirectory, project.id, '/private/project-setting', 'typed-project-message', 'typed-project-history']) {
+      expect(prompt).not.toContain(value);
+    }
 
     const externalEdit = source.replace('concurrency: 4', 'concurrency: 6');
     await writeFile(path, externalEdit);
     await consult();
-    expect(JSON.parse(agent.mock.calls[1]![1]).savedSettings['config.yaml'].fields).toMatchObject({
-      concurrency: { effective: { value: 6, origins: ['project'] } },
-      task_poll_interval_ms: { global: 900, effective: { value: 900, origins: ['global'] } },
-    });
+    expect(JSON.parse(agent.mock.calls[1]![1])).toStrictEqual(expectedPrompt(6, 900));
     expect(await readFile(path, 'utf8')).toBe(externalEdit);
     expect(await readFile(globalPath, 'utf8')).toBe(updatedGlobal);
   } finally { reader.mockRestore(); agent.mockRestore(); vi.unstubAllEnvs(); }

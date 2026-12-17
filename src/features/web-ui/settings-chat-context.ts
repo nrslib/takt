@@ -2,6 +2,7 @@ import { join } from 'node:path';
 import { z } from 'zod/v4';
 import { DEFAULT_COMPANION_FIX_POLICY, DEFAULT_COMPANION_REVIEW_MODE } from '../../core/models/companion-types.js';
 import { GlobalConfigSchema, ProjectConfigSchema } from '../../core/models/config-schemas.js';
+import type { GlobalConfig } from '../../core/models/config-types.js';
 import type { SettingsYamlFile } from '../../core/models/settings-yaml.js';
 import { DEFAULT_COMPANION_ENABLED } from '../../shared/constants.js';
 import { withConfigSnapshot } from '../../infra/config/configSnapshot.js';
@@ -9,9 +10,9 @@ import { envVarNameFromPath } from '../../infra/config/env/config-env-overrides.
 import { GlobalConfigManager } from '../../infra/config/global/globalConfigCore.js';
 import { readProjectConfigSource } from '../../infra/config/project/projectConfig.js';
 import { getProjectConfigPath } from '../../infra/config/project/projectConfigPaths.js';
-import { projectConfigDefault, resolveConfigValueWithSource } from '../../infra/config/resolveConfigValue.js';
+import { projectConfigDefault, resolveConfigValueWithSource, type ConfigParameterKey } from '../../infra/config/resolveConfigValue.js';
 import { mergeRuntimeProviderPolicies, parseRuntimeProviderFile } from '../../infra/config/runtime-provider/loader.js';
-import { RuntimeProviderFileSchema } from '../../infra/config/runtime-provider/schema.js';
+import { RuntimeProviderFileSchema, type RuntimeProviderFile } from '../../infra/config/runtime-provider/schema.js';
 import { readSettingsYaml, type SettingsYamlTarget } from '../../infra/config/settingsYaml.js';
 import type { ConfigTrace } from '../../infra/config/traced/tracedConfigLoader.js';
 
@@ -19,38 +20,62 @@ export const settingsScalarSchema = z.union([z.boolean(), z.number(), z.string()
 export type SettingsScalar = z.infer<typeof settingsScalarSchema>;
 export type EditableSettingsFields = Readonly<Record<string, z.ZodType<SettingsScalar>>>;
 
-const configFieldKeys = {
-  concurrency: 'concurrency',
-  task_poll_interval_ms: 'taskPollIntervalMs',
-  interactive_preview_steps: 'interactivePreviewSteps',
-  minimal_output: 'minimalOutput',
-  notification_sound: 'notificationSound',
-} as const;
+type Scope = SettingsYamlTarget['scope'];
+const bothScopes = ['global', 'project'] as const;
+const globalOnly = ['global'] as const;
 
-const projectFields = {
-  concurrency: ProjectConfigSchema.shape.concurrency.unwrap(),
-  task_poll_interval_ms: ProjectConfigSchema.shape.task_poll_interval_ms.unwrap(),
-  interactive_preview_steps: ProjectConfigSchema.shape.interactive_preview_steps.unwrap(),
-  minimal_output: ProjectConfigSchema.shape.minimal_output.unwrap(),
+interface SettingField {
+  readonly schema: z.ZodType<SettingsScalar>;
+  readonly fileScopes: readonly Scope[];
+  readonly defaultValue: SettingsScalar;
+}
+
+interface ConfigField extends SettingField {
+  readonly parameter: ConfigParameterKey & keyof GlobalConfig;
+}
+
+function projectConfigField(parameter: ConfigField['parameter'], schema: SettingField['schema']): ConfigField {
+  return { parameter, schema, fileScopes: bothScopes, defaultValue: schema.parse(projectConfigDefault(parameter)) };
+}
+
+const configFields: Readonly<Record<string, ConfigField>> = {
+  concurrency: projectConfigField('concurrency', ProjectConfigSchema.shape.concurrency.unwrap()),
+  task_poll_interval_ms: projectConfigField('taskPollIntervalMs', ProjectConfigSchema.shape.task_poll_interval_ms.unwrap()),
+  interactive_preview_steps: projectConfigField('interactivePreviewSteps', ProjectConfigSchema.shape.interactive_preview_steps.unwrap()),
+  minimal_output: projectConfigField('minimalOutput', ProjectConfigSchema.shape.minimal_output.unwrap()),
+  notification_sound: { parameter: 'notificationSound', schema: GlobalConfigSchema.shape.notification_sound.unwrap(),
+    fileScopes: globalOnly, defaultValue: true },
 };
-const globalFields = { ...projectFields, notification_sound: GlobalConfigSchema.shape.notification_sound.unwrap() };
+
+type RuntimePolicies = Pick<RuntimeProviderFile, 'companion' | 'loop_analysis'>;
+interface RuntimeField extends SettingField {
+  readonly readValue: (file: RuntimePolicies | undefined) => SettingsScalar | undefined;
+  readonly disabledByEitherScope?: true;
+}
+
 const companion = RuntimeProviderFileSchema.shape.companion.unwrap().shape;
-const runtimeFields = {
-  'companion.enabled': companion.enabled.unwrap(),
-  'companion.review_mode': companion.review_mode.unwrap(),
-  'companion.fix_policy': companion.fix_policy.unwrap(),
-  'loop_analysis.enabled': RuntimeProviderFileSchema.shape.loop_analysis.unwrap().shape.enabled,
+const runtimeFields: Readonly<Record<string, RuntimeField>> = {
+  'companion.enabled': { schema: companion.enabled.unwrap(), fileScopes: bothScopes, defaultValue: DEFAULT_COMPANION_ENABLED,
+    readValue: (file) => file?.companion?.enabled, disabledByEitherScope: true },
+  'companion.review_mode': { schema: companion.review_mode.unwrap(), fileScopes: bothScopes, defaultValue: DEFAULT_COMPANION_REVIEW_MODE,
+    readValue: (file) => file?.companion?.review_mode },
+  'companion.fix_policy': { schema: companion.fix_policy.unwrap(), fileScopes: bothScopes, defaultValue: DEFAULT_COMPANION_FIX_POLICY,
+    readValue: (file) => file?.companion?.fix_policy },
+  'loop_analysis.enabled': { schema: RuntimeProviderFileSchema.shape.loop_analysis.unwrap().shape.enabled, fileScopes: bothScopes,
+    defaultValue: false, readValue: (file) => file?.loop_analysis?.enabled },
 };
 
 export function editableSettingsFields(target: SettingsYamlTarget): EditableSettingsFields {
-  if (target.file === 'runtime.yaml') return runtimeFields;
-  return target.scope === 'global' ? globalFields : projectFields;
+  const fields = target.file === 'runtime.yaml' ? runtimeFields : configFields;
+  return Object.fromEntries(Object.entries(fields)
+    .filter(([, field]) => field.fileScopes.includes(target.scope))
+    .map(([key, field]) => [key, field.schema]));
 }
 
 type Origin = 'global' | 'project' | 'environment' | 'default';
 
 interface SettingFact {
-  readonly fileScopes: readonly ('global' | 'project')[];
+  readonly fileScopes: readonly Scope[];
   readonly global: SettingsScalar | null;
   readonly project?: SettingsScalar | null;
   readonly defaultValue: SettingsScalar;
@@ -63,9 +88,6 @@ interface SettingFact {
 
 type FileFacts = { readonly status: 'resolved'; readonly fields: Readonly<Record<string, SettingFact>> }
   | { readonly status: 'unavailable' };
-
-const bothScopes = ['global', 'project'] as const;
-const globalOnly = ['global'] as const;
 
 export async function readSavedSettings(directory: string, target: SettingsYamlTarget) {
   const project = target.scope === 'project' ? target.directory : undefined;
@@ -105,11 +127,8 @@ function resolveConfigFacts(globalPath: string, content: string,
 function configFacts({ config: global, trace: globalTrace }: ReturnType<typeof GlobalConfigManager.readSource>,
   project: { directory: string; trace: ConfigTrace } | undefined): FileFacts {
   const fields: Record<string, SettingFact> = {};
-  for (const [key, parameter] of Object.entries(configFieldKeys)) {
-    const schema: z.ZodType<SettingsScalar> = globalFields[key as keyof typeof globalFields];
-    const projectScope = project !== undefined && key !== 'notification_sound';
-    const fileScopes = key === 'notification_sound' ? globalOnly : bothScopes;
-    const defaultValue = schema.parse(key === 'notification_sound' ? true : projectConfigDefault(parameter));
+  for (const [key, { parameter, schema, fileScopes, defaultValue }] of Object.entries(configFields)) {
+    const projectScope = project !== undefined && fileScopes.includes('project');
     const resolved = projectScope ? resolveConfigValueWithSource(project.directory, parameter)
       : { value: global[parameter], source: global[parameter] === undefined ? 'default' : 'global' } as const;
     const projectTrace = projectScope ? project.trace : undefined;
@@ -133,31 +152,22 @@ function resolveRuntimeFacts(globalSource: string, projectSource: string | undef
   const global = parseRuntimeProviderFile('global runtime.yaml', globalSource);
   const project = projectSource === undefined ? undefined : parseRuntimeProviderFile('project runtime.yaml', projectSource);
   const effective = mergeRuntimeProviderPolicies(global, project);
-  const fact = (globalValue: SettingsScalar | undefined, projectValue: SettingsScalar | undefined,
-    merged: SettingsScalar | undefined, defaultValue: SettingsScalar, origins?: readonly Origin[]): SettingFact => ({
-    fileScopes: bothScopes,
-    global: globalValue ?? null,
-    ...(projectSource === undefined ? {} : { project: projectValue ?? null }),
-    defaultValue,
-    effective: { value: merged ?? defaultValue,
-      origins: origins ?? [projectValue !== undefined ? 'project' : globalValue !== undefined ? 'global' : 'default'] },
-  });
-  const enabled = effective.companion?.enabled;
-  const globalEnabled = global?.companion?.enabled;
-  const projectEnabled = project?.companion?.enabled;
-  const enabledOrigins: Origin[] = [];
-  if (enabled === undefined) enabledOrigins.push('default');
-  else {
-    if (globalEnabled === enabled) enabledOrigins.push('global');
-    if (projectEnabled === enabled) enabledOrigins.push('project');
+  const fields: Record<string, SettingFact> = {};
+  for (const [key, { readValue, fileScopes, defaultValue, disabledByEitherScope }] of Object.entries(runtimeFields)) {
+    const globalValue = readValue(global);
+    const projectValue = readValue(project);
+    const merged = readValue(effective);
+    let origins: Origin[] = [projectValue !== undefined ? 'project' : globalValue !== undefined ? 'global' : 'default'];
+    if (disabledByEitherScope && merged !== undefined) {
+      origins = fileScopes.filter((scope) => (scope === 'global' ? globalValue : projectValue) === merged);
+    }
+    fields[key] = {
+      fileScopes,
+      global: globalValue ?? null,
+      ...(projectSource === undefined ? {} : { project: projectValue ?? null }),
+      defaultValue,
+      effective: { value: merged ?? defaultValue, origins },
+    };
   }
-  return { status: 'resolved', fields: {
-    'companion.enabled': fact(globalEnabled, projectEnabled, enabled, DEFAULT_COMPANION_ENABLED, enabledOrigins),
-    'companion.review_mode': fact(global?.companion?.review_mode, project?.companion?.review_mode,
-      effective.companion?.review_mode, DEFAULT_COMPANION_REVIEW_MODE),
-    'companion.fix_policy': fact(global?.companion?.fix_policy, project?.companion?.fix_policy,
-      effective.companion?.fix_policy, DEFAULT_COMPANION_FIX_POLICY),
-    'loop_analysis.enabled': fact(global?.loop_analysis?.enabled, project?.loop_analysis?.enabled,
-      effective.loop_analysis?.enabled, false),
-  } };
+  return { status: 'resolved', fields };
 }
