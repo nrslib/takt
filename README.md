@@ -60,6 +60,30 @@ Reviews cannot be silently skipped. Findings route work back to fix steps, and h
 
 TAKT runs all of this as a reusable agent process built from roles, phases, judgments, and feedback loops, so the development process stays reviewable and reproducible without constant human intervention.
 
+## Director Web UI
+
+TAKT includes a web UI for asking AI agents to work on a change and following their progress. Director coordinates work across projects.
+
+In Chat, describe the outcome you want. For example, “Add JSON output to our CLI’s `list` command.” This is the goal. When the scope and acceptance criteria are clear, open the goal proposal dialog (「ゴール案を作成」) and request a proposal (「作成を依頼」). Review the proposal in Goals and approve it (「承認」) to hand it to the assigned Manager.
+
+You can return to the same chat anytime and ask, “Is anything waiting for my input?”
+
+<p align="center">
+  <img src="./docs/assets/director/chat-en.png" alt="Director answers a question about what needs the user’s input and reports progress on a review finding" width="840">
+</p>
+
+*These screenshots use sample projects and translated UI labels.*
+
+Manager decides what tasks the goal needs, and Workers follow the configured workflow. In this example, the editor team is fixing a problem found in review. Director can answer questions covered by the agreed requirements. A decision about changing the CLI’s default output goes to Inbox.
+
+Across the three projects on Board, only the CLI goal needs an answer. Select **Awaiting answer** (「回答待ち」 in the Japanese UI) to open the question in Inbox. For running tasks, the arrow next to the task name opens the current workflow step and logs in Agents.
+
+<p align="center">
+  <img src="./docs/assets/director/board-en.png" alt="The Board shows an editor task fixing review findings, a CLI question awaiting an answer, and an SDK pull request awaiting merge" width="840">
+</p>
+
+After installing TAKT and configuring your provider, run `takt ui` and open the URL shown in the terminal (by default, `http://127.0.0.1:20525`). For a first request, give Director the absolute path to the Git repository. See the [Web UI guide (Japanese)](./web-ui/README.md#director) and the [Director guide](./docs/director.md).
+
 ## Try It in 5 Minutes
 
 From a Git repository with at least one commit:

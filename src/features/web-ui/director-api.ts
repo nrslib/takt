@@ -62,6 +62,12 @@ export type BoardActivity =
   | { status: 'running' | 'finishing' | 'queued'; tasks: readonly BoardTask[] }
   | { status: 'waiting' | 'unavailable' };
 export type DisplaySpecifications = { gherkin?: string; quint?: string; alloy?: string };
+type GoalReference = { url: string; number: number };
+export type SavedGoalDetails = {
+  specifications?: DisplaySpecifications;
+  pullRequest?: GoalReference;
+  trackingIssue?: GoalReference;
+};
 export type GoalAttention = 'answer' | 'paused' | 'failed';
 export type Goal = {
   id: string;
