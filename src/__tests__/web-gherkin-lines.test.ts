@@ -6,14 +6,14 @@ describe('Gherkin preview lines', () => {
     const lines = [
       'Feature: Import',
       'Scenario: Read input',
-      'Given a payload',
+      'Given    a payload',
       '  """json',
       '    Then keep leading spaces',
       '\t  And keep tabs',
       '  """',
       '  | Given a value |',
       'Then: this is prose',
-      'And the payload is read',
+      'And\t the payload is read',
     ];
     const formatted = gherkinLines(lines.join('\r\n'));
     expect(formatted.slice(3, 9)).toEqual(lines.slice(3, 9).map((text) => ({ kind: 'plain', text })));

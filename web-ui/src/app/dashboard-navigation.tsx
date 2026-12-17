@@ -15,10 +15,14 @@ const navigationIcons = {
 
 function NavigationLabel({ label }: { label: keyof typeof navigationIcons }) {
   return <span className="navigation-label">
-    <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-      strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d={navigationIcons[label]} /></svg>
+    <DashboardIcon name={label} />
     <span>{label}</span>
   </span>;
+}
+
+export function DashboardIcon({ name }: { name: keyof typeof navigationIcons }) {
+  return <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+    strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d={navigationIcons[name]} /></svg>;
 }
 
 export type DashboardPage = 'conversation' | 'board' | 'agents' | 'inbox' | 'settings' | 'workflow';
@@ -98,7 +102,7 @@ export function DashboardNavigation({ current, managers, chatTarget, unread, inq
           onClick={onInbox}>
           <NavigationLabel label="Inbox" />
           <span className="inbox-indicators">
-            <span id="inquiry-count" hidden={inquiryCount === 0}>{inquiryCount}</span>
+            <span className="inquiry-count" hidden={inquiryCount === 0}>{inquiryCount}</span>
             {unread && <span className="inbox-new-notice"><span className="sr-only">新着通知</span></span>}
           </span>
         </button>

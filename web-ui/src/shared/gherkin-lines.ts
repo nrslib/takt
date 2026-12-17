@@ -55,6 +55,6 @@ export function gherkinLines(source: string): GherkinLine[] {
 
     const step = STEP.exec(content)?.[0];
     return step === undefined ? { kind: 'plain', text }
-      : { kind: 'step', keyword: step, indent: stepIndent, text: content.slice(step.length) };
+      : { kind: 'step', keyword: step, indent: stepIndent, text: content.slice(step.length).replace(/^[ \t]+/u, ' ') };
   });
 }
