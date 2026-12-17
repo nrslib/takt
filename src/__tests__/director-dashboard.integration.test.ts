@@ -466,6 +466,172 @@ it('validates Workflow chat proposals and keeps edits in the draft until saving'
   } finally { agent.mockRestore(); }
 });
 
+it('sends only allowed Settings values to the provider and leaves files unchanged until the normal save', async () => {
+  const path = join(directory, 'config.yaml');
+  const source = '# Parallel jobs\nprovider: mock\nconcurrency: 2 # Keep this note\nopenai_api_key: test-key-value\nworktree_dir: /private/test-worktree\n';
+  await writeFile(path, source);
+  const headers = { 'Content-Type': 'application/json', 'X-TAKT-Web-Token': token };
+  const query = '?scope=global&file=config.yaml';
+  const settingsUrl = `${origin}/api/settings/yaml${query}`;
+  const snapshot = z.object({ content: z.string(), revision: z.string() }).parse(await (await fetch(settingsUrl, { headers })).json());
+  const send = (content: string, requestHeaders = headers) => fetch(`${origin}/api/settings/chat${query}`, {
+    method: 'POST', headers: requestHeaders, body: JSON.stringify({
+      content, revision: snapshot.revision, message: '並列実行数は？', history: [{ role: 'user', text: 'openai_api_key: typed-key-value' }],
+    }),
+  });
+  const reply = (changes: readonly { key: string; value: unknown }[]) => ({
+    persona: 'settings-editor', content: '', status: 'done' as const, timestamp: new Date(),
+    structuredOutput: { message: '並列実行数について', changes },
+  });
+  const agent = vi.spyOn(agentUsecases, 'executeIsolatedStructuredInternalAgent')
+    .mockImplementationOnce(async (_system, _prompt, _schema, options) => {
+      expect(await readdir(options.cwd)).toEqual([]);
+      return reply([]);
+    })
+    .mockResolvedValueOnce(reply([{ key: 'openai_api_key', value: 'other' }]))
+    .mockResolvedValueOnce(reply([{ key: 'concurrency', value: 11 }]))
+    .mockResolvedValueOnce(reply([{ key: 'concurrency', value: 5 }]));
+  try {
+    expect((await send(source, { ...headers, 'X-TAKT-Web-Token': 'invalid' })).status).toBe(403);
+    const answer = await send(source + 'extra_field: arbitrary-private-value\n');
+    expect(answer.status).toBe(200);
+    await expect(answer.json()).resolves.toEqual({ message: '並列実行数について', proposal: null });
+
+    const [, prompt, , options] = agent.mock.calls[0]!;
+    expect(JSON.parse(prompt)).toEqual({
+      file: 'config.yaml', scope: 'global', guide: expect.arrayContaining([expect.objectContaining({ name: 'concurrency' })]),
+      editableFields: [
+        expect.objectContaining({ key: 'concurrency', current: 2 }),
+        expect.objectContaining({ key: 'task_poll_interval_ms', current: null }),
+        expect.objectContaining({ key: 'interactive_preview_steps', current: null }),
+        expect.objectContaining({ key: 'minimal_output', current: null }),
+        expect.objectContaining({ key: 'notification_sound', current: null }),
+      ], message: '並列実行数は？', history: [{ role: 'user', text: 'openai_api_key: [REDACTED]' }],
+    });
+    for (const privateValue of ['test-key-value', '/private/test-worktree', 'Keep this note', 'extra_field', 'arbitrary-private-value', 'typed-key-value', directory]) {
+      expect(prompt).not.toContain(privateValue);
+    }
+    expect(options.cwd).not.toBe(directory);
+    await expect(readdir(options.cwd)).rejects.toMatchObject({ code: 'ENOENT' });
+
+    expect((await send(source)).status).toBe(422);
+    expect((await send(source)).status).toBe(422);
+    const unsaved = source + 'director:\n    patrol_interval: 9007199254740993\nminimal_output: true\n';
+    const result = await send(unsaved);
+    expect(result.status).toBe(200);
+    const edited = unsaved.replace('concurrency: 2', 'concurrency: 5');
+    await expect(result.json()).resolves.toEqual({ message: '並列実行数について', proposal: { content: edited,
+      changes: [{ key: 'concurrency', before: 2, after: 5 }] } });
+    expect(await readFile(path, 'utf8')).toBe(source);
+    expect((await fetch(settingsUrl, { method: 'POST', headers, body: JSON.stringify({ ...snapshot, content: edited }) })).status).toBe(200);
+    expect(await readFile(path, 'utf8')).toBe(edited);
+  } finally { agent.mockRestore(); }
+});
+
+it('previews a missing project runtime file and rejects a revision changed during Settings chat', async () => {
+  await writeFile(join(directory, 'config.yaml'), 'provider: mock\n');
+  const projectDirectory = join(directory, 'sample-project');
+  await mkdir(join(projectDirectory, '.takt'), { recursive: true });
+  const project = await registerProject({ globalConfigDirectory: directory, projectDirectory, command: 'ui' });
+  const path = join(projectDirectory, '.takt', 'runtime.yaml');
+  const headers = { 'Content-Type': 'application/json', 'X-TAKT-Web-Token': token };
+  const query = new URLSearchParams({ scope: 'project', file: 'runtime.yaml', project: project.id });
+  const send = (content = '---\n# Runtime note\n... # End note\n') => fetch(`${origin}/api/settings/chat?${query}`, { method: 'POST', headers, body: JSON.stringify({
+    content, revision: 'missing', message: '反復ループの分析を有効にして', history: [],
+  }) });
+  const answer = { persona: 'settings-editor', content: '', status: 'done' as const, timestamp: new Date(),
+    structuredOutput: { message: '反復ループの分析を有効にします。', changes: [{ key: 'loop_analysis.enabled', value: true }] } };
+  const external = 'version: 1\nloop_analysis:\n  enabled: false\n';
+  const agent = vi.spyOn(agentUsecases, 'executeIsolatedStructuredInternalAgent').mockResolvedValueOnce(answer).mockResolvedValueOnce(answer)
+    .mockImplementationOnce(async () => { await writeFile(path, external); return answer; });
+  try {
+    const response = await send();
+    expect(response.status).toBe(200);
+    const reply = z.object({ proposal: z.object({ content: z.string(), changes: z.array(z.unknown()) }) }).parse(await response.json());
+    expect(parseDocument(reply.proposal.content).toJS()).toEqual({ version: 1, loop_analysis: { enabled: true } });
+    expect(reply.proposal.content).toContain('# Runtime note');
+    expect(reply.proposal.content).toContain('# End note');
+    expect(reply.proposal.changes).toEqual([{ key: 'version', before: null, after: 1 }, { key: 'loop_analysis.enabled', before: null, after: true }]);
+
+    const inline = '\uFEFFversion: 1\r\nloop_analysis: { output: file } # Note\r\n';
+    const nested = await send(inline);
+    expect(nested.status).toBe(200);
+    await expect(nested.json()).resolves.toMatchObject({ proposal: {
+      content: inline.replace('{ output:', '{ enabled: true, output:'),
+      changes: [{ key: 'loop_analysis.enabled', before: null, after: true }],
+    } });
+    await expect(readFile(path, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    expect((await send()).status).toBe(409);
+    expect(await readFile(path, 'utf8')).toBe(external);
+  } finally { agent.mockRestore(); }
+});
+
+it('aborts the Settings provider when the HTTP client cancels a conversation turn', async () => {
+  const path = join(directory, 'config.yaml');
+  const source = 'provider: mock\nconcurrency: 2\n';
+  await writeFile(path, source);
+  const headers = { 'Content-Type': 'application/json', 'X-TAKT-Web-Token': token };
+  const query = '?scope=global&file=config.yaml';
+  const snapshot = z.object({ content: z.string(), revision: z.string() }).parse(await (await fetch(`${origin}/api/settings/yaml${query}`, { headers })).json());
+  const started = deferred<string>();
+  const aborted = deferred<void>();
+  const agent = vi.spyOn(agentUsecases, 'executeIsolatedStructuredInternalAgent').mockImplementationOnce(async (_system, _prompt, _schema, options) => {
+    const signal = options.abortSignal;
+    if (signal === undefined) throw new Error('Missing Settings chat cancellation signal');
+    const result = new Promise<never>((_resolve, reject) => {
+      signal.addEventListener('abort', () => { aborted.resolve(); reject(signal.reason); }, { once: true });
+    });
+    started.resolve(options.cwd);
+    return result;
+  });
+  const controller = new AbortController();
+  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(3_000)]);
+  const response = fetch(`${origin}/api/settings/chat${query}`, { method: 'POST', headers, signal, body: JSON.stringify({
+    ...snapshot, message: '並列実行数は？', history: [],
+  }) }).catch((error: unknown) => error);
+  try {
+    const cwd = await Promise.race([started.promise, response.then(() => { throw new Error('The provider did not start'); })]);
+    controller.abort();
+    expect(await response).toMatchObject({ name: 'AbortError' });
+    await aborted.promise;
+    await vi.waitFor(async () => { await expect(readdir(cwd)).rejects.toMatchObject({ code: 'ENOENT' }); });
+    expect(await readFile(path, 'utf8')).toBe(source);
+  } finally {
+    controller.abort();
+    agent.mockRestore();
+  }
+});
+
+it('excludes inherited YAML merge fields from Settings chat context and proposals', async () => {
+  await writeFile(join(directory, 'config.yaml'), 'provider: mock\n');
+  const path = join(directory, 'runtime.yaml');
+  const source = '%YAML 1.1\n---\nversion: 1\ncompanion:\n  <<: {enabled: false, review_mode: completion}\n';
+  await writeFile(path, source);
+  expect(parseDocument(source).toJS()).toMatchObject({ companion: { enabled: false, review_mode: 'completion' } });
+  const headers = { 'Content-Type': 'application/json', 'X-TAKT-Web-Token': token };
+  const query = '?scope=global&file=runtime.yaml';
+  const snapshot = z.object({ content: z.string(), revision: z.string() }).parse(await (await fetch(`${origin}/api/settings/yaml${query}`, { headers })).json());
+  const send = () => fetch(`${origin}/api/settings/chat${query}`, { method: 'POST', headers, body: JSON.stringify({
+    ...snapshot, message: 'コンパニオンレビューを有効にして', history: [],
+  }) });
+  const answer = { persona: 'settings-editor', content: '', status: 'done' as const, timestamp: new Date() };
+  const agent = vi.spyOn(agentUsecases, 'executeIsolatedStructuredInternalAgent')
+    .mockResolvedValueOnce({ ...answer, structuredOutput: { message: 'コンパニオンレビューの設定について', changes: [] } })
+    .mockResolvedValueOnce({ ...answer, structuredOutput: { message: '設定の変更案', changes: [{ key: 'companion.enabled', value: true }] } });
+  try {
+    const response = await send();
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({ proposal: null });
+    const [, prompt] = agent.mock.calls[0]!;
+    expect(JSON.parse(prompt).editableFields).toEqual([expect.objectContaining({ key: 'loop_analysis.enabled', current: null })]);
+
+    const rejected = await send();
+    expect(rejected.status).toBe(422);
+    await expect(rejected.json()).resolves.not.toHaveProperty('proposal');
+    expect(await readFile(path, 'utf8')).toBe(source);
+  } finally { agent.mockRestore(); }
+});
+
 it('keeps unsupported paths out of the editable Workflow list', async () => {
   const headers = { 'X-TAKT-Web-Token': token };
   const workflowDirectory = join(directory, 'workflows');

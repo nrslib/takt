@@ -137,6 +137,10 @@ export function saveDashboardSettingsYaml(file, project, edit) {
   return requestMutation(settingsFileUrl('yaml', file, project), edit);
 }
 
+export function requestSettingsChat(file, project, request, signal) {
+  return requestMutation(settingsFileUrl('chat', file, project), request, signal);
+}
+
 export function restartDashboardDaemon() {
   return requestMutation('/api/settings/daemon/restart', {});
 }
