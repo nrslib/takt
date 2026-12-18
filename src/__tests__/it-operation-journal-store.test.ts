@@ -904,6 +904,22 @@ describe('operation journal store', () => {
     expect(store.getParent('parent-1').id).toBe('parent-1');
   });
 
+  it('reports a domain conflict when a lock disappears before the real open', async () => {
+    createParent();
+    const lockPath = `${journalPath}.lock`;
+    writeFileSync(lockPath, JSON.stringify({ version: 1, pid: process.pid, token: 'owner' }));
+    const actual = await vi.importActual<typeof import('../shared/utils/private-file.js')>(
+      '../shared/utils/private-file.js',
+    );
+    vi.mocked(readRegularFileNoFollow).mockImplementationOnce((path, expectedStat) => {
+      rmSync(lockPath);
+      return actual.readRegularFileNoFollow(path, expectedStat);
+    });
+
+    expect(() => store.getParent('parent-1')).toThrow(OperationJournalConflictError);
+    expect(store.getParent('parent-1').id).toBe('parent-1');
+  });
+
   it('allows exactly one concurrent process to update the same parent and child revisions', async () => {
     const owner = createParent();
     store.createChild({

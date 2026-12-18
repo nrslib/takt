@@ -36,6 +36,7 @@ import { GoalStore } from '../infra/goals/store.js';
 import { formatGoalNotification } from '../infra/goals/notifications.js';
 import { FileAsyncLock } from '../infra/daemon/lock.js';
 import * as goalBranchSync from '../infra/goals/branch-sync.js';
+import * as goalGit from '../infra/goals/git-command.js';
 import { isGoalContentIncluded } from '../infra/goals/git-command.js';
 import { GoalSchema } from '../infra/goals/schema.js';
 import { TaskRunner } from '../infra/task/index.js';
@@ -2036,6 +2037,90 @@ describe('goal PR publication and merge through manager MCP', () => {
     return client.callTool({ name: mergeTool, arguments: { cwd, goalId, prNumber: pullRequest.number, until: 'merge', ...overrides } });
   }
 
+  it.each(['R1', 'R2'] as const)('%s completes locally included work without a saved PR and preserves the summary baseline', async (regression) => {
+    const base = git(cwd, ['rev-parse', 'refs/heads/main']);
+    const targetBranch = regression === 'R1' ? 'local-only' : 'main';
+    const localTarget = regression === 'R1'
+      ? git(cwd, ['commit-tree', `${sha}^{tree}`, '-p', base, '-m', 'Squashed goal into local target'])
+      : sha;
+    git(cwd, ['update-ref', `refs/heads/${targetBranch}`, localTarget]);
+    await new GoalStore(cwd).update(goalId, (goal) => ({ ...goal, integrationBranch: targetBranch }));
+    expect((await new GoalStore(cwd).get(goalId)).pullRequest).toBeUndefined();
+    expect(git(cwd, ['ls-remote', '--heads', 'origin', `refs/heads/${targetBranch}`]))
+      .toBe(regression === 'R1' ? '' : `${base}\trefs/heads/main`);
+    expect(await isGoalContentIncluded(cwd, sha, localTarget, undefined)).toBe(true);
+    const changeSummary = {
+      filesChanged: 1, additions: 1, deletions: 0,
+      files: [{ path: 'goal-result.txt', additions: 1, deletions: 0 }],
+      truncated: false, totalsTruncated: false,
+    };
+
+    await withServer(cwd, 'manager', async (client) => {
+      const result = await complete(client);
+
+      expect(result.isError, firstTextContent(result.content)).toBeUndefined();
+      const response = JSON.parse(firstTextContent(result.content));
+      expect(response).toMatchObject({ status: 'merged', sha: localTarget, goal: { status: 'completed' } });
+      expect(response.completion.changeSummary).toEqual(changeSummary);
+      const saved = await new GoalStore(cwd).get(goalId);
+      expect(saved).toMatchObject({ status: 'completed', completion: { targetSha: localTarget, changeSummary } });
+      expect(saved.pullRequest).toBeUndefined();
+      expect(prs).toEqual([]);
+      expect(git(cwd, ['rev-parse', `refs/heads/${targetBranch}`])).toBe(localTarget);
+      expect(git(remote, ['rev-parse', 'refs/heads/main'])).toBe(base);
+    });
+  });
+
+  it.each([
+    { localMainIsCurrent: false, remoteAdvancesAfterFork: false },
+    { localMainIsCurrent: false, remoteAdvancesAfterFork: true },
+    { localMainIsCurrent: true, remoteAdvancesAfterFork: false },
+  ])('publishes only goal changes with current local main=$localMainIsCurrent and later remote changes=$remoteAdvancesAfterFork', async ({ localMainIsCurrent, remoteAdvancesAfterFork }) => {
+    const oldMain = git(cwd, ['rev-parse', 'refs/heads/main']);
+    function commitFiles(parent: string, files: Record<string, string>, message: string): string {
+      const entries = Object.entries(files).map(([path, contents]) => {
+        const blob = git(cwd, ['hash-object', '-w', '--stdin'], contents);
+        return `100644 blob ${blob}\t${path}\n`;
+      }).join('');
+      const tree = git(cwd, ['mktree'], entries);
+      return git(cwd, ['commit-tree', tree, '-p', parent, '-m', message]);
+    }
+    const upstreamFiles = { 'goal-result.txt': 'old result\n', 'upstream-only.txt': 'unrelated main change\n' };
+    const fork = commitFiles(oldMain, upstreamFiles, 'Unrelated upstream work');
+    sha = commitFiles(fork, { ...upstreamFiles, 'goal-result.txt': 'goal result\nmore evidence\n' }, 'Reviewed goal changes');
+    prHeadSha = sha;
+    git(cwd, ['update-ref', `refs/heads/${branch}`, sha]);
+    const remoteMain = remoteAdvancesAfterFork
+      ? commitFiles(fork, { ...upstreamFiles, 'later-main.txt': 'later upstream change\n' }, 'Main advances after goal fork')
+      : fork;
+    git(cwd, ['push', 'origin', `${remoteMain}:refs/heads/main`]);
+    const localMain = localMainIsCurrent ? fork : oldMain;
+    git(cwd, ['update-ref', 'refs/heads/main', localMain]);
+    git(cwd, ['update-ref', 'refs/remotes/origin/main', localMain]);
+    expect(git(remote, ['rev-parse', 'refs/heads/main'])).toBe(remoteMain);
+    expect(git(cwd, ['rev-parse', 'refs/remotes/origin/main'])).toBe(localMain);
+    expect(git(cwd, ['merge-base', remoteMain, sha])).toBe(fork);
+    const changeSummary = {
+      filesChanged: 1, additions: 2, deletions: 1,
+      files: [{ path: 'goal-result.txt', additions: 2, deletions: 1 }],
+      truncated: false, totalsTruncated: false,
+    };
+
+    await withServer(cwd, 'manager', async (client) => {
+      const result = await complete(client);
+      expect(result.isError, firstTextContent(result.content)).toBeUndefined();
+      const saved = await new GoalStore(cwd).get(goalId);
+      const response = JSON.parse(firstTextContent(result.content));
+      expect.soft(saved.completion?.changeSummary).toEqual(changeSummary);
+      expect.soft(response.completion.changeSummary).toEqual(changeSummary);
+      expect.soft(response.goal.completion.changeSummary).toEqual(changeSummary);
+      expect(prs).toHaveLength(1);
+      const changes = prs[0]!.body.split('## 変更\n\n')[1]!.split('\n\n## 確かめたこと')[0];
+      expect.soft(changes).toBe('- goal-result.txt');
+      expect.soft(git(cwd, ['rev-parse', 'refs/heads/main'])).toBe(localMain);
+    });
+  });
+
   it('observes a remote merge on the same connection while local main stays unchanged', async () => {
     const base = git(cwd, ['rev-parse', 'main']);
     writeFileSync(join(cwd, 'preserved.txt'), 'local work\n');
@@ -2481,6 +2566,7 @@ describe('goal PR publication and merge through manager MCP', () => {
   });
 
   it('uses the saved integration branch as the PR base', async () => {
+    git(cwd, ['push', 'origin', 'release']);
     await new GoalStore(cwd).update(goalId, (goal) => ({ ...goal, integrationBranch: 'release' }));
     await withServer(cwd, 'manager', async (client) => {
       const result = await complete(client);
@@ -2618,6 +2704,7 @@ describe('goal PR publication and merge through manager MCP', () => {
       expect(JSON.parse(firstTextContent(initial.content)).completion.instructions).toEqual(before.completion!.instructions);
 
       git(cwd, ['update-ref', 'refs/heads/main', approvedSha]);
+      git(remote, ['update-ref', 'refs/heads/main', approvedSha]);
       const blob = git(remote, ['hash-object', '-w', '--stdin'], 'reviewed additional goal result\n');
       const tree = git(remote, ['mktree'], `100644 blob ${blob}\tgoal-result.txt\n`);
       sha = git(remote, ['commit-tree', tree, '-p', approvedSha, '-m', 'Review changes after inclusion']);
@@ -2664,6 +2751,7 @@ describe('goal PR publication and merge through manager MCP', () => {
       expect(before).toMatchObject({ status: 'awaiting_merge', completion: { goalSha: sha, summary } });
       expect(before.pullRequest).toBeUndefined();
       git(cwd, ['update-ref', 'refs/heads/main', sha]);
+      git(remote, ['update-ref', 'refs/heads/main', sha]);
 
       const reopened = await client.callTool({ name: 'takt_reopen_goal', arguments: { cwd, goalId, reason: '根拠を訂正する' } });
       expect(reopened.isError).toBe(true);
@@ -2688,6 +2776,7 @@ describe('goal PR publication and merge through manager MCP', () => {
       expect(await store.get(goalId)).toMatchObject({ status: 'awaiting_merge', integrationBranch: 'main', completion: { goalSha: sha, targetBranch: 'main' } });
       const main = git(cwd, ['rev-parse', 'main']);
       git(cwd, ['update-ref', 'refs/heads/release', sha]);
+      git(remote, ['update-ref', 'refs/heads/release', sha]);
       const check = () => client.callTool({ name: 'takt_check_goal_completion', arguments: { cwd, goalId } });
       expect(JSON.parse(firstTextContent((await check()).content))).toMatchObject({ included: false });
 
@@ -2824,6 +2913,8 @@ describe('goal PR publication and merge through manager MCP', () => {
         ? 'https://gitlab.com/example/project.git' : 'https://bitbucket.org/example/project.git']);
       // 外部ホストへ接続せず、PR公開の対応環境の判定を確認する。
       vi.spyOn(goalBranchSync, 'synchronizeGoalBranch').mockResolvedValue({ status: 'unpublished', localSha: sha });
+      vi.spyOn(goalGit, 'hasGoalRemoteBranch').mockResolvedValue(true);
+      vi.spyOn(goalGit, 'fetchGoalIntegrationBranchSha').mockResolvedValue(git(cwd, ['rev-parse', 'main']));
       writeFileSync(join(cwd, '.takt', 'config.yaml'), 'provider: mock\nmanager:\n  auto_run: false\n');
       invalidateResolvedConfigCache(cwd);
     }

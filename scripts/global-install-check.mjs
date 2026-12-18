@@ -67,32 +67,35 @@ function installPublishedVersion(name, version, installArgs, installed, env) {
     writeFileSync(join(logRoot, `${name}-manifest.json`), manifest);
     const actual = JSON.parse(manifest).version;
     if (actual !== version) throw new Error(`installed ${actual}, expected ${version}`);
+    writeFileSync(join(logRoot, `${name}-empty-directories.json`), JSON.stringify(findEmptyDirectories(join(installed, 'node_modules')), null, 2));
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     process.stderr.write(`[takt] ${name} (takt@${version}): ${message}\n`);
     return false;
   }
-  writeFileSync(join(logRoot, `${name}-empty-directories.json`), JSON.stringify(findEmptyDirectories(join(installed, 'node_modules')), null, 2));
   return true;
 }
 
 try {
+  // The shared cache must retain logs from both npx and npm across all versions and routes.
+  const npmEnv = { ...process.env, npm_config_logs_max: '64' };
   let tarball = values.tarball && resolve(values.tarball);
   if (!tarball) {
-    execFileSync('npm', ['pack', '--pack-destination', workRoot], { cwd: repoRoot, stdio: ['ignore', 'ignore', 'inherit'] });
+    execFileSync('npm', ['pack', '--pack-destination', workRoot], { cwd: repoRoot, env: npmEnv, stdio: ['ignore', 'ignore', 'inherit'] });
     const filename = readdirSync(workRoot).find((name) => name.endsWith('.tgz'));
     if (filename === undefined) throw new Error('npm pack did not produce a tarball');
     tarball = join(workRoot, filename);
   }
-  const fromVersion = values['from-version'] ?? execFileSync('npm', ['view', 'takt@latest', 'version', '--prefer-online'], { encoding: 'utf8' }).trim();
+  const fromVersion = values['from-version'] ?? execFileSync('npm', ['view', 'takt@latest', 'version', '--prefer-online'], { env: npmEnv, encoding: 'utf8' }).trim();
   const historyVersion = values['history-version'];
   if (!VERSION_PATTERN.test(fromVersion)) throw new Error(`Invalid starting version: ${fromVersion}`);
   if (historyVersion !== undefined && !VERSION_PATTERN.test(historyVersion)) throw new Error(`Invalid history version: ${historyVersion}`);
   process.stdout.write(`[takt] starting version: ${fromVersion}; tarball: ${tarball}; Node: ${process.version}\n`);
   writeFileSync(join(logRoot, 'input.json'), JSON.stringify({ fromVersion, historyVersion, tarball, versions, routes, node: process.version }, null, 2));
-  const env = { ...process.env, QUINT_HOME: process.env.QUINT_HOME ?? join(workRoot, 'quint-home') };
+  const quintHome = npmEnv.QUINT_HOME;
   let failed = false;
   for (const version of versions) {
+    const env = { ...npmEnv, QUINT_HOME: quintHome ?? join(workRoot, `quint-home-${version}`) };
     for (const route of routes) {
       const name = `npm-${version}-${route}`;
       const prefix = join(workRoot, name);

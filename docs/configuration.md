@@ -204,7 +204,7 @@ Dynamic parallel and `dynamic_facets` selectors use read-only mode with only `Re
 | `logging.debug` | boolean | `false` | Enable debug logging (`debug.log` + `prompts.jsonl`) |
 | `logging.provider_events` | boolean | `false` | Persist provider stream events |
 | `logging.usage_events` | boolean | `false` | Persist usage event logs |
-| `provider` | `"claude"` \| `"claude-sdk"` \| `"claude-headless"` \| `"claude-terminal"` \| `"codex"` \| `"opencode"` \| `"deepseek-harness"` \| `"pi"` \| `"cursor"` \| `"copilot"` \| `"kiro"` \| `"devin"` \| `"mock"` | `"claude-sdk"` | Default concrete AI provider (`claude-sdk` = Agent SDK mode, `claude` = alias for `claude-sdk`, `claude-headless` = headless CLI mode, `claude-terminal` = experimental interactive terminal mode, `pi` = Pi SDK mode, `deepseek-harness` = official DeepSeek Harness TypeScript SDK/runtime `0.3.0-rc.1`) |
+| `provider` | `"claude"` \| `"claude-sdk"` \| `"claude-headless"` \| `"claude-terminal"` \| `"codex"` \| `"opencode"` \| `"deepseek-harness"` \| `"pi"` \| `"cursor"` \| `"copilot"` \| `"kiro"` \| `"devin"` \| `"mock"` | `"claude-sdk"` | Default concrete AI provider (`claude-sdk` = Agent SDK mode, `claude` = alias for `claude-sdk`, `claude-headless` = headless CLI mode, `claude-terminal` = experimental interactive terminal mode, `pi` = Pi SDK mode, `deepseek-harness` = official DeepSeek Harness TypeScript SDK/runtime `0.3.0-rc.2`) |
 | `model` | string | - | Default model name (passed to provider as-is) |
 | `branch_name_strategy` | `"romaji"` \| `"ai"` | `"romaji"` | Branch name generation strategy |
 | `prevent_sleep` | boolean | `false` | Prevent macOS idle sleep (caffeinate) |
@@ -650,6 +650,23 @@ A failed push in `branch` mode leaves the goal uncompleted and records the reaso
 The blocked response also returns that sanitized reason as `reason`, even when blocked notifications are disabled.
 
 `until: prepare` uses `merge.prepare_workflow`, defaulting to `merge-prepare`. `until: merge` uses `merge.workflow`, defaulting to `merge-review-fix-simple`; manager does not select a workflow name. `merge.prepare_workflow` applies only to this manager operation and does not change workflow selection for `takt merge`. `merge.auto_start` controls startup after ordinary task PR publication. Manager explicitly enqueues goal PR merge tasks.
+
+## Goal PR push authentication
+
+Set `manager.goal_pr_push_auth` in the project's `.takt/config.yaml`. The default `manager` uses the assigned Manager account's `gh` credentials for GitHub. When no account is assigned, Git uses its existing authentication.
+
+Add the following setting to use the repository's existing SSH key for pushes that include changes such as GitHub Actions workflows.
+
+```yaml
+manager:
+  goal_pr_push_auth: repository
+```
+
+`repository` applies to goal branch pushes during completion submission and when finishing the same PR through `takt_merge_goal_pr`, including pushes of Caccia review fixes. A finishing retry uses the current project setting and checks the saved PR destination and branch. PR creation, lookup, editing, and merging still use `gh` with the Manager's assigned account, when one is configured.
+
+With an assigned Manager account, the effective `origin` push URL must be a single GitHub.com SSH URL for the same repository as the fetch URL. TAKT uses OpenSSH on Unix-like systems and pushes over the same connection after verifying that the GitHub login at `github.com:22` or `ssh.github.com:443` matches the Manager account. Configure SSH host aliases in `~/.ssh/config` and select a key through `IdentityFile` or `ssh-agent`. Custom Git SSH commands, remote helpers, and HTTPS push URLs are unsupported with an assigned account in this mode. Push stops if TAKT cannot verify the connection and login.
+
+With an SSH host alias, you can keep `https://github.com/OWNER/REPO.git` as the fetch URL and use the alias in the push URL. If you use the same alias for fetching, set `vcs_provider: github`. TAKT explicitly identifies the verified repository to `gh` and stops before pushing if `GH_REPO` names another repository.
 
 ## Goal task worktree retention
 

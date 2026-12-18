@@ -28,6 +28,7 @@ import { toLocalBranchRef } from '../../shared/utils/gitBranchValidation.js';
 import { createCacciaCloneGitOperations, type CacciaGitOperations } from '../../infra/workflow/system/caccia-clone-git.js';
 import { createCacciaOutput, type CacciaDisplayOptions, type CacciaOutput } from './output.js';
 import type { WorkflowExecutionEventSink } from '../tasks/execute/types.js';
+import type { GoalPrClonePushIdentity } from '../../infra/goals/repository-push.js';
 
 import {
   CACCIA_REPORT_FILE_NAME, CacciaWorkflowError, assertCacciaWorkflowComplete, parseCacciaWorkflowReport,
@@ -125,6 +126,7 @@ interface CacciaLinkedOptions {
   entry: 'linked';
   expectedInitialHeadSha?: string;
   onPushedHead?: CacciaPushedHeadListener;
+  goalPrClonePush?: GoalPrClonePushIdentity;
 }
 
 type CacciaNumberInput = CacciaInputBase & (
@@ -348,6 +350,7 @@ async function createTemporaryClone(
       headRepositoryPushUrls: pullRequest.headRepositoryPushUrls,
       ...autoCommitOptions,
       abortSignal: input.abortSignal,
+      goalPrClonePush: input.entry === 'linked' ? input.goalPrClonePush : undefined,
     });
     await runGitCommandAbortable(cloneCwd, ['remote', 'add', 'origin', cloneGit.headRepositoryUrl], input.abortSignal);
     for (const pushUrl of cloneGit.headRepositoryPushUrls) {

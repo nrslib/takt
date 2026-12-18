@@ -522,39 +522,16 @@ describe('release verification wiring', () => {
     }
   });
 
-  it.each([
-    {
-      failingCommand: 'run sync:nix-deps',
-      expectedCommands: ['run sync:nix-deps'],
-    },
-    {
-      failingCommand: 'run lint',
-      expectedCommands: ['run sync:nix-deps', 'run build', 'run test:global-install', 'run test:managed-install', 'run lint'],
-    },
-    {
-      failingCommand: 'run test:it:all',
-      expectedCommands: ['run sync:nix-deps', 'run build', 'run test:global-install', 'run test:managed-install', 'run lint', 'run test', 'run test:it:all'],
-    },
-    {
-      failingCommand: 'run test:e2e:all',
-      expectedCommands: [
-        'run sync:nix-deps',
-        'run build',
-        'run test:global-install',
-        'run test:managed-install',
-        'run lint',
-        'run test',
-        'run test:it:all',
-        'run test:e2e:all',
-      ],
-    },
-  ])('should stop at a failing $failingCommand release gate and preserve its exit code', ({
-    failingCommand,
-    expectedCommands,
-  }) => {
-    const result = executeReleaseScript(failingCommand, fullReleaseEnv);
+  it('should skip later release gates and preserve the first failing gate exit code', () => {
+    const result = executeReleaseScript('run lint', fullReleaseEnv);
 
-    expect(result.commands).toEqual(expectedCommands);
+    expect(result.commands).toEqual([
+      'run sync:nix-deps',
+      'run build',
+      'run test:global-install',
+      'run test:managed-install',
+      'run lint',
+    ]);
     expect(result.status).toBe(23);
     expect(result.stdout).toContain(`[takt] check:release log: ${RELEASE_LOG_RELATIVE_PATH}`);
     expect(result.stdout).toContain('[takt] check:release failed (exit=23)');

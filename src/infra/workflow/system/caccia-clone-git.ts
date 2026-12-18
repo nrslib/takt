@@ -1,5 +1,6 @@
 import { runGitCommandAbortable } from '../../task/clone-exec.js';
 import { buildSafeGitEnvironment } from '../../task/git-environment.js';
+import { pushGoalPrCloneHead, type GoalPrClonePushIdentity } from '../../goals/repository-push.js';
 
 interface CacciaCloneGitOptions {
   readonly cwd: string;
@@ -8,6 +9,7 @@ interface CacciaCloneGitOptions {
   readonly allowGitHooks?: boolean;
   readonly allowGitFilters?: boolean;
   readonly abortSignal?: AbortSignal;
+  readonly goalPrClonePush?: GoalPrClonePushIdentity;
 }
 
 export interface CacciaGitOperations {
@@ -29,6 +31,11 @@ export async function createCacciaCloneGitOperations(options: CacciaCloneGitOpti
         await runGitCommandAbortable(options.cwd, ['fetch', '--no-tags', 'origin', refspec], options.abortSignal, env);
       },
       async push(refspec, onPushSucceeded) {
+        if (options.goalPrClonePush !== undefined) {
+          await pushGoalPrCloneHead(options, options.goalPrClonePush, refspec, onPushSucceeded);
+          options.abortSignal?.throwIfAborted();
+          return;
+        }
         let firstFailure: unknown;
         const env = await buildSafeGitEnvironment(options.cwd, options);
         // git push origin と同じく、通常の拒否後も残りのpush先を試行する。

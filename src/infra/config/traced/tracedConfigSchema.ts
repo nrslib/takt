@@ -55,6 +55,7 @@ const PROJECT_TRACKED_KEYS = [
   'manager.workflows',
   'manager.runtime_assignments',
   'manager.main_merge',
+  'manager.goal_pr_push_auth',
   'manager.slack',
   'manager.slack.channel_id',
   'manager.notifications',

@@ -584,6 +584,7 @@ async function executeWorkflowInternal(
                 const result = await cacciaEffect({
                   ...serviceOptions, ...gitSafety, prContext,
                   prMergePushRecorder: options.prMergePushRecorder,
+                  goalPrClonePush: options.goalPrClonePush,
                   gitProvider: runContext?.gitProvider,
                   outputMode: options.outputMode, taskPrefix: options.taskPrefix,
                   eventSink: options.eventSink,

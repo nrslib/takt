@@ -991,7 +991,10 @@ class FileOperationJournalStore implements OperationJournalStore {
     try {
       content = readRegularFileNoFollow(lockPath, inspection.expectedStat).toString('utf-8');
     } catch (error) {
-      if (!(error instanceof PrivateArtifactPublicationConflictError)) throw error;
+      // A lock removed between inspection and open is the same lost race (#2185).
+      if (!(error instanceof PrivateArtifactPublicationConflictError) && !isFileSystemError(error, 'ENOENT')) {
+        throw error;
+      }
       throw new OperationJournalConflictError(
         `Operation journal lock identity changed while reading: ${lockPath}`,
         { cause: error },

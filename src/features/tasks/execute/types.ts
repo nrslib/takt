@@ -31,6 +31,7 @@ import type {
 import type { RunResumeSource } from '../../../core/workflow/run/run-meta.js';
 import type { PullRequestContext } from '../../../core/workflow/pr-context.js';
 import type { PrMergeOptions } from '../../../core/workflow/system/pr-execution-context.js';
+import type { GoalPrClonePushIdentity } from '../../../infra/goals/repository-push.js';
 import type { TaskAttachment } from '../attachments.js';
 import type { TraceTaskContext } from './traceTaskMetadata.js';
 import type { RunFinalizationIssue } from './workflowRunExecution.js';
@@ -235,6 +236,7 @@ export interface ResumeReportCleanup {
 
 /** Options for workflow execution */
 export interface WorkflowExecutionOptions extends PrMergeOptions {
+  readonly goalPrClonePush?: GoalPrClonePushIdentity;
   /** Verified input supplied by an execution owner instead of live workflow discovery. */
   preparedWorkflowBundle?: import('./workflowExecutionBundle.js').PreparedWorkflowExecutionBundle;
   onLiveInterventionDelivery?: (instructionIds: readonly number[], context: import('../../../core/workflow/live-intervention/types.js').LiveInterventionDelivery) => void;
@@ -374,6 +376,7 @@ export interface TaskExecutionParallelOptions {
 }
 
 export interface ExecuteTaskOptions extends PrMergeOptions {
+  readonly goalPrClonePush?: GoalPrClonePushIdentity;
   toolDisplayMode?: ToolActivityDisplayMode;
   /** System command permission resolved before changing the project checkout. */
   workflowSystemCommandsPolicy?: WorkflowSystemCommandsConfig;

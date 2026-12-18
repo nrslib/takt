@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import {
-  closeSync, fstatSync, linkSync, lstatSync, openSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync,
-  type Stats,
+  closeSync, fstatSync, linkSync, lstatSync, opendirSync, openSync, readFileSync, statSync, unlinkSync, writeFileSync,
+  type Dir, type Stats,
 } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import {
-  getProcessIdentity, getSelfProcessIdentity, hasProcessIdentityMismatch, isProcessAlive,
+  getProcessIdentity, getSelfProcessIdentity, hasProcessIdentityMismatch, isProcessAlive, sameProcessIdentity,
   type ProcessIdentity,
 } from '../task/process.js';
 
@@ -103,69 +103,76 @@ function unlinkSnapshot(lockPath: string, expected: LockSnapshot): boolean {
 
 function isStaleTemporaryCandidate(filenamePid: number, snapshot: LockSnapshot): boolean {
   const owner = parseOwner(snapshot.content);
-  if (owner !== undefined) return !isRecordedProcessAlive(owner.pid, owner.processIdentity);
-  return !isProcessAlive(filenamePid) || Date.now() - snapshot.stat.mtimeMs > STALE_MS;
+  const pid = owner === undefined ? filenamePid : owner.pid;
+  const processIdentity = owner?.processIdentity;
+  return sameProcessIdentity(processIdentity, processIdentity)
+    ? !isRecordedProcessAlive(pid, processIdentity)
+    : !isProcessAlive(pid);
 }
 
 function reclaimStaleTemporaryFiles(lockPath: string, expectedCanonical?: LockSnapshot): boolean {
-  const directory = dirname(lockPath);
+  const directoryPath = dirname(lockPath);
   const prefix = `${basename(lockPath)}.`;
-  let entries: string[];
+  let directory: Dir;
   try {
-    const raw = readdirSync(directory);
-    if (!Array.isArray(raw)) return false;
-    entries = raw;
+    directory = opendirSync(directoryPath);
   } catch {
     return false;
   }
   let removed = false;
-  for (const name of entries) {
-    if (!name.startsWith(prefix)) continue;
-    const match = TEMPORARY_SUFFIX_PATTERN.exec(name.slice(prefix.length));
-    if (match === null) continue;
-    const filenamePid = Number(match[1]);
-    if (!Number.isSafeInteger(filenamePid) || filenamePid <= 0) continue;
-    const path = join(directory, name);
-    try {
-      const stat = lstatSync(path, { throwIfNoEntry: false });
-      if (stat === undefined || !stat.isFile()) continue;
-      if (expectedCanonical !== undefined && stat.dev === expectedCanonical.stat.dev && stat.ino === expectedCanonical.stat.ino) {
-        if (unlinkSnapshot(path, expectedCanonical)) removed = true;
-        continue;
+  try {
+    for (let entry = directory.readSync(); entry !== null; entry = directory.readSync()) {
+      const name = entry.name;
+      if (!name.startsWith(prefix)) continue;
+      const match = TEMPORARY_SUFFIX_PATTERN.exec(name.slice(prefix.length));
+      if (match === null) continue;
+      const filenamePid = Number(match[1]);
+      if (!Number.isSafeInteger(filenamePid) || filenamePid <= 0) continue;
+      const path = join(directoryPath, name);
+      try {
+        const stat = lstatSync(path, { throwIfNoEntry: false });
+        if (stat === undefined || !stat.isFile()) continue;
+        if (expectedCanonical !== undefined && stat.dev === expectedCanonical.stat.dev && stat.ino === expectedCanonical.stat.ino) {
+          if (unlinkSnapshot(path, expectedCanonical)) removed = true;
+          continue;
+        }
+        const candidateSnapshot = readSnapshot(path);
+        if (candidateSnapshot === undefined
+          || candidateSnapshot.stat.dev !== stat.dev || candidateSnapshot.stat.ino !== stat.ino) continue;
+        if (isStaleTemporaryCandidate(filenamePid, candidateSnapshot) && unlinkSnapshot(path, candidateSnapshot)) {
+          removed = true;
+        }
+      } catch {
+        /* continue reclaiming remaining stale candidates */
       }
-      const candidateSnapshot = readSnapshot(path);
-      if (candidateSnapshot === undefined
-        || candidateSnapshot.stat.dev !== stat.dev || candidateSnapshot.stat.ino !== stat.ino) continue;
-      if (isStaleTemporaryCandidate(filenamePid, candidateSnapshot) && unlinkSnapshot(path, candidateSnapshot)) {
-        removed = true;
-      }
-    } catch {
-      /* continue reclaiming remaining stale candidates */
     }
+  } catch {
+    // Directory cleanup must not replace an action or acquisition result.
+  } finally {
+    try { directory.closeSync(); } catch { /* preserve the result if closing the directory fails */ }
   }
   return removed;
 }
 
 function recoverStaleLock(
-  lockPath: string, canRemoveStale = true,
+  lockPath: string, canRemoveStale: boolean, reclaimTemporaryFiles: boolean,
 ): 'missing' | 'live' | 'removed' | 'changed' | 'unrecovered' {
+  const canReclaimTemporaryFiles = canRemoveStale && reclaimTemporaryFiles;
   const snapshot = readSnapshot(lockPath);
   if (snapshot === undefined) {
-    if (canRemoveStale && reclaimStaleTemporaryFiles(lockPath)) return 'removed';
+    if (canReclaimTemporaryFiles && reclaimStaleTemporaryFiles(lockPath)) return 'removed';
     return 'missing';
   }
   const owner = parseOwner(snapshot.content);
   if (owner !== undefined) {
     if (isRecordedProcessAlive(owner.pid, owner.processIdentity)) {
-      if (canRemoveStale) reclaimStaleTemporaryFiles(lockPath);
       return 'live';
     }
   } else if (Date.now() - snapshot.stat.mtimeMs <= STALE_MS) {
-    if (canRemoveStale) reclaimStaleTemporaryFiles(lockPath);
     return 'unrecovered';
   }
   if (!canRemoveStale) return 'unrecovered';
-  reclaimStaleTemporaryFiles(lockPath, snapshot);
+  if (canReclaimTemporaryFiles) reclaimStaleTemporaryFiles(lockPath, snapshot);
   // 死んだ持ち主の回収と新しい取得が、再確認と削除の間で重なる窓は残る。
   // ローカルのツールとしてこの窓を受け入れ、保護を保証するテストは削除した。
   return unlinkSnapshot(lockPath, snapshot) ? 'removed' : 'changed';
@@ -175,9 +182,11 @@ function acquireLock(lockPath: string, content: string, timeoutMs: number): Acqu
   const deadline = Date.now() + timeoutMs;
   let recoveredOnFullDisk = false;
   let missingLockCapacityError: unknown;
+  let staleLockCapacityError: unknown;
   function waitForLock(timeoutError?: unknown): void {
     const remaining = deadline - Date.now();
     if (remaining <= 0) {
+      if (staleLockCapacityError !== undefined) throw staleLockCapacityError;
       throw timeoutError ?? new Error(`File lock: timed out waiting for lock: ${lockPath}`);
     }
     Atomics.wait(waitBuffer, 0, 0, Math.min(RETRY_MS, remaining));
@@ -185,12 +194,13 @@ function acquireLock(lockPath: string, content: string, timeoutMs: number): Acqu
 
   function retryAfterCapacityError(error: unknown): boolean {
     if (!hasCode(error, 'ENOSPC') && !hasCode(error, 'EDQUOT')) return false;
+    const capacityError = staleLockCapacityError ?? error;
     let recovery: ReturnType<typeof recoverStaleLock>;
     try {
       // Removing a stale lock can free the inode or data block needed by the candidate.
-      recovery = recoverStaleLock(lockPath, !recoveredOnFullDisk);
+      recovery = recoverStaleLock(lockPath, !recoveredOnFullDisk, true);
     } catch {
-      return false;
+      throw capacityError;
     }
     if (recovery === 'live') {
       waitForLock();
@@ -199,14 +209,21 @@ function acquireLock(lockPath: string, content: string, timeoutMs: number): Acqu
     if (recovery === 'missing' || recovery === 'changed') {
       if (recovery === 'missing') {
         if (missingLockCapacityError !== undefined) throw missingLockCapacityError;
-        missingLockCapacityError = error;
+        missingLockCapacityError = capacityError;
       }
-      waitForLock(error);
-      return Date.now() <= deadline;
+      waitForLock(capacityError);
+      if (Date.now() > deadline) throw capacityError;
+      return true;
     }
-    if (recovery === 'unrecovered') return false;
+    if (recovery === 'unrecovered') {
+      if (recoveredOnFullDisk) throw capacityError;
+      staleLockCapacityError ??= error;
+      waitForLock();
+      return true;
+    }
     recoveredOnFullDisk = true;
-    return Date.now() < deadline;
+    if (Date.now() >= deadline) throw capacityError;
+    return true;
   }
 
   while (true) {
@@ -244,7 +261,7 @@ function acquireLock(lockPath: string, content: string, timeoutMs: number): Acqu
     } catch (error) {
       try { unlinkSync(temporaryPath); } catch { /* the publish error is the one to report */ }
       if (!hasCode(error, 'EEXIST')) throw error;
-      recoverStaleLock(lockPath);
+      recoverStaleLock(lockPath, true, false);
       waitForLock();
       continue;
     }
@@ -291,6 +308,7 @@ export function withFileLock<T>(
         }
       }
       unlinkSnapshot(resolvedPath, acquired.snapshot);
+      reclaimStaleTemporaryFiles(resolvedPath);
     }
   } finally {
     heldLocks.delete(resolvedPath);

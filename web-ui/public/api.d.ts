@@ -1,12 +1,25 @@
 import type {
-  AcceptanceResult, AgentLog, CommandReceipt, DashboardState, DirectorCommand, DirectorOperationResult, HistoryCursor, LogSubject, OperationReceipt, WorkerListing,
+  AcceptanceResult, AgentLog, CommandReceipt, DashboardState, DirectorCommand, DirectorOperationResult, HistoryCursor, LogSubject, OperationReceipt, SavedGoalDetails, WorkerListing, WorkerWorkflow,
 } from '../../src/features/web-ui/director-api.js';
 
 import type { SettingsField, SettingsYamlFile, SettingsYamlSnapshot } from '../../src/core/models/settings-yaml.js';
+import type { ResolvedWorkflowDraftStep, WorkflowCallPreview, WorkflowCallPreviewRequest } from '../../src/features/web-ui/workflow-draft-step.js';
 
 export type { SettingsYamlFile, SettingsYamlSnapshot };
 
 export function getSession(signal?: AbortSignal): Promise<unknown>;
+export type WorkflowEditorScope = { scope: 'global' } | { scope: 'project'; project: string } | { scope: 'builtin' };
+export type EditableWorkflow = ProjectYamlSnapshot & { readonly file: string };
+export function listEditableWorkflows(scope: WorkflowEditorScope, signal: AbortSignal): Promise<{ files: readonly string[] }>;
+export function openEditableWorkflow(scope: WorkflowEditorScope, file: string, draft: boolean, signal: AbortSignal): Promise<EditableWorkflow>;
+export function saveEditableWorkflow(scope: WorkflowEditorScope, file: string, edit: ProjectYamlSnapshot): Promise<EditableWorkflow & { readonly warning?: string }>;
+export function getWorkflowDraftSteps(scope: WorkflowEditorScope, file: string, content: string, signal: AbortSignal): Promise<{ steps: readonly ResolvedWorkflowDraftStep[] }>;
+export function getWorkflowCallPreview(scope: WorkflowEditorScope, file: string, request: WorkflowCallPreviewRequest, signal: AbortSignal): Promise<WorkflowCallPreview>;
+export interface WorkflowChatMessage { readonly role: 'user' | 'assistant'; readonly text: string }
+export function requestWorkflowEdit(scope: WorkflowEditorScope, file: string, request: {
+  content: string; message: string; history: readonly WorkflowChatMessage[]; step?: string;
+}, signal: AbortSignal): Promise<{ message: string; content: string | null }>;
+
 export function getDashboardSettingsProjects(signal: AbortSignal): Promise<{ projects: readonly SettingsProject[] }>;
 export interface SettingsProject {
   readonly id: string;
@@ -18,8 +31,10 @@ export function getDashboardSettingsFields(file: SettingsYamlFile, project: stri
 export function saveDashboardSettingsYaml(file: SettingsYamlFile, project: string | null, edit: SettingsYamlSnapshot): Promise<SettingsYamlSnapshot>;
 export function restartDashboardDaemon(): Promise<{ restarted: true }>;
 export function getDirectorState(target: string | null, before: HistoryCursor | null, signal: AbortSignal, board?: boolean): Promise<DashboardState>;
+export function getDirectorSavedGoalDetails(goal: string, signal: AbortSignal, acceptanceCriteriaVersion?: number): Promise<SavedGoalDetails>;
 export function getDirectorWorkers(signal: AbortSignal): Promise<WorkerListing>;
 export function getDirectorLog(subject: LogSubject, signal: AbortSignal): Promise<AgentLog>;
+export function getDirectorWorkerWorkflow(task: string, signal: AbortSignal): Promise<WorkerWorkflow>;
 export function getDirectorOperation(
   receipt: Omit<OperationReceipt, 'status'>,
   signal?: AbortSignal,

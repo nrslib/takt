@@ -19,6 +19,7 @@ import {
   resolveWorkflowFile,
   type NamedWorkflowLookupDir,
 } from './workflowLookupDirectories.js';
+import type { WorkflowSourceReader } from './workflowFileLoader.js';
 import { loadWorkflowFileWithResolutionOptions } from './workflowResolvedLoader.js';
 import { getRepertoireDir } from '../paths.js';
 import { loadGlobalConfig } from '../global/globalConfig.js';
@@ -55,6 +56,7 @@ interface InternalWorkflowLookupOptions extends WorkflowLookupOptions {
   callableArgs?: Record<string, WorkflowCallArgValue>;
   parentTrustInfo?: WorkflowTrustInfo;
   skipWorkflowCallContractValidation?: boolean;
+  readSource?: WorkflowSourceReader;
 }
 
 export type {
@@ -85,6 +87,7 @@ function loadWorkflowFromLookupDirs(
   parentTrustInfo?: WorkflowTrustInfo,
   resourceRoot?: string,
   workflowSystemCommandsPolicy?: WorkflowSystemCommandsConfig,
+  readSource?: WorkflowSourceReader,
 ): WorkflowConfig | null {
   const match = findWorkflowInLookupDirs(name, lookupDirs);
   if (!match) {
@@ -99,6 +102,7 @@ function loadWorkflowFromLookupDirs(
     parentTrustInfo,
     resourceRoot,
     workflowSystemCommandsPolicy,
+    readSource,
   });
 }
 
@@ -130,6 +134,7 @@ function loadWorkflowFromPath(
   parentTrustInfo?: WorkflowTrustInfo,
   resourceRoot?: string,
   workflowSystemCommandsPolicy?: WorkflowSystemCommandsConfig,
+  readSource?: WorkflowSourceReader,
 ): WorkflowConfig | null {
   const resolvedPath = resolvePath(filePath, basePath);
   return loadWorkflowFromResolvedPath(
@@ -140,6 +145,7 @@ function loadWorkflowFromPath(
     parentTrustInfo,
     resourceRoot,
     workflowSystemCommandsPolicy,
+    readSource,
   );
 }
 
@@ -151,6 +157,7 @@ function loadWorkflowFromResolvedPath(
   parentTrustInfo?: WorkflowTrustInfo,
   resourceRoot?: string,
   workflowSystemCommandsPolicy?: WorkflowSystemCommandsConfig,
+  readSource?: WorkflowSourceReader,
 ): WorkflowConfig | null {
   if (!existsSync(resolvedPath)) {
     return null;
@@ -163,6 +170,7 @@ function loadWorkflowFromResolvedPath(
     parentTrustInfo,
     resourceRoot,
     workflowSystemCommandsPolicy,
+    readSource,
   });
 }
 
@@ -270,6 +278,7 @@ function loadRepertoireWorkflowByRef(
   parentTrustInfo?: WorkflowTrustInfo,
   resourceRoot?: string,
   workflowSystemCommandsPolicy?: WorkflowSystemCommandsConfig,
+  readSource?: WorkflowSourceReader,
 ): WorkflowConfig | null {
   const scopeRef = parseScopeRef(identifier);
   const workflowsDir = join(getRepertoireDir(), `@${scopeRef.owner}`, scopeRef.repo, 'workflows');
@@ -283,6 +292,7 @@ function loadRepertoireWorkflowByRef(
       parentTrustInfo,
       resourceRoot,
       workflowSystemCommandsPolicy,
+      readSource,
     })
     : null;
 }
@@ -327,6 +337,7 @@ function loadWorkflowByIdentifierInternal(
       options?.parentTrustInfo,
       options?.resourceRoot,
       workflowSystemCommandsPolicy,
+      options?.readSource,
     )
     : isWorkflowPath(identifier)
       ? loadWorkflowFromPath(
@@ -338,6 +349,7 @@ function loadWorkflowByIdentifierInternal(
         options?.parentTrustInfo,
         options?.resourceRoot,
         workflowSystemCommandsPolicy,
+        options?.readSource,
       )
       : loadWorkflowFromLookupDirs(
         identifier,
@@ -348,6 +360,7 @@ function loadWorkflowByIdentifierInternal(
         options?.parentTrustInfo,
         options?.resourceRoot,
         workflowSystemCommandsPolicy,
+        options?.readSource,
       );
 
   return finalizeLoadedWorkflow(

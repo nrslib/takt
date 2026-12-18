@@ -31,19 +31,22 @@ import { snapshotItemKey } from '../manager/snapshotChanges.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitive-text.js';
 import { DirectorConversations } from './director-conversations.js';
 import { readDirectorReports } from './director-report-history.js';
-import { responseActivity } from './director-response-activity.js';
+import { responseProgress } from './director-response-activity.js';
 import { decodeDirectorImages } from './director-images.js';
 import type { PastedImage } from '../interactive/inlineImagePaste.js';
 import { destination, directorCommand, directorImageCommand, directorImageRequest, DIRECTOR_ID, opaqueId, revision, type AcceptanceResult, type CommandReceipt, type DashboardState, type DirectorOperationResult, type WorkerListing } from './director-api.js';
 import { observeBoardGoals } from './director-board-activity.js';
-import { attachmentTitle, conversationLog, conversationPage, dashboardId, directorInventory, displayBoardProposals, displayInventory, goalMessage, preparedNoticeDisplay, preparedNotices, registrationIssueMessage, interruptibleResponse } from './director-view-data.js';
-import { displayWorkers, workerLog } from './director-workers.js';
+import { attachmentTitle, conversationLog, conversationPage, dashboardId, directorInventory, displayBoardProposals, displayInventory, displaySavedGoalDetails, goalMessage, preparedNoticeDisplay, preparedNotices, registrationIssueMessage, interruptibleResponse } from './director-view-data.js';
+import { displayWorkers, workerLog, workerWorkflow } from './director-workers.js';
 
 const director = { kind: 'daemon' } as const;
 const cursor = z.object({ sequence: revision, reply: z.boolean() });
 const query = z.object({ target: destination.optional(), before: cursor.optional(), board: z.literal('1').optional() });
 const acceptanceQuery = z.object({ id: z.uuid(), target: destination.optional() });
 const operationQuery = z.object({ target: destination, id: z.uuid(), eventId: z.uuid() });
+const goalSpecificationsQuery = z.object({ goal: opaqueId,
+  acceptanceCriteriaVersion: z.string().regex(/^[1-9]\d*$/u).transform(Number).pipe(revision).optional() });
+const MAX_WORKER_WORKFLOW_READS = 2;
 
 export class DirectorDashboardError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
@@ -63,6 +66,7 @@ function managerIdentity(manager: ManagerAssignment) {
 export class DirectorDashboard {
   private readonly conversations: DirectorConversations;
   private readonly boardFiles = new DaemonDisplayFiles();
+  private workerWorkflowReads = 0;
 
   constructor(private readonly configDirectory: string) {
     this.conversations = new DirectorConversations(configDirectory);
@@ -94,7 +98,7 @@ export class DirectorDashboard {
       const current = assignment === director ? snapshot : await this.conversations.read(assignment);
       const reports = assignment === director ? await readDirectorReports(snapshot, new DaemonNotifications(directory)) : undefined;
       conversation = { ...conversationPage(current, parsed.before, inventory.goals, assignment === director && parsed.board === undefined ? notices : undefined, reports),
-        ...(parsed.before === undefined ? { responseActivity: responseActivity(current) } : {}),
+        ...(parsed.before === undefined ? { responseProgress: responseProgress(current) } : {}),
         ...(current.quintProposalVerification ? { quintProposalVerification: true } : {}),
         ...(current.proposalIssueChoice ? { proposalIssueChoice: true } : {}),
         ...(current.proposalDiscussion ? { proposalDiscussion: true } : {}) };
@@ -372,6 +376,23 @@ export class DirectorDashboard {
     return 'unconfirmed';
   }
 
+  async goalSpecifications(params: URLSearchParams) {
+    const { goal: key, acceptanceCriteriaVersion } = parse(goalSpecificationsQuery, {
+      goal: params.get('goal'), acceptanceCriteriaVersion: params.get('acceptanceCriteriaVersion') ?? undefined,
+    });
+    const snapshot = await this.conversations.read(director);
+    if (snapshot.readStatus !== 'complete') throw new DirectorDashboardError(503, 'ゴールの一覧を読み込めませんでした。');
+    const inventory = directorInventory(snapshot);
+    const item = inventory.goals.find((candidate) => dashboardId(snapshotItemKey(candidate)) === key);
+    if (item === undefined) throw new DirectorDashboardError(404, 'ゴールを確認できません。');
+    const assignment = this.assignment(inventory, item.managerId);
+    const record = await this.verifyGoal(assignment, item.goal.repositoryDirectory, item.goal.id);
+    if (acceptanceCriteriaVersion !== undefined && acceptanceCriteriaVersion !== record.acceptanceCriteriaVersion) {
+      throw new DirectorDashboardError(412, 'ゴールの合意が更新されました。');
+    }
+    return displaySavedGoalDetails(record);
+  }
+
   async workers(): Promise<WorkerListing> {
     const snapshot = await this.conversations.read(director);
     const inventory = directorInventory(snapshot);
@@ -396,6 +417,27 @@ export class DirectorDashboard {
     const inspection = await this.conversations.workers();
     return inspection === undefined ? { status: 'unavailable' as const }
       : workerLog(inspection, inventory.managers, await this.verifyAssignment(director), snapshot.readStatus === 'complete', taskId);
+  }
+
+  async workflowForWorkerRun(params: URLSearchParams, signal: AbortSignal) {
+    const taskId = parse(opaqueId, params.get('task'));
+    signal.throwIfAborted();
+    if (this.workerWorkflowReads >= MAX_WORKER_WORKFLOW_READS) {
+      throw new DirectorDashboardError(503, 'Workflowを読み取り中です。少し待ってからフローを開き直してください。');
+    }
+    this.workerWorkflowReads += 1;
+    try {
+      const snapshot = await this.conversations.read(director);
+      const inventory = directorInventory(snapshot);
+      const inspection = await this.conversations.workers();
+      const workflow = inspection === undefined ? undefined : await workerWorkflow(inspection, inventory.managers,
+        await this.verifyAssignment(director), snapshot.readStatus === 'complete', taskId, signal);
+      signal.throwIfAborted();
+      if (workflow === undefined) throw new DirectorDashboardError(404, 'このrunのWorkflow定義を取得できません。');
+      return workflow;
+    } finally {
+      this.workerWorkflowReads -= 1;
+    }
   }
 
   private async inventoryWithStandalone(snapshot: ConversationClientSnapshot) {

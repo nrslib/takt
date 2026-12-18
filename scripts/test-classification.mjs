@@ -302,6 +302,7 @@ export const fileSystemIntegrationTestFiles = Object.freeze([
   'src/__tests__/lstatIfExists.test.ts',
   'src/__tests__/managed-provider-retry-preflight.test.ts',
   'src/__tests__/managed-sdk-version-alignment.test.ts',
+  'src/__tests__/manager-quint-timeout-repair.test.ts',
   'src/__tests__/manager-refresh-interval.test.ts',
   'src/__tests__/manager-workspace-access-realpath.test.ts',
   'src/__tests__/mcp-entrypoint.test.ts',
@@ -510,6 +511,7 @@ export const lightIntegrationTestFiles = Object.freeze([
 export const heavyParallelIntegrationTestFiles = Object.freeze([
   'src/__tests__/epic-lock.integration.test.ts',
   'src/__tests__/goal-revision-paths.integration.test.ts',
+  'src/__tests__/it-simple-remediation-reports.test.ts',
   'src/__tests__/it-manager-github-credential.test.ts',
   'src/__tests__/it-merge-task-execution-ownership.test.ts',
   'src/__tests__/it-task-execution-ownership.test.ts',

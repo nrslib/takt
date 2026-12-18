@@ -24,6 +24,8 @@ const sdkLogger: Logger = {
   getLevel: () => LogLevel.ERROR,
 };
 const REQUEST_TIMEOUT_MS = 10_000;
+const RECONNECT_DELAY_MS = 5_000;
+const MAX_RECONNECT_DELAY_MS = 60_000;
 const REJECTED_POST_ERRORS = new Set([
   'access_denied',
   'accesslimited',
@@ -114,24 +116,74 @@ async function bounded<T>(pending: Promise<T>): Promise<T> {
 
 export function createSlackClient(tokens: { appToken: string; botToken: string }): SlackClient {
   const options = { logger: sdkLogger, timeout: REQUEST_TIMEOUT_MS, retryConfig: { retries: 0 }, rejectRateLimitedCalls: true };
-  const socket = new SocketModeClient({ appToken: tokens.appToken, logger: sdkLogger,
-    clientOptions: { timeout: REQUEST_TIMEOUT_MS, retryConfig: { retries: 0 }, rejectRateLimitedCalls: true } });
   const web = new WebClient(tokens.botToken, options);
+  let active: SocketModeClient | undefined;
+  let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   let accepting = true;
-  let closed = false;
-  socket.on('error', () => reportDaemonError('Slack connection error'));
+
+  async function disconnect(socket: SocketModeClient): Promise<void> {
+    try { await bounded(socket.disconnect()); }
+    catch { reportDaemonError('Cannot close Slack connection'); }
+  }
+
+  function stopAccepting(): void {
+    accepting = false;
+    clearTimeout(reconnectTimer);
+    reconnectTimer = undefined;
+  }
+
+  function scheduleReconnect(receive: (event: SlackEvent) => Promise<void>, delayMs: number, retryAfterMs = 0): void {
+    if (!accepting || reconnectTimer !== undefined) return;
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = undefined;
+      void reconnect(receive, delayMs);
+    }, Math.max(delayMs, retryAfterMs)).unref();
+  }
+
+  async function reconnect(receive: (event: SlackEvent) => Promise<void>, delayMs: number): Promise<void> {
+    try { await connect(receive); }
+    catch (error) {
+      if (!accepting) return;
+      reportDaemonError('Cannot reconnect to Slack');
+      const failed = active;
+      active = undefined;
+      if (failed !== undefined) await disconnect(failed);
+      const retryAfterMs = error instanceof WebAPIRateLimitedError && Number.isFinite(error.retryAfter)
+        ? Math.min(error.retryAfter * 1000, 2_147_483_647) : 0;
+      scheduleReconnect(receive, Math.min(delayMs * 2, MAX_RECONNECT_DELAY_MS), retryAfterMs);
+    }
+  }
+
+  async function connect(receive: (event: SlackEvent) => Promise<void>): Promise<void> {
+    // The SDK's reconnect timer does not handle a rejected reconnect promise.
+    const socket = new SocketModeClient({ appToken: tokens.appToken, logger: sdkLogger, autoReconnectEnabled: false,
+      clientOptions: { ...options } });
+    active = socket;
+    let ready = false;
+    socket.on('error', () => reportDaemonError('Slack connection error'));
+    socket.on('connecting', () => {
+      // The SDK opens its WebSocket after emitting this event, even if the URL arrived after shutdown.
+      if (active !== socket) queueMicrotask(() => { void disconnect(socket); });
+    });
+    socket.on('disconnected', () => {
+      if (!ready || active !== socket) return;
+      active = undefined;
+      scheduleReconnect(receive, RECONNECT_DELAY_MS);
+    });
+    socket.on('slack_event', async (event: SlackEvent & { ack(): Promise<void> }) => {
+      try {
+        await event.ack();
+        if (accepting && active === socket) await receive({ type: event.type, body: event.body });
+      } catch { reportDaemonError('Cannot handle Slack event'); }
+    });
+    await bounded(socket.start());
+    ready = true;
+  }
+
   return {
     async start(receive) {
-      socket.on('slack_event', async (event: SlackEvent & { ack(): Promise<void> }) => {
-        try {
-          await event.ack();
-          if (accepting) await receive({ type: event.type, body: event.body });
-        } catch { reportDaemonError('Cannot handle Slack event'); }
-      });
-      try {
-        const starting = socket.start().then(async () => { if (closed) await socket.disconnect(); });
-        await bounded(starting);
-      } catch { throw new Error('Cannot connect to Slack'); }
+      try { await connect(receive); }
+      catch { throw new Error('Cannot connect to Slack'); }
     },
     async postThreadMessage(thread, text, blocks) {
       try {
@@ -164,12 +216,12 @@ export function createSlackClient(tokens: { appToken: string; botToken: string }
         return { kind: 'unavailable', reason: 'Slack inquiry update unavailable' };
       }
     },
-    stopAccepting() { accepting = false; },
+    stopAccepting,
     async close() {
-      accepting = false;
-      closed = true;
-      try { await bounded(socket.disconnect()); }
-      catch { reportDaemonError('Cannot close Slack connection'); }
+      stopAccepting();
+      const socket = active;
+      active = undefined;
+      if (socket !== undefined) await disconnect(socket);
     },
   };
 }

@@ -7,7 +7,7 @@ import { DaemonConfigSchema } from './daemon-config-schema.js';
 import { DEFAULT_LANGUAGE } from '../../shared/constants.js';
 import { MAX_ASSISTANT_INIT_FILES } from './assistant-config.js';
 import { VCS_PROVIDER_TYPES } from './vcs-types.js';
-import { MAIN_MERGE_MODES, MAX_FORMAL_SPEC_MODEL_CHECK_TIMEOUT_SECONDS } from './config-types.js';
+import { GOAL_PR_PUSH_AUTH_MODES, MAIN_MERGE_MODES, MAX_FORMAL_SPEC_MODEL_CHECK_TIMEOUT_SECONDS } from './config-types.js';
 import type { CacciaConfig, MergeConfig } from './config-types.js';
 import { PrListWhereRawSchema } from './workflow-system-schemas.js';
 import {
@@ -272,6 +272,7 @@ export const GlobalManagerSlackConfigSchema = z.object({
 
 const ProjectConfigObjectSchema = ProjectConfigObjectBaseSchema.extend({
   manager: ProjectConfigObjectBaseSchema.shape.manager.unwrap().extend({
+    goal_pr_push_auth: z.enum(GOAL_PR_PUSH_AUTH_MODES).optional(),
     slack: ProjectManagerSlackConfigSchema.optional(),
   }).optional(),
 });

@@ -2,7 +2,7 @@ import { lstatSync, realpathSync } from 'node:fs';
 import type { WorkflowCallArgValue, WorkflowConfig } from '../../../core/models/index.js';
 import type { WorkflowSystemCommandsConfig } from '../../../core/models/config-types.js';
 import type { WorkflowCallArgResolutionPolicy } from './workflowCallableArgResolver.js';
-import { loadWorkflowFromFile, loadWorkflowFromFileForDiscovery } from './workflowFileLoader.js';
+import { loadWorkflowFromFile, loadWorkflowFromFileForDiscovery, type WorkflowSourceReader } from './workflowFileLoader.js';
 import {
   resolveWorkflowTrustInfo,
   type WorkflowTrustInfo,
@@ -20,6 +20,7 @@ export interface WorkflowResolvedLoaderOptions {
   projectCwd: string;
   source?: WorkflowTrustSource;
   resourceRoot?: string;
+  readSource?: WorkflowSourceReader;
 }
 
 function resolveResourceRoot(resourceRoot: string | undefined): string | undefined {
@@ -58,12 +59,17 @@ export function loadWorkflowFileWithResolutionOptions(
   const loadWorkflow = options.loadMode === 'discovery'
     ? loadWorkflowFromFileForDiscovery
     : loadWorkflowFromFile;
+  const readSource = options.readSource;
   const workflow = loadWorkflow(filePath, options.projectCwd, {
     trustInfo,
     callableArgs: options.callableArgs,
     callableArgPolicy: buildWorkflowCallArgPolicy(options.parentTrustInfo, trustInfo),
     resourceRoot: resolveResourceRoot(options.resourceRoot),
     workflowSystemCommandsPolicy: options.workflowSystemCommandsPolicy,
+    readSource: readSource === undefined ? undefined : (sourcePath) => {
+      if (sourcePath !== canonicalFilePath) throw new Error(`Workflow source changed while loading: ${filePath}`);
+      return readSource(sourcePath);
+    },
   });
 
   return workflow;

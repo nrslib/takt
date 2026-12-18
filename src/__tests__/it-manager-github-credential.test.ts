@@ -4,7 +4,8 @@ import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, existsSync, realpathSync } from 'node:fs';
-import { join } from 'node:path';
+import { rm } from 'node:fs/promises';
+import { basename, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { withGithubAccount } from '../infra/github/account.js';
 import { buildSafeGitEnvironment } from '../infra/task/git-environment.js';
@@ -27,6 +28,15 @@ import { BuiltinProjectHost } from '../infra/worker-pool/projectHost.js';
 import { BuiltinProjectRuntime } from '../features/workerPool/builtinProjectRuntime.js';
 import { TaskRunner } from '../infra/task/runner.js';
 import { executionIdentity } from '../core/worker-pool/remoteProtocol.js';
+import { mergeGoalPr } from '../features/manager/mergeGoalPr.js';
+import { executePersistedPrMergeTask } from '../features/merge/index.js';
+import { invalidateAllResolvedConfigCache } from '../infra/config/index.js';
+import * as workflowExecutionApi from '../features/tasks/execute/workflowExecutionApi.js';
+
+vi.mock(import('node:fs/promises'), async (importOriginal) => {
+  const actual = await importOriginal();
+  return { ...actual, rm: vi.fn(actual.rm) };
+});
 
 let root: string;
 beforeEach(() => {
@@ -34,6 +44,17 @@ beforeEach(() => {
   const bin = join(root, 'bin'); mkdirSync(bin);
   writeFileSync(join(bin, 'gh'), `#!${process.execPath}
 const args = process.argv.slice(2);
+const repo = args.includes('--repo') ? args[args.indexOf('--repo') + 1] : process.env.TAKT_FIXTURE_GH_DEFAULT_REPO;
+const prListUrl = process.env.TAKT_FIXTURE_PR_LIST_URL;
+const prDetails = process.env.TAKT_FIXTURE_PR_DETAILS ? JSON.parse(process.env.TAKT_FIXTURE_PR_DETAILS) : undefined;
+const finishPr = process.env.TAKT_FIXTURE_FINISH_PR ? JSON.parse(process.env.TAKT_FIXTURE_FINISH_PR) : undefined;
+if (process.env.TAKT_FIXTURE_GH_CALLS && args[0] === 'pr') {
+  require('node:fs').appendFileSync(process.env.TAKT_FIXTURE_GH_CALLS, JSON.stringify({
+    subcommand: args[1], hasAssignedToken: process.env.GH_TOKEN === 'fixture-account-a-value', repo,
+    url: ['view', 'edit', 'comment'].includes(args[1]) ? args[2] : undefined,
+    body: ['edit', 'comment'].includes(args[1]) ? args[args.indexOf('--body') + 1] : undefined,
+  }) + '\\n');
+}
 if (args[0] === 'auth' && args[1] === 'token') {
   if (process.env.GH_TOKEN || process.env.GITHUB_TOKEN) process.exit(90);
   if (args.at(-1) === 'missing') { process.stderr.write('untrusted-fixture-diagnostic'); process.exit(1); }
@@ -48,10 +69,54 @@ if (args[0] === 'auth' && args[1] === 'token') {
   process.stdout.write('username=x-access-token\\npassword=' + process.env.GH_TOKEN + '\\n\\n');
 } else if (args[0] === 'auth' && args[1] === 'status') {
   if (process.env.GH_TOKEN !== 'fixture-account-a-value') process.exit(92);
-} else if (args[0] === 'pr' && args[1] === 'list') process.stdout.write('[]');
-else if (args[0] === 'pr' && args[1] === 'create') {
+} else if (finishPr && (args[0] === 'pr' && args[1] === 'view' || args[0] === 'api')) {
+  if (process.env.GH_TOKEN !== 'fixture-account-a-value') process.exit(96);
+  const headRefOid = require('node:child_process').execFileSync('git', ['--git-dir', finishPr.remote, 'rev-parse',
+    'refs/heads/' + finishPr.branch], { encoding: 'utf8' }).trim();
+  const reply = (value) => process.stdout.write(JSON.stringify(value));
+  if (args[0] === 'pr') {
+    reply({ number: 9, url: 'https://github.com/example/project/pull/9', headRefOid,
+      headRefName: finishPr.branch, baseRefName: 'main', isCrossRepository: false, state: 'OPEN',
+      mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', reviewDecision: 'APPROVED', statusCheckRollup: [],
+    });
+    return;
+  }
+  if (args[1].startsWith('repos/')) {
+    reply({ statuses: [] });
+    return;
+  }
+  const query = args.find(arg => arg.startsWith('query=')) || '';
+  const fs = require('node:fs');
+  if (query.includes('resolveReviewThread')) {
+    fs.writeFileSync(finishPr.resolved, headRefOid);
+    reply({data:{resolveReviewThread:{thread:{id:'fixture-thread',isResolved:true}}}});
+    return;
+  }
+  const page = nodes => ({pageInfo:{hasNextPage:false,endCursor:null},nodes});
+  const author = { login: 'coderabbitai' };
+  const pullRequest = { number: 9, title: 'Fixture PR', body: '', headRefName: finishPr.branch, headRefOid,
+    headRepository: { sshUrl: finishPr.repositorySshUrl },
+    reviews: page([{ author, state:'COMMENTED', submittedAt:'2026-01-01T00:00:00Z', commit:{oid:headRefOid} }]),
+    reviewThreads: page(!finishPr.resolved || fs.existsSync(finishPr.resolved) ? [] : [{
+      id:'fixture-thread', isResolved:false, isOutdated:false, comments:page([{ author, body:'Check the result file',
+        path:'result.txt', line:1, url:'https://github.com/example/project/pull/9#discussion_r1',
+      }]),
+    }]),
+    comments: page([]),
+  };
+  reply({data:{repository:{pullRequest}}});
+} else if (finishPr && args[0] === 'pr' && args[1] === 'comment') {
+  if (process.env.GH_TOKEN !== 'fixture-account-a-value') process.exit(96);
+} else if (args[0] === 'pr' && args[1] === 'list') {
+  process.stdout.write(JSON.stringify(prListUrl ? [{ number: 9, url: prListUrl }] : []));
+} else if (args[0] === 'pr' && args[1] === 'view' && prDetails) {
+  process.stdout.write(JSON.stringify(prDetails));
+} else if (args[0] === 'pr' && args[1] === 'edit' && prDetails) {
+  if (process.env.GH_TOKEN !== 'fixture-account-a-value') process.exit(95);
+} else if (args[0] === 'pr' && args[1] === 'create') {
   if (process.env.GH_TOKEN !== 'fixture-account-a-value') process.exit(93);
-  process.stdout.write('https://github.com/owner/repo/pull/9');
+  process.stdout.write(process.env.TAKT_FIXTURE_CREATE_PR_URL || (repo
+    ? 'https://' + repo + '/pull/9' : 'https://github.com/owner/repo/pull/9'));
 } else if (args[0] === 'pr' && args[1] === 'merge') {
   if (process.env.GH_TOKEN !== 'fixture-account-a-value') process.exit(94);
 } else process.exit(91);
@@ -427,14 +492,15 @@ it.each(['inherited', 'missing', 'empty'] as const)('preserves non-secret multi-
   }
 });
 
-it.each([false, true])('uses the assigned account at the HTTP goal publication boundary (unavailable: %s)', async (unavailable) => {
+async function createFixtureGoalPublication(managerSettings = '') {
   const git = (args: string[], input?: string) => execFileSync('git', args, { cwd: root, input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim();
   const tree = git(['mktree'], '');
   const author = ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test'];
   const initial = git([...author, 'commit-tree', tree, '-m', 'Initial']);
   git(['update-ref', 'refs/heads/main', initial]);
   mkdirSync(join(root, '.takt'));
-  writeFileSync(join(root, '.takt', 'config.yaml'), 'provider: mock\nvcs_provider: github\nbranch_name_strategy: romaji\nmanager:\n  main_merge: approve\n  auto_run: false\n');
+  writeFileSync(join(root, '.takt', 'config.yaml'),
+    'provider: mock\nvcs_provider: github\nbranch_name_strategy: romaji\nmanager:\n  main_merge: approve\n  auto_run: false\n' + managerSettings);
   const remote = join(root, '.takt', 'origin.git'); git(['init', '--bare', '--quiet', remote]);
   git(['remote', 'add', 'origin', remote]); git(['push', 'origin', 'main']);
   const goal = await registerFixtureGoal(root);
@@ -442,6 +508,11 @@ it.each([false, true])('uses the assigned account at the HTTP goal publication b
   const changedTree = git(['mktree'], `100644 blob ${blob}\tresult.txt\n`);
   const sha = git([...author, 'commit-tree', changedTree, '-p', initial, '-m', 'Result']);
   git(['update-ref', `refs/heads/${goal.branch}`, sha]);
+  return { git, remote, goal, sha };
+}
+
+it.each([false, true])('uses the assigned account at the HTTP goal publication boundary (unavailable: %s)', async (unavailable) => {
+  const { git, remote, goal, sha } = await createFixtureGoalPublication();
   const config = getGlobalConfigDir();
   writeFileSync(join(config, 'config.yaml'), `daemon:\n  manager_github_accounts:\n    ${conversationId({ kind: 'repository', repositoryDirectory: root })}: ${unavailable ? 'missing' : 'account-a'}\n`);
   const connection = await connectTestManagerMcp(root);
@@ -465,6 +536,453 @@ it.each([false, true])('uses the assigned account at the HTTP goal publication b
     expect(process.env.GH_TOKEN).toBe('ambient-fixture-value');
   } finally { await connection.dispose(); }
 });
+
+type RepositoryPushScenario = 'matched' | 'mismatched' | 'unknown-login' | 'expired-socket' | 'https' | 'other-repository'
+  | 'custom-helper' | 'changed-goal-branch' | 'unassigned' | 'existing-with-alias' | 'gh-repo-mismatch' | 'existing-url-mismatch'
+  | 'existing-base-mismatch' | 'created-url-mismatch' | 'cleanup-failed' | 'mismatch-with-cleanup-failed';
+
+interface RepositorySshCall {
+  operation: 'config' | 'authenticate' | 'close' | 'push';
+  socket?: string;
+  args: string[];
+  tokenKeys: string[];
+  accountGitConfig: string[];
+}
+
+function writeRepositorySshFixture(
+  remote: string, branch: string, scenario: RepositoryPushScenario, calls: string,
+): void {
+  const git = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+  writeFileSync(join(root, 'bin', 'git'), `#!${process.execPath}
+const args = process.argv.slice(2);
+const cp = require('node:child_process');
+const lookup = args.findIndex((arg) => arg === 'ls-remote' || arg === 'fetch');
+const origin = lookup < 0 ? -1 : args.indexOf('origin', lookup + 1);
+if (origin >= 0) args[origin] = ${JSON.stringify(remote)};
+if (process.env.TAKT_FIXTURE_FINISH_PR) {
+  const fetch = args.indexOf('fetch');
+  if (fetch >= 0) {
+    const destination = args.findIndex((arg, index) => index > fetch &&
+      ['origin', 'git@github.com:example/project.git', 'https://github.com/example/project.git'].includes(arg));
+    if (destination >= 0) args[destination] = ${JSON.stringify(remote)};
+  }
+  const push = args.indexOf('push');
+  if (push >= 0 && !args.includes('--receive-pack=git-receive-pack')) {
+    const url = cp.execFileSync(${JSON.stringify(git)}, ['ls-remote', '--get-url', args[push + 1]], { encoding: 'utf8' }).trim();
+    require('node:fs').appendFileSync(${JSON.stringify(join(root, 'https-push-calls'))}, url + '\\n');
+    process.stderr.write('fixture OAuth credential cannot update a workflow file');
+    process.exit(97);
+  }
+}
+if (args.includes('push') && ${scenario === 'unassigned'}) {
+  const credentials = cp.spawnSync(${JSON.stringify(git)}, ['credential', 'fill'], {
+    input: 'protocol=https\\nhost=github.com\\n\\n', encoding: 'utf8',
+    env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+  });
+  const fixtureCredential = credentials.status === 0 && /^password=fixture-account-a-value$/m.test(credentials.stdout);
+  require('node:fs').writeFileSync(${JSON.stringify(join(root, 'git-credential-observed'))}, String(fixtureCredential));
+}
+const result = cp.spawnSync(${JSON.stringify(git)}, args, { stdio: 'inherit' });
+process.exit(result.status === null ? 255 : result.status);
+`, { mode: 0o700 });
+  const socketServer = `
+const server = require('node:net').createServer((client) => client.on('end', () => server.close()));
+server.listen(process.argv[1]);
+setTimeout(() => server.close(), 20_000).unref();
+`;
+  writeFileSync(join(root, 'bin', 'ssh'), `#!${process.execPath}
+const fs = require('node:fs');
+const cp = require('node:child_process');
+const net = require('node:net');
+const args = process.argv.slice(2);
+const scenario = ${JSON.stringify(scenario)};
+const socket = args.includes('-S') ? args[args.indexOf('-S') + 1] : undefined;
+const operation = args.includes('-G') ? 'config' : args.includes('-M') ? 'authenticate'
+  : args.includes('-O') ? 'close' : 'push';
+const config = Array.from({ length: Number(process.env.GIT_CONFIG_COUNT || 0) }, (_, index) => process.env['GIT_CONFIG_KEY_' + index]);
+fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ operation, socket, args,
+  tokenKeys: Object.keys(process.env).filter((key) => ['GH_TOKEN', 'GITHUB_TOKEN', 'TAKT_REMOTE_GIT_TOKEN'].includes(key)),
+  accountGitConfig: config.filter((key) => /^credential\\.|^url\\./.test(key)),
+}) + '\\n');
+
+if (operation === 'config') {
+  process.stdout.write('hostname github.com\\nport 22\\nuser git\\n');
+} else if (operation === 'authenticate') {
+  const master = cp.spawn(process.execPath, ['-e', ${JSON.stringify(socketServer)}, socket], { detached: true, stdio: 'ignore' });
+  master.unref();
+  const deadline = Date.now() + 4000;
+  setInterval(() => {
+    if (fs.existsSync(socket)) {
+      if (scenario === 'changed-goal-branch') {
+        const changed = cp.spawnSync(${JSON.stringify(git)}, ['update-ref', ${JSON.stringify('refs/heads/' + branch)}, 'main']);
+        if (changed.status !== 0) process.exit(255);
+      }
+      if (scenario === 'matched') {
+        const changed = cp.spawnSync(${JSON.stringify(git)}, ['remote', 'set-url', '--push', 'origin', 'git@github-fixture:example/other.git']);
+        if (changed.status !== 0) process.exit(255);
+      }
+      if (scenario !== 'unknown-login') {
+        const login = scenario === 'mismatched' || scenario === 'mismatch-with-cleanup-failed' ? 'account-b' : 'ACCOUNT-A';
+        process.stderr.write("Hi " + login + "! You've successfully authenticated, but GitHub does not provide shell access.\\n");
+      }
+      process.exit(1);
+    }
+    if (Date.now() >= deadline) process.exit(255);
+  }, 10);
+} else if (operation === 'close') {
+  if (fs.existsSync(socket)) {
+    const client = net.createConnection(socket, () => client.end());
+    client.on('error', () => process.exit(255));
+  }
+} else {
+  if (scenario === 'expired-socket') {
+    if (args.includes('-oProxyCommand=false')) process.exit(255);
+  } else if (!fs.statSync(socket).isSocket() || args.at(-1) !== "git-receive-pack 'example/project.git'") {
+    process.exit(255);
+  }
+  const received = cp.spawnSync(${JSON.stringify(git)}, ['receive-pack', ${JSON.stringify(remote)}], { stdio: 'inherit' });
+  process.exit(received.status === null ? 255 : received.status);
+}
+`, { mode: 0o700 });
+}
+
+it.runIf(process.platform !== 'win32').each<RepositoryPushScenario>([
+  'matched', 'mismatched', 'unknown-login', 'expired-socket', 'https', 'other-repository', 'custom-helper', 'changed-goal-branch', 'unassigned',
+  'existing-with-alias', 'gh-repo-mismatch', 'existing-url-mismatch', 'existing-base-mismatch', 'created-url-mismatch',
+  'cleanup-failed', 'mismatch-with-cleanup-failed',
+])(
+  'uses the repository push transport at the goal publication boundary (%s)', async (scenario) => {
+    const { git, remote, goal, sha } = await createFixtureGoalPublication('  goal_pr_push_auth: repository\n');
+    if (scenario === 'unassigned') {
+      vi.stubEnv('GH_TOKEN', 'fixture-account-a-value');
+      git(['config', 'credential.helper', '!gh auth git-credential']);
+    } else {
+      assignFixtureAccount('account-a');
+      git(['remote', 'set-url', 'origin', scenario === 'existing-with-alias'
+        ? 'git@github-fixture:Example/Project.git' : 'https://github.com/Example/Project.git']);
+      const pushUrl = scenario === 'matched' ? 'git@url-fixture:example/project.git'
+        : scenario === 'https' ? 'https://github.com/example/project.git'
+        : `git@github-fixture:example/${scenario === 'other-repository' ? 'another-project' : 'project'}.git`;
+      git(['remote', 'set-url', '--push', 'origin', pushUrl]);
+      if (scenario === 'matched') {
+        git(['config', 'url.git@github-fixture:example/project.git.insteadOf', pushUrl]);
+        git(['config', 'url.git@github-fixture:example/other.git.insteadOf', 'git@github-fixture:example/project.git']);
+        git(['config', 'url.git@github-fixture:example/other-.pushInsteadOf', 'takt-goal-pr-']);
+      }
+      if (scenario === 'custom-helper') git(['config', 'remote.origin.vcs', 'ssh']);
+    }
+    const sshCalls = join(root, 'ssh-calls');
+    const ghCalls = join(root, 'gh-calls');
+    vi.stubEnv('TAKT_FIXTURE_GH_CALLS', ghCalls);
+    vi.stubEnv('TAKT_FIXTURE_GH_DEFAULT_REPO', scenario === 'unassigned' ? undefined : 'github.com/example/other');
+    vi.stubEnv('GH_REPO', scenario === 'gh-repo-mismatch' ? 'example/other' : undefined);
+    const expectedRepo = 'github.com/example/project';
+    const expectedPr = `https://${expectedRepo}/pull/9`;
+    const releaseNote = '<!-- This is an auto-generated comment: release notes by coderabbit.ai -->\nFixture note\n<!-- end of auto-generated comment: release notes by coderabbit.ai -->';
+    if (scenario === 'existing-with-alias' || scenario === 'existing-url-mismatch' || scenario === 'existing-base-mismatch') {
+      const listedUrl = scenario === 'existing-url-mismatch' ? 'https://github.com:8443/example/project/pull/9' : expectedPr;
+      vi.stubEnv('TAKT_FIXTURE_PR_LIST_URL', listedUrl);
+      vi.stubEnv('TAKT_FIXTURE_PR_DETAILS', JSON.stringify({
+        url: expectedPr, headRefName: goal.branch,
+        baseRefName: scenario === 'existing-base-mismatch' ? 'other-base' : 'main', isCrossRepository: false,
+        body: 'Before\n<!-- takt:goal-pr:start -->\nOld evidence\n<!-- takt:goal-pr:end -->\n' + releaseNote + '\nAfter',
+      }));
+    }
+    if (scenario === 'created-url-mismatch') vi.stubEnv('TAKT_FIXTURE_CREATE_PR_URL', 'https://github.com/example/other/pull/9');
+    vi.stubEnv('TAKT_REMOTE_GIT_TOKEN', 'unrelated-fixture-credential');
+    vi.stubEnv('GIT_SSH', undefined);
+    vi.stubEnv('GIT_SSH_COMMAND', undefined);
+    vi.stubEnv('GIT_SSH_VARIANT', undefined);
+    vi.stubEnv('GIT_ALLOW_PROTOCOL', 'file:ssh');
+    writeRepositorySshFixture(remote, goal.branch, scenario, sshCalls);
+
+    const connection = await connectTestManagerMcp(root);
+    const cleanupFails = scenario === 'cleanup-failed' || scenario === 'mismatch-with-cleanup-failed';
+    const remove = vi.mocked(rm).getMockImplementation()!;
+    let failedCleanupDirectory: string | undefined;
+    if (cleanupFails) {
+      vi.mocked(rm).mockImplementation(async (path, options) => {
+        if (typeof path === 'string' && basename(path).startsWith('takt-ssh-')) {
+          failedCleanupDirectory = path;
+          throw Object.assign(new Error('Fixture SSH cleanup denied'), { code: 'EACCES' });
+        }
+        await remove(path, options);
+      });
+    }
+    try {
+      const response = await connection.client.callTool({ name: 'takt_complete_goal', arguments: {
+        cwd: root, goalId, expectedSha: sha, summary: 'Verified result', humanChecks: 'Inspect result.txt',
+      } });
+      const saved = await new GoalStore(root).get(goalId);
+      const ref = git(['ls-remote', remote, `refs/heads/${goal.branch}`]);
+      const records = <T>(path: string): T[] => existsSync(path)
+        ? readFileSync(path, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as T) : [];
+      const ssh = records<RepositorySshCall>(sshCalls);
+      const gh = records<{ subcommand: string; hasAssignedToken: boolean; repo?: string; url?: string; body?: string }>(ghCalls);
+      if (scenario === 'changed-goal-branch') {
+        expect(response.isError).toBe(true);
+        expect(saved.status).toBe('created');
+      } else if (scenario === 'existing-base-mismatch') {
+        expect(response.isError).toBe(true);
+      } else {
+        expect(response.isError, firstTextContent(response.content)).not.toBe(true);
+      }
+      const published = scenario === 'matched' || scenario === 'unassigned'
+        || scenario === 'existing-with-alias' || scenario === 'cleanup-failed';
+      const received = published || scenario === 'existing-url-mismatch'
+        || scenario === 'existing-base-mismatch' || scenario === 'created-url-mismatch';
+      if (published) {
+        expect(saved.pullRequest?.number).toBe(9);
+      } else {
+        expect(saved.pullRequest).toBeUndefined();
+      }
+      expect(ref).toBe(received ? `${sha}\trefs/heads/${goal.branch}` : '');
+      if (scenario === 'existing-with-alias') {
+        expect(saved.pullRequest?.url).toBe(expectedPr);
+        expect(gh.map(({ subcommand, hasAssignedToken, url }) => ({ subcommand, hasAssignedToken, url }))).toEqual([
+          { subcommand: 'list', hasAssignedToken: true },
+          { subcommand: 'view', hasAssignedToken: true, url: expectedPr },
+          { subcommand: 'edit', hasAssignedToken: true, url: expectedPr },
+        ]);
+        expect(gh[0]?.repo).toBe(expectedRepo);
+        expect(gh[2]?.body).toContain('Before\n<!-- takt:goal-pr:start -->');
+        expect(gh[2]?.body).toContain('Verified result');
+        expect(gh[2]?.body).toContain('<!-- takt:goal-pr:end -->\n' + releaseNote + '\nAfter');
+        expect(gh[2]?.body).not.toContain('Old evidence');
+      } else if (scenario === 'existing-base-mismatch') {
+        expect(gh.map(({ subcommand }) => subcommand)).toEqual(['list', 'view']);
+        expect(gh[0]?.repo).toBe(expectedRepo);
+        expect(gh[1]?.url).toBe(expectedPr);
+        expect(firstTextContent(response.content)).toContain('Existing PR does not match the goal head and integration branch');
+        expect(saved.workLog.at(-1)?.summary).toMatch(/Goal PR body read failed/);
+      } else if (received) {
+        const expectedCalls = scenario === 'existing-url-mismatch' ? ['list'] : ['list', 'create'];
+        expect(gh.map(({ subcommand }) => subcommand)).toEqual(expectedCalls);
+        for (const call of gh) {
+          expect(call.hasAssignedToken).toBe(true);
+          expect(call.repo).toBe(scenario === 'unassigned' ? undefined : expectedRepo);
+        }
+        if (scenario === 'unassigned') {
+          expect(readFileSync(join(root, 'git-credential-observed'), 'utf8')).toBe('true');
+        } else if (published) {
+          expect(saved.pullRequest?.url).toBe(expectedPr);
+        } else {
+          expect(saved.workLog.at(-1)?.summary).toMatch(/verified goal PR target/);
+        }
+      } else {
+        expect(gh).toEqual([]);
+        const diagnosis = saved.workLog.at(-1)?.summary;
+        if (scenario === 'mismatched' || scenario === 'mismatch-with-cleanup-failed') expect(diagnosis).toMatch(/account-b.*account-a/);
+        else if (scenario === 'https') expect(diagnosis).toMatch(/HTTPS/);
+        else if (scenario === 'other-repository') expect(diagnosis).toMatch(/same GitHub repository/);
+        else if (scenario === 'custom-helper') expect(diagnosis).toMatch(/origin remote helper/);
+        else if (scenario === 'gh-repo-mismatch') expect(diagnosis).toMatch(/GH_REPO/);
+        else if (scenario !== 'changed-goal-branch') expect(diagnosis).toMatch(/Goal PR push failed/);
+      }
+      if (scenario === 'https' || scenario === 'other-repository' || scenario === 'custom-helper'
+        || scenario === 'unassigned' || scenario === 'gh-repo-mismatch') {
+        expect(ssh).toEqual([]);
+        return;
+      }
+      const attemptedPush = received || scenario === 'expired-socket';
+      expect(ssh.map(({ operation }) => operation)).toEqual(attemptedPush
+        ? ['config', 'authenticate', 'push', 'close'] : ['config', 'authenticate', 'close']);
+      for (const call of ssh) {
+        expect(call.tokenKeys).toEqual([]);
+        expect(call.accountGitConfig).toEqual([]);
+      }
+      const authenticated = ssh.find(({ operation }) => operation === 'authenticate')!;
+      expect(authenticated.args).toContain('git@github-fixture');
+      if (attemptedPush) {
+        const push = ssh.find(({ operation }) => operation === 'push')!;
+        expect(push.socket).toBe(authenticated.socket);
+        expect(push.args).toContain('-oProxyCommand=false');
+        expect(push.args.at(-1)).toBe("git-receive-pack 'example/project.git'");
+      }
+      if (cleanupFails) {
+        expect(failedCleanupDirectory).toBeDefined();
+        expect(existsSync(failedCleanupDirectory!)).toBe(true);
+      } else {
+        expect(existsSync(authenticated.socket!)).toBe(false);
+      }
+    } finally {
+      if (cleanupFails) vi.mocked(rm).mockImplementation(remove);
+      if (failedCleanupDirectory !== undefined) rmSync(failedCleanupDirectory, { recursive: true, force: true });
+      await connection.dispose();
+    }
+  },
+);
+
+it.runIf(process.platform !== 'win32').each(['prepare', 'merge'] as const)(
+  'uses repository SSH to retry the saved goal PR %s after an OAuth push refusal', async (until) => {
+    const { git, remote, goal, sha } = await createFixtureGoalPublication();
+    git(['push', 'origin', `${sha}:refs/heads/${goal.branch}`]);
+    const workflow = join(root, '.takt', 'workflows', 'finish.yaml');
+    const repairsReview = until === 'merge';
+    mkdirSync(join(root, '.takt', 'workflows'));
+    writeFileSync(workflow, `name: finish
+steps:
+  - name: sync
+    mode: system
+    effects:
+      - type: sync_with_root
+        pr: 9
+    rules:
+      - condition: when(effect.sync.sync_with_root.success == true)
+        next: publish
+      - condition: when(true)
+        next: ABORT
+  - name: publish
+    mode: system
+    effects:
+      - type: commit_and_push
+        pr: 9
+    rules:
+      - condition: when(effect.publish.commit_and_push.success == true)
+        next: ${repairsReview ? 'review' : 'COMPLETE'}
+      - condition: when(true)
+        next: push_failed
+  - name: push_failed
+    mode: system
+    effects:
+      - type: comment_pr
+        pr: 9
+        body: "Push failed: {effect:publish.commit_and_push.error}"
+    rules:
+      - condition: when(true)
+        next: ABORT
+${repairsReview ? `  - name: review
+    mode: system
+    effects:
+      - type: caccia
+        pr: 9
+    rules:
+      - condition: when(effect.review.caccia.outcome == "success")
+        next: COMPLETE
+      - condition: when(true)
+        next: review_failed
+  - name: review_failed
+    mode: system
+    effects:
+      - type: comment_pr
+        pr: 9
+        body: "Review failed: {effect:review.caccia.error}"
+    rules:
+      - condition: when(true)
+        next: ABORT
+` : ''}
+`);
+    const configPath = join(root, '.takt', 'config.yaml');
+    const config = readFileSync(configPath, 'utf8');
+    const gitConfig = join(root, 'empty-gitconfig');
+    git(['config', '--file', gitConfig, 'user.name', 'Fixture']);
+    git(['config', '--file', gitConfig, 'user.email', 'fixture@example.test']);
+    mkdirSync(join(root, '.github', 'workflows'), { recursive: true });
+    writeFileSync(join(root, '.github', 'workflows', 'fixture.yml'), 'name: Fixture\non: push\njobs: {}\n');
+    git(['add', '.github/workflows/fixture.yml']);
+    git(['commit', '-m', 'Add workflow on the base branch']);
+    const base = git(['rev-parse', 'HEAD']);
+    git(['push', 'origin', 'main']);
+    const projectConfig = (repositoryAuth: boolean) => config + (repositoryAuth ? '  goal_pr_push_auth: repository\n' : '')
+      + '\nmerge:\n  prepare_workflow: ./.takt/workflows/finish.yaml\n  workflow: ./.takt/workflows/finish.yaml\n'
+      + (repairsReview ? '\ncaccia:\n  enabled: true\n  max_iterations: 1\n  wait_timeout_ms: 5000\n' : '');
+    writeFileSync(configPath, projectConfig(false));
+    invalidateAllResolvedConfigCache();
+    const prUrl = 'https://github.com/example/project/pull/9';
+    const published = await new GoalStore(root).update(goal.id, (current) => ({ ...current,
+      status: 'awaiting_merge', pullRequest: { number: 9, url: prUrl },
+      completion: { goalBranch: goal.branch, goalSha: sha, targetBranch: 'main', summary: 'Verified result',
+        instructions: [], humanChecks: 'Inspect result.txt',
+        changeSummary: { filesChanged: 1, additions: 1, deletions: 0, files: [], truncated: false, totalsTruncated: false } },
+    }));
+    git(['remote', 'set-url', 'origin', 'https://github.com/example/project.git']);
+    const pushHost = repairsReview ? 'github-fixture' : 'github.com';
+    const publishedPath = repairsReview ? 'Example/Project.git' : 'example/project.git';
+    git(['remote', 'set-url', '--push', 'origin', `git@${pushHost}:example/project.git`]);
+    const sshCalls = join(root, 'ssh-calls');
+    const ghCalls = join(root, 'gh-calls');
+    assignFixtureAccount('account-a');
+    const resolved = repairsReview ? join(root, 'resolved-review') : undefined;
+    vi.stubEnv('TAKT_FIXTURE_FINISH_PR', JSON.stringify({ remote, branch: goal.branch, resolved,
+      repositorySshUrl: `git@github.com:${publishedPath}` }));
+    vi.stubEnv('TAKT_FIXTURE_GH_CALLS', ghCalls);
+    vi.stubEnv('GIT_ALLOW_PROTOCOL', 'file:ssh');
+    vi.stubEnv('GIT_SSH', undefined);
+    vi.stubEnv('GIT_SSH_COMMAND', undefined);
+    vi.stubEnv('GIT_SSH_VARIANT', undefined);
+    writeRepositorySshFixture(remote, goal.branch, 'existing-with-alias', sshCalls);
+    const managerId = conversationId({ kind: 'repository', repositoryDirectory: root });
+    const assigned = <T>(action: () => Promise<T>) => withManagerGithubAccount(getGlobalConfigDir(), managerId, action);
+    const signal = new AbortController().signal;
+    const queued = await assigned(() => mergeGoalPr(root, published, until, signal));
+    const runner = new TaskRunner(root);
+    const run = async () => {
+      const claim = runner.claimTask(queued.taskName, 'builtin');
+      if (claim.kind !== 'claimed') throw new Error('Expected the saved goal PR task to be claimed');
+      return assigned(() => executePersistedPrMergeTask(claim.task, runner, root, signal, { outputMode: 'silent' }));
+    };
+    const executeWorkflow = workflowExecutionApi.runWorkflowExecution;
+    const workflowSpy = vi.spyOn(workflowExecutionApi, 'runWorkflowExecution').mockImplementation(async (request, context) => {
+      if (request.workflowIdentifier !== 'caccia') return executeWorkflow(request, context);
+      writeFileSync(join(request.cwd, 'review-fix.txt'), 'Caccia repair\n');
+      const reportDirectory = join(root, 'review-report');
+      mkdirSync(reportDirectory);
+      writeFileSync(join(reportDirectory, 'caccia-decisions.json'), JSON.stringify({ outcome: 'complete', reason: '',
+        decisions: [{ thread_id: 'fixture-thread', valid: true, reason: 'Fixed the result' }],
+      }));
+      return { success: true, reportDirectory };
+    });
+
+    try {
+      const first = await run();
+      expect(first).toMatchObject({ success: false });
+      const failed = runner.listFailedTasks()[0]!;
+      expect(failed.name).toBe(queued.taskName);
+      expect(failed.data?.merge_clone_prepared).toBe(true);
+      expect(git(['--git-dir', remote, 'rev-parse', goal.branch])).toBe(sha);
+      expect(existsSync(join(root, 'https-push-calls')), readFileSync(ghCalls, 'utf8')).toBe(true);
+      expect(readFileSync(join(root, 'https-push-calls'), 'utf8').trim()).toBe(`https://github.com/${publishedPath}`);
+      expect(existsSync(sshCalls)).toBe(false);
+
+      writeFileSync(configPath, projectConfig(true));
+      runner.requeueTask(failed.name, ['failed']);
+      const retried = await run();
+      expect(retried, readFileSync(ghCalls, 'utf8')).toMatchObject({ success: true });
+      const head = git(['--git-dir', remote, 'rev-parse', goal.branch]);
+      expect(head).not.toBe(sha);
+      git(['--git-dir', remote, 'merge-base', '--is-ancestor', base, head]);
+      expect(git(['rev-parse', goal.branch])).toBe(head);
+      expect(git(['--git-dir', remote, 'rev-parse', 'main'])).toBe(base);
+      const ssh = readFileSync(sshCalls, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as RepositorySshCall);
+      const operations = ['config', 'authenticate', 'push', 'close'];
+      expect(ssh.map((call) => call.operation)).toEqual(repairsReview ? [...operations, ...operations] : operations);
+      for (const [index, call] of ssh.entries()) {
+        if (call.operation === 'authenticate') expect(call.args.at(-1)).toBe(`git@${pushHost}`);
+        if (call.operation === 'push') {
+          expect(call.socket).toBe(ssh[index - 1]?.socket);
+          expect(call.args.at(-1)).toBe("git-receive-pack 'example/project.git'");
+        }
+      }
+      for (const call of ssh) {
+        expect(call.tokenKeys).toEqual([]);
+        expect(call.accountGitConfig).toEqual([]);
+      }
+      const gh = readFileSync(ghCalls, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+      expect(gh.length).toBeGreaterThan(0);
+      expect(gh.every((call) => call.url === prUrl && call.hasAssignedToken)).toBe(true);
+      expect(gh.filter((call) => call.subcommand === 'comment')).toEqual([expect.objectContaining({
+        body: expect.stringContaining('fixture OAuth credential cannot update a workflow file'),
+      })]);
+      if (resolved !== undefined) {
+        expect(readFileSync(resolved, 'utf8')).toBe(head);
+        expect(git(['--git-dir', remote, 'show', `${head}:review-fix.txt`])).toBe('Caccia repair');
+        expect(runner.listAllTaskItems().find((item) => item.name === failed.name)?.data?.merge_pushed_head_sha).toBe(head);
+      }
+    } finally {
+      workflowSpy.mockRestore();
+    }
+  }, 75_000,
+);
 
 it('uses the manager account in a real workflow command, Git helper and merge effect while redacting command output', async () => {
   mkdirSync(join(root, '.takt'));

@@ -1,4 +1,5 @@
 import { useId, useLayoutEffect, useRef, type ReactNode } from 'react';
+import { useDialogBackdropDismiss } from '../../shared/modal-dialog.js';
 
 export function SettingsDialog({ title, onCancel, children, restoreFocusTo }: {
   title: string;
@@ -8,6 +9,7 @@ export function SettingsDialog({ title, onCancel, children, restoreFocusTo }: {
 }) {
   const titleId = useId();
   const ref = useRef<HTMLDialogElement>(null);
+  useDialogBackdropDismiss(ref, onCancel);
 
   useLayoutEffect(() => {
     const dialog = ref.current;

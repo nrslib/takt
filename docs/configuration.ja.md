@@ -204,7 +204,7 @@ dynamic parallel と `dynamic_facets` の selector は読み取り専用で、`R
 | `logging.debug` | boolean | `false` | デバッグログを有効化（`debug.log` + `prompts.jsonl`） |
 | `logging.provider_events` | boolean | `false` | provider stream イベントを永続化 |
 | `logging.usage_events` | boolean | `false` | usage イベントログを永続化 |
-| `provider` | `"claude"` \| `"claude-sdk"` \| `"claude-headless"` \| `"claude-terminal"` \| `"codex"` \| `"opencode"` \| `"deepseek-harness"` \| `"pi"` \| `"cursor"` \| `"copilot"` \| `"kiro"` \| `"devin"` \| `"mock"` | `"claude-sdk"` | デフォルトの具体 AI provider（`claude-sdk` = Agent SDK モード、`claude` = `claude-sdk` のエイリアス、`claude-headless` = ヘッドレス CLI モード、`claude-terminal` = experimental interactive terminal モード、`pi` = Pi SDK モード、`deepseek-harness` = 公式 DeepSeek Harness TypeScript SDK/runtime `0.3.0-rc.1`） |
+| `provider` | `"claude"` \| `"claude-sdk"` \| `"claude-headless"` \| `"claude-terminal"` \| `"codex"` \| `"opencode"` \| `"deepseek-harness"` \| `"pi"` \| `"cursor"` \| `"copilot"` \| `"kiro"` \| `"devin"` \| `"mock"` | `"claude-sdk"` | デフォルトの具体 AI provider（`claude-sdk` = Agent SDK モード、`claude` = `claude-sdk` のエイリアス、`claude-headless` = ヘッドレス CLI モード、`claude-terminal` = experimental interactive terminal モード、`pi` = Pi SDK モード、`deepseek-harness` = 公式 DeepSeek Harness TypeScript SDK/runtime `0.3.0-rc.2`） |
 | `model` | string | - | デフォルトモデル名（provider にそのまま渡される） |
 | `branch_name_strategy` | `"romaji"` \| `"ai"` | `"romaji"` | ブランチ名生成方式 |
 | `prevent_sleep` | boolean | `false` | macOS アイドルスリープ防止（caffeinate） |
@@ -646,6 +646,23 @@ manager:
 blocked の応答にも、同じサニタイズ済みの理由を `reason` として返し、blocked 通知を無効にしていても返します。
 
 `until: prepare` は `merge.prepare_workflow`（未設定なら `merge-prepare`）を使います。`until: merge` は `merge.workflow`（未設定なら `merge-review-fix-simple`）を使い、manager はワークフロー名を指定しません。`merge.prepare_workflow` はこの manager の操作だけに適用され、`takt merge` の workflow 選択は変わりません。`merge.auto_start` は通常タスクの PR 公開後の起動を制御し、ゴール PR は manager が明示的にタスクを積みます。
+
+## ゴール PR の push 認証
+
+`manager.goal_pr_push_auth` はプロジェクトの `.takt/config.yaml` で指定します。既定の `manager` では割り当て済みの Manager アカウントに対応する `gh` の資格情報を使用します。Manager アカウントの割り当てがなければ通常の Git 認証を使用します。
+
+GitHub Actions のワークフローを含む変更などを、リポジトリで設定済みの SSH 鍵で push するには次のように指定します。
+
+```yaml
+manager:
+  goal_pr_push_auth: repository
+```
+
+`repository` は完成申請のブランチ push と、`takt_merge_goal_pr` で開始した同じ PR の仕上げ中の push に適用されます。仕上げ中に Caccia がレビュー修正を push する場合もこの設定を使います。仕上げを再試行するときはプロジェクトの現在の設定を使い、保存された PR の宛先とブランチを照合します。GitHub 上での PR の作成・参照・更新・マージには引き続き `gh` を使い、Manager にアカウントが割り当てられていればそのアカウントで行います。
+
+Manager アカウントの割り当てがある場合は `origin` の push URL に GitHub.com の SSH URL を一つ指定してください。取得 URL と同じリポジトリを指す必要があります。Unix 系環境の OpenSSH を使い、`github.com:22` または `ssh.github.com:443` への接続で GitHub のログイン名が一致した場合に同じ接続で push します。ホスト別名は `~/.ssh/config` に設定でき、鍵は `IdentityFile` や `ssh-agent` で指定できます。Git のカスタム SSH コマンドやリモートヘルパー、HTTPS の push URL はこの組み合わせでは使用できません。SSH 接続やログイン名を確認できない場合は push を中止します。
+
+SSH のホスト別名を使う場合は、`origin` の取得 URL を `https://github.com/OWNER/REPO.git` にして push URL に対応する SSH の別名を指定できます。取得 URL にも同じ別名を使う場合は `vcs_provider: github` を指定してください。TAKT は確認したリポジトリを `gh` に明示します。`GH_REPO` で別のリポジトリを指定している場合は push を中止します。
 
 ## ゴールタスクの worktree 保持
 

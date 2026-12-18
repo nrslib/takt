@@ -60,6 +60,30 @@ Reviews cannot be silently skipped. Findings route work back to fix steps, and h
 
 TAKT runs all of this as a reusable agent process built from roles, phases, judgments, and feedback loops, so the development process stays reviewable and reproducible without constant human intervention.
 
+## Director Web UI
+
+TAKT includes a web UI for asking AI agents to work on a change and following their progress. Director coordinates work across projects.
+
+In Chat, describe the outcome you want. For example, “Add JSON output to our CLI’s `list` command.” This is the goal. When the scope and acceptance criteria are clear, open the goal proposal dialog (「ゴール案を作成」) and request a proposal (「作成を依頼」). Review the proposal in Goals and approve it (「承認」) to hand it to the assigned Manager.
+
+You can return to the same chat anytime and ask, “Is anything waiting for my input?”
+
+<p align="center">
+  <img src="./docs/assets/director/chat-en.png" alt="Director answers a question about what needs the user’s input and reports progress on a review finding" width="840">
+</p>
+
+*These screenshots use sample projects and translated UI labels.*
+
+Manager decides what tasks the goal needs, and Workers follow the configured workflow. In this example, the editor team is fixing a problem found in review. Director can answer questions covered by the agreed requirements. A decision about changing the CLI’s default output goes to Inbox.
+
+Across the three projects on Board, only the CLI goal needs an answer. Select **Awaiting answer** (「回答待ち」 in the Japanese UI) to open the question in Inbox. For running tasks, the arrow next to the task name opens the current workflow step and logs in Agents.
+
+<p align="center">
+  <img src="./docs/assets/director/board-en.png" alt="The Board shows an editor task fixing review findings, a CLI question awaiting an answer, and an SDK pull request awaiting merge" width="840">
+</p>
+
+After installing TAKT and configuring your provider, run `takt ui` and open the URL shown in the terminal (by default, `http://127.0.0.1:20525`). For a first request, give Director the absolute path to the Git repository. See the [Web UI guide (Japanese)](./web-ui/README.md#director) and the [Director guide](./docs/director.md).
+
 ## Try It in 5 Minutes
 
 From a Git repository with at least one commit:
@@ -122,7 +146,9 @@ These providers run via SDK (no CLI required, Node.js only). The SDK is not bund
 - `codex` — `@openai/codex-sdk`
 - `pi` — `@earendil-works/pi-coding-agent`
 
-The `deepseek-harness` provider uses the official TypeScript SDK and its runtime. Run `takt install deepseek-harness` before use. It supports Linux x64/arm64 with glibc `>= 2.28` and macOS arm64 `>= 14.0`. Sessions cannot restore history after the runtime exits; start a new TAKT session or run after changing its settings. See the [configuration guide](./docs/configuration.md#deepseek-harness-deepseek-harness) for credentials, supported tools, permissions, migration, and recovery.
+The `deepseek-harness` provider uses the official TypeScript SDK and its runtime. It requires Node.js 24.22.3 or later in the 24.x series, or Node.js 26.13.1 or later. Upgrade Node.js first if needed, then run `takt install deepseek-harness` for a new installation or `takt update deepseek-harness` for an existing one. It supports Linux x64/arm64 with glibc `>= 2.28` and macOS arm64 `>= 14.0`. Sessions cannot restore history after the runtime exits; start a new TAKT session or run after changing its settings. See the [configuration guide](./docs/configuration.md#deepseek-harness-deepseek-harness) for credentials, supported tools, permissions, migration, and recovery.
+
+After changing the Node.js version, run `takt daemon stop` to stop the existing daemon. Start Manager or Director with the new Node.js to start a new daemon. If you use a resident daemon, restart it with `takt daemon --resident`. On macOS arm64, use the npm installation of TAKT with an official Node.js build for DeepSeek Harness. The Nix build of Node.js fails to start the DeepSeek runtime there.
 
 These providers require an external CLI:
 
@@ -290,7 +316,7 @@ See the [Builtin Catalog](./docs/builtin-catalog.md) for all workflows and perso
 | `takt add` | Refine a task through AI conversation and queue it (also from GitHub Issues) |
 | `takt run` | Execute all pending tasks |
 | `takt watch` | Monitor the task queue and auto-execute pending tasks (resident process) |
-| `takt ui` | Start the experimental Web UI with the Director conversation at `http://127.0.0.1:20525` |
+| `takt ui` | Start the Web UI with the Director conversation at `http://127.0.0.1:20525` |
 | `takt manager` | Open the goal conversation TUI to discuss, queue, and run tasks with AI. See [Goal Management](./docs/goal-management.md) |
 | `takt director` | Open the conversation TUI for oversight across managers; see [Director](#director) |
 | `takt list` | Manage task branches (merge, retry, requeue, stop, force-fail, instruct, delete) |
@@ -347,6 +373,10 @@ takt list --non-interactive --action delete --status failed pr_failed --yes
 # Preview as JSON
 takt list --non-interactive --action delete --status failed pr_failed --format json
 ```
+
+In the Web UI sidebar, open **Workflow** to edit YAML alongside a workflow
+diagram, or open **Settings** to edit project settings and restart the daemon.
+See the [Web UI guide (Japanese)](./web-ui/README.md#workflow-と設定).
 
 Open the legacy Viewer (`/viewer`) from the bottom of the Director sidebar. On
 narrow screens, open the conversation picker (`会話先`). The Viewer defaults to

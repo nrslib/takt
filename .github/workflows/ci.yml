@@ -20,7 +20,6 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-15]
-        npm: ['10.9.4', '11.16.0', '12.2.0']
     permissions:
       contents: read
     steps:
@@ -39,14 +38,13 @@ jobs:
           java-version: '17'
       - name: Check fresh and overwrite global installations
         env:
-          QUINT_HOME: ${{ runner.temp }}/takt-quint
           npm_config_cache: ${{ runner.temp }}/takt-global-npm-cache
-        run: node scripts/global-install-check.mjs --npm-versions '${{ matrix.npm }}' --log-dir "$RUNNER_TEMP/takt-global-logs"
+        run: npm run test:global-install -- --log-dir "$RUNNER_TEMP/takt-global-logs"
       - name: Upload npm logs on failure
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: global-install-pr-logs-${{ matrix.os }}-${{ matrix.npm }}
+          name: global-install-pr-logs-${{ matrix.os }}
           path: |
             ${{ runner.temp }}/takt-global-npm-cache/_logs
             ${{ runner.temp }}/takt-global-logs
@@ -143,8 +141,8 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - run: npx --no-install playwright install --with-deps chromium
       - run: npm run build
+      # The browser suite uses the Chrome already installed on ubuntu-latest.
       - run: npm run test:it:heavy:parallel -- --shard=${{ matrix.shard }}/6
 
   heavy_it_serial:

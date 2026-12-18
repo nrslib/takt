@@ -1,33 +1,27 @@
-import { Fragment, useId, useLayoutEffect, useRef, type Ref } from 'react';
+import { Fragment, useId, useRef, type RefObject } from 'react';
 import type { Proposal } from '../../../../src/features/web-ui/director-api.js';
 import { RELEASE_UNCONFIRMED_LABEL } from '../../shared/acceptance.js';
 import { MarkdownView } from '../../shared/markdown-view.js';
+import { SpecificationButtons } from '../../shared/specification-buttons.js';
 import type { ProposalAction, useProposals } from './use-proposals.js';
 
-type Placement = { kind: 'detail' } | { kind: 'inline'; open: boolean; onToggle: (open: boolean) => void };
+type Placement = { kind: 'detail' }
+  | { kind: 'inline'; open: boolean; onToggle: (open: boolean) => void; onSelect: (id: string) => void };
 
-export function ProposalPanel({ controls, placement, focus, loading, onFocused, onSelect }: {
+export function ProposalPanel({ controls, placement, loading }: {
   controls: ReturnType<typeof useProposals>;
   placement: Placement;
-  focus?: string;
   loading?: boolean;
-  onFocused?: () => void;
-  onSelect: (id: string) => void;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
   const { proposals, proposal, decision, verification, observedVerification, priorDecisions } = controls;
   const activeProposalId = proposal?.proposalId;
-  useLayoutEffect(() => {
-    if (focus === undefined || focus !== activeProposalId || heading.current === null) return;
-    heading.current.focus();
-    onFocused?.();
-  }, [focus, activeProposalId, onFocused]);
 
   const title = loading ? '登録案' : `登録案 (${proposals.length})`;
   const content = <>
     {placement.kind === 'inline' && proposals.length > 0 && <div className="proposal-choices" role="group" aria-label="登録案を選択">
       {proposals.map(({ proposalId, title, repository }) => (
-        <button type="button" key={proposalId} aria-pressed={proposalId === activeProposalId} onClick={() => onSelect(proposalId)}>
+        <button type="button" key={proposalId} aria-pressed={proposalId === activeProposalId} onClick={() => placement.onSelect(proposalId)}>
           <span>{title}</span><span className="small">{repository}</span>
         </button>
       ))}
@@ -65,7 +59,7 @@ export function ProposalPanel({ controls, placement, focus, loading, onFocused, 
 
 function ProposalCard({ proposal, headingRef, canDecide, showDecisions, createIssue, onIssueChoice, showVerification, canVerify, onAct, onRecheck, onRetry, onRelease }: {
   proposal: Proposal;
-  headingRef: Ref<HTMLHeadingElement>;
+  headingRef: RefObject<HTMLHeadingElement | null>;
   canDecide: boolean;
   showDecisions: boolean;
   createIssue?: boolean;
@@ -78,7 +72,7 @@ function ProposalCard({ proposal, headingRef, canDecide, showDecisions, createIs
   onRelease?: () => void;
 }) {
   const issueChoiceName = useId();
-  const { goalRevisionDetails } = proposal;
+  const { goalRevisionDetails, specifications } = proposal;
   const fields = [
     ['受け入れ条件', proposal.acceptanceCriteria],
     ['制約', proposal.constraints],
@@ -99,6 +93,9 @@ function ProposalCard({ proposal, headingRef, canDecide, showDecisions, createIs
           <ul>{entries.map((entry, index) => <li key={index}><MarkdownView text={entry} /></li>)}</ul>
         </dd></Fragment>)}
       </dl>
+      {goalRevisionDetails === undefined && specifications !== undefined && (
+        <SpecificationButtons key={JSON.stringify([proposal.proposalId, proposal.revision])} specifications={specifications} fallbackFocus={headingRef} />
+      )}
       {showDecisions && createIssue !== undefined && <fieldset className="scope proposal-issue" disabled={!canDecide}>
         <legend>追跡用 Issue</legend>
         <label><input type="radio" name={issueChoiceName} checked={!createIssue} onChange={() => onIssueChoice(false)} /> 作らない</label>

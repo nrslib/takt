@@ -52,6 +52,7 @@ For a Quint block, TAKT runs the stages in order, and a stage that does not pass
 For an Alloy block, TAKT runs the Alloy Analyzer independently of the Quint results. Every `run` and `check` command in the specification is executed, including models with only `run` commands.
 
 `parse`, `typecheck`, `run`, and `test` have a 60-second timeout. Model checking with `quint verify` and the Alloy Analyzer waits up to 15 minutes by default, adjustable with `assistant.formal_spec.model_check_timeout_seconds` (an integer from 1 to 86,400 seconds). If TLC is cut off on a specification with many states, raise this value or shrink the model.
+When Apalache is cut off, the result explains how to make the model smaller.
 
 ### Alloy concurrency and JVM settings
 
@@ -124,7 +125,9 @@ Workspaces without either marker become eligible for cleanup after more than one
 
 ## Manager goals and formal specifications
 
-Manager and Director use Gherkin for implementation proposals created with `/make-goal`. Choose **Verify with Quint** on a proposal to check its existing Quint model or generate one from the proposal. In the TUI, TAKT can repair and recheck model defects up to twice when the changes preserve the agreed requirements. If clarification is needed or verification cannot finish, the conversation reports the reason and the original proposal is kept. On success, the verified source and trace are saved in a new revision. To discuss the requirements in the TUI, choose **Discuss this goal** to attach the proposal ID and revision to your next message. Slack checks the current proposal and reports the result. Review the proposal and choose **Register goal** to approve it. The run receives the verified and approved source.
+Manager and Director use Gherkin for implementation proposals created with `/make-goal`. Choose **Verify with Quint** on a proposal to check its existing Quint model or generate one from the proposal. In the TUI, TAKT can repair and recheck model defects up to twice when the changes preserve the agreed requirements.
+A `quint verify` run that reaches the time limit is handled the same way: within the same two repairs, TAKT tries to make the model smaller without changing what is verified.
+If clarification is needed or verification cannot finish, the conversation reports the reason and the original proposal is kept. On success, the verified source and trace are saved in a new revision. To discuss the requirements in the TUI, choose **Discuss this goal** to attach the proposal ID and revision to your next message. Slack checks the current proposal and reports the result. Review the proposal and choose **Register goal** to approve it. The run receives the verified and approved source.
 
 Development and implementation goals use Gherkin for important observable behavior where a misunderstanding would change the result. Do not repeat those expected outcomes in acceptance criteria. Gherkin keywords are English; descriptions may use the conversation language. Goals for research, documentation, operations, or other non-implementation work do not use Gherkin.
 

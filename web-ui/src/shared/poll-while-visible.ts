@@ -1,6 +1,6 @@
 export const REFRESH_INTERVAL_MS = 4_000;
 
-export function pollWhileVisible(read: (signal: AbortSignal) => Promise<void>): () => void {
+export function pollWhileVisible(read: (signal: AbortSignal) => Promise<void>, interval = REFRESH_INTERVAL_MS): () => void {
   let timer: number | undefined;
   let active: AbortController | undefined;
 
@@ -17,7 +17,7 @@ export function pollWhileVisible(read: (signal: AbortSignal) => Promise<void>): 
     try {
       await read(signal);
     } finally {
-      if (!signal.aborted) timer = window.setTimeout(() => void load(), REFRESH_INTERVAL_MS);
+      if (!signal.aborted) timer = window.setTimeout(() => void load(), interval);
     }
   }
 

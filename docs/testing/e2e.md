@@ -136,7 +136,7 @@ GitHub Actions の CI（`ci.yml`）が実行する E2E は `test:e2e:mock` の�
     - `gh pr list --head <unique-test-branch> --repo <owner>/<repo>` で、そのテストのPRにIssueタイトルがあることを確認する。
     - 後片付けでは `gh issue close <issue-number> --repo <owner>/<repo>` で、控えておいた番号のIssueを閉じる。同じテストで作った固有ブランチとPRも片付ける。
 - Direct task execution（`e2e/specs/direct-task.e2e.ts`）
-  - 目的: `--task` の直接実行がプロンプトなしで完了することを確認。
+  - 目的: `--task` の直接実行がプロンプトなしで完了し、開始・ステップ完了・ワークフロー完了がセッションログに記録されることを確認する。
   - LLM: 呼び出さない（mock providerと固定scenarioを使用。runtime設定の由来を検証するケースだけはCLI provider overrideを注入しない）
   - 手順（ユーザー行動/コマンド）:
     - `takt --task 'Create a file called noop.txt' --workflow e2e/fixtures/workflows/mock-single-step.yaml --provider mock` を実行する。
@@ -353,25 +353,23 @@ GitHub Actions の CI（`ci.yml`）が実行する E2E は `test:e2e:mock` の�
 - Run multiple tasks（`e2e/specs/run-multiple-tasks.e2e.ts`）
   - 目的: 複数pendingタスクの連続実行、途中失敗時継続、タスク空時の終了挙動を確認。
 - Session NDJSON log output（`e2e/specs/session-log.e2e.ts`）
-  - 目的: NDJSONログの主要イベント（`workflow_complete` / `workflow_abort` 等）出力を確認。
+  - 目的: エージェントエラーで終了したときに NDJSON ログへ理由付きの `workflow_abort` が出力されることを確認する。成功時のログは `e2e/specs/direct-task.e2e.ts` で確認する。
 - Structured output rule matching（`e2e/specs/structured-output.e2e.ts`）
   - 目的: structured output によるルール判定（Phase 3）を確認。
-- Workflow error handling（`e2e/specs/workflow-error-handling.e2e.ts`）
-  - 目的: エージェントエラー、最大反復到達、前回応答受け渡しの挙動を確認。
 - Multi-step with parallel steps（`e2e/specs/multi-step-parallel.e2e.ts`）
   - 目的: 並列 step を含む複数ステップ遷移を確認。
 - Sequential multi-step session log transitions（`e2e/specs/multi-step-sequential.e2e.ts`）
-  - 目的: 逐次ステップでのセッションログ遷移を確認。
+  - 目的: 逐次ステップの完了ログと前のステップの応答が次に渡ることを確認する。
 - Cycle detection via loop_monitors（`e2e/specs/cycle-detection.e2e.ts`）
   - 目的: ループ監視設定による abort/continue の境界を確認。
 - Provider error handling（`e2e/specs/provider-error.e2e.ts`）
-  - 目的: provider上書き、mockシナリオ不足時の挙動、シナリオ不在時エラーを確認。
+  - 目的: 指定した mock シナリオファイルが存在しないときの終了コードとエラー表示を確認する。シナリオの応答を使い切った場合の既定応答は `src/__tests__/mock-client-abort.test.ts` で確認する。
 - Provider base_url options（`e2e/specs/provider-override.e2e.ts`）
   - 目的: `runtime.yaml` のプロバイダープロファイルのオプション、および旧設定との互換処理で、`provider_options.codex.base_url` / `provider_options.claude.base_url` が解決されることを確認する。セッションログには設定済みの印と設定の取得元が記録されること、削除済みの workflow / step 内オプションは移行案内とともに拒否されることも確認する。
 - Model override（`e2e/specs/model-override.e2e.ts`）
   - 目的: `--model` オプションが通常実行/`--pipeline --skip-git` で反映されることを確認。
 - Error handling edge cases（`e2e/specs/error-handling.e2e.ts`）
-  - 目的: workflow パスの欠落、不正 YAML、`--pipeline` の入力不足を確認。廃止済み `--create-worktree` の拒否は `e2e/specs/worktree.e2e.ts` で確認する。
+  - 目的: 存在しない workflow パスと `--pipeline` の入力不足に対する終了コードとエラー表示を確認する。不正 YAML の拒否は `src/__tests__/it-workflow-loader.test.ts` で確認する。廃止済み `--create-worktree` の拒否は `e2e/specs/worktree.e2e.ts` で確認する。
 - Quiet mode（`e2e/specs/quiet-mode.e2e.ts`）
   - 目的: `--quiet` でAIストリーム出力が抑制されることを確認。
 - Catalog command（`e2e/specs/cli-catalog.e2e.ts`）

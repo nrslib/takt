@@ -54,7 +54,8 @@ export type SnapshotValue =
   | { kind: 'assignment'; assignment: ConversationDisplayAssignment }
   | { kind: 'goal'; goal: ConversationDisplayGoal }
   | { kind: 'director_manager'; manager: ManagerAssignment }
-  | { kind: 'director_goal'; goal: ConversationDisplayGoal; managerId: string; needsAttention?: boolean; preparedPr?: { number: number; url: string; head: string } }
+  | { kind: 'director_goal'; goal: ConversationDisplayGoal & { acceptanceCriteriaVersion?: number }; managerId: string;
+      needsAttention?: boolean; preparedPr?: { number: number; url: string; head: string } }
   | { kind: 'inquiry'; inquiry: { target: QuestionTarget; question: GoalQuestion; objective?: string } }
   | { kind: 'display_event'; event: ManagerDisplayEvent; directorNotificationRecordedAt?: string; directorNotice?: DirectorNoticeAttribution };
 export type SnapshotItem = SnapshotValue | { kind: 'remove'; key: string };

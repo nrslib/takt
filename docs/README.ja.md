@@ -60,6 +60,30 @@ TAKT は workflow に定義した工程に従ってエージェントの作業�
 
 役割、工程、判定、フィードバックループを定義した workflow は再利用でき、人間が付き添い続けなくても、開発手順を確認し、同じ手順で再実行できます。
 
+## Director Web UI
+
+TAKT には開発の依頼や進捗確認をブラウザで行える Web UI があります。複数のプロジェクトを取りまとめるのが Director です。
+
+たとえば「CLI の `list` コマンドの結果を JSON で取得できるようにして」と Director に伝えます。TAKT では実現したい状態を「ゴール」と呼びます。変更範囲と受け入れ条件がまとまったら、入力欄の「ゴール案を作成」を開いて「作成を依頼」を押します。Director がまとめた案を右側の Goals で確認し、「承認」を押すと担当 Manager に案が渡ります。
+
+開発を任せたあとも同じチャットで「いま私の返事を待っているものはある？」と聞けます。
+
+<p align="center">
+  <img src="./assets/director/chat.png" alt="Director が回答待ちの質問とレビューで見つかった問題への対応を説明している画面" width="840">
+</p>
+
+Manager がゴールに必要なタスクを決め、Worker がワークフローに沿って進めます。画面の例ではエディタのチームがレビューで見つかった問題を修正中です。合意済みの仕様で答えられることは Director が答えます。CLI の既定出力を変えてよいかといった人の判断が必要な質問は Inbox に届きます。
+
+Board に並ぶ3つのプロジェクトのうち、返事を待っているのは CLI の1件です。「回答待ち」を押すと Inbox に質問が開きます。進行中のタスク名の横にある矢印からは、Agents で実行中のステップやログを確認できます。
+
+<p align="center">
+  <img src="./assets/director/board.png" alt="レビュー指摘を修正中のエディタ、回答待ちの CLI、マージ待ちの SDK が並ぶ Board" width="840">
+</p>
+
+*画面は説明用のデータで撮影したものです。*
+
+TAKT をインストールしてプロバイダーを設定したら、`takt ui` を実行してターミナルに表示された URL（既定は `http://127.0.0.1:20525`）を開きます。初めて依頼する Git リポジトリの絶対パスも Director に伝えてください。詳しくは [Web UI ガイド](../web-ui/README.md#director)と [Director の使い方](./director.ja.md)を参照してください。
+
 ## 5分で試す
 
 少なくとも1回 commit 済みの Git リポジトリで実行します。
@@ -124,7 +148,9 @@ TAKT の実行には Node.js `>=22.22.0` と Git `>=2.38` が必要です。ゴ�
 - `codex`: `@openai/codex-sdk`
 - `pi`: `@earendil-works/pi-coding-agent`
 
-`deepseek-harness` は公式 TypeScript SDK と対応する runtime を使います。利用前に `takt install deepseek-harness` を実行してください。対応環境は glibc `>= 2.28` の Linux x64/arm64 と macOS arm64 `>= 14.0` です。runtime 終了後は session 履歴を復元できないため、新しい TAKT session/run を開始します。認証、利用できる tool、権限、旧環境からの移行と復旧手順は[設定ガイド](./configuration.ja.md#deepseek-harness-deepseek-harness)を参照してください。
+`deepseek-harness` は公式 TypeScript SDK と対応する runtime を使います。Node.js は 24.22.3 以降の24系か 26.13.1 以降が必要です。必要に応じて Node.js を更新してから、新規導入では `takt install deepseek-harness`、導入済みの環境では `takt update deepseek-harness` を実行してください。対応環境は glibc `>= 2.28` の Linux x64/arm64 と macOS arm64 `>= 14.0` です。runtime 終了後は session 履歴を復元できないため、新しい TAKT session/run を開始します。認証、利用できる tool、権限、旧環境からの移行と復旧手順は[設定ガイド](./configuration.ja.md#deepseek-harness-deepseek-harness)を参照してください。
+
+Node.js を切り替えたら `takt daemon stop` で起動中の daemon を停止してください。新しい Node.js で Manager または Director を開くと daemon が起動します。常駐 daemon は `takt daemon --resident` で起動し直してください。macOS arm64 で DeepSeek Harness を使う場合は、公式配布の Node.js と npm 版の TAKT を使ってください。Nix 版では DeepSeek のランタイムを起動できません。
 
 次のプロバイダーには外部 CLI のインストールが必要です。
 
@@ -294,7 +320,7 @@ workflow ファイルの正式ディレクトリ名は `workflows/` です。
 | `takt add` | AI と会話してタスクの要件を詰め、タスクを積みます（GitHub Issue からも可） |
 | `takt run` | 積まれたタスクをまとめて実行します |
 | `takt watch` | タスクキューを監視し、pending タスクを自動実行します（常駐プロセス） |
-| `takt ui` | 実験的な Web UI を起動します。Director との会話は `http://127.0.0.1:20525` で開けます |
+| `takt ui` | Web UI を起動します。Director との会話は `http://127.0.0.1:20525` で開けます |
 | `takt manager` | ゴール相談 TUI を起動し、AI と会話しながらタスクを投入・実行します。[ゴール管理](./goal-management.ja.md)を参照してください |
 | `takt director` | 全 manager を見渡す会話 TUI を開きます。[director](#director)を参照してください |
 | `takt list` | タスクブランチを管理します（マージ、リトライ、リキュー、停止依頼、強制失敗、追加指示、削除） |
@@ -351,6 +377,8 @@ takt list --non-interactive --action delete --status failed pr_failed --yes
 # 対象一覧を JSON で確認します
 takt list --non-interactive --action delete --status failed pr_failed --format json
 ```
+
+Web UI の「Workflow」では図でステップのつながりを確認しながらワークフローを編集できます。「設定」からはプロジェクトの設定を編集し、daemon を再起動できます。詳しくは [Web UI のガイド](../web-ui/README.md#workflow-と設定)を参照してください。
 
 Web UI のサイドバーから従来の Viewer を開けます。起動時の URL に `/viewer` を付けても開けます。Director ダッシュボードの使い方は [Web UI のガイド](../web-ui/README.md#director)を参照してください。
 

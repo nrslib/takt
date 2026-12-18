@@ -26,6 +26,7 @@ import { buildWorkflowCallSiteRunPathSegment } from '../../core/workflow/workflo
 import { getWorkflowReference } from '../../core/workflow/workflow-reference.js';
 import { buildRunPathsFromRunsDirectory } from '../../core/workflow/run/run-paths.js';
 import { tryLoadWorkflowExecutionBundleMetadata } from '../tasks/execute/workflowExecutionBundle.js';
+import { readRunWorkflowInWorker } from './run-workflow-reader.js';
 import {
   formatWorkflowRuleCondition,
   type WorkflowRuleCondition,
@@ -1127,6 +1128,15 @@ async function openLocalRun(projectDirectory: string, slug: string) {
 
 export async function readLocalRunWorkflow(projectDirectory: string, slug: string): Promise<string> {
   return (await openLocalRun(projectDirectory, slug)).meta.workflow;
+}
+
+export async function readLocalRunWorkflowDiagram(projectDirectory: string, slug: string, signal: AbortSignal) {
+  const { location, snapshot, meta } = await openLocalRun(projectDirectory, slug);
+  const workflow = await readRunWorkflowInWorker(buildRunPathsFromRunsDirectory(snapshot.directory, meta.runSlug), signal);
+  signal.throwIfAborted();
+  await verifyRunsRootSnapshot(location, snapshot);
+  if (workflow === undefined) return undefined;
+  return { workflow, currentStep: meta.resumePoint?.stack[0]?.step ?? meta.currentStep };
 }
 
 export async function readLocalRunLogs(projectDirectory: string, slug: string): Promise<{ meta: RunMeta; logs: RunLogArtifacts }> {
