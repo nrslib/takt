@@ -128,6 +128,8 @@
     "src/__tests__/codex-interactive-session-recovery.integration.test.ts",
     "src/__tests__/codex-mcp-list.test.ts",
     "src/__tests__/codex-model-context-windows.test.ts",
+    "src/__tests__/codex-permission-resume.integration.test.ts",
+    "src/__tests__/codex-permission-resume.test.ts",
     "src/__tests__/codex-spawn-guard.test.ts",
     "src/__tests__/codex-structured-output.test.ts",
     "src/__tests__/commandMatcher.test.ts",
@@ -1055,6 +1057,7 @@
     "src/core/daemon/messages.ts",
     "src/core/daemon/ports.ts",
     "src/core/daemon/processProtocol.ts",
+    "tools/codex-probe/permission-resume.ts",
     "vitest.config.tell-eval.ts"
   ],
   "exclude": []

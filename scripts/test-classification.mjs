@@ -36,6 +36,7 @@ const legacyParallelIntegrationTestFiles = Object.freeze([
   'src/__tests__/merge-push.integration.test.ts',
   'src/__tests__/acp-entrypoint.test.ts',
   'src/__tests__/codex-spawn-guard.test.ts',
+  'src/__tests__/codex-permission-resume.integration.test.ts',
   'src/__tests__/codex-mcp-list.test.ts',
   'src/__tests__/it-codex-mcp-isolation.test.ts',
   'src/__tests__/it-claude-terminal-startup-rejection.test.ts',
