@@ -89,7 +89,7 @@ steps:
         rerun_from: "{effect:rerun_ci.rerun_ci.rerun}"
         recheck_caccia_from: caccia
     wait:
-      until: 'when(context.wait_ci.status.headSha != effect.caccia.caccia.headSha || context.wait_ci.status.rerunHeadChanged == true || context.wait_ci.status.ciWaitFinished == true && context.wait_ci.status.headSha == effect.caccia.caccia.headSha && context.wait_ci.status.mergeable != "UNKNOWN")'
+      until: 'when(context.wait_ci.status.headSha != effect.caccia.caccia.headSha || context.wait_ci.status.rerunHeadChanged == true || context.wait_ci.status.ciWaitFinished == true && context.wait_ci.status.headSha == effect.caccia.caccia.headSha && context.wait_ci.status.ciAccepted == false || context.wait_ci.status.ciWaitFinished == true && context.wait_ci.status.headSha == effect.caccia.caccia.headSha && context.wait_ci.status.mergeable != "UNKNOWN")'
       on_timeout: timeout
     rules:
       - condition: when(context.wait_ci.status.headSha != effect.caccia.caccia.headSha)

@@ -47,13 +47,14 @@ export async function observePrCi(cwd: string, identity: readonly (string | numb
         if (!resetMarkerExists) await writeResetMarker(resetMarkerPath);
       }
 
-      const content = resetRequired ? undefined : await readEntirePrivateFile(path);
+      const content = await readEntirePrivateFile(path);
       let previous: z.infer<typeof ObservationSchema> | undefined;
       if (content !== undefined) {
         // A damaged observation starts a new period; it cannot establish elapsed time.
         try { previous = ObservationSchema.parse(JSON.parse(content.toString('utf8'))); }
         catch { previous = undefined; }
       }
+      if (resetRequired && previous !== undefined) previous = { ...previous, firstObservedAt: null };
       if (previous !== undefined && previous.lastObservedAt > Date.now()) previous = undefined;
       // A delayed snapshot must not undo a newer head or mergeability observation.
       if (previous !== undefined && previous.lastObservedAt > now) {

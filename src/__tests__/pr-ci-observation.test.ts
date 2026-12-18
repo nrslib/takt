@@ -206,6 +206,36 @@ describe('PR CI observation persistence', () => {
     vi.setSystemTime(start + 360_000);
     expect(await observe()).toBe(180_000);
   });
+  it('preserves last-observed ordering when reset-marker cleanup fails', async () => {
+    await observe();
+    let resume!: () => void;
+    const paused = new Promise<void>((resolve) => { resume = resolve; });
+    let entered!: () => void;
+    const started = new Promise<void>((resolve) => { entered = resolve; });
+    vi.spyOn(privateFile, 'ensurePrivateDirectory').mockImplementationOnce(async () => {
+      entered();
+      await paused;
+    });
+    vi.setSystemTime(start + 100);
+    const older = observe();
+    await started;
+
+    const sync = vi.spyOn(privateFile, 'syncPrivateDirectory').mockRejectedValueOnce(new Error('directory sync failed'));
+    try {
+      vi.setSystemTime(start + 200);
+      expect(await observe(head, false)).toBeUndefined();
+      expect(sync).toHaveBeenCalledOnce();
+    } finally {
+      sync.mockRestore();
+      resume();
+      expect(await older).toBeUndefined();
+    }
+
+    vi.setSystemTime(start + 180_000);
+    expect(await observe()).toBe(0);
+    vi.setSystemTime(start + 360_000);
+    expect(await observe()).toBe(180_000);
+  });
   it('rejects a symlinked observation directory without writing outside it', async () => {
     const outside = join(cwd, 'outside');
     mkdirSync(outside);

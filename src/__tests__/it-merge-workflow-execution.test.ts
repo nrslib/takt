@@ -791,6 +791,33 @@ describe('Builtin PR merge workflow execution', () => {
     });
   });
 
+  describe.each((['ja', 'en'] as const).flatMap((language) =>
+    ['merge-prepare', 'merge-review', 'merge-review-fix', 'merge-review-fix-simple']
+      .map((name) => ({ language, name })),
+  ))('$languageの$nameは未受け入れCI失敗時にmergeable UNKNOWNでも待機を終了する', ({ language, name }) => {
+    it('失敗処理へ進む', async () => {
+      const h = harness(name, { ciMode: 'wait', ciPassed: false, waitCiMergeable: 'UNKNOWN',
+        ciFailures: [{ verdict: 'insufficient_evidence', summary: 'CI failure evidence is unavailable.' }],
+        caccia: cacciaWithoutReviewThreads('a'.repeat(40)) }, language);
+      const failureStep = name === 'merge-review' ? 'ci_failed' : 'collect_ci_failure';
+      let reachedFailureStep = false;
+      h.engine.on('step:start', (step) => { if (step.name === failureStep) reachedFailureStep = true; });
+      const running = h.engine.run();
+      try {
+        await advanceWorkflowTime(15_000);
+        expect(reachedFailureStep).toBe(true);
+        expect(h.engine.getState().systemContexts.get('wait_ci')?.status).toMatchObject({
+          ci: { finished: true, passed: false }, ciWaitFinished: true, ciAccepted: false, mergeable: 'UNKNOWN',
+        });
+        if (name !== 'merge-review') expect(h.fetchPrCiFailure).toHaveBeenCalledOnce();
+      } finally {
+        if (h.engine.getState().status === 'running') h.engine.abort();
+        await advanceWorkflowTime(0);
+        await running;
+      }
+    });
+  });
+
   const syncDefects: readonly SyncReviewFinding[] = [
     { id: 'coding-001', problem: '衝突解消でPR側の変更が消失した', shouldFix: true,
       evidence: 'src/shared.ts:10: pr-before-syncにある分岐がlocal-mergeで消失し、main側の追加だけが残る。' },
