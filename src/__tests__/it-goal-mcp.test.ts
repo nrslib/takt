@@ -2335,7 +2335,7 @@ describe('goal PR publication and merge through manager MCP', () => {
   it.each([
     { mode: 'auto', path: 'merged PR' }, { mode: 'approve', path: 'merged PR' },
     { mode: 'auto', path: 'included target' }, { mode: 'approve', path: 'included target' },
-  ])('records the $mode mode on a goal completed through the $path', async ({ mode, path }) => {
+  ])('saves a legacy-compatible record in $mode mode after completion through the $path', async ({ mode, path }) => {
     writeFileSync(join(cwd, '.takt', 'config.yaml'), `provider: mock\nvcs_provider: github\nmanager:\n  auto_run: false\n  main_merge: ${mode}\n`);
     invalidateResolvedConfigCache(cwd);
     if (path === 'included target') git(cwd, ['update-ref', 'refs/heads/main', sha]);
@@ -2343,12 +2343,20 @@ describe('goal PR publication and merge through manager MCP', () => {
       const submitted = await complete(client);
       expect(submitted.isError, firstTextContent(submitted.content)).toBeUndefined();
       if (path === 'merged PR') {
+        expect(JSON.parse(firstTextContent(submitted.content))).toMatchObject({ status: 'awaiting_merge' });
         git(remote, ['update-ref', 'refs/heads/main', sha]);
         prState = 'MERGED';
         const checked = await client.callTool({ name: 'takt_check_goal_completion', arguments: { cwd, goalId } });
         expect(checked.isError, firstTextContent(checked.content)).toBeUndefined();
+        expect(JSON.parse(firstTextContent(checked.content))).toMatchObject({ included: true, targetSha: sha, goal: { status: 'completed' } });
+      } else {
+        expect(JSON.parse(firstTextContent(submitted.content))).toMatchObject({ status: 'merged', sha, goal: { status: 'completed' } });
       }
-      expect(await new GoalStore(cwd).get(goalId)).toMatchObject({ status: 'completed', completion: { mode, targetSha: sha } });
+      const saved = JSON.parse(readFileSync(join(cwd, '.takt', 'goals', goalId, 'goal.json'), 'utf8'));
+      expect(saved).toMatchObject({ status: 'completed', completion: {
+        goalBranch: branch, goalSha: sha, targetBranch: 'main', targetSha: sha, summary, changeSummary: expect.any(Object),
+      } });
+      expect(saved).not.toHaveProperty('completion.mode');
     });
   });
 
