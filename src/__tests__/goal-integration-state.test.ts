@@ -1725,6 +1725,18 @@ describe('branch and local completion guards', () => {
     expect(goal.completion).toBeUndefined();
   });
 
+  it.each(['pending', 'running'] as const)('rejects branch completion if a PR merge task becomes %s during preparation', async (status) => {
+    branchGit();
+    doubles.tasks.mockReturnValueOnce([]).mockReturnValue([{ name: 'old-pr-task', goalId: goal.id, mergeTask: true, status }]);
+    doubles.gitSync.mockImplementation((_command: string, args: string[]) => syncGitResult(args, sourceSha, false));
+
+    await expect(completeGoal('/project', goal.id, sourceSha, 'evidence', 'branch', undefined, policy, 'Check', 'ja'))
+      .rejects.toThrow(/old-pr-task/u);
+
+    expect(goal.status).toBe('created');
+    expect(goal.completion).toBeUndefined();
+  });
+
   it('does not save a branch completion when the goal branch tip changes before the save', async () => {
     branchGit();
     doubles.gitSync.mockImplementation((_command: string, args: string[]) => syncGitResult(args, 'd'.repeat(40), false));

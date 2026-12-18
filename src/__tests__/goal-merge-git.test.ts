@@ -161,7 +161,6 @@ describe('local target merge', () => {
     doubles.text.mockImplementation(async (_cwd: string, args: string[]) => {
       if (args[0] === 'worktree' && args[1] === 'add') { order.push('worktree-add'); return ''; }
       if (args[0] === 'worktree' && args[1] === 'remove') { order.push('worktree-remove'); return ''; }
-      if (args[0] === 'worktree' && args[1] === 'prune') { order.push('worktree-prune'); return ''; }
       order.push(args[0]!);
       if (args[0] === 'commit-tree') return merged;
       throw new Error(`Unexpected Git command: ${args.join(' ')}`);
@@ -238,7 +237,6 @@ describe('local target merge', () => {
     doubles.text.mockImplementation(async (_cwd: string, args: string[]) => {
       if (args[0] === 'commit-tree') return merged;
       if (args[0] === 'worktree' && args[1] === 'add') throw addFailure;
-      if (args[0] === 'worktree' && args[1] === 'prune') { order.push('worktree-prune'); return ''; }
       if (args[0] === 'worktree' && args[1] === 'remove') return '';
       throw new Error(`Unexpected Git command: ${args.join(' ')}`);
     });
@@ -251,11 +249,12 @@ describe('local target merge', () => {
     expect(saveCompletion).not.toHaveBeenCalled();
     expect(checks).toBe(2);
     expect(doubles.updateRef).not.toHaveBeenCalled();
-    expect(doubles.text).toHaveBeenCalledWith('/project', ['worktree', 'prune'], undefined, expect.anything());
+    expect(doubles.text.mock.calls.filter(([, args]) => args[0] === 'worktree').map(([, args]) => args)).toEqual([
+      ['worktree', 'add', '--no-checkout', '/temporary/worktree', 'main'],
+      ['worktree', 'remove', '--force', '/temporary/worktree'],
+    ]);
     expect(doubles.remove).toHaveBeenCalledWith('/temporary', { recursive: true, force: true });
     expect(order).toContain('rm');
-    expect(order).toContain('worktree-prune');
-    expect(order.indexOf('rm')).toBeLessThan(order.indexOf('worktree-prune'));
   });
 
   it('propagates a temporary worktree add failure when the target is not checked out', async () => {
@@ -269,7 +268,6 @@ describe('local target merge', () => {
     doubles.text.mockImplementation(async (_cwd: string, args: string[]) => {
       if (args[0] === 'commit-tree') return merged;
       if (args[0] === 'worktree' && args[1] === 'add') throw addFailure;
-      if (args[0] === 'worktree' && args[1] === 'prune') { order.push('worktree-prune'); return ''; }
       if (args[0] === 'worktree' && args[1] === 'remove') return '';
       throw new Error(`Unexpected Git command: ${args.join(' ')}`);
     });
@@ -280,8 +278,6 @@ describe('local target merge', () => {
     expect(doubles.updateRef).not.toHaveBeenCalled();
     expect(doubles.remove).toHaveBeenCalledWith('/temporary', { recursive: true, force: true });
     expect(order).toContain('rm');
-    expect(order).toContain('worktree-prune');
-    expect(order.indexOf('rm')).toBeLessThan(order.indexOf('worktree-prune'));
   });
 
   it('cleans up the temporary worktree when completion is cancelled before updating the ref', async () => {
@@ -315,10 +311,11 @@ describe('local target merge', () => {
     expect(await mergeGoalShaIntoLocalTarget('/project', source, 'main', undefined, save)).toEqual({ status: 'merged', sha: merged, saved: { targetSha: merged } });
     expect(doubles.warn).toHaveBeenCalled();
     expect(doubles.remove).toHaveBeenCalledWith('/temporary', { recursive: true, force: true });
-    expect(doubles.text).toHaveBeenCalledWith('/project', ['worktree', 'prune'], undefined, expect.anything());
+    expect(doubles.text.mock.calls.filter(([, args]) => args[0] === 'worktree').map(([, args]) => args)).toEqual([
+      ['worktree', 'add', '--no-checkout', '/temporary/worktree', 'main'],
+      ['worktree', 'remove', '--force', '/temporary/worktree'],
+    ]);
     expect(order).toContain('rm');
-    expect(order).toContain('worktree-prune');
-    expect(order.indexOf('rm')).toBeLessThan(order.indexOf('worktree-prune'));
   });
 
   it('preserves the merge result and warns when removing the temporary folder fails', async () => {
@@ -374,9 +371,10 @@ describe('local target merge', () => {
     await expect(mergeGoalShaIntoLocalTarget('/project', source, 'main', undefined, save)).rejects.toBe(gitError);
     expect(doubles.warn).toHaveBeenCalled();
     expect(doubles.remove).toHaveBeenCalledWith('/temporary', { recursive: true, force: true });
-    expect(doubles.text).toHaveBeenCalledWith('/project', ['worktree', 'prune'], undefined, expect.anything());
+    expect(doubles.text.mock.calls.filter(([, args]) => args[0] === 'worktree').map(([, args]) => args)).toEqual([
+      ['worktree', 'add', '--no-checkout', '/temporary/worktree', 'main'],
+      ['worktree', 'remove', '--force', '/temporary/worktree'],
+    ]);
     expect(order).toContain('rm');
-    expect(order).toContain('worktree-prune');
-    expect(order.indexOf('rm')).toBeLessThan(order.indexOf('worktree-prune'));
   });
 });

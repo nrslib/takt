@@ -645,6 +645,7 @@ In `approve` and `auto` modes, an explicit human merge instruction also uses `un
 Completion in these two modes does not merge locally, and PR creation failures have no timed or counted automatic retries.
 
 In `branch` and `local` modes, a successful completion submission completes the goal.
+If a goal PR merge task from before the setting changed is pending or running, resubmit after the task finishes or is removed.
 `humanChecks` is optional; when supplied, it is saved in the completion record and included in the completed notification.
 A failed push in `branch` mode leaves the goal uncompleted and records the reason in the work log and a `blocked` notification.
 The blocked response also returns that sanitized reason as `reason`, even when blocked notifications are disabled.

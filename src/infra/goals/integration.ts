@@ -224,6 +224,14 @@ async function resolveBranchComparisonSha(
   return undefined;
 }
 
+function assertNoActiveGoalPrMergeTask(cwd: string, goalId: string): void {
+  const active = new TaskRunner(cwd).listTaskStateItems().find((task) =>
+    task.goalId === goalId && task.mergeTask === true && (task.status === 'pending' || task.status === 'running'));
+  if (active !== undefined) {
+    throw new Error(`Goal PR merge task ${active.name} is still ${active.status}. Wait for it to finish or stop and remove it before completing without a pull request.`);
+  }
+}
+
 async function completeGoalWithoutPullRequest(
   cwd: string, goal: Goal, expectedSha: string, summary: string, mode: 'branch' | 'local',
   signal: AbortSignal | undefined, notifications: GoalNotificationPolicy, humanChecks: string | undefined,
@@ -249,6 +257,7 @@ async function completeGoalWithoutPullRequest(
     return store.update(goal.id, (current) => {
       signal?.throwIfAborted();
       assertCompletionAllowed(current, goal);
+      assertNoActiveGoalPrMergeTask(cwd, goal.id);
       const currentGoalSha = resolveGoalBranchShaSync(cwd, goal.branch, env);
       if (currentGoalSha !== expectedSha) {
         throw new Error(`Reviewed SHA changed: expected ${expectedSha}, current ${currentGoalSha}. Review the new goal branch tip and resubmit takt_complete_goal.`);
@@ -303,6 +312,7 @@ export async function completeGoal(
       signal?.throwIfAborted();
       const current = await store.get(goalId);
       assertCompletionAllowed(current, goal);
+      if (current.status !== 'completed') assertNoActiveGoalPrMergeTask(cwd, goalId);
       await assertReviewedGoalSha(cwd, current.branch, expectedSha, signal);
       if (current.status === 'completed') return { goal: current };
       return completeGoalWithoutPullRequest(cwd, current, expectedSha, summary, mainMerge, signal, notifications, humanChecks, language);

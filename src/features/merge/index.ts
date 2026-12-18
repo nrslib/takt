@@ -37,6 +37,7 @@ import {
 import type { GoalBranchSync, GoalTaskResult } from '../../infra/goals/schema.js';
 import { TaskStoppedError } from '../../infra/task/taskStop.js';
 import { withGoalAgreementLock } from '../../infra/goals/agreement-lock.js';
+import { withGoalExecutionLock } from '../../infra/goals/execution-lock.js';
 import { isGoalCompletedWithoutPullRequest } from '../../infra/goals/state.js';
 import { GoalBranchSyncError, synchronizeGoalBranch } from '../../infra/goals/branch-sync.js';
 import { hasUnpublishedPrWork } from '../../infra/goals/git-command.js';
@@ -139,7 +140,8 @@ async function createPrMergeTask(request: PrWorkflowRequest, runner: TaskRunner,
   request.abortSignal?.throwIfAborted();
   return goal === undefined
     ? runner.startPrMergeTask({ ...input, parentTaskName: request.parentTaskName })
-    : runner.enqueuePrMergeTask({ ...input, goalId: goal.id });
+    : withGoalAgreementLock(request.projectCwd, goal.id, request.abortSignal, async () =>
+      runner.enqueuePrMergeTask({ ...input, goalId: goal.id }));
 }
 
 export async function executePersistedPrMergeTask(
@@ -157,6 +159,7 @@ export async function executePersistedPrMergeTask(
   const runningTask = runner.updateRunningTaskExecution(task.name, {
     runSlug, worktreePath, branch: data.branch, executionId: task.executionId,
   });
+  const goalId = data.goal_id;
   const controller = new AbortController();
   const signal = runningTask.executionId === undefined ? abortSignal
     : abortSignal === undefined ? controller.signal : AbortSignal.any([abortSignal, controller.signal]);
@@ -169,8 +172,10 @@ export async function executePersistedPrMergeTask(
   let workflowFailure: string | undefined;
   try {
     signal?.throwIfAborted();
-    if (data.goal_id !== undefined) {
-      const goal = await new GoalStore(projectCwd).get(data.goal_id);
+    if (goalId !== undefined) {
+      // A retry can publish its running record without the goal lock. Read the goal only after
+      // that record exists, under the same execution lock used to save a non-PR completion.
+      const goal = withGoalExecutionLock(projectCwd, () => new GoalStore(projectCwd).getSync(goalId));
       if (goal.status !== 'awaiting_merge' || goal.executionStatus !== 'active'
         || goal.branch !== data.branch || goal.integrationBranch !== data.base_branch
         || goal.pullRequest?.number !== data.pr_number || task.prUrl === undefined
@@ -197,7 +202,6 @@ export async function executePersistedPrMergeTask(
     workflowFailure = !execution.ok ? getErrorMessage(execution.error)
       : execution.result.success ? undefined : execution.result.failureReason
         ?? `PR #${data.pr_number} has unresolved work; inspect ${task.name} with takt list`;
-    const goalId = data.goal_id;
     if (goalId !== undefined) {
       branchSynchronization = await withGoalAgreementLock(projectCwd, goalId, undefined, async () => {
         const goal = await new GoalStore(projectCwd).get(goalId);

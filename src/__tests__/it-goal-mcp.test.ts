@@ -3861,6 +3861,12 @@ describe('goal completion without a pull request through manager MCP', () => {
     configure('local');
     // origin を外し、ゴールブランチの同期で Git の比較が先に走らないようにする。
     git(cwd, ['remote', 'remove', 'origin']);
+    const unrelatedWorktree = join(cwd, '.takt', 'unrelated-worktree');
+    if (change === 'the target is checked out') {
+      git(cwd, ['config', 'gc.worktreePruneExpire', 'now']);
+      git(cwd, ['worktree', 'add', '--detach', unrelatedWorktree, base]);
+      rmSync(unrelatedWorktree, { recursive: true });
+    }
     const advanced = commitFile(base, 'main-only.txt', 'concurrent main change\n');
     const goalAdvanced = commitFile(sha, 'goal-only.txt', 'concurrent goal change\n');
     const goalFile = join(cwd, '.takt', 'goals', goalId, 'goal.json');
@@ -3890,6 +3896,9 @@ describe('goal completion without a pull request through manager MCP', () => {
       expect(changed).toBe(true);
       expect(git(cwd, ['rev-parse', 'main'])).toBe(change === 'the target advances' ? advanced : base);
       await expectNotCompleted();
+      if (change === 'the target is checked out') {
+        expect(git(cwd, ['worktree', 'list', '--porcelain'])).toContain(`worktree ${unrelatedWorktree}`);
+      }
     });
   });
 

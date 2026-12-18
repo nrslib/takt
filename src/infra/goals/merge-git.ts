@@ -32,29 +32,19 @@ export async function targetWorktrees(cwd: string, branch: string, signal: Abort
 const OBJECT_ID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 
 async function cleanupLocalWorktree(
-  cwd: string, temporary: string, worktreePath: string, added: boolean, env: NodeJS.ProcessEnv,
+  cwd: string, temporary: string, worktreePath: string, env: NodeJS.ProcessEnv,
 ): Promise<void> {
-  let needsPrune = !added;
-  if (added) {
-    try {
-      await goalGitText(cwd, ['worktree', 'remove', '--force', worktreePath], undefined, env);
-    } catch (error) {
-      needsPrune = true;
-      log.warn('Failed to remove temporary goal worktree', { path: worktreePath, error: String(error) });
-    }
+  try {
+    // Even a failed add may have registered this worktree.
+    await goalGitText(cwd, ['worktree', 'remove', '--force', worktreePath], undefined, env);
+  } catch (error) {
+    log.warn('Failed to remove temporary goal worktree', { path: worktreePath, error: String(error) });
   }
   try {
     await rm(temporary, { recursive: true, force: true });
   } catch (error) {
     // cleanup の失敗で、保存・返却する Git の結果を失わないようにする。
     log.warn('Failed to remove temporary goal worktree directory', { path: temporary, error: String(error) });
-  }
-  if (needsPrune) {
-    try {
-      await goalGitText(cwd, ['worktree', 'prune'], undefined, env);
-    } catch (error) {
-      log.warn('Failed to prune temporary goal worktrees', { path: temporary, error: String(error) });
-    }
   }
 }
 
@@ -84,12 +74,10 @@ export async function mergeGoalShaIntoLocalTarget<T>(
   signal?.throwIfAborted();
   const temporary = await mkdtemp(join(tmpdir(), 'takt-goal-local-'));
   const worktreePath = join(temporary, 'worktree');
-  let added = false;
   try {
     try {
       // update-ref の間、一時作業コピーで取り込み先を保持し、別の作業コピーからの checkout を防ぐ。
       await goalGitText(cwd, ['worktree', 'add', '--no-checkout', worktreePath, targetBranch], signal, env);
-      added = true;
     } catch (error) {
       if (signal?.aborted) throw error;
       const currentWorktrees = await targetWorktrees(cwd, targetBranch, signal);
@@ -118,7 +106,7 @@ export async function mergeGoalShaIntoLocalTarget<T>(
       throw error;
     }
   } finally {
-    await cleanupLocalWorktree(cwd, temporary, worktreePath, added, env);
+    await cleanupLocalWorktree(cwd, temporary, worktreePath, env);
   }
 }
 
