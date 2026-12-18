@@ -1,0 +1,139 @@
+name: takt-latest-repo-workflow
+description: takt-latest リポジトリ専用ワークフロー。仕様検証→分解→網羅/境界チェック→ビジュアル/システム実装→レビュー。
+max_steps: 48
+initial_step: svs-spec-verify
+
+steps:
+  - name: svs-spec-verify
+    description: 仕様の矛盾・抜け・曖昧さを確認する
+    persona: planner
+    capabilities: readonly
+    edit: false
+    policy:
+      - evidence-based-judgment
+    knowledge:
+      - architecture
+    instruction: clarify-specification
+    output_contracts:
+      report:
+        - name: spec-verification.md
+          format: plan
+    rules:
+      - condition: 仕様の矛盾・抜け・曖昧さを確認できた
+        next: svs-breakdown
+      - condition: 仕様に解決できない矛盾・抜け・曖昧さがある
+        next: ABORT
+
+  - name: svs-breakdown
+    description: 仕様を分解し、各タスクをビジュアル系かシステム系に分類する
+    persona: planner
+    capabilities: readonly
+    edit: false
+    policy:
+      - task-decomposition
+    knowledge:
+      - architecture
+    instruction: simple-plan
+    output_contracts:
+      report:
+        - name: breakdown.md
+          format: plan
+    rules:
+      - condition: タスクをビジュアル系とシステム系に分類できた
+        next: svs-coverage-check
+
+  - name: svs-coverage-check
+    description: 要件の取りこぼし、タスクの重複、ビジュアル/システム境界の噛み合いを確認する
+    persona: planner
+    capabilities: readonly
+    edit: false
+    policy:
+      - evidence-based-judgment
+    knowledge:
+      - architecture
+    instruction: clarify-specification
+    output_contracts:
+      report:
+        - name: coverage.md
+          format: plan
+    rules:
+      - condition: 漏れ・重複・境界不整合がない
+        next: svs-visual-implement
+      - condition: 要件の取りこぼしまたは境界の不整合がある
+        next: svs-breakdown
+
+  - name: svs-visual-implement
+    description: ビジュアル系タスクを実装する
+    persona: coder
+    capabilities: edit
+    edit: true
+    policy:
+      - coding
+    knowledge:
+      - architecture
+    instruction: implement
+    output_contracts:
+      report:
+        - name: visual-implementation.md
+          format: implementation-report
+    rules:
+      - condition: 実装が完了した
+        next: svs-visual-review
+
+  - name: svs-visual-review
+    description: ビジュアル系実装をレビューする
+    persona: coding-reviewer
+    capabilities: readonly
+    edit: false
+    policy:
+      - review
+    knowledge:
+      - architecture
+    instruction: coding-review
+    output_contracts:
+      report:
+        - name: visual-review.md
+          format: coding-review
+    rules:
+      - condition: 修正が必要な指摘なし
+        next: svs-system-implement
+      - condition: 修正が必要な指摘あり
+        next: svs-visual-implement
+
+  - name: svs-system-implement
+    description: システム系タスクを実装する
+    persona: coder
+    capabilities: edit
+    edit: true
+    policy:
+      - coding
+    knowledge:
+      - architecture
+    instruction: implement
+    output_contracts:
+      report:
+        - name: system-implementation.md
+          format: implementation-report
+    rules:
+      - condition: 実装が完了した
+        next: svs-system-review
+
+  - name: svs-system-review
+    description: システム系実装をレビューする
+    persona: coding-reviewer
+    capabilities: readonly
+    edit: false
+    policy:
+      - review
+    knowledge:
+      - architecture
+    instruction: coding-review
+    output_contracts:
+      report:
+        - name: system-review.md
+          format: coding-review
+    rules:
+      - condition: 修正が必要な指摘なし
+        next: COMPLETE
+      - condition: 修正が必要な指摘あり
+        next: svs-system-implement
