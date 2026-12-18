@@ -100,6 +100,8 @@ interface SyncReviewFinding {
 
 interface Scenario {
   vcs?: 'github' | 'gitlab';
+  gitlabMergeStatus?: string;
+  gitlabPipelineStatus?: string;
   ciChecks?: 'none';
   ciMode?: 'auto' | 'wait' | 'skip';
   waitCiMergeable?: string;
@@ -541,7 +543,9 @@ describe('Builtin PR merge workflow execution', () => {
           const status = currentPrStatus();
           response = JSON.stringify({ iid: prNumber, project_id: 1, source_project_id: 1, target_project_id: 1,
             source_branch: 'feature/pr', target_branch: 'main', sha: status.headSha, state: 'opened',
-            detailed_merge_status: 'mergeable', head_pipeline: null });
+            detailed_merge_status: scenario.gitlabMergeStatus ?? 'mergeable',
+            head_pipeline: scenario.gitlabPipelineStatus === undefined ? null : { sha: status.headSha,
+              status: scenario.gitlabPipelineStatus, project_id: 1, ref: 'feature/pr', source: 'push' } });
         }
         queueMicrotask(() => callback(null, response, ''));
         return { kill: vi.fn() };
@@ -622,6 +626,7 @@ describe('Builtin PR merge workflow execution', () => {
     engine.on('step:start', (step) => {
       if (step.name === 'wait_ci' && scenario.waitCiMergeable !== undefined) {
         scenario.mergeable = scenario.waitCiMergeable;
+        if (scenario.waitCiMergeable === 'UNKNOWN') scenario.mergeStateStatus = 'UNKNOWN';
         scenario.waitCiMergeable = undefined;
       }
     });
@@ -641,7 +646,10 @@ describe('Builtin PR merge workflow execution', () => {
         return { success: state.status === 'completed' };
       }),
       setRemoteHead: (value: string) => { remoteHeadOverride = value; },
-      setMergeable: (value: string) => { scenario.mergeable = value; },
+      setMergeable: (value: string) => {
+        scenario.mergeable = value;
+        if (value !== 'UNKNOWN' && scenario.mergeStateStatus === 'UNKNOWN') scenario.mergeStateStatus = 'CLEAN';
+      },
       setRerun: (attempt: number, status: string, conclusion: string) => {
         rerunAttempt = attempt;
         rerunStatus = status;
@@ -788,6 +796,28 @@ describe('Builtin PR merge workflow execution', () => {
         await advanceWorkflowTime(0);
         await running;
       }
+    });
+  });
+
+  describe.each((['ja', 'en'] as const).flatMap((language) =>
+    ['merge-prepare', 'merge-review', 'merge-review-fix', 'merge-review-fix-simple']
+      .map((name) => ({ language, name })),
+  ))('$languageの$nameはGitLabの確定済みブロックを再計算待ちにしない', ({ language, name }) => {
+    it('CI受け入れ後のnot_approvedをマージ不可として報告する', async () => {
+      const h = harness(name, { vcs: 'gitlab', gitlabMergeStatus: 'not_approved', gitlabPipelineStatus: 'success',
+        caccia: cacciaWithoutReviewThreads('a'.repeat(40)) }, language);
+      let reachedUnmergeable = false;
+      h.engine.on('step:start', (step) => { if (step.name === 'unmergeable') reachedUnmergeable = true; });
+
+      const state = await h.engine.run();
+
+      expect(state.status).toBe('aborted');
+      expect(reachedUnmergeable).toBe(true);
+      expect(state.systemContexts.get('wait_ci')?.status).toMatchObject({
+        ciAccepted: true, mergeable: 'UNKNOWN', mergeStateStatus: 'not_approved', mergeStatePending: false,
+      });
+      expect(h.calls).not.toContain('merge_pr');
+      expect(h.comments.at(-1)).toContain('UNKNOWN');
     });
   });
 

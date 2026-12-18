@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ciAccepted, ciWaitFinished } from '../core/workflow/system/pr-ci-policy.js';
+import { ciAccepted, ciWaitFinished, isMergeStatePending } from '../core/workflow/system/pr-ci-policy.js';
 
 describe('CI wait policy', () => {
   it.each([
@@ -12,5 +12,19 @@ describe('CI wait policy', () => {
   ] as const)('derives wait and acceptance without changing facts: %j', (ci, finished, accepted) => {
     expect(ciWaitFinished(ci)).toBe(finished);
     expect(ciAccepted(ci)).toBe(accepted);
+  });
+
+  it.each([
+    [{ mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN' }, true],
+    [{ mergeable: 'UNKNOWN', mergeStateStatus: 'approvals_syncing' }, true],
+    [{ mergeable: 'UNKNOWN', mergeStateStatus: 'checking' }, true],
+    [{ mergeable: 'UNKNOWN', mergeStateStatus: 'preparing' }, true],
+    [{ mergeable: 'UNKNOWN', mergeStateStatus: 'unchecked' }, true],
+    [{ mergeable: 'UNKNOWN', mergeStateStatus: 'not_approved' }, false],
+    [{ mergeable: 'UNKNOWN', mergeStateStatus: 'conflict' }, false],
+    [{ mergeable: 'UNKNOWN', mergeStateStatus: 'CLEAN' }, false],
+    [{ mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN' }, false],
+  ] as const)('mergeabilityの再計算状態だけを待機対象にする: %j', (status, pending) => {
+    expect(isMergeStatePending(status)).toBe(pending);
   });
 });

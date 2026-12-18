@@ -18,7 +18,7 @@ import { parseGitHubPullRequestTarget } from '../../github/pull-request-target.j
 import { fetchOpenPrList } from './system-git-context.js';
 import { matchesPrWhere } from '../../../core/workflow/system/pr-matcher.js';
 import { prCiStatusOptions } from './system-pr-ci.js';
-import { ciAccepted, ciWaitFinished } from '../../../core/workflow/system/pr-ci-policy.js';
+import { ciAccepted, ciWaitFinished, isMergeStatePending } from '../../../core/workflow/system/pr-ci-policy.js';
 import {
   getCachedCandidateSnapshot,
   readPreviousSelectedNumber,
@@ -35,8 +35,7 @@ function preparedPrStatus(
   return {
     preparedWithoutSync,
     preparedHeadMatches: status.headSha === preparedHeadSha,
-    preparedMergeStatePending: preparedWithoutSync
-      && (status.mergeable === 'UNKNOWN' || status.mergeStateStatus === 'UNKNOWN'),
+    preparedMergeStatePending: preparedWithoutSync && isMergeStatePending(status),
     preparedNeedsSync: preparedWithoutSync && (status.mergeable === 'CONFLICTING'
       || status.mergeStateStatus === 'DIRTY' || status.mergeStateStatus === 'BEHIND'),
     preparedMergeable: status.mergeable === 'MERGEABLE' && !status.merged
@@ -96,6 +95,7 @@ export function resolvePrStatusInput(
     }
     return { ...status, ci: { ...status.ci, none: status.ci.none === true, skipped: status.ci.skipped === true },
       ...prepared, ciMode, ciWaitFinished: ciWaitFinished(status.ci), ciAccepted: ciAccepted(status.ci),
+      mergeStatePending: isMergeStatePending(status),
       rerunHeadChanged: status.ci.rerunHeadChange !== undefined,
       rerunHeadChangeReason: status.ci.rerunHeadChange?.reason ?? '',
       ...(cacciaStep === undefined ? {} : { hasLateCodeRabbitReviewThreads }) };
