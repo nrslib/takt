@@ -42,10 +42,9 @@ export class GoalStore {
     const directory = dirname(this.filePath(goal.id));
     this.assertAbsent(goal.id);
     ensurePrivateDirectory(this.root);
-    const temporaryRoot = join(this.cwd, '.takt', 'tmp');
-    assertSafePath(temporaryRoot, true);
-    ensurePrivateDirectory(temporaryRoot);
-    const staging = mkdtempSync(join(temporaryRoot, 'goal-registration-'));
+    const taktDirectory = dirname(this.root);
+    assertSafePath(taktDirectory, true);
+    const staging = mkdtempSync(join(taktDirectory, '.goal-registration-'));
     try {
       // Publish the goal and its approved destination together without changing goal.json.
       writePrivateFile(join(staging, REGISTERED_INTEGRATION_BRANCH_FILE), JSON.stringify(goal.integrationBranch));

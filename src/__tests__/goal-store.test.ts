@@ -1,4 +1,5 @@
 import type { Stats } from 'node:fs';
+import { join } from 'node:path';
 import type { GoalProjectionCacheEntry } from '../infra/goals/store.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { GoalStore } from '../infra/goals/store.js';
@@ -29,20 +30,22 @@ vi.mock('../shared/utils/private-path-identity.js', () => ({
 }));
 
 describe('GoalStore validation and publication', () => {
+  const registrationStaging = join('/project', '.takt', '.goal-registration-test');
+
   beforeEach(() => {
     vi.resetAllMocks();
     doubles.lstat.mockReturnValue({});
     doubles.read.mockReturnValue({ state: { exists: false } });
-    doubles.mkdtemp.mockReturnValue('/project/.takt/tmp/goal-registration-test');
+    doubles.mkdtemp.mockImplementation((prefix: string) => `${prefix}test`);
   });
   it('publishes the complete goal and registered destination together', async () => {
     const record = goalRecord();
     expect(await new GoalStore('/project').create(record)).toEqual(record);
     expect(doubles.write.mock.calls.map(([file, contents]) => [file, JSON.parse(contents)])).toEqual([
-      ['/project/.takt/tmp/goal-registration-test/registered-integration-branch.json', record.integrationBranch],
-      ['/project/.takt/tmp/goal-registration-test/goal.json', record],
+      [join(registrationStaging, 'registered-integration-branch.json'), record.integrationBranch],
+      [join(registrationStaging, 'goal.json'), record],
     ]);
-    expect(doubles.rename).toHaveBeenCalledExactlyOnceWith('/project/.takt/tmp/goal-registration-test', `/project/.takt/goals/${goalId}`);
+    expect(doubles.rename).toHaveBeenCalledExactlyOnceWith(registrationStaging, join('/project', '.takt', 'goals', goalId));
     expect(doubles.rename.mock.invocationCallOrder[0]).toBeGreaterThan(doubles.write.mock.invocationCallOrder[1]!);
   });
 
@@ -53,7 +56,7 @@ describe('GoalStore validation and publication', () => {
 
     await expect(store.create(goalRecord())).rejects.toBe(failure);
     expect(doubles.rename).not.toHaveBeenCalled();
-    expect(doubles.remove).toHaveBeenCalledExactlyOnceWith('/project/.takt/tmp/goal-registration-test', { recursive: true, force: true });
+    expect(doubles.remove).toHaveBeenCalledExactlyOnceWith(registrationStaging, { recursive: true, force: true });
 
     const retry = { ...goalRecord(), integrationBranch: 'release' };
     expect(await store.create(retry)).toEqual(retry);
