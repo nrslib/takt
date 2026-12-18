@@ -1,7 +1,9 @@
 import { TaskRunner } from '../task/runner.js';
 import { cleanupOrphanedClone } from '../task/clone.js';
 import { loadCloneMeta } from '../task/clone-meta.js';
-import { resolveConfigValue } from '../config/resolveConfigValue.js';
+import { GlobalConfigManager } from '../config/global/globalConfigCore.js';
+import { getGlobalConfigPath, getProjectConfigPath } from '../config/paths.js';
+import { readProjectConfigSource } from '../config/project/projectConfig.js';
 import { buildSafeGitEnvironment } from '../task/git-environment.js';
 import { GoalStore } from './store.js';
 import { isGoalCompletedWithoutPullRequest } from './state.js';
@@ -243,7 +245,12 @@ function assertApprovedLocalTarget(cwd: string, store: GoalStore, goal: Goal): v
     if (registeredBranch !== goal.integrationBranch) {
       throw new Error(`Local completion requires the registered integration branch ${registeredBranch}. The saved integration branch is ${goal.integrationBranch}. Ask the person to confirm restoring the registered destination or choosing a PR completion mode.`);
     }
-  } else if (resolveConfigValue(cwd, 'baseBranch') !== goal.integrationBranch) {
+    return;
+  }
+  // An older goal's configured approval can be revoked while local completion is preparing the merge.
+  const baseBranch = readProjectConfigSource(getProjectConfigPath(cwd)).config.baseBranch
+    ?? GlobalConfigManager.readSource(getGlobalConfigPath()).config.baseBranch;
+  if (baseBranch !== goal.integrationBranch) {
     throw new Error(`Ask the person to confirm the local destination and set base_branch to ${goal.integrationBranch} in the project or global configuration before completing this goal in local mode.`);
   }
 }

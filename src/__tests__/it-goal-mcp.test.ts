@@ -30,7 +30,7 @@ import { resetScenario,setMockScenario } from '../infra/mock/index.js';
 import { loadWorkflowByIdentifier,resolveWorkflowCallTarget } from '../infra/config/index.js';
 import { invalidateResolvedConfigCache } from '../infra/config/resolveConfigValue.js';
 import { getWorkflowSourcePath } from '../infra/config/loaders/workflowSourceMetadata.js';
-import { getGlobalConfigDir, getRepertoireDir } from '../infra/config/paths.js';
+import { getGlobalConfigDir, getGlobalConfigPath, getProjectConfigPath, getRepertoireDir } from '../infra/config/paths.js';
 import { invalidateGlobalConfigCache, saveGlobalConfig } from '../infra/config/global/globalConfig.js';
 import { GoalStore } from '../infra/goals/store.js';
 import { setGoalExecutionStatus } from '../infra/goals/execution.js';
@@ -3397,6 +3397,7 @@ describe('goal completion without a pull request through manager MCP', () => {
     git(cwd, ['init', '--bare', remote]);
     git(cwd, ['remote', 'add', 'origin', remote]);
     git(cwd, ['push', 'origin', 'main']);
+    invalidateGlobalConfigCache();
     configure(undefined);
     branch = (await registerFixtureGoal(cwd)).branch;
     sha = commitFile(base, 'goal-result.txt', 'goal result\n');
@@ -4091,26 +4092,55 @@ describe('goal completion without a pull request through manager MCP', () => {
     await expectNotCompleted();
   });
 
-  it('locally completes an old goal only after the saved destination is configured explicitly', async () => {
+  it.each(['project', 'global'] as const)('honors a new %s base_branch for an old goal on the same manager connection', async (scope) => {
     rmSync(join(cwd, '.takt', 'goals', goalId, 'registered-integration-branch.json'));
     configure('local');
+    saveGlobalConfig({ language: 'en', autoFetch: false, baseBranch: 'release' });
     const branches = localBranches();
+    const configPath = scope === 'project' ? getProjectConfigPath(cwd) : getGlobalConfigPath();
+
+    await withServer(cwd, 'manager', async (client) => {
+      const result = await complete(client);
+      expect(result.isError).toBe(true);
+      expect(firstTextContent(result.content)).toContain('base_branch');
+      expect(localBranches()).toBe(branches);
+
+      const config = scope === 'project' ? readFileSync(configPath, 'utf8') : '';
+      writeFileSync(configPath, `base_branch: main\n${config}`);
+      const retry = await complete(client);
+      expect(retry.isError, firstTextContent(retry.content)).toBeUndefined();
+    });
+    expect(git(cwd, ['rev-parse', 'main'])).toBe(sha);
+    expect((await new GoalStore(cwd).get(goalId)).completion?.targetSha).toBe(sha);
+  });
+
+  it.each(['project', 'global'] as const)('leaves an old goal incomplete when its %s base_branch approval changes during preparation', async (scope) => {
+    rmSync(join(cwd, '.takt', 'goals', goalId, 'registered-integration-branch.json'));
+    configure('local', scope === 'project' ? { baseBranch: 'main' } : {});
+    saveGlobalConfig({ language: 'en', autoFetch: false, baseBranch: 'main' });
+    const configPath = scope === 'project' ? getProjectConfigPath(cwd) : getGlobalConfigPath();
+    const revokedConfig = scope === 'project'
+      ? readFileSync(configPath, 'utf8').replace('base_branch: main\n', 'base_branch: release\n')
+      : '{}\n';
+    const spawn = processRunner.spawnManagedProcess;
+    let approvalChanged = false;
+    vi.spyOn(processRunner, 'spawnManagedProcess').mockImplementation((...args) => {
+      if (args[0] === 'git' && args[1].includes('--numstat') && args[1].includes(`${base}...${sha}`)) {
+        writeFileSync(configPath, revokedConfig);
+        approvalChanged = true;
+      }
+      return spawn(...args);
+    });
 
     await withServer(cwd, 'manager', async (client) => {
       const result = await complete(client);
       expect(result.isError).toBe(true);
       expect(firstTextContent(result.content)).toContain('base_branch');
     });
-    expect(localBranches()).toBe(branches);
 
-    configure('local', { baseBranch: 'main' });
-
-    await withServer(cwd, 'manager', async (client) => {
-      const result = await complete(client);
-      expect(result.isError, firstTextContent(result.content)).toBeUndefined();
-    });
-    expect(git(cwd, ['rev-parse', 'main'])).toBe(sha);
-    expect((await new GoalStore(cwd).get(goalId)).completion?.targetSha).toBe(sha);
+    expect(approvalChanged).toBe(true);
+    expect(git(cwd, ['rev-parse', 'main'])).toBe(base);
+    await expectNotCompleted();
   });
 
   it('rejects an invalid registered destination even with a matching base_branch', async () => {
