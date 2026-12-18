@@ -112,6 +112,13 @@ export async function isGoalCommitIncluded(
   return result.code === 0;
 }
 
+export async function hasGoalMergeBase(
+  cwd: string, left: string, right: string, signal: AbortSignal | undefined,
+): Promise<boolean> {
+  const result = await runGoalGit(cwd, ['merge-base', left, right], 0, signal, [0, 1]);
+  return result.code === 0;
+}
+
 export async function hasUnpublishedPrWork(
   cwd: string, branch: string, publishedHeadSha: string | undefined, signal: AbortSignal | undefined,
 ): Promise<boolean> {
@@ -180,6 +187,10 @@ function runGoalGitSync(
     throw new Error(message);
   }
   return result;
+}
+
+export function compareAndUpdateGoalBranch(cwd: string, branch: string, sha: string, previousSha: string, env: NodeJS.ProcessEnv): void {
+  runGoalGitSync(cwd, ['update-ref', '--no-deref', toLocalBranchRef(branch), sha, previousSha], env, [0]);
 }
 
 export function resolveGoalBranchShaSync(cwd: string, branch: string, env: NodeJS.ProcessEnv): string {

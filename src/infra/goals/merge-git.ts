@@ -1,9 +1,11 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, rmdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { toLocalBranchRef } from '../../shared/utils/gitBranchValidation.js';
 import { createLogger } from '../../shared/utils/debug.js';
-import { goalGitText, isGoalCommitIncluded, resolveGoalBranchSha, runGoalGit } from './git-command.js';
+import { safeExternalErrorMessage } from '../../shared/utils/safeExternalErrorMessage.js';
+import { buildGoalGitEnvironment, compareAndUpdateGoalBranch, goalGitText, isGoalCommitIncluded, resolveGoalBranchSha, runGoalGit } from './git-command.js';
+import { suppressMergeDrivers } from '../task/git-merge-environment.js';
 
 const log = createLogger('goal-merge');
 
@@ -25,6 +27,88 @@ export async function targetWorktrees(cwd: string, branch: string, signal: Abort
   const result = await runGoalGit(cwd, ['worktree', 'list', '--porcelain', '-z'], 8 * 1024 * 1024, signal);
   if (result.truncated) throw new Error('Cannot verify every worktree: Git output exceeds the limit');
   return checkedOutGoalWorktrees(result.output.toString('utf8'), branch);
+}
+
+const OBJECT_ID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+
+async function cleanupLocalWorktree(
+  cwd: string, temporary: string, worktreePath: string, env: NodeJS.ProcessEnv,
+): Promise<void> {
+  try {
+    // A failed add may have registered this worktree, and Git requires two force flags if it is locked.
+    await goalGitText(cwd, ['worktree', 'remove', '--force', '--force', worktreePath], undefined, env);
+  } catch (error) {
+    log.warn('Failed to remove temporary goal worktree', { path: worktreePath, error: String(error) });
+  }
+  try {
+    // Keep the worktree and its Git metadata together if Git could not remove it.
+    await rmdir(temporary);
+  } catch (error) {
+    if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) {
+      log.warn('Could not remove temporary goal worktree directory', { path: temporary, error: String(error) });
+    }
+  }
+}
+
+export async function mergeGoalShaIntoLocalTarget<T>(
+  cwd: string, sourceSha: string, targetBranch: string, targetSha: string, signal: AbortSignal | undefined,
+  saveCompletion: (sha: string, updateTarget: () => void, onSaved: () => void) => Promise<T>,
+): Promise<Exclude<GoalMergeResult, { status: 'merged' }> | { status: 'merged'; sha: string; saved: T }> {
+  const env = suppressMergeDrivers(cwd, await buildGoalGitEnvironment(cwd, signal));
+  const worktrees = await targetWorktrees(cwd, targetBranch, signal);
+  if (worktrees.length > 0) return { status: 'checked_out', worktrees };
+  let resultSha: string;
+  if (await isGoalCommitIncluded(cwd, sourceSha, targetSha, signal, env)) {
+    resultSha = targetSha;
+  } else if (await isGoalCommitIncluded(cwd, targetSha, sourceSha, signal, env)) {
+    resultSha = sourceSha;
+  } else {
+    const merged = await runGoalGit(cwd, ['merge-tree', '--write-tree', targetSha, sourceSha], 8 * 1024 * 1024, signal, [0, 1], env);
+    if (merged.truncated) throw new Error('Local merge tree output exceeds the limit');
+    const lines = merged.output.toString('utf8').split('\n');
+    const tree = lines[0]!.trim();
+    if (!OBJECT_ID.test(tree)) throw new Error('Git merge-tree returned an incomplete tree ID');
+    if (merged.code === 1) return { status: 'conflict', conflicts: lines.slice(1).filter((line) => line.trim() !== '') };
+    resultSha = (await goalGitText(cwd, ['commit-tree', tree, '-p', targetSha, '-p', sourceSha, '-m', `Merge commit '${sourceSha}' into ${targetBranch}`], signal, env)).trim();
+    if (!OBJECT_ID.test(resultSha)) throw new Error('Git commit-tree returned an incomplete object ID');
+  }
+  signal?.throwIfAborted();
+  const temporary = await mkdtemp(join(tmpdir(), 'takt-goal-local-'));
+  const worktreePath = join(temporary, 'worktree');
+  try {
+    try {
+      // update-ref の間、一時作業コピーで取り込み先を保持し、別の作業コピーからの checkout を防ぐ。
+      await goalGitText(cwd, ['worktree', 'add', '--no-checkout', worktreePath, targetBranch], signal, env);
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      const currentWorktrees = await targetWorktrees(cwd, targetBranch, signal);
+      if (currentWorktrees.length > 0) return { status: 'checked_out', worktrees: currentWorktrees };
+      throw error;
+    }
+    let updated = false;
+    let recorded = false;
+    try {
+      const saved = await saveCompletion(resultSha, () => {
+        signal?.throwIfAborted();
+        compareAndUpdateGoalBranch(cwd, targetBranch, resultSha, targetSha, env);
+        updated = resultSha !== targetSha;
+      }, () => { recorded = true; });
+      return { status: 'merged', sha: resultSha, saved };
+    } catch (error) {
+      if (updated && !recorded) {
+        try {
+          compareAndUpdateGoalBranch(cwd, targetBranch, targetSha, resultSha, env);
+        } catch (rollbackError) {
+          const failure = safeExternalErrorMessage(error);
+          const detail = failure === 'permission denied' ? 'insufficient permissions to write the completion record' : failure;
+          throw new AggregateError([error, rollbackError], `Could not roll back ${targetBranch} from ${resultSha} to ${targetSha} after saving completion failed: ${detail}`);
+        }
+      }
+      throw error;
+    }
+  } finally {
+    await cleanupLocalWorktree(cwd, temporary, worktreePath, env);
+  }
 }
 
 export async function mergeGoalBranch(

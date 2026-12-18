@@ -16,7 +16,7 @@ manager 自身の相談では TUI または Slack の登録案を人が承認す
 
 既定の PR 仕上げワークフロー（merge-prepare / merge-review-fix-simple）は、取り込み先の取り込み、CodeRabbit への対応、CI 待ちを担当します。競合のない同期ではフルレビューを呼ばず、AIで競合を解消した場合は初回・再同期ともレビューと修正を経てからpushします。カスタム merge.prepare_workflow または merge.workflow では、レビューや CI 待ちを含む処理が定義された段階に従います。CI の実行中にもタスクを投入できます。結果は prepared、merged、unresolved を区別し、PR の状態とともに返ります。
 
-manager.main_merge はプロジェクト設定から解決されます。approve と auto はどちらも PR を作ります。approve は until: prepare で仕上げ、人のマージを待つ方式です。auto は人が設定した継続の取り込み指示として、until: merge で仕上げからマージまで進める方式です。
+manager.main_merge は、プロジェクトの .takt/config.yaml、グローバルの ~/.takt/config.yaml、既定値 approve の順で解決されます。値は approve、auto、branch、local の4つです。approve と auto はどちらも PR を作ります。approve は until: prepare で仕上げ、人のマージを待つ方式です。auto は人が設定した継続の取り込み指示として、until: merge で仕上げからマージまで進める方式です。branch と local は PR を作らず、完成申請の成功でゴールが completed になります。branch は取り込み先を変えず、local は確認済みの SHA を手元の取り込み先へマージします。
 
 同時実行上限は、プロジェクトの run / watch 全体で共有する数です。manager の自動 run は auto_run に従ってゴールタスクを実行し、自動再試行回数は 0 回です。実行の二重起動はロックで調整され、復旧は保存された状態から manager が判断します。道具使用後に失敗したターンは失敗として保存され、その後の復旧も manager が判断します。
 
@@ -36,11 +36,16 @@ manager.main_merge はプロジェクト設定から解決されます。approve
 
 ## 取り込みと PR
 
-通常タスクの成果はゴールブランチへ集め、そこから取り込み先へ反映します。
+通常タスクの成果はゴールブランチへ集めます。取り込み先へ反映するかどうかと反映の方法は、manager.main_merge で決まります。
 
-takt_complete_goal は expectedSha、証拠付き summary、PR 用の humanChecks を受けます。awaiting_merge ではブランチを push し、保存された取り込み先を base に PR を作成または再利用します。GitHub、origin、PR の head/base を照合し、pullRequest に番号と URL を保存します。取り込み先に内容が未反映なら、PR 保存済みの同じ SHA の再申請で completion の summary と PR 本文を更新できます。PR 未保存で準備を再試行する場合、保存済み humanChecks を優先します。入力した値は未保存欄の補完にだけ使い、その場合は保存済み summary を維持します。humanChecks を省略すれば保存済み値を再利用し、入力 summary を保存できます。保存値も入力値もない場合は、PR 準備前にエラーになります。再申請前にゴールブランチ先端を確認して検証し、保存済み goalSha から進んでいれば新しい先端を確認し直し、その expectedSha、summary、humanChecks で再申請します。既存 PR 本文の読み取りや更新だけが失敗した場合、保存 PR は保持され pullRequestBodyError が返ります。
+takt_complete_goal は expectedSha、証拠付き summary、humanChecks を受け、manager.main_merge の方式でゴールを完成させます。expectedSha はゴールブランチの現在の先端と一致する必要があります。完成の記録の completion.mode は方式、completion.goalSha は確認済みの SHA です。completion.targetSha は完成時に固定する SHA で、approve と auto では反映を確認した取り込み先の SHA、branch では確認済みの SHA（取り込み先の SHA ではありません）、local ではマージ後の手元の取り込み先の SHA（マージコミットとは限りません）です。
 
-保存済みの完成記録を訂正・確認する方法は、申請済み SHA と現在のゴールブランチ先端に応じて選びます。
+branch と local では humanChecks を省略でき、渡すと完成の記録と完成の通知に残ります。branch はゴールブランチを残し、取り込み先を変えずに completed になります。branch の完成通知には、ゴールブランチの名前と確認済みの SHA も載ります。origin があれば、その前に確認済みの SHA をゴールブランチへ push します。origin がなければ push しません。push に失敗すると status: blocked とサニタイズ済みの reason を返し、理由を作業記録と blocked 通知に残して、ゴールは completed になりません。local は push せず、取り込み先の参照を更新する間は一時的なリンク作業コピーで取り込み先のブランチを保持して手元の取り込み先へマージします。取り込み先がいずれかの作業コピーでチェックアウトされているか、マージが衝突すると、取り込み先を変えずに理由をエラーで返し、ゴールは completed になりません。
+取り込み先のブランチを保持している間は、ほかの作業コピーからそのブランチをチェックアウトできません。一時作業コピーは成功・失敗・中断のどの場合も片付けます。--ignore-other-worktrees などで排他を迂回する操作までは防ぎません。
+
+approve と auto の完成申請は PR 用の humanChecks を使います。awaiting_merge ではブランチを push し、保存された取り込み先を base に PR を作成または再利用します。GitHub、origin、PR の head/base を照合し、pullRequest に番号と URL を保存します。取り込み先に内容が未反映なら、PR 保存済みの同じ SHA の再申請で completion の summary と PR 本文を更新できます。PR 未保存で準備を再試行する場合、保存済み humanChecks を優先します。入力した値は未保存欄の補完にだけ使い、その場合は保存済み summary を維持します。humanChecks を省略すれば保存済み値を再利用し、入力 summary を保存できます。保存値も入力値もない場合は、PR 準備前にエラーになります。再申請前にゴールブランチ先端を確認して検証し、保存済み goalSha から進んでいれば新しい先端を確認し直し、その expectedSha、summary、humanChecks で再申請します。既存 PR 本文の読み取りや更新だけが失敗した場合、保存 PR は保持され pullRequestBodyError が返ります。
+
+approve と auto で awaiting_merge に保存した完成記録を訂正・確認する方法は、申請済み SHA と現在のゴールブランチ先端に応じて選びます。branch と local で completed になったゴールは、再オープンできません。
 
 - 再申請前にゴールブランチ先端を確認して検証します。先端が申請済み SHA から進んでいれば、新しい先端を確認し直し、新しい expectedSha、summary、humanChecks で takt_complete_goal に再申請します。申請済み SHA が取り込み先に反映済みの場合も同じです。
 - 先端が申請済み SHA のままで、その SHA が取り込み先に未反映の場合は、保存済みの根拠を訂正するために takt_reopen_goal に理由を渡して created へ戻し、確認済み expectedSha、訂正済み summary、humanChecks で takt_complete_goal に再申請します。
@@ -69,7 +74,7 @@ manager.notifications は question / awaiting_merge / completed / progress / blo
 
 見張りはプロセス消失や PR 状態の変化を配送します。プロセスの生存と開始時刻を照合して状態を判定します。takt_get_run は currentIteration、currentStepStartedAt、currentStepExecutionCount、currentStepPath、終了段階の timestamp / iteration を返し、開始時刻は対応ログの有無に応じて値または不明として扱われます。currentStep は run の記録上の現在 step で、通常はトップレベルの step です。ただし、トップレベルの parallel の step の分岐が子の workflow の step を開始すると、その分岐の step の名前になります。currentStepPath はトップレベルの workflow から実行中の末端の step までの workflow と step を順に並べ、最後の要素だけが startedAt と executionCount を持ちます。子の workflow を呼ぶ step の実行中は、その step が途中の要素になり、子の workflow の step が末端になります。parallel の step の実行中は parallel の step 自体が末端で、分岐の step は含みません。例外として、currentStep がトップレベルの parallel の step の分岐を指し、その parallel の step の今回の実行で分岐が最後に開始した step が実行中のときは、parallel の step、その分岐の step、分岐が呼んだ子の workflow の step の順に並び、ほかの分岐は含みません。分岐のその step が完了した後や分岐の子の workflow が終わった後は、分岐が次の step を開始するまで parallel の step 自体が今回の実行の開始の値を持って末端になります。完了した step を実行中とは説明しません。loop monitor の判定中は、判定の step（`_loop_judge_` で始まる名前）が判定を起こした step（parallel の step を含む）に代わって同じ workflow の末端になり、トップレベルでの判定中も currentStep は判定を起こした step のままです。currentStepStartedAt と currentStepExecutionCount はこの末端の step の値で、currentStep の値ではありません。executionCount は、最新のログで同じ呼出箇所の末端の step が開始された回数です。進捗は「takt-default の develop の中で、development-core の write_tests を2回目として実行中」のように、末端の workflow と step に実行回数を対応させて説明します。executionCount が 0 のときは、ログはあるものの現在の step の開始がまだ記録されていない状態で、currentStepPath は currentStep だけを持ちます。これを0回目とは説明せず、開始の記録待ちとして扱います。executionCount が null のときはログに開始記録がなく不明で、currentStepPath が null なのは run metadata に currentStep の記録がないことを意味し、run で step が一度も開始されていないことを意味するわけではありません。
 
-取り込み先との衝突は pr_conflicting で届きます。同じ衝突の通知は状態の変化に対応し、解消後の再発も通知対象です。mergeable の UNKNOWN は判定保留の状態です。
+保存 PR と取り込み先の衝突は pr_conflicting で届きます。同じ衝突の通知は状態の変化に対応し、解消後の再発も通知対象です。mergeable の UNKNOWN は判定保留の状態です。
 
 specifications は任意の保存フィールドです。takt_get_goal の path に specifications.gherkin、specifications.quint、specifications.alloy を指定すると各本文を取得できます。保存仕様は PR の最終レビューを含むゴールの各タスクの run に TAKT がファイルで自動的に渡し、各ステップの指示にパスを知らせます。指示書には仕様の全文を貼らず、そのタスクが担当する要件の識別子（受け入れ条件の ID など）を書きます。
 

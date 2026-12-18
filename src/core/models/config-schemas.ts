@@ -7,7 +7,7 @@ import { DaemonConfigSchema } from './daemon-config-schema.js';
 import { DEFAULT_LANGUAGE } from '../../shared/constants.js';
 import { MAX_ASSISTANT_INIT_FILES } from './assistant-config.js';
 import { VCS_PROVIDER_TYPES } from './vcs-types.js';
-import { GOAL_PR_PUSH_AUTH_MODES, MAX_FORMAL_SPEC_MODEL_CHECK_TIMEOUT_SECONDS } from './config-types.js';
+import { GOAL_PR_PUSH_AUTH_MODES, MAIN_MERGE_MODES, MAX_FORMAL_SPEC_MODEL_CHECK_TIMEOUT_SECONDS } from './config-types.js';
 import type { CacciaConfig, MergeConfig } from './config-types.js';
 import { PrListWhereRawSchema } from './workflow-system-schemas.js';
 import {
@@ -188,6 +188,7 @@ const ProjectConfigObjectBaseSchema = z.object({
     auto_run: z.boolean().optional(),
     preserve_goal_worktree: z.boolean().optional(),
     workflows: z.union([z.literal('all'), z.array(ManagerWorkflowEntrySchema)]).optional(),
+    main_merge: z.enum(MAIN_MERGE_MODES).optional(),
     runtime_assignments: z.array(ManagerRuntimeAssignmentEntrySchema).optional(),
     // Deprecated: accepted for existing configuration files and ignored.
     sensitive_paths: z.unknown().optional(),
@@ -273,7 +274,6 @@ export const GlobalManagerSlackConfigSchema = z.object({
 
 const ProjectConfigObjectSchema = ProjectConfigObjectBaseSchema.extend({
   manager: ProjectConfigObjectBaseSchema.shape.manager.unwrap().extend({
-    main_merge: z.enum(['auto', 'approve']).optional(),
     goal_pr_push_auth: z.enum(GOAL_PR_PUSH_AUTH_MODES).optional(),
     slack: ProjectManagerSlackConfigSchema.optional(),
   }).optional(),

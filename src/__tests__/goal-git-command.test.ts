@@ -7,7 +7,7 @@ vi.mock('node:child_process', async (original) => ({ ...await original<typeof im
 vi.mock('../shared/utils/spawn.js', () => ({ spawnManagedProcess: doubles.spawn }));
 vi.mock('../infra/task/git-environment.js', () => ({ buildSafeGitEnvironment: doubles.environment }));
 vi.mock('../infra/goals/store.js', () => ({ GoalStore: class { get = doubles.get; getSync() { return structuredClone(goal); } update = doubles.update; } }));
-import { fetchGoalIntegrationBranchSha, goalGitText, hasGoalRemoteBranch, hasUnpublishedPrWork, isGoalCommitIncluded, isGoalContentIncluded, isGoalContentIncludedSync, resolveGoalBranchSha, runGoalGit } from '../infra/goals/git-command.js';
+import { fetchGoalIntegrationBranchSha, goalGitText, hasGoalMergeBase, hasGoalRemoteBranch, hasUnpublishedPrWork, isGoalCommitIncluded, isGoalContentIncluded, isGoalContentIncludedSync, resolveGoalBranchSha, runGoalGit } from '../infra/goals/git-command.js';
 import { checkGoalCompletion } from '../infra/goals/integration.js';
 const sourceSha = 'a'.repeat(40);
 const targetSha = 'b'.repeat(40);
@@ -92,6 +92,20 @@ it('distinguishes a non-ancestor from a Git failure', async () => {
   expect(await isGoalCommitIncluded('/project', 'a', 'b', undefined)).toBe(false);
   processOutput([], 128, 'missing object');
   await expect(isGoalCommitIncluded('/project', 'a', 'b', undefined)).rejects.toThrow();
+});
+it('resolves a common ancestor with merge-base for two commits', async () => {
+  processOutput([]);
+  expect(await hasGoalMergeBase('/project', sourceSha, targetSha, undefined)).toBe(true);
+  const args = doubles.spawn.mock.calls[0]![1] as string[];
+  expect(args.slice(args.indexOf('merge-base'))).toEqual(['merge-base', sourceSha, targetSha]);
+});
+it('reports only merge-base exit code 1 as an absent common ancestor', async () => {
+  processOutput([], 1);
+  expect(await hasGoalMergeBase('/project', sourceSha, targetSha, undefined)).toBe(false);
+});
+it('propagates a merge-base failure instead of reporting an absent ancestor', async () => {
+  processOutput([], 128, 'missing object');
+  await expect(hasGoalMergeBase('/project', sourceSha, targetSha, undefined)).rejects.toThrow();
 });
 it('detects uncommitted PR work without querying the remote', async () => {
   processOutput([Buffer.from(' M code.txt\n')]);

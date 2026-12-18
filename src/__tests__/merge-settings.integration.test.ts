@@ -55,21 +55,37 @@ describe('Merge settings persistence', () => {
       include_forks: true, threat_check_max_diff_bytes: 512,
       where: { author: 'alice', labels: ['ready', 'automation'], head_branch: 'takt/*', same_repository: true } };
     const configPath = scope === 'project' ? join(project, '.takt', 'config.yaml') : getGlobalConfigPath();
-    const rawManager = { auto_run: false, notifications: { progress: false },
-      ...(scope === 'project' ? { main_merge: 'approve' } : {}) };
+    const mainMerge = scope === 'project' ? 'local' : 'branch';
+    const rawManager = { auto_run: false, notifications: { progress: false }, main_merge: mainMerge };
     writeFileSync(configPath, stringify({ merge: rawMerge, manager: rawManager, concurrency: 3, caccia: { enabled: false } }));
     const load = () => scope === 'project' ? loadProjectConfig(project) : loadGlobalConfig();
     const first = load();
     expect(first).toMatchObject({ merge: { workflow: 'custom-merge', prepareWorkflow: 'custom-prepare', method: 'rebase', autoStart: true,
       includeDraft: true, includeForks: true, threatCheckMaxDiffBytes: 512,
       where: rawMerge.where }, concurrency: 3, caccia: { enabled: false },
-      manager: { autoRun: false, notifications: { progress: false },
-        ...(scope === 'project' ? { mainMerge: 'approve' } : {}) } });
+      manager: { autoRun: false, notifications: { progress: false }, mainMerge } });
     if (scope === 'project') saveProjectConfig(project, loadProjectConfig(project));
     else saveGlobalConfig(loadGlobalConfig());
     expect(parse(readFileSync(configPath, 'utf8'))).toMatchObject({ merge: rawMerge, manager: rawManager });
     invalidateGlobalConfigCache();
     expect(load()).toEqual(first);
+  });
+
+  it('globalの未定義のmain_merge値は読み込みエラーにして、manager.main_mergeの値が不正だと示す', () => {
+    writeFileSync(getGlobalConfigPath(), stringify({ manager: { main_merge: 'merge' } }));
+
+    let failure: unknown;
+    try {
+      loadGlobalConfig();
+    } catch (error) {
+      failure = error;
+    }
+
+    expect(failure).toBeInstanceOf(Error);
+    const message = (failure as Error).message;
+    // 整形済みの診断と Zod の issue 一覧のどちらでも、値を指すパスで項目を識別できることを確かめる。
+    expect(message).toMatch(/invalid manager\.main_merge |"path":\s*\[\s*"manager",\s*"main_merge"\s*\]/);
+    expect(message).not.toMatch(/unrecognized/i);
   });
 
   it('projectのmerge設定をprovenance付きで読みglobal設定より優先して実行入口へ解決する', () => {

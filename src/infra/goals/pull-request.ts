@@ -54,6 +54,7 @@ function buildGoalPullRequestBody(
   goal: Goal, completion: NonNullable<Goal['completion']>, humanChecks: string, language: Language,
 ): string {
   const changes = completion.changeSummary;
+  if (changes === undefined) throw new Error('Goal PR completion requires a change summary');
   return [
     TAKT_BODY_START,
     `## ${getLabel('manager.goalPr.objective', language)}`, escapeGoalBodyMarkers(goal.objective),

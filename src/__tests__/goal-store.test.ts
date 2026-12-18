@@ -1,4 +1,5 @@
 import type { Stats } from 'node:fs';
+import { join } from 'node:path';
 import type { GoalProjectionCacheEntry } from '../infra/goals/store.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { GoalStore } from '../infra/goals/store.js';
@@ -7,11 +8,15 @@ import type { Goal } from '../infra/goals/schema.js';
 
 const doubles = vi.hoisted(() => ({
   read: vi.fn(), write: vi.fn(), lstat: vi.fn(), readdir: vi.fn(),
+  mkdtemp: vi.fn(), rename: vi.fn(), remove: vi.fn(), rmdir: vi.fn(),
   inspect: vi.fn(), ancestors: vi.fn(), opendir: vi.fn(),
   safe: vi.fn(), capture: vi.fn(), assertSnapshot: vi.fn(),
 }));
 vi.mock('node:fs/promises', () => ({ opendir: doubles.opendir }));
-vi.mock('node:fs', () => ({ readdirSync: doubles.readdir }));
+vi.mock('node:fs', () => ({
+  mkdtempSync: doubles.mkdtemp, readdirSync: doubles.readdir, renameSync: doubles.rename,
+  rmSync: doubles.remove, rmdirSync: doubles.rmdir,
+}));
 vi.mock('../infra/fs/file-lock.js', () => ({ withFileLock: (_path: string, action: () => unknown) => action() }));
 vi.mock('../infra/goals/execution-lock.js', () => ({ withGoalExecutionLock: (_cwd: string, action: () => unknown) => action() }));
 vi.mock('../shared/utils/private-file.js', () => ({
@@ -25,16 +30,38 @@ vi.mock('../shared/utils/private-path-identity.js', () => ({
 }));
 
 describe('GoalStore validation and publication', () => {
+  const registrationStaging = join('/project', '.takt', '.goal-registration-test');
+
   beforeEach(() => {
     vi.resetAllMocks();
     doubles.lstat.mockReturnValue({});
     doubles.read.mockReturnValue({ state: { exists: false } });
+    doubles.mkdtemp.mockImplementation((prefix: string) => `${prefix}test`);
   });
-  it('validates and publishes a new complete record without creating a lock', async () => {
-    expect(await new GoalStore('/project').create(goalRecord())).toEqual(goalRecord());
-    expect(doubles.write).toHaveBeenCalledOnce();
-    expect(doubles.write.mock.calls[0]![0]).toBe(`/project/.takt/goals/${goalId}/goal.json`);
-    expect(JSON.parse(doubles.write.mock.calls[0]![1])).toEqual(goalRecord());
+  it('publishes the complete goal and registered destination together', async () => {
+    const record = goalRecord();
+    expect(await new GoalStore('/project').create(record)).toEqual(record);
+    expect(doubles.write.mock.calls.map(([file, contents]) => [file, JSON.parse(contents)])).toEqual([
+      [join(registrationStaging, 'registered-integration-branch.json'), record.integrationBranch],
+      [join(registrationStaging, 'goal.json'), record],
+    ]);
+    expect(doubles.rename).toHaveBeenCalledExactlyOnceWith(registrationStaging, join('/project', '.takt', 'goals', goalId));
+    expect(doubles.rename.mock.invocationCallOrder[0]).toBeGreaterThan(doubles.write.mock.invocationCallOrder[1]!);
+  });
+
+  it('discards a failed staged registration and publishes a retry with its own approved destination', async () => {
+    const failure = new Error('goal record write failed');
+    doubles.write.mockImplementationOnce(() => undefined).mockImplementationOnce(() => { throw failure; });
+    const store = new GoalStore('/project');
+
+    await expect(store.create(goalRecord())).rejects.toBe(failure);
+    expect(doubles.rename).not.toHaveBeenCalled();
+    expect(doubles.remove).toHaveBeenCalledExactlyOnceWith(registrationStaging, { recursive: true, force: true });
+
+    const retry = { ...goalRecord(), integrationBranch: 'release' };
+    expect(await store.create(retry)).toEqual(retry);
+    expect(doubles.write.mock.calls.at(-2)?.[1]).toBe(JSON.stringify(retry.integrationBranch));
+    expect(doubles.rename).toHaveBeenCalledOnce();
   });
   it('refuses an existing record without publishing', async () => {
     doubles.read.mockReturnValue({ content: Buffer.from(JSON.stringify(goalRecord())) });

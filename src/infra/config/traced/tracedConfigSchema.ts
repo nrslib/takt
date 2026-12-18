@@ -222,6 +222,7 @@ const GLOBAL_TRACKED_KEYS = [
   'manager.refresh_interval_ms',
   'manager.workflows',
   'manager.runtime_assignments',
+  'manager.main_merge',
   'manager.notifications',
   'manager.notifications.question',
   'manager.notifications.awaiting_merge',
