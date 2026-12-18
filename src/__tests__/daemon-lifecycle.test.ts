@@ -10,7 +10,7 @@ import { enterCentralExecution } from '../shared/utils/child-process-env.js';
 
 const doubles = vi.hoisted(() => ({
   read: vi.fn(), running: vi.fn(), remove: vi.fn(), spawn: vi.fn(),
-  open: vi.fn(), close: vi.fn(), delay: vi.fn(), directory: vi.fn(),
+  open: vi.fn(), close: vi.fn(), delay: vi.fn(), directory: vi.fn(), logRead: vi.fn(),
   ready: vi.fn(), entry: vi.fn<() => string | undefined>(),
 }));
 vi.mock('node:url', async (original) => {
@@ -25,7 +25,7 @@ vi.mock('../infra/daemon/owner.js', () => ({
 vi.mock('node:child_process', () => ({ spawn: doubles.spawn }));
 vi.mock('node:fs/promises', async (original) => ({ ...await original<typeof import('node:fs/promises')>(), open: doubles.open }));
 vi.mock('node:timers/promises', () => ({ setTimeout: doubles.delay }));
-vi.mock('../infra/daemon/privateFile.js', () => ({ ensurePrivateDirectory: doubles.directory }));
+vi.mock('../infra/daemon/privateFile.js', () => ({ ensurePrivateDirectory: doubles.directory, readPrivateFile: doubles.logRead }));
 vi.mock('../shared/utils/cli-invocation.js', () => ({ resolveCliInvocation: () => ({ cliPath: daemonEntryPath(), args: [daemonEntryPath()] }) }));
 
 const owner: DaemonOwner = {
@@ -41,6 +41,7 @@ beforeEach(() => {
   doubles.read.mockReset().mockReturnValue(undefined);
   doubles.entry.mockReset();
   doubles.running.mockReset().mockReturnValue(true);
+  doubles.logRead.mockReset().mockResolvedValue(undefined);
   socket = { destroy: vi.fn() };
   doubles.ready.mockReset().mockResolvedValue(socket);
   doubles.open.mockResolvedValue({ fd: 42, close: doubles.close });
@@ -240,7 +241,7 @@ it('bounds IPC readiness waiting for the winning daemon after its own child exit
 
   await expect(ensureDaemon()).rejects.toThrow();
 
-  expect(now).toBe(5_000);
+  expect(now).toBe(30_000);
   expect(doubles.ready).toHaveBeenCalledWith(process.env.TAKT_CONFIG_DIR, winner);
   expect(doubles.spawn).toHaveBeenCalledOnce();
   expect(doubles.remove).not.toHaveBeenCalled();
@@ -435,6 +436,22 @@ it('rejects startup when the child exits without an owner record', async () => {
   expect(doubles.close).toHaveBeenCalledWith();
 });
 
+it('reports the start log and the child state when startup is not confirmed', async () => {
+  doubles.spawn.mockImplementation(() => {
+    queueMicrotask(() => { child.exitCode = 1; child.emit('spawn'); });
+    return child;
+  });
+  doubles.logRead.mockResolvedValue(Buffer.from('Cannot verify daemon owner: Error: kill EPERM\n'));
+
+  const message = String(await ensureDaemon().then(() => undefined, (failure: unknown) => failure instanceof Error ? failure.message : failure));
+
+  expect(message).toContain('Daemon startup was not confirmed');
+  expect(message).toContain('daemon-start-');
+  expect(message).toContain('child: exit code 1');
+  expect(message).toContain('Cannot verify daemon owner: Error: kill EPERM');
+  expect(doubles.logRead).toHaveBeenCalledWith(expect.stringContaining('daemon-start-'), 16 * 1024);
+});
+
 it.each(['start', 'stop'] as const)('keeps waiting bounded when %s cannot be confirmed', async (operation) => {
   let now = 0;
   vi.spyOn(Date, 'now').mockImplementation(() => now);
@@ -450,7 +467,7 @@ it.each(['start', 'stop'] as const)('keeps waiting bounded when %s cannot be con
     expect(kill).toHaveBeenCalledOnce();
     expect(doubles.remove).not.toHaveBeenCalled();
   }
-  expect(now).toBe(operation === 'start' ? 5_000 : 30_000);
+  expect(now).toBe(30_000);
 });
 
 it('allows child shutdown grace, forced termination and cleanup before confirming stop', async () => {

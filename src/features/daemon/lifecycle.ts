@@ -9,12 +9,16 @@ import { isDaemonOwnerRunning, readDaemonOwner, removeDaemonOwner, type DaemonOw
 import { packageVersion } from '../../shared/package-info.js';
 import { buildChildProcessEnv } from '../../shared/utils/child-process-env.js';
 import { createLogger } from '../../shared/utils/debug.js';
-import { ensurePrivateDirectory } from '../../infra/daemon/privateFile.js';
+import { ensurePrivateDirectory, readPrivateFile } from '../../infra/daemon/privateFile.js';
 import { resolveDaemonConfigDirectory } from '../../infra/daemon/ipcEndpoint.js';
 import { connectConversationIpc } from './conversationReadiness.js';
 import type { Socket } from 'node:net';
 
+// 1 操作の I/O 期限。daemon の生存確認や IPC の 1 回の待ちに使う。
 const PROCESS_WAIT_MS = 5_000;
+// 起動確認の期限。daemon は登録を終えたあとも、会話の復元などの準備を終えるまで IPC に応答しない。
+// この準備は 1 操作の期限を超えることがあるため、起動確認だけは別の期限で待つ。
+const STARTUP_WAIT_MS = 30_000;
 // 子の終了猶予（5秒）に加え、強制終了・保存・watcher/IPC の後片付けを待つ。
 const STOP_WAIT_MS = 30_000;
 const PROCESS_POLL_MS = 50;
@@ -132,7 +136,8 @@ async function startDaemon(directory: string, cliPath: string, mode: 'managed' |
   const connect = mode === 'independent' ? connectDirectorIpc : connectConversationIpc;
   const logs = join(directory, 'logs');
   await ensurePrivateDirectory(logs);
-  const descriptor = await open(join(logs, `daemon-start-${randomUUID()}.log`), 'wx', 0o600);
+  const logPath = join(logs, `daemon-start-${randomUUID()}.log`);
+  const descriptor = await open(logPath, 'wx', 0o600);
   let child: ReturnType<typeof spawn>;
   try {
     const env = daemonEnvironment();
@@ -147,7 +152,7 @@ async function startDaemon(directory: string, cliPath: string, mode: 'managed' |
   } finally {
     await descriptor.close();
   }
-  const deadline = Date.now() + PROCESS_WAIT_MS;
+  const deadline = Date.now() + STARTUP_WAIT_MS;
   while (Date.now() < deadline) {
     const started = await readDaemonOwner(directory);
     // A concurrent owner can win registration even if this child has already exited.
@@ -163,7 +168,16 @@ async function startDaemon(directory: string, cliPath: string, mode: 'managed' |
     }
     await delay(PROCESS_POLL_MS);
   }
-  throw new Error('Daemon startup was not confirmed; see the global logs directory');
+  throw new Error(`Daemon startup was not confirmed${await startupFailureDetail(logPath, child)}`);
+}
+
+/** 起動確認に失敗した理由を、子の終了状態と起動ログの末尾から組み立てる。読み取りの失敗は原因究明を妨げない。 */
+async function startupFailureDetail(logPath: string, child: ReturnType<typeof spawn>): Promise<string> {
+  const state = child.exitCode !== null ? `exit code ${child.exitCode}`
+    : child.signalCode !== null ? `signal ${child.signalCode}` : 'still running';
+  const logged = await Promise.resolve(readPrivateFile(logPath, 16 * 1024)).catch(() => undefined);
+  const tail = logged?.toString('utf8').trim().slice(-800);
+  return ` (log: ${logPath}, child: ${state}${tail === undefined || tail === '' ? '' : `, log tail: ${tail}`})`;
 }
 
 /** 手動起動も daemon 専用入口に入り、端末・シグナル・終了状態を引き継ぐ。 */
