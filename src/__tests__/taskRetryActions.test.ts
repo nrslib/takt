@@ -33,7 +33,6 @@ const {
   mockHeader,
   mockStatus,
   mockIsWorkflowPath,
-  mockLoadAllStandaloneWorkflowsWithSources,
   mockPrepareTaskSpecDirectory,
   mockCleanupPreparedTaskSpec,
   mockResolveTaskOrderContent,
@@ -84,7 +83,6 @@ const {
   mockHeader: vi.fn(),
   mockStatus: vi.fn(),
   mockIsWorkflowPath: vi.fn<(workflow: string) => boolean>(() => false),
-  mockLoadAllStandaloneWorkflowsWithSources: vi.fn(() => new Map<string, unknown>([['default', {}]])),
   mockPrepareTaskSpecDirectory: vi.fn(),
   mockCleanupPreparedTaskSpec: vi.fn(),
   mockResolveTaskOrderContent: vi.fn(() => 'Do something'),
@@ -132,7 +130,6 @@ vi.mock('../infra/config/index.js', () => ({
   resolveWorkflowCallTarget: (...args: unknown[]) => mockResolveWorkflowCallTarget(...args),
   getWorkflowDescription: mockGetWorkflowDescription,
   isWorkflowPath: mockIsWorkflowPath,
-  loadAllStandaloneWorkflowsWithSources: mockLoadAllStandaloneWorkflowsWithSources,
 }));
 
 vi.mock('../features/interactive/index.js', () => ({
@@ -481,7 +478,6 @@ beforeEach(() => {
     },
   );
   mockIsWorkflowPath.mockImplementation((workflow: string) => workflow.startsWith('/') || workflow.startsWith('~') || workflow.startsWith('./') || workflow.startsWith('../') || workflow.endsWith('.yaml') || workflow.endsWith('.yml'));
-  mockLoadAllStandaloneWorkflowsWithSources.mockReturnValue(new Map<string, unknown>([['default', {}], ['selected-workflow', {}]]));
   mockSelectOptionWithDefault.mockImplementation(
     (_message: string, options: Array<{ label: string; value: string; selectable?: boolean }>) => (
       options.find(
@@ -1243,7 +1239,9 @@ describe('requeueFailedTask', () => {
 
     expect(result).toBe(false);
     expect(mockRequeueTask).not.toHaveBeenCalled();
-    expect(mockLoadWorkflowByIdentifier).not.toHaveBeenCalled();
+    // Only the reuse check of the previous workflow loads one; nothing is loaded after the cancel.
+    expect(mockLoadWorkflowByIdentifier).toHaveBeenCalledTimes(1);
+    expect(mockLoadWorkflowByIdentifier).toHaveBeenCalledWith('default', '/project');
   });
 
   it('should return false when start step selection is cancelled', async () => {
@@ -2399,7 +2397,9 @@ describe('retryFailedTask', () => {
     const result = await retryFailedTask(task, '/project');
 
     expect(result).toBe(false);
-    expect(mockLoadWorkflowByIdentifier).not.toHaveBeenCalled();
+    // Only the reuse check of the previous workflow loads one; nothing is loaded after the cancel.
+    expect(mockLoadWorkflowByIdentifier).toHaveBeenCalledTimes(1);
+    expect(mockLoadWorkflowByIdentifier).toHaveBeenCalledWith('default', '/project');
   });
 
   it('should return false when retry mode is cancelled', async () => {

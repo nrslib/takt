@@ -8,19 +8,17 @@ const {
   mockSelectWorkflow,
   mockIsWorkflowPath,
   mockLoadWorkflowByIdentifier,
-  mockLoadAllStandaloneWorkflowsWithSources,
   mockWarn,
   mockListRecentRuns,
   mockSelectRun,
   mockLoadRunSessionContext,
 } = vi.hoisted(() => ({
   mockDebug: vi.fn(),
-  mockConfirmWithCancel: vi.fn(),
+  mockConfirmWithCancel: vi.fn<(...args: unknown[]) => unknown>(),
   mockGetLabel: vi.fn((_key: string, _lang?: string, vars?: Record<string, string>) => `Use previous workflow "${vars?.workflow ?? ''}"?`),
-  mockSelectWorkflow: vi.fn(),
-  mockIsWorkflowPath: vi.fn(() => false),
-  mockLoadWorkflowByIdentifier: vi.fn(() => ({ name: 'path-workflow' })),
-  mockLoadAllStandaloneWorkflowsWithSources: vi.fn(() => new Map<string, unknown>([['default', {}], ['selected-workflow', {}]])),
+  mockSelectWorkflow: vi.fn<(...args: unknown[]) => unknown>(),
+  mockIsWorkflowPath: vi.fn<(...args: unknown[]) => boolean>(() => false),
+  mockLoadWorkflowByIdentifier: vi.fn<(...args: unknown[]) => unknown>(() => ({ name: 'path-workflow' })),
   mockWarn: vi.fn(),
   mockListRecentRuns: vi.fn<typeof import('../features/interactive/runSessionReader.js').listRecentRuns>(),
   mockSelectRun: vi.fn(),
@@ -44,7 +42,7 @@ vi.mock('../shared/prompt/index.js', () => ({
 }));
 
 vi.mock('../shared/i18n/index.js', () => ({
-  getLabel: (...args: unknown[]) => mockGetLabel(...args),
+  getLabel: (key: string, lang?: string, vars?: Record<string, string>) => mockGetLabel(key, lang, vars),
 }));
 
 vi.mock('../shared/ui/index.js', () => ({
@@ -59,7 +57,6 @@ vi.mock('../infra/config/index.js', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   isWorkflowPath: (...args: unknown[]) => mockIsWorkflowPath(...args),
   loadWorkflowByIdentifier: (...args: unknown[]) => mockLoadWorkflowByIdentifier(...args),
-  loadAllStandaloneWorkflowsWithSources: (...args: unknown[]) => mockLoadAllStandaloneWorkflowsWithSources(...args),
 }));
 
 import {
@@ -331,8 +328,8 @@ describe('selectWorkflowWithOptionalReuse', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockIsWorkflowPath.mockReturnValue(false);
+    mockLoadWorkflowByIdentifier.mockReset();
     mockLoadWorkflowByIdentifier.mockReturnValue({ name: 'path-workflow' });
-    mockLoadAllStandaloneWorkflowsWithSources.mockReturnValue(new Map<string, unknown>([['default', {}], ['selected-workflow', {}]]));
     mockSelectWorkflow.mockResolvedValue('selected-workflow');
   });
 
@@ -364,32 +361,47 @@ describe('selectWorkflowWithOptionalReuse', () => {
     expect(mockSelectWorkflow).toHaveBeenCalledWith('/project');
   });
 
+  it('前回 workflow 名は、その 1 件だけを読み込んで再利用できるかを確かめる', async () => {
+    mockConfirmWithCancel.mockResolvedValue({ kind: 'value', value: true });
+
+    await selectWorkflowWithOptionalReuse('/project', 'default', '/worktree', 'en');
+
+    expect(mockLoadWorkflowByIdentifier).toHaveBeenCalledTimes(1);
+    expect(mockLoadWorkflowByIdentifier).toHaveBeenCalledWith('default', '/project');
+  });
+
   it('未登録の前回 workflow 名は確認せず拒否して workflow 選択にフォールバックする', async () => {
-    mockLoadAllStandaloneWorkflowsWithSources.mockReturnValue(new Map<string, unknown>([['default', {}]]));
+    mockLoadWorkflowByIdentifier.mockReturnValue(null);
 
     const selected = await selectWorkflowWithOptionalReuse('/project', 'tampered-workflow', '/worktree', 'en');
+
+    expect(selected).toBe('selected-workflow');
+    expect(mockConfirmWithCancel).not.toHaveBeenCalled();
+    expect(mockWarn).not.toHaveBeenCalled();
+    expect(mockSelectWorkflow).toHaveBeenCalledWith('/project');
+  });
+
+  it('internal な前回 workflow 名は確認せず拒否して workflow 選択にフォールバックする', async () => {
+    mockLoadWorkflowByIdentifier.mockReturnValue({ name: 'internal-child', subworkflow: { callable: true, visibility: 'internal' } });
+
+    const selected = await selectWorkflowWithOptionalReuse('/project', 'internal-child', '/worktree', 'en');
 
     expect(selected).toBe('selected-workflow');
     expect(mockConfirmWithCancel).not.toHaveBeenCalled();
     expect(mockSelectWorkflow).toHaveBeenCalledWith('/project');
   });
 
-  it('再利用候補の解決で warning callback を UI warn に配線する', async () => {
-    mockLoadAllStandaloneWorkflowsWithSources.mockImplementation(
-      (_projectDir: string, options?: { onWarning?: (message: string) => void }) => {
-        options?.onWarning?.('Workflow "broken" failed to load');
-        return new Map<string, unknown>([['selected-workflow', {}]]);
-      },
-    );
-    mockConfirmWithCancel.mockResolvedValue({ kind: 'value', value: false });
+  it('前回 workflow 名の読み込みが失敗したら警告して workflow 選択に進む', async () => {
+    mockLoadWorkflowByIdentifier.mockImplementation(() => {
+      throw new Error('Workflow "broken" failed to load');
+    });
 
-    await selectWorkflowWithOptionalReuse('/project', 'selected-workflow', '/worktree', 'en');
+    const selected = await selectWorkflowWithOptionalReuse('/project', 'broken', '/worktree', 'en');
 
-    expect(mockLoadAllStandaloneWorkflowsWithSources).toHaveBeenCalledWith(
-      '/project',
-      expect.objectContaining({ onWarning: expect.any(Function) }),
-    );
+    expect(selected).toBe('selected-workflow');
     expect(mockWarn).toHaveBeenCalledWith(expect.stringContaining('broken'));
+    expect(mockConfirmWithCancel).not.toHaveBeenCalled();
+    expect(mockSelectWorkflow).toHaveBeenCalledWith('/project');
   });
 
   it('前回 workflow が path の場合も存在確認できれば再利用確認の対象にする', async () => {
