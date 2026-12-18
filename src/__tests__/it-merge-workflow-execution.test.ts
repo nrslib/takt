@@ -102,6 +102,7 @@ interface Scenario {
   vcs?: 'github' | 'gitlab';
   ciChecks?: 'none';
   ciMode?: 'auto' | 'wait' | 'skip';
+  waitCiMergeable?: string;
   actionsRun?: boolean;
   actionsUnavailable?: boolean;
   syncReviewFindings?: readonly SyncReviewFinding[];
@@ -618,6 +619,12 @@ describe('Builtin PR merge workflow execution', () => {
       }),
     };
     const engine = new WorkflowEngine(workflow, cloneCwd, `Review PR ${prNumber}`, engineOptions);
+    engine.on('step:start', (step) => {
+      if (step.name === 'wait_ci' && scenario.waitCiMergeable !== undefined) {
+        scenario.mergeable = scenario.waitCiMergeable;
+        scenario.waitCiMergeable = undefined;
+      }
+    });
     engine.on('workflow:abort', (_state, reason) => failures.push(reason));
     return { engine, workflow, calls, judgedSteps, comments, failures, observedStatuses, childContexts, cloneCwd,
       executeEffect, simpleReviewPrompts, agentPrompts, syncReviewContext, recoveryPrompts, reportDirectory, fetchPrCiFailure, rerunPrCi,
@@ -634,6 +641,7 @@ describe('Builtin PR merge workflow execution', () => {
         return { success: state.status === 'completed' };
       }),
       setRemoteHead: (value: string) => { remoteHeadOverride = value; },
+      setMergeable: (value: string) => { scenario.mergeable = value; },
       setRerun: (attempt: number, status: string, conclusion: string) => {
         rerunAttempt = attempt;
         rerunStatus = status;
@@ -740,6 +748,46 @@ describe('Builtin PR merge workflow execution', () => {
       expect(h.rerunPrCi).not.toHaveBeenCalled();
       expect(h.calls.filter((call) => call === 'merge_pr')).toHaveLength(name === 'merge-prepare' ? 0 : 1);
       expect(h.comments.at(-1)).not.toMatch(/CI passed|CI\s*通過/u);
+    });
+  });
+
+  describe.each((['ja', 'en'] as const).flatMap((language) =>
+    ['merge-prepare', 'merge-review', 'merge-review-fix', 'merge-review-fix-simple']
+      .map((name) => ({ language, name })),
+  ))('$languageの$nameはCI skip後もmergeable UNKNOWNを再取得する', ({ language, name }) => {
+    it('UNKNOWNの間は待機し、既知になった後に処理を続ける', async () => {
+      const h = harness(name, { ciMode: 'skip', ciPassed: false, mergeable: 'MERGEABLE',
+        waitCiMergeable: 'UNKNOWN', caccia: cacciaWithoutReviewThreads('a'.repeat(40)) }, language);
+      const ciWait = nextStepStart(h.engine, 'wait_ci');
+      const running = h.engine.run();
+      try {
+        await ciWait;
+        await advanceWorkflowTime(0);
+        expect(h.engine.getState().status).toBe('running');
+        expect(h.engine.getState().systemContexts.get('wait_ci')?.status).toMatchObject({ mergeable: 'UNKNOWN' });
+        if (name === 'merge-review-fix-simple') {
+          expect(h.engine.getState().systemContexts.get('wait_ci')?.status).toMatchObject({
+            preparedWithoutSync: false, preparedMergeStatePending: false,
+          });
+        }
+        expect(hasCodeRabbitReviewThreads).not.toHaveBeenCalled();
+        expect(h.calls).not.toContain('merge_pr');
+
+        h.setMergeable('MERGEABLE');
+        await advanceWorkflowTime(15_000);
+        expect((await running).status).toBe('completed');
+        expect(h.observedStatuses.at(-1)?.mergeable).toBe('MERGEABLE');
+        expect(hasCodeRabbitReviewThreads).toHaveBeenCalledOnce();
+        if (name === 'merge-review') {
+          const judgePrompt = h.agentPrompts.find(({ workflow, step }) => workflow === name && step === 'judge')?.prompt;
+          expect(judgePrompt).toContain('CI skipped: true');
+          expect(judgePrompt).toContain('CI passed: false');
+        }
+      } finally {
+        if (h.engine.getState().status === 'running') h.engine.abort();
+        await advanceWorkflowTime(0);
+        await running;
+      }
     });
   });
 
@@ -1084,7 +1132,6 @@ describe('Builtin PR merge workflow execution', () => {
       { mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', reviewDecision: 'APPROVED', merges: 1 },
       { mergeable: 'MERGEABLE', mergeStateStatus: 'BEHIND', reviewDecision: 'APPROVED', merges: 1 },
       { mergeable: 'BEHIND', mergeStateStatus: 'BEHIND', reviewDecision: 'APPROVED', merges: 1 },
-      { mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN', reviewDecision: 'APPROVED', merges: 0 },
       { mergeable: 'MERGEABLE', mergeStateStatus: 'BEHIND', reviewDecision: 'CHANGES_REQUESTED', merges: 0 },
       { mergeable: 'BEHIND', mergeStateStatus: 'BEHIND', reviewDecision: 'CHANGES_REQUESTED', merges: 0 },
     ])('$mergeable/$mergeStateStatusの$reviewDecisionでは取り込み直さず既存のマージ条件を守る', async ({ mergeable, mergeStateStatus, reviewDecision, merges }) => {
@@ -1285,7 +1332,6 @@ describe('Builtin PR merge workflow execution', () => {
   it.each([
     { name: 'merge-review', scenario: { ciPassed: false }, reason: 'CI checks failed' },
     { name: 'merge-prepare', scenario: { reviewDecision: 'CHANGES_REQUESTED' }, reason: 'CHANGES_REQUESTED' },
-    { name: 'merge-prepare', scenario: { mergeable: 'UNKNOWN' }, reason: 'mergeability is UNKNOWN' },
   ])('$reasonで止まる場合はCodeRabbitのスレッドを再確認しない', async ({ name, scenario, reason }) => {
     const h = harness(name, { ...scenario, caccia: cacciaWithoutReviewThreads }, 'en');
     expect((await h.engine.run()).status, h.failures.join('\n')).toBe('aborted');

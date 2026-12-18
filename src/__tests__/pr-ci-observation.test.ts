@@ -134,6 +134,78 @@ describe('PR CI observation persistence', () => {
     write.mockRestore();
     expect(await observe()).toBe(180_000);
   });
+  it.each([
+    { change: 'eligibility loss', invalidate: () => observe(head, false), resume: () => observe() },
+    { change: 'head change', invalidate: () => observe(other), resume: () => observe() },
+  ])('does not reuse an old period after a failed $change reset', async ({ invalidate, resume }) => {
+    await observe();
+    vi.setSystemTime(start + 120_000);
+    const originalWrite = privateFile.writePrivateFile;
+    let failed = false;
+    vi.spyOn(privateFile, 'writePrivateFile').mockImplementation(async (path, content, signal, options) => {
+      if (!failed && path.endsWith('.json')) {
+        failed = true;
+        throw new Error('disk full');
+      }
+      return originalWrite(path, content, signal, options);
+    });
+    expect(await invalidate()).toBeUndefined();
+    expect(failed).toBe(true);
+
+    const script = [
+      "import { observePrCi } from './src/infra/git/pr-ci-observation.ts';",
+      'Date.now = () => Number(process.argv[4]);',
+      'process.stdout.write(String(await observePrCi(process.argv[1], JSON.parse(process.argv[2]), process.argv[3], true)));',
+    ].join('\n');
+    const result = execFileSync(process.execPath, ['--import', 'tsx', '--input-type=module', '--eval', script,
+      cwd, JSON.stringify(identity), head, String(start + 180_000)], {
+      cwd: process.cwd(), encoding: 'utf8', timeout: 10_000,
+    });
+    expect(result).toBe('0');
+
+    vi.setSystemTime(start + 180_000);
+    expect(await resume()).toBe(0);
+    vi.setSystemTime(start + 360_000);
+    expect(await resume()).toBe(180_000);
+  });
+  it('does not restore an old period when a delayed reset publication fails', async () => {
+    await observe();
+    let resume!: () => void;
+    const paused = new Promise<void>((resolve) => { resume = resolve; });
+    let entered!: () => void;
+    const started = new Promise<void>((resolve) => { entered = resolve; });
+    vi.spyOn(privateFile, 'ensurePrivateDirectory').mockImplementationOnce(async () => {
+      entered();
+      await paused;
+    });
+    vi.setSystemTime(start + 100);
+    const older = observe(head, false);
+    await started;
+
+    const originalWrite = privateFile.writePrivateFile;
+    let failNextObservationWrite = false;
+    vi.spyOn(privateFile, 'writePrivateFile').mockImplementation(async (path, content, signal, options) => {
+      if (failNextObservationWrite && path.endsWith('.json')) {
+        failNextObservationWrite = false;
+        throw new Error('disk full');
+      }
+      return originalWrite(path, content, signal, options);
+    });
+    try {
+      vi.setSystemTime(start + 200);
+      await observe();
+      failNextObservationWrite = true;
+    } finally {
+      resume();
+      await older;
+    }
+    expect(failNextObservationWrite).toBe(false);
+
+    vi.setSystemTime(start + 180_000);
+    expect(await observe()).toBe(0);
+    vi.setSystemTime(start + 360_000);
+    expect(await observe()).toBe(180_000);
+  });
   it('rejects a symlinked observation directory without writing outside it', async () => {
     const outside = join(cwd, 'outside');
     mkdirSync(outside);

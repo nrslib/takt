@@ -50,7 +50,7 @@ steps:
         as: status
         recheck_caccia_from: caccia
     wait:
-      until: 'when(context.wait_ci.status.ciWaitFinished == true && context.wait_ci.status.headSha == effect.caccia.caccia.headSha)'
+      until: 'when(context.wait_ci.status.ciWaitFinished == true && context.wait_ci.status.headSha == effect.caccia.caccia.headSha && context.wait_ci.status.mergeable != "UNKNOWN")'
       on_timeout: timeout
     rules:
       - condition: when(context.wait_ci.status.ciAccepted == false)
@@ -74,10 +74,11 @@ steps:
     instruction: |
       対象PRの累積差分について、完了済みのレビューステップから渡された次のレビューサマリーとその他の報告を確認してください。
       レビューサマリー: {report:review-summary.md}
-      子workflowのCOMPLETEを承認とみなしてはいけません。未解消の指摘、外部レビューのCHANGES_REQUESTED、CI失敗、競合があれば approved=false とし、具体的な理由を出力してください。
+      子workflowのCOMPLETEを承認とみなしてはいけません。未解消の指摘、外部レビューのCHANGES_REQUESTED、CI失敗（CI待機を明示的にskipした場合を除く）、競合があれば approved=false とし、具体的な理由を出力してください。
       head SHA: {context:wait_ci.status.headSha}
       CI accepted: {context:wait_ci.status.ciAccepted}
       CI passed: {context:wait_ci.status.ci.passed}
+      CI skipped: {context:wait_ci.status.ci.skipped}
       CI acceptedはCI通過、確認済みのCI対象なし、明示skipのいずれかを表します。accepted=trueだけでチェックが通過したと判断しないでください。明示skipの場合はCI失敗だけを承認拒否の理由にしないでください。
       Mergeability: {context:wait_ci.status.mergeable}
       Merge state: {context:wait_ci.status.mergeStateStatus}

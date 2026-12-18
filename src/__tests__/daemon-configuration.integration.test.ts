@@ -138,9 +138,9 @@ describe.each(['global', 'project'] as const)('%s daemon configuration', (scope)
   });
   it('reads only the merge CI policy needed for notices and preserves an explicit empty block', async () => {
     await writeFile(configPath, JSON.stringify({ merge: { ci: 'skip', workflow: 1, method: 'unrelated' } }));
-    expect(await read()).toMatchObject({ merge: { ci: 'skip' } });
+    expect((await read()).merge).toEqual({ ci: 'skip' });
     await writeFile(configPath, JSON.stringify({ merge: { method: 'unrelated' } }));
-    expect(await read()).toMatchObject({ merge: {} });
+    expect((await read()).merge).toEqual({});
     await writeFile(configPath, JSON.stringify({ merge: { ci: 'invalid' } }));
     await expect(read()).rejects.toThrow();
   });

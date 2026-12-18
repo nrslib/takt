@@ -50,7 +50,7 @@ steps:
         as: status
         recheck_caccia_from: caccia
     wait:
-      until: 'when(context.wait_ci.status.ciWaitFinished == true && context.wait_ci.status.headSha == effect.caccia.caccia.headSha)'
+      until: 'when(context.wait_ci.status.ciWaitFinished == true && context.wait_ci.status.headSha == effect.caccia.caccia.headSha && context.wait_ci.status.mergeable != "UNKNOWN")'
       on_timeout: timeout
     rules:
       - condition: when(context.wait_ci.status.ciAccepted == false)
@@ -74,10 +74,11 @@ steps:
     instruction: |
       Assess the cumulative PR diff using the following review summary and other supplied reports from the completed review step.
       Review summary: {report:review-summary.md}
-      Child COMPLETE is not approval. Set approved=false for unresolved findings, CHANGES_REQUESTED reviews, failed CI or conflicts, and explain the reason.
+      Child COMPLETE is not approval. Set approved=false for unresolved findings, CHANGES_REQUESTED reviews, failed CI unless CI wait was explicitly skipped, or conflicts, and explain the reason.
       head SHA: {context:wait_ci.status.headSha}
       CI accepted: {context:wait_ci.status.ciAccepted}
       CI passed: {context:wait_ci.status.ci.passed}
+      CI skipped: {context:wait_ci.status.ci.skipped}
       CI accepted includes passing checks, confirmed no CI, or an explicit skip. Do not treat accepted=true as proof that checks passed. With an explicit skip, failed checks alone must not prevent approval.
       Mergeability: {context:wait_ci.status.mergeable}
       Merge state: {context:wait_ci.status.mergeStateStatus}
