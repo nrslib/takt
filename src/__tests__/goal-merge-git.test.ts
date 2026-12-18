@@ -1,3 +1,5 @@
+import { dirname } from 'node:path';
+import { tmpdir } from 'node:os';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 const doubles = vi.hoisted(() => ({ text: vi.fn(), run: vi.fn(), sha: vi.fn(), included: vi.fn(), create: vi.fn(), remove: vi.fn(), warn: vi.fn(), environment: vi.fn(), suppress: vi.fn() }));
 vi.mock('../infra/goals/git-command.js', () => ({
@@ -147,7 +149,7 @@ describe('local target merge', () => {
     let checks = 0;
     doubles.run.mockImplementation(async (_cwd: string, args: string[]) => {
       if (args[0] === 'worktree') {
-        order.push(`worktree-${++checks}`);
+        order.push(`worktree-list-${++checks}`);
         return { output: Buffer.from(''), truncated: false, code: 0 };
       }
       if (args[0] === 'merge-tree') {
@@ -157,14 +159,18 @@ describe('local target merge', () => {
       throw new Error(`Unexpected Git command: ${args.join(' ')}`);
     });
     doubles.text.mockImplementation(async (_cwd: string, args: string[]) => {
+      if (args[0] === 'worktree' && args[1] === 'add') { order.push('worktree-add'); return ''; }
+      if (args[0] === 'worktree' && args[1] === 'remove') { order.push('worktree-remove'); return ''; }
+      if (args[0] === 'worktree' && args[1] === 'prune') { order.push('worktree-prune'); return ''; }
       order.push(args[0]!);
       if (args[0] === 'commit-tree') return merged;
       if (args[0] === 'update-ref') return '';
       throw new Error(`Unexpected Git command: ${args.join(' ')}`);
     });
+    doubles.remove.mockImplementation(async () => { order.push('rm'); });
   }
 
-  it('runs the pre-update guard before the final worktree check and updates the target directly afterwards', async () => {
+  it('holds the target in a temporary worktree under the OS temp directory for the pre-update guard and conditional update', async () => {
     const order: string[] = [];
     mergeTreeGit(order);
 
@@ -172,8 +178,27 @@ describe('local target merge', () => {
       order.push('assertBeforeUpdate');
     })).toEqual({ status: 'merged', sha: merged });
 
-    expect(order).toEqual(['worktree-1', 'merge-tree', 'commit-tree', 'assertBeforeUpdate', 'worktree-2', 'update-ref']);
+    expect(order.indexOf('worktree-list-1')).toBeLessThan(order.indexOf('merge-tree'));
+    expect(order.indexOf('merge-tree')).toBeLessThan(order.indexOf('commit-tree'));
+    expect(order.indexOf('commit-tree')).toBeLessThan(order.indexOf('assertBeforeUpdate'));
+    expect(order.indexOf('assertBeforeUpdate')).toBeLessThan(order.indexOf('worktree-add'));
+    expect(order.indexOf('worktree-add')).toBeLessThan(order.indexOf('update-ref'));
+    expect(order.indexOf('update-ref')).toBeLessThan(order.indexOf('worktree-remove'));
+    expect(order.indexOf('update-ref')).toBeLessThan(order.indexOf('rm'));
+    expect(doubles.create).toHaveBeenCalledOnce();
+    const template = doubles.create.mock.calls[0]![0] as string;
+    expect(dirname(template)).toBe(tmpdir());
+    const addCall = doubles.text.mock.calls.find(([, args]) => args[0] === 'worktree' && args[1] === 'add');
+    expect(addCall).toBeDefined();
+    expect(addCall?.[0]).toBe('/project');
+    const addArgs = addCall?.[1] as string[];
+    expect(addArgs.slice(0, 3)).toEqual(['worktree', 'add', '--no-checkout']);
+    expect(addArgs[4]).toBe('main');
+    const worktreePath = addArgs[3]!;
+    expect(dirname(worktreePath)).toBe('/temporary');
     expect(doubles.text).toHaveBeenCalledWith('/project', ['update-ref', 'refs/heads/main', merged, oldSha], undefined, expect.anything());
+    expect(doubles.text).toHaveBeenCalledWith('/project', ['worktree', 'remove', '--force', worktreePath], undefined, expect.anything());
+    expect(doubles.remove).toHaveBeenCalledWith('/temporary', { recursive: true, force: true });
   });
 
   it('keeps the local target unchanged when the pre-update guard fails', async () => {
@@ -184,24 +209,141 @@ describe('local target merge', () => {
       throw failure;
     })).rejects.toBe(failure);
 
+    expect(doubles.text.mock.calls.some(([, args]) => args[0] === 'worktree' && args[1] === 'add')).toBe(false);
     expect(doubles.text.mock.calls.some(([, args]) => args[0] === 'update-ref')).toBe(false);
   });
 
-  it('keeps the local target unchanged when it becomes checked out after the pre-update guard', async () => {
+  it('stops as checked out without updating when the target is checked out before the temporary worktree is added', async () => {
+    const order: string[] = [];
     let checks = 0;
     doubles.run.mockImplementation(async (_cwd: string, args: string[]) => {
-      if (args[0] === 'worktree' && ++checks === 2) {
-        return { output: Buffer.from('worktree /later\0HEAD aaaa\0branch refs/heads/main\0\0'), truncated: false, code: 0 };
+      if (args[0] === 'worktree') {
+        checks += 1;
+        return { output: Buffer.from(checks === 1 ? '' : 'worktree /later\0HEAD aaaa\0branch refs/heads/main\0\0'), truncated: false, code: 0 };
       }
-      return { output: Buffer.from(args[0] === 'merge-tree' ? `${tree}\n` : ''), truncated: false, code: 0 };
+      if (args[0] === 'merge-tree') return { output: Buffer.from(`${tree}\n`), truncated: false, code: 0 };
+      throw new Error(`Unexpected Git command: ${args.join(' ')}`);
     });
-    doubles.text.mockImplementation(async (_cwd: string, args: string[]) => args[0] === 'commit-tree' ? merged : '');
+    const addFailure = new Error("fatal: 'main' is already used by worktree at /later");
+    doubles.text.mockImplementation(async (_cwd: string, args: string[]) => {
+      if (args[0] === 'commit-tree') return merged;
+      if (args[0] === 'worktree' && args[1] === 'add') throw addFailure;
+      if (args[0] === 'worktree' && args[1] === 'prune') { order.push('worktree-prune'); return ''; }
+      if (args[0] === 'worktree' && args[1] === 'remove') return '';
+      throw new Error(`Unexpected Git command: ${args.join(' ')}`);
+    });
+    doubles.remove.mockImplementation(async () => { order.push('rm'); });
     const assertBeforeUpdate = vi.fn(async () => undefined);
 
     expect(await mergeGoalShaIntoLocalTarget('/project', source, 'main', undefined, assertBeforeUpdate))
       .toEqual({ status: 'checked_out', worktrees: ['/later'] });
 
     expect(assertBeforeUpdate).toHaveBeenCalledOnce();
+    expect(checks).toBe(2);
     expect(doubles.text.mock.calls.some(([, args]) => args[0] === 'update-ref')).toBe(false);
+    expect(doubles.text).toHaveBeenCalledWith('/project', ['worktree', 'prune'], undefined, expect.anything());
+    expect(doubles.remove).toHaveBeenCalledWith('/temporary', { recursive: true, force: true });
+    expect(order).toContain('rm');
+    expect(order).toContain('worktree-prune');
+    expect(order.indexOf('rm')).toBeLessThan(order.indexOf('worktree-prune'));
+  });
+
+  it('propagates a temporary worktree add failure when the target is not checked out', async () => {
+    const order: string[] = [];
+    doubles.run.mockImplementation(async (_cwd: string, args: string[]) => {
+      if (args[0] === 'worktree') return { output: Buffer.from(''), truncated: false, code: 0 };
+      if (args[0] === 'merge-tree') return { output: Buffer.from(`${tree}\n`), truncated: false, code: 0 };
+      throw new Error(`Unexpected Git command: ${args.join(' ')}`);
+    });
+    const addFailure = new Error('Git worktree add failed (128): unable to create temporary worktree');
+    doubles.text.mockImplementation(async (_cwd: string, args: string[]) => {
+      if (args[0] === 'commit-tree') return merged;
+      if (args[0] === 'worktree' && args[1] === 'add') throw addFailure;
+      if (args[0] === 'worktree' && args[1] === 'prune') { order.push('worktree-prune'); return ''; }
+      if (args[0] === 'worktree' && args[1] === 'remove') return '';
+      throw new Error(`Unexpected Git command: ${args.join(' ')}`);
+    });
+    doubles.remove.mockImplementation(async () => { order.push('rm'); });
+
+    await expect(mergeGoalShaIntoLocalTarget('/project', source, 'main', undefined)).rejects.toBe(addFailure);
+
+    expect(doubles.text.mock.calls.some(([, args]) => args[0] === 'update-ref')).toBe(false);
+    expect(doubles.remove).toHaveBeenCalledWith('/temporary', { recursive: true, force: true });
+    expect(order).toContain('rm');
+    expect(order).toContain('worktree-prune');
+    expect(order.indexOf('rm')).toBeLessThan(order.indexOf('worktree-prune'));
+  });
+
+  it('cleans up the temporary worktree without the aborted signal when the conditional update is aborted', async () => {
+    const controller = new AbortController();
+    const abortError = new Error('aborted');
+    const order: string[] = [];
+    mergeTreeGit(order);
+    const baseText = doubles.text.getMockImplementation()!;
+    doubles.text.mockImplementation(async (_cwd: string, args: string[], signal: AbortSignal | undefined, env: NodeJS.ProcessEnv | undefined) => {
+      if (args[0] === 'update-ref') {
+        controller.abort(abortError);
+        throw abortError;
+      }
+      return baseText(_cwd, args, signal, env);
+    });
+
+    await expect(mergeGoalShaIntoLocalTarget('/project', source, 'main', controller.signal)).rejects.toBe(abortError);
+
+    const removeCall = doubles.text.mock.calls.find(([, args]) => args[0] === 'worktree' && args[1] === 'remove');
+    expect(removeCall).toBeDefined();
+    expect(removeCall?.[2]).toBeUndefined();
+    expect((removeCall?.[1] as string[]).slice(0, 3)).toEqual(['worktree', 'remove', '--force']);
+    expect(doubles.remove).toHaveBeenCalledWith('/temporary', { recursive: true, force: true });
+  });
+
+  it('preserves the merge result and warns when removing the temporary worktree fails', async () => {
+    const order: string[] = [];
+    mergeTreeGit(order);
+    const cleanupError = new Error('worktree remove failed');
+    const baseText = doubles.text.getMockImplementation()!;
+    doubles.text.mockImplementation(async (_cwd: string, args: string[], signal: AbortSignal | undefined, env: NodeJS.ProcessEnv | undefined) => {
+      if (args[0] === 'worktree' && args[1] === 'remove') throw cleanupError;
+      return baseText(_cwd, args, signal, env);
+    });
+
+    expect(await mergeGoalShaIntoLocalTarget('/project', source, 'main', undefined)).toEqual({ status: 'merged', sha: merged });
+    expect(doubles.warn).toHaveBeenCalled();
+    expect(doubles.remove).toHaveBeenCalledWith('/temporary', { recursive: true, force: true });
+    expect(doubles.text).toHaveBeenCalledWith('/project', ['worktree', 'prune'], undefined, expect.anything());
+    expect(order).toContain('rm');
+    expect(order).toContain('worktree-prune');
+    expect(order.indexOf('rm')).toBeLessThan(order.indexOf('worktree-prune'));
+  });
+
+  it('preserves the merge result and warns when removing the temporary folder fails', async () => {
+    mergeTreeGit([]);
+    const cleanupError = new Error('cleanup failed');
+    doubles.remove.mockRejectedValue(cleanupError);
+
+    expect(await mergeGoalShaIntoLocalTarget('/project', source, 'main', undefined)).toEqual({ status: 'merged', sha: merged });
+    expect(doubles.warn).toHaveBeenCalled();
+    expect(doubles.remove).toHaveBeenCalledWith('/temporary', { recursive: true, force: true });
+  });
+
+  it('preserves the original Git error when temporary worktree cleanup fails', async () => {
+    const order: string[] = [];
+    mergeTreeGit(order);
+    const gitError = new Error('target changed');
+    const cleanupError = new Error('worktree remove failed');
+    const baseText = doubles.text.getMockImplementation()!;
+    doubles.text.mockImplementation(async (_cwd: string, args: string[], signal: AbortSignal | undefined, env: NodeJS.ProcessEnv | undefined) => {
+      if (args[0] === 'update-ref') throw gitError;
+      if (args[0] === 'worktree' && args[1] === 'remove') throw cleanupError;
+      return baseText(_cwd, args, signal, env);
+    });
+
+    await expect(mergeGoalShaIntoLocalTarget('/project', source, 'main', undefined)).rejects.toBe(gitError);
+    expect(doubles.warn).toHaveBeenCalled();
+    expect(doubles.remove).toHaveBeenCalledWith('/temporary', { recursive: true, force: true });
+    expect(doubles.text).toHaveBeenCalledWith('/project', ['worktree', 'prune'], undefined, expect.anything());
+    expect(order).toContain('rm');
+    expect(order).toContain('worktree-prune');
+    expect(order.indexOf('rm')).toBeLessThan(order.indexOf('worktree-prune'));
   });
 });

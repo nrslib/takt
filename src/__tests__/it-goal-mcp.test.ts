@@ -33,6 +33,7 @@ import { getWorkflowSourcePath } from '../infra/config/loaders/workflowSourceMet
 import { getGlobalConfigDir, getRepertoireDir } from '../infra/config/paths.js';
 import { invalidateGlobalConfigCache, saveGlobalConfig } from '../infra/config/global/globalConfig.js';
 import { GoalStore } from '../infra/goals/store.js';
+import { formatGoalNotification } from '../infra/goals/notifications.js';
 import { FileAsyncLock } from '../infra/daemon/lock.js';
 import * as goalBranchSync from '../infra/goals/branch-sync.js';
 import { isGoalContentIncluded } from '../infra/goals/git-command.js';
@@ -3800,6 +3801,112 @@ describe('goal completion without a pull request through manager MCP', () => {
     });
   });
 
+  it('holds the target in a temporary worktree during the local update so another worktree cannot check it out', async () => {
+    configure('local');
+    const spawnManagedProcess = processRunner.spawnManagedProcess;
+    let temporaryWorktree: string | undefined;
+    let existsDuringUpdate = false;
+    let attempted = false;
+    let rejected = false;
+    const worktreesBefore = git(cwd, ['worktree', 'list', '--porcelain']);
+    vi.spyOn(processRunner, 'spawnManagedProcess').mockImplementation((...args) => {
+      const [command, gitArgs] = args;
+      if (command === 'git' && gitArgs.includes('worktree') && gitArgs.includes('--no-checkout')) {
+        const index = gitArgs.indexOf('--no-checkout');
+        temporaryWorktree = gitArgs[index + 1];
+      }
+      if (command === 'git' && !attempted && gitArgs.includes('update-ref') && gitArgs.includes('refs/heads/main')) {
+        attempted = true;
+        existsDuringUpdate = temporaryWorktree !== undefined && existsSync(temporaryWorktree);
+        try {
+          git(cwd, ['checkout', 'main']);
+          rejected = false;
+        } catch {
+          rejected = true;
+        }
+      }
+      return spawnManagedProcess(...args);
+    });
+
+    await withServer(cwd, 'manager', async (client) => {
+      const result = await complete(client);
+
+      expect(result.isError, firstTextContent(result.content)).toBeUndefined();
+    });
+
+    expect(attempted).toBe(true);
+    expect(temporaryWorktree).toBeDefined();
+    expect(existsDuringUpdate).toBe(true);
+    expect(rejected).toBe(true);
+    expect(git(cwd, ['symbolic-ref', 'HEAD'])).toBe('refs/heads/feature/current');
+    const saved = await new GoalStore(cwd).get(goalId);
+    expect(saved).toMatchObject({ status: 'completed', completion: { mode: 'local', targetBranch: 'main' } });
+    expect(git(cwd, ['rev-parse', 'main'])).toBe(saved.completion!.targetSha);
+    expect(existsSync(temporaryWorktree!)).toBe(false);
+    expect(git(cwd, ['worktree', 'list', '--porcelain'])).toBe(worktreesBefore);
+  });
+
+  it('removes the temporary worktree when the local target update fails', async () => {
+    configure('local');
+    const spawnManagedProcess = processRunner.spawnManagedProcess;
+    const advanced = commitFile(base, 'main-only.txt', 'concurrent main change\n');
+    const worktreesBefore = git(cwd, ['worktree', 'list', '--porcelain']);
+    let temporaryWorktree: string | undefined;
+    let advancedTarget = false;
+    vi.spyOn(processRunner, 'spawnManagedProcess').mockImplementation((...args) => {
+      const [command, gitArgs] = args;
+      if (command === 'git' && gitArgs.includes('worktree') && gitArgs.includes('--no-checkout')) {
+        const index = gitArgs.indexOf('--no-checkout');
+        temporaryWorktree = gitArgs[index + 1];
+      }
+      if (command === 'git' && !advancedTarget && gitArgs.includes('update-ref') && gitArgs.includes('refs/heads/main')) {
+        advancedTarget = true;
+        git(cwd, ['update-ref', 'refs/heads/main', advanced]);
+      }
+      return spawnManagedProcess(...args);
+    });
+
+    await withServer(cwd, 'manager', async (client) => {
+      const result = await complete(client);
+
+      expect(result.isError).toBe(true);
+    });
+
+    expect(advancedTarget).toBe(true);
+    expect(temporaryWorktree).toBeDefined();
+    await expectNotCompleted();
+    expect(git(cwd, ['rev-parse', 'main'])).toBe(advanced);
+    expect(existsSync(temporaryWorktree!)).toBe(false);
+    expect(git(cwd, ['worktree', 'list', '--porcelain'])).toBe(worktreesBefore);
+  });
+
+  it('completes local mode when invoked from a linked worktree', async () => {
+    configure('local');
+    const linked = join(cwd, '.takt', 'linked');
+    git(cwd, ['worktree', 'add', '--detach', linked, base]);
+    mkdirSync(join(linked, '.takt', 'goals', goalId), { recursive: true });
+    writeFileSync(join(linked, '.takt', 'config.yaml'), readFileSync(join(cwd, '.takt', 'config.yaml')));
+    writeFileSync(join(linked, '.takt', 'goals', goalId, 'goal.json'), readFileSync(join(cwd, '.takt', 'goals', goalId, 'goal.json')));
+    const worktreesBefore = git(cwd, ['worktree', 'list', '--porcelain']);
+    const rootCopyBefore = workingCopy(cwd);
+    const linkedHeadBefore = git(linked, ['rev-parse', 'HEAD']);
+
+    await withServer(linked, 'manager', async (client) => {
+      const result = await client.callTool({
+        name: 'takt_complete_goal', arguments: { cwd: linked, goalId, expectedSha: sha, summary },
+      });
+
+      expect(result.isError, firstTextContent(result.content)).toBeUndefined();
+    });
+
+    const saved = await new GoalStore(linked).get(goalId);
+    expect(saved).toMatchObject({ status: 'completed', completion: { mode: 'local', targetBranch: 'main' } });
+    expect(git(cwd, ['rev-parse', 'main'])).toBe(saved.completion!.targetSha);
+    expect(workingCopy(cwd)).toEqual(rootCopyBefore);
+    expect(git(linked, ['rev-parse', 'HEAD'])).toBe(linkedHeadBefore);
+    expect(git(cwd, ['worktree', 'list', '--porcelain'])).toBe(worktreesBefore);
+  });
+
   it('does not run a configured merge driver while merging into the local target', async () => {
     configure('local');
     git(cwd, ['update-ref', 'refs/heads/main', commitFile(base, 'goal-result.txt', 'conflicting main change\n')]);
@@ -3886,6 +3993,59 @@ describe('goal completion without a pull request through manager MCP', () => {
       expect(notices[0]!.body).toContain(summary);
       expect(notices[0]!.body).toContain(humanChecks);
     });
+  });
+
+  it.each([
+    { label: 'omitted', humanChecks: undefined },
+    { label: 'supplied', humanChecks },
+  ])('includes the goal branch and reviewed SHA before the summary in branch mode completed notices (humanChecks $label)', async ({ humanChecks: checks }) => {
+    configure('branch');
+    await withServer(cwd, 'manager', async (client) => {
+      const result = await complete(client, checks === undefined ? {} : { humanChecks: checks });
+
+      expect(result.isError, firstTextContent(result.content)).toBeUndefined();
+      const notices = await completedNotifications();
+      expect(notices).toHaveLength(1);
+      const body = notices[0]!.body;
+      expect(body).toContain(summary);
+      expect(body).toContain(branch);
+      expect(body).toContain(sha);
+      expect(body.indexOf(branch)).toBeLessThan(body.indexOf(summary));
+      expect(body.indexOf(sha)).toBeLessThan(body.indexOf(summary));
+      if (checks !== undefined) expect(body).toContain(checks);
+    });
+  });
+
+  it.each([
+    { label: 'omitted', humanChecks: undefined },
+    { label: 'supplied', humanChecks },
+  ])('keeps the local mode completed notice body to the summary and humanChecks (humanChecks $label)', async ({ humanChecks: checks }) => {
+    configure('local');
+    await withServer(cwd, 'manager', async (client) => {
+      const result = await complete(client, checks === undefined ? {} : { humanChecks: checks });
+
+      expect(result.isError, firstTextContent(result.content)).toBeUndefined();
+      const notices = await completedNotifications();
+      expect(notices).toHaveLength(1);
+      expect(notices[0]!.body).toBe(checks === undefined ? summary : `${summary}\n\n${checks}`);
+    });
+  });
+
+  it('shows the goal branch and reviewed SHA in Slack and TUI displays of branch mode completed notices', async () => {
+    configure('branch');
+    await withServer(cwd, 'manager', async (client) => {
+      const result = await complete(client, { humanChecks });
+
+      expect(result.isError, firstTextContent(result.content)).toBeUndefined();
+    });
+    const saved = await new GoalStore(cwd).get(goalId);
+    const notice = saved.notifications?.find(({ kind }) => kind === 'completed');
+    expect(notice).toBeDefined();
+    for (const destination of ['slack', 'tui'] as const) {
+      const rendered = formatGoalNotification(saved, notice!, 'ja', 'project', destination);
+      expect(rendered).toContain(branch);
+      expect(rendered).toContain(sha);
+    }
   });
 
   it.each(['branch', 'local'])('rejects a stale reviewed SHA in %s mode before changing any branch', async (mode) => {

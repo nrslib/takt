@@ -213,6 +213,7 @@ async function resolveBranchComparisonSha(
 async function completeGoalWithoutPullRequest(
   cwd: string, goal: Goal, expectedSha: string, summary: string, mode: 'branch' | 'local',
   signal: AbortSignal | undefined, notifications: GoalNotificationPolicy, humanChecks: string | undefined,
+  language: Language,
 ): Promise<Record<string, unknown>> {
   const store = new GoalStore(cwd);
   const targetBranch = goal.integrationBranch;
@@ -224,7 +225,10 @@ async function completeGoalWithoutPullRequest(
     ? undefined
     : await readGoalDiffSummary(cwd, comparisonSha, expectedSha, GOAL_DIFF_MAX_FILES, signal);
   const baseCompletion = completionRecord(goal, expectedSha, targetBranch, summary, changeSummary, [], mode);
-  const completedBody = humanChecks === undefined ? summary : `${summary}\n\n${humanChecks}`;
+  const body = humanChecks === undefined ? summary : `${summary}\n\n${humanChecks}`;
+  const completedBody = mode === 'branch'
+    ? `${getLabel('manager.notificationCompletedBranch', language, { branch: goal.branch, sha: expectedSha })}\n\n${body}`
+    : body;
   const saveCompleted = async (targetSha: string): Promise<Goal> => {
     const completion = { ...baseCompletion, targetSha, ...(humanChecks === undefined ? {} : { humanChecks }) };
     const env = await buildSafeGitEnvironment(cwd, { allowGitHooks: false, allowGitFilters: false }, signal);
@@ -290,7 +294,7 @@ export async function completeGoal(
       await assertReviewedGoalSha(cwd, goal.branch, expectedSha, signal);
       if (goal.status === 'completed') return { goal };
       assertCompletionAllowed(goal, goal);
-      return completeGoalWithoutPullRequest(cwd, goal, expectedSha, summary, mainMerge, signal, notifications, humanChecks);
+      return completeGoalWithoutPullRequest(cwd, goal, expectedSha, summary, mainMerge, signal, notifications, humanChecks, language);
     });
   }
   await synchronizeGoalBranch(cwd, goal.branch, signal);
