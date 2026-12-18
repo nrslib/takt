@@ -3,14 +3,13 @@ import { z } from 'zod/v4';
 import type { Language } from '../../core/models/types.js';
 import { getLabel } from '../../shared/i18n/index.js';
 import { truncateUtf8 } from '../../shared/utils/utf8.js';
+import { toLocalBranchRef } from '../../shared/utils/gitBranchValidation.js';
 import { createPullRequestSafely } from '../git/index.js';
 import { GitHubProvider } from '../github/GitHubProvider.js';
 import { withPinnedGithubAccount } from '../github/account-context.js';
-import { toLocalBranchRef } from '../../shared/utils/gitBranchValidation.js';
 import { parseGitHubPullRequestTarget } from '../github/pull-request-target.js';
 import { runPrCommand } from '../github/pr-command.js';
 import { runGoalGit } from './git-command.js';
-import { pushGoalBranchToOrigin } from './origin.js';
 import type { Goal, GoalPrNotificationFailure } from './schema.js';
 import { resolveConfigValue } from '../config/resolveConfigValue.js';
 import { loadProjectConfig } from '../config/project/projectConfig.js';
@@ -54,7 +53,8 @@ function escapeGoalBodyMarkers(value: string): string {
 function buildGoalPullRequestBody(
   goal: Goal, completion: NonNullable<Goal['completion']>, humanChecks: string, language: Language,
 ): string {
-  const changes = completion.changeSummary!;
+  const changes = completion.changeSummary;
+  if (changes === undefined) throw new Error('Goal PR completion requires a change summary');
   return [
     TAKT_BODY_START,
     `## ${getLabel('manager.goalPr.objective', language)}`, escapeGoalBodyMarkers(goal.objective),
@@ -153,10 +153,10 @@ async function pushGoalPrBranch(
   try {
     await assertCurrent();
     try {
+      const destination = ['--', push?.remote ?? 'origin', `${sha}:${toLocalBranchRef(branch)}`];
       if (push === undefined) {
-        await pushGoalBranchToOrigin(cwd, sha, branch, signal);
+        await runGoalGit(cwd, ['push', ...destination], 4096, signal);
       } else {
-        const destination = ['--', push.remote, `${sha}:${toLocalBranchRef(branch)}`];
         await runGoalGit(cwd, [...push.args, ...destination], 4096, signal, [0], push.env);
       }
     } catch (error) {

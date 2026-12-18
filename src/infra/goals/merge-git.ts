@@ -3,7 +3,8 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { toLocalBranchRef } from '../../shared/utils/gitBranchValidation.js';
 import { createLogger } from '../../shared/utils/debug.js';
-import { buildGoalGitEnvironment, goalGitText, isGoalCommitIncluded, resolveGoalBranchSha, runGoalGit } from './git-command.js';
+import { safeExternalErrorMessage } from '../../shared/utils/safeExternalErrorMessage.js';
+import { buildGoalGitEnvironment, compareAndUpdateGoalBranch, goalGitText, isGoalCommitIncluded, resolveGoalBranchSha, runGoalGit } from './git-command.js';
 import { suppressMergeDrivers } from '../task/git-merge-environment.js';
 
 const log = createLogger('goal-merge');
@@ -57,17 +58,18 @@ async function cleanupLocalWorktree(
   }
 }
 
-export async function mergeGoalShaIntoLocalTarget(
+export async function mergeGoalShaIntoLocalTarget<T>(
   cwd: string, sourceSha: string, targetBranch: string, signal: AbortSignal | undefined,
-  assertBeforeUpdate?: () => Promise<void>,
-): Promise<GoalMergeResult> {
+  saveCompletion: (sha: string, updateTarget: () => void, onSaved: () => void) => Promise<T>,
+): Promise<Exclude<GoalMergeResult, { status: 'merged' }> | { status: 'merged'; sha: string; saved: T }> {
   const env = suppressMergeDrivers(cwd, await buildGoalGitEnvironment(cwd, signal));
   const targetSha = await resolveGoalBranchSha(cwd, targetBranch, signal, env);
   const worktrees = await targetWorktrees(cwd, targetBranch, signal);
   if (worktrees.length > 0) return { status: 'checked_out', worktrees };
-  if (await isGoalCommitIncluded(cwd, sourceSha, targetSha, signal, env)) return { status: 'merged', sha: targetSha };
   let resultSha: string;
-  if (await isGoalCommitIncluded(cwd, targetSha, sourceSha, signal, env)) {
+  if (await isGoalCommitIncluded(cwd, sourceSha, targetSha, signal, env)) {
+    resultSha = targetSha;
+  } else if (await isGoalCommitIncluded(cwd, targetSha, sourceSha, signal, env)) {
     resultSha = sourceSha;
   } else {
     const merged = await runGoalGit(cwd, ['merge-tree', '--write-tree', targetSha, sourceSha], 8 * 1024 * 1024, signal, [0, 1], env);
@@ -79,8 +81,6 @@ export async function mergeGoalShaIntoLocalTarget(
     resultSha = (await goalGitText(cwd, ['commit-tree', tree, '-p', targetSha, '-p', sourceSha, '-m', `Merge commit '${sourceSha}' into ${targetBranch}`], signal, env)).trim();
     if (!OBJECT_ID.test(resultSha)) throw new Error('Git commit-tree returned an incomplete object ID');
   }
-  signal?.throwIfAborted();
-  await assertBeforeUpdate?.();
   signal?.throwIfAborted();
   const temporary = await mkdtemp(join(tmpdir(), 'takt-goal-local-'));
   const worktreePath = join(temporary, 'worktree');
@@ -96,8 +96,27 @@ export async function mergeGoalShaIntoLocalTarget(
       if (currentWorktrees.length > 0) return { status: 'checked_out', worktrees: currentWorktrees };
       throw error;
     }
-    await goalGitText(cwd, ['update-ref', toLocalBranchRef(targetBranch), resultSha, targetSha], signal, env);
-    return { status: 'merged', sha: resultSha };
+    let updated = false;
+    let recorded = false;
+    try {
+      const saved = await saveCompletion(resultSha, () => {
+        signal?.throwIfAborted();
+        compareAndUpdateGoalBranch(cwd, targetBranch, resultSha, targetSha, env);
+        updated = resultSha !== targetSha;
+      }, () => { recorded = true; });
+      return { status: 'merged', sha: resultSha, saved };
+    } catch (error) {
+      if (updated && !recorded) {
+        try {
+          compareAndUpdateGoalBranch(cwd, targetBranch, targetSha, resultSha, env);
+        } catch (rollbackError) {
+          const failure = safeExternalErrorMessage(error);
+          const detail = failure === 'permission denied' ? 'insufficient permissions to write the completion record' : failure;
+          throw new AggregateError([error, rollbackError], `Could not roll back ${targetBranch} from ${resultSha} to ${targetSha} after saving completion failed: ${detail}`);
+        }
+      }
+      throw error;
+    }
   } finally {
     await cleanupLocalWorktree(cwd, temporary, worktreePath, added, env);
   }

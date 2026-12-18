@@ -14,6 +14,7 @@ export class GoalBranchSyncError extends Error {
 export async function synchronizeGoalBranch(
   cwd: string, branch: string, signal: AbortSignal | undefined,
   archivedHead?: { cwd: string; sha: string },
+  withFastForwardLock?: (apply: () => Promise<GoalBranchSync>) => Promise<GoalBranchSync>,
 ): Promise<GoalBranchSync> {
   const deadline = AbortSignal.timeout(30_000);
   const cancellation = signal === undefined ? deadline : AbortSignal.any([signal, deadline]);
@@ -38,8 +39,11 @@ export async function synchronizeGoalBranch(
   if (!await isGoalCommitIncluded(cwd, localSha, remoteSha, cancellation)) {
     throw new GoalBranchSyncError({ status: 'diverged', localSha, remoteSha });
   }
-  const worktrees = await targetWorktrees(cwd, branch, cancellation);
-  if (worktrees.length > 0) throw new GoalBranchSyncError({ status: 'checked_out', localSha, remoteSha, worktrees });
-  await goalGitText(cwd, ['update-ref', ref, remoteSha, localSha], cancellation);
-  return { status: 'fast_forward', localSha, remoteSha };
+  const fastForward = async (): Promise<GoalBranchSync> => {
+    const worktrees = await targetWorktrees(cwd, branch, cancellation);
+    if (worktrees.length > 0) throw new GoalBranchSyncError({ status: 'checked_out', localSha, remoteSha, worktrees });
+    await goalGitText(cwd, ['update-ref', ref, remoteSha, localSha], cancellation);
+    return { status: 'fast_forward', localSha, remoteSha };
+  };
+  return withFastForwardLock === undefined ? fastForward() : withFastForwardLock(fastForward);
 }

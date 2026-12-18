@@ -1523,7 +1523,7 @@ it('records failed pushes of a newly reviewed SHA and restores the existing PR o
 
   const retried = await completeGoal('/project', goal.id, nextSha, 'new evidence', 'approve', undefined, policy, undefined, 'ja');
 
-  expect(publication.git).toHaveBeenLastCalledWith('/project', ['push', '--no-follow-tags', '--', 'origin', `${nextSha}:refs/heads/${goal.branch}`], 4096, undefined);
+  expect(publication.git).toHaveBeenLastCalledWith('/project', ['push', '--', 'origin', `${nextSha}:refs/heads/${goal.branch}`], 4096, undefined);
   expect(publication.find).toHaveBeenCalledExactlyOnceWith(goal.branch, '/project');
   expect(publication.details).toHaveBeenLastCalledWith(pullRequest.number, '/project', undefined);
   expect(publication.create).not.toHaveBeenCalled();
@@ -1749,7 +1749,10 @@ describe('branch and local completion guards', () => {
   });
 
   it('does not save a local completion when the goal branch tip changes before the save', async () => {
-    doubles.localMerge.mockResolvedValue({ status: 'merged', sha: targetSha });
+    doubles.localMerge.mockImplementation(async (_cwd, _sha, _branch, _signal, saveCompletion) => {
+      const saved = await saveCompletion(targetSha, vi.fn(), vi.fn());
+      return { status: 'merged', sha: targetSha, saved };
+    });
     doubles.gitSync.mockImplementation((_command: string, args: string[]) => syncGitResult(args, 'd'.repeat(40), false));
 
     await expect(completeGoal('/project', goal.id, sourceSha, 'evidence', 'local', undefined, policy, 'Check', 'ja'))
@@ -1760,26 +1763,20 @@ describe('branch and local completion guards', () => {
     expect(goal.notifications?.some((notification) => notification.kind === 'completed')).toBeFalsy();
   });
 
-  it('rejects a local completion before updating the target when the goal branch tip changes during merge preparation', async () => {
-    let goalBranchReads = 0;
-    doubles.sha.mockImplementation(async (_cwd: string, branch: string) => {
-      if (branch !== goal.branch) return sourceSha;
-      goalBranchReads += 1;
-      return goalBranchReads === 1 ? sourceSha : 'c'.repeat(40);
-    });
-    doubles.localMerge.mockImplementation(async (
-      _cwd: string, _sha: string, _branch: string, _signal: AbortSignal | undefined, assertBeforeUpdate?: () => Promise<void>,
-    ) => {
-      await assertBeforeUpdate?.();
-      return { status: 'merged', sha: targetSha };
+  it('rejects a local completion before updating the target if the goal is paused during preparation', async () => {
+    const updateTarget = vi.fn();
+    doubles.gitSync.mockImplementation((_command: string, args: string[]) => syncGitResult(args, sourceSha, false));
+    doubles.localMerge.mockImplementation(async (_cwd, _sha, _branch, _signal, saveCompletion) => {
+      goal = { ...goal, executionStatus: 'paused' };
+      await saveCompletion(targetSha, updateTarget, vi.fn());
     });
 
     await expect(completeGoal('/project', goal.id, sourceSha, 'evidence', 'local', undefined, policy, 'Check', 'ja'))
       .rejects.toThrow();
 
-    expect(goal).toMatchObject({ status: 'created' });
+    expect(goal).toMatchObject({ status: 'created', executionStatus: 'paused' });
     expect(goal.completion).toBeUndefined();
-    expect(doubles.update).not.toHaveBeenCalled();
+    expect(updateTarget).not.toHaveBeenCalled();
   });
 
   it('holds the goal agreement lock while integrating a task', async () => {

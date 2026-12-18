@@ -33,6 +33,7 @@ import { getWorkflowSourcePath } from '../infra/config/loaders/workflowSourceMet
 import { getGlobalConfigDir, getRepertoireDir } from '../infra/config/paths.js';
 import { invalidateGlobalConfigCache, saveGlobalConfig } from '../infra/config/global/globalConfig.js';
 import { GoalStore } from '../infra/goals/store.js';
+import { setGoalExecutionStatus } from '../infra/goals/execution.js';
 import { formatGoalNotification } from '../infra/goals/notifications.js';
 import { FileAsyncLock } from '../infra/daemon/lock.js';
 import * as goalBranchSync from '../infra/goals/branch-sync.js';
@@ -3906,17 +3907,18 @@ describe('goal completion without a pull request through manager MCP', () => {
         const index = gitArgs.indexOf('--no-checkout');
         temporaryWorktree = gitArgs[index + 1];
       }
-      if (command === 'git' && !attempted && gitArgs.includes('update-ref') && gitArgs.includes('refs/heads/main')) {
-        attempted = true;
-        existsDuringUpdate = temporaryWorktree !== undefined && existsSync(temporaryWorktree);
-        try {
-          git(cwd, ['checkout', 'main']);
-          rejected = false;
-        } catch {
-          rejected = true;
-        }
-      }
       return spawnManagedProcess(...args);
+    });
+    const updateRef = goalGit.compareAndUpdateGoalBranch;
+    vi.spyOn(goalGit, 'compareAndUpdateGoalBranch').mockImplementation((...args) => {
+      attempted = true;
+      existsDuringUpdate = temporaryWorktree !== undefined && existsSync(temporaryWorktree);
+      try {
+        git(cwd, ['checkout', 'main']);
+      } catch {
+        rejected = true;
+      }
+      return updateRef(...args);
     });
 
     await withServer(cwd, 'manager', async (client) => {
@@ -3950,11 +3952,13 @@ describe('goal completion without a pull request through manager MCP', () => {
         const index = gitArgs.indexOf('--no-checkout');
         temporaryWorktree = gitArgs[index + 1];
       }
-      if (command === 'git' && !advancedTarget && gitArgs.includes('update-ref') && gitArgs.includes('refs/heads/main')) {
-        advancedTarget = true;
-        git(cwd, ['update-ref', 'refs/heads/main', advanced]);
-      }
       return spawnManagedProcess(...args);
+    });
+    const updateRef = goalGit.compareAndUpdateGoalBranch;
+    vi.spyOn(goalGit, 'compareAndUpdateGoalBranch').mockImplementation((...args) => {
+      advancedTarget = true;
+      git(cwd, ['update-ref', 'refs/heads/main', advanced]);
+      return updateRef(...args);
     });
 
     await withServer(cwd, 'manager', async (client) => {
@@ -3969,6 +3973,65 @@ describe('goal completion without a pull request through manager MCP', () => {
     expect(git(cwd, ['rev-parse', 'main'])).toBe(advanced);
     expect(existsSync(temporaryWorktree!)).toBe(false);
     expect(git(cwd, ['worktree', 'list', '--porcelain'])).toBe(worktreesBefore);
+  });
+
+  it('leaves the target unchanged when a pause is saved while reserving the target worktree', async () => {
+    configure('local');
+    const spawn = processRunner.spawnManagedProcess;
+    let paused = false;
+    const worktreesBefore = git(cwd, ['worktree', 'list', '--porcelain']);
+    vi.spyOn(processRunner, 'spawnManagedProcess').mockImplementation((...args) => {
+      const [command, gitArgs] = args;
+      const child = spawn(...args);
+      if (command !== 'git' || !gitArgs.includes('--no-checkout')) return child;
+      return {
+        ...child,
+        wait: async () => {
+          const result = await child.wait();
+          await setGoalExecutionStatus(cwd, goalId, 'paused', new AbortController().signal, 'human');
+          paused = true;
+          return result;
+        },
+      };
+    });
+
+    await withServer(cwd, 'manager', async (client) => {
+      expect((await complete(client)).isError).toBe(true);
+    });
+
+    expect(paused).toBe(true);
+    expect((await new GoalStore(cwd).get(goalId)).executionStatus).toBe('paused');
+    await expectNotCompleted();
+    expect(git(cwd, ['rev-parse', 'main'])).toBe(base);
+    expect(git(cwd, ['worktree', 'list', '--porcelain'])).toBe(worktreesBefore);
+  });
+
+  it('restores the local target after a failed completion record write and accepts a retry', async () => {
+    configure('local');
+    const goalFile = join(cwd, '.takt', 'goals', goalId, 'goal.json');
+    const rename = fs.renameSync;
+    let targetAtWrite: string | undefined;
+    const spy = vi.spyOn(fs, 'renameSync').mockImplementation((source, target) => {
+      if (String(target) === goalFile) {
+        targetAtWrite = git(cwd, ['rev-parse', 'main']);
+        throw new Error('fixture record write failed');
+      }
+      rename(source, target);
+    });
+
+    await withServer(cwd, 'manager', async (client) => {
+      const failure = await complete(client);
+      expect(failure.isError).toBe(true);
+      expect(firstTextContent(failure.content)).toContain('fixture record write failed');
+      expect(targetAtWrite).toBe(sha);
+      expect(git(cwd, ['rev-parse', 'main'])).toBe(base);
+      await expectNotCompleted();
+
+      spy.mockRestore();
+      expect((await complete(client)).isError).toBeUndefined();
+      expect(git(cwd, ['rev-parse', 'main'])).toBe(sha);
+      expect((await new GoalStore(cwd).get(goalId)).completion?.targetSha).toBe(sha);
+    });
   });
 
   it('completes local mode when invoked from a linked worktree', async () => {

@@ -658,7 +658,7 @@ manager:
   goal_pr_push_auth: repository
 ```
 
-`repository` は完成申請のブランチ push と、`takt_merge_goal_pr` で開始した同じ PR の仕上げ中の push に適用されます。仕上げ中に Caccia がレビュー修正を push する場合もこの設定を使います。仕上げを再試行するときはプロジェクトの現在の設定を使い、保存された PR の宛先とブランチを照合します。GitHub 上での PR の作成・参照・更新・マージには引き続き `gh` を使い、Manager にアカウントが割り当てられていればそのアカウントで行います。
+`repository` は完成申請のブランチ push（`branch` 方式で `origin` がある場合を含む）と、`takt_merge_goal_pr` で開始した同じ PR の仕上げ中の push に適用されます。仕上げ中に Caccia がレビュー修正を push する場合もこの設定を使います。仕上げを再試行するときはプロジェクトの現在の設定を使い、保存された PR の宛先とブランチを照合します。GitHub 上での PR の作成・参照・更新・マージには引き続き `gh` を使い、Manager にアカウントが割り当てられていればそのアカウントで行います。
 
 Manager アカウントの割り当てがある場合は `origin` の push URL に GitHub.com の SSH URL を一つ指定してください。取得 URL と同じリポジトリを指す必要があります。Unix 系環境の OpenSSH を使い、`github.com:22` または `ssh.github.com:443` への接続で GitHub のログイン名が一致した場合に同じ接続で push します。ホスト別名は `~/.ssh/config` に設定でき、鍵は `IdentityFile` や `ssh-agent` で指定できます。Git のカスタム SSH コマンドやリモートヘルパー、HTTPS の push URL はこの組み合わせでは使用できません。SSH 接続やログイン名を確認できない場合は push を中止します。
 

@@ -189,6 +189,10 @@ function runGoalGitSync(
   return result;
 }
 
+export function compareAndUpdateGoalBranch(cwd: string, branch: string, sha: string, previousSha: string, env: NodeJS.ProcessEnv): void {
+  runGoalGitSync(cwd, ['update-ref', '--no-deref', toLocalBranchRef(branch), sha, previousSha], env, [0]);
+}
+
 export function resolveGoalBranchShaSync(cwd: string, branch: string, env: NodeJS.ProcessEnv): string {
   const result = runGoalGitSync(cwd, ['rev-parse', '--verify', `${toLocalBranchRef(branch)}^{commit}`], env, [0]);
   return parseObjectId(result.stdout.toString('utf8'));

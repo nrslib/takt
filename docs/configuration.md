@@ -662,7 +662,7 @@ manager:
   goal_pr_push_auth: repository
 ```
 
-`repository` applies to goal branch pushes during completion submission and when finishing the same PR through `takt_merge_goal_pr`, including pushes of Caccia review fixes. A finishing retry uses the current project setting and checks the saved PR destination and branch. PR creation, lookup, editing, and merging still use `gh` with the Manager's assigned account, when one is configured.
+`repository` applies to goal branch pushes during completion submission, including `branch` mode with an `origin`, and when finishing the same PR through `takt_merge_goal_pr`, including pushes of Caccia review fixes. A finishing retry uses the current project setting and checks the saved PR destination and branch. PR creation, lookup, editing, and merging still use `gh` with the Manager's assigned account, when one is configured.
 
 With an assigned Manager account, the effective `origin` push URL must be a single GitHub.com SSH URL for the same repository as the fetch URL. TAKT uses OpenSSH on Unix-like systems and pushes over the same connection after verifying that the GitHub login at `github.com:22` or `ssh.github.com:443` matches the Manager account. Configure SSH host aliases in `~/.ssh/config` and select a key through `IdentityFile` or `ssh-agent`. Custom Git SSH commands, remote helpers, and HTTPS push URLs are unsupported with an assigned account in this mode. Push stops if TAKT cannot verify the connection and login.
 
