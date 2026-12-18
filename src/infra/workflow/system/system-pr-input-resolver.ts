@@ -18,6 +18,7 @@ import { parseGitHubPullRequestTarget } from '../../github/pull-request-target.j
 import { fetchOpenPrList } from './system-git-context.js';
 import { matchesPrWhere } from '../../../core/workflow/system/pr-matcher.js';
 import { prCiStatusOptions } from './system-pr-ci.js';
+import { ciAccepted, ciWaitFinished, isMergeStatePending } from '../../../core/workflow/system/pr-ci-policy.js';
 import {
   getCachedCandidateSnapshot,
   readPreviousSelectedNumber,
@@ -34,8 +35,7 @@ function preparedPrStatus(
   return {
     preparedWithoutSync,
     preparedHeadMatches: status.headSha === preparedHeadSha,
-    preparedMergeStatePending: preparedWithoutSync
-      && (status.mergeable === 'UNKNOWN' || status.mergeStateStatus === 'UNKNOWN'),
+    preparedMergeStatePending: preparedWithoutSync && isMergeStatePending(status),
     preparedNeedsSync: preparedWithoutSync && (status.mergeable === 'CONFLICTING'
       || status.mergeStateStatus === 'DIRTY' || status.mergeStateStatus === 'BEHIND'),
     preparedMergeable: status.mergeable === 'MERGEABLE' && !status.merged
@@ -45,7 +45,7 @@ function preparedPrStatus(
 }
 
 function shouldRecheckCaccia(status: PrStatus, state: WorkflowState | undefined, cacciaStepName: string): boolean {
-  if (!status.ci.finished || !status.ci.passed || status.ci.rerunHeadChange !== undefined) return false;
+  if (!ciAccepted(status.ci) || !ciWaitFinished(status.ci) || status.ci.rerunHeadChange !== undefined) return false;
   if ((status.mergeable !== 'MERGEABLE' && status.mergeable !== 'BEHIND')
     || status.reviewDecision === 'CHANGES_REQUESTED') return false;
   const result = state?.effectResults.get(cacciaStepName)?.caccia;
@@ -67,7 +67,8 @@ export function resolvePrStatusInput(
   const provider = options.gitProvider ?? getGitProvider();
   if (!provider.fetchPrStatus) throw new Error('PR status is not supported by this Git provider');
   const fetchStatus = provider.fetchPrStatus.bind(provider, context.prNumber, options.projectCwd);
-  const statusOptions = prCiStatusOptions(input, state, fetchOptions);
+  const ciMode = context.ci ?? 'auto';
+  const statusOptions = prCiStatusOptions(input, state, { ...fetchOptions, ci: ciMode });
   return fetchStatus(statusOptions).then(async (value) => {
     const cacciaStep = input.recheck_caccia_from;
     let status = value;
@@ -92,7 +93,10 @@ export function resolvePrStatusInput(
         if (status.headSha === value.headSha) throw new PrStatusTimeoutError();
       }
     }
-    return { ...status, ...prepared, rerunHeadChanged: status.ci.rerunHeadChange !== undefined,
+    return { ...status, ci: { ...status.ci, none: status.ci.none === true, skipped: status.ci.skipped === true },
+      ...prepared, ciMode, ciWaitFinished: ciWaitFinished(status.ci), ciAccepted: ciAccepted(status.ci),
+      mergeStatePending: isMergeStatePending(status),
+      rerunHeadChanged: status.ci.rerunHeadChange !== undefined,
       rerunHeadChangeReason: status.ci.rerunHeadChange?.reason ?? '',
       ...(cacciaStep === undefined ? {} : { hasLateCodeRabbitReviewThreads }) };
   });

@@ -50,10 +50,10 @@ steps:
         as: status
         recheck_caccia_from: caccia
     wait:
-      until: 'when(context.wait_ci.status.ci.finished == true && context.wait_ci.status.headSha == effect.caccia.caccia.headSha)'
+      until: 'when(context.wait_ci.status.ciWaitFinished == true && context.wait_ci.status.headSha == effect.caccia.caccia.headSha && context.wait_ci.status.ciAccepted == false || context.wait_ci.status.ciWaitFinished == true && context.wait_ci.status.headSha == effect.caccia.caccia.headSha && context.wait_ci.status.mergeStatePending == false)'
       on_timeout: timeout
     rules:
-      - condition: when(context.wait_ci.status.ci.passed == false)
+      - condition: when(context.wait_ci.status.ciAccepted == false)
         next: ci_failed
       - condition: when(context.wait_ci.status.mergeable != "MERGEABLE")
         next: unmergeable
@@ -74,15 +74,22 @@ steps:
     instruction: |
       対象PRの累積差分について、完了済みのレビューステップから渡された次のレビューサマリーとその他の報告を確認してください。
       レビューサマリー: {report:review-summary.md}
-      子workflowのCOMPLETEを承認とみなしてはいけません。未解消の指摘、外部レビューのCHANGES_REQUESTED、CI失敗、競合があれば approved=false とし、具体的な理由を出力してください。
+      子workflowのCOMPLETEを承認とみなしてはいけません。未解消の指摘、外部レビューのCHANGES_REQUESTED、CI失敗（CI待機を明示的にskipした場合を除く）、競合があれば approved=false とし、具体的な理由を出力してください。
       head SHA: {context:wait_ci.status.headSha}
+      CI accepted: {context:wait_ci.status.ciAccepted}
       CI passed: {context:wait_ci.status.ci.passed}
+      CI skipped: {context:wait_ci.status.ci.skipped}
+      CI acceptedはCI通過、確認済みのCI対象なし、明示skipのいずれかを表します。accepted=trueだけでチェックが通過したと判断しないでください。明示skipの場合はCI失敗だけを承認拒否の理由にしないでください。
       Mergeability: {context:wait_ci.status.mergeable}
       Merge state: {context:wait_ci.status.mergeStateStatus}
       Review decision: {context:wait_ci.status.reviewDecision}
       レビューレポートを確認できなければ approved=false とし、その理由を示してください。
       approved と reason を指定の構造化形式で出力してください。
     rules:
+      - condition: when(context.wait_ci.status.ci.none == true)
+        next: comment_result_none
+      - condition: when(context.wait_ci.status.ci.skipped == true)
+        next: comment_result_skipped
       - condition: when(true)
         next: comment_result
   - name: comment_result
@@ -94,6 +101,30 @@ steps:
         body: "TAKT evaluation: approved={structured:judge.approved}. {structured:judge.reason}"
     rules:
       - condition: when(effect.comment_result.comment_pr.success == true && structured.judge.approved == true)
+        next: COMPLETE
+      - condition: when(true)
+        next: ABORT
+  - name: comment_result_none
+    description: PRの承認可否とその理由をPRにコメントする
+    mode: system
+    effects:
+      - type: comment_pr
+        pr: "{context:identify.pr.number}"
+        body: "TAKT評価: approved={structured:judge.approved}。CI対象なし。{structured:judge.reason}"
+    rules:
+      - condition: when(effect.comment_result_none.comment_pr.success == true && structured.judge.approved == true)
+        next: COMPLETE
+      - condition: when(true)
+        next: ABORT
+  - name: comment_result_skipped
+    description: PRの承認可否とその理由をPRにコメントする
+    mode: system
+    effects:
+      - type: comment_pr
+        pr: "{context:identify.pr.number}"
+        body: "TAKT評価: approved={structured:judge.approved}。設定によりCI待機を省略しました。{structured:judge.reason}"
+    rules:
+      - condition: when(effect.comment_result_skipped.comment_pr.success == true && structured.judge.approved == true)
         next: COMPLETE
       - condition: when(true)
         next: ABORT

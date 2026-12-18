@@ -1,5 +1,5 @@
 name: merge-review
-description: Review a PR, wait for CI and comment on the evaluation
+description: Review a PR, apply its CI policy and comment on the evaluation
 subworkflow:
   callable: true
 max_steps: 51
@@ -50,10 +50,10 @@ steps:
         as: status
         recheck_caccia_from: caccia
     wait:
-      until: 'when(context.wait_ci.status.ci.finished == true && context.wait_ci.status.headSha == effect.caccia.caccia.headSha)'
+      until: 'when(context.wait_ci.status.ciWaitFinished == true && context.wait_ci.status.headSha == effect.caccia.caccia.headSha && context.wait_ci.status.ciAccepted == false || context.wait_ci.status.ciWaitFinished == true && context.wait_ci.status.headSha == effect.caccia.caccia.headSha && context.wait_ci.status.mergeStatePending == false)'
       on_timeout: timeout
     rules:
-      - condition: when(context.wait_ci.status.ci.passed == false)
+      - condition: when(context.wait_ci.status.ciAccepted == false)
         next: ci_failed
       - condition: when(context.wait_ci.status.mergeable != "MERGEABLE")
         next: unmergeable
@@ -74,15 +74,22 @@ steps:
     instruction: |
       Assess the cumulative PR diff using the following review summary and other supplied reports from the completed review step.
       Review summary: {report:review-summary.md}
-      Child COMPLETE is not approval. Set approved=false for unresolved findings, CHANGES_REQUESTED reviews, failed CI or conflicts, and explain the reason.
+      Child COMPLETE is not approval. Set approved=false for unresolved findings, CHANGES_REQUESTED reviews, failed CI unless CI wait was explicitly skipped, or conflicts, and explain the reason.
       head SHA: {context:wait_ci.status.headSha}
+      CI accepted: {context:wait_ci.status.ciAccepted}
       CI passed: {context:wait_ci.status.ci.passed}
+      CI skipped: {context:wait_ci.status.ci.skipped}
+      CI accepted includes passing checks, confirmed no CI, or an explicit skip. Do not treat accepted=true as proof that checks passed. With an explicit skip, failed checks alone must not prevent approval.
       Mergeability: {context:wait_ci.status.mergeable}
       Merge state: {context:wait_ci.status.mergeStateStatus}
       Review decision: {context:wait_ci.status.reviewDecision}
       If the review reports cannot be verified, set approved=false and explain the reason.
       Return approved and reason in the required structured output format.
     rules:
+      - condition: when(context.wait_ci.status.ci.none == true)
+        next: comment_result_none
+      - condition: when(context.wait_ci.status.ci.skipped == true)
+        next: comment_result_skipped
       - condition: when(true)
         next: comment_result
   - name: comment_result
@@ -94,6 +101,30 @@ steps:
         body: "TAKT evaluation: approved={structured:judge.approved}. {structured:judge.reason}"
     rules:
       - condition: when(effect.comment_result.comment_pr.success == true && structured.judge.approved == true)
+        next: COMPLETE
+      - condition: when(true)
+        next: ABORT
+  - name: comment_result_none
+    description: Comment on the PR with the approval decision and its rationale.
+    mode: system
+    effects:
+      - type: comment_pr
+        pr: "{context:identify.pr.number}"
+        body: "TAKT evaluation: approved={structured:judge.approved}. no CI (not applicable). {structured:judge.reason}"
+    rules:
+      - condition: when(effect.comment_result_none.comment_pr.success == true && structured.judge.approved == true)
+        next: COMPLETE
+      - condition: when(true)
+        next: ABORT
+  - name: comment_result_skipped
+    description: Comment on the PR with the approval decision and its rationale.
+    mode: system
+    effects:
+      - type: comment_pr
+        pr: "{context:identify.pr.number}"
+        body: "TAKT evaluation: approved={structured:judge.approved}. CI wait explicitly skipped. {structured:judge.reason}"
+    rules:
+      - condition: when(effect.comment_result_skipped.comment_pr.success == true && structured.judge.approved == true)
         next: COMPLETE
       - condition: when(true)
         next: ABORT

@@ -2,6 +2,7 @@ import { isQuietMode } from '../../../shared/context.js';
 import { registerManagerImageRun } from '../managerImageAttachments.js';
 import { cacciaEffect } from '../../caccia/system-effect.js';
 import { resolveTaskPrExecutionContext } from './prExecutionContext.js';
+import { ciAccepted } from '../../../core/workflow/system/pr-ci-policy.js';
 import { WorkflowEngine, createDenyAskUserQuestionHandler } from '../../../core/workflow/index.js';
 import { hasCacciaEffect } from '../../../core/workflow/workflow-step-traversal.js';
 import { getAllParallelSubSteps } from '../../../core/models/index.js';
@@ -110,7 +111,9 @@ function readPreparedPrHead(state: WorkflowState): string | undefined {
     || !('outcome' in caccia) || typeof status !== 'object' || status === null
     || !('headSha' in status) || status.headSha !== caccia.headSha
     || !('ci' in status) || typeof status.ci !== 'object' || status.ci === null
-    || !('passed' in status.ci) || status.ci.passed !== true) return undefined;
+    || !('passed' in status.ci) || !ciAccepted({ passed: status.ci.passed === true,
+      none: 'none' in status.ci && status.ci.none === true,
+      skipped: 'skipped' in status.ci && status.ci.skipped === true })) return undefined;
   if (caccia.outcome !== 'success' && !(caccia.outcome === 'skipped' && 'skipReason' in caccia
     && (caccia.skipReason === 'no_review_threads' || caccia.skipReason === 'config_disabled'
       || caccia.skipReason === 'github_unavailable'))) return undefined;

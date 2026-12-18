@@ -1416,7 +1416,9 @@ After synchronization, `merge-prepare` and `merge-review-fix-simple` review the 
 
 ### CI-gated review
 
-`merge-review-ci` is opt-in. Its first system step reads the existing `pr_status` and requires both `ci.finished` and `ci.passed` before calling `merge-review` through `workflow_call`. Success follows the existing definition, including `SUCCESS`, `NEUTRAL` and `SKIPPED`. Pending, failed or absent checks end `COMPLETE` without review, Caccia or evaluation comments. This initial check does not wait or retry and adds no configuration or CLI options.
+`merge-review-ci` is opt-in. Its first system step reads the existing `pr_status` and applies `merge.ci` before calling `merge-review` through `workflow_call`. In the default `auto` mode, this initial check does not wait or retry: successful CI or confirmed absence of applicable CI permits review, while pending, failed or unconfirmed absent checks end `COMPLETE` without review, Caccia or evaluation comments. Successful CI follows the existing definition, including `SUCCESS`, `NEUTRAL` and `SKIPPED`.
+
+With `merge.ci: wait`, unfinished CI, including zero checks, is polled every 15 seconds for up to 120 retries. Successful completion starts the existing review; confirmed failure ends `COMPLETE` without review or comments. Reaching the waiting limit ends `ABORT`. With `merge.ci: skip`, the initial gate proceeds without waiting regardless of check presence or results.
 
 ```bash
 takt merge 123 --workflow merge-review-ci

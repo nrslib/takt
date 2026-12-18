@@ -136,6 +136,9 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
+  // ink-testing-library has no stdout.rows, so avoid synchronous terminal probes during redraws.
+  vi.stubEnv('COLUMNS', '100');
+  vi.stubEnv('LINES', '24');
   directory = getGlobalConfigDir();
   clients = [];
   executed.mockClear();
@@ -207,13 +210,17 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  for (const client of clients ?? []) client.close();
-  if (http !== undefined) {
-    await new Promise<void>((resolve) => { http.close(() => resolve()); http.closeAllConnections(); });
+  try {
+    for (const client of clients ?? []) client.close();
+    if (http !== undefined) {
+      await new Promise<void>((resolve) => { http.close(() => resolve()); http.closeAllConnections(); });
+    }
+    await ipc?.close();
+    await fixture?.close();
+    await dispatcher?.close();
+  } finally {
+    vi.unstubAllEnvs();
   }
-  await ipc?.close();
-  await fixture?.close();
-  await dispatcher?.close();
 });
 
 function manager(path: string): { kind: 'repository'; repositoryDirectory: string } {

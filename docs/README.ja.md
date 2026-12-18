@@ -351,6 +351,8 @@ workflow ファイルの正式ディレクトリ名は `workflows/` です。
 | `takt telemetry status`、`takt telemetry enable`、`takt telemetry disable` | ローカルのルーティング記録を確認・変更します |
 | `takt repertoire remove`、`takt repertoire list` | 導入済みの repertoire パッケージを削除・一覧表示します |
 
+PRの仕上げでは `merge.ci` でCI待機を選べます。`auto`（既定）はheadの3分間の観測後にCI対象なしを判定します。`wait` は常に待機し、明示的な `skip` はCI待機を省きます。[設定の詳細](./configuration.ja.md#pr-マージ-workflow-の設定)を参照してください。
+
 manager との会話は daemon で処理されるため、TUI を閉じても作業は続きます。同じリポジトリや workspace で開き直せば、同じ会話を続けられます。ゴールの登録、会話の再開、処理の中断については[ゴール管理](./goal-management.ja.md)を参照してください。daemon を止めるには `takt daemon stop` を使います。
 
 manager に画像を貼り付けると、参照した画像は会話とともに保存されます。manager が保存済み画像のパスをタスクの指示に含めた場合、TAKT は画像をタスクの添付ファイルへコピーし、workflow から読めるようにします。終了したゴールは manager の実行中ゴールの文脈から外れますが、`Ctrl+G` で見つけて削除できます。

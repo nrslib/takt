@@ -1413,7 +1413,9 @@ fork の脅威検査は merge コマンドが本体 workflow の前に実行し�
 
 ### CI成功済みPRのレビュー
 
-`merge-review-ci` は明示指定時だけ動くworkflowです。先頭のsystem stepで既存 `pr_status` を読み、`ci.finished` と `ci.passed` が両方真の場合だけ `workflow_call` で既存 `merge-review` を呼びます。成功の定義は既存処理と同じで、`SUCCESS`・`NEUTRAL`・`SKIPPED` を含みます。未完了・失敗・チェック未作成なら、レビュー・Caccia・評価コメントを実行せず `COMPLETE` になります。事前判定では待機・再試行せず、新しい設定項目やCLIオプションも追加しません。
+`merge-review-ci` は明示指定時だけ動くworkflowです。先頭のsystem stepで既存 `pr_status` を読み、`merge.ci` に従って `workflow_call` で既存 `merge-review` を呼ぶか判定します。既定の `auto` では初回判定で待機・再試行せず、CI成功または確認済みのCI対象なしの場合にレビューへ進みます。未完了・失敗・不在を確認できていないチェック0件の場合はレビュー・Caccia・評価コメントを実行せず `COMPLETE` になります。CI成功の定義は既存処理と同じで、`SUCCESS`・`NEUTRAL`・`SKIPPED` を含みます。
+
+`merge.ci: wait` ではチェック0件を含む未完了CIを15秒間隔で最大120回再取得します。成功後は既存レビューへ進み、失敗確定時はレビューやコメントを実行せず `COMPLETE` になります。待機上限に達すると `ABORT` で終了します。`merge.ci: skip` ではチェックの有無や結果にかかわらず、事前判定で待機せずレビューへ進みます。
 
 ```bash
 takt merge 123 --workflow merge-review-ci

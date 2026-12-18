@@ -6,7 +6,7 @@ import { parse, stringify } from 'yaml';
 import { loadProjectConfig, saveProjectConfig } from '../infra/config/project/projectConfig.js';
 import { loadGlobalConfig, saveGlobalConfig, invalidateGlobalConfigCache } from '../infra/config/global/globalConfigCore.js';
 import { getGlobalConfigPath } from '../infra/config/paths.js';
-import { resolveConfigValue } from '../infra/config/resolveConfigValue.js';
+import { resolveConfigValue, invalidateAllResolvedConfigCache } from '../infra/config/resolveConfigValue.js';
 import { loadGlobalConfigTrace, loadProjectConfigTrace } from '../infra/config/traced/tracedConfigLoader.js';
 import { resolveMergeSettings } from '../features/merge/settings.js';
 
@@ -20,6 +20,34 @@ describe('Merge settings persistence', () => {
   afterEach(() => {
     invalidateGlobalConfigCache();
     rmSync(project, { recursive: true, force: true });
+  });
+
+  it.each(['project', 'global'])('%sのCI待機設定を保存・再読込・追跡して実行設定へ渡す', (scope) => {
+    const configPath = scope === 'project' ? join(project, '.takt', 'config.yaml') : getGlobalConfigPath();
+    for (const ci of ['auto', 'wait', 'skip']) {
+      writeFileSync(configPath, stringify({ merge: { ci } }));
+      invalidateGlobalConfigCache();
+      if (scope === 'project') saveProjectConfig(project, loadProjectConfig(project));
+      else saveGlobalConfig(loadGlobalConfig());
+      expect(parse(readFileSync(configPath, 'utf8'))).toMatchObject({ merge: { ci } });
+      invalidateGlobalConfigCache();
+      const loaded = scope === 'project' ? loadProjectConfig(project) : loadGlobalConfig();
+      expect(loaded).toMatchObject({ merge: { ci } });
+      expect(resolveMergeSettings(resolveConfigValue(project, 'merge'))).toMatchObject({ ci });
+      const trace = scope === 'project' ? loadProjectConfigTrace(configPath, [])
+        : loadGlobalConfigTrace(configPath, (value) => value, []);
+      expect(trace.rawConfig).toMatchObject({ merge: { ci } });
+      expect(trace.trace.getOrigin('merge.ci')).toBe(scope === 'project' ? 'local' : 'global');
+    }
+  });
+
+  it('projectのmergeブロックを優先し、省略されたciをglobalのskipから継承しない', () => {
+    writeFileSync(getGlobalConfigPath(), stringify({ merge: { ci: 'skip' } }));
+    writeFileSync(join(project, '.takt', 'config.yaml'), stringify({ merge: { method: 'merge' } }));
+    expect(resolveMergeSettings(resolveConfigValue(project, 'merge'))).toMatchObject({ method: 'merge', ci: 'auto' });
+    writeFileSync(join(project, '.takt', 'config.yaml'), stringify({ merge: { ci: 'wait' } }));
+    invalidateAllResolvedConfigCache();
+    expect(resolveMergeSettings(resolveConfigValue(project, 'merge'))).toMatchObject({ ci: 'wait' });
   });
 
   it.each(['project', 'global'])('%s設定を読込・保存・再読込してmerge条件と方式を保持する', (scope) => {
