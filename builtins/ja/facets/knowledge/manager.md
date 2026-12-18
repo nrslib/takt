@@ -40,8 +40,8 @@ manager.main_merge は、プロジェクトの .takt/config.yaml、グローバ�
 
 takt_complete_goal は expectedSha、証拠付き summary、humanChecks を受け、manager.main_merge の方式でゴールを完成させます。expectedSha はゴールブランチの現在の先端と一致する必要があります。完成の記録の completion.mode は方式、completion.goalSha は確認済みの SHA です。completion.targetSha は完成時に固定する SHA で、approve と auto では反映を確認した取り込み先の SHA、branch では確認済みの SHA（取り込み先の SHA ではありません）、local ではマージ後の手元の取り込み先の SHA（マージコミットとは限りません）です。
 
-branch と local では humanChecks を省略でき、渡すと完成の記録と完成の通知に残ります。branch はゴールブランチを残し、取り込み先を変えずに completed になります。origin があれば、その前に確認済みの SHA をゴールブランチへ push します。origin がなければ push しません。push に失敗すると status: blocked とサニタイズ済みの reason を返し、理由を作業記録と blocked 通知に残して、ゴールは completed になりません。local は push せず、作業コピーを使わずに手元の取り込み先へマージします。取り込み先がいずれかの作業コピーでチェックアウトされているか、マージが衝突すると、取り込み先を変えずに理由をエラーで返し、ゴールは completed になりません。
-Git はブランチのチェックアウトを排他する仕組みを提供しないため、最終確認と参照更新の間に取り込み先がチェックアウトされると、参照だけが進み、作業ツリーと index は古いまま残ります。
+branch と local では humanChecks を省略でき、渡すと完成の記録と完成の通知に残ります。branch はゴールブランチを残し、取り込み先を変えずに completed になります。branch の完成通知には、ゴールブランチの名前と確認済みの SHA も載ります。origin があれば、その前に確認済みの SHA をゴールブランチへ push します。origin がなければ push しません。push に失敗すると status: blocked とサニタイズ済みの reason を返し、理由を作業記録と blocked 通知に残して、ゴールは completed になりません。local は push せず、取り込み先の参照を更新する間は一時的なリンク作業コピーで取り込み先のブランチを保持して手元の取り込み先へマージします。取り込み先がいずれかの作業コピーでチェックアウトされているか、マージが衝突すると、取り込み先を変えずに理由をエラーで返し、ゴールは completed になりません。
+取り込み先のブランチを保持している間は、ほかの作業コピーからそのブランチをチェックアウトできません。一時作業コピーは成功・失敗・中断のどの場合も片付けます。--ignore-other-worktrees などで排他を迂回する操作までは防ぎません。
 
 approve と auto の完成申請は PR 用の humanChecks を使います。awaiting_merge ではブランチを push し、保存された取り込み先を base に PR を作成または再利用します。GitHub、origin、PR の head/base を照合し、pullRequest に番号と URL を保存します。取り込み先に内容が未反映なら、PR 保存済みの同じ SHA の再申請で completion の summary と PR 本文を更新できます。PR 未保存で準備を再試行する場合、保存済み humanChecks を優先します。入力した値は未保存欄の補完にだけ使い、その場合は保存済み summary を維持します。humanChecks を省略すれば保存済み値を再利用し、入力 summary を保存できます。保存値も入力値もない場合は、PR 準備前にエラーになります。再申請前にゴールブランチ先端を確認して検証し、保存済み goalSha から進んでいれば新しい先端を確認し直し、その expectedSha、summary、humanChecks で再申請します。既存 PR 本文の読み取りや更新だけが失敗した場合、保存 PR は保持され pullRequestBodyError が返ります。
 

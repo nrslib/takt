@@ -30,6 +30,33 @@ export async function targetWorktrees(cwd: string, branch: string, signal: Abort
 
 const OBJECT_ID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 
+async function cleanupLocalWorktree(
+  cwd: string, temporary: string, worktreePath: string, added: boolean, env: NodeJS.ProcessEnv,
+): Promise<void> {
+  let needsPrune = !added;
+  if (added) {
+    try {
+      await goalGitText(cwd, ['worktree', 'remove', '--force', worktreePath], undefined, env);
+    } catch (error) {
+      needsPrune = true;
+      log.warn('Failed to remove temporary goal worktree', { path: worktreePath, error: String(error) });
+    }
+  }
+  try {
+    await rm(temporary, { recursive: true, force: true });
+  } catch (error) {
+    // cleanup の失敗で、保存・返却する Git の結果を失わないようにする。
+    log.warn('Failed to remove temporary goal worktree directory', { path: temporary, error: String(error) });
+  }
+  if (needsPrune) {
+    try {
+      await goalGitText(cwd, ['worktree', 'prune'], undefined, env);
+    } catch (error) {
+      log.warn('Failed to prune temporary goal worktrees', { path: temporary, error: String(error) });
+    }
+  }
+}
+
 export async function mergeGoalShaIntoLocalTarget(
   cwd: string, sourceSha: string, targetBranch: string, signal: AbortSignal | undefined,
   assertBeforeUpdate?: () => Promise<void>,
@@ -55,11 +82,25 @@ export async function mergeGoalShaIntoLocalTarget(
   signal?.throwIfAborted();
   await assertBeforeUpdate?.();
   signal?.throwIfAborted();
-  const currentWorktrees = await targetWorktrees(cwd, targetBranch, signal);
-  if (currentWorktrees.length > 0) return { status: 'checked_out', worktrees: currentWorktrees };
-  // Git はブランチのチェックアウトを排他する手段を提供しないため、最終確認と update-ref の間に checkout されると ref だけが進み、作業ツリーと index は古いまま残る。
-  await goalGitText(cwd, ['update-ref', toLocalBranchRef(targetBranch), resultSha, targetSha], signal, env);
-  return { status: 'merged', sha: resultSha };
+  const temporary = await mkdtemp(join(tmpdir(), 'takt-goal-local-'));
+  const worktreePath = join(temporary, 'worktree');
+  let added = false;
+  try {
+    try {
+      // update-ref の間、一時作業コピーで取り込み先を保持し、別の作業コピーからの checkout を防ぐ。
+      await goalGitText(cwd, ['worktree', 'add', '--no-checkout', worktreePath, targetBranch], signal, env);
+      added = true;
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      const currentWorktrees = await targetWorktrees(cwd, targetBranch, signal);
+      if (currentWorktrees.length > 0) return { status: 'checked_out', worktrees: currentWorktrees };
+      throw error;
+    }
+    await goalGitText(cwd, ['update-ref', toLocalBranchRef(targetBranch), resultSha, targetSha], signal, env);
+    return { status: 'merged', sha: resultSha };
+  } finally {
+    await cleanupLocalWorktree(cwd, temporary, worktreePath, added, env);
+  }
 }
 
 export async function mergeGoalBranch(

@@ -810,6 +810,7 @@ manager:
     warning: "Warning"
     error: "Error"
   notificationIntegratedBody: "Integrated the work on “{purpose}”."
+  notificationCompletedBranch: "Goal branch: {branch} (reviewed SHA: {sha})"
   notificationOptions: "Options: {options}"
   notificationMoreOptions: "Additional options: {count}. View all options in the TUI."
   notificationRecommendation: "Recommendation: {recommendation}"
