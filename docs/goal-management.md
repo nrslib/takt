@@ -334,7 +334,9 @@ There is no PR finishing and no wait for a human merge.
 In `branch` mode, the completed notification also includes the goal branch name and the reviewed SHA.
 A failed push in `branch` mode leaves the goal uncompleted and records the reason in the work log and a `blocked` notification.
 The blocked response also returns that sanitized reason as `reason`, even when blocked notifications are disabled.
-In `local` mode, the integration branch must match the destination saved at goal registration. If a PR's destination was corrected later, ask the person to confirm restoring the original destination or choosing a PR completion mode. For an older goal without a registration record for the destination, the person must explicitly set `base_branch` in the project or global configuration to the goal's saved integration branch.
+In `local` mode, the integration branch must match the destination saved at goal registration. If a PR's destination was corrected later, ask the person to confirm restoring the original destination or choosing a PR completion mode.
+
+For an older goal without a registration record for the destination, the person must explicitly set `base_branch` to the integration branch saved on the goal. TAKT uses the project setting when present and falls back to the global setting only if the project leaves `base_branch` unset. If both are set, the person should verify the project value and update it if needed.
 
 Completion stops without changing the target if the integration branch is checked out in any worktree or the merge conflicts. TAKT holds the target branch in a temporary linked worktree while updating the ref. Options such as `--ignore-other-worktrees` bypass Git's checkout protection.
 
