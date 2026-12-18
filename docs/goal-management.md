@@ -334,10 +334,17 @@ There is no PR finishing and no wait for a human merge.
 In `branch` mode, the completed notification also includes the goal branch name and the reviewed SHA.
 A failed push in `branch` mode leaves the goal uncompleted and records the reason in the work log and a `blocked` notification.
 The blocked response also returns that sanitized reason as `reason`, even when blocked notifications are disabled.
-In `local` mode, when the integration branch is checked out in any worktree or the merge conflicts, completion stops without changing that branch and returns the reason to manager as an error.
-While updating the integration target ref in `local` mode, completion holds that branch in a temporary linked worktree, so other worktrees cannot check it out during the update.
-The temporary worktree is removed after success, failure, or interruption.
-This does not prevent bypassing the checkout protection with options such as `--ignore-other-worktrees`.
+In `local` mode, the integration branch must match the destination saved at goal registration. If a PR's destination was corrected later, ask the person to confirm restoring the original destination or choosing a PR completion mode. For an older goal without a registration record for the destination, the person must explicitly set `base_branch` in the project or global configuration to the goal's saved integration branch.
+
+Completion stops without changing the target if the integration branch is checked out in any worktree or the merge conflicts. TAKT holds the target branch in a temporary linked worktree while updating the ref. Options such as `--ignore-other-worktrees` bypass Git's checkout protection.
+
+If TAKT is forcibly terminated, the temporary worktree may remain. The target ref may also have advanced before the completion record was saved.
+
+1. Confirm the original TAKT process has stopped. Run `git worktree list --porcelain` in the repository and identify the worktree for that invocation. Its path is under the OS temporary directory and ends in `takt-goal-local-…/worktree`. Check its repository and target branch before acting.
+2. Remove that worktree by passing its confirmed absolute path to `git worktree remove --force --force`.
+3. Check the goal branch tip, the reviewed SHA, and the current integration branch ref. If the goal branch still points to the reviewed SHA and the target ref is as expected, resubmit `takt_complete_goal` with the same `expectedSha`. If the target already includes that commit, TAKT records completion using the current target.
+
+Completion records written in `branch` or `local` mode require a TAKT version that supports those modes. Use a compatible version to read them after a downgrade.
 
 In both `approve` and `auto` modes, PR finishing is a separate `takt_merge_goal_pr` operation performed after completion submission.
 With the default `approve`, manager calls `takt_merge_goal_pr` with `until: prepare`, finishes preparation and waits for human merge.

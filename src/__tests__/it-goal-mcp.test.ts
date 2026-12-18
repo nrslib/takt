@@ -3415,9 +3415,11 @@ describe('goal completion without a pull request through manager MCP', () => {
     await setImmediate();
   });
 
-  function configure(mainMerge: string | undefined, options: { blockedNotifications?: boolean } = {}) {
+  function configure(mainMerge: string | undefined, options: { blockedNotifications?: boolean; baseBranch?: string } = {}) {
     writeFileSync(join(cwd, '.takt', 'config.yaml'), [
-      'provider: mock', 'branch_name_strategy: romaji', 'vcs_provider: github', 'manager:', '  auto_run: false',
+      'provider: mock', 'branch_name_strategy: romaji', 'vcs_provider: github',
+      ...(options.baseBranch === undefined ? [] : [`base_branch: ${options.baseBranch}`]),
+      'manager:', '  auto_run: false',
       ...(mainMerge === undefined ? [] : [`  main_merge: ${mainMerge}`]),
       ...(options.blockedNotifications === false ? ['  notifications:', '    blocked: false'] : []), '',
     ].join('\n'));
@@ -4066,13 +4068,75 @@ describe('goal completion without a pull request through manager MCP', () => {
     });
   });
 
+  it('does not locally update a destination changed through PR correction before switching modes', async () => {
+    configure('approve');
+
+    await withServer(cwd, 'manager', async (client) => {
+      const result = await client.callTool({
+        name: 'takt_update_goal_branches', arguments: { cwd, goalId, integrationBranch: 'release', reason: 'PR retargeted' },
+      });
+      expect(result.isError, firstTextContent(result.content)).toBeUndefined();
+    });
+    expect((await new GoalStore(cwd).get(goalId)).integrationBranch).toBe('release');
+    configure('local', { baseBranch: 'release' });
+    const branches = localBranches();
+
+    await withServer(cwd, 'manager', async (client) => {
+      const result = await complete(client);
+      expect(result.isError).toBe(true);
+      expect(firstTextContent(result.content)).toMatch(/registered integration branch main/u);
+    });
+
+    expect(localBranches()).toBe(branches);
+    await expectNotCompleted();
+  });
+
+  it('locally completes an old goal only after the saved destination is configured explicitly', async () => {
+    rmSync(join(cwd, '.takt', 'goals', goalId, 'registered-integration-branch.json'));
+    configure('local');
+    const branches = localBranches();
+
+    await withServer(cwd, 'manager', async (client) => {
+      const result = await complete(client);
+      expect(result.isError).toBe(true);
+      expect(firstTextContent(result.content)).toContain('base_branch');
+    });
+    expect(localBranches()).toBe(branches);
+
+    configure('local', { baseBranch: 'main' });
+
+    await withServer(cwd, 'manager', async (client) => {
+      const result = await complete(client);
+      expect(result.isError, firstTextContent(result.content)).toBeUndefined();
+    });
+    expect(git(cwd, ['rev-parse', 'main'])).toBe(sha);
+    expect((await new GoalStore(cwd).get(goalId)).completion?.targetSha).toBe(sha);
+  });
+
+  it('rejects an invalid registered destination even with a matching base_branch', async () => {
+    configure('local', { baseBranch: 'main' });
+    writeFileSync(join(cwd, '.takt', 'goals', goalId, 'registered-integration-branch.json'), 'null');
+    const branches = localBranches();
+
+    await withServer(cwd, 'manager', async (client) => {
+      const result = await complete(client);
+      expect(result.isError).toBe(true);
+      expect(firstTextContent(result.content)).toMatch(/Invalid registered integration branch/u);
+    });
+
+    expect(localBranches()).toBe(branches);
+    await expectNotCompleted();
+  });
+
   it('completes local mode when invoked from a linked worktree', async () => {
     configure('local');
     const linked = join(cwd, '.takt', 'linked');
     git(cwd, ['worktree', 'add', '--detach', linked, base]);
     mkdirSync(join(linked, '.takt', 'goals', goalId), { recursive: true });
     writeFileSync(join(linked, '.takt', 'config.yaml'), readFileSync(join(cwd, '.takt', 'config.yaml')));
-    writeFileSync(join(linked, '.takt', 'goals', goalId, 'goal.json'), readFileSync(join(cwd, '.takt', 'goals', goalId, 'goal.json')));
+    for (const name of ['goal.json', 'registered-integration-branch.json']) {
+      writeFileSync(join(linked, '.takt', 'goals', goalId, name), readFileSync(join(cwd, '.takt', 'goals', goalId, name)));
+    }
     const worktreesBefore = git(cwd, ['worktree', 'list', '--porcelain']);
     const rootCopyBefore = workingCopy(cwd);
     const linkedHeadBefore = git(linked, ['rev-parse', 'HEAD']);

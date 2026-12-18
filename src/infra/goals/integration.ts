@@ -1,6 +1,7 @@
 import { TaskRunner } from '../task/runner.js';
 import { cleanupOrphanedClone } from '../task/clone.js';
 import { loadCloneMeta } from '../task/clone-meta.js';
+import { resolveConfigValue } from '../config/resolveConfigValue.js';
 import { buildSafeGitEnvironment } from '../task/git-environment.js';
 import { GoalStore } from './store.js';
 import { isGoalCompletedWithoutPullRequest } from './state.js';
@@ -118,7 +119,7 @@ function completionRecord(
     };
   }
   return {
-    goalBranch: goal.branch, goalSha: expectedSha, targetBranch, summary, changeSummary, mode,
+    goalBranch: goal.branch, goalSha: expectedSha, targetBranch, summary, changeSummary,
     ...(worktrees.length > 0 ? { worktrees } : {}),
     instructions: [
       `For awaiting_merge without a saved PR, use takt_complete_goal to retry PR preparation (expectedSha: ${expectedSha}). Reuse saved humanChecks; if none was saved, the supplied value is saved. When humanChecks is supplied, retain the saved summary; when omitted, the new summary is saved.`,
@@ -236,6 +237,17 @@ function assertNoActiveGoalPrMergeTask(cwd: string, goalId: string): void {
   }
 }
 
+function assertApprovedLocalTarget(cwd: string, store: GoalStore, goal: Goal): void {
+  const registeredBranch = store.readRegisteredIntegrationBranch(goal.id);
+  if (registeredBranch !== undefined) {
+    if (registeredBranch !== goal.integrationBranch) {
+      throw new Error(`Local completion requires the registered integration branch ${registeredBranch}. The saved integration branch is ${goal.integrationBranch}. Ask the person to confirm restoring the registered destination or choosing a PR completion mode.`);
+    }
+  } else if (resolveConfigValue(cwd, 'baseBranch') !== goal.integrationBranch) {
+    throw new Error(`Ask the person to confirm the local destination and set base_branch to ${goal.integrationBranch} in the project or global configuration before completing this goal in local mode.`);
+  }
+}
+
 async function completeGoalWithoutPullRequest(
   cwd: string, goal: Goal, expectedSha: string, summary: string, mode: 'branch' | 'local',
   signal: AbortSignal | undefined, notifications: GoalNotificationPolicy, humanChecks: string | undefined,
@@ -243,6 +255,7 @@ async function completeGoalWithoutPullRequest(
 ): Promise<Record<string, unknown>> {
   const store = new GoalStore(cwd);
   const targetBranch = goal.integrationBranch;
+  if (mode === 'local') assertApprovedLocalTarget(cwd, store, goal);
   const localTargetSha = mode === 'local' ? await resolveGoalBranchSha(cwd, targetBranch, signal) : undefined;
   const comparisonSha = localTargetSha ?? await resolveBranchComparisonSha(cwd, targetBranch, signal);
   const changeSummary = comparisonSha === undefined
@@ -261,6 +274,7 @@ async function completeGoalWithoutPullRequest(
       signal?.throwIfAborted();
       assertCompletionAllowed(current, goal);
       assertNoActiveGoalPrMergeTask(cwd, goal.id);
+      if (mode === 'local') assertApprovedLocalTarget(cwd, store, current);
       const currentGoalSha = resolveGoalBranchShaSync(cwd, goal.branch, env);
       if (currentGoalSha !== expectedSha) {
         throw new Error(`Reviewed SHA changed: expected ${expectedSha}, current ${currentGoalSha}. Review the new goal branch tip and resubmit takt_complete_goal.`);
