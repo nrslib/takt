@@ -2607,6 +2607,159 @@ steps:
     }
   });
 
+  browserRegressionTest('keeps a current Settings chat proposal through a follow-up and applies it to the draft', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-settings-chat-'));
+    const path = join(directory, 'config.yaml');
+    const original = '# Runner settings\nconcurrency: 2\nminimal_output: false\n';
+    const manual = original.replace('minimal_output: false', 'minimal_output: true');
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let openedPage: Page | undefined;
+    try {
+      writeFileSync(path, original);
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      const page = await openBrowserPage({ viewport: { width: 1480, height: 900 }, colorScheme: 'dark' });
+      openedPage = page;
+      page.setDefaultTimeout(10_000);
+      await page.route('**/api/settings/chat?*', async (route) => {
+        const request = route.request().postDataJSON();
+        if (request.message === '並列実行数とは？') {
+          expect(request.content).toBe(original);
+          return route.fulfill({ json: { message: '同時に実行できるタスク数です。', proposal: null } });
+        }
+        expect(request.history).toContainEqual({ role: 'assistant', text: '同時に実行できるタスク数です。' });
+        if (request.message === '増やすと何に影響しますか？') {
+          expect(request.content).toBe(manual);
+          return route.fulfill({ json: { message: '同時に動く処理が増えるため、メモリ使用量が増えることがあります。', proposal: null } });
+        }
+        const refreshed = request.message === '現在の下書きで提案し直して';
+        expect(request.content).toBe(refreshed ? manual : original);
+        return route.fulfill({ json: { message: '並列実行数を 2 から 4 に増やすと、複数のタスクを同時に進められます。', proposal: {
+          content: (refreshed ? manual : original).replace('concurrency: 2', 'concurrency: 4'),
+          changes: [{ key: 'concurrency', before: 2, after: 4 }],
+        } } });
+      });
+      await page.goto(origin);
+      await page.getByRole('button', { name: '設定', exact: true }).click();
+      const toggle = page.getByRole('button', { name: 'AIに相談', exact: true });
+      const chat = page.getByRole('complementary', { name: 'AIに相談', exact: true });
+      const input = chat.getByRole('textbox', { name: 'AI へのメッセージ', exact: true });
+      const proposal = chat.getByRole('region', { name: '設定の変更案', exact: true });
+      await toggle.click();
+      await input.and(page.locator(':focus')).waitFor();
+      await input.fill('並列実行数とは？');
+      await input.press('Enter');
+      await chat.getByRole('log').getByText('同時に実行できるタスク数です。', { exact: true }).waitFor();
+      expect(await proposal.count()).toBe(0);
+      await input.fill('並列実行数を4にして');
+      await input.press('Enter');
+      const apply = proposal.getByRole('button', { name: '下書きに反映', exact: true });
+      await apply.waitFor();
+      await proposal.getByText('concurrency', { exact: true }).waitFor();
+      expect(await proposal.locator('del').textContent()).toBe('2');
+      expect(await proposal.locator('ins').textContent()).toBe('4');
+      expect(readFileSync(path, 'utf8')).toBe(original);
+      const log = chat.getByRole('log');
+      await vi.waitFor(async () => {
+        const transcript = await log.boundingBox();
+        const question = await log.getByText('並列実行数を4にして', { exact: true }).boundingBox();
+        const answer = await log.getByText('並列実行数を 2 から 4 に増やすと、複数のタスクを同時に進められます。', { exact: true }).boundingBox();
+        if (transcript === null || question === null || answer === null) throw new Error('Settings chat is not visible');
+        expect(question.y).toBeGreaterThanOrEqual(transcript.y);
+        expect(answer.y + answer.height).toBeLessThanOrEqual(transcript.y + transcript.height);
+      });
+
+      await page.getByRole('button', { name: 'YAML を直接編集', exact: true }).click();
+      const yaml = page.getByRole('textbox', { name: '設定 YAML', exact: true });
+      await yaml.fill(manual);
+      await proposal.getByRole('status').waitFor();
+      expect(await apply.isDisabled()).toBe(true);
+      await input.fill('現在の下書きで提案し直して');
+      await input.press('Enter');
+      await vi.waitFor(async () => expect(await apply.isEnabled()).toBe(true));
+      await input.fill('増やすと何に影響しますか？');
+      await input.press('Enter');
+      await log.getByText('同時に動く処理が増えるため、メモリ使用量が増えることがあります。', { exact: true }).waitFor();
+      await vi.waitFor(async () => expect(await apply.isEnabled()).toBe(true));
+      await apply.click();
+      await chat.getByRole('status').getByText('下書きに反映しました。', { exact: false }).waitFor();
+      const edited = manual.replace('concurrency: 2', 'concurrency: 4');
+      expect(await yaml.inputValue()).toBe(edited);
+      expect(readFileSync(path, 'utf8')).toBe(original);
+
+      await input.press('Escape');
+      await toggle.and(page.locator(':focus')).waitFor();
+      await page.getByRole('button', { name: '保存', exact: true }).click();
+      await page.getByRole('status').getByText('保存しました。', { exact: true }).waitFor();
+      expect(readFileSync(path, 'utf8')).toBe(edited);
+    } finally {
+      await closeBrowserFixture(openedPage, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  browserRegressionTest('cancels pending Settings chat when stopped or switched to another file', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-settings-cancel-'));
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let openedPage: Page | undefined;
+    const responseGate = deferResponse();
+    try {
+      writeFileSync(join(directory, 'config.yaml'), 'concurrency: 2\n');
+      writeFileSync(join(directory, 'runtime.yaml'), 'version: 1\n');
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      const page = await openBrowserPage({ viewport: { width: 390, height: 800 }, isMobile: true, hasTouch: true });
+      openedPage = page;
+      page.setDefaultTimeout(10_000);
+      await page.route('**/api/settings/chat?*', async (route) => {
+        await responseGate.promise;
+        if (route.request().failure() === null) await route.fulfill({ json: { message: '遅れて届いた応答', proposal: null } });
+      });
+      await page.goto(origin);
+      await page.getByRole('button', { name: '設定', exact: true }).click();
+      const toggle = page.getByRole('button', { name: 'AIに相談', exact: true });
+      await toggle.click();
+      const chat = page.getByRole('complementary', { name: 'AIに相談', exact: true });
+      const input = chat.getByRole('textbox', { name: 'AI へのメッセージ', exact: true });
+      await vi.waitFor(async () => {
+        const drawer = await chat.boundingBox();
+        const yaml = await page.getByRole('region', { name: 'YAML', exact: true }).boundingBox();
+        if (drawer === null || yaml === null) throw new Error('Settings and chat are not visible');
+        expect(drawer.y).toBeGreaterThanOrEqual(yaml.y + yaml.height);
+        expect(drawer.x + drawer.width).toBeLessThanOrEqual(390);
+      });
+      await input.fill('設定を見直したい');
+      const start = async () => {
+        const sent = page.waitForRequest((request) => new URL(request.url()).pathname === '/api/settings/chat');
+        await chat.getByRole('button', { name: '送信', exact: true }).click();
+        const request = await sent;
+        await chat.getByRole('status').getByText('AIの応答を待っています', { exact: true }).waitFor();
+        return request;
+      };
+      const stopped = await start();
+      const stopResult = page.waitForEvent('requestfailed', { predicate: (request) => request === stopped });
+      await chat.getByRole('button', { name: '中断', exact: true }).click();
+      await stopResult;
+      expect(await input.inputValue()).toBe('設定を見直したい');
+
+      const switched = await start();
+      const switchResult = page.waitForEvent('requestfailed', { predicate: (request) => request === switched });
+      await page.getByRole('button', { name: 'runtime.yaml', exact: true }).click();
+      await switchResult;
+      responseGate.release();
+      await toggle.click();
+      await chat.getByText('runtime.yaml', { exact: true }).waitFor();
+      expect(await input.inputValue()).toBe('');
+      expect(await chat.getByRole('log').textContent()).toBe('');
+      expect(readFileSync(join(directory, 'config.yaml'), 'utf8')).toBe('concurrency: 2\n');
+      expect(readFileSync(join(directory, 'runtime.yaml'), 'utf8')).toBe('version: 1\n');
+    } finally {
+      responseGate.release();
+      await closeBrowserFixture(openedPage, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   browserRegressionTest.each(['inline', 'dialog'])('reloads clean settings and preserves a pending %s edit during the read', async (editMode) => {
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-settings-'));
     const projectDirectory = join(directory, 'example-project');

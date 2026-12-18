@@ -17,7 +17,7 @@ import { ConversationIpcClient } from '../manager/conversationIpcClient.js';
 import { settingsSchema } from './settings-fields.js';
 
 export const SETTINGS_YAML_REQUEST_BYTE_LIMIT = 6 * MAX_SETTINGS_YAML_BYTES + 512;
-const yamlEditSchema = z.object({
+export const settingsYamlEditSchema = z.object({
   content: z.string(),
   revision: z.string().regex(/^(?:missing|[a-f0-9]{64})$/u),
 }).strict();
@@ -55,7 +55,7 @@ export async function readDashboardSettingsYaml(target: SettingsYamlTarget) {
   catch (cause) { throw new DashboardSettingsError(422, `${target.file} を開けませんでした。`, { cause }); }
 }
 
-function validateSettingsYaml(target: SettingsYamlTarget, content: string): void {
+export function validateDashboardSettingsYaml(target: SettingsYamlTarget, content: string): void {
   let value: Record<string, unknown> | null;
   try { value = parseSettingsYaml(content).toJS(); }
   catch (cause) {
@@ -85,13 +85,13 @@ function throwSettingsYamlIssue(path: readonly PropertyKey[] | undefined): never
 }
 
 export async function saveDashboardSettingsYaml(directory: string, target: SettingsYamlTarget, input: unknown) {
-  const edit = yamlEditSchema.safeParse(input);
+  const edit = settingsYamlEditSchema.safeParse(input);
   if (!edit.success) throw new DashboardSettingsError(400, 'YAML と読み込み時のリビジョンが必要です。');
   const { content, revision } = edit.data;
   if (Buffer.byteLength(content, 'utf8') > MAX_SETTINGS_YAML_BYTES) {
     throw new DashboardSettingsError(413, 'YAML は 256 KiB まで保存できます。');
   }
-  validateSettingsYaml(target, content);
+  validateDashboardSettingsYaml(target, content);
   try {
     return await updateSettingsYaml(target, join(directory, 'web-ui'), AbortSignal.timeout(5_000), (current) => {
       if (current.revision !== revision) throw new SettingsYamlConflict('Settings file changed');
