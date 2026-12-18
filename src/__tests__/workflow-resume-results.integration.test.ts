@@ -14,6 +14,8 @@ import { normalizeWorkflowConfig } from '../infra/config/loaders/workflowParser.
 import { loadWorkflowByIdentifier } from '../infra/config/loaders/workflowResolver.js';
 import { buildWorkflowRestartPointEntry, buildWorkflowResumePointEntry } from '../core/workflow/workflow-reference.js';
 import type { SystemStepServices } from '../core/workflow/system/system-step-services.js';
+import type { PrStatus } from '../core/workflow/system/pr-execution-context.js';
+import { createDefaultSystemStepServices } from '../infra/workflow/system/DefaultSystemStepServices.js';
 import { runAgent } from '../agents/runner.js';
 import { attachWorkflowOpaqueRef, buildBuiltinWorkflowRef } from '../shared/workflowConfigMetadata.js';
 import { LogManager } from '../shared/ui/LogManager.js';
@@ -23,6 +25,10 @@ import { buildWorkflowCallNamespaceSegment } from '../core/workflow/workflow-cal
 
 vi.mock('../agents/runner.js', () => ({ runAgent: vi.fn() }));
 vi.mock('node:fs', async (importOriginal) => ({ ...await importOriginal<typeof import('node:fs')>() }));
+vi.mock('../infra/github/pr.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../infra/github/pr.js')>(),
+  hasCodeRabbitReviewThreads: vi.fn().mockResolvedValue(false),
+}));
 
 describe('workflow results across resume', () => {
   let project: string;
@@ -1571,13 +1577,25 @@ describe('workflow results across resume', () => {
       name: 'mock-review', subworkflow: { callable: true }, initial_step: 'review', max_steps: 2,
       steps: [{ name: 'review', instruction: 'Review', rules: [{ condition: 'when(true)', next: 'COMPLETE' }] }],
     }, project);
-    let number = 100;
-    const resolveSystemInput = vi.fn<SystemStepServices['resolveSystemInput']>((input) => ({
-      number, headSha: 'reviewed-head', ci: { passed: true, finished: true },
-      mergeable: 'MERGEABLE', reviewDecision: 'APPROVED', rerunHeadChanged: false,
-      ...(input.type === 'pr_status' && input.recheck_caccia_from !== undefined
-        ? { hasLateCodeRabbitReviewThreads: false } : {}),
+    const fetchPrStatus = vi.fn(async (prNumber: number): Promise<PrStatus> => ({
+      number: prNumber, headSha: 'reviewed-head', ci: { passed: true, finished: true },
+      mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', reviewDecision: 'APPROVED', merged: false,
     }));
+    const createServices = (prNumber: number) => createDefaultSystemStepServices({
+      cwd: project, projectCwd: project, task: 'Resume workflow',
+      prExecutionContext: { prNumber, headBranch: 'feature/pr', baseBranch: 'main',
+        headSha: 'reviewed-head', headRepositoryUrl: project, headRepositoryPushUrls: [project] },
+      gitProvider: {
+        checkCliStatus: vi.fn(), fetchIssue: vi.fn(), createIssue: vi.fn(), closeIssue: vi.fn(),
+        fetchPrReviewComments: vi.fn(), listOpenIssues: vi.fn(), listOpenPrs: vi.fn(), findExistingPr: vi.fn(),
+        commentOnPr: vi.fn(), closePr: vi.fn(), mergePr: vi.fn(),
+        fetchPrStatus,
+      },
+    });
+    let services = createServices(100);
+    const resolveSystemInput = vi.fn<SystemStepServices['resolveSystemInput']>(
+      (input, state, stepName, resolutionContext) => services.resolveSystemInput(input, state, stepName, resolutionContext),
+    );
     const executeEffect = vi.fn<SystemStepServices['executeEffect']>(async (effect) => ({
       success: true,
       ...(effect.type === 'sync_with_root' ? { success: false, conflicted: true, resyncCount: 0, resyncLimit: 2 } : {}),
@@ -1593,19 +1611,22 @@ describe('workflow results across resume', () => {
     await original.runSingleIteration();
     const checkpoint = original.getResumePoint()!;
     expect(checkpoint.stack).toEqual([expect.objectContaining({ step: 'review', kind: 'workflow_call', call_instance: 1 })]);
+    expect(original.getState().systemContexts.get('identify')).toEqual({ pr: expect.objectContaining({ number: 100 }) });
     expect(runAgent).not.toHaveBeenCalled();
     const resumed = createEngine(config, {
       ...options, startStep: 'review', reportDirName: 'resumed',
       resumeSource: { sourceRunSlug: 'original', resumeMode: 'requeue' },
       resumePoint: checkpoint,
     });
-    number = 200;
+    services = createServices(200);
 
     const aborted = vi.fn();
     resumed.on('workflow:abort', aborted);
     const state = await resumed.run();
 
     expect(state.status, JSON.stringify({ abort: aborted.mock.calls, outputs: [...state.stepOutputs.values()] })).toBe('completed');
+    expect(fetchPrStatus.mock.calls.map(([prNumber]) => prNumber)).toEqual([100, 200]);
+    expect(state.systemContexts.get('wait_ci')).toEqual({ status: expect.objectContaining({ number: 200 }) });
     expect(state.systemContexts.get('identify')).toEqual({ pr: expect.objectContaining({ number: 100 }) });
     expect(resolveSystemInput).toHaveBeenCalledTimes(2);
     expect(runAgent).toHaveBeenCalledOnce();
