@@ -146,13 +146,17 @@ function assertCompletionUnchanged(current: Goal, previous: Goal): void {
   }
 }
 
-function assertCompletionAllowed(current: Goal, previous: Goal): void {
+function assertCompletionCanRecord(current: Goal, previous: Goal): void {
   assertCompletionUnchanged(current, previous);
-  if (current.executionStatus === 'paused') {
-    throw new Error('Goal is paused. Resume it in the manager TUI before completing it.');
-  }
   if (current.executionStatus === 'aborted') {
     throw new Error('Goal is aborted. Work cannot continue for this goal.');
+  }
+}
+
+function assertCompletionAllowed(current: Goal, previous: Goal): void {
+  assertCompletionCanRecord(current, previous);
+  if (current.executionStatus === 'paused') {
+    throw new Error('Goal is paused. Resume it in the manager TUI before completing it.');
   }
 }
 
@@ -239,9 +243,8 @@ async function completeGoalWithoutPullRequest(
 ): Promise<Record<string, unknown>> {
   const store = new GoalStore(cwd);
   const targetBranch = goal.integrationBranch;
-  const comparisonSha = mode === 'local'
-    ? await resolveGoalBranchSha(cwd, targetBranch, signal)
-    : await resolveBranchComparisonSha(cwd, targetBranch, signal);
+  const localTargetSha = mode === 'local' ? await resolveGoalBranchSha(cwd, targetBranch, signal) : undefined;
+  const comparisonSha = localTargetSha ?? await resolveBranchComparisonSha(cwd, targetBranch, signal);
   const changeSummary = comparisonSha === undefined
     || (mode === 'branch' && !await hasGoalMergeBase(cwd, comparisonSha, expectedSha, signal))
     ? undefined
@@ -270,7 +273,7 @@ async function completeGoalWithoutPullRequest(
       return completed;
     }, onSaved);
   };
-  if (mode === 'branch') {
+  if (localTargetSha === undefined) {
     if (await hasGoalOrigin(cwd, signal)) {
       try {
         await pushReviewedGoalBranchToOrigin(cwd, expectedSha, goal.branch, signal);
@@ -279,7 +282,8 @@ async function completeGoalWithoutPullRequest(
         const detail = safeExternalErrorMessage(error);
         const saved = await store.update(goal.id, (current) => {
           signal?.throwIfAborted();
-          assertCompletionAllowed(current, goal);
+          // A push failure remains reportable when a human pauses the goal.
+          assertCompletionCanRecord(current, goal);
           const logged = appendGoalWorkLog(current, { summary: detail });
           return appendGoalNotification(logged, { kind: 'blocked', severity: 'error', body: detail }, notifications, logged.workLog.at(-1)!.id);
         });
@@ -289,7 +293,7 @@ async function completeGoalWithoutPullRequest(
     const saved = await saveCompleted(expectedSha);
     return { status: 'completed', sha: expectedSha, completion: saved.completion, goal: saved };
   }
-  const result = await mergeGoalShaIntoLocalTarget(cwd, expectedSha, targetBranch, signal, saveCompleted);
+  const result = await mergeGoalShaIntoLocalTarget(cwd, expectedSha, targetBranch, localTargetSha, signal, saveCompleted);
   if (result.status === 'checked_out') {
     throw new Error(`Local completion stopped: the integration branch ${targetBranch} is checked out in a worktree (${result.worktrees.join(', ')}). Close that worktree or move its work, then resubmit.`);
   }

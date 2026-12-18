@@ -3902,7 +3902,29 @@ describe('goal completion without a pull request through manager MCP', () => {
     });
   });
 
-  it('holds the target in a temporary worktree during the local update so another worktree cannot check it out', async () => {
+  it('leaves a newer target untouched when it advances during change summary calculation', async () => {
+    configure('local');
+    const advanced = commitFile(base, 'main-only.txt', 'concurrent main change\n');
+    const spawn = processRunner.spawnManagedProcess;
+    let advancedDuringSummary = false;
+    vi.spyOn(processRunner, 'spawnManagedProcess').mockImplementation((...args) => {
+      if (args[0] === 'git' && args[1].includes('--numstat') && args[1].includes(`${base}...${sha}`)) {
+        advancedDuringSummary = true;
+        git(cwd, ['update-ref', 'refs/heads/main', advanced]);
+      }
+      return spawn(...args);
+    });
+
+    await withServer(cwd, 'manager', async (client) => {
+      expect((await complete(client)).isError).toBe(true);
+    });
+
+    expect(advancedDuringSummary).toBe(true);
+    expect(git(cwd, ['rev-parse', 'main'])).toBe(advanced);
+    await expectNotCompleted();
+  });
+
+  it('holds the target in a temporary worktree during the local update and removes it even if locked', async () => {
     configure('local');
     const spawnManagedProcess = processRunner.spawnManagedProcess;
     let temporaryWorktree: string | undefined;
@@ -3922,6 +3944,7 @@ describe('goal completion without a pull request through manager MCP', () => {
     vi.spyOn(goalGit, 'compareAndUpdateGoalBranch').mockImplementation((...args) => {
       attempted = true;
       existsDuringUpdate = temporaryWorktree !== undefined && existsSync(temporaryWorktree);
+      git(cwd, ['worktree', 'lock', temporaryWorktree!]);
       try {
         git(cwd, ['checkout', 'main']);
       } catch {

@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, rmdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { toLocalBranchRef } from '../../shared/utils/gitBranchValidation.js';
@@ -35,25 +35,26 @@ async function cleanupLocalWorktree(
   cwd: string, temporary: string, worktreePath: string, env: NodeJS.ProcessEnv,
 ): Promise<void> {
   try {
-    // Even a failed add may have registered this worktree.
-    await goalGitText(cwd, ['worktree', 'remove', '--force', worktreePath], undefined, env);
+    // A failed add may have registered this worktree, and Git requires two force flags if it is locked.
+    await goalGitText(cwd, ['worktree', 'remove', '--force', '--force', worktreePath], undefined, env);
   } catch (error) {
     log.warn('Failed to remove temporary goal worktree', { path: worktreePath, error: String(error) });
   }
   try {
-    await rm(temporary, { recursive: true, force: true });
+    // Keep the worktree and its Git metadata together if Git could not remove it.
+    await rmdir(temporary);
   } catch (error) {
-    // cleanup の失敗で、保存・返却する Git の結果を失わないようにする。
-    log.warn('Failed to remove temporary goal worktree directory', { path: temporary, error: String(error) });
+    if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) {
+      log.warn('Could not remove temporary goal worktree directory', { path: temporary, error: String(error) });
+    }
   }
 }
 
 export async function mergeGoalShaIntoLocalTarget<T>(
-  cwd: string, sourceSha: string, targetBranch: string, signal: AbortSignal | undefined,
+  cwd: string, sourceSha: string, targetBranch: string, targetSha: string, signal: AbortSignal | undefined,
   saveCompletion: (sha: string, updateTarget: () => void, onSaved: () => void) => Promise<T>,
 ): Promise<Exclude<GoalMergeResult, { status: 'merged' }> | { status: 'merged'; sha: string; saved: T }> {
   const env = suppressMergeDrivers(cwd, await buildGoalGitEnvironment(cwd, signal));
-  const targetSha = await resolveGoalBranchSha(cwd, targetBranch, signal, env);
   const worktrees = await targetWorktrees(cwd, targetBranch, signal);
   if (worktrees.length > 0) return { status: 'checked_out', worktrees };
   let resultSha: string;

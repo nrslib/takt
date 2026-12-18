@@ -1725,6 +1725,24 @@ describe('branch and local completion guards', () => {
     expect(goal.completion).toBeUndefined();
   });
 
+  it('retains the paused state and records a failed push that was already in progress', async () => {
+    branchGit(sourceSha, new Error('remote push rejected'));
+    goalOrigin.has.mockResolvedValue(true);
+    const run = publication.git.getMockImplementation()!;
+    publication.git.mockImplementation(async (cwd: string, args: string[]) => {
+      if (args[0] === 'push') goal = { ...goal, executionStatus: 'paused' };
+      return run(cwd, args);
+    });
+
+    const result = await completeGoal('/project', goal.id, sourceSha, 'evidence', 'branch', undefined, policy, 'Check', 'ja');
+
+    expect(result).toMatchObject({ status: 'blocked', reason: expect.stringContaining('remote push rejected') });
+    expect(goal).toMatchObject({ status: 'created', executionStatus: 'paused' });
+    expect(goal.completion).toBeUndefined();
+    expect(goal.workLog.at(-1)?.summary).toBe(result.reason);
+    expect(goal.notifications?.at(-1)).toMatchObject({ kind: 'blocked', body: result.reason });
+  });
+
   it.each(['pending', 'running'] as const)('rejects branch completion if a PR merge task becomes %s during preparation', async (status) => {
     branchGit();
     doubles.tasks.mockReturnValueOnce([]).mockReturnValue([{ name: 'old-pr-task', goalId: goal.id, mergeTask: true, status }]);
@@ -1761,7 +1779,7 @@ describe('branch and local completion guards', () => {
   });
 
   it('does not save a local completion when the goal branch tip changes before the save', async () => {
-    doubles.localMerge.mockImplementation(async (_cwd, _sha, _branch, _signal, saveCompletion) => {
+    doubles.localMerge.mockImplementation(async (_cwd, _sha, _branch, _targetSha, _signal, saveCompletion) => {
       const saved = await saveCompletion(targetSha, vi.fn(), vi.fn());
       return { status: 'merged', sha: targetSha, saved };
     });
@@ -1778,7 +1796,7 @@ describe('branch and local completion guards', () => {
   it('rejects a local completion before updating the target if the goal is paused during preparation', async () => {
     const updateTarget = vi.fn();
     doubles.gitSync.mockImplementation((_command: string, args: string[]) => syncGitResult(args, sourceSha, false));
-    doubles.localMerge.mockImplementation(async (_cwd, _sha, _branch, _signal, saveCompletion) => {
+    doubles.localMerge.mockImplementation(async (_cwd, _sha, _branch, _targetSha, _signal, saveCompletion) => {
       goal = { ...goal, executionStatus: 'paused' };
       await saveCompletion(targetSha, updateTarget, vi.fn());
     });

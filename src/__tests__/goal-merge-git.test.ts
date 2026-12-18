@@ -1,13 +1,13 @@
 import { dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-const doubles = vi.hoisted(() => ({ text: vi.fn(), updateRef: vi.fn(), run: vi.fn(), sha: vi.fn(), included: vi.fn(), create: vi.fn(), remove: vi.fn(), warn: vi.fn(), environment: vi.fn(), suppress: vi.fn() }));
+const doubles = vi.hoisted(() => ({ text: vi.fn(), updateRef: vi.fn(), run: vi.fn(), sha: vi.fn(), included: vi.fn(), create: vi.fn(), remove: vi.fn(), rmdir: vi.fn(), warn: vi.fn(), environment: vi.fn(), suppress: vi.fn() }));
 vi.mock('../infra/goals/git-command.js', () => ({
   buildGoalGitEnvironment: doubles.environment, compareAndUpdateGoalBranch: doubles.updateRef, goalGitText: doubles.text, runGoalGit: doubles.run,
   resolveGoalBranchSha: doubles.sha, isGoalCommitIncluded: doubles.included,
 }));
 vi.mock('../infra/task/git-merge-environment.js', () => ({ suppressMergeDrivers: doubles.suppress }));
-vi.mock('node:fs/promises', () => ({ mkdtemp: doubles.create, rm: doubles.remove }));
+vi.mock('node:fs/promises', () => ({ mkdtemp: doubles.create, rm: doubles.remove, rmdir: doubles.rmdir }));
 vi.mock('../shared/utils/debug.js', () => ({ createLogger: () => ({ warn: doubles.warn }) }));
 import { checkedOutGoalWorktrees, mergeGoalBranch, mergeGoalShaIntoLocalTarget } from '../infra/goals/merge-git.js';
 const oldSha = 'a'.repeat(40);
@@ -166,7 +166,7 @@ describe('local target merge', () => {
       throw new Error(`Unexpected Git command: ${args.join(' ')}`);
     });
     doubles.updateRef.mockImplementation(() => { order.push('update-ref'); });
-    doubles.remove.mockImplementation(async () => { order.push('rm'); });
+    doubles.rmdir.mockImplementation(async () => { order.push('rmdir'); });
   }
 
   async function save(sha: string, updateTarget: () => void, onSaved: () => void) {
@@ -179,7 +179,7 @@ describe('local target merge', () => {
     const order: string[] = [];
     mergeTreeGit(order);
 
-    expect(await mergeGoalShaIntoLocalTarget('/project', source, 'main', undefined, async (sha, updateTarget, onSaved) => {
+    expect(await mergeGoalShaIntoLocalTarget('/project', source, 'main', oldSha, undefined, async (sha, updateTarget, onSaved) => {
       order.push('verify-completion');
       const saved = await save(sha, updateTarget, onSaved);
       order.push('saved-completion');
@@ -193,7 +193,7 @@ describe('local target merge', () => {
     expect(order.indexOf('verify-completion')).toBeLessThan(order.indexOf('update-ref'));
     expect(order.indexOf('update-ref')).toBeLessThan(order.indexOf('saved-completion'));
     expect(order.indexOf('saved-completion')).toBeLessThan(order.indexOf('worktree-remove'));
-    expect(order.indexOf('update-ref')).toBeLessThan(order.indexOf('rm'));
+    expect(order.indexOf('update-ref')).toBeLessThan(order.indexOf('rmdir'));
     expect(doubles.create).toHaveBeenCalledOnce();
     const template = doubles.create.mock.calls[0]![0] as string;
     expect(dirname(template)).toBe(tmpdir());
@@ -206,19 +206,20 @@ describe('local target merge', () => {
     const worktreePath = addArgs[3]!;
     expect(dirname(worktreePath)).toBe('/temporary');
     expect(doubles.updateRef).toHaveBeenCalledWith('/project', 'main', merged, oldSha, expect.anything());
-    expect(doubles.text).toHaveBeenCalledWith('/project', ['worktree', 'remove', '--force', worktreePath], undefined, expect.anything());
-    expect(doubles.remove).toHaveBeenCalledWith('/temporary', { recursive: true, force: true });
+    expect(doubles.text).toHaveBeenCalledWith('/project', ['worktree', 'remove', '--force', '--force', worktreePath], undefined, expect.anything());
+    expect(doubles.rmdir).toHaveBeenCalledWith('/temporary');
+    expect(doubles.remove).not.toHaveBeenCalled();
   });
 
   it('keeps the local target unchanged when the pre-update guard fails', async () => {
     mergeTreeGit([]);
     const failure = new Error('Reviewed SHA changed');
 
-    await expect(mergeGoalShaIntoLocalTarget('/project', source, 'main', undefined, async () => {
+    await expect(mergeGoalShaIntoLocalTarget('/project', source, 'main', oldSha, undefined, async () => {
       throw failure;
     })).rejects.toBe(failure);
 
-    expect(doubles.text).toHaveBeenCalledWith('/project', ['worktree', 'remove', '--force', '/temporary/worktree'], undefined, expect.anything());
+    expect(doubles.text).toHaveBeenCalledWith('/project', ['worktree', 'remove', '--force', '--force', '/temporary/worktree'], undefined, expect.anything());
     expect(doubles.updateRef).not.toHaveBeenCalled();
   });
 
@@ -240,10 +241,10 @@ describe('local target merge', () => {
       if (args[0] === 'worktree' && args[1] === 'remove') return '';
       throw new Error(`Unexpected Git command: ${args.join(' ')}`);
     });
-    doubles.remove.mockImplementation(async () => { order.push('rm'); });
+    doubles.rmdir.mockImplementation(async () => { order.push('rmdir'); });
     const saveCompletion = vi.fn(save);
 
-    expect(await mergeGoalShaIntoLocalTarget('/project', source, 'main', undefined, saveCompletion))
+    expect(await mergeGoalShaIntoLocalTarget('/project', source, 'main', oldSha, undefined, saveCompletion))
       .toEqual({ status: 'checked_out', worktrees: ['/later'] });
 
     expect(saveCompletion).not.toHaveBeenCalled();
@@ -251,10 +252,11 @@ describe('local target merge', () => {
     expect(doubles.updateRef).not.toHaveBeenCalled();
     expect(doubles.text.mock.calls.filter(([, args]) => args[0] === 'worktree').map(([, args]) => args)).toEqual([
       ['worktree', 'add', '--no-checkout', '/temporary/worktree', 'main'],
-      ['worktree', 'remove', '--force', '/temporary/worktree'],
+      ['worktree', 'remove', '--force', '--force', '/temporary/worktree'],
     ]);
-    expect(doubles.remove).toHaveBeenCalledWith('/temporary', { recursive: true, force: true });
-    expect(order).toContain('rm');
+    expect(doubles.rmdir).toHaveBeenCalledWith('/temporary');
+    expect(doubles.remove).not.toHaveBeenCalled();
+    expect(order).toContain('rmdir');
   });
 
   it('propagates a temporary worktree add failure when the target is not checked out', async () => {
@@ -271,13 +273,14 @@ describe('local target merge', () => {
       if (args[0] === 'worktree' && args[1] === 'remove') return '';
       throw new Error(`Unexpected Git command: ${args.join(' ')}`);
     });
-    doubles.remove.mockImplementation(async () => { order.push('rm'); });
+    doubles.rmdir.mockImplementation(async () => { order.push('rmdir'); });
 
-    await expect(mergeGoalShaIntoLocalTarget('/project', source, 'main', undefined, save)).rejects.toBe(addFailure);
+    await expect(mergeGoalShaIntoLocalTarget('/project', source, 'main', oldSha, undefined, save)).rejects.toBe(addFailure);
 
     expect(doubles.updateRef).not.toHaveBeenCalled();
-    expect(doubles.remove).toHaveBeenCalledWith('/temporary', { recursive: true, force: true });
-    expect(order).toContain('rm');
+    expect(doubles.rmdir).toHaveBeenCalledWith('/temporary');
+    expect(doubles.remove).not.toHaveBeenCalled();
+    expect(order).toContain('rmdir');
   });
 
   it('cleans up the temporary worktree when completion is cancelled before updating the ref', async () => {
@@ -285,7 +288,7 @@ describe('local target merge', () => {
     const abortError = new Error('aborted');
     mergeTreeGit([]);
 
-    await expect(mergeGoalShaIntoLocalTarget('/project', source, 'main', controller.signal, (sha, updateTarget, onSaved) => {
+    await expect(mergeGoalShaIntoLocalTarget('/project', source, 'main', oldSha, controller.signal, (sha, updateTarget, onSaved) => {
       controller.abort(abortError);
       return save(sha, updateTarget, onSaved);
     })).rejects.toBe(abortError);
@@ -294,38 +297,40 @@ describe('local target merge', () => {
     const removeCall = doubles.text.mock.calls.find(([, args]) => args[0] === 'worktree' && args[1] === 'remove');
     expect(removeCall).toBeDefined();
     expect(removeCall?.[2]).toBeUndefined();
-    expect((removeCall?.[1] as string[]).slice(0, 3)).toEqual(['worktree', 'remove', '--force']);
-    expect(doubles.remove).toHaveBeenCalledWith('/temporary', { recursive: true, force: true });
+    expect((removeCall?.[1] as string[]).slice(0, 4)).toEqual(['worktree', 'remove', '--force', '--force']);
+    expect(doubles.rmdir).toHaveBeenCalledWith('/temporary');
+    expect(doubles.remove).not.toHaveBeenCalled();
   });
 
-  it('preserves the merge result and warns when removing the temporary worktree fails', async () => {
-    const order: string[] = [];
-    mergeTreeGit(order);
+  it('preserves the merge result and leaves the worktree for recovery when Git removal fails', async () => {
+    mergeTreeGit([]);
     const cleanupError = new Error('worktree remove failed');
+    doubles.rmdir.mockRejectedValue(Object.assign(new Error('directory still contains the worktree'), { code: 'ENOTEMPTY' }));
     const baseText = doubles.text.getMockImplementation()!;
     doubles.text.mockImplementation(async (_cwd: string, args: string[], signal: AbortSignal | undefined, env: NodeJS.ProcessEnv | undefined) => {
       if (args[0] === 'worktree' && args[1] === 'remove') throw cleanupError;
       return baseText(_cwd, args, signal, env);
     });
 
-    expect(await mergeGoalShaIntoLocalTarget('/project', source, 'main', undefined, save)).toEqual({ status: 'merged', sha: merged, saved: { targetSha: merged } });
-    expect(doubles.warn).toHaveBeenCalled();
-    expect(doubles.remove).toHaveBeenCalledWith('/temporary', { recursive: true, force: true });
+    expect(await mergeGoalShaIntoLocalTarget('/project', source, 'main', oldSha, undefined, save)).toEqual({ status: 'merged', sha: merged, saved: { targetSha: merged } });
+    expect(doubles.warn.mock.calls.map(([, details]) => details.path)).toEqual(['/temporary/worktree', '/temporary']);
+    expect(doubles.rmdir).toHaveBeenCalledWith('/temporary');
+    expect(doubles.remove).not.toHaveBeenCalled();
     expect(doubles.text.mock.calls.filter(([, args]) => args[0] === 'worktree').map(([, args]) => args)).toEqual([
       ['worktree', 'add', '--no-checkout', '/temporary/worktree', 'main'],
-      ['worktree', 'remove', '--force', '/temporary/worktree'],
+      ['worktree', 'remove', '--force', '--force', '/temporary/worktree'],
     ]);
-    expect(order).toContain('rm');
   });
 
   it('preserves the merge result and warns when removing the temporary folder fails', async () => {
     mergeTreeGit([]);
     const cleanupError = new Error('cleanup failed');
-    doubles.remove.mockRejectedValue(cleanupError);
+    doubles.rmdir.mockRejectedValue(cleanupError);
 
-    expect(await mergeGoalShaIntoLocalTarget('/project', source, 'main', undefined, save)).toEqual({ status: 'merged', sha: merged, saved: { targetSha: merged } });
+    expect(await mergeGoalShaIntoLocalTarget('/project', source, 'main', oldSha, undefined, save)).toEqual({ status: 'merged', sha: merged, saved: { targetSha: merged } });
     expect(doubles.warn).toHaveBeenCalled();
-    expect(doubles.remove).toHaveBeenCalledWith('/temporary', { recursive: true, force: true });
+    expect(doubles.rmdir).toHaveBeenCalledWith('/temporary');
+    expect(doubles.remove).not.toHaveBeenCalled();
   });
 
   it('preserves the save error and reports a failed rollback when the target changes again', async () => {
@@ -334,7 +339,7 @@ describe('local target merge', () => {
     const rollbackError = new Error('target now points to another commit');
     doubles.updateRef.mockImplementationOnce(() => undefined).mockImplementationOnce(() => { throw rollbackError; });
 
-    const completion = mergeGoalShaIntoLocalTarget('/project', source, 'main', undefined, async (_sha, updateTarget) => {
+    const completion = mergeGoalShaIntoLocalTarget('/project', source, 'main', oldSha, undefined, async (_sha, updateTarget) => {
       updateTarget();
       throw error;
     });
@@ -347,7 +352,7 @@ describe('local target merge', () => {
     mergeTreeGit([]);
     const error = new Error('lock release failed');
 
-    const completion = mergeGoalShaIntoLocalTarget('/project', source, 'main', undefined, async (sha, updateTarget, onSaved) => {
+    const completion = mergeGoalShaIntoLocalTarget('/project', source, 'main', oldSha, undefined, async (sha, updateTarget, onSaved) => {
       await save(sha, updateTarget, onSaved);
       throw error;
     });
@@ -368,13 +373,14 @@ describe('local target merge', () => {
     });
 
     doubles.updateRef.mockImplementation(() => { throw gitError; });
-    await expect(mergeGoalShaIntoLocalTarget('/project', source, 'main', undefined, save)).rejects.toBe(gitError);
+    await expect(mergeGoalShaIntoLocalTarget('/project', source, 'main', oldSha, undefined, save)).rejects.toBe(gitError);
     expect(doubles.warn).toHaveBeenCalled();
-    expect(doubles.remove).toHaveBeenCalledWith('/temporary', { recursive: true, force: true });
+    expect(doubles.rmdir).toHaveBeenCalledWith('/temporary');
+    expect(doubles.remove).not.toHaveBeenCalled();
     expect(doubles.text.mock.calls.filter(([, args]) => args[0] === 'worktree').map(([, args]) => args)).toEqual([
       ['worktree', 'add', '--no-checkout', '/temporary/worktree', 'main'],
-      ['worktree', 'remove', '--force', '/temporary/worktree'],
+      ['worktree', 'remove', '--force', '--force', '/temporary/worktree'],
     ]);
-    expect(order).toContain('rm');
+    expect(order).toContain('rmdir');
   });
 });
