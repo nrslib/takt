@@ -330,11 +330,12 @@ manager:
 
 In `branch` and `local` modes, a successful completion submission moves the goal to `completed`.
 There is no PR finishing and no wait for a human merge.
-`humanChecks` is optional; when supplied, it is saved in the completion record and included in the completed notification.
+`humanChecks` is optional. When supplied, it is saved in the completion record and included in the completed notification. To read the saved instructions, call `takt_get_goal` with `path` set to `completion.humanChecks`.
 In `branch` mode, the completed notification also includes the goal branch name and the reviewed SHA.
 A failed push in `branch` mode leaves the goal uncompleted and records the reason in the work log and a `blocked` notification.
 The blocked response also returns that sanitized reason as `reason`, even when blocked notifications are disabled.
 In `local` mode, the integration branch must match the destination saved at goal registration. If a PR's destination was corrected later, ask the person to confirm restoring the original destination or choosing a PR completion mode.
+If you delegate direct goal registration and completion to `takt-mcp --tool-set all` in a repository with `local` mode enabled, successful completion merges into the local branch specified at registration.
 
 For an older goal without a registration record for the destination, the person must explicitly set `base_branch` to the integration branch saved on the goal. TAKT uses the project setting when present and falls back to the global setting only if the project leaves `base_branch` unset. If both are set, the person should verify the project value and update it if needed.
 
