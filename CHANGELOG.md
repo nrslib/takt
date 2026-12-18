@@ -8,6 +8,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.81.1] - 2026-12-18
+
+### Fixed
+
+- Record why a task stopped when the built-in worker shuts down. A task interrupted that way is saved as "Builtin worker shut down before the task finished. Requeue it explicitly to run again." instead of the bare "This operation was aborted" error (#2296).
+
 ## [0.81.0] - 2026-12-16
 
 ### Added

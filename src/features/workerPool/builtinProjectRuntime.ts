@@ -42,6 +42,9 @@ const GITHUB_ACCOUNT_LOOKUP_LIMIT_MS = 10_000;
 const PROJECT_REQUEST_REPLY_MARGIN_MS = 5_000;
 // On Windows, taskkill and process settlement can each take up to five seconds.
 const REMOTE_PUSH_REPLY_MARGIN_MS = process.platform === 'win32' ? 12_000 : PROJECT_REQUEST_REPLY_MARGIN_MS;
+// A shutdown interrupts running tasks; without a reason the abort surfaces as the bare
+// DOMException "This operation was aborted", which hides why the task ended.
+export const BUILTIN_WORKER_SHUTDOWN_REASON = 'Builtin worker shut down before the task finished. Requeue it explicitly to run again.';
 
 export class BuiltinProjectRuntime implements WorkerProject {
   private readonly runner: TaskRunner;
@@ -373,7 +376,7 @@ export class BuiltinProjectRuntime implements WorkerProject {
 
   close(): Promise<void> {
     return this.closing ??= (async () => {
-      this.controller.abort();
+      this.controller.abort(new DOMException(BUILTIN_WORKER_SHUTDOWN_REASON, 'AbortError'));
       const errors: unknown[] = [];
       try { this.lock?.updateState('stopping'); } catch (error) { errors.push(error); }
       const cleanup = Promise.allSettled([terminateManagedProcesses(), prepareSharedServerPoolForForcedShutdown()]);

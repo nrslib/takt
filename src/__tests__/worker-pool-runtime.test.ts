@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import { BuiltinProjectRuntime } from '../features/workerPool/builtinProjectRuntime.js';
+import { BUILTIN_WORKER_SHUTDOWN_REASON, BuiltinProjectRuntime } from '../features/workerPool/builtinProjectRuntime.js';
 import { toTaskInfo, toTaskState } from '../infra/task/mapper.js';
 import { GoalSchema } from '../infra/goals/schema.js';
 import { deferred } from './helpers/controlledDaemon.js';
@@ -270,6 +270,34 @@ it('passes only a confirmed assignment to execution and saves completion before 
   await runtime.close();
   expect(doubles.terminate).toHaveBeenCalledOnce();
   expect(doubles.cleanup).toHaveBeenCalledOnce();
+});
+
+it('records the daemon shutdown as the reason that interrupted the running task', async () => {
+  const failed = vi.fn();
+  const runtime = new BuiltinProjectRuntime('/project', vi.fn(), failed);
+  const claimed = toTaskInfo('/project', '/project/.takt/tasks.yaml', {
+    ...doubles.records()[0], status: 'running', execution_id: 'execution-a',
+  });
+  doubles.claim.mockReturnValue({ kind: 'claimed', task: claimed });
+  const reasons: unknown[] = [];
+  doubles.execute.mockImplementation((_task, _runner, _cwd, _options, executionOptions) => {
+    const signal = (executionOptions as { abortSignal: AbortSignal }).abortSignal;
+    return new Promise((resolve) => {
+      signal.addEventListener('abort', () => {
+        reasons.push(signal.reason);
+        const failureReason = signal.reason instanceof Error ? signal.reason.message : undefined;
+        resolve({ runSlug: 'run-a', completion: { success: false, interrupted: true, workflowResult: 'error', failureReason } });
+      }, { once: true });
+    });
+  });
+  expect(await runtime.start('a', 'builtin')).toEqual({ kind: 'started' });
+  await runtime.close();
+  expect(failed).not.toHaveBeenCalled();
+  expect(reasons).toHaveLength(1);
+  const reason = reasons[0] as { name?: string; message?: string };
+  expect(reason.name).toBe('AbortError');
+  expect(reason.message).toBe(BUILTIN_WORKER_SHUTDOWN_REASON);
+  expect(reason.message).not.toBe('This operation was aborted');
 });
 
 it.each(['recheck', 'claim'] as const)('propagates %s completion notification failures outside acquisition retry', async (operation) => {

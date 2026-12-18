@@ -8,6 +8,12 @@
 
 ## [Unreleased]
 
+## [0.81.1] - 2026-12-18
+
+### Fixed
+
+- 組み込み worker の終了で中断されたタスクに、中断の理由を保存するようにしました。これまでは "This operation was aborted" というエラーだけが残り、何が起きたのか分かりませんでした。終了時は "Builtin worker shut down before the task finished. Requeue it explicitly to run again." と保存され、明示的に再キューすれば実行し直せます (#2296)。
+
 ## [0.81.0] - 2026-12-16
 
 ### Added
