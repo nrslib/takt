@@ -136,6 +136,14 @@ describe.each(['global', 'project'] as const)('%s daemon configuration', (scope)
 
     expect(await read()).toEqual(configuration);
   });
+  it('reads only the merge CI policy needed for notices and preserves an explicit empty block', async () => {
+    await writeFile(configPath, JSON.stringify({ merge: { ci: 'skip', workflow: 1, method: 'unrelated' } }));
+    expect((await read()).merge).toEqual({ ci: 'skip' });
+    await writeFile(configPath, JSON.stringify({ merge: { method: 'unrelated' } }));
+    expect((await read()).merge).toEqual({});
+    await writeFile(configPath, JSON.stringify({ merge: { ci: 'invalid' } }));
+    await expect(read()).rejects.toThrow();
+  });
 
   it('reads Manager Slack settings according to the entry point rather than the file path', async () => {
     const slack = scope === 'global' ? { allowed_user_ids: ['U_ALLOWED'] } : { channel_id: 'C_REPO' };

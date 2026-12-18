@@ -86,6 +86,7 @@ export const CacciaConfigSchema = z.object({
 }));
 
 export const MergeConfigSchema = z.object({
+  ci: z.enum(['auto', 'wait', 'skip']).optional(),
   workflow: z.string().min(1).optional(),
   prepare_workflow: z.string().min(1).optional(),
   method: z.enum(['squash', 'merge', 'rebase']).optional(),
@@ -96,6 +97,7 @@ export const MergeConfigSchema = z.object({
   threat_check_max_diff_bytes: z.number().int().positive().safe().optional(),
   where: PrListWhereRawSchema.optional(),
 }).strict().transform((config): MergeConfig => ({
+  ...(config.ci === undefined ? {} : { ci: config.ci }),
   ...(config.workflow === undefined ? {} : { workflow: config.workflow }),
   ...(config.prepare_workflow === undefined ? {} : { prepareWorkflow: config.prepare_workflow }),
   ...(config.method === undefined ? {} : { method: config.method }),

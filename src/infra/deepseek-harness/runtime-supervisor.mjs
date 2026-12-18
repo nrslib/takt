@@ -1,17 +1,20 @@
 #!/usr/bin/env node
 
 import { createRequire } from 'node:module';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { Buffer } from 'node:buffer';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { clearTimeout } from 'node:timers';
 import { writeFileSync } from 'node:fs';
 import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { fileURLToPath, URL } from 'node:url';
+import { URL } from 'node:url';
 import {
   cleanupDeepSeekRuntimeResources,
   assertDeepSeekRuntimeCreationAllowedLocked,
+  planWindowsProcessTreeTermination,
+  isWindowsProcessTreeAlive,
+  listWindowsProcesses,
   markDeepSeekCleanupBarrierLocked,
   validateDeepSeekRuntimeCleanup,
   withDeepSeekRuntimeStateFileLock,
@@ -66,6 +69,7 @@ const runtimePackage = require('@deepseek-ai/dsh/package.json');
 const runtimeBin = require.resolve(`@deepseek-ai/dsh/${runtimePackage.bin.dsh}`);
 const ownerPath = join(ownerDirectory, `${process.pid}.json`);
 let runtime;
+let runtimeCreatedAt;
 let terminationPromise;
 let npmPluginLoadFailureObserved = false;
 let runtimeDiagnosticLine = '';
@@ -75,7 +79,8 @@ const runtimeStderrClosed = new Promise((resolve) => { resolveRuntimeStderrClose
 const CORDIS_NPM_PLUGIN_LOAD_FAILURE_MARKER = 'TAKT_DSH_CORDIS_NPM_PLUGIN_LOAD_FAILURE';
 const MAX_RUNTIME_DIAGNOSTIC_LINE_LENGTH = 16_384;
 const runtimeDiagnosticToken = randomBytes(32);
-const runtimeDiagnosticObserver = fileURLToPath(new URL('./runtime-diagnostic-observer.mjs', import.meta.url));
+// `node --import` needs a file URL on Windows, where an absolute path parses as a c: scheme.
+const runtimeDiagnosticObserver = new URL('./runtime-diagnostic-observer.mjs', import.meta.url).href;
 const runtimeBootModule = createRequire(runtimeBin).resolve('@deepseek-ai/dsh-app-boot');
 let resolveOwnerReady;
 const ownerReady = new Promise((resolve) => { resolveOwnerReady = resolve; });
@@ -139,11 +144,15 @@ async function drainRuntimeStderr() {
 /** Atomically publish the supervised runtime PID and optional failed-cleanup marker. */
 async function writeOwner(cleanupFailure = false) {
   if (runtime?.pid === undefined) return;
+  if (process.platform === 'win32' && runtimeCreatedAt === undefined) {
+    runtimeCreatedAt = listWindowsProcesses()?.find((item) => item.pid === runtime.pid)?.createdAt;
+  }
   const tempPath = `${ownerPath}.${process.pid}.tmp`;
   const record = {
     parentPid,
     supervisorPid: process.pid,
     runtimePid: runtime.pid,
+    ...(process.platform === 'win32' ? { runtimeCreatedAt } : {}),
     ...(cleanupConfirmationPath === undefined ? {} : {
       cleanupPaths,
       cleanupConfirmationPath,
@@ -163,6 +172,9 @@ async function writeOwner(cleanupFailure = false) {
 
 /** Probe the whole runtime group, preserving uncertainty as distinct from exit. */
 function processGroupState(pid) {
+  if (process.platform === 'win32') {
+    return isWindowsProcessTreeAlive(listWindowsProcesses(), pid, runtimeCreatedAt);
+  }
   try {
     process.kill(-pid, 0);
     return true;
@@ -185,6 +197,7 @@ async function waitForProcessGroupExit(pid, timeoutMs) {
 
 /** Signal the entire supervised group without surfacing raw OS diagnostic text. */
 function signalProcessGroup(pid, signal) {
+  if (process.platform === 'win32') return terminateWindowsProcessTree(pid);
   try {
     process.kill(-pid, signal);
     return true;
@@ -192,6 +205,27 @@ function signalProcessGroup(pid, signal) {
     if (error?.code === 'ESRCH') return true;
     return false;
   }
+}
+
+/** End a Windows runtime tree; taskkill /T is the OS-provided descendant termination. */
+function terminateWindowsProcessTree(pid) {
+  const systemRoot = process.env.SystemRoot ?? process.env.windir;
+  const taskkill = systemRoot === undefined ? 'taskkill' : join(systemRoot, 'System32', 'taskkill.exe');
+  const processes = listWindowsProcesses();
+  const plan = planWindowsProcessTreeTermination(pid, runtime, runtimeCreatedAt, processes);
+  if (plan === null) return false;
+  if (plan.alreadyDone) return true;
+  const targets = plan.targets;
+  if (targets.length === 0) return true;
+  const args = targets.flatMap((targetPid) => ['/PID', String(targetPid), '/T', '/F']);
+  const result = spawnSync(taskkill, args.length > 0 ? args : ['/PID', String(pid), '/T', '/F'], {
+    stdio: 'ignore',
+    windowsHide: true,
+    timeout: 10_000,
+  });
+  if (!Number.isFinite(runtimeCreatedAt)) return false;
+  if (result.error?.code === 'ENOENT') return isWindowsProcessTreeAlive(listWindowsProcesses(), pid, runtimeCreatedAt) === false;
+  return isWindowsProcessTreeAlive(listWindowsProcesses(), pid, runtimeCreatedAt) === false;
 }
 
 /** Persist failed cleanup, including unpublished runtime PIDs, or retain the state lock. */

@@ -1401,14 +1401,15 @@ describe('Merge PR persistent clone ownership', () => {
     );
 
     it.each([
-      'unchanged', 'rerunning_ci', 'new_caccia_fix', 'unresolved_caccia', 'unknown_after_caccia_push',
+      'unchanged', 'no_ci', 'skip_ci', 'rerunning_ci', 'new_caccia_fix', 'unresolved_caccia', 'unknown_after_caccia_push',
       'behind', 'behind_after_caccia', 'behind_after_caccia_failed_ci', 'blocked', 'blocked_then_resolved',
       'late_threads_block_merge', 'unstable', 'prepare_caccia_rate_limited',
       'head_changed_after_prepare', 'head_changed_in_wait', 'head_changed_at_prepare_completion',
     ] as const)('uses the prepared head only while the current PR supports it: %s', async (scenario) => {
       const { goal, runner, queued } = await queuedGoal('prepare');
       writeFileSync(join(project, '.takt', 'config.yaml'),
-        'provider: mock\nlanguage: en\nvcs_provider: github\ncaccia:\n  enabled: true\n');
+        'provider: mock\nlanguage: en\nvcs_provider: github\ncaccia:\n  enabled: true\n'
+        + (scenario === 'skip_ci' ? 'merge:\n  ci: skip\n' : ''));
       invalidateAllResolvedConfigCache();
       const webhookUrl = 'https://example.test/notifications';
       vi.stubEnv('TAKT_NOTIFY_WEBHOOK', webhookUrl);
@@ -1460,7 +1461,10 @@ describe('Merge PR persistent clone ownership', () => {
       }, context));
       mocks.details.mockImplementation(async () => ({ number: 123, headBranch: goal.branch, baseBranch: 'main',
         headSha: remoteHead(), headRepositoryUrl: fork, headRepositoryPushUrls: [fork], sameRepository: true }));
-      mocks.status.mockImplementation(async () => {
+      mocks.status.mockImplementation(async (_number, _cwd, options) => {
+        if (['wait_ci', 'wait_prepared_ci'].includes(step) && (scenario === 'no_ci' || scenario === 'skip_ci')) {
+          expect(options.ci).toBe(scenario === 'skip_ci' ? 'skip' : 'auto');
+        }
         if (phase === 'merge' && step === 'wait_prepared_ci' && scenario === 'head_changed_in_wait'
           && changedHead === undefined && pendingHead !== undefined) advancePr();
         const head = remoteHead();
@@ -1489,7 +1493,10 @@ describe('Merge PR persistent clone ownership', () => {
         const ciPending = pending || (behindAfterCaccia && !advancesBaseWithFailedCi);
         if (pending && scenario === 'late_threads_block_merge') lateThreadsArrived = true;
         statusReads.push({ step, head, pending: ciPending, mergeStateStatus });
-        return { number: 123, headSha: head, ci: { finished: !ciPending, passed: !ciPending && !behindAfterCaccia }, merged,
+        const ci = scenario === 'no_ci' ? { finished: false, passed: false, none: true }
+          : scenario === 'skip_ci' ? { finished: false, passed: false, skipped: true }
+            : { finished: !ciPending, passed: !ciPending && !behindAfterCaccia };
+        return { number: 123, headSha: head, ci, merged,
           mergeable: unknown ? 'UNKNOWN' : 'MERGEABLE', mergeStateStatus,
           reviewDecision: scenario === 'blocked' && phase === 'merge' ? 'REVIEW_REQUIRED' : 'APPROVED' };
       });

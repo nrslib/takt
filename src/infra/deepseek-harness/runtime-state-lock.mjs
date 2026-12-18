@@ -1,5 +1,4 @@
-#!/usr/bin/env node
-
+import { spawnSync } from 'node:child_process';
 import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import process from 'node:process';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -41,6 +40,129 @@ function isProcessAlive(pid) {
     if (error?.code === 'EPERM') return true;
     return undefined;
   }
+}
+
+/** Convert one WMI process record into the normalized shape used by the pure helpers. */
+function toWindowsProcess(entry) {
+  const pid = Number(entry?.ProcessId);
+  const ppid = Number(entry?.ParentProcessId);
+  const createdAt = Date.parse(entry?.CreationDate);
+  if (!Number.isInteger(pid) || pid <= 0 || !Number.isInteger(ppid) || ppid < 0 || !Number.isFinite(createdAt)) {
+    return null;
+  }
+  return { pid, ppid, createdAt };
+}
+
+/** Enumerate Windows processes via PowerShell without native code. */
+export function listWindowsProcesses() {
+  if (process.platform !== 'win32') return undefined;
+  const systemRoot = process.env.SystemRoot ?? process.env.windir;
+  if (systemRoot === undefined) return undefined;
+  const powershell = join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const result = spawnSync(
+    powershell,
+    ['-NoProfile', '-NonInteractive', '-Command', "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,@{Name='CreationDate';Expression={$_.CreationDate.ToUniversalTime().ToString('o')}} | ConvertTo-Json -Compress"],
+    { encoding: 'utf8', timeout: 5000, windowsHide: true },
+  );
+  if (result.error || result.status !== 0) return undefined;
+  const stdout = typeof result.stdout === 'string' ? result.stdout.trim() : '';
+  if (stdout.length === 0) return [];
+  let parsed;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    return undefined;
+  }
+  const entries = Array.isArray(parsed) ? parsed : [parsed];
+  const normalized = [];
+  for (const entry of entries) {
+    const pid = Number(entry?.ProcessId);
+    if (!Number.isInteger(pid) || pid <= 0) continue;
+    const item = toWindowsProcess(entry);
+    if (item === null) return undefined;
+    normalized.push(item);
+  }
+  return normalized;
+}
+
+/** Collect descendant PIDs whose creation time is at or after the leader's. */
+export function collectWindowsDescendantPids(processes, rootPid, rootCreatedAt) {
+  if (!Number.isFinite(rootCreatedAt)) return undefined;
+  if (!Array.isArray(processes)) return undefined;
+  for (const entry of processes) {
+    if (!Number.isInteger(entry?.pid) || entry.pid <= 0
+      || !Number.isInteger(entry?.ppid) || entry.ppid < 0
+      || !Number.isFinite(entry?.createdAt)) {
+      return undefined;
+    }
+  }
+  const childrenByParent = new Map();
+  for (const item of processes) {
+    const list = childrenByParent.get(item.ppid) ?? [];
+    list.push(item);
+    childrenByParent.set(item.ppid, list);
+  }
+  const result = [];
+  const visited = new Set();
+  const pending = [...(childrenByParent.get(Number(rootPid)) ?? [])];
+  while (pending.length > 0) {
+    const item = pending.pop();
+    if (visited.has(item.pid)) continue;
+    if (item.createdAt < rootCreatedAt) continue;
+    visited.add(item.pid);
+    result.push(item.pid);
+    for (const child of childrenByParent.get(item.pid) ?? []) pending.push(child);
+  }
+  return result;
+}
+
+/** Pure Windows liveness check: leader or any qualifying descendant is alive. */
+export function isWindowsProcessTreeAlive(processes, rootPid, rootCreatedAt) {
+  if (!Number.isFinite(rootCreatedAt)) return undefined;
+  if (!Array.isArray(processes)) return undefined;
+  for (const entry of processes) {
+    if (!Number.isInteger(entry?.pid) || entry.pid <= 0
+      || !Number.isInteger(entry?.ppid) || entry.ppid < 0
+      || !Number.isFinite(entry?.createdAt)) {
+      return undefined;
+    }
+  }
+  const rootPidNumber = Number(rootPid);
+  const rootAlive = processes.some((item) => item.pid === rootPidNumber && item.createdAt === rootCreatedAt);
+  const descendants = collectWindowsDescendantPids(processes, rootPidNumber, rootCreatedAt);
+  if (descendants === undefined) return undefined;
+  if (rootAlive || descendants.length > 0) return true;
+  return false;
+}
+
+/** Plan Windows process-tree termination targets from ChildProcess liveness.
+
+   When the runtime ChildProcess is still open (`exitCode` and `signalCode` are both
+   `null`), the leader PID is the supervisor's own live child and cannot have been
+   reused on Windows, so it is targeted even without `runtimeCreatedAt`. When the
+   child has already exited, the leader is excluded and only descendants whose
+   creation time is at/after `runtimeCreatedAt` are targeted; missing process list
+   or creation time makes the plan unavailable (`null`). */
+export function planWindowsProcessTreeTermination(pid, runtime, runtimeCreatedAt, processes) {
+  const runtimeAlive = runtime !== null && runtime !== undefined
+    && runtime.exitCode === null && runtime.signalCode === null;
+  if (runtimeAlive) {
+    return { targets: [pid], alreadyDone: false };
+  }
+  if (!Array.isArray(processes) || !Number.isFinite(runtimeCreatedAt)) return null;
+  const descendants = collectWindowsDescendantPids(processes, pid, runtimeCreatedAt);
+  if (descendants === undefined) return null;
+  if (descendants.length === 0) return { targets: [], alreadyDone: true };
+  return { targets: descendants, alreadyDone: false };
+}
+
+/** Probe a runtime; Windows uses descendant-aware check when creation time is supplied. */
+function isRuntimeAlive(pid, createdAt) {
+  if (process.platform === 'win32') {
+    if (createdAt === undefined) return undefined;
+    return isWindowsProcessTreeAlive(listWindowsProcesses(), pid, createdAt);
+  }
+  return isProcessGroupAlive(pid);
 }
 
 /** Validate that cleanup only targets TAKT-owned temporary directories and a state-owned receipt. */
@@ -166,6 +288,7 @@ async function readCleanupBarrier(stateDirectory) {
     const barrier = JSON.parse(content);
     const runtimePids = barrier?.runtimePids;
     const unknownRuntime = barrier?.unknownRuntime;
+    const runtimeCreationTimes = barrier?.runtimeCreationTimes;
     if (unknownRuntime !== true && !Array.isArray(runtimePids)) {
       throw cleanupBlockedError();
     }
@@ -173,7 +296,12 @@ async function readCleanupBarrier(stateDirectory) {
       || !runtimePids.every((pid) => Number.isSafeInteger(pid) && pid > 0)) {
       throw cleanupBlockedError();
     }
-    return { path: barrierPath, runtimePids, unknownRuntime };
+    if (runtimeCreationTimes !== undefined) {
+      if (!Array.isArray(runtimeCreationTimes) || runtimeCreationTimes.length !== runtimePids.length) {
+        throw cleanupBlockedError();
+      }
+    }
+    return { path: barrierPath, runtimePids, unknownRuntime, runtimeCreationTimes };
   } catch {
     throw cleanupBlockedError();
   }
@@ -182,7 +310,10 @@ async function readCleanupBarrier(stateDirectory) {
 /** Clear a barrier only when every recorded process group is confirmed exited. */
 async function clearExitedCleanupBarrier(barrier) {
   if (barrier.unknownRuntime === true
-    || barrier.runtimePids.some((pid) => isProcessGroupAlive(pid) !== false)) {
+    || barrier.runtimePids.some((pid, index) => {
+      const createdAt = barrier.runtimeCreationTimes?.[index];
+      return isRuntimeAlive(pid, createdAt) !== false;
+    })) {
     return false;
   }
   try {
@@ -281,7 +412,7 @@ export async function assertDeepSeekRuntimeCreationAllowedLocked(
       throw cleanupBlockedError();
     }
 
-    const groupAlive = isProcessGroupAlive(owner.runtimePid);
+    const groupAlive = isRuntimeAlive(owner.runtimePid, owner.runtimeCreatedAt);
     if (groupAlive === false) {
       let cleanup;
       try {
@@ -379,7 +510,7 @@ export async function acknowledgeDeepSeekRuntimeCleanup(stateDirectory, ownerDir
       return true;
     }
 
-    if (isProcessGroupAlive(matchingOwner.runtimePid) !== false) return false;
+    if (isRuntimeAlive(matchingOwner.runtimePid, matchingOwner.runtimeCreatedAt) !== false) return false;
     let ownerResources;
     try {
       ownerResources = ownerCleanup(matchingOwner, stateDirectory);
@@ -409,23 +540,29 @@ export async function acknowledgeDeepSeekRuntimeCleanup(stateDirectory, ownerDir
 /** Caller must hold `withDeepSeekRuntimeStateFileLock` for `stateDirectory`. */
 export async function markDeepSeekCleanupBarrierLocked(stateDirectory, ownerDirectory, unregisteredRuntimePid) {
   let runtimePids = [];
+  let runtimeCreationTimes = [];
   let unknownRuntime = false;
   try {
     const entries = await readdir(ownerDirectory);
     unknownRuntime = entries.length === 0 && unregisteredRuntimePid === undefined;
-    runtimePids = await Promise.all(entries.map(async (entry) => {
+    const owners = await Promise.all(entries.map(async (entry) => {
       const owner = JSON.parse(await readFile(join(ownerDirectory, entry), 'utf8'));
       if (!Number.isSafeInteger(owner?.runtimePid) || owner.runtimePid <= 0) {
         throw cleanupBlockedError();
       }
-      return owner.runtimePid;
+      return owner;
     }));
+    runtimePids = owners.map((owner) => owner.runtimePid);
+    runtimeCreationTimes = owners.map((owner) => owner.runtimeCreatedAt);
   } catch {
     unknownRuntime = true;
   }
   if (unregisteredRuntimePid !== undefined) {
     if (Number.isSafeInteger(unregisteredRuntimePid) && unregisteredRuntimePid > 0) {
-      runtimePids.push(unregisteredRuntimePid);
+      if (!runtimePids.includes(unregisteredRuntimePid)) {
+        runtimePids.push(unregisteredRuntimePid);
+        runtimeCreationTimes.push(undefined);
+      }
     } else {
       unknownRuntime = true;
     }
@@ -435,7 +572,7 @@ export async function markDeepSeekCleanupBarrierLocked(stateDirectory, ownerDire
 
   const barrierPath = join(stateDirectory, CLEANUP_BARRIER_FILE);
   try {
-    await writeFile(barrierPath, `${JSON.stringify({ runtimePids, unknownRuntime })}\n`, {
+    await writeFile(barrierPath, `${JSON.stringify({ runtimePids, runtimeCreationTimes, unknownRuntime })}\n`, {
       flag: 'wx',
       mode: 0o600,
     });

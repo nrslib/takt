@@ -146,7 +146,7 @@ These providers run via SDK (no CLI required, Node.js only). The SDK is not bund
 - `codex` — `@openai/codex-sdk`
 - `pi` — `@earendil-works/pi-coding-agent`
 
-The `deepseek-harness` provider uses the official TypeScript SDK and its runtime. It requires Node.js 24.22.3 or later in the 24.x series, or Node.js 26.13.1 or later. Upgrade Node.js first if needed, then run `takt install deepseek-harness` for a new installation or `takt update deepseek-harness` for an existing one. It supports Linux x64/arm64 with glibc `>= 2.28` and macOS arm64 `>= 14.0`. Sessions cannot restore history after the runtime exits; start a new TAKT session or run after changing its settings. See the [configuration guide](./docs/configuration.md#deepseek-harness-deepseek-harness) for credentials, supported tools, permissions, migration, and recovery.
+The `deepseek-harness` provider uses the official TypeScript SDK and its runtime. It requires Node.js 24.22.3 or later in the 24.x series, or Node.js 26.13.1 or later. Upgrade Node.js first if needed, then run `takt install deepseek-harness` for a new installation or `takt update deepseek-harness` for an existing one. It supports Linux x64/arm64 with glibc `>= 2.28`, macOS arm64 `>= 14.0`, and Windows x64. Sessions cannot restore history after the runtime exits; start a new TAKT session or run after changing its settings. See the [configuration guide](./docs/configuration.md#deepseek-harness-deepseek-harness) for credentials, supported tools, permissions, migration, and recovery.
 
 After changing the Node.js version, run `takt daemon stop` to stop the existing daemon. Start Manager or Director with the new Node.js to start a new daemon. If you use a resident daemon, restart it with `takt daemon --resident`. On macOS arm64, use the npm installation of TAKT with an official Node.js build for DeepSeek Harness. The Nix build of Node.js fails to start the DeepSeek runtime there.
 
@@ -346,6 +346,8 @@ See the [Builtin Catalog](./docs/builtin-catalog.md) for all workflows and perso
 | `takt purge` | Remove old analytics event files |
 | `takt telemetry status`, `takt telemetry enable`, `takt telemetry disable` | Inspect or change local routing event recording |
 | `takt repertoire remove`, `takt repertoire list` | Remove or list installed repertoire packages |
+
+`merge.ci` controls CI waiting in PR finishing workflows: `auto` (default) confirms no CI after three minutes of head observation, `wait` always waits, and explicit `skip` bypasses CI waiting. See [configuration](./docs/configuration.md#merge-selection).
 
 Manager conversations run in the daemon, so work continues after you close the TUI. Reopen it for the same repository or workspace to continue the conversation. See [Goal Management](./docs/goal-management.md) for goal registration, conversation recovery, and interruption. Use `takt daemon stop` to stop the daemon.
 

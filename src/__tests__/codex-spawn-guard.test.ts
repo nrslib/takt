@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { spawn as esmSpawn } from 'node:child_process';
 import type { ChildProcess, SpawnOptions } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { CodexProvider } from '../infra/providers/codex.js';
 import type { ProviderCallOptions } from '../infra/providers/types.js';
 import {
@@ -16,7 +16,7 @@ import {
 import { createInterface } from 'node:readline';
 import type { Readable } from 'node:stream';
 import { captureCodexSdkExec } from '../infra/codex/codex-spawn-guard.js';
-import { CODEX_SPAWN_OPTIONS } from '../infra/codex/types.js';
+import { CODEX_SPAWN_OPTIONS, type CodexSandboxMode } from '../infra/codex/types.js';
 
 vi.mock('../infra/codex/mcp-list.js', () => ({
   runCodexMcpList: vi.fn(async () => '[]'),
@@ -173,7 +173,7 @@ function makeRecordingExecutable(): { executablePath: string; recordPath: string
   return { executablePath, recordPath };
 }
 
-function makeProtocolExecutable(mode: ProtocolExecutableMode): ProtocolExecutable {
+function makeProtocolExecutable(mode: ProtocolExecutableMode, threadId = 'thread-fake'): ProtocolExecutable {
   const directory = mkdtempSync(join(tmpdir(), 'takt-codex-protocol-'));
   tempRoots.add(directory);
   const executablePath = join(directory, process.platform === 'win32' ? 'codex.cmd' : 'codex');
@@ -185,6 +185,9 @@ function makeProtocolExecutable(mode: ProtocolExecutableMode): ProtocolExecutabl
       '#!/bin/sh',
       'set -eu',
       'record="${TAKT_OBSERVABILITY:?TAKT_OBSERVABILITY is required}"',
+      'for argument in "$@"; do',
+      '  if [ "$argument" = "app-server" ]; then exec node -e ' + "'const readline=require(\"node:readline\");\nconst lines=readline.createInterface({input:process.stdin});\nlines.on(\"line\",line=>{\n const q=JSON.parse(line);\n if(q.id===undefined)return;\n const result=q.id===1?{}:{config:{default_permissions:\"configured-user-profile\"}};\n console.log(JSON.stringify({id:q.id,result}));\n});'" + '; fi',
+      'done',
       'counter="${record}.count"',
       'attempt=1',
       'if [ -f "$counter" ]; then attempt=$(( $(cat "$counter") + 1 )); fi',
@@ -234,7 +237,7 @@ function makeProtocolExecutable(mode: ProtocolExecutableMode): ProtocolExecutabl
       '  printf "%s\\n" \'{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0}}\'',
       '  exit 0',
       'fi',
-      'printf "%s\\n" \'{"type":"thread.started","thread_id":"thread-fake"}\'',
+      `printf "%s\\n" '${JSON.stringify({ type: 'thread.started', thread_id: threadId })}'`,
       'printf "%s\\n" \'{"type":"item.completed","item":{"id":"msg-fake","type":"agent_message","text":"{\\"ok\\":true}"}}\'',
       'printf "%s\\n" \'{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0}}\'',
     ].join('\n');
@@ -261,6 +264,54 @@ function readProtocolInvocations(recordPath: string): RecordedInvocation[] {
     }
   }
   return invocations;
+}
+
+function appendPermissionTurnContext(
+  codexHome: string,
+  cwd: string,
+  sessionId: string,
+  sandboxMode: CodexSandboxMode,
+  namedProfile?: string,
+): void {
+  const now = new Date();
+  const timestamp = now.toISOString();
+  const directory = join(codexHome, 'sessions', String(now.getFullYear()),
+    String(now.getMonth() + 1).padStart(2, '0'), String(now.getDate()).padStart(2, '0'));
+  mkdirSync(directory, { recursive: true });
+  const rolloutPath = join(directory, `rollout-${timestamp.slice(0, 10)}T00-00-00-${sessionId}.jsonl`);
+  if (!existsSync(rolloutPath)) {
+    writeFileSync(rolloutPath, `${JSON.stringify({
+      timestamp, type: 'session_meta', payload: { id: sessionId, timestamp, cwd, source: 'exec' },
+    })}\n`);
+  }
+  const rootRead = { path: { type: 'special', value: { kind: 'root' } }, access: 'read' };
+  const writableEntries = sandboxMode === 'workspace-write' ? [
+    { path: { type: 'path', path: cwd }, access: 'write' },
+    { path: { type: 'special', value: { kind: 'slash_tmp' } }, access: 'write' },
+    { path: { type: 'special', value: { kind: 'tmpdir' } }, access: 'write' },
+    ...(namedProfile === undefined ? ['.git', '.agents', '.codex', '.aws'].map((name) => ({
+      path: { type: 'path', path: join(cwd, name) }, access: 'read', missing_path_behavior: 'skip',
+    })) : []),
+  ] : [];
+  // Permission fields were observed in an isolated Codex 0.177.4 turn_context.
+  const fileSystem = { type: 'restricted', entries: [rootRead, ...writableEntries] };
+  const sandboxPolicy = sandboxMode === 'workspace-write'
+    ? { type: sandboxMode, network_access: false, exclude_tmpdir_env_var: false, exclude_slash_tmp: false }
+    : { type: sandboxMode };
+  appendFileSync(rolloutPath, [
+    JSON.stringify({ timestamp, type: 'turn_context', payload: {
+      cwd,
+      approval_policy: 'never',
+      sandbox_policy: sandboxPolicy,
+      permission_profile: sandboxMode === 'danger-full-access'
+        ? { type: 'disabled' }
+        : { type: 'managed', file_system: fileSystem, network: 'restricted' },
+      ...(namedProfile === undefined ? {} : {
+        active_permission_profile: { id: namedProfile, extends: ':workspace' },
+      }),
+    } }),
+    '',
+  ].join('\n'));
 }
 
 async function waitForRealCondition(
@@ -295,7 +346,16 @@ function fakeProviderOptions(configProfile: string) {
 }
 
 function fakeChildProcessEnv(recordPath: string, barrierPath?: string): Record<string, string> {
+  const home = dirname(recordPath);
+  const codexHome = join(home, 'codex-home');
+  vi.stubEnv('HOME', home);
+  vi.stubEnv('CODEX_HOME', codexHome);
+  for (const sessionId of ['thread-resume', 'thread-fake']) {
+    appendPermissionTurnContext(codexHome, '/tmp', sessionId, 'workspace-write');
+  }
   return {
+    HOME: home,
+    CODEX_HOME: codexHome,
     TAKT_OBSERVABILITY: recordPath,
     ...(barrierPath ? { TAKT_OBSERVABILITY_SESSION_LOG_EXPORTER: barrierPath } : {}),
   };
@@ -400,6 +460,7 @@ describe('codex-spawn-guard', () => {
       cwd: '/tmp', executionPhase: 1, sessionId, outputSchema: { type: 'object' },
       ...options, childProcessEnv: fakeChildProcessEnv(fixture.recordPath),
     });
+    expect(result.error).toBeUndefined();
     expect(result.status).toBe('done');
     const invocations = readProtocolInvocations(fixture.recordPath);
     expect(invocations).toHaveLength(1);
@@ -443,6 +504,93 @@ describe('codex-spawn-guard', () => {
     }
     expect(args.includes('resume')).toBe(sessionId !== undefined && !isolated);
     expect(invocations[0]?.marker).toBe('absent');
+  });
+
+  it.skipIf(process.platform === 'win32').each([
+    { sandboxMode: 'workspace-write' as const, namedProfile: undefined },
+    { sandboxMode: 'danger-full-access' as const, namedProfile: undefined },
+    { sandboxMode: 'read-only' as const, namedProfile: undefined },
+    { sandboxMode: 'workspace-write' as const, namedProfile: 'limited-writer' },
+  ])('restores delegated permissions on the same session after repeated reports (sandbox=$sandboxMode, profile=$namedProfile)', async ({ sandboxMode, namedProfile }) => {
+    const fixture = makeProtocolExecutable('success');
+    const codexHome = join(fixture.directory, 'codex-home');
+    const cwd = join(fixture.directory, 'workspace');
+    mkdirSync(codexHome);
+    mkdirSync(cwd);
+    const permissionConfig = namedProfile === undefined
+      ? `sandbox_mode="${sandboxMode}"\n`
+      : `default_permissions="${namedProfile}"\n[permissions.${namedProfile}]\nextends=":workspace"\n[permissions.${namedProfile}.network]\nenabled=false\n`;
+    writeFileSync(join(codexHome, 'automation-review.config.toml'), permissionConfig);
+    vi.stubEnv('TAKT_CODEX_CLI_PATH', fixture.executablePath);
+    const options: ProviderCallOptions = {
+      cwd,
+      permissionMode: 'full',
+      edit: true,
+      providerOptions: { codex: {
+        permissionControl: 'codex', configProfile: 'automation-review',
+        ...(namedProfile === undefined ? {} : { readonlyPermissionBase: namedProfile }),
+      } },
+      childProcessEnv: {
+        ...fakeChildProcessEnv(fixture.recordPath), HOME: fixture.directory, CODEX_HOME: codexHome,
+      },
+    };
+    const agent = new CodexProvider().setup({ name: 'coder' });
+    const first = await agent.call('Implement', { ...options, executionPhase: 1 });
+    expect(first.status).toBe('done');
+    expect(first.sessionId).toBe('thread-fake');
+    const sessionId = first.sessionId!;
+    appendPermissionTurnContext(codexHome, cwd, sessionId, sandboxMode, namedProfile);
+
+    for (let report = 0; report < 2; report++) {
+      const result = await agent.call('Report', { ...options, executionPhase: 2, sessionId });
+      expect(result.error).toBeUndefined();
+      expect(result).toMatchObject({ status: 'done', sessionId });
+      appendPermissionTurnContext(codexHome, cwd, sessionId, 'read-only');
+    }
+    const resumed = await agent.call('Revise', { ...options, executionPhase: 1, sessionId });
+    expect(resumed).toMatchObject({ status: 'done', sessionId });
+
+    const invocations = readProtocolInvocations(fixture.recordPath);
+    expect(invocations).toHaveLength(4);
+    expect(invocations[0]!.args).not.toContain('resume');
+    expect(invocations[0]!.args).not.toContain('--sandbox');
+    for (const { args } of invocations) {
+      const profileIndex = args.indexOf('--profile');
+      expect(args.slice(profileIndex, profileIndex + 2)).toEqual(['--profile', 'automation-review']);
+      expect(args).toContain('approval_policy="never"');
+    }
+    for (const { args } of invocations.slice(1)) {
+      const resumeIndex = args.indexOf('resume');
+      expect(args.slice(resumeIndex, resumeIndex + 2)).toEqual(['resume', sessionId]);
+    }
+    for (const { args } of invocations.slice(1, 3)) {
+      expect(args).toContain('--ignore-rules');
+      if (namedProfile === undefined) {
+        const sandboxIndex = args.indexOf('--sandbox');
+        expect(args.slice(sandboxIndex, sandboxIndex + 2)).toEqual(['--sandbox', 'read-only']);
+        expect(args).toContain('sandbox_workspace_write.network_access=false');
+      } else {
+        expect(args).not.toContain('--sandbox');
+        const overrides = args.flatMap((arg, index) => arg === '--config' ? [args[index + 1]!] : []);
+        const selection = overrides.find((value) => value.startsWith('default_permissions='));
+        expect(selection).toBeDefined();
+        const derivedProfile = JSON.parse(selection!.slice('default_permissions='.length)) as string;
+        expect(derivedProfile).not.toBe(namedProfile);
+        expect(overrides).toContain(`permissions.${derivedProfile}.extends="${namedProfile}"`);
+      }
+    }
+    const restoredArgs = invocations[3]!.args;
+    expect(restoredArgs).not.toContain('--ignore-rules');
+    expect(restoredArgs).not.toContain('--sandbox');
+    const selections = restoredArgs.flatMap((arg, index) => arg === '--config' && restoredArgs[index + 1]!.startsWith('default_permissions=') ? [restoredArgs[index + 1]] : []);
+    expect(selections).toEqual([]);
+    writeFileSync(join(codexHome, 'automation-review.config.toml'), 'sandbox_mode="read-only"\n');
+    expect(await agent.call('Restricted retry', { ...options, executionPhase: 1, sessionId })).toMatchObject({status:'done',sessionId});
+    const retryArgs = readProtocolInvocations(fixture.recordPath).at(-1)!.args;
+    expect(retryArgs).toContain('automation-review');
+    expect(retryArgs).not.toContain('--sandbox');
+    expect(retryArgs.filter((value)=>value.startsWith('default_permissions='))).toEqual([]);
+
   });
 
   it.skipIf(process.platform === 'win32').each([['mcp', 'list'], ['mcp', 'get', 'docs']])('keeps exec flags out of auxiliary command %j', async (...args) => {

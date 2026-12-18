@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import type { ConversationPage, DirectorCommand } from '../../../../src/features/web-ui/director-api.js';
+import type { ConversationPage, DirectorCommand, Proposal } from '../../../../src/features/web-ui/director-api.js';
 import { DIRECTOR } from '../../shared/director-target.js';
 import { canRecheck, canRelease, canRetry, canSubmit, isUnresolved, useDirectorOperations } from '../../shared/operations.js';
 
@@ -41,12 +41,19 @@ export function useProposals({ target, page, visible, listOpen, selectedProposal
   if (issueChoice.key !== issueChoiceKey) setIssueChoice({ key: issueChoiceKey, create: false });
   const createIssue = issueChoice.key === issueChoiceKey && issueChoice.create;
   const canVerify = showVerification && canDecide && canSubmit(verification);
+  const approvalCompleted = selectedProposalId !== undefined && (proposalKey !== undefined ? isApprovalComplete(proposalKey)
+    : [...proposalOperations].some(([key, entry]) =>
+      entry.target === target && entry.proposalId === selectedProposalId && isApprovalComplete(key)));
   const priorDecisions = [...proposalOperations].flatMap(([key, entry]) => {
     const result = submissions.get(key);
-    if (result === undefined || entry.target === DIRECTOR && entry.action === 'approve' && result.phase === 'completed') return [];
+    if (result === undefined || entry.target === DIRECTOR && isApprovalComplete(key)) return [];
     return [{ key, target: entry.target,
       title: entry.action === 'quint' ? `${entry.title} · Quint` : entry.title, result }];
   });
+
+  function isApprovalComplete(key: string): boolean {
+    return proposalOperations.get(key)?.action === 'approve' && submissions.get(key)?.phase === 'completed';
+  }
 
   function decisionControls(key: string, result: NonNullable<typeof decision>) {
     return {
@@ -75,8 +82,11 @@ export function useProposals({ target, page, visible, listOpen, selectedProposal
   }
 
   return {
-    proposals, proposal, decision, verification, observedVerification, showDecisions, showVerification,
+    proposals, proposal, decision, verification, observedVerification, showDecisions, showVerification, approvalCompleted,
     canDecide, canVerify, createIssue: showIssueChoice ? createIssue : undefined, actOnProposal,
+    isApproved({ proposalId, revision }: Pick<Proposal, 'proposalId' | 'revision'>) {
+      return isApprovalComplete(JSON.stringify([target, proposalId, revision]));
+    },
     chooseIssue(create: boolean) {
       if (canDecide && issueChoiceKey !== undefined) setIssueChoice({ key: issueChoiceKey, create });
     },

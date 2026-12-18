@@ -1010,7 +1010,7 @@ kiro_api_key: ...              # Kiro CLI 用
 - 環境変数の使用を検討してください。
 - 必要に応じて `~/.takt/config.yaml` をグローバル `.gitignore` に追加してください。
 - Cursor provider は `cursor-agent login` が済んでいれば API キーなしでも動作できます。
-- 認証情報を設定すれば、対応する CLI ツール（Claude SDK、Codex、Pi）のインストールは不要です。TAKT が対応する API を直接呼び出します。DeepSeek Harness は固定済み TypeScript SDK/runtime を使い、glibc `>= 2.28` の Linux x64/arm64 と macOS arm64 `>= 14.0` に対応します。
+- 認証情報を設定すれば、対応する CLI ツール（Claude SDK、Codex、Pi）のインストールは不要です。TAKT が対応する API を直接呼び出します。DeepSeek Harness は固定済み TypeScript SDK/runtime を使い、glibc `>= 2.28` の Linux x64/arm64、macOS arm64 `>= 14.0`、Windows x64 に対応します。
 - DeepSeek credential は公式 runtime に渡します。TAKT は保存済み credential 値を読みません。
 - Copilot provider は `copilot` CLI のインストールが必要です。GitHub トークンは認証に使用されます。
 - Kiro provider は `kiro-cli` CLI のインストールが必要です。`TAKT_KIRO_API_KEY` / `kiro_api_key` は子プロセスの `KIRO_API_KEY` として渡されます。どちらも未設定の場合は公式の `KIRO_API_KEY` 環境変数を使用します。
@@ -1910,7 +1910,7 @@ project config ではローカルの loopback アドレスだけを指定でき�
 
 #### DeepSeek Harness (`deepseek-harness`)
 
-DeepSeek Harness は公式 TypeScript SDK と runtime を使います。利用前に `takt install deepseek-harness` を実行してください。SDK は TAKT の管理ディレクトリ（既定 `~/.takt/deepseek-harness/sdk`）へ導入されます。対応環境は glibc `>= 2.28` の Linux x64/arm64 と macOS arm64 `>= 14.0` です。導入済みの状態に問題がある場合は `takt install deepseek-harness --force` で入れ直せます。
+DeepSeek Harness は公式 TypeScript SDK と runtime を使います。利用前に `takt install deepseek-harness` を実行してください。SDK は TAKT の管理ディレクトリ（既定 `~/.takt/deepseek-harness/sdk`）へ導入されます。対応環境は glibc `>= 2.28` の Linux x64/arm64、macOS arm64 `>= 14.0`、Windows x64 です。導入済みの状態に問題がある場合は `takt install deepseek-harness --force` で入れ直せます。
 
 ```yaml
 provider: deepseek-harness
@@ -2388,6 +2388,21 @@ takt update codex     # 指定対象だけを更新
 ただし、Pi の例外エラーには更新案内を追加しません。古い SDK を使用中なら `takt update pi` で更新してください。
 
 ## PR マージ workflow の設定
+
+`pr_status` は確認済みのCI対象なしを `ci.none`、明示skipを `ci.skipped` で表します。カスタムworkflowの待機条件には `ciWaitFinished`、CIを理由に次へ進めるかの判定には `ciAccepted` を使えます。従来の `ci.finished` と `ci.passed` は実際のチェック結果を表します。
+
+`merge.ci` はCI待機の方針です。`auto`（既定）、`wait`、`skip` を指定できます。
+
+```yaml
+merge:
+  ci: auto
+```
+
+`auto` ではGitHubのheadのチェックが0件で、同じheadのActions実行もなく、`mergeStateStatus: CLEAN` のときに3分経過後のCI対象なし判定を行います。`BLOCKED` と `UNKNOWN` では待機を続けます。GitLabではheadのpipelineがなく、MRがマージ可能な状態を3分間継続して観測するとCI対象なしにします。
+
+3分の起点はTAKTが検証済みのheadを初めて観測した時刻です。元プロジェクトの `.takt/pr-ci-observations/` に保存し、head変更時に取り直します。GitLabではマージ不能を観測した場合も継続期間を取り直します。実際のpushより後に観測を始めるため、待機が3分より長くなることがあります。観測の間に同じSHAへ再pushされ、head変更も観測できなかった場合は起点を正確に復元できません。
+
+Actionsの不在確認には既存のActions状態取得や再実行と同じ `gh` の認証を使います。検証済みの空応答だけを不在の根拠にします。権限不足、ネットワーク障害、不正応答、観測記録の異常では追加権限を要求せずにCIの結果待ちを続けます。このような環境ではCIのないリポジトリでも既定の待機上限で時間切れになることがあります。チェックがある場合の完了・成功判定は従来どおりです。`wait` では0件でもCI完了を待ちます。明示的な `skip` では実行中・失敗済みのチェックがあっても待機とCI修復を省きます。head一致、レビュー、競合、準備済みPRの制約は維持します。コメントと仕上げ完了通知ではCI通過、CI対象なし、明示skipを区別し、実際の `ci.finished` と `ci.passed` を書き換えません。待機間隔15秒と上限120回は変わりません。
 
 project と global に `merge` を保存できます。project のブロックが global 全体に優先し、省略項目は既定値になります。
 

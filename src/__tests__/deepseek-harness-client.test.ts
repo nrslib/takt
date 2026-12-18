@@ -27,6 +27,9 @@ interface ManagedModuleLoadEvidence {
 const managedPackageRootEnvironmentKey = vi.hoisted(() => 'TAKT_DSH_CLIENT_PACKAGE_ROOT');
 const sdkConstructorOptions = vi.hoisted(() => [] as Array<DeepSeekHarnessOptions | undefined>);
 const managedModuleLoads = vi.hoisted(() => vi.fn<(evidence: ManagedModuleLoadEvidence) => void>());
+const npmCommandOverride = vi.hoisted(() => ({
+  value: undefined as { command: string; argsPrefix: string[] } | undefined,
+}));
 const managedTestModules = await loadDeepSeekTestModules();
 const { HarnessClient, RequestTimeoutError, TransportClosedError } = managedTestModules.sdk;
 class DeepSeekHarness extends managedTestModules.sdk.DeepSeekHarness {
@@ -75,6 +78,14 @@ vi.mock('../infra/deepseek-harness/managed-package.js', async (importOriginal) =
     },
   };
 });
+vi.mock('../infra/deepseek-harness/npm-command.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../infra/deepseek-harness/npm-command.js')>();
+  return {
+    ...actual,
+    resolveManagedNpmCommand: async (...args: Parameters<typeof actual.resolveManagedNpmCommand>) =>
+      npmCommandOverride.value ?? actual.resolveManagedNpmCommand(...args),
+  };
+});
 import {
   callDeepSeekHarness,
   closeDeepSeekHarnessProcesses,
@@ -82,6 +93,7 @@ import {
 import { DeepSeekHarnessProvider } from '../infra/providers/deepseek-harness.js';
 import { DeepSeekHarnessInstallRequiredError, installDeepSeekHarness } from '../infra/deepseek-harness/managed-package.js';
 import { resolveDeepSeekHarnessNpmPlugins } from '../infra/deepseek-harness/npm-plugin.js';
+import { resolveManagedNpmCommand } from '../infra/deepseek-harness/npm-command.js';
 import * as runtimeState from '../infra/deepseek-harness/runtime-state.js';
 import {
   acknowledgeDeepSeekRuntimeCleanup,
@@ -235,7 +247,9 @@ async function packLocalNpmPackage(packageDirectory: string, destinationDirector
     name: string;
     version: string;
   };
-  const output = execFileSync('npm', [
+  const npm = npmCommandOverride.value ?? await resolveManagedNpmCommand();
+  const output = execFileSync(npm.command, [
+    ...npm.argsPrefix,
     'pack', '--json', '--ignore-scripts', '--pack-destination', destinationDirectory,
   ], { cwd: packageDirectory, encoding: 'utf8' });
   const packed = JSON.parse(output) as Array<{ filename?: unknown }>;
@@ -433,6 +447,7 @@ describe('DeepSeek Harness TypeScript SDK client', () => {
 
   // SDK shutdown and installed npm fixture deletion can exceed the default hook timeout under load.
   afterEach(async () => {
+    npmCommandOverride.value = undefined;
     await closeDeepSeekHarnessProcesses().catch(() => undefined);
     vi.restoreAllMocks();
     for (const api of localApis.splice(0)) await api.close();
@@ -1535,6 +1550,7 @@ describe('DeepSeek Harness TypeScript SDK client', () => {
     await chmod(fakeNpm, 0o755);
     const previousPath = process.env.PATH;
     process.env.PATH = `${fakeNpmDirectory}${path.delimiter}${previousPath ?? ''}`;
+    npmCommandOverride.value = { command: fakeNpm, argsPrefix: [] };
     try {
       const resolution = await resolveDeepSeekHarnessNpmPlugins(['npm:local-large-pack-plugin@1.0.0']);
       const entrypoint = fileURLToPath(resolution.plugins[0]!.name);
@@ -1650,6 +1666,7 @@ describe('DeepSeek Harness TypeScript SDK client', () => {
 
     const previousPath = process.env.PATH;
     process.env.PATH = `${fakeNpmDirectory}${path.delimiter}${previousPath ?? ''}`;
+    npmCommandOverride.value = { command: fakeNpm, argsPrefix: [] };
     const pluginDirectoriesBefore = (await readdir(tmpdir()))
       .filter((entry) => entry.startsWith('takt-deepseek-npm-plugin-'));
     const abortController = new AbortController();
@@ -2298,6 +2315,7 @@ describe('DeepSeek Harness TypeScript SDK client', () => {
     try {
       process.env.PATH = `${fakeNpmDirectory}${path.delimiter}${process.env.PATH ?? ''}`;
       process.env.TAKT_TEST_REAL_NPM = realNpm;
+      npmCommandOverride.value = { command: fakeNpm, argsPrefix: [] };
       process.chdir(projectDirectory);
       const response = await callDeepSeekHarness('worker', 'Load the relative local npm plugin.', {
         cwd: workspace,
@@ -3263,6 +3281,152 @@ describe('DeepSeek Harness TypeScript SDK client', () => {
     expect(await readdir(paths.owners)).toEqual([]);
   }, 15_000);
 
+  /**
+   * Run the supervisor in an isolated parent that records its child-process calls.
+   * process.platform is forced to win32 so the Windows branch runs on every supported CI OS.
+   */
+  async function runSupervisorWithRecordedChildProcesses(
+    runtimeScript: string,
+    waitForCleanupFailure = false,
+    taskkillTerminatesRuntime = false,
+  ): Promise<{
+    result: Awaited<ReturnType<typeof runSeparateParentProcess>>;
+    spawnArgs: string[];
+    runtimePid: number;
+    taskkillCalls: Array<{ command: string; args: string[] }>;
+    ownerEntries: string[];
+  }> {
+    const paths = getDeepSeekRuntimePaths();
+    const spawnRecordPath = join(temporaryRoot, 'recorded-spawn-args.json');
+    const pidRecordPath = join(temporaryRoot, 'recorded-runtime-pid');
+    const taskkillRecordPath = join(temporaryRoot, 'recorded-taskkill-calls.json');
+    const ownerRecordPath = join(temporaryRoot, 'recorded-owner-entries.json');
+    const supervisorUrl = new URL('../infra/deepseek-harness/runtime-supervisor.mjs', import.meta.url).href;
+    // The supervisor hands the diagnostic token to the runtime on fd 4 before startup completes.
+    const runtimeSource = `require('node:fs').readSync(4, Buffer.alloc(4096), 0, 4096, null);\n${runtimeScript}`;
+    const script = [
+      "const childProcess = (await import('node:child_process')).default;",
+      "const fs = (await import('node:fs')).default;",
+      "const { syncBuiltinESMExports } = await import('node:module');",
+      "Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });",
+      'const originalSpawn = childProcess.spawn;',
+      'const taskkillCalls = [];',
+      'childProcess.spawn = (_command, args, options) => {',
+      `  fs.writeFileSync(${JSON.stringify(spawnRecordPath)}, JSON.stringify(args));`,
+      `  const child = originalSpawn(process.execPath, ['-e', ${JSON.stringify(runtimeSource)}], options);`,
+      `  fs.writeFileSync(${JSON.stringify(pidRecordPath)}, String(child.pid));`,
+      '  return child;',
+      '};',
+      'childProcess.spawnSync = (command, args) => {',
+      '  const commandName = String(command).replace(/\\\\/g, "/").toLowerCase().split("/").pop();',
+      '  if (commandName === "powershell.exe" || commandName === "powershell") {',
+      `    let runtimePid = 0;`,
+      `    try { runtimePid = Number(fs.readFileSync(${JSON.stringify(pidRecordPath)}, "utf8")); } catch {}`,
+      '    const alive = runtimePid > 0 && (() => { try { process.kill(runtimePid, 0); return true; } catch { return false; } })();',
+      '    const list = alive ? [{ ProcessId: runtimePid, ParentProcessId: 1, CreationDate: new Date(1000).toISOString() }] : [];',
+      '    return { status: 0, stdout: JSON.stringify(list), stderr: "", error: null, signal: null, output: [] };',
+      '  }',
+      '  taskkillCalls.push({ command, args });',
+      `  fs.writeFileSync(${JSON.stringify(taskkillRecordPath)}, JSON.stringify(taskkillCalls));`,
+      ...(taskkillTerminatesRuntime
+        ? [
+          '  process.kill(Number(args[args.indexOf("/PID") + 1]), "SIGKILL");',
+          '  return { status: 0 };',
+        ]
+        // Report failure without ending the runtime so cleanup must decide from PID liveness.
+        : ['  return { status: 1 };']),
+      '};',
+      'syncBuiltinESMExports();',
+      `const ownerDirectory = ${JSON.stringify(paths.owners)};`,
+      'const publishedOwnerEntries = () => fs.readdirSync(ownerDirectory).filter((entry) => entry.endsWith(".json") && !entry.includes(".tmp"));',
+      `await import(${JSON.stringify(supervisorUrl)});`,
+      'const deadline = Date.now() + 10000;',
+      'while (fs.readdirSync(ownerDirectory).length === 0 && Date.now() < deadline) {',
+      '  await new Promise((resolve) => setTimeout(resolve, 25));',
+      '}',
+      "process.emit('SIGTERM');",
+      ...(waitForCleanupFailure
+        ? [
+          'let cleanupFailed = false;',
+          'while (!cleanupFailed && Date.now() < deadline) {',
+          '  cleanupFailed = publishedOwnerEntries().some((entry) => {',
+          '    try {',
+          '      return JSON.parse(fs.readFileSync(`${ownerDirectory}/${entry}`, "utf8")).cleanupFailed === true;',
+          '    } catch (error) {',
+          '      if (error?.code === "ENOENT" || error instanceof SyntaxError) return false;',
+          '      throw error;',
+          '    }',
+          '  });',
+          '  if (!cleanupFailed) await new Promise((resolve) => setTimeout(resolve, 25));',
+          '}',
+          `fs.writeFileSync(${JSON.stringify(ownerRecordPath)}, JSON.stringify(publishedOwnerEntries()));`,
+          // Release the abandoned runtime so the supervisor's exit handler can finish.
+          `try { process.kill(Number(fs.readFileSync(${JSON.stringify(pidRecordPath)}, 'utf8')), 'SIGKILL'); } catch {}`,
+        ]
+        : [
+          'while (fs.readdirSync(ownerDirectory).length > 0 && Date.now() < deadline) {',
+          '  await new Promise((resolve) => setTimeout(resolve, 25));',
+          '}',
+          `fs.writeFileSync(${JSON.stringify(ownerRecordPath)}, JSON.stringify(publishedOwnerEntries()));`,
+        ]),
+    ].join('\n');
+    const result = await runSeparateParentProcess(script, {
+      PATH: process.env.PATH ?? '/usr/bin:/bin',
+      TAKT_DSH_OWNER_DIRECTORY: paths.owners,
+      TAKT_DSH_STATE_DIRECTORY: paths.state,
+      TAKT_DSH_PARENT_PID: String(process.pid),
+      TAKT_DSH_MANAGED_PACKAGE_DIRECTORY: managedTestModules.directory,
+      SystemRoot: process.env.SystemRoot ?? 'C:\\Windows',
+      windir: process.env.windir ?? process.env.SystemRoot ?? 'C:\\Windows',
+    }, 20_000, true);
+    return {
+      result,
+      spawnArgs: JSON.parse(await readFile(spawnRecordPath, 'utf8')) as string[],
+      runtimePid: Number(await readFile(pidRecordPath, 'utf8')),
+      taskkillCalls: JSON.parse(await readFile(taskkillRecordPath, 'utf8')) as Array<{ command: string; args: string[] }>,
+      ownerEntries: JSON.parse(await readFile(ownerRecordPath, 'utf8')) as string[],
+    };
+  }
+
+  it('passes a file URL for the diagnostic observer to --import', async () => {
+    const observed = await runSupervisorWithRecordedChildProcesses('setTimeout(() => process.exit(0), 400);');
+
+    expect(observed.result.timedOut).toBe(false);
+    expect(observed.result.exitCode).toBe(0);
+    const importIndex = observed.spawnArgs.indexOf('--import');
+    expect(importIndex).toBeGreaterThanOrEqual(0);
+    const importValue = observed.spawnArgs[importIndex + 1]!;
+    expect(importValue.startsWith('file:')).toBe(true);
+    expect(new URL(importValue).pathname.endsWith('/runtime-diagnostic-observer.mjs')).toBe(true);
+  });
+
+  it('terminates a Windows runtime through the taskkill request and removes its owner after the PID exits', async () => {
+    // The runtime never ends on its own, so only the stubbed taskkill request can end it.
+    const observed = await runSupervisorWithRecordedChildProcesses('setInterval(() => {}, 1000);', false, true);
+
+    expect(observed.result.timedOut).toBe(false);
+    // The runtime is ended by SIGKILL, so the supervisor reports exit code 1 even after confirmed cleanup.
+    expect(observed.result.exitCode).toBe(1);
+    expect(observed.taskkillCalls.map((call) => call.args))
+      .toEqual([['/PID', String(observed.runtimePid), '/T', '/F']]);
+    expect(path.basename(observed.taskkillCalls[0]!.command).toLowerCase()).toMatch(/^taskkill(?:\.exe)?$/);
+    expect(observed.ownerEntries).toEqual([]);
+  });
+
+  it('retains a Windows runtime owner when taskkill cannot prove the PID exited', async () => {
+    const observed = await runSupervisorWithRecordedChildProcesses('setInterval(() => {}, 1000);', true);
+
+    expect(observed.result.timedOut).toBe(false);
+    expect(observed.result.exitCode).toBe(1);
+    expect(observed.taskkillCalls.map((call) => call.args)).toEqual([
+      ['/PID', String(observed.runtimePid), '/T', '/F'],
+      ['/PID', String(observed.runtimePid), '/T', '/F'],
+    ]);
+    expect(observed.ownerEntries).toHaveLength(1);
+    expect(JSON.parse(await readFile(join(getDeepSeekRuntimePaths().owners, observed.ownerEntries[0]!), 'utf8')))
+      .toMatchObject({ runtimePid: observed.runtimePid, cleanupFailed: true });
+  }, 30_000);
+
   it.skipIf(!SUPPORTED_RUNTIME).each([false, true])(
     'does not classify a spoofed Cordis diagnostic and exits after a bounded stderr drain (spoofed=%s)',
     async (spoofedDiagnostic) => {
@@ -3826,6 +3990,7 @@ describe('DeepSeek Harness TypeScript SDK client', () => {
       parentPid: runtimePid,
       supervisorPid: runtimePid,
       runtimePid,
+      runtimeCreatedAt: 1000,
       cleanupPaths,
       cleanupConfirmationPath: receiptPath,
       cleanupRoot: dirname(cleanupPaths[0]!),
@@ -4012,7 +4177,16 @@ describe('DeepSeek Harness TypeScript SDK client', () => {
         return realKill(pid, signal);
       });
 
-      expect(await acknowledgeDeepSeekRuntimeCleanupLocked(paths.state, paths.owners, receiptPath)).toBe(true);
+      // This fixture models POSIX process groups, which do not exist on Windows.
+      const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
+      Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+      let acknowledged: boolean | undefined | null;
+      try {
+        acknowledged = await acknowledgeDeepSeekRuntimeCleanupLocked(paths.state, paths.owners, receiptPath);
+      } finally {
+        Object.defineProperty(process, 'platform', platformDescriptor);
+      }
+      expect(acknowledged).toBe(true);
       expect(existsSync(receiptPath)).toBe(false);
       expect(existsSync(barrierPath)).toBe(true);
     },

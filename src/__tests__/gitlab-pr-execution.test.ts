@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GitLabProvider } from '../infra/gitlab/GitLabProvider.js';
 import { PrStatusTimeoutError } from '../core/workflow/system/pr-execution-context.js';
+vi.mock('../infra/git/pr-ci-observation.js', () => ({ observePrCi: vi.fn(async () => undefined) }));
 
 const mocks = vi.hoisted(() => ({ exec: vi.fn(), sync: vi.fn(), kill: vi.fn() }));
 vi.mock('node:child_process', () => ({ execFile: mocks.exec, execFileSync: mocks.sync }));

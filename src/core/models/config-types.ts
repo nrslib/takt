@@ -292,8 +292,10 @@ export interface CacciaSettings {
 export type CacciaConfig = Partial<CacciaSettings>;
 
 export type MergeMethod = 'squash' | 'merge' | 'rebase';
+export type MergeCiMode = 'auto' | 'wait' | 'skip';
 
 export interface MergeSettings {
+  ci: MergeCiMode;
   workflow: string;
   prepareWorkflow: string;
   method: MergeMethod;

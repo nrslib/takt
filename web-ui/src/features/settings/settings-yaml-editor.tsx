@@ -4,7 +4,9 @@ import {
   type SettingsProject, type SettingsYamlFile, type SettingsYamlSnapshot,
 } from '../../../public/api.js';
 import type { SettingsField } from '../../../../src/core/models/settings-yaml.js';
+import { SideDrawer } from '../../shared/side-drawer.js';
 import { SettingsDialog } from './settings-dialog.js';
+import { SettingsEditChat, type SettingsChatBase } from './settings-edit-chat.js';
 import { YamlFieldEditor } from './yaml-field-editor.js';
 
 const FILES = ['config.yaml', 'runtime.yaml'] as const;
@@ -31,11 +33,14 @@ export function SettingsYamlEditor({ visible, projects, sessionReady, sessionErr
   const [concurrency, setConcurrency] = useState<{ value: number } | { error: string }>();
   const [catalog, setCatalog] = useState<{ fields: readonly SettingsField[] } | { error: string }>();
   const [confirmation, setConfirmation] = useState<{ change: SettingsChange; trigger: HTMLElement }>();
+  const [chatOpen, setChatOpen] = useState(false);
+  const chatTrigger = useRef<HTMLButtonElement>(null);
   const readRequest = useRef<AbortController>(null);
   const projectId = project?.id ?? null;
   const projectUnavailable = project !== null && projects !== undefined && !projects.some(({ id }) => id === project.id);
   const dirty = snapshot !== undefined && draft !== snapshot.content;
   const locked = disabled || saving;
+  const chatDisabled = locked || conflict || projectUnavailable || !sessionReady;
   const isClean = useEffectEvent(() => !dirty && !saving);
   const pending = confirmation?.change;
   const pendingUnavailable = pending !== undefined && pending !== 'reload' && pending.project !== null
@@ -86,6 +91,10 @@ export function SettingsYamlEditor({ visible, projects, sessionReady, sessionErr
     return () => window.removeEventListener('beforeunload', beforeUnload);
   }, [dirty]);
 
+  useEffect(() => {
+    if (!visible || projectUnavailable || !sessionReady) setChatOpen(false);
+  }, [visible, projectUnavailable, sessionReady]);
+
   function reset() {
     readRequest.current?.abort();
     setDocument({ draft: '' });
@@ -96,6 +105,7 @@ export function SettingsYamlEditor({ visible, projects, sessionReady, sessionErr
     setConcurrency(undefined);
     setCatalog(undefined);
     setRaw(false);
+    setChatOpen(false);
   }
 
   function changeTarget(nextFile: SettingsYamlFile, nextProject: SettingsProject | null, trigger: HTMLElement) {
@@ -144,6 +154,17 @@ export function SettingsYamlEditor({ visible, projects, sessionReady, sessionErr
     setSaved(false);
   }
 
+  function applyChatProposal(base: SettingsChatBase, content: string): boolean {
+    if (!visible || !chatOpen || chatDisabled || base.snapshot !== snapshot || base.draft !== draft) return false;
+    edit(content);
+    return true;
+  }
+
+  function closeChat() {
+    setChatOpen(false);
+    chatTrigger.current?.focus();
+  }
+
   return <div className="settings-yaml-editor">
     <div className="settings-yaml-toolbar">
       <div className="scope settings-yaml-target">
@@ -166,6 +187,8 @@ export function SettingsYamlEditor({ visible, projects, sessionReady, sessionErr
         </div>
       </div>
       <div className="scope settings-yaml-actions">
+        <button type="button" ref={chatTrigger} disabled={snapshot === undefined || chatDisabled} aria-expanded={chatOpen}
+          aria-controls="settings-ai-panel" onClick={() => { if (chatOpen) closeChat(); else setChatOpen(true); }}>AIに相談</button>
         <button type="button" disabled={snapshot === undefined || locked}
           onClick={() => setRaw(!raw)}>{raw ? '項目で編集' : 'YAML を直接編集'}</button>
         <button type="button" className="primary" disabled={!dirty || locked || conflict || projectUnavailable} onClick={() => { void save(); }}>
@@ -181,9 +204,18 @@ export function SettingsYamlEditor({ visible, projects, sessionReady, sessionErr
           </section>
           <section className="settings-yaml-pane" aria-label="YAML"><h2>YAML</h2></section>
         </div>
-      : <YamlFieldEditor key={JSON.stringify([file, projectId])} source={draft} original={snapshot.content} activeId={activeId}
-          disabled={locked || projectUnavailable} raw={raw} catalog={catalog} concurrency={concurrency}
-          revision={snapshot.revision} onBeginEdit={() => readRequest.current?.abort()} onSelect={setActiveId} onChange={edit} />}
+      : <div className="settings-yaml-layout">
+          <div className="settings-yaml-document">
+            <YamlFieldEditor key={JSON.stringify([file, projectId])} source={draft} original={snapshot.content} activeId={activeId}
+              disabled={locked || projectUnavailable} raw={raw} catalog={catalog} concurrency={concurrency}
+              revision={snapshot.revision} onBeginEdit={() => readRequest.current?.abort()} onSelect={setActiveId} onChange={edit} />
+          </div>
+          {visible && sessionReady && !projectUnavailable && <SideDrawer className="settings-chat-drawer" open={chatOpen}>
+            <SettingsEditChat key={JSON.stringify([file, projectId, version])} file={file} projectId={projectId}
+              targetName={project?.name ?? 'グローバル'} base={{ snapshot, draft }} open={chatOpen} disabled={chatDisabled}
+              onClose={closeChat} onApply={applyChatProposal} onReload={(trigger) => requestChange('reload', trigger)} />
+          </SideDrawer>}
+        </div>}
     {projectUnavailable && <p className="settings-feedback" data-error="" role="alert">このプロジェクトの設定は現在保存できません。</p>}
     {!projectUnavailable && (error !== undefined || saved) && <div className="scope">
       {error !== undefined && <p className="settings-feedback" data-error="" role="alert">{error}</p>}

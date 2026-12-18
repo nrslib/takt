@@ -148,7 +148,7 @@ TAKT の実行には Node.js `>=22.22.0` と Git `>=2.38` が必要です。ゴ�
 - `codex`: `@openai/codex-sdk`
 - `pi`: `@earendil-works/pi-coding-agent`
 
-`deepseek-harness` は公式 TypeScript SDK と対応する runtime を使います。Node.js は 24.22.3 以降の24系か 26.13.1 以降が必要です。必要に応じて Node.js を更新してから、新規導入では `takt install deepseek-harness`、導入済みの環境では `takt update deepseek-harness` を実行してください。対応環境は glibc `>= 2.28` の Linux x64/arm64 と macOS arm64 `>= 14.0` です。runtime 終了後は session 履歴を復元できないため、新しい TAKT session/run を開始します。認証、利用できる tool、権限、旧環境からの移行と復旧手順は[設定ガイド](./configuration.ja.md#deepseek-harness-deepseek-harness)を参照してください。
+`deepseek-harness` は公式 TypeScript SDK と対応する runtime を使います。Node.js は 24.22.3 以降の24系か 26.13.1 以降が必要です。必要に応じて Node.js を更新してから、新規導入では `takt install deepseek-harness`、導入済みの環境では `takt update deepseek-harness` を実行してください。対応環境は glibc `>= 2.28` の Linux x64/arm64、macOS arm64 `>= 14.0`、Windows x64 です。runtime 終了後は session 履歴を復元できないため、新しい TAKT session/run を開始します。認証、利用できる tool、権限、旧環境からの移行と復旧手順は[設定ガイド](./configuration.ja.md#deepseek-harness-deepseek-harness)を参照してください。
 
 Node.js を切り替えたら `takt daemon stop` で起動中の daemon を停止してください。新しい Node.js で Manager または Director を開くと daemon が起動します。常駐 daemon は `takt daemon --resident` で起動し直してください。macOS arm64 で DeepSeek Harness を使う場合は、公式配布の Node.js と npm 版の TAKT を使ってください。Nix 版では DeepSeek のランタイムを起動できません。
 
@@ -350,6 +350,8 @@ workflow ファイルの正式ディレクトリ名は `workflows/` です。
 | `takt purge` | 古い分析イベントファイルを削除します |
 | `takt telemetry status`、`takt telemetry enable`、`takt telemetry disable` | ローカルのルーティング記録を確認・変更します |
 | `takt repertoire remove`、`takt repertoire list` | 導入済みの repertoire パッケージを削除・一覧表示します |
+
+PRの仕上げでは `merge.ci` でCI待機を選べます。`auto`（既定）はheadの3分間の観測後にCI対象なしを判定します。`wait` は常に待機し、明示的な `skip` はCI待機を省きます。[設定の詳細](./configuration.ja.md#pr-マージ-workflow-の設定)を参照してください。
 
 manager との会話は daemon で処理されるため、TUI を閉じても作業は続きます。同じリポジトリや workspace で開き直せば、同じ会話を続けられます。ゴールの登録、会話の再開、処理の中断については[ゴール管理](./goal-management.ja.md)を参照してください。daemon を止めるには `takt daemon stop` を使います。
 

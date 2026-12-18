@@ -235,12 +235,22 @@ describe('managed DeepSeek npm command resolution', () => {
       .resolves.toEqual({ command: windowsNode, argsPrefix: [bundled] });
   });
 
-  it('resolves npm.cmd from an absolute Windows PATH entry', async () => {
+  it('runs a Windows PATH npm.cmd through its sibling npm CLI instead of the .cmd', async () => {
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    const windowsNode = join(root, 'node.exe');
+    const pathDir = join(root, 'path');
+    const cli = join(pathDir, 'node_modules', 'npm', 'bin', 'npm-cli.js');
+    fsState.files.add(join(pathDir, 'npm.cmd'));
+    fsState.files.add(cli);
+    await expect(resolveManagedNpmCommand({ nodePath: windowsNode, path: pathDir }))
+      .resolves.toEqual({ command: windowsNode, argsPrefix: [cli] });
+  });
+
+  it('skips a Windows PATH npm.cmd without a sibling npm CLI', async () => {
     Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
     const pathDir = join(root, 'path');
-    const npm = join(pathDir, 'npm.cmd');
-    fsState.files.add(npm);
+    fsState.files.add(join(pathDir, 'npm.cmd'));
     await expect(resolveManagedNpmCommand({ nodePath: join(root, 'node.exe'), path: pathDir }))
-      .resolves.toEqual({ command: npm, argsPrefix: [] });
+      .rejects.toThrow(/npm was not found/u);
   });
 });

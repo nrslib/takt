@@ -1017,7 +1017,7 @@ Environment variables take precedence over `config.yaml` settings.
 - Consider using environment variables instead.
 - Add `~/.takt/config.yaml` to your global `.gitignore` if needed.
 - Cursor provider can run without API key when `cursor-agent login` is already configured.
-- If you set credentials, installing the corresponding CLI tool (Claude SDK, Codex, or Pi) is not necessary. TAKT directly calls the respective API. DeepSeek Harness requires `takt install deepseek-harness` and supports Linux x64/arm64 with glibc `>= 2.28` and macOS arm64 `>= 14.0`.
+- If you set credentials, installing the corresponding CLI tool (Claude SDK, Codex, or Pi) is not necessary. TAKT directly calls the respective API. DeepSeek Harness requires `takt install deepseek-harness` and supports Linux x64/arm64 with glibc `>= 2.28`, macOS arm64 `>= 14.0`, and Windows x64.
 - TAKT passes the selected DeepSeek credential reference to the official runtime and never reads, copies, or rewrites saved credential values.
 - Copilot provider requires the `copilot` CLI to be installed. The GitHub token is used for authentication.
 - Kiro provider requires the `kiro-cli` CLI to be installed. `TAKT_KIRO_API_KEY` / `kiro_api_key` is passed to the child process as `KIRO_API_KEY`; if neither is set, TAKT uses the official `KIRO_API_KEY` environment variable.
@@ -1949,7 +1949,7 @@ Project config accepts local loopback addresses only. Set external proxies or ga
 
 #### DeepSeek Harness (`deepseek-harness`)
 
-DeepSeek Harness uses the official TypeScript SDK and runtime. Run `takt install deepseek-harness` before using it. The SDK installs under TAKT's managed directory (by default `~/.takt/deepseek-harness/sdk`). Supported platforms are Linux x64/arm64 with glibc `>= 2.28` and macOS arm64 `>= 14.0`. If an installation is damaged, reinstall with `takt install deepseek-harness --force`.
+DeepSeek Harness uses the official TypeScript SDK and runtime. Run `takt install deepseek-harness` before using it. The SDK installs under TAKT's managed directory (by default `~/.takt/deepseek-harness/sdk`). Supported platforms are Linux x64/arm64 with glibc `>= 2.28`, macOS arm64 `>= 14.0`, and Windows x64. If an installation is damaged, reinstall with `takt install deepseek-harness --force`.
 
 ```yaml
 provider: deepseek-harness
@@ -2425,6 +2425,19 @@ Approximate sizes are 250 MB for Claude SDK, 340 MB for Codex, 60 MB for OpenCod
 Pi's exception handler does not add update advice. If you are using an older SDK, update it with `takt update pi`.
 
 ## Merge selection
+
+`pr_status` exposes `ci.none` for confirmed no CI and `ci.skipped` for an explicit skip. Custom workflows can use `ciWaitFinished` to end waiting and `ciAccepted` to decide whether CI permits the next step. The original `ci.finished` and `ci.passed` continue to describe actual checks.
+
+`merge.ci` controls CI waiting: `auto` (default), `wait`, or `skip`. For example:
+
+```yaml
+merge:
+  ci: auto
+```
+
+In `auto`, GitHub requires zero head checks, no Actions runs for that head, and `mergeStateStatus: CLEAN` after at least three minutes of observation. `BLOCKED` and `UNKNOWN` keep waiting. GitLab requires no head pipeline and a continuously mergeable MR for three minutes. TAKT uses the first observation of the verified head as the time origin, stored under the original project's `.takt/pr-ci-observations/`. A head change resets it; losing GitLab mergeability resets its continuous observation period. This can wait longer than three minutes after the actual push. A same-SHA re-push between observations cannot be detected reliably.
+
+Actions absence is checked using the same `gh` authentication as existing Actions status and rerun operations. Only a verified empty Actions response establishes absence. Insufficient permissions, network failures, invalid responses, or invalid observations keep CI pending without requesting additional permissions. In these environments, waiting can reach the existing timeout even when the repository has no CI. Existing checks keep their normal completion and success rules. `wait` always waits, including with zero checks. Explicit `skip` bypasses CI waiting and recovery even with running or failed checks; head, review, conflict and prepared-PR constraints still apply. Comments and preparation notices distinguish passed checks, no CI, and an explicit skip. No CI and skip do not change the actual `ci.finished` or `ci.passed` values. Polling remains 15 seconds with 120 retries.
 
 GitLab supports MR details, CI status acquisition, and bulk selection. When Caccia is enabled, its effect in `takt merge` and `from_pr` tasks returns `skipped` with `github_unavailable` and continues to CI on the returned head. Merged results pipelines are matched through the merge commit's second parent and the source head. Missing pipelines and pipelines for an older head do not pass CI. Selecting a merge method or constraining the head is still unsupported: `merge_pr` fails when either is supplied. Completing the CI wait does not imply a successful merge.
 
