@@ -8,6 +8,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.82.0] - 2026-12-19
+
+### Added
+
+- Complete Manager goals without creating a PR. With `manager.main_merge: branch`, keep the goal branch and push it when `origin` is configured. With `local`, merge the reviewed commit into the local integration branch. Configure the completion mode globally or per project, with project settings taking precedence (#2169, #2252).
+- Run the official DeepSeek Harness SDK and runtime on Windows x64, including managed installation and Git plugin checkout (#2247, #2248, #2253, #2286).
+- Consult AI about `config.yaml` and `runtime.yaml` in Director's Web UI settings editor. Review suggested changes, apply them to the draft, and save them (#2289).
+- Open details from Goals and Inbox cards in Director's Web UI (#2287, #2291).
+- Open related PRs and issues from goal details in Director's Web UI (#2290).
+
+### Changed
+
+- Choose how PR finishing and merging waits for CI using `merge.ci`. The default `auto` proceeds if a three-minute observation confirms there is no CI. `wait` waits for CI completion, and `skip` skips CI waiting (#2294).
+
+### Fixed
+
+- Restore the effective Codex permissions when returning to implementation in the same session after read-only report generation with `permission_control: codex` (#2206, #2282).
+- Correct the change summary recorded when completing a goal for a PR if the local integration branch is stale. Fetch the remote integration branch for the PR comparison (#2200, #2269).
+- Use repository SSH authentication for finishing goal PRs when `manager.goal_pr_push_auth: repository` is configured (#2279).
+- Improve English Gherkin formatting in Director's Web UI and close the proposal details after registration approval completes (#2287, #2292).
+
+### Internal
+
+- Consolidate global installation checks for npm 10, 11, and 12 by OS, reorganize CLI and IPC tests, and reduce browser setup in CI (#2280, #2288).
+
 ## [0.81.0] - 2026-12-16
 
 ### Added
@@ -35,7 +60,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Keep non-interactive child CLIs from waiting for stdin and avoid mistaking the current-step marker in workflow and step descriptions for a second active step (#2236, #2276).
 - Retain a live process's identity when the Linux clock is adjusted and acquire Web UI locks when Windows reports large inode values. Fix file-lock contention detection and recovery (#2218, #2221, #2239, #2259, #2270).
 - When a parallel step retries on a fallback provider after one sub-step hits a rate limit, sub-steps that finished with `done` and passed their quality gates keep their results and are not run again. Their `auto_routing` pool models are no longer raised by one tier. A sub-step that failed a quality gate runs again. When a live intervention instruction is delivered to the retry, every sub-step runs again so that all of them receive it (#2232).
-- The `deepseek-harness` provider now installs and runs on Windows x64 with the same official SDK/runtime as Linux and macOS. The managed installer verifies the Windows ConPTY addons and the Windows process-identity probe instead of the POSIX ones, publishes the current SDK through a junction because Windows cannot replace a link in one step, and the runtime supervisor passes a file URL to `node --import`, which Windows otherwise rejects as a `c:` scheme. The platform gate still refuses macOS x64 and Windows arm64.
 - When a parallel sub-step succeeds on a fallback provider after a rate limit, save its session ID under the provider and model that actually ran. Previously the ID was saved for the original provider, which then failed to resume it in the next review round and aborted the workflow. The report phase of the retry now continues the same session, and its usage is recorded for the provider that ran (#2266).
 
 ## [0.80.0] - 2026-12-11

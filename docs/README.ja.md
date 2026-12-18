@@ -380,7 +380,7 @@ takt list --non-interactive --action delete --status failed pr_failed --yes
 takt list --non-interactive --action delete --status failed pr_failed --format json
 ```
 
-Web UI の「Workflow」では図でステップのつながりを確認しながらワークフローを編集できます。「設定」からはプロジェクトの設定を編集し、daemon を再起動できます。詳しくは [Web UI のガイド](../web-ui/README.md#workflow-と設定)を参照してください。
+Web UI の「Workflow」では図でステップのつながりを確認しながらワークフローを編集できます。「設定」ではグローバル設定とプロジェクト設定を編集できます。「AIに相談」で変更案を作り、下書きに反映してから保存できます。daemon の再起動も設定画面で行えます。詳しくは [Web UI のガイド](../web-ui/README.md#workflow-と設定)を参照してください。
 
 Web UI のサイドバーから従来の Viewer を開けます。起動時の URL に `/viewer` を付けても開けます。Director ダッシュボードの使い方は [Web UI のガイド](../web-ui/README.md#director)を参照してください。
 
@@ -393,6 +393,8 @@ MCP の `takt_cleanup_tasks` では、対象一覧を確認してからタスク
 ### manager の判断と作業
 
 manager は担当のゴールを完成まで進めるため、自分で調査・実装・確認・Git 操作を行い、必要に応じて作業を委任します。provider の通常のツールと割り当てた MCP を使い、利用者の provider options を引き継ぎます。権限は既定で `auto` です。権限の変更方法や、タスクに使う workflow の選び方は[設定ガイド](./configuration.ja.md#manager-がタスクに使う-workflow)を参照してください。
+
+`manager.main_merge` でゴールの完成方式を選べます。`branch` ではゴールブランチを残して完成し、`origin` があればそのブランチを push します。`local` では手元の取り込み先ブランチにマージして完成します。どちらも PR を作らずに完成できます。グローバル設定でも指定でき、プロジェクトの設定が優先されます。
 
 マージ、force push、リモートブランチや未保存の成果物の削除などは、人の明示指示に従います。指示の扱い、秘密情報の保護、旧設定からの移行は[ゴール管理](./goal-management.ja.md)を参照してください。
 
