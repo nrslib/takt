@@ -44,3 +44,24 @@ export function markDeepSeekCleanupBarrierLocked(
   ownerDirectory: string,
   unregisteredRuntimePid?: number,
 ): Promise<void>;
+
+export function listWindowsProcesses(): { pid: number; ppid: number; createdAt: number }[] | undefined;
+
+export function collectWindowsDescendantPids(
+  processes: { pid: number; ppid: number; createdAt: number }[],
+  rootPid: number,
+  rootCreatedAt: number,
+): number[] | undefined;
+
+export function isWindowsProcessTreeAlive(
+  processes: { pid: number; ppid: number; createdAt: number }[],
+  rootPid: number,
+  rootCreatedAt: number,
+): boolean | undefined;
+
+export function planWindowsProcessTreeTermination(
+  pid: number,
+  runtime: { exitCode: number | null; signalCode: string | null } | null | undefined,
+  runtimeCreatedAt: number | undefined,
+  processes: { pid: number; ppid: number; createdAt: number }[] | undefined,
+): { targets: number[]; alreadyDone: boolean } | null;
