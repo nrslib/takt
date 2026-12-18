@@ -281,7 +281,9 @@ manager:
 `branch` と `local` は、完成申請の成功でゴールが `completed` になります。
 PR の仕上げや人のマージ待ちはありません。
 `humanChecks` は省略でき、渡すと完成の記録に残り、完成の通知に載ります。保存済みの手順は `takt_get_goal` の `path` に `completion.humanChecks` を指定して読み出せます。
+`awaiting_merge` から `branch` または `local` に切り替えて同じ SHA で再申請する場合は、`humanChecks` を省略すると保存済みの手順を引き継ぎます。手順を指定した場合はその内容が優先されます。
 `branch` 方式の完成通知には、ゴールブランチの名前と確認済みの SHA も載ります。
+`branch` で完成したゴールの `takt_check_goal_completion` は、保存された確認済みの SHA が取り込み先の履歴に含まれている場合に `included: true` を返します。手元の取り込み先ブランチを優先し、なければ `origin` の追跡ブランチを使います。この確認では fetch しません。
 `branch` で push に失敗すると、ゴールは完成せず、理由を作業記録と `blocked` 通知に残します。
 blocked の応答にも、同じサニタイズ済みの理由を `reason` として返し、blocked 通知を無効にしていても返します。
 `local` の取り込み先はゴールの登録時に保存したブランチに限ります。あとから PR の宛先を訂正した場合は、登録先に戻すか PR を使う方式に切り替えるかを人に確認してください。

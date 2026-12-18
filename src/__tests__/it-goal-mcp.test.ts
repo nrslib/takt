@@ -3565,6 +3565,31 @@ describe('goal completion without a pull request through manager MCP', () => {
     });
   });
 
+  it('checks branch completion against the current target refs without rewriting the record', async () => {
+    configure('branch');
+    await withServer(cwd, 'manager', async (client) => {
+      const result = await complete(client);
+      expect(result.isError, firstTextContent(result.content)).toBeUndefined();
+      const saved = await new GoalStore(cwd).get(goalId);
+      const check = async (included: boolean) => {
+        const checked = await client.callTool({ name: 'takt_check_goal_completion', arguments: { cwd, goalId } });
+        expect(checked.isError, firstTextContent(checked.content)).toBeUndefined();
+        expect(JSON.parse(firstTextContent(checked.content))).toMatchObject({ included, goal: { status: 'completed' } });
+      };
+
+      await check(false);
+      git(cwd, ['update-ref', 'refs/heads/main', sha]);
+      await check(true);
+      git(cwd, ['push', 'origin', 'main']);
+      git(cwd, ['update-ref', '-d', 'refs/heads/main']);
+      await check(true);
+      git(cwd, ['update-ref', '-d', 'refs/remotes/origin/main']);
+      await check(false);
+
+      expect(await new GoalStore(cwd).get(goalId)).toEqual(saved);
+    });
+  });
+
   it('completes without pushing when a branch mode repository has no origin', async () => {
     configure('branch');
     git(cwd, ['remote', 'remove', 'origin']);
@@ -4272,6 +4297,38 @@ describe('goal completion without a pull request through manager MCP', () => {
       expect(notices).toHaveLength(1);
       expect(notices[0]!.body).toContain(summary);
       expect(notices[0]!.body).toContain(humanChecks);
+    });
+  });
+
+  it.each([
+    { mode: 'branch', retry: 'same SHA', advance: false, supplied: undefined, saved: humanChecks },
+    { mode: 'local', retry: 'same SHA', advance: false, supplied: undefined, saved: humanChecks },
+    { mode: 'branch', retry: 'same SHA with new checks', advance: false, supplied: 'Read the revised instructions', saved: 'Read the revised instructions' },
+    { mode: 'local', retry: 'new SHA', advance: true, supplied: undefined, saved: undefined },
+  ])('records humanChecks for $retry after switching to $mode following a failed PR', async ({ mode, advance, supplied, saved }) => {
+    configure('approve');
+    vi.mocked(githubPr.createPullRequest).mockReturnValueOnce({ success: false, error: 'fixture PR creation failed' });
+    await withServer(cwd, 'manager', async (client) => {
+      const initial = await complete(client, { humanChecks });
+      expect(initial.isError, firstTextContent(initial.content)).toBeUndefined();
+      const waiting = await new GoalStore(cwd).get(goalId);
+      expect(waiting).toMatchObject({ status: 'awaiting_merge', completion: { goalSha: sha, humanChecks } });
+      expect(waiting.pullRequest).toBeUndefined();
+
+      configure(mode);
+      if (advance) {
+        sha = commitFile(sha, 'new-evidence.txt', 'reviewed changes\n');
+        git(cwd, ['update-ref', `refs/heads/${branch}`, sha]);
+      }
+      const result = await complete(client, supplied === undefined ? {} : { humanChecks: supplied });
+      expect(result.isError, firstTextContent(result.content)).toBeUndefined();
+      const completed = await new GoalStore(cwd).get(goalId);
+      expect(completed).toMatchObject({ status: 'completed', completion: { mode, goalSha: sha } });
+      expect(completed.completion?.humanChecks).toBe(saved);
+      const notices = await completedNotifications();
+      expect(notices).toHaveLength(1);
+      expect(notices[0]!.body).toContain(saved === undefined ? summary : `${summary}\n\n${saved}`);
+      if (saved !== humanChecks) expect(notices[0]!.body).not.toContain(humanChecks);
     });
   });
 

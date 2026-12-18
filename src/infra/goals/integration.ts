@@ -163,6 +163,11 @@ function assertCompletionAllowed(current: Goal, previous: Goal): void {
   }
 }
 
+function savedHumanChecksForSha(goal: Goal, expectedSha: string): string | undefined {
+  return goal.status === 'awaiting_merge' && goal.completion?.goalSha === expectedSha
+    ? goal.completion.humanChecks : undefined;
+}
+
 async function resolveCompletionTarget(cwd: string, goal: Goal, signal: AbortSignal | undefined): Promise<{
   sha: string; source: 'local' | 'origin';
 }> {
@@ -270,13 +275,8 @@ async function completeGoalWithoutPullRequest(
     ? undefined
     : await readGoalDiffSummary(cwd, comparisonSha, expectedSha, GOAL_DIFF_MAX_FILES, signal);
   const baseCompletion = completionRecord(goal, expectedSha, targetBranch, summary, changeSummary, [], mode);
-  const body = humanChecks === undefined ? summary : `${summary}\n\n${humanChecks}`;
-  const completedBody = mode === 'branch'
-    ? `${getLabel('manager.notificationCompletedBranch', language, { branch: goal.branch, sha: expectedSha })}\n\n${body}`
-    : body;
   const env = await buildSafeGitEnvironment(cwd, { allowGitHooks: false, allowGitFilters: false }, signal);
   const saveCompleted = (targetSha: string, updateTarget?: () => void, onSaved?: () => void): Promise<Goal> => {
-    const completion = { ...baseCompletion, targetSha, ...(humanChecks === undefined ? {} : { humanChecks }) };
     return store.update(goal.id, (current) => {
       signal?.throwIfAborted();
       assertCompletionAllowed(current, goal);
@@ -286,6 +286,12 @@ async function completeGoalWithoutPullRequest(
       if (currentGoalSha !== expectedSha) {
         throw new Error(`Reviewed SHA changed: expected ${expectedSha}, current ${currentGoalSha}. Review the new goal branch tip and resubmit takt_complete_goal.`);
       }
+      const checks = humanChecks ?? savedHumanChecksForSha(current, expectedSha);
+      const completion = { ...baseCompletion, targetSha, ...(checks === undefined ? {} : { humanChecks: checks }) };
+      const body = checks === undefined ? summary : `${summary}\n\n${checks}`;
+      const completedBody = mode === 'branch'
+        ? `${getLabel('manager.notificationCompletedBranch', language, { branch: goal.branch, sha: expectedSha })}\n\n${body}`
+        : body;
       const completed = appendGoalNotification(withdrawPendingGoalQuestions({
         ...current, status: 'completed', completion,
       }, 'Goal was completed', new Date().toISOString()), { kind: 'completed', body: completedBody }, notifications);
@@ -409,8 +415,7 @@ export async function completeGoal(
       return { ...result, completion: saved.completion, goal: saved };
     }
     const worktrees = await targetWorktrees(cwd, targetBranch, signal);
-    const resolvedHumanChecks = humanChecks ?? (goal.status === 'awaiting_merge' && goal.completion?.goalSha === expectedSha
-      ? goal.completion.humanChecks : undefined);
+    const resolvedHumanChecks = humanChecks ?? savedHumanChecksForSha(goal, expectedSha);
     const waiting = {
       ...completionRecord(goal, expectedSha, targetBranch, summary, changeSummary, worktrees, mainMerge),
       ...(resolvedHumanChecks === undefined ? {} : { humanChecks: resolvedHumanChecks }),
@@ -504,6 +509,11 @@ export async function checkGoalCompletion(
 ): Promise<Record<string, unknown>> {
   const store = new GoalStore(cwd);
   const goal = await store.get(goalId);
+  if (goal.status === 'completed' && goal.completion?.mode === 'branch') {
+    const targetSha = await resolveBranchComparisonSha(cwd, goal.completion.targetBranch, signal);
+    const included = targetSha !== undefined && await isGoalCommitIncluded(cwd, goal.completion.goalSha, targetSha, signal);
+    return { included, goal };
+  }
   if (goal.status === 'completed') return { included: true, goal };
   signal?.throwIfAborted();
   if (goal.completion === undefined) throw new Error('Goal is not awaiting a human merge');
