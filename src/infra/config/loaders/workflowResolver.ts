@@ -26,11 +26,13 @@ import { loadGlobalConfig } from '../global/globalConfig.js';
 import { loadProjectConfig } from '../project/projectConfig.js';
 import { resolveWorkflowSystemCommandsForProject } from './workflowNormalizationPolicies.js';
 import { type WorkflowTrustInfo } from './workflowTrustSource.js';
+import { formatWorkflowLoadWarning } from './workflowLoadWarning.js';
 import {
   collectValidatedWorkflowEntries,
   iterateWorkflowDir,
   listRepertoireWorkflowEntries,
   loadAllWorkflowsWithSourcesFromDirs,
+  loadWorkflowSelectionEntry,
   type WorkflowDirEntry,
   type WorkflowDiscoveryConfig,
   type WorkflowDiscoveryWithSource,
@@ -434,12 +436,38 @@ export function listWorkflowEntries(cwd: string, options?: LoadWorkflowsOptions)
   return collectValidatedWorkflowEntries(entries, cwd, options, loadValidatedWorkflowEntry).map(({ entry }) => entry);
 }
 
-export function listStandaloneWorkflowEntries(cwd: string, options?: LoadStandaloneWorkflowsOptions): WorkflowDirEntry[] {
+/**
+ * Lists workflows for a selector from their top-level fields only. Unlike the
+ * standalone loaders it does not validate each workflow; the caller checks
+ * the one the user picks with {@link checkSelectedWorkflow}.
+ */
+export function loadAllWorkflowSelectionEntriesWithSources(
+  cwd: string,
+  options?: LoadWorkflowsOptions,
+): Map<string, WorkflowDiscoveryWithSource> {
+  return loadAllWorkflowsWithSourcesFromDirs(cwd, getWorkflowDirs(cwd), options, loadWorkflowSelectionEntry);
+}
+
+export function listWorkflowSelectionEntries(cwd: string, options?: LoadWorkflowsOptions): WorkflowDirEntry[] {
   const dirs = getWorkflowDirs(cwd);
   const entries = dirs.flatMap(({ dir, source, disabled }) => Array.from(iterateWorkflowDir(dir, source, disabled)));
   entries.push(...listRepertoireWorkflowEntries());
-  return collectValidatedWorkflowEntries(entries, cwd, options, (entry, projectCwd) => loadValidatedStandaloneWorkflowEntry(entry, projectCwd, options?.workflowSystemCommandsPolicy))
-    .map(({ entry }) => entry);
+  return collectValidatedWorkflowEntries(entries, cwd, options, loadWorkflowSelectionEntry).map(({ entry }) => entry);
+}
+
+/** Fully loads a picked workflow; returns the warning to show when it cannot be used. */
+export function checkSelectedWorkflow(
+  identifier: string,
+  cwd: string,
+  options?: WorkflowLookupOptions,
+): string | undefined {
+  try {
+    return loadWorkflowByIdentifier(identifier, cwd, options) === null
+      ? formatWorkflowLoadWarning(identifier, new Error('workflow not found'))
+      : undefined;
+  } catch (error) {
+    return formatWorkflowLoadWarning(identifier, error);
+  }
 }
 
 export function loadAllWorkflows(cwd: string, options?: LoadWorkflowsOptions): Map<string, WorkflowConfig> {

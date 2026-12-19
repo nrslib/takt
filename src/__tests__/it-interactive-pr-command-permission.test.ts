@@ -8,7 +8,7 @@ import { getGlobalConfigPath } from '../infra/config/paths.js';
 import { invalidateGlobalConfigCache } from '../infra/config/global/globalConfig.js';
 import { invalidateAllResolvedConfigCache } from '../infra/config/resolutionCache.js';
 import { getLabel } from '../shared/i18n/index.js';
-import { getWorkflowDescription, listStandaloneWorkflowEntries } from '../infra/config/index.js';
+import { checkSelectedWorkflow, getWorkflowDescription } from '../infra/config/index.js';
 import type { WorkflowSystemCommandsConfig } from '../core/models/config-types.js';
 
 const harness = vi.hoisted(() => ({ cwd: '', checkout: () => {}, run: vi.fn() }));
@@ -97,7 +97,7 @@ describe('interactive PR command permission', () => {
         observations.push(existsSync(join(cwd, 'command-ran')));
         rmSync(join(cwd, 'command-ran'), { force: true });
         const policy = options.getWorkflowSystemCommandsPolicy();
-        expect(listStandaloneWorkflowEntries(cwd, { workflowSystemCommandsPolicy: policy }).some((entry) => entry.path === workflowPath)).toBe(before === true);
+        expect(checkSelectedWorkflow(workflowPath, cwd, { workflowSystemCommandsPolicy: policy }) === undefined).toBe(before === true);
         if (before === true) {
           expect(getWorkflowDescription('approval', cwd, 1, cwd, undefined, undefined, policy).name).toBe('approval');
         } else {
@@ -143,7 +143,7 @@ describe('interactive PR command permission', () => {
       if (before === true) expect(issue.notice).toBe(getLabel('interactive.operation.executionFinished', 'en'));
       else expect(issue.notice).not.toBe(getLabel('interactive.operation.executionFinished', 'en'));
       const policy = options.getWorkflowSystemCommandsPolicy();
-      expect(listStandaloneWorkflowEntries(cwd, { workflowSystemCommandsPolicy: policy }).some((entry) => entry.path === workflowPath)).toBe(before === true);
+      expect(checkSelectedWorkflow(workflowPath, cwd, { workflowSystemCommandsPolicy: policy }) === undefined).toBe(before === true);
       if (before === true) expect(getWorkflowDescription('approval', cwd, 1, cwd, undefined, undefined, policy).name).toBe('approval');
       else expect(() => getWorkflowDescription('approval', cwd, 1, cwd, undefined, undefined, policy)).toThrow();
       return { kind: 'cancelled' };
