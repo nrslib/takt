@@ -374,7 +374,7 @@ tui:
     extractRetryAgreement: "Summarizing the agreed retry position..."
     reviseInstruction: "Revising the instruction..."
     composeTell: "Composing the instruction..."
-    hint: "Enter: send  Shift+Enter: newline  Tab: complete  ↑↓: move/history  Ctrl+C: clear / exit"
+    hint: "Enter send  Shift+Enter newline  Tab complete  ↑↓ move/history  ^C clear/exit"
     placeholder: "Type a task, / for commands"
     queuedHint: "↑ to edit the queued line"
     queuedMore: "+{count} more queued"

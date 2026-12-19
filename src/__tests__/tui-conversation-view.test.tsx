@@ -592,6 +592,12 @@ const INLINE_IMAGE_DATA = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
 /** What a terminal writes onto stdin when a screenshot is pasted. */
 const INLINE_IMAGE_PASTE = `\x1b]1337;File=inline=1;name=shot.png;size=${INLINE_IMAGE_DATA.length}:${INLINE_IMAGE_DATA.toString('base64')}\x07`;
 
+/** Writes the start of an OSC 1337 image and stops before its data and terminator. */
+function writeIncompleteInlineImage(app: { stdin: { write: (chunk: string) => void } }): void {
+  app.stdin.write('\x1b]');
+  app.stdin.write('1337;File=inline=1;name=shot.png;size=4:');
+}
+
 const UI: ConversationUiText = {
   extendedThinking: 'Reasoning...',
   responding: 'Responding',
@@ -5297,7 +5303,7 @@ describe('ConversationView', () => {
     expect(frame).toContain(MODEL_LABEL);
     // One row of its own, below the key hints.
     const rows = frame.split('\n');
-    const hintRow = rows.findIndex((row) => row.includes('Enter: send'));
+    const hintRow = rows.findIndex((row) => row.includes('Enter send'));
     const modelRow = rows.findIndex((row) => row.includes(MODEL_LABEL));
     expect(modelRow).toBe(hintRow + 1);
 
@@ -5473,9 +5479,42 @@ describe('ConversationView', () => {
     // The marker column stands in for the speaker; there is no heading row.
     expect(frame).toContain('❯ seeded task');
     expect(frame).not.toContain('You');
-    expect(frame).toContain('Enter: send');
+    expect(frame).toContain('Enter send');
 
     app.unmount();
+  });
+
+  it('should show the complete English key hint within 80 columns', async () => {
+    const conversation = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
+    const stdout = new ResizableOutput(80, 20);
+    const terminal = new Terminal({ allowProposedApi: true, cols: 80, rows: 20, convertEol: true });
+    let app: ReturnType<typeof renderInk> | undefined;
+    try {
+      app = renderInk(<ConversationView
+        ui={UI} lang="en" conversation={conversation} userMessageColors={FALLBACK_USER_MESSAGE_COLORS}
+        initialEntries={INITIAL_ENTRIES}
+        submitMode="chat" autoSubmit={false} initialHistory={[]}
+        initialDraft={undefined}
+        initialQueue={[]} residentSession={false} modelLabel={() => MODEL_LABEL} onExit={() => undefined}
+      />, {
+        stdout: stdout as unknown as NodeJS.WriteStream, stderr: new PassThrough() as unknown as NodeJS.WriteStream,
+        stdin: createTestInput(), exitOnCtrlC: false, interactive: true, patchConsole: false,
+      });
+      await waitForOutput(stdout, (value) => stripAnsi(value).includes('Enter'), 'the key hint');
+      await app.waitUntilRenderFlush();
+      await writeTerminalFrames(terminal, stdout.frames);
+      const screen = getVisibleTerminalText(terminal, stdout.rows);
+      const hintRow = screen.split('\n').find((row) => row.includes('Enter')) ?? '';
+      const expectedHint = 'Enter send  Shift+Enter newline  Tab complete  ↑↓ move/history  ^C clear/exit';
+      expect(hintRow).toContain(expectedHint);
+      expect(hintRow).toContain('^C clear/exit');
+      expect(stringWidth(hintRow.trimEnd())).toBeLessThanOrEqual(80);
+    } finally {
+      app?.unmount();
+      await app?.waitUntilExit();
+      app?.cleanup();
+      terminal.dispose();
+    }
   });
 
   it('should submit the draft on Enter and show the streamed tail while in flight', async () => {
@@ -5911,6 +5950,253 @@ describe('ConversationView', () => {
     await flushFrames();
     expect(conversation.submitCalls[0]?.text).toBe('next');
     app.unmount();
+  });
+
+  it.each([1, 2])('should discard a split inline image continuation arriving in %i event(s) after Ctrl+C and send only later input', async (events) => {
+    const conversation = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
+    const onExit = vi.fn();
+    const app = renderConversation(conversation, 'chat', onExit);
+    try {
+      await flushFrames();
+      app.stdin.write('draft');
+      await flushFrames();
+      writeIncompleteInlineImage(app);
+      await flushFrames();
+      app.stdin.write(CTRL_C);
+      await flushFrames();
+      expect(app.lastFrame() ?? '').toContain(UI.placeholder);
+      expect(onExit).not.toHaveBeenCalled();
+
+      const continuation = 'iVBORw0KGgo=';
+      if (events === 1) {
+        app.stdin.write(continuation);
+      } else {
+        app.stdin.write(continuation.slice(0, 5));
+        await flushFrames();
+        app.stdin.write(continuation.slice(5));
+      }
+      await flushFrames();
+      app.stdin.write('\x07');
+      await flushFrames();
+
+      const frame = app.lastFrame() ?? '';
+      expect(frame).not.toContain('iVBOR');
+      expect(frame).not.toContain('w0KGgo=');
+      expect(frame).not.toContain(PASTED_IMAGE_PLACEHOLDER);
+      expect(frame).toContain(UI.placeholder);
+      expect(conversation.savedImages).toHaveLength(0);
+      expect(conversation.submitCalls).toHaveLength(0);
+      expect(onExit).not.toHaveBeenCalled();
+
+      app.stdin.write(ENTER);
+      await flushFrames();
+      expect(conversation.submitCalls).toHaveLength(0);
+
+      app.stdin.write('next message');
+      await flushFrames();
+      expect(app.lastFrame() ?? '').toContain(visiblePromptLine('next message'));
+      app.stdin.write(ENTER);
+      await flushFrames();
+      expect(conversation.submitCalls).toHaveLength(1);
+      expect(conversation.submitCalls[0]?.text).toBe('next message');
+      expect(onExit).not.toHaveBeenCalled();
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it('should accept text after an interrupted image terminator as ordinary draft input', async () => {
+    const conversation = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
+    const app = renderConversation(conversation, 'chat', vi.fn());
+    try {
+      await flushFrames();
+      app.stdin.write('draft');
+      await flushFrames();
+      writeIncompleteInlineImage(app);
+      await flushFrames();
+      app.stdin.write(CTRL_C);
+      await flushFrames();
+
+      app.stdin.write('iVBORw0KGgo=\x07after');
+      await flushFrames();
+
+      expect(app.lastFrame() ?? '').toContain(visiblePromptLine('after'));
+      expect(conversation.savedImages).toHaveLength(0);
+      app.stdin.write(ENTER);
+      await flushFrames();
+      expect(conversation.submitCalls).toHaveLength(1);
+      expect(conversation.submitCalls[0]?.text).toBe('after');
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it('should accept single-character inputs after an interrupted image and submit them', async () => {
+    const conversation = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
+    const app = renderConversation(conversation, 'chat', vi.fn());
+    try {
+      await flushFrames();
+      app.stdin.write('draft');
+      await flushFrames();
+      writeIncompleteInlineImage(app);
+      await flushFrames();
+      app.stdin.write(CTRL_C);
+      await flushFrames();
+
+      for (const character of ['a', 'b', 'c']) {
+        app.stdin.write(character);
+        await flushFrames();
+      }
+
+      expect(app.lastFrame() ?? '').toContain(visiblePromptLine('abc'));
+      app.stdin.write(ENTER);
+      await flushFrames();
+      expect(conversation.submitCalls).toHaveLength(1);
+      expect(conversation.submitCalls[0]?.text).toBe('abc');
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it('should accept Japanese input after an interrupted image and submit it', async () => {
+    const conversation = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
+    const app = renderConversation(conversation, 'chat', vi.fn());
+    try {
+      await flushFrames();
+      app.stdin.write('draft');
+      await flushFrames();
+      writeIncompleteInlineImage(app);
+      await flushFrames();
+      app.stdin.write(CTRL_C);
+      await flushFrames();
+
+      app.stdin.write('日本語');
+      await flushFrames();
+
+      expect(app.lastFrame() ?? '').toContain(visiblePromptLine('日本語'));
+      app.stdin.write(ENTER);
+      await flushFrames();
+      expect(conversation.submitCalls).toHaveLength(1);
+      expect(conversation.submitCalls[0]?.text).toBe('日本語');
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it('should start a new inline image when its opener arrives while discarding an interrupted image', async () => {
+    const conversation = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
+    const app = renderConversation(conversation, 'chat', vi.fn());
+    try {
+      await flushFrames();
+      app.stdin.write('draft');
+      await flushFrames();
+      writeIncompleteInlineImage(app);
+      await flushFrames();
+      app.stdin.write(CTRL_C);
+      await flushFrames();
+
+      app.stdin.write(INLINE_IMAGE_PASTE);
+      await flushFrames();
+
+      const frame = app.lastFrame() ?? '';
+      expect(conversation.savedImages).toHaveLength(1);
+      expect(conversation.savedImages[0]?.data.equals(INLINE_IMAGE_DATA)).toBe(true);
+      expect(frame).toContain(visiblePromptLine(PASTED_IMAGE_PLACEHOLDER));
+      expect(frame).not.toContain(']1337');
+      expect(frame).not.toContain('1337;File=');
+      app.stdin.write(ENTER);
+      await flushFrames();
+      expect(conversation.submitCalls).toHaveLength(1);
+      expect(conversation.submitCalls[0]?.text).toBe(PASTED_IMAGE_PLACEHOLDER);
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it.each([
+    ['an arrow key', ARROW_LEFT],
+    ['a Ctrl chord', CTRL_K],
+  ])('should resume accepting input after %s ends image discarding', async (_label, keySequence) => {
+    const conversation = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
+    const app = renderConversation(conversation, 'chat', vi.fn());
+    try {
+      await flushFrames();
+      app.stdin.write('draft');
+      await flushFrames();
+      writeIncompleteInlineImage(app);
+      await flushFrames();
+      app.stdin.write(CTRL_C);
+      await flushFrames();
+
+      app.stdin.write(keySequence);
+      await flushFrames();
+      app.stdin.write('next');
+      await flushFrames();
+
+      expect(app.lastFrame() ?? '').toContain(visiblePromptLine('next'));
+      app.stdin.write(ENTER);
+      await flushFrames();
+      expect(conversation.submitCalls).toHaveLength(1);
+      expect(conversation.submitCalls[0]?.text).toBe('next');
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it('should resume accepting input after a bracketed paste ends image discarding', async () => {
+    const conversation = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
+    const app = renderConversation(conversation, 'chat', vi.fn());
+    try {
+      await flushFrames();
+      app.stdin.write('draft');
+      await flushFrames();
+      writeIncompleteInlineImage(app);
+      await flushFrames();
+      app.stdin.write(CTRL_C);
+      await flushFrames();
+
+      app.stdin.write('\x1b[200~pasted\x1b[201~');
+      await flushFrames();
+      app.stdin.write(' more');
+      await flushFrames();
+
+      expect(app.lastFrame() ?? '').toContain(visiblePromptLine('pasted more'));
+      app.stdin.write(ENTER);
+      await flushFrames();
+      expect(conversation.submitCalls).toHaveLength(1);
+      expect(conversation.submitCalls[0]?.text).toBe('pasted more');
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it('should exit immediately on Ctrl+C while discarding an interrupted image and the draft is empty', async () => {
+    const conversation = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
+    const onExit = vi.fn();
+    const app = renderConversation(conversation, 'chat', onExit);
+    try {
+      await flushFrames();
+      app.stdin.write('draft');
+      await flushFrames();
+      writeIncompleteInlineImage(app);
+      await flushFrames();
+      app.stdin.write(CTRL_C);
+      await flushFrames();
+      expect(onExit).not.toHaveBeenCalled();
+      expect(app.lastFrame() ?? '').toContain(UI.placeholder);
+
+      app.stdin.write(CTRL_C);
+      await flushFrames();
+
+      expect(onExit).toHaveBeenCalledExactlyOnceWith(
+        { kind: 'result', result: { action: 'cancel', task: '' } },
+        expect.objectContaining({ history: expect.any(Array) }),
+      );
+      expect(conversation.submitCalls).toHaveLength(0);
+      expect(conversation.savedImages).toHaveLength(0);
+    } finally {
+      app.unmount();
+    }
   });
 
   it('should cancel on Ctrl+C while idle', async () => {

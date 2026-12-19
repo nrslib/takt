@@ -16,6 +16,7 @@ import { toSingleLineText } from './displayText.js';
 import {
   consumeImagePasteInput,
   createImagePasteBuffer,
+  discardImagePasteInput,
   type ImagePasteBuffer,
 } from './imagePasteInput.js';
 
@@ -90,7 +91,7 @@ export interface ImagePasteHandlers {
   readonly flushPending: () => void;
   /** Ctrl+V: read the clipboard image and insert its placeholder. */
   readonly captureClipboard: () => void;
-  /** Drop delayed insertions and a partial paste that belong to the cleared draft. */
+  /** Drop delayed insertions and discard an interrupted image payload until it ends. */
   readonly discardPendingInserts: () => void;
 }
 
@@ -146,7 +147,7 @@ export function useImagePaste({
 
   const discardPendingInserts = useCallback((): void => {
     insertGenerationRef.current += 1;
-    bufferRef.current = createImagePasteBuffer();
+    bufferRef.current = discardImagePasteInput(bufferRef.current);
   }, []);
 
   const flushPending = useCallback((): void => {

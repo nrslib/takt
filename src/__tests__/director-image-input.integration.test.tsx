@@ -317,6 +317,45 @@ it('discards deferred keys and pastes queued before Ctrl+C clears the Director d
   }
 });
 
+it.each(['\x07', '\\'])('discards an interrupted image continuation after Ctrl+C and sends only later input (terminator %j)', async (terminator) => {
+  const c = mount();
+  const tick = (): Promise<void> => new Promise<void>((resolve) => { setTimeout(resolve, 20); });
+  try {
+    await draft(c, 'Unsent draft');
+    c.app.stdin.write('\x1b]');
+    c.app.stdin.write('1337;File=inline=1;name=shot.png;size=4:');
+    await tick();
+    c.app.stdin.write('\x03');
+    await waitFor(() => {
+      expect(c.prompt()).toContain(getLabel('director.placeholder', 'en'));
+      expect(c.prompt()).not.toContain('Unsent draft');
+    });
+    expect(c.onExit).not.toHaveBeenCalled();
+
+    c.app.stdin.write('iVBOR');
+    await tick();
+    c.app.stdin.write('w0KGgo=' + terminator);
+    await tick();
+
+    expect(c.prompt()).not.toContain('iVBOR');
+    expect(c.prompt()).not.toContain('w0KGgo');
+    expect(c.prompt()).not.toContain(image.placeholder);
+    expect(c.client.prepareImage).not.toHaveBeenCalled();
+    expect(c.client.submit).not.toHaveBeenCalled();
+    c.app.stdin.write(ENTER);
+    await tick();
+    expect(c.client.commands()).toEqual([]);
+
+    await draft(c, 'Next message');
+    c.app.stdin.write(ENTER);
+    await waitFor(() => expect(c.client.commands()).toEqual([{ kind: 'message', text: 'Next message' }]));
+    expect(c.client.prepareImage).not.toHaveBeenCalled();
+  } finally {
+    c.app.unmount();
+    rmSync(c.root, { recursive: true, force: true });
+  }
+});
+
 it('exits on Ctrl+C with an empty Director input while preparing an image and cleans up', async () => {
   const c = mount();
   const preparing = deferred<ManagerImageAttachmentReference>();
