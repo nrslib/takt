@@ -48,7 +48,7 @@ export interface ImagePasteBuffer {
   readonly discarding?: boolean;
   /**
    * The cleared draft's interrupted image payload is being discarded until its
-   * terminator. Unlike `discarding`, input that cannot continue an image ends
+   * terminator. Unlike `discarding`, input outside the image data alphabet ends
    * this state so the user can type again.
    */
   readonly clearing?: boolean;
@@ -107,15 +107,6 @@ function endsHold(text: string): boolean {
   return false;
 }
 
-function containsNonAscii(text: string): boolean {
-  for (const character of text) {
-    if ((character.codePointAt(0) ?? 0) > 0x7f) {
-      return true;
-    }
-  }
-  return false;
-}
-
 function isMarkerPrefix(text: string): boolean {
   return text.length < INLINE_IMAGE_MARKER.length && INLINE_IMAGE_MARKER.startsWith(text);
 }
@@ -138,10 +129,11 @@ function hasInlineImageParam(text: string): boolean {
  * An event whose text carries a control character other than the sequence's own
  * terminator (Enter, Ctrl+J) is treated the same way and reported as unconsumed.
  *
- * A clearing buffer drops chunks that can continue an image until a terminator.
- * Any event that cannot continue an image is re-evaluated against an empty
- * buffer, so a lone opener starts another image and ordinary input returns to
- * the caller.
+ * A clearing buffer drops chunks whose payload stays within the image data
+ * alphabet (base64 plus `; : % . _ -`, where `%` carries OSC 1337 width and
+ * height percentages) until a terminator. Any other event is re-evaluated
+ * against an empty buffer, so a lone opener starts another image and ordinary
+ * input returns to the caller.
  *
  * Never throws: by default malformed or oversized sequences pass through.
  * Manager callers opt into rejecting recognized image payloads instead.
@@ -158,10 +150,11 @@ export function consumeImagePasteInput(
   };
   if (buffer.clearing) {
     const end = imageTerminator(chunk, rejectInvalidImages);
-    if (end >= 0) return release(chunk.slice(end + 1), true);
-    if (chunk === '' || endsHold(chunk) || chunk.length === 1 || containsNonAscii(chunk)) {
+    const payload = end < 0 ? chunk : chunk.slice(0, end);
+    if (/[^A-Za-z0-9+/=;:%._-]/u.test(payload) || (end < 0 && chunk.length <= 1)) {
       return consumeImagePasteInput(createImagePasteBuffer(), chunk, rejectInvalidImages);
     }
+    if (end >= 0) return release(chunk.slice(end + 1), true);
     return { buffer: { held: '', clearing: true }, outcome: { kind: 'pending' } };
   }
   if (buffer.discarding) {
