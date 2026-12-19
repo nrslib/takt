@@ -65,9 +65,12 @@ it.each(['ja', 'en'] as const)('wraps guidance only between whole key items at w
   const context = mount(lang);
   Object.defineProperty(context.app.stdout, 'columns', { configurable: true, value: 80 });
   context.app.stdout.emit('resize');
-  const items = lang === 'ja'
-    ? ['Enter 送信', 'Shift+Enter 改行', 'Esc 中断', '^R 問い合わせ', '^G ゴール', '^T Epic', '^C 終了']
-    : ['Enter Send', 'Shift+Enter Newline', 'Esc Interrupt', '^R Inquiries', '^G Goals', '^T Epics', '^C Exit'];
+  const items = getLabel('manager.inputHint', lang).split(/ {2,}/u);
+  expect(items.slice(0, 6)).toEqual(lang === 'ja'
+    ? ['Enter 送信', 'Shift+Enter 改行', 'Esc 中断', '^R 問い合わせ', '^G ゴール', '^T Epic']
+    : ['Enter Send', 'Shift+Enter Newline', 'Esc Interrupt', '^R Inquiries', '^G Goals', '^T Epics']);
+  expect(items).toHaveLength(7);
+  expect(items[6]).toMatch(/^\^C /u);
   await waitFor(() => {
     const rows = context.app.lastFrame()!.split('\n');
     const end = rows.map((row) => row.startsWith('╰')).lastIndexOf(true);

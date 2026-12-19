@@ -13,6 +13,7 @@ const QUESTION = 'Assistant> ';
 const ENTER = '\r';
 const ESC = '\x1b';
 const CTRL_C = '\x03';
+const CTRL_D = '\x04';
 const CTRL_K = '\x0b';
 const ARROW_LEFT = '\x1b[D';
 const BACKSPACE = '\x7f';
@@ -54,7 +55,7 @@ describe('PromptScreen', () => {
     app.unmount();
   });
 
-  it('should hand back nothing on Esc and on Ctrl+C', async () => {
+  it('should hand back nothing on Esc and on Ctrl+D even with a draft', async () => {
     const onEsc = vi.fn();
     const first = await renderScreen(onEsc, 'seeded');
     first.stdin.write(ESC);
@@ -63,9 +64,58 @@ describe('PromptScreen', () => {
 
     const onInterrupt = vi.fn();
     const second = await renderScreen(onInterrupt, 'seeded');
-    second.stdin.write(CTRL_C);
+    second.stdin.write(CTRL_D);
     await vi.waitFor(() => expect(onInterrupt).toHaveBeenCalledExactlyOnceWith(null));
     second.unmount();
+  });
+
+  it('should clear the draft on Ctrl+C and keep the same question listening', async () => {
+    const onDone = vi.fn();
+    const app = await renderScreen(onDone, 'seeded');
+
+    app.stdin.write(CTRL_C);
+    await vi.waitFor(() => {
+      const frame = app.lastFrame() ?? '';
+      expect(frame).toContain(QUESTION.trimEnd());
+      expect(frame).toContain('Type an answer');
+      expect(frame).not.toContain('seeded');
+    });
+    expect(onDone).not.toHaveBeenCalled();
+
+    app.stdin.write('next');
+    await vi.waitFor(() => expect(app.lastFrame() ?? '').toContain('❯ next'));
+    app.stdin.write(ENTER);
+    await vi.waitFor(() => expect(onDone).toHaveBeenCalledExactlyOnceWith('next'));
+    app.unmount();
+  });
+
+  it.each([
+    ['text', 'backend-review'],
+    ['spaces only', '   '],
+    ['multiline', 'first\nsecond'],
+    ['image placeholder', '[Image #1]'],
+  ])('should treat %s as a draft and clear it on Ctrl+C', async (_name, draft) => {
+    const onDone = vi.fn();
+    const app = await renderScreen(onDone, draft);
+    expect(app.lastFrame() ?? '').not.toContain('Type an answer');
+
+    app.stdin.write(CTRL_C);
+    await vi.waitFor(() => {
+      const frame = app.lastFrame() ?? '';
+      expect(frame).toContain(QUESTION.trimEnd());
+      expect(frame).toContain('Type an answer');
+    });
+    expect(onDone).not.toHaveBeenCalled();
+    app.unmount();
+  });
+
+  it('should hand back nothing on Ctrl+C when the draft is empty', async () => {
+    const onDone = vi.fn();
+    const app = await renderScreen(onDone);
+
+    app.stdin.write(CTRL_C);
+    await vi.waitFor(() => expect(onDone).toHaveBeenCalledExactlyOnceWith(null));
+    app.unmount();
   });
 
   it('should edit the answer with the keys every buffer shares', async () => {

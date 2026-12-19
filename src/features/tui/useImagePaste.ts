@@ -90,6 +90,8 @@ export interface ImagePasteHandlers {
   readonly flushPending: () => void;
   /** Ctrl+V: read the clipboard image and insert its placeholder. */
   readonly captureClipboard: () => void;
+  /** Drop delayed insertions and a partial paste that belong to the cleared draft. */
+  readonly discardPendingInserts: () => void;
 }
 
 export function useImagePaste({
@@ -102,6 +104,7 @@ export function useImagePaste({
   rejectInvalidImages = false,
 }: ImagePasteInput): ImagePasteHandlers {
   const bufferRef = useRef<ImagePasteBuffer>(createImagePasteBuffer());
+  const insertGenerationRef = useRef(0);
 
   const reportFailure = useCallback((error: unknown): void => {
     const cause = error instanceof Error ? error.message : String(error);
@@ -114,10 +117,11 @@ export function useImagePaste({
     trailing: string,
   ): void => {
     const controller = new AbortController();
+    const generation = insertGenerationRef.current;
     const completion = (async (): Promise<void> => {
       try {
         const placeholder = await save(controller.signal);
-        if (isStopped()) {
+        if (isStopped() || insertGenerationRef.current !== generation) {
           return;
         }
         setNotice(null);
@@ -126,7 +130,7 @@ export function useImagePaste({
         // The run aborts its own captures on the way out, and the view can still
         // be taking state changes at that moment: a capture the user themselves
         // ended must not come back as a red failure line.
-        if (isStopped() || controller.signal.aborted) {
+        if (isStopped() || controller.signal.aborted || insertGenerationRef.current !== generation) {
           return;
         }
         if (rejectInvalidImages && trailing !== '') insertAtCaret(trailing);
@@ -139,6 +143,11 @@ export function useImagePaste({
   const captureClipboard = useCallback((): void => {
     savePlaceholder((abortSignal) => sink.pasteClipboardImage(abortSignal), '');
   }, [savePlaceholder, sink]);
+
+  const discardPendingInserts = useCallback((): void => {
+    insertGenerationRef.current += 1;
+    bufferRef.current = createImagePasteBuffer();
+  }, []);
 
   const flushPending = useCallback((): void => {
     const read = consumeImagePasteInput(bufferRef.current, '', rejectInvalidImages);
@@ -176,5 +185,5 @@ export function useImagePaste({
     }
   }, [insertAtCaret, savePlaceholder, sink, rejectInvalidImages, reportFailure]);
 
-  return { routeInput, flushPending, captureClipboard };
+  return { routeInput, flushPending, captureClipboard, discardPendingInserts };
 }

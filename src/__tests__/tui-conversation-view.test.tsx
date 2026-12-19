@@ -380,7 +380,7 @@ describe('TUI skill input', () => {
     await flushFrames();
     app.stdin.write(TAB);
     await vi.waitFor(() => expect(app.lastFrame()).toContain('❯ /skill:claude:'));
-    app.stdin.write(CTRL_C);
+    app.stdin.write(CTRL_D);
     await vi.waitFor(() => expect(onExit).toHaveBeenCalled());
     expect(onExit.mock.calls[0]![1].draft?.text).toBe('/skill:claude:');
     expect(call).not.toHaveBeenCalled();
@@ -425,7 +425,7 @@ describe('TUI skill input', () => {
     await flushFrames();
     app.stdin.write(TAB);
     await vi.waitFor(() => expect(app.lastFrame()).toContain('❯ /skill:claude:review-helper'));
-    app.stdin.write(CTRL_C);
+    app.stdin.write(CTRL_D);
     await vi.waitFor(() => expect(onExit).toHaveBeenCalled());
     expect(onExit.mock.calls[0]![1].draft?.text).toBe('/skill:claude:review-helper');
   });
@@ -436,7 +436,7 @@ describe('TUI skill input', () => {
     await vi.waitFor(() => expect(frame(app)).toContain('.hidden'));
     app.stdin.write(TAB);
     await vi.waitFor(() => expect(app.lastFrame()).toContain('❯ /skill:claude:.hidden'));
-    app.stdin.write(CTRL_C);
+    app.stdin.write(CTRL_D);
     await vi.waitFor(() => expect(onExit).toHaveBeenCalled());
     expect(onExit.mock.calls[0]![1].draft?.text).toBe('/skill:claude:.hidden');
     expect(call).not.toHaveBeenCalled();
@@ -458,7 +458,7 @@ describe('TUI skill input', () => {
     expect(app.lastFrame()).toContain(`❯ ${text}`);
     expect(stripAnsi(app.lastFrame() ?? '')).not.toMatch(/^\s*[❯ ]+\s*\/skill:/mu);
     expect(onExit).not.toHaveBeenCalled();
-    app.stdin.write(CTRL_C);
+    app.stdin.write(CTRL_D);
     await vi.waitFor(() => expect(onExit).toHaveBeenCalled());
     expect(onExit.mock.calls[0]![1].draft?.text).toBe(text);
     expect(call).not.toHaveBeenCalled();
@@ -4037,7 +4037,10 @@ describe('ConversationView', () => {
     await flushFrames();
     expect(conversation.savedImages).toHaveLength(1);
 
-    // Ending the run is what seals it.
+    // Clearing the image draft does not end the run; the next Ctrl+C does seal it.
+    resumed.stdin.write(CTRL_C);
+    await flushFrames();
+    expect(conversation.sealCalls, 'clearing the draft must not end the run').toEqual([]);
     resumed.stdin.write(CTRL_C);
     await flushFrames();
     expect(conversation.sealCalls.length).toBeGreaterThan(0);
@@ -4641,6 +4644,40 @@ describe('ConversationView', () => {
       app.stdin.write(ARROW_UP);
       await flushFrames();
       expect(app.lastFrame() ?? '').toContain(visiblePromptLine('remembered'));
+
+      app.unmount();
+    });
+
+    it('should clear the draft on Ctrl+C while busy without aborting the response or dropping the queue', async () => {
+      const conversation = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
+      const onExit = vi.fn();
+      const app = renderConversation(conversation, 'chat', onExit);
+      await flushFrames();
+      await startBusyTurn(app);
+
+      app.stdin.write('queued one');
+      await flushFrames();
+      app.stdin.write(ENTER);
+      await flushFrames();
+      app.stdin.write('next draft');
+      await flushFrames();
+      expect(app.lastFrame() ?? '').toContain(visiblePromptLine('next draft'));
+
+      app.stdin.write(CTRL_C);
+      await flushFrames();
+
+      const frame = app.lastFrame() ?? '';
+      expect(frame).not.toContain('next draft');
+      expect(frame).toContain(UI.placeholder);
+      expect(frame).toContain('queued one');
+      expect(frame).toContain(UI.queuedHint);
+      expect(conversation.submitCalls[0]?.abortSignal.aborted).toBe(false);
+      expect(onExit).not.toHaveBeenCalled();
+
+      conversation.resolveWith({ kind: 'assistant_response', content: 'first answer' });
+      await flushFrames();
+      expect(conversation.submitCalls).toHaveLength(2);
+      expect(conversation.submitCalls[1]?.text).toBe('queued one');
 
       app.unmount();
     });
@@ -5634,6 +5671,245 @@ describe('ConversationView', () => {
     );
     expect(conversation.submitCalls).toHaveLength(0);
 
+    app.unmount();
+  });
+
+  it('should clear the draft on Ctrl+C without exiting, submitting, or ending the screen', async () => {
+    const conversation = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
+    const onExit = vi.fn();
+    const app = renderConversation(conversation, 'chat', onExit);
+    await flushFrames();
+
+    app.stdin.write('half-written message');
+    await flushFrames();
+    expect(app.lastFrame() ?? '').toContain(visiblePromptLine('half-written message'));
+
+    app.stdin.write(CTRL_C);
+    await flushFrames();
+
+    const frame = app.lastFrame() ?? '';
+    expect(frame).not.toContain('half-written message');
+    expect(frame).toContain(UI.placeholder);
+    expect(onExit).not.toHaveBeenCalled();
+    expect(conversation.submitCalls).toHaveLength(0);
+
+    app.stdin.write('next message');
+    await flushFrames();
+    expect(app.lastFrame() ?? '').toContain(visiblePromptLine('next message'));
+    app.stdin.write(ENTER);
+    await flushFrames();
+    expect(conversation.submitCalls).toHaveLength(1);
+    expect(conversation.submitCalls[0]?.text).toBe('next message');
+
+    app.unmount();
+  });
+
+  it.each([
+    ['spaces only', '   '],
+    ['newline only', '\n'],
+    ['multiline', 'first line\nsecond line'],
+    ['image placeholder', PASTED_IMAGE_PLACEHOLDER],
+  ])('should clear %s as a non-empty draft on Ctrl+C without exiting', async (_name, draft) => {
+    const conversation = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
+    const onExit = vi.fn();
+    const app = renderConversation(conversation, 'chat', onExit, {
+      initialDraft: { text: draft, cursor: draft.length },
+    });
+    await flushFrames();
+    expect(app.lastFrame() ?? '').not.toContain(UI.placeholder);
+
+    app.stdin.write(CTRL_C);
+    await flushFrames();
+
+    expect(app.lastFrame() ?? '').toContain(UI.placeholder);
+    expect(onExit).not.toHaveBeenCalled();
+    expect(conversation.submitCalls).toHaveLength(0);
+    app.unmount();
+  });
+
+  it('should leave on the second Ctrl+C after clearing the draft and hand over no draft', async () => {
+    const conversation = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
+    const onExit = vi.fn();
+    const app = renderConversation(conversation, 'chat', onExit, { initialHistory: ['previous'] });
+    await flushFrames();
+
+    app.stdin.write('cleared draft');
+    await flushFrames();
+    app.stdin.write(CTRL_C);
+    await flushFrames();
+    expect(onExit).not.toHaveBeenCalled();
+    expect(app.lastFrame() ?? '').toContain(UI.placeholder);
+
+    app.stdin.write(CTRL_C);
+    await vi.waitFor(() => expect(onExit).toHaveBeenCalledOnce());
+    expect(onExit.mock.calls[0]![0]).toEqual({ kind: 'result', result: { action: 'cancel', task: '' } });
+    const handoff = onExit.mock.calls[0]![1];
+    expect(handoff.draft).toBeUndefined();
+    expect(handoff.history).toEqual(['previous']);
+    expect(conversation.submitCalls).toHaveLength(0);
+    app.unmount();
+  });
+
+  it('should exit immediately on Ctrl+C with a draft while a cancellation is in progress', async () => {
+    const conversation = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
+    const onExit = vi.fn();
+    const app = renderConversation(conversation, 'chat', onExit);
+    await flushFrames();
+
+    app.stdin.write('first question');
+    await flushFrames();
+    app.stdin.write(ENTER);
+    await flushFrames();
+    app.stdin.write('draft kept through cancel');
+    await flushFrames();
+    expect(app.lastFrame() ?? '').toContain(visiblePromptLine('draft kept through cancel'));
+
+    app.stdin.write(CTRL_D);
+    await flushFrames();
+    expect(onExit).not.toHaveBeenCalled();
+    expect(app.lastFrame() ?? '').toContain('draft kept through cancel');
+
+    app.stdin.write(CTRL_C);
+    await flushFrames();
+
+    expect(onExit).toHaveBeenCalledExactlyOnceWith(
+      { kind: 'result', result: { action: 'cancel', task: '' } },
+      expect.objectContaining({ history: expect.any(Array) }),
+    );
+    expect(conversation.submitCalls[0]?.abortSignal.aborted).toBe(true);
+    app.unmount();
+  });
+
+  it('should keep submission history after Ctrl+C clears the draft and close completions', async () => {
+    const conversation = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
+    const onExit = vi.fn();
+    const app = renderConversation(conversation, 'chat', onExit, { initialHistory: ['remembered'] });
+    await flushFrames();
+
+    app.stdin.write('/');
+    await flushFrames();
+    expect(app.lastFrame() ?? '').toContain('/cancel');
+
+    app.stdin.write(CTRL_C);
+    await flushFrames();
+    expect(app.lastFrame() ?? '').not.toContain('/cancel');
+    expect(app.lastFrame() ?? '').toContain(UI.placeholder);
+    expect(onExit).not.toHaveBeenCalled();
+
+    app.stdin.write(ARROW_UP);
+    await flushFrames();
+    expect(app.lastFrame() ?? '').toContain(visiblePromptLine('remembered'));
+    expect(conversation.submitCalls).toHaveLength(0);
+    app.unmount();
+  });
+
+  it('should clear a typed image draft on Ctrl+C and send no attachment on the next message', async () => {
+    const conversation = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
+    const app = renderConversation(conversation, 'chat', vi.fn());
+    await flushFrames();
+
+    app.stdin.write(INLINE_IMAGE_PASTE);
+    await flushFrames();
+    expect(conversation.savedImages).toHaveLength(1);
+    expect(app.lastFrame() ?? '').toContain(visiblePromptLine(PASTED_IMAGE_PLACEHOLDER));
+
+    app.stdin.write(CTRL_C);
+    await flushFrames();
+    expect(app.lastFrame() ?? '').not.toContain(PASTED_IMAGE_PLACEHOLDER);
+    expect(app.lastFrame() ?? '').toContain(UI.placeholder);
+
+    app.stdin.write('plain follow-up');
+    await flushFrames();
+    app.stdin.write(ENTER);
+    await flushFrames();
+    expect(conversation.submitCalls).toHaveLength(1);
+    expect(conversation.submitCalls[0]?.text).toBe('plain follow-up');
+    expect(conversation.submitCalls[0]?.text).not.toContain(PASTED_IMAGE_PLACEHOLDER);
+    app.unmount();
+  });
+
+  it('should not send a cleared image attachment to the provider on the next message', async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'takt-cv-image-clear-'));
+    const store = createImageAttachmentStore({ tmpRoot, sessionId: 'image-clear' });
+    const call = vi.fn<ProviderAgent['call']>().mockResolvedValue({
+      persona: 'interactive', status: 'done', content: 'answer', timestamp: new Date(),
+    });
+    const conversation = createTuiConversation({
+      cwd: tmpRoot,
+      plan: {
+        ctx: {
+          provider: makeProvider({ supportsNativeImageInput: true, setup: () => ({ call }) }),
+          providerType: 'mock', model: 'test-model', lang: 'en',
+          personaName: 'interactive', sessionId: undefined,
+        },
+        strategy: {
+          systemPrompt: 'system', formalSpec: false, modelCheckTimeoutSeconds: 300,
+          allowedTools: [], transformPrompt: (message: string) => message,
+          introMessage: 'Interactive mode',
+        },
+      },
+      attachmentStore: store,
+      persistSession: false,
+    });
+    const app = renderConversation(conversation, 'chat', vi.fn());
+    try {
+      await flushFrames();
+      app.stdin.write(INLINE_IMAGE_PASTE);
+      await flushFrames();
+      expect(app.lastFrame() ?? '').toContain(PASTED_IMAGE_PLACEHOLDER);
+
+      app.stdin.write(CTRL_C);
+      await flushFrames();
+      expect(app.lastFrame() ?? '').toContain(UI.placeholder);
+
+      app.stdin.write('plain follow-up');
+      await flushFrames();
+      app.stdin.write(ENTER);
+      await vi.waitFor(() => expect(call).toHaveBeenCalledOnce(), { timeout: 10_000 });
+      const prompt = call.mock.calls[0]?.[0] ?? '';
+      const attachments = call.mock.calls[0]?.[1]?.imageAttachments ?? [];
+      expect(prompt).not.toContain(PASTED_IMAGE_PLACEHOLDER);
+      expect(attachments).toEqual([]);
+    } finally {
+      app.unmount();
+      cleanupImageAttachmentStore(store);
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('should discard a pending image paste when Ctrl+C clears the draft', async () => {
+    let releaseSave!: (placeholder: string) => void;
+    const conversation = {
+      ...createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS),
+      saveInlineImage: () => new Promise<string>((resolve) => {
+        releaseSave = resolve;
+      }),
+    };
+    const onExit = vi.fn();
+    const app = renderConversation(conversation, 'chat', onExit);
+    await flushFrames();
+
+    app.stdin.write('draft');
+    await flushFrames();
+    app.stdin.write(INLINE_IMAGE_PASTE);
+    await flushFrames();
+    expect(app.lastFrame() ?? '').toContain(visiblePromptLine('draft'));
+
+    app.stdin.write(CTRL_C);
+    await flushFrames();
+    expect(onExit).not.toHaveBeenCalled();
+    expect(app.lastFrame() ?? '').toContain(UI.placeholder);
+
+    releaseSave(PASTED_IMAGE_PLACEHOLDER);
+    await flushFrames();
+    expect(app.lastFrame() ?? '').not.toContain(PASTED_IMAGE_PLACEHOLDER);
+    expect(app.lastFrame() ?? '').toContain(UI.placeholder);
+
+    app.stdin.write('next');
+    await flushFrames();
+    app.stdin.write(ENTER);
+    await flushFrames();
+    expect(conversation.submitCalls[0]?.text).toBe('next');
     app.unmount();
   });
 

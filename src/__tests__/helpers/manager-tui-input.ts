@@ -1,7 +1,53 @@
 import { randomUUID } from 'node:crypto';
 import { expect, it } from 'vitest';
-import { mount, promptFrame, waitFor, typeAndSubmit, showProposal, summaryA, managerConversationId, ENTER, ESC, approveSummary } from './manager-tui-fixtures.js';
+import {
+  mount, promptFrame, waitFor, typeAndSubmit, showProposal, summaryA, managerConversationId,
+  ENTER, ESC, UP, DOWN, QUESTION_MENU, GOAL_MENU, approveSummary, cwd, ManagerClientDouble,
+} from './manager-tui-fixtures.js';
 import { getLabel } from '../../shared/i18n/index.js';
+import { createInquiry } from '../../infra/goals/inquiry.js';
+import type { SnapshotItem } from '../../features/manager/conversationPort.js';
+
+const CTRL_C = '\x03';
+const CTRL_D = '\x04';
+const TAB = '\t';
+const BACKSPACE = '\x7f';
+
+const inquiry = (options?: string[]): Extract<SnapshotItem, { kind: 'inquiry' }> => ({
+  kind: 'inquiry',
+  inquiry: {
+    target: { goalId: '550e8400-e29b-41d4-a716-446655440000', repositoryDirectory: cwd },
+    objective: 'Answer goal',
+    question: createInquiry({ body: 'Choose output', ...(options === undefined ? {} : { options }) }),
+  },
+});
+
+const operationInquiry = (): Extract<SnapshotItem, { kind: 'inquiry' }> => ({
+  kind: 'inquiry',
+  inquiry: {
+    target: { goalId: '550e8400-e29b-41d4-a716-446655440000', repositoryDirectory: cwd },
+    objective: 'Confirm operation',
+    question: createInquiry({ kind: 'operation_request', body: 'Run the operation' }),
+  },
+});
+
+const goal = (): Extract<SnapshotItem, { kind: 'goal' }> => ({
+  kind: 'goal',
+  goal: {
+    awaitingHumanMerge: false,
+    id: '550e8400-e29b-41d4-a716-446655440000',
+    objective: 'Control goal',
+    status: 'created',
+    executionStatus: 'active',
+    repositoryDirectory: cwd,
+  },
+});
+
+function mountWith(items: Exclude<SnapshotItem, { kind: 'state' | 'remove' }>[]) {
+  const client = new ManagerClientDouble();
+  client.change({ items: [...client.getSnapshot().items, ...items] });
+  return mount('en', client);
+}
 
 it.each(['/help', '/make-goal extra', '説明 /make-goal', '> /make-goal', '`/make-goal`', '~~~\n/make-goal\n~~~', '```\n/make-goal\n```', '```\n/make-goal', '````\n```\n/make-goal\n```\n````', '/go', '  /go  ', '/go extra', '/answer ID', '/pause ID', '/resume ID', '/abort ID', '/goal', '> /go', '説明 /go', '\x60\x60\x60\n/go\n\x60\x60\x60'])(
   'sends slash and quoted input unchanged as a message: %j', async (text) => {
@@ -110,6 +156,313 @@ it.each(['message', 'approve_summary'] as const)('detaches on Ctrl+C during %s w
   await waitFor(() => expect(context.onExit).toHaveBeenCalledOnce());
   context.app.unmount();
   expect(context.client.close).toHaveBeenCalledOnce();
+  expect(context.client.submit).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['text', '書きかけの文章'],
+  ['spaces only', '   '],
+  ['newline only', '\n'],
+  ['multiline', 'first line\nsecond line'],
+  ['image display only', '[Image #1]'],
+] as const)('clears the manager conversation draft on Ctrl+C for %s without leaving or sending', async (_name, draft) => {
+  const context = mount();
+  await waitFor(() => expect(promptFrame(context)).toContain('Discuss your goal'));
+  if (draft === '\n') context.app.stdin.write('\x1b[13;2u');
+  else if (draft.startsWith(' ') || draft.includes('\n')) context.app.stdin.write('\x1b[200~' + draft + '\x1b[201~');
+  else context.app.stdin.write(draft);
+  await waitFor(() => expect(promptFrame(context)).not.toContain('Discuss your goal'));
+
+  context.app.stdin.write(CTRL_C);
+  await waitFor(() => {
+    expect(promptFrame(context)).toContain('Discuss your goal');
+    expect(context.onExit).not.toHaveBeenCalled();
+  });
+  expect(context.client.submit).not.toHaveBeenCalled();
+});
+
+it('lets the manager keep typing after Ctrl+C clears the draft', async () => {
+  const context = mount();
+  await waitFor(() => expect(promptFrame(context)).toContain('Discuss your goal'));
+  context.app.stdin.write('half-written');
+  await waitFor(() => expect(promptFrame(context)).toContain('half-written'));
+  context.app.stdin.write(CTRL_C);
+  await waitFor(() => expect(promptFrame(context)).toContain('Discuss your goal'));
+  context.app.stdin.write('next message');
+  await waitFor(() => expect(promptFrame(context)).toContain('next message'));
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(context.client.commands()).toEqual([{ kind: 'message', text: 'next message' }]));
+});
+
+it('closes the manager screen on Ctrl+C when the conversation draft is empty', async () => {
+  const context = mount();
+  await waitFor(() => expect(promptFrame(context)).toContain('Discuss your goal'));
+  context.app.stdin.write(CTRL_C);
+  await waitFor(() => expect(context.onExit).toHaveBeenCalledOnce());
+  expect(context.client.submit).not.toHaveBeenCalled();
+});
+
+it('keeps sent history for Up after Ctrl+C clears the draft and closes slash completions', async () => {
+  const context = mount();
+  await waitFor(() => expect(promptFrame(context)).toContain('Discuss your goal'));
+  await typeAndSubmit(context, 'remembered message');
+  await waitFor(() => expect(context.client.commands()).toEqual([{ kind: 'message', text: 'remembered message' }]));
+  context.app.stdin.write('/');
+  await waitFor(() => expect(context.app.lastFrame()).toContain('/make-goal'));
+
+  context.app.stdin.write(CTRL_C);
+  await waitFor(() => {
+    expect(promptFrame(context)).toContain('Discuss your goal');
+    expect(context.app.lastFrame()).not.toContain('/make-goal');
+  });
+  expect(context.onExit).not.toHaveBeenCalled();
+  context.app.stdin.write(UP);
+  await waitFor(() => expect(promptFrame(context)).toContain('remembered message'));
+});
+
+it.each(['ctrl-c', 'backspace'] as const)('withdraws a displayed proposal when clearing /ma with %s like ordinary text', async (method) => {
+  const context = mount();
+  await showProposal(context);
+  context.app.stdin.write('/ma');
+  await waitFor(() => expect(promptFrame(context)).toContain('/ma'));
+  expect(context.client.commands()).toEqual([]);
+
+  if (method === 'ctrl-c') context.app.stdin.write(CTRL_C);
+  else {
+    context.app.stdin.write(BACKSPACE);
+    context.app.stdin.write(BACKSPACE);
+    context.app.stdin.write(BACKSPACE);
+  }
+  await waitFor(() => expect(context.client.commands()).toEqual([{
+    kind: 'dismiss_summary', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: managerConversationId,
+  }]));
+  await waitFor(() => expect(promptFrame(context)).toContain('Discuss your goal'));
+  expect(context.onExit).not.toHaveBeenCalled();
+});
+
+it('leaves the manager screen on the second Ctrl+C after clearing the draft', async () => {
+  const context = mount();
+  await waitFor(() => expect(promptFrame(context)).toContain('Discuss your goal'));
+  context.app.stdin.write('cleared draft');
+  await waitFor(() => expect(promptFrame(context)).toContain('cleared draft'));
+  context.app.stdin.write(CTRL_C);
+  await waitFor(() => expect(promptFrame(context)).toContain('Discuss your goal'));
+  expect(context.onExit).not.toHaveBeenCalled();
+
+  context.app.stdin.write(CTRL_C);
+  await waitFor(() => expect(context.onExit).toHaveBeenCalledOnce());
+  expect(context.client.submit).not.toHaveBeenCalled();
+});
+
+it('does not exit or change a manager draft on Ctrl+D', async () => {
+  const context = mount();
+  await waitFor(() => expect(promptFrame(context)).toContain('Discuss your goal'));
+  context.app.stdin.write('keep this draft');
+  await waitFor(() => expect(promptFrame(context)).toContain('keep this draft'));
+  context.app.stdin.write(CTRL_D);
+  await new Promise<void>((resolve) => { setTimeout(resolve, 50); });
+  expect(context.onExit).not.toHaveBeenCalled();
+  expect(promptFrame(context)).toContain('keep this draft');
+  expect(context.client.submit).not.toHaveBeenCalled();
+});
+
+it.each(['message', 'approve_summary'] as const)('clears a manager draft during %s without aborting the turn', async (kind) => {
+  const context = mount();
+  context.client.change({ state: { ...context.client.getSnapshot().state!, running: { operationId: randomUUID(), kind } } });
+  await waitFor(() => expect(context.app.lastFrame()).toContain('Working'));
+  context.app.stdin.write('next draft');
+  await waitFor(() => expect(promptFrame(context)).toContain('next draft'));
+  context.app.stdin.write(CTRL_C);
+  await waitFor(() => {
+    expect(promptFrame(context)).toContain('Discuss your goal');
+    expect(promptFrame(context)).not.toContain('next draft');
+    expect(context.app.lastFrame()).toContain('Working');
+  });
+  expect(context.onExit).not.toHaveBeenCalled();
+  expect(context.client.submit).not.toHaveBeenCalled();
+});
+
+it('clears an inquiry answer draft on Ctrl+C and keeps the answer field open', async () => {
+  const item = inquiry(['CSV', 'JSON']);
+  const context = mountWith([item]);
+  await waitFor(() => expect(context.app.lastFrame()).toContain('Pending 1'));
+  context.app.stdin.write(QUESTION_MENU);
+  await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.selectionTitles.answer', 'en')));
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(promptFrame(context)).toContain('Enter your answer'));
+  context.app.stdin.write('draft answer');
+  await waitFor(() => expect(promptFrame(context)).toContain('draft answer'));
+
+  context.app.stdin.write(CTRL_C);
+  await waitFor(() => {
+    expect(promptFrame(context)).toContain('Enter your answer');
+    expect(promptFrame(context)).not.toContain('draft answer');
+  });
+  expect(context.onExit).not.toHaveBeenCalled();
+  expect(context.client.submit).not.toHaveBeenCalled();
+
+  context.app.stdin.write('next answer');
+  await waitFor(() => expect(promptFrame(context)).toContain('next answer'));
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(context.client.commands()).toEqual([{
+    kind: 'answer_question', target: item.inquiry.target, questionId: item.inquiry.question.id, answer: { text: 'next answer' },
+  }]));
+});
+
+it('closes the manager screen on Ctrl+C when the answer draft is empty', async () => {
+  const context = mountWith([inquiry(['CSV', 'JSON'])]);
+  await waitFor(() => expect(context.app.lastFrame()).toContain('Pending 1'));
+  context.app.stdin.write(QUESTION_MENU);
+  await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.selectionTitles.answer', 'en')));
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(promptFrame(context)).toContain('Enter your answer'));
+  context.app.stdin.write(CTRL_C);
+  await waitFor(() => expect(context.onExit).toHaveBeenCalledOnce());
+  expect(context.client.submit).not.toHaveBeenCalled();
+});
+
+it('closes the manager screen on Ctrl+C while an answer is being saved', async () => {
+  const item = inquiry(['CSV', 'JSON']);
+  const context = mountWith([item]);
+  await waitFor(() => expect(context.app.lastFrame()).toContain('Pending 1'));
+  context.app.stdin.write(QUESTION_MENU);
+  await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.selectionTitles.answer', 'en')));
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(promptFrame(context)).toContain('Enter your answer'));
+  context.app.stdin.write('draft answer');
+  await waitFor(() => expect(promptFrame(context)).toContain('draft answer'));
+  context.client.submit.mockImplementationOnce(() => new Promise<never>(() => {}));
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(context.client.submit).toHaveBeenCalledOnce());
+  expect(promptFrame(context)).toContain('draft answer');
+
+  context.app.stdin.write(CTRL_C);
+  await waitFor(() => expect(context.onExit).toHaveBeenCalledOnce());
+  expect(context.client.submit).toHaveBeenCalledOnce();
+});
+
+it('clears a question consultation draft on Ctrl+C and keeps discussing the same question', async () => {
+  const item = inquiry(['CSV', 'JSON']);
+  const context = mountWith([item]);
+  await waitFor(() => expect(context.app.lastFrame()).toContain('Pending 1'));
+  context.app.stdin.write(QUESTION_MENU);
+  await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.selectionTitles.answer', 'en')));
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(promptFrame(context)).toContain('Enter your answer'));
+  context.app.stdin.write(TAB);
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(promptFrame(context)).toContain(getLabel('manager.discussionPlaceholder', 'en')));
+  expect(context.app.lastFrame()).toContain('Discussing question');
+  context.app.stdin.write('consult draft');
+  await waitFor(() => expect(promptFrame(context)).toContain('consult draft'));
+
+  context.app.stdin.write(CTRL_C);
+  await waitFor(() => {
+    expect(promptFrame(context)).toContain(getLabel('manager.discussionPlaceholder', 'en'));
+    expect(promptFrame(context)).not.toContain('consult draft');
+  });
+  expect(context.onExit).not.toHaveBeenCalled();
+  expect(context.client.submit).not.toHaveBeenCalled();
+
+  context.app.stdin.write('next consult');
+  await waitFor(() => expect(promptFrame(context)).toContain('next consult'));
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(context.client.commands()).toEqual([{
+    kind: 'message', text: expect.stringMatching(new RegExp(`${item.inquiry.question.id}[\\s\\S]*next consult$`, 'u')),
+  }]));
+});
+
+it('closes the manager screen on Ctrl+C when the consultation draft is empty', async () => {
+  const context = mountWith([inquiry(['CSV', 'JSON'])]);
+  await waitFor(() => expect(context.app.lastFrame()).toContain('Pending 1'));
+  context.app.stdin.write(QUESTION_MENU);
+  await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.selectionTitles.answer', 'en')));
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(promptFrame(context)).toContain('Enter your answer'));
+  context.app.stdin.write(TAB);
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(promptFrame(context)).toContain(getLabel('manager.discussionPlaceholder', 'en')));
+  context.app.stdin.write(CTRL_C);
+  await waitFor(() => expect(context.onExit).toHaveBeenCalledOnce());
+  expect(context.client.submit).not.toHaveBeenCalled();
+});
+
+it('keeps the conversation draft separate when Ctrl+C clears an answer draft', async () => {
+  const context = mountWith([inquiry(['CSV', 'JSON'])]);
+  await waitFor(() => expect(context.app.lastFrame()).toContain('Pending 1'));
+  context.app.stdin.write('conversation draft');
+  await waitFor(() => expect(promptFrame(context)).toContain('conversation draft'));
+  context.app.stdin.write(QUESTION_MENU);
+  await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.selectionTitles.answer', 'en')));
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(promptFrame(context)).toContain('Enter your answer'));
+  context.app.stdin.write('answer draft');
+  await waitFor(() => expect(promptFrame(context)).toContain('answer draft'));
+
+  context.app.stdin.write(CTRL_C);
+  await waitFor(() => {
+    expect(promptFrame(context)).toContain('Enter your answer');
+    expect(promptFrame(context)).not.toContain('answer draft');
+  });
+  expect(context.app.lastFrame()).not.toContain('conversation draft');
+
+  context.app.stdin.write(ESC);
+  await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.selectionTitles.answer', 'en')));
+  context.app.stdin.write(ESC);
+  await waitFor(() => expect(promptFrame(context)).toContain('conversation draft'));
+});
+
+it('closes on Ctrl+C from the inquiry list with a hidden conversation draft', async () => {
+  const context = mountWith([inquiry(['CSV', 'JSON'])]);
+  await waitFor(() => expect(context.app.lastFrame()).toContain('Pending 1'));
+  context.app.stdin.write('hidden draft');
+  await waitFor(() => expect(promptFrame(context)).toContain('hidden draft'));
+  context.app.stdin.write(QUESTION_MENU);
+  await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.selectionTitles.answer', 'en')));
+  context.app.stdin.write(CTRL_C);
+  await waitFor(() => expect(context.onExit).toHaveBeenCalledOnce());
+  expect(context.client.submit).not.toHaveBeenCalled();
+});
+
+it('closes on Ctrl+C from Epics with a hidden conversation draft', async () => {
+  const context = mount();
+  await waitFor(() => expect(promptFrame(context)).toContain('Discuss your goal'));
+  context.app.stdin.write('hidden draft');
+  await waitFor(() => expect(promptFrame(context)).toContain('hidden draft'));
+  context.app.stdin.write('\x14');
+  await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.epics.listTitle', 'en')));
+  context.app.stdin.write(CTRL_C);
+  await waitFor(() => expect(context.onExit).toHaveBeenCalledOnce());
+});
+
+it('closes on Ctrl+C from abort confirmation with a hidden conversation draft', async () => {
+  const context = mountWith([goal()]);
+  await waitFor(() => expect(context.app.lastFrame()).toContain('Ongoing 1'));
+  context.app.stdin.write('hidden draft');
+  await waitFor(() => expect(promptFrame(context)).toContain('hidden draft'));
+  context.app.stdin.write(GOAL_MENU);
+  await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.selectionTitles.goal', 'en')));
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.goalActions.abort', 'en')));
+  context.app.stdin.write(DOWN);
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.abortConfirmation', 'en')));
+  context.app.stdin.write(CTRL_C);
+  await waitFor(() => expect(context.onExit).toHaveBeenCalledOnce());
+  expect(context.client.submit).not.toHaveBeenCalled();
+});
+
+it('closes on Ctrl+C from an operation request report with a hidden conversation draft', async () => {
+  const context = mountWith([operationInquiry()]);
+  await waitFor(() => expect(context.app.lastFrame()).toContain('Pending 1'));
+  context.app.stdin.write('hidden draft');
+  await waitFor(() => expect(promptFrame(context)).toContain('hidden draft'));
+  context.app.stdin.write(QUESTION_MENU);
+  await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.selectionTitles.answer', 'en')));
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(context.app.lastFrame()).toContain('Run the operation'));
+  context.app.stdin.write(CTRL_C);
+  await waitFor(() => expect(context.onExit).toHaveBeenCalledOnce());
   expect(context.client.submit).not.toHaveBeenCalled();
 });
 

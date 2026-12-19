@@ -10,7 +10,7 @@ import { layoutShortcutHints, ShortcutHints } from '../tui/ShortcutHints.js';
 import { ToolActivityView } from '../tui/ToolActivityView.js';
 import { TranscriptView, type TranscriptEntry } from '../tui/TranscriptEntryView.js';
 import { FALLBACK_USER_MESSAGE_COLORS } from '../tui/terminalColors.js';
-import { createEditorState, applyEditorKey, commitEditorInput, rememberEditorText, replaceEditorText } from '../tui/editorState.js';
+import { createEditorState, applyEditorKey, clearEditorInput, commitEditorInput, rememberEditorText, replaceEditorText } from '../tui/editorState.js';
 import { prepareSkillSubmission } from '../tui/skillSubmission.js';
 import { SKILL_PREFIX } from '../tui/skillInput.js';
 import { useConversationSkillCompletion } from '../tui/useConversationSkillCompletion.js';
@@ -304,7 +304,25 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
   };
   const handleInput = (input: string, key: Key): void => {
     if (exiting.current) return;
-    if (key.ctrl && (input === 'c' || input === 'd')) { exiting.current = true; void images.stop(); onExit(); return; }
+    if (key.ctrl && input === 'c') {
+      const editable = deletion.confirmation === null && !selection.isOpen()
+        && inventory.navigation === null && proposals.navigation === null
+        && answerTarget?.stage !== 'report' && !savingAnswer.current;
+      const activeEditor = discussion !== null ? discussionEditorRef.current
+        : answerTarget !== null ? answerEditorRef.current : editorRef.current;
+      if (editable && activeEditor.text !== '') {
+        images.paste.discardPendingInserts();
+        if (discussion !== null) editDiscussion(clearEditorInput(discussionEditorRef.current));
+        else if (answerTarget !== null) editAnswer(clearEditorInput(answerEditorRef.current));
+        else edit(clearEditorInput(editorRef.current));
+        return;
+      }
+      exiting.current = true;
+      void images.stop();
+      onExit();
+      return;
+    }
+    if (key.ctrl && input === 'd') { exiting.current = true; void images.stop(); onExit(); return; }
     if (images.hasPending()) { images.defer(() => currentHandlers.current?.handleInput(input, key)); return; }
     const currentTurn = key.escape ? proposals.readVerificationTurn() : undefined;
     if (currentTurn !== undefined) {

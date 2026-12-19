@@ -2,7 +2,7 @@ import { createElement } from 'react';
 import { cleanup, render } from 'ink-testing-library';
 import { afterEach, expect, it, vi } from 'vitest';
 import { DirectorView } from '../features/director/DirectorView.js';
-import { DOWN, ManagerClientDouble } from './helpers/manager-tui-fixtures.js';
+import { DOWN, ESC, ManagerClientDouble } from './helpers/manager-tui-fixtures.js';
 import { deferred } from './helpers/daemon-turn.js';
 import { getLabel } from '../shared/i18n/index.js';
 import { measureWidth } from '../shared/utils/grapheme.js';
@@ -18,6 +18,10 @@ afterEach(cleanup);
 
 const startedAt = Date.parse('2026-11-01T00:00:00Z');
 const newNoticeTime = new Date(startedAt + 1000).toISOString();
+const CTRL_C = '\x03';
+const CTRL_D = '\x04';
+const TAB = '\t';
+const GOAL_MENU = '\x07';
 
 function proposalClient() {
   const managerId = conversationId({ kind: 'repository', repositoryDirectory: '/blog' });
@@ -142,11 +146,16 @@ it('puts the inquiry badge on the Director shortcut in both layouts', async () =
   second.inquiry.question.id = randomUUID();
   const client = new ManagerClientDouble({ items: [first, second] });
   const app = render(createElement(DirectorView, { client, startedAt, lang: 'ja', onExit: vi.fn() }));
-  Object.defineProperty(app.stdout, 'columns', { configurable: true, value: 100 });
+  const fullHint = getLabel('director.inputHint', 'ja', { count: '(2)' });
+  const compactHint = getLabel('director.compactInputHint', 'ja', { count: '(2)' });
+  const fullColumns = measureWidth(fullHint) + 2;
+  const compactColumns = measureWidth(compactHint) + 2;
+  expect(compactColumns).toBeLessThan(measureWidth(fullHint));
+  Object.defineProperty(app.stdout, 'columns', { configurable: true, value: fullColumns });
   app.stdout.emit('resize');
   await vi.waitFor(() => expect(app.lastFrame()).toContain('Ctrl+R 問合せ(2)'));
 
-  Object.defineProperty(app.stdout, 'columns', { configurable: true, value: 42 });
+  Object.defineProperty(app.stdout, 'columns', { configurable: true, value: compactColumns });
   app.stdout.emit('resize');
   await vi.waitFor(() => expect(app.lastFrame()).toContain('^R 問合せ(2)'));
 
@@ -389,20 +398,26 @@ it.each(['ja', 'en'] as const)('keeps labels in narrow shortcuts and detaches wi
     expect(frame).toContain(getLabel('director.placeholder', lang));
     expect(frame.trimStart()).toMatch(/^╭/u);
   });
-  Object.defineProperty(app.stdout, 'columns', { configurable: true, get: () => 80 });
+  const fullHint = getLabel('director.inputHint', lang, { count: '' });
+  const compactHint = getLabel('director.compactInputHint', lang, { count: '' });
+  const compactColumns = measureWidth(compactHint) + 2;
+  const fullColumns = measureWidth(fullHint) + 2;
+  const wrapColumns = 42;
+  expect(compactColumns).toBeLessThan(measureWidth(fullHint));
+  Object.defineProperty(app.stdout, 'columns', { configurable: true, get: () => compactColumns });
   app.stdout.emit('resize');
   expect(app.frames.join('\n')).not.toMatch(/provider\s*API/iu);
-  await vi.waitFor(() => expect(app.lastFrame()!.split('\n').at(-1)).toBe(getLabel('director.compactInputHint', lang, { count: '' })));
-  Object.defineProperty(app.stdout, 'columns', { configurable: true, value: 100 });
+  await vi.waitFor(() => expect(app.lastFrame()!.split('\n').at(-1)).toBe(compactHint));
+  Object.defineProperty(app.stdout, 'columns', { configurable: true, value: fullColumns });
   app.stdout.emit('resize');
-  await vi.waitFor(() => expect(app.lastFrame()!.split('\n').at(-1)).toBe(getLabel('director.inputHint', lang, { count: '' })));
-  Object.defineProperty(app.stdout, 'columns', { configurable: true, value: 42 });
+  await vi.waitFor(() => expect(app.lastFrame()!.split('\n').at(-1)).toBe(fullHint));
+  Object.defineProperty(app.stdout, 'columns', { configurable: true, value: wrapColumns });
   app.stdout.emit('resize');
   await vi.waitFor(() => {
     const frame = stripAnsi(app.lastFrame()!);
     const footer = frame.slice(frame.lastIndexOf('╰')).split('\n').slice(1);
     expect(footer.length).toBeGreaterThan(1);
-    expect(footer.map((line) => line.trimEnd()).join('  ')).toBe(getLabel('director.compactInputHint', lang, { count: '' }));
+    expect(footer.map((line) => line.trimEnd()).join('  ')).toBe(compactHint);
   });
   expect(stripAnsi(app.lastFrame()!).split('\n').map((line) => line.trim())).not.toContain('director');
   expect(app.lastFrame()).not.toContain(getLabel('manager.conversation.waiting', lang, { count: '0' }));
@@ -410,7 +425,7 @@ it.each(['ja', 'en'] as const)('keeps labels in narrow shortcuts and detaches wi
   expect(app.lastFrame()).not.toContain(lang === 'ja' ? '問合せ(0)' : 'Q&A(0)');
   await vi.waitFor(() => {
     const frame = stripAnsi(app.lastFrame()!);
-    for (const line of frame.slice(frame.lastIndexOf('╭')).split('\n')) expect(measureWidth(line)).toBeLessThanOrEqual(42);
+    for (const line of frame.slice(frame.lastIndexOf('╭')).split('\n')) expect(measureWidth(line)).toBeLessThanOrEqual(wrapColumns);
   });
   app.stdin.write('status');
   await vi.waitFor(() => expect(app.lastFrame()).toContain('status'));
@@ -862,7 +877,7 @@ it('finds a PR prepared before the Director TUI opened without replaying its not
   ] });
   const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));
   try {
-    await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.inputHint', 'en', { count: '' })));
+    await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.placeholder', 'en')));
     expect(app.lastFrame()).not.toMatch(/PR.*prepar/iu);
     expect(app.lastFrame()).not.toContain('History before the TUI opened');
     app.stdin.write('\x07');
@@ -948,4 +963,343 @@ it('discusses the precise director question through the conversation composer on
     expect(command).toMatchObject({ text: expect.stringContaining('What is the tradeoff between the options?') });
     expect(app.lastFrame()).toContain('Prior draft');
   });
+});
+
+it('clears the Director conversation draft on Ctrl+C without closing or sending, then submits the next message', async () => {
+  const client = new ManagerClientDouble();
+  const onExit = vi.fn();
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit }));
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.placeholder', 'en')));
+
+  app.stdin.write('half-written');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('half-written'));
+  app.stdin.write(CTRL_C);
+  await vi.waitFor(() => {
+    expect(app.lastFrame()).toContain(getLabel('director.placeholder', 'en'));
+    expect(app.lastFrame()).not.toContain('half-written');
+  });
+  expect(onExit).not.toHaveBeenCalled();
+  expect(client.commands()).toEqual([]);
+
+  app.stdin.write('next message');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('next message'));
+  app.stdin.write('\r');
+  await vi.waitFor(() => expect(client.commands()).toEqual([{ kind: 'message', text: 'next message' }]));
+});
+
+it.each([
+  ['spaces only', '   '],
+  ['multiline', 'first line\nsecond line'],
+  ['image placeholder', '[Image #1]'],
+])('clears %s as a Director draft on Ctrl+C without exiting', async (_name, draft) => {
+  const client = new ManagerClientDouble();
+  const onExit = vi.fn();
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit }));
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.placeholder', 'en')));
+
+  app.stdin.write('\x1b[200~' + draft + '\x1b[201~');
+  await vi.waitFor(() => expect(app.lastFrame()).not.toContain(getLabel('director.placeholder', 'en')));
+  app.stdin.write(CTRL_C);
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.placeholder', 'en')));
+  expect(onExit).not.toHaveBeenCalled();
+  expect(client.commands()).toEqual([]);
+});
+
+it('leaves the Director screen on the second Ctrl+C after clearing the draft', async () => {
+  const client = new ManagerClientDouble();
+  const onExit = vi.fn();
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit }));
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.placeholder', 'en')));
+
+  app.stdin.write('cleared draft');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('cleared draft'));
+  app.stdin.write(CTRL_C);
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.placeholder', 'en')));
+  expect(onExit).not.toHaveBeenCalled();
+
+  app.stdin.write(CTRL_C);
+  await vi.waitFor(() => expect(onExit).toHaveBeenCalledOnce());
+  expect(client.commands()).toEqual([]);
+});
+
+it('leaves the Director screen on Ctrl+C with an empty draft and on Ctrl+D with a draft', async () => {
+  const firstClient = new ManagerClientDouble();
+  const firstExit = vi.fn();
+  const first = render(createElement(DirectorView, { client: firstClient, startedAt, lang: 'en', onExit: firstExit }));
+  await vi.waitFor(() => expect(first.lastFrame()).toContain(getLabel('director.placeholder', 'en')));
+  first.stdin.write(CTRL_C);
+  await vi.waitFor(() => expect(firstExit).toHaveBeenCalledOnce());
+  first.unmount();
+
+  const secondClient = new ManagerClientDouble();
+  const secondExit = vi.fn();
+  const second = render(createElement(DirectorView, { client: secondClient, startedAt, lang: 'en', onExit: secondExit }));
+  await vi.waitFor(() => expect(second.lastFrame()).toContain(getLabel('director.placeholder', 'en')));
+  second.stdin.write('draft kept for Ctrl+D');
+  await vi.waitFor(() => expect(second.lastFrame()).toContain('draft kept for Ctrl+D'));
+  second.stdin.write(CTRL_D);
+  await vi.waitFor(() => expect(secondExit).toHaveBeenCalledOnce());
+  expect(secondClient.commands()).toEqual([]);
+});
+
+it('clears a Director draft during a running turn without aborting it or closing the screen', async () => {
+  const client = new ManagerClientDouble();
+  const operationId = randomUUID();
+  client.change({ state: { ...client.getSnapshot().state!, running: { operationId, generation: 1, kind: 'turn' } } });
+  const onExit = vi.fn();
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit }));
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('tui.ui.thinking', 'en')));
+
+  app.stdin.write('draft during turn');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('draft during turn'));
+  app.stdin.write(CTRL_C);
+  await vi.waitFor(() => {
+    expect(app.lastFrame()).toContain(getLabel('director.placeholder', 'en'));
+    expect(app.lastFrame()).not.toContain('draft during turn');
+    expect(app.lastFrame()).toContain(getLabel('tui.ui.thinking', 'en'));
+  });
+  expect(client.commands()).toEqual([]);
+  expect(onExit).not.toHaveBeenCalled();
+});
+
+it('closes the Director screen on Ctrl+C with an empty draft during a running turn without aborting it', async () => {
+  const client = new ManagerClientDouble();
+  const operationId = randomUUID();
+  client.change({ state: { ...client.getSnapshot().state!, running: { operationId, generation: 1, kind: 'turn' } } });
+  const onExit = vi.fn();
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit }));
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('tui.ui.thinking', 'en')));
+
+  app.stdin.write(CTRL_C);
+  await vi.waitFor(() => expect(onExit).toHaveBeenCalledOnce());
+  expect(client.commands()).toEqual([]);
+});
+
+it('clears a Director answer draft on Ctrl+C and keeps the answer field open', async () => {
+  const item = humanInquiry();
+  const client = new ManagerClientDouble({ items: [item] });
+  const onExit = vi.fn();
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit }));
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('Q&A(1)'));
+  app.stdin.write('\x12');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('Export goal'));
+  app.stdin.write('\r');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(item.inquiry.question.body));
+  app.stdin.write('draft answer');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('draft answer'));
+
+  app.stdin.write(CTRL_C);
+  await vi.waitFor(() => {
+    expect(app.lastFrame()).toContain(getLabel('manager.answerPrompt', 'en'));
+    expect(app.lastFrame()).not.toContain('draft answer');
+  });
+  expect(onExit).not.toHaveBeenCalled();
+  expect(client.commands()).toEqual([]);
+
+  app.stdin.write('next answer');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('next answer'));
+  app.stdin.write('\r');
+  await vi.waitFor(() => expect(client.commands()).toEqual([{
+    kind: 'answer_question', target: item.inquiry.target, questionId: item.inquiry.question.id, answer: { text: 'next answer' },
+  }]));
+});
+
+it('closes the Director screen on Ctrl+C when the answer or consultation draft is empty', async () => {
+  for (const discussion of [false, true]) {
+    const item = humanInquiry();
+    const client = new ManagerClientDouble({ items: [item] });
+    const onExit = vi.fn();
+    const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit }));
+    await vi.waitFor(() => expect(app.lastFrame()).toContain('Q&A(1)'));
+    app.stdin.write('\x12');
+    await vi.waitFor(() => expect(app.lastFrame()).toContain('Export goal'));
+    app.stdin.write('\r');
+    await vi.waitFor(() => expect(app.lastFrame()).toContain(item.inquiry.question.body));
+    if (discussion) {
+      app.stdin.write(TAB);
+      await vi.waitFor(() => expect(app.lastFrame()).toContain('› Discuss this question'));
+      app.stdin.write('\r');
+      await vi.waitFor(() => expect(app.lastFrame()).toContain('Discussing question'));
+    }
+    app.stdin.write(CTRL_C);
+    await vi.waitFor(() => expect(onExit).toHaveBeenCalledOnce());
+    expect(client.commands()).toEqual([]);
+    app.unmount();
+  }
+});
+
+it('closes the Director screen on Ctrl+C while an answer is being saved', async () => {
+  const item = humanInquiry();
+  const client = new ManagerClientDouble({ items: [item] });
+  const onExit = vi.fn();
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit }));
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('Q&A(1)'));
+  app.stdin.write('\x12');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('Export goal'));
+  app.stdin.write('\r');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(item.inquiry.question.body));
+  app.stdin.write('draft answer');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('draft answer'));
+  client.submit.mockImplementationOnce(() => new Promise<never>(() => {}));
+  app.stdin.write('\r');
+  await vi.waitFor(() => expect(client.submit).toHaveBeenCalledOnce());
+  expect(app.lastFrame()).toContain('draft answer');
+
+  app.stdin.write(CTRL_C);
+  await vi.waitFor(() => expect(onExit).toHaveBeenCalledOnce());
+  expect(client.submit).toHaveBeenCalledOnce();
+});
+
+it('clears a Director consultation draft on Ctrl+C and keeps discussing the same question', async () => {
+  const item = humanInquiry();
+  const client = new ManagerClientDouble({ items: [item] });
+  const onExit = vi.fn();
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit }));
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('Q&A(1)'));
+  app.stdin.write('\x12');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('Export goal'));
+  app.stdin.write('\r');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(item.inquiry.question.body));
+  app.stdin.write(TAB);
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('› Discuss this question'));
+  app.stdin.write('\r');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('Discussing question'));
+  app.stdin.write('consult draft');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('consult draft'));
+
+  app.stdin.write(CTRL_C);
+  await vi.waitFor(() => {
+    expect(app.lastFrame()).toContain(getLabel('manager.discussionPlaceholder', 'en'));
+    expect(app.lastFrame()).not.toContain('consult draft');
+  });
+  expect(onExit).not.toHaveBeenCalled();
+  expect(client.commands()).toEqual([]);
+
+  app.stdin.write('next consult');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('next consult'));
+  app.stdin.write('\r');
+  await vi.waitFor(() => expect(client.commands()).toEqual([{
+    kind: 'message', text: expect.stringMatching(new RegExp(`${item.inquiry.question.id}[\\s\\S]*next consult$`, 'u')),
+  }]));
+});
+
+it('keeps the Director conversation draft when an answer draft is cleared and the question dialogs close', async () => {
+  const item = humanInquiry();
+  const client = new ManagerClientDouble({ items: [item] });
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('Q&A(1)'));
+  app.stdin.write('conversation draft');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('conversation draft'));
+  app.stdin.write('\x12');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('Export goal'));
+  app.stdin.write('\r');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(item.inquiry.question.body));
+  app.stdin.write('answer draft');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('answer draft'));
+
+  app.stdin.write(CTRL_C);
+  await vi.waitFor(() => {
+    expect(app.lastFrame()).toContain(getLabel('manager.answerPrompt', 'en'));
+    expect(app.lastFrame()).not.toContain('answer draft');
+  });
+  app.stdin.write(ESC);
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('Export goal'));
+  app.stdin.write(ESC);
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('conversation draft'));
+});
+
+it('closes the Director screen on Ctrl+C from the inquiry list with a hidden draft', async () => {
+  const client = new ManagerClientDouble({ items: [humanInquiry()] });
+  const onExit = vi.fn();
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit }));
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('Q&A(1)'));
+  app.stdin.write('hidden draft');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('hidden draft'));
+  app.stdin.write('\x12');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('Export goal'));
+  app.stdin.write(CTRL_C);
+  await vi.waitFor(() => expect(onExit).toHaveBeenCalledOnce());
+  expect(client.commands()).toEqual([]);
+  app.unmount();
+});
+
+it('closes the Director screen on Ctrl+C from the inventory with a hidden draft', async () => {
+  const client = new ManagerClientDouble();
+  const onExit = vi.fn();
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit }));
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.placeholder', 'en')));
+  app.stdin.write('hidden draft');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('hidden draft'));
+  app.stdin.write(GOAL_MENU);
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.inventory.goals', 'en')));
+  app.stdin.write(CTRL_C);
+  await vi.waitFor(() => expect(onExit).toHaveBeenCalledOnce());
+  expect(client.commands()).toEqual([]);
+  app.unmount();
+});
+
+it('closes the Director screen on Ctrl+C from proposals with a hidden draft', async () => {
+  const proposals = proposalClient();
+  const onExit = vi.fn();
+  const app = render(createElement(DirectorView, { client: proposals.client, startedAt, lang: 'en', onExit }));
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.placeholder', 'en')));
+  app.stdin.write('hidden draft');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('hidden draft'));
+  app.stdin.write('\x10');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(proposals.pending.summary.objective));
+  app.stdin.write(CTRL_C);
+  await vi.waitFor(() => expect(onExit).toHaveBeenCalledOnce());
+  expect(proposals.client.commands()).toEqual([]);
+  app.unmount();
+});
+
+it('closes the Director screen on Ctrl+C from goal deletion confirmation with a hidden draft', async () => {
+  const goalId = '550e8400-e29b-41d4-a716-446655440000';
+  const managerId = conversationId({ kind: 'workspace', workspaceId: '550e8400-e29b-41d4-a716-446655440001' });
+  const client = new ManagerClientDouble({
+    items: [{
+      kind: 'director_goal', managerId,
+      goal: { id: goalId, repositoryDirectory: '/projects/draft', objective: 'Finish release',
+        status: 'completed', executionStatus: 'active', awaitingHumanMerge: false },
+    }],
+    state: { conversationId: conversationId({ kind: 'daemon' }), assignment: { kind: 'daemon' },
+      revision: 0, proposals: [], approvals: [], running: null, interrupted: false },
+  });
+  const onExit = vi.fn();
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit }));
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.placeholder', 'en')));
+  app.stdin.write('hidden draft');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('hidden draft'));
+  app.stdin.write(GOAL_MENU);
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('Finish release'));
+  app.stdin.write('d');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('manager.deleteConfirmation', 'en')));
+  app.stdin.write(CTRL_C);
+  await vi.waitFor(() => expect(onExit).toHaveBeenCalledOnce());
+  expect(client.commands()).toEqual([]);
+  app.unmount();
+});
+
+it('closes the Director screen on Ctrl+C from an operation request report with a hidden draft', async () => {
+  const item: Extract<SnapshotValue, { kind: 'inquiry' }> = {
+    kind: 'inquiry', inquiry: {
+      target: { goalId: '550e8400-e29b-41d4-a716-446655440000', repositoryDirectory: '/assigned' },
+      objective: 'Confirm output',
+      question: createInquiry({ kind: 'operation_request', body: 'Confirm writing the output' }),
+    },
+  };
+  const client = new ManagerClientDouble({ items: [item] });
+  const onExit = vi.fn();
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit }));
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('Q&A(1)'));
+  app.stdin.write('hidden draft');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('hidden draft'));
+  app.stdin.write('\x12');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('Confirm output'));
+  app.stdin.write('\r');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('Confirm writing the output'));
+  app.stdin.write(CTRL_C);
+  await vi.waitFor(() => expect(onExit).toHaveBeenCalledOnce());
+  expect(client.commands()).toEqual([]);
+  app.unmount();
 });
