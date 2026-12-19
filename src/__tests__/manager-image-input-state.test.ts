@@ -29,7 +29,7 @@ vi.mock('../features/tui/useImagePaste.js', async (original) => ({
   ...await original<typeof import('../features/tui/useImagePaste.js')>(),
   useImagePaste(input: ImagePasteInput): ImagePasteHandlers {
     doubles.pasteInput = input;
-    return { routeInput: () => false, flushPending: () => {}, captureClipboard: () => {} };
+    return { routeInput: () => false, flushPending: () => {}, captureClipboard: () => {}, discardPendingInserts: () => {} };
   },
 }));
 const stored: StoredImageAttachment = { placeholder: '[Image #1]', tempPath: '/temporary/image-1.png', fileName: 'image-1.png' };

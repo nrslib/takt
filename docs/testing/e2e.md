@@ -148,6 +148,8 @@ GitHub Actions の CI（`ci.yml`）が実行する E2E は `test:e2e:mock` の�
   - 備考: PTY が必要なため `e2e/helpers/takt-pty-runner.ts`（node-pty）を使う。固定 sleep は使わず、出力ポーリングで同期する。
   - 備考: 生の出力は消去済みフレームも含むため、`@xterm/headless` に出力を渡し、`visibleTranscript()` / `visibleScreen()` で画面に実際に残る内容を検証する。ストリーミング後の残留フレームの検証では、応答末尾の受信に加えて入力ボックスの再描画完了も待つ。
   - 手順（ユーザー行動/コマンド）:
+    - 対話モードの入力欄に文字を入力した状態で `Ctrl+C` を1回押すと、終了せず入力だけが消えて画面の入力欄が空になることを確認する。その後の `Ctrl+C` で exit 0 になり、消した下書きが送信されていないことを確認する。
+    - `takt exec backend` を実 PTY で起動し、`/setup` のプリセット保存フローでプリセット名の1問入力欄に文字を入力して `Ctrl+C` を押すと、入力だけが消えて同じ質問と入力欄が残り、プリセットが保存されないことを確認する。空の入力欄で `Ctrl+C` を押すと `/setup` メニューへ戻り、`takt exec` が終了しないことを確認する。
     - `takt make` の初期セレクターで project、global、builtin、repertoire の各取得元を実際に選択し、選択したファイルパス、YAML `name`、本文が Maker のプロバイダーへのプロンプトに渡ることを確認する。
     - ワークフローのファイル名に含まれる制御文字が、選択画面では16進表記で表示されることを確認する。選択後のプロンプトには、制御文字を含む元のパスが渡ることも確認する。
     - New workflow で名前を入力し、会話後の `/go` でタイムスタンプ付きの作成予定パスと、Execute / Continue editing / Cancel の3操作だけがこの順に表示されることを確認する。
@@ -200,6 +202,7 @@ GitHub Actions の CI（`ci.yml`）が実行する E2E は `test:e2e:mock` の�
     - `takt exec --list` で builtin exec preset が表示されることを確認する。
     - 前回設定を `$TAKT_CONFIG_DIR/exec.yaml` に配置し、`takt exec` がその設定で開始することを確認する。
     - `takt exec <preset>` 中に `/setup` を入力し、Team Configuration が表示されることを確認する。
+    - `/setup` の1問入力欄での `Ctrl+C`（文字ありは入力を消して同じ質問を維持、空はメニューへ復帰し `takt exec` を終了しない）は、Ink TUI の実 PTY テスト `e2e/specs/tui.e2e.ts` で確認する。
     - `/go <task>` で `.takt/exec/workflow.yaml` が生成され、既存 workflow engine 経由で完了することを確認する。
     - `/go` だけでは前回利用設定のファイルが作成されないことを確認する。
     - タスク文脈なしの `/go` では workflow が作成されないことを確認する。
