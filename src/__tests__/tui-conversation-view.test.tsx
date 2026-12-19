@@ -6005,6 +6005,33 @@ describe('ConversationView', () => {
     }
   });
 
+  it('should accept an ordinary ASCII sentence after Ctrl+C clears an interrupted image draft', async () => {
+    const conversation = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
+    const app = renderConversation(conversation, 'chat', vi.fn());
+    try {
+      await flushFrames();
+      app.stdin.write('draft');
+      await flushFrames();
+      writeIncompleteInlineImage(app);
+      await flushFrames();
+      app.stdin.write(CTRL_C);
+      await flushFrames();
+      expect(app.lastFrame() ?? '').toContain(UI.placeholder);
+
+      app.stdin.write('next message!');
+      await flushFrames();
+
+      expect(app.lastFrame() ?? '').toContain(visiblePromptLine('next message!'));
+      app.stdin.write(ENTER);
+      await flushFrames();
+      expect(conversation.submitCalls).toHaveLength(1);
+      expect(conversation.submitCalls[0]?.text).toBe('next message!');
+      expect(conversation.savedImages).toHaveLength(0);
+    } finally {
+      app.unmount();
+    }
+  });
+
   it('should accept text after an interrupted image terminator as ordinary draft input', async () => {
     const conversation = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
     const app = renderConversation(conversation, 'chat', vi.fn());

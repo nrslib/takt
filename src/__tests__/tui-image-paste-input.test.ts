@@ -292,6 +292,30 @@ describe('inline image paste reassembly', () => {
       expect(tail).toEqual({ buffer: { held: '' }, outcome: { kind: 'passthrough', text: 'tail', consumed: true } });
     });
 
+    it.each([false, true])('should stop discarding a broken image when an ordinary sentence that cannot continue it arrives (rejectInvalidImages=%s)', (rejectInvalidImages) => {
+      const cleared = discardImagePasteInput(heldRecognizedImage(rejectInvalidImages));
+
+      const result = consumeImagePasteInput(cleared, 'next message!', rejectInvalidImages);
+
+      expect(result).toEqual({ buffer: { held: '' }, outcome: { kind: 'none' } });
+    });
+
+    it('should stop discarding a broken image for an ordinary sentence even when manager treats backslash as a terminator', () => {
+      const cleared = discardImagePasteInput(heldRecognizedImage(true));
+
+      const result = consumeImagePasteInput(cleared, 'see C:\\work dir!', true);
+
+      expect(result).toEqual({ buffer: { held: '' }, outcome: { kind: 'none' } });
+    });
+
+    it.each([false, true])('should keep discarding a broken image for width and height percentages (rejectInvalidImages=%s)', (rejectInvalidImages) => {
+      const cleared = discardImagePasteInput(heldRecognizedImage(rejectInvalidImages));
+
+      const result = consumeImagePasteInput(cleared, ';width=50%;inline=1:iVBO', rejectInvalidImages);
+
+      expect(result).toEqual({ buffer: { held: '', clearing: true }, outcome: { kind: 'pending' } });
+    });
+
     it.each([
       ['an event with no text', ''],
       ['Enter', '\r'],
