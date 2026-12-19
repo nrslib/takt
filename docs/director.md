@@ -26,6 +26,8 @@ takt director
 ```
 
 The daemon starts if needed and owns the conversation. Closing and reopening the TUI continues it, even when launched from another assigned repository. Previous messages and replies are not redisplayed.
+When the conversation, answer, or consultation input field accepts input, `Ctrl+C` clears the text if any; with an empty input, it closes the screen while the daemon continues the conversation.
+While input is not accepted, such as while an answer is being saved, `Ctrl+C` closes the screen even if text remains, and the daemon continues the conversation.
 
 Human and event turns incur provider costs.
 

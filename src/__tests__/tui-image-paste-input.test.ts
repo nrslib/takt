@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 import {
   consumeImagePasteInput,
   createImagePasteBuffer,
+  discardImagePasteInput,
   type ImagePasteBuffer,
   type ImagePasteOutcome,
 } from '../features/tui/imagePasteInput.js';
@@ -264,5 +265,110 @@ describe('inline image paste reassembly', () => {
     const held = { ...first.buffer };
     consumeImagePasteInput(first.buffer, IMAGE_PAYLOAD);
     expect(first.buffer).toEqual(held);
+  });
+
+  describe('discarding an interrupted image draft on Ctrl+C', () => {
+    function heldRecognizedImage(rejectInvalidImages = false): ImagePasteBuffer {
+      const opened = consumeImagePasteInput(createImagePasteBuffer(), OPENER, rejectInvalidImages);
+      return consumeImagePasteInput(opened.buffer, '1337;File=inline=1;name=shot.png;size=4:', rejectInvalidImages).buffer;
+    }
+
+    it('should discard the rest of a recognized image until BEL and accept the text after it', () => {
+      const cleared = discardImagePasteInput(heldRecognizedImage());
+      expect(cleared).toEqual({ held: '', clearing: true });
+
+      const continued = consumeImagePasteInput(cleared, 'AAAA');
+      expect(continued).toEqual({ buffer: { held: '', clearing: true }, outcome: { kind: 'pending' } });
+
+      const tail = consumeImagePasteInput(continued.buffer, '\x07tail');
+      expect(tail).toEqual({ buffer: { held: '' }, outcome: { kind: 'passthrough', text: 'tail', consumed: true } });
+    });
+
+    it.each(['\x07', '\\'])('should end manager image discarding at %j and keep trailing text', (terminator) => {
+      const cleared = discardImagePasteInput(heldRecognizedImage(true));
+      expect(cleared).toEqual({ held: '', clearing: true });
+
+      const tail = consumeImagePasteInput(cleared, `AAAA${terminator}tail`, true);
+      expect(tail).toEqual({ buffer: { held: '' }, outcome: { kind: 'passthrough', text: 'tail', consumed: true } });
+    });
+
+    it.each([
+      ['an event with no text', ''],
+      ['Enter', '\r'],
+      ['Tab', '\t'],
+      ['DEL', '\x7f'],
+      ['a C1 control byte', '\u009b'],
+    ])('should stop discarding a broken image when %s arrives and leave the key to the caller', (_label, chunk) => {
+      const cleared = discardImagePasteInput(heldRecognizedImage());
+      const result = consumeImagePasteInput(cleared, chunk);
+
+      expect(result).toEqual({ buffer: { held: '' }, outcome: { kind: 'none' } });
+      expect(consumeImagePasteInput(result.buffer, 'next').outcome).toEqual({ kind: 'none' });
+    });
+
+    it('should stop discarding a broken image when a single character arrives and handle it as an ordinary event', () => {
+      const cleared = discardImagePasteInput(heldRecognizedImage());
+      const result = consumeImagePasteInput(cleared, 'a');
+
+      expect(result).toEqual({ buffer: { held: '' }, outcome: { kind: 'none' } });
+      expect(consumeImagePasteInput(result.buffer, 'next').outcome).toEqual({ kind: 'none' });
+    });
+
+    it('should stop discarding a broken image when non-ASCII text arrives and handle it as an ordinary event', () => {
+      const cleared = discardImagePasteInput(heldRecognizedImage());
+      const result = consumeImagePasteInput(cleared, '日本語');
+
+      expect(result).toEqual({ buffer: { held: '' }, outcome: { kind: 'none' } });
+      expect(consumeImagePasteInput(result.buffer, 'next').outcome).toEqual({ kind: 'none' });
+    });
+
+    it('should start holding a new image when its opener arrives while discarding a broken image', () => {
+      const cleared = discardImagePasteInput(heldRecognizedImage());
+      const opened = consumeImagePasteInput(cleared, OPENER);
+
+      expect(opened).toEqual({ buffer: { held: ']' }, outcome: { kind: 'pending' } });
+      const image = consumeImagePasteInput(opened.buffer, IMAGE_PAYLOAD);
+      expect(image).toEqual({
+        buffer: { held: '' },
+        outcome: { kind: 'image', image: { mimeType: 'image/png', data: IMAGE_BYTES }, rest: '' },
+      });
+    });
+
+    it.each([
+      ['an empty buffer', []],
+      ['only the opener', [OPENER]],
+      ['an unrecognized sequence prefix', [OPENER, '1337;Fil']],
+    ])('should leave the buffer accepting ordinary input when clearing with %s received', (_label, events) => {
+      let buffer = createImagePasteBuffer();
+      for (const event of events) {
+        buffer = consumeImagePasteInput(buffer, event).buffer;
+      }
+
+      const cleared = discardImagePasteInput(buffer);
+      expect(cleared).toEqual({ held: '' });
+      expect(consumeImagePasteInput(cleared, 'next').outcome).toEqual({ kind: 'none' });
+    });
+
+    it('should start discarding once the recognized inline-image marker has arrived', () => {
+      let buffer = consumeImagePasteInput(createImagePasteBuffer(), OPENER).buffer;
+      buffer = consumeImagePasteInput(buffer, '1337;Fil').buffer;
+      expect(discardImagePasteInput(buffer)).toEqual({ held: '' });
+
+      buffer = consumeImagePasteInput(buffer, 'e=').buffer;
+      expect(buffer.held).toBe(']1337;File=');
+      expect(discardImagePasteInput(buffer)).toEqual({ held: '', clearing: true });
+    });
+
+    it('should move an existing malformed-image discard to the resumable state', () => {
+      let result = consumeImagePasteInput(createImagePasteBuffer(), OPENER, true);
+      result = consumeImagePasteInput(result.buffer, `1337;File=inline=1:${'A'.repeat(MAX_PENDING_INLINE_IMAGE_CHARS)}`, true);
+      expect(result.outcome).toEqual({ kind: 'error', rest: '' });
+      expect(result.buffer.discarding).toBe(true);
+
+      const cleared = discardImagePasteInput(result.buffer);
+      expect(cleared).toEqual({ held: '', clearing: true });
+      const resumed = consumeImagePasteInput(cleared, 'a', true);
+      expect(resumed).toEqual({ buffer: { held: '' }, outcome: { kind: 'none' } });
+    });
   });
 });

@@ -1,7 +1,7 @@
 import { useInput, usePaste, type Key } from 'ink';
 import type { useManagerImages } from './useManagerImages.js';
 import type { RefObject } from 'react';
-import { applyEditorKey, commitEditorInput, createEditorState, replaceEditorText, type EditorState } from '../tui/editorState.js';
+import { applyEditorKey, clearEditorInput, commitEditorInput, createEditorState, replaceEditorText, type EditorState } from '../tui/editorState.js';
 import type { useConversationSkillCompletion } from '../tui/useConversationSkillCompletion.js';
 import { resolveEditorKey } from '../tui/editorKeys.js';
 import type { ManagerGoalConfirmationTarget, useManagerAbortConfirmation } from './useManagerAbortConfirmation.js';
@@ -80,6 +80,13 @@ export function useManagerInput({
   const handleInput = (input: string, key: Key): void => {
     if (exiting.current) return;
     if (key.ctrl && input === 'c') {
+      const editable = !isEpicsOpen() && !selection.isOpen() && abortTarget === null
+        && answerTarget?.stage !== 'report' && !savingAnswer.current;
+      if (editable && editorRef.current.text !== '') {
+        images.paste.discardPendingInserts();
+        editDraft(clearEditorInput(editorRef.current));
+        return;
+      }
       exiting.current = true;
       onExit();
       return;

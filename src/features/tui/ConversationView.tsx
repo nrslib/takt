@@ -27,6 +27,7 @@ import type { UserMessageColors } from './terminalColors.js';
 import { toDisplayText, toSingleLineText } from './displayText.js';
 import {
   applyEditorKey,
+  clearEditorInput,
   commitEditorInput,
   createEditorState,
   replaceEditorText,
@@ -718,6 +719,7 @@ export function ConversationView({
     routeInput: routeImagePasteInput,
     flushPending: flushPendingImagePasteText,
     captureClipboard: captureClipboardImage,
+    discardPendingInserts: discardPendingImageInserts,
   } = useImagePaste({
     sink: conversation,
     lang,
@@ -872,12 +874,17 @@ export function ConversationView({
     if (exitedRef.current) {
       return;
     }
-    // Ctrl+D cancels next to Ctrl+C, whatever the draft holds, exactly as the
-    // readline editor treats the two (lineEditor.ts).
+    // Ctrl+C clears a draft with text and cancels only when the input is empty;
+    // Ctrl+D cancels even when the draft has text.
     if (key.ctrl && (input === 'c' || input === 'd')) {
       // A second interrupt stops waiting on a provider that ignores the abort.
       if (cancellingRef.current) {
         exit({ kind: 'result', result: CANCELLED });
+        return;
+      }
+      if (input === 'c' && editorRef.current.text !== '') {
+        discardPendingImageInserts();
+        updateEditor(clearEditorInput(editorRef.current));
         return;
       }
       void finishRun({ kind: 'result', result: CANCELLED });

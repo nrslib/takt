@@ -19,6 +19,7 @@ export function useManagerImages(input: {
   const stopped = useRef(false);
   const stopping = useRef<Promise<void> | undefined>(undefined);
   const pending = useRef(new Set<PendingWork>());
+  const deferGeneration = useRef(0);
   const epoch = useRef(0);
   const previousConnection = useRef(input.connection);
   const observeConnection = (connection: typeof input.connection): void => {
@@ -56,7 +57,7 @@ export function useManagerImages(input: {
     return image.placeholder;
   };
   const sealImages = (): void => { for (const store of ownedStores.current) store.seal(); };
-  const paste = useImagePaste({ lang: input.lang, rejectInvalidImages: true,
+  const pasteHandlers = useImagePaste({ lang: input.lang, rejectInvalidImages: true,
     sink: {
       async pasteClipboardImage(signal) {
         const client = latest.current.client;
@@ -78,6 +79,14 @@ export function useManagerImages(input: {
     },
     isStopped: () => stopped.current || !latest.current.enabled,
   });
+  // Clearing a draft drops both the delayed image insert and the input that waited for it.
+  const paste = {
+    ...pasteHandlers,
+    discardPendingInserts: () => {
+      pasteHandlers.discardPendingInserts();
+      deferGeneration.current += 1;
+    },
+  };
   const stop = (): Promise<void> => {
     stopped.current = true;
     sealImages();
@@ -94,7 +103,10 @@ export function useManagerImages(input: {
     paste,
     hasPending: () => pending.current.size > 0,
     defer(action: () => void) {
-      void awaitPendingWork(pending.current).then(() => { if (!stopped.current) action(); });
+      const generation = deferGeneration.current;
+      void awaitPendingWork(pending.current).then(() => {
+        if (!stopped.current && deferGeneration.current === generation) action();
+      });
     },
     async resolve(text: string): Promise<{ text: string; ids: string[] }> {
       const referenced = resolveReferencedImageAttachments(text, [...images.current].map(([placeholder, { source }]) => ({ ...source, placeholder })));

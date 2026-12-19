@@ -374,7 +374,7 @@ tui:
     extractRetryAgreement: "Summarizing the agreed retry position..."
     reviseInstruction: "Revising the instruction..."
     composeTell: "Composing the instruction..."
-    hint: "Enter: send  Shift+Enter: newline  Tab: complete  ↑↓: move/history  Ctrl+C: cancel"
+    hint: "Enter send  Shift+Enter newline  Tab complete  ↑↓ move/history  ^C clear/exit"
     placeholder: "Type a task, / for commands"
     queuedHint: "↑ to edit the queued line"
     queuedMore: "+{count} more queued"
@@ -482,8 +482,8 @@ director:
   standaloneInquiryReminder: "I’ll wait for your answer. Reply in the Web Inbox or press Ctrl+R in the assigned Manager’s TUI."
   author: "Director"
   managerAuthor: "Manager"
-  inputHint: "Enter Send  Ctrl+P Proposals  Ctrl+R Q&A{count}  Ctrl+G Goals  Ctrl+L Mgr  Ctrl+O History  Ctrl+C Exit"
-  compactInputHint: "↵ Send  ^P Proposals  ^R Q&A{count}  ^G Goals  ^L Mgr  ^O History  ^C Exit"
+  inputHint: "Enter Send  Ctrl+P Proposals  Ctrl+R Q&A{count}  Ctrl+G Goals  Ctrl+L Mgr  Ctrl+O History  Ctrl+C Clear/Exit"
+  compactInputHint: "↵ Send  ^P Proposals  ^R Q&A{count}  ^G Goals  ^L Mgr  ^O History  ^C Clear/Exit"
   proposals:
     title: "Goal proposals"
     empty: "There are no pending proposals."
@@ -601,7 +601,7 @@ manager:
   assignmentHeading: "Assignment: {name}"
   assignmentHeadingMultiple: "Assignment: {name} + {count} more"
   counts: "Ongoing {goals} / Awaiting merge {awaiting} / Pending {questions}"
-  inputHint: "Enter Send  Shift+Enter Newline  Esc Interrupt  ^R Inquiries  ^G Goals  ^T Epics  ^C Exit"
+  inputHint: "Enter Send  Shift+Enter Newline  Esc Interrupt  ^R Inquiries  ^G Goals  ^T Epics  ^C Clear/Exit"
   epics:
     listTitle: "Epics"
     detailTitle: "Epic details"

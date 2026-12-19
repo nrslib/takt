@@ -29,6 +29,7 @@ This document provides a complete reference for all TAKT CLI commands and option
 Ink draws the task conversation whenever stdin and stdout are TTYs, with or without this flag. Piped input uses the plain reader. With `--tui`, the absence of a TTY causes an error without falling back to that reader. Workflow, mode and post-summary selections use the usual selectors; the TUI draws the conversation.
 
 Enter sends, Shift+Enter or Option+Enter inserts a newline, Ctrl+K cuts to the end of the line, and Esc interrupts the answer in progress. Input submitted while the assistant is answering is queued and sent when it finishes. Before the queue starts moving, ↑ takes back the last queued line for editing. Interrupting an answer sends queued input as the next turn.
+When the input contains text, `Ctrl+C` clears the draft without leaving the screen; pressing `Ctrl+C` again with an empty input leaves as before.
 
 Interrupted user messages are quoted in sending order before the next regular message, whether queued or typed later. Another interruption also retains the current message, until an answer completes. Commands do not receive or consume these pending messages; `/go` summarizes the original history, including undelivered messages. The display and history retain each original message once. Ending the conversation without another regular message sends nothing further.
 
@@ -96,7 +97,7 @@ Pi's exception handler does not add update advice. If you are using an older SDK
 
 ## Manager
 
-In the manager TUI, `Ctrl+R` opens inquiries and `Ctrl+G` opens ongoing goals. Both keys work while manager is processing. Type `/make-goal` in the input box and press `Enter` to create a goal proposal from the current conversation. Even when a proposal is already displayed, this only regenerates it; it does not register the goal. Use `↑↓` to choose **Register goal** or **Return to conversation without registering**, then press `Enter`. The default returns to the conversation and dismisses the proposal. Select **Register goal** to register it. Insufficient material is reported so you can continue the conversation. Typing `/` in the input box shows `/make-goal` as a completion candidate; press `Tab` to accept it. Send `/clear` to start the conversation over: manager's AI begins a new session and earlier messages are no longer shown, while goals and proposals stay as they are. Input starting with `/` other than `/make-goal`, `/verify`, and `/clear` is sent to manager as a regular message. See [Managing goals](./goal-management.md) for menu operations.
+In the manager TUI, `Ctrl+R` opens inquiries and `Ctrl+G` opens ongoing goals. Both keys work while manager is processing. When the input box accepts input, `Ctrl+C` clears text if present, and with an empty input box it closes only the manager screen while the daemon continues processing. While input is not accepted, such as while an answer is being saved, `Ctrl+C` closes only the manager screen even if text remains, while the daemon continues processing. Type `/make-goal` in the input box and press `Enter` to create a goal proposal from the current conversation. Even when a proposal is already displayed, this only regenerates it; it does not register the goal. Use `↑↓` to choose **Register goal** or **Return to conversation without registering**, then press `Enter`. The default returns to the conversation and dismisses the proposal. Select **Register goal** to register it. Insufficient material is reported so you can continue the conversation. Typing `/` in the input box shows `/make-goal` as a completion candidate; press `Tab` to accept it. Send `/clear` to start the conversation over: manager's AI begins a new session and earlier messages are no longer shown, while goals and proposals stay as they are. Input starting with `/` other than `/make-goal`, `/verify`, and `/clear` is sent to manager as a regular message. See [Managing goals](./goal-management.md) for menu operations.
 
 Opening manager starts the daemon if needed and waits until it is ready. The TUI sends conversation requests to the daemon and displays results. Accepted turns continue after the TUI closes. Reopening for the same repository or workspace, or opening a second TUI for that assignment, connects to the same conversation and restores any summary awaiting approval. Previous messages, completed tool history, and replies are also shown again in the conversation log, in that order for each turn (Thinking and text shown between tool calls are not). See [Managing goals](./goal-management.md) for message acceptance and waiting, storage, and interruption after a daemon restart.
 
@@ -142,6 +143,8 @@ Removing a registration invalidates its connection token but does not revoke a G
 ## Director
 
 `takt director` opens a conversation TUI in an interactive terminal. The daemon owns the conversation: closing and reopening the TUI continues the same conversation, including when launched from another assigned repository. Previous messages and replies are not redisplayed; history is managed by the provider's session.
+When the conversation, answer, or consultation input field accepts input, `Ctrl+C` clears the text if any; with an empty input, it closes the screen while the daemon continues the conversation.
+While input is not accepted, such as while an answer is being saved, `Ctrl+C` closes the screen even if text remains, and the daemon continues the conversation.
 
 ```bash
 takt director
@@ -426,6 +429,8 @@ After delivery succeeds, `takt_tell_run` and CLI `/tell` append instructions to 
 ## Instant Exec Mode
 
 `takt exec` starts TAKT's interactive task-entry mode without writing workflow YAML by hand. The Assistant agent clarifies the request, `/go` turns the conversation into a generated workflow, Worker agent(s) implement the task, Review agent(s) review the result, the Replanning agent asks the user for direction when needed, and loop detection prevents repeated unproductive cycles.
+In the exec conversation and the single-question input shown by `/setup`, `Ctrl+C` clears the draft when there is text.
+With an empty input, the `/setup` question is cancelled and returns to the `/setup` menu without ending `takt exec`.
 
 ```bash
 takt exec          # use previous config, or default on first run

@@ -184,7 +184,7 @@ it('routes deferred navigation and Enter to the latest director screen', async (
   } finally { preparing.resolve(image); }
 });
 
-it.each(['\x03', '\x04', 'unmount'])('stops image preparation on %j and removes temporary bytes after late completion', async (exit) => {
+it.each(['\x04', 'unmount'])('stops image preparation on %j and removes temporary bytes after late completion', async (exit) => {
   const c = mount();
   const preparing = deferred<ManagerImageAttachmentReference>();
   c.client.prepareImage.mockReturnValueOnce(preparing.promise);
@@ -206,6 +206,173 @@ it.each(['\x03', '\x04', 'unmount'])('stops image preparation on %j and removes 
     expect(c.client.close).toHaveBeenCalledOnce();
     const temporary = join(c.root, '.takt', 'tmp', 'images');
     expect(readdirSync(temporary)).toEqual([]);
+  } finally {
+    preparing.resolve(image);
+    c.app.unmount();
+    rmSync(c.root, { recursive: true, force: true });
+  }
+});
+
+it('clears a Director draft on Ctrl+C while preparing an image, discards the late placeholder, and sends no attachment', async () => {
+  const c = mount();
+  const preparing = deferred<ManagerImageAttachmentReference>();
+  c.client.prepareImage.mockReturnValueOnce(preparing.promise);
+  await draft(c, 'Unsent draft');
+  try {
+    c.app.stdin.write('\x16');
+    await waitFor(() => expect(c.client.prepareImage).toHaveBeenCalledOnce());
+
+    c.app.stdin.write('\x03');
+    await waitFor(() => {
+      expect(c.prompt()).toContain(getLabel('director.placeholder', 'en'));
+      expect(c.prompt()).not.toContain('Unsent draft');
+    });
+    expect(c.onExit).not.toHaveBeenCalled();
+    expect(c.client.submit).not.toHaveBeenCalled();
+
+    preparing.resolve(image);
+    await waitFor(() => {
+      expect(c.prompt()).toContain(getLabel('director.placeholder', 'en'));
+      expect(c.prompt()).not.toContain(image.placeholder);
+    });
+    expect(c.onExit).not.toHaveBeenCalled();
+
+    await draft(c, 'Next message');
+    c.app.stdin.write(ENTER);
+    await waitFor(() => expect(c.client.commands()).toEqual([{ kind: 'message', text: 'Next message' }]));
+    expect(c.onExit).not.toHaveBeenCalled();
+  } finally {
+    preparing.resolve(image);
+    c.app.unmount();
+    rmSync(c.root, { recursive: true, force: true });
+  }
+});
+
+it('clears a pasted Director image placeholder on Ctrl+C and sends the next message without an attachment', async () => {
+  const c = mount();
+  try {
+    c.app.stdin.write('\x16');
+    await waitFor(() => expect(c.prompt()).toContain(image.placeholder));
+    expect(c.onExit).not.toHaveBeenCalled();
+
+    c.app.stdin.write('\x03');
+    await waitFor(() => {
+      expect(c.prompt()).toContain(getLabel('director.placeholder', 'en'));
+      expect(c.prompt()).not.toContain(image.placeholder);
+    });
+    expect(c.onExit).not.toHaveBeenCalled();
+    expect(c.client.submit).not.toHaveBeenCalled();
+
+    await draft(c, 'Next message');
+    c.app.stdin.write(ENTER);
+    await waitFor(() => expect(c.client.commands()).toEqual([{ kind: 'message', text: 'Next message' }]));
+  } finally {
+    c.app.unmount();
+    rmSync(c.root, { recursive: true, force: true });
+  }
+});
+
+it('discards deferred keys and pastes queued before Ctrl+C clears the Director draft and replays only later input', async () => {
+  const c = mount();
+  const preparing = deferred<ManagerImageAttachmentReference>();
+  c.client.prepareImage.mockReturnValueOnce(preparing.promise);
+  await draft(c, 'before');
+  const tick = (): Promise<void> => new Promise<void>((resolve) => { setTimeout(resolve, 20); });
+  try {
+    c.app.stdin.write('\x16');
+    await waitFor(() => expect(c.client.prepareImage).toHaveBeenCalledOnce());
+
+    c.app.stdin.write('key');
+    await tick();
+    c.app.stdin.write('\x1b[200~pasted\x1b[201~');
+    await tick();
+    c.app.stdin.write(ENTER);
+    await tick();
+
+    c.app.stdin.write('\x03');
+    await waitFor(() => {
+      expect(c.prompt()).toContain(getLabel('director.placeholder', 'en'));
+      expect(c.prompt()).not.toContain('before');
+    });
+    expect(c.onExit).not.toHaveBeenCalled();
+
+    c.app.stdin.write('post');
+    await tick();
+    preparing.resolve(image);
+    await waitFor(() => {
+      expect(c.prompt()).toContain('post');
+      expect(c.prompt()).not.toContain('key');
+      expect(c.prompt()).not.toContain('pasted');
+      expect(c.prompt()).not.toContain(image.placeholder);
+    });
+    expect(c.client.commands()).toEqual([]);
+    expect(c.onExit).not.toHaveBeenCalled();
+
+    c.app.stdin.write(ENTER);
+    await waitFor(() => expect(c.client.commands()).toEqual([{ kind: 'message', text: 'post' }]));
+  } finally {
+    preparing.resolve(image);
+    c.app.unmount();
+    rmSync(c.root, { recursive: true, force: true });
+  }
+});
+
+it.each(['\x07', '\\'])('discards an interrupted image continuation after Ctrl+C and sends only later input (terminator %j)', async (terminator) => {
+  const c = mount();
+  const tick = (): Promise<void> => new Promise<void>((resolve) => { setTimeout(resolve, 20); });
+  try {
+    await draft(c, 'Unsent draft');
+    c.app.stdin.write('\x1b]');
+    c.app.stdin.write('1337;File=inline=1;name=shot.png;size=4:');
+    await tick();
+    c.app.stdin.write('\x03');
+    await waitFor(() => {
+      expect(c.prompt()).toContain(getLabel('director.placeholder', 'en'));
+      expect(c.prompt()).not.toContain('Unsent draft');
+    });
+    expect(c.onExit).not.toHaveBeenCalled();
+
+    c.app.stdin.write('iVBOR');
+    await tick();
+    c.app.stdin.write('w0KGgo=' + terminator);
+    await tick();
+
+    expect(c.prompt()).not.toContain('iVBOR');
+    expect(c.prompt()).not.toContain('w0KGgo');
+    expect(c.prompt()).not.toContain(image.placeholder);
+    expect(c.client.prepareImage).not.toHaveBeenCalled();
+    expect(c.client.submit).not.toHaveBeenCalled();
+    c.app.stdin.write(ENTER);
+    await tick();
+    expect(c.client.commands()).toEqual([]);
+
+    await draft(c, 'Next message');
+    c.app.stdin.write(ENTER);
+    await waitFor(() => expect(c.client.commands()).toEqual([{ kind: 'message', text: 'Next message' }]));
+    expect(c.client.prepareImage).not.toHaveBeenCalled();
+  } finally {
+    c.app.unmount();
+    rmSync(c.root, { recursive: true, force: true });
+  }
+});
+
+it('exits on Ctrl+C with an empty Director input while preparing an image and cleans up', async () => {
+  const c = mount();
+  const preparing = deferred<ManagerImageAttachmentReference>();
+  c.client.prepareImage.mockReturnValueOnce(preparing.promise);
+  try {
+    c.app.stdin.write('\x16');
+    await waitFor(() => expect(c.client.prepareImage).toHaveBeenCalledOnce());
+    const source = c.client.prepareImage.mock.calls[0]![0];
+    expect(existsSync(source)).toBe(true);
+    c.app.stdin.write('\x03');
+    await waitFor(() => expect(c.onExit).toHaveBeenCalledOnce());
+    c.app.unmount();
+    preparing.resolve(image);
+    await waitFor(() => expect(existsSync(source)).toBe(false));
+    expect(c.client.submit).not.toHaveBeenCalled();
+    expect(c.client.close).toHaveBeenCalledOnce();
+    expect(readdirSync(join(c.root, '.takt', 'tmp', 'images'))).toEqual([]);
   } finally {
     preparing.resolve(image);
     c.app.unmount();

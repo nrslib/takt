@@ -44,7 +44,14 @@ export type ImagePasteOutcome =
 export interface ImagePasteBuffer {
   /** Bytes withheld from the editor because they may still open an image. */
   readonly held: string;
+  /** Malformed image data is being discarded until its terminator. */
   readonly discarding?: boolean;
+  /**
+   * The cleared draft's interrupted image payload is being discarded until its
+   * terminator. Unlike `discarding`, input that cannot continue an image ends
+   * this state so the user can type again.
+   */
+  readonly clearing?: boolean;
 }
 
 export interface ImagePasteResult {
@@ -54,6 +61,18 @@ export interface ImagePasteResult {
 
 export function createImagePasteBuffer(): ImagePasteBuffer {
   return { held: '' };
+}
+
+/**
+ * Drops the draft and discards an interrupted image payload until its
+ * terminator. Unrecognized prefixes are released at once, and an existing
+ * malformed-image discard becomes resumable so Ctrl+C never traps input.
+ */
+export function discardImagePasteInput(buffer: ImagePasteBuffer): ImagePasteBuffer {
+  if (buffer.discarding || buffer.clearing || buffer.held.startsWith(INLINE_IMAGE_MARKER)) {
+    return { held: '', clearing: true };
+  }
+  return createImagePasteBuffer();
 }
 
 function release(text: string, consumed: boolean): ImagePasteResult {
@@ -88,6 +107,15 @@ function endsHold(text: string): boolean {
   return false;
 }
 
+function containsNonAscii(text: string): boolean {
+  for (const character of text) {
+    if ((character.codePointAt(0) ?? 0) > 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function isMarkerPrefix(text: string): boolean {
   return text.length < INLINE_IMAGE_MARKER.length && INLINE_IMAGE_MARKER.startsWith(text);
 }
@@ -110,6 +138,11 @@ function hasInlineImageParam(text: string): boolean {
  * An event whose text carries a control character other than the sequence's own
  * terminator (Enter, Ctrl+J) is treated the same way and reported as unconsumed.
  *
+ * A clearing buffer drops chunks that can continue an image until a terminator.
+ * Any event that cannot continue an image is re-evaluated against an empty
+ * buffer, so a lone opener starts another image and ordinary input returns to
+ * the caller.
+ *
  * Never throws: by default malformed or oversized sequences pass through.
  * Manager callers opt into rejecting recognized image payloads instead.
  */
@@ -123,6 +156,14 @@ export function consumeImagePasteInput(
     return { buffer: end < 0 ? { held: '', discarding: true } : createImagePasteBuffer(),
       outcome: { kind: 'error', rest: end < 0 ? '' : text.slice(end + 1) } };
   };
+  if (buffer.clearing) {
+    const end = imageTerminator(chunk, rejectInvalidImages);
+    if (end >= 0) return release(chunk.slice(end + 1), true);
+    if (chunk === '' || endsHold(chunk) || chunk.length === 1 || containsNonAscii(chunk)) {
+      return consumeImagePasteInput(createImagePasteBuffer(), chunk, rejectInvalidImages);
+    }
+    return { buffer: { held: '', clearing: true }, outcome: { kind: 'pending' } };
+  }
   if (buffer.discarding) {
     const end = imageTerminator(chunk, rejectInvalidImages);
     if (end >= 0) return release(chunk.slice(end + 1), true);

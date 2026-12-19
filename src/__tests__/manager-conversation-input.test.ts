@@ -11,7 +11,7 @@ const key: Key = { upArrow: false, downArrow: false, leftArrow: false, rightArro
 function fixture() {
   hooks.input.mockClear(); hooks.paste.mockClear();
   const options: Parameters<typeof useManagerInput>[0] = {
-    images: { paste: { routeInput: vi.fn(() => false), flushPending: vi.fn(), captureClipboard: vi.fn() },
+    images: { paste: { routeInput: vi.fn(() => false), flushPending: vi.fn(), captureClipboard: vi.fn(), discardPendingInserts: vi.fn() },
       hasPending: () => false, defer: (action) => action(), resolve: async (text) => ({ text, ids: [] }), stop: async () => {} },
     currentHandlers: { current: null },
     exiting: { current: false }, active: { current: true }, isRegistering: () => false, savingAnswer: { current: null }, editorRef: { current: createEditorState('answer') },
@@ -140,5 +140,38 @@ it('routes Ctrl+T to Epics before turn interruption and blocks pasted conversati
   input('t', { ...key, ctrl: true });
   expect(f.options.openEpics).toHaveBeenCalledOnce();
   expect(f.options.browseTools).not.toHaveBeenCalled();
+  expect(f.options.submit).not.toHaveBeenCalled();
+});
+
+it('exits immediately on Ctrl+C with an empty manager draft even while image work is pending', () => {
+  const f = fixture();
+  f.options.editorRef.current = createEditorState('');
+  f.options.images.hasPending = () => true;
+  const defer = vi.fn();
+  f.options.images.defer = defer;
+  const input = f.bind();
+  input('c', { ...key, ctrl: true });
+  expect(f.options.onExit).toHaveBeenCalledOnce();
+  expect(defer).not.toHaveBeenCalled();
+  expect(f.options.edit).not.toHaveBeenCalled();
+});
+
+it('leaves a non-editable manager screen on Ctrl+C even when the hidden draft has text', () => {
+  const f = fixture();
+  vi.mocked(f.options.isEpicsOpen).mockReturnValue(true);
+  const input = f.bind();
+  input('c', { ...key, ctrl: true });
+  expect(f.options.onExit).toHaveBeenCalledOnce();
+  expect(f.options.edit).not.toHaveBeenCalled();
+  expect(f.options.submit).not.toHaveBeenCalled();
+});
+
+it('leaves the manager screen on Ctrl+C while an answer is being saved', () => {
+  const f = fixture();
+  f.options.savingAnswer.current = { operationId: null };
+  const input = f.bind();
+  input('c', { ...key, ctrl: true });
+  expect(f.options.onExit).toHaveBeenCalledOnce();
+  expect(f.options.edit).not.toHaveBeenCalled();
   expect(f.options.submit).not.toHaveBeenCalled();
 });

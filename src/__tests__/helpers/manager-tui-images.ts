@@ -283,7 +283,7 @@ it('stores clipboard bytes with private directory and file permissions before pr
   }
 });
 
-it('detaches on Ctrl+C while preparing an image and never submits a late completion', async () => {
+it('clears the draft on Ctrl+C while preparing an image, discards the late placeholder, and sends no attachment', async () => {
   const context = mountImages();
   const preparation = deferred<{ id: string; placeholder: string; path: string }>();
   context.client.prepareImage.mockReturnValueOnce(preparation.promise);
@@ -293,6 +293,142 @@ it('detaches on Ctrl+C while preparing an image and never submits a late complet
     context.app.stdin.write('\x16');
     await waitFor(() => expect(context.client.prepareImage).toHaveBeenCalledOnce());
 
+    context.app.stdin.write('\x03');
+    await waitFor(() => {
+      expect(promptFrame(context)).toContain('Discuss your goal');
+      expect(promptFrame(context)).not.toContain('Unsent draft');
+    });
+    expect(context.onExit).not.toHaveBeenCalled();
+    expect(context.client.submit).not.toHaveBeenCalled();
+
+    preparation.resolve({ id: imageId, placeholder: '[Image #1]', path: '/private/manager-images/image-1.png' });
+    await waitFor(() => {
+      expect(promptFrame(context)).toContain('Discuss your goal');
+      expect(promptFrame(context)).not.toContain('[Image #1]');
+    });
+    expect(context.onExit).not.toHaveBeenCalled();
+
+    context.app.stdin.write('Next message');
+    await waitFor(() => expect(promptFrame(context)).toContain('Next message'));
+    context.app.stdin.write(ENTER);
+    await waitFor(() => expect(context.client.commands()).toEqual([{ kind: 'message', text: 'Next message' }]));
+    expect(context.client.prepareImage).toHaveBeenCalledOnce();
+    expect(context.onExit).not.toHaveBeenCalled();
+
+    context.app.unmount();
+    expect(context.client.close).toHaveBeenCalledOnce();
+  } finally {
+    preparation.resolve({ id: imageId, placeholder: '[Image #1]', path: '/private/manager-images/image-1.png' });
+  }
+});
+
+it('clears a pasted image placeholder on Ctrl+C and sends the next message without an attachment', async () => {
+  const context = mountImages();
+  context.app.stdin.write('\x16');
+  await waitFor(() => expect(promptFrame(context)).toContain('[Image #1]'));
+  expect(context.onExit).not.toHaveBeenCalled();
+
+  context.app.stdin.write('\x03');
+  await waitFor(() => {
+    expect(promptFrame(context)).toContain('Discuss your goal');
+    expect(promptFrame(context)).not.toContain('[Image #1]');
+  });
+  expect(context.onExit).not.toHaveBeenCalled();
+  expect(context.client.submit).not.toHaveBeenCalled();
+
+  context.app.stdin.write('Next message');
+  await waitFor(() => expect(promptFrame(context)).toContain('Next message'));
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(context.client.commands()).toEqual([{ kind: 'message', text: 'Next message' }]));
+});
+
+it('discards deferred keys and pastes queued before Ctrl+C clears the draft and replays only later input', async () => {
+  const context = mountImages();
+  const preparation = deferred<{ id: string; placeholder: string; path: string }>();
+  context.client.prepareImage.mockReturnValueOnce(preparation.promise);
+  context.app.stdin.write('before');
+  await waitFor(() => expect(promptFrame(context)).toContain('before'));
+  const tick = (): Promise<void> => new Promise<void>((resolve) => { setTimeout(resolve, 20); });
+  try {
+    context.app.stdin.write('\x16');
+    await waitFor(() => expect(context.client.prepareImage).toHaveBeenCalledOnce());
+
+    context.app.stdin.write('key');
+    await tick();
+    context.app.stdin.write('\x1b[200~pasted\x1b[201~');
+    await tick();
+    context.app.stdin.write(ENTER);
+    await tick();
+
+    context.app.stdin.write('\x03');
+    await waitFor(() => {
+      expect(promptFrame(context)).toContain('Discuss your goal');
+      expect(promptFrame(context)).not.toContain('before');
+    });
+    expect(context.onExit).not.toHaveBeenCalled();
+
+    context.app.stdin.write('post');
+    await tick();
+    preparation.resolve({ id: imageId, placeholder: '[Image #1]', path: '/private/manager-images/image-1.png' });
+    await waitFor(() => {
+      expect(promptFrame(context)).toContain('post');
+      expect(promptFrame(context)).not.toContain('key');
+      expect(promptFrame(context)).not.toContain('pasted');
+      expect(promptFrame(context)).not.toContain('[Image #1]');
+    });
+    expect(context.client.commands()).toEqual([]);
+    expect(context.onExit).not.toHaveBeenCalled();
+
+    context.app.stdin.write(ENTER);
+    await waitFor(() => expect(context.client.commands()).toEqual([{ kind: 'message', text: 'post' }]));
+  } finally {
+    preparation.resolve({ id: imageId, placeholder: '[Image #1]', path: '/private/manager-images/image-1.png' });
+  }
+});
+
+it.each(['\x07', '\\'])('discards an interrupted image continuation after Ctrl+C and sends only later input (terminator %j)', async (terminator) => {
+  const context = mountImages();
+  const tick = (): Promise<void> => new Promise<void>((resolve) => { setTimeout(resolve, 20); });
+  context.app.stdin.write('draft');
+  await waitFor(() => expect(promptFrame(context)).toContain('draft'));
+
+  context.app.stdin.write('\x1b]');
+  context.app.stdin.write('1337;File=inline=1;name=shot.png;size=4:');
+  await tick();
+  context.app.stdin.write('\x03');
+  await waitFor(() => {
+    expect(promptFrame(context)).toContain('Discuss your goal');
+    expect(promptFrame(context)).not.toContain('draft');
+  });
+  expect(context.onExit).not.toHaveBeenCalled();
+
+  context.app.stdin.write('iVBOR');
+  await tick();
+  context.app.stdin.write('w0KGgo=' + terminator);
+  await tick();
+
+  expect(promptFrame(context)).not.toContain('iVBOR');
+  expect(promptFrame(context)).not.toContain('w0KGgo');
+  expect(promptFrame(context)).not.toContain('[Image #1]');
+  expect(context.client.prepareImage).not.toHaveBeenCalled();
+  expect(readClipboardImage).not.toHaveBeenCalled();
+  context.app.stdin.write(ENTER);
+  await tick();
+  expect(context.client.commands()).toEqual([]);
+
+  context.app.stdin.write('Next message');
+  await waitFor(() => expect(promptFrame(context)).toContain('Next message'));
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(context.client.commands()).toEqual([{ kind: 'message', text: 'Next message' }]));
+});
+
+it('exits on Ctrl+C with an empty input while preparing an image and cleans up without submitting', async () => {
+  const context = mountImages();
+  const preparation = deferred<{ id: string; placeholder: string; path: string }>();
+  context.client.prepareImage.mockReturnValueOnce(preparation.promise);
+  try {
+    context.app.stdin.write('\x16');
+    await waitFor(() => expect(context.client.prepareImage).toHaveBeenCalledOnce());
     context.app.stdin.write('\x03');
     preparation.resolve({ id: imageId, placeholder: '[Image #1]', path: '/private/manager-images/image-1.png' });
     await waitFor(() => expect(context.onExit).toHaveBeenCalledOnce());

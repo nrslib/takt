@@ -4,6 +4,7 @@ import { toDisplayText } from './displayText.js';
 import { resolveEditorKey } from './editorKeys.js';
 import {
   applyEditorKey,
+  clearEditorInput,
   createEditorState,
   type EditorState,
 } from './editorState.js';
@@ -69,9 +70,16 @@ export function PromptScreen({
     if (doneRef.current) {
       return;
     }
-    // Backing out is Esc or either interrupt, exactly as the readline editor
-    // treats them.
-    if (key.escape || (key.ctrl && (input === 'c' || input === 'd'))) {
+    // Backing out is Esc or Ctrl+D; Ctrl+C clears a draft first.
+    if (key.escape || (key.ctrl && input === 'd')) {
+      finish(null);
+      return;
+    }
+    if (key.ctrl && input === 'c') {
+      if (editorRef.current.text !== '') {
+        edit(clearEditorInput(editorRef.current));
+        return;
+      }
       finish(null);
       return;
     }
