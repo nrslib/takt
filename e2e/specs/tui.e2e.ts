@@ -39,7 +39,7 @@ const MODE_PROMPT = 'Select interactive mode';
 const WORKFLOW_PROMPT = 'Select workflow';
 // Both flows choose the workflow and the mode with the same readline selectors,
 // which mark the default row; only the Ink conversation advertises these keys.
-const TUI_HINT = 'Shift+Enter: newline';
+const TUI_HINT = '^C clear/exit';
 const CLASSIC_SELECTOR_MARKER = '(default)';
 const ACTION_PROMPT = 'What would you like to do?';
 const THINKING_MARKER = 'Thinking';

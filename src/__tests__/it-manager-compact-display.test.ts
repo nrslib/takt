@@ -1012,7 +1012,10 @@ describe('manager polling and answer cancellation', () => {
       expect(label, `${key} (${lang})`).toMatch(lang === 'ja' ? /消|クリア/u : /clear/iu);
       expect(label, `${key} (${lang})`).toMatch(lang === 'ja' ? /終了|退出|抜/u : /exit|leave|quit/iu);
     }
-    expect(getLabel('tui.ui.hint', 'en')).toContain('Shift+Enter: newline');
+    const englishHint = getLabel('tui.ui.hint', 'en');
+    expect(englishHint).toBe('Enter send  Shift+Enter newline  Tab complete  ↑↓ move/history  ^C clear/exit');
+    expect(englishHint).toContain('^C clear/exit');
+    expect(stringWidth(englishHint)).toBeLessThanOrEqual(80);
   });
 
   it('shows an English assignment heading and all key guidance below the input at width 80', async () => {

@@ -874,8 +874,8 @@ export function ConversationView({
     if (exitedRef.current) {
       return;
     }
-    // Ctrl+D cancels next to Ctrl+C, whatever the draft holds, exactly as the
-    // readline editor treats the two (lineEditor.ts).
+    // Ctrl+C clears a draft with text and cancels only when the input is empty;
+    // Ctrl+D cancels even when the draft has text.
     if (key.ctrl && (input === 'c' || input === 'd')) {
       // A second interrupt stops waiting on a provider that ignores the abort.
       if (cancellingRef.current) {
