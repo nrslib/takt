@@ -22,7 +22,7 @@ function createFixture() {
   };
 }
 
-const SDK_VERSION = '0.3.0-rc.3';
+const SDK_VERSION = '0.3.0-rc.4';
 const CORDIS_VERSION = '4.2.1';
 const CORDIS_PLUGIN_GROUP_VERSION = '1.2.1';
 const CORDIS_PLUGIN_LOADER_VERSION = '1.2.1';
@@ -224,7 +224,7 @@ describe('managed DeepSeek npm dependency graph', () => {
       fixture.managed,
       fixture.lock,
       fixture.constants,
-    )).toThrow('@deepseek-ai/dsh-sandbox must be pinned to 0.3.0-rc.3');
+    )).toThrow('@deepseek-ai/dsh-sandbox must be pinned to 0.3.0-rc.4');
   });
 
   it.each(['root dependency map', 'package resolution'])('rejects a stale %s in the managed lock', (target) => {
