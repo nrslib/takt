@@ -362,6 +362,7 @@ describe('inline image paste reassembly', () => {
       ['an empty buffer', []],
       ['only the opener', [OPENER]],
       ['an unrecognized sequence prefix', [OPENER, '1337;Fil']],
+      ['a recognized marker still missing its final character', [OPENER, '1337;File']],
     ])('should leave the buffer accepting ordinary input when clearing with %s received', (_label, events) => {
       let buffer = createImagePasteBuffer();
       for (const event of events) {
@@ -380,8 +381,234 @@ describe('inline image paste reassembly', () => {
 
       buffer = consumeImagePasteInput(buffer, 'e=').buffer;
       expect(buffer.held).toBe(']1337;File=');
-      expect(discardImagePasteInput(buffer)).toEqual({ held: '', clearing: true });
+      expect(discardImagePasteInput(buffer)).toEqual({ held: '', clearing: true, clearingHeader: true });
     });
+
+    /** Replays the events that arrived before Ctrl+C, then drops the draft. */
+    function clearedAfter(events: readonly string[], rejectInvalidImages: boolean): ImagePasteBuffer {
+      let buffer = createImagePasteBuffer();
+      for (const event of events) {
+        buffer = consumeImagePasteInput(buffer, event, rejectInvalidImages).buffer;
+      }
+      return discardImagePasteInput(buffer);
+    }
+
+    /** Text the editor receives from the events, matching how `useImagePaste.routeInput` routes outcomes. */
+    function typedAfter(
+      cleared: ImagePasteBuffer,
+      events: readonly string[],
+      rejectInvalidImages: boolean,
+    ): string {
+      let buffer = cleared;
+      let typed = '';
+      for (const event of events) {
+        const read = consumeImagePasteInput(buffer, event, rejectInvalidImages);
+        buffer = read.buffer;
+        if (read.outcome.kind === 'none') {
+          typed += event;
+        } else if (read.outcome.kind === 'passthrough') {
+          typed += read.outcome.text;
+        } else if (read.outcome.kind !== 'pending') {
+          throw new Error(`unexpected ${read.outcome.kind} outcome while discarding the cleared image`);
+        }
+      }
+      return typed;
+    }
+
+    type HeaderContinuationRow = {
+      readonly label: string;
+      readonly beforeClear: readonly string[];
+      readonly events: readonly string[];
+      readonly expected: string;
+      readonly managerOnly?: boolean;
+    };
+
+    const headerContinuationRows: readonly HeaderContinuationRow[] = [
+      {
+        label: 'a full header, data and BEL in one event',
+        beforeClear: [OPENER, '1337;File='],
+        events: ['name=shot (1).png;size=8:iVBORw0KGgo=\x07tail'],
+        expected: 'tail',
+      },
+      {
+        label: 'a header event followed by data and BEL',
+        beforeClear: [OPENER, '1337;File='],
+        events: ['name=shot (1).png;size=8:iVBORw0KGgo=', 'AAAA\x07tail'],
+        expected: 'tail',
+      },
+      {
+        label: 'a header naming a non-ASCII file followed by data and BEL',
+        beforeClear: [OPENER, '1337;File='],
+        events: ['name=画面 (1).png;size=8:iVBO', 'AAAA\x07tail'],
+        expected: 'tail',
+      },
+      {
+        label: 'a header already partially received before Ctrl+C',
+        beforeClear: [OPENER, '1337;File=name=shot'],
+        events: [' (1).png;size=8:iVBORw0KGgo=', 'AAAA\x07tail'],
+        expected: 'tail',
+      },
+      {
+        label: 'a header split before its first complete parameter',
+        beforeClear: [OPENER, '1337;File='],
+        events: ['name=shot (1', ').png;size=8:iVBO', 'AAAA\x07tail'],
+        expected: 'tail',
+      },
+      {
+        label: 'an ordinary sentence',
+        beforeClear: [OPENER, '1337;File='],
+        events: ['next message!'],
+        expected: 'next message!',
+      },
+      {
+        label: 'a path-like sentence',
+        beforeClear: [OPENER, '1337;File='],
+        events: ['see C:\\work dir!'],
+        expected: 'see C:\\work dir!',
+      },
+      {
+        label: 'a sentence with a parameter-like word after a colon',
+        beforeClear: [OPENER, '1337;File='],
+        events: ['note: size=8 ok?'],
+        expected: 'note: size=8 ok?',
+      },
+      {
+        label: 'non-ASCII ordinary text',
+        beforeClear: [OPENER, '1337;File='],
+        events: ['日本語'],
+        expected: '日本語',
+      },
+      {
+        label: 'a header without its terminator followed by an ordinary sentence',
+        beforeClear: [OPENER, '1337;File='],
+        events: ['name=shot (1).png;size=8:iVBO', 'next message!'],
+        expected: 'next message!',
+      },
+      {
+        label: 'an ordinary sentence after a complete header was discarded',
+        beforeClear: [OPENER, '1337;File=inline=1;name=shot.png;size=4:'],
+        events: ['next message!'],
+        expected: 'next message!',
+      },
+      {
+        label: 'a header-shaped sentence after a complete header was discarded',
+        beforeClear: [OPENER, '1337;File=inline=1;name=shot.png;size=4:'],
+        events: ['name=a b'],
+        expected: 'name=a b',
+      },
+      {
+        label: 'a backslash terminator in manager mode',
+        beforeClear: [OPENER, '1337;File='],
+        events: ['name=shot (1).png;size=8:iVBORw0KGgo=\\tail'],
+        expected: 'tail',
+        managerOnly: true,
+      },
+    ];
+
+    const headerContinuationCases = headerContinuationRows.flatMap((row) => (
+      row.managerOnly === true
+        ? [{ ...row, rejectInvalidImages: true }]
+        : [
+          { ...row, rejectInvalidImages: false },
+          { ...row, rejectInvalidImages: true },
+        ]
+    ));
+
+    it.each(headerContinuationCases)(
+      'should type only the expected input after Ctrl+C clears during $label (rejectInvalidImages=$rejectInvalidImages)',
+      ({ beforeClear, events, expected, rejectInvalidImages }) => {
+        const cleared = clearedAfter(beforeClear, rejectInvalidImages);
+
+        expect(typedAfter(cleared, events, rejectInvalidImages)).toBe(expected);
+      },
+    );
+
+    it.each(['name=shot.png', 'size=8', 'width=50%', 'height=50%', 'preserveAspectRatio=0', 'inline=1'].flatMap((parameter) => (
+      [false, true].map((rejectInvalidImages) => ({ parameter, rejectInvalidImages }))
+    )))(
+      'should discard a header continuation carrying the $parameter parameter after another segment (rejectInvalidImages=$rejectInvalidImages)',
+      ({ parameter, rejectInvalidImages }) => {
+        const cleared = clearedAfter([OPENER, '1337;File='], rejectInvalidImages);
+
+        expect(typedAfter(cleared, [`name with space;${parameter}:AAAA`, 'AAAA\x07tail'], rejectInvalidImages)).toBe('tail');
+      },
+    );
+
+    it.each([false, true])(
+      'should stop treating events as header continuations only after discarding a separator (rejectInvalidImages=%s)',
+      (rejectInvalidImages) => {
+        const cleared = clearedAfter([OPENER, '1337;File='], rejectInvalidImages);
+
+        const headerOnly = consumeImagePasteInput(cleared, 'name=shot (1', rejectInvalidImages);
+        expect(headerOnly.outcome).toEqual({ kind: 'pending' });
+
+        const withSeparator = consumeImagePasteInput(headerOnly.buffer, ').png;size=8:iVBO', rejectInvalidImages);
+        expect(withSeparator).toEqual({ buffer: { held: '', clearing: true }, outcome: { kind: 'pending' } });
+
+        const ordinary = consumeImagePasteInput(withSeparator.buffer, 'name=a b', rejectInvalidImages);
+        expect(ordinary).toEqual({ buffer: { held: '' }, outcome: { kind: 'none' } });
+      },
+    );
+
+    it.each([false, true])(
+      'should keep the interrupted header state across another Ctrl+C (rejectInvalidImages=%s)',
+      (rejectInvalidImages) => {
+        const cleared = clearedAfter([OPENER, '1337;File='], rejectInvalidImages);
+        const clearedAgain = discardImagePasteInput(cleared);
+
+        expect(clearedAgain).toEqual({ held: '', clearing: true, clearingHeader: true });
+
+        const header = consumeImagePasteInput(clearedAgain, 'name=shot (1', rejectInvalidImages);
+        expect(header.outcome).toEqual({ kind: 'pending' });
+        const rest = consumeImagePasteInput(header.buffer, ').png;size=8:iVBO', rejectInvalidImages);
+        const ended = consumeImagePasteInput(rest.buffer, 'AAAA\x07tail', rejectInvalidImages);
+        expect(ended).toEqual({ buffer: { held: '' }, outcome: { kind: 'passthrough', text: 'tail', consumed: true } });
+      },
+    );
+
+    it.each([false, true])(
+      'should discard up to BEL in the same event while the header is interrupted (rejectInvalidImages=%s)',
+      (rejectInvalidImages) => {
+        const cleared = clearedAfter([OPENER, '1337;File='], rejectInvalidImages);
+
+        expect(typedAfter(cleared, ['not an image\x07tail'], rejectInvalidImages)).toBe('tail');
+      },
+    );
+
+    it.each([false, true])(
+      'should not discard a header-shaped event whose data after the separator is not base64 (rejectInvalidImages=%s)',
+      (rejectInvalidImages) => {
+        const cleared = clearedAfter([OPENER, '1337;File='], rejectInvalidImages);
+
+        expect(typedAfter(cleared, ['name=shot:not base64'], rejectInvalidImages)).toBe('name=shot:not base64');
+      },
+    );
+
+    it.each([false, true])(
+      'should not discard an event whose parameter name is not at the start or after a semicolon (rejectInvalidImages=%s)',
+      (rejectInvalidImages) => {
+        const cleared = clearedAfter([OPENER, '1337;File='], rejectInvalidImages);
+
+        expect(typedAfter(cleared, ['filename=x y:AAAA'], rejectInvalidImages)).toBe('filename=x y:AAAA');
+      },
+    );
+
+    it.each(([
+      ['before the separator', 'name=x\n:AAAA'],
+      ['after the separator', 'name=x:AA\nAA'],
+    ] as const).flatMap(([position, event]) => (
+      [false, true].map((rejectInvalidImages) => ({ position, event, rejectInvalidImages }))
+    )))(
+      'should not discard a header-shaped event with a non-BEL control character $position (rejectInvalidImages=$rejectInvalidImages)',
+      ({ event, rejectInvalidImages }) => {
+        const cleared = clearedAfter([OPENER, '1337;File='], rejectInvalidImages);
+
+        expect(consumeImagePasteInput(cleared, event, rejectInvalidImages)).toEqual({
+          buffer: { held: '' },
+          outcome: { kind: 'none' },
+        });
+      },
+    );
 
     it('should move an existing malformed-image discard to the resumable state', () => {
       let result = consumeImagePasteInput(createImagePasteBuffer(), OPENER, true);
