@@ -137,6 +137,10 @@ export function saveDashboardSettingsYaml(file, project, edit) {
   return requestMutation(settingsFileUrl('yaml', file, project), edit);
 }
 
+export function requestSettingsChat(file, project, request, signal) {
+  return requestMutation(settingsFileUrl('chat', file, project), request, signal);
+}
+
 export function restartDashboardDaemon() {
   return requestMutation('/api/settings/daemon/restart', {});
 }
@@ -152,7 +156,7 @@ export function getDirectorState(target, before, signal, board = false) {
   return sessionQuery(`/api/director/state?${params}`, signal);
 }
 
-export function getDirectorGoalSpecifications(goal, signal, acceptanceCriteriaVersion) {
+export function getDirectorSavedGoalDetails(goal, signal, acceptanceCriteriaVersion) {
   const query = new URLSearchParams({ goal });
   if (acceptanceCriteriaVersion !== undefined) query.set('acceptanceCriteriaVersion', String(acceptanceCriteriaVersion));
   return sessionQuery(`/api/director/goal-specifications?${query}`, signal);

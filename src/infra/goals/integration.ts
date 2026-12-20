@@ -1,14 +1,18 @@
 import { TaskRunner } from '../task/runner.js';
 import { cleanupOrphanedClone } from '../task/clone.js';
 import { loadCloneMeta } from '../task/clone-meta.js';
+import { GlobalConfigManager } from '../config/global/globalConfigCore.js';
+import { getGlobalConfigPath, getProjectConfigPath } from '../config/paths.js';
+import { readProjectConfigSource } from '../config/project/projectConfig.js';
 import { buildSafeGitEnvironment } from '../task/git-environment.js';
 import { GoalStore } from './store.js';
+import { isGoalCompletedWithoutPullRequest } from './state.js';
 import type { Goal } from './schema.js';
-import { mergeGoalBranch, targetWorktrees } from './merge-git.js';
+import { mergeGoalBranch, mergeGoalShaIntoLocalTarget, targetWorktrees } from './merge-git.js';
 import {
-  isGoalCommitIncluded, isGoalContentIncluded, isGoalContentIncludedSync,
+  hasGoalMergeBase, isGoalCommitIncluded, isGoalContentIncluded, isGoalContentIncludedSync,
   resolveGoalBranchSha, resolveGoalBranchShaSync,
-  fetchGoalIntegrationBranchSha, resolveGoalRemoteBranchShaSync,
+  fetchGoalIntegrationBranchSha, goalGitText, hasGoalRemoteBranch, resolveGoalRemoteBranchShaSync, runGoalGit,
 } from './git-command.js';
 import { GOAL_DIFF_MAX_FILES, readGoalDiffSummary } from './diff-summary.js';
 import { appendGoalNotification, formatIntegratedWorkNotification, type GoalNotificationPolicy } from './notifications.js';
@@ -17,7 +21,9 @@ import { withdrawPendingGoalQuestions } from './questions.js';
 import type { Language } from '../../core/models/types.js';
 import { GoalPullRequestUnavailableError, prepareGoalPullRequest } from './pull-request.js';
 import { safeExternalErrorMessage } from '../../shared/utils/safeExternalErrorMessage.js';
-import { assertValidLocalBranchName } from '../../shared/utils/gitBranchValidation.js';
+import { assertValidLocalBranchName, toLocalBranchRef, toRemoteTrackingBranchRef } from '../../shared/utils/gitBranchValidation.js';
+import { hasGoalOrigin, pushReviewedGoalBranchToOrigin } from './origin.js';
+import type { MainMergeMode } from '../../core/models/config-types.js';
 import { saveManagerEvent } from './events.js';
 import { synchronizeGoalBranch } from './branch-sync.js';
 import { getLabel } from '../../shared/i18n/index.js';
@@ -67,39 +73,53 @@ export async function integrateGoalTask(
   cwd: string, goalId: string, taskName: string, expectedSha: string, signal: AbortSignal | undefined,
   notifications: GoalNotificationPolicy, language: Language, preserveWorktree: boolean,
 ): Promise<Record<string, unknown>> {
-  const store = new GoalStore(cwd);
-  const goal = await store.get(goalId);
-  const sourceBranch = await getGoalTaskSource(cwd, goal, taskName);
-  await assertReviewedGoalSha(cwd, sourceBranch, expectedSha, signal);
-  await synchronizeGoalBranch(cwd, goal.branch, signal);
-  const targetSha = await resolveGoalBranchSha(cwd, goal.branch, signal);
-  // 成果取り込みは内容一致だけで省略せず、厳密な到達性を維持する。
-  if (await isGoalCommitIncluded(cwd, expectedSha, targetSha, signal)) {
-    return { status: 'merged', sha: targetSha, sourceBranch, expectedSha, targetBranch: goal.branch, goal,
-      ...cleanupIntegratedTaskClone(cwd, taskName, sourceBranch, preserveWorktree) };
-  }
-  if (goal.status !== 'created') throw new Error('Goal cannot integrate new work');
-  const task = new TaskRunner(cwd).listTaskStateItems().find((item) => item.name === taskName);
-  if (task === undefined || task.status === 'pending' || task.status === 'running') throw new Error('Task has not ended');
-  const purpose = task.goalPurpose;
-  if (purpose === undefined) throw new Error('Task has no saved work purpose');
-  const result = await mergeGoalBranch(cwd, expectedSha, goal.branch, signal);
-  let saved = goal;
-  if (result.status === 'merged') {
-    saved = await store.update(goalId, (current) => appendGoalNotification(appendGoalWorkLog(current, {
-      summary: `Integrated ${taskName} (${expectedSha}) into ${goal.branch}: ${purpose}`,
-    }), { kind: 'progress', body: formatIntegratedWorkNotification(purpose, language) }, notifications));
-  }
-  return { ...result, sourceBranch, expectedSha, targetBranch: goal.branch, goal: saved,
-    ...(result.status === 'merged' ? cleanupIntegratedTaskClone(cwd, taskName, sourceBranch, preserveWorktree) : {}) };
+  return withGoalAgreementLock(cwd, goalId, signal, async () => {
+    signal?.throwIfAborted();
+    const store = new GoalStore(cwd);
+    const goal = await store.get(goalId);
+    const sourceBranch = await getGoalTaskSource(cwd, goal, taskName);
+    await assertReviewedGoalSha(cwd, sourceBranch, expectedSha, signal);
+    if (!isGoalCompletedWithoutPullRequest(goal)) {
+      await synchronizeGoalBranch(cwd, goal.branch, signal);
+    }
+    const targetSha = await resolveGoalBranchSha(cwd, goal.branch, signal);
+    // 成果取り込みは内容一致だけで省略せず、厳密な到達性を維持する。
+    if (await isGoalCommitIncluded(cwd, expectedSha, targetSha, signal)) {
+      return { status: 'merged', sha: targetSha, sourceBranch, expectedSha, targetBranch: goal.branch, goal,
+        ...cleanupIntegratedTaskClone(cwd, taskName, sourceBranch, preserveWorktree) };
+    }
+    if (goal.status !== 'created') throw new Error('Goal cannot integrate new work');
+    const task = new TaskRunner(cwd).listTaskStateItems().find((item) => item.name === taskName);
+    if (task === undefined || task.status === 'pending' || task.status === 'running') throw new Error('Task has not ended');
+    const purpose = task.goalPurpose;
+    if (purpose === undefined) throw new Error('Task has no saved work purpose');
+    const result = await mergeGoalBranch(cwd, expectedSha, goal.branch, signal);
+    let saved = goal;
+    if (result.status === 'merged') {
+      saved = await store.update(goalId, (current) => appendGoalNotification(appendGoalWorkLog(current, {
+        summary: `Integrated ${taskName} (${expectedSha}) into ${goal.branch}: ${purpose}`,
+      }), { kind: 'progress', body: formatIntegratedWorkNotification(purpose, language) }, notifications));
+    }
+    return { ...result, sourceBranch, expectedSha, targetBranch: goal.branch, goal: saved,
+      ...(result.status === 'merged' ? cleanupIntegratedTaskClone(cwd, taskName, sourceBranch, preserveWorktree) : {}) };
+  });
 }
 
 const includedGoalCompletionGuidance = 'To correct evidence for an approved goal SHA already included in the target branch, use takt_complete_goal with the same expectedSha and corrected summary only if that SHA is still the current goal branch tip. If the goal branch tip has advanced, review the new tip again and resubmit takt_complete_goal with the new expectedSha, summary, and humanChecks. Without evidence corrections, use takt_check_goal_completion.';
 
 function completionRecord(
   goal: Goal, expectedSha: string, targetBranch: string, summary: string,
-  changeSummary: NonNullable<Goal['completion']>['changeSummary'], worktrees: string[],
+  changeSummary: NonNullable<Goal['completion']>['changeSummary'], worktrees: string[], mode: MainMergeMode,
 ): NonNullable<Goal['completion']> {
+  if (mode === 'branch' || mode === 'local') {
+    return {
+      goalBranch: goal.branch, goalSha: expectedSha, targetBranch, summary, mode,
+      ...(changeSummary === undefined ? {} : { changeSummary }),
+      instructions: [mode === 'branch'
+        ? 'This goal was completed in branch mode with no pull request. The reviewed SHA is available on the goal branch; no PR finishing step is needed.'
+        : 'This goal was completed in local mode by merging the reviewed SHA into the local integration branch. No pull request was created and nothing was pushed; no PR finishing step is needed.'],
+    };
+  }
   return {
     goalBranch: goal.branch, goalSha: expectedSha, targetBranch, summary, changeSummary,
     ...(worktrees.length > 0 ? { worktrees } : {}),
@@ -124,25 +144,46 @@ function assertCompletionUnchanged(current: Goal, previous: Goal): void {
   if (current.completion?.goalSha !== previous.completion?.goalSha) {
     throw new Error('Approved goal SHA changed during the completion check. Use takt_check_goal_completion.');
   }
-  if (current.integrationBranch !== previous.integrationBranch) {
+  if (current.branch !== previous.branch || current.integrationBranch !== previous.integrationBranch) {
     throw new Error('Goal integration branch changed during the completion check. Use takt_check_goal_completion.');
   }
 }
 
-function assertCompletionAllowed(current: Goal, previous: Goal): void {
+function assertCompletionCanRecord(current: Goal, previous: Goal): void {
   assertCompletionUnchanged(current, previous);
-  if (current.executionStatus === 'paused') {
-    throw new Error('Goal is paused. Resume it in the manager TUI before completing it.');
-  }
   if (current.executionStatus === 'aborted') {
     throw new Error('Goal is aborted. Work cannot continue for this goal.');
   }
 }
 
-function resolveCompletionTargetSha(cwd: string, goal: Goal, signal: AbortSignal | undefined): Promise<string> {
-  return goal.pullRequest === undefined
-    ? resolveGoalBranchSha(cwd, goal.integrationBranch, signal)
-    : fetchGoalIntegrationBranchSha(cwd, goal.integrationBranch, signal);
+function assertCompletionAllowed(current: Goal, previous: Goal): void {
+  assertCompletionCanRecord(current, previous);
+  if (current.executionStatus === 'paused') {
+    throw new Error('Goal is paused. Resume it in the manager TUI before completing it.');
+  }
+}
+
+function savedHumanChecksForSha(goal: Goal, expectedSha: string): string | undefined {
+  return goal.status === 'awaiting_merge' && goal.completion?.goalSha === expectedSha
+    ? goal.completion.humanChecks : undefined;
+}
+
+async function resolveCompletionTarget(cwd: string, goal: Goal, signal: AbortSignal | undefined): Promise<{
+  sha: string; source: 'local' | 'origin';
+}> {
+  if (goal.pullRequest === undefined) {
+    return { sha: await resolveGoalBranchSha(cwd, goal.integrationBranch, signal), source: 'local' };
+  }
+  return { sha: await fetchGoalIntegrationBranchSha(cwd, goal.integrationBranch, signal), source: 'origin' };
+}
+
+async function resolveChangeSummaryTargetSha(
+  cwd: string, goal: Goal, targetSha: string, signal: AbortSignal | undefined,
+): Promise<string> {
+  if (goal.pullRequest !== undefined) return targetSha;
+  const remotes = (await goalGitText(cwd, ['remote'], signal)).split('\n');
+  if (!remotes.includes('origin') || !await hasGoalRemoteBranch(cwd, goal.integrationBranch, signal)) return targetSha;
+  return fetchGoalIntegrationBranchSha(cwd, goal.integrationBranch, signal);
 }
 
 async function prepareCompletionPullRequest(
@@ -154,8 +195,7 @@ async function prepareCompletionPullRequest(
       signal?.throwIfAborted();
       const current = await new GoalStore(cwd).get(goal.id);
       assertCompletionAllowed(current, goal);
-      if (current.branch !== goal.branch || current.integrationBranch !== goal.integrationBranch
-        || current.pullRequest?.number !== goal.pullRequest?.number || current.pullRequest?.url !== goal.pullRequest?.url) {
+      if (current.pullRequest?.number !== goal.pullRequest?.number || current.pullRequest?.url !== goal.pullRequest?.url) {
         throw new Error('Goal PR target changed during publication');
       }
       await assertReviewedGoalSha(cwd, goal.branch, completion.goalSha, signal);
@@ -180,20 +220,147 @@ function recordPullRequestFailure(
   }, notifications, saved.workLog.at(-1)!.id);
 }
 
+const OBJECT_ID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+
+async function resolveBranchComparisonSha(
+  cwd: string, targetBranch: string, signal: AbortSignal | undefined,
+): Promise<string | undefined> {
+  for (const ref of [toLocalBranchRef(targetBranch), toRemoteTrackingBranchRef(targetBranch)]) {
+    const result = await runGoalGit(cwd, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], 4096, signal, [0, 1]);
+    if (result.code === 1) continue;
+    if (result.truncated) throw new Error('Git rev-parse output exceeds the complete-output limit');
+    const sha = result.output.toString('utf8').trim();
+    if (!OBJECT_ID.test(sha)) throw new Error('Git rev-parse returned an incomplete object ID');
+    return sha;
+  }
+  return undefined;
+}
+
+function assertNoActiveGoalPrMergeTask(cwd: string, goalId: string): void {
+  const active = new TaskRunner(cwd).listTaskStateItems().find((task) =>
+    task.goalId === goalId && task.mergeTask === true && (task.status === 'pending' || task.status === 'running'));
+  if (active !== undefined) {
+    throw new Error(`Goal PR merge task ${active.name} is still ${active.status}. Wait for it to finish or stop and remove it before completing without a pull request.`);
+  }
+}
+
+function assertApprovedLocalTarget(cwd: string, store: GoalStore, goal: Goal): void {
+  const registeredBranch = store.readRegisteredIntegrationBranch(goal.id);
+  if (registeredBranch !== undefined) {
+    if (registeredBranch !== goal.integrationBranch) {
+      throw new Error(`Local completion requires the registered integration branch ${registeredBranch}. The saved integration branch is ${goal.integrationBranch}. Ask the person to confirm restoring the registered destination or choosing a PR completion mode.`);
+    }
+    return;
+  }
+  // An older goal's configured approval can be revoked while local completion is preparing the merge.
+  const baseBranch = readProjectConfigSource(getProjectConfigPath(cwd)).config.baseBranch
+    ?? GlobalConfigManager.readSource(getGlobalConfigPath()).config.baseBranch;
+  if (baseBranch !== goal.integrationBranch) {
+    throw new Error(`Ask the person to confirm the local destination and set base_branch to ${goal.integrationBranch} in the project or global configuration before completing this goal in local mode.`);
+  }
+}
+
+async function completeGoalWithoutPullRequest(
+  cwd: string, goal: Goal, expectedSha: string, summary: string, mode: 'branch' | 'local',
+  signal: AbortSignal | undefined, notifications: GoalNotificationPolicy, humanChecks: string | undefined,
+  language: Language,
+): Promise<Record<string, unknown>> {
+  const store = new GoalStore(cwd);
+  const targetBranch = goal.integrationBranch;
+  if (mode === 'local') assertApprovedLocalTarget(cwd, store, goal);
+  const localTargetSha = mode === 'local' ? await resolveGoalBranchSha(cwd, targetBranch, signal) : undefined;
+  const comparisonSha = localTargetSha ?? await resolveBranchComparisonSha(cwd, targetBranch, signal);
+  const changeSummary = comparisonSha === undefined
+    || (mode === 'branch' && !await hasGoalMergeBase(cwd, comparisonSha, expectedSha, signal))
+    ? undefined
+    : await readGoalDiffSummary(cwd, comparisonSha, expectedSha, GOAL_DIFF_MAX_FILES, signal);
+  const baseCompletion = completionRecord(goal, expectedSha, targetBranch, summary, changeSummary, [], mode);
+  const env = await buildSafeGitEnvironment(cwd, { allowGitHooks: false, allowGitFilters: false }, signal);
+  const saveCompleted = (targetSha: string, updateTarget?: () => void, onSaved?: () => void): Promise<Goal> => {
+    return store.update(goal.id, (current) => {
+      signal?.throwIfAborted();
+      assertCompletionAllowed(current, goal);
+      assertNoActiveGoalPrMergeTask(cwd, goal.id);
+      if (mode === 'local') assertApprovedLocalTarget(cwd, store, current);
+      const currentGoalSha = resolveGoalBranchShaSync(cwd, goal.branch, env);
+      if (currentGoalSha !== expectedSha) {
+        throw new Error(`Reviewed SHA changed: expected ${expectedSha}, current ${currentGoalSha}. Review the new goal branch tip and resubmit takt_complete_goal.`);
+      }
+      const checks = humanChecks ?? savedHumanChecksForSha(current, expectedSha);
+      const completion = { ...baseCompletion, targetSha, ...(checks === undefined ? {} : { humanChecks: checks }) };
+      const body = checks === undefined ? summary : `${summary}\n\n${checks}`;
+      const completedBody = mode === 'branch'
+        ? `${getLabel('manager.notificationCompletedBranch', language, { branch: goal.branch, sha: expectedSha })}\n\n${body}`
+        : body;
+      const completed = appendGoalNotification(withdrawPendingGoalQuestions({
+        ...current, status: 'completed', completion,
+      }, 'Goal was completed', new Date().toISOString()), { kind: 'completed', body: completedBody }, notifications);
+      // GoalStore holds the goal and execution locks through both the ref update and the completed record write.
+      updateTarget?.();
+      return completed;
+    }, onSaved);
+  };
+  if (localTargetSha === undefined) {
+    if (await hasGoalOrigin(cwd, signal)) {
+      try {
+        await pushReviewedGoalBranchToOrigin(cwd, expectedSha, goal.branch, signal);
+      } catch (error) {
+        signal?.throwIfAborted();
+        const detail = safeExternalErrorMessage(error);
+        const saved = await store.update(goal.id, (current) => {
+          signal?.throwIfAborted();
+          // A push failure remains reportable when a human pauses the goal.
+          assertCompletionCanRecord(current, goal);
+          const logged = appendGoalWorkLog(current, { summary: detail });
+          return appendGoalNotification(logged, { kind: 'blocked', severity: 'error', body: detail }, notifications, logged.workLog.at(-1)!.id);
+        });
+        return { status: 'blocked', reason: detail, goal: saved };
+      }
+    }
+    const saved = await saveCompleted(expectedSha);
+    return { status: 'completed', sha: expectedSha, completion: saved.completion, goal: saved };
+  }
+  const result = await mergeGoalShaIntoLocalTarget(cwd, expectedSha, targetBranch, localTargetSha, signal, saveCompleted);
+  if (result.status === 'checked_out') {
+    throw new Error(`Local completion stopped: the integration branch ${targetBranch} is checked out in a worktree (${result.worktrees.join(', ')}). Close that worktree or move its work, then resubmit.`);
+  }
+  if (result.status === 'conflict') {
+    throw new Error(`Local merge conflict: merging ${expectedSha} into ${targetBranch} conflicts (${result.conflicts.join(', ')}). Resolve the conflict in the integration branch and resubmit.`);
+  }
+  return { status: 'completed', sha: result.sha, completion: result.saved.completion, goal: result.saved };
+}
+
 export async function completeGoal(
   cwd: string, goalId: string, expectedSha: string, summary: string,
-  _mainMerge: 'auto' | 'approve', signal: AbortSignal | undefined,
+  mainMerge: MainMergeMode, signal: AbortSignal | undefined,
   notifications: GoalNotificationPolicy,
   humanChecks: string | undefined, language: Language,
 ): Promise<Record<string, unknown>> {
   const store = new GoalStore(cwd);
   const goal = await store.get(goalId);
-  await synchronizeGoalBranch(cwd, goal.branch, signal);
+  if (mainMerge === 'branch' || mainMerge === 'local') {
+    return withGoalAgreementLock(cwd, goalId, signal, async () => {
+      signal?.throwIfAborted();
+      const current = await store.get(goalId);
+      assertCompletionAllowed(current, goal);
+      if (current.status !== 'completed') assertNoActiveGoalPrMergeTask(cwd, goalId);
+      await assertReviewedGoalSha(cwd, current.branch, expectedSha, signal);
+      if (current.status === 'completed') return { goal: current };
+      return completeGoalWithoutPullRequest(cwd, current, expectedSha, summary, mainMerge, signal, notifications, humanChecks, language);
+    });
+  }
+  if (!isGoalCompletedWithoutPullRequest(goal)) {
+    await synchronizeGoalBranch(cwd, goal.branch, signal, undefined, (fastForward) =>
+      withGoalAgreementLock(cwd, goalId, signal, async () => {
+        assertCompletionUnchanged(await store.get(goalId), goal);
+        return fastForward();
+      }));
+  }
   await assertReviewedGoalSha(cwd, goal.branch, expectedSha, signal);
   if (goal.status === 'completed') return { goal };
   assertCompletionAllowed(goal, goal);
   const targetBranch = goal.integrationBranch;
-  const targetSha = await resolveCompletionTargetSha(cwd, goal, signal);
+  const { sha: targetSha } = await resolveCompletionTarget(cwd, goal, signal);
   const included = await isGoalContentIncluded(cwd, expectedSha, targetSha, signal);
   return withGoalAgreementLock(cwd, goalId, signal, async () => {
     signal?.throwIfAborted();
@@ -234,8 +401,9 @@ export async function completeGoal(
           ...(bodyFailure === undefined ? {} : { pullRequestBodyError: bodyFailure }) };
       }
     }
-    const changeSummary = await readGoalDiffSummary(cwd, targetSha, expectedSha, GOAL_DIFF_MAX_FILES, signal);
-    const completion = completionRecord(goal, expectedSha, targetBranch, summary, changeSummary, []);
+    const comparisonSha = await resolveChangeSummaryTargetSha(cwd, goal, targetSha, signal);
+    const changeSummary = await readGoalDiffSummary(cwd, comparisonSha, expectedSha, GOAL_DIFF_MAX_FILES, signal);
+    const completion = completionRecord(goal, expectedSha, targetBranch, summary, changeSummary, [], mainMerge);
     const result = included ? { status: 'merged' as const, sha: targetSha } : undefined;
     if (result?.status === 'merged') {
       const saved = await store.update(goalId, (current) => {
@@ -247,10 +415,9 @@ export async function completeGoal(
       return { ...result, completion: saved.completion, goal: saved };
     }
     const worktrees = await targetWorktrees(cwd, targetBranch, signal);
-    const resolvedHumanChecks = humanChecks ?? (goal.status === 'awaiting_merge' && goal.completion?.goalSha === expectedSha
-      ? goal.completion.humanChecks : undefined);
+    const resolvedHumanChecks = humanChecks ?? savedHumanChecksForSha(goal, expectedSha);
     const waiting = {
-      ...completionRecord(goal, expectedSha, targetBranch, summary, changeSummary, worktrees),
+      ...completionRecord(goal, expectedSha, targetBranch, summary, changeSummary, worktrees, mainMerge),
       ...(resolvedHumanChecks === undefined ? {} : { humanChecks: resolvedHumanChecks }),
       reason: 'Goal PR requires preparation through a PR merge task',
     };
@@ -283,8 +450,8 @@ export async function reopenGoal(
   const goal = await store.get(goalId);
   if (goal.status !== 'awaiting_merge' || goal.completion === undefined) throw new Error('Goal is not awaiting a human merge');
   const approvedSha = goal.completion.goalSha;
-  const targetSha = await resolveCompletionTargetSha(cwd, goal, signal);
-  if (await isGoalContentIncluded(cwd, approvedSha, targetSha, signal)) {
+  const target = await resolveCompletionTarget(cwd, goal, signal);
+  if (await isGoalContentIncluded(cwd, approvedSha, target.sha, signal)) {
     throw new Error(includedGoalCompletionGuidance);
   }
   signal?.throwIfAborted();
@@ -299,7 +466,7 @@ export async function reopenGoal(
       throw new Error('Goal integration branch changed during the reopen check. Use takt_check_goal_completion.');
     }
     // 保存ロックを保持したまま、ロック待機中の対象ブランチ更新も確認する。
-    const currentTargetSha = current.pullRequest === undefined
+    const currentTargetSha = target.source === 'local'
       ? resolveGoalBranchShaSync(cwd, current.integrationBranch, env)
       : resolveGoalRemoteBranchShaSync(cwd, current.integrationBranch, env);
     const included = isGoalContentIncludedSync(cwd, approvedSha, currentTargetSha, env);
@@ -342,6 +509,11 @@ export async function checkGoalCompletion(
 ): Promise<Record<string, unknown>> {
   const store = new GoalStore(cwd);
   const goal = await store.get(goalId);
+  if (goal.status === 'completed' && goal.completion?.mode === 'branch') {
+    const targetSha = await resolveBranchComparisonSha(cwd, goal.completion.targetBranch, signal);
+    const included = targetSha !== undefined && await isGoalCommitIncluded(cwd, goal.completion.goalSha, targetSha, signal);
+    return { included, goal };
+  }
   if (goal.status === 'completed') return { included: true, goal };
   signal?.throwIfAborted();
   if (goal.completion === undefined) throw new Error('Goal is not awaiting a human merge');
@@ -357,7 +529,7 @@ export async function checkGoalCompletion(
     return { included: false, goal: current };
   }
   const mergedSha = mergedPr?.mergeCommit?.oid;
-  const targetSha = mergedSha ?? await resolveCompletionTargetSha(cwd, goal, signal);
+  const targetSha = mergedSha ?? (await resolveCompletionTarget(cwd, goal, signal)).sha;
   const included = mergedSha !== undefined || await isGoalContentIncluded(cwd, approvedSha, targetSha, signal);
   if (!included) {
     const current = store.getSync(goalId);

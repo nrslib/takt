@@ -339,6 +339,7 @@ export async function readCiRerunStatus(
   if (rerun.number !== status.number) throw new Error('CI rerun target no longer matches the PR');
   if (rerun.headSha !== status.headSha) {
     return { finished: false, passed: false, checks: status.ci.checks,
+      ...(options?.ci === 'skip' ? { skipped: true } : {}),
       rerunHeadChange: { reason: `PR HEAD changed from ${rerun.headSha} to ${status.headSha} after CI rerun` } };
   }
   let checks = status.ci.checks ?? [];
@@ -370,5 +371,6 @@ export async function readCiRerunStatus(
   }
   if (pendingTargets === 0) return status.ci;
   finished = finished && checks.length > 0 && checks.every((check) => check.finished);
-  return { finished, passed: finished && passed && checks.every((check) => check.passed), checks };
+  return { finished, passed: finished && passed && checks.every((check) => check.passed), checks,
+    ...(options?.ci === 'skip' ? { skipped: true } : {}) };
 }

@@ -140,7 +140,10 @@ Removing an assignment does not delete the repository or its goals. Repositories
 
 ## Managing combined verification with Epics
 
-An Epic is a workspace-owned persistent record linking goals and evidence that their combined results meet an overall objective. All members belong to the same workspace manager. Each goal keeps its single-repository, single-PR contract; an Epic does not create its own branch, PR, or task scheduler. Cross-manager operations and automatic dependency ordering by director are outside this feature.
+An Epic is a workspace-owned persistent record linking goals and evidence that their combined results meet an overall objective.
+All members belong to the same workspace manager.
+Each goal keeps its single-repository contract (and a single PR in `approve` and `auto` modes); an Epic does not create its own branch, PR, or task scheduler.
+Cross-manager operations and automatic dependency ordering by director are outside this feature.
 
 ### Creation and member changes
 
@@ -152,13 +155,16 @@ Tell manager the overall objective, acceptance criteria, and combined verificati
 | Add or remove a member | `takt_add_epic_member`, `takt_remove_epic_member`, with `member: { repositoryDirectory, goalId }` and a reason. |
 | Replace with a correction goal | `takt_replace_epic_member`, with the old `member`, new `replacement`, and reason. Completed goals are not reopened. |
 | Revise the definition | `takt_update_epic_definition`, with changes to the objective, acceptance criteria, or procedure and a reason. |
-| Pin or refresh targets | `takt_refresh_epic_targets` records the integrated SHAs of completed members. |
+| Pin or refresh targets | `takt_refresh_epic_targets` records completed members' `completion.targetSha` as targets. |
 
 The tools take an absolute `cwd` inside an assigned repository and, for an existing Epic, its `epicId`. Workspace ownership comes from the current manager assignment. Unassigned repositories, missing goals, and duplicate members are rejected. Records live under `~/.takt/workspaces/<workspaceId>/epics/<epicId>/epic.json`, or under `TAKT_CONFIG_DIR` when set.
 
 ### Fixed targets and verification evidence
 
-Each target is the goal's `completion.targetSha`: the fixed SHA integrated into the target branch. It is not `completion.goalSha` or a moving branch tip. Unrelated main advancement does not change that fixed target set or invalidate its evidence.
+Each target is the goal's `completion.targetSha`, the SHA fixed at completion.
+It is the reviewed SHA in `branch` mode, the local integration branch SHA after the merge in `local` mode, and the integration target SHA where inclusion was confirmed in `approve` and `auto` modes.
+Do not substitute `completion.goalSha` or a moving branch tip for it.
+Unrelated main advancement does not change that fixed target set or invalidate its evidence.
 
 `takt_start_epic_verification` records an execution ID, revision, target SHA set, definition, procedure version, and start time. It does not execute verification commands. Manager uses existing shell/run facilities and a temporary workspace, then records the result with `takt_record_epic_verification_result`.
 
@@ -302,18 +308,59 @@ The daemon executes these commands directly, bypassing the manager's `auto` AI p
 
 Manager splits work into independently checkable results. Work that does not need each other's results or share change targets runs in parallel within specified ordering and concurrency limits. Human constraints carry into each instruction, with one owner for checks performed once per goal.
 
-Results collect on the goal branch. Manager checks acceptance criteria through diffs, history and run reports, and checks combined results when needed. A goal is complete after integration into its target branch.
+Results collect on the goal branch.
+Manager checks acceptance criteria through diffs, history and run reports, and checks combined results when needed.
+The `manager.main_merge` mode determines the completion condition.
 
-Goal completion compares trees with `git merge-tree --write-tree`, which requires Git `>=2.38`; environments that do not meet this requirement receive an error stating the required version.
+Completion checks in `approve` and `auto` modes and merges in `local` mode use `git merge-tree --write-tree`, which requires Git `>=2.38`; environments that do not meet this requirement receive an error stating the required version.
 
 ```yaml
 manager:
   main_merge: approve
 ```
 
-Both `main_merge: approve` and `auto` publish a PR. With the default `approve`, manager calls `takt_merge_goal_pr` with `until: prepare`, finishes preparation and waits for human merge. `auto` is a continuing integration instruction set by the person and uses `until: merge`. An explicit human instruction to merge also uses `until: merge`.
+`manager.main_merge` is resolved from project `.takt/config.yaml`, then global `~/.takt/config.yaml`, then the default `approve`.
 
-Completion pushes the reviewed SHA to `origin` and creates or reuses a PR from the goal branch to its saved integration target. Failures remain in work logs and `blocked` notifications. Manager inspects causes and side effects and decides what to do next; no timed or counted automatic PR-creation retries run. When no PR is saved, call `takt_complete_goal` again after fixing the cause.
+| Mode | What completion submission does | Condition for `completed` |
+|------|---------------------------------|---------------------------|
+| `approve` (default) | For a reviewed SHA not yet in the integration target, pushes it to `origin`, publishes or reuses a PR, and moves the goal to `awaiting_merge`. | Inclusion in the integration target is confirmed. |
+| `auto` | For a reviewed SHA not yet in the integration target, pushes it to `origin`, publishes or reuses a PR, and moves the goal to `awaiting_merge`. | Inclusion in the integration target is confirmed. |
+| `branch` | Pushes only the goal branch when `origin` exists and pushes nothing without it. Creates no PR and leaves the integration branch unchanged. | The reviewed SHA is the goal branch tip. With `origin`, the push must also succeed. |
+| `local` | Merges the reviewed SHA into the local integration branch. Pushes nothing and creates no PR. | The merge succeeds. |
+
+In `branch` and `local` modes, a successful completion submission moves the goal to `completed`.
+There is no PR finishing and no wait for a human merge.
+`humanChecks` is optional. When supplied, it is saved in the completion record and included in the completed notification. To read the saved instructions, call `takt_get_goal` with `path` set to `completion.humanChecks`.
+When a goal is `awaiting_merge` and you switch to `branch` or `local` and resubmit the same SHA, omitting `humanChecks` keeps the saved instructions. Any new instructions you supply take precedence.
+In `branch` mode, the completed notification also includes the goal branch name and the reviewed SHA.
+For a goal completed in `branch` mode, `takt_check_goal_completion` returns `included: true` when the saved reviewed SHA is in the target branch's history. It uses the local target branch when present, then the `origin` tracking branch, and performs no fetch.
+A failed push in `branch` mode leaves the goal uncompleted and records the reason in the work log and a `blocked` notification.
+The blocked response also returns that sanitized reason as `reason`, even when blocked notifications are disabled.
+In `local` mode, the integration branch must match the destination saved at goal registration. If a PR's destination was corrected later, ask the person to confirm restoring the original destination or choosing a PR completion mode.
+If you delegate direct goal registration and completion to `takt-mcp --tool-set all` in a repository with `local` mode enabled, successful completion merges into the local branch specified at registration.
+
+For an older goal without a registration record for the destination, the person must explicitly set `base_branch` to the integration branch saved on the goal. TAKT uses the project setting when present and falls back to the global setting only if the project leaves `base_branch` unset. If both are set, the person should verify the project value and update it if needed.
+
+Completion stops without changing the target if the integration branch is checked out in any worktree or the merge conflicts. TAKT holds the target branch in a temporary linked worktree while updating the ref. Options such as `--ignore-other-worktrees` bypass Git's checkout protection.
+
+If TAKT is forcibly terminated, the temporary worktree may remain. The target ref may also have advanced before the completion record was saved.
+
+1. Confirm the original TAKT process has stopped. Run `git worktree list --porcelain` in the repository and identify the worktree for that invocation. Its path is under the OS temporary directory and ends in `takt-goal-local-…/worktree`. Check its repository and target branch before acting.
+2. Remove that worktree by passing its confirmed absolute path to `git worktree remove --force --force`.
+3. Check the goal branch tip, the reviewed SHA, and the current integration branch ref. If the goal branch still points to the reviewed SHA and the target ref is as expected, resubmit `takt_complete_goal` with the same `expectedSha`. If the target already includes that commit, TAKT records completion using the current target.
+
+Completion records written in `branch` or `local` mode require a TAKT version that supports those modes. Use a compatible version to read them after a downgrade.
+
+In both `approve` and `auto` modes, PR finishing is a separate `takt_merge_goal_pr` operation performed after completion submission.
+With the default `approve`, manager calls `takt_merge_goal_pr` with `until: prepare`, finishes preparation and waits for human merge.
+`auto` is a continuing integration instruction set by the person and uses `until: merge`.
+An explicit human instruction to merge also uses `until: merge`.
+
+In `approve` and `auto` modes, if the reviewed SHA is already included in the integration target, completion submission marks the goal as `completed` without pushing or creating a PR.
+Otherwise, it pushes the reviewed SHA to `origin` and creates or reuses a PR from the goal branch to its saved integration target.
+Failures remain in work logs and `blocked` notifications.
+Manager inspects causes and side effects and decides what to do next; no timed or counted automatic PR-creation retries run.
+When no PR is saved, call `takt_complete_goal` again after fixing the cause.
 
 `takt_merge_goal_pr` requires `cwd`, `goalId`, `prNumber` and `until`. It enqueues a pending task with `merge_task: true` and `goal_id` in `tasks.yaml` and immediately returns its name. `prepare` selects `merge.prepare_workflow`, defaulting to `merge-prepare`; `merge` selects `merge.workflow`, defaulting to `merge-review-fix-simple`. Pending or running work for the same target is rejected.
 

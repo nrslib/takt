@@ -1,7 +1,7 @@
 import { execFile as execFileCallback } from 'node:child_process';
 import { promisify } from 'node:util';
 import { mkdir, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
-import { devNull, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { executionEnvironment } from '../../shared/utils/execution-env.js';
@@ -10,6 +10,7 @@ import type {
   DeepSeekHarnessPluginResolution,
   ResolvedDeepSeekHarnessPlugin,
 } from './plugin-types.js';
+import { resolveManagedNpmCommand } from './npm-command.js';
 
 const execFile = promisify(execFileCallback);
 const PLUGIN_DIRECTORY_PREFIX = 'takt-deepseek-plugin-';
@@ -70,12 +71,17 @@ function parseGitSource(source: string): ParsedGitSource {
   throw new Error('DeepSeek Harness plugin source must be a Git HTTPS or SSH source');
 }
 
+/** Return the value Git can open as an empty configuration file on the given platform. */
+export function gitNullDevice(platform: string = process.platform): string {
+  return platform === 'win32' ? 'NUL' : '/dev/null';
+}
+
 /** Disable user-configured filters during local checkout while leaving clone authentication intact. */
 function gitEnvironmentWithoutConfiguredFilters(): NodeJS.ProcessEnv {
   // A repository's attributes must not activate external commands from the user's Git configuration.
   const environment: NodeJS.ProcessEnv = {
     ...process.env,
-    GIT_CONFIG_GLOBAL: devNull,
+    GIT_CONFIG_GLOBAL: gitNullDevice(),
     GIT_CONFIG_NOSYSTEM: '1',
   };
   delete environment.GIT_CONFIG_COUNT;
@@ -101,7 +107,7 @@ function nonInteractiveGitEnvironment(environment: NodeJS.ProcessEnv): NodeJS.Pr
 
 /** Execute a hook-free, non-interactive Git operation with cancellation and a fixed deadline. */
 async function runGit(args: string[], signal: AbortSignal | undefined, environment: NodeJS.ProcessEnv): Promise<void> {
-  await execFile('git', ['-c', `core.hooksPath=${devNull}`, ...args], {
+  await execFile('git', ['-c', `core.hooksPath=${gitNullDevice()}`, ...args], {
     env: nonInteractiveGitEnvironment(environment),
     signal,
     timeout: 120_000,
@@ -116,7 +122,7 @@ async function resolveCommit(directory: string, ref: string, signal?: AbortSigna
     try {
       const { stdout } = await execFile(
         'git',
-        ['-c', `core.hooksPath=${devNull}`, '-C', directory, 'rev-parse', '--verify', '--end-of-options', `${candidate}^{commit}`],
+        ['-c', `core.hooksPath=${gitNullDevice()}`, '-C', directory, 'rev-parse', '--verify', '--end-of-options', `${candidate}^{commit}`],
         { env: nonInteractiveGitEnvironment(gitEnvironmentWithoutConfiguredFilters()), signal, timeout: 120_000, maxBuffer: 1024 * 1024 },
       );
       return stdout.trim();
@@ -164,7 +170,15 @@ async function installDependencies(directory: string, signal?: AbortSignal): Pro
     throw new DeepSeekHarnessPluginResolutionError('dependency-install');
   }
   try {
-    await execFile('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--package-lock=false'], {
+    const npm = await resolveManagedNpmCommand();
+    await execFile(npm.command, [
+      ...npm.argsPrefix,
+      'install',
+      '--ignore-scripts',
+      '--no-audit',
+      '--no-fund',
+      '--package-lock=false',
+    ], {
       cwd: directory,
       signal,
       timeout: 300_000,

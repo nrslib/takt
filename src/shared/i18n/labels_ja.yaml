@@ -520,6 +520,8 @@ director:
     statusUnavailable: "現在の CI とレビュー承認は確認できませんでした。"
     next: "次の操作は PR が仕上げたコミットを指したまま開いており、必須チェックを満たしていることを確認してから {branch} にマージすることです。"
     ci:
+      none: "CI対象なし"
+      skipped: "CI　設定により待機を省略しました。"
       unconfirmed: "CI　対象のチェックを確認できませんでした。"
       pending: "CI　完了待ちのチェックがあります。"
       passed: "CI　確認したチェック {count} 件が通過しました。"
@@ -810,6 +812,7 @@ manager:
     warning: "警告"
     error: "エラー"
   notificationIntegratedBody: "「{purpose}」の作業を取り込みました。"
+  notificationCompletedBranch: "ゴールブランチ: {branch}（確認済みの SHA: {sha}）"
   notificationOptions: "選択肢: {options}"
   notificationMoreOptions: "ほかに{count}件の選択肢があります。すべての選択肢はTUIで確認できます。"
   notificationRecommendation: "推奨: {recommendation}"

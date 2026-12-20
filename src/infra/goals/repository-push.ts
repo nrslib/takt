@@ -5,7 +5,10 @@ import { join } from 'node:path';
 import { runBoundedCommand } from '../../shared/utils/bounded-command-runner.js';
 import { createLogger } from '../../shared/utils/debug.js';
 import { lstatIfExists } from '../../shared/utils/pathBoundary.js';
+import { toLocalBranchRef } from '../../shared/utils/gitBranchValidation.js';
 import { parseRemoteRepositoryUrl } from '../git/detect.js';
+import { resolvePublishedPrRepositoryUrl, type GitHubPullRequestTarget } from '../github/pull-request-target.js';
+import { buildSafeGitEnvironment } from '../task/git-environment.js';
 import { runGoalGit } from './git-command.js';
 
 const SSH_CONFIG_TIMEOUT_MS = 5_000;
@@ -74,9 +77,50 @@ interface RepositoryPush {
   close: () => Promise<void>;
 }
 
+export interface GoalPrClonePushIdentity {
+  readonly projectCwd: string;
+  readonly pullRequest: GitHubPullRequestTarget;
+  readonly account: string;
+  readonly headBranch: string;
+  readonly headRepositoryUrl: string;
+  readonly headRepositoryPushUrls: readonly string[];
+}
+
+interface PrClonePushOptions {
+  readonly cwd: string;
+  readonly headRepositoryUrl: string;
+  readonly headRepositoryPushUrls: readonly string[];
+  readonly allowGitHooks?: boolean;
+  readonly allowGitFilters?: boolean;
+  readonly abortSignal?: AbortSignal;
+}
+
+export async function readRepositoryGoalPrFetchUrl(cwd: string, env: NodeJS.ProcessEnv, signal: AbortSignal | undefined): Promise<string> {
+  const result = await runGoalGit(cwd, ['remote', 'get-url', 'origin'], 4096, signal, [0], env);
+  if (result.truncated) throw new Error('Origin URL exceeds the output limit.');
+  return result.output.toString('utf8').trimEnd();
+}
+
+function assertPublishedPushUrl(url: string, githubRepo: string, identity: GoalPrClonePushIdentity): void {
+  const { pullRequest, headRepositoryPushUrls } = identity;
+  const { host } = new URL(pullRequest.url);
+  const repository = `${pullRequest.owner}/${pullRequest.repo}`;
+  const [savedPushUrl] = headRepositoryPushUrls;
+  const sshPrefix = `git@${host}:`;
+  const publishedSshUrl = `${sshPrefix}${repository}.git`;
+  // When resolving an SSH alias, PR discovery uses the path spelling returned by GitHub.
+  const repositorySshUrl = savedPushUrl?.startsWith(sshPrefix) && savedPushUrl.endsWith('.git')
+    && savedPushUrl.toLowerCase() === publishedSshUrl.toLowerCase() ? savedPushUrl : publishedSshUrl;
+  const observedUrl = resolvePublishedPrRepositoryUrl(url, repositorySshUrl, pullRequest);
+  if (githubRepo.toLowerCase() !== `${host}/${repository}`.toLowerCase()
+    || headRepositoryPushUrls.length !== 1 || savedPushUrl !== observedUrl) {
+    throw new Error('The origin SSH push URL no longer matches the published goal PR destination.');
+  }
+}
+
 export async function prepareRepositoryGoalPrPush(
   cwd: string, fetchUrl: string, account: string, env: NodeJS.ProcessEnv,
-  signal: AbortSignal | undefined,
+  signal: AbortSignal | undefined, identity?: GoalPrClonePushIdentity,
 ): Promise<RepositoryPush> {
   if (process.platform === 'win32') {
     throw new Error('Repository goal PR push with an assigned Manager requires OpenSSH connection sharing on a Unix-like platform.');
@@ -93,6 +137,7 @@ export async function prepareRepositoryGoalPrPush(
   }
   requireSameGithubRepository(fetchUrl, destination);
   const githubRepo = `github.com/${destination.repository}`;
+  if (identity !== undefined) assertPublishedPushUrl(url, githubRepo, identity);
   const cliRepo = env.GH_REPO?.toLowerCase();
   if (cliRepo && cliRepo !== githubRepo.toLowerCase() && cliRepo !== destination.repository.toLowerCase()) {
     throw new Error('GH_REPO must identify the same GitHub repository as the origin SSH push URL.');
@@ -169,5 +214,26 @@ export async function prepareRepositoryGoalPrPush(
   } catch (error) {
     await close();
     throw error;
+  }
+}
+
+export async function pushGoalPrCloneHead(
+  options: PrClonePushOptions, identity: GoalPrClonePushIdentity, refspec: string, onPushSucceeded?: () => void,
+): Promise<void> {
+  if (refspec !== `HEAD:${toLocalBranchRef(identity.headBranch)}`
+    || options.headRepositoryUrl !== identity.headRepositoryUrl
+    || options.headRepositoryPushUrls.length !== 1
+    || options.headRepositoryPushUrls[0] !== identity.headRepositoryPushUrls[0]) {
+    throw new Error('PR clone push does not match the published goal PR head and destination.');
+  }
+  const signal = options.abortSignal;
+  const env = await buildSafeGitEnvironment(options.cwd, { ...options, useRepositoryCredentials: true }, signal);
+  const fetchUrl = await readRepositoryGoalPrFetchUrl(identity.projectCwd, env, signal);
+  const push = await prepareRepositoryGoalPrPush(identity.projectCwd, fetchUrl, identity.account, env, signal, identity);
+  try {
+    await runGoalGit(options.cwd, [...push.args, '--', push.remote, refspec], 4096, signal, [0], push.env);
+    onPushSucceeded?.();
+  } finally {
+    await push.close();
   }
 }

@@ -82,6 +82,20 @@ export async function resolveGoalBranchSha(
   return goalGitText(cwd, ['rev-parse', '--verify', `${toLocalBranchRef(branch)}^{commit}`], signal, env);
 }
 
+export async function hasGoalRemoteBranch(cwd: string, branch: string, signal: AbortSignal | undefined): Promise<boolean> {
+  const ref = toLocalBranchRef(branch);
+  const timeout = AbortSignal.timeout(30_000);
+  const checkSignal = signal === undefined ? timeout : AbortSignal.any([signal, timeout]);
+  const result = await runGoalGit(cwd, ['ls-remote', '--exit-code', '--heads', 'origin', ref], 4096, checkSignal, [0, 2]);
+  checkSignal.throwIfAborted();
+  if (result.truncated) throw new Error('Goal remote ref output exceeds the limit');
+  const advertisedRefs = result.output.toString('utf8').split('\n').flatMap((line) => {
+    const tabIndex = line.indexOf('\t');
+    return tabIndex < 0 ? [] : [line.slice(tabIndex + 1)];
+  });
+  return result.code === 0 && advertisedRefs.includes(ref);
+}
+
 export async function fetchGoalIntegrationBranchSha(cwd: string, branch: string, signal: AbortSignal | undefined): Promise<string> {
   const localRef = toLocalBranchRef(branch);
   const remoteRef = toRemoteTrackingBranchRef(branch);
@@ -95,6 +109,13 @@ export async function isGoalCommitIncluded(
   cwd: string, source: string, target: string, signal: AbortSignal | undefined, env?: NodeJS.ProcessEnv,
 ): Promise<boolean> {
   const result = await runGoalGit(cwd, ['merge-base', '--is-ancestor', source, target], 0, signal, [0, 1], env);
+  return result.code === 0;
+}
+
+export async function hasGoalMergeBase(
+  cwd: string, left: string, right: string, signal: AbortSignal | undefined,
+): Promise<boolean> {
+  const result = await runGoalGit(cwd, ['merge-base', left, right], 0, signal, [0, 1]);
   return result.code === 0;
 }
 
@@ -166,6 +187,10 @@ function runGoalGitSync(
     throw new Error(message);
   }
   return result;
+}
+
+export function compareAndUpdateGoalBranch(cwd: string, branch: string, sha: string, previousSha: string, env: NodeJS.ProcessEnv): void {
+  runGoalGitSync(cwd, ['update-ref', '--no-deref', toLocalBranchRef(branch), sha, previousSha], env, [0]);
 }
 
 export function resolveGoalBranchShaSync(cwd: string, branch: string, env: NodeJS.ProcessEnv): string {

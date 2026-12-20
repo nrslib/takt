@@ -60,6 +60,30 @@ TAKT は workflow に定義した工程に従ってエージェントの作業�
 
 役割、工程、判定、フィードバックループを定義した workflow は再利用でき、人間が付き添い続けなくても、開発手順を確認し、同じ手順で再実行できます。
 
+## Director Web UI
+
+TAKT には開発の依頼や進捗確認をブラウザで行える Web UI があります。複数のプロジェクトを取りまとめるのが Director です。
+
+たとえば「CLI の `list` コマンドの結果を JSON で取得できるようにして」と Director に伝えます。TAKT では実現したい状態を「ゴール」と呼びます。変更範囲と受け入れ条件がまとまったら、入力欄の「ゴール案を作成」を開いて「作成を依頼」を押します。Director がまとめた案を右側の Goals で確認し、「承認」を押すと担当 Manager に案が渡ります。
+
+開発を任せたあとも同じチャットで「いま私の返事を待っているものはある？」と聞けます。
+
+<p align="center">
+  <img src="./assets/director/chat.png" alt="Director が回答待ちの質問とレビューで見つかった問題への対応を説明している画面" width="840">
+</p>
+
+Manager がゴールに必要なタスクを決め、Worker がワークフローに沿って進めます。画面の例ではエディタのチームがレビューで見つかった問題を修正中です。合意済みの仕様で答えられることは Director が答えます。CLI の既定出力を変えてよいかといった人の判断が必要な質問は Inbox に届きます。
+
+Board に並ぶ3つのプロジェクトのうち、返事を待っているのは CLI の1件です。「回答待ち」を押すと Inbox に質問が開きます。進行中のタスク名の横にある矢印からは、Agents で実行中のステップやログを確認できます。
+
+<p align="center">
+  <img src="./assets/director/board.png" alt="レビュー指摘を修正中のエディタ、回答待ちの CLI、マージ待ちの SDK が並ぶ Board" width="840">
+</p>
+
+*画面は説明用のデータで撮影したものです。*
+
+TAKT をインストールしてプロバイダーを設定したら、`takt ui` を実行してターミナルに表示された URL（既定は `http://127.0.0.1:20525`）を開きます。初めて依頼する Git リポジトリの絶対パスも Director に伝えてください。詳しくは [Web UI ガイド](../web-ui/README.md#director)と [Director の使い方](./director.ja.md)を参照してください。
+
 ## 5分で試す
 
 少なくとも1回 commit 済みの Git リポジトリで実行します。
@@ -124,7 +148,7 @@ TAKT の実行には Node.js `>=22.22.0` と Git `>=2.38` が必要です。ゴ�
 - `codex`: `@openai/codex-sdk`
 - `pi`: `@earendil-works/pi-coding-agent`
 
-`deepseek-harness` は公式 TypeScript SDK と対応する runtime を使います。Node.js は 24.22.3 以降の24系か 26.13.1 以降が必要です。必要に応じて Node.js を更新してから、新規導入では `takt install deepseek-harness`、導入済みの環境では `takt update deepseek-harness` を実行してください。対応環境は glibc `>= 2.28` の Linux x64/arm64 と macOS arm64 `>= 14.0` です。runtime 終了後は session 履歴を復元できないため、新しい TAKT session/run を開始します。認証、利用できる tool、権限、旧環境からの移行と復旧手順は[設定ガイド](./configuration.ja.md#deepseek-harness-deepseek-harness)を参照してください。
+`deepseek-harness` は公式 TypeScript SDK と対応する runtime を使います。Node.js は 24.22.3 以降の24系か 26.13.1 以降が必要です。必要に応じて Node.js を更新してから、新規導入では `takt install deepseek-harness`、導入済みの環境では `takt update deepseek-harness` を実行してください。対応環境は glibc `>= 2.28` の Linux x64/arm64、macOS arm64 `>= 14.0`、Windows x64 です。runtime 終了後は session 履歴を復元できないため、新しい TAKT session/run を開始します。認証、利用できる tool、権限、旧環境からの移行と復旧手順は[設定ガイド](./configuration.ja.md#deepseek-harness-deepseek-harness)を参照してください。
 
 Node.js を切り替えたら `takt daemon stop` で起動中の daemon を停止してください。新しい Node.js で Manager または Director を開くと daemon が起動します。常駐 daemon は `takt daemon --resident` で起動し直してください。macOS arm64 で DeepSeek Harness を使う場合は、公式配布の Node.js と npm 版の TAKT を使ってください。Nix 版では DeepSeek のランタイムを起動できません。
 
@@ -327,6 +351,8 @@ workflow ファイルの正式ディレクトリ名は `workflows/` です。
 | `takt telemetry status`、`takt telemetry enable`、`takt telemetry disable` | ローカルのルーティング記録を確認・変更します |
 | `takt repertoire remove`、`takt repertoire list` | 導入済みの repertoire パッケージを削除・一覧表示します |
 
+PRの仕上げでは `merge.ci` でCI待機を選べます。`auto`（既定）はheadの3分間の観測後にCI対象なしを判定します。`wait` は常に待機し、明示的な `skip` はCI待機を省きます。[設定の詳細](./configuration.ja.md#pr-マージ-workflow-の設定)を参照してください。
+
 manager との会話は daemon で処理されるため、TUI を閉じても作業は続きます。同じリポジトリや workspace で開き直せば、同じ会話を続けられます。ゴールの登録、会話の再開、処理の中断については[ゴール管理](./goal-management.ja.md)を参照してください。daemon を止めるには `takt daemon stop` を使います。
 
 manager に画像を貼り付けると、参照した画像は会話とともに保存されます。manager が保存済み画像のパスをタスクの指示に含めた場合、TAKT は画像をタスクの添付ファイルへコピーし、workflow から読めるようにします。終了したゴールは manager の実行中ゴールの文脈から外れますが、`Ctrl+G` で見つけて削除できます。
@@ -354,7 +380,7 @@ takt list --non-interactive --action delete --status failed pr_failed --yes
 takt list --non-interactive --action delete --status failed pr_failed --format json
 ```
 
-Web UI の「Workflow」では図でステップのつながりを確認しながらワークフローを編集できます。「設定」からはプロジェクトの設定を編集し、daemon を再起動できます。詳しくは [Web UI のガイド](../web-ui/README.md#workflow-と設定)を参照してください。
+Web UI の「Workflow」では図でステップのつながりを確認しながらワークフローを編集できます。「設定」ではグローバル設定とプロジェクト設定を編集できます。「AIに相談」で変更案を作り、下書きに反映してから保存できます。daemon の再起動も設定画面で行えます。詳しくは [Web UI のガイド](../web-ui/README.md#workflow-と設定)を参照してください。
 
 Web UI のサイドバーから従来の Viewer を開けます。起動時の URL に `/viewer` を付けても開けます。Director ダッシュボードの使い方は [Web UI のガイド](../web-ui/README.md#director)を参照してください。
 
@@ -367,6 +393,8 @@ MCP の `takt_cleanup_tasks` では、対象一覧を確認してからタスク
 ### manager の判断と作業
 
 manager は担当のゴールを完成まで進めるため、自分で調査・実装・確認・Git 操作を行い、必要に応じて作業を委任します。provider の通常のツールと割り当てた MCP を使い、利用者の provider options を引き継ぎます。権限は既定で `auto` です。権限の変更方法や、タスクに使う workflow の選び方は[設定ガイド](./configuration.ja.md#manager-がタスクに使う-workflow)を参照してください。
+
+`manager.main_merge` でゴールの完成方式を選べます。`branch` ではゴールブランチを残して完成し、`origin` があればそのブランチを push します。`local` では手元の取り込み先ブランチにマージして完成します。どちらも PR を作らずに完成できます。グローバル設定でも指定でき、プロジェクトの設定が優先されます。
 
 マージ、force push、リモートブランチや未保存の成果物の削除などは、人の明示指示に従います。指示の扱い、秘密情報の保護、旧設定からの移行は[ゴール管理](./goal-management.ja.md)を参照してください。
 

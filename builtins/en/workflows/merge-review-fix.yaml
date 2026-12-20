@@ -1,5 +1,5 @@
 name: merge-review-fix
-description: Synchronize the base branch, review and fix the PR from multiple perspectives when AI resolves conflicts, then merge the PR after Caccia and CI pass
+description: Synchronize the base branch, review and fix the PR from multiple perspectives when AI resolves conflicts, then merge the PR after Caccia and the configured CI policy permit it
 max_steps: 75
 initial_step: identify
 steps:
@@ -84,12 +84,12 @@ steps:
         rerun_from: "{effect:rerun_ci.rerun_ci.rerun}"
         recheck_caccia_from: caccia
     wait:
-      until: 'when(context.wait_ci.status.rerunHeadChanged == true || context.wait_ci.status.ci.finished == true && context.wait_ci.status.headSha == effect.caccia.caccia.headSha)'
+      until: 'when(context.wait_ci.status.rerunHeadChanged == true || context.wait_ci.status.ciWaitFinished == true && context.wait_ci.status.headSha == effect.caccia.caccia.headSha && context.wait_ci.status.ciAccepted == false || context.wait_ci.status.ciWaitFinished == true && context.wait_ci.status.headSha == effect.caccia.caccia.headSha && context.wait_ci.status.mergeStatePending == false)'
       on_timeout: timeout
     rules:
       - condition: when(context.wait_ci.status.rerunHeadChanged == true)
         next: collect_ci_failure
-      - condition: when(context.wait_ci.status.ci.passed == false)
+      - condition: when(context.wait_ci.status.ciAccepted == false)
         next: collect_ci_failure
       - condition: when(context.wait_ci.status.mergeable == "CONFLICTING" && effect.sync.sync_with_root.resyncCount < effect.sync.sync_with_root.resyncLimit)
         next: sync
@@ -108,6 +108,10 @@ steps:
       - type: merge_pr
         pr: "{context:identify.pr.number}"
     rules:
+      - condition: when(effect.merge.merge_pr.success == true && context.wait_ci.status.ci.none == true)
+        next: merged_none
+      - condition: when(effect.merge.merge_pr.success == true && context.wait_ci.status.ci.skipped == true)
+        next: merged_skipped
       - condition: when(effect.merge.merge_pr.success == true)
         next: merged
       - condition: when(true)
@@ -160,9 +164,9 @@ steps:
         as: status
         rerun_from: "{effect:rerun_ci.rerun_ci.rerun}"
     rules:
-      - condition: when(context.refresh_ci.status.headSha == effect.caccia.caccia.headSha && context.refresh_ci.status.ci.passed == true)
+      - condition: when(context.refresh_ci.status.headSha == effect.caccia.caccia.headSha && context.refresh_ci.status.ciAccepted == true)
         next: wait_ci
-      - condition: when(context.refresh_ci.status.headSha == effect.caccia.caccia.headSha && context.refresh_ci.status.ci.finished == false)
+      - condition: when(context.refresh_ci.status.headSha == effect.caccia.caccia.headSha && context.refresh_ci.status.ciWaitFinished == false)
         next: wait_ci
       - condition: when(context.collect_ci_failure.failure.complete == false)
         next: ci_stopped
@@ -298,6 +302,30 @@ steps:
         body: "TAKT merged this PR after base synchronization and CI passed for head {context:wait_ci.status.headSha}."
     rules:
       - condition: when(effect.merged.comment_pr.success == true)
+        next: COMPLETE
+      - condition: when(true)
+        next: ABORT
+  - name: merged_none
+    description: Comment on the PR that it was merged after base synchronization and no CI (not applicable).
+    mode: system
+    effects:
+      - type: comment_pr
+        pr: "{context:identify.pr.number}"
+        body: "TAKT merged this PR after base synchronization and no CI (not applicable) for head {context:wait_ci.status.headSha}."
+    rules:
+      - condition: when(effect.merged_none.comment_pr.success == true)
+        next: COMPLETE
+      - condition: when(true)
+        next: ABORT
+  - name: merged_skipped
+    description: Comment on the PR that it was merged after base synchronization and CI wait explicitly skipped.
+    mode: system
+    effects:
+      - type: comment_pr
+        pr: "{context:identify.pr.number}"
+        body: "TAKT merged this PR after base synchronization and CI wait explicitly skipped for head {context:wait_ci.status.headSha}."
+    rules:
+      - condition: when(effect.merged_skipped.comment_pr.success == true)
         next: COMPLETE
       - condition: when(true)
         next: ABORT

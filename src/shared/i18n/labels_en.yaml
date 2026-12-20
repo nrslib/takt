@@ -520,6 +520,8 @@ director:
     statusUnavailable: "Current CI and review approval could not be verified."
     next: "Next: confirm that the PR is open at the prepared commit and meets the required checks before merging into {branch}."
     ci:
+      none: "CI: no CI (not applicable)."
+      skipped: "CI: waiting explicitly skipped."
       unconfirmed: "CI: no checks could be confirmed."
       pending: "CI: checks are pending."
       passed: "CI: all {count} observed checks passed."
@@ -810,6 +812,7 @@ manager:
     warning: "Warning"
     error: "Error"
   notificationIntegratedBody: "Integrated the work on “{purpose}”."
+  notificationCompletedBranch: "Goal branch: {branch} (reviewed SHA: {sha})"
   notificationOptions: "Options: {options}"
   notificationMoreOptions: "Additional options: {count}. View all options in the TUI."
   notificationRecommendation: "Recommendation: {recommendation}"

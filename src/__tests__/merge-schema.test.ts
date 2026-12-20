@@ -5,8 +5,29 @@ import type { WorkflowDiagnostic } from '../infra/config/loaders/workflowDoctorT
 import { normalizeWorkflowConfig } from '../infra/config/loaders/workflowParser.js';
 import { validateWorkflowConfig } from '../core/workflow/engine/WorkflowValidator.js';
 import { denormalizeMergeConfig } from '../infra/config/configNormalizers.js';
+import { resolveMergeSettings } from '../features/merge/settings.js';
 
 describe('Merge configuration schema', () => {
+  it.each([['project', ProjectConfigSchema], ['global', GlobalConfigSchema]] as const)(
+    '%s設定でauto・wait・skipを受理し保存形式でも保持する', (_scope, schema) => {
+      for (const ci of ['auto', 'wait', 'skip']) {
+        const parsed = schema.parse({ merge: { ci } });
+        expect(parsed.merge).toMatchObject({ ci });
+        expect(denormalizeMergeConfig(parsed.merge!)).toMatchObject({ ci });
+        expect(resolveMergeSettings(parsed.merge)).toMatchObject({ ci });
+      }
+    },
+  );
+
+  it.each([undefined, {}])('merge.ciの省略時はautoを解決する: %j', (merge) => {
+    expect(resolveMergeSettings(merge)).toMatchObject({ ci: 'auto' });
+  });
+
+  it.each(['', 'WAIT', 'always', null, true, 1])('契約外のmerge.ci %jを拒否する', (ci) => {
+    expect(ProjectConfigSchema.safeParse({ merge: { ci } }).success).toBe(false);
+    expect(GlobalConfigSchema.safeParse({ merge: { ci } }).success).toBe(false);
+  });
+
   it('merge設定を保存形式へ戻し省略値とfalseを保持する', () => {
     expect(denormalizeMergeConfig(undefined)).toBeUndefined();
     expect(denormalizeMergeConfig({ method: 'squash', concurrency: 2, autoStart: false, includeDraft: true,

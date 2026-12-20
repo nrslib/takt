@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type Ref } from 'react';
 import { requestWorkflowEdit, type WorkflowChatMessage, type WorkflowEditorScope } from '../../../../public/api.js';
 import { AttachmentText, ComposerAttachment } from '../../../shared/composer-attachment.js';
-import { MarkdownView } from '../../../shared/markdown-view.js';
+import { EditorChatActivity, EditorChatTranscript } from '../../../shared/editor-chat.js';
 
 interface Proposal { before: string; after: string }
 
@@ -43,11 +43,7 @@ export function WorkflowEditChat({ scope, file, content, step, disabled, inputRe
   const [pending, setPending] = useState<{ message: string; startedAt: number }>();
   const sending = pending !== undefined;
   const request = useRef<AbortController>(null);
-  const transcript = useRef<HTMLDivElement>(null);
   useEffect(() => () => request.current?.abort(), []);
-  useEffect(() => {
-    if (open && transcript.current !== null) transcript.current.scrollTop = transcript.current.scrollHeight;
-  }, [messages, open, sending]);
 
   async function send() {
     const message = input.trim();
@@ -86,16 +82,11 @@ export function WorkflowEditChat({ scope, file, content, step, disabled, inputRe
       event.stopPropagation();
       onClose();
     }}>
-    <div className="workflow-edit-chat-heading">
+    <div className="editor-chat-heading">
       <h3 id="workflow-ai-heading">{CHAT_LABEL}</h3>
       <button type="button" ref={closeRef} aria-label="AIと作るを閉じる" onClick={onClose}>×</button>
     </div>
-    <div className="workflow-edit-chat-messages" ref={transcript} role="log" tabIndex={0}>
-      {messages.map((message, index) => <div key={index} className="workflow-edit-chat-message" data-role={message.role}>
-        {message.role === 'assistant' ? <MarkdownView text={message.text} /> : <p>{message.text}</p>}
-      </div>)}
-      {pending !== undefined && <div className="workflow-edit-chat-message" data-role="user"><p>{pending.message}</p></div>}
-    </div>
+    <EditorChatTranscript messages={messages} pending={pending?.message} open={open} />
     {proposal !== undefined && <section className="workflow-edit-proposal" aria-label="Workflow の変更案">
       <h4>変更案</h4>
       <WorkflowDiff proposal={proposal} />
@@ -118,24 +109,11 @@ export function WorkflowEditChat({ scope, file, content, step, disabled, inputRe
             event.preventDefault(); void send();
           }
         }} />
-      {pending !== undefined ? <div className="scope"><WorkflowChatActivity startedAt={pending.startedAt} />
+      {pending !== undefined ? <div className="scope"><EditorChatActivity startedAt={pending.startedAt} />
         <button type="button" onClick={cancel}>中断</button></div>
         : <button className="primary" disabled={disabled || input.trim() === ''}>送信</button>}
     </form>
   </aside>;
-}
-
-function WorkflowChatActivity({ startedAt }: { startedAt: number }) {
-  const [seconds, setSeconds] = useState(0);
-  useEffect(() => {
-    const timer = window.setInterval(() => setSeconds(Math.floor((performance.now() - startedAt) / 1000)), 1000);
-    return () => window.clearInterval(timer);
-  }, [startedAt]);
-  return <span className="response-indicator small">
-    <span className="response-indicator-dots" aria-hidden="true"><span /><span /><span /></span>
-    <span role="status">AIの応答を待っています</span>
-    <span className="workflow-chat-elapsed" aria-hidden="true">{seconds}秒</span>
-  </span>;
 }
 
 function WorkflowDiff({ proposal }: { proposal: Proposal }) {

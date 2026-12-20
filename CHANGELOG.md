@@ -8,6 +8,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.82.0] - 2026-12-19
+
+### Added
+
+- Complete Manager goals without creating a PR. With `manager.main_merge: branch`, keep the goal branch and push it when `origin` is configured. With `local`, merge the reviewed commit into the local integration branch. Configure the completion mode globally or per project, with project settings taking precedence (#2169, #2252).
+- Run the official DeepSeek Harness SDK and runtime on Windows x64, including managed installation and Git plugin checkout (#2247, #2248, #2253, #2286).
+- Consult AI about `config.yaml` and `runtime.yaml` in Director's Web UI settings editor. Review suggested changes, apply them to the draft, and save them (#2289).
+- Open details from Goals and Inbox cards in Director's Web UI (#2287, #2291).
+- Open related PRs and issues from goal details in Director's Web UI (#2290).
+
+### Changed
+
+- Choose how PR finishing and merging waits for CI using `merge.ci`. The default `auto` proceeds if a three-minute observation confirms there is no CI. `wait` waits for CI completion, and `skip` skips CI waiting (#2294).
+
+### Fixed
+
+- Restore the effective Codex permissions when returning to implementation in the same session after read-only report generation with `permission_control: codex` (#2206, #2282).
+- Correct the change summary recorded when completing a goal for a PR if the local integration branch is stale. Fetch the remote integration branch for the PR comparison (#2200, #2269).
+- Use repository SSH authentication for finishing goal PRs when `manager.goal_pr_push_auth: repository` is configured (#2279).
+- Improve English Gherkin formatting in Director's Web UI and close the proposal details after registration approval completes (#2287, #2292).
+
+### Internal
+
+- Consolidate global installation checks for npm 10, 11, and 12 by OS, reorganize CLI and IPC tests, and reduce browser setup in CI (#2280, #2288).
+
 ## [0.81.0] - 2026-12-16
 
 ### Added

@@ -44,6 +44,7 @@ import { createDefaultSystemStepServices } from '../infra/workflow/system/Defaul
 import { TaskRunner } from '../infra/task/index.js';
 import { TaskStore } from '../infra/task/store.js';
 import { GoalStore } from '../infra/goals/store.js';
+import { completeGoal } from '../infra/goals/integration.js';
 import * as goalGit from '../infra/goals/git-command.js';
 import { setGoalExecutionStatus } from '../infra/goals/execution.js';
 import { GoalAbortMonitor, GoalAbortedError } from '../features/tasks/execute/goalAbortMonitor.js';
@@ -193,6 +194,32 @@ describe('Merge workflows own Caccia execution', () => {
     } finally { release(); await execution; }
   });
 
+  it.each(['branch', 'local'] as const)('rejects %s completion while a previously queued goal PR workflow runs', async (mode) => {
+    const { goals, runner, claimed } = await claimGoalMergeTask('merge');
+    const controller = new AbortController();
+    const started = deferred<void>();
+    const release = deferred<void>();
+    const policy = { question: true, awaiting_merge: true, completed: true, progress: true, blocked: true, custom: true };
+    vi.spyOn(goalGit, 'hasUnpublishedPrWork').mockResolvedValue(false);
+    mocks.workflow.mockImplementationOnce(async () => {
+      started.resolve();
+      await release.promise;
+      return { success: true };
+    });
+
+    const running = executePersistedPrMergeTask(claimed, runner, project, controller.signal);
+    try {
+      await Promise.race([started.promise, running]);
+      await expect(completeGoal(project, goalId, headSha, 'Reviewed', mode, undefined, policy, undefined, 'en'))
+        .rejects.toThrow(claimed.name);
+      expect(goals.getSync(goalId)).toMatchObject({ status: 'awaiting_merge' });
+      expect(new TaskStore(project).read().tasks.find(({ name }) => name === claimed.name)?.status).toBe('running');
+    } finally {
+      release.resolve();
+      await running;
+    }
+  });
+
   it('マージ成功後にゴールが completed になってもタスクを正常完了として保存する', async () => {
     vi.useFakeTimers();
     try {
@@ -273,6 +300,23 @@ describe('Merge workflows own Caccia execution', () => {
     expect(mocks.workflow).toHaveBeenCalledWith(expect.objectContaining({ workflowIdentifier: workflow }));
     expect(new TaskRunner(project).listTaskStateItems()[0]).toMatchObject({ status: 'completed',
       completion: { success: true, workflowResult: 'completed', mergeOutcome: 'prepared' } });
+  });
+
+  it.each(['wait', 'skip'] as const)('既定merge経路がCIモード%sをPR実行contextへ渡す', async (ci) => {
+    const mergeConfig = { ci };
+    const configImplementation = mocks.config.getMockImplementation()!;
+    mocks.config.mockImplementation((cwd: string, key: string) => key === 'merge'
+      ? mergeConfig : configImplementation(cwd, key));
+    mocks.workflow.mockResolvedValue({ success: true });
+    mocks.status.mockResolvedValue({ merged: false });
+
+    const result = await runMerge({ projectCwd: project, prNumber: 123, workflow: 'merge-review-ci', concurrency: 1,
+      settings: resolveMergeSettings(mergeConfig) });
+
+    expect(mocks.workflow).toHaveBeenCalledOnce();
+    const request = mocks.workflow.mock.calls[0]![0] as WorkflowExecutionRequest;
+    expect(request).toMatchObject({ workflowIdentifier: 'merge-review-ci', prExecutionContext: { prNumber: 123, ci } });
+    expect(result).toEqual({ exitCode: 0, processedCount: 1, mergedCount: 0, preparedCount: 1 });
   });
 
   it.each(['paused', 'aborted'] as const)('ゴールの %s でマージを止め、監視を解放して clone を保持する', async (status) => {

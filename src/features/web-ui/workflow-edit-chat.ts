@@ -2,12 +2,9 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod/v4';
 import { executeIsolatedStructuredInternalAgent } from '../../agents/agent-usecases.js';
-import { invalidateGlobalConfigCache } from '../../infra/config/global/globalConfig.js';
-import { resolveNonWorkflowProviderModel } from '../../infra/config/nonWorkflowProvider.js';
-import { getBuiltinWorkflowsDir, withGlobalConfigDirOverride } from '../../infra/config/paths.js';
-import { resolveConfigValueWithSource, resolveNonWorkflowProviderOptions } from '../../infra/config/resolveConfigValue.js';
-import { providerSupportsIsolatedStructuredExecution } from '../../infra/providers/provider-capabilities.js';
+import { getBuiltinWorkflowsDir } from '../../infra/config/paths.js';
 import { loadTemplate } from '../../shared/prompts/index.js';
+import { resolveEditorChatProvider } from './editor-chat-provider.js';
 import {
   MAX_WORKFLOW_BYTES, validateWorkflowDraft, WorkflowEditorError, type WorkflowEditorScope,
 } from './workflow-editor.js';
@@ -35,23 +32,12 @@ export async function proposeWorkflowEdit(directory: string, file: string, body:
     throw new WorkflowEditorError(400, 'Workflow の YAML と編集依頼を確認してください。');
   }
   const cwd = scope.projectDirectory ?? scope.globalConfigDirectory;
-  const { resolution, language } = withGlobalConfigDirOverride(scope.globalConfigDirectory, () => {
-    invalidateGlobalConfigCache();
-    try {
-      const config = resolveNonWorkflowProviderModel(cwd);
-      const { provider, model } = config;
-      if (provider === undefined || providerSupportsIsolatedStructuredExecution(provider) !== true) {
-        const detail = provider === undefined ? '' : `（${provider}）`;
-        throw new WorkflowEditorError(422, `Workflow のチャット編集に対応するプロバイダーを設定してください${detail}。`);
-      }
-      const providerOptions = config.runtimeManaged ? config.providerOptions
-        : resolveNonWorkflowProviderOptions(cwd, undefined, undefined, provider);
-      return {
-        resolution: { provider, model, providerOptions: providerOptions ?? {} },
-        language: resolveConfigValueWithSource(cwd, 'language').value,
-      };
-    } finally { invalidateGlobalConfigCache(); }
-  });
+  const execution = resolveEditorChatProvider(scope.globalConfigDirectory, cwd);
+  if (execution.resolution === undefined) {
+    const detail = execution.provider === undefined ? '' : `（${execution.provider}）`;
+    throw new WorkflowEditorError(422, `Workflow のチャット編集に対応するプロバイダーを設定してください${detail}。`);
+  }
+  const { resolution, language } = execution;
   const builtinExamples = await Promise.all(exampleFiles.map(async (name) => ({
     file: name,
     yaml: await readFile(join(getBuiltinWorkflowsDir(language), name), { encoding: 'utf8', signal }),

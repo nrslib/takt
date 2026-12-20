@@ -1,5 +1,6 @@
 import { useState, type RefObject } from 'react';
 import type { DisplaySpecifications } from '../../../src/features/web-ui/director-api.js';
+import { GherkinCode } from './gherkin-code.js';
 import { ModalDialog } from './modal-dialog.js';
 
 const NOTATIONS = [
@@ -26,7 +27,7 @@ export function SpecificationButtons({ specifications, fallbackFocus }: {
     </div>
     {selected !== undefined && text !== undefined && <ModalDialog title={selected.notation.label} className="proposal-specification-dialog"
       onCancel={close} restoreFocusTo={selected.trigger} fallbackFocus={fallbackFocus}>
-      <pre tabIndex={0}><code>{text}</code></pre>
+      <pre tabIndex={0}>{selected.notation.key === 'gherkin' ? <GherkinCode text={text} /> : <code>{text}</code>}</pre>
       <div className="scope modal-dialog-actions">
         <button type="button" data-initial-focus onClick={close}>閉じる</button>
       </div>

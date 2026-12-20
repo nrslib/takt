@@ -205,7 +205,7 @@ export TAKT_KIRO_API_KEY=...
 
 Priority: Environment variables take precedence over `config.yaml` settings.
 
-Run `takt install deepseek-harness` before a DeepSeek Harness job. It supports Linux x64/arm64 with glibc 2.28 or later and macOS arm64 14.0 or later. Install the respective CLIs for Cursor, Copilot, Kiro, and Devin.
+Run `takt install deepseek-harness` before a DeepSeek Harness job. It supports Linux x64/arm64 with glibc 2.28 or later, macOS arm64 14.0 or later, and Windows x64. Install the respective CLIs for Cursor, Copilot, Kiro, and Devin.
 
 ## Cost Considerations
 

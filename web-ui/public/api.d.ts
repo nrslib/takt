@@ -1,8 +1,8 @@
 import type {
-  AcceptanceResult, AgentLog, CommandReceipt, DashboardState, DirectorCommand, DirectorOperationResult, DisplaySpecifications, HistoryCursor, LogSubject, OperationReceipt, WorkerListing, WorkerWorkflow,
+  AcceptanceResult, AgentLog, CommandReceipt, DashboardState, DirectorCommand, DirectorOperationResult, HistoryCursor, LogSubject, OperationReceipt, SavedGoalDetails, WorkerListing, WorkerWorkflow,
 } from '../../src/features/web-ui/director-api.js';
 
-import type { SettingsField, SettingsYamlFile, SettingsYamlSnapshot } from '../../src/core/models/settings-yaml.js';
+import type { SettingsChatReply, SettingsChatRequest, SettingsField, SettingsYamlFile, SettingsYamlSnapshot } from '../../src/core/models/settings-yaml.js';
 import type { ResolvedWorkflowDraftStep, WorkflowCallPreview, WorkflowCallPreviewRequest } from '../../src/features/web-ui/workflow-draft-step.js';
 
 export type { SettingsYamlFile, SettingsYamlSnapshot };
@@ -29,9 +29,10 @@ export function getDashboardConcurrency(project: string, signal: AbortSignal): P
 export function getDashboardSettingsYaml(file: SettingsYamlFile, project: string | null, signal: AbortSignal): Promise<SettingsYamlSnapshot>;
 export function getDashboardSettingsFields(file: SettingsYamlFile, project: string | null, signal: AbortSignal): Promise<readonly SettingsField[]>;
 export function saveDashboardSettingsYaml(file: SettingsYamlFile, project: string | null, edit: SettingsYamlSnapshot): Promise<SettingsYamlSnapshot>;
+export function requestSettingsChat(file: SettingsYamlFile, project: string | null, request: SettingsChatRequest, signal: AbortSignal): Promise<SettingsChatReply>;
 export function restartDashboardDaemon(): Promise<{ restarted: true }>;
 export function getDirectorState(target: string | null, before: HistoryCursor | null, signal: AbortSignal, board?: boolean): Promise<DashboardState>;
-export function getDirectorGoalSpecifications(goal: string, signal: AbortSignal, acceptanceCriteriaVersion?: number): Promise<{ specifications?: DisplaySpecifications }>;
+export function getDirectorSavedGoalDetails(goal: string, signal: AbortSignal, acceptanceCriteriaVersion?: number): Promise<SavedGoalDetails>;
 export function getDirectorWorkers(signal: AbortSignal): Promise<WorkerListing>;
 export function getDirectorLog(subject: LogSubject, signal: AbortSignal): Promise<AgentLog>;
 export function getDirectorWorkerWorkflow(task: string, signal: AbortSignal): Promise<WorkerWorkflow>;

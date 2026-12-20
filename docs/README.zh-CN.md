@@ -60,6 +60,30 @@ TAKT 按照 workflow 中定义的阶段控制智能体的工作。每个 step �
 
 TAKT 将这些环节组织为由角色、阶段、判断和反馈循环组成的可复用智能体流程；开发流程因此不依赖人类持续介入，保持可审查、可复现。
 
+## Director Web UI
+
+TAKT 提供 Web 界面，可以在浏览器中提出开发需求并查看进度。Director 负责协调多个项目。
+
+先在 Chat 中告诉 Director 你想实现什么，例如「为 CLI 的 `list` 命令添加 JSON 输出」。这就是开发目标。明确范围和验收条件后，打开目标提案窗口（「ゴール案を作成」），点击「作成を依頼」。在 Goals 中确认 Director 整理的提案并点击「承認」，即可将工作交给负责的 Manager。
+
+工作开始后，你还可以回到同一个对话询问：「现在有什么问题需要我回答吗？」
+
+<p align="center">
+  <img src="./assets/director/chat-en.png" alt="Director 在对话中指出需要用户回答的问题，并说明审查意见的处理进展" width="840">
+</p>
+
+*截图使用示例数据，界面中的日文标签已译成英文。*
+
+Manager 决定实现目标所需的任务，Worker 按照工作流执行。示例中的编辑器团队正在修复审查发现的问题。如果根据已确认的需求就能回答问题，Director 会代你答复。像是否更改 CLI 的默认输出这类需要你决定的问题，会出现在 Inbox 中。
+
+Board 上的三个项目中，只有 CLI 的目标在等待回复。点击 **Awaiting answer**（日语界面中显示为「回答待ち」）可以在 Inbox 中打开问题。运行中任务名称旁的箭头会打开 Agents，查看当前步骤和日志。
+
+<p align="center">
+  <img src="./assets/director/board-en.png" alt="Board 显示正在处理审查意见的编辑器、等待回复的 CLI 和等待合并的 SDK" width="840">
+</p>
+
+安装 TAKT 并配置提供方后，运行 `takt ui`，并打开终端显示的网址（默认为 `http://127.0.0.1:20525`）。首次为某个 Git 仓库提出需求时，请把仓库的绝对路径告诉 Director。详见 [Web UI 指南（日语）](../web-ui/README.md#director)和 [Director 使用指南](./director.zh-CN.md)。
+
 ## 5 分钟试用
 
 请在至少有一个 commit 的 Git 仓库中运行：
@@ -122,7 +146,7 @@ TAKT 需要 Node.js `>=22.22.0` 和 Git `>=2.38`（目标完成判定使用 `git
 - `codex` — `@openai/codex-sdk`
 - `pi` — `@earendil-works/pi-coding-agent`
 
-`deepseek-harness` 使用官方 TypeScript SDK 和对应的 runtime。需要 Node.js 24.22.3 或更高的 24.x 版本，或者 Node.js 26.13.1 或更高版本。请先将 Node.js 更新到受支持的版本，再运行 `takt install deepseek-harness` 安装，或者运行 `takt update deepseek-harness` 更新已安装的 SDK。支持 glibc `>= 2.28` 的 Linux x64/arm64 和 macOS arm64 `>= 14.0`。runtime 退出后无法恢复 session 历史，请启动新的 TAKT session/run。认证、工具、权限、迁移与恢复步骤请参阅[配置指南](./configuration.zh-CN.md#deepseek-harness-deepseek-harness)。
+`deepseek-harness` 使用官方 TypeScript SDK 和对应的 runtime。需要 Node.js 24.22.3 或更高的 24.x 版本，或者 Node.js 26.13.1 或更高版本。请先将 Node.js 更新到受支持的版本，再运行 `takt install deepseek-harness` 安装，或者运行 `takt update deepseek-harness` 更新已安装的 SDK。支持 glibc `>= 2.28` 的 Linux x64/arm64、macOS arm64 `>= 14.0` 和 Windows x64。runtime 退出后无法恢复 session 历史，请启动新的 TAKT session/run。认证、工具、权限、迁移与恢复步骤请参阅[配置指南](./configuration.zh-CN.md#deepseek-harness-deepseek-harness)。
 
 更换 Node.js 版本后，请运行 `takt daemon stop` 停止当前的 daemon。使用新版 Node.js 打开 Manager 或 Director 即可重新启动 daemon。常驻 daemon 请通过 `takt daemon --resident` 重新启动。在 macOS arm64 上使用 DeepSeek Harness 时，请使用官方发行的 Node.js 和通过 npm 安装的 TAKT。Nix 版无法启动 DeepSeek runtime。
 
@@ -348,7 +372,7 @@ takt list --non-interactive --action delete --status failed pr_failed --yes
 takt list --non-interactive --action delete --status failed pr_failed --format json
 ```
 
-在 Web UI 侧栏打开 **Workflow**，即可参照流程图编辑 YAML。打开「設定」可修改项目配置并重启 daemon。详见 [Web UI 指南（日文）](../web-ui/README.md#workflow-と設定)。
+在 Web UI 侧栏打开 **Workflow**，即可参照流程图编辑 YAML。打开「設定」可修改全局配置和项目配置，也可以与 AI 讨论配置修改方案，将确认后的修改应用到草稿，再保存配置。还可以在设置页面重启 daemon。详见 [Web UI 指南（日文）](../web-ui/README.md#workflow-と設定)。
 
 可以通过 Web UI 的侧栏或在启动地址后追加 `/viewer` 打开原有 Viewer。Director 仪表板的用法详见 [Web UI 指南（日文）](../web-ui/README.md#director)。
 
@@ -361,6 +385,8 @@ MCP 工具 `takt_cleanup_tasks` 可以先查看匹配的任务，再执行删除
 ### manager 的判断与工作
 
 manager 为完成负责的目标，自行调查、实现、验证、执行 Git 操作，并按需委派工作。它使用普通 provider 工具和分配的 MCP 服务，保留配置的 provider options。权限默认为 `auto`。权限设置和任务 workflow 的选择方式，请参阅[配置指南](./configuration.zh-CN.md)。
+
+通过 `manager.main_merge` 选择目标的完成方式。`branch` 模式将成果保留在目标分支上，如果存在 `origin`，则推送该分支。`local` 模式将成果合并到本地集成分支。这两种方式都可以在无需创建 PR 的情况下完成目标。可以设置全局配置或项目配置，项目配置优先。
 
 合并、force push、删除远程分支或未保存成果等操作遵循明确的人工指令。指令的处理方式、秘密信息保护和旧设置迁移，请参阅[目标管理（英文）](./goal-management.md)。
 

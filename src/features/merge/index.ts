@@ -9,9 +9,11 @@ import { createPullRequestContext } from '../../core/workflow/pr-context.js';
 import { getGitProvider } from '../../infra/git/index.js';
 import { detectVcsProvider } from '../../infra/git/detect.js';
 import { GitHubProvider } from '../../infra/github/GitHubProvider.js';
+import { withPinnedGithubAccount } from '../../infra/github/account-context.js';
 import { parseGitHubPullRequestTarget, type GitHubPullRequestTarget } from '../../infra/github/pull-request-target.js';
 import type { PrListItem } from '../../infra/git/types.js';
 import { isWorkflowPath, resolveConfigValue } from '../../infra/config/index.js';
+import { loadProjectConfig } from '../../infra/config/project/projectConfig.js';
 import { cloneAndIsolateAbortable, runGitCommandAbortable } from '../../infra/task/clone-exec.js';
 import { buildSafeGitEnvironment } from '../../infra/task/git-environment.js';
 import { createPrCloneGitOperations } from '../../infra/workflow/system/pr-clone-git.js';
@@ -34,8 +36,12 @@ import {
 } from '../tasks/execute/goalAbortMonitor.js';
 import type { GoalBranchSync, GoalTaskResult } from '../../infra/goals/schema.js';
 import { TaskStoppedError } from '../../infra/task/taskStop.js';
+import { withGoalAgreementLock } from '../../infra/goals/agreement-lock.js';
+import { withGoalExecutionLock } from '../../infra/goals/execution-lock.js';
+import { isGoalCompletedWithoutPullRequest } from '../../infra/goals/state.js';
 import { GoalBranchSyncError, synchronizeGoalBranch } from '../../infra/goals/branch-sync.js';
 import { hasUnpublishedPrWork } from '../../infra/goals/git-command.js';
+import type { GoalPrClonePushIdentity } from '../../infra/goals/repository-push.js';
 import { GoalStore } from '../../infra/goals/store.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
 import { synchronizeRetryPrHead } from './retry-sync.js';
@@ -134,7 +140,8 @@ async function createPrMergeTask(request: PrWorkflowRequest, runner: TaskRunner,
   request.abortSignal?.throwIfAborted();
   return goal === undefined
     ? runner.startPrMergeTask({ ...input, parentTaskName: request.parentTaskName })
-    : runner.enqueuePrMergeTask({ ...input, goalId: goal.id });
+    : withGoalAgreementLock(request.projectCwd, goal.id, request.abortSignal, async () =>
+      runner.enqueuePrMergeTask({ ...input, goalId: goal.id }));
 }
 
 export async function executePersistedPrMergeTask(
@@ -142,15 +149,17 @@ export async function executePersistedPrMergeTask(
   abortSignal?: AbortSignal, display?: MergeDisplayOptions,
 ): Promise<PrMergeResult> {
   const data = task.data;
+  const worktreePath = task.worktreePath;
   if (data?.merge_task !== true || data.pr_number === undefined || data.workflow === undefined
-    || data.merge_method === undefined || task.worktreePath === undefined) {
+    || data.merge_method === undefined || worktreePath === undefined) {
     throw new Error(`Task ${task.name} is not a saved PR merge task`);
   }
   const startedAt = new Date().toISOString();
   const runSlug = generateExecutionReportDir(projectCwd, task.name);
   const runningTask = runner.updateRunningTaskExecution(task.name, {
-    runSlug, worktreePath: task.worktreePath, branch: data.branch, executionId: task.executionId,
+    runSlug, worktreePath, branch: data.branch, executionId: task.executionId,
   });
+  const goalId = data.goal_id;
   const controller = new AbortController();
   const signal = runningTask.executionId === undefined ? abortSignal
     : abortSignal === undefined ? controller.signal : AbortSignal.any([abortSignal, controller.signal]);
@@ -163,8 +172,10 @@ export async function executePersistedPrMergeTask(
   let workflowFailure: string | undefined;
   try {
     signal?.throwIfAborted();
-    if (data.goal_id !== undefined) {
-      const goal = await new GoalStore(projectCwd).get(data.goal_id);
+    if (goalId !== undefined) {
+      // A retry can publish its running record without the goal lock. Read the goal only after
+      // that record exists, under the same execution lock used to save a non-PR completion.
+      const goal = withGoalExecutionLock(projectCwd, () => new GoalStore(projectCwd).getSync(goalId));
       if (goal.status !== 'awaiting_merge' || goal.executionStatus !== 'active'
         || goal.branch !== data.branch || goal.integrationBranch !== data.base_branch
         || goal.pullRequest?.number !== data.pr_number || task.prUrl === undefined
@@ -173,14 +184,17 @@ export async function executePersistedPrMergeTask(
       }
     }
     const settings = resolveMergeSettings(resolveConfigValue(projectCwd, 'merge'));
-    const execution = await runPrMergeWorkflow({
+    const request: PrWorkflowRequest = {
       projectCwd, prNumber: data.pr_number, workflow: data.workflow,
       ...(task.prUrl === undefined ? {} : { pullRequest: parseGitHubPullRequestTarget(task.prUrl) }),
       settings: { ...settings, method: data.merge_method,
         concurrency: data.merge_concurrency ?? settings.concurrency,
         threatCheckMaxDiffBytes: data.merge_threat_check_max_diff_bytes ?? settings.threatCheckMaxDiffBytes },
       abortSignal: signal, display,
-    }, runningTask, runner, runSlug).then(
+    };
+    const run = (account: string | undefined) => runPrMergeWorkflow(request, runningTask, runner, runSlug, account);
+    const useRepositoryPush = data.goal_id !== undefined && loadProjectConfig(projectCwd).manager?.goalPrPushAuth === 'repository';
+    const execution = await (useRepositoryPush ? withPinnedGithubAccount(run) : run(undefined)).then(
       (result) => ({ ok: true as const, result }),
       (error: unknown) => ({ ok: false as const, error }),
     );
@@ -188,12 +202,15 @@ export async function executePersistedPrMergeTask(
     workflowFailure = !execution.ok ? getErrorMessage(execution.error)
       : execution.result.success ? undefined : execution.result.failureReason
         ?? `PR #${data.pr_number} has unresolved work; inspect ${task.name} with takt list`;
-    if (data.goal_id !== undefined) {
-      const goal = await new GoalStore(projectCwd).get(data.goal_id);
-      if (goal.branch !== data.branch) throw new Error('Goal branch changed during PR merge execution');
-      branchSynchronization = await synchronizeGoalBranch(projectCwd, goal.branch, undefined,
-        execution.ok && execution.result.merged && execution.result.headSha !== undefined
-          ? { cwd: task.worktreePath, sha: execution.result.headSha } : undefined);
+    if (goalId !== undefined) {
+      branchSynchronization = await withGoalAgreementLock(projectCwd, goalId, undefined, async () => {
+        const goal = await new GoalStore(projectCwd).get(goalId);
+        if (goal.branch !== data.branch) throw new Error('Goal branch changed during PR merge execution');
+        if (isGoalCompletedWithoutPullRequest(goal)) return undefined;
+        return synchronizeGoalBranch(projectCwd, goal.branch, undefined,
+          execution.ok && execution.result.merged && execution.result.headSha !== undefined
+            ? { cwd: worktreePath, sha: execution.result.headSha } : undefined);
+      });
     }
     if (!execution.ok) throw execution.error;
     const result = execution.result;
@@ -209,16 +226,16 @@ export async function executePersistedPrMergeTask(
     const terminal = { task: runningTask, success: result.success,
       response: completion.failureReason ?? (result.merged ? 'PR merged' : 'PR prepared'), completion,
       executionLog: [], startedAt, completedAt: new Date().toISOString(),
-      branch: data.branch, worktreePath: task.worktreePath };
+      branch: data.branch, worktreePath };
     if (!result.success) {
       runner.failTask(terminal);
       return { ...result, completion, runSlug };
     }
     runner.completeTask(terminal);
     try {
-      assertReusableWorktreePath(projectCwd, task.worktreePath);
-      if (!await hasUnpublishedPrWork(task.worktreePath, data.branch!, execution.result.headSha, undefined)) {
-        rmSync(task.worktreePath, { recursive: true, force: true });
+      assertReusableWorktreePath(projectCwd, worktreePath);
+      if (!await hasUnpublishedPrWork(worktreePath, data.branch!, execution.result.headSha, undefined)) {
+        rmSync(worktreePath, { recursive: true, force: true });
         runner.clearCompletedPrMergeWorktree(task.name);
       }
     } catch (cleanupError) {
@@ -247,7 +264,7 @@ export async function executePersistedPrMergeTask(
         runner.failTask({ task: runningTask, success: false, response: reason,
           ...(failure instanceof GoalAbortedError ? { failureRetryable: false } : {}),
           executionLog: [], startedAt, completedAt: new Date().toISOString(),
-          branch: data.branch, worktreePath: task.worktreePath,
+          branch: data.branch, worktreePath,
           completion });
         return completion;
       };
@@ -270,6 +287,7 @@ export async function executePersistedPrMergeTask(
 
 async function runPrMergeWorkflow(
   request: PrWorkflowRequest, task: TaskInfo, runner: TaskRunner, runSlug: string,
+  repositoryPushAccount: string | undefined,
 ): Promise<PrMergeResult & { headSha?: string; failureReason?: string; preparedPrHeadSha?: string }> {
   const provider = request.pullRequest === undefined ? getGitProvider() : new GitHubProvider(request.pullRequest);
   if (!provider.fetchPrDetails || !provider.fetchPrStatus) throw new Error('The VCS provider does not support PR merge workflow execution');
@@ -277,6 +295,15 @@ async function runPrMergeWorkflow(
   const data = task.data;
   if (data === null) throw new Error('Saved PR merge task has no data');
   assertSavedPrMergeIdentity(data, details, request.prNumber);
+  let goalPrClonePush: GoalPrClonePushIdentity | undefined;
+  if (repositoryPushAccount !== undefined) {
+    if (!details.sameRepository || request.pullRequest === undefined) {
+      throw new Error('Repository authentication requires a published goal PR in the same repository.');
+    }
+    goalPrClonePush = { projectCwd: request.projectCwd, pullRequest: request.pullRequest, account: repositoryPushAccount,
+      headBranch: details.headBranch, headRepositoryUrl: details.headRepositoryUrl,
+      headRepositoryPushUrls: details.headRepositoryPushUrls };
+  }
   const prContext = createPullRequestContext({
     source: 'pr_review', prNumber: request.prNumber, baseBranch: details.baseBranch,
     headBranch: details.headBranch, baseBranchSource: 'pull_request',
@@ -329,7 +356,7 @@ async function runPrMergeWorkflow(
     cwd,
     headRepositoryUrl: details.headRepositoryUrl, headRepositoryPushUrls: details.headRepositoryPushUrls,
     baseRepositoryUrl: baseUrl, allowGitHooks: gitSafety,
-    allowGitFilters, abortSignal: request.abortSignal,
+    allowGitFilters, abortSignal: request.abortSignal, goalPrClonePush,
   });
   const headRef = toLocalBranchRef(details.headBranch);
   if (!isRetry) {
@@ -428,6 +455,7 @@ async function runPrMergeWorkflow(
       resumeMode: task.resumeMode,
     } }),
     prContext, prExecutionContext: {
+      ci: request.settings.ci,
       prNumber: request.prNumber, headBranch: details.headBranch, baseBranch: details.baseBranch,
       ...(request.pullRequest === undefined ? {} : { prUrl: request.pullRequest.url }),
       headSha,
@@ -440,6 +468,7 @@ async function runPrMergeWorkflow(
     },
     prGitOperations: cloneGit.operations,
     cacciaExecutionSource: 'merge',
+    ...(goalPrClonePush === undefined ? {} : { goalPrClonePush }),
     prMergePushRecorder: {
       record: (pushedHeadSha, previousRemoteHeadSha) =>
         runner.recordPrMergePushedHead(task.name, pushedHeadSha, previousRemoteHeadSha, 'caccia', task.executionId),

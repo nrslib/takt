@@ -13,7 +13,7 @@ import { ComposerAttachment } from '../../shared/composer-attachment.js';
 import { PendingOperations } from '../../shared/pending-operations.js';
 import { MarkdownView } from '../../shared/markdown-view.js';
 import { managerTargetLabel } from '../../shared/director-target.js';
-import { SavedGoalSpecifications } from '../goal-controls/saved-goal-specifications.js';
+import { SavedGoalDetailsPanel } from '../goal-controls/saved-goal-details.js';
 
 const EDITOR_MIN_HEIGHT = 52;
 const EDITOR_MAX_HEIGHT = 240;
@@ -116,7 +116,7 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
             <div className="scope" role="group" aria-label="相談相手">
               <button type="button" aria-pressed={!isDirector} onClick={onManager}>担当Manager</button>
               <button type="button" aria-pressed={isDirector} onClick={onDirector}>Director</button>
-              {onAnswerGoal !== undefined && <button className="answer-goal" type="button" aria-controls="inbox"
+              {onAnswerGoal !== undefined && <button className="answer-goal" type="button" aria-haspopup="dialog"
                 onClick={(event) => onAnswerGoal(event.currentTarget)}>回答する</button>}
             </div>
             <details id="goal-details" key={goal.id} ref={goalDetails} onToggle={(event) => {
@@ -134,7 +134,7 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
                 <p className="small">{goal.repository} · {goal.goalId}</p>
                 {goalExecution}
               </div>
-              {expandedGoal === goal.id && <SavedGoalSpecifications key={JSON.stringify([goal.id, goal.acceptanceCriteriaVersion])}
+              {visible && expandedGoal === goal.id && <SavedGoalDetailsPanel key={JSON.stringify([goal.id, goal.acceptanceCriteriaVersion])}
                 goalId={goal.id} acceptanceCriteriaVersion={goal.acceptanceCriteriaVersion} fallbackFocus={goalSummary} refresh={refresh} />}
             </details>
           </div>
@@ -187,7 +187,8 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
             onLostPointerCapture={() => { drag.current = null; }} />
           {attachment !== null && <ComposerAttachment label={<AttachmentLabel attachment={attachment} />}
             onRemove={attachment.onRemove} disclosure={{
-              details: attachment.fromBoard ? 'goal-details' : 'selected-detail', expanded: attachment.expanded,
+              details: attachment.fromBoard ? 'goal-details' : attachment.kind === 'notice' ? 'selected-detail' : 'goal-popup',
+              expanded: attachment.expanded,
               ref: attachment.openRef, onOpen: (button) => {
                 if (attachment.fromBoard && goalDetails.current !== null) {
                   goalDetails.current.open = true;

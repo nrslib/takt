@@ -1,5 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { GoalPullRequestUnavailableError, prepareGoalPullRequest } from '../infra/goals/pull-request.js';
+import { pushReviewedGoalBranchToOrigin } from '../infra/goals/origin.js';
 import { goalRecord } from './helpers/goal-fixtures.js';
 import type { Goal } from '../infra/goals/schema.js';
 
@@ -19,6 +20,14 @@ vi.mock('../shared/i18n/index.js', () => ({ getLabel: (key: string, language: 'j
   const index = ['objective', 'changes', 'verification', 'humanChecks'].indexOf(key.replace('manager.goalPr.', ''));
   return index < 0 ? `${language}:${key}` : labels[language][index];
 } }));
+
+const credentials = vi.hoisted(() => ({ load: vi.fn(), pin: vi.fn(), environment: vi.fn(), fetchUrl: vi.fn(), prepare: vi.fn() }));
+vi.mock('../infra/config/project/projectConfig.js', () => ({ loadProjectConfig: credentials.load }));
+vi.mock('../infra/github/account-context.js', () => ({ withPinnedGithubAccount: credentials.pin }));
+vi.mock('../infra/task/git-environment.js', () => ({ buildSafeGitEnvironment: credentials.environment }));
+vi.mock('../infra/goals/repository-push.js', () => ({
+  readRepositoryGoalPrFetchUrl: credentials.fetchUrl, prepareRepositoryGoalPrPush: credentials.prepare,
+}));
 
 let goal: Goal = goalRecord();
 const sha = 'a'.repeat(40);
@@ -67,6 +76,7 @@ function editedBody() {
 beforeEach(() => {
   vi.resetAllMocks();
   goal = goalRecord();
+  credentials.load.mockReturnValue({});
   assertCurrent.mockResolvedValue(undefined);
   doubles.providerType.mockReturnValue('github');
   doubles.git.mockResolvedValue({ output: Buffer.alloc(0), code: 0, truncated: false });
@@ -85,6 +95,27 @@ it.each(['ja', 'en'] as const)('publishes the reviewed SHA before creating the P
   });
   expect(await prepareGoalPullRequest('/project', goal, completion, 'Open the result', language, signal, assertCurrent)).toEqual(pr);
   expect(doubles.command).not.toHaveBeenCalled();
+});
+
+it('pushes the reviewed branch using the assigned account and configured repository credentials', async () => {
+  credentials.load.mockReturnValue({ manager: { goalPrPushAuth: 'repository' } });
+  credentials.pin.mockImplementation((action: (account: string) => Promise<void>) => action('assigned-manager'));
+  const environment = {};
+  const verifiedEnvironment = { GIT_SSH_VARIANT: 'ssh' };
+  const fetchUrl = 'https://github.com/example/project.git';
+  const close = vi.fn();
+  credentials.environment.mockResolvedValue(environment);
+  credentials.fetchUrl.mockResolvedValue(fetchUrl);
+  credentials.prepare.mockResolvedValue({ args: ['push'], remote: 'verified-origin', env: verifiedEnvironment, close });
+
+  await pushReviewedGoalBranchToOrigin('/project', sha, goal.branch, signal);
+
+  expect(credentials.environment).toHaveBeenCalledExactlyOnceWith('/project', { useRepositoryCredentials: true }, signal);
+  expect(credentials.prepare).toHaveBeenCalledExactlyOnceWith('/project', fetchUrl, 'assigned-manager', environment, signal);
+  expect(doubles.git).toHaveBeenCalledExactlyOnceWith('/project', ['push', '--', 'verified-origin', `${sha}:refs/heads/${goal.branch}`],
+    4096, signal, [0], verifiedEnvironment);
+  expect(close).toHaveBeenCalledOnce();
+  expect(doubles.create).not.toHaveBeenCalled();
 });
 
 it('updates the existing matching PR with the complete new body without creating another', async () => {

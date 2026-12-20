@@ -32,6 +32,7 @@ import type { StreamToolUseEventData } from '../../shared/types/provider.js';
 import type { CodexCallOptions } from './types.js';
 import { withToolActivityCall } from '../../shared/tool-activity/stream.js';
 import { buildCodexSessionConfig } from './session-config.js';
+import { prepareCodexPermissionResume } from './permission-resume.js';
 import { prepareCodexMcpExclusions, prepareCodexMcpIsolation } from './mcp-isolation.js';
 import { validateProviderImageAttachments } from '../providers/imageAttachments.js';
 import {
@@ -341,13 +342,13 @@ export class CodexClient {
     const response = await this.callWithSdk(agentType, prompt, {
       ...options,
       onStream: managedFailureStream(options.onStream, loaded.stale, 'codex'),
-    }, loaded.modules[0].Codex, canInterruptCompaction);
+    }, loaded.modules[0].Codex, canInterruptCompaction, loaded.directory);
     return managedFailureResponse(response, loaded.stale, 'codex');
   }
 
   private async callWithSdk(
     agentType: string, prompt: string, options: CodexCallOptions, Codex: typeof import('@openai/codex-sdk')['Codex'],
-    canInterruptCompaction: boolean,
+    canInterruptCompaction: boolean, managedDirectory: string | undefined,
   ): Promise<AgentResponse> {
     let threadId = options.sessionId;
 
@@ -381,26 +382,29 @@ export class CodexClient {
       );
       return errorResponse;
     }
-    const { config: codexConfig, env: codexEnvironment, configOverrides: permissionConfigOverrides } = sessionConfig;
-    const threadOptions = {
-      ...(options.model ? { model: options.model } : {}),
-      workingDirectory: options.cwd,
-      skipGitRepoCheck: true,
-      ...sessionConfig.permissionThreadOptions,
-    };
     let isolation: Awaited<ReturnType<typeof prepareCodexMcpIsolation>> | undefined;
     let mcpExclusions: string[] = [];
     let callRolloutObservation: ReturnType<typeof createCodexRolloutObservation>;
     try {
+      const restored = await prepareCodexPermissionResume(options, sessionConfig.env, sessionConfig.config, sessionConfig.configOverrides, managedDirectory);
+      if (restored !== undefined) {
+        sessionConfig = {
+          ...sessionConfig,
+          permissionThreadOptions: { ...sessionConfig.permissionThreadOptions, ...restored.threadOptions },
+          configOverrides: [...sessionConfig.configOverrides, ...restored.configOverrides],
+        };
+      }
       isolation = options.mcpOnlySideEffects || options.internalAgentIsolation === 'strict-readonly'
-        ? await prepareCodexMcpIsolation(options, codexConfig, codexEnvironment, permissionConfigOverrides)
+        ? await prepareCodexMcpIsolation(options, sessionConfig.config, sessionConfig.env, sessionConfig.configOverrides)
         : undefined;
       if (isolation === undefined) {
-        mcpExclusions = await prepareCodexMcpExclusions(options, codexConfig, codexEnvironment);
+        mcpExclusions = await prepareCodexMcpExclusions(options, sessionConfig.config, sessionConfig.env);
       }
-      callRolloutObservation = createCodexRolloutObservation(codexEnvironment, threadId, new Date());
+      callRolloutObservation = createCodexRolloutObservation(sessionConfig.env, threadId, new Date());
     } catch (error) {
-      const failure = createProviderErrorFailure(getErrorMessage(error));
+      const failure = options.abortSignal?.aborted
+        ? classifyAbortSignalReason(options.abortSignal.reason)
+        : createProviderErrorFailure(getErrorMessage(error));
       const errorResponse = this.buildErrorResponse(agentType, threadId, failure, options, 0);
       emitResult(
         options.onStream,
@@ -411,6 +415,13 @@ export class CodexClient {
       );
       return errorResponse;
     }
+    const { config: codexConfig, env: codexEnvironment, configOverrides: permissionConfigOverrides } = sessionConfig;
+    const threadOptions = {
+      ...(options.model ? { model: options.model } : {}),
+      workingDirectory: options.cwd,
+      skipGitRepoCheck: true,
+      ...sessionConfig.permissionThreadOptions,
+    };
 
     // Codex exposes no verified compaction cause. Reinjection intentionally includes
     // confirmed compacted events/rollout records after explicit new_context, not only automatic compaction.

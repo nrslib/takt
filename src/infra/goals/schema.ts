@@ -2,7 +2,7 @@ import { QUINT_TRACE_MAX_BYTES } from '../../shared/utils/quint-trace.js';
 import { isAbsolute } from 'node:path';
 import { z } from 'zod/v4';
 import { isValidLocalBranchName } from '../../shared/utils/gitBranchValidation.js';
-import { MANAGER_NOTIFICATION_KINDS } from '../../core/models/config-types.js';
+import { MAIN_MERGE_MODES, MANAGER_NOTIFICATION_KINDS } from '../../core/models/config-types.js';
 import { TrackingIssueSchema } from './registration-issue-schema.js';
 
 export const GoalExecutionOriginSchema = z.enum(['human', 'manager']);
@@ -208,10 +208,11 @@ export const GoalCompletionSchema = z.object({
     }).strict()).max(50),
     truncated: z.boolean(),
     totalsTruncated: z.boolean(),
-  }).strict(),
+  }).strict().optional(),
   instructions: z.array(z.string()),
   reason: z.string().optional(),
   worktrees: z.array(z.string()).optional(),
+  mode: z.enum(MAIN_MERGE_MODES).optional(),
   targetSha: goalSha.optional(),
 }).strict();
 
@@ -267,6 +268,9 @@ export const GoalSchema = readableGoal.superRefine((goal, ctx) => {
   }
   if (goal.status === 'completed' && goal.completion?.targetSha === undefined) {
     ctx.addIssue({ code: 'custom', path: ['completion', 'targetSha'], message: 'Integrated target SHA is required' });
+  }
+  if (goal.completion !== undefined && goal.completion.mode !== 'branch' && goal.completion.changeSummary === undefined) {
+    ctx.addIssue({ code: 'custom', path: ['completion', 'changeSummary'], message: 'Change summary is required' });
   }
 });
 

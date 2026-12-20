@@ -1,9 +1,10 @@
-import type { MergeMethod } from '../../models/config-types.js';
+import type { MergeCiMode, MergeMethod } from '../../models/config-types.js';
 import type { PrCiCheck, PrCiRerun } from './pr-ci.js';
 
 export const PR_STATUS_TIMEOUT_MS = 15_000;
 
 export interface PrStatusFetchOptions {
+  readonly ci?: MergeCiMode;
   readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
   readonly rerun?: PrCiRerun;
@@ -24,6 +25,7 @@ export class PrHeadObservationMismatchError extends Error {
 }
 
 export interface PrExecutionContext {
+  readonly ci?: MergeCiMode;
   readonly prNumber: number;
   readonly prUrl?: string;
   readonly headBranch: string;
@@ -41,7 +43,7 @@ export interface PrExecutionContext {
 export interface PrStatus {
   number: number;
   headSha: string;
-  ci: { finished: boolean; passed: boolean; checks?: PrCiCheck[]; rerunHeadChange?: { reason: string } };
+  ci: { finished: boolean; passed: boolean; none?: boolean; skipped?: boolean; checks?: PrCiCheck[]; rerunHeadChange?: { reason: string } };
   mergeable: string;
   mergeStateStatus: string;
   reviewDecision: string;

@@ -1,5 +1,5 @@
 name: merge-review-fix-simple
-description: ベースブランチを同期し、AIによる競合解消時は1体のレビュアーでレビュー・修正・検証を行い、CacciaとCI通過後にPRをマージする
+description: ベースブランチを同期し、AIによる競合解消時は1体のレビュアーでレビュー・修正・検証を行い、CacciaとCI待機方針を確認してPRをマージする
 max_steps: 75
 initial_step: identify
 steps:
@@ -23,7 +23,7 @@ steps:
         source: current_pr
         as: status
     wait:
-      until: 'when(context.wait_prepared_ci.status.preparedHeadMatches == false || context.wait_prepared_ci.status.preparedNeedsSync == true || context.wait_prepared_ci.status.ci.finished == true && context.wait_prepared_ci.status.preparedMergeStatePending == false)'
+      until: 'when(context.wait_prepared_ci.status.preparedHeadMatches == false || context.wait_prepared_ci.status.preparedNeedsSync == true || context.wait_prepared_ci.status.ciWaitFinished == true && context.wait_prepared_ci.status.preparedMergeStatePending == false)'
       on_timeout: timeout
     rules:
       - condition: when(context.wait_prepared_ci.status.preparedHeadMatches == false)
@@ -120,7 +120,7 @@ steps:
         rerun_from: "{effect:rerun_ci.rerun_ci.rerun}"
         recheck_caccia_from: caccia
     wait:
-      until: 'when(context.wait_ci.status.rerunHeadChanged == true || context.wait_ci.status.preparedWithoutSync == true && context.wait_ci.status.headSha != effect.caccia.caccia.headSha || context.wait_ci.status.preparedNeedsSync == true || context.wait_ci.status.ci.finished == true && context.wait_ci.status.headSha == effect.caccia.caccia.headSha && context.wait_ci.status.preparedMergeStatePending == false)'
+      until: 'when(context.wait_ci.status.rerunHeadChanged == true || context.wait_ci.status.preparedWithoutSync == true && context.wait_ci.status.headSha != effect.caccia.caccia.headSha || context.wait_ci.status.preparedNeedsSync == true || context.wait_ci.status.ciWaitFinished == true && context.wait_ci.status.headSha == effect.caccia.caccia.headSha && context.wait_ci.status.ciAccepted == false || context.wait_ci.status.ciWaitFinished == true && context.wait_ci.status.headSha == effect.caccia.caccia.headSha && context.wait_ci.status.preparedMergeStatePending == false && context.wait_ci.status.mergeStatePending == false)'
       on_timeout: timeout
     rules:
       - condition: when(context.wait_ci.status.preparedWithoutSync == true && context.wait_ci.status.headSha != effect.caccia.caccia.headSha)
@@ -129,7 +129,7 @@ steps:
         next: collect_ci_failure
       - condition: when(context.wait_ci.status.preparedNeedsSync == true)
         next: sync
-      - condition: when(context.wait_ci.status.ci.finished == true && context.wait_ci.status.ci.passed == false)
+      - condition: when(context.wait_ci.status.ciWaitFinished == true && context.wait_ci.status.ciAccepted == false)
         next: collect_ci_failure
       - condition: when(context.wait_ci.status.mergeable == "CONFLICTING" && effect.sync.sync_with_root.resyncCount < effect.sync.sync_with_root.resyncLimit)
         next: sync
@@ -173,6 +173,10 @@ steps:
         pr: "{context:identify.pr.number}"
         head_sha: "{context:wait_ci.status.headSha}"
     rules:
+      - condition: when(effect.merge.merge_pr.success == true && context.wait_ci.status.ci.none == true)
+        next: merged_none
+      - condition: when(effect.merge.merge_pr.success == true && context.wait_ci.status.ci.skipped == true)
+        next: merged_skipped
       - condition: when(effect.merge.merge_pr.success == true)
         next: merged
       - condition: when(true)
@@ -225,9 +229,9 @@ steps:
         as: status
         rerun_from: "{effect:rerun_ci.rerun_ci.rerun}"
     rules:
-      - condition: when(context.refresh_ci.status.headSha == effect.caccia.caccia.headSha && context.refresh_ci.status.ci.passed == true)
+      - condition: when(context.refresh_ci.status.headSha == effect.caccia.caccia.headSha && context.refresh_ci.status.ciAccepted == true)
         next: wait_ci
-      - condition: when(context.refresh_ci.status.headSha == effect.caccia.caccia.headSha && context.refresh_ci.status.ci.finished == false)
+      - condition: when(context.refresh_ci.status.headSha == effect.caccia.caccia.headSha && context.refresh_ci.status.ciWaitFinished == false)
         next: wait_ci
       - condition: when(context.collect_ci_failure.failure.complete == false)
         next: ci_stopped
@@ -363,6 +367,30 @@ steps:
         body: "TAKT merged this PR after base synchronization and CI passed for head {context:wait_ci.status.headSha}."
     rules:
       - condition: when(effect.merged.comment_pr.success == true)
+        next: COMPLETE
+      - condition: when(true)
+        next: ABORT
+  - name: merged_none
+    description: CI対象なしでPRをマージしたことをコメントする
+    mode: system
+    effects:
+      - type: comment_pr
+        pr: "{context:identify.pr.number}"
+        body: "TAKTがベースブランチを同期してPRをマージしました。CI対象なし。確認したhead: {context:wait_ci.status.headSha}。"
+    rules:
+      - condition: when(effect.merged_none.comment_pr.success == true)
+        next: COMPLETE
+      - condition: when(true)
+        next: ABORT
+  - name: merged_skipped
+    description: 設定に従ってCI待機を省き、PRをマージしたことをコメントする
+    mode: system
+    effects:
+      - type: comment_pr
+        pr: "{context:identify.pr.number}"
+        body: "TAKTがベースブランチを同期してPRをマージしました。設定によりCI待機を省略しました。確認したhead: {context:wait_ci.status.headSha}。"
+    rules:
+      - condition: when(effect.merged_skipped.comment_pr.success == true)
         next: COMPLETE
       - condition: when(true)
         next: ABORT

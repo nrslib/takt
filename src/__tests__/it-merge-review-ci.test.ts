@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setImmediate } from 'node:timers/promises';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Language, WorkflowEffect, WorkflowState } from '../core/models/types.js';
 import { WorkflowEngine } from '../core/workflow/index.js';
@@ -56,6 +57,7 @@ const unsuccessfulCi = [
 describe.each(['ja', 'en'] as const)('%s merge-review-ci execution', (language: Language) => {
   let project: string;
   let checksByPr: Map<number, Check[]>;
+  const pendingPrStatus = new Set<Promise<unknown>>();
 
   beforeEach(() => {
     vi.resetAllMocks();
@@ -81,11 +83,12 @@ describe.each(['ja', 'en'] as const)('%s merge-review-ci execution', (language: 
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
     rmSync(project, { recursive: true, force: true });
   });
 
-  function harness(number: number, checks: Check[], workflowName: string, approved: boolean) {
+  function harness(number: number, checks: Check[], workflowName: string, approved: boolean, ci?: 'auto' | 'wait' | 'skip') {
     checksByPr.set(number, checks);
     const workflow = loadWorkflowByIdentifier(
       join(process.cwd(), 'builtins', language, 'workflows', `${workflowName}.yaml`), project);
@@ -111,7 +114,8 @@ describe.each(['ja', 'en'] as const)('%s merge-review-ci execution', (language: 
       cacciaResults.push(result);
       return result;
     });
-    const context = { prNumber: number, headBranch: 'feature/pr', baseBranch: 'main',
+    const settings = resolveMergeSettings(ci === undefined ? undefined : { ci });
+    const context = { prNumber: number, ci: settings.ci, headBranch: 'feature/pr', baseBranch: 'main',
       headSha: 'a'.repeat(40), headRepositoryUrl: '/remote', headRepositoryPushUrls: ['/remote'] };
     // AI判断は固定し、報告の生成・転送と既存の判定・コメント処理は実行する。
     const review = normalizeWorkflowConfig({ name: 'review-fixture', subworkflow: { callable: true },
@@ -136,7 +140,11 @@ describe.each(['ja', 'en'] as const)('%s merge-review-ci execution', (language: 
       prExecutionContext: context, cacciaService: { execute: caccia },
       gitProvider: { checkCliStatus: vi.fn(), fetchIssue: vi.fn(), createIssue: vi.fn(), closeIssue: vi.fn(),
         fetchPrReviewComments: vi.fn(), listOpenIssues: vi.fn(), listOpenPrs: vi.fn(), findExistingPr: vi.fn(),
-        commentOnPr, closePr: vi.fn(), mergePr, fetchPrStatus },
+        commentOnPr, closePr: vi.fn(), mergePr, fetchPrStatus: async (...args: Parameters<typeof fetchPrStatus>) => {
+          const pending = fetchPrStatus(...args);
+          pendingPrStatus.add(pending);
+          try { return await pending; } finally { pendingPrStatus.delete(pending); }
+        } },
     });
     const engine = new WorkflowEngine(workflow, cwd, `Review PR ${number}`, {
       provider: 'mock', language, projectCwd: project, reportDirName,
@@ -161,7 +169,7 @@ describe.each(['ja', 'en'] as const)('%s merge-review-ci execution', (language: 
     });
     engine.on('workflow:abort', (_state, reason) => failures.push(reason));
     engine.on('workflow_call:start', (lifecycle) => reviewStarts.push(lifecycle.childWorkflow));
-    return { engine, number, reason, report, reportDirectory, agents, reviewStarts, effects,
+    return { engine, settings, number, reason, report, reportDirectory, agents, reviewStarts, effects,
       caccia, cacciaResults, commentOnPr, mergePr, push, fetch, failures };
   }
 
@@ -170,7 +178,7 @@ describe.each(['ja', 'en'] as const)('%s merge-review-ci execution', (language: 
     const listOpenPrNumbers = vi.fn();
     const fetchPrListItem = vi.fn();
     const result = await runMerge({ projectCwd: project, prNumber: h.number, concurrency: 1,
-      workflow, settings: resolveMergeSettings(undefined) }, {
+      workflow, settings: h.settings }, {
       listOpenPrNumbers, fetchPrListItem,
       executePrWorkflow: async (request) => {
         expect(request.workflow).toBe(workflow);
@@ -184,6 +192,137 @@ describe.each(['ja', 'en'] as const)('%s merge-review-ci execution', (language: 
     expect(fetchPrListItem).not.toHaveBeenCalled();
     return { result, state };
   }
+
+  async function settlePrStatus() {
+    do {
+      await Promise.all([...pendingPrStatus]);
+      await setImmediate();
+    } while (pendingPrStatus.size > 0);
+  }
+
+  async function advancePoll(milliseconds: number) {
+    await vi.advanceTimersByTimeAsync(milliseconds);
+    await settlePrStatus();
+  }
+
+  async function reachWait(h: ReturnType<typeof harness>, running: Promise<unknown>) {
+    while (!h.engine.getState().systemContexts.has('wait_ci') && h.engine.getState().status === 'running') {
+      await setImmediate();
+    }
+    await settlePrStatus();
+    if (h.engine.getState().status !== 'running') await running;
+    expect(h.engine.getState().status).toBe('running');
+    expect(h.engine.getState().systemContexts.get('wait_ci')).toMatchObject({ status: {
+      ciMode: 'wait', ciWaitFinished: false, ciAccepted: false,
+    } });
+    expect(h.reviewStarts).toEqual([]);
+    expect(h.agents).toEqual([]);
+    expect(h.effects).toEqual([]);
+    expect(h.commentOnPr).not.toHaveBeenCalled();
+    expect(h.mergePr).not.toHaveBeenCalled();
+  }
+
+  it.each([{ checks: [] }, { checks: [check(null, 'IN_PROGRESS')] }].flatMap((scenario) =>
+    ['SUCCESS', 'FAILURE'].map((conclusion) => ({ ...scenario, conclusion })),
+  ))('waits for unfinished CI $checks and handles $conclusion on the same engine', async ({ checks, conclusion }) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    const h = harness(123, checks, 'merge-review-ci', true, 'wait');
+    const running = runSingle(h, 'merge-review-ci');
+    try {
+      await reachWait(h, running);
+      expect(runPrCommand).toHaveBeenCalledTimes(2);
+      await advancePoll(14_999);
+      expect(runPrCommand).toHaveBeenCalledTimes(2);
+      await advancePoll(1);
+      expect(runPrCommand).toHaveBeenCalledTimes(3);
+      expect(h.engine.getState().status).toBe('running');
+      expect(h.reviewStarts).toEqual([]);
+      expect(h.effects).toEqual([]);
+      checksByPr.set(h.number, [check(conclusion)]);
+      await advancePoll(15_000);
+      const { state } = await running;
+      expect(state?.status, h.failures.join('\n')).toBe('completed');
+      if (conclusion === 'SUCCESS') {
+        expect(h.reviewStarts).toContain('merge-review');
+        expect(h.agents.map(({ step }) => step)).toEqual(['write_report', 'judge']);
+        expect(h.commentOnPr).toHaveBeenCalledExactlyOnceWith(h.number,
+          `TAKT evaluation: approved=true. ${h.reason}`, project);
+      } else {
+        expect(h.reviewStarts).toEqual([]);
+        expect(h.agents).toEqual([]);
+        expect(h.effects).toEqual([]);
+        expect(h.commentOnPr).not.toHaveBeenCalled();
+      }
+      expect(h.mergePr).not.toHaveBeenCalled();
+    } finally {
+      if (h.engine.getState().status === 'running') h.engine.abort();
+      await running;
+    }
+  });
+
+  it.each([false, true])('enforces the default wait limit with final-attempt success=%s', async (finishAtLimit) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    const h = harness(123, [], 'merge-review-ci', true, 'wait');
+    const running = runSingle(h, 'merge-review-ci');
+    try {
+      await reachWait(h, running);
+      for (let retry = 0; retry < 119; retry++) await advancePoll(15_000);
+      await advancePoll(14_999);
+      expect(h.engine.getState().status).toBe('running');
+      expect(runPrCommand).toHaveBeenCalledTimes(121);
+      expect(h.reviewStarts).toEqual([]);
+      expect(h.effects).toEqual([]);
+      if (finishAtLimit) checksByPr.set(h.number, [check('SUCCESS')]);
+      await advancePoll(1);
+      const { state, result } = await running;
+      expect(state?.status, h.failures.join('\n')).toBe(finishAtLimit ? 'completed' : 'aborted');
+      expect(result.exitCode).toBe(finishAtLimit ? 0 : 1);
+      if (finishAtLimit) {
+        expect(h.reviewStarts).toContain('merge-review');
+        expect(h.commentOnPr).toHaveBeenCalledOnce();
+      } else {
+        expect(runPrCommand).toHaveBeenCalledTimes(122);
+        expect(h.reviewStarts).toEqual([]);
+        expect(h.agents).toEqual([]);
+        expect(h.effects).toEqual([]);
+        expect(h.commentOnPr).not.toHaveBeenCalled();
+      }
+      expect(h.mergePr).not.toHaveBeenCalled();
+    } finally {
+      if (h.engine.getState().status === 'running') h.engine.abort();
+      await running;
+    }
+  });
+
+  it.each(['SUCCESS', 'FAILURE'])('handles initially completed %s CI without waiting in wait mode', async (conclusion) => {
+    const h = harness(123, [check(conclusion)], 'merge-review-ci', true, 'wait');
+    const { state } = await runSingle(h, 'merge-review-ci');
+    expect(state?.status).toBe('completed');
+    expect(state?.systemContexts.has('wait_ci')).toBe(false);
+    if (conclusion === 'SUCCESS') {
+      expect(h.reviewStarts).toContain('merge-review');
+      expect(h.commentOnPr).toHaveBeenCalledExactlyOnceWith(h.number,
+        `TAKT evaluation: approved=true. ${h.reason}`, project);
+    } else {
+      expect(runPrCommand).toHaveBeenCalledOnce();
+      expect(h.reviewStarts).toEqual([]);
+      expect(h.effects).toEqual([]);
+      expect(h.commentOnPr).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each([{ checks: [] }, { checks: [check(null, 'IN_PROGRESS')] }, { checks: [check('FAILURE')] }])(
+    'starts the existing review without waiting in skip mode for $checks', async ({ checks }) => {
+      const h = harness(123, checks, 'merge-review-ci', true, 'skip');
+      const { state } = await runSingle(h, 'merge-review-ci');
+      expect(state?.status, h.failures.join('\n')).toBe('completed');
+      expect(h.reviewStarts).toContain('merge-review');
+      expect(h.agents.map(({ step }) => step)).toEqual(['write_report', 'judge']);
+      expect(h.commentOnPr).toHaveBeenCalledExactlyOnceWith(h.number,
+        expect.stringContaining('approved=true'), project);
+      expect(h.mergePr).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(unsuccessfulCi)('skips review and all effects for a numbered PR with $label CI', async ({ checks }) => {
     const h = harness(123, checks, 'merge-review-ci', true);

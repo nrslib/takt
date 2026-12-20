@@ -7,7 +7,38 @@ export interface SettingsYamlSnapshot {
   readonly revision: string;
 }
 
+export interface SettingsChatMessage {
+  readonly role: 'user' | 'assistant';
+  readonly text: string;
+}
+
+export interface SettingsChatRequest extends SettingsYamlSnapshot {
+  readonly message: string;
+  readonly history: readonly SettingsChatMessage[];
+}
+
+export interface SettingsChatProposal {
+  readonly content: string;
+  readonly changes: readonly { key: string; before: string | number | boolean | null; after: string | number | boolean }[];
+}
+
+export interface SettingsChatReply {
+  readonly message: string;
+  readonly proposal: SettingsChatProposal | null;
+}
+
 export type SettingsValue = string | number | boolean | null;
+
+export function replaceSettingsYamlScalar(source: string, field: {
+  value: Exclude<SettingsValue, null>; start: number; end: number; block: boolean;
+}, value: SettingsValue): string {
+  if (Object.is(field.value, value)) return source;
+  const original = source.slice(field.start, field.end);
+  const header = field.block ? original.split(/\r?\n/u, 1)[0] : undefined;
+  const comment = header?.match(/[ \t]+#.*$/u)?.[0] ?? '';
+  const trailingBreak = field.block ? original.match(/\r?\n$/u)?.[0] ?? '' : '';
+  return source.slice(0, field.start) + JSON.stringify(value) + comment + trailingBreak + source.slice(field.end);
+}
 
 export interface SettingsField {
   readonly name: string;

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { basename } from 'node:path';
 import { conversationId } from '../../infra/conversations/identity.js';
 import { hasFailedGoalWork, isGoalAwaitingHumanMerge, isGoalFinished } from '../../infra/goals/activity.js';
-import type { GoalSpecifications } from '../../infra/goals/schema.js';
+import type { Goal as SavedGoal, GoalSpecifications } from '../../infra/goals/schema.js';
 import { compareInquiries } from '../../infra/goals/inquiry-order.js';
 import type { WatchTask } from '../../infra/task/taskStateReader.js';
 import type { ConversationClientSnapshot } from '../manager/conversationIpcClient.js';
@@ -21,7 +21,7 @@ import { sanitizeSensitiveText } from '../../shared/utils/sensitive-text.js';
 import { displayedConversationMessage, GOAL_DISCUSSION, messageWithAttachment, type MessageAttachment } from '../../shared/conversations/message-attachment.js';
 import { stripAnsi } from '../../shared/utils/text.js';
 import type { DirectorReport } from './director-report-history.js';
-import type { AgentLog, AgentLogEvent, BoardActivity, BoardProposal, ConversationPage, DisplaySpecifications, Goal, GoalAttention, HistoryCursor, HistoryEntry, Inventory, PreparedNotice, Proposal } from './director-api.js';
+import type { AgentLog, AgentLogEvent, BoardActivity, BoardProposal, ConversationPage, DisplaySpecifications, Goal, GoalAttention, HistoryCursor, HistoryEntry, Inventory, PreparedNotice, Proposal, SavedGoalDetails } from './director-api.js';
 
 export const HISTORY_PAGE_SIZE = 10;
 export type DirectorGoal = Extract<SnapshotDisplayItem, { kind: 'director_goal' }>;
@@ -88,6 +88,21 @@ export function displaySpecifications(saved: GoalSpecifications | undefined): Di
     if (text !== undefined) specifications[notation] = sanitizeSensitiveText(stripAnsi(text));
   }
   return Object.keys(specifications).length > 0 ? specifications : undefined;
+}
+
+export function displaySavedGoalDetails(goal: Pick<SavedGoal, 'specifications' | 'pullRequest' | 'trackingIssue'>): SavedGoalDetails {
+  return {
+    specifications: displaySpecifications(goal.specifications),
+    pullRequest: displayGoalReference(goal.pullRequest),
+    trackingIssue: displayGoalReference(goal.trackingIssue),
+  };
+}
+
+function displayGoalReference(reference: SavedGoalDetails['pullRequest']): SavedGoalDetails['pullRequest'] {
+  if (reference === undefined || !/^https?:\/\//iu.test(reference.url)) return undefined;
+  const url = URL.parse(reference.url);
+  if (url === null || url.username !== '' || url.password !== '' || sanitizeSensitiveText(url.href) !== url.href) return undefined;
+  return { number: reference.number, url: url.href };
 }
 
 export function proposalHeader({ proposalId, repositoryDirectory, summary }: SavedProposal): Pick<Proposal, 'proposalId' | 'title' | 'repository'> {

@@ -5,6 +5,7 @@ export const DEFAULT_PR_PREPARE_WORKFLOW = 'merge-prepare';
 
 export function resolveMergeSettings(config: MergeConfig | undefined): MergeSettings {
   return {
+    ci: config?.ci ?? 'auto',
     workflow: config?.workflow ?? DEFAULT_PR_MERGE_WORKFLOW,
     prepareWorkflow: config?.prepareWorkflow ?? DEFAULT_PR_PREPARE_WORKFLOW,
     method: config?.method ?? 'squash',

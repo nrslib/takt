@@ -218,6 +218,7 @@ dynamic parallel と `dynamic_facets` の selector は読み取り専用で、`R
 | `ignore_exceed` | boolean | `false` | `takt run` / `takt watch` の iteration 上限無視を設定します。CLI で `--ignore-exceed` を指定した場合は CLI 指定が優先されます |
 | `sync_project_local_takt_on_retry` | boolean | `true` | 既存 worktree の再試行位置を選ぶ前、または SDK を確認する前にルートの project-local `.takt` を同期します。SDK 導入を断った場合や選択を中止した場合も同期済みのファイルは残ります。`false` では worktree 側のコピーを維持します。 |
 | `worktree_dir` | string | - | 共有クローンのディレクトリ（デフォルトは `../{clone-name}`） |
+| `manager.main_merge` | `"approve"` \| `"auto"` \| `"branch"` \| `"local"` | `"approve"` | manager がゴールを完成させる方式。プロジェクトの値がグローバルより優先されます。[ゴールの完成方式](#ゴールの完成方式)を参照。 |
 | `manager.preserve_goal_worktree` | boolean | `false` | manager がゴールタスクの成果を取り込んだ後も worktree と run 証跡を保持します。[ゴールタスクの worktree 保持](#ゴールタスクの-worktree-保持)を参照。 |
 | `allow_git_hooks` | boolean | `false` | TAKT 管理の auto-commit 時に git hooks を許可 |
 | `allow_git_filters` | boolean | `false` | TAKT 管理の auto-commit 時に git filter を許可 |
@@ -620,9 +621,30 @@ pipeline または対話モードが現在のディレクトリに PR をチェ�
 
 設定キー上書きとは別に、`TAKT_NOTIFY_WEBHOOK` には Slack Incoming Webhook URL を設定できます。設定すると、pipeline 完了時と `takt run` のタスクバッチ完了時（run summary）に Slack へ通知が送信されます。manager の有効なゴール通知にも同じ Webhook を使用します。
 
-## ゴール PR の仕上げ
+## ゴールの完成方式
 
-`manager.main_merge` はプロジェクトの `.takt/config.yaml` で `approve`（既定）または `auto` を指定します。どちらも完成申請で PR を作成します。`approve` は manager が `takt_merge_goal_pr` の `until: prepare` で仕上げて人のマージを待ち、`auto` は `until: merge` でマージまで進めます。人の明示的なマージ指示も `until: merge` を使います。手元への直接マージや、PR 作成失敗の時間・回数による自動再試行は行いません。
+`manager.main_merge` は、プロジェクトの `.takt/config.yaml` またはグローバルの `~/.takt/config.yaml` で指定します。
+プロジェクトの値がグローバルの値より優先されます。
+どちらにも指定がなければ `approve` です。
+
+```yaml
+manager:
+  main_merge: approve
+```
+
+- `approve`（既定）: 完成申請で PR を作成します。manager が `takt_merge_goal_pr` の `until: prepare` で仕上げて、人のマージを待ちます。
+- `auto`: 完成申請で PR を作成します。manager が `until: merge` でマージまで進めます。
+- `branch`: PR は作りません。`origin` があればゴールブランチだけを push し、無ければ push しません。取り込み先は変えず、`completion.targetSha` は確認済みの SHA です。
+- `local`: PR は作らず、push もしません。確認済みの SHA を手元の取り込み先へマージし、`completion.targetSha` はマージ後の取り込み先の SHA です。取り込み先がいずれかの作業コピーでチェックアウトされているか、マージが衝突すると、取り込み先を変えずに止まります。
+
+`approve` と `auto` では、人の明示的なマージ指示も `until: merge` を使います。
+この2方式は手元への直接マージを行わず、PR 作成に失敗しても時間・回数による自動再試行をしません。
+
+`branch` と `local` は、完成申請の成功でゴールが完成します。
+設定を変更する前のゴール PR マージタスクが待機中または実行中の場合は、そのタスクが終了するか取り除かれたあとに完成申請をやり直してください。
+`humanChecks` は省略でき、渡すと完成の記録に残り、完成の通知に載ります。
+`branch` で push に失敗すると、ゴールは完成せず、理由を作業記録と `blocked` 通知に残します。
+blocked の応答にも、同じサニタイズ済みの理由を `reason` として返し、blocked 通知を無効にしていても返します。
 
 `until: prepare` は `merge.prepare_workflow`（未設定なら `merge-prepare`）を使います。`until: merge` は `merge.workflow`（未設定なら `merge-review-fix-simple`）を使い、manager はワークフロー名を指定しません。`merge.prepare_workflow` はこの manager の操作だけに適用され、`takt merge` の workflow 選択は変わりません。`merge.auto_start` は通常タスクの PR 公開後の起動を制御し、ゴール PR は manager が明示的にタスクを積みます。
 
@@ -637,7 +659,7 @@ manager:
   goal_pr_push_auth: repository
 ```
 
-`repository` は完成申請でゴールのブランチを `origin` に push する操作に適用されます。GitHub 上での PR の作成・参照・更新は引き続き `gh` を使い、Manager にアカウントが割り当てられていればそのアカウントで行います。
+`repository` は完成申請のブランチ push（`branch` 方式で `origin` がある場合を含む）と、`takt_merge_goal_pr` で開始した同じ PR の仕上げ中の push に適用されます。仕上げ中に Caccia がレビュー修正を push する場合もこの設定を使います。仕上げを再試行するときはプロジェクトの現在の設定を使い、保存された PR の宛先とブランチを照合します。GitHub 上での PR の作成・参照・更新・マージには引き続き `gh` を使い、Manager にアカウントが割り当てられていればそのアカウントで行います。
 
 Manager アカウントの割り当てがある場合は `origin` の push URL に GitHub.com の SSH URL を一つ指定してください。取得 URL と同じリポジトリを指す必要があります。Unix 系環境の OpenSSH を使い、`github.com:22` または `ssh.github.com:443` への接続で GitHub のログイン名が一致した場合に同じ接続で push します。ホスト別名は `~/.ssh/config` に設定でき、鍵は `IdentityFile` や `ssh-agent` で指定できます。Git のカスタム SSH コマンドやリモートヘルパー、HTTPS の push URL はこの組み合わせでは使用できません。SSH 接続やログイン名を確認できない場合は push を中止します。
 
@@ -989,7 +1011,7 @@ kiro_api_key: ...              # Kiro CLI 用
 - 環境変数の使用を検討してください。
 - 必要に応じて `~/.takt/config.yaml` をグローバル `.gitignore` に追加してください。
 - Cursor provider は `cursor-agent login` が済んでいれば API キーなしでも動作できます。
-- 認証情報を設定すれば、対応する CLI ツール（Claude SDK、Codex、Pi）のインストールは不要です。TAKT が対応する API を直接呼び出します。DeepSeek Harness は固定済み TypeScript SDK/runtime を使い、glibc `>= 2.28` の Linux x64/arm64 と macOS arm64 `>= 14.0` に対応します。
+- 認証情報を設定すれば、対応する CLI ツール（Claude SDK、Codex、Pi）のインストールは不要です。TAKT が対応する API を直接呼び出します。DeepSeek Harness は固定済み TypeScript SDK/runtime を使い、glibc `>= 2.28` の Linux x64/arm64、macOS arm64 `>= 14.0`、Windows x64 に対応します。
 - DeepSeek credential は公式 runtime に渡します。TAKT は保存済み credential 値を読みません。
 - Copilot provider は `copilot` CLI のインストールが必要です。GitHub トークンは認証に使用されます。
 - Kiro provider は `kiro-cli` CLI のインストールが必要です。`TAKT_KIRO_API_KEY` / `kiro_api_key` は子プロセスの `KIRO_API_KEY` として渡されます。どちらも未設定の場合は公式の `KIRO_API_KEY` 環境変数を使用します。
@@ -1889,7 +1911,7 @@ project config ではローカルの loopback アドレスだけを指定でき�
 
 #### DeepSeek Harness (`deepseek-harness`)
 
-DeepSeek Harness は公式 TypeScript SDK と runtime を使います。利用前に `takt install deepseek-harness` を実行してください。SDK は TAKT の管理ディレクトリ（既定 `~/.takt/deepseek-harness/sdk`）へ導入されます。対応環境は glibc `>= 2.28` の Linux x64/arm64 と macOS arm64 `>= 14.0` です。導入済みの状態に問題がある場合は `takt install deepseek-harness --force` で入れ直せます。
+DeepSeek Harness は公式 TypeScript SDK と runtime を使います。利用前に `takt install deepseek-harness` を実行してください。SDK は TAKT の管理ディレクトリ（既定 `~/.takt/deepseek-harness/sdk`）へ導入されます。対応環境は glibc `>= 2.28` の Linux x64/arm64、macOS arm64 `>= 14.0`、Windows x64 です。導入済みの状態に問題がある場合は `takt install deepseek-harness --force` で入れ直せます。
 
 ```yaml
 provider: deepseek-harness
@@ -2367,6 +2389,21 @@ takt update codex     # 指定対象だけを更新
 ただし、Pi の例外エラーには更新案内を追加しません。古い SDK を使用中なら `takt update pi` で更新してください。
 
 ## PR マージ workflow の設定
+
+`pr_status` は確認済みのCI対象なしを `ci.none`、明示skipを `ci.skipped` で表します。カスタムworkflowの待機条件には `ciWaitFinished`、CIを理由に次へ進めるかの判定には `ciAccepted` を使えます。従来の `ci.finished` と `ci.passed` は実際のチェック結果を表します。
+
+`merge.ci` はCI待機の方針です。`auto`（既定）、`wait`、`skip` を指定できます。
+
+```yaml
+merge:
+  ci: auto
+```
+
+`auto` ではGitHubのheadのチェックが0件で、同じheadのActions実行もなく、`mergeStateStatus: CLEAN` のときに3分経過後のCI対象なし判定を行います。`BLOCKED` と `UNKNOWN` では待機を続けます。GitLabではheadのpipelineがなく、MRがマージ可能な状態を3分間継続して観測するとCI対象なしにします。
+
+3分の起点はTAKTが検証済みのheadを初めて観測した時刻です。元プロジェクトの `.takt/pr-ci-observations/` に保存し、head変更時に取り直します。GitLabではマージ不能を観測した場合も継続期間を取り直します。実際のpushより後に観測を始めるため、待機が3分より長くなることがあります。観測の間に同じSHAへ再pushされ、head変更も観測できなかった場合は起点を正確に復元できません。
+
+Actionsの不在確認には既存のActions状態取得や再実行と同じ `gh` の認証を使います。検証済みの空応答だけを不在の根拠にします。権限不足、ネットワーク障害、不正応答、観測記録の異常では追加権限を要求せずにCIの結果待ちを続けます。このような環境ではCIのないリポジトリでも既定の待機上限で時間切れになることがあります。チェックがある場合の完了・成功判定は従来どおりです。`wait` では0件でもCI完了を待ちます。明示的な `skip` では実行中・失敗済みのチェックがあっても待機とCI修復を省きます。head一致、レビュー、競合、準備済みPRの制約は維持します。コメントと仕上げ完了通知ではCI通過、CI対象なし、明示skipを区別し、実際の `ci.finished` と `ci.passed` を書き換えません。待機間隔15秒と上限120回は変わりません。
 
 project と global に `merge` を保存できます。project のブロックが global 全体に優先し、省略項目は既定値になります。
 

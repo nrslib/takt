@@ -58,7 +58,7 @@ function waitForAbort(signal?: AbortSignal): Promise<never> {
 function createAbortOnlyStream(
   signal: AbortSignal | undefined,
   returnIterator: () => Promise<IteratorResult<MockStreamEvent>>,
-): AsyncGenerator<MockStreamEvent, void, unknown> {
+): AsyncGenerator<MockStreamEvent, void, unknown> & AsyncDisposable {
   return {
     [Symbol.asyncIterator](this: AsyncGenerator<MockStreamEvent, void, unknown>) {
       return this;
@@ -67,10 +67,10 @@ function createAbortOnlyStream(
     return: returnIterator,
     throw: vi.fn((error?: unknown) => Promise.reject(error)),
     [Symbol.asyncDispose]: vi.fn(async () => undefined),
-  } satisfies AsyncGenerator<MockStreamEvent, void, unknown>;
+  } satisfies AsyncGenerator<MockStreamEvent, void, unknown> & AsyncDisposable;
 }
 
-function createPermissionEventAtDeadlineStream(): AsyncGenerator<MockStreamEvent, void, unknown> {
+function createPermissionEventAtDeadlineStream(): AsyncGenerator<MockStreamEvent, void, unknown> & AsyncDisposable {
   return {
     [Symbol.asyncIterator](this: AsyncGenerator<MockStreamEvent, void, unknown>) {
       return this;
@@ -93,7 +93,7 @@ function createPermissionEventAtDeadlineStream(): AsyncGenerator<MockStreamEvent
     return: vi.fn(async () => ({ done: true as const, value: undefined })),
     throw: vi.fn((error?: unknown) => Promise.reject(error)),
     [Symbol.asyncDispose]: vi.fn(async () => undefined),
-  } satisfies AsyncGenerator<MockStreamEvent, void, unknown>;
+  } satisfies AsyncGenerator<MockStreamEvent, void, unknown> & AsyncDisposable;
 }
 
 function textPartUpdated(sessionID: string, id: string, text: string): MockStreamEvent {

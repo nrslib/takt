@@ -23,7 +23,7 @@ const ATTENTION_BADGES = {
   failed: { label: 'Task failed', symbol: '!' },
 } satisfies Record<Exclude<GoalAttention, 'answer'>, { label: string; symbol: string }>;
 
-type GoalSelection = (goal: Goal) => void;
+type GoalSelection = (goal: Goal, focusKey: string) => void;
 type ProposalSelection = (proposal: BoardProposal, focusKey: string) => void;
 type OpenRun = (run: BoardRun) => void;
 type AnswerGoal = (goalId: string, opener: HTMLButtonElement) => void;
@@ -150,7 +150,7 @@ function BoardProposalCard({ proposal, showRepository, onSelect, onFocusedRemova
   const key = `proposal:${proposal.proposalId}`;
   const ref = useFocusItem(key, onFocusedRemoval);
   return (
-    <button ref={ref} className="goal-card" type="button" data-focus-key={key} onClick={() => onSelect(proposal, key)}>
+    <button ref={ref} className="goal-card" type="button" data-focus-key={key} aria-haspopup="dialog" onClick={() => onSelect(proposal, key)}>
       <strong>{proposal.title}</strong>
       {showRepository && <span className="small">{proposal.repository}</span>}
     </button>
@@ -175,7 +175,8 @@ function GoalCard({ goal, selected, showRepository, readStatus, onSelect, onRun,
   const awaitingAnswer = onAnswer !== undefined || goal.attentionReasons?.includes('answer');
   return (
     <div className="goal-card-group" data-selected={selected ? '' : undefined}>
-      <button ref={ref} className="goal-card" type="button" data-focus-key={goal.id} aria-pressed={selected} onClick={() => onSelect(goal)}>
+      <button ref={ref} className="goal-card" type="button" data-focus-key={goal.id} aria-pressed={selected} aria-haspopup="dialog"
+        onClick={() => onSelect(goal, goal.id)}>
         <span className="goal-card-title">
           <strong>{preview || goal.goalId}</strong>
           {badges.length > 0 && <span className="goal-attention-icons">
@@ -198,7 +199,7 @@ function GoalCard({ goal, selected, showRepository, readStatus, onSelect, onRun,
       </ul>}
       {awaitingAnswer && (onAnswer === undefined
         ? <span className="goal-answer-label">回答待ち</span>
-        : <button className="goal-answer-label" type="button" aria-controls="inbox"
+        : <button className="goal-answer-label" type="button" aria-haspopup="dialog"
           onClick={(event) => onAnswer(goal.id, event.currentTarget)}>回答待ち</button>)}
     </div>
   );

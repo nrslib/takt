@@ -4,6 +4,10 @@ export function isGoalPaused(goal: Pick<Goal, 'executionStatus'>): boolean {
   return goal.executionStatus === 'paused';
 }
 
+export function isGoalCompletedWithoutPullRequest(goal: Goal): boolean {
+  return goal.status === 'completed' && (goal.completion?.mode === 'branch' || goal.completion?.mode === 'local');
+}
+
 export function transitionGoalExecution(goal: Goal, executionStatus: Goal['executionStatus']): Goal {
   if (executionStatus === 'aborted' && goal.status === 'completed' && goal.executionStatus !== 'aborted') {
     throw new Error('A completed goal cannot be aborted');

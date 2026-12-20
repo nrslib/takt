@@ -295,6 +295,19 @@ it.each(connectionFailureCases)('preserves the same TCP connection during $entry
   }
 });
 
+async function requestWorkerExit(child: ChildProcess): Promise<void> {
+  // A revoked worker can close its end of IPC before the parent observes the disconnect.
+  const error = child.connected
+    ? await new Promise<Error | null>((resolve) => child.send({ kind: 'quit' }, resolve))
+    : undefined;
+  if (error === null) return;
+
+  if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
+  if (error !== undefined && !privateFile.hasCode(error, 'EPIPE') && !privateFile.hasCode(error, 'ERR_IPC_CHANNEL_CLOSED')) {
+    throw error;
+  }
+}
+
 async function fixture(options: { origin?: string; version?: string; workerConcurrency?: number; credentials?: RemoteCredentialsConfig } = {}) {
   const directory = getGlobalConfigDir();
   const logger = new DaemonLogger(directory);
@@ -433,20 +446,23 @@ async function fixture(options: { origin?: string; version?: string; workerConcu
       };
     },
     async close() {
-      for (const { child } of children) {
-        if (child.connected) child.send({ kind: 'quit' });
-        else if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
-      }
-      for (const { child, closed, home } of children) {
+      const workerShutdowns = await Promise.allSettled(children.map(async ({ child, closed, home }) => {
         const timer = setTimeout(() => child.kill('SIGKILL'), 5000);
-        await closed; clearTimeout(timer);
-        rmSync(home, { recursive: true, force: true });
-      }
+        try {
+          await requestWorkerExit(child);
+        } finally {
+          await closed;
+          clearTimeout(timer);
+          rmSync(home, { recursive: true, force: true });
+        }
+      }));
       controller?.abort(); await daemon?.close();
       for (const socket of sockets) socket.destroy();
       await new Promise<void>((resolve) => proxy.close(() => resolve()));
       restoreLog(); await logger.close();
       if (options.origin === undefined || options.origin.startsWith('https:')) rmSync(bareOrigin, { recursive: true, force: true });
+      const shutdownErrors = workerShutdowns.flatMap((result) => result.status === 'rejected' ? [result.reason] : []);
+      if (shutdownErrors.length > 0) throw new AggregateError(shutdownErrors, 'Remote worker fixture shutdown failed');
     },
   };
 }

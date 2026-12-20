@@ -31,18 +31,21 @@ export function useDialogBackdropDismiss(ref: RefObject<HTMLDialogElement | null
   }, [ref, enabled]);
 }
 
-export function ModalDialog({ title, onCancel, onBackdropDismiss, children, restoreFocusTo, fallbackFocus, className }: {
+export function ModalDialog({ title, onCancel, onBackdropDismiss, children, restoreFocusTo, fallbackFocus, shouldRestoreFocus, className, id }: {
   title: string;
   onCancel: () => void;
   onBackdropDismiss?: () => void;
   children: ReactNode;
   restoreFocusTo?: HTMLElement | null;
   fallbackFocus?: RefObject<HTMLElement | null>;
+  shouldRestoreFocus?: () => boolean;
+  id?: string;
   className?: string;
 }) {
   const titleId = useId();
   const ref = useRef<HTMLDialogElement>(null);
   useDialogBackdropDismiss(ref, onBackdropDismiss ?? onCancel);
+  const restoreOnClose = useEffectEvent(() => shouldRestoreFocus?.() !== false);
 
   useLayoutEffect(() => {
     const dialog = ref.current;
@@ -54,7 +57,7 @@ export function ModalDialog({ title, onCancel, onBackdropDismiss, children, rest
       dialog.close();
       // Check whether the trigger still exists after React has committed the new screen.
       queueMicrotask(() => {
-        if (dialog.open) return;
+        if (dialog.open || !restoreOnClose()) return;
         if (origin instanceof HTMLElement && origin.isConnected && !origin.matches(':disabled')) {
           origin.focus();
           if (document.activeElement === origin) return;
@@ -64,8 +67,12 @@ export function ModalDialog({ title, onCancel, onBackdropDismiss, children, rest
     };
   }, [fallbackFocus, restoreFocusTo]);
 
-  return <dialog className={className === undefined ? 'modal-dialog' : `modal-dialog ${className}`} ref={ref} aria-labelledby={titleId}
-    onCancel={(event) => { event.preventDefault(); onCancel(); }}
+  return <dialog id={id} className={className === undefined ? 'modal-dialog' : `modal-dialog ${className}`} ref={ref} aria-labelledby={titleId}
+    onCancel={(event) => {
+      if (event.target !== event.currentTarget) return;
+      event.preventDefault();
+      onCancel();
+    }}
     onKeyDown={(event) => { if (event.key === 'Escape') event.stopPropagation(); }}>
     <h2 id={titleId}>{title}</h2>
     {children}

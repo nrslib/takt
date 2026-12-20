@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { readdirSync, renameSync, rmSync, type Stats } from 'node:fs';
+import { mkdtempSync, readdirSync, renameSync, rmSync, rmdirSync, type Stats } from 'node:fs';
 import { opendir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import {
@@ -11,10 +11,11 @@ import {
 } from '../../shared/utils/private-file.js';
 import { assertSafePath, lstatOrUndefined, inspectPrivateArtifactPath, assertAncestorIdentities, hasMatchingIdentity } from '../../shared/utils/private-path-identity.js';
 import { withFileLock } from '../fs/file-lock.js';
-import { GoalIdSchema, GoalSchema, type Goal } from './schema.js';
+import { GoalIdSchema, GoalRecordObjectSchema, GoalSchema, type Goal } from './schema.js';
 import { withGoalExecutionLock } from './execution-lock.js';
 
 const GOAL_FILE_NAME = 'goal.json';
+const REGISTERED_INTEGRATION_BRANCH_FILE = 'registered-integration-branch.json';
 
 class InvalidGoalFileError extends Error {}
 
@@ -38,16 +39,42 @@ export class GoalStore {
 
   async create(input: Goal): Promise<Goal> {
     const goal = GoalSchema.parse(input);
-    const filePath = this.filePath(goal.id);
+    const directory = dirname(this.filePath(goal.id));
     this.assertAbsent(goal.id);
-    ensurePrivateDirectory(dirname(filePath));
-    writePrivateFile(filePath, JSON.stringify(goal));
-    return goal;
+    ensurePrivateDirectory(this.root);
+    const taktDirectory = dirname(this.root);
+    assertSafePath(taktDirectory, true);
+    const staging = mkdtempSync(join(taktDirectory, '.goal-registration-'));
+    try {
+      // Publish the goal and its approved destination together without changing goal.json.
+      writePrivateFile(join(staging, REGISTERED_INTEGRATION_BRANCH_FILE), JSON.stringify(goal.integrationBranch));
+      writePrivateFile(join(staging, GOAL_FILE_NAME), JSON.stringify(goal));
+      // An earlier interrupted registration may have created an empty destination.
+      if (lstatOrUndefined(directory) !== undefined) rmdirSync(directory);
+      renameSync(staging, directory);
+      return goal;
+    } catch (error) {
+      try { rmSync(staging, { recursive: true, force: true }); }
+      catch (cleanupError) { throw new AggregateError([error, cleanupError], 'Goal registration and staging cleanup failed'); }
+      throw error;
+    }
   }
 
   assertAbsent(id: string): void {
     const goal = this.read(id);
     if (goal !== undefined) throw new Error(`Goal already exists: ${id}`);
+  }
+
+  readRegisteredIntegrationBranch(id: string): string | undefined {
+    const filePath = join(dirname(this.filePath(id)), REGISTERED_INTEGRATION_BRANCH_FILE);
+    assertSafePath(filePath, false);
+    const snapshot = readPrivateFileState(filePath);
+    if (!('content' in snapshot)) return undefined;
+    try {
+      return GoalRecordObjectSchema.shape.integrationBranch.parse(JSON.parse(snapshot.content.toString('utf8')));
+    } catch (error) {
+      throw new Error(`Invalid registered integration branch for goal ${id}`, { cause: error });
+    }
   }
 
   async get(id: string): Promise<Goal> {

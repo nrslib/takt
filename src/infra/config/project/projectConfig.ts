@@ -87,6 +87,16 @@ export function loadProjectConfig(projectDir: string): ProjectConfig {
     configPath,
     PROVIDER_OPTIONS_FILE_PREFERRED_ENV_PATHS,
   );
+  setCachedProjectConfigTrace(projectDir, loadedTrace.trace);
+  return normalizeProjectConfig(configPath, loadedTrace);
+}
+
+export function readProjectConfigSource(configPath: string, content?: string): { config: ProjectConfig; trace: ConfigTrace } {
+  const loadedTrace = loadProjectConfigTrace(configPath, PROVIDER_OPTIONS_FILE_PREFERRED_ENV_PATHS, content);
+  return { config: normalizeProjectConfig(configPath, loadedTrace), trace: loadedTrace.trace };
+}
+
+function normalizeProjectConfig(configPath: string, loadedTrace: ReturnType<typeof loadProjectConfigTrace>): ProjectConfig {
   const parsedWithoutLegacy = omitDeprecatedAssistantGherkin(loadedTrace.parsedConfig);
   const rawWithoutLegacy = omitDeprecatedAssistantGherkin(loadedTrace.rawConfig);
   if (parsedWithoutLegacy.ignored || rawWithoutLegacy.ignored) {
@@ -95,7 +105,6 @@ export function loadProjectConfig(projectDir: string): ProjectConfig {
   const parsedConfig = parsedWithoutLegacy.config;
   const rawConfig = rawWithoutLegacy.config;
   const { trace } = loadedTrace;
-  setCachedProjectConfigTrace(projectDir, trace);
   assertValidConfig(ProjectConfigSchema, parsedConfig, configPath, true);
   assertValidConfig(ProjectConfigSchema, rawConfig, configPath);
   const parsedConfigResult = ProjectConfigSchema.parse(rawConfig);

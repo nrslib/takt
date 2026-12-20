@@ -108,8 +108,13 @@ export class GlobalConfigManager {
     if (this.cachedConfig !== null) {
       return this.cachedConfig;
     }
-    const configPath = getGlobalConfigPath();
+    const { config, trace } = GlobalConfigManager.readSource(getGlobalConfigPath());
+    this.cachedConfig = config;
+    this.cachedTrace = trace;
+    return config;
+  }
 
+  static readSource(configPath: string, content?: string): { config: GlobalConfig; trace: ConfigTrace } {
     const loadedTrace = loadGlobalConfigTrace(
       configPath,
       (value: unknown) => {
@@ -123,6 +128,7 @@ export class GlobalConfigManager {
         return sanitized;
       },
       PROVIDER_OPTIONS_FILE_PREFERRED_ENV_PATHS,
+      content,
     );
     const parsedWithoutLegacy = omitDeprecatedAssistantGherkin(loadedTrace.parsedConfig);
     const rawWithoutLegacy = omitDeprecatedAssistantGherkin(loadedTrace.rawConfig);
@@ -251,7 +257,7 @@ export class GlobalConfigManager {
       },
       manager: parsed.manager === undefined ? undefined : {
         permission: parsed.manager.permission, providerPermissions: parsed.manager.provider_permissions,
-        patrolInterval: parsed.manager.patrol_interval, refreshIntervalMs: parsed.manager.refresh_interval_ms, autoRun: parsed.manager.auto_run, preserveGoalWorktree: parsed.manager.preserve_goal_worktree, workflows: parsed.manager.workflows, runtimeAssignments: parsed.manager.runtime_assignments, notifications: parsed.manager.notifications,
+        patrolInterval: parsed.manager.patrol_interval, refreshIntervalMs: parsed.manager.refresh_interval_ms, autoRun: parsed.manager.auto_run, preserveGoalWorktree: parsed.manager.preserve_goal_worktree, workflows: parsed.manager.workflows, runtimeAssignments: parsed.manager.runtime_assignments, mainMerge: parsed.manager.main_merge, notifications: parsed.manager.notifications,
         slack: parsed.manager.slack === undefined ? undefined : { allowedUserIds: parsed.manager.slack.allowed_user_ids },
       },
       merge: parsed.merge,
@@ -294,9 +300,7 @@ export class GlobalConfigManager {
       ignoreExceed: parsed.ignore_exceed as boolean | undefined,
     };
     validateProviderModelRequirements(config.provider, config.model);
-    this.cachedConfig = config;
-    this.cachedTrace = trace;
-    return config;
+    return { config, trace };
   }
 
   getTrace(): ConfigTrace {

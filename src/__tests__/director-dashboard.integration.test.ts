@@ -38,6 +38,7 @@ import { prepareWorkflowExecutionBundle, publishWorkflowExecutionBundle } from '
 import { createWebUiServer, listenWebUiServer } from '../features/web-ui/server.js';
 import { DirectorConversations } from '../features/web-ui/director-conversations.js';
 import { DirectorDashboard } from '../features/web-ui/director-dashboard.js';
+import { settingsFields } from '../features/web-ui/settings-fields.js';
 import * as runStore from '../features/web-ui/run-store.js';
 import { registerProject } from '../infra/config/global/projectRegistry.js';
 import { createWorkspace, removeWorkspaceRepository } from '../infra/config/global/workspaceRegistry.js';
@@ -136,6 +137,9 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
+  // ink-testing-library has no stdout.rows, so avoid synchronous terminal probes during redraws.
+  vi.stubEnv('COLUMNS', '100');
+  vi.stubEnv('LINES', '24');
   directory = getGlobalConfigDir();
   clients = [];
   executed.mockClear();
@@ -207,13 +211,17 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  for (const client of clients ?? []) client.close();
-  if (http !== undefined) {
-    await new Promise<void>((resolve) => { http.close(() => resolve()); http.closeAllConnections(); });
+  try {
+    for (const client of clients ?? []) client.close();
+    if (http !== undefined) {
+      await new Promise<void>((resolve) => { http.close(() => resolve()); http.closeAllConnections(); });
+    }
+    await ipc?.close();
+    await fixture?.close();
+    await dispatcher?.close();
+  } finally {
+    vi.unstubAllEnvs();
   }
-  await ipc?.close();
-  await fixture?.close();
-  await dispatcher?.close();
 });
 
 function manager(path: string): { kind: 'repository'; repositoryDirectory: string } {
@@ -463,6 +471,337 @@ it('validates Workflow chat proposals and keeps edits in the draft until saving'
     ] });
     expect((await fetch(draftUrl, { method: 'POST', headers, body: JSON.stringify({ ...draft, content: edited }) })).status).toBe(200);
     expect(await readFile(join(directory, 'workflows', 'chat.yaml'), 'utf8')).toBe(edited);
+  } finally { agent.mockRestore(); }
+});
+
+type SettingsTestScalar = string | number | boolean;
+
+function savedSetting(defaultValue: SettingsTestScalar, layers: { global: SettingsTestScalar | null; project?: SettingsTestScalar | null },
+  effective: { value: SettingsTestScalar; origins: string[]; environmentVariable?: string } = { value: defaultValue, origins: ['default'] },
+  fileScopes = ['global', 'project']) {
+  return { fileScopes, ...layers, defaultValue, effective };
+}
+
+function unconfiguredRuntimeSettings(projectSelected: boolean) {
+  const layers = projectSelected ? { global: null, project: null } : { global: null };
+  return { status: 'resolved', fields: {
+    'companion.enabled': savedSetting(false, layers),
+    'companion.review_mode': savedSetting('completion', layers),
+    'companion.fix_policy': savedSetting('single', layers),
+    'loop_analysis.enabled': savedSetting(false, layers),
+  } };
+}
+
+function editableConfigSettings(concurrency: number, scope: 'global' | 'project') {
+  const draftField = (key: string, draftValue: SettingsTestScalar | null, schema: { type: string; minimum?: number; maximum?: number }) => ({
+    key, draftValue, schema: { $schema: 'https://json-schema.org/draft/2020-12/schema', ...schema },
+  });
+  return [
+    draftField('concurrency', concurrency, { type: 'integer', minimum: 1, maximum: 10 }),
+    draftField('task_poll_interval_ms', null, { type: 'integer', minimum: 100, maximum: 5000 }),
+    draftField('interactive_preview_steps', null, { type: 'integer', minimum: 0, maximum: 10 }),
+    draftField('minimal_output', null, { type: 'boolean' }),
+    ...(scope === 'global' ? [draftField('notification_sound', null, { type: 'boolean' })] : []),
+  ];
+}
+
+it('sends only allowed Settings values to the provider and leaves files unchanged until the normal save', async () => {
+  const path = join(directory, 'config.yaml');
+  const source = '# Parallel jobs\nprovider: mock\nconcurrency: 2 # Keep this note\nopenai_api_key: test-key-value\nworktree_dir: /private/test-worktree\n';
+  await writeFile(path, source);
+  const project = await registerProject({ globalConfigDirectory: directory, projectDirectory: repository, command: 'ui' });
+  await mkdir(join(repository, '.takt'), { recursive: true });
+  const localPath = join(repository, '.takt', 'config.yaml');
+  await writeFile(localPath, 'concurrency: 8\n');
+  const headers = { 'Content-Type': 'application/json', 'X-TAKT-Web-Token': token };
+  const query = '?scope=global&file=config.yaml';
+  const settingsUrl = `${origin}/api/settings/yaml${query}`;
+  const snapshot = z.object({ content: z.string(), revision: z.string() }).parse(await (await fetch(settingsUrl, { headers })).json());
+  const send = (content: string, requestHeaders = headers) => fetch(`${origin}/api/settings/chat${query}&project=${encodeURIComponent(project.id)}`, {
+    method: 'POST', headers: requestHeaders, body: JSON.stringify({
+      content, revision: snapshot.revision, message: '並列実行数は？\nopenai_api_key: typed-message-key',
+      history: [{ role: 'user', text: 'openai_api_key: typed-key-value' }],
+    }),
+  });
+  const reply = (changes: readonly { key: string; value: unknown }[]) => ({
+    persona: 'settings-editor', content: '', status: 'done' as const, timestamp: new Date(),
+    structuredOutput: { message: '並列実行数について', changes: changes.map((change) => ({ scope: 'global', file: 'config.yaml', ...change })) },
+  });
+  const agent = vi.spyOn(agentUsecases, 'executeIsolatedStructuredInternalAgent')
+    .mockImplementationOnce(async (_system, _prompt, _schema, options) => {
+      expect(await readdir(options.cwd)).toEqual([]);
+      return reply([]);
+    })
+    .mockResolvedValueOnce(reply([{ key: 'openai_api_key', value: 'other' }]))
+    .mockResolvedValueOnce(reply([{ key: 'concurrency', value: 11 }]))
+    .mockResolvedValueOnce({ ...reply([]), structuredOutput: { message: '別のプロジェクトを変更します。',
+      changes: [{ scope: 'project', file: 'config.yaml', key: 'concurrency', value: 3 }] } })
+    .mockResolvedValueOnce(reply([{ key: 'concurrency', value: 5 }]));
+  try {
+    expect((await send(source, { ...headers, 'X-TAKT-Web-Token': 'invalid' })).status).toBe(403);
+    const answer = await send(source + 'extra_field: arbitrary-private-value\n');
+    expect(answer.status).toBe(200);
+    await expect(answer.json()).resolves.toEqual({ message: '並列実行数について', proposal: null });
+
+    const [, prompt, , options] = agent.mock.calls[0]!;
+    expect(JSON.parse(prompt)).toStrictEqual({
+      file: 'config.yaml', scope: 'global', guide: JSON.parse(JSON.stringify(settingsFields('config.yaml', 'global'))),
+      editableFields: editableConfigSettings(2, 'global'),
+      savedSettings: {
+        evaluation: 'global_baseline_without_project',
+        'config.yaml': { status: 'resolved', fields: {
+          concurrency: savedSetting(1, { global: 2 }, { value: 2, origins: ['global'] }),
+          task_poll_interval_ms: savedSetting(500, { global: null }),
+          interactive_preview_steps: savedSetting(3, { global: null }),
+          minimal_output: savedSetting(false, { global: null }),
+          notification_sound: savedSetting(true, { global: null }, undefined, ['global']),
+        } },
+        'runtime.yaml': unconfiguredRuntimeSettings(false),
+      },
+      message: '並列実行数は？\nopenai_api_key: [REDACTED]', history: [{ role: 'user', text: 'openai_api_key: [REDACTED]' }],
+    });
+    for (const privateValue of ['test-key-value', '/private/test-worktree', 'Keep this note', 'extra_field', 'arbitrary-private-value',
+      'typed-message-key', 'typed-key-value', directory, repository, project.id]) {
+      expect(prompt).not.toContain(privateValue);
+    }
+    expect(options.cwd).not.toBe(directory);
+    await expect(readdir(options.cwd)).rejects.toMatchObject({ code: 'ENOENT' });
+
+    expect((await send(source)).status).toBe(422);
+    expect((await send(source)).status).toBe(422);
+    expect((await send(source)).status).toBe(422);
+    const unsaved = source + 'director:\n    patrol_interval: 9007199254740993\nminimal_output: true\n';
+    const result = await send(unsaved);
+    expect(result.status).toBe(200);
+    const edited = unsaved.replace('concurrency: 2', 'concurrency: 5');
+    await expect(result.json()).resolves.toEqual({ message: '並列実行数について', proposal: { content: edited,
+      changes: [{ key: 'concurrency', before: 2, after: 5 }] } });
+    expect(await readFile(path, 'utf8')).toBe(source);
+    expect(await readFile(localPath, 'utf8')).toBe('concurrency: 8\n');
+    expect((await fetch(settingsUrl, { method: 'POST', headers, body: JSON.stringify({ ...snapshot, content: edited }) })).status).toBe(200);
+    expect(await readFile(path, 'utf8')).toBe(edited);
+  } finally { agent.mockRestore(); }
+});
+
+it('resolves saved Settings from the checked snapshots and keeps them distinct from the draft', async () => {
+  const globalPath = join(directory, 'config.yaml');
+  const globalConfig = 'provider: mock\nconcurrency: 2\ntask_poll_interval_ms: 700\nnotification_sound: false\n';
+  const updatedGlobal = globalConfig.replace('task_poll_interval_ms: 700', 'task_poll_interval_ms: 900');
+  await writeFile(globalPath, globalConfig);
+  const projectDirectory = join(directory, 'settings-private-project');
+  const configDirectory = join(projectDirectory, '.takt');
+  await mkdir(configDirectory, { recursive: true });
+  const project = await registerProject({ globalConfigDirectory: directory, projectDirectory, command: 'ui' });
+  const path = join(configDirectory, 'config.yaml');
+  const source = 'concurrency: 4\ninteractive_preview_steps: 2\nanalytics: { events_path: /private/project-setting }\n';
+  await writeFile(path, source);
+  const headers = { 'Content-Type': 'application/json', 'X-TAKT-Web-Token': token };
+  const query = new URLSearchParams({ scope: 'project', file: 'config.yaml', project: project.id });
+  vi.stubEnv('TAKT_INTERACTIVE_PREVIEW_STEPS', '5');
+  const checkedPath = await realpath(globalPath);
+  const readPrivateFile = privateFiles.readPrivateFile;
+  let replacedGlobal = false;
+  const reader = vi.spyOn(privateFiles, 'readPrivateFile').mockImplementation(async (file, ...args) => {
+    const bytes = await readPrivateFile(file, ...args);
+    if (file === checkedPath && !replacedGlobal) {
+      replacedGlobal = true;
+      await writeFile(globalPath, updatedGlobal);
+    }
+    return bytes;
+  });
+  const agent = vi.spyOn(agentUsecases, 'executeIsolatedStructuredInternalAgent').mockResolvedValue({
+    persona: 'settings-editor', content: '', status: 'done', timestamp: new Date(),
+    structuredOutput: { message: '保存済みと下書きの設定を確認しました。', changes: [] },
+  });
+  const consult = async () => {
+    const snapshot = z.object({ content: z.string(), revision: z.string() })
+      .parse(await (await fetch(`${origin}/api/settings/yaml?${query}`, { headers })).json());
+    const response = await fetch(`${origin}/api/settings/chat?${query}`, { method: 'POST', headers,
+      body: JSON.stringify({ ...snapshot, content: 'concurrency: 9\n',
+        message: '並列実行数とプレビュー数はなぜ今の値ですか？\nopenai_api_key: typed-project-message',
+        history: [{ role: 'user', text: 'token: typed-project-history' }] }) });
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({ proposal: null });
+  };
+  const expectedPrompt = (concurrency: number, pollInterval: number) => ({
+    file: 'config.yaml', scope: 'project', guide: JSON.parse(JSON.stringify(settingsFields('config.yaml', 'project'))),
+    editableFields: editableConfigSettings(9, 'project'),
+    savedSettings: {
+      evaluation: 'selected_project',
+      'config.yaml': { status: 'resolved', fields: {
+        concurrency: savedSetting(1, { global: 2, project: concurrency }, { value: concurrency, origins: ['project'] }),
+        task_poll_interval_ms: savedSetting(500, { global: pollInterval, project: null }, { value: pollInterval, origins: ['global'] }),
+        interactive_preview_steps: savedSetting(3, { global: null, project: 2 }, { value: 5, origins: ['environment'],
+          environmentVariable: 'TAKT_INTERACTIVE_PREVIEW_STEPS' }),
+        minimal_output: savedSetting(false, { global: null, project: null }),
+        notification_sound: savedSetting(true, { global: false }, { value: false, origins: ['global'] }, ['global']),
+      } },
+      'runtime.yaml': unconfiguredRuntimeSettings(true),
+    },
+    message: '並列実行数とプレビュー数はなぜ今の値ですか？\nopenai_api_key: [REDACTED]',
+    history: [{ role: 'user', text: 'token: [REDACTED]' }],
+  });
+  try {
+    await consult();
+    expect(replacedGlobal).toBe(true);
+    const [, prompt] = agent.mock.calls[0]!;
+    expect(JSON.parse(prompt)).toStrictEqual(expectedPrompt(4, 700));
+    for (const value of [projectDirectory, project.id, '/private/project-setting', 'typed-project-message', 'typed-project-history']) {
+      expect(prompt).not.toContain(value);
+    }
+
+    const externalEdit = source.replace('concurrency: 4', 'concurrency: 6');
+    await writeFile(path, externalEdit);
+    await consult();
+    expect(JSON.parse(agent.mock.calls[1]![1])).toStrictEqual(expectedPrompt(6, 900));
+    expect(await readFile(path, 'utf8')).toBe(externalEdit);
+    expect(await readFile(globalPath, 'utf8')).toBe(updatedGlobal);
+  } finally { reader.mockRestore(); agent.mockRestore(); vi.unstubAllEnvs(); }
+});
+
+it('reports the winning runtime policies and refuses changes targeting another file', async () => {
+  await writeFile(join(directory, 'config.yaml'), 'provider: mock\n');
+  const globalRuntime = 'version: 1\ncompanion: { enabled: false, review_mode: live }\nloop_analysis: { enabled: false }\n';
+  await writeFile(join(directory, 'runtime.yaml'), globalRuntime);
+  const projectDirectory = join(directory, 'project-runtime-policy');
+  const configDirectory = join(projectDirectory, '.takt');
+  await mkdir(configDirectory, { recursive: true });
+  const project = await registerProject({ globalConfigDirectory: directory, projectDirectory, command: 'ui' });
+  const path = join(configDirectory, 'runtime.yaml');
+  const source = 'version: 1\ncompanion: { enabled: true, fix_policy: loop }\nloop_analysis: { enabled: true, output: pr-comment }\n';
+  await writeFile(path, source);
+  const headers = { 'Content-Type': 'application/json', 'X-TAKT-Web-Token': token };
+  const query = new URLSearchParams({ scope: 'project', file: 'runtime.yaml', project: project.id });
+  const snapshot = z.object({ content: z.string(), revision: z.string() })
+    .parse(await (await fetch(`${origin}/api/settings/yaml?${query}`, { headers })).json());
+  const agent = vi.spyOn(agentUsecases, 'executeIsolatedStructuredInternalAgent').mockResolvedValue({
+    persona: 'settings-editor', content: '', status: 'done', timestamp: new Date(),
+    structuredOutput: { message: '別のファイルで変更します。', changes: [
+      { scope: 'project', file: 'config.yaml', key: 'companion.enabled', value: true },
+    ] },
+  });
+  try {
+    const response = await fetch(`${origin}/api/settings/chat?${query}`, { method: 'POST', headers,
+      body: JSON.stringify({ ...snapshot, message: 'なぜコンパニオンが有効にならない？', history: [] }) });
+    expect(response.status).toBe(422);
+    await expect(response.json()).resolves.not.toHaveProperty('proposal');
+    const [, prompt] = agent.mock.calls[0]!;
+    expect(JSON.parse(prompt).savedSettings['runtime.yaml']).toMatchObject({ status: 'resolved', fields: {
+      'companion.enabled': { global: false, project: true, effective: { value: false, origins: ['global'] } },
+      'companion.review_mode': { global: 'live', project: null, effective: { value: 'live', origins: ['global'] } },
+      'companion.fix_policy': { global: null, project: 'loop', effective: { value: 'loop', origins: ['project'] } },
+      'loop_analysis.enabled': { global: false, project: true, effective: { value: true, origins: ['project'] } },
+    } });
+    expect(await readFile(path, 'utf8')).toBe(source);
+    expect(await readFile(join(directory, 'runtime.yaml'), 'utf8')).toBe(globalRuntime);
+  } finally { agent.mockRestore(); }
+});
+
+it('previews a missing project runtime file and rejects a revision changed during Settings chat', async () => {
+  await writeFile(join(directory, 'config.yaml'), 'provider: mock\n');
+  const projectDirectory = join(directory, 'sample-project');
+  await mkdir(join(projectDirectory, '.takt'), { recursive: true });
+  const project = await registerProject({ globalConfigDirectory: directory, projectDirectory, command: 'ui' });
+  const path = join(projectDirectory, '.takt', 'runtime.yaml');
+  const headers = { 'Content-Type': 'application/json', 'X-TAKT-Web-Token': token };
+  const query = new URLSearchParams({ scope: 'project', file: 'runtime.yaml', project: project.id });
+  const send = (content = '---\n# Runtime note\n... # End note\n') => fetch(`${origin}/api/settings/chat?${query}`, { method: 'POST', headers, body: JSON.stringify({
+    content, revision: 'missing', message: '反復ループの分析を有効にして', history: [],
+  }) });
+  const answer = { persona: 'settings-editor', content: '', status: 'done' as const, timestamp: new Date(),
+    structuredOutput: { message: '反復ループの分析を有効にします。',
+      changes: [{ scope: 'project', file: 'runtime.yaml', key: 'loop_analysis.enabled', value: true }] } };
+  const external = 'version: 1\nloop_analysis:\n  enabled: false\n';
+  const agent = vi.spyOn(agentUsecases, 'executeIsolatedStructuredInternalAgent').mockResolvedValueOnce(answer).mockResolvedValueOnce(answer)
+    .mockImplementationOnce(async () => { await writeFile(path, external); return answer; });
+  try {
+    const response = await send();
+    expect(response.status).toBe(200);
+    const reply = z.object({ proposal: z.object({ content: z.string(), changes: z.array(z.unknown()) }) }).parse(await response.json());
+    expect(parseDocument(reply.proposal.content).toJS()).toEqual({ version: 1, loop_analysis: { enabled: true } });
+    expect(reply.proposal.content).toContain('# Runtime note');
+    expect(reply.proposal.content).toContain('# End note');
+    expect(reply.proposal.changes).toEqual([{ key: 'version', before: null, after: 1 }, { key: 'loop_analysis.enabled', before: null, after: true }]);
+
+    const inline = '\uFEFFversion: 1\r\nloop_analysis: { output: file } # Note\r\n';
+    const nested = await send(inline);
+    expect(nested.status).toBe(200);
+    await expect(nested.json()).resolves.toMatchObject({ proposal: {
+      content: inline.replace('{ output:', '{ enabled: true, output:'),
+      changes: [{ key: 'loop_analysis.enabled', before: null, after: true }],
+    } });
+    await expect(readFile(path, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    expect((await send()).status).toBe(409);
+    expect(await readFile(path, 'utf8')).toBe(external);
+  } finally { agent.mockRestore(); }
+});
+
+it('aborts the Settings provider when the HTTP client cancels a conversation turn', async () => {
+  const path = join(directory, 'config.yaml');
+  const source = 'provider: mock\nconcurrency: 2\n';
+  await writeFile(path, source);
+  const headers = { 'Content-Type': 'application/json', 'X-TAKT-Web-Token': token };
+  const query = '?scope=global&file=config.yaml';
+  const snapshot = z.object({ content: z.string(), revision: z.string() }).parse(await (await fetch(`${origin}/api/settings/yaml${query}`, { headers })).json());
+  const started = deferred<string>();
+  const aborted = deferred<void>();
+  const agent = vi.spyOn(agentUsecases, 'executeIsolatedStructuredInternalAgent').mockImplementationOnce(async (_system, _prompt, _schema, options) => {
+    const signal = options.abortSignal;
+    if (signal === undefined) throw new Error('Missing Settings chat cancellation signal');
+    const result = new Promise<never>((_resolve, reject) => {
+      signal.addEventListener('abort', () => { aborted.resolve(); reject(signal.reason); }, { once: true });
+    });
+    started.resolve(options.cwd);
+    return result;
+  });
+  const controller = new AbortController();
+  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(3_000)]);
+  const response = fetch(`${origin}/api/settings/chat${query}`, { method: 'POST', headers, signal, body: JSON.stringify({
+    ...snapshot, message: '並列実行数は？', history: [],
+  }) }).catch((error: unknown) => error);
+  try {
+    const cwd = await Promise.race([started.promise, response.then(() => { throw new Error('The provider did not start'); })]);
+    controller.abort();
+    expect(await response).toMatchObject({ name: 'AbortError' });
+    await aborted.promise;
+    await vi.waitFor(async () => { await expect(readdir(cwd)).rejects.toMatchObject({ code: 'ENOENT' }); });
+    expect(await readFile(path, 'utf8')).toBe(source);
+  } finally {
+    controller.abort();
+    agent.mockRestore();
+  }
+});
+
+it('reports inherited YAML merge values without allowing a Settings chat proposal to edit them', async () => {
+  await writeFile(join(directory, 'config.yaml'), 'provider: mock\n');
+  const path = join(directory, 'runtime.yaml');
+  const source = '%YAML 1.1\n---\nversion: 1\ncompanion:\n  <<: {enabled: false, review_mode: completion}\n';
+  await writeFile(path, source);
+  expect(parseDocument(source).toJS()).toMatchObject({ companion: { enabled: false, review_mode: 'completion' } });
+  const headers = { 'Content-Type': 'application/json', 'X-TAKT-Web-Token': token };
+  const query = '?scope=global&file=runtime.yaml';
+  const snapshot = z.object({ content: z.string(), revision: z.string() }).parse(await (await fetch(`${origin}/api/settings/yaml${query}`, { headers })).json());
+  const send = () => fetch(`${origin}/api/settings/chat${query}`, { method: 'POST', headers, body: JSON.stringify({
+    ...snapshot, message: 'コンパニオンレビューを有効にして', history: [],
+  }) });
+  const answer = { persona: 'settings-editor', content: '', status: 'done' as const, timestamp: new Date() };
+  const agent = vi.spyOn(agentUsecases, 'executeIsolatedStructuredInternalAgent')
+    .mockResolvedValueOnce({ ...answer, structuredOutput: { message: 'コンパニオンレビューの設定について', changes: [] } })
+    .mockResolvedValueOnce({ ...answer, structuredOutput: { message: '設定の変更案',
+      changes: [{ scope: 'global', file: 'runtime.yaml', key: 'companion.enabled', value: true }] } });
+  try {
+    const response = await send();
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({ proposal: null });
+    const [, prompt] = agent.mock.calls[0]!;
+    const input = JSON.parse(prompt);
+    expect(input.editableFields).toEqual([expect.objectContaining({ key: 'loop_analysis.enabled', draftValue: null })]);
+    expect(input.savedSettings['runtime.yaml'].fields['companion.enabled'].effective).toEqual({ value: false, origins: ['global'] });
+
+    const rejected = await send();
+    expect(rejected.status).toBe(422);
+    await expect(rejected.json()).resolves.not.toHaveProperty('proposal');
+    expect(await readFile(path, 'utf8')).toBe(source);
   } finally { agent.mockRestore(); }
 });
 
@@ -2820,6 +3159,39 @@ it('serves the selected registered goal specifications without including them in
   try {
     expect((await api(`goal-specifications?goal=${project.id}`)).status).toBe(409);
   } finally { snapshot.mockRestore(); }
+});
+
+it('serves saved pull request and issue links for active and completed goals without adding them to the inventory', async () => {
+  const store = new GoalStore(repository);
+  const pullRequest = { number: 42, url: 'https://github.example.test/team/project/pull/42' };
+  const trackingIssue = { number: 7, url: 'http://github.example.test/team/project/issues/7' };
+  const active = await store.create({ ...goalRecord(), pullRequest, trackingIssue });
+  const completed = await store.create({ ...goalRecord(), id: randomUUID(), status: 'completed', pullRequest,
+    completion: { goalBranch: goalRecord().branch, goalSha: 'a'.repeat(40), targetBranch: 'main', targetSha: 'b'.repeat(40),
+      summary: 'Delivered the agreement', instructions: [],
+      changeSummary: { filesChanged: 0, additions: 0, deletions: 0, files: [], truncated: false, totalsTruncated: false } },
+  });
+  const issueOnly = await store.create({ ...goalRecord(), id: randomUUID(), trackingIssue,
+    pullRequest: { number: 42, url: 'ftp://github.example.test/team/project/pull/42' } });
+  const noLinks = await store.create({ ...goalRecord(), id: randomUUID(), objective: `Review ${trackingIssue.url}`,
+    pullRequest: { number: 42, url: `${pullRequest.url}?token=test-secret` } });
+
+  const { inventory } = await json('state?board=1');
+  for (const [record, lane, links] of [
+    [active, 'work', { pullRequest, trackingIssue }],
+    [completed, 'done', { pullRequest }],
+    [issueOnly, 'work', { trackingIssue }],
+    [noLinks, 'work', {}],
+  ] as const) {
+    const entry = inventory.goals.find(({ goalId }) => goalId === record.id);
+    expect(entry).toMatchObject({ lane });
+    expect(entry).not.toHaveProperty('pullRequest');
+    expect(entry).not.toHaveProperty('trackingIssue');
+    expect(entry).not.toHaveProperty('preparedPrNumber');
+    const response = await api(`goal-specifications?goal=${entry?.id}`);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual(links);
+  }
 });
 
 it('serves goal specifications with a daemon that omits agreement versions from its IPC snapshots', async () => {

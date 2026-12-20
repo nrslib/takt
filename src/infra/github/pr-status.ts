@@ -2,7 +2,9 @@ import { z } from 'zod/v4';
 import { type PrStatus, type PrStatusFetchOptions } from '../../core/workflow/system/pr-execution-context.js';
 import { runPrCommand } from './pr-command.js';
 import { actionsReference, readCiRerunStatus } from './pr-ci.js';
-import { assertGitHubPullRequestTarget, type GitHubPullRequestTarget } from './pull-request-target.js';
+import { assertGitHubPullRequestTarget, parseGitHubPullRequestTarget, type GitHubPullRequestTarget } from './pull-request-target.js';
+import { observePrCi } from '../git/pr-ci-observation.js';
+import { PR_CI_OBSERVATION_WINDOW_MS } from '../../core/workflow/system/pr-ci-policy.js';
 
 const PrMergeStatusSchema = z.object({
   number: z.number().int().safe().positive(),
@@ -35,6 +37,7 @@ const CheckSchema = z.discriminatedUnion('__typename', [
 ]);
 
 const PrStatusSchema = z.object({
+  url: z.url().optional(),
   number: z.number().int().positive(),
   headRefOid: z.string().regex(/^[0-9a-f]{40}$/i),
   state: z.string(),
@@ -132,7 +135,7 @@ async function currentCheckRuns(
 export async function fetchPrStatus(prNumber: number, cwd: string, options?: PrStatusFetchOptions, target?: GitHubPullRequestTarget): Promise<PrStatus> {
   const output = await runPrCommand([
     'pr', 'view', target?.url ?? String(prNumber), '--json',
-    'number,headRefOid,state,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup' + (target === undefined ? '' : ',url'),
+    'number,headRefOid,state,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup,url',
   ], cwd, options);
   if (target !== undefined) assertGitHubPullRequestTarget(JSON.parse(output).url, target);
   const raw = PrStatusSchema.parse(JSON.parse(output));
@@ -211,11 +214,33 @@ async function summarizePrStatus(raw: z.infer<typeof PrStatusSchema>, cwd: strin
     reviewDecision: raw.reviewDecision ?? '',
     merged: raw.state === 'MERGED',
   };
+  const observedTarget = target ?? (raw.url === undefined ? undefined : parseGitHubPullRequestTarget(raw.url));
+  if (observedTarget !== undefined && observedTarget.number !== raw.number) {
+    throw new Error('PR status URL does not match the requested PR');
+  }
+  const elapsedMs = observedTarget === undefined ? undefined : await observePrCi(cwd,
+    ['github', observedTarget.hostname, observedTarget.owner.toLowerCase(), observedTarget.repo.toLowerCase(), raw.number],
+    raw.headRefOid, true);
+  if ((options?.ci ?? 'auto') === 'auto' && checks.length === 0 && raw.mergeStateStatus === 'CLEAN'
+    && elapsedMs !== undefined && elapsedMs >= PR_CI_OBSERVATION_WINDOW_MS
+    && observedTarget !== undefined && options?.rerun === undefined) {
+    try {
+      const runs = z.array(RunIdentitySchema.pick({ databaseId: true, headSha: true })).parse(JSON.parse(await runPrCommand([
+        'run', 'list', '--repo', `${observedTarget.hostname}/${observedTarget.owner}/${observedTarget.repo}`,
+        '--commit', raw.headRefOid, '--limit', '1', '--json', 'databaseId,headSha',
+      ], cwd, options)));
+      if (runs.length === 0) status.ci.none = true;
+    } catch {
+      options?.signal?.throwIfAborted();
+      // Missing Actions access is unconfirmed, not evidence of an empty run list.
+    }
+  }
   if (options?.rerun !== undefined) {
     status.ci = await readCiRerunStatus(status, options.rerun, cwd, options, current.supersededRuns, target);
     status.ci.finished = status.ci.finished && current.currentRuns.every((run) => run.status === 'completed');
     status.ci.passed = status.ci.passed && status.ci.finished
       && current.currentRuns.every((run) => ['success', 'neutral', 'skipped'].includes(run.conclusion ?? ''));
   }
+  if (options?.ci === 'skip') status.ci.skipped = true;
   return status;
 }

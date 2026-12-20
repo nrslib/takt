@@ -91,15 +91,6 @@ function isEditableValue(value: unknown): value is YamlFieldValue {
   return typeof value === 'string' || typeof value === 'boolean' || typeof value === 'number' && Number.isFinite(value);
 }
 
-export function replaceYamlField(source: string, field: YamlField, value: SettingsValue): string {
-  if (Object.is(field.value, value)) return source;
-  const original = source.slice(field.start, field.end);
-  const header = field.block ? original.split(/\r?\n/u, 1)[0] : undefined;
-  const comment = header?.match(/[ \t]+#.*$/u)?.[0] ?? '';
-  const trailingBreak = field.block ? original.match(/\r?\n$/u)?.[0] ?? '' : '';
-  return source.slice(0, field.start) + JSON.stringify(value) + comment + trailingBreak + source.slice(field.end);
-}
-
 export function fieldId(name: string): string {
   return JSON.stringify([name]);
 }

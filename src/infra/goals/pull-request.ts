@@ -15,7 +15,7 @@ import { resolveConfigValue } from '../config/resolveConfigValue.js';
 import { loadProjectConfig } from '../config/project/projectConfig.js';
 import { detectVcsProvider } from '../git/detect.js';
 import { buildSafeGitEnvironment } from '../task/git-environment.js';
-import { prepareRepositoryGoalPrPush } from './repository-push.js';
+import { prepareRepositoryGoalPrPush, readRepositoryGoalPrFetchUrl } from './repository-push.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
 import { safeExternalErrorMessage } from '../../shared/utils/safeExternalErrorMessage.js';
 
@@ -54,6 +54,7 @@ function buildGoalPullRequestBody(
   goal: Goal, completion: NonNullable<Goal['completion']>, humanChecks: string, language: Language,
 ): string {
   const changes = completion.changeSummary;
+  if (changes === undefined) throw new Error('Goal PR completion requires a change summary');
   return [
     TAKT_BODY_START,
     `## ${getLabel('manager.goalPr.objective', language)}`, escapeGoalBodyMarkers(goal.objective),
@@ -130,14 +131,11 @@ async function pushGoalPrBranch(
 ): Promise<{ humanChecks: string; githubRepo?: string }> {
   let origin: { env: NodeJS.ProcessEnv; fetchUrl: string; account: string } | undefined;
   try {
-    const args = ['remote', 'get-url', 'origin'];
     if (account === undefined) {
-      await runGoalGit(cwd, args, 4096, signal);
+      await runGoalGit(cwd, ['remote', 'get-url', 'origin'], 4096, signal);
     } else {
       const env = await buildSafeGitEnvironment(cwd, { useRepositoryCredentials: true }, signal);
-      const result = await runGoalGit(cwd, args, 4096, signal, [0], env);
-      if (result.truncated) throw new Error('Origin URL exceeds the output limit.');
-      origin = { env, fetchUrl: result.output.toString('utf8').trimEnd(), account };
+      origin = { env, fetchUrl: await readRepositoryGoalPrFetchUrl(cwd, env, signal), account };
     }
   } catch (error) {
     signal?.throwIfAborted();

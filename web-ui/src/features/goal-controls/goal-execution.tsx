@@ -1,4 +1,4 @@
-import { SavedGoalSpecifications } from './saved-goal-specifications.js';
+import { SavedGoalDetailsPanel } from './saved-goal-details.js';
 import { RELEASE_UNCONFIRMED_LABEL } from '../../shared/acceptance.js';
 import { useEffect, useRef, useState } from 'react';
 import type { Goal } from '../../../../src/features/web-ui/director-api.js';
@@ -104,7 +104,7 @@ export function GoalDetail({ goal, goalId, controls, executionAvailable, refresh
       <h3 ref={heading} tabIndex={-1}>{goalTitle(goal)}</h3>
       <p className="small">{goal.repository} · {goal.goalId}</p>
       <MarkdownView text={goal.objective} />
-      <SavedGoalSpecifications key={JSON.stringify([goal.id, goal.acceptanceCriteriaVersion])} goalId={goal.id}
+      <SavedGoalDetailsPanel key={JSON.stringify([goal.id, goal.acceptanceCriteriaVersion])} goalId={goal.id}
         acceptanceCriteriaVersion={goal.acceptanceCriteriaVersion} fallbackFocus={heading} refresh={refresh} />
       {executionAvailable ? <GoalExecution control={controls.control(goal)} />
         : <p className="small">接続中の daemon では Web から一時停止・再開できません。</p>}

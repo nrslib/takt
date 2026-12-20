@@ -205,7 +205,7 @@ export TAKT_KIRO_API_KEY=...
 
 環境変数は `config.yaml` の設定よりも優先されます。
 
-DeepSeek Harness を使うジョブでは先に `takt install deepseek-harness` を実行します。対応環境は glibc 2.28 以上の Linux x64/arm64 と macOS arm64 14.0 以上です。Cursor、Copilot、Kiro、Devin では各 CLI もインストールしてください。
+DeepSeek Harness を使うジョブでは先に `takt install deepseek-harness` を実行します。対応環境は glibc 2.28 以上の Linux x64/arm64、macOS arm64 14.0 以上、Windows x64 です。Cursor、Copilot、Kiro、Devin では各 CLI もインストールしてください。
 
 ## コストに関する注意
 

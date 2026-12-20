@@ -218,6 +218,7 @@ Dynamic parallel and `dynamic_facets` selectors use read-only mode with only `Re
 | `ignore_exceed` | boolean | `false` | Configures iteration-limit bypass for `takt run` and `takt watch`; a CLI `--ignore-exceed` flag takes precedence when specified |
 | `sync_project_local_takt_on_retry` | boolean | `true` | Sync the root project-local `.takt` into a reused worktree before selecting a retry position or checking SDKs. Synced files remain if SDK installation is declined or the selection is cancelled. Set `false` to keep the worktree copy. |
 | `worktree_dir` | string | - | Directory for shared clones (defaults to `../{clone-name}`) |
+| `manager.main_merge` | `"approve"` \| `"auto"` \| `"branch"` \| `"local"` | `"approve"` | How manager completes goals. The project value overrides the global value; see [Goal completion modes](#goal-completion-modes). |
 | `manager.preserve_goal_worktree` | boolean | `false` | Preserve goal task worktrees and their run artifacts after manager integrates them; see [Goal task worktree retention](#goal-task-worktree-retention). |
 | `allow_git_hooks` | boolean | `false` | Allow git hooks during TAKT-managed auto-commit |
 | `allow_git_filters` | boolean | `false` | Allow git filters during TAKT-managed auto-commit |
@@ -624,9 +625,30 @@ Most config keys can be overridden with an environment variable named `TAKT_` pl
 
 Separately from config-key overrides, `TAKT_NOTIFY_WEBHOOK` sets a Slack Incoming Webhook URL. When it is set, TAKT posts a Slack notification on pipeline completion and when a `takt run` task batch finishes (run summary). Enabled manager goal notifications use the same webhook.
 
-## Goal PR preparation
+## Goal completion modes
 
-Set project `.takt/config.yaml` `manager.main_merge` to `approve` (default) or `auto`. Both publish a PR on completion submission. With `approve`, manager enqueues preparation using `takt_merge_goal_pr` with `until: prepare` and waits for human merge. `auto` uses `until: merge` to prepare and merge, as does an explicit human merge instruction. Completion does not merge locally, and PR creation failures have no timed or counted automatic retries.
+Set `manager.main_merge` in project `.takt/config.yaml` or global `~/.takt/config.yaml`.
+The project value overrides the global value.
+When neither sets it, the value is `approve`.
+
+```yaml
+manager:
+  main_merge: approve
+```
+
+- `approve` (default): completion submission publishes a PR. Manager enqueues preparation using `takt_merge_goal_pr` with `until: prepare` and waits for human merge.
+- `auto`: completion submission publishes a PR. Manager uses `until: merge` to prepare and merge.
+- `branch`: no PR. When `origin` exists, only the goal branch is pushed; without `origin`, nothing is pushed. The integration branch is unchanged, and `completion.targetSha` is the reviewed SHA.
+- `local`: no PR and no push. The reviewed SHA is merged into the local integration branch, and `completion.targetSha` is that branch's SHA after the merge. When the integration branch is checked out in any worktree or the merge conflicts, completion stops without changing it.
+
+In `approve` and `auto` modes, an explicit human merge instruction also uses `until: merge`.
+Completion in these two modes does not merge locally, and PR creation failures have no timed or counted automatic retries.
+
+In `branch` and `local` modes, a successful completion submission completes the goal.
+If a goal PR merge task from before the setting changed is pending or running, resubmit after the task finishes or is removed.
+`humanChecks` is optional; when supplied, it is saved in the completion record and included in the completed notification.
+A failed push in `branch` mode leaves the goal uncompleted and records the reason in the work log and a `blocked` notification.
+The blocked response also returns that sanitized reason as `reason`, even when blocked notifications are disabled.
 
 `until: prepare` uses `merge.prepare_workflow`, defaulting to `merge-prepare`. `until: merge` uses `merge.workflow`, defaulting to `merge-review-fix-simple`; manager does not select a workflow name. `merge.prepare_workflow` applies only to this manager operation and does not change workflow selection for `takt merge`. `merge.auto_start` controls startup after ordinary task PR publication. Manager explicitly enqueues goal PR merge tasks.
 
@@ -641,7 +663,7 @@ manager:
   goal_pr_push_auth: repository
 ```
 
-`repository` applies to the push of a goal branch to `origin` during completion submission. PR creation, lookup, and editing still use `gh` with the Manager's assigned account, when one is configured.
+`repository` applies to goal branch pushes during completion submission, including `branch` mode with an `origin`, and when finishing the same PR through `takt_merge_goal_pr`, including pushes of Caccia review fixes. A finishing retry uses the current project setting and checks the saved PR destination and branch. PR creation, lookup, editing, and merging still use `gh` with the Manager's assigned account, when one is configured.
 
 With an assigned Manager account, the effective `origin` push URL must be a single GitHub.com SSH URL for the same repository as the fetch URL. TAKT uses OpenSSH on Unix-like systems and pushes over the same connection after verifying that the GitHub login at `github.com:22` or `ssh.github.com:443` matches the Manager account. Configure SSH host aliases in `~/.ssh/config` and select a key through `IdentityFile` or `ssh-agent`. Custom Git SSH commands, remote helpers, and HTTPS push URLs are unsupported with an assigned account in this mode. Push stops if TAKT cannot verify the connection and login.
 
@@ -996,7 +1018,7 @@ Environment variables take precedence over `config.yaml` settings.
 - Consider using environment variables instead.
 - Add `~/.takt/config.yaml` to your global `.gitignore` if needed.
 - Cursor provider can run without API key when `cursor-agent login` is already configured.
-- If you set credentials, installing the corresponding CLI tool (Claude SDK, Codex, or Pi) is not necessary. TAKT directly calls the respective API. DeepSeek Harness requires `takt install deepseek-harness` and supports Linux x64/arm64 with glibc `>= 2.28` and macOS arm64 `>= 14.0`.
+- If you set credentials, installing the corresponding CLI tool (Claude SDK, Codex, or Pi) is not necessary. TAKT directly calls the respective API. DeepSeek Harness requires `takt install deepseek-harness` and supports Linux x64/arm64 with glibc `>= 2.28`, macOS arm64 `>= 14.0`, and Windows x64.
 - TAKT passes the selected DeepSeek credential reference to the official runtime and never reads, copies, or rewrites saved credential values.
 - Copilot provider requires the `copilot` CLI to be installed. The GitHub token is used for authentication.
 - Kiro provider requires the `kiro-cli` CLI to be installed. `TAKT_KIRO_API_KEY` / `kiro_api_key` is passed to the child process as `KIRO_API_KEY`; if neither is set, TAKT uses the official `KIRO_API_KEY` environment variable.
@@ -1928,7 +1950,7 @@ Project config accepts local loopback addresses only. Set external proxies or ga
 
 #### DeepSeek Harness (`deepseek-harness`)
 
-DeepSeek Harness uses the official TypeScript SDK and runtime. Run `takt install deepseek-harness` before using it. The SDK installs under TAKT's managed directory (by default `~/.takt/deepseek-harness/sdk`). Supported platforms are Linux x64/arm64 with glibc `>= 2.28` and macOS arm64 `>= 14.0`. If an installation is damaged, reinstall with `takt install deepseek-harness --force`.
+DeepSeek Harness uses the official TypeScript SDK and runtime. Run `takt install deepseek-harness` before using it. The SDK installs under TAKT's managed directory (by default `~/.takt/deepseek-harness/sdk`). Supported platforms are Linux x64/arm64 with glibc `>= 2.28`, macOS arm64 `>= 14.0`, and Windows x64. If an installation is damaged, reinstall with `takt install deepseek-harness --force`.
 
 ```yaml
 provider: deepseek-harness
@@ -2404,6 +2426,19 @@ Approximate sizes are 250 MB for Claude SDK, 340 MB for Codex, 60 MB for OpenCod
 Pi's exception handler does not add update advice. If you are using an older SDK, update it with `takt update pi`.
 
 ## Merge selection
+
+`pr_status` exposes `ci.none` for confirmed no CI and `ci.skipped` for an explicit skip. Custom workflows can use `ciWaitFinished` to end waiting and `ciAccepted` to decide whether CI permits the next step. The original `ci.finished` and `ci.passed` continue to describe actual checks.
+
+`merge.ci` controls CI waiting: `auto` (default), `wait`, or `skip`. For example:
+
+```yaml
+merge:
+  ci: auto
+```
+
+In `auto`, GitHub requires zero head checks, no Actions runs for that head, and `mergeStateStatus: CLEAN` after at least three minutes of observation. `BLOCKED` and `UNKNOWN` keep waiting. GitLab requires no head pipeline and a continuously mergeable MR for three minutes. TAKT uses the first observation of the verified head as the time origin, stored under the original project's `.takt/pr-ci-observations/`. A head change resets it; losing GitLab mergeability resets its continuous observation period. This can wait longer than three minutes after the actual push. A same-SHA re-push between observations cannot be detected reliably.
+
+Actions absence is checked using the same `gh` authentication as existing Actions status and rerun operations. Only a verified empty Actions response establishes absence. Insufficient permissions, network failures, invalid responses, or invalid observations keep CI pending without requesting additional permissions. In these environments, waiting can reach the existing timeout even when the repository has no CI. Existing checks keep their normal completion and success rules. `wait` always waits, including with zero checks. Explicit `skip` bypasses CI waiting and recovery even with running or failed checks; head, review, conflict and prepared-PR constraints still apply. Comments and preparation notices distinguish passed checks, no CI, and an explicit skip. No CI and skip do not change the actual `ci.finished` or `ci.passed` values. Polling remains 15 seconds with 120 retries.
 
 GitLab supports MR details, CI status acquisition, and bulk selection. When Caccia is enabled, its effect in `takt merge` and `from_pr` tasks returns `skipped` with `github_unavailable` and continues to CI on the returned head. Merged results pipelines are matched through the merge commit's second parent and the source head. Missing pipelines and pipelines for an older head do not pass CI. Selecting a merge method or constraining the head is still unsupported: `merge_pr` fails when either is supplied. Completing the CI wait does not imply a successful merge.
 

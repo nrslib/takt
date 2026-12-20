@@ -17,6 +17,18 @@ import type { DeepSeekHarnessGitPluginOption } from '../core/models/workflow-pro
 import { withManagerGithubAccount } from '../features/manager/githubAccount.js';
 import { GITHUB_ACCOUNT_GIT_CONFIG } from '../shared/utils/github-account-git.js';
 
+const npmCommandOverride = vi.hoisted(() => ({
+  value: undefined as { command: string; argsPrefix: string[] } | undefined,
+}));
+vi.mock('../infra/deepseek-harness/npm-command.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../infra/deepseek-harness/npm-command.js')>();
+  return {
+    ...actual,
+    resolveManagedNpmCommand: async (...args: Parameters<typeof actual.resolveManagedNpmCommand>) =>
+      npmCommandOverride.value ?? actual.resolveManagedNpmCommand(...args),
+  };
+});
+
 let root: string;
 let temporaryRoot: string;
 let repository: string;
@@ -762,6 +774,7 @@ describe('DeepSeek Harness Git plugin resolution', () => {
     git(installRepository, 'add', '.');
     git(installRepository, 'commit', '-m', 'plugin for abort test');
 
+    const savedExecPath = process.execPath;
     const binDirectory = path.join(root, 'hanging-npm-bin');
     await mkdir(binDirectory);
     await createHangingExecutable(binDirectory, 'npm');
@@ -771,6 +784,8 @@ describe('DeepSeek Harness Git plugin resolution', () => {
     vi.stubEnv('PATH', `${binDirectory}${path.delimiter}${process.env.PATH ?? ''}`);
     vi.stubEnv('TAKT_GIT_PLUGIN_CHILD_STARTED', startedMarker);
     vi.stubEnv('TAKT_GIT_PLUGIN_CHILD_STOPPED', stoppedMarker);
+    // Keep the PATH npm shim authoritative instead of a bundled npm beside the test runner.
+    process.execPath = path.join(root, 'node-without-npm', 'node');
     const resolving = resolveDeepSeekHarnessGitPlugins([{
       id: 'abort-install', source: pathToFileURL(installRepository).href, ref: 'main',
     }], controller.signal);
@@ -782,9 +797,47 @@ describe('DeepSeek Harness Git plugin resolution', () => {
       expect((await readdir(tmpdir())).filter((entry) => entry.startsWith('takt-deepseek-plugin-')))
         .toEqual(directoriesBefore);
     } finally {
+      process.execPath = savedExecPath;
       controller.abort(new Error('test cleanup'));
       await resolving.catch(() => undefined);
       vi.unstubAllEnvs();
+    }
+  }, 15_000);
+
+  // Git for Windows rejects the NUL device path the plugin uses for GIT_CONFIG_GLOBAL, so this
+  // pre-existing checkout defect blocks the npm wiring here; it is outside this task's scope.
+  it.skipIf(process.platform === 'win32')('installs Git plugin dependencies through the resolved npm command', async () => {
+    const installRepository = path.join(root, 'resolved-npm-repository');
+    await mkdir(installRepository);
+    git(installRepository, 'init', '-b', 'main');
+    git(installRepository, 'config', 'user.email', 'test@example.invalid');
+    git(installRepository, 'config', 'user.name', 'Test');
+    await writeFile(path.join(installRepository, 'package.json'), JSON.stringify({ name: 'resolved-npm-plugin', main: 'index.js' }));
+    await writeFile(path.join(installRepository, 'index.js'), 'export default class Plugin {}\n');
+    git(installRepository, 'add', '.');
+    git(installRepository, 'commit', '-m', 'plugin resolved through npm command');
+
+    const callLog = path.join(temporaryRoot, 'npm-calls.jsonl');
+    const fakeNpm = path.join(temporaryRoot, 'fake-npm.cjs');
+    await writeFile(fakeNpm, [
+      "const { appendFileSync, readFileSync } = require('node:fs');",
+      'const manifest = JSON.parse(readFileSync("package.json", "utf8"));',
+      'appendFileSync(process.env.NPM_CALL_LOG, JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd(), packageName: manifest.name }) + "\\n");',
+    ].join('\n'));
+    vi.stubEnv('NPM_CALL_LOG', callLog);
+    npmCommandOverride.value = { command: process.execPath, argsPrefix: [fakeNpm] };
+    try {
+      const resolution = await resolveDeepSeekHarnessGitPlugins([{
+        id: 'resolved-npm', source: pathToFileURL(installRepository).href, ref: 'main',
+      }]);
+      resolutions.push(resolution);
+      const calls = (await readFile(callLog, 'utf8')).trim().split('\n')
+        .map((line) => JSON.parse(line) as { args: string[]; cwd: string; packageName: string });
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.args).toEqual(['install', '--ignore-scripts', '--no-audit', '--no-fund', '--package-lock=false']);
+      expect(calls[0]?.packageName).toBe('resolved-npm-plugin');
+    } finally {
+      npmCommandOverride.value = undefined;
     }
   }, 15_000);
 

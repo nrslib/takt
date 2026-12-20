@@ -1,10 +1,10 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import type { SettingsField, SettingsValue } from '../../../../src/core/models/settings-yaml.js';
+import { replaceSettingsYamlScalar, type SettingsField, type SettingsValue } from '../../../../src/core/models/settings-yaml.js';
 import { TooltipHint } from '../../shared/tooltip-hint.js';
 import { SettingHelp } from './setting-help.js';
 import { SettingValueDialog } from './setting-value-dialog.js';
 import {
-  fieldId, inspectYamlFields, readYamlSetting, replaceYamlField, writeYamlSetting, yamlSetting,
+  fieldId, inspectYamlFields, readYamlSetting, writeYamlSetting, yamlSetting,
   type YamlEntry, type YamlField,
 } from './yaml-fields.js';
 
@@ -59,7 +59,7 @@ export function YamlFieldEditor({ source, original, activeId, disabled, raw, cat
 
   function update(field: YamlField, value: SettingsValue) {
     onSelect(field.id);
-    onChange(replaceYamlField(source, field, value));
+    onChange(replaceSettingsYamlScalar(source, field, value));
     setError(undefined);
   }
 

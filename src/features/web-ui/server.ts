@@ -8,6 +8,7 @@ import type { SettingsYamlTarget } from '../../infra/config/settingsYaml.js';
 import { DashboardSettingsError, SETTINGS_YAML_REQUEST_BYTE_LIMIT, readDashboardSettings, readDashboardSettingsYaml,
   restartDashboardDaemon, saveDashboardSettings, saveDashboardSettingsYaml } from './dashboard-settings.js';
 import { DirectorDashboard, DirectorDashboardError } from './director-dashboard.js';
+import { consultDashboardSettings, SETTINGS_CHAT_REQUEST_BYTES } from './settings-edit-chat.js';
 import { settingsFields } from './settings-fields.js';
 import { getProjectWorkflowsDir } from '../../infra/config/paths.js';
 import { proposeWorkflowEdit, WORKFLOW_CHAT_REQUEST_BYTES } from './workflow-edit-chat.js';
@@ -876,6 +877,7 @@ export async function createWebUiServer(options: {
         requireSessionToken(request, sessionToken);
         try {
           const directory = options.globalConfigDirectory;
+          const settingsChat = method === 'POST' && url.pathname === '/api/settings/chat';
           if (method === 'GET' && url.pathname === '/api/settings/projects') {
             const { projects } = await readProjectRegistry(directory);
             sendJson(response, 200, { projects: projects.filter(({ available }) => available)
@@ -885,7 +887,7 @@ export async function createWebUiServer(options: {
             const result = method === 'GET' ? await readDashboardSettings(directory, project.canonicalDirectory)
               : await saveDashboardSettings(directory, project.canonicalDirectory, await readJsonBody(request, 512));
             sendJson(response, 200, result);
-          } else if ((method === 'GET' && url.pathname === '/api/settings/fields') ||
+          } else if (settingsChat || (method === 'GET' && url.pathname === '/api/settings/fields') ||
             ((method === 'GET' || method === 'POST') && url.pathname === '/api/settings/yaml')) {
             const scope = url.searchParams.get('scope');
             const file = url.searchParams.get('file');
@@ -893,10 +895,27 @@ export async function createWebUiServer(options: {
             if (file !== 'config.yaml' && file !== 'runtime.yaml') throw new HttpError(400, '編集する YAML を選択してください。');
             const target: SettingsYamlTarget = { scope, file, directory: scope === 'global'
               ? directory : (await resolveProject(directory, projectIdFromQuery(url))).canonicalDirectory };
-            const result = url.pathname === '/api/settings/fields' ? settingsFields(target.file, target.scope)
-              : method === 'GET' ? await readDashboardSettingsYaml(target)
-              : await saveDashboardSettingsYaml(directory, target, await readJsonBody(request, SETTINGS_YAML_REQUEST_BYTE_LIMIT));
-            sendJson(response, 200, result);
+            if (settingsChat) {
+              const body = await readJsonBody(request, SETTINGS_CHAT_REQUEST_BYTES);
+              if (response.destroyed) return;
+              const controller = new AbortController();
+              const stop = () => controller.abort();
+              const timeout = AbortSignal.timeout(180_000);
+              response.once('close', stop);
+              try {
+                const reply = await consultDashboardSettings(directory, target, body, AbortSignal.any([controller.signal, timeout]));
+                if (!response.destroyed) sendJson(response, 200, reply);
+              } catch (error) {
+                if (controller.signal.aborted) return;
+                if (timeout.aborted) throw new HttpError(504, 'AI の応答が時間内に届きませんでした。');
+                throw error;
+              } finally { response.removeListener('close', stop); }
+            } else {
+              const result = url.pathname === '/api/settings/fields' ? settingsFields(target.file, target.scope)
+                : method === 'GET' ? await readDashboardSettingsYaml(target)
+                : await saveDashboardSettingsYaml(directory, target, await readJsonBody(request, SETTINGS_YAML_REQUEST_BYTE_LIMIT));
+              sendJson(response, 200, result);
+            }
           } else if (method === 'POST' && url.pathname === '/api/settings/daemon/restart') {
             await readJsonBody(request, 512);
             sendJson(response, 200, await restartDashboardDaemon(directory));
