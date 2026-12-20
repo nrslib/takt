@@ -52,6 +52,12 @@ export interface ImagePasteBuffer {
    * this state so the user can type again.
    */
   readonly clearing?: boolean;
+  /**
+   * The clearing state started before the image header's `:` arrived, so the
+   * continuation is recognized by its OSC 1337 parameters even when it contains
+   * spaces or parentheses. It ends once a discarded continuation carries `:`.
+   */
+  readonly clearingHeader?: boolean;
 }
 
 export interface ImagePasteResult {
@@ -65,12 +71,21 @@ export function createImagePasteBuffer(): ImagePasteBuffer {
 
 /**
  * Drops the draft and discards an interrupted image payload until its
- * terminator. Unrecognized prefixes are released at once, and an existing
+ * terminator. A hold that has only reached the image marker is remembered as a
+ * mid-header discard so its continuation is still recognized; an existing
  * malformed-image discard becomes resumable so Ctrl+C never traps input.
  */
 export function discardImagePasteInput(buffer: ImagePasteBuffer): ImagePasteBuffer {
-  if (buffer.discarding || buffer.clearing || buffer.held.startsWith(INLINE_IMAGE_MARKER)) {
+  if (buffer.clearingHeader === true) {
+    return { held: '', clearing: true, clearingHeader: true };
+  }
+  if (buffer.discarding || buffer.clearing) {
     return { held: '', clearing: true };
+  }
+  if (buffer.held.startsWith(INLINE_IMAGE_MARKER)) {
+    return buffer.held.includes(':')
+      ? { held: '', clearing: true }
+      : { held: '', clearing: true, clearingHeader: true };
   }
   return createImagePasteBuffer();
 }
@@ -120,6 +135,15 @@ function hasInlineImageParam(text: string): boolean {
   return payload.slice(0, headerEnd < 0 ? undefined : headerEnd).split(';').includes('inline=1');
 }
 
+function continuesImageHeader(payload: string): boolean {
+  const separator = payload.indexOf(':');
+  const header = separator < 0 ? payload : payload.slice(0, separator);
+  const data = separator < 0 ? '' : payload.slice(separator + 1);
+  return !endsHold(payload)
+    && /(?:^|;)(?:name|size|width|height|preserveAspectRatio|inline)=/u.test(header)
+    && /^[A-Za-z0-9+/=]*$/u.test(data);
+}
+
 /**
  * Reads one key event against the buffer.
  *
@@ -131,9 +155,12 @@ function hasInlineImageParam(text: string): boolean {
  *
  * A clearing buffer drops chunks whose payload stays within the image data
  * alphabet (base64 plus `; : % . _ -`, where `%` carries OSC 1337 width and
- * height percentages) until a terminator. Any other event is re-evaluated
- * against an empty buffer, so a lone opener starts another image and ordinary
- * input returns to the caller.
+ * height percentages) until a terminator. While the clear interrupted the image
+ * header, chunks that carry an OSC 1337 parameter before `:` followed by base64
+ * data (or no `:` yet) are dropped too, keeping the header state until a `:` is
+ * discarded. A chunk with BEL drops through BEL and returns the rest. Any other
+ * event is re-evaluated against an empty buffer, so a lone opener starts
+ * another image and ordinary input returns to the caller.
  *
  * Never throws: by default malformed or oversized sequences pass through.
  * Manager callers opt into rejecting recognized image payloads instead.
@@ -151,11 +178,16 @@ export function consumeImagePasteInput(
   if (buffer.clearing) {
     const end = imageTerminator(chunk, rejectInvalidImages);
     const payload = end < 0 ? chunk : chunk.slice(0, end);
-    if (/[^A-Za-z0-9+/=;:%._-]/u.test(payload) || (end < 0 && chunk.length <= 1)) {
+    const continuesImage = chunk.includes(BELL)
+      || (buffer.clearingHeader === true && continuesImageHeader(payload))
+      || (!/[^A-Za-z0-9+/=;:%._-]/u.test(payload) && (end >= 0 || chunk.length > 1));
+    if (!continuesImage) {
       return consumeImagePasteInput(createImagePasteBuffer(), chunk, rejectInvalidImages);
     }
     if (end >= 0) return release(chunk.slice(end + 1), true);
-    return { buffer: { held: '', clearing: true }, outcome: { kind: 'pending' } };
+    return buffer.clearingHeader === true && !payload.includes(':')
+      ? { buffer: { held: '', clearing: true, clearingHeader: true }, outcome: { kind: 'pending' } }
+      : { buffer: { held: '', clearing: true }, outcome: { kind: 'pending' } };
   }
   if (buffer.discarding) {
     const end = imageTerminator(chunk, rejectInvalidImages);

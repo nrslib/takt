@@ -6005,6 +6005,48 @@ describe('ConversationView', () => {
     }
   });
 
+  it('should discard an image header continuation with spaces and parentheses after Ctrl+C clears an interrupted image header', async () => {
+    const conversation = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
+    const onExit = vi.fn();
+    const app = renderConversation(conversation, 'chat', onExit);
+    try {
+      await flushFrames();
+      app.stdin.write('draft');
+      await flushFrames();
+      app.stdin.write('\x1b]');
+      app.stdin.write('1337;File=');
+      await flushFrames();
+      app.stdin.write(CTRL_C);
+      await flushFrames();
+      expect(app.lastFrame() ?? '').toContain(UI.placeholder);
+      expect(onExit).not.toHaveBeenCalled();
+
+      app.stdin.write('name=shot (1).png;size=8:iVBORw0KGgo=\x07');
+      await flushFrames();
+
+      const frame = app.lastFrame() ?? '';
+      expect(frame).toContain(UI.placeholder);
+      expect(frame).not.toContain('name=');
+      expect(frame).not.toContain('shot (1)');
+      expect(frame).not.toContain('iVBORw0KGgo');
+      expect(frame).not.toContain('size=8');
+      expect(conversation.savedImages).toHaveLength(0);
+      expect(conversation.submitCalls).toHaveLength(0);
+      expect(onExit).not.toHaveBeenCalled();
+
+      app.stdin.write('after');
+      await flushFrames();
+      expect(app.lastFrame() ?? '').toContain(visiblePromptLine('after'));
+      app.stdin.write(ENTER);
+      await flushFrames();
+      expect(conversation.submitCalls).toHaveLength(1);
+      expect(conversation.submitCalls[0]?.text).toBe('after');
+      expect(conversation.savedImages).toHaveLength(0);
+    } finally {
+      app.unmount();
+    }
+  });
+
   it('should accept an ordinary ASCII sentence after Ctrl+C clears an interrupted image draft', async () => {
     const conversation = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
     const app = renderConversation(conversation, 'chat', vi.fn());
