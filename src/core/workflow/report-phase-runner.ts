@@ -63,6 +63,8 @@ export interface ReportAttemptIdentity {
   readonly providerInfo: StepProviderInfo;
   readonly sessionKey: string;
   readonly sessionId: string | undefined;
+  /** True when persisting this session would replace the Phase 1 session under its key. */
+  readonly wouldOverwritePrimarySession: boolean;
   /** Phase 2 の実試行に渡した capability-sensitive options の完全なスナップショット。 */
   readonly agentOptions: Readonly<RunAgentOptions>;
 }
@@ -223,7 +225,9 @@ async function executeReportPhase(
         attemptIdentity: firstAttempt.attemptIdentity,
       });
       currentSessionId = firstAttempt.attemptIdentity.sessionId;
-      ctx.updatePersonaSession(firstAttempt.attemptIdentity.sessionKey, currentSessionId);
+      if (!firstAttempt.attemptIdentity.wouldOverwritePrimarySession) {
+        ctx.updatePersonaSession(firstAttempt.attemptIdentity.sessionKey, currentSessionId);
+      }
       log.debug('Report file generated', { step: step.name, fileName });
       continue;
     }
@@ -311,7 +315,9 @@ async function executeReportPhase(
           attemptIdentity: retryAttempt.attemptIdentity,
         });
         currentSessionId = retryAttempt.attemptIdentity.sessionId;
-        ctx.updatePersonaSession(retryAttempt.attemptIdentity.sessionKey, currentSessionId);
+        if (!retryAttempt.attemptIdentity.wouldOverwritePrimarySession) {
+          ctx.updatePersonaSession(retryAttempt.attemptIdentity.sessionKey, currentSessionId);
+        }
         log.debug('Report file generated', { step: step.name, fileName });
         continue;
       }
@@ -381,7 +387,8 @@ async function executeReportPhase(
       response: fallbackAttempt.response,
       attemptIdentity: fallbackAttempt.attemptIdentity,
     });
-    if (fallbackAttempt.attemptIdentity.sessionId !== undefined) {
+    if (fallbackAttempt.attemptIdentity.sessionId !== undefined
+      && !fallbackAttempt.attemptIdentity.wouldOverwritePrimarySession) {
       ctx.updatePersonaSession(
         fallbackAttempt.attemptIdentity.sessionKey,
         fallbackAttempt.attemptIdentity.sessionId,
@@ -820,18 +827,23 @@ function buildReportAttemptIdentity(
 ): ReportAttemptIdentity {
   const providerInfo = resolveReportAttemptProviderInfo(step, options, ctx);
   const primaryProviderInfo = ctx.resolveStepProviderModel(step);
+  const primarySessionKey = ctx.resolveSessionKey(step);
   const isPrimaryTarget = providerInfo.provider === primaryProviderInfo.provider
     && providerInfo.model === primaryProviderInfo.model;
+  const continuedPrimarySession = isPrimaryTarget
+    && options.sessionId !== undefined
+    && options.sessionId === ctx.getSessionId(primarySessionKey);
   return {
     providerInfo,
     sessionKey: isPrimaryTarget
-      ? ctx.resolveSessionKey(step)
+      ? primarySessionKey
       : buildSessionKey(step, {
         provider: providerInfo.provider,
         model: providerInfo.model,
         mcpServerIdentity: options.mcpServerIdentity,
       }),
     sessionId: response.sessionId ?? options.sessionId,
+    wouldOverwritePrimarySession: isPrimaryTarget && !continuedPrimarySession,
     agentOptions: Object.freeze({ ...options }),
   };
 }

@@ -5,7 +5,6 @@ import { createInitialState } from '../core/workflow/engine/state-manager.js';
 import * as capabilityModule from '../infra/providers/provider-capabilities.js';
 import type { NormalAgentWorkflowStep, WorkflowResumePointEntry, WorkflowStep } from '../core/models/types.js';
 import type { WorkflowEngineOptions } from '../core/workflow/types.js';
-import { DeepSeekHarnessProvider } from '../infra/providers/deepseek-harness.js';
 import { buildOpenCodePromptTools } from '../infra/opencode/types.js';
 import { resolvePiActiveTools } from '../infra/providers/pi-tool-policy.js';
 import type { TaskReviewScope } from '../core/workflow/review-scope.js';
@@ -1062,7 +1061,7 @@ describe('OptionsBuilder.buildResumeOptions', () => {
     expect(resolvePiActiveTools(options.permissionMode, options.allowedTools, tools)).toEqual(inspectionNames);
   });
 
-  it('rejects every DeepSeek report route before SDK startup when tool constraints cannot be enforced', async () => {
+  it('builds read-only DeepSeek report routes without unenforceable tool constraints', () => {
     const step = createStep({ provider: 'deepseek-harness', model: 'deepseek-v4-flash' });
     const builder = createBuilder(step);
 
@@ -1071,10 +1070,14 @@ describe('OptionsBuilder.buildResumeOptions', () => {
       maxTurns: 3,
     });
 
-    expect(resumeOptions.permissionMode).toBeUndefined();
-    expect(resumeOptions.allowedTools).toEqual([]);
-    expect(newSessionOptions.permissionMode).toBeUndefined();
-    expect(newSessionOptions.allowedTools).toEqual([]);
+    expect(resumeOptions.permissionMode).toBe('readonly');
+    expect(resumeOptions.permissionResolution).toBeUndefined();
+    expect(resumeOptions.allowedTools).toBeUndefined();
+    // The Phase 1 permission is unresolved, so the read-only report phase starts a new session.
+    expect(resumeOptions.sessionId).toBeUndefined();
+    expect(newSessionOptions.permissionMode).toBe('readonly');
+    expect(newSessionOptions.permissionResolution).toBeUndefined();
+    expect(newSessionOptions.allowedTools).toBeUndefined();
 
     const fallbackBuilder = createBuilder(
       createStep({ provider: 'opencode', model: 'opencode/report-model' }),
@@ -1087,33 +1090,48 @@ describe('OptionsBuilder.buildResumeOptions', () => {
     );
 
     expect(fallbackOptions).toBeDefined();
-    expect(fallbackOptions?.permissionMode).toBeUndefined();
-    expect(fallbackOptions?.allowedTools).toEqual([]);
-
-    const provider = new DeepSeekHarnessProvider().setup({ name: 'report' });
-    for (const options of [resumeOptions, newSessionOptions, fallbackOptions!]) {
-      const response = await provider.call('Generate a tool-free report.', options);
-      expect(response.status).toBe('error');
-      expect(response.content).toContain('cannot honor allowedTools');
-    }
+    expect(fallbackOptions?.permissionMode).toBe('readonly');
+    expect(fallbackOptions?.allowedTools).toBeUndefined();
   });
 
-  it('preserves an explicit permission requirement for DeepSeek report phases', () => {
-    const step = createStep({
+  it('starts a new read-only DeepSeek report session even when Phase 1 was read-only', () => {
+    const step = createStep();
+    const builder = createBuilder(step, {
       provider: 'deepseek-harness',
-      model: 'deepseek-v4-flash',
-      requiredPermissionMode: 'full',
+      providerSource: 'runtime-v1',
+      providerPermissionMode: 'readonly',
     });
+
+    const options = builder.buildResumeOptions(step, 'session-123', { maxTurns: 3 });
+
+    expect(options.resolvedProvider).toBe('deepseek-harness');
+    expect(options.permissionMode).toBe('readonly');
+    expect(options.allowedTools).toBeUndefined();
+    expect(options.sessionId).toBeUndefined();
+  });
+
+  it('starts a new DeepSeek report session when Phase 1 used another permission', () => {
+    const step = createStep();
+    const builder = createBuilder(step, {
+      provider: 'deepseek-harness',
+      providerSource: 'runtime-v1',
+      providerPermissionMode: 'edit',
+    });
+
+    const options = builder.buildResumeOptions(step, 'session-123', { maxTurns: 3 });
+
+    expect(options.resolvedProvider).toBe('deepseek-harness');
+    expect(options.permissionMode).toBe('readonly');
+    expect(options.sessionId).toBeUndefined();
+  });
+
+  it('does not forward maxTurns to DeepSeek report phases', () => {
+    const step = createStep({ provider: 'deepseek-harness', model: 'deepseek-v4-flash' });
     const builder = createBuilder(step);
 
-    const options = builder.buildNewSessionReportOptions(step, {
-      maxTurns: 3,
-    });
+    const options = builder.buildNewSessionReportOptions(step, { maxTurns: 3 });
 
-    expect(options.permissionMode).toBeUndefined();
-    expect(options.permissionResolution).toMatchObject({
-      requiredPermissionMode: 'full',
-    });
+    expect(Object.prototype.hasOwnProperty.call(options, 'maxTurns')).toBe(false);
   });
 
   it('report/status phase では takt-default の implement でも process safety を付与しない', () => {
@@ -2024,5 +2042,25 @@ describe('OptionsBuilder.buildAgentOptions', () => {
     expect(options.providerOptions).toEqual({ claude: expectedClaude });
     expect(options.resolvedProviderOptions).toEqual({ claude: expectedClaude });
     expect(options.allowedTools).toEqual(['Read', 'Edit']);
+  });
+});
+
+describe('OptionsBuilder.resolveStatusPhaseConstraints', () => {
+  it('forces read-only and a synthetic allowlist for DeepSeek Harness status judgment', () => {
+    const step = createStep({ provider: 'deepseek-harness', model: 'deepseek-v4-flash' });
+
+    expect(createBuilder(step).resolveStatusPhaseConstraints(step, 'edit')).toEqual({
+      permissionMode: 'readonly',
+      allowedToolsSource: 'synthetic',
+    });
+  });
+
+  it('preserves the step permission and explicit allowlist for other providers', () => {
+    const step = createStep({ provider: 'claude', model: 'sonnet' });
+
+    expect(createBuilder(step).resolveStatusPhaseConstraints(step, 'edit')).toEqual({
+      permissionMode: 'edit',
+      allowedToolsSource: 'explicit',
+    });
   });
 });

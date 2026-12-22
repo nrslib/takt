@@ -49,6 +49,8 @@ export interface JudgeStatusOptions {
   resolvedModel?: string;
   resolvedProviderOptions?: StepProviderOptions;
   permissionMode?: PermissionMode;
+  /** Omitted means an explicit caller tool constraint; synthetic defaults are marked explicitly. */
+  allowedToolsSource?: 'explicit' | 'synthetic';
   projectCwd?: string;
   language?: Language;
   childProcessEnv?: RunAgentOptions['childProcessEnv'];
@@ -87,6 +89,8 @@ export interface TagJudgeRunOptions {
   resolvedModel?: string;
   resolvedProviderOptions?: StepProviderOptions;
   permissionMode?: PermissionMode;
+  /** Omitted means an explicit caller tool constraint; synthetic defaults are marked explicitly. */
+  allowedToolsSource?: 'explicit' | 'synthetic';
   projectCwd?: string;
   language?: Language;
   onStream?: StreamCallback;
@@ -129,6 +133,7 @@ export async function runTagJudgeStage(
       onActivity: runOptions.onActivity,
       childProcessEnv: runOptions.childProcessEnv,
       allowedTools: [],
+      allowedToolsSource: runOptions.allowedToolsSource,
       executionPhase: runOptions.executionPhase,
       workflowMeta: runOptions.workflowMeta,
       abortSignal: runOptions.abortSignal,
@@ -190,6 +195,8 @@ export interface EvaluateConditionOptions {
   resolvedModel?: string;
   resolvedProviderOptions?: StepProviderOptions;
   permissionMode?: PermissionMode;
+  /** Omitted means an explicit caller tool constraint; synthetic defaults are marked explicitly. */
+  allowedToolsSource?: 'explicit' | 'synthetic';
   projectCwd?: string;
   childProcessEnv?: RunAgentOptions['childProcessEnv'];
   mcpServers?: RunAgentOptions['mcpServers'];
@@ -254,6 +261,7 @@ export async function evaluateCondition(
       language: options.language,
       childProcessEnv: options.childProcessEnv,
       allowedTools: [],
+      allowedToolsSource: options.allowedToolsSource,
       executionPhase: options.executionPhase,
       workflowMeta: options.workflowMeta,
       abortSignal: options.abortSignal,
@@ -343,6 +351,7 @@ async function runAiJudgeStage(
       allowDefaultModel: options.allowDefaultModel,
       resolvedProviderOptions: options.resolvedProviderOptions,
       permissionMode: options.permissionMode,
+      allowedToolsSource: options.allowedToolsSource,
       projectCwd: options.projectCwd,
       language: options.language,
       childProcessEnv: options.childProcessEnv,
@@ -392,6 +401,7 @@ export async function runJudgeFallbackStages(
       resolvedModel: options.resolvedModel,
       resolvedProviderOptions: options.resolvedProviderOptions,
       permissionMode: options.permissionMode,
+      allowedToolsSource: options.allowedToolsSource,
       projectCwd: options.projectCwd,
       language: options.language,
       onStream: options.onStream,
@@ -461,6 +471,7 @@ export async function judgeStatus(
         onActivity: options.onActivity,
         childProcessEnv: options.childProcessEnv,
         allowedTools: [],
+        allowedToolsSource: options.allowedToolsSource,
         executionPhase: options.executionPhase,
         workflowMeta: options.workflowMeta,
         abortSignal: options.abortSignal,

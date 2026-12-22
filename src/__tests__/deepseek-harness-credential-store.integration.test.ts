@@ -29,7 +29,6 @@ vi.mock('../infra/deepseek-harness/managed-package.js', async (importOriginal) =
 import { createAssistantConversationPlan } from '../features/interactive/conversationPlan.js';
 import { createConversationSession } from '../features/interactive/conversationSession.js';
 import { OptionsBuilder } from '../core/workflow/engine/OptionsBuilder.js';
-import { runAgent } from '../agents/runner.js';
 import { loadPersonaSessions, resolvePersonaSessionId, updatePersonaSession } from '../infra/config/project/sessionStore.js';
 import { getDeepSeekRuntimePaths, hasDeepSeekSessionMarker } from '../infra/deepseek-harness/runtime-state.js';
 import {
@@ -530,7 +529,7 @@ describe.skipIf(!supportedRuntime)('DeepSeek Harness credential store integratio
     expectNoManagedCredentialCopy();
   });
 
-  it('refuses all report routes through the real agent dispatcher without starting the SDK or contacting the endpoint', async () => {
+  it('builds read-only report routes without unenforceable tool constraints', () => {
     const step: WorkflowStep = {
       name: 'report', personaDisplayName: 'Reporter', instruction: 'report', passPreviousResponse: false,
       engineSynthesized: true, provider: 'deepseek-harness', model: 'deepseek-v4-flash',
@@ -545,19 +544,14 @@ describe.skipIf(!supportedRuntime)('DeepSeek Harness credential store integratio
     );
     const fallback = builder.buildFallbackReportOptions(step, { cwd: workspace, resolvedProvider: 'opencode' }, {});
     expect(fallback).toBeDefined();
-    const start = vi.spyOn(DeepSeekHarness.prototype, 'start');
-    for (const options of [
-      builder.buildResumeOptions(step, 'old-session', {}),
-      builder.buildNewSessionReportOptions(step, {}),
-      fallback!,
-    ]) {
-      const response = await runAgent(undefined, 'Write a tool-free report.', options);
-      expect(response.status).toBe('error');
-      expect(response.content).toContain('cannot honor allowedTools');
+    const resume = builder.buildResumeOptions(step, 'old-session', {});
+    const newSession = builder.buildNewSessionReportOptions(step, {});
+    for (const options of [resume, newSession, fallback!]) {
+      expect(options.permissionMode).toBe('readonly');
+      expect(options.permissionResolution).toBeUndefined();
+      expect(options.allowedTools).toBeUndefined();
+      expect(options.sessionId).toBeUndefined();
     }
-    expect(start).not.toHaveBeenCalled();
-    expect(endpoint.requests).toHaveLength(0);
-    expect(existsSync(path.join(workspace, 'generated.ts'))).toBe(false);
   });
 
   it('starts a new interactive SDK session after teardown refusal without restoring or replaying history', async () => {

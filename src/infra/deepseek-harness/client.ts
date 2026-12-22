@@ -189,6 +189,8 @@ interface ResolvedDeepSeekConfiguration {
   model: string;
   cwd: string;
   systemPrompt?: string;
+  permissionMode?: 'read-only' | 'workspace-write' | 'danger-full-access';
+  executionPhase?: 1 | 2 | 3;
   maxTokens?: number;
   requestTimeoutMs: number;
   shutdownTimeoutMs: number;
@@ -353,6 +355,8 @@ function resolveDeepSeekConfiguration(
     model,
     cwd,
     ...(options.systemPrompt === undefined ? {} : { systemPrompt: options.systemPrompt }),
+    ...(options.permissionMode === undefined ? {} : { permissionMode: options.permissionMode }),
+    ...(options.executionPhase === undefined ? {} : { executionPhase: options.executionPhase }),
     ...(maxTokens !== undefined ? { maxTokens } : {}),
     requestTimeoutMs,
     shutdownTimeoutMs,
@@ -497,6 +501,7 @@ function processKey(
   binding: DeepSeekCredentialBinding,
 ): string {
   const { systemPrompt, ...identityConfiguration } = configuration;
+  void systemPrompt;
   const secretFingerprint = createHash('sha256')
     .update(JSON.stringify(environment.knownSecrets))
     .digest('hex');
@@ -506,9 +511,7 @@ function processKey(
   );
   return JSON.stringify({
     configuration: identityConfiguration,
-    ...(systemPrompt === undefined
-      ? {}
-      : { systemPromptFingerprint: createHash('sha256').update(systemPrompt).digest('hex') }),
+
     providerOptions: stableValue(nonSecretProviderOptions),
     secretFingerprint,
     credentialFingerprint: binding.fingerprint,
@@ -986,6 +989,7 @@ class DeepSeekHarnessProcess {
     readonly identity: string,
     readonly credentialFingerprint: string,
     private readonly modules: ManagedDeepSeekHarnessModules,
+    private readonly denyUserQuestions = false,
   ) {
     const runtimePaths = getDeepSeekRuntimePaths();
     const patchDirectory = path.dirname(credentialPatch.path);
@@ -1030,10 +1034,14 @@ class DeepSeekHarnessProcess {
       ...(configuration.reasoningEffort === undefined
         ? {}
         : { reasoningEffort: modules.llm.ReasoningEffortId(configuration.reasoningEffort) }),
+      ...(denyUserQuestions
+        ? { onUserQuestion: async () => ({ cancelled: true as const }) }
+        : {}),
     });
   }
 
   private readonly harness: DeepSeekHarness;
+  private readonly appliedPermissionPresets = new Map<string, string>();
 
   get isClosed(): boolean {
     return this.closed;
@@ -1083,6 +1091,35 @@ class DeepSeekHarnessProcess {
     }
   }
 
+  /** Apply a configured permission preset once per SDK session through the native command path. */
+  private async applyPermissionPreset(
+    session: ReturnType<DeepSeekHarness['session']>,
+    abortSignal: AbortSignal | undefined,
+  ): Promise<void> {
+    const preset = this.configuration.permissionMode;
+    if (preset === undefined || this.appliedPermissionPresets.get(session.id) === preset) {
+      return;
+    }
+    const result = await waitForAbortable(session.run(`/permission ${preset}`), abortSignal);
+    const events = result.events as Array<{ type: string; data?: Record<string, unknown> }> | undefined;
+    const presetEvent = events?.find((event) => event.type === 'permission/preset');
+    if (presetEvent !== undefined && presetEvent.data?.preset !== preset) {
+      throw new DeepSeekHarnessProviderError(
+        `DeepSeek Harness applied permission preset "${String(presetEvent.data?.preset)}" instead of the requested "${preset}"; configure the preset or compose dsh-permission-presets`,
+        'permission-preset-mismatch',
+        `permission preset mismatch: requested ${preset}`,
+      );
+    }
+    if (result.finishReason === 'error') {
+      throw new DeepSeekHarnessProviderError(
+        `DeepSeek Harness could not apply permission preset "${preset}"; compose dsh-permission-presets and configure the preset, or choose another provider`,
+        'permission-preset-unavailable',
+        `permission preset ${preset} could not be applied`,
+      );
+    }
+    this.appliedPermissionPresets.set(session.id, preset);
+  }
+
   /** Execute one serialized SDK turn and translate typed upstream failures. */
   async run(
     prompt: string,
@@ -1093,9 +1130,17 @@ class DeepSeekHarnessProcess {
   ): Promise<HarnessRunResult> {
     await this.start(abortSignal);
     try {
+      // The preset is applied through the SDK's native /permission command on
+      // the session; harness.run() options do not accept a permission field.
+      let promptSessionId = sessionId;
+      if (this.configuration.permissionMode !== undefined) {
+        const session = this.harness.session(sessionId);
+        await this.applyPermissionPreset(session, abortSignal);
+        promptSessionId = session.id;
+      }
       const result = await waitForAbortable(
         this.harness.run(prompt, {
-          ...(sessionId === undefined ? {} : { sessionId }),
+          ...(promptSessionId === undefined ? {} : { sessionId: promptSessionId }),
           onNotification: (notification) => normalizeHarnessNotification(
             notification,
             state,
@@ -1327,6 +1372,7 @@ function mapSdkError(
   npmPluginLoadFailureObserved = false,
 ): Error {
   if (error instanceof DeepSeekRuntimeBusyError) return error;
+  if (error instanceof DeepSeekHarnessProviderError) return error;
   if (error instanceof DeepSeekRuntimeCreationBlockedError) {
     return new DeepSeekHarnessTransportError(deepSeekCleanupBlockedMessage(), 'cleanup-failed');
   }
@@ -1538,6 +1584,7 @@ async function getOrCreateProcess(
       identity,
       binding.fingerprint,
       managedModules,
+      options.onUserQuestion !== undefined,
     );
     processes.set(sessionKey, processRecord);
     return processRecord;
@@ -1673,6 +1720,11 @@ function failureDetail(
       return createProviderErrorFailure(
         'DeepSeek Harness runtime returned a JSON-RPC error. Upstream error details are withheld.',
       );
+    }
+    if (error instanceof DeepSeekHarnessProviderError
+      && (error.providerCode === 'permission-preset-unavailable'
+        || error.providerCode === 'permission-preset-mismatch')) {
+      return createProviderErrorFailure(error.message);
     }
     const runtimeClassification = safeRuntimeFailureClassification(
       error,
