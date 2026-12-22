@@ -6094,6 +6094,39 @@ describe('ConversationView', () => {
     }
   });
 
+  it('should accept an ordinary sentence after Ctrl+C clears an interrupted image draft that stopped inside a header parameter', async () => {
+    const conversation = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
+    const onExit = vi.fn();
+    const app = renderConversation(conversation, 'chat', onExit);
+    try {
+      await flushFrames();
+      app.stdin.write('draft');
+      await flushFrames();
+      app.stdin.write('\x1b]');
+      app.stdin.write('1337;File=inline=1;name=shot');
+      await flushFrames();
+      app.stdin.write(CTRL_C);
+      await flushFrames();
+      expect(app.lastFrame() ?? '').toContain(UI.placeholder);
+      expect(onExit).not.toHaveBeenCalled();
+
+      app.stdin.write('next message!');
+      await flushFrames();
+
+      expect(app.lastFrame() ?? '').toContain(visiblePromptLine('next message!'));
+      expect(conversation.submitCalls).toHaveLength(0);
+      expect(conversation.savedImages).toHaveLength(0);
+      expect(onExit).not.toHaveBeenCalled();
+      app.stdin.write(ENTER);
+      await flushFrames();
+      expect(conversation.submitCalls).toHaveLength(1);
+      expect(conversation.submitCalls[0]?.text).toBe('next message!');
+      expect(onExit).not.toHaveBeenCalled();
+    } finally {
+      app.unmount();
+    }
+  });
+
   it('should accept an ordinary ASCII sentence after Ctrl+C clears an interrupted image draft', async () => {
     const conversation = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
     const app = renderConversation(conversation, 'chat', vi.fn());

@@ -54,12 +54,17 @@ export interface ImagePasteBuffer {
   readonly clearing?: boolean;
   /**
    * The clearing state started before the image header's `:` arrived, so the
-   * continuation is recognized by its OSC 1337 parameters and by the partial
-   * parameter kept in `clearingParam`, even when it contains spaces or
+   * continuation is recognized by its OSC 1337 parameters, and by a chunk that
+   * completes the partial parameter kept in `clearingParam` into a header
+   * reaching `:` with base64 data after it, even when it contains spaces or
    * parentheses. It ends once a discarded continuation carries `:`.
    */
   readonly clearingHeader?: boolean;
-  /** Header parameter already received before the next `;` or `:`. */
+  /**
+   * Header parameter already received before the next `;` or `:`. Once it
+   * exceeds `MAX_PENDING_INLINE_IMAGE_CHARS`, the mid-header state is dropped
+   * and only the plain clearing state remains.
+   */
   readonly clearingParam?: string;
 }
 
@@ -85,10 +90,10 @@ function clearingHeaderBuffer(param: string): ImagePasteBuffer {
 /**
  * Drops the draft and discards an interrupted image payload until its
  * terminator. A hold that has only reached the image marker is remembered as a
- * mid-header discard, keeping the parameter being written after the last `;`,
- * so its continuation is still recognized; another Ctrl+C keeps that parameter
- * and an existing malformed-image discard becomes resumable so Ctrl+C never
- * traps input.
+ * mid-header discard, keeping the parameter being written after the last `;`
+ * (up to `MAX_PENDING_INLINE_IMAGE_CHARS`), so its continuation is still
+ * recognized; another Ctrl+C keeps that parameter and an existing malformed
+ * image discard becomes resumable so Ctrl+C never traps input.
  */
 export function discardImagePasteInput(buffer: ImagePasteBuffer): ImagePasteBuffer {
   if (buffer.clearingHeader === true) {
@@ -141,14 +146,16 @@ function isMarkerPrefix(text: string): boolean {
   return text.length < INLINE_IMAGE_MARKER.length && INLINE_IMAGE_MARKER.startsWith(text);
 }
 
-/** Whether the text can still grow into `key=value;key=value:base64`. Only `name` takes free text. */
+/**
+ * Whether the text, which already carries the `:` separator, can still grow
+ * into `key=value;key=value:base64`. Only `name` takes free text.
+ */
 function isHeaderPrefix(text: string): boolean {
   const separator = text.indexOf(':');
-  if (separator >= 0 && !/^[A-Za-z0-9+/=]*$/u.test(text.slice(separator + 1))) return false;
-  const params = (separator < 0 ? text : text.slice(0, separator)).split(';');
-  return !endsHold(text) && params.every((param, index) => param.startsWith('name=')
-    || /^[A-Za-z]+=[A-Za-z0-9%.+/=-]*$/u.test(param) || param === ''
-    || (separator < 0 && index === params.length - 1 && /^[A-Za-z]+$/u.test(param)));
+  if (!/^[A-Za-z0-9+/=]*$/u.test(text.slice(separator + 1))) return false;
+  const params = text.slice(0, separator).split(';');
+  return !endsHold(text) && params.every((param) => param.startsWith('name=')
+    || /^[A-Za-z]+=[A-Za-z0-9%.+/=-]*$/u.test(param) || param === '');
 }
 
 function hasInlineImageParam(text: string): boolean {
@@ -183,11 +190,14 @@ function continuesImageHeader(payload: string): boolean {
  * height percentages) until a terminator. While the clear interrupted the image
  * header, chunks that carry an OSC 1337 parameter before `:` followed by base64
  * data (or no `:` yet) are dropped too, as are chunks that complete the partial
- * parameter kept after the last `;`, keeping the header state until a `:` is
- * discarded. The partial parameter is updated while no `:` has arrived. A chunk
- * with BEL drops through BEL and returns the rest. Any other event is
- * re-evaluated against an empty buffer, so a lone opener starts another image
- * and ordinary input returns to the caller.
+ * parameter kept after the last `;` into a header reaching `:` with base64 data
+ * after it (at least one character after `:` when the chunk ends there),
+ * keeping the header state until a `:` is discarded. The partial parameter is
+ * updated while no `:` has arrived and dropped, ending the mid-header state,
+ * once it would exceed `MAX_PENDING_INLINE_IMAGE_CHARS`. A chunk with BEL drops
+ * through BEL and returns the rest. Any other event is re-evaluated against an
+ * empty buffer, so a lone opener starts another image and ordinary input
+ * returns to the caller.
  *
  * Never throws: by default malformed or oversized sequences pass through.
  * Manager callers opt into rejecting recognized image payloads instead.
@@ -208,15 +218,20 @@ export function consumeImagePasteInput(
     const position = buffer.clearingParam ?? '';
     const continuesImage = chunk.includes(BELL)
       || (buffer.clearingHeader === true && continuesImageHeader(payload))
-      || (buffer.clearingHeader === true && position !== '' && chunk.length > 1 && isHeaderPrefix(position + payload))
+      || (buffer.clearingHeader === true && position !== '' && chunk.length > 1
+        && (end < 0 ? payload.includes(':') : /:./u.test(payload))
+        && isHeaderPrefix(position + payload))
       || (!/[^A-Za-z0-9+/=;:%._-]/u.test(payload) && (end >= 0 || chunk.length > 1));
     if (!continuesImage) {
       return consumeImagePasteInput(createImagePasteBuffer(), chunk, rejectInvalidImages);
     }
     if (end >= 0) return release(chunk.slice(end + 1), true);
     if (buffer.clearingHeader === true && !payload.includes(':')) {
+      const param = headerParamAfter(position + payload);
       return {
-        buffer: clearingHeaderBuffer(headerParamAfter(position + payload)),
+        buffer: param.length > MAX_PENDING_INLINE_IMAGE_CHARS
+          ? { held: '', clearing: true }
+          : clearingHeaderBuffer(param),
         outcome: { kind: 'pending' },
       };
     }
