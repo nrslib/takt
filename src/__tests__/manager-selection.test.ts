@@ -8,14 +8,18 @@ import { isGoalSelectionCandidate, useManagerSelection, type ManagerSelectedTarg
 import type { ManagerDisplayGoal } from '../features/manager/savedEvents.js';
 import type { PendingQuestion } from '../features/manager/inquiryAnswer.js';
 import { getLabel } from '../shared/i18n/index.js';
+import { ManagerView } from '../features/manager/ManagerView.js';
+import { conversationId } from '../infra/conversations/identity.js';
+import type { SnapshotDisplayItem } from '../features/manager/snapshotChanges.js';
+import { DOWN, ENTER, ESC, GOAL_MENU, ManagerClientDouble, waitFor } from './helpers/manager-tui-fixtures.js';
 
 const goals: ManagerDisplayGoal[] = [
-  { id: 'active-first', objective: 'First active', status: 'created', executionStatus: 'active' },
-  { id: 'active-second', objective: 'Second active', status: 'awaiting_merge', executionStatus: 'active' },
-  { id: 'paused-first', objective: 'First paused', status: 'created', executionStatus: 'paused' },
-  { id: 'paused-second', objective: 'Second paused', status: 'created', executionStatus: 'paused' },
-  { id: 'completed', objective: 'Completed', status: 'completed', executionStatus: 'active' },
-  { id: 'aborted', objective: 'Aborted', status: 'created', executionStatus: 'aborted' },
+  { id: 'active-first', objective: 'First active', status: 'created', executionStatus: 'active', repositoryDirectory: '/fixture' },
+  { id: 'active-second', objective: 'Second active', status: 'awaiting_merge', executionStatus: 'active', repositoryDirectory: '/fixture' },
+  { id: 'paused-first', objective: 'First paused', status: 'created', executionStatus: 'paused', repositoryDirectory: '/fixture' },
+  { id: 'paused-second', objective: 'Second paused', status: 'created', executionStatus: 'paused', repositoryDirectory: '/fixture' },
+  { id: 'completed', objective: 'Completed', status: 'completed', executionStatus: 'active', repositoryDirectory: '/fixture' },
+  { id: 'aborted', objective: 'Aborted', status: 'created', executionStatus: 'aborted', repositoryDirectory: '/fixture' },
 ];
 const questions: PendingQuestion[] = [1, 2].map((index) => ({
   goalId: `goal-${index}`, repositoryDirectory: '/fixture', objective: `Inquiry goal ${index}`, question: {
@@ -32,7 +36,7 @@ function mount(snapshot = { goals, questions }, lang: 'en' | 'ja' = 'en') {
       if (input === 'o') opened(selection.open('answer', snapshot));
       else if (input === 'f') selection.refresh(snapshot);
       else if (input === 'g') opened(selection.open('goal', snapshot));
-      else selection.handleInput(key, selected);
+      else selection.handleInput(input, key, selected);
     });
     return createElement(Box, { flexDirection: 'column', width: 120 },
       createElement(Text, {}, 'Selection probe'),
@@ -55,6 +59,25 @@ it('selects the second inquiry with consecutive arrow and Enter input', async ()
   app.stdin.write('\r');
   await vi.waitFor(() => expect(selected).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: 'answer', target: questions[1] })));
   await vi.waitFor(() => expect(app.lastFrame()).not.toContain(getLabel('manager.selectionHint', 'en')));
+});
+
+it('retains marked goals across list pages and refreshes without confusing identical goal IDs', async () => {
+  const candidates: ManagerDisplayGoal[] = Array.from({ length: 13 }, (_, index) => ({ id: 'shared-id',
+    objective: `Goal ${index}`, repositoryDirectory: `/projects/page-${index}`,
+    status: index === 0 ? 'created' : 'completed', executionStatus: index === 0 ? 'paused' : 'active' }));
+  const { app, selected, refresh } = mount({ goals: candidates, questions: [] });
+  app.stdin.write('g');
+  await waitFor(() => expect(app.lastFrame()).toContain('Goal 0'));
+  app.stdin.write(' ');
+  for (let index = 0; index < 11; index++) app.stdin.write(DOWN);
+  await waitFor(() => {
+    expect(app.lastFrame()).toContain('Goal 11');
+    expect(app.lastFrame()).not.toContain('Goal 0');
+  });
+  app.stdin.write(' ');
+  refresh({ goals: candidates.filter((_, index) => index !== 1), questions: [] });
+  app.stdin.write('d');
+  await waitFor(() => expect(selected).toHaveBeenCalledExactlyOnceWith({ kind: 'delete_batch', targets: [candidates[0], candidates[11]] }));
 });
 
 it('retains the selected inquiry by owner and ID when an earlier candidate disappears from the same list', async () => {
@@ -246,5 +269,70 @@ it.each([1, 10])('keeps all %i inquiry rows visible when they fit in the window'
     expect(app.lastFrame()!.split('\n').filter((row) => row.includes('Visible inquiry'))).toHaveLength(count);
     expect(app.lastFrame()).toContain(getLabel('manager.selectionTitles.answer', 'en'));
     expect(app.lastFrame()).toContain(getLabel('manager.selectionHint', 'en'));
+  });
+});
+
+it.each(['success', 'cancel', 'partial failure', 'deselect'] as const)('handles a Manager goal deletion batch through the goal list (%s)', async (outcome) => {
+  const repositories = ['/projects/alpha', '/projects/beta', '/projects/gamma', '/projects/unselected'];
+  const assignment = { kind: 'workspace' as const, workspaceId: '550e8400-e29b-41d4-a716-446655440001',
+    name: 'Release', repositoryDirectories: repositories };
+  const items: Extract<SnapshotDisplayItem, { kind: 'goal' }>[] = repositories.map((repositoryDirectory, index) => ({
+    kind: 'goal', goal: { id: '550e8400-e29b-41d4-a716-446655440000', objective: `Release ${index + 1}`,
+      repositoryDirectory, status: index === 1 && outcome !== 'success' ? 'created' : 'completed',
+      executionStatus: index === 1 && outcome !== 'success' ? 'paused' : 'active', awaitingHumanMerge: false },
+  }));
+  const client = new ManagerClientDouble({ items: [{ kind: 'assignment', assignment }, ...items],
+    state: { conversationId: conversationId(assignment), assignment, revision: 0, proposals: [], approvals: [], running: null, interrupted: false } });
+  const app = render(createElement(ManagerView, { cwd: repositories[0]!, lang: 'en', client, assignment,
+    initialDiagnostics: [], onExit: vi.fn() }));
+  const ordered = outcome === 'success' ? items : [items[1]!, items[0]!, items[2]!, items[3]!];
+  app.stdin.write(GOAL_MENU);
+  await waitFor(() => expect(app.lastFrame()).toContain(items[0]!.goal.objective));
+  for (let index = 0; index < 3; index++) {
+    if (index > 0) app.stdin.write(DOWN);
+    app.stdin.write(' ');
+    if (outcome === 'deselect' && ordered[index] === items[1]) app.stdin.write(' ');
+  }
+  client.change({ items: [...client.getSnapshot().items] });
+  app.stdin.write(DOWN);
+  app.stdin.write('d');
+  const selected = ordered.slice(0, 3).filter((item) => outcome !== 'deselect' || item !== items[1]);
+  await waitFor(() => {
+    expect(app.lastFrame()).toContain(getLabel('manager.deleteConfirmation', 'en'));
+    for (const item of selected) expect(app.lastFrame()).toContain(item.goal.repositoryDirectory);
+  });
+  if (outcome === 'deselect') expect(app.lastFrame()).not.toContain(items[1]!.goal.objective);
+  expect(app.lastFrame()).not.toContain(items[3]!.goal.objective);
+  expect(client.commands()).toEqual([]);
+  if (outcome === 'cancel') {
+    app.stdin.write(ESC);
+    await waitFor(() => expect(app.lastFrame()).toContain(getLabel('manager.selectionTitles.goal', 'en')));
+    expect(client.commands()).toEqual([]);
+    return;
+  }
+  app.stdin.write(DOWN);
+  app.stdin.write(ENTER);
+  const reason = 'Only a completed or aborted goal can be deleted';
+  for (let index = 0; index < selected.length; index++) {
+    await waitFor(() => expect(client.commands().length).toBeGreaterThan(index));
+    const receipt = await client.submit.mock.results[index]!.value;
+    if (receipt.kind !== 'accepted') throw new Error('Expected accepted deletion');
+    client.output({ kind: 'result', operationId: receipt.operationId,
+      result: outcome === 'partial failure' && selected[index] === items[1]
+        ? { kind: 'error', code: 'operation_failed', message: reason }
+        : { kind: 'notice', message: getLabel('manager.goalDeleted', 'en', { goalId: selected[index]!.goal.id }) } });
+  }
+  expect(client.commands()).toEqual(selected.map(({ goal }) => ({
+    kind: 'delete_goal', goalId: goal.id, repositoryDirectory: goal.repositoryDirectory,
+  })));
+  const remaining = outcome === 'partial failure' || outcome === 'deselect' ? [items[1]!, items[3]!] : [items[3]!];
+  client.change({ items: [{ kind: 'assignment', assignment }, ...remaining] });
+  await waitFor(() => {
+    const frame = app.lastFrame()!;
+    if (outcome === 'partial failure') expect(frame).toContain(reason);
+    const inventory = frame.slice(frame.lastIndexOf(getLabel('manager.selectionTitles.goal', 'en')));
+    for (const item of remaining) expect(inventory).toContain(item.goal.objective);
+    expect(inventory).not.toContain(items[0]!.goal.objective);
+    expect(inventory).not.toContain(items[2]!.goal.objective);
   });
 });

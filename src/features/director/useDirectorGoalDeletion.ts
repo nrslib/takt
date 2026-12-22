@@ -6,6 +6,7 @@ import { getErrorMessage } from '../../shared/utils/error.js';
 import type { ConversationClientSnapshot, ConversationIpcClient } from '../manager/conversationIpcClient.js';
 import type { ConversationCommand, OperationResult } from '../manager/conversationPort.js';
 import type { SnapshotDisplayItem } from '../manager/snapshotChanges.js';
+import { goalDeletionTargetKey, useGoalDeletionBatch } from '../manager/useGoalDeletionBatch.js';
 
 type GoalItem = Extract<SnapshotDisplayItem, { kind: 'director_goal' }>;
 type Target = Extract<ConversationCommand, { kind: 'delete_director_goal' }>['target'];
@@ -39,9 +40,11 @@ export function useDirectorGoalDeletion(client: Pick<ConversationIpcClient, 'get
   const [deletion, setDeletion] = useState<Deletion | null>(null);
   const latest = useRef<Deletion | null>(null);
   const reported = useRef(new Set<string>());
+  const batch = useGoalDeletionBatch(client, snapshot, lang, report, refresh);
   const update = (next: Deletion | null): void => { latest.current = next; setDeletion(next); };
   const unconfirmed = getLabel('director.inventory.deleteUnconfirmed', lang);
   const observeResult = (operationId: string, result: OperationResult, write = report): boolean => {
+    if (batch.observeResult(operationId, result)) return true;
     if (reported.current.has(operationId)) return true;
     const active = latest.current;
     if (active?.kind !== 'waiting' || operationId !== active.operationId) return false;
@@ -82,7 +85,14 @@ export function useDirectorGoalDeletion(client: Pick<ConversationIpcClient, 'get
       refresh();
     });
   };
-  const handleInput = (input: string, key: Key, selected: GoalItem | undefined): boolean => {
+  const handleInput = (input: string, key: Key, selected: GoalItem | undefined, marked: readonly GoalItem[]): boolean => {
+    if (batch.handleInput(key)) return true;
+    if (!key.ctrl && !key.meta && !key.super && !key.hyper && input.toLowerCase() === 'd'
+      && selected !== undefined && marked.length > 0 && deletion === null) {
+      batch.open(marked);
+      return true;
+    }
+    if (batch.busy && (key.return || input.toLowerCase() === 'd')) return true;
     const active = latest.current;
     if (active?.kind === 'confirming') {
       if (key.escape) update(null);
@@ -106,8 +116,9 @@ export function useDirectorGoalDeletion(client: Pick<ConversationIpcClient, 'get
   return {
     confirmation: deletion?.kind === 'confirming' ? deletion : null,
     waiting: deletion?.kind === 'submitting' || deletion?.kind === 'waiting',
-    canConfirm: hasCurrentInventory(snapshot) && deletion === null,
-    items: deleted === undefined ? snapshot.items : snapshot.items.filter((item) => !matchesGoal(item, deleted)),
-    handleInput, observeResult,
+    canConfirm: hasCurrentInventory(snapshot) && deletion === null && !batch.busy,
+    items: snapshot.items.filter((item) => (deleted === undefined || !matchesGoal(item, deleted))
+      && (item.kind !== 'director_goal' || !batch.deleted.has(goalDeletionTargetKey(item)))),
+    handleInput, observeResult, batch,
   };
 }

@@ -552,7 +552,11 @@ const finishedCompletion = {
 function menuRows(): string[] {
   const boxes = app!.lastFrame()!.match(/╭[^\n]*\n[\s\S]*?╰[^\n]*/gu) ?? [];
   const menu = boxes.find((box) => /↑|↓/u.test(box) && /Enter/u.test(box) && /Esc/u.test(box));
-  return menu === undefined ? [] : menu.split('\n').slice(2, -2).map((row) => row.replace(/[│\s]+/gu, ' ').trim());
+  if (menu === undefined) return [];
+  const rows = menu.split('\n').slice(2, -1).map((row) => row.replace(/[│\s]+/gu, ' ').trim());
+  const hint = rows.findIndex((row) => (['ja', 'en'] as const).some((lang) => row === getLabel('manager.selectionHint', lang)));
+  if (hint < 0) throw new Error('Selection menu has no navigation hint');
+  return rows.slice(0, hint);
 }
 
 it.each(['ja', 'en'] as const)('[SCN-GOALLIST-N1] lists saved completed and aborted goals after open goals in the %s goal list with only the delete action', async (lang) => {

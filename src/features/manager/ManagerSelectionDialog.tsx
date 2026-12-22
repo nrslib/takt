@@ -3,7 +3,7 @@ import type { ReactElement } from 'react';
 import { getLabel } from '../../shared/i18n/index.js';
 import { formatGoalName, formatPendingQuestion } from './goalDisplay.js';
 import { goalObjectiveHeading } from './summaryDisplay.js';
-import { MANAGER_SELECTION_PAGE_SIZE, type ManagerSelection } from './useManagerSelection.js';
+import { MANAGER_SELECTION_PAGE_SIZE, managerGoalKey, type ManagerSelection } from './useManagerSelection.js';
 
 function selectionGoalId(id: string, candidates: readonly { id: string }[]): string {
   const prefix = id.slice(0, 8);
@@ -26,8 +26,8 @@ export function ManagerSelectionDialog({ selection, lang }: {
       const state = goal.executionStatus === 'aborted' ? 'aborted' : goal.status === 'completed' ? 'completed'
         : goal.executionStatus === 'paused' ? 'paused' : goal.status === 'awaiting_merge' ? 'awaiting_merge' : 'active';
       return {
-        key: goal.id,
-        text: `${selectionGoalId(goal.id, selection.candidates)} · ${formatGoalName(goalObjectiveHeading(goal.objective, goal.title))} — ${getLabel(`manager.goalStates.${state}`, lang)}`,
+        key: managerGoalKey(goal),
+        text: `${selection.marked.includes(managerGoalKey(goal)) ? '[x] ' : ''}${selectionGoalId(goal.id, selection.candidates)} · ${formatGoalName(goalObjectiveHeading(goal.objective, goal.title))} — ${getLabel(`manager.goalStates.${state}`, lang)}`,
       };
     });
   return (
@@ -37,6 +37,7 @@ export function ManagerSelectionDialog({ selection, lang }: {
         <Text key={row.key} inverse={selection.start + index === selection.index} wrap="truncate-end">{row.text}</Text>
       ))}
       <Text dimColor>{getLabel('manager.selectionHint', lang)}</Text>
+      {selection.kind === 'goal' && <Text dimColor>{getLabel('manager.goalBatchSelectHint', lang, { count: String(selection.marked.length) })}</Text>}
     </Box>
   );
 }
