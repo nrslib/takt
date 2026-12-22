@@ -26,6 +26,8 @@ Director は同じ `TAKT_CONFIG_DIR` で稼働中の daemon に接続します�
 
 会話と問い合わせは daemon を経由して `takt director` や `takt manager` と共有します。「Board」のゴールを選ぶと担当 Manager との会話が開き、ゴールを参照したまま Director に切り替えられます。「Agents」では Director と Manager の活動履歴に加え、Worker の現在の割り当てと実行ログを確認できます。「Inbox」では問い合わせと操作依頼を開いて回答できます。
 
+「Goals」の「登録案」には Director と Manager の案が分かれて表示されます。Manager の案には担当者名も表示されます。会話先を切り替えずに案の詳細を開き、承認するか見送るかを選べます。「Directorと相談」または「Managerと相談」を押すと、その案を添付した状態で提案者との会話が開きます。
+
 ## Workflow と設定
 
 サイドバーの「Workflow」からワークフローを開けます。ステップのつながりを図で確認しながら YAML を編集できます。チャットから編集案を作った場合は、差分を確認してから保存します。
