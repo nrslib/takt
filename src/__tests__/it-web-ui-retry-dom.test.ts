@@ -3974,7 +3974,7 @@ steps:
       await detail.getByRole('button', { name: '会話に戻る', exact: true }).click();
       await detail.waitFor({ state: 'hidden' });
       await inbox.waitFor({ state: 'hidden' });
-      await page.getByRole('heading', { name: 'Director', exact: true }).and(page.locator(':focus')).waitFor();
+      await page.getByRole('heading', { level: 1, name: 'Director', exact: true }).and(page.locator(':focus')).waitFor();
       await recheck.waitFor();
       await attachedProposal.waitFor();
       await attachedImage.waitFor();
@@ -4294,7 +4294,7 @@ steps:
       expect(managerGeometry?.x).toBe(directorGeometry?.x);
       expect(managerGeometry?.width).toBe(directorGeometry?.width);
       await nav.getByRole('button', { name: 'Chat', exact: true }).click();
-      await page.getByRole('heading', { name: 'Director', exact: true }).waitFor();
+      await page.getByRole('heading', { level: 1, name: 'Director', exact: true }).waitFor();
       await page.setViewportSize({ width: 620, height: 760 });
       expect(await collapse.isVisible()).toBe(false);
       expect(await nav.getByRole('button', { name: 'Chat', exact: true }).isVisible()).toBe(true);
@@ -6156,7 +6156,7 @@ steps:
       await secondCard.and(page.locator(':focus')).waitFor();
       await secondCard.click();
       await goalPopup.getByRole('button', { name: 'Directorと会話', exact: true }).click();
-      await page.getByRole('region', { name: 'Director', exact: true }).getByRole('heading', { name: 'Director', exact: true })
+      await page.getByRole('region', { name: 'Director', exact: true }).getByRole('heading', { level: 1, name: 'Director', exact: true })
         .and(page.locator(':focus')).waitFor();
       await page.locator('#goal-details summary').getByText(second.title!, { exact: true }).waitFor();
     } finally {
@@ -7126,7 +7126,7 @@ steps:
       await compactGoals.click();
       inventoryIncomplete = true;
       preparedNotices = [expiring, incoming, notice];
-      await page.clock.fastForward(5_000);
+      await page.locator('html').dispatchEvent('visibilitychange', { bubbles: true });
       await badge.waitFor();
       await banner.waitFor({ state: 'hidden' });
       await page.clock.runFor(6_001);
