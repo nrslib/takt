@@ -4,14 +4,13 @@ import type { AgentResponse } from '../../core/models/response.js';
 import type { ProviderType } from '../../infra/providers/types.js';
 import { toManagerOutputSchema, toStrictManagerOutputSchema } from '../manager/outputSchema.js';
 import { getManagerOutputSchema, parseManagerResponse } from '../manager/turnResponse.js';
+import { ProposalActionSchema } from '../manager/proposalAction.js';
 
 const managerIdSchema = z.string().regex(/^manager-[a-f0-9]{64}$/);
 const repositorySchema = z.string().min(1).refine(isAbsolute);
 const DirectorProposalActionSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('create') }).strict(),
+  ...ProposalActionSchema.options,
   z.object({ kind: z.literal('create_revision'), goalId: z.uuid(), reason: z.string().trim().min(1).max(128 * 1024) }).strict(),
-  z.object({ kind: z.literal('revise'), proposalId: z.uuid(), revision: z.number().int().positive().safe() }).strict(),
-  z.object({ kind: z.literal('redisplay') }).strict(),
 ]);
 const batchAction = z.object({ kind: z.literal('create_batch') }).strict();
 export type DirectorProposalAction = z.infer<typeof DirectorProposalActionSchema>

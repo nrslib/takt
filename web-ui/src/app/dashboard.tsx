@@ -82,7 +82,6 @@ export function DirectorDashboard() {
   const visibleInventory = listedGoals === inventory.goals ? inventory : { ...inventory, goals: listedGoals };
   const hasNewNotices = preparedNotices.some(({ id }) => !seenNotices.has(id));
   const conversationVisible = target !== null;
-  const directorConversation = view.surface === 'conversation' && target === DIRECTOR;
   const context = view.surface !== 'conversation' || target === null ? null : contexts.get(target) ?? null;
   const scope = context === null ? boardOrTargetScope : contextScope(target, context);
   const selectedGoal = context?.kind === 'goal' ? inventory.goals.find(({ id }) => id === context.id) : undefined;
@@ -100,7 +99,8 @@ export function DirectorDashboard() {
     questionShortcutOpen || layout.overlay && rightVisible);
   const rightGoal = goalsSelection?.kind === 'goal' ? listedGoals.find(({ id }) => id === goalsSelection.id) : undefined;
   const proposalPanelVisible = goalsSelection?.kind === 'proposal';
-  const extraDirectorPage = useDirectorProposalPage(hasSnapshot && proposalPanelVisible && target !== DIRECTOR, refreshVersion);
+  const managerProposalDetail = proposalPanelVisible && goalsSelection.proposalTarget !== undefined && goalsSelection.proposalTarget !== DIRECTOR;
+  const extraDirectorPage = useDirectorProposalPage(hasSnapshot && proposalPanelVisible && !managerProposalDetail && target !== DIRECTOR, refreshVersion);
   const directorPage = target === DIRECTOR ? page : extraDirectorPage?.page ?? null;
   const goalTitle = goal === null ? '' : dashboardGoalTitle(goal);
   const proposalChanged = context?.kind === 'proposal' && selectedProposal !== undefined && selectedProposal.revision !== context.revision;
@@ -126,13 +126,17 @@ export function DirectorDashboard() {
     visible: proposalPanelVisible, listOpen: true,
   });
   const visibleBoardProposals = boardProposals.filter((proposal) => !proposalControls.isApproved(proposal));
-  const visibleGoalProposals = target === DIRECTOR && page !== null
-    ? page.proposals.filter((proposal) => !proposalControls.isApproved(proposal)) : visibleBoardProposals;
   const managerProposalControls = useProposals({
     target: target ?? DIRECTOR, page: target === DIRECTOR ? null : page, conversationAvailable, operationIds: webOperationIds, refresh,
-    selectedProposalId: proposalSelection?.target === target ? proposalSelection?.id : undefined,
-    visible: conversationVisible && target !== DIRECTOR, listOpen: proposalListOpen,
+    selectedProposalId: managerProposalDetail ? goalsSelection.id : proposalSelection?.target === target ? proposalSelection?.id : undefined,
+    visible: conversationVisible && target !== DIRECTOR, listOpen: proposalListOpen || managerProposalDetail,
   });
+  const detailProposalControls = managerProposalDetail ? managerProposalControls : proposalControls;
+  const detailProposalPage = managerProposalDetail ? page : directorPage;
+  const visibleGoalProposals = target === DIRECTOR && page !== null
+    ? page.proposals.filter((proposal) => !proposalControls.isApproved(proposal)).map((proposal) => ({ ...proposal, proposalTarget: DIRECTOR }))
+    : [...visibleBoardProposals.map((proposal) => ({ ...proposal, proposalTarget: DIRECTOR })),
+      ...managerProposalControls.proposals.map((proposal) => ({ ...proposal, proposalTarget: target ?? DIRECTOR }))];
   const pendingOperations = [
     ...goalControls.unlisted.filter(({ id }) => goalsSelection?.kind !== 'goal' || goalsSelection.id !== id)
       .map(({ key, action, title, repository, message, canRecheck, recheck, retry, release }) => ({
@@ -157,7 +161,7 @@ export function DirectorDashboard() {
     : context?.kind === 'proposal' ? selectedProposal !== undefined && !proposalChanged && page?.proposalDiscussion === true : true;
   const composer = useComposer(scope, target, contextMessage, context?.kind === 'proposal'
     ? `${context.title} · 第${context.revision}版` : context?.title ?? (boardAttachment ? goalTitle : undefined), conversationAvailable && contextAvailable,
-    webOperationIds, page, directorConversation, conversationAvailable, (sentTarget, sentScope, proposal) => {
+    webOperationIds, page, view.surface === 'conversation' && target !== null, conversationAvailable, (sentTarget, sentScope, proposal) => {
     const displayed = displayedConversation.current;
     if (displayed.target === sentTarget && (proposal === true || displayed.scope === sentScope)) {
       jumpToLatest();
@@ -231,6 +235,7 @@ export function DirectorDashboard() {
     if (nextTarget !== DIRECTOR && (!inventoryAvailable || !inventory.managers.some(({ id }) => id === nextTarget))) return;
     closeOverlayForNavigation();
     if (view.surface !== 'conversation' || view.target !== nextTarget) {
+      setGoalsSelection(null);
       if (drawer === 'notice') setDrawer(null);
       navigate({ surface: 'conversation', target: nextTarget });
     }
@@ -271,15 +276,16 @@ export function DirectorDashboard() {
 
   const closeApprovedProposal = useEffectEvent(closeGoalDetails);
   useLayoutEffect(() => {
-    if (proposalPanelVisible && proposalControls.approvalCompleted) closeApprovedProposal();
-  }, [proposalPanelVisible, proposalControls.approvalCompleted]);
+    if (proposalPanelVisible && detailProposalControls.approvalCompleted) closeApprovedProposal();
+  }, [proposalPanelVisible, detailProposalControls.approvalCompleted]);
 
   function showDetail(context: ChatContext, opener: HTMLButtonElement) {
     if (context.kind === 'notice') {
       detailOpener.current = opener;
       setDrawer('notice');
     } else {
-      openGoalDetails({ kind: context.kind, id: context.id }, opener);
+      openGoalDetails({ kind: context.kind, id: context.id,
+        ...(context.kind === 'proposal' ? { proposalTarget: target ?? DIRECTOR } : {}) }, opener);
     }
   }
 
@@ -305,12 +311,13 @@ export function DirectorDashboard() {
   }
 
   function consultProposal(next: ProposalContext) {
+    const recipient = goalsSelection?.proposalTarget ?? DIRECTOR;
     if (context?.kind === 'proposal' && next.id === context.id
-      && !composer.moveDraft(contextScope(DIRECTOR, next))) {
+      && !composer.moveDraft(contextScope(recipient, next))) {
       setProposalConsultBlocked(true);
       return;
     }
-    consultFromGoalDetails(DIRECTOR, next);
+    consultFromGoalDetails(recipient, next);
   }
 
   function returnToConversationDraft() {
@@ -324,8 +331,8 @@ export function DirectorDashboard() {
   function updateProposalAttachment() {
     if (!proposalChanged || context?.kind !== 'proposal' || selectedProposal === undefined || !conversationAvailable) return;
     const next = { ...context, title: selectedProposal.title, revision: selectedProposal.revision };
-    if (!composer.moveDraft(contextScope(DIRECTOR, next))) return;
-    setContexts((current) => new Map(current).set(DIRECTOR, next));
+    if (target === null || !composer.moveDraft(contextScope(target, next))) return;
+    setContexts((current) => new Map(current).set(target, next));
   }
 
   function hasAssignedManager(goal: Goal) {
@@ -569,13 +576,13 @@ export function DirectorDashboard() {
             available={goalDeletionAvailable && webOperationIds} inventoryAvailable={inventoryAvailable && !feedback.retry} />
         </> : <>
           {extraDirectorPage?.error && <p className="feedback" role="status">{extraDirectorPage.error}</p>}
-          <ProposalPanel controls={proposalControls} placement={{ kind: 'detail' }}
-            loading={directorPage === null && extraDirectorPage?.error === undefined && (target !== DIRECTOR || !feedback.retry)} />
-          {proposalControls.proposal !== undefined && directorPage?.proposalDiscussion === true && <div className="goal-consult scope">
+          <ProposalPanel controls={detailProposalControls} placement={{ kind: 'detail' }}
+            loading={detailProposalPage === null && extraDirectorPage?.error === undefined && (target !== DIRECTOR || !feedback.retry)} />
+          {detailProposalControls.proposal !== undefined && detailProposalPage?.proposalDiscussion === true && <div className="goal-consult scope">
             <button type="button" onClick={() => {
-              const proposal = proposalControls.proposal;
+              const proposal = detailProposalControls.proposal;
               if (proposal !== undefined) consultProposal({ kind: 'proposal', id: proposal.proposalId, title: proposal.title, revision: proposal.revision });
-            }}>Directorと相談</button>
+            }}>{managerProposalDetail ? 'Managerと相談' : 'Directorと相談'}</button>
           </div>}
           {proposalConsultBlocked && composer.draftConflict !== undefined && <div className="goal-consult">
             <p role="status">{composer.draftConflict}</p>

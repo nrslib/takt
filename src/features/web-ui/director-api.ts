@@ -22,7 +22,7 @@ const messageCommand = z.object({
 
 function validMessageReference({ target, goal, proposalReference, preparedNotice }: z.output<typeof messageCommand>): boolean {
   if (proposalReference === undefined && preparedNotice === undefined) return true;
-  return target === DIRECTOR_ID && goal === undefined && (proposalReference === undefined || preparedNotice === undefined);
+  return goal === undefined && (preparedNotice === undefined || target === DIRECTOR_ID && proposalReference === undefined);
 }
 
 export const directorImageRequest = z.object({
@@ -33,7 +33,7 @@ export const directorImageCommand = messageCommand.extend({ text: z.string().tri
 
 export const directorCommand = z.discriminatedUnion('kind', [
   messageCommand.refine(validMessageReference),
-  z.object({ kind: z.literal('create-proposal'), comment: text.optional(), clientOperationId }).strict(),
+  z.object({ kind: z.literal('create-proposal'), target: destination.optional(), comment: text.optional(), clientOperationId }).strict(),
   z.object({ kind: z.literal('inquiry'), inquiry: opaqueId, text: text.optional(), report: z.enum(['completed', 'unable']).optional(), clientOperationId }).strict(),
   z.object({ kind: z.literal('goal-execution'), goal: opaqueId, action: z.enum(['pause', 'resume']), clientOperationId }).strict(),
   z.object({ kind: z.literal('delete-goal'), goal: opaqueId, confirmation: opaqueId, clientOperationId }).strict(),

@@ -1829,7 +1829,7 @@ describe('manager workspace storage and repository boundaries', () => {
     const callProvider = vi.fn<(prompt: string, options: WorkspaceOptions) => ReturnType<ProviderAgent['call']>>();
     await withClient({ managerAssignment: { kind: 'workspace', workspaceId: workspace.id } }, async (mcp) => {
       callProvider.mockImplementation(async () => ({ persona: 'manager', status: 'done', timestamp: new Date(),
-        content: JSON.stringify({ message: '処理しました。', summary: null }), sessionId: 'same-provider-session' }));
+        content: JSON.stringify({ message: '処理しました。', summary: null, proposalAction: null }), sessionId: 'same-provider-session' }));
       const client = new ManagerServiceClient({ cwd: repositoryA, assignment: { kind: 'workspace', workspaceId: workspace.id },
         plan: { ctx: { provider: makeProvider({ setup: () => ({ call: callProvider }) }), providerType, model: 'probe/model', lang: 'ja' },
           strategy: { systemPrompt: 'manager fixture' } } });
@@ -1844,7 +1844,7 @@ describe('manager workspace storage and repository boundaries', () => {
             additions.push(repositoryDirectory);
           }
           return { persona: 'manager', status: 'done', timestamp: new Date(),
-            content: JSON.stringify({ message: '処理しました。', summary: null }), sessionId: 'same-provider-session' };
+            content: JSON.stringify({ message: '処理しました。', summary: null, proposalAction: null }), sessionId: 'same-provider-session' };
         });
         const added = await turn('担当を追加');
         expect(added.kind).toBe('reply');
@@ -2162,7 +2162,7 @@ describe('manager workspace storage and repository boundaries', () => {
       plan: { ctx: { provider: new MockProvider(), providerType: 'mock', model: undefined, lang: 'ja' },
         strategy: { systemPrompt: 'manager fixture' } } });
     const reply = (repositoryDirectory: string | undefined) => setMockScenario([{ persona: 'manager', status: 'done', content: JSON.stringify({
-      message: '確認', summary: { ...goalInput(), repositoryDirectory },
+      message: '確認', summary: { ...goalInput(), repositoryDirectory }, proposalAction: { kind: 'create' },
     }) }, { persona: 'manager', status: 'done', content: JSON.stringify({ message: '登録済み', summary: null }) }]);
     try {
       for (const target of [undefined, repositoryC, repository('a/nested')]) {

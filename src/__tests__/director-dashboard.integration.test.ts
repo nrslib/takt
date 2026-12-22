@@ -50,6 +50,8 @@ import { ConversationImageStore } from '../infra/conversations/imageAttachments.
 import { answerInquiry, createInquiry } from '../infra/goals/inquiry.js';
 import { StandaloneInquiryStore } from '../infra/goals/standalone-inquiries.js';
 import { GoalStore } from '../infra/goals/store.js';
+import * as goalGit from '../infra/goals/git.js';
+import * as goalGitCommand from '../infra/goals/git-command.js';
 import { FileEventStore } from '../infra/daemon/eventStore.js';
 import { readDaemonOwner, writeDaemonOwner, type DaemonOwner } from '../infra/daemon/owner.js';
 import { readProcessOwner } from '../infra/daemon/process.js';
@@ -1665,6 +1667,177 @@ it('uses a dedicated proposal creation command and saves the empty redisplay rep
     submit.mockRestore();
   }
 });
+
+it.each(['Web button', 'Web slash command', 'TUI'] as const)(
+  'creates a durable proposal owned by the selected Manager from the %s without registering', async (entry) => {
+    const assignment = manager(repository);
+    const target = conversationId(assignment);
+    const request = makeGoalRequest('en', 'manager');
+    const summary = { objective: 'Export the columns discussed with this Manager', outOfScope: ['JSON export'],
+      acceptanceCriteria: ['The agreed columns appear in CSV'], constraints: [],
+      specifications: { gherkin: 'Feature: CSV export\n  Scenario: Export agreed columns' } };
+    proposalResponses.set(request.text.split('\n').at(-1)!, { summary, proposalAction: { kind: 'create' } });
+    if (entry === 'TUI') {
+      const client = await openTui(assignment);
+      expect(await client.submit(request)).toMatchObject({ kind: 'accepted' });
+    } else {
+      const response = await api('commands', entry === 'Web button'
+        ? { kind: 'create-proposal', target, clientOperationId: randomUUID() }
+        : { kind: 'message', target, text: '/make-goal', clientOperationId: randomUUID() });
+      expect(response.status, await response.clone().text()).toBe(202);
+      expect(z.object({ operationId: z.uuid() }).parse(await response.json()).operationId).toBeDefined();
+    }
+    await fixture.settled();
+    const saved = (await fixture.store.read(target))!.record.proposals;
+    expect(saved).toEqual([expect.objectContaining({ managerId: target, repositoryDirectory: repository, summary })]);
+    const view = (await json(`state?target=${target}`)).conversation;
+    expect(view.proposals).toEqual([expect.objectContaining({ proposalId: saved[0]!.proposalId,
+      objective: summary.objective, specifications: summary.specifications })]);
+    expect((await openTui(assignment)).getSnapshot().state?.proposals).toEqual(saved);
+    expect((await new GoalStore(repository).list()).goals).toEqual([]);
+    expect((await new GoalStore(alternateRepository).list()).goals).toEqual([]);
+    expect((await fixture.store.read(conversationId(director)))?.record.proposals ?? []).toEqual([]);
+  },
+);
+
+it('uses a Manager comment for a single proposal without enabling Director batch mode', async () => {
+  const target = conversationId(manager(repository));
+  const comment = 'Use the columns discussed in this conversation';
+  const summary = { objective: comment, outOfScope: [], acceptanceCriteria: ['Export the selected columns'], constraints: [] };
+  proposalResponses.set(comment, { summary, proposalAction: { kind: 'create' } });
+  const response = await api('commands', { kind: 'create-proposal', target, comment, clientOperationId: randomUUID() });
+  expect(response.status).toBe(202);
+  await fixture.settled();
+  expect(prompted).toHaveBeenCalledWith(`${makeGoalRequest('en', 'manager').text}\n\n${comment}`);
+  expect(proposalBatchMode).not.toHaveBeenCalled();
+  expect((await fixture.store.read(target))!.record.proposals).toEqual([expect.objectContaining({ managerId: target, summary })]);
+  expect((await new GoalStore(repository).list()).goals).toEqual([]);
+});
+
+it('rejects approval after the workspace no longer owns the proposal repository', async () => {
+  const workspace = await createWorkspace({ globalConfigDirectory: directory, name: 'CSV team', repositoryDirectories: [repository, alternateRepository] });
+  const assignment = { kind: 'workspace' as const, workspaceId: workspace.id };
+  const target = conversationId(assignment);
+  const summary = { objective: 'Workspace proposal', outOfScope: [], acceptanceCriteria: ['CSV export'], constraints: [], repositoryDirectory: repository };
+  const request = makeGoalRequest('en', 'manager');
+  proposalResponses.set(request.text.split('\n').at(-1)!, { summary, proposalAction: { kind: 'create' } });
+  const client = await openTui(assignment);
+  await client.submit(request);
+  await fixture.settled();
+  const pending = (await fixture.store.read(target))!.record.proposals[0]!;
+  await removeWorkspaceRepository(directory, workspace.id, repository);
+  const response = await api('commands', { kind: 'proposal', target, proposalId: pending.proposalId, revision: pending.revision, approve: true });
+  expect(response.status).toBe(202);
+  const receipt = receiptSchema.parse(await response.json());
+  await fixture.settled();
+  expect(await json(operationPath(receipt))).toMatchObject({ status: 'failed' });
+  expect((await new GoalStore(repository).list()).goals).toEqual([]);
+  expect((await fixture.store.read(target))!.record.proposals).toEqual([pending]);
+});
+
+it('registers a Manager conversation proposal in its repository only after human approval', async () => {
+  const preparedBranch = vi.spyOn(goalGit, 'prepareGoalBranch').mockResolvedValue({
+    branch: 'takt/20261222T0231-goal-csv', startBranch: 'main', integrationBranch: 'main', commit: 'a'.repeat(40),
+  });
+  const createBranch = vi.spyOn(goalGit, 'createGoalBranch').mockImplementation(() => {});
+  const existingBranches = vi.spyOn(goalGitCommand, 'runGoalGit').mockResolvedValue({ output: Buffer.alloc(0), truncated: false, code: 0 });
+  onTestFinished(() => { preparedBranch.mockRestore(); createBranch.mockRestore(); existingBranches.mockRestore(); });
+  const target = conversationId(manager(repository));
+  const request = makeGoalRequest('en', 'manager');
+  const summary = { objective: 'Register the agreed CSV export', acceptanceCriteria: ['CSV can be downloaded'],
+    outOfScope: [], constraints: [], specifications: { gherkin: 'Feature: CSV download' } };
+  proposalResponses.set(request.text.split('\n').at(-1)!, { summary, proposalAction: { kind: 'create' } });
+  const client = await openTui(manager(repository));
+  expect(await client.submit(request)).toMatchObject({ kind: 'accepted' });
+  await fixture.settled();
+  const pending = (await fixture.store.read(target))!.record.proposals[0]!;
+  expect((await new GoalStore(repository).list()).goals).toEqual([]);
+  const approval = await api('commands', { kind: 'proposal', target, proposalId: pending.proposalId,
+    revision: pending.revision, approve: true, createIssue: false, clientOperationId: randomUUID() });
+  expect(approval.status, await approval.clone().text()).toBe(202);
+  const receipt = receiptSchema.parse(await approval.json());
+  await fixture.settled();
+  expect(await json(operationPath(receipt))).toMatchObject({ status: 'completed' });
+  expect((await new GoalStore(repository).list()).goals).toEqual([expect.objectContaining(summary)]);
+  expect((await new GoalStore(alternateRepository).list()).goals).toEqual([]);
+  expect((await fixture.store.read(target))!.record).toMatchObject({ proposals: [],
+    approvals: [expect.objectContaining({ state: 'registered', proposalId: pending.proposalId })] });
+});
+
+it('edits and explicitly dismisses the saved Manager proposal through the Web conversation', async () => {
+  const target = conversationId(manager(repository));
+  const request = makeGoalRequest('en', 'manager');
+  const summary = { objective: 'Export all columns', acceptanceCriteria: ['Export CSV'], outOfScope: [], constraints: [] };
+  proposalResponses.set(request.text.split('\n').at(-1)!, { summary, proposalAction: { kind: 'create' } });
+  const client = await openTui(manager(repository));
+  expect(await client.submit(request)).toMatchObject({ kind: 'accepted' });
+  await fixture.settled();
+  const pending = (await fixture.store.read(target))!.record.proposals[0]!;
+  const text = 'Export only selected columns';
+  proposalResponses.set(text, { summary: { ...summary, objective: text },
+    proposalAction: { kind: 'revise', proposalId: pending.proposalId, revision: pending.revision } });
+  const edited = await api('commands', { kind: 'message', target, text,
+    proposalReference: { proposalId: pending.proposalId, revision: pending.revision } });
+  expect(edited.status, await edited.clone().text()).toBe(202);
+  await fixture.settled();
+  const revised = (await fixture.store.read(target))!.record.proposals[0]!;
+  expect(revised).toMatchObject({ proposalId: pending.proposalId, revision: pending.revision + 1,
+    managerId: target, summary: { objective: text } });
+  expect((await json(`state?target=${target}`)).conversation.proposals).toEqual([
+    expect.objectContaining({ proposalId: pending.proposalId, revision: revised.revision, objective: text }),
+  ]);
+  expect((await api('commands', { kind: 'proposal', target, proposalId: pending.proposalId,
+    revision: pending.revision, approve: true })).status).toBe(409);
+  const dismissed = await api('commands', { kind: 'proposal', target, proposalId: revised.proposalId,
+    revision: revised.revision, approve: false });
+  expect(dismissed.status, await dismissed.clone().text()).toBe(202);
+  await fixture.settled();
+  expect((await json(`state?target=${target}`)).conversation.proposals).toEqual([]);
+  expect((await fixture.store.read(target))!.record.approvals).toContainEqual(expect.objectContaining({
+    state: 'dismissed', proposalId: revised.proposalId, revision: revised.revision,
+  }));
+  expect((await new GoalStore(repository).list()).goals).toEqual([]);
+});
+
+it.each((['TUI', 'Web'] as const).flatMap((entry) =>
+  (['first', 'second', 'outside'] as const).map((selection) => ({ entry, selection }))))(
+  'restricts a workspace Manager proposal from $entry to its assigned repositories: $selection', async ({ entry, selection }) => {
+    const workspace = await createWorkspace({ globalConfigDirectory: directory, name: 'CSV team',
+      repositoryDirectories: [repository, alternateRepository] });
+    const assignment = { kind: 'workspace' as const, workspaceId: workspace.id };
+    const target = conversationId(assignment);
+    const outside = join(directory, 'outside');
+    await mkdir(outside);
+    await registerProject({ globalConfigDirectory: directory, projectDirectory: outside, command: 'manager', managerUsed: true });
+    const repositoryDirectory = selection === 'first' ? repository : selection === 'second' ? alternateRepository : outside;
+    const request = makeGoalRequest('en', 'manager');
+    const summary = { objective: 'Workspace CSV export', acceptanceCriteria: ['Export CSV'], outOfScope: [], constraints: [],
+      specifications: { gherkin: 'Feature: Workspace CSV export' } };
+    proposalResponses.set(request.text.split('\n').at(-1)!, { proposalAction: { kind: 'create' }, summary: { ...summary, repositoryDirectory } });
+    let operationId: string;
+    if (entry === 'Web') {
+      const response = await api('commands', { kind: 'create-proposal', target, clientOperationId: randomUUID() });
+      expect(response.status, await response.clone().text()).toBe(202);
+      operationId = z.object({ operationId: z.uuid() }).parse(await response.json()).operationId;
+    } else {
+      const accepted = await (await openTui(assignment)).submit(request);
+      expect(accepted).toMatchObject({ kind: 'accepted' });
+      if (accepted.kind !== 'accepted') throw new Error('Expected a proposal creation receipt');
+      operationId = accepted.operationId;
+    }
+    await fixture.settled();
+    const record = (await fixture.store.read(target))!.record;
+    expect(record.proposals).toEqual(selection === 'outside' ? [] : [expect.objectContaining({ managerId: target, repositoryDirectory, summary })]);
+    expect((await json(`state?target=${target}`)).conversation.proposals).toEqual(selection === 'outside' ? [] : [
+      expect.objectContaining({ proposalId: record.proposals[0]!.proposalId, objective: summary.objective, specifications: summary.specifications }),
+    ]);
+    const restored = await openTui(assignment);
+    expect(restored.getSnapshot().state?.proposals).toEqual(record.proposals);
+    expect(restored.getSnapshot().items.find((item) => item.kind === 'turn_result' && item.operationId === operationId))
+      .toMatchObject({ kind: 'turn_result', operationId, result: { kind: selection === 'outside' ? 'error' : 'reply' } });
+    for (const path of [repository, alternateRepository, outside]) expect((await new GoalStore(path).list()).goals).toEqual([]);
+  },
+);
 
 it.each(['Web composer', 'Web command', 'TUI'] as const)('saves six independent Director proposals in one %s request without overwriting an existing draft', async (port) => {
   const request = '/make-goal おすすめを1 Issueにつき1案';
@@ -3513,8 +3686,17 @@ it('pauses, resumes and pauses an authorized goal using a distinct durable recei
   const { inventory } = await json('state?board=1');
   const selected = inventory.goals.find((item) => item.repository === 'project')!;
   const target = conversationId(manager(repository));
+  const request = makeGoalRequest('en', 'manager');
+  const summary = { objective: 'Pending CSV export', outOfScope: [], acceptanceCriteria: ['Download CSV'], constraints: [],
+    specifications: { gherkin: 'Feature: Pending CSV export' } };
+  proposalResponses.set(request.text.split('\n').at(-1)!, { summary, proposalAction: { kind: 'create' } });
+  expect((await api('commands', { kind: 'create-proposal', target, clientOperationId: randomUUID() })).status).toBe(202);
+  await fixture.settled();
+  const pending = (await fixture.store.read(target))!.record.proposals;
+  expect(pending).toEqual([expect.objectContaining({ managerId: target, summary })]);
   const change = (action: 'pause' | 'resume') => api('commands', { kind: 'goal-execution', goal: selected.id, action });
   expect((await change('resume')).status).toBe(409);
+  expect((await fixture.store.read(target))!.record.proposals).toEqual(pending);
   const receipts = [];
   for (const [action, expected] of [['pause', 'paused'], ['resume', 'active'], ['pause', 'paused']] as const) {
     const posted = await change(action);
@@ -3526,12 +3708,19 @@ it('pauses, resumes and pauses an authorized goal using a distinct durable recei
     expect(await json(operationPath(receipt))).toMatchObject({ status: 'completed' });
     expect((await store.get(goal.id)).executionStatus).toBe(expected);
     expect((await json('state?board=1')).inventory.goals.find(({ id }) => id === selected.id)?.executionStatus).toBe(expected);
+    expect((await fixture.store.read(target))!.record).toMatchObject({ revision: pending[0]!.revision, approvals: [] });
+    expect((await fixture.store.read(target))!.record.proposals).toEqual(pending);
+    expect((await json(`state?target=${target}`)).conversation.proposals).toEqual([
+      expect.objectContaining({ proposalId: pending[0]!.proposalId, revision: pending[0]!.revision,
+        objective: summary.objective, specifications: summary.specifications }),
+    ]);
   }
   expect(new Set(receipts).size).toBe(3);
   expect((await new GoalStore(alternateRepository).get(other.id)).executionStatus).toBe('active');
   await new DirectorManagerStateStore(directory).setFired(target, true, new AbortController().signal);
   expect((await change('resume')).status).toBeGreaterThanOrEqual(400);
   expect((await store.get(goal.id)).executionStatus).toBe('paused');
+  expect((await fixture.store.read(target))!.record.proposals).toEqual(pending);
 });
 
 it.each(['Director', 'Manager'])('shows recent %s tools during the active response using safe previews', async (role) => {

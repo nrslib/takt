@@ -1006,14 +1006,14 @@ it('keeps a committed session invalidation when shutdown interrupts its reply to
         const reply = await f.dispatcher.request(message.turn, message.request, new AbortController().signal);
         const invalidation = message.request.kind === 'save_conversation' && message.request.change.session?.sessionId === null;
         if (invalidation) {
-          expect(reply).toMatchObject({ kind: 'state_saved', version: 3 });
+          expect(reply).toMatchObject({ kind: 'state_saved', version: 2 });
           committed.resolve();
           await releaseReply.promise;
         }
         await runtime.receive({ ...envelope, kind: 'daemon_reply', turn: message.turn, requestId: message.requestId, reply });
         if (invalidation) replied.resolve();
       } else if (message.kind === 'turn_finished') {
-        expect(message.outcome).toMatchObject({ kind: 'interrupted', change: { expectedVersion: 2,
+        expect(message.outcome).toMatchObject({ kind: 'interrupted', change: { expectedVersion: 1,
           interruptedMessage: 'interrupted during invalidation' } });
         await f.runner.finish(active, message.outcome);
       }
@@ -1041,7 +1041,8 @@ it('keeps a committed session invalidation when shutdown interrupts its reply to
   if (committedError !== undefined) throw committedError;
   await replied.promise;
   expect((await new ConversationStateStore(f.directory).read(f.id))?.state).toMatchObject({
-    version: 4, session: { sessionId: null }, interruptedMessage: 'interrupted during invalidation',
+    version: 3, session: { sessionId: null }, interruptedMessage: 'interrupted during invalidation',
+    proposals: conversationRecord(f.repository).proposals,
   });
   const restarted = await fixture();
   const child = await conversationProcess(restarted, execute);

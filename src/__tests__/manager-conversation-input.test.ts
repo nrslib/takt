@@ -19,7 +19,7 @@ function fixture() {
     abortConfirmation: { abortTarget: null, setAbortTarget: vi.fn(), handleInput: vi.fn() },
     questionAnswer: { answerTarget: null, bodyText: '', bodyRange: undefined, discussion: null, finishDiscussion: vi.fn(() => null), clearAnswer: vi.fn(() => true), beginAnswer: vi.fn(), switchToFreeText: vi.fn(),
       handleNavigation: vi.fn(() => false), handleInput: vi.fn(() => true) },
-    summaryApproval: { choice: 'dismiss', reset: vi.fn(), pending: null, setPending: vi.fn(), dismiss: vi.fn(), handleInput: vi.fn(() => true),
+    summaryApproval: { choice: 'dismiss', reset: vi.fn(), pending: null, setPending: vi.fn(), close: vi.fn(), handleInput: vi.fn(() => true),
       issueChoice: null, handleIssueInput: vi.fn(() => false), closeIssueChoice: vi.fn(), isChoosingIssue: vi.fn(() => false) },
     isSummaryVisible: () => false,
     selection: { selection: null, open: vi.fn(() => true), close: vi.fn(), refresh: vi.fn(), handleInput: vi.fn(), isOpen: vi.fn(() => false) },
@@ -27,7 +27,7 @@ function fixture() {
     verifyProposal: vi.fn(async () => {}),
     hasProposalAttachment: false,
     clearProposalDiscussion: () => false,
-    onInputUnavailable: vi.fn(), openMenu: vi.fn(), slashCompletion: { active: false, completions: [], completionIndex: 0, reset: vi.fn(), handleInput: vi.fn(() => false) },
+    onInputUnavailable: vi.fn(), openMenu: vi.fn(), showProposal: vi.fn(), slashCompletion: { active: false, completions: [], completionIndex: 0, reset: vi.fn(), handleInput: vi.fn(() => false) },
     isEpicsOpen: vi.fn(() => false), openEpics: vi.fn(), handleEpicInput: vi.fn(),
   };
   return { options, bind() {
@@ -121,7 +121,7 @@ it('submits /verify from the TUI without dismissing the pending proposal while t
   } };
   const input = f.bind();
   input('y', key);
-  expect(f.options.summaryApproval.dismiss).not.toHaveBeenCalled();
+  expect(f.options.summaryApproval.close).not.toHaveBeenCalled();
   f.options.editorRef.current = createEditorState('/verify');
   input('', { ...key, return: true });
   expect(f.options.submit).toHaveBeenCalledExactlyOnceWith('/verify');
