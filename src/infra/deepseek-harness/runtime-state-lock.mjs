@@ -339,7 +339,7 @@ async function hasRetainedLockMarker(lockDirectory) {
   }
 }
 
-/** Take the reclamation claim, clearing only a claim whose owner PID is confirmed dead. */
+/** Take the reclamation claim; an existing claim is safety state and fails closed until timeout. */
 async function acquireReclaimClaim(stateDirectory) {
   const claimPath = join(stateDirectory, RECLAIM_CLAIM_FILE);
   let claim;
@@ -354,20 +354,10 @@ async function acquireReclaimClaim(stateDirectory) {
       try { await rm(claimPath, { force: true }); } catch { /* best effort */ }
     }
     if (error?.code !== 'EEXIST') throw cleanupBlockedError();
-    // Reclaim a claim left behind by a dead reclaimer; malformed or live
-    // claims remain fail-closed and the caller retries until its deadline.
-    let claimPid;
-    try {
-      claimPid = Number((await readFile(claimPath, 'utf8')).trim().split(/\n/)[0]);
-    } catch {
-      return undefined;
-    }
-    if (!Number.isSafeInteger(claimPid) || claimPid <= 0) return undefined;
-    let alive = true;
-    try { process.kill(claimPid, 0); } catch (killError) { if (killError?.code === 'ESRCH') alive = false; }
-    if (!alive) {
-      try { await rm(claimPath, { force: true }); } catch { /* retry on the next loop */ }
-    }
+    // Never remove an existing claim here: a dead reclaimer's claim can be
+    // replaced by a live one between a liveness check and unlink, which would
+    // delete the new owner's claim and admit concurrent reclaimers. Leave it
+    // for operator cleanup after the lock timeout instead.
     return undefined;
   }
 }
@@ -820,7 +810,10 @@ export async function publishDeepSeekStartupBarrierLocked(stateDirectory) {
       { flag: 'wx', mode: 0o600 },
     );
   } catch (error) {
-    if (error?.code !== 'EEXIST') throw cleanupBlockedError();
+    if (error?.code !== 'EEXIST') {
+      try { await rm(barrierPath, { force: true }); } catch { /* caller keeps lock retained */ }
+      throw cleanupBlockedError();
+    }
   }
   const persisted = await readCleanupBarrier(stateDirectory);
   if (persisted === undefined || persisted.unknownRuntime !== true) throw cleanupBlockedError();

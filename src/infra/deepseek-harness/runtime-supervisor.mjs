@@ -298,10 +298,12 @@ let startupFailed = false;
 try {
   await withDeepSeekRuntimeStateFileLock(stateDirectory, async (lock) => {
     await assertDeepSeekRuntimeCreationAllowedLocked(stateDirectory, ownerDirectory, parentPid, lock);
-    // Cover the spawn-to-owner-publication window: if this supervisor dies
-    // before publishing its owner, the provisional barrier fails closed.
-    await publishDeepSeekStartupBarrierLocked(stateDirectory);
     try {
+      // Cover the spawn-to-owner-publication window: if this supervisor dies
+      // before publishing its owner, the provisional barrier fails closed.
+      // It stays inside this try so a partial publication failure is released
+      // (or the lock is retained when even that cleanup fails).
+      await publishDeepSeekStartupBarrierLocked(stateDirectory);
       const runtimeEnv = {
         ...process.env,
         TAKT_DSH_RUNTIME_BOOT_MODULE: runtimeBootModule,

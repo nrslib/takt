@@ -374,8 +374,9 @@ describe('stale lock reclaim', () => {
     expect(existsSync(lockDir)).toBe(true);
   });
 
-  it('removes a dead reclaimer claim before reclaiming the stale lock', async () => {
+  it('fails closed while another reclamation claim exists', async () => {
     overridePlatform('linux' as any);
+    expireLockDeadline();
     const deadPid = unusedProcessPid();
     const lockDir = join(stateDirectory, '.runtime-state-lock');
     const claimPath = join(stateDirectory, '.runtime-state-lock.reclaim');
@@ -387,9 +388,10 @@ describe('stale lock reclaim', () => {
       return realKill(pid, signal);
     });
 
-    await withDeepSeekRuntimeStateFileLock(stateDirectory, async () => 'ok');
-    expect(existsSync(lockDir)).toBe(false);
-    expect(existsSync(claimPath)).toBe(false);
+    await expect(withDeepSeekRuntimeStateFileLock(stateDirectory, async () => 'ok'))
+      .rejects.toThrow('runtime cleanup is unconfirmed');
+    expect(existsSync(lockDir)).toBe(true);
+    expect(existsSync(claimPath)).toBe(true);
   });
 
   it('publishes a fail-closed startup barrier until it is released', async () => {
