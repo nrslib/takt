@@ -14,7 +14,7 @@ const STATE_DIRECTORY = 'deepseek-harness';
 const SESSION_DIRECTORY = 'sessions';
 const OWNER_DIRECTORY = 'runtime-owners';
 const CLEANUP_BLOCKED_MESSAGE =
-  'DeepSeek Harness runtime cleanup is unconfirmed; no new runtime can start. Confirm that all previous DeepSeek runtimes, supervisors, and tool processes have exited, then manually remove .runtime-state-lock and cleanup-blocked from deepseek-harness/state/ under the TAKT config directory.';
+  'DeepSeek Harness runtime cleanup is unconfirmed; no new runtime can start. Confirm that all previous DeepSeek runtimes, supervisors, and tool processes have exited, then manually remove .runtime-state-lock and cleanup-blocked (and .runtime-state-lock.reclaim if present) from deepseek-harness/state/ under the TAKT config directory.';
 const CONTINUATION_MESSAGE =
   'DeepSeek Harness cannot continue this session after runtime replacement or teardown; start a new TAKT session or run.';
 
