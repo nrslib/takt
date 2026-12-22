@@ -727,11 +727,13 @@ describe('DeepSeek Harness TypeScript SDK client', () => {
     vi.spyOn(DeepSeekHarness.prototype, 'start').mockResolvedValue(undefined);
     vi.spyOn(DeepSeekHarness.prototype, 'close').mockResolvedValue(undefined);
     const commandInputs: string[] = [];
+    let commandSessionId: string | undefined;
     vi.spyOn(managedTestModules.sdk.HarnessSession.prototype, 'run').mockImplementation(async function (
       this: { id: string },
       input: string,
     ) {
       commandInputs.push(input);
+      commandSessionId = this.id;
       return {
         sessionId: this.id,
         finalResponse: '',
@@ -755,6 +757,7 @@ describe('DeepSeek Harness TypeScript SDK client', () => {
     expect(response.status).toBe('done');
     expect(commandInputs).toEqual(['/permission read-only']);
     expect(promptRun).toHaveBeenCalledOnce();
+    expect(promptRun.mock.calls[0]?.[1]?.sessionId).toBe(commandSessionId);
   });
 
   it('fails actionably when the permission preset command fails', async () => {    vi.spyOn(DeepSeekHarness.prototype, 'start').mockResolvedValue(undefined);
@@ -830,9 +833,11 @@ describe('DeepSeek Harness TypeScript SDK client', () => {
     // already-effective case is accepted on command success.
     vi.spyOn(DeepSeekHarness.prototype, 'start').mockResolvedValue(undefined);
     vi.spyOn(DeepSeekHarness.prototype, 'close').mockResolvedValue(undefined);
+    let commandSessionId: string | undefined;
     vi.spyOn(managedTestModules.sdk.HarnessSession.prototype, 'run').mockImplementation(async function (
       this: { id: string },
     ) {
+      commandSessionId = this.id;
       return { sessionId: this.id, finalResponse: '', finishReason: 'completed', events: [], notifications: [] };
     });
     const promptRun = vi.spyOn(DeepSeekHarness.prototype, 'run').mockImplementation(async (_input, options) => {
@@ -849,6 +854,7 @@ describe('DeepSeek Harness TypeScript SDK client', () => {
 
     expect(response.status).toBe('done');
     expect(promptRun).toHaveBeenCalledOnce();
+    expect(promptRun.mock.calls[0]?.[1]?.sessionId).toBe(commandSessionId);
   });
 
   it('rejects a requested session ID containing an embedded short credential before SDK use', async () => {
