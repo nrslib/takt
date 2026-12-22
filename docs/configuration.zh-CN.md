@@ -1760,7 +1760,7 @@ runtime 在运行且支持的配置未改变时，可在同一 session 中执行
 
 初始化 timeout 固定为 30 秒，与 turn 的 `request_timeout_ms` 和 shutdown 的 `shutdown_timeout_ms` 相互独立。SDK runtime 在 supervisor 下启动，该 supervisor 丢弃 stderr 并跟踪 process group。若无法确认 cleanup，所有后续 runtime 启动（包括新 session）都会被阻止，直到旧 process group 确认退出。SDK error 转换为固定诊断；不显示或分类 raw exception message、cause、data 或 stderr。
 
-持有者进程已退出的 `.runtime-state-lock` 会自动回收，但 retained lock、cleanup barrier 和回收用 claim 仍保持 fail-closed。手动清理 TAKT config directory 中 `deepseek-harness/state/` 下的 `.runtime-state-lock`、`.runtime-state-lock.reclaim`（如存在）和 `cleanup-blocked` 前，必须先确认旧 runtime、supervisor 和工具进程全部退出。不得仅为绕过 cleanup 失败而删除它们。
+持有者进程已退出的 `.runtime-state-lock` 会自动回收，但 retained lock、cleanup barrier、旧格式的单行 lock 和回收用 claim 仍保持 fail-closed。手动清理 TAKT config directory 中 `deepseek-harness/state/` 下的 `.runtime-state-lock`、`.runtime-state-lock.reclaim`（如存在）和 `cleanup-blocked` 前，必须先确认旧 runtime、supervisor、工具进程以及使用同一 state directory 的其他 TAKT 进程全部退出，并在手动清理完成前不要重启它们。不得仅为绕过 cleanup 失败而删除它们。
 
 **旧环境的手动清理：** 先停止所有 TAKT/DeepSeek runtime、supervisor 和工具。检查 TAKT config directory（默认 `~/.takt`）中的 `deepseek-harness/venv/`、`deepseek-harness/pyproject.toml` 和 `deepseek-harness/uv.lock`，备份需要的旧数据后，仅删除确认为 Python 安装产物的文件。当前安装程序仍使用 `deepseek-harness/install.lock` 和 `sdk`，provider 也使用 `dsh-home/` 和 `state/`，不要删除整个 `deepseek-harness/`。旧 profile、plugin 和 session 历史不会导入；需要时请单独归档。若不打算更改认证，保留 `$DSH_HOME/.credentials.yaml` 和 `settings.yaml`，运行安装命令后再启动新的 TAKT session/run。
 

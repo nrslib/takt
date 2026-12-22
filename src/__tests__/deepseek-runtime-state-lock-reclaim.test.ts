@@ -68,7 +68,7 @@ describe('stale lock reclaim', () => {
     const deadPid = unusedProcessPid();
     const lockDir = join(stateDirectory, '.runtime-state-lock');
     await mkdir(lockDir, { mode: 0o700 });
-    await writeFile(join(lockDir, 'owner'), `${deadPid}\n`, { mode: 0o600 });
+    await writeFile(join(lockDir, 'owner'), `${deadPid}\n\n`, { mode: 0o600 });
 
     vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
       if (signal === 0 && pid === deadPid) throw Object.assign(new Error('no such process'), { code: 'ESRCH' });
@@ -133,6 +133,23 @@ describe('stale lock reclaim', () => {
     expect(existsSync(lockDir)).toBe(true);
   });
 
+  it('does not reclaim a legacy single-line owner record whose PID is dead', async () => {
+    overridePlatform('linux' as any);
+    expireLockDeadline();
+    const deadPid = unusedProcessPid();
+    const lockDir = join(stateDirectory, '.runtime-state-lock');
+    await mkdir(lockDir, { mode: 0o700 });
+    await writeFile(join(lockDir, 'owner'), `${deadPid}\n`, { mode: 0o600 });
+    vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+      if (signal === 0 && pid === deadPid) throw Object.assign(new Error('no such process'), { code: 'ESRCH' });
+      return realKill(pid, signal);
+    });
+
+    await expect(withDeepSeekRuntimeStateFileLock(stateDirectory, async () => 'ok'))
+      .rejects.toThrow('runtime cleanup is unconfirmed');
+    expect(existsSync(lockDir)).toBe(true);
+  });
+
   it('does not reclaim a live owner when the windows process list is unavailable', async () => {
     overridePlatform('win32');
     process.env.SystemRoot = 'C:\\Windows';
@@ -164,7 +181,7 @@ describe('stale lock reclaim', () => {
     const alivePid = process.pid;
     const lockDir = join(stateDirectory, '.runtime-state-lock');
     await mkdir(lockDir, { mode: 0o700 });
-    await writeFile(join(lockDir, 'owner'), `${alivePid}\n`, { mode: 0o600 });
+    await writeFile(join(lockDir, 'owner'), `${alivePid}\n\n`, { mode: 0o600 });
 
     const { spawnSync } = await import('node:child_process');
     vi.mocked(spawnSync).mockReturnValue({
@@ -274,7 +291,7 @@ describe('stale lock reclaim', () => {
     const deadPid = unusedProcessPid();
     const lockDir = join(stateDirectory, '.runtime-state-lock');
     await mkdir(lockDir, { mode: 0o700 });
-    await writeFile(join(lockDir, 'owner'), `${deadPid}\n`, { mode: 0o600 });
+    await writeFile(join(lockDir, 'owner'), `${deadPid}\n\n`, { mode: 0o600 });
     vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
       if (signal === 0 && pid === deadPid) throw Object.assign(new Error('no such process'), { code: 'ESRCH' });
       return realKill(pid, signal);
@@ -362,7 +379,7 @@ describe('stale lock reclaim', () => {
     const deadPid = unusedProcessPid();
     const lockDir = join(stateDirectory, '.runtime-state-lock');
     await mkdir(lockDir, { mode: 0o700 });
-    await writeFile(join(lockDir, 'owner'), `${deadPid}\n`, { mode: 0o600 });
+    await writeFile(join(lockDir, 'owner'), `${deadPid}\n\n`, { mode: 0o600 });
     await writeFile(join(lockDir, 'retained'), 'retained\n', { mode: 0o600 });
     vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
       if (signal === 0 && pid === deadPid) throw Object.assign(new Error('no such process'), { code: 'ESRCH' });
@@ -381,7 +398,7 @@ describe('stale lock reclaim', () => {
     const lockDir = join(stateDirectory, '.runtime-state-lock');
     const claimPath = join(stateDirectory, '.runtime-state-lock.reclaim');
     await mkdir(lockDir, { mode: 0o700 });
-    await writeFile(join(lockDir, 'owner'), `${deadPid}\n`, { mode: 0o600 });
+    await writeFile(join(lockDir, 'owner'), `${deadPid}\n\n`, { mode: 0o600 });
     await writeFile(claimPath, `${deadPid}\n`, { mode: 0o600 });
     vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
       if (signal === 0 && pid === deadPid) throw Object.assign(new Error('no such process'), { code: 'ESRCH' });

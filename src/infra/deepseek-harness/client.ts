@@ -1975,7 +1975,15 @@ export async function callDeepSeekHarness(
         // all observe one another as active and exceed the idle cap.
         turnReleased = true;
         await pruneIdleProcesses(currentProcess);
-        return createSuccessResponse(agentType, result, state, turnOptions, currentProcess.knownSecrets);
+        const response = createSuccessResponse(agentType, result, state, turnOptions, currentProcess.knownSecrets);
+        if (turnOptions.executionPhase === 2 || turnOptions.executionPhase === 3) {
+          // Report and status phases run in fresh sessions that are never
+          // resumed; release them so they cannot evict a live Phase 1 runtime
+          // from the shared idle pool.
+          removeProcess(currentProcess);
+          await currentProcess.close();
+        }
+        return response;
       } catch (error) {
         const isTimeout = error instanceof DeepSeekHarnessTimeoutError
           || (error instanceof Error && error.name === 'TimeoutError');

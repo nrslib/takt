@@ -14,7 +14,7 @@ const LOCK_WAIT_TIMEOUT_MS = 10_000;
 const LOCK_RETRY_DELAY_MS = 10;
 const WINDOWS_PROCESS_LIST_CACHE_MS = 1_000;
 const CLEANUP_BLOCKED_MESSAGE =
-  'DeepSeek Harness runtime cleanup is unconfirmed; no new runtime can start. Confirm that all previous DeepSeek runtimes, supervisors, and tool processes have exited, then manually remove .runtime-state-lock and cleanup-blocked (and .runtime-state-lock.reclaim if present) from deepseek-harness/state/ under the TAKT config directory.';
+  'DeepSeek Harness runtime cleanup is unconfirmed; no new runtime can start. Confirm that all previous DeepSeek runtimes, supervisors, tool processes, and other TAKT processes using the same state directory have exited; do not restart them until manual cleanup is complete, then manually remove .runtime-state-lock and cleanup-blocked (and .runtime-state-lock.reclaim if present) from deepseek-harness/state/ under the TAKT config directory.';
 export const DEEPSEEK_RUNTIME_BUSY_MESSAGE =
   'DeepSeek Harness managed runtime home is in use by another TAKT process; wait for that process to close its runtimes or use a separate TAKT config directory. Do not remove runtime state while those processes are alive.';
 
@@ -441,9 +441,15 @@ export async function withDeepSeekRuntimeStateFileLock(stateDirectory, operation
       let ownerRecord;
       try {
         ownerRecord = await readFile(join(lockDirectory, 'owner'), 'utf8');
-        const lines = ownerRecord.trim().split(/\n/);
+        const lines = ownerRecord.split('\n');
+        // Current records always end with a second (possibly empty) line.
+        // A legacy single-line record may represent unconfirmed cleanup left
+        // by an older TAKT version, so fail closed instead of reclaiming it.
+        if (lines.length < 3 || lines[lines.length - 1] !== '') throw new Error('legacy owner record');
         ownerPid = Number(lines[0]);
-        if (lines.length > 1) ownerCreatedAt = Number(lines[1]);
+        if (lines[1] !== '') ownerCreatedAt = Number(lines[1]);
+        if (!Number.isSafeInteger(ownerPid) || ownerPid <= 0) throw new Error('malformed owner record');
+        if (lines[1] !== '' && !Number.isFinite(ownerCreatedAt)) throw new Error('malformed owner record');
       } catch {
         ownerPid = NaN;
       }
