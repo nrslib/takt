@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react'
 import { getDirectorState, getDirectorWorkers, getSession } from '../../public/api.js';
 import type { BoardProposal, DashboardState, Goal, Inventory, PreparedNotice, Worker } from '../../../src/features/web-ui/director-api.js';
 import type { WorkerAvailability } from '../features/agents/use-agent-log.js';
+import { useProposalOperations } from '../features/proposals/use-proposals.js';
 import { DIRECTOR } from '../shared/director-target.js';
 import { pollWhileVisible } from '../shared/poll-while-visible.js';
 
@@ -22,12 +23,12 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-async function readDashboard(target: string | null, signal: AbortSignal, board: boolean,
+async function readDashboard(target: string | null, signal: AbortSignal, board: boolean, goals: boolean,
   readManagerGoal: () => string | undefined, onConversationUnavailable: (feedback: Feedback) => void
 ): Promise<DashboardReadResult> {
   let data: DashboardState;
   try {
-    data = await getDirectorState(target, null, signal, board);
+    data = await getDirectorState(target, null, signal, board, goals);
   } catch (error) {
     if (target === null || target === DIRECTOR || signal.aborted || !(error instanceof Error) || !('status' in error)
       || (error.status !== 404 && error.status !== 409)) throw error;
@@ -36,7 +37,7 @@ async function readDashboard(target: string | null, signal: AbortSignal, board: 
     if (directManager) onConversationUnavailable(feedback);
     try {
       // An outdated Manager target can fail before the state includes the new assignment and inquiries.
-      data = await getDirectorState(null, null, signal, board);
+      data = await getDirectorState(null, null, signal, board, goals);
     } catch (inventoryError) {
       if (!directManager) throw inventoryError;
       return { kind: 'inbox-failure', feedback, message: `Inboxを更新できませんでした（${errorMessage(inventoryError)}）。` };
@@ -52,12 +53,15 @@ async function readDashboard(target: string | null, signal: AbortSignal, board: 
 }
 
 export function useDashboardData(conversation: { target: string } | GoalChat | null,
-  observingAgents: boolean, observingBoard: boolean) {
+  observingAgents: boolean, observingBoard: boolean, observingGoals: boolean) {
   const [snapshot, setSnapshot] = useState<{ key: string; target: string | null; data: DashboardState } | null>(null);
   const [responseFeedback, setFeedback] = useState<DashboardFeedback>({ version: -1, feedback: LOADING });
   const feedback = responseFeedback.feedback;
   const [workers, setWorkers] = useState<WorkerSnapshot>(EMPTY_WORKERS);
   const [version, refresh] = useReducer((current: number) => current + 1, 0);
+  const webOperationIds = snapshot?.data.webOperationIds === true;
+  const operations = useProposalOperations(refresh, webOperationIds, feedback.retry ? undefined : snapshot?.data.managerProposals);
+  const includeGoals = observingGoals || operations.needsManagerProposals;
   const initialized = useRef(false);
   const inventory = snapshot?.data.inventory ?? EMPTY_INVENTORY;
   const goalChat = conversation !== null && 'goalId' in conversation ? conversation : null;
@@ -87,7 +91,7 @@ export function useDashboardData(conversation: { target: string } | GoalChat | n
         if (signal.aborted) return;
         initialized.current = true;
       }
-      const result = await readDashboard(target, signal, observingBoard, () => managerGoalRef.current, (feedback) => {
+      const result = await readDashboard(target, signal, observingBoard, includeGoals, () => managerGoalRef.current, (feedback) => {
         setFeedback((current) => ({ ...current, version, feedback }));
       });
       if (signal.aborted) return;
@@ -125,15 +129,16 @@ export function useDashboardData(conversation: { target: string } | GoalChat | n
       if (signal.aborted) return;
       setWorkers((current) => ({ ...current, version, availability: 'unavailable' }));
     }
-  }), [target, requestKey, observingAgents, observingBoard, version]);
+  }), [target, requestKey, observingAgents, observingBoard, includeGoals, version]);
 
   const boardReadStatus: BoardReadStatus = responseFeedback.version !== version ? 'loading'
     : feedback.retry ? 'unavailable' : 'current';
   const page = snapshot?.key === requestKey ? snapshot.data.conversation ?? null : null;
   return {
     inventory, goal, goalMissing, target, scope, hasSnapshot: snapshot !== null,
+    managerProposals: snapshot?.data.managerProposals,
     boardProposals: snapshot?.data.boardProposals ?? EMPTY_PROPOSALS,
-    webOperationIds: snapshot?.data.webOperationIds === true,
+    webOperationIds, operations,
     goalExecutionAvailable: snapshot?.data.goalExecutionUnavailable !== true,
     goalDeletionAvailable: snapshot?.data.directorGoalDeletion === true,
     preparedNotices: snapshot?.data.preparedNotices ?? EMPTY_NOTICES,
