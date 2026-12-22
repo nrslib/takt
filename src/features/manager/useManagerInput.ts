@@ -14,7 +14,7 @@ import { CLEAR_COMMAND, MAKE_GOAL_COMMAND } from './conversationCommands.js';
 export function useManagerInput({
   exiting, active, isRegistering, savingAnswer, editorRef, edit, submit, onExit, contentWidth, canApprove, abortTurn,
   abortConfirmation, questionAnswer, summaryApproval, isSummaryVisible, selection, selectTarget, confirmGoalOperation, saveAnswer, register, verifyProposal, hasProposalAttachment, clearProposalDiscussion, onInputUnavailable,
-  openMenu, slashCompletion, isEpicsOpen, openEpics, handleEpicInput, browseTools, images, currentHandlers,
+  openMenu, slashCompletion, isEpicsOpen, openEpics, handleEpicInput, browseTools, images, currentHandlers, handleDeletionInput,
 }: {
   images: ReturnType<typeof useManagerImages>;
   currentHandlers: RefObject<{ pasteText(text: string): void; handleInput(input: string, key: Key): void } | null>;
@@ -46,6 +46,7 @@ export function useManagerInput({
   isEpicsOpen: () => boolean;
   openEpics: () => void;
   handleEpicInput: (key: Key) => void;
+  handleDeletionInput: (key: Key) => boolean;
   slashCompletion: ReturnType<typeof useConversationSkillCompletion>;
   browseTools: (direction: 'toggle' | 'previous' | 'next') => void;
 }): void {
@@ -85,6 +86,7 @@ export function useManagerInput({
       return;
     }
     if (canShowIssueChoice() && summaryApproval.handleIssueInput(pending, key, canApprove(), register)) return;
+    if (handleDeletionInput(key)) return;
     if (images.hasPending()) { images.defer(() => currentHandlers.current?.handleInput(input, key)); return; }
     if (savingAnswer.current) return;
     if (answerTarget === null && !selection.isOpen() && abortTarget === null && !isEpicsOpen()) {
@@ -109,7 +111,7 @@ export function useManagerInput({
       return;
     }
     if (selection.isOpen()) {
-      selection.handleInput(key, selectTarget);
+      selection.handleInput(input, key, selectTarget);
       return;
     }
     if (questionAnswer.handleNavigation(key, editorRef)) {

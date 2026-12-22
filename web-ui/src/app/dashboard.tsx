@@ -6,7 +6,7 @@ import { useAgentLog } from '../features/agents/use-agent-log.js';
 import { Conversation } from '../features/conversation/conversation.js';
 import { useComposer } from '../features/conversation/use-composer.js';
 import { useConversationHistory } from '../features/conversation/use-conversation-history.js';
-import { GoalDeletion, useGoalDeletion } from '../features/goal-controls/goal-deletion.js';
+import { GoalDeletion, GoalDeletionBatchConfirmation, useGoalDeletion } from '../features/goal-controls/goal-deletion.js';
 import { GoalDetail, GoalExecution, useGoalExecution } from '../features/goal-controls/goal-execution.js';
 import { WorkflowEditorPage } from '../features/workflow-editor/workflow-editor-page.js';
 import { ModalDialog } from '../shared/modal-dialog.js';
@@ -77,7 +77,7 @@ export function DirectorDashboard() {
     }
   }
   const goalControls = useGoalExecution(inventory.goals, refresh, webOperationIds, goalExecutionAvailable);
-  const goalDeletion = useGoalDeletion(goalDeletionAvailable && webOperationIds, refresh);
+  const goalDeletion = useGoalDeletion(goalDeletionAvailable && webOperationIds, refresh, inventory.goals, inventoryAvailable && !feedback.retry);
   const listedGoals = goalDeletion.deleted.size === 0 ? inventory.goals : inventory.goals.filter(({ id }) => !goalDeletion.deleted.has(id));
   const visibleInventory = listedGoals === inventory.goals ? inventory : { ...inventory, goals: listedGoals };
   const hasNewNotices = preparedNotices.some(({ id }) => !seenNotices.has(id));
@@ -485,6 +485,7 @@ export function DirectorDashboard() {
           {feedback.retry && <button type="button" onClick={refresh}>再試行</button>}
         </div>
         <ProgressBoard inventory={visibleInventory} proposals={visibleBoardProposals} visible={surface === 'board'} selectedGoal={goal?.id}
+          goalDeletion={goalDeletion}
           readStatus={boardReadStatus} onGoal={openBoardGoal} onProposal={openProposal} onRun={openBoardRun}
           canAnswerGoal={(id) => inquiryByGoal.has(id)} onAnswerGoal={openGoalInquiry}
           boardRef={boardRegion} rowsRef={boardRows} headingRef={boardHeading} />
@@ -534,7 +535,7 @@ export function DirectorDashboard() {
       }>
         {rightVisible && <DetailPanel headingRef={detailHeading} title={detailTitle} showCloseButton={drawer !== 'goals'} onClose={closeDrawer}
           resize={<SidebarResizeHandle side="right" dimensions={layout.right} controls="selected-detail" label={`${detailTitle} の幅`} />}>
-          {drawer === 'goals' && <DashboardGoals goals={listedGoals}
+          {drawer === 'goals' && <DashboardGoals goals={listedGoals} goalDeletion={goalDeletion}
             proposals={visibleGoalProposals} onSelect={openGoalDetails} />}
           {inboxOpen && <DashboardInbox inquiries={inventory.inquiries} notices={preparedNotices}
             selectedNotice={selectedInboxItem?.kind === 'notice' ? selectedInboxItem.notice : undefined}
@@ -550,6 +551,7 @@ export function DirectorDashboard() {
         fallbackFocus={inboxTrigger} shouldRestoreFocus={() => restoreInboxFocus.current}
         onClose={closeInboxDetail} onConsultNotice={consultNotice} onConsultInquiry={consultInquiry}
         canConsultInquiry={(inquiry) => assignedInquiryGoal(inquiry) !== undefined} />}
+      <GoalDeletionBatchConfirmation deletion={goalDeletion} />
       {goalsSelection !== null && <ModalDialog id="goal-popup" className="detail-popup"
         title={goalsSelection.kind === 'goal' ? 'ゴールの詳細' : '登録案の詳細'} onCancel={closeGoalDetails}
         restoreFocusTo={'focusKey' in goalsSelection.origin ? null : goalsSelection.origin} fallbackFocus={goalsToggle} shouldRestoreFocus={() => restoreGoalFocus.current}>

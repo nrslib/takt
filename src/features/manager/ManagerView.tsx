@@ -15,6 +15,8 @@ import { ManagerSummaryDialog, summaryDialogRows } from './ManagerSummaryDialog.
 import { formatPendingSummary } from './summaryDisplay.js';
 import type { PendingSummary } from '../../infra/conversations/schema.js';
 import { ManagerSelectionDialog } from './ManagerSelectionDialog.js';
+import { goalDeletionTargetKey, useGoalDeletionBatch } from './useGoalDeletionBatch.js';
+import { GoalDeletionBatchDialog } from './GoalDeletionBatchDialog.js';
 import { ManagerEpicDialog, formatManagerEpicDetail } from './ManagerEpicDialog.js';
 import { layoutQuestionBody } from './questionBodyLayout.js';
 import { useManagerEpics } from './useManagerEpics.js';
@@ -209,7 +211,11 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   const epicsOpen = epics.navigation !== null;
   const epicDetailLines = epics.navigation?.kind !== 'detail' || epics.selected === undefined
     ? [] : formatManagerEpicDetail(epics.selected, lang, bodyWidth);
-  const goals = snapshot.items.flatMap((item) => item.kind === 'goal' ? [item.goal] : []);
+  const goalDeletion = useGoalDeletionBatch(client, snapshot, lang, append, () => {
+    void client.refresh().catch((error: unknown) => append(getErrorMessage(error)));
+  });
+  const goals = snapshot.items.flatMap((item) => item.kind === 'goal' ? [item.goal] : []).filter((goal) =>
+    state === null || !goalDeletion.deleted.has(goalDeletionTargetKey({ managerId: state.conversationId, goal })));
   const questions: PendingQuestion[] = snapshot.items.flatMap((item): PendingQuestion[] => {
     if (item.kind !== 'inquiry' || !isPendingHumanQuestion(item.inquiry.question)) return [];
     const { target, question, objective } = item.inquiry;
@@ -257,6 +263,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   }, [snapshot.items, snapshot.readStatus, snapshot.error]);
   /** 結果を会話ログへ一度だけ積む。ライブの配送とスナップショットからの復元で同じ表示にする。 */
   const appendResult = (result: OperationResult, operationId: string, goal?: ManagerGoalConfirmationTarget['goal']): void => {
+    if (goalDeletion.observeResult(operationId, result)) return;
     if (proposalOperation.current?.operationId === operationId) finishProposalOperation();
     if (displayedResults.current.has(operationId)) return;
     displayedResults.current.add(operationId);
@@ -285,6 +292,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     if (result.kind === 'error' && result.answerSaved) append(getLabel('manager.conversation.answer_saved', lang));
   };
   const showResult = (result: OperationResult, operationId: string): void => {
+    if (goalDeletion.observeResult(operationId, result)) return;
     // 保存済みの結果がスナップショットから先に表示されていても、ライブの結果を受けた後処理は省かない。
     if (handledResults.current.has(operationId)) return;
     handledResults.current.add(operationId);
@@ -448,6 +456,9 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     if (target.kind === 'answer') {
       editAnswer(createEditorState(''));
       beginAnswer(target.target, target.onCancel);
+    } else if (target.kind === 'delete_batch') {
+      const managerId = client.getSnapshot().state?.conversationId;
+      if (managerId !== undefined) goalDeletion.open(target.targets.map((goal) => ({ managerId, goal })));
     } else void changeGoal(target.kind, target.target);
   };
   const saveAnswer: SaveManagerAnswer = async (target, answer) => {
@@ -579,6 +590,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     handleEpicInput: (key) => epics.handleInput(key, Math.max(0, epicDetailLines.length - epicPageRows), epicPageRows),
     slashCompletion,
     browseTools: (direction) => tools.browse(direction, toolHeight),
+    handleDeletionInput: (key) => goalDeletion.handleInput(key) || goalDeletion.busy && key.return,
     onInputUnavailable: (confirming) => append(getLabel(confirming === 'delete'
       ? 'manager.inputUnavailableDuringDelete' : 'manager.inputUnavailableDuringAbort', lang)),
   });
@@ -599,7 +611,8 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     {epics.navigation !== null && <ManagerEpicDialog navigation={epics.navigation} epics={epicItems} index={epics.index}
       detailLines={epicDetailLines} pageRows={epicPageRows} titleLines={epicTitleLines} hintLines={epicHintLines}
       lang={lang} workspace={currentAssignment.kind === 'workspace'} />}
-    {selection.selection !== null && <ManagerSelectionDialog selection={selection.selection} lang={lang} />}
+    {goalDeletion.confirmation !== null ? <GoalDeletionBatchDialog {...goalDeletion.confirmation} columns={columns ?? 80}
+      rows={rows ?? 24} lang={lang} /> : selection.selection !== null && <ManagerSelectionDialog selection={selection.selection} lang={lang} />}
     {answerTarget !== null && selection.selection === null && <ManagerAnswerDialog answerTarget={answerTarget} bodyText={questionAnswer.bodyText} bodyRange={questionAnswer.bodyRange} lang={lang} />}
     {!epicsOpen && abortTarget !== null && selection.selection === null && <ManagerAbortDialog abortTarget={abortTarget} approve={approve} lang={lang} />}
     {summaryVisible && pending !== null && <ManagerSummaryDialog pending={pending} choice={summaryApproval.choice}

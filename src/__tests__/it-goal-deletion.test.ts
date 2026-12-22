@@ -3,6 +3,9 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { createElement, useSyncExternalStore } from 'react';
+import { Text, useInput } from 'ink';
+import { render } from 'ink-testing-library';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createWorkspace, removeWorkspaceRepository } from '../infra/config/global/workspaceRegistry.js';
 import { abortEpic, addEpicMember, createEpic } from '../infra/epics/index.js';
@@ -15,13 +18,18 @@ import { TaskRunner } from '../infra/task/runner.js';
 import { TaskStore } from '../infra/task/store.js';
 import { conversationId } from '../infra/conversations/identity.js';
 import { createTuiConversationPort } from '../features/manager/tuiConversationPort.js';
-import type { ConversationCommand } from '../features/manager/conversationPort.js';
+import type { ConversationCommand, SnapshotRead } from '../features/manager/conversationPort.js';
+import type { ConversationClientSnapshot } from '../features/manager/conversationIpcClient.js';
+import { orderSnapshotItems, snapshotItemKey } from '../features/manager/snapshotChanges.js';
+import { goalDeletionTargetKey, useGoalDeletionBatch } from '../features/manager/useGoalDeletionBatch.js';
 import { CLEAR_COMMAND } from '../features/manager/conversationCommands.js';
 import type { ConversationRuntime } from '../features/manager/conversationRuntime.js';
 import { removeManagerRepository } from '../features/manager/workspaceOperations.js';
 import { conversationDaemon } from './helpers/conversation-daemon.js';
 import { epicDefinition } from './helpers/epic-fixtures.js';
 import { goalId, goalRecord } from './helpers/goal-fixtures.js';
+import { deferred } from './helpers/controlledDaemon.js';
+import { DOWN, ENTER, ManagerClientDouble, waitFor } from './helpers/manager-tui-fixtures.js';
 
 const lockWait = vi.hoisted(() => ({ before: undefined as (() => Promise<void>) | undefined }));
 // ロックを待つ間に別の操作が進む順序を、時間に頼らず再現するため、次に取るロックの前に一度だけ処理を挟む。
@@ -109,16 +117,19 @@ describe('deleteFinishedGoal', () => {
       await new GoalStore(cwd).create({ ...goalRecord(), status: 'completed', completion });
     });
 
-    async function submitDeletion({ clearConversation = false }: { clearConversation?: boolean } = {}) {
+    async function submitDeletion({ clearConversation = false, manager = false, specifyRepository = true }:
+      { clearConversation?: boolean; manager?: boolean; specifyRepository?: boolean } = {}) {
       const resolve = vi.fn<ConversationRuntime['resolve']>(async () => { throw new Error('Deletion must not call a provider'); });
       const daemon = await conversationDaemon(directory, { resolve, async close() {} });
       const delivery = { async deliver() { return { kind: 'delivered' as const }; } };
       try {
-        const selected = await createTuiConversationPort(directory, delivery).resolve({ kind: 'daemon' });
+        const selected = await createTuiConversationPort(directory, delivery).resolve(manager ? { kind: 'workspace', workspaceId } : { kind: 'daemon' });
         const { attachmentId, read } = await daemon.input.open(selected, delivery);
         read.cancel();
-        const receipt = await daemon.input.submit({ attachmentId, requestId: randomUUID(), speaker: selected.speaker,
-          command: { kind: 'delete_director_goal', target } });
+        const command = manager
+          ? { kind: 'delete_goal' as const, goalId, ...(specifyRepository ? { repositoryDirectory: cwd } : {}) }
+          : { kind: 'delete_director_goal' as const, target };
+        const receipt = await daemon.input.submit({ attachmentId, requestId: randomUUID(), speaker: selected.speaker, command });
         if (receipt.kind !== 'accepted') throw new Error(receipt.message);
         await daemon.settled();
         let currentAttachment = attachmentId;
@@ -156,9 +167,173 @@ describe('deleteFinishedGoal', () => {
       expect(await new GoalStore(otherRepository).get(goalId)).toEqual(other);
     });
 
+    it('deletes only the repository specified by the Manager command when goal IDs collide', async () => {
+      const other = { ...goalRecord(), executionStatus: 'aborted' as const };
+      await new GoalStore(otherRepository).create(other);
+      addGoalTask('selected-completed-task', goalId, 'completed');
+      saveManagerEvent(cwd, { kind: 'registered', goalId });
+      const run = join(cwd, '.takt', 'runs', 'selected-run');
+      mkdirSync(run, { recursive: true });
+      writeFileSync(join(run, 'meta.json'), '{}');
+
+      expect(await submitDeletion({ manager: true })).toMatchObject({ kind: 'turn_result', result: { kind: 'notice' } });
+
+      expect(new GoalStore(cwd).find(goalId)).toBeUndefined();
+      expect(await new GoalStore(otherRepository).get(goalId)).toEqual(other);
+      expect(taskNames()).toEqual([]);
+      expect(readManagerEvents(cwd)).toEqual([]);
+      expect(git(cwd, 'branch', '--list', goalRecord().branch, '--format=%(refname:short)')).toBe(goalRecord().branch);
+      expect(existsSync(join(run, 'meta.json'))).toBe(true);
+    });
+
+    it.each(['pending', 'running'] as const)('preserves the selected Manager goal and records when it has a %s task', async (status) => {
+      addGoalTask('unfinished-selected-task', goalId, status);
+      const tasks = new TaskStore(cwd).read();
+
+      expect(await submitDeletion({ manager: true })).toMatchObject({ kind: 'turn_result',
+        result: { kind: 'error', message: expect.stringContaining('unfinished-selected-task') } });
+
+      expect(await new GoalStore(cwd).get(goalId)).toMatchObject({ id: goalId, status: 'completed' });
+      expect(new TaskStore(cwd).read()).toEqual(tasks);
+    });
+
+    it('rejects a repository specified by the old Manager after reassignment while waiting for the Epic lock', async () => {
+      lockWait.before = async () => {
+        await removeManagerRepository({ kind: 'workspace', workspaceId, name: 'Director deletion',
+          repositoryDirectories: [cwd, otherRepository] }, cwd, directory);
+        await createWorkspace({ globalConfigDirectory: directory, name: 'New Manager', repositoryDirectories: [cwd] });
+      };
+
+      expect(await submitDeletion({ manager: true })).toMatchObject({ kind: 'turn_result',
+        result: { kind: 'error', code: 'invalid_assignment' } });
+      expect(await new GoalStore(cwd).get(goalId)).toMatchObject({ id: goalId, status: 'completed' });
+    });
+
     it('restores the saved deletion result after the Director clears the conversation', async () => {
       expect(await submitDeletion({ clearConversation: true }))
         .toMatchObject({ kind: 'turn_result', result: { kind: 'notice' } });
+    });
+
+    it('clears the result of a Manager single deletion without a repository', async () => {
+      expect(await submitDeletion({ manager: true, specifyRepository: false, clearConversation: true })).toBeUndefined();
+      expect(new GoalStore(cwd).find(goalId)).toBeUndefined();
+    });
+
+    it.each(['notice', 'error'] as const)('restores a Manager batch %s after another attachment clears history and resumes once', async (kind) => {
+      await new GoalStore(otherRepository).create({ ...goalRecord(), status: 'completed', completion });
+      await new GoalStore(cwd).create({ ...goalRecord(), id: otherGoalId, executionStatus: 'aborted' });
+      if (kind === 'error') addGoalTask('unfinished-selected-task', goalId, 'pending');
+      const resolve = vi.fn<ConversationRuntime['resolve']>(async () => { throw new Error('Deletion must not call a provider'); });
+      const runtime = { resolve, async close() {} };
+      let daemon = await conversationDaemon(directory, runtime);
+      const delivery = { async deliver() { return { kind: 'delivered' as const }; } };
+      const selected = await createTuiConversationPort(directory, delivery).resolve({ kind: 'workspace', workspaceId });
+      const client = new ManagerClientDouble();
+      let readView = client.getSnapshot();
+      const report = vi.fn<(message: string) => void>();
+      let batch!: ReturnType<typeof useGoalDeletionBatch>;
+      function Probe() {
+        const snapshot = useSyncExternalStore(client.subscribe, client.getSnapshot);
+        batch = useGoalDeletionBatch(client, snapshot, 'en', report, client.refresh);
+        useInput((_input, key) => { batch.handleInput(key); });
+        return createElement(Text, null, batch.confirmation === null ? 'list' : 'confirm', ` ${snapshot.connection}/${snapshot.readStatus}`);
+      }
+      async function readSnapshot(read: SnapshotRead): Promise<ConversationClientSnapshot> {
+        const previous = readView;
+        const items = new Map(read.mode === 'initial' ? [] : previous.items.map((item) => [snapshotItemKey(item), item] as const));
+        let state = previous.state;
+        for await (const item of read.items) {
+          if (item.kind === 'state') state = item.state;
+          else if (item.kind === 'remove') items.delete(item.key);
+          else items.set(snapshotItemKey(item), item);
+        }
+        read.complete();
+        readView = { connection: 'connected', readStatus: 'complete', error: null, state, items: orderSnapshotItems(items) };
+        return readView;
+      }
+      const entered = deferred<void>();
+      const release = deferred<void>();
+      let app: ReturnType<typeof render> | undefined;
+      try {
+        let opened = await daemon.input.open(selected, delivery);
+        client.change(await readSnapshot(opened.read));
+        client.submit.mockImplementation(async (command, onAccepted) => {
+          const receipt = await daemon.input.submit({ attachmentId: opened.attachmentId, requestId: randomUUID(), speaker: selected.speaker, command });
+          if (receipt.kind === 'accepted') onAccepted?.(receipt.operationId, receipt.acceptedSequence);
+          return receipt;
+        });
+        app = render(createElement(Probe));
+        const targets = client.getSnapshot().items.flatMap((item) => item.kind === 'goal' && item.goal.id === goalId
+          ? [{ managerId: selected.conversationId, goal: item.goal }] : []);
+        expect(targets.map(({ goal }) => goal.repositoryDirectory)).toEqual([cwd, otherRepository]);
+        lockWait.before = async () => { entered.resolve(); await release.promise; };
+        batch.open(targets);
+        await waitFor(() => expect(app!.lastFrame()).toContain('confirm'));
+        expect(client.commands()).toEqual([]);
+        app.stdin.write(DOWN); app.stdin.write(ENTER);
+        await entered.promise;
+        const firstOperationId = await client.operation();
+        client.change({ connection: 'disconnected', readStatus: 'incomplete' });
+        daemon.input.detach(opened.attachmentId);
+        release.resolve();
+        await daemon.settled();
+        expect(client.commands()).toHaveLength(1);
+        expect(report).not.toHaveBeenCalled();
+
+        const clearing = await daemon.input.open(selected, delivery);
+        const beforeClear = await readSnapshot(clearing.read);
+        const firstResult = beforeClear.items.find((item) => item.kind === 'turn_result' && item.operationId === firstOperationId);
+        expect(firstResult).toMatchObject({ kind: 'turn_result', result: { kind } });
+        const clear = await daemon.input.submit({ attachmentId: clearing.attachmentId, requestId: randomUUID(), speaker: selected.speaker,
+          command: { kind: 'message', text: CLEAR_COMMAND } });
+        if (clear.kind !== 'accepted') throw new Error(clear.message);
+        await daemon.settled();
+        const cached = await readSnapshot(await daemon.input.snapshot(clearing.attachmentId));
+        expect.soft(cached.items).toContainEqual(firstResult);
+        expect(cached.items).toContainEqual(expect.objectContaining({ kind: 'turn_result', operationId: clear.operationId,
+          result: expect.objectContaining({ kind: 'notice' }) }));
+
+        await daemon.close();
+        daemon = await conversationDaemon(directory, runtime);
+        opened = await daemon.input.open(selected, delivery);
+        const restored = await readSnapshot(opened.read);
+        expect.soft(restored.items).toContainEqual(firstResult);
+        client.change({ ...restored, items: restored.items.filter((item) => item.kind !== 'turn_result' || item.operationId !== firstOperationId) });
+        await waitFor(() => expect(app!.lastFrame()).toContain('connected/complete'));
+        expect(client.commands()).toHaveLength(1);
+        expect(batch.busy).toBe(true);
+        expect(report).not.toHaveBeenCalled();
+
+        client.change(restored);
+        await waitFor(() => expect(client.commands()).toHaveLength(2));
+        await client.operation();
+        await daemon.settled();
+        client.change(await readSnapshot(await daemon.input.snapshot(opened.attachmentId)));
+        await waitFor(() => expect(batch.busy).toBe(false));
+        client.change({ ...client.getSnapshot(), items: [...client.getSnapshot().items] });
+        if (firstResult?.kind !== 'turn_result' || firstResult.result.kind !== 'notice' && firstResult.result.kind !== 'error') {
+          throw new Error('Missing saved deletion result');
+        }
+        batch.observeResult(firstOperationId, firstResult.result);
+        expect(client.commands()).toEqual(targets.map(({ goal }) => ({ kind: 'delete_goal', goalId: goal.id, repositoryDirectory: goal.repositoryDirectory })));
+        expect(report).toHaveBeenCalledTimes(2);
+        expect(report.mock.calls[0]![0]).toContain(cwd);
+        expect(report.mock.calls[0]![0]).toContain(firstResult.result.message);
+        expect(batch.deleted.has(goalDeletionTargetKey(targets[0]!))).toBe(kind === 'notice');
+        expect(batch.deleted.has(goalDeletionTargetKey(targets[1]!))).toBe(true);
+        expect(new GoalStore(cwd).find(goalId) !== undefined).toBe(kind === 'error');
+        expect(new GoalStore(otherRepository).find(goalId)).toBeUndefined();
+        expect(await new GoalStore(cwd).get(otherGoalId)).toMatchObject({ id: otherGoalId });
+        if (kind === 'error') {
+          expect(firstResult.result.message).toContain('unfinished-selected-task');
+          expect(taskNames()).toContain('unfinished-selected-task');
+        }
+        expect(resolve).not.toHaveBeenCalled();
+      } finally {
+        release.resolve();
+        app?.unmount();
+        await daemon.close();
+      }
     });
 
     it('rejects a Director deletion if the repository changes workspace before the Epic lock is acquired', async () => {

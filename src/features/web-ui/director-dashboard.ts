@@ -196,7 +196,7 @@ export class DirectorDashboard {
       if (selected === undefined) throw new DirectorDashboardError(404, 'ゴールを確認できません。');
       const { managerId, goal: { repositoryDirectory, id: goalId } } = selected;
       const goal = await this.verifyGoal(this.assignment(inventory, managerId), repositoryDirectory, goalId);
-      if (!isGoalFinished(goal) || goalDeletionVersion(managerId, repositoryDirectory, goal) !== input.confirmation) {
+      if (goalDeletionVersion(managerId, repositoryDirectory, goal) !== input.confirmation) {
         throw new DirectorDashboardError(409, 'ゴールの情報が変わりました。内容を確認し直してください。');
       }
       return this.accept(director, { kind: 'delete_director_goal', target: { managerId, repositoryDirectory, goalId },

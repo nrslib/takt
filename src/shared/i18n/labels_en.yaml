@@ -696,6 +696,8 @@ manager:
     abort: "Abort"
     delete: "Delete"
   selectionHint: "↑↓ Choose / Enter Select / Esc Close"
+  goalBatchSelectHint: "Space Select/unselect / D Delete selected ({count})"
+  goalBatchConfirmHint: "↑ Cancel / ↓ Delete / Enter Select / Esc Back / PgUp PgDn Targets"
   selectionEmpty:
     repository: "No assigned repositories."
     answer: "No pending inquiries to answer."
