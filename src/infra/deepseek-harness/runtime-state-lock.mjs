@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { writeFileSync } from 'node:fs';
+import { unlinkSync, writeFileSync } from 'node:fs';
 import { mkdir, open, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import process from 'node:process';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -14,7 +14,7 @@ const LOCK_WAIT_TIMEOUT_MS = 10_000;
 const LOCK_RETRY_DELAY_MS = 10;
 const WINDOWS_PROCESS_LIST_CACHE_MS = 1_000;
 const CLEANUP_BLOCKED_MESSAGE =
-  'DeepSeek Harness runtime cleanup is unconfirmed; no new runtime can start. Confirm that all previous DeepSeek runtimes, supervisors, and tool processes have exited, then manually remove .runtime-state-lock and cleanup-blocked from deepseek-harness/state/ under the TAKT config directory.';
+  'DeepSeek Harness runtime cleanup is unconfirmed; no new runtime can start. Confirm that all previous DeepSeek runtimes, supervisors, and tool processes have exited, then manually remove .runtime-state-lock and cleanup-blocked (and .runtime-state-lock.reclaim if present) from deepseek-harness/state/ under the TAKT config directory.';
 export const DEEPSEEK_RUNTIME_BUSY_MESSAGE =
   'DeepSeek Harness managed runtime home is in use by another TAKT process; wait for that process to close its runtimes or use a separate TAKT config directory. Do not remove runtime state while those processes are alive.';
 
@@ -329,6 +329,95 @@ async function clearExitedCleanupBarrier(barrier) {
   return true;
 }
 
+/** True unless the retained marker is provably absent; unreadable markers fail closed. */
+async function hasRetainedLockMarker(lockDirectory) {
+  try {
+    await readFile(join(lockDirectory, RETAINED_LOCK_FILE), 'utf8');
+    return true;
+  } catch (error) {
+    return error?.code !== 'ENOENT';
+  }
+}
+
+/** Take the reclamation claim, clearing only a claim whose owner PID is confirmed dead. */
+async function acquireReclaimClaim(stateDirectory) {
+  const claimPath = join(stateDirectory, RECLAIM_CLAIM_FILE);
+  let claim;
+  try {
+    claim = await open(claimPath, 'wx', 0o600);
+    await claim.writeFile(`${process.pid}\n`);
+    await claim.close();
+    return claimPath;
+  } catch (error) {
+    if (claim !== undefined) {
+      try { await claim.close(); } catch { /* already closed */ }
+      try { await rm(claimPath, { force: true }); } catch { /* best effort */ }
+    }
+    if (error?.code !== 'EEXIST') throw cleanupBlockedError();
+    // Reclaim a claim left behind by a dead reclaimer; malformed or live
+    // claims remain fail-closed and the caller retries until its deadline.
+    let claimPid;
+    try {
+      claimPid = Number((await readFile(claimPath, 'utf8')).trim().split(/\n/)[0]);
+    } catch {
+      return undefined;
+    }
+    if (!Number.isSafeInteger(claimPid) || claimPid <= 0) return undefined;
+    let alive = true;
+    try { process.kill(claimPid, 0); } catch (killError) { if (killError?.code === 'ESRCH') alive = false; }
+    if (!alive) {
+      try { await rm(claimPath, { force: true }); } catch { /* retry on the next loop */ }
+    }
+    return undefined;
+  }
+}
+
+/** Reclaim one stale lock while holding the claim, then release the claim outside finally throws. */
+async function reclaimStaleLockUnderClaim(stateDirectory, lockDirectory, ownerRecord) {
+  const claimPath = await acquireReclaimClaim(stateDirectory);
+  if (claimPath === undefined) return false;
+  let pendingError;
+  try {
+    // The owner may call retain() after the initial marker check but before
+    // this claim; re-check inside the claim so a retained lock is never stolen.
+    if (await hasRetainedLockMarker(lockDirectory)) throw cleanupBlockedError();
+    const confirmedOwner = await readFile(join(lockDirectory, 'owner'), 'utf8').catch(() => undefined);
+    if (confirmedOwner === ownerRecord) {
+      const quarantine = `${lockDirectory}.reclaim-${process.pid}-${randomUUID()}`;
+      let quarantined = false;
+      try {
+        await rename(lockDirectory, quarantine);
+        quarantined = true;
+      } catch {
+        // Another contender moved or removed the lock first; retry.
+      }
+      if (quarantined) {
+        let quarantinedOwner;
+        try {
+          quarantinedOwner = await readFile(join(quarantine, 'owner'), 'utf8');
+        } catch {
+          quarantinedOwner = undefined;
+        }
+        if (quarantinedOwner === ownerRecord) {
+          try { await rm(quarantine, { recursive: true, force: true }); } catch { throw cleanupBlockedError(); }
+        } else {
+          // The owner changed after the decision: never delete it.
+          try { await rename(quarantine, lockDirectory); } catch { throw cleanupBlockedError(); }
+        }
+      }
+    }
+  } catch (error) {
+    pendingError = error;
+  }
+  try {
+    await rm(claimPath, { force: true });
+  } catch {
+    pendingError ??= cleanupBlockedError();
+  }
+  if (pendingError !== undefined) throw pendingError;
+  return true;
+}
+
 /** Serialize runtime publication/cleanup across processes; never steal a stale lock. */
 export async function withDeepSeekRuntimeStateFileLock(stateDirectory, operation) {
   try {
@@ -355,13 +444,7 @@ export async function withDeepSeekRuntimeStateFileLock(stateDirectory, operation
         throw cleanupBlockedError();
       }
       // A retained lock is a durable safety barrier, not an abandoned mutex.
-      let retainedLock = false;
-      try {
-        await readFile(join(lockDirectory, RETAINED_LOCK_FILE), 'utf8');
-        retainedLock = true;
-      } catch (error) {
-        if (error?.code !== 'ENOENT') retainedLock = true;
-      }
+      const retainedLock = await hasRetainedLockMarker(lockDirectory);
       // Reclaim a stale lock whose owner process has exited.
       let ownerPid;
       let ownerCreatedAt;
@@ -428,55 +511,8 @@ export async function withDeepSeekRuntimeStateFileLock(stateDirectory, operation
         reclaimable = false;
       }
       if (reclaimable && Date.now() < deadline) {
-        // Serialize reclamation with a dedicated claim file. Without it, two
-        // reclaimers can both decide a lock is stale and one can rename the
-        // other's freshly acquired lock away.
-        const claimPath = join(stateDirectory, RECLAIM_CLAIM_FILE);
-        let claim;
-        try {
-          claim = await open(claimPath, 'wx', 0o600);
-          await claim.writeFile(`${process.pid}\n`);
-          await claim.close();
-        } catch (error) {
-          if (claim !== undefined) {
-            try { await claim.close(); } catch { /* already closed */ }
-            try { await rm(claimPath, { force: true }); } catch { /* best effort */ }
-          }
-          if (error?.code !== 'EEXIST') throw cleanupBlockedError();
-          await delay(LOCK_RETRY_DELAY_MS);
-          continue;
-        }
-        try {
-          // Another reclaimer may have completed before this claim was taken;
-          // re-read under the claim so a live replacement is never renamed.
-          const confirmedOwner = await readFile(join(lockDirectory, 'owner'), 'utf8').catch(() => undefined);
-          if (confirmedOwner === ownerRecord) {
-            const quarantine = `${lockDirectory}.reclaim-${process.pid}-${randomUUID()}`;
-            let quarantined = false;
-            try {
-              await rename(lockDirectory, quarantine);
-              quarantined = true;
-            } catch {
-              // Another contender moved or removed the lock first; retry.
-            }
-            if (quarantined) {
-              let quarantinedOwner;
-              try {
-                quarantinedOwner = await readFile(join(quarantine, 'owner'), 'utf8');
-              } catch {
-                quarantinedOwner = undefined;
-              }
-              if (quarantinedOwner === ownerRecord) {
-                try { await rm(quarantine, { recursive: true, force: true }); } catch { throw cleanupBlockedError(); }
-              } else {
-                // The owner changed after the decision: never delete it.
-                try { await rename(quarantine, lockDirectory); } catch { throw cleanupBlockedError(); }
-              }
-            }
-          }
-        } finally {
-          try { await rm(claimPath, { force: true }); } catch { throw cleanupBlockedError(); }
-        }
+        const processed = await reclaimStaleLockUnderClaim(stateDirectory, lockDirectory, ownerRecord);
+        if (!processed) await delay(LOCK_RETRY_DELAY_MS);
         continue;
       }
       if (Date.now() >= deadline) {
@@ -492,7 +528,24 @@ export async function withDeepSeekRuntimeStateFileLock(stateDirectory, operation
       retainLock = true;
       // Keep a durable marker so a later process cannot mistake this safety
       // lock for an abandoned mutex after this process exits.
-      writeFileSync(join(lockDirectory, RETAINED_LOCK_FILE), 'retained\n', { mode: 0o600, flag: 'wx' });
+      try {
+        writeFileSync(join(lockDirectory, RETAINED_LOCK_FILE), 'retained\n', { mode: 0o600, flag: 'wx' });
+      } catch (error) {
+        if (error?.code === 'EEXIST') return;
+        // Creating a new file failed. Removing or corrupting the existing
+        // owner record keeps the directory fail-closed for later acquirers
+        // without depending on creating another file.
+        try {
+          unlinkSync(join(lockDirectory, 'owner'));
+        } catch (unlinkError) {
+          if (unlinkError?.code === 'ENOENT') return;
+          try {
+            writeFileSync(join(lockDirectory, 'owner'), 'retained\n', { mode: 0o600 });
+          } catch {
+            throw cleanupBlockedError();
+          }
+        }
+      }
     },
   };
   let operationFailed = false;
@@ -748,6 +801,36 @@ export async function markDeepSeekCleanupBarrierLocked(stateDirectory, ownerDire
   if (persisted === undefined || typeof persisted.unknownRuntime !== 'boolean'
     || (persisted.unknownRuntime !== true
       && (unknownRuntime || runtimePids.some((pid) => !persisted.runtimePids.includes(pid))))) {
+    throw cleanupBlockedError();
+  }
+}
+
+/**
+ * Publish a provisional barrier before spawning a runtime. If the supervisor
+ * dies between spawn and owner publication, this fail-closed barrier keeps
+ * the next launch from admitting a runtime while the unregistered child may
+ * still be alive.
+ */
+export async function publishDeepSeekStartupBarrierLocked(stateDirectory) {
+  const barrierPath = join(stateDirectory, CLEANUP_BARRIER_FILE);
+  try {
+    await writeFile(
+      barrierPath,
+      `${JSON.stringify({ runtimePids: [], runtimeCreationTimes: [], unknownRuntime: true })}\n`,
+      { flag: 'wx', mode: 0o600 },
+    );
+  } catch (error) {
+    if (error?.code !== 'EEXIST') throw cleanupBlockedError();
+  }
+  const persisted = await readCleanupBarrier(stateDirectory);
+  if (persisted === undefined || persisted.unknownRuntime !== true) throw cleanupBlockedError();
+}
+
+/** Remove the provisional startup barrier after the owner is durably published. */
+export async function releaseDeepSeekStartupBarrierLocked(stateDirectory) {
+  try {
+    await rm(join(stateDirectory, CLEANUP_BARRIER_FILE), { force: true });
+  } catch {
     throw cleanupBlockedError();
   }
 }

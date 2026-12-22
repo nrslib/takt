@@ -499,8 +499,13 @@ function processKey(
   providerOptions: DeepSeekHarnessProviderOptions | undefined,
   environment: ProcessEnvironmentResolution,
   binding: DeepSeekCredentialBinding,
+  denyUserQuestions: boolean,
+  includePermissionMode = true,
 ): string {
-  const { systemPrompt, ...identityConfiguration } = configuration;
+  const { systemPrompt, permissionMode, ...baseIdentityConfiguration } = configuration;
+  const identityConfiguration = includePermissionMode && permissionMode !== undefined
+    ? { ...baseIdentityConfiguration, permissionMode }
+    : baseIdentityConfiguration;
   const secretFingerprint = createHash('sha256')
     .update(JSON.stringify(environment.knownSecrets))
     .digest('hex');
@@ -513,6 +518,7 @@ function processKey(
     ...(systemPrompt === undefined
       ? {}
       : { systemPromptFingerprint: createHash('sha256').update(systemPrompt).digest('hex') }),
+    denyUserQuestions,
     providerOptions: stableValue(nonSecretProviderOptions),
     secretFingerprint,
     credentialFingerprint: binding.fingerprint,
@@ -988,6 +994,7 @@ class DeepSeekHarnessProcess {
     private readonly credentialPatch: DeepSeekCredentialPatch,
     private readonly pluginResolution: ResolvedDeepSeekHarnessPlugins,
     readonly identity: string,
+    readonly permissionAgnosticIdentity: string,
     readonly credentialFingerprint: string,
     private readonly modules: ManagedDeepSeekHarnessModules,
     private readonly denyUserQuestions = false,
@@ -1428,6 +1435,7 @@ function mapSdkError(
 
 interface SessionBinding {
   identity: string;
+  permissionAgnosticIdentity: string;
   credentialFingerprint: string;
 }
 
@@ -1495,7 +1503,7 @@ class DeepSeekHarnessContinuationError extends Error {
 async function getOrCreateProcess(
   options: DeepSeekHarnessCallOptions,
   credentialFailureContext: CredentialFailureContext,
-): Promise<DeepSeekHarnessProcess> {
+): Promise<{ process: DeepSeekHarnessProcess; startsFreshSession: boolean }> {
   assertSupportedDeepSeekHarnessPlatform();
   const providerOptions = options.providerOptions;
   const configuration = resolveDeepSeekConfiguration(options, providerOptions);
@@ -1528,10 +1536,21 @@ async function getOrCreateProcess(
   );
   assertOpaqueSessionId(options.sessionId, environment.knownSecrets);
 
-  const identity = processKey(configuration, providerOptions, environment, binding);
+  const denyUserQuestions = options.onUserQuestion !== undefined;
+  const identity = processKey(configuration, providerOptions, environment, binding, denyUserQuestions);
+  const permissionAgnosticIdentity = processKey(
+    configuration,
+    providerOptions,
+    environment,
+    binding,
+    denyUserQuestions,
+    false,
+  );
+  const oneShotKey = `one-shot:${++oneShotProcessSequence}`;
   const sessionKey = options.sessionId === undefined
-    ? `one-shot:${++oneShotProcessSequence}`
+    ? oneShotKey
     : sessionProcessKey(options.sessionId);
+  let startsFreshSession = options.sessionId === undefined;
 
   if (options.sessionId !== undefined) {
     const priorBinding = sessionBindings.get(options.sessionId);
@@ -1544,17 +1563,27 @@ async function getOrCreateProcess(
           { sourceHomeOrigin: binding.home.origin, reference: binding.ref },
         );
       }
-      if (priorBinding.identity !== identity) throw new DeepSeekHarnessContinuationError();
-      if (priorProcess !== undefined && !priorProcess.isClosed) {
+      if (priorBinding.identity !== identity) {
+        if (priorBinding.permissionAgnosticIdentity === permissionAgnosticIdentity) {
+          // Only the permission preset changed: keep processes isolated by
+          // permission and start a fresh SDK session instead of refusing the step.
+          startsFreshSession = true;
+        } else {
+          throw new DeepSeekHarnessContinuationError();
+        }
+      } else if (priorProcess !== undefined && !priorProcess.isClosed) {
         priorProcess.activeTurns += 1;
         priorProcess.lastUsed = ++runtimeUseSequence;
-        return priorProcess;
+        return { process: priorProcess, startsFreshSession: false };
       }
     }
-    // A supplied ID is a continuation request, never permission to mint a new
-    // SDK session. Preserve cleanup-barrier diagnostics before refusing it.
-    await assertDeepSeekRuntimeCreationAllowed();
-    throw new DeepSeekHarnessContinuationError();
+    // A supplied ID is a continuation request: refuse unless the compatibility
+    // checks above allowed a fresh session for a permission-only change.
+    // Preserve cleanup-barrier diagnostics before refusing it.
+    if (!startsFreshSession) {
+      await assertDeepSeekRuntimeCreationAllowed();
+      throw new DeepSeekHarnessContinuationError();
+    }
   }
 
   await assertDeepSeekRuntimeCreationAllowed();
@@ -1583,12 +1612,16 @@ async function getOrCreateProcess(
       credentialPatch,
       pluginResolution,
       identity,
+      permissionAgnosticIdentity,
       binding.fingerprint,
       managedModules,
-      options.onUserQuestion !== undefined,
+      denyUserQuestions,
     );
-    processes.set(sessionKey, processRecord);
-    return processRecord;
+    const processKeyForCreation = startsFreshSession && options.sessionId !== undefined
+      ? `one-shot:${++oneShotProcessSequence}`
+      : sessionKey;
+    processes.set(processKeyForCreation, processRecord);
+    return { process: processRecord, startsFreshSession };
   } catch (error) {
     if (processRecord !== undefined) removeProcess(processRecord);
     if (credentialPatch !== undefined) await credentialPatch.dispose().catch(() => undefined);
@@ -1904,18 +1937,21 @@ export async function callDeepSeekHarness(
   };
   try {
     const run = async (): Promise<AgentResponse> => {
-      const currentProcess = await getOrCreateProcess(turnOptions, credentialFailureContext);
+      const {
+        process: currentProcess,
+        startsFreshSession,
+      } = await getOrCreateProcess(turnOptions, credentialFailureContext);
       processRecord = currentProcess;
       let turnReleased = false;
       try {
         const result = await currentProcess.run(
           prompt,
-          requestedSessionId,
+          startsFreshSession ? undefined : requestedSessionId,
           state,
           turnOptions.onStream,
           turnOptions.abortSignal,
         );
-        if (requestedSessionId === undefined) {
+        if (startsFreshSession) {
           if (!(await markDeepSeekSessionUsed(result.sessionId))) {
             throw new DeepSeekHarnessContinuationError();
           }
@@ -1929,6 +1965,7 @@ export async function callDeepSeekHarness(
           processes.set(sessionKey, currentProcess);
           sessionBindings.set(result.sessionId, {
             identity: currentProcess.identity,
+            permissionAgnosticIdentity: currentProcess.permissionAgnosticIdentity,
             credentialFingerprint: currentProcess.credentialFingerprint,
           });
         }

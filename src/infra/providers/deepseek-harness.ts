@@ -1,4 +1,4 @@
-import { isDenyAskUserQuestionHandler } from '../../core/workflow/index.js';
+import { isDenyAskUserQuestionHandler } from '../../core/workflow/ask-user-question-error.js';
 import type { AgentResponse } from '../../core/models/index.js';
 import type {
   AgentSetup,

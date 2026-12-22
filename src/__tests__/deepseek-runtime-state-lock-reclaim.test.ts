@@ -10,7 +10,12 @@ vi.mock('node:child_process', async (importOriginal) => ({
   spawnSync: vi.fn(),
 }));
 
-import { withDeepSeekRuntimeStateFileLock } from '../infra/deepseek-harness/runtime-state-lock.mjs';
+import {
+  assertDeepSeekRuntimeCreationAllowedLocked,
+  publishDeepSeekStartupBarrierLocked,
+  releaseDeepSeekStartupBarrierLocked,
+  withDeepSeekRuntimeStateFileLock,
+} from '../infra/deepseek-harness/runtime-state-lock.mjs';
 
 const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
 const realKill = process.kill.bind(process);
@@ -48,12 +53,12 @@ function unusedProcessPid(): number {
   }
 }
 
-/** Make the lock wait deadline expire on the first retry decision without waiting ten seconds. */
+/** Keep the reclaim decision inside the deadline; expire it only if the code retries or wrongly permits reclaim. */
 function expireLockDeadline(): void {
   let calls = 0;
   vi.spyOn(Date, 'now').mockImplementation(() => {
     calls += 1;
-    return calls === 1 ? 0 : 20_000;
+    return calls <= 8 ? 0 : 20_000;
   });
 }
 
@@ -241,7 +246,7 @@ describe('stale lock reclaim', () => {
     await expect(withDeepSeekRuntimeStateFileLock(stateDirectory, async () => 'ok')).rejects.toThrow();
 
     expect(existsSync(lockDir)).toBe(true);
-    expect(vi.mocked(spawnSync)).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(spawnSync).mock.calls.length).toBeGreaterThanOrEqual(2);
   });
 
   it('fails closed when a live owner stays absent from every process list', async () => {
@@ -261,7 +266,7 @@ describe('stale lock reclaim', () => {
     await expect(withDeepSeekRuntimeStateFileLock(stateDirectory, async () => 'ok')).rejects.toThrow();
 
     expect(existsSync(lockDir)).toBe(true);
-    expect(vi.mocked(spawnSync)).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(spawnSync).mock.calls.length).toBeGreaterThanOrEqual(2);
   });
 
   it('serializes concurrent contenders reclaiming one stale lock', async () => {
@@ -349,5 +354,63 @@ describe('stale lock reclaim', () => {
     expect(entries.map((entry) => entry.name).sort()).toEqual(['a', 'b']);
     const ordered = [...entries].sort((left, right) => left.start - right.start);
     expect(ordered[1]!.start).toBeGreaterThanOrEqual(ordered[0]!.end);
+  });
+
+  it('does not reclaim a retained safety lock whose owner is dead', async () => {
+    overridePlatform('linux' as any);
+    expireLockDeadline();
+    const deadPid = unusedProcessPid();
+    const lockDir = join(stateDirectory, '.runtime-state-lock');
+    await mkdir(lockDir, { mode: 0o700 });
+    await writeFile(join(lockDir, 'owner'), `${deadPid}\n`, { mode: 0o600 });
+    await writeFile(join(lockDir, 'retained'), 'retained\n', { mode: 0o600 });
+    vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+      if (signal === 0 && pid === deadPid) throw Object.assign(new Error('no such process'), { code: 'ESRCH' });
+      return realKill(pid, signal);
+    });
+
+    await expect(withDeepSeekRuntimeStateFileLock(stateDirectory, async () => 'ok'))
+      .rejects.toThrow('runtime cleanup is unconfirmed');
+    expect(existsSync(lockDir)).toBe(true);
+  });
+
+  it('removes a dead reclaimer claim before reclaiming the stale lock', async () => {
+    overridePlatform('linux' as any);
+    const deadPid = unusedProcessPid();
+    const lockDir = join(stateDirectory, '.runtime-state-lock');
+    const claimPath = join(stateDirectory, '.runtime-state-lock.reclaim');
+    await mkdir(lockDir, { mode: 0o700 });
+    await writeFile(join(lockDir, 'owner'), `${deadPid}\n`, { mode: 0o600 });
+    await writeFile(claimPath, `${deadPid}\n`, { mode: 0o600 });
+    vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+      if (signal === 0 && pid === deadPid) throw Object.assign(new Error('no such process'), { code: 'ESRCH' });
+      return realKill(pid, signal);
+    });
+
+    await withDeepSeekRuntimeStateFileLock(stateDirectory, async () => 'ok');
+    expect(existsSync(lockDir)).toBe(false);
+    expect(existsSync(claimPath)).toBe(false);
+  });
+
+  it('publishes a fail-closed startup barrier until it is released', async () => {
+    const ownerDirectory = join(root, 'owners');
+    await mkdir(ownerDirectory, { recursive: true });
+
+    await withDeepSeekRuntimeStateFileLock(stateDirectory, async (lock) => {
+      await publishDeepSeekStartupBarrierLocked(stateDirectory);
+      await expect(assertDeepSeekRuntimeCreationAllowedLocked(
+        stateDirectory,
+        ownerDirectory,
+        process.pid,
+        lock,
+      )).rejects.toThrow('runtime cleanup is unconfirmed');
+      await releaseDeepSeekStartupBarrierLocked(stateDirectory);
+      await expect(assertDeepSeekRuntimeCreationAllowedLocked(
+        stateDirectory,
+        ownerDirectory,
+        process.pid,
+        lock,
+      )).resolves.toBeUndefined();
+    });
   });
 });

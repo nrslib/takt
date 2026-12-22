@@ -45,6 +45,9 @@ export function markDeepSeekCleanupBarrierLocked(
   unregisteredRuntimePid?: number,
 ): Promise<void>;
 
+export function publishDeepSeekStartupBarrierLocked(stateDirectory: string): Promise<void>;
+export function releaseDeepSeekStartupBarrierLocked(stateDirectory: string): Promise<void>;
+
 export function listWindowsProcesses(): { pid: number; ppid: number; createdAt: number }[] | undefined;
 
 export function collectWindowsDescendantPids(

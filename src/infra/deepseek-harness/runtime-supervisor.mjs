@@ -16,6 +16,8 @@ import {
   isWindowsProcessTreeAlive,
   listWindowsProcesses,
   markDeepSeekCleanupBarrierLocked,
+  publishDeepSeekStartupBarrierLocked,
+  releaseDeepSeekStartupBarrierLocked,
   validateDeepSeekRuntimeCleanup,
   withDeepSeekRuntimeStateFileLock,
 } from './runtime-state-lock.mjs';
@@ -296,6 +298,9 @@ let startupFailed = false;
 try {
   await withDeepSeekRuntimeStateFileLock(stateDirectory, async (lock) => {
     await assertDeepSeekRuntimeCreationAllowedLocked(stateDirectory, ownerDirectory, parentPid, lock);
+    // Cover the spawn-to-owner-publication window: if this supervisor dies
+    // before publishing its owner, the provisional barrier fails closed.
+    await publishDeepSeekStartupBarrierLocked(stateDirectory);
     try {
       const runtimeEnv = {
         ...process.env,
@@ -348,15 +353,31 @@ try {
         runtime.once('error', reject);
       });
       await writeOwner();
+      await releaseDeepSeekStartupBarrierLocked(stateDirectory);
     } catch (error) {
       // Until publication succeeds, the shared registry cannot account for this group.
       // Reap it under the same lock; otherwise a peer may spawn across this gap.
-      if (runtime?.pid !== undefined) {
+      if (runtime?.pid === undefined) {
+        // No runtime child exists, so the provisional barrier can be removed.
+        try {
+          await releaseDeepSeekStartupBarrierLocked(stateDirectory);
+        } catch {
+          lock.retain();
+        }
+      } else {
         let cleanupConfirmed = false;
         try {
           cleanupConfirmed = await cleanRuntimeGroupLocked(lock);
         } finally {
-          if (!cleanupConfirmed) lock.retain();
+          if (cleanupConfirmed) {
+            try {
+              await releaseDeepSeekStartupBarrierLocked(stateDirectory);
+            } catch {
+              lock.retain();
+            }
+          } else {
+            lock.retain();
+          }
         }
       }
       throw error;

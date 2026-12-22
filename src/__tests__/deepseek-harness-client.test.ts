@@ -685,7 +685,7 @@ describe('DeepSeek Harness TypeScript SDK client', () => {
     expect(run).toHaveBeenCalledTimes(1);
   });
 
-  it('does not reuse a live process when the permission preset changes for the same session', async () => {
+  it('starts a new isolated session when the permission preset changes for the same TAKT session', async () => {
     vi.spyOn(DeepSeekHarness.prototype, 'start').mockResolvedValue(undefined);
     vi.spyOn(DeepSeekHarness.prototype, 'close').mockResolvedValue(undefined);
     vi.spyOn(managedTestModules.sdk.HarnessSession.prototype, 'run').mockImplementation(async function (
@@ -700,8 +700,9 @@ describe('DeepSeek Harness TypeScript SDK client', () => {
         notifications: [],
       };
     });
+    let nextSession = 0;
     const run = vi.spyOn(DeepSeekHarness.prototype, 'run').mockImplementation(async (_input, options) => {
-      const sessionId = options?.sessionId ?? 'permission-separation-session';
+      const sessionId = options?.sessionId ?? `permission-separation-session-${++nextSession}`;
       options?.onNotification?.({ method: 'session.event', params: { sessionId,
         event: { type: 'turn/end', data: { reason: { kind: 'completed' } } } } });
       return { sessionId, finalResponse: 'done', events: [], notifications: [] };
@@ -718,8 +719,32 @@ describe('DeepSeek Harness TypeScript SDK client', () => {
       permissionMode: 'read-only',
     });
 
-    expect(second.status).toBe('error');
-    expect(second.content).toContain('cannot continue this session after runtime replacement or teardown');
+    expect(second.status).toBe('done');
+    expect(second.sessionId).toBeDefined();
+    expect(second.sessionId).not.toBe(first.sessionId);
+    expect(run).toHaveBeenCalledTimes(2);
+  });
+
+  it('refuses continuation when the deny ask-user handler presence changes identity', async () => {
+    vi.spyOn(DeepSeekHarness.prototype, 'start').mockResolvedValue(undefined);
+    vi.spyOn(DeepSeekHarness.prototype, 'close').mockResolvedValue(undefined);
+    const run = vi.spyOn(DeepSeekHarness.prototype, 'run').mockImplementation(async (_input, options) => {
+      const sessionId = options?.sessionId ?? 'handler-identity-session';
+      options?.onNotification?.({ method: 'session.event', params: { sessionId,
+        event: { type: 'turn/end', data: { reason: { kind: 'completed' } } } } });
+      return { sessionId, finalResponse: 'done', events: [], notifications: [] };
+    });
+
+    const first = await callDeepSeekHarness('worker', 'first', { cwd: temporaryRoot });
+    expect(first.status).toBe('done');
+    const changed = await callDeepSeekHarness('worker', 'second', {
+      cwd: temporaryRoot,
+      sessionId: first.sessionId,
+      onUserQuestion: createDenyAskUserQuestionHandler(),
+    });
+
+    expect(changed.status).toBe('error');
+    expect(changed.content).toContain('cannot continue this session after runtime replacement or teardown');
     expect(run).toHaveBeenCalledTimes(1);
   });
 
