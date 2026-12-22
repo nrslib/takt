@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, type Ref } from 'react';
 import { requestWorkflowEdit, type WorkflowChatMessage, type WorkflowEditorScope } from '../../../../public/api.js';
 import { AttachmentText, ComposerAttachment } from '../../../shared/composer-attachment.js';
 import { EditorChatActivity, EditorChatTranscript } from '../../../shared/editor-chat.js';
+import { useSpeechInput } from '../../../shared/use-speech-input.js';
+import { SpeechInputButton } from '../../../shared/speech-input-button.js';
 
 interface Proposal { before: string; after: string }
 
@@ -42,12 +44,15 @@ export function WorkflowEditChat({ scope, file, content, step, disabled, inputRe
   const [error, setError] = useState('');
   const [pending, setPending] = useState<{ message: string; startedAt: number }>();
   const sending = pending !== undefined;
+  const speech = useSpeechInput(JSON.stringify([scope, file, step]), open && !disabled && !sending,
+    (text) => setInput((current) => (current + text).slice(0, 4_000)));
   const request = useRef<AbortController>(null);
   useEffect(() => () => request.current?.abort(), []);
 
   async function send() {
     const message = input.trim();
     if (message === '' || request.current !== null || disabled) return;
+    speech.cancel();
     const controller = new AbortController();
     request.current = controller;
     setPending({ message, startedAt: performance.now() });
@@ -80,11 +85,12 @@ export function WorkflowEditChat({ scope, file, content, step, disabled, inputRe
       if (event.key !== 'Escape' || event.nativeEvent.isComposing) return;
       event.preventDefault();
       event.stopPropagation();
+      speech.cancel();
       onClose();
     }}>
     <div className="editor-chat-heading">
       <h3 id="workflow-ai-heading">{CHAT_LABEL}</h3>
-      <button type="button" ref={closeRef} aria-label="AIと作るを閉じる" onClick={onClose}>×</button>
+      <button type="button" ref={closeRef} aria-label="AIと作るを閉じる" onClick={() => { speech.cancel(); onClose(); }}>×</button>
     </div>
     <EditorChatTranscript messages={messages} pending={pending?.message} open={open} />
     {proposal !== undefined && <section className="workflow-edit-proposal" aria-label="Workflow の変更案">
@@ -109,9 +115,12 @@ export function WorkflowEditChat({ scope, file, content, step, disabled, inputRe
             event.preventDefault(); void send();
           }
         }} />
-      {pending !== undefined ? <div className="scope"><EditorChatActivity startedAt={pending.startedAt} />
-        <button type="button" onClick={cancel}>中断</button></div>
-        : <button className="primary" disabled={disabled || input.trim() === ''}>送信</button>}
+      <div className="editor-chat-actions">
+        <SpeechInputButton speech={speech} />
+        {pending !== undefined ? <div className="scope"><EditorChatActivity startedAt={pending.startedAt} />
+          <button type="button" onClick={cancel}>中断</button></div>
+          : <button className="primary" disabled={disabled || input.trim() === ''}>送信</button>}
+      </div>
     </form>
   </aside>;
 }

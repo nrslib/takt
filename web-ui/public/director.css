@@ -578,8 +578,8 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
     .composer textarea:focus-visible { outline: none; }
   }
 }
-.composer .actions > button:not(.primary) { background: transparent; border-color: var(--edge); }
-.composer .actions > button:not(.primary):hover:not(:disabled) { background: var(--hover); }
+.composer .composer-send-actions > button:not(.primary) { background: transparent; border-color: var(--edge); }
+.composer .composer-send-actions > button:not(.primary):hover:not(:disabled) { background: var(--hover); }
 .composer .primary { margin-inline-start: auto; padding-inline: 18px; border-radius: 9px; }
 .composer .primary:disabled { opacity: .68; }
 .proposal-request-comment { max-height: 4.5em; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
@@ -1282,7 +1282,6 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
 .editor-chat-message p { white-space: pre-wrap; }
 .editor-chat-message[data-role="user"] { justify-self: end; background: var(--bubble); padding: 8px 10px; border-radius: 8px; }
 :is(.workflow-edit-chat, .settings-edit-chat) form, .workflow-edit-proposal { display: grid; gap: 8px; min-width: 0; }
-:is(.workflow-edit-chat, .settings-edit-chat) form > button { justify-self: end; }
 :is(.workflow-edit-chat, .settings-edit-chat) textarea { width: 100%; }
 .workflow-chat-elapsed { min-width: 3ch; color: var(--quiet); font-variant-numeric: tabular-nums; }
 .workflow-scalar > span:last-child { white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -1345,3 +1344,26 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
 .settings-field-help { display: grid; gap: 5px; min-width: 0; font-size: 13px; }
 .settings-field-reference { display: grid; grid-template-columns: 4em minmax(0, 1fr); gap: 6px; color: var(--quiet); }
 .settings-field-reference code { color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; }
+.speech-input {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.speech-input button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.speech-input button[aria-pressed="true"] {
+  color: var(--accent);
+  border-color: currentColor;
+}
+
+.speech-input [role="status"] { overflow-wrap: anywhere; }
+.composer-send-actions { display: flex; align-items: center; gap: 8px; margin-inline-start: auto; }
+.editor-chat-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.editor-chat-actions > :last-child { margin-inline-start: auto; }

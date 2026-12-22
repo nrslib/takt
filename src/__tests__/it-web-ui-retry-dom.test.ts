@@ -461,6 +461,7 @@ function createDocument() {
     '#chat-task-action-context', '#chat-task-action-options', '#chat-title', '#chat-message',
     '#chat-mode', '#chat-new-button', '#chat-send-button', '#chat-session-meta',
     '#chat-message-status', '#chat-thinking', '#chat-thinking-content', '#chat-thinking-label',
+    '#chat-voice-button', '#chat-voice-status',
     '#chat-thinking-state', '#chat-transcript', '#directory-cancel-button', '#directory-close-button',
     '#directory-current-path', '#directory-dialog', '#directory-go-button', '#directory-list',
     '#directory-message', '#directory-native-picker-button', '#directory-parent-button',
