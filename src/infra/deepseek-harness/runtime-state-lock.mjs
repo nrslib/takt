@@ -1,11 +1,14 @@
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { writeFileSync } from 'node:fs';
+import { mkdir, open, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import process from 'node:process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 
 const LOCK_DIRECTORY_NAME = '.runtime-state-lock';
+const RECLAIM_CLAIM_FILE = '.runtime-state-lock.reclaim';
+const RETAINED_LOCK_FILE = 'retained';
 const CLEANUP_BARRIER_FILE = 'cleanup-blocked';
 const LOCK_WAIT_TIMEOUT_MS = 10_000;
 const LOCK_RETRY_DELAY_MS = 10;
@@ -66,7 +69,7 @@ export function listWindowsProcesses() {
     ['-NoProfile', '-NonInteractive', '-Command', "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,@{Name='CreationDate';Expression={$_.CreationDate.ToUniversalTime().ToString('o')}} | ConvertTo-Json -Compress"],
     { encoding: 'utf8', timeout: 5000, windowsHide: true },
   );
-  if (result.error || result.status !== 0) return undefined;
+  if (!result || result.error || result.status !== 0) return undefined;
   const stdout = typeof result.stdout === 'string' ? result.stdout.trim() : '';
   if (stdout.length === 0) return [];
   let parsed;
@@ -351,6 +354,14 @@ export async function withDeepSeekRuntimeStateFileLock(stateDirectory, operation
       if (error?.code !== 'EEXIST') {
         throw cleanupBlockedError();
       }
+      // A retained lock is a durable safety barrier, not an abandoned mutex.
+      let retainedLock = false;
+      try {
+        await readFile(join(lockDirectory, RETAINED_LOCK_FILE), 'utf8');
+        retainedLock = true;
+      } catch (error) {
+        if (error?.code !== 'ENOENT') retainedLock = true;
+      }
       // Reclaim a stale lock whose owner process has exited.
       let ownerPid;
       let ownerCreatedAt;
@@ -364,7 +375,7 @@ export async function withDeepSeekRuntimeStateFileLock(stateDirectory, operation
         ownerPid = NaN;
       }
       let reclaimable = false;
-      if (Number.isSafeInteger(ownerPid) && ownerPid > 0) {
+      if (!retainedLock && Number.isSafeInteger(ownerPid) && ownerPid > 0) {
         let alive = true;
         try { process.kill(ownerPid, 0); } catch (e) { if (e?.code === 'ESRCH') alive = false; }
         if (!alive) {
@@ -417,34 +428,54 @@ export async function withDeepSeekRuntimeStateFileLock(stateDirectory, operation
         reclaimable = false;
       }
       if (reclaimable && Date.now() < deadline) {
-        // Compare-and-delete: claim the lock atomically by renaming it, then
-        // delete only when the owner record still equals the decided record.
-        const quarantine = `${lockDirectory}.reclaim-${process.pid}-${randomUUID()}`;
-        let quarantined = false;
+        // Serialize reclamation with a dedicated claim file. Without it, two
+        // reclaimers can both decide a lock is stale and one can rename the
+        // other's freshly acquired lock away.
+        const claimPath = join(stateDirectory, RECLAIM_CLAIM_FILE);
+        let claim;
         try {
-          // Re-read immediately before claiming: an owner that acquired the
-          // lock after the decision must not be quarantined.
+          claim = await open(claimPath, 'wx', 0o600);
+          await claim.writeFile(`${process.pid}\n`);
+          await claim.close();
+        } catch (error) {
+          if (claim !== undefined) {
+            try { await claim.close(); } catch { /* already closed */ }
+            try { await rm(claimPath, { force: true }); } catch { /* best effort */ }
+          }
+          if (error?.code !== 'EEXIST') throw cleanupBlockedError();
+          await delay(LOCK_RETRY_DELAY_MS);
+          continue;
+        }
+        try {
+          // Another reclaimer may have completed before this claim was taken;
+          // re-read under the claim so a live replacement is never renamed.
           const confirmedOwner = await readFile(join(lockDirectory, 'owner'), 'utf8').catch(() => undefined);
           if (confirmedOwner === ownerRecord) {
-            await rename(lockDirectory, quarantine);
-            quarantined = true;
+            const quarantine = `${lockDirectory}.reclaim-${process.pid}-${randomUUID()}`;
+            let quarantined = false;
+            try {
+              await rename(lockDirectory, quarantine);
+              quarantined = true;
+            } catch {
+              // Another contender moved or removed the lock first; retry.
+            }
+            if (quarantined) {
+              let quarantinedOwner;
+              try {
+                quarantinedOwner = await readFile(join(quarantine, 'owner'), 'utf8');
+              } catch {
+                quarantinedOwner = undefined;
+              }
+              if (quarantinedOwner === ownerRecord) {
+                try { await rm(quarantine, { recursive: true, force: true }); } catch { throw cleanupBlockedError(); }
+              } else {
+                // The owner changed after the decision: never delete it.
+                try { await rename(quarantine, lockDirectory); } catch { throw cleanupBlockedError(); }
+              }
+            }
           }
-        } catch {
-          // Another contender moved or removed the lock first; retry.
-        }
-        if (quarantined) {
-          let quarantinedOwner;
-          try {
-            quarantinedOwner = await readFile(join(quarantine, 'owner'), 'utf8');
-          } catch {
-            quarantinedOwner = undefined;
-          }
-          if (quarantinedOwner === ownerRecord) {
-            try { await rm(quarantine, { recursive: true, force: true }); } catch { throw cleanupBlockedError(); }
-          } else {
-            // The owner changed after the decision: never delete it.
-            try { await rename(quarantine, lockDirectory); } catch { throw cleanupBlockedError(); }
-          }
+        } finally {
+          try { await rm(claimPath, { force: true }); } catch { throw cleanupBlockedError(); }
         }
         continue;
       }
@@ -456,7 +487,14 @@ export async function withDeepSeekRuntimeStateFileLock(stateDirectory, operation
   }
 
   let retainLock = false;
-  const lock = { retain: () => { retainLock = true; } };
+  const lock = {
+    retain: () => {
+      retainLock = true;
+      // Keep a durable marker so a later process cannot mistake this safety
+      // lock for an abandoned mutex after this process exits.
+      writeFileSync(join(lockDirectory, RETAINED_LOCK_FILE), 'retained\n', { mode: 0o600, flag: 'wx' });
+    },
+  };
   let operationFailed = false;
   let operationError;
   let result;

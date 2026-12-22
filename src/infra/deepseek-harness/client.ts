@@ -501,7 +501,6 @@ function processKey(
   binding: DeepSeekCredentialBinding,
 ): string {
   const { systemPrompt, ...identityConfiguration } = configuration;
-  void systemPrompt;
   const secretFingerprint = createHash('sha256')
     .update(JSON.stringify(environment.knownSecrets))
     .digest('hex');
@@ -511,7 +510,9 @@ function processKey(
   );
   return JSON.stringify({
     configuration: identityConfiguration,
-
+    ...(systemPrompt === undefined
+      ? {}
+      : { systemPromptFingerprint: createHash('sha256').update(systemPrompt).digest('hex') }),
     providerOptions: stableValue(nonSecretProviderOptions),
     secretFingerprint,
     credentialFingerprint: binding.fingerprint,
