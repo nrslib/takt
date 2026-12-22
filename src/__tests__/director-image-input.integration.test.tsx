@@ -356,6 +356,49 @@ it.each(['\x07', '\\'])('discards an interrupted image continuation after Ctrl+C
   }
 });
 
+it('discards a split image header continuation after Ctrl+C and sends only later input', async () => {
+  const c = mount();
+  const tick = (): Promise<void> => new Promise<void>((resolve) => { setTimeout(resolve, 20); });
+  try {
+    await draft(c, 'Unsent draft');
+    c.app.stdin.write('\x1b]');
+    c.app.stdin.write('1337;File=inline=1;');
+    await tick();
+    c.app.stdin.write('\x03');
+    await waitFor(() => {
+      expect(c.prompt()).toContain(getLabel('director.placeholder', 'en'));
+      expect(c.prompt()).not.toContain('Unsent draft');
+    });
+    expect(c.onExit).not.toHaveBeenCalled();
+
+    for (const fragment of ['name=shot (1', ').png:iVBO', 'Rw0KGgo\x07']) {
+      c.app.stdin.write(fragment);
+      await tick();
+    }
+
+    const prompt = c.prompt();
+    expect(prompt).not.toContain('name=shot');
+    expect(prompt).not.toContain('shot (1');
+    expect(prompt).not.toContain(').png');
+    expect(prompt).not.toContain('iVBO');
+    expect(prompt).not.toContain('Rw0KGgo');
+    expect(prompt).not.toContain(image.placeholder);
+    expect(c.client.prepareImage).not.toHaveBeenCalled();
+    expect(c.client.submit).not.toHaveBeenCalled();
+    c.app.stdin.write(ENTER);
+    await tick();
+    expect(c.client.commands()).toEqual([]);
+
+    await draft(c, 'Next message');
+    c.app.stdin.write(ENTER);
+    await waitFor(() => expect(c.client.commands()).toEqual([{ kind: 'message', text: 'Next message' }]));
+    expect(c.client.prepareImage).not.toHaveBeenCalled();
+  } finally {
+    c.app.unmount();
+    rmSync(c.root, { recursive: true, force: true });
+  }
+});
+
 it('exits on Ctrl+C with an empty Director input while preparing an image and cleans up', async () => {
   const c = mount();
   const preparing = deferred<ManagerImageAttachmentReference>();
