@@ -576,7 +576,7 @@ export function DirectorDashboard() {
         </> : <>
           <p className="small">{proposalOwner(proposalTarget, inventory.managers)}</p>
           {extraPage?.error && <p className="feedback" role="status">{extraPage.error}</p>}
-          {proposalPage !== null && proposalControls.proposal === undefined && proposalControls.priorDecisions.length === 0 &&
+          {proposalPage !== null && proposalControls.proposal === undefined && !proposalControls.hasSelectedDecision &&
             <p role="status">選択した登録案を取得できません。</p>}
           <ProposalPanel controls={proposalControls} placement={{ kind: 'detail' }}
             loading={proposalPage === null && extraPage?.error === undefined && (target !== proposalTarget || !feedback.retry)} />

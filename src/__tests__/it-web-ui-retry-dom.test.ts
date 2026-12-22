@@ -3857,6 +3857,8 @@ steps:
       await lookupPending.waitFor();
       await page.clock.fastForward(4_001);
       await proposalPanel.getByText(/First proposal · 完了しました。/u).waitFor();
+      const unavailable = proposalDialog.getByText('選択した登録案を取得できません。', { exact: true });
+      expect(await unavailable.count()).toBe(0);
       await page.keyboard.press('Escape');
       await goalsButton.click();
       await goalsDrawer.waitFor({ state: 'hidden' });
@@ -3878,6 +3880,13 @@ steps:
       expect(await secondChoice.count()).toBe(0);
       expect(await goalsDrawer.getByTitle(remaining.title, { exact: true }).isVisible()).toBe(true);
       expect(await goalsDrawer.getByTitle(currentGoalTitle, { exact: true }).isVisible()).toBe(true);
+      await goalsDrawer.getByTitle(remaining.title, { exact: true }).click();
+      await proposalPanel.getByText(remaining.objective, { exact: true }).waitFor();
+      proposals = proposals.filter(({ proposalId }) => proposalId !== remaining.proposalId);
+      await page.locator('html').dispatchEvent('visibilitychange', { bubbles: true });
+      await unavailable.waitFor();
+      expect(await proposalPanel.getByText(`${first.title} · 完了しました。`, { exact: true }).isVisible()).toBe(true);
+      await page.keyboard.press('Escape');
       const withoutIssueChoice = page.locator('#sidebar-goals').getByTitle(withoutIssue.title, { exact: true });
       await withoutIssueChoice.click();
       await proposalPanel.getByText(`${first.title} · 完了しました。`, { exact: true }).waitFor();

@@ -15,7 +15,7 @@ import { goalDeletionVersion } from '../director/deleteGoal.js';
 import { MAKE_GOAL_COMMAND } from '../manager/conversationCommands.js';
 import { directorGoalRequestKind, makeDirectorGoalBatchRequest, makeGoalRequest } from '../manager/goalProposalRequest.js';
 import { globalDaemonConfiguration } from '../daemon/configuration.js';
-import { DaemonRouting } from '../daemon/routing.js';
+import { DaemonRouting, routeAssignment } from '../daemon/routing.js';
 import { standaloneInquiries } from '../daemon/conversationProjection.js';
 import type { ConversationClientSnapshot } from '../manager/conversationIpcClient.js';
 import type { QuestionTarget } from '../manager/conversationPort.js';
@@ -47,6 +47,12 @@ const operationQuery = z.object({ target: destination, id: z.uuid(), eventId: z.
 const goalSpecificationsQuery = z.object({ goal: opaqueId,
   acceptanceCriteriaVersion: z.string().regex(/^[1-9]\d*$/u).transform(Number).pipe(revision).optional() });
 const MAX_WORKER_WORKFLOW_READS = 2;
+
+interface ProposalAssignments {
+  directory: string;
+  assigned: ReadonlySet<string>;
+  owners: ReadonlyMap<string, string>;
+}
 
 export class DirectorDashboardError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
@@ -91,11 +97,13 @@ export class DirectorDashboard {
     }
     const snapshot = await this.conversations.read(director);
     const inventory = await this.inventoryWithStandalone(snapshot);
+    const assignments = parsed.goals !== undefined && inventory.managers.length > 0
+      ? await this.proposalAssignments() : undefined;
     const notices = preparedNotices(snapshot);
     let conversation: DashboardState['conversation'];
     if (parsed.target !== undefined) {
       const assignment = parsed.target === DIRECTOR_ID ? director : this.assignment(inventory, parsed.target);
-      const { directory } = await this.verifyAssignment(assignment);
+      const { directory } = await this.verifyAssignment(assignment, assignments);
       const current = assignment === director ? snapshot : await this.conversations.read(assignment);
       const reports = assignment === director ? await readDirectorReports(snapshot, new DaemonNotifications(directory)) : undefined;
       conversation = { ...conversationPage(current, parsed.before, inventory.goals, assignment === director && parsed.board === undefined ? notices : undefined, reports),
@@ -112,7 +120,7 @@ export class DirectorDashboard {
       ...(snapshot.directorGoalDeletion && snapshot.webOperationIds ? { directorGoalDeletion: true } : {}),
       inventory: displayInventory(inventory, board),
       boardProposals: displayBoardProposals(snapshot, inventory),
-      ...(parsed.goals === undefined ? {} : { managerProposals: await this.managerProposals(inventory) }),
+      ...(parsed.goals === undefined ? {} : { managerProposals: await this.managerProposals(inventory, assignments) }),
       conversation,
       preparedNotices: notices,
     };
@@ -445,19 +453,29 @@ export class DirectorDashboard {
     }
   }
 
-  private async managerProposals(inventory: ReturnType<typeof directorInventory>): Promise<ManagerProposals> {
+  private async proposalAssignments(): Promise<ProposalAssignments | undefined> {
+    const directory = await resolveDaemonConfigDirectory(this.configDirectory);
+    const routing = new DaemonRouting(directory);
+    try {
+      const routes = await routing.routes();
+      return {
+        directory,
+        assigned: new Set((await routing.assignments(routes)).map(conversationId)),
+        owners: new Map(routes.map((route) => [route.repositoryDirectory, conversationId(routeAssignment(route))])),
+      };
+    } catch {
+      return undefined;
+    }
+  }
+
+  private async managerProposals(inventory: ReturnType<typeof directorInventory>, assignments?: ProposalAssignments): Promise<ManagerProposals> {
     const proposals: ManagerProposals['proposals'][number][] = [];
     let incomplete = inventory.incomplete;
     if (inventory.managers.length === 0) return { proposals, incomplete };
-    const directory = await resolveDaemonConfigDirectory(this.configDirectory);
+    if (assignments === undefined) return { proposals, incomplete: true };
+    const { directory, assigned, owners } = assignments;
     const store = new ConversationStateStore(directory);
     const managers = new DirectorManagerStateStore(directory);
-    let assigned: ReadonlySet<string>;
-    try {
-      assigned = new Set((await new DaemonRouting(directory).assignments()).map(conversationId));
-    } catch {
-      return { proposals, incomplete: true };
-    }
     for (const manager of inventory.managers) {
       const target = conversationId(manager);
       try {
@@ -468,6 +486,9 @@ export class DirectorDashboard {
         const saved = await store.read(target);
         if (saved === undefined) continue;
         for (const proposal of saved.record.proposals) {
+          const owner = owners.get(proposal.repositoryDirectory);
+          if (owner === undefined) incomplete = true;
+          if (owner !== target) continue;
           proposals.push({ target, ...proposalHeader(proposal), revision: proposal.revision });
         }
       } catch {
@@ -547,12 +568,13 @@ export class DirectorDashboard {
     return managerIdentity(manager);
   }
 
-  private async verifyAssignment(assignment: ConversationAssignment): Promise<DaemonRouting> {
-    const directory = await resolveDaemonConfigDirectory(this.configDirectory);
+  private async verifyAssignment(assignment: ConversationAssignment, assignments?: ProposalAssignments): Promise<DaemonRouting> {
+    const directory = assignments?.directory ?? await resolveDaemonConfigDirectory(this.configDirectory);
     const routing = new DaemonRouting(directory);
     if (assignment.kind === 'daemon') return routing;
     const id = conversationId(assignment);
-    if (!await routing.permits(assignment, id) || await new DirectorManagerStateStore(directory).isFired(id)) {
+    const permitted = assignments?.assigned.has(id) ?? await routing.permits(assignment, id);
+    if (!permitted || await new DirectorManagerStateStore(directory).isFired(id)) {
       throw new DirectorDashboardError(409, '担当 Manager が変更されました。');
     }
     return routing;

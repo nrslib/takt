@@ -19,6 +19,7 @@ import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from
 import { isMap, parseDocument, stringify } from 'yaml';
 import { z } from 'zod/v4';
 import { DirectorInquiryReminders } from '../features/daemon/directorInquiryReminders.js';
+import { DaemonRouting } from '../features/daemon/routing.js';
 import { FileDaemonWatchSource } from '../features/daemon/watchSource.js';
 import { WatchObservations } from '../features/daemon/watchers/observations.js';
 import { FileWatchRecords } from '../infra/daemon/watchRecords.js';
@@ -3473,6 +3474,29 @@ it('discusses a Manager proposal only with the selected Manager and current revi
   expect(conversation.proposals).toContainEqual(expect.objectContaining({ proposalId, revision,
     specifications: { ...specifications, gherkin: specifications.gherkin.replace('fixture-value', '[REDACTED]') },
   }));
+});
+
+it('lists only proposals for repositories still assigned to the workspace Manager', async () => {
+  const { id } = await createWorkspace({ globalConfigDirectory: directory, name: 'Release', repositoryDirectories: [repository, alternateRepository] });
+  const assignment = { kind: 'workspace' as const, workspaceId: id };
+  const target = conversationId(assignment);
+  const client = await openTui(assignment);
+  const summary = { objective: 'Prepare release', acceptanceCriteria: ['Check release'], constraints: [], outOfScope: [] };
+  expect(await client.submit({ kind: 'propose_summary', conversationId: target, summary, repositoryDirectory: repository }))
+    .toMatchObject({ kind: 'accepted' });
+  await fixture.settled();
+
+  const assignments = vi.spyOn(DaemonRouting.prototype, 'assignments');
+  try {
+    const before = await json(`state?target=${target}&goals=1`);
+    expect(before.managerProposals).toEqual({ incomplete: false, proposals: [expect.objectContaining({ target, repository: 'project' })] });
+    expect(assignments).toHaveBeenCalledWith(expect.arrayContaining([{ repositoryDirectory: repository, workspaceId: id }]));
+  } finally { assignments.mockRestore(); }
+
+  await removeWorkspaceRepository(directory, id, repository);
+  expect((await json(`state?target=${target}&goals=1`)).managerProposals).toEqual({ incomplete: false, proposals: [] });
+  await rename(repository, join(directory, 'offline'));
+  expect((await json(`state?target=${target}&goals=1`)).managerProposals).toEqual({ incomplete: true, proposals: [] });
 });
 
 it('checks a saved proposal result only while its Manager remains assigned', async () => {

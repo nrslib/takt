@@ -51,7 +51,7 @@ export function useProposals({ target, page, visible, listOpen, selectedProposal
   const priorDecisions = [...proposalOperations].flatMap(([key, entry]) => {
     const result = submissions.get(key);
     if (result === undefined || entry.target === DIRECTOR && isApprovalComplete(key)) return [];
-    return [{ key, target: entry.target,
+    return [{ key, target: entry.target, proposalId: entry.proposalId,
       title: entry.action === 'quint' ? `${entry.title} · Quint` : entry.title, result }];
   });
 
@@ -94,6 +94,7 @@ export function useProposals({ target, page, visible, listOpen, selectedProposal
     chooseIssue(create: boolean) {
       if (canDecide && issueChoiceKey !== undefined) setIssueChoice({ key: issueChoiceKey, create });
     },
+    hasSelectedDecision: priorDecisions.some((entry) => entry.target === target && entry.proposalId === selectedProposalId),
     priorDecisions: priorDecisions.filter((entry) => entry.target === target && entry.key !== proposalKey && entry.key !== verificationKey)
       .map(({ key, title, result }) => ({ key, title, ...decisionControls(key, result) })),
     pendingDecisions: priorDecisions.filter((entry) => isUnresolved(entry.result))
