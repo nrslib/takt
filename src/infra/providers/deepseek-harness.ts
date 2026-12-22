@@ -1,3 +1,4 @@
+import { isDenyAskUserQuestionHandler } from '../../core/workflow/index.js';
 import type { AgentResponse } from '../../core/models/index.js';
 import type {
   AgentSetup,
@@ -24,6 +25,19 @@ async function callDeepSeekHarnessLazy(
   return callDeepSeekHarness(agentType, prompt, options);
 }
 
+
+/** Map a TAKT permission mode to the DeepSeek Harness permission preset name. */
+function mapPermissionModeToDshPreset(
+  permissionMode: ProviderCallOptions['permissionMode'],
+  bypassPermissions: boolean | undefined,
+): 'read-only' | 'workspace-write' | 'danger-full-access' | undefined {
+  if (bypassPermissions === true) return 'danger-full-access';
+  if (permissionMode === 'readonly') return 'read-only';
+  if (permissionMode === 'edit') return 'workspace-write';
+  if (permissionMode === 'full') return 'danger-full-access';
+  return undefined;
+}
+
 /** Fail closed before calling the client when an explicit option cannot be honored. */
 function unsupportedConstraintResponse(
   agentType: string,
@@ -42,9 +56,8 @@ function unsupportedConstraintResponse(
     || options.readonlyFileReadPaths !== undefined
   ) {
     constraint = 'read-only file access';
-  } else if (options.permissionMode !== undefined || options.bypassPermissions === true) {
-    constraint = 'permission controls';
-  } else if (options.onPermissionRequest !== undefined || options.onAskUserQuestion !== undefined) {
+  } else if (options.onPermissionRequest !== undefined
+    || (options.onAskUserQuestion !== undefined && !isDenyAskUserQuestionHandler(options.onAskUserQuestion))) {
     constraint = 'permission callbacks';
   } else if (options.allowedTools !== undefined) {
     constraint = 'allowedTools';
@@ -93,7 +106,7 @@ export class DeepSeekHarnessProvider implements Provider {
   }
 
   supportsPermissionControls(): boolean {
-    return false;
+    return true;
   }
 
   keepsAllowedToolWithoutEdit(_tool: string): boolean {
@@ -119,6 +132,12 @@ export class DeepSeekHarnessProvider implements Provider {
           abortSignal: options.abortSignal,
           sessionId: options.sessionId,
           model: options.model,
+          permissionMode: mapPermissionModeToDshPreset(options.permissionMode, options.bypassPermissions),
+          executionPhase: options.executionPhase,
+          ...(options.onAskUserQuestion !== undefined
+            && isDenyAskUserQuestionHandler(options.onAskUserQuestion)
+            ? { onUserQuestion: options.onAskUserQuestion }
+            : {}),
           providerOptions: effort === undefined
             ? providerOptions
             : { ...providerOptions, reasoningEffort: effort },

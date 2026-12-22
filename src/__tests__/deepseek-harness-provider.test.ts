@@ -10,6 +10,7 @@ vi.mock('../infra/deepseek-harness/index.js', () => ({
 import { DeepSeekHarnessProvider } from '../infra/providers/deepseek-harness.js';
 import type { DeepSeekHarnessProviderOptions } from '../core/models/workflow-provider-options.js';
 import type { ProviderCallOptions } from '../infra/providers/types.js';
+import { createDenyAskUserQuestionHandler } from '../core/workflow/ask-user-question-error.js';
 import { AGENT_FAILURE_CATEGORIES } from '../shared/types/agent-failure.js';
 
 describe('DeepSeekHarnessProvider', () => {
@@ -18,7 +19,7 @@ describe('DeepSeekHarnessProvider', () => {
 
     expect(provider.supportsStructuredOutput).toBe(false);
     expect(provider.supportsNativeImageInput).toBe(false);
-    expect(provider.supportsPermissionControls?.()).toBe(false);
+    expect(provider.supportsPermissionControls?.()).toBe(true);
     expect(provider.getRuntimeInstructions()).toBeNull();
   });
 
@@ -61,12 +62,95 @@ describe('DeepSeekHarnessProvider', () => {
     });
   });
 
+  const permissionMappings: Array<[
+    string,
+    ProviderCallOptions['permissionMode'],
+    boolean | undefined,
+    string | undefined,
+  ]> = [
+    ['readonly', 'readonly', undefined, 'read-only'],
+    ['edit', 'edit', undefined, 'workspace-write'],
+    ['full', 'full', undefined, 'danger-full-access'],
+    ['bypass', undefined, true, 'danger-full-access'],
+    ['unspecified', undefined, undefined, undefined],
+  ];
+
+  it.each(permissionMappings)('forwards the %s permission mode as %s to the SDK client', async (_name, permissionMode, bypassPermissions, expectedPreset) => {
+    mockCallDeepSeekHarness.mockClear();
+    mockCallDeepSeekHarness.mockResolvedValue({
+      persona: 'worker',
+      status: 'done',
+      content: 'ok',
+      timestamp: new Date(),
+    });
+
+    await new DeepSeekHarnessProvider().setup({ name: 'worker' }).call('implement', {
+      cwd: '/tmp/work',
+      ...(permissionMode === undefined ? {} : { permissionMode }),
+      ...(bypassPermissions === undefined ? {} : { bypassPermissions }),
+    });
+
+    expect(mockCallDeepSeekHarness).toHaveBeenCalledOnce();
+    expect(mockCallDeepSeekHarness.mock.calls[0]?.[2]).toMatchObject({ permissionMode: expectedPreset });
+  });
+
+  it('does not enable danger-full-access for an unspecified permission mode', async () => {
+    mockCallDeepSeekHarness.mockClear();
+    mockCallDeepSeekHarness.mockResolvedValue({
+      persona: 'worker',
+      status: 'done',
+      content: 'ok',
+      timestamp: new Date(),
+    });
+
+    await new DeepSeekHarnessProvider().setup({ name: 'worker' }).call('implement', { cwd: '/tmp/work' });
+
+    const callOptions = mockCallDeepSeekHarness.mock.calls[0]?.[2] as { permissionMode?: string };
+    expect(callOptions.permissionMode).not.toBe('danger-full-access');
+  });
+
+  it('switches the forwarded permission preset between calls in one agent', async () => {
+    mockCallDeepSeekHarness.mockClear();
+    mockCallDeepSeekHarness.mockResolvedValue({
+      persona: 'worker',
+      status: 'done',
+      content: 'ok',
+      timestamp: new Date(),
+    });
+    const agent = new DeepSeekHarnessProvider().setup({ name: 'worker' });
+
+    await agent.call('first', { cwd: '/tmp/work', permissionMode: 'readonly' });
+    await agent.call('second', { cwd: '/tmp/work', permissionMode: 'edit' });
+
+    expect(mockCallDeepSeekHarness.mock.calls.map((call) => (call[2] as { permissionMode?: string }).permissionMode))
+      .toEqual(['read-only', 'workspace-write']);
+  });
+
+  it('accepts the deny-only ask-user handler without rejecting permission callbacks', async () => {
+    mockCallDeepSeekHarness.mockClear();
+    mockCallDeepSeekHarness.mockResolvedValue({
+      persona: 'worker',
+      status: 'done',
+      content: 'ok',
+      timestamp: new Date(),
+    });
+
+    const denyHandler = createDenyAskUserQuestionHandler();
+    const response = await new DeepSeekHarnessProvider().setup({ name: 'worker' }).call('implement', {
+      cwd: '/tmp/work',
+      onAskUserQuestion: denyHandler,
+    });
+
+    expect(response.status).toBe('done');
+    expect(JSON.stringify(response)).not.toContain('cannot honor permission callbacks');
+    expect(mockCallDeepSeekHarness).toHaveBeenCalledOnce();
+    expect(mockCallDeepSeekHarness.mock.calls[0]?.[2]).toMatchObject({ onUserQuestion: denyHandler });
+  });
+
   const unsupportedConstraints: Array<[string, Partial<ProviderCallOptions>, string]> = [
     ['maxTurns', { maxTurns: 3 }, 'maxTurns'],
     ['structured output', { outputSchema: { type: 'object' } }, 'structured output'],
     ['image input', { imageAttachments: [{ placeholder: '[Image #1]', path: '/tmp/image.png' }] }, 'imageAttachments'],
-    ['permissionMode', { permissionMode: 'readonly' as const }, 'permission controls'],
-    ['bypassPermissions', { bypassPermissions: true }, 'permission controls'],
     ['strict-readonly isolation', { internalAgentIsolation: 'strict-readonly' as const }, 'read-only file access'],
     ['artifact-limited read paths', { readonlyFileReadPaths: ['/repo/spec.md'] }, 'read-only file access'],
     ['allowedTools', { allowedTools: ['Read'] as string[] }, 'allowedTools'],

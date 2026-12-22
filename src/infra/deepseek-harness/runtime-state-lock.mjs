@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import process from 'node:process';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -8,6 +9,7 @@ const LOCK_DIRECTORY_NAME = '.runtime-state-lock';
 const CLEANUP_BARRIER_FILE = 'cleanup-blocked';
 const LOCK_WAIT_TIMEOUT_MS = 10_000;
 const LOCK_RETRY_DELAY_MS = 10;
+const WINDOWS_PROCESS_LIST_CACHE_MS = 1_000;
 const CLEANUP_BLOCKED_MESSAGE =
   'DeepSeek Harness runtime cleanup is unconfirmed; no new runtime can start. Confirm that all previous DeepSeek runtimes, supervisors, and tool processes have exited, then manually remove .runtime-state-lock and cleanup-blocked from deepseek-harness/state/ under the TAKT config directory.';
 export const DEEPSEEK_RUNTIME_BUSY_MESSAGE =
@@ -334,12 +336,119 @@ export async function withDeepSeekRuntimeStateFileLock(stateDirectory, operation
 
   const lockDirectory = join(stateDirectory, LOCK_DIRECTORY_NAME);
   const deadline = Date.now() + LOCK_WAIT_TIMEOUT_MS;
+  // Enumerating Windows processes is a synchronous PowerShell call; cache it
+  // for a coarse interval so a live owner is not re-enumerated every retry.
+  let cachedWindowsProcesses;
+  let cachedWindowsProcessesAt = 0;
+  let cachedWindowsProcessesOwner;
+  let windowsProcessListCached = false;
+  let forcedRefreshOwner;
   while (true) {
     try {
       await mkdir(lockDirectory, { mode: 0o700 });
       break;
     } catch (error) {
-      if (error?.code !== 'EEXIST' || Date.now() >= deadline) {
+      if (error?.code !== 'EEXIST') {
+        throw cleanupBlockedError();
+      }
+      // Reclaim a stale lock whose owner process has exited.
+      let ownerPid;
+      let ownerCreatedAt;
+      let ownerRecord;
+      try {
+        ownerRecord = await readFile(join(lockDirectory, 'owner'), 'utf8');
+        const lines = ownerRecord.trim().split(/\n/);
+        ownerPid = Number(lines[0]);
+        if (lines.length > 1) ownerCreatedAt = Number(lines[1]);
+      } catch {
+        ownerPid = NaN;
+      }
+      let reclaimable = false;
+      if (Number.isSafeInteger(ownerPid) && ownerPid > 0) {
+        let alive = true;
+        try { process.kill(ownerPid, 0); } catch (e) { if (e?.code === 'ESRCH') alive = false; }
+        if (!alive) {
+          reclaimable = true;
+        } else if (process.platform === 'win32') {
+          // PID-reuse safety: if the recorded PID is alive with the same
+          // creation time, the owner is still running -> do not reclaim.
+          // If the creation time differs, the PID was reused by an unrelated
+          // process, so the recorded owner has exited -> reclaim.
+          // Malformed record or unavailable process list -> fail closed.
+          const refreshProcesses = (force) => {
+            const now = Date.now();
+            if (!force && windowsProcessListCached && cachedWindowsProcessesOwner === ownerRecord
+              && now - cachedWindowsProcessesAt < WINDOWS_PROCESS_LIST_CACHE_MS) {
+              return;
+            }
+            cachedWindowsProcesses = listWindowsProcesses();
+            cachedWindowsProcessesAt = now;
+            cachedWindowsProcessesOwner = ownerRecord;
+            windowsProcessListCached = true;
+          };
+          refreshProcesses(false);
+          let processes = cachedWindowsProcesses;
+          let match = Array.isArray(processes) ? processes.find((entry) => entry.pid === ownerPid) : undefined;
+          if (match === undefined && forcedRefreshOwner !== ownerRecord) {
+            // The cached snapshot may predate this live PID; re-enumerate once
+            // and re-decide instead of treating absence as death.
+            forcedRefreshOwner = ownerRecord;
+            refreshProcesses(true);
+            processes = cachedWindowsProcesses;
+            match = Array.isArray(processes) ? processes.find((entry) => entry.pid === ownerPid) : undefined;
+          }
+          if (!Array.isArray(processes)) {
+            reclaimable = false;
+          } else if (match === undefined) {
+            // Inconclusive: a live PID is absent from a fresh list -> fail closed.
+            reclaimable = false;
+          } else if (!Number.isFinite(ownerCreatedAt)) {
+            reclaimable = false;
+          } else if (match.createdAt === ownerCreatedAt) {
+            reclaimable = false;
+          } else {
+            reclaimable = true;
+          }
+        } else {
+          reclaimable = false;
+        }
+      } else {
+        // malformed owner -> fail closed (do not steal)
+        reclaimable = false;
+      }
+      if (reclaimable && Date.now() < deadline) {
+        // Compare-and-delete: claim the lock atomically by renaming it, then
+        // delete only when the owner record still equals the decided record.
+        const quarantine = `${lockDirectory}.reclaim-${process.pid}-${randomUUID()}`;
+        let quarantined = false;
+        try {
+          // Re-read immediately before claiming: an owner that acquired the
+          // lock after the decision must not be quarantined.
+          const confirmedOwner = await readFile(join(lockDirectory, 'owner'), 'utf8').catch(() => undefined);
+          if (confirmedOwner === ownerRecord) {
+            await rename(lockDirectory, quarantine);
+            quarantined = true;
+          }
+        } catch {
+          // Another contender moved or removed the lock first; retry.
+        }
+        if (quarantined) {
+          let quarantinedOwner;
+          try {
+            quarantinedOwner = await readFile(join(quarantine, 'owner'), 'utf8');
+          } catch {
+            quarantinedOwner = undefined;
+          }
+          if (quarantinedOwner === ownerRecord) {
+            try { await rm(quarantine, { recursive: true, force: true }); } catch { throw cleanupBlockedError(); }
+          } else {
+            // The owner changed after the decision: never delete it.
+            try { await rename(quarantine, lockDirectory); } catch { throw cleanupBlockedError(); }
+          }
+        }
+        continue;
+      }
+      if (Date.now() >= deadline) {
         throw cleanupBlockedError();
       }
       await delay(LOCK_RETRY_DELAY_MS);
@@ -351,9 +460,15 @@ export async function withDeepSeekRuntimeStateFileLock(stateDirectory, operation
   let operationFailed = false;
   let operationError;
   let result;
+  let ownerCreatedAt = '';
   try {
+    if (process.platform === 'win32') {
+      const procs = listWindowsProcesses();
+      const match = Array.isArray(procs) ? procs.find((x) => x.pid === process.pid) : undefined;
+      if (match) ownerCreatedAt = String(match.createdAt);
+    }
     try {
-      await writeFile(join(lockDirectory, 'owner'), `${process.pid}\n`, { mode: 0o600, flag: 'wx' });
+      await writeFile(join(lockDirectory, 'owner'), `${process.pid}\n${ownerCreatedAt}\n`, { mode: 0o600, flag: 'wx' });
     } catch {
       lock.retain();
       throw cleanupBlockedError();
@@ -364,6 +479,16 @@ export async function withDeepSeekRuntimeStateFileLock(stateDirectory, operation
     operationError = error;
   }
   if (!retainLock) {
+    // Delete only while this process still owns the lock record.
+    let ownerMatches = false;
+    try {
+      const currentOwner = await readFile(join(lockDirectory, 'owner'), 'utf8');
+      const lines = currentOwner.trim().split(/\n/);
+      ownerMatches = Number(lines[0]) === process.pid && (lines[1] ?? '') === ownerCreatedAt;
+    } catch {
+      ownerMatches = false;
+    }
+    if (!ownerMatches) throw cleanupBlockedError();
     try {
       await rm(lockDirectory, { recursive: true });
     } catch {
