@@ -3491,11 +3491,18 @@ it('lists only proposals for repositories still assigned to the workspace Manage
   expect(proposal?.specifications).toEqual(specifications);
   const reference = { proposalId: proposal!.proposalId, revision: proposal!.revision };
   const assignments = vi.spyOn(DaemonRouting.prototype, 'assignments');
+  const snapshot = changeAfterDirectorSnapshot(async () => {
+    assignments.mockClear().mockRejectedValue(new Error('Unrelated workspace not ready'));
+  });
   try {
     const before = await json(`state?target=${target}&goals=1`);
     expect(before.managerProposals).toEqual({ incomplete: false, proposals: [expect.objectContaining({ target, repository: 'project' })] });
-    expect(assignments).toHaveBeenCalledWith(expect.arrayContaining([{ repositoryDirectory: repository, workspaceId: id }]));
-  } finally { assignments.mockRestore(); }
+    expect(before.conversation.proposals).toContainEqual(expect.objectContaining(reference));
+    expect(assignments).not.toHaveBeenCalled();
+  } finally {
+    snapshot.mockRestore();
+    assignments.mockRestore();
+  }
 
   await removeWorkspaceRepository(directory, id, repository);
   const after = await json(`state?target=${target}&goals=1`);

@@ -504,7 +504,8 @@ export function DirectorDashboard() {
           onAnswerGoal={goal !== null && inquiryByGoal.has(goal.id) ? (opener) => openGoalInquiry(goal.id, opener) : undefined} goalExecution={goal === null || !goalExecutionAvailable ? null : <GoalExecution control={goalControls.control(goal)} />}
           headingRef={conversationVisible ? heading : null} page={page} history={history} latestJump={latestJump}
           proposals={target !== null && target !== DIRECTOR && <ProposalPanel controls={managerProposalControls}
-            placement={{ kind: 'inline', open: proposalListOpen, onToggle: setProposalListOpen, onSelect: selectProposal }} />}
+            placement={{ kind: 'inline', open: proposalListOpen, onToggle: setProposalListOpen, onSelect: selectProposal,
+              retryList: page?.proposalListIncomplete ? refresh : undefined }} />}
           composer={composer} conversationAvailable={conversationAvailable} boardRef={surface === 'board' ? boardRegion : null}
           onFocusedShow={() => { if (nextFocus.current === null) heading.current?.focus({ preventScroll: true }); }}
           onFocusedHide={() => {

@@ -3615,6 +3615,7 @@ steps:
       let reassigned: string | undefined;
       let listIncomplete = false;
       let listPending = false;
+      let conversationIncomplete = false;
       let missedDismissal: string | undefined;
       const acceptanceChecks: (string | null)[] = [];
       let unconfirmed = true;
@@ -3630,7 +3631,9 @@ steps:
           } : undefined,
           conversation: target === null ? undefined : {
             messages: [], next: null, running: false, incomplete: false, proposalDiscussion: true,
-            proposals: decided.has(target) || target === reassigned ? [] : [{ ...summary, objective: `Review ${target}`, acceptanceCriteria: [], constraints: [], outOfScope: [] }],
+            proposalListIncomplete: conversationIncomplete ? true : undefined,
+            proposals: conversationIncomplete || decided.has(target) || target === reassigned ? []
+              : [{ ...summary, objective: `Review ${target}`, acceptanceCriteria: [], constraints: [], outOfScope: [] }],
           },
         };
         return route.fulfill({ json: state });
@@ -3684,6 +3687,15 @@ steps:
           const goalsButton = page.getByRole('button', { name: 'Goals', exact: true });
           await goalsButton.click();
           await goals.waitFor({ state: 'hidden' });
+          conversationIncomplete = true;
+          await page.locator('html').dispatchEvent('visibilitychange', { bubbles: true });
+          const warning = inline.getByText('一部の登録案の担当を確認できませんでした。', { exact: true });
+          await warning.waitFor();
+          expect(await inline.getByText('登録案 (1)', { exact: true }).count()).toBe(0);
+          conversationIncomplete = false;
+          await inline.getByRole('button', { name: '登録案を再取得', exact: true }).click();
+          await warning.waitFor({ state: 'detached' });
+          await inline.getByText('登録案 (1)', { exact: true }).waitFor();
           await composer.fill('Review before sending');
           const send = page.getByRole('button', { name: '送信', exact: true });
           await vi.waitFor(async () => expect(await send.isEnabled()).toBe(true));
@@ -3701,6 +3713,7 @@ steps:
           await page.getByRole('button', { name: `登録案 ${summary.title} · 第${summary.revision}版`, exact: true }).click();
           await dialog.getByText('読み込み中', { exact: true }).waitFor();
           expect(await dialog.getByText('選択した登録案を取得できません。').count()).toBe(0);
+          expect(await dialog.getByRole('button', { name: /承認|見送る|Managerと相談/u }).count()).toBe(0);
           listPending = false;
           await page.locator('html').dispatchEvent('visibilitychange', { bubbles: true });
           await dialog.getByText(`Review ${id}`, { exact: true }).waitFor();

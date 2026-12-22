@@ -109,7 +109,7 @@ export class DirectorDashboard {
     const inventory = await this.inventoryWithStandalone(snapshot);
     const managerTarget = parsed.target !== undefined && parsed.target !== DIRECTOR_ID;
     const assignments = (parsed.goals !== undefined || managerTarget) && inventory.managers.length > 0
-      ? await this.proposalAssignments() : undefined;
+      ? await this.proposalAssignments(inventory) : undefined;
     const notices = preparedNotices(snapshot);
     let conversation: DashboardState['conversation'];
     if (parsed.target !== undefined) {
@@ -213,7 +213,7 @@ export class DirectorDashboard {
     const proposalReference = input.kind === 'message' ? input.proposalReference
       : input.kind === 'proposal' || input.kind === 'verify-proposal-quint' ? input : undefined;
     const managerProposal = assignment.kind !== 'daemon' && proposalReference !== undefined;
-    const assignments = managerProposal ? await this.proposalAssignments() : undefined;
+    const assignments = managerProposal ? await this.proposalAssignments(inventory) : undefined;
     const { directory } = await this.verifyAssignment(assignment, assignments);
     if (managerProposal) {
       const target = conversationId(assignment);
@@ -480,16 +480,23 @@ export class DirectorDashboard {
     }
   }
 
-  private async proposalAssignments(): Promise<ProposalAssignments | undefined> {
+  private async proposalAssignments(inventory: ReturnType<typeof directorInventory>): Promise<ProposalAssignments | undefined> {
     const directory = await resolveDaemonConfigDirectory(this.configDirectory);
     const routing = new DaemonRouting(directory);
     try {
       const routes = await routing.routes();
-      return {
-        directory,
-        assigned: new Set((await routing.assignments(routes)).map(conversationId)),
-        owners: new Map(routes.map((route) => [route.repositoryDirectory, conversationId(routeAssignment(route))])),
-      };
+      const owners = new Map(routes.map((route) => [route.repositoryDirectory, conversationId(routeAssignment(route))]));
+      const assigned = new Set(owners.values());
+      // 空の workspace も会話先になる。ルートに現れなかったものだけ個別に確認する。
+      for (const manager of inventory.managers) {
+        if (manager.kind !== 'workspace') continue;
+        const target = conversationId(manager);
+        if (assigned.has(target)) continue;
+        try { await routing.workspace(manager.workspaceId); }
+        catch { continue; }
+        assigned.add(target);
+      }
+      return { directory, assigned, owners };
     } catch {
       return undefined;
     }

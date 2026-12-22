@@ -6,7 +6,7 @@ import { SpecificationButtons } from '../../shared/specification-buttons.js';
 import type { ProposalAction, useProposals } from './use-proposals.js';
 
 type Placement = { kind: 'detail' }
-  | { kind: 'inline'; open: boolean; onToggle: (open: boolean) => void; onSelect: (id: string) => void };
+  | { kind: 'inline'; open: boolean; onToggle: (open: boolean) => void; onSelect: (id: string) => void; retryList?: () => void };
 
 export function ProposalPanel({ controls, placement, loading }: {
   controls: ReturnType<typeof useProposals>;
@@ -36,6 +36,10 @@ export function ProposalPanel({ controls, placement, loading }: {
 
   const panelId = placement.kind === 'detail' ? 'proposal' : 'manager-proposal';
   return <div id={panelId} className={placement.kind === 'detail' ? 'goal-proposals' : undefined}>
+    {placement.kind === 'inline' && placement.retryList && <div className="small scope">
+      <p role="status">一部の登録案の担当を確認できませんでした。</p>
+      <button type="button" onClick={placement.retryList}>登録案を再取得</button>
+    </div>}
     {placement.kind === 'detail'
       ? loading ? <p className="small" role="status">読み込み中</p> : content
       : <details className="proposal-list" open={placement.open} hidden={proposals.length === 0}
