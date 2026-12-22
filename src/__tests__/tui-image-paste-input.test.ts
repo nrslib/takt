@@ -469,7 +469,7 @@ describe('inline image paste reassembly', () => {
       {
         label: 'a header continuation split across several events of the same parameter',
         beforeClear: [OPENER, '1337;File=inline=1;'],
-        events: ['name=shot (1', ') copy', ' (2).png', ';size=8:iVBO', 'Rw0KGgo\x07'],
+        events: ['name=shot (1', ') copy (2).png;size=8', ':iVBO', 'Rw0KGgo\x07'],
         expected: '',
       },
       {
@@ -485,10 +485,53 @@ describe('inline image paste reassembly', () => {
         expected: 'tail',
       },
       {
+        label: 'a header continuation with a size parameter after a partial name',
+        beforeClear: [OPENER, '1337;File=inline=1;name=shot'],
+        events: [' (1).png;size=8', ':iVBO', 'AAAA\x07tail'],
+        expected: 'tail',
+      },
+      {
+        label: 'a backslash terminator after a partial name and size parameter in manager mode',
+        beforeClear: [OPENER, '1337;File=inline=1;name=shot'],
+        events: [' (1).png;size=8:iVBORw0KGgo=\\tail'],
+        expected: 'tail',
+        managerOnly: true,
+      },
+      {
         label: 'single-character events after a partial header parameter',
         beforeClear: [OPENER, '1337;File=inline=1;name=shot'],
         events: ['h', 'i'],
         expected: 'hi',
+      },
+      {
+        label: 'an ordinary sentence after a name parameter interrupted before its separator',
+        beforeClear: [OPENER, '1337;File=inline=1;name=shot'],
+        events: ['next message!'],
+        expected: 'next message!',
+      },
+      {
+        label: 'non-ASCII ordinary text after a name parameter interrupted before its separator',
+        beforeClear: [OPENER, '1337;File=inline=1;name=shot'],
+        events: ['次の文章です'],
+        expected: '次の文章です',
+      },
+      {
+        label: 'a path-like sentence after a name parameter interrupted before its separator',
+        beforeClear: [OPENER, '1337;File=inline=1;name=shot'],
+        events: ['see C:\\work dir!'],
+        expected: 'see C:\\work dir!',
+      },
+      {
+        label: 'a sentence with a parameter-like word after a colon following an interrupted name parameter',
+        beforeClear: [OPENER, '1337;File=inline=1;name=shot'],
+        events: ['note: size=8 ok?'],
+        expected: 'note: size=8 ok?',
+      },
+      {
+        label: 'an ordinary sentence after a split continuation of a name parameter',
+        beforeClear: [OPENER, '1337;File=inline=1;'],
+        events: ['name=shot (1', 'next message!'],
+        expected: 'next message!',
       },
       {
         label: 'free text in a parameter other than name',
@@ -657,10 +700,10 @@ describe('inline image paste reassembly', () => {
           held: '', clearing: true, clearingHeader: true, clearingParam: 'name=shot (1',
         });
 
-        const second = consumeImagePasteInput(first.buffer, ') copy', rejectInvalidImages);
+        const second = consumeImagePasteInput(first.buffer, ') copy;name=next (2', rejectInvalidImages);
         expect(second.outcome).toEqual({ kind: 'pending' });
         expect(second.buffer).toEqual({
-          held: '', clearing: true, clearingHeader: true, clearingParam: 'name=shot (1) copy',
+          held: '', clearing: true, clearingHeader: true, clearingParam: 'name=next (2',
         });
 
         const clearedAgain = discardImagePasteInput(second.buffer);
@@ -686,7 +729,63 @@ describe('inline image paste reassembly', () => {
       },
     );
 
-    it('should discard every split of an interrupted header continuation into fragments of at least two characters', () => {
+    it.each([false, true])(
+      'should drop the mid-header state when the kept header parameter exceeds the pending limit (rejectInvalidImages=%s)',
+      (rejectInvalidImages) => {
+        const cleared = clearedAfter([OPENER, '1337;File=inline=1;'], rejectInvalidImages);
+
+        const overLimit = consumeImagePasteInput(
+          cleared,
+          'A'.repeat(MAX_PENDING_INLINE_IMAGE_CHARS + 1),
+          rejectInvalidImages,
+        );
+        expect(overLimit).toEqual({
+          buffer: { held: '', clearing: true },
+          outcome: { kind: 'pending' },
+        });
+
+        expect(consumeImagePasteInput(overLimit.buffer, 'next message!', rejectInvalidImages)).toEqual({
+          buffer: { held: '' },
+          outcome: { kind: 'none' },
+        });
+        expect(consumeImagePasteInput(overLimit.buffer, 'AAAA', rejectInvalidImages)).toEqual({
+          buffer: { held: '', clearing: true },
+          outcome: { kind: 'pending' },
+        });
+      },
+    );
+
+    it.each([false, true])(
+      'should keep the mid-header state when the kept header parameter is exactly at the pending limit (rejectInvalidImages=%s)',
+      (rejectInvalidImages) => {
+        const cleared = clearedAfter([OPENER, '1337;File=inline=1;'], rejectInvalidImages);
+        const atLimit = 'A'.repeat(MAX_PENDING_INLINE_IMAGE_CHARS);
+
+        const result = consumeImagePasteInput(cleared, atLimit, rejectInvalidImages);
+
+        expect(result).toEqual({
+          buffer: { held: '', clearing: true, clearingHeader: true, clearingParam: atLimit },
+          outcome: { kind: 'pending' },
+        });
+      },
+    );
+
+    it.each([false, true])(
+      'should keep the mid-header state when a long event ends in a kept parameter at the pending limit (rejectInvalidImages=%s)',
+      (rejectInvalidImages) => {
+        const cleared = clearedAfter([OPENER, '1337;File=inline=1;'], rejectInvalidImages);
+        const atLimit = 'A'.repeat(MAX_PENDING_INLINE_IMAGE_CHARS);
+
+        const result = consumeImagePasteInput(cleared, `name=shot;${atLimit}`, rejectInvalidImages);
+
+        expect(result).toEqual({
+          buffer: { held: '', clearing: true, clearingHeader: true, clearingParam: atLimit },
+          outcome: { kind: 'pending' },
+        });
+      },
+    );
+
+    it('should discard every split of an interrupted header continuation when the colon arrived before the clear or in the first fragment', () => {
       const names = ['shot.png', 'shot (1).png', '画面 (1).png', 'c2hvdC5wbmc='];
       const splitIntoParts = (text: string, maxParts: number): string[][] => {
         const splits: string[][] = [];
@@ -707,15 +806,19 @@ describe('inline image paste reassembly', () => {
 
       const failures: string[] = [];
       let failureCount = 0;
+      let checkedCount = 0;
       for (const rejectInvalidImages of [false, true]) {
         for (const name of names) {
           const payload = `1337;File=inline=1;name=${name};size=8:iVBORw0KGgo=\x07`;
           const full = OPENER + payload;
           for (let cut = 11; cut <= full.length - 2; cut += 1) {
+            const receivedBeforeClear = payload.slice(0, cut - 1);
             let buffer = consumeImagePasteInput(createImagePasteBuffer(), OPENER, rejectInvalidImages).buffer;
-            buffer = consumeImagePasteInput(buffer, payload.slice(0, cut - 1), rejectInvalidImages).buffer;
+            buffer = consumeImagePasteInput(buffer, receivedBeforeClear, rejectInvalidImages).buffer;
             const cleared = discardImagePasteInput(buffer);
             for (const parts of splitIntoParts(full.slice(cut), 3)) {
+              if (!receivedBeforeClear.includes(':') && !(parts[0] ?? '').includes(':')) continue;
+              checkedCount += 1;
               const typed = typedAfter(cleared, parts, rejectInvalidImages);
               if (typed !== '') {
                 failureCount += 1;
@@ -730,6 +833,7 @@ describe('inline image paste reassembly', () => {
         }
       }
 
+      expect(checkedCount).toBeGreaterThan(0);
       expect(failureCount, `unexpected input typed for:\n${failures.join('\n')}`).toBe(0);
     });
 
