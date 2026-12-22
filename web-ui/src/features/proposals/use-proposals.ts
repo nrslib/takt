@@ -5,6 +5,11 @@ import { canRecheck, canRelease, canRetry, canSubmit, isUnresolved, useDirectorO
 
 export type ProposalAction = 'approve' | 'dismiss' | 'quint';
 
+export function isListed(proposals: ManagerProposals, owner: string, proposal: Pick<Proposal, 'proposalId' | 'revision'>) {
+  return proposals.proposals.some(({ target, proposalId, revision }) =>
+    target === owner && proposalId === proposal.proposalId && revision === proposal.revision);
+}
+
 export function useProposalOperations(refresh: () => void, operationIds: boolean, managerProposals?: ManagerProposals) {
   const { submissions, submit, recheck, retry, release } = useDirectorOperations(refresh, operationIds);
   const submittingProposal = useRef(new Set<string>());
@@ -14,17 +19,20 @@ export function useProposalOperations(refresh: () => void, operationIds: boolean
   const needsManagerProposals = [...proposalOperations].some(([key, entry]) =>
     entry.target !== DIRECTOR && canRetry(submissions.get(key)));
 
-  function retryAction(key: string) {
+  function retryControls(key: string): { retry?: () => void; reason?: string; refreshList?: () => void } {
     const result = submissions.get(key);
-    if (!operationIds || result?.phase !== 'acceptance-unconfirmed' || !canRetry(result)) return undefined;
+    if (!operationIds || result?.phase !== 'acceptance-unconfirmed' || !canRetry(result)) return {};
     const { command } = result;
-    if (command.kind !== 'proposal' && command.kind !== 'verify-proposal-quint') return undefined;
-    if (command.target !== DIRECTOR && !managerProposals?.proposals.some(({ target, proposalId, revision }) =>
-      target === command.target && proposalId === command.proposalId && revision === command.revision)) return undefined;
-    return () => { void retry(key); };
+    if (command.kind !== 'proposal' && command.kind !== 'verify-proposal-quint') return {};
+    if (command.target !== DIRECTOR && (!managerProposals || !isListed(managerProposals, command.target, command))) {
+      return !managerProposals || managerProposals.incomplete
+        ? { reason: '担当を確認できないため再送できません。', refreshList: refresh }
+        : { reason: 'この版は担当 Manager の登録案にないため再送できません。' };
+    }
+    return { retry: () => { void retry(key); } };
   }
 
-  return { submissions, submit, recheck, retryAction, release, submittingProposal, proposalOperations, setProposalOperations, needsManagerProposals };
+  return { submissions, submit, recheck, retryControls, release, submittingProposal, proposalOperations, setProposalOperations, needsManagerProposals };
 }
 
 export function useProposals({ target, page, visible, listOpen, selectedProposalId, conversationAvailable, operations }: {
@@ -36,7 +44,7 @@ export function useProposals({ target, page, visible, listOpen, selectedProposal
   conversationAvailable: boolean;
   operations: ReturnType<typeof useProposalOperations>;
 }) {
-  const { submissions, submit, recheck, retryAction, release, submittingProposal, proposalOperations, setProposalOperations } = operations;
+  const { submissions, submit, recheck, retryControls, release, submittingProposal, proposalOperations, setProposalOperations } = operations;
   const proposals = page?.proposals ?? [];
   const proposal = listOpen ? proposals.find(({ proposalId }) => proposalId === selectedProposalId) : undefined;
   const activeProposalId = proposal?.proposalId;
@@ -73,10 +81,11 @@ export function useProposals({ target, page, visible, listOpen, selectedProposal
   }
 
   function decisionControls(key: string, result: NonNullable<typeof decision>) {
+    const { reason, retry, refreshList } = retryControls(key);
     return {
-      message: result.message,
+      message: reason ? `${result.message} ${reason}` : result.message,
       recheck: canRecheck(result) ? () => { void recheck(key); } : undefined,
-      retry: retryAction(key),
+      retry, refreshList,
       release: canRelease(result) ? () => { release(key); } : undefined,
     };
   }
@@ -114,7 +123,7 @@ export function useProposals({ target, page, visible, listOpen, selectedProposal
       .map(({ key, title, target, result }) => ({ key, label: title, target, ...decisionControls(key, result) })),
     recheck: currentCheck !== undefined && canRecheck(currentCheck.result)
       ? () => { if (visible) void recheck(currentCheck.key); } : undefined,
-    retry: visible && currentCheck !== undefined ? retryAction(currentCheck.key) : undefined,
+    ...(visible && currentCheck !== undefined ? retryControls(currentCheck.key) : {}),
     release: currentCheck !== undefined && canRelease(currentCheck.result)
       ? () => { if (visible) release(currentCheck.key); } : undefined,
   };

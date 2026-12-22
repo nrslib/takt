@@ -17,7 +17,7 @@ import { useInquiryAnswers } from '../features/inquiries/inquiries.js';
 import { PreparedNoticeBanner, PreparedNoticeDetail, usePreparedNoticeBanner } from '../features/inquiries/prepared-notices.js';
 import { ProgressBoard } from '../features/progress-board/progress-board.js';
 import { ProposalPanel } from '../features/proposals/proposal-panel.js';
-import { useProposals } from '../features/proposals/use-proposals.js';
+import { isListed, useProposals } from '../features/proposals/use-proposals.js';
 import { DIRECTOR } from '../shared/director-target.js';
 import { PendingOperations } from '../shared/pending-operations.js';
 import { focusListItem } from '../shared/list-focus.js';
@@ -87,7 +87,8 @@ export function DirectorDashboard() {
   const context = view.surface !== 'conversation' || target === null ? null : contexts.get(target) ?? null;
   const scope = context === null ? boardOrTargetScope : contextScope(target, context);
   const selectedGoal = context?.kind === 'goal' ? inventory.goals.find(({ id }) => id === context.id) : undefined;
-  const selectedProposal = context?.kind === 'proposal' ? page?.proposals.find(({ proposalId }) => proposalId === context.id) : undefined;
+  const selectedProposal = context?.kind === 'proposal' && target !== null ? page?.proposals.find((proposal) =>
+    proposal.proposalId === context.id && (target === DIRECTOR || !managerProposals || isListed(managerProposals, target, proposal))) : undefined;
   const detailVisible = surface === 'conversation' && drawer === 'notice' && context?.kind === 'notice';
   const configuring = surface === 'settings' || surface === 'workflow';
   const inboxOpen = drawer === 'inbox';
@@ -104,13 +105,10 @@ export function DirectorDashboard() {
   const proposalTarget = proposalPanelVisible ? goalsSelection.target : DIRECTOR;
   const extraPage = useProposalPage(hasSnapshot && proposalPanelVisible && target !== proposalTarget ? proposalTarget : null, refreshVersion);
   const detailPage = target === proposalTarget ? page : extraPage?.page ?? null;
-  const listedProposal = managerDetail ? managerProposals?.proposals.find(({ target, proposalId }) =>
-    target === proposalTarget && proposalId === goalsSelection.id) : undefined;
-  const proposalPage = !managerDetail || detailPage === null ? detailPage : {
-    ...detailPage,
-    proposals: detailPage.proposals.filter(({ proposalId, revision }) =>
-      proposalId === listedProposal?.proposalId && revision === listedProposal.revision),
-  };
+  const proposalPage = !managerDetail ? detailPage
+    : !managerProposals || detailPage === null || feedback.retry ? null
+      : { ...detailPage, proposals: detailPage.proposals.filter((proposal) =>
+        proposal.proposalId === goalsSelection.id && isListed(managerProposals, proposalTarget, proposal)) };
   const goalTitle = goal === null ? '' : dashboardGoalTitle(goal);
   const proposalChanged = context?.kind === 'proposal' && selectedProposal !== undefined && selectedProposal.revision !== context.revision;
   const selectedGoalIsAssigned = selectedGoal !== undefined && (target === DIRECTOR || selectedGoal.managerId === target);
@@ -583,10 +581,14 @@ export function DirectorDashboard() {
         </> : <>
           <p className="small">{proposalOwner(proposalTarget, inventory.managers)}</p>
           {extraPage?.error && <p className="feedback" role="status">{extraPage.error}</p>}
-          {proposalPage !== null && proposalControls.proposal === undefined && !proposalControls.hasSelectedDecision &&
-            <p role="status">選択した登録案を取得できません。</p>}
+          {proposalControls.proposal === undefined && !proposalControls.hasSelectedDecision && (
+            managerDetail && (feedback.retry || managerProposals?.incomplete || detailPage?.proposalListIncomplete) ? <>
+              <p role="status">登録案の担当を確認できませんでした。</p>
+              <button type="button" onClick={refresh}>登録案を再取得</button>
+            </> : proposalPage !== null && <p role="status">選択した登録案を取得できません。</p>
+          )}
           <ProposalPanel controls={proposalControls} placement={{ kind: 'detail' }}
-            loading={proposalPage === null && extraPage?.error === undefined && (target !== proposalTarget || !feedback.retry)} />
+            loading={proposalPage === null && extraPage?.error === undefined && (!feedback.retry || !managerDetail && target !== proposalTarget)} />
           {proposalControls.proposal !== undefined && proposalPage?.proposalDiscussion === true && <div className="goal-consult scope">
             <button type="button" onClick={() => {
               const proposal = proposalControls.proposal;

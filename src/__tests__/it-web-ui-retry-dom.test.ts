@@ -3613,6 +3613,8 @@ steps:
       const commands: unknown[] = [];
       const decided = new Set<string>();
       let reassigned: string | undefined;
+      let listIncomplete = false;
+      let listPending = false;
       let missedDismissal: string | undefined;
       const acceptanceChecks: (string | null)[] = [];
       let unconfirmed = true;
@@ -3622,13 +3624,13 @@ steps:
         const state: DashboardState = {
           inventory: { managers, goals: [], inquiries: [], running: false, incomplete: false },
           webOperationIds: true,
-          managerProposals: params.has('goals') ? {
-            proposals: managers.filter(({ id }) => id !== reassigned && !decided.has(id)).map(({ id }) => ({ ...summary, target: id })),
-            incomplete: false,
+          managerProposals: params.has('goals') && !listPending ? {
+            proposals: listIncomplete ? [] : managers.filter(({ id }) => id !== reassigned && !decided.has(id)).map(({ id }) => ({ ...summary, target: id })),
+            incomplete: listIncomplete,
           } : undefined,
           conversation: target === null ? undefined : {
             messages: [], next: null, running: false, incomplete: false, proposalDiscussion: true,
-            proposals: decided.has(target) ? [] : [{ ...summary, objective: `Review ${target}`, acceptanceCriteria: [], constraints: [], outOfScope: [] }],
+            proposals: decided.has(target) || target === reassigned ? [] : [{ ...summary, objective: `Review ${target}`, acceptanceCriteria: [], constraints: [], outOfScope: [] }],
           },
         };
         return route.fulfill({ json: state });
@@ -3679,7 +3681,28 @@ steps:
           await page.locator('html').dispatchEvent('visibilitychange', { bubbles: true });
           await dialog.getByRole('button', { name: 'Managerと相談', exact: true }).click();
           await page.getByRole('heading', { name: `Manager | ${name}`, exact: true }).waitFor();
+          const goalsButton = page.getByRole('button', { name: 'Goals', exact: true });
+          await goalsButton.click();
+          await goals.waitFor({ state: 'hidden' });
+          await composer.fill('Review before sending');
+          const send = page.getByRole('button', { name: '送信', exact: true });
+          await vi.waitFor(async () => expect(await send.isEnabled()).toBe(true));
+          reassigned = id;
+          await page.locator('html').dispatchEvent('visibilitychange', { bubbles: true });
+          await page.locator('.attachment-status').getByText('選択した登録案を取得できません。').waitFor();
+          expect(await send.isDisabled()).toBe(true);
+          await composer.press('Enter');
+          expect(commands).toHaveLength(0);
+          reassigned = undefined;
+          await page.locator('html').dispatchEvent('visibilitychange', { bubbles: true });
+          await vi.waitFor(async () => expect(await send.isEnabled()).toBe(true));
+          expect(await composer.inputValue()).toBe('Review before sending');
+          listPending = true;
           await page.getByRole('button', { name: `登録案 ${summary.title} · 第${summary.revision}版`, exact: true }).click();
+          await dialog.getByText('読み込み中', { exact: true }).waitFor();
+          expect(await dialog.getByText('選択した登録案を取得できません。').count()).toBe(0);
+          listPending = false;
+          await page.locator('html').dispatchEvent('visibilitychange', { bubbles: true });
           await dialog.getByText(`Review ${id}`, { exact: true }).waitFor();
           await page.keyboard.press('Escape');
           const toggle = inline.getByText('登録案 (1)', { exact: true });
@@ -3687,16 +3710,25 @@ steps:
           await inline.getByRole('button', { name: 'Shared title docs', exact: true }).click();
           await inline.getByText(`Review ${id}`, { exact: true }).waitFor();
           await toggle.click();
+          await goalsButton.click();
           await row.click();
         }
         await dialog.getByRole('button', { name: approve ? '承認' : '見送る', exact: true }).click();
         if (!approve) {
           const retry = dialog.getByRole('button', { name: /同じ操作を再試行/u });
           await retry.waitFor();
+          listIncomplete = true;
+          await page.locator('html').dispatchEvent('visibilitychange', { bubbles: true });
+          await dialog.getByText(/担当を確認できないため再送できません/u).waitFor();
+          expect(await retry.count()).toBe(0);
+          listIncomplete = false;
+          await dialog.getByRole('button', { name: '登録案を再取得' }).click();
+          await retry.waitFor();
           reassigned = id;
           await page.locator('html').dispatchEvent('visibilitychange', { bubbles: true });
           const recheck = dialog.getByRole('button', { name: `${summary.title}の結果を確認`, exact: true });
           await recheck.waitFor();
+          await dialog.getByText(/担当 Manager の登録案にないため再送できません/u).waitFor();
           expect(await retry.count()).toBe(0);
           await recheck.click();
           await vi.waitFor(() => expect(acceptanceChecks).toEqual([missedDismissal]));

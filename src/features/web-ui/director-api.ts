@@ -162,6 +162,7 @@ export type ConversationPage = {
   proposalIssueChoice?: true;
   proposalDiscussion?: true;
   proposalDecisionsUnavailable?: true;
+  proposalListIncomplete?: true;
   verifyingProposal?: { proposalId: string; revision: number };
   proposals: readonly Proposal[];
 };

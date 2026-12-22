@@ -54,6 +54,16 @@ interface ProposalAssignments {
   owners: ReadonlyMap<string, string>;
 }
 
+function assignedProposals<T extends { repositoryDirectory: string }>(proposals: readonly T[], target: string, assignments?: ProposalAssignments) {
+  let incomplete = false;
+  const current = proposals.filter(({ repositoryDirectory }) => {
+    const owner = assignments?.owners.get(repositoryDirectory);
+    if (owner === undefined) incomplete = true;
+    return owner === target;
+  });
+  return { current, incomplete };
+}
+
 export class DirectorDashboardError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
 }
@@ -97,7 +107,8 @@ export class DirectorDashboard {
     }
     const snapshot = await this.conversations.read(director);
     const inventory = await this.inventoryWithStandalone(snapshot);
-    const assignments = parsed.goals !== undefined && inventory.managers.length > 0
+    const managerTarget = parsed.target !== undefined && parsed.target !== DIRECTOR_ID;
+    const assignments = (parsed.goals !== undefined || managerTarget) && inventory.managers.length > 0
       ? await this.proposalAssignments() : undefined;
     const notices = preparedNotices(snapshot);
     let conversation: DashboardState['conversation'];
@@ -106,7 +117,11 @@ export class DirectorDashboard {
       const { directory } = await this.verifyAssignment(assignment, assignments);
       const current = assignment === director ? snapshot : await this.conversations.read(assignment);
       const reports = assignment === director ? await readDirectorReports(snapshot, new DaemonNotifications(directory)) : undefined;
-      conversation = { ...conversationPage(current, parsed.before, inventory.goals, assignment === director && parsed.board === undefined ? notices : undefined, reports),
+      const proposals = managerTarget ? assignedProposals(current.state?.proposals ?? [], parsed.target, assignments) : undefined;
+      const visible = proposals === undefined || current.state === null ? current
+        : { ...current, state: { ...current.state, proposals: proposals.current } };
+      conversation = { ...conversationPage(visible, parsed.before, inventory.goals, assignment === director && parsed.board === undefined ? notices : undefined, reports),
+        ...(proposals?.incomplete ? { proposalListIncomplete: true } : {}),
         ...(parsed.before === undefined ? { responseProgress: responseProgress(current) } : {}),
         ...(current.quintProposalVerification ? { quintProposalVerification: true } : {}),
         ...(current.proposalIssueChoice ? { proposalIssueChoice: true } : {}),
@@ -195,7 +210,19 @@ export class DirectorDashboard {
     const snapshot = await this.conversations.read(director, input.kind === 'delete-goal' ? 'fresh' : 'shared');
     const inventory = input.kind === 'inquiry' ? await this.inventoryWithStandalone(snapshot) : directorInventory(snapshot);
     const assignment = 'target' in input && input.target !== DIRECTOR_ID ? this.assignment(inventory, input.target) : director;
-    await this.verifyAssignment(assignment);
+    const proposalReference = input.kind === 'message' ? input.proposalReference
+      : input.kind === 'proposal' || input.kind === 'verify-proposal-quint' ? input : undefined;
+    const managerProposal = assignment.kind !== 'daemon' && proposalReference !== undefined;
+    const assignments = managerProposal ? await this.proposalAssignments() : undefined;
+    const { directory } = await this.verifyAssignment(assignment, assignments);
+    if (managerProposal) {
+      const target = conversationId(assignment);
+      const saved = await new ConversationStateStore(directory).read(target);
+      const { current } = assignedProposals(saved?.record.proposals ?? [], target, assignments);
+      if (!current.some(({ proposalId, revision }) => proposalId === proposalReference.proposalId && revision === proposalReference.revision)) {
+        throw new DirectorDashboardError(409, '担当 Manager の登録案を確認できません。');
+      }
+    }
     if (input.kind === 'delete-goal') {
       if (!snapshot.directorGoalDeletion || !snapshot.webOperationIds) {
         throw new DirectorDashboardError(409, '接続中の daemon では Web からゴールを削除できません。');
@@ -473,7 +500,7 @@ export class DirectorDashboard {
     let incomplete = inventory.incomplete;
     if (inventory.managers.length === 0) return { proposals, incomplete };
     if (assignments === undefined) return { proposals, incomplete: true };
-    const { directory, assigned, owners } = assignments;
+    const { directory, assigned } = assignments;
     const store = new ConversationStateStore(directory);
     const managers = new DirectorManagerStateStore(directory);
     for (const manager of inventory.managers) {
@@ -485,10 +512,9 @@ export class DirectorDashboard {
         }
         const saved = await store.read(target);
         if (saved === undefined) continue;
-        for (const proposal of saved.record.proposals) {
-          const owner = owners.get(proposal.repositoryDirectory);
-          if (owner === undefined) incomplete = true;
-          if (owner !== target) continue;
+        const listed = assignedProposals(saved.record.proposals, target, assignments);
+        if (listed.incomplete) incomplete = true;
+        for (const proposal of listed.current) {
           proposals.push({ target, ...proposalHeader(proposal), revision: proposal.revision });
         }
       } catch {

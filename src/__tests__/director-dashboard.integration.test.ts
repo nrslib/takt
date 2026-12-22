@@ -3481,11 +3481,15 @@ it('lists only proposals for repositories still assigned to the workspace Manage
   const assignment = { kind: 'workspace' as const, workspaceId: id };
   const target = conversationId(assignment);
   const client = await openTui(assignment);
-  const summary = { objective: 'Prepare release', acceptanceCriteria: ['Check release'], constraints: [], outOfScope: [] };
+  const specifications = { gherkin: 'Feature: Release\n  Scenario: Private scope\n    Given an owned repository' };
+  const summary = { objective: 'Prepare release', acceptanceCriteria: ['Check release'], constraints: [], outOfScope: [], specifications };
   expect(await client.submit({ kind: 'propose_summary', conversationId: target, summary, repositoryDirectory: repository }))
     .toMatchObject({ kind: 'accepted' });
   await fixture.settled();
 
+  const [proposal] = (await json(`state?target=${target}`)).conversation.proposals;
+  expect(proposal?.specifications).toEqual(specifications);
+  const reference = { proposalId: proposal!.proposalId, revision: proposal!.revision };
   const assignments = vi.spyOn(DaemonRouting.prototype, 'assignments');
   try {
     const before = await json(`state?target=${target}&goals=1`);
@@ -3494,9 +3498,16 @@ it('lists only proposals for repositories still assigned to the workspace Manage
   } finally { assignments.mockRestore(); }
 
   await removeWorkspaceRepository(directory, id, repository);
-  expect((await json(`state?target=${target}&goals=1`)).managerProposals).toEqual({ incomplete: false, proposals: [] });
+  const after = await json(`state?target=${target}&goals=1`);
+  expect(after.managerProposals).toEqual({ incomplete: false, proposals: [] });
+  expect(after.conversation.proposals).toEqual([]);
+  expect((await json(`state?target=${target}`)).conversation.proposals).toEqual([]);
+  expect((await api('commands', { kind: 'message', target, text: 'Review scope', proposalReference: reference })).status).toBe(409);
+  expect((await api('commands', { kind: 'proposal', target, approve: false, ...reference })).status).toBe(409);
   await rename(repository, join(directory, 'offline'));
-  expect((await json(`state?target=${target}&goals=1`)).managerProposals).toEqual({ incomplete: true, proposals: [] });
+  const unavailable = await json(`state?target=${target}&goals=1`);
+  expect(unavailable.managerProposals).toEqual({ incomplete: true, proposals: [] });
+  expect(unavailable.conversation).toMatchObject({ proposalListIncomplete: true, proposals: [] });
 });
 
 it('checks a saved proposal result only while its Manager remains assigned', async () => {

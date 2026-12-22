@@ -46,11 +46,14 @@ export function ProposalPanel({ controls, placement, loading }: {
     {(observedVerification || verification !== undefined) && <p className="small" role="status">
       {observedVerification ? 'Quintで検証中' : verification?.message}
     </p>}
-    {priorDecisions.map(({ key, title, message, recheck, retry, release }) => (
+    {controls.reason && <p role="status" className="small">{controls.reason}</p>}
+    {controls.refreshList && <button type="button" onClick={controls.refreshList}>登録案を再取得</button>}
+    {priorDecisions.map(({ key, title, message, recheck, retry, release, refreshList }) => (
       <div key={key} className="small scope">
         <p role="status">{title} · {message}</p>
         {recheck && <button type="button" aria-label={`${title}の結果を確認`} onClick={recheck}>結果を確認</button>}
         {retry && <button type="button" aria-label={`${title}の同じ操作を再試行`} onClick={retry}>同じ操作を再試行</button>}
+        {refreshList && <button type="button" onClick={refreshList}>登録案を再取得</button>}
         {release && <button type="button" onClick={release}>{RELEASE_UNCONFIRMED_LABEL}</button>}
       </div>
     ))}
