@@ -392,15 +392,20 @@ describe('selectWorkflowWithOptionalReuse', () => {
     expect(mockSelectWorkflow).toHaveBeenCalledWith('/project');
   });
 
-  it('前回 workflow 名の読み込みが失敗したら警告して workflow 選択に進む', async () => {
+  it.each(['broken', './.takt/workflows/broken.yaml'])('%s の読み込み失敗時は警告から制御文字を除いて再選択に進む', async (workflow) => {
+    mockIsWorkflowPath.mockReturnValue(workflow.endsWith('.yaml'));
     mockLoadWorkflowByIdentifier.mockImplementation(() => {
-      throw new Error('Workflow "broken" failed to load');
+      throw new Error(`\x1b[31m${workflow}\x1b[0m\r\nInvalid workflow YAML`);
     });
 
-    const selected = await selectWorkflowWithOptionalReuse('/project', 'broken', '/worktree', 'en');
+    const selected = await selectWorkflowWithOptionalReuse('/project', workflow, '/worktree', 'en');
 
     expect(selected).toBe('selected-workflow');
-    expect(mockWarn).toHaveBeenCalledWith(expect.stringContaining('broken'));
+    expect(mockWarn).toHaveBeenCalledTimes(1);
+    const warning = mockWarn.mock.calls[0]![0];
+    expect(warning).toContain(workflow);
+    expect(warning).toContain('Invalid workflow YAML');
+    expect(warning).not.toMatch(/\p{Cc}/u);
     expect(mockConfirmWithCancel).not.toHaveBeenCalled();
     expect(mockSelectWorkflow).toHaveBeenCalledWith('/project');
   });
@@ -441,25 +446,6 @@ describe('selectWorkflowWithOptionalReuse', () => {
     );
 
     expect(selected).toBe('selected-workflow');
-    expect(mockConfirmWithCancel).not.toHaveBeenCalled();
-    expect(mockSelectWorkflow).toHaveBeenCalledWith('/project');
-  });
-
-  it('前回 workflow path の存在確認が例外を投げても警告して workflow 選択に進む', async () => {
-    mockIsWorkflowPath.mockReturnValue(true);
-    mockLoadWorkflowByIdentifier.mockImplementation(() => {
-      throw new Error('Invalid workflow YAML');
-    });
-
-    const selected = await selectWorkflowWithOptionalReuse(
-      '/project',
-      './.takt/workflows/broken.yaml',
-      '/worktree',
-      'en',
-    );
-
-    expect(selected).toBe('selected-workflow');
-    expect(mockWarn).toHaveBeenCalledWith(expect.stringContaining('Invalid workflow YAML'));
     expect(mockConfirmWithCancel).not.toHaveBeenCalled();
     expect(mockSelectWorkflow).toHaveBeenCalledWith('/project');
   });

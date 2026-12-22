@@ -1,6 +1,6 @@
 import { confirmWithCancel, type CancellablePromptResult } from '../../../shared/prompt/index.js';
 import { getLabel } from '../../../shared/i18n/index.js';
-import { createLogger, getErrorMessage } from '../../../shared/utils/index.js';
+import { createLogger, getErrorMessage, sanitizeTerminalText } from '../../../shared/utils/index.js';
 import { warn } from '../../../shared/ui/index.js';
 import { isWorkflowPath, loadWorkflowByIdentifier } from '../../../infra/config/index.js';
 import { buildAutoRequeueNote } from '../../../infra/task/index.js';
@@ -41,7 +41,7 @@ function resolveReusableWorkflowName(
       : loadWorkflowByIdentifier(workflow, projectDir);
     return loaded !== null && loaded.subworkflow?.visibility !== 'internal' ? workflow : null;
   } catch (error) {
-    warn(`Previous workflow could not be reused: ${getErrorMessage(error)}`);
+    warn(`Previous workflow could not be reused: ${sanitizeTerminalText(getErrorMessage(error))}`);
     return null;
   }
 }
