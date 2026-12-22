@@ -14,7 +14,7 @@ import { CLEAR_COMMAND, MAKE_GOAL_COMMAND } from './conversationCommands.js';
 export function useManagerInput({
   exiting, active, isRegistering, savingAnswer, editorRef, edit, submit, onExit, contentWidth, canApprove, abortTurn,
   abortConfirmation, questionAnswer, summaryApproval, isSummaryVisible, selection, selectTarget, confirmGoalOperation, saveAnswer, register, verifyProposal, hasProposalAttachment, clearProposalDiscussion, onInputUnavailable,
-  openMenu, slashCompletion, isEpicsOpen, openEpics, handleEpicInput, browseTools, images, currentHandlers,
+  openMenu, showProposal, slashCompletion, isEpicsOpen, openEpics, handleEpicInput, browseTools, images, currentHandlers,
 }: {
   images: ReturnType<typeof useManagerImages>;
   currentHandlers: RefObject<{ pasteText(text: string): void; handleInput(input: string, key: Key): void } | null>;
@@ -43,6 +43,7 @@ export function useManagerInput({
   clearProposalDiscussion: () => boolean;
   onInputUnavailable: (confirming: ManagerGoalConfirmationTarget['kind']) => void;
   openMenu: (kind: ManagerSelectionCommand) => void;
+  showProposal: () => void;
   isEpicsOpen: () => boolean;
   openEpics: () => void;
   handleEpicInput: (key: Key) => void;
@@ -58,7 +59,7 @@ export function useManagerInput({
       && answerTarget === null && discussion === null && !selection.isOpen() && abortTarget === null
       && next.text !== editorRef.current.text
       && !(next.text.trim() !== '' && [MAKE_GOAL_COMMAND, '/verify', CLEAR_COMMAND].some((command) => command.startsWith(next.text.trim())))) {
-      summaryApproval.dismiss(pending);
+      summaryApproval.close();
     }
     edit(next);
     slashCompletion.reset();
@@ -98,6 +99,11 @@ export function useManagerInput({
     }
     if (discussion === null && key.ctrl && input === 't') {
       openEpics();
+      return;
+    }
+    if (discussion === null && answerTarget === null && !selection.isOpen() && !isEpicsOpen()
+      && abortTarget === null && key.ctrl && input === 'p') {
+      showProposal();
       return;
     }
     if (discussion === null && key.ctrl && (input === 'r' || input === 'g')) {

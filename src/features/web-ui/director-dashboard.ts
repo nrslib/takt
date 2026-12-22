@@ -135,7 +135,8 @@ export class DirectorDashboard {
   }
 
   private async sendCommand(input: z.output<typeof directorCommand>, images?: readonly PastedImage[]) {
-    const requestedTarget = input.kind === 'create-proposal' || input.kind === 'delete-goal' ? DIRECTOR_ID : 'target' in input ? input.target : undefined;
+    const requestedTarget = input.kind === 'delete-goal' ? DIRECTOR_ID : input.kind === 'create-proposal'
+      ? input.target ?? DIRECTOR_ID : 'target' in input ? input.target : undefined;
     let webOperation: WebOperation | undefined;
     if ('clientOperationId' in input && input.clientOperationId !== undefined) {
       const { clientOperationId: id, ...command } = input;
@@ -161,17 +162,24 @@ export class DirectorDashboard {
 
   private async submitCommand(input: z.output<typeof directorCommand>, webOperation: WebOperation | undefined,
     images?: readonly PastedImage[]): Promise<CommandReceipt> {
-    const goalRequest = input.kind === 'message' && input.target === DIRECTOR_ID && input.goal === undefined
+    const goalRequest = input.kind === 'message' && input.goal === undefined
       && input.preparedNotice === undefined && input.proposalReference === undefined && images === undefined
-      ? directorGoalRequestKind(input.text, 'web') : undefined;
-    if (input.kind === 'create-proposal' && input.comment !== undefined) {
+      ? input.target === DIRECTOR_ID ? directorGoalRequestKind(input.text, 'web')
+        : input.text.trim() === MAKE_GOAL_COMMAND ? 'single' : undefined : undefined;
+    const proposalTarget = input.kind === 'create-proposal' ? input.target ?? DIRECTOR_ID
+      : input.kind === 'message' ? input.target : DIRECTOR_ID;
+    if (input.kind === 'create-proposal' && input.comment !== undefined && proposalTarget === DIRECTOR_ID) {
       return this.accept(director, makeDirectorGoalBatchRequest(`${MAKE_GOAL_COMMAND} ${input.comment}`), webOperation);
     }
     if (input.kind === 'create-proposal' || goalRequest === 'single') {
       const directory = await resolveDaemonConfigDirectory(this.configDirectory);
       const { language = 'en' } = await globalDaemonConfiguration(directory);
-      const request = makeGoalRequest(language, 'director');
-      return this.accept(director, input.kind === 'create-proposal' ? { ...request, display: true } : request, webOperation);
+      const assignment = proposalTarget === DIRECTOR_ID ? director
+        : this.assignment(directorInventory(await this.conversations.read(director)), proposalTarget);
+      await this.verifyAssignment(assignment);
+      const request = makeGoalRequest(language, proposalTarget === DIRECTOR_ID ? 'director' : 'manager');
+      const text = input.kind === 'create-proposal' && input.comment !== undefined ? `${request.text}\n\n${input.comment}` : request.text;
+      return this.accept(assignment, { ...request, text, ...(input.kind === 'create-proposal' ? { display: true } : {}) }, webOperation);
     }
     if (input.kind === 'message' && input.target === DIRECTOR_ID && input.goal === undefined) {
       if (goalRequest === 'batch') return this.accept(director, makeDirectorGoalBatchRequest(input.text), webOperation);
@@ -231,7 +239,8 @@ export class DirectorDashboard {
         const goal = await this.verifyGoal(manager, selected.goal.repositoryDirectory, selected.goal.id);
         message = goalMessage({ ...selected, goal: { ...selected.goal, title: goal.title, objective: goal.objective } }, input.text);
       }
-      return this.accept(assignment, { kind: 'message', text: message }, webOperation, images);
+      return this.accept(assignment, { kind: 'message', text: message,
+        ...(input.proposalReference === undefined ? {} : { proposalReference: input.proposalReference }) }, webOperation, images);
     }
     if (input.kind === 'proposal' || input.kind === 'verify-proposal-quint') {
       const { proposalId, revision } = input;

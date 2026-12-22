@@ -3,11 +3,11 @@ import type { Goal, Proposal } from '../../../src/features/web-ui/director-api.j
 import { DrawerCard } from '../shared/drawer-card.js';
 import { dashboardGoalTitle } from './dashboard-navigation.js';
 
-export type GoalsSelection = { kind: 'goal' | 'proposal'; id: string };
+export type GoalsSelection = { kind: 'goal' | 'proposal'; id: string; proposalTarget?: string };
 
 export function DashboardGoals({ goals, proposals, onSelect }: {
   goals: readonly Goal[];
-  proposals: readonly Pick<Proposal, 'proposalId' | 'title' | 'repository'>[];
+  proposals: readonly (Pick<Proposal, 'proposalId' | 'title' | 'repository'> & { proposalTarget: string })[];
   onSelect: (selection: GoalsSelection, opener: HTMLButtonElement) => void;
 }) {
   const active = goals.filter(({ lane }) => lane !== 'done');
@@ -42,8 +42,8 @@ export function DashboardGoals({ goals, proposals, onSelect }: {
     </section>}
     {proposals.length > 0 && <section>
       <h3>登録案</h3>
-      <ul className="drawer-cards">{proposals.map(({ proposalId, title, repository }) =>
-        <DrawerCard key={proposalId} title={title} onOpen={(opener) => onSelect({ kind: 'proposal', id: proposalId }, opener)}>
+      <ul className="drawer-cards">{proposals.map(({ proposalId, title, repository, proposalTarget }) =>
+        <DrawerCard key={JSON.stringify([proposalTarget, proposalId])} title={title} onOpen={(opener) => onSelect({ kind: 'proposal', id: proposalId, proposalTarget }, opener)}>
           <GoalMetadata repository={repository} />
         </DrawerCard>)}</ul>
     </section>}

@@ -38,6 +38,10 @@ export function useManagerSummaryApproval({ dismissSummary, discussProposal }: {
     void dismissSummary(target);
     reset();
   };
+  const close = (): void => {
+    setPending(null);
+    reset();
+  };
   const handleIssueInput = (target: PendingSummary | null, key: Key, canApprove: boolean,
     register: (proposal: PendingSummary, createIssue: boolean) => Promise<void>): boolean => {
     const choice = latestIssueChoice.current;
@@ -70,12 +74,10 @@ export function useManagerSummaryApproval({ dismissSummary, discussProposal }: {
       }
       return true;
     }
-    if (key.escape) { dismiss(target); return true; }
-    // Typing resumes conversation and leaves the summary unavailable to UI approval.
-    dismiss(target);
-    return false;
+    close();
+    return key.escape;
   };
 
-  return { pending, setPending, choice, reset, dismiss, handleInput, issueChoice, handleIssueInput,
+  return { pending, setPending, choice, reset, close, handleInput, issueChoice, handleIssueInput,
     closeIssueChoice: () => setIssueChoice(null), isChoosingIssue: () => latestIssueChoice.current !== null };
 }

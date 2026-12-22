@@ -45,6 +45,7 @@ export interface ManagerTurnInput {
   assignment: ManagerAssignmentIdentity | undefined;
   eventTurn?: true;
   directorProposalBatch?: true;
+  proposalActions?: true;
   patrol?: boolean;
   verify?: ResolvedFormalSpecConfiguration & { repositoryDirectory: string };
   onProviderOutput?: () => void;
@@ -105,7 +106,7 @@ export function createManagerTurnExecutor(cwd: string, plan: ManagerConversation
               && (plan.ctx.providerType === 'claude' || plan.ctx.providerType === 'claude-sdk')
               ? { allowedTools: managerToolNames.map((name) => `mcp__${TAKT_MANAGER_MCP_SERVER_NAME}__${name}`) }
               : {}),
-            outputSchema: getManagerOutputSchema(plan.ctx.providerType), language: plan.ctx.lang,
+            outputSchema: getManagerOutputSchema(plan.ctx.providerType, input.proposalActions), language: plan.ctx.lang,
             ...(input.recovery === undefined ? {} : { callerManagedSession: true as const }),
             mcpServers: servers, preparedMcp: prepared, callerManagedMcp: true,
             onStream: (raw) => {
@@ -125,7 +126,7 @@ export function createManagerTurnExecutor(cwd: string, plan: ManagerConversation
             },
           }, input.patrol ? undefined : input.recovery?.invalidateSession, reporter.discard, input.directorRegistration === undefined);
           signal.throwIfAborted();
-          return { ...redactExecutionValue(parseManagerResponse(redactExecutionValue(response), plan.ctx.providerType)),
+          return { ...redactExecutionValue(parseManagerResponse(redactExecutionValue(response), plan.ctx.providerType, input.proposalActions)),
             sessionId: response.sessionId, assignment };
         } finally {
           reporter.discard();

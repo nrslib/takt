@@ -37,7 +37,7 @@ export function GoalProposalDialog({ proposal, composerInput }: {
     }}>
       <label htmlFor="goal-proposal-comment">補足コメント <span className="small" aria-hidden="true">（任意）</span></label>
       <textarea id="goal-proposal-comment" ref={comment} rows={4} value={proposal.comment}
-        placeholder="例：おすすめを Issue ごとに1案ずつ"
+        placeholder={proposal.batchAllowed ? '例：おすすめを Issue ごとに1案ずつ' : '例：この会話で相談した内容をゴール案にする'}
         onChange={(event) => proposal.onComment(event.currentTarget.value)} />
       {proposal.status !== '' && <p className="small" role="status">{proposal.status}</p>}
       {proposal.pendingComment !== undefined && <p className="small proposal-request-comment">

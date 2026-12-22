@@ -571,6 +571,11 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     },
     abortConfirmation, questionAnswer, summaryApproval, isSummaryVisible: () => isSummaryVisible(client.getSnapshot()), selection, selectTarget,
     confirmGoalOperation: (target) => changeGoal(target.kind, target.goal, true, target.retry), saveAnswer, openMenu,
+    showProposal: () => {
+      proposalDiscussion.detach();
+      setPending(client.getSnapshot().state?.proposals[0] ?? null);
+      summaryApproval.reset();
+    },
     register: (proposal, createIssue) => submitProposal({ kind: 'approve_summary', createIssue }, proposal),
     verifyProposal: (proposal) => submitProposal({ kind: 'verify_summary_quint' }, proposal),
     hasProposalAttachment: proposalDiscussion.target !== null,
