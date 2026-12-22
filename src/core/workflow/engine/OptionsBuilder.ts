@@ -28,6 +28,7 @@ import {
   providerSupportsPermissionControls,
   providerSupportsStructuredOutput,
   providerSupportsAllowedTools,
+  providerRequiresIsolatedReportSession,
 } from '../../../infra/providers/provider-capabilities.js';
 import { reportPhaseEventTools } from '../report-phase-tools.js';
 import type { ProgressNotesRequest } from '../progress-notes.js';
@@ -763,11 +764,6 @@ export class OptionsBuilder {
     const allowedTools = providerSupportsAllowedTools(resolvedProvider) === true
       ? [...reportPhaseEventTools(resolvedProvider)]
       : undefined;
-    if (resolvedProvider === 'deepseek-harness') {
-      // The SDK has no tool allowlist; run the read-only phase under the
-      // read-only preset and never forward a synthetic empty allowlist.
-      return { permissionMode: 'readonly' as const, permissionResolution: undefined };
-    }
     const supportsPermissionControls = providerSupportsPermissionControls(resolvedProvider);
     if (supportsPermissionControls === false) {
       // Preserve constraints for validation at providers without permission controls.
@@ -817,7 +813,7 @@ export class OptionsBuilder {
     // The DeepSeek Harness prompt is installed once per process and differs by
     // execution phase, so a report phase must never resume the Phase 1 process.
     // Start a new read-only session; other providers keep the existing resume.
-    const startsNewSession = baseOptions.resolvedProvider === 'deepseek-harness';
+    const startsNewSession = providerRequiresIsolatedReportSession(baseOptions.resolvedProvider);
     return {
       ...baseOptions,
       ...this.resolveReportPhaseConstraints(step, runtime),

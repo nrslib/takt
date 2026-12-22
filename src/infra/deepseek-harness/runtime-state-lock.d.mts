@@ -2,6 +2,7 @@ export interface DeepSeekRuntimeStateFileLock {
   retain(): void;
 }
 export const DEEPSEEK_RUNTIME_BUSY_MESSAGE: string;
+export const DEEPSEEK_CLEANUP_BLOCKED_MESSAGE: string;
 
 export function withDeepSeekRuntimeStateFileLock<T>(
   stateDirectory: string,

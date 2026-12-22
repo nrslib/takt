@@ -90,7 +90,7 @@ import {
   markDeepSeekCleanupFailure,
   withDeepSeekRuntimeCreation,
 } from './runtime-state.js';
-import type { DeepSeekHarnessCallOptions } from './types.js';
+import type { DeepSeekHarnessCallOptions, DeepSeekPermissionPreset } from './types.js';
 const DEEPSEEK_HARNESS_STARTUP_TIMEOUT_MS = 30_000;
 const DEEPSEEK_HARNESS_CALL_TIMEOUT_MS = 3_600_000;
 const DEEPSEEK_HARNESS_SHUTDOWN_TIMEOUT_MS = 1_000;
@@ -189,7 +189,7 @@ interface ResolvedDeepSeekConfiguration {
   model: string;
   cwd: string;
   systemPrompt?: string;
-  permissionMode?: 'read-only' | 'workspace-write' | 'danger-full-access';
+  permissionMode?: DeepSeekPermissionPreset;
   executionPhase?: 1 | 2 | 3;
   maxTokens?: number;
   requestTimeoutMs: number;
@@ -1536,7 +1536,7 @@ async function getOrCreateProcess(
   );
   assertOpaqueSessionId(options.sessionId, environment.knownSecrets);
 
-  const denyUserQuestions = options.onUserQuestion !== undefined;
+  const denyUserQuestions = options.denyUserQuestions === true;
   const identity = processKey(configuration, providerOptions, environment, binding, denyUserQuestions);
   const permissionAgnosticIdentity = processKey(
     configuration,
@@ -1617,10 +1617,7 @@ async function getOrCreateProcess(
       managedModules,
       denyUserQuestions,
     );
-    const processKeyForCreation = startsFreshSession && options.sessionId !== undefined
-      ? `one-shot:${++oneShotProcessSequence}`
-      : sessionKey;
-    processes.set(processKeyForCreation, processRecord);
+    processes.set(oneShotKey, processRecord);
     return { process: processRecord, startsFreshSession };
   } catch (error) {
     if (processRecord !== undefined) removeProcess(processRecord);

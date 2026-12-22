@@ -1,14 +1,15 @@
 import type { AgentResponse } from '../../core/models/index.js';
-import type { AskUserQuestionHandler } from '../../core/workflow/types.js';
 import type { DeepSeekHarnessProviderOptions } from '../../core/models/workflow-types.js';
 import type { StreamCallback } from '../../shared/types/provider.js';
+
+export type DeepSeekPermissionPreset = 'read-only' | 'workspace-write' | 'danger-full-access';
 
 export interface DeepSeekHarnessCallOptions {
   cwd: string;
   systemPrompt?: string;
-  permissionMode?: 'read-only' | 'workspace-write' | 'danger-full-access';
+  permissionMode?: DeepSeekPermissionPreset;
   executionPhase?: 1 | 2 | 3;
-  onUserQuestion?: AskUserQuestionHandler;
+  denyUserQuestions?: boolean;
   abortSignal?: AbortSignal;
   sessionId?: string;
   model?: string;

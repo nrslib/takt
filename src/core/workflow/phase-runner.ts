@@ -148,7 +148,7 @@ export interface StatusJudgmentPhaseContext extends BasePhaseRunnerContext {
   resumeReportConsumerKey?: string;
   resolveStepProviderModel: (step: WorkflowStep) => StepProviderInfo;
   /** Resolve the permission and tool-allowlist source for the tool-free status judgment phase. */
-  resolveStatusPhaseConstraints?: (
+  resolveStatusPhaseConstraints: (
     step: WorkflowStep,
     stepPermissionMode: PermissionMode | undefined,
   ) => { permissionMode: PermissionMode | undefined; allowedToolsSource: 'explicit' | 'synthetic' };

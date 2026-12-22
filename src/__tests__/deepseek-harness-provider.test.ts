@@ -144,7 +144,7 @@ describe('DeepSeekHarnessProvider', () => {
     expect(response.status).toBe('done');
     expect(JSON.stringify(response)).not.toContain('cannot honor permission callbacks');
     expect(mockCallDeepSeekHarness).toHaveBeenCalledOnce();
-    expect(mockCallDeepSeekHarness.mock.calls[0]?.[2]).toMatchObject({ onUserQuestion: denyHandler });
+    expect(mockCallDeepSeekHarness.mock.calls[0]?.[2]).toMatchObject({ denyUserQuestions: true });
   });
 
   const unsupportedConstraints: Array<[string, Partial<ProviderCallOptions>, string]> = [

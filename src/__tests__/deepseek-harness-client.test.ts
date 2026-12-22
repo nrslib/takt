@@ -90,7 +90,6 @@ import {
   callDeepSeekHarness,
   closeDeepSeekHarnessProcesses,
 } from '../infra/deepseek-harness/index.js';
-import { createDenyAskUserQuestionHandler } from '../core/workflow/ask-user-question-error.js';
 import { DeepSeekHarnessProvider } from '../infra/providers/deepseek-harness.js';
 import { DeepSeekHarnessInstallRequiredError, installDeepSeekHarness } from '../infra/deepseek-harness/managed-package.js';
 import { resolveDeepSeekHarnessNpmPlugins } from '../infra/deepseek-harness/npm-plugin.js';
@@ -688,10 +687,12 @@ describe('DeepSeek Harness TypeScript SDK client', () => {
   it('starts a new isolated session when the permission preset changes for the same TAKT session', async () => {
     vi.spyOn(DeepSeekHarness.prototype, 'start').mockResolvedValue(undefined);
     vi.spyOn(DeepSeekHarness.prototype, 'close').mockResolvedValue(undefined);
+    const commands: Array<{ sessionId: string; input: string }> = [];
     vi.spyOn(managedTestModules.sdk.HarnessSession.prototype, 'run').mockImplementation(async function (
       this: { id: string },
       input: string,
     ) {
+      commands.push({ sessionId: this.id, input });
       return {
         sessionId: this.id,
         finalResponse: '',
@@ -723,6 +724,36 @@ describe('DeepSeek Harness TypeScript SDK client', () => {
     expect(second.sessionId).toBeDefined();
     expect(second.sessionId).not.toBe(first.sessionId);
     expect(run).toHaveBeenCalledTimes(2);
+    expect(commands.map((command) => command.input)).toEqual(['/permission workspace-write', '/permission read-only']);
+    expect(commands[0]?.sessionId).not.toBe(commands[1]?.sessionId);
+    expect(sdkConstructorOptions).toHaveLength(2);
+  });
+
+  it.each([2, 3] as const)('closes read-only phase %s runtimes after a successful turn', async (executionPhase) => {
+    vi.spyOn(DeepSeekHarness.prototype, 'start').mockResolvedValue(undefined);
+    const close = vi.spyOn(DeepSeekHarness.prototype, 'close').mockResolvedValue(undefined);
+    const run = vi.spyOn(DeepSeekHarness.prototype, 'run').mockImplementation(async (_input, options) => {
+      const sessionId = options?.sessionId ?? `phase-${executionPhase}-session`;
+      options?.onNotification?.({ method: 'session.event', params: { sessionId,
+        event: { type: 'turn/end', data: { reason: { kind: 'completed' } } } } });
+      return { sessionId, finalResponse: 'ok', events: [], notifications: [] };
+    });
+
+    const response = await callDeepSeekHarness('worker', 'report', {
+      cwd: temporaryRoot,
+      executionPhase,
+    });
+
+    expect(response.status).toBe('done');
+    expect(close).toHaveBeenCalledOnce();
+    const continued = await callDeepSeekHarness('worker', 'continue', {
+      cwd: temporaryRoot,
+      sessionId: response.sessionId,
+      executionPhase: 1,
+    });
+    expect(continued.status).toBe('error');
+    expect(continued.content).toContain('cannot continue this session after runtime replacement or teardown');
+    expect(run).toHaveBeenCalledTimes(1);
   });
 
   it('refuses continuation when the deny ask-user handler presence changes identity', async () => {
@@ -740,7 +771,7 @@ describe('DeepSeek Harness TypeScript SDK client', () => {
     const changed = await callDeepSeekHarness('worker', 'second', {
       cwd: temporaryRoot,
       sessionId: first.sessionId,
-      onUserQuestion: createDenyAskUserQuestionHandler(),
+      denyUserQuestions: true,
     });
 
     expect(changed.status).toBe('error');
@@ -815,10 +846,9 @@ describe('DeepSeek Harness TypeScript SDK client', () => {
       return { sessionId, finalResponse: 'ok', events: [], notifications: [] };
     });
 
-    const denyHandler = createDenyAskUserQuestionHandler();
     const response = await callDeepSeekHarness('worker', 'inspect', {
       cwd: temporaryRoot,
-      onUserQuestion: denyHandler,
+      denyUserQuestions: true,
     });
 
     expect(response.status).toBe('done');

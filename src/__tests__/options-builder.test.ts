@@ -1563,6 +1563,54 @@ describe('OptionsBuilder.buildFallbackReportOptions', () => {
       '{"workflow":"review-gate","step":"final-gate","calls":[]}',
     );
   });
+
+  it('wires status phase constraints for DeepSeek Harness and other providers', () => {
+    const structuredCaller = {
+      judgeStatus: vi.fn(),
+      evaluateCondition: vi.fn(),
+      decomposeTask: vi.fn(),
+      requestMoreParts: vi.fn(),
+    };
+    const deepSeekStep = createStep({ provider: 'deepseek-harness', edit: true });
+    const deepSeekBuilder = createBuilder(deepSeekStep, {
+      provider: 'deepseek-harness',
+      structuredCaller,
+    });
+    const deepSeekState = createInitialState({
+      name: 'status-constraints', maxSteps: 1, initialStep: deepSeekStep.name, steps: [deepSeekStep],
+    }, { projectCwd: '/project' });
+    const deepSeekContext = deepSeekBuilder.buildPhaseRunnerContext(
+      deepSeekStep,
+      deepSeekState,
+      'Phase 1 response',
+      vi.fn(),
+    );
+
+    expect(deepSeekContext.resolveStatusPhaseConstraints(deepSeekStep, 'edit')).toEqual({
+      permissionMode: 'readonly',
+      allowedToolsSource: 'synthetic',
+    });
+
+    const claudeStep = createStep({ provider: 'claude', edit: true });
+    const claudeBuilder = createBuilder(claudeStep, {
+      provider: 'claude',
+      structuredCaller,
+    });
+    const claudeState = createInitialState({
+      name: 'status-constraints-claude', maxSteps: 1, initialStep: claudeStep.name, steps: [claudeStep],
+    }, { projectCwd: '/project' });
+    const claudeContext = claudeBuilder.buildPhaseRunnerContext(
+      claudeStep,
+      claudeState,
+      'Phase 1 response',
+      vi.fn(),
+    );
+
+    expect(claudeContext.resolveStatusPhaseConstraints(claudeStep, 'edit')).toEqual({
+      permissionMode: 'edit',
+      allowedToolsSource: 'explicit',
+    });
+  });
 });
 
 describe('OptionsBuilder.buildAgentOptions', () => {

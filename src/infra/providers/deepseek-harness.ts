@@ -6,7 +6,7 @@ import type {
   ProviderAgent,
   ProviderCallOptions,
 } from './types.js';
-import type { DeepSeekHarnessCallOptions } from '../deepseek-harness/types.js';
+import type { DeepSeekHarnessCallOptions, DeepSeekPermissionPreset } from '../deepseek-harness/types.js';
 import type { DeepSeekReasoningEffort } from '../../core/models/workflow-types.js';
 
 const SUPPORTED_REASONING_EFFORTS: readonly DeepSeekReasoningEffort[] = ['off', 'low', 'high', 'max'];
@@ -25,12 +25,11 @@ async function callDeepSeekHarnessLazy(
   return callDeepSeekHarness(agentType, prompt, options);
 }
 
-
-/** Map a TAKT permission mode to the DeepSeek Harness permission preset name. */
+/** Map a TAKT permission mode to the DSH preset; explicit bypass takes precedence. */
 function mapPermissionModeToDshPreset(
   permissionMode: ProviderCallOptions['permissionMode'],
   bypassPermissions: boolean | undefined,
-): 'read-only' | 'workspace-write' | 'danger-full-access' | undefined {
+): DeepSeekPermissionPreset | undefined {
   if (bypassPermissions === true) return 'danger-full-access';
   if (permissionMode === 'readonly') return 'read-only';
   if (permissionMode === 'edit') return 'workspace-write';
@@ -136,7 +135,7 @@ export class DeepSeekHarnessProvider implements Provider {
           executionPhase: options.executionPhase,
           ...(options.onAskUserQuestion !== undefined
             && isDenyAskUserQuestionHandler(options.onAskUserQuestion)
-            ? { onUserQuestion: options.onAskUserQuestion }
+            ? { denyUserQuestions: true }
             : {}),
           providerOptions: effort === undefined
             ? providerOptions

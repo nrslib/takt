@@ -429,7 +429,6 @@ describe('OpenCodeProvider tool naming addendum', () => {
       await runAgent(undefined, task, {
         cwd: '/repo',
         resolvedProvider: 'opencode',
-        resolvedModel: 'opencode/big-pickle',
         allowedTools: [],
         onPromptResolved,
       });
@@ -445,6 +444,7 @@ describe('OpenCodeProvider tool naming addendum', () => {
       );
       // Only the progress notes guidance remains; the runtime addendum is left out.
       expect(call.systemPrompt).toBe('[progress_notes]');
+      expect(agentRunnerMocks.getRuntimeInstructionsMock).toHaveBeenCalledWith([], undefined, undefined, expect.objectContaining({ allowedTools: [] }));
     });
 
     it('should include addendum in resolved system prompt when allowedTools is undefined', async () => {
@@ -454,7 +454,6 @@ describe('OpenCodeProvider tool naming addendum', () => {
       await runAgent(undefined, task, {
         cwd: '/repo',
         resolvedProvider: 'opencode',
-        resolvedModel: 'opencode/big-pickle',
         onPromptResolved,
       });
 
@@ -466,11 +465,12 @@ describe('OpenCodeProvider tool naming addendum', () => {
         'provider_runtime_system_prompt',
         'en',
         expect.objectContaining({
-          providerRuntimeInstructions: expect.any(String),
+          providerRuntimeInstructions: 'runtime instructions',
         }),
       );
       // The guidance is composed ahead of the runtime prompt, which is kept whole.
       expect(call.systemPrompt).toBe('[progress_notes]\n\n[provider_runtime_system_prompt]');
+      expect(agentRunnerMocks.getRuntimeInstructionsMock).toHaveBeenCalledWith(undefined, undefined, undefined, expect.objectContaining({ allowedTools: undefined }));
     });
 
     it('should include addendum in resolved system prompt when allowedTools is non-empty', async () => {
@@ -480,7 +480,6 @@ describe('OpenCodeProvider tool naming addendum', () => {
       await runAgent(undefined, task, {
         cwd: '/repo',
         resolvedProvider: 'opencode',
-        resolvedModel: 'opencode/big-pickle',
         allowedTools: ['read', 'edit', 'write'],
         onPromptResolved,
       });
@@ -493,10 +492,11 @@ describe('OpenCodeProvider tool naming addendum', () => {
         'provider_runtime_system_prompt',
         'en',
         expect.objectContaining({
-          providerRuntimeInstructions: expect.any(String),
+          providerRuntimeInstructions: 'allowed tools: read, edit, write',
         }),
       );
       expect(call.systemPrompt).toBe('[progress_notes]\n\n[provider_runtime_system_prompt]');
+      expect(agentRunnerMocks.getRuntimeInstructionsMock).toHaveBeenCalledWith(['read', 'edit', 'write'], undefined, undefined, expect.objectContaining({ allowedTools: ['read', 'edit', 'write'] }));
     });
   });
 

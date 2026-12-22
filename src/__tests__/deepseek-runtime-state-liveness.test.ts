@@ -22,6 +22,10 @@ beforeEach(async () => {
   stateDirectory = join(root, 'state');
   ownerDirectory = join(root, 'owners');
   await mkdir(ownerDirectory, { recursive: true });
+  const { spawnSync } = await import('node:child_process');
+  vi.mocked(spawnSync).mockReset().mockReturnValue({
+    status: 1, stdout: '', stderr: '', error: null, signal: null, output: [],
+  } as any);
 });
 
 afterEach(async () => {

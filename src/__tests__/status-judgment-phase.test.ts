@@ -45,6 +45,7 @@ describe('runStatusJudgmentPhase', () => {
       lastResponse: 'response body',
       iteration: 1,
       resolveStepProviderModel,
+      resolveStatusPhaseConstraints: (_step, permissionMode) => ({ permissionMode, allowedToolsSource: 'explicit' as const }),
       structuredCaller: structuredCaller as unknown as StructuredCaller,
     })).rejects.toThrow('Status judgment requires multiple semantic rules for step "review"');
 
@@ -100,6 +101,7 @@ describe('runStatusJudgmentPhase', () => {
       lastResponse: 'response body',
       iteration: 4,
       resolveStepProviderModel: vi.fn().mockReturnValue({ provider: 'cursor', model: undefined }),
+      resolveStatusPhaseConstraints: (_step, permissionMode) => ({ permissionMode, allowedToolsSource: 'explicit' as const }),
       structuredCaller: structuredCaller as unknown as StructuredCaller,
       onPhaseStart,
       onPhaseComplete,
@@ -166,6 +168,7 @@ describe('runStatusJudgmentPhase', () => {
       reportDir: '/tmp/project/.takt/runs/run/reports',
       iteration: 1,
       resolveStepProviderModel: vi.fn().mockReturnValue({ provider: 'cursor', model: undefined }),
+      resolveStatusPhaseConstraints: (_step, permissionMode) => ({ permissionMode, allowedToolsSource: 'explicit' as const }),
       structuredCaller: structuredCaller as unknown as StructuredCaller,
     });
 
@@ -210,6 +213,7 @@ describe('runStatusJudgmentPhase', () => {
       lastResponse,
       iteration: 1,
       resolveStepProviderModel: vi.fn().mockReturnValue({ provider: 'cursor', model: undefined }),
+      resolveStatusPhaseConstraints: (_step, permissionMode) => ({ permissionMode, allowedToolsSource: 'explicit' as const }),
       structuredCaller: structuredCaller as unknown as StructuredCaller,
     });
 
@@ -247,6 +251,7 @@ describe('runStatusJudgmentPhase', () => {
       iteration: 4,
       abortSignal: abortController.signal,
       resolveStepProviderModel: vi.fn().mockReturnValue({ provider: 'cursor', model: undefined }),
+      resolveStatusPhaseConstraints: (_step, permissionMode) => ({ permissionMode, allowedToolsSource: 'explicit' as const }),
       structuredCaller: structuredCaller as unknown as StructuredCaller,
     });
 
@@ -288,6 +293,7 @@ describe('runStatusJudgmentPhase', () => {
       iteration: 4,
       interactive,
       resolveStepProviderModel: vi.fn().mockReturnValue({ provider: 'cursor', model: undefined }),
+      resolveStatusPhaseConstraints: (_step, permissionMode) => ({ permissionMode, allowedToolsSource: 'explicit' as const }),
       structuredCaller: structuredCaller as unknown as StructuredCaller,
     });
 
@@ -333,6 +339,7 @@ describe('runStatusJudgmentPhase', () => {
       reportDir: '/tmp/project/.takt/reports',
       lastResponse: 'response body',
       resolveStepProviderModel: vi.fn().mockReturnValue({ provider: 'cursor', model: undefined }),
+      resolveStatusPhaseConstraints: (_step, permissionMode) => ({ permissionMode, allowedToolsSource: 'explicit' as const }),
       structuredCaller: structuredCaller as unknown as StructuredCaller,
     })).rejects.toThrow('Status judgment requires iteration for step "review"');
   });
@@ -365,6 +372,7 @@ describe('runStatusJudgmentPhase', () => {
       lastResponse: 'response body',
       iteration: 4,
       resolveStepProviderModel,
+      resolveStatusPhaseConstraints: (_step, permissionMode) => ({ permissionMode, allowedToolsSource: 'explicit' as const }),
       structuredCaller: structuredCaller as unknown as StructuredCaller,
       onPhaseComplete,
     })).rejects.toThrow(providerError);
@@ -414,6 +422,7 @@ describe('runStatusJudgmentPhase', () => {
       iteration: 4,
       observabilityEnabled: true,
       resolveStepProviderModel: vi.fn().mockReturnValue({ provider: 'cursor', model: undefined }),
+      resolveStatusPhaseConstraints: (_step, permissionMode) => ({ permissionMode, allowedToolsSource: 'explicit' as const }),
       structuredCaller: structuredCaller as unknown as StructuredCaller,
       onPhaseComplete,
     })).rejects.toBeInstanceOf(RuleDetectionExhaustedError);
@@ -456,6 +465,7 @@ describe('runStatusJudgmentPhase', () => {
       iteration: 4,
       observabilityEnabled: true,
       resolveStepProviderModel: vi.fn().mockReturnValue({ provider: 'cursor', model: undefined }),
+      resolveStatusPhaseConstraints: (_step, permissionMode) => ({ permissionMode, allowedToolsSource: 'explicit' as const }),
       structuredCaller: structuredCaller as unknown as StructuredCaller,
       onPhaseComplete,
     })).rejects.toThrow('Missing prompt parts for phase start: review:3');

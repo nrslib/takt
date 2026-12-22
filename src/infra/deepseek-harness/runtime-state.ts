@@ -5,6 +5,7 @@ import { getGlobalConfigDir } from '../config/paths.js';
 import {
   acknowledgeDeepSeekRuntimeCleanup as acknowledgeDeepSeekRuntimeCleanupLocked,
   assertDeepSeekRuntimeCreationAllowedLocked,
+  DEEPSEEK_CLEANUP_BLOCKED_MESSAGE,
   DEEPSEEK_RUNTIME_BUSY_MESSAGE,
   markDeepSeekCleanupBarrierLocked,
   withDeepSeekRuntimeStateFileLock,
@@ -13,15 +14,13 @@ import {
 const STATE_DIRECTORY = 'deepseek-harness';
 const SESSION_DIRECTORY = 'sessions';
 const OWNER_DIRECTORY = 'runtime-owners';
-const CLEANUP_BLOCKED_MESSAGE =
-  'DeepSeek Harness runtime cleanup is unconfirmed; no new runtime can start. Confirm that all previous DeepSeek runtimes, supervisors, tool processes, and other TAKT processes using the same state directory have exited; do not restart them until manual cleanup is complete, then manually remove .runtime-state-lock and cleanup-blocked (and .runtime-state-lock.reclaim if present) from deepseek-harness/state/ under the TAKT config directory.';
 const CONTINUATION_MESSAGE =
   'DeepSeek Harness cannot continue this session after runtime replacement or teardown; start a new TAKT session or run.';
 
 export class DeepSeekRuntimeCreationBlockedError extends Error {
   /** Create the fixed durable-cleanup-blocker error exposed by runtime admission checks. */
   constructor() {
-    super(CLEANUP_BLOCKED_MESSAGE);
+    super(DEEPSEEK_CLEANUP_BLOCKED_MESSAGE);
     this.name = 'DeepSeekRuntimeCreationBlockedError';
   }
 }
@@ -198,4 +197,4 @@ export async function acknowledgeDeepSeekRuntimeCleanup(
 }
 
 export const deepSeekContinuationMessage = (): string => CONTINUATION_MESSAGE;
-export const deepSeekCleanupBlockedMessage = (): string => CLEANUP_BLOCKED_MESSAGE;
+export const deepSeekCleanupBlockedMessage = (): string => DEEPSEEK_CLEANUP_BLOCKED_MESSAGE;

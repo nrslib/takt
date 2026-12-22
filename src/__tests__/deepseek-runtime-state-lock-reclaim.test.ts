@@ -21,17 +21,27 @@ const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform')!
 const realKill = process.kill.bind(process);
 let root: string;
 let stateDirectory: string;
+let savedSystemRoot: string | undefined;
+let savedWindir: string | undefined;
 
 beforeEach(async () => {
+  savedSystemRoot = process.env.SystemRoot;
+  savedWindir = process.env.windir;
   root = await mkdtemp(join(tmpdir(), 'takt-deepseek-lock-reclaim-'));
   stateDirectory = join(root, 'state');
   await mkdir(stateDirectory, { recursive: true });
   const { spawnSync } = await import('node:child_process');
-  vi.mocked(spawnSync).mockReset();
+  vi.mocked(spawnSync).mockReset().mockReturnValue({
+    status: 1, stdout: '', stderr: '', error: null, signal: null, output: [],
+  } as any);
 });
 
 afterEach(async () => {
   Object.defineProperty(process, 'platform', platformDescriptor);
+  if (savedSystemRoot === undefined) delete process.env.SystemRoot;
+  else process.env.SystemRoot = savedSystemRoot;
+  if (savedWindir === undefined) delete process.env.windir;
+  else process.env.windir = savedWindir;
   vi.restoreAllMocks();
   await rm(root, { recursive: true, force: true });
 });

@@ -13,6 +13,7 @@ import type { ReportPhaseRunnerContext } from './phase-runner.js';
 import { runWithPhaseSpan } from './observability/workflowSpans.js';
 import { writeReportFile } from './report-writer.js';
 import { reportPhaseEventTools, reportPhaseToolsMatchByKindOnly } from './report-phase-tools.js';
+import { providerRequiresIsolatedReportSession } from '../../infra/providers/provider-capabilities.js';
 import { AGENT_FAILURE_CATEGORIES, isSessionResumeFailureCategory } from '../../shared/types/agent-failure.js';
 import { REDACTED_VALUE, sanitizeSensitiveText } from '../../shared/utils/sensitive-text.js';
 
@@ -830,9 +831,6 @@ function buildReportAttemptIdentity(
   const primarySessionKey = ctx.resolveSessionKey(step);
   const isPrimaryTarget = providerInfo.provider === primaryProviderInfo.provider
     && providerInfo.model === primaryProviderInfo.model;
-  const continuedPrimarySession = isPrimaryTarget
-    && options.sessionId !== undefined
-    && options.sessionId === ctx.getSessionId(primarySessionKey);
   return {
     providerInfo,
     sessionKey: isPrimaryTarget
@@ -847,8 +845,7 @@ function buildReportAttemptIdentity(
     // other providers keep their existing retry recovery (replace/clear the
     // saved session when a fresh attempt succeeds).
     wouldOverwritePrimarySession: isPrimaryTarget
-      && !continuedPrimarySession
-      && providerInfo.provider === 'deepseek-harness',
+      && providerRequiresIsolatedReportSession(providerInfo.provider),
     agentOptions: Object.freeze({ ...options }),
   };
 }

@@ -282,6 +282,7 @@ describe('OpenCode Skill execution contract', () => {
     const result = await runStatusJudgmentPhase(step, {
       cwd: '/work', reportDir: '/work/reports', workflowName: 'workflow', lastResponse: 'done', iteration: 1,
       resolveStepProviderModel: () => ({ provider: 'opencode', model: 'probe/probe', providerOptions: skillOptions(true) }),
+      resolveStatusPhaseConstraints: (_step, permissionMode) => ({ permissionMode, allowedToolsSource: 'explicit' as const }),
       structuredCaller: new ProviderNeutralStructuredCaller(),
     });
     expect(result.label).toBe('approved');
@@ -429,6 +430,7 @@ describe('OpenCode Skill execution contract', () => {
     const result = await runStatusJudgmentPhase(step, {
       cwd: '/work', reportDir: '/work/reports', workflowName: 'workflow', lastResponse: 'done', iteration: 1,
       resolveStepProviderModel: () => ({ provider: 'opencode', model: 'probe/probe', providerOptions: skillOptions(true) }),
+      resolveStatusPhaseConstraints: (_step, permissionMode) => ({ permissionMode, allowedToolsSource: 'explicit' as const }),
       structuredCaller: new ProviderNeutralStructuredCaller(),
     });
     expect(result.label).toBe('approved');

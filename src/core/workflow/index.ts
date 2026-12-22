@@ -25,7 +25,6 @@ export {
 } from './instruction/instruction-context.js';
 export {
   createDenyAskUserQuestionHandler,
-  isDenyAskUserQuestionHandler,
 } from './ask-user-question-error.js';
 export {
   needsStatusJudgmentPhase,
