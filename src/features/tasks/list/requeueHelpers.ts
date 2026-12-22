@@ -35,18 +35,10 @@ function resolveReusableWorkflowName(
   if (!workflow) {
     return null;
   }
-  if (isWorkflowPath(workflow)) {
-    try {
-      return loadWorkflowByIdentifier(workflow, projectDir, { lookupCwd }) ? workflow : null;
-    } catch (error) {
-      warn(`Previous workflow could not be reused: ${getErrorMessage(error)}`);
-      return null;
-    }
-  }
-  // Load only the previous workflow; an internal one is not offered for reuse,
-  // matching the workflow selection list.
   try {
-    const loaded = loadWorkflowByIdentifier(workflow, projectDir);
+    const loaded = isWorkflowPath(workflow)
+      ? loadWorkflowByIdentifier(workflow, projectDir, { lookupCwd })
+      : loadWorkflowByIdentifier(workflow, projectDir);
     return loaded !== null && loaded.subworkflow?.visibility !== 'internal' ? workflow : null;
   } catch (error) {
     warn(`Previous workflow could not be reused: ${getErrorMessage(error)}`);

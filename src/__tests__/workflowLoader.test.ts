@@ -1088,6 +1088,37 @@ describe('workflow selection entries', () => {
     rmSync(tempDir, { recursive: true, force: true });
   });
 
+  it.each([
+    ['internal', 'subworkflow: { callable: true, visibility: internal }\n' + SAMPLE_WORKFLOW],
+    ['malformed', 'name: [unclosed'],
+  ])('rejects a listed user workflow after a project override appears (%s)', (_, content) => {
+    const globalDir = join(process.env.TAKT_CONFIG_DIR!, 'workflows');
+    mkdirSync(globalDir, { recursive: true });
+    const name = randomUUID();
+    const userPath = join(globalDir, name + '.yaml');
+    writeFileSync(userPath, SAMPLE_WORKFLOW);
+    try {
+      expect(loadAllWorkflowSelectionEntriesWithSources(tempDir).get(name)?.source).toBe('user');
+      writeFileSync(join(projectWorkflowsDir, name + '.yml'), content);
+      expect(checkSelectedWorkflow(name, tempDir)).toEqual(expect.stringContaining(name));
+
+      expect(listWorkflowSelectionEntries(tempDir).some(entry => entry.name === name)).toBe(false);
+      expect(loadAllWorkflowSelectionEntriesWithSources(tempDir).has(name)).toBe(false);
+    } finally {
+      rmSync(userPath);
+    }
+  });
+
+  it('prefers .yaml over .yml in both selectors and at execution', () => {
+    const yaml = join(projectWorkflowsDir, 'duplicate.yaml');
+    writeFileSync(yaml, SAMPLE_WORKFLOW);
+    writeFileSync(join(projectWorkflowsDir, 'duplicate.yml'), INVALID_ALLOWED_TOOLS_WORKFLOW);
+
+    expect(listWorkflowSelectionEntries(tempDir).find(entry => entry.name === 'duplicate')?.path).toBe(yaml);
+    expect(loadAllWorkflowSelectionEntriesWithSources(tempDir).get('duplicate')?.config.name).toBe('test-workflow');
+    expect(loadWorkflowByIdentifier('duplicate', tempDir)?.name).toBe('test-workflow');
+  });
+
   it('reads name and description without loading the workflow body', () => {
     writeFileSync(join(projectWorkflowsDir, 'project-custom.yaml'), SAMPLE_WORKFLOW);
 

@@ -381,10 +381,11 @@ describe('selectWorkflowWithOptionalReuse', () => {
     expect(mockSelectWorkflow).toHaveBeenCalledWith('/project');
   });
 
-  it('internal な前回 workflow 名は確認せず拒否して workflow 選択にフォールバックする', async () => {
+  it.each(['internal-child', './internal-child.yaml'])('前回の %s が internal なら再利用を確認せず選択に進む', async (workflow) => {
+    mockIsWorkflowPath.mockReturnValue(workflow.endsWith('.yaml'));
     mockLoadWorkflowByIdentifier.mockReturnValue({ name: 'internal-child', subworkflow: { callable: true, visibility: 'internal' } });
 
-    const selected = await selectWorkflowWithOptionalReuse('/project', 'internal-child', '/worktree', 'en');
+    const selected = await selectWorkflowWithOptionalReuse('/project', workflow, '/worktree', 'en');
 
     expect(selected).toBe('selected-workflow');
     expect(mockConfirmWithCancel).not.toHaveBeenCalled();

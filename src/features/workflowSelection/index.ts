@@ -52,10 +52,19 @@ export async function selectWorkflow(
     return problem === undefined;
   };
 
+  const noWorkflowsFound = (): string | null => {
+    if (fallbackToDefault && usable(DEFAULT_WORKFLOW_NAME)) {
+      info(`No workflows found. Using default workflow: ${DEFAULT_WORKFLOW_NAME}`);
+      return DEFAULT_WORKFLOW_NAME;
+    }
+    info('No workflows found.');
+    return null;
+  };
+
   if (categoryConfig) {
     const allWorkflows = loadAllWorkflowSelectionEntriesWithSources(cwd, { onWarning: warn });
     if (allWorkflows.size === 0) {
-      return noWorkflowsFound(fallbackToDefault);
+      return noWorkflowsFound();
     }
     const ignoredWorkflows = resolveIgnoredWorkflows(cwd);
     let categorized = buildCategorizedWorkflows(allWorkflows, categoryConfig, ignoredWorkflows);
@@ -75,7 +84,7 @@ export async function selectWorkflow(
 
   let entries = listWorkflowSelectionEntries(cwd, { onWarning: warn });
   if (entries.length === 0) {
-    return noWorkflowsFound(fallbackToDefault);
+    return noWorkflowsFound();
   }
   const descriptions = getWorkflowDescriptions(cwd);
   for (;;) {
@@ -88,13 +97,4 @@ export async function selectWorkflow(
       return null;
     }
   }
-}
-
-function noWorkflowsFound(fallbackToDefault: boolean): string | null {
-  if (fallbackToDefault) {
-    info(`No workflows found. Using default workflow: ${DEFAULT_WORKFLOW_NAME}`);
-    return DEFAULT_WORKFLOW_NAME;
-  }
-  info('No workflows found.');
-  return null;
 }

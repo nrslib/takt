@@ -4,7 +4,7 @@
 
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { isScopeRef, parseScopeRef } from '#faceted-prompting';
 import type { WorkflowCallArgValue, WorkflowCallStep, WorkflowConfig } from '../../../core/models/index.js';
 import type { WorkflowSystemCommandsConfig } from '../../../core/models/config-types.js';
@@ -436,6 +436,23 @@ export function listWorkflowEntries(cwd: string, options?: LoadWorkflowsOptions)
   return collectValidatedWorkflowEntries(entries, cwd, options, loadValidatedWorkflowEntry).map(({ entry }) => entry);
 }
 
+function collectWorkflowSelectionEntries(cwd: string, options?: LoadWorkflowsOptions) {
+  const dirs = getNamedWorkflowLookupDirs(cwd);
+  const entries = [...dirs].reverse().flatMap(({ dir, source, disabled }) =>
+    Array.from(iterateWorkflowDir(dir, source, disabled)));
+  entries.push(...listRepertoireWorkflowEntries());
+
+  // Resolve precedence before filtering. A hidden or invalid winner still shadows lower-priority files.
+  const winners = entries.filter(({ name, source, path }) => {
+    if (source === 'repertoire') {
+      return resolveWorkflowFile(dirname(path), basename(name)) === resolve(path);
+    }
+    const match = findWorkflowInLookupDirs(name, dirs);
+    return match?.source === source && match.filePath === resolve(path);
+  });
+  return collectValidatedWorkflowEntries(winners, cwd, options, loadWorkflowSelectionEntry);
+}
+
 /**
  * Lists workflows for a selector from their top-level fields only. Unlike the
  * standalone loaders it does not validate each workflow; the caller checks
@@ -445,14 +462,12 @@ export function loadAllWorkflowSelectionEntriesWithSources(
   cwd: string,
   options?: LoadWorkflowsOptions,
 ): Map<string, WorkflowDiscoveryWithSource> {
-  return loadAllWorkflowsWithSourcesFromDirs(cwd, getWorkflowDirs(cwd), options, loadWorkflowSelectionEntry);
+  return new Map(collectWorkflowSelectionEntries(cwd, options).map(({ entry, config }) =>
+    [entry.name, { config, source: entry.source }]));
 }
 
 export function listWorkflowSelectionEntries(cwd: string, options?: LoadWorkflowsOptions): WorkflowDirEntry[] {
-  const dirs = getWorkflowDirs(cwd);
-  const entries = dirs.flatMap(({ dir, source, disabled }) => Array.from(iterateWorkflowDir(dir, source, disabled)));
-  entries.push(...listRepertoireWorkflowEntries());
-  return collectValidatedWorkflowEntries(entries, cwd, options, loadWorkflowSelectionEntry).map(({ entry }) => entry);
+  return collectWorkflowSelectionEntries(cwd, options).map(({ entry }) => entry);
 }
 
 /** Fully loads a picked workflow; returns the warning to show when it cannot be used. */
@@ -462,9 +477,14 @@ export function checkSelectedWorkflow(
   options?: WorkflowLookupOptions,
 ): string | undefined {
   try {
-    return loadWorkflowByIdentifier(identifier, cwd, options) === null
-      ? formatWorkflowLoadWarning(identifier, new Error('workflow not found'))
-      : undefined;
+    const workflow = loadWorkflowByIdentifier(identifier, cwd, options);
+    if (workflow === null) {
+      return formatWorkflowLoadWarning(identifier, new Error('workflow not found'));
+    }
+    if (workflow.subworkflow?.visibility === 'internal') {
+      return formatWorkflowLoadWarning(identifier, new Error('internal workflow'));
+    }
+    return undefined;
   } catch (error) {
     return formatWorkflowLoadWarning(identifier, error);
   }

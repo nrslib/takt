@@ -504,6 +504,16 @@ describe('selectWorkflow', () => {
     expect(result).toBe('default');
   });
 
+  it('warns and stops when the default workflow is not selectable', async () => {
+    configMock.getWorkflowCategories.mockReturnValue(null);
+    configMock.listWorkflowSelectionEntries.mockReturnValue([]);
+    configMock.checkSelectedWorkflow.mockReturnValue('internal workflow');
+
+    expect(await selectWorkflow('/cwd')).toBeNull();
+    expect(configMock.checkSelectedWorkflow).toHaveBeenCalledWith('default', '/cwd', undefined);
+    expect(uiMock.warn).toHaveBeenCalledWith('internal workflow');
+  });
+
   it('should return null when no workflows found and fallbackToDefault is false', async () => {
     configMock.getWorkflowCategories.mockReturnValue(null);
     configMock.listWorkflowSelectionEntries.mockReturnValue([]);
