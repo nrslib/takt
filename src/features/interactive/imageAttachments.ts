@@ -6,6 +6,7 @@ import * as path from 'node:path';
 import type { ImageAttachmentReference, StoredImageAttachment } from '../../shared/types/image-attachments.js';
 import { debugLog } from '../../shared/utils/index.js';
 import { resolveReferencedImageAttachments } from '../../shared/utils/imageAttachmentReferences.js';
+import { selectReferencedImageAttachments } from '../../shared/utils/imageAttachmentSelection.js';
 import { ensurePrivateDirectory, writeNewPrivateFileWithMode } from '../../shared/utils/private-file.js';
 import type { InteractiveModeResult } from './interactive.js';
 import type { ImagePasteHandler } from './inlineImagePaste.js';
@@ -101,19 +102,31 @@ export function cleanupInteractiveResultAttachments(result: ImageAttachmentClean
   }
 }
 
+export function selectSentTextImageAttachments(
+  sentTexts: readonly string[],
+  attachments: readonly InteractiveImageAttachment[],
+): InteractiveImageAttachment[] {
+  const referencedPlaceholders = new Set(
+    selectReferencedImageAttachments(sentTexts.join('\n'), attachments)
+      .map((reference) => reference.placeholder),
+  );
+  return attachments.filter((attachment) => referencedPlaceholders.has(attachment.placeholder));
+}
+
 export function buildInteractiveResultWithAttachments(
   result: InteractiveModeResult,
   attachmentStore: ImageAttachmentStore,
   attachmentsOverride?: readonly InteractiveImageAttachment[],
 ): InteractiveModeResult {
+  const storedAttachments = attachmentStore.listAttachments();
   const attachments = attachmentsOverride
     ? [...attachmentsOverride]
-    : attachmentStore.listAttachments();
+    : storedAttachments;
   const resultWithAttachments = {
     ...result,
     ...(attachments.length > 0 ? { attachments } : {}),
   };
-  return attachments.length > 0
+  return storedAttachments.length > 0
     ? attachImageAttachmentCleanup(resultWithAttachments, createImageAttachmentResultCleanup(attachmentStore))
     : resultWithAttachments;
 }
