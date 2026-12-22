@@ -1210,9 +1210,11 @@ describe('runReportPhase retry with new session', () => {
     // When
     await runReportPhase(step, 1, ctx);
 
-    // Then: the report phase must not clear or replace the Phase 1 session.
-    expect(sessionUpdates).toEqual([]);
-    expect(savedSessionId).toBe('session-resume-1');
+    // Then: a non-DSH fresh retry must not leave the stale resumed session
+    // behind; the Phase 1 session is replaced/cleared as before.
+    expect(sessionUpdates.length).toBeGreaterThan(0);
+    expect(sessionUpdates.every((update) => update.sessionId === undefined)).toBe(true);
+    expect(savedSessionId).toBeUndefined();
     expect(freshAttempts).toEqual(['implement', 'implement']);
     expect(readFileSync(join(reportDir, '03-retry-clear-first.md'), 'utf-8')).toContain('Retry report without session id');
     expect(readFileSync(join(reportDir, '03-retry-clear-second.md'), 'utf-8')).toContain('Second report from fresh session');

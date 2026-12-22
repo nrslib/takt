@@ -843,7 +843,12 @@ function buildReportAttemptIdentity(
         mcpServerIdentity: options.mcpServerIdentity,
       }),
     sessionId: response.sessionId ?? options.sessionId,
-    wouldOverwritePrimarySession: isPrimaryTarget && !continuedPrimarySession,
+    // A fresh DSH report session is isolated from the Phase 1 session by design;
+    // other providers keep their existing retry recovery (replace/clear the
+    // saved session when a fresh attempt succeeds).
+    wouldOverwritePrimarySession: isPrimaryTarget
+      && !continuedPrimarySession
+      && providerInfo.provider === 'deepseek-harness',
     agentOptions: Object.freeze({ ...options }),
   };
 }

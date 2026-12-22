@@ -16,6 +16,9 @@ export function reportPhaseEventTools(provider: RunAgentOptions['resolvedProvide
       return ['read', 'list', 'glob', 'grep'];
     case 'pi':
       return PI_INSPECTION_TOOLS;
+    case 'deepseek-harness':
+      // DSH exposes read-only inspection tools under these lowercase names.
+      return ['read', 'glob', 'grep', 'list'];
     case 'copilot':
       return ['view', 'glob', 'grep'];
     case 'kiro':
