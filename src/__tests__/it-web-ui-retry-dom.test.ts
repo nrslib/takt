@@ -3612,14 +3612,18 @@ steps:
       const summary = { proposalId: randomUUID(), revision: 2, repository: 'docs', title: 'Shared title' };
       const commands: unknown[] = [];
       const decided = new Set<string>();
+      let reassigned: string | undefined;
+      let missedDismissal: string | undefined;
+      const acceptanceChecks: (string | null)[] = [];
       let unconfirmed = true;
       await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
         const params = new URL(route.request().url()).searchParams;
         const target = params.get('target');
         const state: DashboardState = {
           inventory: { managers, goals: [], inquiries: [], running: false, incomplete: false },
+          webOperationIds: true,
           managerProposals: params.has('goals') ? {
-            proposals: managers.filter(({ id }) => !decided.has(id)).map(({ id }) => ({ ...summary, target: id })),
+            proposals: managers.filter(({ id }) => id !== reassigned && !decided.has(id)).map(({ id }) => ({ ...summary, target: id })),
             incomplete: false,
           } : undefined,
           conversation: target === null ? undefined : {
@@ -3632,7 +3636,15 @@ steps:
       await page.route('**/api/director/commands', (route) => {
         const command = route.request().postDataJSON();
         commands.push(command);
+        if (!command.approve && missedDismissal === undefined) {
+          missedDismissal = command.clientOperationId;
+          return route.abort('connectionreset');
+        }
         return route.fulfill({ status: 202, json: { operationId: randomUUID(), eventId: randomUUID(), target: command.target, status: 'pending' } });
+      });
+      await page.route(/\/api\/director\/acceptance\?/u, (route) => {
+        acceptanceChecks.push(new URL(route.request().url()).searchParams.get('id'));
+        return route.fulfill({ json: { status: 'unconfirmed' } });
       });
       await page.route(/\/api\/director\/operation\?/u, (route) => {
         const target = new URL(route.request().url()).searchParams.get('target');
@@ -3659,6 +3671,12 @@ steps:
         await row.click();
         await dialog.getByText(`Review ${id}`, { exact: true }).waitFor();
         if (approve) {
+          reassigned = id;
+          await page.locator('html').dispatchEvent('visibilitychange', { bubbles: true });
+          await dialog.getByText('選択した登録案を取得できません。', { exact: true }).waitFor();
+          expect(await dialog.getByRole('button', { name: /承認|見送る|Managerと相談/u }).count()).toBe(0);
+          reassigned = undefined;
+          await page.locator('html').dispatchEvent('visibilitychange', { bubbles: true });
           await dialog.getByRole('button', { name: 'Managerと相談', exact: true }).click();
           await page.getByRole('heading', { name: `Manager | ${name}`, exact: true }).waitFor();
           await page.getByRole('button', { name: `登録案 ${summary.title} · 第${summary.revision}版`, exact: true }).click();
@@ -3672,15 +3690,37 @@ steps:
           await row.click();
         }
         await dialog.getByRole('button', { name: approve ? '承認' : '見送る', exact: true }).click();
+        if (!approve) {
+          const retry = dialog.getByRole('button', { name: /同じ操作を再試行/u });
+          await retry.waitFor();
+          reassigned = id;
+          await page.locator('html').dispatchEvent('visibilitychange', { bubbles: true });
+          const recheck = dialog.getByRole('button', { name: `${summary.title}の結果を確認`, exact: true });
+          await recheck.waitFor();
+          expect(await retry.count()).toBe(0);
+          await recheck.click();
+          await vi.waitFor(() => expect(acceptanceChecks).toEqual([missedDismissal]));
+          await recheck.waitFor();
+          expect(await retry.count()).toBe(0);
+          expect(commands).toHaveLength(2);
+          reassigned = undefined;
+          await page.locator('html').dispatchEvent('visibilitychange', { bubbles: true });
+          await retry.click();
+        }
         await dialog.getByRole('status').filter({ hasText: '処理結果を確認' }).waitFor();
         await page.clock.fastForward(4_001);
         if (approve) {
           await dialog.getByText('Awaiting confirmation', { exact: true }).waitFor();
+          reassigned = id;
+          await page.locator('html').dispatchEvent('visibilitychange', { bubbles: true });
+          await dialog.getByRole('button', { name: `${summary.title}の結果を確認`, exact: true }).waitFor();
+          expect(await dialog.getByRole('button', { name: /承認|見送る|Managerと相談/u }).count()).toBe(0);
           await page.keyboard.press('Escape');
           await inline.getByRole('button', { name: `${summary.title}の結果を確認`, exact: true }).click();
         }
         await row.waitFor({ state: 'detached' });
-        expect(commands.at(-1)).toEqual({ kind: 'proposal', target: id, proposalId: summary.proposalId, revision: summary.revision, approve });
+        expect(commands.at(-1)).toEqual({ kind: 'proposal', target: id, proposalId: summary.proposalId, revision: summary.revision, approve,
+          clientOperationId: expect.any(String) });
         if (!approve) await page.keyboard.press('Escape');
         await dialog.waitFor({ state: 'hidden' });
       }
@@ -3689,7 +3729,8 @@ steps:
       await dialog.getByText('Review director', { exact: true }).waitFor();
       await page.keyboard.press('Escape');
       expect(await composer.inputValue()).toBe('Director draft');
-      expect(commands).toHaveLength(2);
+      expect(commands).toHaveLength(3);
+      expect(commands[2]).toEqual(commands[1]);
     } finally {
       await closeBrowserFixture(openedPage, server);
       rmSync(globalConfigDirectory, { recursive: true, force: true });

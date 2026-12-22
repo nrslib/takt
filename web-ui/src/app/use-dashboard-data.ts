@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react'
 import { getDirectorState, getDirectorWorkers, getSession } from '../../public/api.js';
 import type { BoardProposal, DashboardState, Goal, Inventory, PreparedNotice, Worker } from '../../../src/features/web-ui/director-api.js';
 import type { WorkerAvailability } from '../features/agents/use-agent-log.js';
+import { useProposalOperations } from '../features/proposals/use-proposals.js';
 import { DIRECTOR } from '../shared/director-target.js';
 import { pollWhileVisible } from '../shared/poll-while-visible.js';
 
@@ -58,6 +59,9 @@ export function useDashboardData(conversation: { target: string } | GoalChat | n
   const feedback = responseFeedback.feedback;
   const [workers, setWorkers] = useState<WorkerSnapshot>(EMPTY_WORKERS);
   const [version, refresh] = useReducer((current: number) => current + 1, 0);
+  const webOperationIds = snapshot?.data.webOperationIds === true;
+  const operations = useProposalOperations(refresh, webOperationIds, feedback.retry ? undefined : snapshot?.data.managerProposals);
+  const includeGoals = observingGoals || operations.needsManagerProposals;
   const initialized = useRef(false);
   const inventory = snapshot?.data.inventory ?? EMPTY_INVENTORY;
   const goalChat = conversation !== null && 'goalId' in conversation ? conversation : null;
@@ -87,7 +91,7 @@ export function useDashboardData(conversation: { target: string } | GoalChat | n
         if (signal.aborted) return;
         initialized.current = true;
       }
-      const result = await readDashboard(target, signal, observingBoard, observingGoals, () => managerGoalRef.current, (feedback) => {
+      const result = await readDashboard(target, signal, observingBoard, includeGoals, () => managerGoalRef.current, (feedback) => {
         setFeedback((current) => ({ ...current, version, feedback }));
       });
       if (signal.aborted) return;
@@ -125,7 +129,7 @@ export function useDashboardData(conversation: { target: string } | GoalChat | n
       if (signal.aborted) return;
       setWorkers((current) => ({ ...current, version, availability: 'unavailable' }));
     }
-  }), [target, requestKey, observingAgents, observingBoard, observingGoals, version]);
+  }), [target, requestKey, observingAgents, observingBoard, includeGoals, version]);
 
   const boardReadStatus: BoardReadStatus = responseFeedback.version !== version ? 'loading'
     : feedback.retry ? 'unavailable' : 'current';
@@ -134,7 +138,7 @@ export function useDashboardData(conversation: { target: string } | GoalChat | n
     inventory, goal, goalMissing, target, scope, hasSnapshot: snapshot !== null,
     managerProposals: snapshot?.data.managerProposals,
     boardProposals: snapshot?.data.boardProposals ?? EMPTY_PROPOSALS,
-    webOperationIds: snapshot?.data.webOperationIds === true,
+    webOperationIds, operations,
     goalExecutionAvailable: snapshot?.data.goalExecutionUnavailable !== true,
     goalDeletionAvailable: snapshot?.data.directorGoalDeletion === true,
     preparedNotices: snapshot?.data.preparedNotices ?? EMPTY_NOTICES,

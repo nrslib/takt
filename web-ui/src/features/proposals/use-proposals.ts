@@ -1,17 +1,30 @@
 import { useRef, useState } from 'react';
-import type { ConversationPage, DirectorCommand, Proposal } from '../../../../src/features/web-ui/director-api.js';
+import type { ConversationPage, DirectorCommand, ManagerProposals, Proposal } from '../../../../src/features/web-ui/director-api.js';
 import { DIRECTOR } from '../../shared/director-target.js';
 import { canRecheck, canRelease, canRetry, canSubmit, isUnresolved, useDirectorOperations } from '../../shared/operations.js';
 
 export type ProposalAction = 'approve' | 'dismiss' | 'quint';
 
-export function useProposalOperations(refresh: () => void, operationIds: boolean) {
+export function useProposalOperations(refresh: () => void, operationIds: boolean, managerProposals?: ManagerProposals) {
   const { submissions, submit, recheck, retry, release } = useDirectorOperations(refresh, operationIds);
   const submittingProposal = useRef(new Set<string>());
   const [proposalOperations, setProposalOperations] = useState<ReadonlyMap<string, {
     target: string; proposalId: string; title: string; action: ProposalAction;
   }>>(() => new Map());
-  return { submissions, submit, recheck, retry, release, submittingProposal, proposalOperations, setProposalOperations, operationIds };
+  const needsManagerProposals = [...proposalOperations].some(([key, entry]) =>
+    entry.target !== DIRECTOR && canRetry(submissions.get(key)));
+
+  function retryAction(key: string) {
+    const result = submissions.get(key);
+    if (!operationIds || result?.phase !== 'acceptance-unconfirmed' || !canRetry(result)) return undefined;
+    const { command } = result;
+    if (command.kind !== 'proposal' && command.kind !== 'verify-proposal-quint') return undefined;
+    if (command.target !== DIRECTOR && !managerProposals?.proposals.some(({ target, proposalId, revision }) =>
+      target === command.target && proposalId === command.proposalId && revision === command.revision)) return undefined;
+    return () => { void retry(key); };
+  }
+
+  return { submissions, submit, recheck, retryAction, release, submittingProposal, proposalOperations, setProposalOperations, needsManagerProposals };
 }
 
 export function useProposals({ target, page, visible, listOpen, selectedProposalId, conversationAvailable, operations }: {
@@ -23,7 +36,7 @@ export function useProposals({ target, page, visible, listOpen, selectedProposal
   conversationAvailable: boolean;
   operations: ReturnType<typeof useProposalOperations>;
 }) {
-  const { submissions, submit, recheck, retry, release, submittingProposal, proposalOperations, setProposalOperations, operationIds } = operations;
+  const { submissions, submit, recheck, retryAction, release, submittingProposal, proposalOperations, setProposalOperations } = operations;
   const proposals = page?.proposals ?? [];
   const proposal = listOpen ? proposals.find(({ proposalId }) => proposalId === selectedProposalId) : undefined;
   const activeProposalId = proposal?.proposalId;
@@ -63,7 +76,7 @@ export function useProposals({ target, page, visible, listOpen, selectedProposal
     return {
       message: result.message,
       recheck: canRecheck(result) ? () => { void recheck(key); } : undefined,
-      retry: operationIds && canRetry(result) ? () => { void retry(key); } : undefined,
+      retry: retryAction(key),
       release: canRelease(result) ? () => { release(key); } : undefined,
     };
   }
@@ -101,8 +114,7 @@ export function useProposals({ target, page, visible, listOpen, selectedProposal
       .map(({ key, title, target, result }) => ({ key, label: title, target, ...decisionControls(key, result) })),
     recheck: currentCheck !== undefined && canRecheck(currentCheck.result)
       ? () => { if (visible) void recheck(currentCheck.key); } : undefined,
-    retry: currentCheck !== undefined && operationIds && canRetry(currentCheck.result)
-      ? () => { if (visible) void retry(currentCheck.key); } : undefined,
+    retry: visible && currentCheck !== undefined ? retryAction(currentCheck.key) : undefined,
     release: currentCheck !== undefined && canRelease(currentCheck.result)
       ? () => { if (visible) release(currentCheck.key); } : undefined,
   };

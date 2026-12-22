@@ -17,7 +17,7 @@ import { useInquiryAnswers } from '../features/inquiries/inquiries.js';
 import { PreparedNoticeBanner, PreparedNoticeDetail, usePreparedNoticeBanner } from '../features/inquiries/prepared-notices.js';
 import { ProgressBoard } from '../features/progress-board/progress-board.js';
 import { ProposalPanel } from '../features/proposals/proposal-panel.js';
-import { useProposalOperations, useProposals } from '../features/proposals/use-proposals.js';
+import { useProposals } from '../features/proposals/use-proposals.js';
 import { DIRECTOR } from '../shared/director-target.js';
 import { PendingOperations } from '../shared/pending-operations.js';
 import { focusListItem } from '../shared/list-focus.js';
@@ -67,8 +67,9 @@ export function DirectorDashboard() {
   const { surface } = view;
   const conversation = view.surface === 'conversation' ? view : view.surface === 'board' ? boardChat : null;
   const observingAgents = surface === 'agents';
-  const { inventory, goal, goalMissing, target, scope: boardOrTargetScope, hasSnapshot, boardReadStatus, page, workers, feedback, inboxError, preparedNotices, boardProposals, managerProposals, webOperationIds, goalExecutionAvailable, goalDeletionAvailable, refresh, refreshVersion }
-    = useDashboardData(conversation, observingAgents, view.surface === 'board', drawer === 'goals');
+  const managerDetail = goalsSelection?.kind === 'proposal' && goalsSelection.target !== DIRECTOR;
+  const { inventory, goal, goalMissing, target, scope: boardOrTargetScope, hasSnapshot, boardReadStatus, page, workers, feedback, inboxError, preparedNotices, boardProposals, managerProposals, operations, webOperationIds, goalExecutionAvailable, goalDeletionAvailable, refresh, refreshVersion }
+    = useDashboardData(conversation, observingAgents, view.surface === 'board', drawer === 'goals' || managerDetail);
   const inventoryAvailable = hasSnapshot && inboxError === undefined && !inventory.incomplete;
   const inquiryByGoal = new Map<string, Inquiry>();
   if (view.surface === 'board' && inventoryAvailable && !feedback.retry) {
@@ -102,7 +103,14 @@ export function DirectorDashboard() {
   const proposalPanelVisible = goalsSelection?.kind === 'proposal';
   const proposalTarget = proposalPanelVisible ? goalsSelection.target : DIRECTOR;
   const extraPage = useProposalPage(hasSnapshot && proposalPanelVisible && target !== proposalTarget ? proposalTarget : null, refreshVersion);
-  const proposalPage = target === proposalTarget ? page : extraPage?.page ?? null;
+  const detailPage = target === proposalTarget ? page : extraPage?.page ?? null;
+  const listedProposal = managerDetail ? managerProposals?.proposals.find(({ target, proposalId }) =>
+    target === proposalTarget && proposalId === goalsSelection.id) : undefined;
+  const proposalPage = !managerDetail || detailPage === null ? detailPage : {
+    ...detailPage,
+    proposals: detailPage.proposals.filter(({ proposalId, revision }) =>
+      proposalId === listedProposal?.proposalId && revision === listedProposal.revision),
+  };
   const goalTitle = goal === null ? '' : dashboardGoalTitle(goal);
   const proposalChanged = context?.kind === 'proposal' && selectedProposal !== undefined && selectedProposal.revision !== context.revision;
   const selectedGoalIsAssigned = selectedGoal !== undefined && (target === DIRECTOR || selectedGoal.managerId === target);
@@ -120,7 +128,6 @@ export function DirectorDashboard() {
   const activity = useAgentLog(logSubject, observingAgents && hasSnapshot, workers.availability, refreshVersion);
   const conversationAvailable = page !== null && !page.incomplete && !feedback.retry && !goalMissing;
   const history = useConversationHistory(target, page, conversationAvailable, refresh);
-  const operations = useProposalOperations(refresh, webOperationIds);
   const proposalControls = useProposals({
     target: proposalTarget, page: proposalPage, operations,
     conversationAvailable: target === proposalTarget ? conversationAvailable : proposalPage !== null && !proposalPage.incomplete,
