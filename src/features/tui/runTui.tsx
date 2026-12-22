@@ -25,6 +25,7 @@ import {
   cleanupImageAttachmentStore,
   cleanupImageAttachmentStoreOnProcessExit,
   createSessionImageAttachmentStore,
+  selectSentTextImageAttachments,
 } from '../interactive/imageAttachments.js';
 import {
   createPostSummaryActionSelector,
@@ -93,6 +94,9 @@ export type TuiRunResult =
 export async function runTui(options: RunTuiOptions): Promise<TuiRunResult> {
   const records = new InteractiveSessionRecords(options.cwd);
   const attachmentStore = createSessionImageAttachmentStore(options.cwd);
+  // Kept for the whole run so a rebuilt conversation still knows which images
+  // the user sent earlier.
+  const sentTexts: string[] = [];
   const releaseExitCleanup = cleanupImageAttachmentStoreOnProcessExit(attachmentStore);
   let handedOver = false;
   const summaryUi = getLabelObject<InteractiveUIText>('interactive.ui', options.lang);
@@ -371,6 +375,7 @@ export async function runTui(options: RunTuiOptions): Promise<TuiRunResult> {
         return currentConversation.resolveLocalCommand(text);
       },
       async submit(input: TuiSubmitInput): Promise<TuiSubmission> {
+        sentTexts.push(input.text);
         const rebuildError = await ensureCurrentConversation();
         if (rebuildError !== undefined) {
           return { kind: 'error', message: rebuildError };
@@ -378,6 +383,7 @@ export async function runTui(options: RunTuiOptions): Promise<TuiRunResult> {
         return currentConversation.submit(input);
       },
       async createInstruction(input: TuiSubmitInput): Promise<TuiSubmission> {
+        sentTexts.push(input.text);
         const rebuildError = await ensureCurrentConversation();
         if (rebuildError !== undefined) {
           return { kind: 'error', message: rebuildError };
@@ -599,7 +605,7 @@ export async function runTui(options: RunTuiOptions): Promise<TuiRunResult> {
               conversationFacade.recordOperationResult(rebuildError);
               return { kind: 'dispatched', notice: rebuildError } satisfies ConversationDispatchOutcome;
             }
-            const attachments = attachmentStore.listAttachments();
+            const attachments = selectSentTextImageAttachments(sentTexts, attachmentStore.listAttachments());
             const resultWithIssueContext = issueContextReplacement === undefined
               ? result
               : { ...result, issueContextReplacement };
@@ -618,6 +624,7 @@ export async function runTui(options: RunTuiOptions): Promise<TuiRunResult> {
           ? result
           : { ...result, issueContextReplacement },
         attachmentStore,
+        selectSentTextImageAttachments(sentTexts, attachmentStore.listAttachments()),
       ),
       releaseExitCleanup,
     );
