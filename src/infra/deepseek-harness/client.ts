@@ -501,6 +501,7 @@ function processKey(
   binding: DeepSeekCredentialBinding,
   denyUserQuestions: boolean,
   includePermissionMode = true,
+  includeSystemPrompt = true,
 ): string {
   const { systemPrompt, permissionMode, ...baseIdentityConfiguration } = configuration;
   const identityConfiguration = includePermissionMode && permissionMode !== undefined
@@ -515,7 +516,7 @@ function processKey(
   );
   return JSON.stringify({
     configuration: identityConfiguration,
-    ...(systemPrompt === undefined
+    ...(!includeSystemPrompt || systemPrompt === undefined
       ? {}
       : { systemPromptFingerprint: createHash('sha256').update(systemPrompt).digest('hex') }),
     denyUserQuestions,
@@ -994,7 +995,7 @@ class DeepSeekHarnessProcess {
     private readonly credentialPatch: DeepSeekCredentialPatch,
     private readonly pluginResolution: ResolvedDeepSeekHarnessPlugins,
     readonly identity: string,
-    readonly permissionAgnosticIdentity: string,
+    readonly sessionConfigIdentity: string,
     readonly credentialFingerprint: string,
     private readonly modules: ManagedDeepSeekHarnessModules,
     private readonly denyUserQuestions = false,
@@ -1435,7 +1436,7 @@ function mapSdkError(
 
 interface SessionBinding {
   identity: string;
-  permissionAgnosticIdentity: string;
+  sessionConfigIdentity: string;
   credentialFingerprint: string;
 }
 
@@ -1538,12 +1539,16 @@ async function getOrCreateProcess(
 
   const denyUserQuestions = options.denyUserQuestions === true;
   const identity = processKey(configuration, providerOptions, environment, binding, denyUserQuestions);
-  const permissionAgnosticIdentity = processKey(
+  // Excludes only the prompt fingerprint and permission preset so a changed
+  // step prompt or permission starts a fresh SDK session instead of reusing
+  // an incompatible runtime or failing the workflow.
+  const sessionConfigIdentity = processKey(
     configuration,
     providerOptions,
     environment,
     binding,
     denyUserQuestions,
+    false,
     false,
   );
   const oneShotKey = `one-shot:${++oneShotProcessSequence}`;
@@ -1564,9 +1569,9 @@ async function getOrCreateProcess(
         );
       }
       if (priorBinding.identity !== identity) {
-        if (priorBinding.permissionAgnosticIdentity === permissionAgnosticIdentity) {
-          // Only the permission preset changed: keep processes isolated by
-          // permission and start a fresh SDK session instead of refusing the step.
+        if (priorBinding.sessionConfigIdentity === sessionConfigIdentity) {
+          // Only the prompt or permission preset changed: keep runtimes
+          // isolated and start a fresh SDK session with the new configuration.
           startsFreshSession = true;
         } else {
           throw new DeepSeekHarnessContinuationError();
@@ -1612,7 +1617,7 @@ async function getOrCreateProcess(
       credentialPatch,
       pluginResolution,
       identity,
-      permissionAgnosticIdentity,
+      sessionConfigIdentity,
       binding.fingerprint,
       managedModules,
       denyUserQuestions,
@@ -1962,7 +1967,7 @@ export async function callDeepSeekHarness(
           processes.set(sessionKey, currentProcess);
           sessionBindings.set(result.sessionId, {
             identity: currentProcess.identity,
-            permissionAgnosticIdentity: currentProcess.permissionAgnosticIdentity,
+            sessionConfigIdentity: currentProcess.sessionConfigIdentity,
             credentialFingerprint: currentProcess.credentialFingerprint,
           });
         }

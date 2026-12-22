@@ -729,6 +729,35 @@ describe('DeepSeek Harness TypeScript SDK client', () => {
     expect(sdkConstructorOptions).toHaveLength(2);
   });
 
+  it('starts a new session when only the system prompt changes for the same TAKT session', async () => {
+    vi.spyOn(DeepSeekHarness.prototype, 'start').mockResolvedValue(undefined);
+    vi.spyOn(DeepSeekHarness.prototype, 'close').mockResolvedValue(undefined);
+    let nextSession = 0;
+    const run = vi.spyOn(DeepSeekHarness.prototype, 'run').mockImplementation(async (_input, options) => {
+      const sessionId = options?.sessionId ?? `prompt-change-session-${++nextSession}`;
+      options?.onNotification?.({ method: 'session.event', params: { sessionId,
+        event: { type: 'turn/end', data: { reason: { kind: 'completed' } } } } });
+      return { sessionId, finalResponse: 'done', events: [], notifications: [] };
+    });
+
+    const first = await callDeepSeekHarness('worker', 'first', {
+      cwd: temporaryRoot,
+      systemPrompt: 'STEP-ONE-PROMPT',
+    });
+    expect(first.status).toBe('done');
+    const second = await callDeepSeekHarness('worker', 'second', {
+      cwd: temporaryRoot,
+      sessionId: first.sessionId,
+      systemPrompt: 'STEP-TWO-PROMPT',
+    });
+
+    expect(second.status).toBe('done');
+    expect(second.sessionId).toBeDefined();
+    expect(second.sessionId).not.toBe(first.sessionId);
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(sdkConstructorOptions).toHaveLength(2);
+  });
+
   it.each([2, 3] as const)('closes read-only phase %s runtimes after a successful turn', async (executionPhase) => {
     vi.spyOn(DeepSeekHarness.prototype, 'start').mockResolvedValue(undefined);
     const close = vi.spyOn(DeepSeekHarness.prototype, 'close').mockResolvedValue(undefined);
