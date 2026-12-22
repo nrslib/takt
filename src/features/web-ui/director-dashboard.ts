@@ -34,14 +34,14 @@ import { readDirectorReports } from './director-report-history.js';
 import { responseProgress } from './director-response-activity.js';
 import { decodeDirectorImages } from './director-images.js';
 import type { PastedImage } from '../interactive/inlineImagePaste.js';
-import { destination, directorCommand, directorImageCommand, directorImageRequest, DIRECTOR_ID, opaqueId, revision, type AcceptanceResult, type CommandReceipt, type DashboardState, type DirectorOperationResult, type WorkerListing } from './director-api.js';
+import { destination, directorCommand, directorImageCommand, directorImageRequest, DIRECTOR_ID, opaqueId, revision, type AcceptanceResult, type CommandReceipt, type DashboardState, type ManagerProposals, type DirectorOperationResult, type WorkerListing } from './director-api.js';
 import { observeBoardGoals } from './director-board-activity.js';
-import { attachmentTitle, conversationLog, conversationPage, dashboardId, directorInventory, displayBoardProposals, displayInventory, displaySavedGoalDetails, goalMessage, preparedNoticeDisplay, preparedNotices, registrationIssueMessage, interruptibleResponse } from './director-view-data.js';
+import { attachmentTitle, conversationLog, conversationPage, dashboardId, directorInventory, displayBoardProposals, displayInventory, displaySavedGoalDetails, goalMessage, proposalHeader, preparedNoticeDisplay, preparedNotices, registrationIssueMessage, interruptibleResponse } from './director-view-data.js';
 import { displayWorkers, workerLog, workerWorkflow } from './director-workers.js';
 
 const director = { kind: 'daemon' } as const;
 const cursor = z.object({ sequence: revision, reply: z.boolean() });
-const query = z.object({ target: destination.optional(), before: cursor.optional(), board: z.literal('1').optional() });
+const query = z.object({ target: destination.optional(), before: cursor.optional(), board: z.literal('1').optional(), goals: z.literal('1').optional() });
 const acceptanceQuery = z.object({ id: z.uuid(), target: destination.optional() });
 const operationQuery = z.object({ target: destination, id: z.uuid(), eventId: z.uuid() });
 const goalSpecificationsQuery = z.object({ goal: opaqueId,
@@ -80,6 +80,7 @@ export class DirectorDashboard {
     const parsed = parse(query, {
       target: params.get('target') ?? undefined,
       board: params.get('board') ?? undefined,
+      goals: params.get('goals') ?? undefined,
       before: sequence === null && role === null ? undefined : {
         sequence: sequence !== null && /^\d+$/u.test(sequence) ? Number(sequence) : sequence,
         reply: role === 'assistant' ? true : role === 'user' ? false : role,
@@ -111,6 +112,7 @@ export class DirectorDashboard {
       ...(snapshot.directorGoalDeletion && snapshot.webOperationIds ? { directorGoalDeletion: true } : {}),
       inventory: displayInventory(inventory, board),
       boardProposals: displayBoardProposals(snapshot, inventory),
+      ...(parsed.goals === undefined ? {} : { managerProposals: await this.managerProposals(inventory) }),
       conversation,
       preparedNotices: notices,
     };
@@ -221,6 +223,9 @@ export class DirectorDashboard {
       return this.accept(assignment, { kind: 'abort_turn', operationId: input.operationId, generation: input.generation });
     }
     if (input.kind === 'message') {
+      if (input.proposalReference !== undefined) {
+        return this.accept(assignment, { kind: 'message', text: input.text, proposalReference: input.proposalReference }, webOperation, images);
+      }
       let message = plainConversationMessage(input.text);
       if (input.goal !== undefined) {
         const selected = inventory.goals.find((item) => dashboardId(snapshotItemKey(item)) === input.goal);
@@ -438,6 +443,38 @@ export class DirectorDashboard {
     } finally {
       this.workerWorkflowReads -= 1;
     }
+  }
+
+  private async managerProposals(inventory: ReturnType<typeof directorInventory>): Promise<ManagerProposals> {
+    const proposals: ManagerProposals['proposals'][number][] = [];
+    let incomplete = inventory.incomplete;
+    if (inventory.managers.length === 0) return { proposals, incomplete };
+    const directory = await resolveDaemonConfigDirectory(this.configDirectory);
+    const store = new ConversationStateStore(directory);
+    const managers = new DirectorManagerStateStore(directory);
+    let assigned: ReadonlySet<string>;
+    try {
+      assigned = new Set((await new DaemonRouting(directory).assignments()).map(conversationId));
+    } catch {
+      return { proposals, incomplete: true };
+    }
+    for (const manager of inventory.managers) {
+      const target = conversationId(manager);
+      try {
+        if (!assigned.has(target) || await managers.isFired(target)) {
+          incomplete = true;
+          continue;
+        }
+        const saved = await store.read(target);
+        if (saved === undefined) continue;
+        for (const proposal of saved.record.proposals) {
+          proposals.push({ target, ...proposalHeader(proposal), revision: proposal.revision });
+        }
+      } catch {
+        incomplete = true;
+      }
+    }
+    return { proposals, incomplete };
   }
 
   private async inventoryWithStandalone(snapshot: ConversationClientSnapshot) {

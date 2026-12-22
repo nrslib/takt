@@ -5,23 +5,27 @@ import { canRecheck, canRelease, canRetry, canSubmit, isUnresolved, useDirectorO
 
 export type ProposalAction = 'approve' | 'dismiss' | 'quint';
 
-export function useProposals({ target, page, visible, listOpen, selectedProposalId, conversationAvailable, operationIds, refresh }: {
+export function useProposalOperations(refresh: () => void, operationIds: boolean) {
+  const { submissions, submit, recheck, retry, release } = useDirectorOperations(refresh, operationIds);
+  const submittingProposal = useRef(new Set<string>());
+  const [proposalOperations, setProposalOperations] = useState<ReadonlyMap<string, {
+    target: string; proposalId: string; title: string; action: ProposalAction;
+  }>>(() => new Map());
+  return { submissions, submit, recheck, retry, release, submittingProposal, proposalOperations, setProposalOperations, operationIds };
+}
+
+export function useProposals({ target, page, visible, listOpen, selectedProposalId, conversationAvailable, operations }: {
   target: string;
   page: ConversationPage | null;
   visible: boolean;
   listOpen: boolean;
   selectedProposalId?: string;
   conversationAvailable: boolean;
-  operationIds: boolean;
-  refresh: () => void;
+  operations: ReturnType<typeof useProposalOperations>;
 }) {
-  const { submissions, submit, recheck, retry, release } = useDirectorOperations(refresh, operationIds);
-  const submittingProposal = useRef(new Set<string>());
-  const [proposalOperations, setProposalOperations] = useState<ReadonlyMap<string, {
-    target: string; proposalId: string; title: string; action: ProposalAction;
-  }>>(() => new Map());
+  const { submissions, submit, recheck, retry, release, submittingProposal, proposalOperations, setProposalOperations, operationIds } = operations;
   const proposals = page?.proposals ?? [];
-  const proposal = proposals.find(({ proposalId }) => proposalId === selectedProposalId);
+  const proposal = listOpen ? proposals.find(({ proposalId }) => proposalId === selectedProposalId) : undefined;
   const activeProposalId = proposal?.proposalId;
   const proposalKey = proposal === undefined ? undefined : JSON.stringify([target, proposal.proposalId, proposal.revision]);
   const verificationKey = proposal === undefined ? undefined : JSON.stringify([target, proposal.proposalId, proposal.revision, 'quint']);
@@ -36,7 +40,7 @@ export function useProposals({ target, page, visible, listOpen, selectedProposal
   const canDecide = showDecisions && conversationAvailable && !lockedProposal && canSubmit(decision);
   const showVerification = page?.quintProposalVerification === true;
   const showIssueChoice = page?.proposalIssueChoice === true && proposal !== undefined && proposal.goalRevisionDetails === undefined;
-  const issueChoiceKey = visible && listOpen && showIssueChoice ? proposalKey : undefined;
+  const issueChoiceKey = visible && showIssueChoice ? proposalKey : undefined;
   const [issueChoice, setIssueChoice] = useState<{ key?: string; create: boolean }>({ create: false });
   if (issueChoice.key !== issueChoiceKey) setIssueChoice({ key: issueChoiceKey, create: false });
   const createIssue = issueChoice.key === issueChoiceKey && issueChoice.create;
@@ -84,8 +88,8 @@ export function useProposals({ target, page, visible, listOpen, selectedProposal
   return {
     proposals, proposal, decision, verification, observedVerification, showDecisions, showVerification, approvalCompleted,
     canDecide, canVerify, createIssue: showIssueChoice ? createIssue : undefined, actOnProposal,
-    isApproved({ proposalId, revision }: Pick<Proposal, 'proposalId' | 'revision'>) {
-      return isApprovalComplete(JSON.stringify([target, proposalId, revision]));
+    isApproved(owner: string, { proposalId, revision }: Pick<Proposal, 'proposalId' | 'revision'>) {
+      return isApprovalComplete(JSON.stringify([owner, proposalId, revision]));
     },
     chooseIssue(create: boolean) {
       if (canDecide && issueChoiceKey !== undefined) setIssueChoice({ key: issueChoiceKey, create });

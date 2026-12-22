@@ -21,8 +21,8 @@ const messageCommand = z.object({
 }).strict();
 
 function validMessageReference({ target, goal, proposalReference, preparedNotice }: z.output<typeof messageCommand>): boolean {
-  if (proposalReference === undefined && preparedNotice === undefined) return true;
-  return target === DIRECTOR_ID && goal === undefined && (proposalReference === undefined || preparedNotice === undefined);
+  if (preparedNotice !== undefined) return target === DIRECTOR_ID && goal === undefined && proposalReference === undefined;
+  return proposalReference === undefined || goal === undefined;
 }
 
 export const directorImageRequest = z.object({
@@ -119,7 +119,12 @@ export type Proposal = {
   quintVerified?: true;
   goalRevisionDetails?: string;
 };
-export type BoardProposal = Pick<Proposal, 'proposalId' | 'revision' | 'repository' | 'title'> & {
+export type ProposalSummary = Pick<Proposal, 'proposalId' | 'revision' | 'repository' | 'title'>;
+export type ManagerProposals = {
+  proposals: readonly (ProposalSummary & { target: string })[];
+  incomplete: boolean;
+};
+export type BoardProposal = ProposalSummary & {
   managerId?: string;
   repositoryId: string;
 };
@@ -165,6 +170,7 @@ export type DashboardState = {
   goalExecutionUnavailable?: true;
   directorGoalDeletion?: true;
   inventory: Inventory;
+  managerProposals?: ManagerProposals;
   boardProposals?: readonly BoardProposal[];
   conversation?: ConversationPage;
   preparedNotices?: readonly PreparedNotice[];

@@ -3594,6 +3594,108 @@ steps:
     }
   });
 
+  browserRegressionTest('routes Goals decisions to the selected Manager while keeping the Director draft', async () => {
+    const globalConfigDirectory = mkdtempSync(join(tmpdir(), 'takt-manager-proposals-'));
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let openedPage: Page | undefined;
+    try {
+      server = await createWebUiServer({
+        globalConfigDirectory,
+        launch: async () => { throw new Error('The proposal browser test does not launch tasks'); },
+      });
+      const origin = await listenWebUiServer(server, 0);
+      const page = await openBrowserPage({ viewport: { width: 1280, height: 760 } });
+      openedPage = page;
+      page.setDefaultTimeout(10_000);
+      await pauseBrowserClock(page);
+      const managers = ['a', 'b'].map((name) => ({ id: `manager-${name.repeat(64)}`, name, repositories: [] }));
+      const summary = { proposalId: randomUUID(), revision: 2, repository: 'docs', title: 'Shared title' };
+      const commands: unknown[] = [];
+      const decided = new Set<string>();
+      let unconfirmed = true;
+      await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
+        const params = new URL(route.request().url()).searchParams;
+        const target = params.get('target');
+        const state: DashboardState = {
+          inventory: { managers, goals: [], inquiries: [], running: false, incomplete: false },
+          managerProposals: params.has('goals') ? {
+            proposals: managers.filter(({ id }) => !decided.has(id)).map(({ id }) => ({ ...summary, target: id })),
+            incomplete: false,
+          } : undefined,
+          conversation: target === null ? undefined : {
+            messages: [], next: null, running: false, incomplete: false, proposalDiscussion: true,
+            proposals: decided.has(target) ? [] : [{ ...summary, objective: `Review ${target}`, acceptanceCriteria: [], constraints: [], outOfScope: [] }],
+          },
+        };
+        return route.fulfill({ json: state });
+      });
+      await page.route('**/api/director/commands', (route) => {
+        const command = route.request().postDataJSON();
+        commands.push(command);
+        return route.fulfill({ status: 202, json: { operationId: randomUUID(), eventId: randomUUID(), target: command.target, status: 'pending' } });
+      });
+      await page.route(/\/api\/director\/operation\?/u, (route) => {
+        const target = new URL(route.request().url()).searchParams.get('target');
+        if (unconfirmed) {
+          unconfirmed = false;
+          return route.fulfill({ json: { status: 'unconfirmed', message: 'Awaiting confirmation' } });
+        }
+        if (target !== null) decided.add(target);
+        return route.fulfill({ json: { status: 'completed' } });
+      });
+
+      await page.goto(origin);
+      const composer = page.getByRole('textbox', { name: 'メッセージ' });
+      await composer.fill('Director draft');
+      await page.getByRole('button', { name: 'Goals', exact: true }).click();
+      const goals = page.getByRole('region', { name: 'Goals', exact: true });
+      const director = goals.getByRole('region', { name: 'Director', exact: true }).getByTitle(summary.title);
+      const manager = goals.getByRole('region', { name: 'Manager', exact: true });
+      const dialog = page.getByRole('dialog', { name: '登録案の詳細' });
+      for (const { id, name } of managers) {
+        const approve = name === 'a';
+        const inline = page.locator('#manager-proposal');
+        const row = manager.getByRole('button').filter({ hasText: `Manager | ${name}` });
+        await row.click();
+        await dialog.getByText(`Review ${id}`, { exact: true }).waitFor();
+        if (approve) {
+          await dialog.getByRole('button', { name: 'Managerと相談', exact: true }).click();
+          await page.getByRole('heading', { name: `Manager | ${name}`, exact: true }).waitFor();
+          await page.getByRole('button', { name: `登録案 ${summary.title} · 第${summary.revision}版`, exact: true }).click();
+          await dialog.getByText(`Review ${id}`, { exact: true }).waitFor();
+          await page.keyboard.press('Escape');
+          const toggle = inline.getByText('登録案 (1)', { exact: true });
+          await toggle.click();
+          await inline.getByRole('button', { name: 'Shared title docs', exact: true }).click();
+          await inline.getByText(`Review ${id}`, { exact: true }).waitFor();
+          await toggle.click();
+          await row.click();
+        }
+        await dialog.getByRole('button', { name: approve ? '承認' : '見送る', exact: true }).click();
+        await dialog.getByRole('status').filter({ hasText: '処理結果を確認' }).waitFor();
+        await page.clock.fastForward(4_001);
+        if (approve) {
+          await dialog.getByText('Awaiting confirmation', { exact: true }).waitFor();
+          await page.keyboard.press('Escape');
+          await inline.getByRole('button', { name: `${summary.title}の結果を確認`, exact: true }).click();
+        }
+        await row.waitFor({ state: 'detached' });
+        expect(commands.at(-1)).toEqual({ kind: 'proposal', target: id, proposalId: summary.proposalId, revision: summary.revision, approve });
+        if (!approve) await page.keyboard.press('Escape');
+        await dialog.waitFor({ state: 'hidden' });
+      }
+      await page.getByRole('button', { name: 'Director', exact: true }).click();
+      await director.click();
+      await dialog.getByText('Review director', { exact: true }).waitFor();
+      await page.keyboard.press('Escape');
+      expect(await composer.inputValue()).toBe('Director draft');
+      expect(commands).toHaveLength(2);
+    } finally {
+      await closeBrowserFixture(openedPage, server);
+      rmSync(globalConfigDirectory, { recursive: true, force: true });
+    }
+  });
+
   browserRegressionTest('decides Director proposals with both Issue choices and preserves draft and history', async () => {
     const globalConfigDirectory = mkdtempSync(join(tmpdir(), 'takt-browser-proposals-'));
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
