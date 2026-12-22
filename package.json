@@ -1,6 +1,6 @@
 {
   "name": "takt",
-  "version": "0.81.0",
+  "version": "0.82.0",
   "description": "Workflow control for AI coding agents",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",

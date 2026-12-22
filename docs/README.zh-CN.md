@@ -372,7 +372,7 @@ takt list --non-interactive --action delete --status failed pr_failed --yes
 takt list --non-interactive --action delete --status failed pr_failed --format json
 ```
 
-在 Web UI 侧栏打开 **Workflow**，即可参照流程图编辑 YAML。打开「設定」可修改项目配置并重启 daemon。详见 [Web UI 指南（日文）](../web-ui/README.md#workflow-と設定)。
+在 Web UI 侧栏打开 **Workflow**，即可参照流程图编辑 YAML。打开「設定」可修改全局配置和项目配置，也可以与 AI 讨论配置修改方案，将确认后的修改应用到草稿，再保存配置。还可以在设置页面重启 daemon。详见 [Web UI 指南（日文）](../web-ui/README.md#workflow-と設定)。
 
 可以通过 Web UI 的侧栏或在启动地址后追加 `/viewer` 打开原有 Viewer。Director 仪表板的用法详见 [Web UI 指南（日文）](../web-ui/README.md#director)。
 
@@ -385,6 +385,8 @@ MCP 工具 `takt_cleanup_tasks` 可以先查看匹配的任务，再执行删除
 ### manager 的判断与工作
 
 manager 为完成负责的目标，自行调查、实现、验证、执行 Git 操作，并按需委派工作。它使用普通 provider 工具和分配的 MCP 服务，保留配置的 provider options。权限默认为 `auto`。权限设置和任务 workflow 的选择方式，请参阅[配置指南](./configuration.zh-CN.md)。
+
+通过 `manager.main_merge` 选择目标的完成方式。`branch` 模式将成果保留在目标分支上，如果存在 `origin`，则推送该分支。`local` 模式将成果合并到本地集成分支。这两种方式都可以在无需创建 PR 的情况下完成目标。可以设置全局配置或项目配置，项目配置优先。
 
 合并、force push、删除远程分支或未保存成果等操作遵循明确的人工指令。指令的处理方式、秘密信息保护和旧设置迁移，请参阅[目标管理（英文）](./goal-management.md)。
 

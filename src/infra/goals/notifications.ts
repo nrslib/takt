@@ -169,8 +169,12 @@ function formatSlackGoalNotification(goal: Goal, notification: GoalNotificationI
     } else lines.push(getLabel('manager.slack.failureDetailOmitted', language));
     lines.push('', getLabel('manager.slack.prFailureAction', language));
   } else {
-    const body = containsSlackPrBodyCommand(notification.body) ? getLabel('manager.slack.failureDetailOmitted', language)
-      : shortenText(notification.body, BODY_LIMIT);
+    const omitBody = containsSlackPrBodyCommand(notification.body);
+    const completion = goal.completion;
+    if (omitBody && kind === 'completed' && completion?.mode === 'branch') {
+      lines.push(getLabel('manager.notificationCompletedBranch', language, { branch: completion.goalBranch, sha: completion.goalSha }), '');
+    }
+    const body = omitBody ? getLabel('manager.slack.failureDetailOmitted', language) : shortenText(notification.body, BODY_LIMIT);
     lines.push(body);
     if (kind === 'custom' && body !== notification.body) lines.push(getLabel('manager.notificationFullMessage', language, { project }));
     if (kind === 'blocked') lines.push(getLabel('manager.notificationHumanBlockedAction', language, { project }));

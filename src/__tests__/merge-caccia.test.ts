@@ -44,6 +44,7 @@ import { createDefaultSystemStepServices } from '../infra/workflow/system/Defaul
 import { TaskRunner } from '../infra/task/index.js';
 import { TaskStore } from '../infra/task/store.js';
 import { GoalStore } from '../infra/goals/store.js';
+import { completeGoal } from '../infra/goals/integration.js';
 import * as goalGit from '../infra/goals/git-command.js';
 import { setGoalExecutionStatus } from '../infra/goals/execution.js';
 import { GoalAbortMonitor, GoalAbortedError } from '../features/tasks/execute/goalAbortMonitor.js';
@@ -191,6 +192,32 @@ describe('Merge workflows own Caccia execution', () => {
       expect(new TaskStore(project).read().tasks.find((task) => task.name === claimed.name))
         .toMatchObject({ status: 'completed', completion: { success: true, workflowResult: 'completed' } });
     } finally { release(); await execution; }
+  });
+
+  it.each(['branch', 'local'] as const)('rejects %s completion while a previously queued goal PR workflow runs', async (mode) => {
+    const { goals, runner, claimed } = await claimGoalMergeTask('merge');
+    const controller = new AbortController();
+    const started = deferred<void>();
+    const release = deferred<void>();
+    const policy = { question: true, awaiting_merge: true, completed: true, progress: true, blocked: true, custom: true };
+    vi.spyOn(goalGit, 'hasUnpublishedPrWork').mockResolvedValue(false);
+    mocks.workflow.mockImplementationOnce(async () => {
+      started.resolve();
+      await release.promise;
+      return { success: true };
+    });
+
+    const running = executePersistedPrMergeTask(claimed, runner, project, controller.signal);
+    try {
+      await Promise.race([started.promise, running]);
+      await expect(completeGoal(project, goalId, headSha, 'Reviewed', mode, undefined, policy, undefined, 'en'))
+        .rejects.toThrow(claimed.name);
+      expect(goals.getSync(goalId)).toMatchObject({ status: 'awaiting_merge' });
+      expect(new TaskStore(project).read().tasks.find(({ name }) => name === claimed.name)?.status).toBe('running');
+    } finally {
+      release.resolve();
+      await running;
+    }
   });
 
   it('マージ成功後にゴールが completed になってもタスクを正常完了として保存する', async () => {

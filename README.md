@@ -377,7 +377,8 @@ takt list --non-interactive --action delete --status failed pr_failed --format j
 ```
 
 In the Web UI sidebar, open **Workflow** to edit YAML alongside a workflow
-diagram, or open **Settings** to edit project settings and restart the daemon.
+diagram, or open **Settings** to edit global and project settings, consult AI
+about proposed changes, and restart the daemon.
 See the [Web UI guide (Japanese)](./web-ui/README.md#workflow-と設定).
 
 Open the legacy Viewer (`/viewer`) from the bottom of the Director sidebar. On
@@ -396,6 +397,8 @@ The ordinary `takt` assistant conversation has the same read-only task-state vie
 ### Manager judgment and work
 
 Manager investigates, implements, verifies, performs Git operations, and delegates work as needed to complete assigned goals. It uses normal provider tools and assigned MCP servers, preserving configured provider options. Permissions default to `auto`. See the [configuration guide](./docs/configuration.md#manager-task-workflows) for permissions and task workflow selection.
+
+Use `manager.main_merge` to select how goals are completed. The `branch` mode keeps the finished goal on its branch and pushes that branch when `origin` exists. The `local` mode merges the goal into the local integration branch. Both modes complete goals without creating a PR. Set the mode globally or per project, with project settings taking precedence.
 
 Merges, force pushes, and deletion of remote branches or unsaved work follow explicit human instructions. See [Goal Management](./docs/goal-management.md) for how instructions are handled, secret protection, and migration from legacy settings.
 

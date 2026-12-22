@@ -61,6 +61,29 @@ it.each(['disabled', 'no webhook'] as const)('skips standalone notification deli
   expect(doubles.send).not.toHaveBeenCalled();
 });
 
+it.each(['summary', 'humanChecks'] as const)('delivers the reviewed branch and SHA when Slack omits completion %s', async (placement) => {
+  const previous = goalRecord();
+  const goalSha = 'a'.repeat(40);
+  const command = 'Command failed: gh pr create --body private-draft';
+  const summary = placement === 'summary' ? command : 'Checks passed';
+  const humanChecks = placement === 'humanChecks' ? command : 'Open the result';
+  const completion = { mode: 'branch' as const, goalBranch: previous.branch, goalSha, targetBranch: previous.integrationBranch,
+    targetSha: goalSha, summary, humanChecks, instructions: [] };
+  const body = `${previous.branch} ${goalSha}\n\n${summary}\n\n${humanChecks}`;
+
+  await sendSavedGoalNotifications('/project', previous, {
+    ...previous, status: 'completed', completion,
+    notifications: [{ ...notice, kind: 'completed', body }],
+  }, 'https://example.test/secret');
+
+  expect(doubles.send).toHaveBeenCalledOnce();
+  const message = doubles.send.mock.calls[0]![1] as string;
+  expect(message).toContain(previous.branch);
+  expect(message).toContain(goalSha);
+  expect(message).toContain(getLabel('manager.slack.failureDetailOmitted', 'ja'));
+  expect(message).not.toMatch(/--body|private-draft/i);
+});
+
 it('resolves notification switches and webhook once at the operation boundary', () => {
   expect(resolveManagerNotificationOptions('/project')).toEqual({ policy, mainMerge: 'approve', preserveGoalWorktree: false, webhookUrl: 'https://example.test/secret' });
   expect(doubles.config).toHaveBeenCalledExactlyOnceWith('/project');

@@ -146,7 +146,10 @@ OpenCode を使う manager は workspace に登録したすべてのリポジト
 
 ## Epic で複数ゴールの結合確認を管理する
 
-Epic は、同じ workspace manager が担当する複数のゴールと、その成果を組み合わせて確認した証拠をまとめて保存するレコードです。各メンバーゴールは引き続き1つのリポジトリ・1つの PR で進めます。Epic 自身のブランチ、PR、専用のタスク実行系は作りません。別の manager のゴールや、director が依存関係に基づいて自動で実行順序を決める機能は対象外です。
+Epic は、同じ workspace manager が担当する複数のゴールと、その成果を組み合わせて確認した証拠をまとめて保存するレコードです。
+各メンバーゴールは引き続き1つのリポジトリで進めます（`approve` と `auto` では PR も1つです）。
+Epic 自身のブランチ、PR、専用のタスク実行系は作りません。
+別の manager のゴールや、director が依存関係に基づいて自動で実行順序を決める機能は対象外です。
 
 ### 作成とメンバー変更
 
@@ -158,13 +161,16 @@ Epic は、同じ workspace manager が担当する複数のゴールと、そ�
 | メンバー追加・削除 | `takt_add_epic_member`、`takt_remove_epic_member`。`member: { repositoryDirectory, goalId }` と変更理由を記録します。 |
 | 修正用ゴールへの置換 | `takt_replace_epic_member`。元の `member` と新しい `replacement`、理由を渡します。完了済みゴールを再オープンしません。 |
 | 定義の改訂 | `takt_update_epic_definition`。目的・受け入れ条件・確認手順の変更と理由を記録します。 |
-| 対象の固定・更新 | `takt_refresh_epic_targets`。完了メンバーの取り込み後 SHA を対象として記録します。 |
+| 対象の固定・更新 | `takt_refresh_epic_targets`。完了メンバーの `completion.targetSha` を対象として記録します。 |
 
 MCP の `cwd` は担当リポジトリ内の絶対パス、`epicId` は対象の Epic ID です。workspace は現在の manager の担当から決まります。担当外・存在しないゴール・同じ Epic 内の重複メンバーは拒否します。記録は `~/.takt/workspaces/<workspaceId>/epics/<epicId>/epic.json` に保存し、`TAKT_CONFIG_DIR` があればその下を使います。
 
 ### 固定対象と結合確認の証拠
 
-対象は各ゴールの `completion.targetSha`、つまり取り込み先へ反映した固定 SHA です。`completion.goalSha` や現在のブランチ先端で代用しません。対象外のコミットで main が進んだだけでは、固定した対象と証拠は変わりません。
+対象は各ゴールの `completion.targetSha` で、完成時に固定した SHA です。
+`branch` では確認済みの SHA、`local` ではマージ後の手元の取り込み先の SHA、`approve` と `auto` では反映を確認した取り込み先の SHA です。
+`completion.goalSha` や現在のブランチ先端で代用しません。
+対象外のコミットで main が進んだだけでは、固定した対象と証拠は変わりません。
 
 `takt_start_epic_verification` は実行 ID、現在の更新世代、SHA の組、定義、手順のバージョン、開始時刻を記録するだけです。検証コマンドは自動実行しません。manager が既存の shell/run と一時作業場所を使って結合確認を行い、`takt_record_epic_verification_result` で結果を登録します。
 
@@ -251,18 +257,60 @@ Windows で Job 停止や handle close の後に自然終了と停止を区別�
 
 manager は個別に確認できる成果ごとに作業を分けます。互いの成果を必要とせず、変更対象を共有しない作業は、指定された順序と同時実行数の範囲で並行して進めます。人が指定した制約は各指示書へ引き継ぎ、ゴール全体で1回だけ行う確認には担当を決めます。
 
-成果をゴール用ブランチに集め、差分、履歴、run の報告で受け入れ条件を確かめます。組み合わせて確認する必要がある成果には、結合後の確認を行います。取り込み先への反映後に完成と判定します。
+成果をゴール用ブランチに集め、差分、履歴、run の報告で受け入れ条件を確かめます。
+組み合わせて確認する必要がある成果には、結合後の確認を行います。
+完成の条件は `manager.main_merge` の方式で決まります。
 
-ゴールの完成判定では `git merge-tree --write-tree` で tree を比べるため、Git `>=2.38` が必要です。要件を満たさない環境では、必要なバージョンを示すエラーになります。
+`approve` と `auto` の完成判定と `local` のマージでは `git merge-tree --write-tree` を使うため、Git `>=2.38` が必要です。
+要件を満たさない環境では、必要なバージョンを示すエラーになります。
 
 ```yaml
 manager:
   main_merge: approve
 ```
 
-`main_merge` は `approve` と `auto` のどちらも PR を作成します。既定の `approve` では manager が `takt_merge_goal_pr` に `until: prepare` を渡して仕上げ、人のマージを待ちます。`auto` は人が設定した継続の取り込み指示として、`until: merge` でマージまで進めます。人が「マージして」と指示した場合も `until: merge` を使います。
+`manager.main_merge` は、プロジェクトの `.takt/config.yaml`、グローバルの `~/.takt/config.yaml`、既定値 `approve` の順で解決します。
 
-完成申請では確認済みの SHA を `origin` に push し、ゴールブランチから保存済みの取り込み先への PR を作成または再利用します。失敗は作業記録と `blocked` 通知に残し、manager が原因と副作用を確認して次の操作を判断します。時間や回数を決めた PR 作成の自動再試行は行いません。PR が未保存なら、原因解消後に `takt_complete_goal` を呼び直せます。
+| 方式 | 完成申請の動作 | `completed` になる条件 |
+|------|----------------|------------------------|
+| `approve`（既定） | 取り込み先に未反映の確認済み SHA を `origin` に push して PR を作成または再利用し、`awaiting_merge` にします。 | 取り込み先への反映を確認すること。 |
+| `auto` | 取り込み先に未反映の確認済み SHA を `origin` に push して PR を作成または再利用し、`awaiting_merge` にします。 | 取り込み先への反映を確認すること。 |
+| `branch` | `origin` があればゴールブランチだけを push し、無ければ push しません。PR は作らず、取り込み先は変えません。 | 確認済みの SHA がゴールブランチの先端にあること。`origin` がある場合は push の成功も必要です。 |
+| `local` | 確認済みの SHA を手元の取り込み先へマージします。push せず、PR も作りません。 | マージに成功すること。 |
+
+`branch` と `local` は、完成申請の成功でゴールが `completed` になります。
+PR の仕上げや人のマージ待ちはありません。
+`humanChecks` は省略でき、渡すと完成の記録に残り、完成の通知に載ります。保存済みの手順は `takt_get_goal` の `path` に `completion.humanChecks` を指定して読み出せます。
+`awaiting_merge` から `branch` または `local` に切り替えて同じ SHA で再申請する場合は、`humanChecks` を省略すると保存済みの手順を引き継ぎます。手順を指定した場合はその内容が優先されます。
+`branch` 方式の完成通知には、ゴールブランチの名前と確認済みの SHA も載ります。
+`branch` で完成したゴールの `takt_check_goal_completion` は、保存された確認済みの SHA が取り込み先の履歴に含まれている場合に `included: true` を返します。手元の取り込み先ブランチを優先し、なければ `origin` の追跡ブランチを使います。この確認では fetch しません。
+`branch` で push に失敗すると、ゴールは完成せず、理由を作業記録と `blocked` 通知に残します。
+blocked の応答にも、同じサニタイズ済みの理由を `reason` として返し、blocked 通知を無効にしていても返します。
+`local` の取り込み先はゴールの登録時に保存したブランチに限ります。あとから PR の宛先を訂正した場合は、登録先に戻すか PR を使う方式に切り替えるかを人に確認してください。
+`local` を有効にしたリポジトリで `takt-mcp --tool-set all` による直接登録と完成申請を委任すると、TAKT は申請が成功したときに登録時に指定されたブランチへローカルでマージします。
+
+登録時の取り込み先の記録がない旧ゴールでは、人がゴールに保存されている取り込み先ブランチを `base_branch` に明示してください。TAKT はプロジェクトの設定を優先し、プロジェクトで `base_branch` を指定していない場合だけグローバルの設定を使います。両方に指定がある場合は人がプロジェクト側の値を確認し、必要に応じて変更してください。
+
+取り込み先がいずれかの作業コピーでチェックアウトされているか、マージが衝突した場合は、取り込み先を変えずに止まります。TAKT は参照を更新する間、一時的なリンク作業コピーで取り込み先のブランチを保持します。`--ignore-other-worktrees` などのオプションを使うと Git のチェックアウト排他を迂回できます。
+
+TAKT を強制終了すると、一時作業コピーが残る場合があります。取り込み先の参照が進んだあとに完成の記録が保存されていないこともあります。
+
+1. 元の TAKT プロセスが停止したことを確認します。リポジトリで `git worktree list --porcelain` を実行し、その処理で作られた一時作業コピーを特定します。パスは OS の一時ディレクトリ配下の `takt-goal-local-…/worktree` です。対象のリポジトリと取り込み先ブランチも照合します。
+2. 確認した一時作業コピーの絶対パスを `git worktree remove --force --force` に渡して削除します。
+3. ゴールブランチの先端と確認済みの SHA、取り込み先の参照を照合します。ゴールブランチが引き続き確認済みの SHA を指し、取り込み先も想定どおりであれば、同じ `expectedSha` で `takt_complete_goal` を再申請します。そのコミットがすでに取り込み先に含まれている場合は、現在の取り込み先を使って完成を記録します。
+
+`branch` または `local` で作成した完成記録を読み込むには、これらの方式に対応した TAKT が必要です。ダウングレードする場合は、利用する版が記録の形式に対応していることを確認してください。
+
+`approve` と `auto` の PR の仕上げは、完成申請の後に、別の操作の `takt_merge_goal_pr` で行います。
+既定の `approve` では manager が `takt_merge_goal_pr` に `until: prepare` を渡して仕上げ、人のマージを待ちます。
+`auto` は人が設定した継続の取り込み指示として、`until: merge` でマージまで進めます。
+人が「マージして」と指示した場合も `until: merge` を使います。
+
+`approve` と `auto` で、確認済みの SHA がすでに取り込み先に反映されている場合は、完成申請で push や PR の作成を行わず、ゴールを `completed` にします。
+まだ反映されていない場合は、確認済みの SHA を `origin` に push し、ゴールブランチから保存済みの取り込み先への PR を作成または再利用します。
+失敗は作業記録と `blocked` 通知に残し、manager が原因と副作用を確認して次の操作を判断します。
+時間や回数を決めた PR 作成の自動再試行は行いません。
+PR が未保存なら、原因解消後に `takt_complete_goal` を呼び直せます。
 
 `takt_merge_goal_pr` は必須の `cwd`、`goalId`、`prNumber`、`until` を受け、`merge_task: true` と `goal_id` を持つタスクを `tasks.yaml` に pending で積み、すぐにタスク名を返します。`prepare` は `merge.prepare_workflow`（未設定なら `merge-prepare`）、`merge` は `merge.workflow`（未設定なら `merge-review-fix-simple`）を使います。同じ対象の pending / running タスクは二重に積めません。
 

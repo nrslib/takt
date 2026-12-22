@@ -1,7 +1,9 @@
 vi.mock('../infra/goals/branch-sync.js', () => ({ synchronizeGoalBranch: vi.fn(async () => ({ status: 'unchanged', localSha: 'a'.repeat(40) })) }));
 vi.mock('../infra/goals/events.js', () => ({ saveManagerEvent: vi.fn() }));
-vi.mock('../infra/goals/agreement-lock.js', () => ({
-  withGoalAgreementLock: async (_cwd: string, _id: string, _signal: AbortSignal | undefined, action: () => Promise<unknown>) => action(),
+vi.mock('../infra/goals/agreement-lock.js', () => ({ withGoalAgreementLock: agreement.lock }));
+vi.mock('../infra/goals/origin.js', async (original) => ({
+  ...await original<typeof import('../infra/goals/origin.js')>(),
+  hasGoalOrigin: goalOrigin.has,
 }));
 import { saveManagerEvent } from '../infra/goals/events.js';
 import { synchronizeGoalBranch } from '../infra/goals/branch-sync.js';
@@ -14,7 +16,9 @@ import type { Goal,GoalQuestion } from '../infra/goals/schema.js';
 import { goalRecord } from './helpers/goal-fixtures.js';
 import { goalAgreement, reviseGoalDefinition } from '../infra/goals/revision.js';
 import { conversationId } from '../infra/conversations/identity.js';
-const doubles = vi.hoisted(() => ({ get: vi.fn(), getSync: vi.fn(), list: vi.fn(), update: vi.fn(), tasks: vi.fn(), merge: vi.fn(), sha: vi.fn(), remoteSha: vi.fn(), gitText: vi.fn(), included: vi.fn(), contentIncluded: vi.fn(), worktrees: vi.fn(), diff: vi.fn(), environment: vi.fn(), gitSync: vi.fn(), gitProcess: vi.fn() }));
+const doubles = vi.hoisted(() => ({ get: vi.fn(), getSync: vi.fn(), registeredTarget: vi.fn(), list: vi.fn(), update: vi.fn(), tasks: vi.fn(), merge: vi.fn(), localMerge: vi.fn(), sha: vi.fn(), remoteSha: vi.fn(), gitText: vi.fn(), included: vi.fn(), contentIncluded: vi.fn(), worktrees: vi.fn(), diff: vi.fn(), environment: vi.fn(), gitSync: vi.fn(), hasMergeBase: vi.fn(), gitProcess: vi.fn() }));
+const agreement = vi.hoisted(() => ({ lock: vi.fn() }));
+const goalOrigin = vi.hoisted(() => ({ has: vi.fn() }));
 vi.mock('../shared/utils/spawn.js', () => ({ spawnManagedProcess: doubles.gitProcess }));
 const standalone = vi.hoisted(() => ({ construct: vi.fn(), create: vi.fn(), answer: vi.fn(), withdraw: vi.fn() }));
 const clones = vi.hoisted(() => ({ cleanup: vi.fn(), load: vi.fn() }));
@@ -35,13 +39,14 @@ vi.mock('../infra/goals/standalone-inquiries.js', () => ({ StandaloneInquiryStor
 } }));
 vi.mock('node:child_process', async (original) => ({ ...await original<typeof import('node:child_process')>(), spawnSync: doubles.gitSync }));
 vi.mock('../infra/task/git-environment.js', () => ({ buildSafeGitEnvironment: doubles.environment }));
-vi.mock('../infra/goals/store.js', () => ({ GoalStore: class { get = doubles.get; getSync = doubles.getSync; list = doubles.list; update = doubles.update; } }));
+vi.mock('../infra/goals/store.js', () => ({ GoalStore: class { get = doubles.get; getSync = doubles.getSync; readRegisteredIntegrationBranch = doubles.registeredTarget; list = doubles.list; update = doubles.update; } }));
 vi.mock('../infra/task/runner.js', () => ({ TaskRunner: class { listTaskStateItems = doubles.tasks; } }));
-vi.mock('../infra/goals/merge-git.js', () => ({ mergeGoalBranch: doubles.merge, targetWorktrees: doubles.worktrees }));
+vi.mock('../infra/goals/merge-git.js', () => ({ mergeGoalBranch: doubles.merge, mergeGoalShaIntoLocalTarget: doubles.localMerge, targetWorktrees: doubles.worktrees }));
 vi.mock('../infra/goals/git-command.js', async (original) => ({
   ...await original<typeof import('../infra/goals/git-command.js')>(),
   resolveGoalBranchSha: doubles.sha, isGoalCommitIncluded: doubles.included, isGoalContentIncluded: doubles.contentIncluded,
   fetchGoalIntegrationBranchSha: doubles.remoteSha,
+  hasGoalMergeBase: doubles.hasMergeBase,
   goalGitText: doubles.gitText,
   runGoalGit: publication.git,
 }));
@@ -109,12 +114,16 @@ function syncGitResult(args: string[], target: string, included: boolean) {
 }
 beforeEach(() => {
   vi.resetAllMocks(); goal = goalRecord();
+  agreement.lock.mockImplementation(async (_cwd: string, _id: string, _signal: AbortSignal | undefined, action: () => Promise<unknown>) => action());
+  goalOrigin.has.mockResolvedValue(false);
+  doubles.hasMergeBase.mockResolvedValue(true);
   clones.load.mockReturnValue({ clonePath: '/takt-worktrees/task-clone' });
   github.command.mockRejectedValue(new Error('GitHub fake is unavailable'));
   vi.mocked(prepareGoalPullRequest).mockResolvedValue({ number: 1950, url: 'https://github.com/example/project/pull/1950' });
   vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(now);
   doubles.get.mockImplementation(async () => structuredClone(goal));
   doubles.getSync.mockImplementation(() => structuredClone(goal));
+  doubles.registeredTarget.mockReturnValue(goal.integrationBranch);
   doubles.list.mockImplementation(async () => ({ goals: [goal], errors: [] }));
   doubles.update.mockImplementation(async (_id: string, transform: (current: Goal) => Goal) => { goal = transform(goal); return structuredClone(goal); });
   doubles.tasks.mockReturnValue([{ name: 'task', goalId: goal.id, goalPurpose: '入力を検証する', status: 'completed', branch: 'takt/result', completion: { branch: 'takt/result' } }]);
@@ -1686,5 +1695,161 @@ describe('goal branch correction', () => {
       .rejects.toThrow(branchChangedDuringCheck);
     expect(goal).toMatchObject({ status: 'created', integrationBranch: 'release' });
     expect(goal.completion).toBeUndefined();
+  });
+});
+
+it.each(['approve', 'auto'] as const)('keeps the existing saved PR completion shape for %s', async (mode) => {
+  await completeGoal('/project', goal.id, sourceSha, 'evidence', mode, undefined, policy, 'Check', 'ja');
+
+  expect(goal).toMatchObject({ status: 'awaiting_merge', completion: { goalSha: sourceSha, changeSummary: expect.any(Object) } });
+  expect(goal.completion).not.toHaveProperty('mode');
+});
+
+describe('branch and local completion guards', () => {
+  function branchGit(comparisonSha = sourceSha, pushFailure?: Error) {
+    publication.git.mockImplementation(async (_cwd: string, args: string[]) => {
+      if (args[0] === 'rev-parse') return { output: Buffer.from(`${comparisonSha}\n`), truncated: false, code: 0 };
+      if (args[0] === 'push') {
+        if (pushFailure !== undefined) throw pushFailure;
+        return { output: Buffer.alloc(0), truncated: false, code: 0 };
+      }
+      throw new Error(`Unexpected Git command: ${args.join(' ')}`);
+    });
+  }
+
+  it.each([true, false])('returns the sanitized push failure reason in blocked responses when blocked notifications are %s', async (blocked) => {
+    branchGit(sourceSha, new Error('remote push rejected'));
+    goalOrigin.has.mockResolvedValue(true);
+
+    const result = await completeGoal('/project', goal.id, sourceSha, 'evidence', 'branch', undefined,
+      { ...policy, blocked }, 'Check', 'ja');
+
+    expect(result).toMatchObject({ status: 'blocked', reason: expect.stringContaining('remote push rejected') });
+    const reason = result.reason as string;
+    expect(goal.workLog.at(-1)?.summary).toBe(reason);
+    if (blocked) expect(goal.notifications?.at(-1)).toMatchObject({ kind: 'blocked', severity: 'error', body: reason });
+    else expect(goal.notifications?.some((notification) => notification.kind === 'blocked')).toBeFalsy();
+    expect(goal.status).toBe('created');
+    expect(goal.completion).toBeUndefined();
+  });
+
+  it('retains the paused state and records a failed push that was already in progress', async () => {
+    branchGit(sourceSha, new Error('remote push rejected'));
+    goalOrigin.has.mockResolvedValue(true);
+    const run = publication.git.getMockImplementation()!;
+    publication.git.mockImplementation(async (cwd: string, args: string[]) => {
+      if (args[0] === 'push') goal = { ...goal, executionStatus: 'paused' };
+      return run(cwd, args);
+    });
+
+    const result = await completeGoal('/project', goal.id, sourceSha, 'evidence', 'branch', undefined, policy, 'Check', 'ja');
+
+    expect(result).toMatchObject({ status: 'blocked', reason: expect.stringContaining('remote push rejected') });
+    expect(goal).toMatchObject({ status: 'created', executionStatus: 'paused' });
+    expect(goal.completion).toBeUndefined();
+    expect(goal.workLog.at(-1)?.summary).toBe(result.reason);
+    expect(goal.notifications?.at(-1)).toMatchObject({ kind: 'blocked', body: result.reason });
+  });
+
+  it.each(['pending', 'running'] as const)('rejects branch completion if a PR merge task becomes %s during preparation', async (status) => {
+    branchGit();
+    doubles.tasks.mockReturnValueOnce([]).mockReturnValue([{ name: 'old-pr-task', goalId: goal.id, mergeTask: true, status }]);
+    doubles.gitSync.mockImplementation((_command: string, args: string[]) => syncGitResult(args, sourceSha, false));
+
+    await expect(completeGoal('/project', goal.id, sourceSha, 'evidence', 'branch', undefined, policy, 'Check', 'ja'))
+      .rejects.toThrow(/old-pr-task/u);
+
+    expect(goal.status).toBe('created');
+    expect(goal.completion).toBeUndefined();
+  });
+
+  it('does not save a branch completion when the goal branch tip changes before the save', async () => {
+    branchGit();
+    doubles.gitSync.mockImplementation((_command: string, args: string[]) => syncGitResult(args, 'd'.repeat(40), false));
+
+    await expect(completeGoal('/project', goal.id, sourceSha, 'evidence', 'branch', undefined, policy, 'Check', 'ja'))
+      .rejects.toThrow();
+
+    expect(goal).toMatchObject({ status: 'created' });
+    expect(goal.completion).toBeUndefined();
+    expect(goal.notifications?.some((notification) => notification.kind === 'completed')).toBeFalsy();
+  });
+
+  it('saves a branch completion when the goal branch tip still matches the reviewed SHA', async () => {
+    branchGit();
+    doubles.gitSync.mockImplementation((_command: string, args: string[]) => syncGitResult(args, sourceSha, false));
+
+    const result = await completeGoal('/project', goal.id, sourceSha, 'evidence', 'branch', undefined, policy, 'Check', 'ja');
+
+    expect(result).toMatchObject({ status: 'completed', sha: sourceSha, goal: { status: 'completed', completion: {
+      mode: 'branch', goalSha: sourceSha, targetSha: sourceSha, changeSummary: expect.any(Object),
+    } } });
+  });
+
+  it('does not save a local completion when the goal branch tip changes before the save', async () => {
+    doubles.localMerge.mockImplementation(async (_cwd, _sha, _branch, _targetSha, _signal, saveCompletion) => {
+      const saved = await saveCompletion(targetSha, vi.fn(), vi.fn());
+      return { status: 'merged', sha: targetSha, saved };
+    });
+    doubles.gitSync.mockImplementation((_command: string, args: string[]) => syncGitResult(args, 'd'.repeat(40), false));
+
+    await expect(completeGoal('/project', goal.id, sourceSha, 'evidence', 'local', undefined, policy, 'Check', 'ja'))
+      .rejects.toThrow();
+
+    expect(goal).toMatchObject({ status: 'created' });
+    expect(goal.completion).toBeUndefined();
+    expect(goal.notifications?.some((notification) => notification.kind === 'completed')).toBeFalsy();
+  });
+
+  it('rejects a local completion before updating the target if the goal is paused during preparation', async () => {
+    const updateTarget = vi.fn();
+    doubles.gitSync.mockImplementation((_command: string, args: string[]) => syncGitResult(args, sourceSha, false));
+    doubles.localMerge.mockImplementation(async (_cwd, _sha, _branch, _targetSha, _signal, saveCompletion) => {
+      goal = { ...goal, executionStatus: 'paused' };
+      await saveCompletion(targetSha, updateTarget, vi.fn());
+    });
+
+    await expect(completeGoal('/project', goal.id, sourceSha, 'evidence', 'local', undefined, policy, 'Check', 'ja'))
+      .rejects.toThrow();
+
+    expect(goal).toMatchObject({ status: 'created', executionStatus: 'paused' });
+    expect(goal.completion).toBeUndefined();
+    expect(updateTarget).not.toHaveBeenCalled();
+  });
+
+  it('rechecks the approved local destination before updating the target ref', async () => {
+    const updateTarget = vi.fn();
+    doubles.registeredTarget.mockReturnValueOnce(goal.integrationBranch).mockReturnValue('release');
+    doubles.gitSync.mockImplementation((_command: string, args: string[]) => syncGitResult(args, sourceSha, false));
+    doubles.localMerge.mockImplementation(async (_cwd, _sha, _branch, _targetSha, _signal, saveCompletion) => {
+      await saveCompletion(targetSha, updateTarget, vi.fn());
+    });
+
+    await expect(completeGoal('/project', goal.id, sourceSha, 'evidence', 'local', undefined, policy, 'Check', 'ja'))
+      .rejects.toThrow(/registered integration branch release/u);
+
+    expect(goal.status).toBe('created');
+    expect(goal.completion).toBeUndefined();
+    expect(updateTarget).not.toHaveBeenCalled();
+  });
+
+  it('holds the goal agreement lock while integrating a task', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    agreement.lock.mockImplementation(async (_cwd: string, _id: string, _signal: AbortSignal | undefined, action: () => Promise<unknown>) => {
+      await gate;
+      return action();
+    });
+
+    const pending = integrateGoalTask('/project', goal.id, 'task', sourceSha, undefined, policy, 'ja', false);
+    await vi.waitFor(() => expect(agreement.lock).toHaveBeenCalled());
+    expect(agreement.lock).toHaveBeenCalledWith('/project', goal.id, undefined, expect.any(Function));
+    expect(doubles.merge).not.toHaveBeenCalled();
+    expect(doubles.update).not.toHaveBeenCalled();
+    release();
+
+    expect(await pending).toMatchObject({ status: 'merged', sha: targetSha });
+    expect(agreement.lock).toHaveBeenCalledTimes(1);
+    expect(doubles.merge).toHaveBeenCalledOnce();
   });
 });

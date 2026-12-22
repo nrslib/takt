@@ -91,7 +91,7 @@ export function loadProjectConfig(projectDir: string): ProjectConfig {
   return normalizeProjectConfig(configPath, loadedTrace);
 }
 
-export function readProjectConfigSource(configPath: string, content: string): { config: ProjectConfig; trace: ConfigTrace } {
+export function readProjectConfigSource(configPath: string, content?: string): { config: ProjectConfig; trace: ConfigTrace } {
   const loadedTrace = loadProjectConfigTrace(configPath, PROVIDER_OPTIONS_FILE_PREFERRED_ENV_PATHS, content);
   return { config: normalizeProjectConfig(configPath, loadedTrace), trace: loadedTrace.trace };
 }

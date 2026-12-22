@@ -112,7 +112,7 @@ export const updateGoalBranchesInputSchema = goalWriteInputSchema.extend({
 });
 export type UpdateGoalBranchesInput = z.infer<typeof updateGoalBranchesInputSchema>;
 export const getGoalInputSchema = goalWriteInputSchema.extend({
-  path: z.string().max(512).regex(/^(createdAt|title|objective|outOfScope|acceptanceCriteria|specifications|constraints|completion|pullRequest|questions|workLog|notifications|definitionHistory)(\.(\d+|gherkin|quint|alloy|body|summary|humanChecks|number|url|error|goalSha|recordedAt|id|recommendation|answer|text|options|instructions|reason|changeSummary|files|path|worktrees|previous|agreement|previousVersion|version|approvedAt|objective|outOfScope|acceptanceCriteria|constraints|specifications|completion))*$/).optional()
+  path: z.string().max(512).regex(/^(createdAt|title|objective|outOfScope|acceptanceCriteria|specifications|constraints|completion|pullRequest|questions|workLog|notifications|definitionHistory)(\.(\d+|gherkin|quint|alloy|body|summary|humanChecks|number|url|error|goalSha|targetSha|mode|recordedAt|id|recommendation|answer|text|options|instructions|reason|changeSummary|files|path|worktrees|previous|agreement|previousVersion|version|approvedAt|objective|outOfScope|acceptanceCriteria|constraints|specifications|completion))*$/).optional()
     .describe('Saved field path, for example workLog.0.summary or completion.summary. Array indices refer to saved order.'),
   recordId: z.uuid().optional().describe('Select a saved record by ID when path selects questions, workLog or notifications.'),
   limit: goalReadLimitSchema, offset: readOffsetSchema, ...textReadShape,
@@ -207,7 +207,7 @@ export const mergeGoalTaskInputSchema = goalWriteInputSchema.extend({
 });
 export const completeGoalInputSchema = goalWriteInputSchema.extend({
   expectedSha: reviewedShaSchema, summary: taskContentSchema.describe('Satisfied acceptance criteria and their supporting evidence.'),
-  humanChecks: taskContentSchema.optional().describe('Concrete steps a person can follow to verify the changes. Required when completion needs a PR unless retrying the same SHA with saved humanChecks. Same-SHA PR preparation retries reuse saved humanChecks; a supplied value is saved only when humanChecks was missing. Review an advanced goal tip again and provide new humanChecks with its new expectedSha and summary.'),
+  humanChecks: taskContentSchema.optional().describe('Concrete steps a person can follow to verify the changes. Required when completion needs a PR (approve and auto modes) unless retrying the same SHA with saved humanChecks. Optional in branch and local modes; when supplied it is saved in the completion record and included in the completed notification, and completion.targetSha records the reviewed SHA in branch mode or the resulting local integration branch SHA in local mode. Same-SHA PR preparation retries reuse saved humanChecks; a supplied value is saved only when humanChecks was missing. Review an advanced goal tip again and provide new humanChecks with its new expectedSha and summary.'),
 });
 export const mergeGoalPrInputSchema = goalWriteInputSchema.extend({
   prNumber: z.number().int().safe().positive().describe('Saved goal PR number.'),

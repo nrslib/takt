@@ -812,6 +812,7 @@ manager:
     warning: "警告"
     error: "エラー"
   notificationIntegratedBody: "「{purpose}」の作業を取り込みました。"
+  notificationCompletedBranch: "ゴールブランチ: {branch}（確認済みの SHA: {sha}）"
   notificationOptions: "選択肢: {options}"
   notificationMoreOptions: "ほかに{count}件の選択肢があります。すべての選択肢はTUIで確認できます。"
   notificationRecommendation: "推奨: {recommendation}"
