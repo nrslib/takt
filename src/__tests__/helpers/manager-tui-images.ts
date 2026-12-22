@@ -422,6 +422,46 @@ it.each(['\x07', '\\'])('discards an interrupted image continuation after Ctrl+C
   await waitFor(() => expect(context.client.commands()).toEqual([{ kind: 'message', text: 'Next message' }]));
 });
 
+it('discards a split image header continuation after Ctrl+C and sends only later input', async () => {
+  const context = mountImages();
+  const tick = (): Promise<void> => new Promise<void>((resolve) => { setTimeout(resolve, 20); });
+  context.app.stdin.write('draft');
+  await waitFor(() => expect(promptFrame(context)).toContain('draft'));
+
+  context.app.stdin.write('\x1b]');
+  context.app.stdin.write('1337;File=inline=1;');
+  await tick();
+  context.app.stdin.write('\x03');
+  await waitFor(() => {
+    expect(promptFrame(context)).toContain('Discuss your goal');
+    expect(promptFrame(context)).not.toContain('draft');
+  });
+  expect(context.onExit).not.toHaveBeenCalled();
+
+  for (const fragment of ['name=shot (1', ').png:iVBO', 'Rw0KGgo\x07']) {
+    context.app.stdin.write(fragment);
+    await tick();
+  }
+
+  const frame = promptFrame(context);
+  expect(frame).not.toContain('name=shot');
+  expect(frame).not.toContain('shot (1');
+  expect(frame).not.toContain(').png');
+  expect(frame).not.toContain('iVBO');
+  expect(frame).not.toContain('Rw0KGgo');
+  expect(frame).not.toContain('[Image #1]');
+  expect(context.client.prepareImage).not.toHaveBeenCalled();
+  expect(readClipboardImage).not.toHaveBeenCalled();
+  context.app.stdin.write(ENTER);
+  await tick();
+  expect(context.client.commands()).toEqual([]);
+
+  context.app.stdin.write('Next message');
+  await waitFor(() => expect(promptFrame(context)).toContain('Next message'));
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(context.client.commands()).toEqual([{ kind: 'message', text: 'Next message' }]));
+});
+
 it('exits on Ctrl+C with an empty input while preparing an image and cleans up without submitting', async () => {
   const context = mountImages();
   const preparation = deferred<{ id: string; placeholder: string; path: string }>();

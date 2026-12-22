@@ -54,10 +54,13 @@ export interface ImagePasteBuffer {
   readonly clearing?: boolean;
   /**
    * The clearing state started before the image header's `:` arrived, so the
-   * continuation is recognized by its OSC 1337 parameters even when it contains
-   * spaces or parentheses. It ends once a discarded continuation carries `:`.
+   * continuation is recognized by its OSC 1337 parameters and by the partial
+   * parameter kept in `clearingParam`, even when it contains spaces or
+   * parentheses. It ends once a discarded continuation carries `:`.
    */
   readonly clearingHeader?: boolean;
+  /** Header parameter already received before the next `;` or `:`. */
+  readonly clearingParam?: string;
 }
 
 export interface ImagePasteResult {
@@ -69,15 +72,27 @@ export function createImagePasteBuffer(): ImagePasteBuffer {
   return { held: '' };
 }
 
+function headerParamAfter(text: string): string {
+  return text.slice(text.lastIndexOf(';') + 1);
+}
+
+function clearingHeaderBuffer(param: string): ImagePasteBuffer {
+  return param === ''
+    ? { held: '', clearing: true, clearingHeader: true }
+    : { held: '', clearing: true, clearingHeader: true, clearingParam: param };
+}
+
 /**
  * Drops the draft and discards an interrupted image payload until its
  * terminator. A hold that has only reached the image marker is remembered as a
- * mid-header discard so its continuation is still recognized; an existing
- * malformed-image discard becomes resumable so Ctrl+C never traps input.
+ * mid-header discard, keeping the parameter being written after the last `;`,
+ * so its continuation is still recognized; another Ctrl+C keeps that parameter
+ * and an existing malformed-image discard becomes resumable so Ctrl+C never
+ * traps input.
  */
 export function discardImagePasteInput(buffer: ImagePasteBuffer): ImagePasteBuffer {
   if (buffer.clearingHeader === true) {
-    return { held: '', clearing: true, clearingHeader: true };
+    return clearingHeaderBuffer(buffer.clearingParam ?? '');
   }
   if (buffer.discarding || buffer.clearing) {
     return { held: '', clearing: true };
@@ -85,7 +100,7 @@ export function discardImagePasteInput(buffer: ImagePasteBuffer): ImagePasteBuff
   if (buffer.held.startsWith(INLINE_IMAGE_MARKER)) {
     return buffer.held.includes(':')
       ? { held: '', clearing: true }
-      : { held: '', clearing: true, clearingHeader: true };
+      : clearingHeaderBuffer(headerParamAfter(buffer.held.slice(INLINE_IMAGE_MARKER.length)));
   }
   return createImagePasteBuffer();
 }
@@ -126,6 +141,16 @@ function isMarkerPrefix(text: string): boolean {
   return text.length < INLINE_IMAGE_MARKER.length && INLINE_IMAGE_MARKER.startsWith(text);
 }
 
+/** Whether the text can still grow into `key=value;key=value:base64`. Only `name` takes free text. */
+function isHeaderPrefix(text: string): boolean {
+  const separator = text.indexOf(':');
+  if (separator >= 0 && !/^[A-Za-z0-9+/=]*$/u.test(text.slice(separator + 1))) return false;
+  const params = (separator < 0 ? text : text.slice(0, separator)).split(';');
+  return !endsHold(text) && params.every((param, index) => param.startsWith('name=')
+    || /^[A-Za-z]+=[A-Za-z0-9%.+/=-]*$/u.test(param) || param === ''
+    || (separator < 0 && index === params.length - 1 && /^[A-Za-z]+$/u.test(param)));
+}
+
 function hasInlineImageParam(text: string): boolean {
   if (!text.startsWith(INLINE_IMAGE_MARKER)) return false;
   const payload = text.slice(INLINE_IMAGE_MARKER.length);
@@ -157,10 +182,12 @@ function continuesImageHeader(payload: string): boolean {
  * alphabet (base64 plus `; : % . _ -`, where `%` carries OSC 1337 width and
  * height percentages) until a terminator. While the clear interrupted the image
  * header, chunks that carry an OSC 1337 parameter before `:` followed by base64
- * data (or no `:` yet) are dropped too, keeping the header state until a `:` is
- * discarded. A chunk with BEL drops through BEL and returns the rest. Any other
- * event is re-evaluated against an empty buffer, so a lone opener starts
- * another image and ordinary input returns to the caller.
+ * data (or no `:` yet) are dropped too, as are chunks that complete the partial
+ * parameter kept after the last `;`, keeping the header state until a `:` is
+ * discarded. The partial parameter is updated while no `:` has arrived. A chunk
+ * with BEL drops through BEL and returns the rest. Any other event is
+ * re-evaluated against an empty buffer, so a lone opener starts another image
+ * and ordinary input returns to the caller.
  *
  * Never throws: by default malformed or oversized sequences pass through.
  * Manager callers opt into rejecting recognized image payloads instead.
@@ -178,16 +205,22 @@ export function consumeImagePasteInput(
   if (buffer.clearing) {
     const end = imageTerminator(chunk, rejectInvalidImages);
     const payload = end < 0 ? chunk : chunk.slice(0, end);
+    const position = buffer.clearingParam ?? '';
     const continuesImage = chunk.includes(BELL)
       || (buffer.clearingHeader === true && continuesImageHeader(payload))
+      || (buffer.clearingHeader === true && position !== '' && chunk.length > 1 && isHeaderPrefix(position + payload))
       || (!/[^A-Za-z0-9+/=;:%._-]/u.test(payload) && (end >= 0 || chunk.length > 1));
     if (!continuesImage) {
       return consumeImagePasteInput(createImagePasteBuffer(), chunk, rejectInvalidImages);
     }
     if (end >= 0) return release(chunk.slice(end + 1), true);
-    return buffer.clearingHeader === true && !payload.includes(':')
-      ? { buffer: { held: '', clearing: true, clearingHeader: true }, outcome: { kind: 'pending' } }
-      : { buffer: { held: '', clearing: true }, outcome: { kind: 'pending' } };
+    if (buffer.clearingHeader === true && !payload.includes(':')) {
+      return {
+        buffer: clearingHeaderBuffer(headerParamAfter(position + payload)),
+        outcome: { kind: 'pending' },
+      };
+    }
+    return { buffer: { held: '', clearing: true }, outcome: { kind: 'pending' } };
   }
   if (buffer.discarding) {
     const end = imageTerminator(chunk, rejectInvalidImages);

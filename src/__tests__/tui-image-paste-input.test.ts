@@ -455,6 +455,54 @@ describe('inline image paste reassembly', () => {
         expected: 'tail',
       },
       {
+        label: 'a header continuation whose event after a partial name has no parameter name',
+        beforeClear: [OPENER, '1337;File=inline=1;'],
+        events: ['name=shot (1', ').png:iVBO', 'Rw0KGgo\x07'],
+        expected: '',
+      },
+      {
+        label: 'an ordinary sentence after the split continuation is typed',
+        beforeClear: [OPENER, '1337;File=inline=1;'],
+        events: ['name=shot (1', ').png:iVBO', 'Rw0KGgo\x07', 'ok?'],
+        expected: 'ok?',
+      },
+      {
+        label: 'a header continuation split across several events of the same parameter',
+        beforeClear: [OPENER, '1337;File=inline=1;'],
+        events: ['name=shot (1', ') copy', ' (2).png', ';size=8:iVBO', 'Rw0KGgo\x07'],
+        expected: '',
+      },
+      {
+        label: 'a partial header parameter already received before Ctrl+C',
+        beforeClear: [OPENER, '1337;File=inline=1;name=shot'],
+        events: [' (1).png:iVBO', 'AAAA\x07tail'],
+        expected: 'tail',
+      },
+      {
+        label: 'a header parameter name split across Ctrl+C',
+        beforeClear: [OPENER, '1337;File=inline=1;na'],
+        events: ['me=shot (1).png:iVBO', 'AAAA\x07tail'],
+        expected: 'tail',
+      },
+      {
+        label: 'single-character events after a partial header parameter',
+        beforeClear: [OPENER, '1337;File=inline=1;name=shot'],
+        events: ['h', 'i'],
+        expected: 'hi',
+      },
+      {
+        label: 'free text in a parameter other than name',
+        beforeClear: [OPENER, '1337;File=inline=1;size=8'],
+        events: [' (1).png'],
+        expected: ' (1).png',
+      },
+      {
+        label: 'non-base64 data after the separator following a partial name',
+        beforeClear: [OPENER, '1337;File=inline=1;name=shot (1'],
+        events: [').png:not base64'],
+        expected: ').png:not base64',
+      },
+      {
         label: 'an ordinary sentence',
         beforeClear: [OPENER, '1337;File='],
         events: ['next message!'],
@@ -565,6 +613,125 @@ describe('inline image paste reassembly', () => {
         expect(ended).toEqual({ buffer: { held: '' }, outcome: { kind: 'passthrough', text: 'tail', consumed: true } });
       },
     );
+
+    it.each([false, true])(
+      'should keep the partial header parameter from a mid-header hold across another Ctrl+C (rejectInvalidImages=%s)',
+      (rejectInvalidImages) => {
+        const cleared = clearedAfter([OPENER, '1337;File=inline=1;name=shot'], rejectInvalidImages);
+
+        expect(cleared).toEqual({
+          held: '', clearing: true, clearingHeader: true, clearingParam: 'name=shot',
+        });
+        expect(discardImagePasteInput(cleared)).toEqual(cleared);
+      },
+    );
+
+    it.each([false, true])(
+      'should still discard the header continuation after another Ctrl+C (rejectInvalidImages=%s)',
+      (rejectInvalidImages) => {
+        const cleared = clearedAfter([OPENER, '1337;File=inline=1;name=shot'], rejectInvalidImages);
+        const clearedAgain = discardImagePasteInput(cleared);
+
+        expect(typedAfter(clearedAgain, [' (1).png:iVBO', 'AAAA\x07tail'], rejectInvalidImages)).toBe('tail');
+      },
+    );
+
+    it.each([false, true])(
+      'should not keep an empty partial header parameter when Ctrl+C clears after a parameter separator (rejectInvalidImages=%s)',
+      (rejectInvalidImages) => {
+        const cleared = clearedAfter([OPENER, '1337;File=inline=1;'], rejectInvalidImages);
+
+        expect(cleared).toEqual({ held: '', clearing: true, clearingHeader: true });
+        expect(discardImagePasteInput(cleared)).toEqual(cleared);
+      },
+    );
+
+    it.each([false, true])(
+      'should update the partial header parameter as header events arrive and keep it across another Ctrl+C (rejectInvalidImages=%s)',
+      (rejectInvalidImages) => {
+        const cleared = clearedAfter([OPENER, '1337;File=inline=1;'], rejectInvalidImages);
+
+        const first = consumeImagePasteInput(cleared, 'name=shot (1', rejectInvalidImages);
+        expect(first.outcome).toEqual({ kind: 'pending' });
+        expect(first.buffer).toEqual({
+          held: '', clearing: true, clearingHeader: true, clearingParam: 'name=shot (1',
+        });
+
+        const second = consumeImagePasteInput(first.buffer, ') copy', rejectInvalidImages);
+        expect(second.outcome).toEqual({ kind: 'pending' });
+        expect(second.buffer).toEqual({
+          held: '', clearing: true, clearingHeader: true, clearingParam: 'name=shot (1) copy',
+        });
+
+        const clearedAgain = discardImagePasteInput(second.buffer);
+        expect(clearedAgain).toEqual(second.buffer);
+        expect(typedAfter(clearedAgain, [' (2).png:iVBO', 'Rw0KGgo\x07'], rejectInvalidImages)).toBe('');
+      },
+    );
+
+    it.each([false, true])(
+      'should keep only the parameter after the last semicolon and drop it when empty (rejectInvalidImages=%s)',
+      (rejectInvalidImages) => {
+        const cleared = clearedAfter([OPENER, '1337;File=inline=1;'], rejectInvalidImages);
+
+        const nextParameter = consumeImagePasteInput(cleared, 'name=shot (1;size=8', rejectInvalidImages);
+        expect(nextParameter.outcome).toEqual({ kind: 'pending' });
+        expect(nextParameter.buffer).toEqual({
+          held: '', clearing: true, clearingHeader: true, clearingParam: 'size=8',
+        });
+
+        const emptyParameter = consumeImagePasteInput(nextParameter.buffer, ';name=x;', rejectInvalidImages);
+        expect(emptyParameter.outcome).toEqual({ kind: 'pending' });
+        expect(emptyParameter.buffer).toEqual({ held: '', clearing: true, clearingHeader: true });
+      },
+    );
+
+    it('should discard every split of an interrupted header continuation into fragments of at least two characters', () => {
+      const names = ['shot.png', 'shot (1).png', '画面 (1).png', 'c2hvdC5wbmc='];
+      const splitIntoParts = (text: string, maxParts: number): string[][] => {
+        const splits: string[][] = [];
+        const build = (start: number, parts: string[]): void => {
+          if (start === text.length) {
+            splits.push(parts);
+            return;
+          }
+          if (parts.length === maxParts) return;
+          for (let end = start + 2; end <= text.length; end += 1) {
+            if (text.length - end === 1) continue;
+            build(end, [...parts, text.slice(start, end)]);
+          }
+        };
+        build(0, []);
+        return splits;
+      };
+
+      const failures: string[] = [];
+      let failureCount = 0;
+      for (const rejectInvalidImages of [false, true]) {
+        for (const name of names) {
+          const payload = `1337;File=inline=1;name=${name};size=8:iVBORw0KGgo=\x07`;
+          const full = OPENER + payload;
+          for (let cut = 11; cut <= full.length - 2; cut += 1) {
+            let buffer = consumeImagePasteInput(createImagePasteBuffer(), OPENER, rejectInvalidImages).buffer;
+            buffer = consumeImagePasteInput(buffer, payload.slice(0, cut - 1), rejectInvalidImages).buffer;
+            const cleared = discardImagePasteInput(buffer);
+            for (const parts of splitIntoParts(full.slice(cut), 3)) {
+              const typed = typedAfter(cleared, parts, rejectInvalidImages);
+              if (typed !== '') {
+                failureCount += 1;
+                if (failures.length < 10) {
+                  failures.push(
+                    `name=${JSON.stringify(name)} cut=${cut} parts=${JSON.stringify(parts)} rejectInvalidImages=${rejectInvalidImages} typed=${JSON.stringify(typed)}`,
+                  );
+                }
+              }
+            }
+          }
+        }
+      }
+
+      expect(failureCount, `unexpected input typed for:\n${failures.join('\n')}`).toBe(0);
+    });
 
     it.each([false, true])(
       'should discard up to BEL in the same event while the header is interrupted (rejectInvalidImages=%s)',
