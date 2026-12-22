@@ -62,6 +62,7 @@ describe('status judgment report resolution', () => {
         resumeReportConsumerKey: consumerKey,
         iteration: 1,
         resolveStepProviderModel: vi.fn().mockReturnValue({ provider: 'cursor', model: undefined }),
+        resolveStatusPhaseConstraints: (_step, permissionMode) => ({ permissionMode, allowedToolsSource: 'explicit' }),
         structuredCaller,
       });
 
