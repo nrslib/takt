@@ -895,6 +895,12 @@ describe('primary-first reviewer report selection', () => {
       { reference: 'review.md', content: 'gate' },
       { reference: 'review/review.md', content: 'review' },
     ]);
+    store.begin(producers[0]!.savedIdentity, 'review', root, [reportName]);
+    const retried = store.begin(producers[1]!.savedIdentity, 'gate', root, [reportName]);
+    store.capture(root, reportName, 'NEW_GATE');
+    store.finish(retried, true);
+    expect(resolve().reports).toMatchObject([{ reference: 'review.md', content: 'NEW_GATE' }]);
+
     const pending = store.begin(producers[1]!.savedIdentity, 'gate', root, [reportName]);
     expect(resolve).toThrow(/incomplete/);
     store.finish(pending, true);

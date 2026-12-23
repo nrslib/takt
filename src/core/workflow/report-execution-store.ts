@@ -300,7 +300,7 @@ export class ReportExecutionStore {
     if (!latest.completed) throw new Error('Latest report execution is incomplete');
     return {
       useAlternate: latest.identity === second,
-      hasPrimary: executions.some((entry) => entry.identity === first && entry.completed),
+      hasPrimary: executions.filter((entry) => entry.identity === first).at(-1)?.completed === true,
     };
   }
 
