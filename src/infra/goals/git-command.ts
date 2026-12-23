@@ -150,7 +150,7 @@ export async function hasUnpublishedPrWork(
   }
   const head = parseObjectId(await goalGitText(cwd, ['rev-parse', '--verify', 'HEAD^{commit}'], checkSignal));
   if (!await isGoalCommitIncluded(cwd, head, tip, checkSignal)) return true;
-  if (purpose === 'removal' && await readPrBranchTip(cwd, branch, checkSignal) !== tip) return true;
+  if (await readPrBranchTip(cwd, branch, checkSignal) !== tip) return true;
 
   // Check the worktree and the inspected commit together, with no separate Git call after status.
   const status = await goalGitText(cwd, [

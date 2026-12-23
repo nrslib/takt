@@ -133,14 +133,16 @@ it.each([0, 1])('checks PR HEAD against the current remote tip (containment: %s)
   ]));
   expect(doubles.spawn.mock.calls[4]![1]).toEqual(expect.arrayContaining(['merge-base', '--is-ancestor', sourceSha, targetSha]));
 });
-it('uses an already observed PR tip when checking cleanup after execution', async () => {
+it.each(['matching', 'moved', 'deleted'])('revalidates an observed PR tip during automatic cleanup (%s)', async (change) => {
   processOutput([]);
   processOutput([]);
   processOutput([Buffer.from(sourceSha)]);
   processOutput([], 0);
-  processOutput([prStatus(sourceSha)]);
-  expect(await hasUnpublishedPrWork('/clone', 'feature/pr', targetSha, undefined)).toBe(false);
-  expect(doubles.spawn).toHaveBeenCalledTimes(5);
+  if (change === 'deleted') processOutput([], 2);
+  else processOutput([Buffer.from(`${change === 'matching' ? targetSha : sourceSha}\trefs/heads/feature/pr\n`)]);
+  if (change === 'matching') processOutput([prStatus(sourceSha)]);
+  expect(await hasUnpublishedPrWork('/clone', 'feature/pr', targetSha, undefined)).toBe(change !== 'matching');
+  expect(doubles.spawn.mock.calls[4]![1]).toContain('ls-remote');
 });
 it('does not authorize removal when fetching a missing PR commit fails', async () => {
   processOutput([]);

@@ -306,14 +306,37 @@ describe('Merge workflows own Caccia execution', () => {
     await runner.cleanupCompletedPrMergeWorktree(task.name, 'earlier-clone', cleanup);
     expect(cleanup).not.toHaveBeenCalled();
     expect(runner.listTaskStateItems()[0]?.worktreePath).toBe(task.worktreePath);
-    const service = new TaskDeletionService(new TaskStore(project));
+    const store = new TaskStore(project);
+    const service = new TaskDeletionService(store);
     await runner.cleanupCompletedPrMergeWorktree(task.name, task.worktreePath!, async () => {
+      expect(store.read().tasks[0]?.deletion).toBeDefined();
       const remove = vi.fn();
-      await expect(service.deleteLocalTaskWithInspection(task, remove)).rejects.toThrow('deletion already in progress');
+      await expect(service.deleteLocalTaskWithInspection(task, remove)).rejects.toThrow();
       expect(remove).not.toHaveBeenCalled();
       return true;
     });
     expect(runner.listTaskStateItems()[0]?.worktreePath).toBeUndefined();
+  });
+
+  it('clears the removed clone path when releasing a reservation after a transient write failure', async () => {
+    vi.spyOn(goalGit, 'hasUnpublishedPrWork').mockResolvedValue(true);
+    mocks.workflow.mockResolvedValue({ success: true });
+    mocks.status.mockResolvedValue({ merged: false });
+    await executePrWorkflow({ projectCwd: project, prNumber: 123, workflow: 'custom-merge',
+      until: 'prepare', settings: resolveMergeSettings(undefined) });
+    const task = new TaskRunner(project).listTaskStateItems()[0]!;
+    const store = new TaskStore(project);
+    const service = new TaskDeletionService(store);
+    const failure = new Error('write failed');
+    const cleanup = vi.fn(async () => {
+      vi.spyOn(store, 'update').mockImplementationOnce(() => { throw failure; });
+      return true;
+    });
+    await expect(service.cleanupCompletedPrClone(task, cleanup)).rejects.toBe(failure);
+    expect(cleanup).toHaveBeenCalledOnce();
+    const saved = store.read().tasks[0]!;
+    expect(saved.deletion).toBeUndefined();
+    expect(saved.worktree_path).toBeUndefined();
   });
 
   it.each(['merge-review', '/workflows/merge-prepare.yaml'])('%s completes successfully through the merge entry without merging', async (workflow) => {

@@ -67,11 +67,12 @@ export class TaskDeletionService {
       throw new Error('Expected a completed local PR task with a clone');
     }
     const deletionId = this.reserve(target.name, target.status, target);
+    let removedClone: string | undefined;
     try {
-      const removed = await cleanup();
-      this.clearDeletionReservation(target.name, target.status, deletionId, removed ? target.worktreePath : undefined);
+      if (await cleanup()) removedClone = target.worktreePath;
+      this.clearDeletionReservation(target.name, target.status, deletionId, removedClone);
     } catch (error) {
-      this.releaseAfterFailure(target.name, target.status, deletionId, error);
+      this.releaseAfterFailure(target.name, target.status, deletionId, error, removedClone);
     }
   }
 
@@ -96,9 +97,11 @@ export class TaskDeletionService {
     }
   }
 
-  private releaseAfterFailure(name: string, status: DeletableTaskStatus, deletionId: string, error: unknown): never {
+  private releaseAfterFailure(
+    name: string, status: DeletableTaskStatus, deletionId: string, error: unknown, removedClone?: string,
+  ): never {
     try {
-      this.clearDeletionReservation(name, status, deletionId);
+      this.clearDeletionReservation(name, status, deletionId, removedClone);
     } catch (releaseError) {
       throw new AggregateError([error, releaseError], `Task cleanup failed and its deletion reservation could not be cleared: ${name}`);
     }

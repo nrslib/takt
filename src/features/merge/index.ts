@@ -241,7 +241,7 @@ export async function executePersistedPrMergeTask(
         return true;
       });
     } catch (cleanupError) {
-      log.error('PR workflow clone cleanup failed; the completed task retains its clone path', {
+      log.error('PR workflow clone cleanup or task record update failed', {
         prNumber: data.pr_number, taskName: task.name, error: getErrorMessage(cleanupError),
       });
     }
