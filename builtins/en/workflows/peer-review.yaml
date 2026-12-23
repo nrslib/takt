@@ -161,6 +161,8 @@ loop_monitors:
           reports: [fix-plan.md, fix-report.md, fix-verification.md]
           history: {previous: 2}
         - from_step: review-adjudication
+          fallback_from_step: final-gate
+          select_latest: true
           reports: [review-resolution.md]
           history: {previous: 2}
       persona: supervisor
@@ -287,6 +289,8 @@ steps:
   - name: remediation
     input_reports:
       - from_step: review-adjudication
+        fallback_from_step: final-gate
+        select_latest: true
         reports: [review-resolution.md]
         history: {previous: 2}
     description: Plan repairs for issues selected by adjudication and resolve them through repeated implementation and independent verification.

@@ -120,6 +120,59 @@ describe('builtin implementation report input contracts', () => {
       expect(readFileSync(pinned, 'utf8')).toBe('PRIOR-DECISION-ONLY');
     });
 
+    it('uses the decision that triggered each remediation round (' + language + ')', () => {
+      writeFileSync(join(root, '.takt', 'config.yaml'), `language: ${language}\n`);
+      const workflow = loadWorkflowFromFile(join(getBuiltinWorkflowsDir(language), 'peer-review.yaml'), root);
+      const call = workflow.steps.find((step) => step.name === 'remediation')!;
+      if (call.kind !== 'workflow_call') throw new Error('Expected remediation call');
+      const planner = resolveWorkflowCallTarget(workflow, call, root)!.steps.find((step) => step.name === 'fix-plan')!;
+      const state = createInitialState(workflow, { projectCwd: root });
+      const participation = new WorkflowStepParticipationIndex(new Map());
+      const store = new ReportExecutionStore(root);
+      const record = (producer: string, content: string) => {
+        const identity = buildWorkflowStepParticipationIdentity(getWorkflowReference(workflow), producer, []);
+        const names = producer === 'final-gate' ? ['review-resolution.md', 'summary.md'] : ['review-resolution.md'];
+        const id = store.begin(identity, producer, root, names);
+        for (const name of names) {
+          const body = name === 'summary.md' ? 'GATE_SUMMARY' : content;
+          writeFileSync(join(root, name), body);
+          store.capture(root, name, body);
+        }
+        store.finish(id, true);
+        participation.record(workflow, producer, [], names);
+        state.stepOutputs.set(producer, { persona: producer, status: 'done', content, timestamp: new Date(0) });
+      };
+      const plan = () => {
+        const inputs = resolveDeclaredReportInputs(call, {
+          workflow, state, projectCwd: root, lookupCwd: root, reportDir: root, resumeStackPrefix: [],
+          sharedRuntime: { startedAtMs: 0, reportExecutions: store, workflowStepParticipationIndex: participation,
+            workflowCallInvocationEvidence: { kind: 'exact', index: new WorkflowCallInvocationIndex(new Map()) } },
+        })!;
+        return new InstructionBuilder(planner, makeInstructionContext({
+          reportDir: root, language, declaredReportInputs: [inputs],
+        })).prepare().text;
+      };
+      record('review-adjudication', 'NO_PENDING_FINDINGS');
+      record('final-gate', 'REJECT_FOUR_FINDINGS');
+      const rejection = plan();
+      expect(rejection).toContain('REJECT_FOUR_FINDINGS');
+      expect(rejection).toContain('NO_PENDING_FINDINGS');
+      expect(rejection).toContain('review-adjudication/review-resolution.md');
+      expect(rejection).not.toContain('GATE_SUMMARY');
+      const judge = workflow.loopMonitors!.find((monitor) => monitor.cycle.includes('final-gate'))!.judge;
+      expect(reportInputEntries(judge.inputReports).find((entry) => entry.fromStep === 'review-adjudication'))
+        .toEqual(reportInputEntries(call.inputReports)[0]);
+
+      record('review-adjudication', 'NEXT_ROUND_FINDING');
+      const next = plan();
+      expect(next).toContain('NEXT_ROUND_FINDING');
+      expect(next).not.toContain('REJECT_FOUR_FINDINGS');
+
+      const gate = buildWorkflowStepParticipationIdentity(getWorkflowReference(workflow), 'final-gate', []);
+      store.begin(gate, 'final-gate', root, ['review-resolution.md']);
+      expect(plan).toThrow(/incomplete/);
+    });
+
     it('resolves builtin report input declarations (' + language + ')', () => {
       writeFileSync(join(root, '.takt', 'config.yaml'), `language: ${language}\n`);
       const resolver: WorkflowCallResolver = ({ parentWorkflow, step }) => resolveWorkflowCallTarget(parentWorkflow, step, root);
@@ -690,6 +743,22 @@ describe('multiple report input declarations', () => {
     else await expect(result).resolves.toBeUndefined();
   });
 
+  it.each([false, true])('checks the alternate cycle boundary only for select_latest=%s', async (latest) => {
+    const workflow = rawWorkflow(declaration('adjudicate', ['resolution.md']));
+    workflow.steps[0]!.output_contracts!.report[0]!.name = 'resolution.md';
+    workflow.steps[2]!.instruction = 'Read the decision\n{report:resolution.md}';
+    const raw = { ...workflow, loop_monitors: [{
+      cycle: ['adjudicate', 'consumer'], threshold: 2,
+      judge: { instruction: 'Inspect progress', input_reports: {
+        ...declaration('adjudicate', ['resolution.md']), fallback_from_step: 'remediation',
+        ...(latest ? { select_latest: true } : {}),
+      }, rules: [{ condition: 'done', next: 'COMPLETE' }] },
+    }] };
+    const result = doctorWorkflowCommand([saveWorkflow(raw)], root);
+    if (latest) await expect(result).rejects.toThrow();
+    else await expect(result).resolves.toBeUndefined();
+  });
+
   it('rejects a judge source outside its cycle through workflow doctor', async () => {
     const raw = { ...rawWorkflow(declaration('remediation', ['fix-plan.md'])), loop_monitors: [{
       cycle: ['adjudicate', 'consumer'], threshold: 2,
@@ -785,6 +854,59 @@ describe('primary-first reviewer report selection', () => {
     expect(fixture.resolve().reports[0]).toMatchObject({ producer: 'follow-up', content: 'EARLIER-SAVED' });
   });
 
+  it.each(['review', 'follow-up'])('rejects duplicate basenames on either latest producer (%s)', (producer) => {
+    const workflow = { name: 'latest-review', initialStep: 'review', maxSteps: 20,
+      steps: ['review', 'follow-up'].map((name) => makeStep({ name,
+        outputContracts: (name === producer ? ['left/review.md', 'right/review.md'] : ['review.md'])
+          .map((path) => ({ name: path, format: 'Review' })),
+      })) };
+    expect(() => reportInputNames(workflow, { name: 'consume', inputReports: {
+      fromStep: 'review', fallbackFromStep: 'follow-up', selectLatest: true, reports: ['review.md'],
+    } }, { projectCwd: root, lookupCwd: root })).toThrow(/exactly one output/);
+  });
+
+  it.each(['review.md', 'decisions/review.md'])('resolves rebound latest producer for %s and rejects missing evidence', (reportName) => {
+    const workflow = { name: 'latest-review', initialStep: 'review', maxSteps: 20,
+      steps: ['review', 'gate'].map((name) => makeStep({ name, outputContracts: [{ name: reportName, format: 'Review' }] })) };
+    const state = createInitialState(workflow, { projectCwd: root });
+    const participation = new WorkflowStepParticipationIndex(new Map());
+    const store = new ReportExecutionStore(root);
+    const producers = ['review', 'gate'].map((name) => {
+      const savedIdentity = buildWorkflowStepParticipationIdentity('old', name, []);
+      const id = store.begin(savedIdentity, name, root, [reportName]);
+      store.capture(root, reportName, name);
+      store.finish(id, true);
+      participation.record(workflow, name, [], [reportName]);
+      state.restoredStepIterationNames.add(name);
+      return { identity: buildWorkflowStepParticipationIdentity(getWorkflowReference(workflow), name, []),
+        savedIdentity, reportName, reportPath: reportName };
+    });
+    const resolve = () => {
+      const restored = new ReportExecutionStore(root);
+      restored.restoreInheritedReports(producers);
+      return resolveDeclaredReportInputs({ name: 'consume', inputReports: {
+        fromStep: 'review', fallbackFromStep: 'gate', selectLatest: true, reports: ['review.md'],
+      } }, { workflow, state, projectCwd: root, lookupCwd: root, reportDir: root, resumeStackPrefix: [],
+        sharedRuntime: { startedAtMs: 0, reportExecutions: restored, workflowStepParticipationIndex: participation,
+          workflowCallInvocationEvidence: { kind: 'exact', index: new WorkflowCallInvocationIndex(new Map()) } },
+      })!;
+    };
+    expect(resolve().reports).toMatchObject([
+      { reference: 'review.md', content: 'gate' },
+      { reference: 'review/review.md', content: 'review' },
+    ]);
+    store.begin(producers[0]!.savedIdentity, 'review', root, [reportName]);
+    const retried = store.begin(producers[1]!.savedIdentity, 'gate', root, [reportName]);
+    store.capture(root, reportName, 'NEW_GATE');
+    store.finish(retried, true);
+    expect(resolve().reports).toMatchObject([{ reference: 'review.md', content: 'NEW_GATE' }]);
+
+    const pending = store.begin(producers[1]!.savedIdentity, 'gate', root, [reportName]);
+    expect(resolve).toThrow(/incomplete/);
+    store.finish(pending, true);
+    expect(resolve).toThrow(/Missing required report/);
+  });
+
   it('selects an inherited child report when the workflow-call execution has no report body', () => {
     const child = { name: 'child', initialStep: 'child-review', maxSteps: 5, steps: [
       makeStep({ name: 'child-review', outputContracts: [{ name: 'review.md', format: 'Review' }] }),
@@ -860,6 +982,29 @@ describe('report execution versions', () => {
     store = new ReportExecutionStore(root);
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  it('omits an unfinished primary when a later alternate completed', () => {
+    const primary = buildWorkflowStepParticipationIdentity('current', 'review', []);
+    const alternate = buildWorkflowStepParticipationIdentity('current', 'gate', []);
+    store.begin(primary, 'review', root, ['review.md']);
+    const gate = store.begin(alternate, 'gate', root, ['review.md']);
+    store.capture(root, 'review.md', 'REJECT');
+    store.finish(gate, true);
+    expect(store.latestProducers(primary, alternate)).toEqual({ useAlternate: true, hasPrimary: false });
+  });
+
+  it('detects an interrupted first gate without inherited participation in a rebound workflow', () => {
+    const saved = buildWorkflowStepParticipationIdentity('old', 'review', []);
+    const review = store.begin(saved, 'review', root, ['review.md']);
+    store.capture(root, 'review.md', 'REVIEW');
+    store.finish(review, true);
+    store.begin(buildWorkflowStepParticipationIdentity('old', 'gate', []), 'gate', root, ['review.md']);
+    const primary = buildWorkflowStepParticipationIdentity('new', 'review', []);
+    const alternate = buildWorkflowStepParticipationIdentity('new', 'gate', []);
+    const restored = new ReportExecutionStore(root);
+    restored.restoreInheritedReports([{ identity: primary, savedIdentity: saved, reportName: 'review.md', reportPath: 'review.md' }]);
+    expect(() => restored.latestProducers(primary, alternate)).toThrow(/incomplete/);
+  });
 
   it('reads the adopted fixed version and its history without requiring a public file', () => {
     const saved = buildWorkflowStepParticipationIdentity('old-definition', 'plan', []);

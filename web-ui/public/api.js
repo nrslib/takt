@@ -145,9 +145,10 @@ export function restartDashboardDaemon() {
   return requestMutation('/api/settings/daemon/restart', {});
 }
 
-export function getDirectorState(target, before, signal, board = false) {
+export function getDirectorState(target, before, signal, board = false, goals = false) {
   const params = new URLSearchParams();
   if (board) params.set('board', '1');
+  if (goals) params.set('goals', '1');
   if (target !== null) params.set('target', target);
   if (before !== null) {
     params.set('beforeSequence', String(before.sequence));

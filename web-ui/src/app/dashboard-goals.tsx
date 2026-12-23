@@ -1,13 +1,25 @@
 import { Fragment } from 'react';
-import type { Goal, Proposal } from '../../../src/features/web-ui/director-api.js';
+import type { Goal, Inventory, ProposalSummary } from '../../../src/features/web-ui/director-api.js';
+import { DIRECTOR, managerTargetLabel } from '../shared/director-target.js';
 import { DrawerCard } from '../shared/drawer-card.js';
 import { dashboardGoalTitle } from './dashboard-navigation.js';
 
-export type GoalsSelection = { kind: 'goal' | 'proposal'; id: string; proposalTarget?: string };
+export type GoalsSelection = { kind: 'goal'; id: string } | { kind: 'proposal'; id: string; target: string };
 
-export function DashboardGoals({ goals, proposals, onSelect }: {
+export function proposalOwner(target: string, managers: Inventory['managers']) {
+  if (target === DIRECTOR) return 'Director';
+  const manager = managers.find(({ id }) => id === target);
+  if (manager === undefined) return '担当 Manager を確認できません。';
+  const duplicate = managers.some(({ id, name }) => id !== target && name === manager.name);
+  return managerTargetLabel(duplicate ? `${manager.name} · ${target.slice(8, 16)}` : manager.name);
+}
+
+export function DashboardGoals({ goals, proposals, managers, managerProposals, managerStatus, onSelect }: {
   goals: readonly Goal[];
-  proposals: readonly (Pick<Proposal, 'proposalId' | 'title' | 'repository'> & { proposalTarget: string })[];
+  proposals: readonly ProposalSummary[];
+  managers: Inventory['managers'];
+  managerProposals: readonly (ProposalSummary & { target: string })[];
+  managerStatus?: string;
   onSelect: (selection: GoalsSelection, opener: HTMLButtonElement) => void;
 }) {
   const active = goals.filter(({ lane }) => lane !== 'done');
@@ -35,23 +47,36 @@ export function DashboardGoals({ goals, proposals, onSelect }: {
     })}</ul>;
   }
 
+  function proposalRows(owner: string, items: readonly (ProposalSummary & { target: string })[]) {
+    if (items.length === 0) return null;
+    return <section aria-label={owner}>
+      <h4>{owner}</h4>
+      <ul className="drawer-cards">{items.map(({ target, proposalId, title, repository }) =>
+        <DrawerCard key={JSON.stringify([target, proposalId])} title={title}
+          onOpen={(opener) => onSelect({ kind: 'proposal', target, id: proposalId }, opener)}>
+          {target !== DIRECTOR && <span className="small">{proposalOwner(target, managers)}</span>}
+          <GoalMetadata repository={repository} />
+        </DrawerCard>)}</ul>
+    </section>;
+  }
+
+  const hasProposals = proposals.length > 0 || managerProposals.length > 0;
   return <section id="sidebar-goals" className="sidebar-goals" aria-label="Goals">
     {active.length > 0 && <section>
       <h3>進行中</h3>
       {goalRows(active)}
     </section>}
-    {proposals.length > 0 && <section>
+    {hasProposals && <section>
       <h3>登録案</h3>
-      <ul className="drawer-cards">{proposals.map(({ proposalId, title, repository, proposalTarget }) =>
-        <DrawerCard key={JSON.stringify([proposalTarget, proposalId])} title={title} onOpen={(opener) => onSelect({ kind: 'proposal', id: proposalId, proposalTarget }, opener)}>
-          <GoalMetadata repository={repository} />
-        </DrawerCard>)}</ul>
+      {proposalRows('Director', proposals.map((proposal) => ({ ...proposal, target: DIRECTOR })))}
+      {proposalRows('Manager', managerProposals)}
     </section>}
+    {managerStatus && <p role="status" className="small">{managerStatus}</p>}
     {done.length > 0 && <section>
       <h3>完了 ({done.length})</h3>
       {goalRows(done)}
     </section>}
-    {goals.length === 0 && proposals.length === 0 && <p className="small">ゴールはありません。</p>}
+    {goals.length === 0 && !hasProposals && !managerStatus && <p className="small">ゴールはありません。</p>}
   </section>;
 }
 
