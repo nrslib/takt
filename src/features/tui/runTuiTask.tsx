@@ -21,8 +21,8 @@ import {
   buildInteractiveResultWithAttachments,
   cleanupImageAttachmentStore,
   cleanupImageAttachmentStoreOnProcessExit,
+  createSentImageAttachments,
   createSessionImageAttachmentStore,
-  selectSentTextImageAttachments,
 } from '../interactive/imageAttachments.js';
 import type { InteractiveModeResult } from '../interactive/interactive.js';
 import { handOverAttachments } from './attachmentHandover.js';
@@ -65,7 +65,7 @@ export async function runTuiTaskConversation(
     undefined,
     strategy.initialImageAttachmentIndex,
   );
-  const sentTexts: string[] = [];
+  const sentImageAttachments = createSentImageAttachments(attachmentStore);
   // The selectors this run opens end the process themselves when interrupted,
   // so the temp files get a net that does not depend on this call finishing.
   const releaseExitCleanup = cleanupImageAttachmentStoreOnProcessExit(attachmentStore);
@@ -85,7 +85,7 @@ export async function runTuiTaskConversation(
     const normalized = origin === 'go' && strategy.normalizeSummaryTask
       ? strategy.normalizeSummaryTask(
           task,
-          selectSentTextImageAttachments(sentTexts, attachmentStore.listAttachments()),
+          sentImageAttachments.list(),
         ).task
       : task;
     const selector = (origin === 'go' ? strategy.selectGoAction : undefined)
@@ -105,6 +105,7 @@ export async function runTuiTaskConversation(
       plan: options.plan,
       ...(options.workflowContext ? { workflowContext: options.workflowContext } : {}),
       attachmentStore,
+      sentImageAttachments,
     });
     const conversation: TuiConversationWithSourceContext = {
       get lang() {
@@ -123,11 +124,11 @@ export async function runTuiTaskConversation(
         return baseConversation.resolveLocalCommand(text);
       },
       async submit(input) {
-        sentTexts.push(input.text);
+        sentImageAttachments.record(input.text);
         return baseConversation.submit(input);
       },
       async createInstruction(input) {
-        sentTexts.push(input.text);
+        sentImageAttachments.record(input.text);
         return baseConversation.createInstruction(input);
       },
       async resumeSession(sessionId) {
@@ -190,7 +191,7 @@ export async function runTuiTaskConversation(
       buildInteractiveResultWithAttachments(
         result,
         attachmentStore,
-        selectSentTextImageAttachments(sentTexts, attachmentStore.listAttachments()),
+        sentImageAttachments.list(),
       ),
       releaseExitCleanup,
     );

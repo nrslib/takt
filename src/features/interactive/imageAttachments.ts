@@ -6,7 +6,6 @@ import * as path from 'node:path';
 import type { ImageAttachmentReference, StoredImageAttachment } from '../../shared/types/image-attachments.js';
 import { debugLog } from '../../shared/utils/index.js';
 import { resolveReferencedImageAttachments } from '../../shared/utils/imageAttachmentReferences.js';
-import { selectReferencedImageAttachments } from '../../shared/utils/imageAttachmentSelection.js';
 import { ensurePrivateDirectory, writeNewPrivateFileWithMode } from '../../shared/utils/private-file.js';
 import type { InteractiveModeResult } from './interactive.js';
 import type { ImagePasteHandler } from './inlineImagePaste.js';
@@ -102,15 +101,27 @@ export function cleanupInteractiveResultAttachments(result: ImageAttachmentClean
   }
 }
 
-export function selectSentTextImageAttachments(
-  sentTexts: readonly string[],
-  attachments: readonly InteractiveImageAttachment[],
-): InteractiveImageAttachment[] {
-  const referencedPlaceholders = new Set(
-    selectReferencedImageAttachments(sentTexts.join('\n'), attachments)
-      .map((reference) => reference.placeholder),
-  );
-  return attachments.filter((attachment) => referencedPlaceholders.has(attachment.placeholder));
+export interface SentImageAttachments {
+  record(text: string): void;
+  list(): InteractiveImageAttachment[];
+}
+
+export function createSentImageAttachments(store: ImageAttachmentStore): SentImageAttachments {
+  const sent = new Set<string>();
+  return {
+    record(text) {
+      for (const { placeholder, tempPath } of store.listAttachments()) {
+        if (
+          text.includes(placeholder)
+          || text.includes(tempPath)
+          || text.includes(tempPath.replace(/\\/g, '/'))
+        ) {
+          sent.add(placeholder);
+        }
+      }
+    },
+    list: () => store.listAttachments().filter(({ placeholder }) => sent.has(placeholder)),
+  };
 }
 
 export function buildInteractiveResultWithAttachments(

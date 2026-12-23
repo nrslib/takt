@@ -20,7 +20,10 @@ import type { ProviderAgent, ProviderCallOptions } from '../infra/providers/inde
 import { SlashCommand } from '../shared/constants.js';
 import { matchSlashCommand } from '../features/interactive/commandMatcher.js';
 import { filterSlashCommands } from '../features/interactive/slashCommandRegistry.js';
-import type { ImageAttachmentStore } from '../features/interactive/imageAttachments.js';
+import type {
+  ImageAttachmentStore,
+  InteractiveImageAttachment,
+} from '../features/interactive/imageAttachments.js';
 import { getLabel } from '../shared/i18n/index.js';
 import { describeExecutionResult } from '../features/interactive/operationFeedback.js';
 import { expectUndeliveredPrompt } from './helpers/undelivered.js';
@@ -3512,9 +3515,16 @@ describe('runTui', () => {
       onAssistantChunk: vi.fn(),
     });
 
-    async function createRealStore(tmpRoot: string): Promise<ImageAttachmentStore> {
+    async function createRealStore(
+      tmpRoot: string,
+      initialAttachments?: readonly InteractiveImageAttachment[],
+    ): Promise<ImageAttachmentStore> {
       const { createImageAttachmentStore } = await import('../features/interactive/imageAttachments.js');
-      const store = createImageAttachmentStore({ tmpRoot, sessionId: 'session-1' });
+      const store = createImageAttachmentStore({
+        tmpRoot,
+        sessionId: 'session-1',
+        ...(initialAttachments === undefined ? {} : { initialAttachments }),
+      });
       storeOverride.current = () => store;
       return store;
     }
@@ -3697,6 +3707,15 @@ describe('runTui', () => {
         await waitForMount(tree, 2);
         await tree.conversationProps().conversation.createInstruction(input('add [Image #2]'));
         expect(mockCreateTuiConversation).toHaveBeenCalledTimes(2);
+        const conversationOptions = mockCreateTuiConversation.mock.calls.map(
+          ([options]) => options as {
+            sentImageAttachments?: { list(): readonly InteractiveImageAttachment[] };
+          },
+        );
+        for (const options of conversationOptions) {
+          expect(options.sentImageAttachments).toBeDefined();
+          expect(options.sentImageAttachments?.list()).toEqual([sentBefore, sentAfter]);
+        }
 
         tree.conversationProps().onExit(
           { kind: 'result', result: { action: 'execute', task: 'after rebuild' } },
@@ -3809,6 +3828,304 @@ describe('runTui', () => {
         finished.result.cleanupAttachments?.();
         expect(existsSync(sessionDir)).toBe(false);
         expect(mockReleaseProcessExit).toHaveBeenCalledTimes(1);
+      } finally {
+        if (!exitRequested) {
+          tree.conversationProps().onExit(
+            { kind: 'result', result: { action: 'cancel', task: '' } },
+            { history: [], queue: [] },
+          );
+        }
+        finished ??= await run.catch(() => undefined);
+        if (finished?.kind === 'selected') {
+          finished.result.cleanupAttachments?.();
+        }
+        rmSync(tmpRoot, { recursive: true, force: true });
+      }
+    });
+
+    it('should not attach an image saved after its placeholder was sent, but attach it after it is sent again', async () => {
+      const tmpRoot = mkdtempSync(join(tmpdir(), 'takt-tui-filter-late-save-'));
+      const store = await createRealStore(tmpRoot);
+      const tree = scriptRender();
+      mockSelectAction.mockResolvedValueOnce('save_task');
+      const dispatch = vi.fn().mockResolvedValue({ kind: 'dispatched', notice: 'Execution finished.' });
+      const run = startRun({ dispatch });
+      let finished: Awaited<typeof run> | undefined;
+      let exitRequested = false;
+      try {
+        await waitForMount(tree, 1);
+        await tree.conversationProps().conversation.submit(input('look at [Image #1] before any image is saved'));
+        const savedAfter = await store.saveImage(PNG, 'image/png');
+        expect(savedAfter.placeholder).toBe('[Image #1]');
+
+        tree.conversationProps().onExit(
+          { kind: 'choose_action', task: 'first task', origin: 'go' },
+          { history: ['look at [Image #1] before any image is saved'], queue: [] },
+        );
+        await waitForMount(tree, 2);
+        expect(dispatch).toHaveBeenCalledTimes(1);
+        const firstDispatched = dispatch.mock.calls[0]?.[1] as { attachments?: readonly unknown[] };
+        expect(firstDispatched.attachments).toBeUndefined();
+
+        await tree.conversationProps().conversation.submit(input('now use [Image #1]'));
+        tree.conversationProps().onExit(
+          { kind: 'choose_action', task: 'second task', origin: 'go' },
+          { history: ['look at [Image #1] before any image is saved', 'now use [Image #1]'], queue: [] },
+        );
+        await waitForMount(tree, 3);
+        expect(dispatch).toHaveBeenCalledTimes(2);
+        const secondDispatched = dispatch.mock.calls[1]?.[1] as { attachments?: readonly unknown[] };
+        expect(secondDispatched.attachments).toEqual([savedAfter]);
+
+        tree.conversationProps().onExit(
+          { kind: 'result', result: { action: 'cancel', task: '' } },
+          { history: [], queue: [] },
+        );
+        exitRequested = true;
+        finished = await run;
+        if (finished?.kind !== 'selected') {
+          throw new Error('expected the run to hand a result back');
+        }
+        expect(finished.result.attachments).toEqual([savedAfter]);
+      } finally {
+        if (!exitRequested) {
+          tree.conversationProps().onExit(
+            { kind: 'result', result: { action: 'cancel', task: '' } },
+            { history: [], queue: [] },
+          );
+        }
+        finished ??= await run.catch(() => undefined);
+        if (finished?.kind === 'selected') {
+          finished.result.cleanupAttachments?.();
+        }
+        rmSync(tmpRoot, { recursive: true, force: true });
+      }
+    });
+
+    it.each(['submit', 'createInstruction'] as const)(
+      'should not record an image sent through %s while the conversation rebuild fails',
+      async (route) => {
+        const tmpRoot = mkdtempSync(join(tmpdir(), 'takt-tui-filter-rebuild-fail-'));
+        const store = await createRealStore(tmpRoot);
+        const rejected = await store.saveImage(PNG, 'image/png');
+        const resent = await store.saveImage(PNG, 'image/png');
+        const conversation = createConversationDouble();
+        mockCreateTuiConversation.mockReturnValue(conversation);
+        mockGetWorkflowDescription
+          .mockImplementationOnce(() => ({
+            name: 'default',
+            description: 'default workflow',
+            workflowStructure: '1. plan',
+            stepPreviews: [],
+          }))
+          .mockImplementationOnce(() => {
+            throw new Error('rebuild failed');
+          });
+        const dispatch = vi.fn().mockResolvedValue({ kind: 'dispatched', notice: 'Execution finished.' });
+        const tree = scriptRender();
+        const run = startRun({ dispatch });
+        let finished: Awaited<typeof run> | undefined;
+        let exitRequested = false;
+        try {
+          await waitForMount(tree, 1);
+          tree.conversationProps().onExit(
+            { kind: 'handoff', id: 'model', text: 'broken-model' },
+            { history: ['/model broken-model'], queue: [] },
+          );
+          await waitForMount(tree, 2);
+
+          const conversationFacade = tree.conversationProps().conversation;
+          const sendThroughRoute = (text: string) => route === 'submit'
+            ? conversationFacade.submit(input(text))
+            : conversationFacade.createInstruction(input(text));
+          const rejectedResult = await sendThroughRoute(`rejected ${rejected.placeholder}`);
+          expect(rejectedResult).toEqual({
+            kind: 'error',
+            message: 'Failed to switch conversation settings: rebuild failed',
+          });
+          const resentResult = await sendThroughRoute(`resent ${resent.placeholder}`);
+          expect(resentResult).toMatchObject(
+            route === 'submit'
+              ? { kind: 'assistant_response' }
+              : { kind: 'task_instruction' },
+          );
+
+          tree.conversationProps().onExit(
+            { kind: 'choose_action', task: 'summary', origin: 'go' },
+            { history: [], queue: [] },
+          );
+          await waitForMount(tree, 3);
+          expect(dispatch).toHaveBeenCalledOnce();
+          const dispatched = dispatch.mock.calls[0]?.[1] as { attachments?: readonly unknown[] };
+          expect(dispatched.attachments).toEqual([resent]);
+
+          tree.conversationProps().onExit(
+            { kind: 'result', result: { action: 'cancel', task: '' } },
+            { history: [], queue: [] },
+          );
+          exitRequested = true;
+          finished = await run;
+          if (finished?.kind !== 'selected') {
+            throw new Error('expected the run to hand a result back');
+          }
+          expect(finished.result.attachments).toEqual([resent]);
+        } finally {
+          if (!exitRequested) {
+            tree.conversationProps().onExit(
+              { kind: 'result', result: { action: 'cancel', task: '' } },
+              { history: [], queue: [] },
+            );
+          }
+          finished ??= await run.catch(() => undefined);
+          if (finished?.kind === 'selected') {
+            finished.result.cleanupAttachments?.();
+          }
+          rmSync(tmpRoot, { recursive: true, force: true });
+        }
+      },
+    );
+
+    it('should keep an image recorded when its turn fails at the provider', async () => {
+      const tmpRoot = mkdtempSync(join(tmpdir(), 'takt-tui-filter-provider-fail-'));
+      const store = await createRealStore(tmpRoot);
+      const sent = await store.saveImage(PNG, 'image/png');
+      const conversation = createConversationDouble({
+        submit: vi.fn().mockResolvedValue({
+          kind: 'error',
+          message: 'provider unavailable',
+        }),
+      });
+      mockCreateTuiConversation.mockReturnValue(conversation);
+      const dispatch = vi.fn().mockResolvedValue({ kind: 'dispatched', notice: 'Execution finished.' });
+      const tree = scriptRender();
+      const run = startRun({ dispatch });
+      let finished: Awaited<typeof run> | undefined;
+      let exitRequested = false;
+      try {
+        await waitForMount(tree, 1);
+        await expect(tree.conversationProps().conversation.submit(input('use [Image #1]')))
+          .resolves.toEqual({ kind: 'error', message: 'provider unavailable' });
+
+        tree.conversationProps().onExit(
+          { kind: 'choose_action', task: 'summary', origin: 'go' },
+          { history: [], queue: [] },
+        );
+        await waitForMount(tree, 2);
+        expect(dispatch).toHaveBeenCalledOnce();
+        const dispatched = dispatch.mock.calls[0]?.[1] as { attachments?: readonly unknown[] };
+        expect(dispatched.attachments).toEqual([sent]);
+
+        tree.conversationProps().onExit(
+          { kind: 'result', result: { action: 'cancel', task: '' } },
+          { history: [], queue: [] },
+        );
+        exitRequested = true;
+        finished = await run;
+        if (finished?.kind !== 'selected') {
+          throw new Error('expected the run to hand a result back');
+        }
+        expect(finished.result.attachments).toEqual([sent]);
+      } finally {
+        if (!exitRequested) {
+          tree.conversationProps().onExit(
+            { kind: 'result', result: { action: 'cancel', task: '' } },
+            { history: [], queue: [] },
+          );
+        }
+        finished ??= await run.catch(() => undefined);
+        if (finished?.kind === 'selected') {
+          finished.result.cleanupAttachments?.();
+        }
+        rmSync(tmpRoot, { recursive: true, force: true });
+      }
+    });
+
+    it('should hand images named only by their temp path in raw or slash-separated form', async () => {
+      const tmpRoot = mkdtempSync(join(tmpdir(), 'takt-tui-filter-paths-'));
+      const attachments: InteractiveImageAttachment[] = [
+        { placeholder: '[Image #1]', tempPath: 'C:\\tmp\\image-1.png', fileName: 'image-1.png' },
+        { placeholder: '[Image #2]', tempPath: 'C:\\tmp\\image-2.png', fileName: 'image-2.png' },
+        { placeholder: '[Image #3]', tempPath: '/tmp/image-3.png', fileName: 'image-3.png' },
+        { placeholder: '[Image #4]', tempPath: '/tmp/image-4.png', fileName: 'image-4.png' },
+      ];
+      await createRealStore(tmpRoot, attachments);
+      const tree = scriptRender();
+      const dispatch = vi.fn().mockResolvedValue({ kind: 'dispatched', notice: 'Execution finished.' });
+      const run = startRun({ dispatch });
+      let finished: Awaited<typeof run> | undefined;
+      let exitRequested = false;
+      try {
+        await waitForMount(tree, 1);
+        await tree.conversationProps().conversation.submit(
+          input('C:\\tmp\\image-1.png and C:/tmp/image-2.png and /tmp/image-3.png'),
+        );
+        tree.conversationProps().onExit(
+          { kind: 'choose_action', task: 'summary', origin: 'go' },
+          { history: [], queue: [] },
+        );
+        await waitForMount(tree, 2);
+        expect(dispatch).toHaveBeenCalledOnce();
+        const dispatched = dispatch.mock.calls[0]?.[1] as { attachments?: readonly unknown[] };
+        expect(dispatched.attachments).toEqual([attachments[0], attachments[1], attachments[2]]);
+
+        tree.conversationProps().onExit(
+          { kind: 'result', result: { action: 'cancel', task: '' } },
+          { history: [], queue: [] },
+        );
+        exitRequested = true;
+        finished = await run;
+        if (finished?.kind !== 'selected') {
+          throw new Error('expected the run to hand a result back');
+        }
+        expect(finished.result.attachments).toEqual([attachments[0], attachments[1], attachments[2]]);
+      } finally {
+        if (!exitRequested) {
+          tree.conversationProps().onExit(
+            { kind: 'result', result: { action: 'cancel', task: '' } },
+            { history: [], queue: [] },
+          );
+        }
+        finished ??= await run.catch(() => undefined);
+        if (finished?.kind === 'selected') {
+          finished.result.cleanupAttachments?.();
+        }
+        rmSync(tmpRoot, { recursive: true, force: true });
+      }
+    });
+
+    it('should not hand an image for a longer temp path that only shares its prefix', async () => {
+      const tmpRoot = mkdtempSync(join(tmpdir(), 'takt-tui-filter-path-prefix-'));
+      const attachments: InteractiveImageAttachment[] = [
+        { placeholder: '[Image #1]', tempPath: 'C:\\tmp\\image-1.png', fileName: 'image-1.png' },
+      ];
+      await createRealStore(tmpRoot, attachments);
+      const tree = scriptRender();
+      const dispatch = vi.fn().mockResolvedValue({ kind: 'dispatched', notice: 'Execution finished.' });
+      const run = startRun({ dispatch });
+      let finished: Awaited<typeof run> | undefined;
+      let exitRequested = false;
+      try {
+        await waitForMount(tree, 1);
+        await tree.conversationProps().conversation.submit(input('show C:/tmp/image-10.png'));
+        tree.conversationProps().onExit(
+          { kind: 'choose_action', task: 'summary', origin: 'go' },
+          { history: [], queue: [] },
+        );
+        await waitForMount(tree, 2);
+        expect(dispatch).toHaveBeenCalledOnce();
+        const dispatched = dispatch.mock.calls[0]?.[1] as { attachments?: readonly unknown[] };
+        expect(dispatched.attachments).toBeUndefined();
+
+        tree.conversationProps().onExit(
+          { kind: 'result', result: { action: 'cancel', task: '' } },
+          { history: [], queue: [] },
+        );
+        exitRequested = true;
+        finished = await run;
+        if (finished?.kind !== 'selected') {
+          throw new Error('expected the run to hand a result back');
+        }
+        expect(finished.result.attachments).toBeUndefined();
       } finally {
         if (!exitRequested) {
           tree.conversationProps().onExit(
