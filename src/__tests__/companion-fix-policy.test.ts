@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { Phase1ResumeRecoveryError } from '../core/workflow/phase1-recovery-result.js';
 import type { AgentResponse, CompanionFinding } from '../core/models/index.js';
 import { isAbortError } from '../core/workflow/companion/abort.js';
 import { runCompanionFixPolicy } from '../core/workflow/companion/fix-policy.js';
@@ -37,6 +38,79 @@ function followUp(
 }
 
 describe('companion fix policy runner', () => {
+  it.each(['single', 'loop'] as const)('preserves abort precedence over live finalization errors with %s policy', async (policy) => {
+    const controller = new AbortController();
+    const onResponseReplaced = vi.fn();
+    await expect(runCompanionFixPolicy({
+      policy, initialResponse: response('done', 'initial'), phase1Options: {}, onResponseReplaced,
+      completeReview: vi.fn().mockResolvedValue({ findings: [finding] }),
+      executeFollowUp: async () => {
+        controller.abort(new Error('cancelled by user'));
+        throw new StructuredOutputFinalizationError('invalid live output', 'live_intervention');
+      },
+      abortSignal: controller.signal,
+    })).rejects.toMatchObject({ name: 'AbortError', message: 'cancelled by user' });
+    expect(onResponseReplaced).not.toHaveBeenCalled();
+  });
+
+  it.each(['single', 'loop'] as const)('notifies replacement only after selecting a successful %s follow-up', async (policy) => {
+    const initialResponse = response('done', 'initial');
+    const onResponseReplaced = vi.fn();
+    const result = await runCompanionFixPolicy({
+      policy, initialResponse, phase1Options: {}, onResponseReplaced,
+      completeReview: vi.fn().mockResolvedValueOnce({ findings: [finding] }).mockResolvedValue({ findings: [] }),
+      executeFollowUp: async () => {
+        expect(onResponseReplaced).not.toHaveBeenCalled();
+        return followUp(response('done', 'fixed'));
+      },
+    });
+    expect(result.phaseResponse.sessionId).toBe('fixed');
+    expect(onResponseReplaced.mock.calls).toEqual([[initialResponse]]);
+  });
+
+  it.each(['single', 'loop'] as const)('does not notify replacement when %s retains a successful response', async (policy) => {
+    const initialResponse = response('done', 'initial');
+    const onResponseReplaced = vi.fn();
+    const result = await runCompanionFixPolicy({
+      policy, initialResponse, phase1Options: {}, onResponseReplaced,
+      completeReview: vi.fn().mockResolvedValue({ findings: [finding] }),
+      executeFollowUp: vi.fn().mockResolvedValue(followUp(response('blocked', 'failed'))),
+    });
+    expect(result.phaseResponse).toEqual(initialResponse);
+    expect(onResponseReplaced).not.toHaveBeenCalled();
+  });
+
+  it.each(['single', 'loop'] as const)('propagates a thrown resume recovery failure with %s policy', async (policy) => {
+    const failure = new Phase1ResumeRecoveryError(new Error('fresh provider threw'));
+    const executeFollowUp = vi.fn().mockRejectedValue(failure);
+    await expect(runCompanionFixPolicy({
+      policy, initialResponse: response('done', 'refused'), phase1Options: {},
+      completeReview: vi.fn().mockResolvedValue({ findings: [finding] }),
+      executeFollowUp,
+    })).rejects.toEqual(expect.objectContaining({ constructor: Phase1ResumeRecoveryError, cause: failure.cause }));
+    expect(executeFollowUp).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { policy: 'single' as const, status: 'done' as const },
+    { policy: 'single' as const, status: 'error' as const },
+    { policy: 'loop' as const, status: 'done' as const },
+    { policy: 'loop' as const, status: 'error' as const },
+  ])('preserves fresh recovery $status and session disposal with $policy policy', async ({ policy, status }) => {
+    const fresh = response(status, undefined, 'fresh response');
+    const result = await runCompanionFixPolicy({
+      policy, initialResponse: response('done', 'refused'), phase1Options: {},
+      completeReview: vi.fn().mockResolvedValueOnce({ findings: [finding] }).mockResolvedValue({ findings: [] }),
+      executeFollowUp: vi.fn().mockResolvedValue({
+        ...followUp(fresh), recovery: { sessionDiscarded: true, resumeRecoveryFailed: status === 'error' },
+      }),
+    });
+    expect({ status: result.phaseResponse.status, content: result.phaseResponse.content, sessionId: result.phaseResponse.sessionId })
+      .toEqual({ status, content: fresh.content, sessionId: fresh.sessionId });
+    expect(result.latestSessionId).toBeUndefined();
+    expect(result.recovery).toEqual({ sessionDiscarded: true, resumeRecoveryFailed: status === 'error' });
+  });
+
   it('runs one advisory follow-up for single policy without a second review', async () => {
     const initialResponse = response('done', 'session-1', 'initial implementation');
     const completeReview = vi.fn().mockResolvedValue({ findings: [finding] });

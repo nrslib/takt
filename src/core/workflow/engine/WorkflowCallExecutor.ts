@@ -52,6 +52,7 @@ const log = createLogger('workflow-call');
 export interface WorkflowCallSessionUpdate {
   expectedSessionId: string | undefined;
   sessionId: string | undefined;
+  discardedSessionIds?: readonly string[];
 }
 
 export type WorkflowCallSessionUpdates = ReadonlyMap<string, WorkflowCallSessionUpdate>;
@@ -703,11 +704,20 @@ export class WorkflowCallExecutor {
         ? options.onSessionUpdate
         : (persona, sessionId) => {
             const priorUpdate = sessionUpdates.get(persona);
+            const previousSessionId = priorUpdate === undefined
+              ? inheritedSessions.get(persona)
+              : priorUpdate.sessionId;
+            const discardedSessionIds = sessionId === undefined
+              ? previousSessionId === undefined
+                ? priorUpdate?.discardedSessionIds
+                : [...(priorUpdate?.discardedSessionIds ?? []), previousSessionId]
+              : priorUpdate?.discardedSessionIds?.filter((discarded) => discarded !== sessionId);
             sessionUpdates.set(persona, {
               expectedSessionId: priorUpdate
                 ? priorUpdate.expectedSessionId
                 : inheritedSessions.get(persona),
               sessionId,
+              ...(discardedSessionIds === undefined ? {} : { discardedSessionIds }),
             });
           },
       personaProviders: request.personaProviders === undefined

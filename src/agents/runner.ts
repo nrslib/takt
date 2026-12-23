@@ -30,6 +30,7 @@ import { USAGE_MISSING_REASONS } from '../core/logging/contracts.js';
 import { resolveAgentProviderModel } from '../core/workflow/provider-resolution.js';
 import { composeRecoveryInstruction } from '../core/workflow/progress-notes.js';
 import { progressNotesDirectory } from '../core/workflow/progress-notes.js';
+import { withPhase1RecoveryInformation } from '../shared/prompts/progress-notes.js';
 import { mergeGlobalPermissionProfiles, resolveStepPermissionMode } from '../core/workflow/permission-profile-resolution.js';
 import { createLogger, getErrorMessage } from '../shared/utils/index.js';
 import type { RunAgentOptions } from './types.js';
@@ -45,6 +46,7 @@ import { type ResolvedMcpServers } from '../infra/config/runtime-provider/mcp-as
 import { redactMcpServerForLog, buildMcpServerSetIdentity } from '../infra/config/runtime-provider/mcp-schema.js';
 import { startProgressNotes } from '../infra/progress-notes/session.js';
 import type { StreamEvent } from '../shared/types/provider.js';
+import type { Phase1RecoveryContext } from '../shared/types/phase1-recovery.js';
 import { classifyAbortSignalReason, formatAgentFailure } from '../shared/types/agent-failure.js';
 import {
   promoteContextWindow,
@@ -866,11 +868,17 @@ export async function runAgent(
   personaSpec: string | undefined,
   task: string,
   options: RunAgentOptions,
+  phase1Recovery?: Phase1RecoveryContext,
 ): Promise<AgentResponse> {
   // Provider dispatch is an attempt boundary even when the provider emits no stream events.
   options.onActivity?.();
   if (options.executionPhase !== 1 || options.progressNotes === undefined) {
-    return defaultRunner.run(personaSpec, task, options);
+    return defaultRunner.run(personaSpec, withPhase1RecoveryInformation(
+      task,
+      options.executionPhase === 1 ? phase1Recovery : undefined,
+      false,
+      options.language ?? 'en',
+    ), options);
   }
   const originalInstruction = options.progressNotesInstruction ?? task;
   const recoveryInstruction = options.progressNotesRecoveryInstruction
@@ -881,12 +889,12 @@ export async function runAgent(
   // The same language as the system prompt's progress notes guidance (buildWrappedSystemPrompt).
   const notes = await startProgressNotes(options.cwd, options.progressNotes, originalInstruction, options.language ?? 'en');
   try {
-    return await defaultRunner.run(personaSpec, notes.instruction(requestInstruction), {
+    return await defaultRunner.run(personaSpec, notes.instruction(requestInstruction, phase1Recovery), {
       ...options,
       progressNotesRecorder: {
         observe: notes.observe,
         finish: notes.finish,
-        recoveryInstruction: () => notes.instruction(recoveryInstruction),
+        recoveryInstruction: () => notes.instruction(recoveryInstruction, phase1Recovery),
       },
     });
   } finally {

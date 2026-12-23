@@ -53,8 +53,10 @@ import type { CompanionFixPolicy } from '../../models/companion-types.js';
 import { buildCompanionSingleFixInstruction } from '../companion/evidence.js';
 import {
   buildTeamLeaderErrorPartResult,
+  buildPartScopedSessionKey,
   runTeamLeaderPart,
 } from './team-leader-part-runner.js';
+import { invalidatePersonaSessionIfExpected } from './session-invalidation.js';
 import { runWithPhaseSpan } from '../observability/workflowSpans.js';
 import { buildPhaseExecutionId } from '../../../shared/utils/phaseExecutionId.js';
 import { Phase1ExecutionLog } from '../phase1-execution-log.js';
@@ -1604,18 +1606,25 @@ export class TeamLeaderRunner {
             true,
             initialResponse.providerUsage,
           );
-          return this.deps.stepExecutor.completeCompanionReview({
+          return (await this.deps.stepExecutor.completeCompanionReview({
             phase1Instruction,
             phase1RecoveryInstruction,
             eventStep: partStep,
             executableStep: partStep,
             state: partCompanionState,
             initialResponse,
+            usageOwner: 'caller',
             agentOptions,
             runtime,
             companionRuntime,
             providerInfo,
             nextSequence: () => companionPhaseSequence++,
+            discardSession: (sessionId) => invalidatePersonaSessionIfExpected(
+              state,
+              buildPartScopedSessionKey(partStep, { provider: providerInfo.provider, model: providerInfo.model }),
+              sessionId,
+              updatePersonaSession,
+            ),
             phase1ExecutionLog,
             phase1LogSource: part.id,
             abortSignal,
@@ -1625,7 +1634,7 @@ export class TeamLeaderRunner {
               success,
               usage,
             ),
-          });
+          })).response;
         },
       },
     );

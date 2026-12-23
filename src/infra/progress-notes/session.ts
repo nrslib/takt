@@ -5,6 +5,8 @@ import type { StreamEvent } from '../../shared/types/provider.js';
 import { loadTemplate } from '../../shared/prompts/index.js';
 import { createLogger } from '../../shared/utils/debug.js';
 import { getErrorMessage } from '../../shared/utils/error.js';
+import { withPhase1RecoveryInformation } from '../../shared/prompts/progress-notes.js';
+import type { Phase1RecoveryContext } from '../../shared/types/phase1-recovery.js';
 
 const log = createLogger('progress-notes');
 
@@ -17,15 +19,17 @@ export interface ProgressNotesRecorder {
 
 export interface ProgressNotesSession extends Omit<ProgressNotesRecorder, 'recoveryInstruction'> {
   flush(): void;
-  instruction(requestInstruction: string): string;
+  instruction(requestInstruction: string, recovery?: Phase1RecoveryContext): string;
 }
 
-const WITHOUT_NOTES: ProgressNotesSession = {
-  observe: () => undefined,
-  finish: () => undefined,
-  flush: () => undefined,
-  instruction: (requestInstruction) => requestInstruction,
-};
+function withoutNotes(language: Language): ProgressNotesSession {
+  return {
+    observe: () => undefined,
+    finish: () => undefined,
+    flush: () => undefined,
+    instruction: (requestInstruction, recovery) => withPhase1RecoveryInformation(requestInstruction, recovery, false, language),
+  };
+}
 
 /**
  * Notes are auxiliary to the provider's work. The store reports storage and Git failures as
@@ -57,7 +61,7 @@ export async function startProgressNotes(
     created = await ProgressNotesStore.create(cwd, request, instruction);
   } catch (error) {
     absorbNotesFailure(error, { stepName: request.stepName });
-    return WITHOUT_NOTES;
+    return withoutNotes(language);
   }
   const { store } = created;
   let pending = '';
@@ -126,9 +130,9 @@ export async function startProgressNotes(
       // A same-session recovery may start without another init event.
       sawText = false;
     },
-    instruction: (requestInstruction: string): string => {
+    instruction: (requestInstruction: string, recovery?: Phase1RecoveryContext): string => {
       flush();
-      if (!available) return requestInstruction;
+      if (!available) return withPhase1RecoveryInformation(requestInstruction, recovery, false, language);
       let notes = savedLog;
       savedLog = undefined;
       if (notes === undefined) {
@@ -136,10 +140,10 @@ export async function startProgressNotes(
           notes = store.read();
         } catch (error) {
           stopRecording(error);
-          return requestInstruction;
+          return withPhase1RecoveryInformation(requestInstruction, recovery, false, language);
         }
       }
-      return [
+      return withPhase1RecoveryInformation([
         requestInstruction,
         loadTemplate('parts/progress_notes_location', language, { path: store.path }).trim(),
         ...(notes === undefined ? [] : [
@@ -148,7 +152,7 @@ export async function startProgressNotes(
             .replaceAll('<', '\\u003c').replaceAll('>', '\\u003e').replaceAll('&', '\\u0026'),
           '</progress_notes_data>',
         ]),
-      ].join('\n\n');
+      ].join('\n\n'), recovery, notes !== undefined && notes.trim().length > 0, language);
     },
   };
 }

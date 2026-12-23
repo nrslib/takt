@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CompanionFixPolicy } from '../core/models/companion-types.js';
-import type { CompanionReviewMode, WorkflowState } from '../core/models/types.js';
+import type { AgentResponse, CompanionReviewMode, NormalAgentWorkflowStep, WorkflowState } from '../core/models/types.js';
 import type { CompanionDiffReader } from '../core/workflow/companion/diff-reader.js';
 import { CompanionReviewQueue } from '../core/workflow/companion/review-queue.js';
 import { CompanionStepRuntime } from '../core/workflow/companion/step-runtime.js';
@@ -15,7 +15,7 @@ import {
 } from '../core/workflow/engine/step-deadline.js';
 import { createStructuredOutputNormalizerRegistry } from '../core/workflow/engine/structured-output-normalizer.js';
 import { buildRunPaths, type RunPaths } from '../core/workflow/run/run-paths.js';
-import { executeAgent } from '../agents/agent-usecases.js';
+import { runAgent } from '../agents/runner.js';
 import { callMock, resetScenario, setMockScenario } from '../infra/mock/index.js';
 import { loadWorkflowByIdentifier } from '../infra/config/index.js';
 import type { LegacyProviderEnvironmentInput } from '../infra/config/runtime-provider/environment.js';
@@ -25,7 +25,7 @@ import type { WorkflowExecutionEvent } from '../features/tasks/execute/types.js'
 import { initializeGitFixture } from './helpers/git-fixture.js';
 import { makeStep } from './test-helpers.js';
 
-vi.mock('../agents/agent-usecases.js', () => ({ executeAgent: vi.fn() }));
+vi.mock('../agents/runner.js', () => ({ runAgent: vi.fn() }));
 
 function state(): WorkflowState {
   return {
@@ -175,7 +175,7 @@ describe('companion StepExecutor lifecycle', () => {
     cwd = mkdtempSync(join(tmpdir(), 'companion-step-executor-'));
     paths = runPaths(cwd);
     mkdirSync(paths.contextPreviousResponsesAbs, { recursive: true });
-    vi.mocked(executeAgent).mockImplementation(async (persona, prompt, options) => {
+    vi.mocked(runAgent).mockImplementation(async (persona, prompt, options) => {
       options?.onPromptResolved?.({ systemPrompt: 'system', userInstruction: prompt });
       return callMock(options.internalAgentName ?? persona ?? 'default', prompt, options);
     });
@@ -186,6 +186,46 @@ describe('companion StepExecutor lifecycle', () => {
     rmSync(cwd, { recursive: true, force: true });
     vi.restoreAllMocks();
     vi.clearAllMocks();
+  });
+
+  it('leaves an already recorded part input with its caller and records only the follow-up', async () => {
+    const initialUsage = { inputTokens: 60, outputTokens: 40, totalTokens: 100, usageMissing: false };
+    const followUpUsage = { inputTokens: 120, outputTokens: 80, totalTokens: 200, usageMissing: false };
+    const workflowState = state();
+    const step = makeStep({ name: 'implement', persona: 'coder', instruction: 'Implement.',
+      companion: { fixed: ['reviewer'], pool: [] }, rules: [] }) as NormalAgentWorkflowStep;
+    const executorDeps = deps({ cwd, paths, companionEnabled: true,
+      companionDiffReader: reviewableDiffReader(), emitEvent: vi.fn() });
+    const executor = new StepExecutor(executorDeps);
+    const runtime = await executor.createCompanionRuntime(step, 'task', workflowState);
+    const initialResponse: AgentResponse = { persona: 'coder', status: 'done', content: 'initial',
+      timestamp: new Date(), sessionId: 'initial', providerUsage: initialUsage };
+    const recordUsage = vi.fn();
+    recordUsage(true, initialResponse.providerUsage);
+    setMockScenario([
+      { persona: 'reviewer', status: 'done', content: 'reviewed', structuredOutput: {
+        findings: [{ severity: 'must_fix', file: 'src/a.ts', line: 1, finding: 'Fix the path.' }], notes: null,
+      } },
+      { persona: 'coder', status: 'done', content: 'fixed' },
+    ]);
+    vi.mocked(runAgent).mockImplementation(async (persona, prompt, options) => {
+      options.onPromptResolved?.({ systemPrompt: 'system', userInstruction: prompt });
+      const result = await callMock(options.internalAgentName ?? persona ?? 'default', prompt, options);
+      return persona === 'coder' ? { ...result, providerUsage: followUpUsage } : result;
+    });
+    try {
+      const result = await executor.completeCompanionReview({
+        phase1Instruction: 'Implement.', phase1RecoveryInstruction: 'Implement.',
+        eventStep: step, executableStep: step, state: workflowState, initialResponse,
+        usageOwner: 'caller', agentOptions: { cwd }, companionRuntime: runtime,
+        providerInfo: { provider: 'mock', model: undefined }, nextSequence: () => 2,
+        discardSession: vi.fn(), abortSignal: undefined, recordUsage,
+      });
+      expect(result.response.content).toBe('fixed');
+      expect(recordUsage.mock.calls).toEqual([[true, initialUsage], [true, followUpUsage]]);
+    } finally {
+      runtime?.[Symbol.dispose]();
+    }
   });
 
   it('does not create or wait for a runtime when companion is disabled', async () => {
@@ -318,7 +358,7 @@ describe('companion StepExecutor lifecycle', () => {
     let coderReleased!: () => void;
     const coderGate = new Promise<void>((resolve) => { coderReleased = resolve; });
     let coderReturned = false;
-    vi.mocked(executeAgent).mockImplementation(async (persona, prompt, options) => {
+    vi.mocked(runAgent).mockImplementation(async (persona, prompt, options) => {
       options?.onPromptResolved?.({ systemPrompt: 'system', userInstruction: prompt });
       if (persona === 'coder') {
         writeFileSync(join(cwd, 'src', 'value.ts'), 'export const value = 2;\n', 'utf8');
@@ -581,7 +621,7 @@ describe('companion StepExecutor lifecycle', () => {
         { persona: 'coder', status: 'done', content: 'fixed' },
       ]);
       if (reviewMode === 'live') {
-        vi.mocked(executeAgent).mockImplementation(async (persona, prompt, options) => {
+        vi.mocked(runAgent).mockImplementation(async (persona, prompt, options) => {
           options?.onPromptResolved?.({ systemPrompt: 'system', userInstruction: prompt });
           if (persona === 'coder' && prompt.includes(finding)) {
             options?.onStream?.({
@@ -672,18 +712,18 @@ describe('companion StepExecutor lifecycle', () => {
       expect(companionCallbackPairs.every((callbacks) => callbacks.onActivity !== onActivity)).toBe(true);
       createRuntime.mockRestore();
 
-      const executeAgentMock = vi.mocked(executeAgent);
-      const coderCallIndices = executeAgentMock.mock.calls
+      const runAgentMock = vi.mocked(runAgent);
+      const coderCallIndices = runAgentMock.mock.calls
         .flatMap(([persona], index) => persona === 'coder' ? [index] : []);
-      const coderPrompts = coderCallIndices.map((index) => executeAgentMock.mock.calls[index]![1]);
+      const coderPrompts = coderCallIndices.map((index) => runAgentMock.mock.calls[index]![1]);
       expect(drain).toHaveBeenCalledOnce();
       expect(coderPrompts).toHaveLength(2);
       expect(drain.mock.invocationCallOrder[0]).toBeLessThan(
-        executeAgentMock.mock.invocationCallOrder[coderCallIndices[1]!]!,
+        runAgentMock.mock.invocationCallOrder[coderCallIndices[1]!]!,
       );
       expect(coderPrompts[1]).toContain(finding);
-      expect(executeAgentMock.mock.calls.filter(([persona]) => persona === 'reviewer')).toHaveLength(1);
-      expect(executeAgentMock.mock.calls.filter(([persona]) => persona === 'moderator')).toHaveLength(1);
+      expect(runAgentMock.mock.calls.filter(([persona]) => persona === 'reviewer')).toHaveLength(1);
+      expect(runAgentMock.mock.calls.filter(([persona]) => persona === 'moderator')).toHaveLength(1);
       expect(emitEvent.mock.calls.filter(([event]) => event === 'companion:review_round')).toHaveLength(1);
       expect(emitEvent.mock.calls.filter(([event]) => event === 'companion:review_skipped')).toHaveLength(0);
       expect(emitEvent.mock.calls.filter(([event]) => event === 'companion:complete')).toHaveLength(1);
@@ -741,7 +781,7 @@ describe('companion StepExecutor lifecycle', () => {
 
     let followUpReleased!: () => void;
     const followUpGate = new Promise<void>((resolve) => { followUpReleased = resolve; });
-    vi.mocked(executeAgent).mockImplementation(async (persona, prompt, options) => {
+    vi.mocked(runAgent).mockImplementation(async (persona, prompt, options) => {
       options?.onPromptResolved?.({ systemPrompt: 'system', userInstruction: prompt });
       if (persona === 'coder' && prompt.includes(finding)) {
         currentSnapshot = {
@@ -786,7 +826,7 @@ describe('companion StepExecutor lifecycle', () => {
 
     try {
       await vi.waitFor(() => {
-        expect(vi.mocked(executeAgent).mock.calls.filter(([persona]) => persona === 'reviewer'))
+        expect(vi.mocked(runAgent).mock.calls.filter(([persona]) => persona === 'reviewer'))
           .toHaveLength(2);
       }, { timeout: 10_000 });
       followUpReleased();
@@ -949,8 +989,8 @@ describe('companion StepExecutor lifecycle', () => {
             }]
           : []),
       ]);
-      const executeAgentMock = vi.mocked(executeAgent);
-      executeAgentMock.mockImplementation(async (persona, prompt, options) => {
+      const runAgentMock = vi.mocked(runAgent);
+      runAgentMock.mockImplementation(async (persona, prompt, options) => {
         options?.onPromptResolved?.({ systemPrompt: 'system', userInstruction: prompt });
         const response = await callMock(options.internalAgentName ?? persona ?? 'default', prompt, options);
         return persona === 'coder' && response.status === status
@@ -976,7 +1016,7 @@ describe('companion StepExecutor lifecycle', () => {
       })).runNormalStep(step, workflowState, 'task', 5, vi.fn(), { text: 'Implement.', injectedReports: [], reviewScope: { kind: 'not_a_git_repository' } });
 
       expect(result.response).toMatchObject({ status: 'done', content: 'implemented' });
-      const coderCalls = executeAgentMock.mock.calls.filter(([persona]) => persona === 'coder');
+      const coderCalls = runAgentMock.mock.calls.filter(([persona]) => persona === 'coder');
       expect(coderCalls).toHaveLength(status === 'error' ? 3 : 2);
       expect(coderCalls[1]?.[2]?.sessionId).toBeDefined();
       expect(result.response.sessionId).toBe(coderCalls[1]?.[2]?.sessionId);
@@ -1096,7 +1136,7 @@ describe('companion StepExecutor lifecycle', () => {
       emitEvent,
     })).runNormalStep(step, workflowState, 'task', 5, vi.fn(), { text: 'Implement.', injectedReports: [], reviewScope: { kind: 'not_a_git_repository' } });
 
-    const executeAgentMock = vi.mocked(executeAgent);
+    const runAgentMock = vi.mocked(runAgent);
     expect(result.response).toMatchObject({ status: 'done', content: 'retry review complete' });
     expect(workflowState.companion).toEqual({
       completionSettled: false,
@@ -1104,9 +1144,9 @@ describe('companion StepExecutor lifecycle', () => {
       followUpRounds: 1,
       reason: 'follow-up failed',
     });
-    expect(executeAgentMock.mock.calls.filter(([persona]) => persona === 'coder')).toHaveLength(4);
-    expect(executeAgentMock.mock.calls.filter(([persona]) => persona === 'reviewer')).toHaveLength(1);
-    expect(executeAgentMock.mock.calls.filter(([persona]) => persona === 'moderator')).toHaveLength(1);
+    expect(runAgentMock.mock.calls.filter(([persona]) => persona === 'coder')).toHaveLength(4);
+    expect(runAgentMock.mock.calls.filter(([persona]) => persona === 'reviewer')).toHaveLength(1);
+    expect(runAgentMock.mock.calls.filter(([persona]) => persona === 'moderator')).toHaveLength(1);
     const terminalEvents = emitEvent.mock.calls.filter(([event]) => event === 'companion:complete');
     expect(terminalEvents).toEqual([
       ['companion:complete', {
@@ -1206,11 +1246,11 @@ describe('companion StepExecutor lifecycle', () => {
     })).runNormalStep(step, workflowState, 'task', 5, vi.fn(), { text: 'Implement.', injectedReports: [], reviewScope: { kind: 'not_a_git_repository' } });
 
     expect(result.response).toMatchObject({ status: 'done', content: 'completion retry complete' });
-    expect(vi.mocked(executeAgent).mock.calls.filter(([persona]) => persona === 'coder'))
+    expect(vi.mocked(runAgent).mock.calls.filter(([persona]) => persona === 'coder'))
       .toHaveLength(3);
-    expect(vi.mocked(executeAgent).mock.calls.filter(([persona]) => persona === 'reviewer'))
+    expect(vi.mocked(runAgent).mock.calls.filter(([persona]) => persona === 'reviewer'))
       .toHaveLength(1);
-    expect(vi.mocked(executeAgent).mock.calls.filter(([persona]) => persona === 'moderator'))
+    expect(vi.mocked(runAgent).mock.calls.filter(([persona]) => persona === 'moderator'))
       .toHaveLength(1);
     expect(emitEvent.mock.calls.filter(([event]) => event === 'companion:review_round'))
       .toHaveLength(1);

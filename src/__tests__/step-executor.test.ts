@@ -23,11 +23,11 @@ import { normalizeRule } from '../infra/config/loaders/workflowRuleNormalizer.js
 import { PHASE1_EMPTY_OUTPUT_ERROR } from '../core/workflow/engine/phase1-empty-recovery.js';
 import { buildStructuredJsonSchemaInstruction } from '../shared/prompts/index.js';
 
-vi.mock('../agents/agent-usecases.js', () => ({
-  executeAgent: vi.fn(),
+vi.mock('../agents/runner.js', () => ({
+  runAgent: vi.fn(),
 }));
 
-import { executeAgent } from '../agents/agent-usecases.js';
+import { runAgent } from '../agents/runner.js';
 
 function makeState(): WorkflowState {
   return {
@@ -154,7 +154,7 @@ describe('StepExecutor', () => {
 
 
   it('非対応 provider の structured_output fallback で required 欠落を失敗にする', async () => {
-    vi.mocked(executeAgent).mockImplementation(async (_persona, prompt, options) => {
+    vi.mocked(runAgent).mockImplementation(async (_persona, prompt, options) => {
       options?.onPromptResolved?.({
         systemPrompt: 'system prompt',
         userInstruction: prompt,
@@ -201,7 +201,7 @@ describe('StepExecutor', () => {
   });
 
   it('非対応 provider の structured_output fallback で additionalProperties false を強制する', async () => {
-    vi.mocked(executeAgent).mockImplementation(async (_persona, prompt, options) => {
+    vi.mocked(runAgent).mockImplementation(async (_persona, prompt, options) => {
       options?.onPromptResolved?.({
         systemPrompt: 'system prompt',
         userInstruction: prompt,
@@ -250,7 +250,7 @@ describe('StepExecutor', () => {
   });
 
   it('非対応 provider の structured_output fallback で oneOf と format を含む schema を受け付ける', async () => {
-    vi.mocked(executeAgent).mockImplementation(async (_persona, prompt, options) => {
+    vi.mocked(runAgent).mockImplementation(async (_persona, prompt, options) => {
       options?.onPromptResolved?.({
         systemPrompt: 'system prompt',
         userInstruction: prompt,
@@ -304,7 +304,7 @@ describe('StepExecutor', () => {
   });
 
   it('native structured output 対応 provider でも structuredOutput 欠落を通さない', async () => {
-    vi.mocked(executeAgent).mockImplementation(async (_persona, prompt, options) => {
+    vi.mocked(runAgent).mockImplementation(async (_persona, prompt, options) => {
       options?.onPromptResolved?.({
         systemPrompt: 'system prompt',
         userInstruction: prompt,
@@ -351,7 +351,7 @@ describe('StepExecutor', () => {
   });
 
   it('native structured output 対応 provider でも required 欠落を通さない', async () => {
-    vi.mocked(executeAgent).mockImplementation(async (_persona, prompt, options) => {
+    vi.mocked(runAgent).mockImplementation(async (_persona, prompt, options) => {
       options?.onPromptResolved?.({
         systemPrompt: 'system prompt',
         userInstruction: prompt,
@@ -399,7 +399,7 @@ describe('StepExecutor', () => {
   });
 
   it('native structured output 対応 provider でも additionalProperties false を強制する', async () => {
-    vi.mocked(executeAgent).mockImplementation(async (_persona, prompt, options) => {
+    vi.mocked(runAgent).mockImplementation(async (_persona, prompt, options) => {
       options?.onPromptResolved?.({
         systemPrompt: 'system prompt',
         userInstruction: prompt,

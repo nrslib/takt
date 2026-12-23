@@ -13,6 +13,15 @@ import { AGENT_FAILURE_CATEGORIES, isSessionResumeFailureCategory } from '../../
 import { getErrorMessage } from '../../../shared/utils/index.js';
 import type { RunAgentOptions } from '../../../agents/types.js';
 import { renderPhaseContext } from '../../../shared/prompts/phase-context.js';
+import type { StreamCallback } from '../../../shared/types/provider.js';
+import type { Phase1RecoveryContext } from '../../../shared/types/phase1-recovery.js';
+import type { Phase1RecoveryResponse } from '../phase1-recovery-result.js';
+import { Phase1ResumeRecoveryError } from '../phase1-recovery-result.js';
+import { Phase1ToolObservations } from '../../../shared/tool-activity/phase1-observations.js';
+import { createLogger } from '../../../shared/utils/debug.js';
+import { sanitizeSensitiveText } from '../../../shared/utils/sensitiveText.js';
+
+const log = createLogger('phase1-recovery');
 
 const MAX_PHASE1_EXECUTIONS = 3;
 
@@ -27,6 +36,7 @@ export const PHASE1_EMPTY_CONTINUATION_INSTRUCTION = [
 export type Phase1AttemptReason =
   | 'initial'
   | 'provider_error_fresh'
+  | 'resume_refusal_fresh'
   | 'empty_continuation'
   | 'empty_fresh'
   | 'publication_retry_fresh'
@@ -38,12 +48,15 @@ export interface Phase1Attempt {
   readonly reason: Phase1AttemptReason;
   readonly instruction: string;
   readonly sessionId: string | undefined;
+  readonly recoveryContext?: Phase1RecoveryContext;
 }
 
 interface Phase1EmptyRecoveryOptions extends Pick<RunAgentOptions, 'workflowMeta' | 'language'> {
+  readonly resumeRefusalOnly?: true;
   readonly instruction: string;
   readonly initialSessionId: string | undefined;
-  readonly execute: (attempt: Phase1Attempt) => Promise<AgentResponse>;
+  readonly resolveSessionId?: (sessionId: string | undefined) => string | undefined;
+  readonly execute: (attempt: Phase1Attempt, observe: StreamCallback) => Promise<AgentResponse>;
   readonly discardSession: (sessionId: string | undefined) => void;
   readonly recordSupersededAttempt?: (
     response: AgentResponse,
@@ -51,8 +64,7 @@ interface Phase1EmptyRecoveryOptions extends Pick<RunAgentOptions, 'workflowMeta
   ) => void;
 }
 
-export interface Phase1EmptyRecoveryResult {
-  readonly response: AgentResponse;
+export interface Phase1EmptyRecoveryResult extends Phase1RecoveryResponse {
   readonly finalAttempt: Phase1Attempt;
 }
 
@@ -241,6 +253,11 @@ function isEmptyPhase1Response(response: AgentResponse): boolean {
     && response.content.trim().length === 0;
 }
 
+function isResumeRefusal(response: AgentResponse): boolean {
+  return response.status === 'error'
+    && response.failureCategory === AGENT_FAILURE_CATEGORIES.SESSION_CONTINUATION_UNSUPPORTED;
+}
+
 /** Allow a fresh retry only for provider errors that are not rate limits, aborts or session resume failures. */
 function isProviderErrorEligibleForFreshRetry(response: AgentResponse): boolean {
   return response.status === 'error'
@@ -273,22 +290,120 @@ export async function runPhase1WithEmptyRecovery(
   options: Phase1EmptyRecoveryOptions,
 ): Promise<Phase1EmptyRecoveryResult> {
   let executionCount = 0;
+  let sessionDiscarded = false;
+  let resumeRecoveryFailed = false;
+  let observations = new Phase1ToolObservations();
+  const discardSession = (sessionId: string | undefined): void => {
+    sessionDiscarded = true;
+    options.discardSession(sessionId);
+  };
 
   const execute = async (
     reason: Phase1AttemptReason,
     instruction: string,
     sessionId: string | undefined,
+    recoveryContext?: Phase1RecoveryContext,
   ): Promise<{ attempt: Phase1Attempt; response: AgentResponse }> => {
+    const effectiveSessionId = options.resolveSessionId === undefined ? sessionId : options.resolveSessionId(sessionId);
+    if (sessionId !== undefined && effectiveSessionId === undefined) {
+      discardSession(sessionId);
+      if (reason === 'empty_continuation') {
+        reason = 'empty_fresh';
+        instruction = options.instruction;
+      }
+      recoveryContext = {
+        failureReason: 'The previous session was discarded by another parallel sub-step.',
+        tools: observations.snapshot(),
+      };
+    }
     executionCount++;
     const attempt: Phase1Attempt = {
       sequence: executionCount,
       reason,
       instruction,
-      sessionId,
+      sessionId: effectiveSessionId,
+      ...(recoveryContext === undefined ? {} : { recoveryContext }),
     };
-    const response = withEffectiveSession(await options.execute(attempt), sessionId);
+    const attemptObservations = new Phase1ToolObservations();
+    observations = attemptObservations;
+    const rawResponse = await options.execute(attempt, (event) => attemptObservations.observe(event));
+    const response = withEffectiveSession(rawResponse, effectiveSessionId);
     return { attempt, response };
   };
+
+  const recoverFresh = async (
+    previous: { attempt: Phase1Attempt; response: AgentResponse },
+    reason: 'provider_error_fresh' | 'empty_fresh' | 'resume_refusal_fresh',
+    discardedSessionId: string | undefined,
+  ) => {
+    const providerError = previous.response.error?.trim();
+    const recoveryContext: Phase1RecoveryContext = {
+      failureReason: sanitizeSensitiveText(providerError || (isEmptyPhase1Response(previous.response)
+        ? PHASE1_EMPTY_OUTPUT_ERROR
+        : previous.response.failureCategory ?? previous.response.status)),
+      tools: observations.snapshot(),
+    };
+    options.recordSupersededAttempt?.(previous.response, previous.attempt);
+    discardSession(discardedSessionId);
+    log.info('Retrying Phase 1 in a fresh session', {
+      step: options.workflowMeta?.context?.assignment?.stepName ?? previous.response.persona,
+      attempt: executionCount + 1,
+      reason,
+      failureReason: isEmptyPhase1Response(previous.response)
+        ? PHASE1_EMPTY_OUTPUT_ERROR
+        : previous.response.failureCategory ?? previous.response.status,
+    });
+    return execute(reason, options.instruction, undefined, recoveryContext);
+  };
+
+  const recoverRefusal = async (previous: { attempt: Phase1Attempt; response: AgentResponse }) => {
+    if (!isResumeRefusal(previous.response)) return previous;
+    if (executionCount >= MAX_PHASE1_EXECUTIONS) {
+      discardSession(previous.response.sessionId);
+      resumeRecoveryFailed = true;
+      log.warn('Phase 1 resume recovery exhausted the execution limit', {
+        step: options.workflowMeta?.context?.assignment?.stepName ?? previous.response.persona,
+        attempt: previous.attempt.sequence,
+        failureReason: previous.response.failureCategory,
+      });
+      const response = { ...previous.response };
+      delete response.sessionId;
+      return { ...previous, response };
+    }
+    let retried: typeof previous;
+    try {
+      retried = await recoverFresh(previous, 'resume_refusal_fresh', previous.response.sessionId);
+    } catch (error) {
+      log.warn('Phase 1 resume recovery failed to transfer the previous attempt', {
+        step: options.workflowMeta?.context?.assignment?.stepName ?? previous.response.persona,
+        attempt: executionCount,
+        failureReason: previous.response.failureCategory,
+      });
+      throw new Phase1ResumeRecoveryError(error);
+    }
+    if (retried.response.status !== 'done' || isEmptyPhase1Response(retried.response)) {
+      resumeRecoveryFailed = true;
+      log.warn('Phase 1 resume recovery failed to transfer the previous attempt', {
+        step: options.workflowMeta?.context?.assignment?.stepName ?? previous.response.persona,
+        attempt: retried.attempt.sequence,
+        failureReason: isEmptyPhase1Response(retried.response)
+          ? PHASE1_EMPTY_OUTPUT_ERROR
+          : retried.response.failureCategory ?? retried.response.status,
+      });
+      if (isEmptyPhase1Response(retried.response)) {
+        discardSession(retried.response.sessionId);
+        return { ...retried, response: asEmptyOutputError(retried.response) };
+      }
+      return { ...retried, response: { ...retried.response, status: 'error' as const } };
+    }
+    return retried;
+  };
+
+  const finish = (current: { attempt: Phase1Attempt; response: AgentResponse }): Phase1EmptyRecoveryResult => ({
+    response: current.response,
+    finalAttempt: current.attempt,
+    ...(sessionDiscarded || resumeRecoveryFailed ? { recovery: { sessionDiscarded, resumeRecoveryFailed } } : {}),
+  });
 
   const assignment = options.workflowMeta?.context?.assignment;
   const continuationInstruction = assignment === undefined
@@ -299,34 +414,38 @@ export async function runPhase1WithEmptyRecovery(
       ].join('\n\n');
 
   let current = await execute('initial', options.instruction, options.initialSessionId);
+  current = await recoverRefusal(current);
+  if (options.resumeRefusalOnly === true) return finish(current);
+  if (current.attempt.reason === 'resume_refusal_fresh') return finish(current);
 
   if (
     isProviderErrorEligibleForFreshRetry(current.response)
     && executionCount < MAX_PHASE1_EXECUTIONS
   ) {
-    options.recordSupersededAttempt?.(current.response, current.attempt);
-    options.discardSession(options.initialSessionId);
-    current = await execute('provider_error_fresh', options.instruction, undefined);
+    current = await recoverFresh(current, 'provider_error_fresh', options.initialSessionId);
+    current = await recoverRefusal(current);
+    if (current.attempt.reason === 'resume_refusal_fresh') return finish(current);
   }
 
   if (!isEmptyPhase1Response(current.response)) {
-    return { response: current.response, finalAttempt: current.attempt };
+    return finish(current);
   }
 
   const providerFreshCannotResume = current.attempt.reason === 'provider_error_fresh'
     && current.response.sessionId === undefined;
   if (executionCount < MAX_PHASE1_EXECUTIONS && !providerFreshCannotResume) {
-    options.recordSupersededAttempt?.(current.response, current.attempt);
     if (current.response.sessionId === undefined) {
-      options.discardSession(options.initialSessionId);
-      current = await execute('empty_fresh', options.instruction, undefined);
+      current = await recoverFresh(current, 'empty_fresh', options.initialSessionId);
     } else {
+      options.recordSupersededAttempt?.(current.response, current.attempt);
       current = await execute(
         'empty_continuation',
         continuationInstruction,
         current.response.sessionId,
       );
     }
+    current = await recoverRefusal(current);
+    if (current.attempt.reason === 'resume_refusal_fresh') return finish(current);
   }
 
   if (!isEmptyPhase1Response(current.response)) {
@@ -335,14 +454,13 @@ export async function runPhase1WithEmptyRecovery(
       && isProviderErrorEligibleForFreshRetry(current.response)
       && executionCount < MAX_PHASE1_EXECUTIONS
     ) {
-      options.recordSupersededAttempt?.(current.response, current.attempt);
-      options.discardSession(options.initialSessionId);
-      current = await execute('provider_error_fresh', options.instruction, undefined);
+      current = await recoverFresh(current, 'provider_error_fresh', options.initialSessionId);
+      current = await recoverRefusal(current);
     } else if (
       current.attempt.reason !== 'empty_continuation'
       || !isProviderErrorEligibleForFreshRetry(current.response)
     ) {
-      return { response: current.response, finalAttempt: current.attempt };
+      return finish(current);
     }
   }
 
@@ -359,15 +477,13 @@ export async function runPhase1WithEmptyRecovery(
       options.instruction,
       current.response.sessionId,
     );
+    current = await recoverRefusal(current);
   }
 
   if (isEmptyPhase1Response(current.response)) {
-    options.discardSession(current.response.sessionId);
-    return {
-      response: asEmptyOutputError(current.response),
-      finalAttempt: current.attempt,
-    };
+    discardSession(current.response.sessionId);
+    return finish({ ...current, response: asEmptyOutputError(current.response) });
   }
 
-  return { response: current.response, finalAttempt: current.attempt };
+  return finish(current);
 }

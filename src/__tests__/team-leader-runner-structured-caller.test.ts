@@ -503,10 +503,14 @@ describe('TeamLeaderRunner with structuredCaller', () => {
   });
 
   it('captures the baseline before Companion selection and binds runtime completion to the Team Leader deadline', async () => {
+    const initialUsage = { inputTokens: 60, outputTokens: 40, totalTokens: 100, usageMissing: false };
+    const followUpUsage = { inputTokens: 120, outputTokens: 80, totalTokens: 200, usageMissing: false };
+    const delegatedUsage = vi.fn();
     mockExecuteAgent.mockResolvedValue({
       persona: 'coder',
       status: 'done',
       content: 'part complete',
+      providerUsage: initialUsage,
       timestamp: new Date('2026-04-01T00:00:00.000Z'),
     });
     const leaderAbortController = new AbortController();
@@ -573,10 +577,12 @@ describe('TeamLeaderRunner with structuredCaller', () => {
       recordUsage?: (success: boolean, usage: AgentResponse['providerUsage']) => void;
     }) => {
       recordUsageCallbacks.push(input.recordUsage);
+      expect(input).toHaveProperty('usageOwner', 'caller');
+      input.recordUsage?.(true, followUpUsage);
       await input.companionRuntime.complete(input.state, input.initialResponse.content, {
         followUpRound: 0,
       });
-      return input.initialResponse;
+      return { response: { ...input.initialResponse, providerUsage: followUpUsage } };
     });
     const executionDeadlineContext: WorkflowStepExecutionDeadlineContext = {
       begin: vi.fn((executionUnitKey) => {
@@ -624,7 +630,7 @@ describe('TeamLeaderRunner with structuredCaller', () => {
         persistPreviousResponseSnapshot: vi.fn(),
         emitStepReports: vi.fn(),
       },
-      engineOptions: { projectCwd: '/tmp/project', structuredCaller },
+      engineOptions: { projectCwd: '/tmp/project', structuredCaller, onDelegatedAgentUsage: delegatedUsage },
       companionFixPolicy: 'loop',
       getCwd: () => '/tmp/project',
       getWorkflowName: () => 'workflow',
@@ -657,6 +663,12 @@ describe('TeamLeaderRunner with structuredCaller', () => {
     );
     expect(completionSignals).toEqual([leaderDeadline.signal, leaderDeadline.signal]);
     expect(recordUsageCallbacks).toEqual([expect.any(Function)]);
+    const partContext = { step: 'implement.part-1', stepType: 'team_leader',
+      provider: 'opencode', providerModel: 'leader-model' };
+    expect(delegatedUsage.mock.calls.filter(([context]) => context.step === 'implement.part-1')).toEqual([
+      [partContext, { success: true, usage: initialUsage }],
+      [partContext, { success: true, usage: followUpUsage }],
+    ]);
     expect(partCompanionRuntime[Symbol.dispose]).toHaveBeenCalledOnce();
     expect(teamCompanionRuntime[Symbol.dispose]).toHaveBeenCalledOnce();
     leaderAbortController.abort(new Error('leader deadline reached'));
@@ -938,7 +950,7 @@ describe('TeamLeaderRunner with structuredCaller', () => {
       await input.companionRuntime.complete(input.state, input.initialResponse.content, {
         followUpRound: 0,
       });
-      return input.initialResponse;
+      return { response: input.initialResponse };
     });
     const createCompanionDiffBaseline = vi.fn().mockReturnValue(undefined);
     const runner = new TeamLeaderRunner({
@@ -1091,7 +1103,7 @@ describe('TeamLeaderRunner with structuredCaller', () => {
       await input.companionRuntime.complete(input.state, input.initialResponse.content, {
         followUpRound: 0,
       });
-      return input.initialResponse;
+      return { response: input.initialResponse };
     });
     const runner = new TeamLeaderRunner({
       optionsBuilder: {
@@ -3777,7 +3789,7 @@ describe('TeamLeaderRunner with structuredCaller', () => {
         candidateStep.name === 'implement' ? teamRuntime : partRuntime
       ));
       const completeCompanionReview = vi.fn(async (input: { initialResponse: AgentResponse }) => (
-        input.initialResponse
+        { response: input.initialResponse }
       ));
       const runner = buildRunner(
         structuredCaller,

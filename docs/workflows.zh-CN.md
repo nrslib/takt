@@ -863,6 +863,10 @@ steps:
 | `input_reports` | - | 从指定生成 step 接收报告；支持可选的未执行来源和历史版本 |
 | `quality_gates` | - | agent step 完成 gate；字符串是 AI 指令，`type: command` 是机器 gate |
 
+Phase 1 保留现有的空响应和 provider error 恢复机制。若收到 `session_continuation_unsupported`，TAKT 会丢弃已保存的 session，并在新 session 中重试一次；包括首次调用在内，仍最多执行三次。若该次重试也失败，即使处于 completion retry 或 companion 修复中，也会以错误结束，不会退回先前的成功响应。`session_verification_failed` 和 `credential_binding_changed` 不触发此恢复。normal step 与 parallel 子 step 使用相同规则，成功的其他子 step 结果会保留。
+
+每次新 session 恢复的提示都会附上前次失败原因、观测到的工具名称及各事件类型的次数，以及是否有进度笔记。工具事件不能证明工作已完成，没有观测也不能证明工具未执行。即使没有笔记或前次工具结果，仍须先检查当前状态，避免重复已完成的工作或副作用，再继续剩余工作。重试开始和交接失败会写入日志。非空成功响应的处理保持不变。
+
 `completion_retry` 必须显式设置为对象，省略时禁用。对象必须包含 `retry_instruction`，该 instruction facet 说明 reviewer 如何补足遗漏，同时保持原始指示的范围和权限。`min_retry` 可选，必须是 0～4 的整数，默认 0；`max_retry` 可选，必须是非负整数。省略 `max_retry` 时使用内部上限 4。满足 `min_retry` 后，completion judge 可通过 `complete: true` 提前结束本轮检查；未完成时重试至上限。显式指定的 `max_retry` 优先，可大于 4。`true`、`false`、字符串、空对象和 `mode` 等不支持的字段均会被拒绝。
 
 Reviewer 每次成功响应后，新的 completion judge 使用其解析后的 runtime profile，按实际的原始 reviewer 指示、任务、范围、证据和报告检查完整性。Reviewer 重试继续使用同一 reviewer 会话。Judge 不可用时立即结束本轮检查，不受 `min_retry` 影响；reviewer 重试失败时，只有剩余重试次数允许继续。最终失败时，TAKT 保留最近一次有效的 reviewer 响应，并输出供参考的 Phase 2 诊断。不完整的判断达到重试上限时，`max_retry_reached` 诊断会保留剩余的 `missingObligations`。

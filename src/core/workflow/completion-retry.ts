@@ -1,6 +1,8 @@
 import type { AgentResponse, Language, CompletionRetryConfig } from '../models/types.js';
 import { AGENT_FAILURE_CATEGORIES } from '../../shared/types/agent-failure.js';
 import type { CompletionRetryEvidence } from './completion-retry-evidence.js';
+import type { Phase1RecoveryResponse } from './phase1-recovery-result.js';
+import { Phase1ResumeRecoveryError } from './phase1-recovery-result.js';
 import {
   isLiveInterventionStructuredOutputFinalizationError,
 } from './structured-output-finalization-error.js';
@@ -174,7 +176,8 @@ export async function runCompletionRetryEpisode(input: {
   readonly originalInstruction: string;
   readonly initialResponse: AgentResponse;
   readonly initialSessionId: string | undefined;
-  readonly executeRetry: (attempt: CompletionRetryAttemptInput) => Promise<AgentResponse>;
+  readonly onResponseDiscarded?: (response: AgentResponse) => void;
+  readonly executeRetry: (attempt: CompletionRetryAttemptInput) => Promise<Phase1RecoveryResponse>;
   readonly judge: (
     response: AgentResponse,
     attemptIndex: number,
@@ -189,7 +192,7 @@ export async function runCompletionRetryEpisode(input: {
   for (let attemptIndex = 0; attemptIndex <= input.config.maxRetry; attemptIndex++) {
     if (attemptIndex > 0) {
       try {
-        const retryResponse = await input.executeRetry({
+        const retry = await input.executeRetry({
           attemptIndex,
           instruction: buildCompletionRetryInstruction({
             originalInstruction: input.originalInstruction,
@@ -198,14 +201,23 @@ export async function runCompletionRetryEpisode(input: {
           }),
           sessionId: reviewerSessionId,
         });
+        const retryResponse = retry.response;
+        if (retry.recovery?.sessionDiscarded === true) reviewerSessionId = undefined;
+        if (retry.recovery?.resumeRecoveryFailed === true) {
+          input.onResponseDiscarded?.(response);
+          return { response: retryResponse, reviewerSessionId, attempts: attemptIndex + 1 };
+        }
         if (retryResponse.failureCategory === AGENT_FAILURE_CATEGORIES.SESSION_VERIFICATION_FAILED) {
+          input.onResponseDiscarded?.(response);
           return { response: retryResponse, reviewerSessionId, attempts: attemptIndex + 1 };
         }
         if (retryResponse.status === 'done') {
+          input.onResponseDiscarded?.(response);
           response = retryResponse;
           reviewerSessionId = retryResponse.sessionId;
           lastJudgeFailure = undefined;
         } else {
+          input.onResponseDiscarded?.(retryResponse);
           lastJudgeFailure = retryResponse.error
             ?? `Reviewer retry returned ${retryResponse.status}`;
           if (attemptIndex === input.config.maxRetry) {
@@ -225,8 +237,15 @@ export async function runCompletionRetryEpisode(input: {
           continue;
         }
       } catch (error) {
+        if (error instanceof Phase1ResumeRecoveryError) {
+          input.onResponseDiscarded?.(response);
+          throw error;
+        }
         if (input.isAbort(error)) throw error;
-        if (isLiveInterventionStructuredOutputFinalizationError(error)) throw error;
+        if (isLiveInterventionStructuredOutputFinalizationError(error)) {
+          input.onResponseDiscarded?.(response);
+          throw error;
+        }
         lastJudgeFailure = error instanceof Error ? error.message : String(error);
         if (attemptIndex === input.config.maxRetry) {
           return {

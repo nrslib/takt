@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { Phase1ResumeRecoveryError } from '../core/workflow/phase1-recovery-result.js';
 import type { AgentResponse } from '../core/models/types.js';
 import {
   buildCompletionRetryJudgePrompt,
@@ -19,6 +20,35 @@ function response(content: string, sessionId = 'review-session'): AgentResponse 
 }
 
 describe('completion retry episode', () => {
+  it('does not retain an old success when a fresh resume recovery throws', async () => {
+    const failure = new Phase1ResumeRecoveryError(new Error('fresh provider threw'));
+    const executeRetry = vi.fn().mockRejectedValue(failure);
+    await expect(runCompletionRetryEpisode({
+      config: { minRetry: 1, maxRetry: 2, retryInstruction: 'retry' },
+      originalInstruction: 'review', initialResponse: response('old'), initialSessionId: 'refused',
+      executeRetry,
+      judge: vi.fn().mockResolvedValue({ complete: true, reason: 'complete', missingObligations: [] }),
+      isAbort: () => false,
+    })).rejects.toEqual(expect.objectContaining({ constructor: Phase1ResumeRecoveryError, cause: failure.cause }));
+    expect(executeRetry).toHaveBeenCalledOnce();
+  });
+
+  it.each(['done', 'error'] as const)('retains fresh recovery %s without restoring the refused session', async (status) => {
+    const fresh: AgentResponse = { ...response('fresh'), sessionId: undefined, status };
+    const result = await runCompletionRetryEpisode({
+      config: { minRetry: 1, maxRetry: 1, retryInstruction: 'retry' },
+      originalInstruction: 'review', initialResponse: response('old'), initialSessionId: 'refused',
+      executeRetry: vi.fn().mockResolvedValue({
+        response: fresh, recovery: { sessionDiscarded: true, resumeRecoveryFailed: status === 'error' },
+      }),
+      judge: vi.fn().mockResolvedValue({ complete: true, reason: 'complete', missingObligations: [] }),
+      isAbort: () => false,
+    });
+    expect({ status: result.response.status, content: result.response.content, sessionId: result.response.sessionId })
+      .toEqual({ status, content: fresh.content, sessionId: fresh.sessionId });
+    expect(result.reviewerSessionId).toBeUndefined();
+  });
+
   it('uses the actual review requirements to limit the coverage check', () => {
     const reviewerInstruction = 'Review only regressions related to the accepted repair. Do not explore unrelated problems.';
     const prompt = buildCompletionRetryJudgePrompt({
@@ -41,7 +71,7 @@ describe('completion retry episode', () => {
 
   it('keeps the reviewer session and original scope for retries', async () => {
     const executeRetry = vi.fn(async ({ sessionId }: CompletionRetryAttemptInput) => (
-      response('retry', sessionId)
+      { response: response('retry', sessionId) }
     ));
     const judge = vi.fn()
       .mockResolvedValueOnce({
@@ -152,7 +182,7 @@ describe('completion retry episode', () => {
   });
 
   it('executes the configured minimum retry even when the initial review is complete', async () => {
-    const executeRetry = vi.fn(async () => response('mandatory retry', 'retry-session'));
+    const executeRetry = vi.fn(async () => ({ response: response('mandatory retry', 'retry-session') }));
     const judge = vi.fn().mockResolvedValue({
       complete: true,
       reason: 'complete',
@@ -192,7 +222,7 @@ describe('completion retry episode', () => {
       originalInstruction: 'review',
       initialResponse: response('initial'),
       initialSessionId: 'review-session',
-      executeRetry: vi.fn(async () => response('mandatory retry', 'retry-session')),
+      executeRetry: vi.fn(async () => ({ response: response('mandatory retry', 'retry-session') })),
       judge,
       isAbort: () => false,
     });
@@ -249,7 +279,7 @@ describe('completion retry episode', () => {
       reason: 'unvisited',
     };
     const executeRetry = vi.fn(async ({ attemptIndex }: { attemptIndex: number }) => (
-      response(`retry-${attemptIndex}`, `retry-session-${attemptIndex}`)
+      { response: response(`retry-${attemptIndex}`, `retry-session-${attemptIndex}`) }
     ));
     const judge = vi.fn().mockResolvedValue({
       complete: false,
@@ -285,7 +315,7 @@ describe('completion retry episode', () => {
       reason: 'unvisited',
     };
     const executeRetry = vi.fn(async ({ attemptIndex }: { attemptIndex: number }) => (
-      response(`retry-${attemptIndex}`, `retry-session-${attemptIndex}`)
+      { response: response(`retry-${attemptIndex}`, `retry-session-${attemptIndex}`) }
     ));
     const judge = vi.fn().mockResolvedValue({
       complete: false,
@@ -316,7 +346,7 @@ describe('completion retry episode', () => {
   });
 
   it.each([
-    ['non-done', async () => ({ ...response('failed'), status: 'error' as const, error: 'retry failed' })],
+    ['non-done', async () => ({ response: { ...response('failed'), status: 'error' as const, error: 'retry failed' } })],
     ['throw', async () => { throw new Error('retry threw'); }],
   ])('keeps the latest valid response when a reviewer retry %s', async (_name, executeRetry) => {
     const latest = response('authoritative reviewer report', 'stable-session');
@@ -350,7 +380,7 @@ describe('completion retry episode', () => {
       error: 'Kiro session lookup failed.',
       failureCategory: AGENT_FAILURE_CATEGORIES.SESSION_VERIFICATION_FAILED,
     };
-    const executeRetry = vi.fn().mockResolvedValue(failure);
+    const executeRetry = vi.fn().mockResolvedValue({ response: failure });
     const judge = vi.fn().mockResolvedValue({ complete: false, reason: 'gap', missingObligations: [] });
 
     const result = await runCompletionRetryEpisode({
