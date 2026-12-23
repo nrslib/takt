@@ -253,9 +253,11 @@ export function attachConversationConnection(socket: Socket, service: Conversati
       const timing = startTiming(request, dispatchStartedAt);
       directorWeb = request.requestId === DIRECTOR_HELLO_ID;
       const restartGeneration = daemonRestart?.generation();
-      const result = directorWeb
-        ? { owner, features: { inheritAgentOverrides: true, workerStatus: inspectWorkers !== undefined, webOperationIds: true, quintProposalVerification: true, proposalIssueChoice: true, proposalDiscussion: true, directorGoalDeletion: true, directorProposalBatch: true, goalAgreementVersions: true,
-          ...(restartGeneration === undefined ? {} : { restartGeneration }) } } : { owner };
+      const features = { goalProposalRequest: true, inheritAgentOverrides: directorWeb, workerStatus: directorWeb && inspectWorkers !== undefined,
+        ...(directorWeb ? { webOperationIds: true, quintProposalVerification: true, proposalIssueChoice: true, proposalDiscussion: true,
+          directorGoalDeletion: true, directorProposalBatch: true, goalAgreementVersions: true,
+          ...(restartGeneration === undefined ? {} : { restartGeneration }) } : {}) };
+      const result = { owner, features };
       respond({ protocolVersion: 1, type: 'response', requestId: request.requestId, result }, timing, false);
       return;
     }

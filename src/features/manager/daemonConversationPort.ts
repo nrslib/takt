@@ -171,7 +171,7 @@ export function createDaemonConversationInput(options: {
             return { kind: 'accepted', operationId: command.operationId };
           } finally { snapshot.cancel(); }
         }
-        if (command.kind === 'message' && command.requestProposalBatch === true
+        if (command.kind === 'message' && (command.requestProposalBatch === true || command.goalProposalRequest !== undefined)
           && (attachment.input.assignment.kind !== 'daemon' || attachment.input.speaker.namespace === 'agent')) {
           throw new ConversationError('invalid_input');
         }

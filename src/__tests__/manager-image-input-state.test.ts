@@ -56,8 +56,9 @@ it('prepares the shared store image and maps its returned placeholder to its per
   expect(doubles.createStore).toHaveBeenCalledExactlyOnceWith('/repo');
   expect(doubles.ensure).toHaveBeenCalledExactlyOnceWith('/repo', ['.takt', 'tmp', 'images']);
   expect(doubles.ensure.mock.invocationCallOrder[0]).toBeLessThan(doubles.save.mock.invocationCallOrder[0]!);
-  expect(await images.resolve('Inspect ' + image.placeholder)).toEqual({ text: 'Inspect ' + image.placeholder, ids: [image.id] });
-  expect(doubles.select).toHaveBeenCalledExactlyOnceWith('Inspect ' + image.placeholder, [{ ...stored, placeholder: image.placeholder }]);
+  const draft = `Inspect ${image.placeholder}\n[Image #9]`;
+  expect(await images.resolve(draft)).toEqual({ text: draft, ids: [image.id], textWithoutImages: 'Inspect \n[Image #9]' });
+  expect(doubles.select).toHaveBeenCalledExactlyOnceWith(draft, [{ ...stored, placeholder: image.placeholder }]);
 });
 
 it('reprepares a draft after a rapid disconnect and reconnect without an intervening render', async () => {
@@ -70,7 +71,7 @@ it('reprepares a draft after a rapid disconnect and reconnect without an interve
     doubles.connection = 'connected'; doubles.listener!();
     const resumed = { id: '22222222-2222-4222-8222-222222222222', placeholder: '[Image #8]', path: '/persistent/image-8.png' };
     doubles.prepare.mockResolvedValueOnce(resumed);
-    expect(await images.resolve('Inspect ' + image.placeholder)).toEqual({ text: 'Inspect ' + resumed.placeholder, ids: [resumed.id] });
+    expect(await images.resolve('Inspect ' + image.placeholder)).toEqual({ text: 'Inspect ' + resumed.placeholder, ids: [resumed.id], textWithoutImages: 'Inspect ' });
     expect(doubles.prepare).toHaveBeenCalledTimes(2);
   } finally { unsubscribe(); }
 });
@@ -85,17 +86,17 @@ it('resolves both the original and reassigned image numbers after reconnect with
     doubles.connection = 'connected'; doubles.listener!();
     const resumed = { id: '22222222-2222-4222-8222-222222222222', placeholder: '[Image #8]', path: '/persistent/image-8.png' };
     doubles.prepare.mockResolvedValueOnce(resumed);
-    expect(await images.resolve(`Inspect ${image.placeholder}`)).toEqual({ text: `Inspect ${resumed.placeholder}`, ids: [resumed.id] });
-    expect(await images.resolve(`Inspect ${resumed.placeholder}`)).toEqual({ text: `Inspect ${resumed.placeholder}`, ids: [resumed.id] });
+    expect(await images.resolve(`Inspect ${image.placeholder}`)).toEqual({ text: `Inspect ${resumed.placeholder}`, ids: [resumed.id], textWithoutImages: 'Inspect ' });
+    expect(await images.resolve(`Inspect ${resumed.placeholder}`)).toEqual({ text: `Inspect ${resumed.placeholder}`, ids: [resumed.id], textWithoutImages: 'Inspect ' });
     expect(await images.resolve(`Inspect ${image.placeholder} and ${resumed.placeholder}`))
-      .toEqual({ text: `Inspect ${resumed.placeholder} and ${resumed.placeholder}`, ids: [resumed.id] });
+      .toEqual({ text: `Inspect ${resumed.placeholder} and ${resumed.placeholder}`, ids: [resumed.id], textWithoutImages: 'Inspect  and ' });
     doubles.connection = 'disconnected'; doubles.listener!();
     doubles.connection = 'connected'; doubles.listener!();
     const second = { id: '33333333-3333-4333-8333-333333333333', placeholder: '[Image #9]', path: '/persistent/image-9.png' };
     doubles.prepare.mockResolvedValueOnce(second);
-    expect(await images.resolve(`Inspect ${resumed.placeholder}`)).toEqual({ text: `Inspect ${second.placeholder}`, ids: [second.id] });
+    expect(await images.resolve(`Inspect ${resumed.placeholder}`)).toEqual({ text: `Inspect ${second.placeholder}`, ids: [second.id], textWithoutImages: 'Inspect ' });
     expect(await images.resolve(`Inspect ${image.placeholder} and ${second.placeholder}`))
-      .toEqual({ text: `Inspect ${second.placeholder} and ${second.placeholder}`, ids: [second.id] });
+      .toEqual({ text: `Inspect ${second.placeholder} and ${second.placeholder}`, ids: [second.id], textWithoutImages: 'Inspect  and ' });
   } finally { unsubscribe(); }
 });
 

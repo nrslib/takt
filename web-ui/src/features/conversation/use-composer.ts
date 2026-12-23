@@ -1,18 +1,25 @@
 import { useEffect, useRef, useState } from 'react';
 import { MAX_INLINE_IMAGE_BYTES } from '../../../../src/shared/types/image-attachments.js';
 import { DIRECTOR_IMAGE_COUNT_LIMIT } from '../../../../src/shared/types/director-command-limits.js';
+import { UNSUPPORTED_GOAL_PROPOSAL_REQUEST } from '../../../../src/shared/conversations/goal-proposal-error.js';
 import type { ConversationPage, DirectorCommand } from '../../../../src/features/web-ui/director-api.js';
 import { DIRECTOR } from '../../shared/director-target.js';
+import { t } from '../../../public/i18n.js';
 import { acceptanceReference, checkAcceptance, confirmReleaseWithoutReceipt, isDefinitiveRejection, prepareSubmission, sendSavedCommand, UNCONFIRMED_ACCEPTANCE } from '../../shared/acceptance.js';
 
 type MessageCommand = Extract<DirectorCommand, { kind: 'message' }>;
 type MessageContext = Pick<MessageCommand, 'goal' | 'proposalReference' | 'preparedNotice'>;
 type DraftImage = { id: string; file: File };
 type Draft = { text: string; images: readonly DraftImage[] };
-type Attempt = { key: string; target: string; context?: MessageContext; draft: Draft; label?: string; proposal?: true };
-type ComposerCommand = MessageCommand | Extract<DirectorCommand, { kind: 'create-proposal' }>;
-type Delivery = { phase: 'sending'; attempt: Attempt } | { phase: 'accepted'; operationId: string } | { phase: 'failed'; message: string }
-  | { phase: 'unconfirmed' | 'checking'; attempt: Attempt; command: ComposerCommand };
+type ProposalCommand = Extract<DirectorCommand, { kind: 'create-proposal' }>;
+type ProposalMode = ProposalCommand['mode'];
+type Attempt = { key: string; target: string; context?: MessageContext; draft: Draft; label?: string }
+  & ({ proposal?: never } | { proposal: true; mode: ProposalMode });
+type ComposerCommand = MessageCommand | ProposalCommand;
+type ProposalRejection = { code?: typeof UNSUPPORTED_GOAL_PROPOSAL_REQUEST };
+type Delivery = { phase: 'sending'; attempt: Attempt } | { phase: 'accepted'; operationId: string }
+  | ({ phase: 'failed'; message: string } & ProposalRejection)
+  | ({ phase: 'unconfirmed' | 'checking'; attempt: Attempt; command: ComposerCommand } & ProposalRejection);
 
 const CREATE_PROPOSAL = 'director-create-proposal';
 const EMPTY_DRAFT: Draft = { text: '', images: [] };
@@ -31,7 +38,11 @@ function permitsSend(delivery: Delivery | undefined): boolean {
   return delivery === undefined || delivery.phase === 'accepted' || delivery.phase === 'failed';
 }
 
-function statusOf(delivery: Delivery | undefined): string {
+function statusOf(delivery: Delivery | undefined, proposal = false): string {
+  if ((delivery?.phase === 'failed' || delivery?.phase === 'unconfirmed') && delivery.code === UNSUPPORTED_GOAL_PROPOSAL_REQUEST) {
+    return t('director.proposal.unsupported');
+  }
+  if (proposal && delivery !== undefined && delivery.phase !== 'failed') return t(`director.proposal.${delivery.phase}`);
   switch (delivery?.phase) {
     case 'sending': return '送信中';
     case 'failed': return delivery.message;
@@ -45,7 +56,7 @@ function statusOf(delivery: Delivery | undefined): string {
 export function useComposer(scope: string | null, target: string | null, context: MessageContext | undefined, label: string | undefined, available: boolean, operationIds: boolean,
   latestPage: ConversationPage | null, allowMakeProposal: boolean, creationAvailable: boolean, onSent: (target: string, scope: string, proposal?: true) => void) {
   const [draftConflict, setDraftConflict] = useState<{ scope: string; reason: 'destination' | 'pending-image' }>();
-  const [proposalDraft, setProposalDraft] = useState({ open: false, comment: '' });
+  const [proposalDraft, setProposalDraft] = useState<{ open: boolean; comment: string; mode?: ProposalMode }>({ open: false, comment: '' });
   const [drafts, setDrafts] = useState<ReadonlyMap<string, Draft>>(() => new Map());
   const [imageError, setImageError] = useState<{ scope: string; message: string }>();
   const [deliveries, setDeliveries] = useState<ReadonlyMap<string, Delivery>>(() => new Map());
@@ -53,8 +64,8 @@ export function useComposer(scope: string | null, target: string | null, context
   const draft = scope === null ? EMPTY_DRAFT : drafts.get(scope) ?? EMPTY_DRAFT;
   const delivery = scope === null ? undefined : deliveries.get(scope);
   const proposalDelivery = deliveries.get(CREATE_PROPOSAL);
-  const pendingProposalComment = (proposalDelivery?.phase === 'unconfirmed' || proposalDelivery?.phase === 'checking')
-    && proposalDelivery.command.kind === 'create-proposal' ? proposalDelivery.command.comment ?? '' : undefined;
+  const pendingProposal = (proposalDelivery?.phase === 'unconfirmed' || proposalDelivery?.phase === 'checking')
+    && proposalDelivery.command.kind === 'create-proposal' ? proposalDelivery.command : undefined;
   const canSend = available && scope !== null && (draft.text.trim() !== '' || draft.images.length !== 0) && permitsSend(delivery);
   const canOpenProposal = allowMakeProposal && (creationAvailable || proposalDelivery !== undefined);
   const canCreate = creationAvailable && allowMakeProposal && permitsSend(proposalDelivery);
@@ -84,7 +95,8 @@ export function useComposer(scope: string | null, target: string | null, context
   function accepted(attempt: Attempt, operationId: string) {
     const { key, target, draft, proposal } = attempt;
     if (proposal === true) {
-      setProposalDraft((current) => current.comment === draft.text ? { open: false, comment: '' } : current);
+      setProposalDraft((current) => current.comment === draft.text && current.mode === attempt.mode
+        ? { open: false, comment: '' } : current);
     } else {
       setDrafts((current) => {
         const edited = current.get(key);
@@ -112,16 +124,18 @@ export function useComposer(scope: string | null, target: string | null, context
     sending.current.add(key);
     record(key, { phase: 'sending', attempt });
     const initialCommand: ComposerCommand = attempt.proposal === true
-      ? { kind: 'create-proposal', ...(draft.text.trim() === '' ? {} : { comment: draft.text.trim() }) }
+      ? { kind: 'create-proposal', mode: attempt.mode, ...(draft.text.trim() === '' ? {} : { comment: draft.text.trim() }) }
       : { kind: 'message', target, ...context, text: draft.text.trim() };
     const command = retry ?? prepareSubmission(initialCommand, operationIds);
     try {
       const { operationId } = await sendSavedCommand(command, draft.images.map(({ file }) => file));
       accepted(attempt, operationId);
     } catch (error) {
+      const rejection: ProposalRejection = error instanceof Error && 'code' in error && error.code === UNSUPPORTED_GOAL_PROPOSAL_REQUEST
+        ? { code: UNSUPPORTED_GOAL_PROPOSAL_REQUEST } : {};
       const result: Delivery = isDefinitiveRejection(error, retry !== undefined)
-        ? { phase: 'failed', message: error instanceof Error ? error.message : String(error) }
-        : { phase: 'unconfirmed', attempt, command };
+        ? { phase: 'failed', message: error instanceof Error ? error.message : String(error), ...rejection }
+        : { phase: 'unconfirmed', attempt, command, ...rejection };
       record(key, result);
     } finally {
       sending.current.delete(key);
@@ -237,17 +251,19 @@ export function useComposer(scope: string | null, target: string | null, context
     proposal: allowMakeProposal ? {
       ...proposalDraft,
       canOpen: canOpenProposal,
-      canSend: canCreate,
-      status: statusOf(proposalDelivery),
-      pendingComment: pendingProposalComment,
+      canSend: canCreate && proposalDraft.mode !== undefined,
+      canEdit: canCreate,
+      status: statusOf(proposalDelivery, true),
+      pendingProposal,
       onOpen() {
         if (canOpenProposal) setProposalDraft((current) => ({ ...current, open: true }));
       },
       onCancel() { setProposalDraft((current) => ({ ...current, open: false })); },
-      onComment(comment: string) { setProposalDraft({ open: true, comment }); },
+      onMode(mode: ProposalMode) { setProposalDraft((current) => ({ ...current, mode })); },
+      onComment(comment: string) { setProposalDraft((current) => ({ ...current, comment })); },
       onSend() {
-        if (canCreate && proposalDraft.open) {
-          void send({ key: CREATE_PROPOSAL, target: DIRECTOR, draft: { text: proposalDraft.comment, images: [] }, proposal: true });
+        if (canCreate && proposalDraft.open && proposalDraft.mode !== undefined) {
+          void send({ key: CREATE_PROPOSAL, target: DIRECTOR, draft: { text: proposalDraft.comment, images: [] }, proposal: true, mode: proposalDraft.mode });
         }
       },
       onRecheck: recheckAction(proposalDelivery),

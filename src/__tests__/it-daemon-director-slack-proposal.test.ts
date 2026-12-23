@@ -192,7 +192,8 @@ it('saves a batch requested from a Slack message and posts a separate approval f
   const f = await fixture();
   const previous = await propose(f, '既存の登録案');
   const postedBefore = new Set(f.posts.keys());
-  const request = 'make-goal おすすめを1 Issueにつき1案';
+  const comment = 'おすすめを1 Issueにつき1案';
+  const request = `make-goals ${comment}`;
   const summaries = [1, 2].map((number) => ({
     ...summary, objective: `Issue #${number}: https://github.com/example/blog/issues/${number}`,
     managerId: f.managerId, repositoryDirectory: f.repository,
@@ -200,7 +201,7 @@ it('saves a batch requested from a Slack message and posts a separate approval f
   f.execute.mockClear();
   f.execute.mockImplementationOnce(async (input) => {
     expect(input.directorProposalBatch).toBe(true);
-    expect(humanTurnText(input.prompt)).toBe(request);
+    expect(humanTurnText(input.prompt)).toContain(comment);
     return { message: '登録案を確認してください', summary: null, proposalAction: { kind: 'create_batch', summaries },
       sessionId: undefined, assignment: undefined };
   });

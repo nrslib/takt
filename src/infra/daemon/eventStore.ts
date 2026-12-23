@@ -30,9 +30,11 @@ interface ManagerHistoryRetention {
 
 function toConversationTurn(record: EventRecord): ConversationTurn {
   const { event } = record;
-  const message = event.event.kind === 'human_command' && event.event.command.kind === 'message'
-    && event.event.command.display !== false ? event.event.command.text : undefined;
+  const command = event.event.kind === 'human_command' && event.event.command.kind === 'message' ? event.event.command : undefined;
+  const message = command?.display === false ? undefined : command?.text;
+  const goalProposalRequest = command?.goalProposalRequest;
   return { operationId: event.operationId, ...(message === undefined ? {} : { message }),
+    ...(goalProposalRequest === undefined ? {} : { goalProposalRequest }),
     acceptedSequence: event.acceptedSequence, pending: record.state === 'queued',
     ...(event.event.kind === 'human_command' && event.event.command.kind === 'delete_director_goal'
       ? { directorGoalDeletion: true } : {}),

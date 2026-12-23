@@ -9,13 +9,15 @@ import type { ManagerDisplayEvent } from './savedEvents.js';
 import type { ConversationActivity, ConversationText } from '../../shared/types/conversation-activity.js';
 import type { ToolActivityTurnState, ToolActivityEntry } from '../../shared/tool-activity/types.js';
 import type { DirectorNoticeAttribution } from '../director/notificationDisplay.js';
+import type { GoalProposalRequest } from '../../shared/types/goal-proposal-request.js';
 
 export type ConversationDisplayAssignment = ManagerAssignment | { readonly kind: 'daemon'; readonly repositoryDirectories: readonly string[] };
 
 export type ProposalReference = { proposalId: string; revision: number };
 
 export type ConversationCommand =
-  | { kind: 'message'; text: string; display?: boolean; requestProposal?: boolean; requestProposalBatch?: true; inheritAgentOverrides?: true; imageAttachmentIds?: string[]; proposalReference?: ProposalReference }
+  | { kind: 'message'; text: string; display?: boolean; requestProposal?: boolean; requestProposalBatch?: true;
+      goalProposalRequest?: GoalProposalRequest; inheritAgentOverrides?: true; imageAttachmentIds?: string[]; proposalReference?: ProposalReference }
   | { kind: 'approve_summary'; proposalId: string; revision: number; conversationId: string; requirePending?: boolean; createIssue?: boolean }
   | { kind: 'verify_summary_quint'; proposalId: string; revision: number; conversationId: string; inheritAgentOverrides?: true }
   | { kind: 'dismiss_summary'; proposalId: string; revision: number; conversationId: string }
@@ -49,7 +51,7 @@ export type SnapshotValue =
   | EpicSnapshot
   | { kind: 'state'; state: ConversationState }
   | { kind: 'tool_history'; history: ToolActivityTurnState; acceptedSequence?: number }
-  | { kind: 'user_message'; operationId: string; message: string; acceptedSequence: number; pending: boolean }
+  | { kind: 'user_message'; operationId: string; message: string; acceptedSequence: number; pending: boolean; goalProposalRequest?: GoalProposalRequest }
   | { kind: 'turn_result'; operationId: string; acceptedSequence: number; result: OperationResult }
   | { kind: 'assignment'; assignment: ConversationDisplayAssignment }
   | { kind: 'goal'; goal: ConversationDisplayGoal }
@@ -86,7 +88,7 @@ export type PortOutput =
   | { kind: 'tool_output'; key: string; text: string; tail?: string }
   | { kind: 'activity'; operationId: string; generation: number; activity: ConversationActivity }
   | (ConversationText & { operationId: string; generation: number })
-  | { kind: 'user_message'; operationId: string; message: string }
+  | { kind: 'user_message'; operationId: string; message: string; goalProposalRequest?: GoalProposalRequest }
   | { kind: 'reply' | 'progress'; operationId: string; message: string }
   | { kind: 'pending' | 'running'; state: ConversationState }
   | { kind: 'notice'; id: string; message: string; directorNotice?: DirectorNoticeAttribution }
