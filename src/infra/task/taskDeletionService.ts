@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { toTaskState } from './mapper.js';
+import type { TaskState } from './types.js';
 import { getSelfProcessIdentity } from './process.js';
-import type { TasksFileData } from './schema.js';
+import type { TasksFileData, TaskRecord } from './schema.js';
 import { TaskStore } from './store.js';
 
 type DeletableTaskStatus = 'pending' | 'failed' | 'completed' | 'exceeded' | 'pr_failed';
@@ -48,8 +51,24 @@ export class TaskDeletionService {
     return this.finish(name, status, deletionId, cleanupSucceeded);
   }
 
-  async deleteRemoteTask(name: string, status: DeletableTaskStatus, signal: AbortSignal, cleanup?: () => void): Promise<void> {
-    const deletionId = this.reserve(name, status);
+  /** Keep retries and claims out while the caller inspects and cleans up a local clone. */
+  async deleteLocalTaskWithInspection(target: TaskState, cleanup: () => Promise<void>): Promise<void> {
+    const { name, status } = target;
+    if (status === 'running' || target.remoteAssignment !== undefined) throw new Error('Expected a stopped local task');
+    const deletionId = this.reserve(name, status, target);
+    try {
+      await cleanup();
+      this.finish(name, status, deletionId, true);
+    } catch (error) {
+      this.clearDeletionReservation(name, status, deletionId);
+      throw error;
+    }
+  }
+
+  async deleteRemoteTask(
+    name: string, status: DeletableTaskStatus, signal: AbortSignal, cleanup?: () => void, expected?: TaskState,
+  ): Promise<void> {
+    const deletionId = this.reserve(name, status, expected);
     try {
       const deadline = Date.now() + 60_000;
       for (;;) {
@@ -65,12 +84,15 @@ export class TaskDeletionService {
     } catch (error) { this.clearDeletionReservation(name, status, deletionId); throw error; }
   }
 
-  private reserve(name: string, status: DeletableTaskStatus): string {
+  private reserve(name: string, status: DeletableTaskStatus, expected?: TaskState): string {
     const deletionId = randomUUID();
     const processIdentity = getSelfProcessIdentity();
     this.store.update((current) => {
-      this.assertTaskExists(current, name, status);
-      if (current.tasks.some((task) => task.name === name && task.status === status && task.deletion)) {
+      const record = this.assertTaskExists(current, name, status);
+      if (expected && !isDeepStrictEqual(toTaskState(expected.filePath, record), expected)) {
+        throw new Error(`Task changed before deletion: ${name}`);
+      }
+      if (record.deletion) {
         throw new Error(`Task deletion already in progress: ${name} (${status})`);
       }
       return {
@@ -135,10 +157,11 @@ export class TaskDeletionService {
     current: TasksFileData,
     name: string,
     status: DeletableTaskStatus,
-  ): void {
-    const exists = current.tasks.some((task) => task.name === name && task.status === status);
-    if (!exists) {
+  ): TaskRecord {
+    const record = current.tasks.find((task) => task.name === name && task.status === status);
+    if (!record) {
       throw new Error(`Task not found: ${name} (${status})`);
     }
+    return record;
   }
 }

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { toTaskState } from '../infra/task/mapper.js';
 import { TaskStore } from '../infra/task/store.js';
 import { TaskDeletionService } from '../infra/task/taskDeletionService.js';
 import { TasksFileSchema } from '../infra/task/schema.js';
@@ -66,4 +67,28 @@ it('runs local cleanup only after ACK and keeps the task if that cleanup fails',
   expect((await result as Error).message).toBe('local cleanup failed');
   expect(f.state().tasks).toHaveLength(1);
   expect(f.state().tasks[0]!.deletion).toBeUndefined();
+});
+
+it('reserves before inspecting the clone and releases the reservation on failure', async () => {
+  const f = fixture();
+  const target = toTaskState(f.store.getTasksFilePath(), f.state().tasks[0]!);
+  await expect(f.service.deleteLocalTaskWithInspection(target, async () => {
+    expect(f.state().tasks[0]?.deletion?.id).toBeTruthy();
+    throw new Error('unpublished');
+  })).rejects.toThrow('unpublished');
+  expect(f.state().tasks[0]?.deletion).toBeUndefined();
+  await f.service.deleteLocalTaskWithInspection(target, async () => {
+    expect(f.state().tasks[0]?.deletion?.id).toBeTruthy();
+  });
+  expect(f.state().tasks).toEqual([]);
+});
+
+it('rejects a different run with the same task name and status before clone cleanup', async () => {
+  const f = fixture();
+  const target = toTaskState(f.store.getTasksFilePath(), f.state().tasks[0]!);
+  f.store.update((current) => ({ tasks: current.tasks.map((task) => ({ ...task, run_slug: 'another-run' })) }));
+  const cleanup = vi.fn();
+  await expect(f.service.deleteLocalTaskWithInspection(target, cleanup)).rejects.toThrow('changed before deletion');
+  expect(cleanup).not.toHaveBeenCalled();
+  expect(f.state().tasks[0]?.deletion).toBeUndefined();
 });

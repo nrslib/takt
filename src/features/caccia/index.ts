@@ -1,4 +1,5 @@
-import { mkdtempSync, readFileSync, rmSync, writeSync } from 'node:fs';
+import { removeCloneDirectory } from './temporary-clone.js';
+import { mkdtempSync, readFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { resolveConfigValue } from '../../infra/config/index.js';
@@ -42,14 +43,6 @@ const PUSHED_HEAD_POLL_INTERVAL_MS = 1_000;
 const PUSHED_HEAD_WAIT_MS = 30_000;
 const ownedTemporaryClones = new Map<string, () => void>();
 let temporaryCloneExitListenerInstalled = false;
-
-function removeCloneDirectory(cwd: string, force: boolean): void {
-  try {
-    rmSync(cwd, { recursive: true, force, maxRetries: 3, retryDelay: 100 });
-  } catch (error) {
-    throw new Error(`Caccia temporary clone cleanup failed: ${getErrorMessage(error)}`, { cause: error });
-  }
-}
 
 function cleanupOwnedTemporaryClonesOnExit(): void {
   const failures: Array<{ cwd: string; error: unknown }> = [];
