@@ -283,12 +283,25 @@ export class ReportExecutionStore {
       if (ids.size !== 1) throw new Error('Ambiguous inherited report producer');
       return [...ids][0]!;
     };
-    const first = saved(primary);
-    const second = saved(alternate);
-    const executions = this.read()?.executions.filter((entry) => entry.identity === first || entry.identity === second);
-    const latest = executions?.at(-1);
-    if (!latest?.completed) throw new Error('Latest report execution is missing or incomplete');
-    return { useAlternate: latest.identity === second, hasPrimary: executions!.some((entry) => entry.identity === first) };
+    // A first attempt interrupted before participation has no inherited report.
+    // Both direct producers belong to the same workflow call.
+    const source = (identity: string, sibling: string) => {
+      if (!this.isInheritedProducer(identity) || this.inherited.has(identity)) return saved(identity);
+      const frame = parseWorkflowExecutionIdentity(saved(sibling));
+      const step = parseWorkflowExecutionIdentity(identity)?.step;
+      if (!frame || !step) throw new Error('Invalid report producer identity');
+      return serializeWorkflowExecutionIdentity({ ...frame, step });
+    };
+    const first = source(primary, alternate);
+    const second = source(alternate, primary);
+    const executions = this.read()?.executions;
+    const latest = executions?.filter((entry) => entry.identity === first || entry.identity === second).at(-1);
+    if (!executions || !latest) throw new Error('Missing execution order for select_latest. Rerun the report producers before resuming.');
+    if (!latest.completed) throw new Error('Latest report execution is incomplete');
+    return {
+      useAlternate: latest.identity === second,
+      hasPrimary: executions.some((entry) => entry.identity === first && entry.completed),
+    };
   }
 
   executions(identity: string): readonly ReportExecution[] {

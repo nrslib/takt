@@ -743,6 +743,22 @@ describe('multiple report input declarations', () => {
     else await expect(result).resolves.toBeUndefined();
   });
 
+  it.each([false, true])('checks the alternate cycle boundary only for select_latest=%s', async (latest) => {
+    const workflow = rawWorkflow(declaration('adjudicate', ['resolution.md']));
+    workflow.steps[0]!.output_contracts!.report[0]!.name = 'resolution.md';
+    workflow.steps[2]!.instruction = 'Read the decision\n{report:resolution.md}';
+    const raw = { ...workflow, loop_monitors: [{
+      cycle: ['adjudicate', 'consumer'], threshold: 2,
+      judge: { instruction: 'Inspect progress', input_reports: {
+        ...declaration('adjudicate', ['resolution.md']), fallback_from_step: 'remediation',
+        ...(latest ? { select_latest: true } : {}),
+      }, rules: [{ condition: 'done', next: 'COMPLETE' }] },
+    }] };
+    const result = doctorWorkflowCommand([saveWorkflow(raw)], root);
+    if (latest) await expect(result).rejects.toThrow();
+    else await expect(result).resolves.toBeUndefined();
+  });
+
   it('rejects a judge source outside its cycle through workflow doctor', async () => {
     const raw = { ...rawWorkflow(declaration('remediation', ['fix-plan.md'])), loop_monitors: [{
       cycle: ['adjudicate', 'consumer'], threshold: 2,
@@ -960,6 +976,29 @@ describe('report execution versions', () => {
     store = new ReportExecutionStore(root);
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  it('omits an unfinished primary when a later alternate completed', () => {
+    const primary = buildWorkflowStepParticipationIdentity('current', 'review', []);
+    const alternate = buildWorkflowStepParticipationIdentity('current', 'gate', []);
+    store.begin(primary, 'review', root, ['review.md']);
+    const gate = store.begin(alternate, 'gate', root, ['review.md']);
+    store.capture(root, 'review.md', 'REJECT');
+    store.finish(gate, true);
+    expect(store.latestProducers(primary, alternate)).toEqual({ useAlternate: true, hasPrimary: false });
+  });
+
+  it('detects an interrupted first gate without inherited participation in a rebound workflow', () => {
+    const saved = buildWorkflowStepParticipationIdentity('old', 'review', []);
+    const review = store.begin(saved, 'review', root, ['review.md']);
+    store.capture(root, 'review.md', 'REVIEW');
+    store.finish(review, true);
+    store.begin(buildWorkflowStepParticipationIdentity('old', 'gate', []), 'gate', root, ['review.md']);
+    const primary = buildWorkflowStepParticipationIdentity('new', 'review', []);
+    const alternate = buildWorkflowStepParticipationIdentity('new', 'gate', []);
+    const restored = new ReportExecutionStore(root);
+    restored.restoreInheritedReports([{ identity: primary, savedIdentity: saved, reportName: 'review.md', reportPath: 'review.md' }]);
+    expect(() => restored.latestProducers(primary, alternate)).toThrow(/incomplete/);
+  });
 
   it('reads the adopted fixed version and its history without requiring a public file', () => {
     const saved = buildWorkflowStepParticipationIdentity('old-definition', 'plan', []);

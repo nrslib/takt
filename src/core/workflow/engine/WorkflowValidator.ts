@@ -465,7 +465,7 @@ export function validateWorkflowConfig(config: WorkflowConfig, options: Workflow
       ['loop_monitors', monitorIndex, 'judge', 'rules'],
     );
     for (const input of reportInputEntries(monitor.judge.inputReports)) {
-      for (const name of [input.fromStep, input.fallbackFromStep]) {
+      for (const name of [input.fromStep, input.selectLatest ? input.fallbackFromStep : undefined]) {
         if (name !== undefined && !monitor.cycle.includes(name)) {
           throw new Error(`Invalid loop_monitor: report input source "${name}" is outside cycle`);
         }
