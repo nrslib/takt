@@ -1,15 +1,24 @@
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('node:child_process', () => ({ spawnSync: vi.fn() }));
 import {
+  acknowledgeDeepSeekRuntimeCleanup,
   assertDeepSeekRuntimeCreationAllowedLocked,
   listWindowsProcesses,
   markDeepSeekCleanupBarrierLocked,
   withDeepSeekRuntimeStateFileLock,
 } from '../infra/deepseek-harness/runtime-state-lock.mjs';
+
+// The fourth argument is added by this task; keep the test typed independently of the .d.mts update.
+const markCleanupBarrier = markDeepSeekCleanupBarrierLocked as (
+  stateDirectory: string,
+  ownerDirectory: string,
+  unregisteredRuntimePid?: number,
+  unregisteredRuntimeCreatedAt?: number,
+) => Promise<void>;
 
 const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
 const realKill = process.kill.bind(process);
@@ -145,7 +154,7 @@ describe('DeepSeek runtime liveness on Windows', () => {
     expect(existsSync(ownerPath)).toBe(false);
   });
 
-  it('keeps an indeterminate Windows runtime owner (no runtimeCreatedAt) even when its PID is dead', async () => {
+  it('removes a Windows runtime owner whose creation time was not recorded once its PID is dead', async () => {
     overridePlatform('win32');
     const runtimePid = unusedProcessPid();
     const ownerPath = join(ownerDirectory, 'indeterminate-runtime.json');
@@ -166,7 +175,7 @@ describe('DeepSeek runtime liveness on Windows', () => {
     await withDeepSeekRuntimeStateFileLock(stateDirectory, (lock) =>
       assertDeepSeekRuntimeCreationAllowedLocked(stateDirectory, ownerDirectory, process.pid, lock));
 
-    expect(existsSync(ownerPath)).toBe(true);
+    expect(existsSync(ownerPath)).toBe(false);
   });
 
   it('removes a cleanup barrier for a dead Windows runtime PID', async () => {
@@ -188,6 +197,75 @@ describe('DeepSeek runtime liveness on Windows', () => {
       assertDeepSeekRuntimeCreationAllowedLocked(stateDirectory, ownerDirectory, process.pid, lock));
 
     expect(existsSync(barrierPath)).toBe(false);
+  });
+
+  it('clears a cleanup barrier for a dead Windows runtime whose creation time was not recorded', async () => {
+    overridePlatform('win32');
+    const runtimePid = unusedProcessPid();
+    const barrierPath = join(stateDirectory, 'cleanup-blocked');
+    await mkdir(stateDirectory, { recursive: true });
+    await writeFile(barrierPath, JSON.stringify({ runtimePids: [runtimePid], runtimeCreationTimes: [null], unknownRuntime: false }));
+    const { spawnSync } = await import('node:child_process');
+    vi.mocked(spawnSync).mockReturnValue({ status: 0, stdout: '[]', stderr: '', error: null, signal: null, output: [] } as any);
+    vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+      if (signal === 0 && pid === runtimePid) {
+        throw Object.assign(new Error('no such process'), { code: 'ESRCH' });
+      }
+      return realKill(pid, signal);
+    });
+
+    await withDeepSeekRuntimeStateFileLock(stateDirectory, (lock) =>
+      assertDeepSeekRuntimeCreationAllowedLocked(stateDirectory, ownerDirectory, process.pid, lock));
+
+    expect(existsSync(barrierPath)).toBe(false);
+  });
+
+  it('keeps a cleanup barrier for a live Windows runtime whose creation time was not recorded', async () => {
+    overridePlatform('win32');
+    const runtimePid = unusedProcessPid();
+    const barrierPath = join(stateDirectory, 'cleanup-blocked');
+    await mkdir(stateDirectory, { recursive: true });
+    await writeFile(barrierPath, JSON.stringify({ runtimePids: [runtimePid], runtimeCreationTimes: [null], unknownRuntime: false }));
+    const { spawnSync } = await import('node:child_process');
+    vi.mocked(spawnSync).mockReturnValue({
+      status: 0,
+      stdout: JSON.stringify([{ ProcessId: runtimePid, ParentProcessId: 1, CreationDate: new Date(1000).toISOString() }]),
+      stderr: '',
+      error: null,
+      signal: null,
+      output: [],
+    } as any);
+    vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+      if (signal === 0 && pid === runtimePid) return true;
+      return realKill(pid, signal);
+    });
+
+    await expect(withDeepSeekRuntimeStateFileLock(stateDirectory, (lock) =>
+      assertDeepSeekRuntimeCreationAllowedLocked(stateDirectory, ownerDirectory, process.pid, lock)))
+      .rejects.toThrow('cleanup is unconfirmed');
+
+    expect(existsSync(barrierPath)).toBe(true);
+  });
+
+  it('keeps a cleanup barrier when the Windows process list is unavailable and the creation time is unknown', async () => {
+    overridePlatform('win32');
+    const runtimePid = unusedProcessPid();
+    const barrierPath = join(stateDirectory, 'cleanup-blocked');
+    await mkdir(stateDirectory, { recursive: true });
+    await writeFile(barrierPath, JSON.stringify({ runtimePids: [runtimePid], runtimeCreationTimes: [null], unknownRuntime: false }));
+    // The default spawnSync mock returns status 1, so listWindowsProcesses() is undefined.
+    vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+      if (signal === 0 && pid === runtimePid) {
+        throw Object.assign(new Error('no such process'), { code: 'ESRCH' });
+      }
+      return realKill(pid, signal);
+    });
+
+    await expect(withDeepSeekRuntimeStateFileLock(stateDirectory, (lock) =>
+      assertDeepSeekRuntimeCreationAllowedLocked(stateDirectory, ownerDirectory, process.pid, lock)))
+      .rejects.toThrow('cleanup is unconfirmed');
+
+    expect(existsSync(barrierPath)).toBe(true);
   });
 
   it('keeps a cleanup barrier and owner when a live descendant remains on Windows', async () => {
@@ -378,5 +456,78 @@ describe('DeepSeek runtime liveness on Windows', () => {
       return realKill(pid, signal);
     });
 
+  });
+
+  it('records the creation time of an unregistered runtime in the cleanup barrier', async () => {
+    overridePlatform('win32');
+    const runtimePid = unusedProcessPid();
+    const createdAt = 1797976128076;
+
+    await withDeepSeekRuntimeStateFileLock(stateDirectory, () =>
+      markCleanupBarrier(stateDirectory, ownerDirectory, runtimePid, createdAt));
+
+    const barrier = JSON.parse(await readFile(join(stateDirectory, 'cleanup-blocked'), 'utf8'));
+    expect(barrier.runtimePids).toEqual([runtimePid]);
+    expect(barrier.runtimeCreationTimes).toEqual([createdAt]);
+  });
+
+  it('retries Windows process enumeration before recording the lock owner creation time', async () => {
+    overridePlatform('win32');
+    const createdAt = 1797976128076;
+    const { spawnSync } = await import('node:child_process');
+    vi.mocked(spawnSync)
+      .mockReturnValueOnce({ status: 1, stdout: '', stderr: '', error: null, signal: null, output: [] } as any)
+      .mockReturnValue({
+        status: 0,
+        stdout: JSON.stringify([{ ProcessId: process.pid, ParentProcessId: 1, CreationDate: new Date(createdAt).toISOString() }]),
+        stderr: '',
+        error: null,
+        signal: null,
+        output: [],
+      } as any);
+
+    let ownerRecord: string | undefined;
+    await withDeepSeekRuntimeStateFileLock(stateDirectory, async () => {
+      ownerRecord = await readFile(join(stateDirectory, '.runtime-state-lock', 'owner'), 'utf8');
+    });
+
+    expect(ownerRecord?.split('\n')[1]).toBe(String(createdAt));
+  });
+
+  it('does not accumulate owner, receipt, or barrier records across many runtime cycles', async () => {
+    overridePlatform('win32');
+    const { spawnSync } = await import('node:child_process');
+    vi.mocked(spawnSync).mockReturnValue({ status: 0, stdout: '[]', stderr: '', error: null, signal: null, output: [] } as any);
+    const cleanupRoot = join(root, 'cleanup-root');
+    await mkdir(cleanupRoot, { recursive: true });
+
+    for (let index = 0; index < 5; index += 1) {
+      const runtimePid = unusedProcessPid();
+      const createdAt = index % 2 === 0 ? undefined : 1797976128076 + index;
+      const cleanupPath = join(cleanupRoot, `takt-deepseek-cycle-${index}`);
+      await mkdir(cleanupPath, { recursive: true });
+      const receiptPath = join(stateDirectory, 'cleanup-receipts', `takt-deepseek-cycle-${index}.confirmed`);
+      const ownerPath = join(ownerDirectory, `cycle-${index}.json`);
+      await writeFile(ownerPath, JSON.stringify({
+        parentPid: process.pid,
+        supervisorPid: process.pid,
+        runtimePid,
+        ...(createdAt === undefined ? {} : { runtimeCreatedAt: createdAt }),
+        cleanupPaths: [cleanupPath],
+        cleanupConfirmationPath: receiptPath,
+        cleanupRoot,
+      }));
+      await mkdir(stateDirectory, { recursive: true });
+      await writeFile(join(stateDirectory, 'cleanup-blocked'), JSON.stringify({
+        runtimePids: [runtimePid],
+        runtimeCreationTimes: [createdAt ?? null],
+        unknownRuntime: false,
+      }));
+
+      await expect(acknowledgeDeepSeekRuntimeCleanup(stateDirectory, ownerDirectory, receiptPath)).resolves.toBe(true);
+      expect(await readdir(ownerDirectory)).toEqual([]);
+      expect(existsSync(join(stateDirectory, 'cleanup-blocked'))).toBe(false);
+      expect(existsSync(receiptPath)).toBe(false);
+    }
   });
 });

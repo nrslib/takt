@@ -1955,7 +1955,7 @@ DeepSeek SDK 自体には permission mode/callback はありません。TAKT は
 
 以前の Python/uv 版から移行する場合は、`runtime_mode` と Python/uv 専用 option、および `TAKT_PROVIDER_OPTIONS_DEEPSEEK_HARNESS_RUNTIME_MODE` と `TAKT_PROVIDER_OPTIONS_DEEPSEEK_HARNESS_PYTHON_PATH` を設定から除いてください。現在の導入コマンドは `takt install deepseek-harness` です。旧 `venv/`、`pyproject.toml`、`uv.lock` を手動で整理する場合は、すべての TAKT/DeepSeek process を停止し、必要なデータをバックアップしてから旧環境のファイルであることを確認してください。`$DSH_HOME` の credential store と現在の `deepseek-harness/sdk`、`state/`、`dsh-home/`、`install.lock` は保持します。
 
-別の TAKT process が同じ管理ディレクトリの runtime を使用中なら、その終了を待つか別の `TAKT_CONFIG_DIR` を使います。持ち主の process が終了した `.runtime-state-lock` は自動で回収されますが、retained lock、cleanup barrier、旧形式の 1 行ロック、回収用 claim は fail-closed のまま残ります。異常終了後に起動が拒否される場合は、旧 runtime・supervisor・tool process と、同じ state directory を使う他のすべての TAKT process が終了したことを確認し、手動整理が終わるまで再起動しないでください。その後に限り `deepseek-harness/state/` の `.runtime-state-lock`、`.runtime-state-lock.reclaim`（存在する場合）、`cleanup-blocked` を手動で整理できます。
+別の TAKT process が同じ管理ディレクトリの runtime を使用中なら、その終了を待つか別の `TAKT_CONFIG_DIR` を使います。持ち主の process が終了した `.runtime-state-lock` は自動で回収されます。cleanup barrier は、記録されたすべての runtime の終了が確認できた時点で自動的に解除されます。記録された runtime が生きている可能性がある間や、状態を判定できない間は fail-closed のまま残ります。retained lock、旧形式の 1 行ロック、回収用 claim は fail-closed のまま残ります。異常終了後に起動が拒否される場合は、旧 runtime・supervisor・tool process と、同じ state directory を使う他のすべての TAKT process が終了したことを確認し、手動整理が終わるまで再起動しないでください。その後に限り `deepseek-harness/state/` の `.runtime-state-lock`、`.runtime-state-lock.reclaim`（存在する場合）、`cleanup-blocked` を手動で整理できます。
 
 #### ネットワークアクセス (`network_access`)
 

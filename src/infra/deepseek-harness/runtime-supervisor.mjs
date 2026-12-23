@@ -10,6 +10,7 @@ import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { URL } from 'node:url';
 import {
+  classifyWindowsProcessWithoutCreationTime,
   cleanupDeepSeekRuntimeResources,
   assertDeepSeekRuntimeCreationAllowedLocked,
   planWindowsProcessTreeTermination,
@@ -18,7 +19,9 @@ import {
   markDeepSeekCleanupBarrierLocked,
   publishDeepSeekStartupBarrierLocked,
   releaseDeepSeekStartupBarrierLocked,
+  resolveWindowsProcessCreatedAt,
   validateDeepSeekRuntimeCleanup,
+  waitForDeepSeekRuntimeTreeExit,
   withDeepSeekRuntimeStateFileLock,
 } from './runtime-state-lock.mjs';
 
@@ -147,7 +150,7 @@ async function drainRuntimeStderr() {
 async function writeOwner(cleanupFailure = false) {
   if (runtime?.pid === undefined) return;
   if (process.platform === 'win32' && runtimeCreatedAt === undefined) {
-    runtimeCreatedAt = listWindowsProcesses()?.find((item) => item.pid === runtime.pid)?.createdAt;
+    runtimeCreatedAt = await resolveWindowsProcessCreatedAt(runtime.pid);
   }
   const tempPath = `${ownerPath}.${process.pid}.tmp`;
   const record = {
@@ -175,7 +178,15 @@ async function writeOwner(cleanupFailure = false) {
 /** Probe the whole runtime group, preserving uncertainty as distinct from exit. */
 function processGroupState(pid) {
   if (process.platform === 'win32') {
-    return isWindowsProcessTreeAlive(listWindowsProcesses(), pid, runtimeCreatedAt);
+    // The supervisor owns this ChildProcess; an open handle proves the leader is alive
+    // without a slow process-list lookup.
+    if (runtime !== null && runtime !== undefined && runtime.exitCode === null && runtime.signalCode === null) {
+      return true;
+    }
+    if (Number.isFinite(runtimeCreatedAt)) {
+      return isWindowsProcessTreeAlive(listWindowsProcesses(), pid, runtimeCreatedAt);
+    }
+    return classifyWindowsProcessWithoutCreationTime(listWindowsProcesses(), pid);
   }
   try {
     process.kill(-pid, 0);
@@ -189,12 +200,11 @@ function processGroupState(pid) {
 
 /** Wait a bounded interval for every tool/runtime process in the group to exit. */
 async function waitForProcessGroupExit(pid, timeoutMs) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() <= deadline) {
-    if (processGroupState(pid) === false) return true;
-    await new Promise((resolve) => setTimeout(resolve, 25));
-  }
-  return processGroupState(pid) === false;
+  return waitForDeepSeekRuntimeTreeExit({
+    probe: () => processGroupState(pid),
+    timeoutMs,
+    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  });
 }
 
 /** Signal the entire supervised group without surfacing raw OS diagnostic text. */
@@ -225,7 +235,9 @@ function terminateWindowsProcessTree(pid) {
     windowsHide: true,
     timeout: 10_000,
   });
-  if (!Number.isFinite(runtimeCreatedAt)) return false;
+  if (!Number.isFinite(runtimeCreatedAt)) {
+    return classifyWindowsProcessWithoutCreationTime(listWindowsProcesses(), pid) === false;
+  }
   if (result.error?.code === 'ENOENT') return isWindowsProcessTreeAlive(listWindowsProcesses(), pid, runtimeCreatedAt) === false;
   return isWindowsProcessTreeAlive(listWindowsProcesses(), pid, runtimeCreatedAt) === false;
 }
@@ -236,7 +248,7 @@ async function recordUnconfirmedCleanup(lock) {
     await writeOwner(true);
   } catch {
     try {
-      await markDeepSeekCleanupBarrierLocked(stateDirectory, ownerDirectory, runtime?.pid);
+      await markDeepSeekCleanupBarrierLocked(stateDirectory, ownerDirectory, runtime?.pid, runtimeCreatedAt);
     } catch {
       lock.retain();
     }
@@ -256,7 +268,11 @@ async function cleanRuntimeGroupLocked(lock) {
     }
   }
   signalProcessGroup(runtime.pid, 'SIGTERM');
-  if (await waitForProcessGroupExit(runtime.pid, 1_000)) {
+  // Process enumeration is slow on Windows; keep enough probes to observe a delayed exit
+  // while staying well inside the parent's receipt grace period.
+  const termGraceMs = process.platform === 'win32' ? 2_000 : 1_000;
+  const killGraceMs = process.platform === 'win32' ? 3_000 : 2_000;
+  if (await waitForProcessGroupExit(runtime.pid, termGraceMs)) {
     try {
       await cleanupDeepSeekRuntimeResources(stateDirectory, cleanupPaths, cleanupConfirmationPath, cleanupRoot);
       if (cleanupConfirmationPath === undefined) await rm(ownerPath, { force: true });
@@ -267,7 +283,7 @@ async function cleanRuntimeGroupLocked(lock) {
     }
   }
   signalProcessGroup(runtime.pid, 'SIGKILL');
-  if (await waitForProcessGroupExit(runtime.pid, 2_000)) {
+  if (await waitForProcessGroupExit(runtime.pid, killGraceMs)) {
     try {
       await cleanupDeepSeekRuntimeResources(stateDirectory, cleanupPaths, cleanupConfirmationPath, cleanupRoot);
       if (cleanupConfirmationPath === undefined) await rm(ownerPath, { force: true });

@@ -44,6 +44,7 @@ export function markDeepSeekCleanupBarrierLocked(
   stateDirectory: string,
   ownerDirectory: string,
   unregisteredRuntimePid?: number,
+  unregisteredRuntimeCreatedAt?: number,
 ): Promise<void>;
 
 export function publishDeepSeekStartupBarrierLocked(stateDirectory: string): Promise<void>;
@@ -62,6 +63,20 @@ export function isWindowsProcessTreeAlive(
   rootPid: number,
   rootCreatedAt: number,
 ): boolean | undefined;
+
+export function classifyWindowsProcessWithoutCreationTime(
+  processes: { pid: number; ppid: number; createdAt: number }[] | undefined,
+  rootPid: number,
+): boolean | undefined;
+
+export function resolveWindowsProcessCreatedAt(pid: number): Promise<number | undefined>;
+
+export function waitForDeepSeekRuntimeTreeExit(options: {
+  probe: () => boolean | undefined;
+  timeoutMs: number;
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+}): Promise<boolean>;
 
 export function planWindowsProcessTreeTermination(
   pid: number,
