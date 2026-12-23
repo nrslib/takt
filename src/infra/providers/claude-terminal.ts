@@ -1,6 +1,7 @@
 import { callClaudeTerminal } from '../claude-terminal/client.js';
 import type { ClaudeTerminalCallOptions } from '../claude-terminal/types.js';
 import { resolveClaudeCliPath } from '../config/index.js';
+import { withProviderCredentialRedaction } from '../provider-credential-redaction.js';
 import { USAGE_MISSING_REASONS } from '../../core/logging/contracts.js';
 import type { AgentResponse } from '../../core/models/index.js';
 import { AGENT_FAILURE_CATEGORIES } from '../../shared/types/agent-failure.js';
@@ -107,16 +108,16 @@ export class ClaudeTerminalProvider implements Provider {
     const { name, systemPrompt } = config;
 
     return {
-      call: async (prompt: string, options: ProviderCallOptions): Promise<AgentResponse> => {
+      call: (prompt, options) => withProviderCredentialRedaction([], options, async (callOptions) => {
         try {
           return await callClaudeTerminal(name, prompt, {
-            ...toTerminalOptions(options),
+            ...toTerminalOptions(callOptions),
             systemPrompt: systemPrompt ?? undefined,
           });
         } catch (error) {
-          return createCaughtProviderErrorResponse(name, options, error);
+          return createCaughtProviderErrorResponse(name, callOptions, error);
         }
-      },
+      }),
     };
   }
 

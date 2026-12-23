@@ -1,3 +1,4 @@
+import { withProviderCredentialRedaction } from '../provider-credential-redaction.js';
 /**
  * GitHub Copilot CLI integration for agent interactions
  *
@@ -811,7 +812,7 @@ export async function callCopilot(
   prompt: string,
   options: CopilotCallOptions,
 ): Promise<AgentResponse> {
-  return defaultClient.call(agentType, prompt, options);
+  return withProviderCredentialRedaction([options.copilotGithubToken], options, (resolved) => defaultClient.call(agentType, prompt, resolved));
 }
 
 export async function callCopilotCustom(
@@ -820,5 +821,5 @@ export async function callCopilotCustom(
   systemPrompt: string,
   options: CopilotCallOptions,
 ): Promise<AgentResponse> {
-  return defaultClient.callCustom(agentName, prompt, systemPrompt, options);
+  return withProviderCredentialRedaction([options.copilotGithubToken], options, (resolved) => defaultClient.callCustom(agentName, prompt, systemPrompt, resolved));
 }

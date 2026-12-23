@@ -147,6 +147,27 @@ describe('OpenCode server process', () => {
     }
   });
 
+  it('passes native MCP credentials only to the OpenCode process environment', async () => {
+    const child = createTestChildProcess();
+    crossSpawnMock.mockReturnValue(child.child);
+    createClientMock.mockReturnValue({});
+    const secret = 'fixture-opencode-native-credential';
+    const key = 'TAKT_MCP_CREDENTIAL_fixture';
+    const startOpenCodeServer = await getStartOpenCodeServer();
+
+    const started = startOpenCodeServer({ ...startOptions(), mcpEnvironment: { [key]: secret } });
+    child.stdout.emit('data', 'server listening on http://127.0.0.1:62000\n');
+    const server = await started;
+    try {
+      const env = crossSpawnMock.mock.calls[0]?.[2]?.env as Record<string, string> | undefined;
+      expect(env?.[key] === secret).toBe(true);
+      expect(env?.OPENCODE_CONFIG_CONTENT?.includes(secret)).toBe(false);
+      expect(Object.hasOwn(process.env, key)).toBe(false);
+    } finally {
+      await server.close();
+    }
+  });
+
   it('should preserve a multibyte startup output character split across chunk boundaries', async () => {
     const testChild = createTestChildProcess();
     crossSpawnMock.mockReturnValue(testChild.child);

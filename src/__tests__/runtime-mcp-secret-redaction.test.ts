@@ -94,6 +94,15 @@ describe('redactMcpServerForLog (MCP-ENV secret redaction)', () => {
     });
   });
 
+  it('redacts legacy credential flags and URL query values', () => {
+    const value = 'fixture-mcp-literal-credential';
+    const stdio = redactMcpServerForLog({ type: 'stdio', command: 'example', args: ['--key', value, '-uuser:' + value] });
+    const http = redactMcpServerForLog({ type: 'http', url: `https://example.invalid/mcp?access_token=${value}&view=compact` });
+
+    expect(stdio.args).toEqual(['--key', '<redacted>', '-u<redacted>']);
+    expect(http.url).toBe('https://example.invalid/mcp?access_token=<redacted>&view=compact');
+  });
+
   it('Given an sse server with headers, When redacted for log, Then header values are masked', () => {
     const result = redactMcpServerForLog({
       type: 'sse',

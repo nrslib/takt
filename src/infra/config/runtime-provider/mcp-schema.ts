@@ -1,3 +1,5 @@
+import { isMcpCredentialKey, mcpCredentialArguments, mcpUrlCredentials } from './mcp-credential-fields.js';
+import { recordMcpExecutionCredentials } from './mcp-credentials.js';
 /**
  * Zod schema for the runtime.yaml `mcp` section (issue #1137).
  *
@@ -148,9 +150,9 @@ type McpServerWithSafeSource = McpServerConfig & {
   __taktMcpSafeSource?: McpServerConfig;
 };
 
-function interpolateString(value: string, env: NodeJS.ProcessEnv): string {
-  return value.replace(ENV_REF_PATTERN, (match, name: string) => {
-    const resolved = env[name];
+function interpolateString(value: string, env: NodeJS.ProcessEnv, fileReference?: (name: string, offset: number) => string | undefined): string {
+  return value.replace(ENV_REF_PATTERN, (_match, name: string, offset: number) => {
+    const resolved = env[name] ?? fileReference?.(name, offset);
     if (resolved === undefined) {
       throw new Error(
         `MCP server configuration references undefined environment variable "${name}"`,
@@ -163,25 +165,16 @@ function interpolateString(value: string, env: NodeJS.ProcessEnv): string {
 function interpolateRecord(
   record: Record<string, string> | undefined,
   env: NodeJS.ProcessEnv,
+  fileReference: (name: string) => string | undefined,
 ): Record<string, string> | undefined {
   if (record === undefined) {
     return undefined;
   }
   const result: Record<string, string> = {};
   for (const [key, value] of Object.entries(record)) {
-    result[key] = interpolateString(value, env);
+    result[key] = interpolateString(value, env, isMcpCredentialKey(key) ? fileReference : undefined);
   }
   return result;
-}
-
-function interpolateArray(
-  list: string[] | undefined,
-  env: NodeJS.ProcessEnv,
-): string[] | undefined {
-  if (list === undefined) {
-    return undefined;
-  }
-  return list.map((value) => interpolateString(value, env));
 }
 
 /**
@@ -192,38 +185,51 @@ function interpolateArray(
 export function interpolateMcpEnv(
   server: McpServerConfig,
   env: NodeJS.ProcessEnv = buildChildProcessEnv(),
+  fileCredentials?: { serverName: string; resolve(name: string): string | undefined },
 ): McpServerConfig {
   const existingSafeSource = getMcpServerSafeSource(server);
   const safeSource = existingSafeSource ?? buildMcpServerLogSafeSource(server);
+  const nativeEnv: Record<string, string> = {};
+  const values: string[] = [];
+  const fileValue = (name: string): string | undefined => {
+    const value = fileCredentials?.resolve(name);
+    if (value !== undefined) values.push(value);
+    return value;
+  };
   let resolvedServer: McpServerConfig;
   if (isStdio(server)) {
+    const args = mcpCredentialArguments(server.args ?? []);
     resolvedServer = {
       type: 'stdio',
       command: interpolateString(server.command, env),
-      args: interpolateArray(server.args, env),
-      env: interpolateRecord(server.env, env),
+      args: server.args?.map((value, index) => {
+        const credential = args.get(index)?.value;
+        return interpolateString(value, env, credential === undefined ? undefined : (name, offset) =>
+          offset >= value.length - credential.length ? fileValue(name) : undefined);
+      }),
+      env: interpolateRecord(server.env, env, fileValue),
     };
-  } else if (isSse(server)) {
-    const url = interpolateString(server.url, env);
-    const { headers, refs } = interpolateMcpHeaders(server.headers, env);
-    resolvedServer = attachMcpHeaderEnvRefs({
-      type: 'sse',
-      url,
-      headers,
-    }, refs);
   } else {
-    const url = interpolateString((server as McpHttpServerConfig).url, env);
-    const { headers, refs } = interpolateMcpHeaders((server as McpHttpServerConfig).headers, env);
-    resolvedServer = attachMcpHeaderEnvRefs({
-      type: 'http',
-      url,
-      headers,
-    }, refs);
+    const locations = mcpUrlCredentials(server.url);
+    const url = interpolateString(server.url, env, (name, offset) => locations.some(({ start, value }) =>
+      offset >= start && offset < start + value.length) ? fileValue(name) : undefined);
+    const { headers, refs } = interpolateMcpHeaders(server.headers, env, (header, name, native) => {
+      if (!isMcpCredentialKey(header) || fileCredentials === undefined) return undefined;
+      const value = fileValue(name);
+      if (value === undefined || !native) return value;
+      const base = `TAKT_MCP_CREDENTIAL_${Buffer.from(fileCredentials.serverName).toString('hex')}_${Buffer.from(name).toString('hex')}`;
+      let alias = base;
+      for (let suffix = 1; Object.hasOwn(env, alias); suffix++) alias = `${base}_${suffix}`;
+      nativeEnv[alias] = value;
+      return alias;
+    });
+    resolvedServer = attachMcpHeaderEnvRefs({ type: server.type, url, headers }, refs);
   }
-  if (existingSafeSource !== undefined || hasEnvironmentReference(server)) {
-    return attachMcpServerSafeSource(resolvedServer, safeSource);
-  }
-  return resolvedServer;
+  const result = existingSafeSource !== undefined || hasEnvironmentReference(server)
+    ? attachMcpServerSafeSource(resolvedServer, safeSource)
+    : resolvedServer;
+  recordMcpExecutionCredentials(result, nativeEnv, values);
+  return result;
 }
 
 function hasEnvironmentReference(server: McpServerConfig): boolean {
@@ -250,8 +256,15 @@ function redactMcpArgs(args: string[] | undefined): string[] | undefined {
     return undefined;
   }
   const result: string[] = [];
+  const credentialArgs = mcpCredentialArguments(args);
   let redactNext = false;
-  for (const arg of args) {
+  for (const [index, arg] of args.entries()) {
+    const credential = credentialArgs.get(index)?.value;
+    if (credential !== undefined) {
+      result.push(arg.slice(0, arg.length - credential.length) + REDACTED);
+      redactNext = false;
+      continue;
+    }
     if (redactNext) {
       result.push(REDACTED);
       redactNext = false;
@@ -274,10 +287,11 @@ function redactMcpArgs(args: string[] | undefined): string[] | undefined {
 }
 
 function redactMcpUrl(url: string): string {
-  // Remove URL userinfo without changing the endpoint path. The original
-  // interpolation source is already safe, but literal credentials must also
-  // never reach logs or session/cache identities.
-  return url.replace(/(\/\/)[^/?#@]+@/, (_match, prefix: string) => prefix + REDACTED + '@');
+  let safe = url;
+  for (const { start, value } of mcpUrlCredentials(url).reverse()) {
+    safe = safe.slice(0, start) + REDACTED + safe.slice(start + value.length);
+  }
+  return safe;
 }
 
 function redactRecord(

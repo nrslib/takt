@@ -70,7 +70,8 @@ describe('initGlobalDirs runtime.yaml generation', () => {
 
   it('generates an inactive version-only runtime.yaml for an existing environment (non-interactive)', async () => {
     // Existing environment: config.yaml already present.
-    writeFileSync(getGlobalConfigPath(), 'language: en\n');
+    const original = 'language: en\nopenai_api_key: fixture-existing-setting\n';
+    writeFileSync(getGlobalConfigPath(), original);
 
     await initGlobalDirs({ nonInteractive: true });
 
@@ -78,6 +79,7 @@ describe('initGlobalDirs runtime.yaml generation', () => {
     const file = loadGlobalRuntimeFile();
     expect(file).toEqual({ version: 1 });
     expect(hasActiveProviderSection(file)).toBe(false);
+    expect(readFileSync(getGlobalConfigPath(), 'utf-8') === original).toBe(true);
   });
 
   it('skips runtime.yaml generation for a fresh non-interactive environment', async () => {
@@ -87,11 +89,11 @@ describe('initGlobalDirs runtime.yaml generation', () => {
     expect(existsSync(getGlobalConfigPath())).toBe(false);
   });
 
-  it('fresh interactive setup writes an active runtime.yaml and no provider in config.yaml (F1)', async () => {
+  it.each(['en', 'ja'])('fresh interactive setup in %s guides credentials and writes an active runtime.yaml', async (language) => {
     Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true });
     // Prompts: language, provider, model.
     mockSelectOption
-      .mockResolvedValueOnce('en')
+      .mockResolvedValueOnce(language)
       .mockResolvedValueOnce('codex')
       .mockResolvedValueOnce('gpt-5');
 
@@ -105,12 +107,18 @@ describe('initGlobalDirs runtime.yaml generation', () => {
     expect(file?.provider?.profiles?.default?.model).toBe('gpt-5');
 
     // F1: config.yaml must NOT carry the provider (no legacy signal source).
-    const persistedConfig = parseYaml(readFileSync(getGlobalConfigPath(), 'utf-8')) as {
+    const template = readFileSync(getGlobalConfigPath(), 'utf-8');
+    const persistedConfig = parseYaml(template) as {
       provider?: unknown;
       model?: unknown;
+      language?: unknown;
     };
+    expect(persistedConfig.language).toBe(language);
     expect(persistedConfig.provider).toBeUndefined();
     expect(persistedConfig.model).toBeUndefined();
+    expect(template).toContain('~/.takt/credentials.yaml');
+    expect(template).toContain('.takt/credentials.yaml');
+    expect(template).not.toMatch(/^\s*#?\s*(?:\w+_api_key|copilot_github_token)\s*:/mu);
 
     // End state: active runtime + no legacy signal → runtime-v1, no mixed-config throw.
     expect(determineProviderConfigMode({ runtimeFile: file, legacyProviderSignals: [] }).mode)

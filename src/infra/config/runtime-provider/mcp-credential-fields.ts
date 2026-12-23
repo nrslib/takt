@@ -133,3 +133,44 @@ export function parseMcpFlag(argument: string): { readonly name: string; readonl
     : { name, inlineValue: argument.slice(separatorIndex + 1) };
 }
 
+
+interface McpUrlCredential {
+  readonly start: number;
+  readonly value: string;
+  readonly key: string;
+}
+
+export function mcpUrlCredentials(url: string): McpUrlCredential[] {
+  const credentials: McpUrlCredential[] = [];
+  const authority = /^[^/?#]*:\/\/([^/?#]*)/.exec(url)?.[0];
+  const schemeEnd = url.indexOf('://') + 3;
+  const at = authority?.lastIndexOf('@') ?? -1;
+  if (at >= schemeEnd) {
+    credentials.push({ start: schemeEnd, value: url.slice(schemeEnd, at), key: 'userinfo' });
+  }
+  for (const match of url.matchAll(/[?&#]([^=&#?]+)=([^&#?]*)/gu)) {
+    const key = new URLSearchParams(`${match[1]}=`).keys().next().value;
+    const value = match[2]!;
+    if (key !== undefined && isMcpCredentialKey(key)) {
+      credentials.push({ start: match.index + match[0].length - value.length, value, key });
+    }
+  }
+  return credentials;
+}
+
+interface McpCredentialArgument {
+  readonly value: string;
+  readonly isHeader: boolean;
+}
+
+export function mcpCredentialArguments(args: readonly string[]): Map<number, McpCredentialArgument> {
+  const credentials = new Map<number, McpCredentialArgument>();
+  for (let index = 0; index < args.length; index++) {
+    const flag = parseMcpFlag(args[index]!);
+    if (flag === undefined || !isMcpCredentialFlag(flag.name)) continue;
+    const isHeader = flag.name === '-H' || /(?:^|-)headers?$/u.test(normalizeMcpFlagName(flag.name));
+    if (flag.inlineValue !== undefined) credentials.set(index, { value: flag.inlineValue, isHeader });
+    else if (index + 1 < args.length) credentials.set(++index, { value: args[index]!, isHeader });
+  }
+  return credentials;
+}

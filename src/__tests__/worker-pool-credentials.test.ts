@@ -1,7 +1,8 @@
+import { withProviderCredentialRedaction } from '../infra/provider-credential-redaction.js';
 import { afterEach, expect, it } from 'vitest';
 import { RemoteCredentialsConfigSchema, DaemonConfigSchema } from '../core/models/daemon-config-schema.js';
 import { resolveRemoteCredentials, remoteCredentialConfigOverrides } from '../features/workerPool/remoteCredentials.js';
-import { setExecutionSecrets, redactExecutionSecrets, getExecutionSecrets, redactExecutionValue, redactTruncatedExecutionSecrets } from '../shared/utils/execution-secrets.js';
+import { setExecutionSecrets, withExecutionSecrets, redactExecutionSecrets, getExecutionSecrets, redactExecutionValue, redactTruncatedExecutionSecrets } from '../shared/utils/execution-secrets.js';
 import { sanitizeSensitiveText, createSensitiveTextStreamRedactor } from '../shared/utils/sensitiveText.js';
 import { sanitizeTextForStorage, sanitizeTraceParamsForMode } from '../features/tasks/execute/traceReportRedaction.js';
 import { remoteGitCredentialHelper } from '../infra/task/git-credential-helper.js';
@@ -57,17 +58,17 @@ it('serializes credential references without resolving them or losing their daem
   expect(JSON.stringify(serialized)).toContain('${API_AUTH}');
 });
 
-it('resolves only configured references into task environment and leaves the source environment unchanged', () => {
+it('resolves only configured references into task environment and leaves the source environment unchanged', async () => {
   const source = { GIT_AUTH: 'fake-git-value', GH_AUTH: 'fake-gh-value', PROVIDER_AUTH: 'fake-provider-value',
     WORKER_TOKEN: 'connection-value', OPENAI_API_KEY: 'worker-value' };
   const config = RemoteCredentialsConfigSchema.parse({ git: '${GIT_AUTH}', gh: '${GH_AUTH}', providers: { openai: '${PROVIDER_AUTH}' } });
-  const result = resolveRemoteCredentials(config, source);
+  const result = await resolveRemoteCredentials(config, source);
   expect(result).toMatchObject({ TAKT_REMOTE_GIT_TOKEN: 'fake-git-value', GH_TOKEN: 'fake-gh-value',
     GITHUB_TOKEN: 'fake-gh-value', OPENAI_API_KEY: 'fake-provider-value' });
   expect(result).not.toHaveProperty('WORKER_TOKEN');
   expect(source.OPENAI_API_KEY).toBe('worker-value');
-  expect(resolveRemoteCredentials(undefined, source)).toEqual({});
-  expect(() => resolveRemoteCredentials(config, {})).toThrow('GIT_AUTH');
+  await expect(resolveRemoteCredentials(undefined, source)).resolves.toEqual({});
+  await expect(resolveRemoteCredentials(config, {})).rejects.toThrow('GIT_AUTH');
 });
 
 it('overrides worker TAKT authentication only for explicitly delivered provider keys', () => {
@@ -152,4 +153,35 @@ it('builds a static Git helper without embedding the credential value', () => {
   expect(remoteGitCredentialHelper()).toContain('TAKT_REMOTE_GIT_TOKEN');
   expect(remoteGitCredentialHelper()).toContain('TAKT_REMOTE_GIT_ORIGIN');
   expect(remoteGitCredentialHelper()).toContain('fields.host===url.host');
+});
+
+it('keeps credential redaction scoped to overlapping asynchronous calls', async () => {
+  const first = 'fixture-first-scoped-credential';
+  const second = 'fixture-second-scoped-credential';
+  async function observe(own: string, other: string) {
+    return withExecutionSecrets([own], async () => {
+      await Promise.resolve();
+      expect(redactExecutionSecrets(own) === '[REDACTED]').toBe(true);
+      expect(redactExecutionSecrets(other) === other).toBe(true);
+    });
+  }
+  await Promise.all([observe(first, second), observe(second, first)]);
+  expect(getExecutionSecrets().some((value) => value === first || value === second)).toBe(false);
+});
+
+it('redacts credentials echoed in provider errors and streamed events while retaining the response timestamp', async () => {
+  const secret = 'a';
+  const timestamp = new Date();
+  const events: unknown[] = [];
+  const response = await withProviderCredentialRedaction([secret], {
+    onStream: (event) => events.push(event),
+  }, async (options) => {
+    options.onStream({ type: 'text', data: { text: `Authentication error: ${secret}` } });
+    return { persona: 'fixture', status: 'error', timestamp, content: secret, error: secret };
+  });
+
+  expect(response.timestamp).toBe(timestamp);
+  expect(response.error).toBe('[REDACTED]');
+  expect(response.content).toBe('[REDACTED]');
+  expect(events).toEqual([{ type: 'text', data: { text: 'Authentic[REDACTED]tion error: [REDACTED]' } }]);
 });

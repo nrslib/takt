@@ -11,7 +11,8 @@
 
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { parse as parseYaml } from 'yaml';
+import { parseCredentialAwareYaml } from '../credentials.js';
+import { warnLegacyRuntimeCredentials } from './mcp-credentials.js';
 import { z } from 'zod';
 import { RUNTIME_PROVIDER_FILENAME, RUNTIME_PROVIDER_VERSION } from './constants.js';
 import { expandHomePath } from '../pathExpansion.js';
@@ -50,7 +51,12 @@ function loadSelectedRuntimeProviderFileAt(filePath: string): RuntimeProviderFil
 }
 
 export function parseRuntimeProviderFile(filePath: string, source: string): RuntimeProviderFile | undefined {
-  const raw: unknown = parseYaml(source);
+  let raw: unknown;
+  try {
+    raw = parseCredentialAwareYaml(source, filePath);
+  } catch (error) {
+    throw new Error(`Invalid runtime file "${filePath}": ${errorMessage(error)}`, { cause: error });
+  }
   // An empty document parses to null; treat it as "not configured" rather than a shape error.
   if (raw === null || raw === undefined) {
     return undefined;
@@ -62,6 +68,7 @@ export function parseRuntimeProviderFile(filePath: string, source: string): Runt
   }
   if (result.data.mcp !== undefined) {
     validateMcpSectionReferences(result.data.mcp);
+    warnLegacyRuntimeCredentials(filePath, result.data.mcp.servers ?? {});
   }
   return result.data;
 }

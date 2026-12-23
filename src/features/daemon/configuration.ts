@@ -1,6 +1,6 @@
 import { lstat, realpath, stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import { parseDocument } from 'yaml';
+import { parseCredentialAwareYaml, warnLegacyConfigCredentials } from '../../infra/config/credentials.js';
 import { z } from 'zod/v4';
 import { hasCode, readPrivateFile } from '../../infra/daemon/privateFile.js';
 import { envVarNameFromPath, GLOBAL_ENV_SPECS, parseEnvValue, setNestedConfigValue, type EnvValueType } from '../../infra/config/env/config-env-overrides.js';
@@ -75,9 +75,9 @@ async function readConfiguration<S extends z.ZodType>(path: string, schema: S): 
     await throwIfBrokenDaemonConfigurationSymlink(path, entry.isSymbolicLink());
     return schema.parse({});
   }
-  const document = parseDocument(bytes.toString('utf8'));
-  if (document.errors.length > 0) throw document.errors[0];
-  return schema.parse(document.toJS() as unknown);
+  const raw = parseCredentialAwareYaml(bytes.toString('utf8'), path);
+  warnLegacyConfigCredentials(path, raw);
+  return schema.parse(raw);
 }
 
 export function readDaemonConfiguration(path: string) {

@@ -5,6 +5,7 @@ import {
   MAX_ASSISTANT_INIT_CONTEXT_BYTES,
   MAX_ASSISTANT_INIT_FILE_BYTES,
 } from '../../core/models/assistant-config.js';
+import { CREDENTIALS_FILENAME } from '../../infra/config/credentials.js';
 import { loadProjectConfig } from '../../infra/config/project/projectConfig.js';
 import { formatLiteralBlock } from './promptSections.js';
 
@@ -19,6 +20,7 @@ const SENSITIVE_ASSISTANT_INIT_FILE_NAMES = new Set([
   '.npmrc',
   '.pypirc',
   '.netrc',
+  CREDENTIALS_FILENAME,
 ]);
 
 function formatAssistantInitContextSection(files: LoadedAssistantInitFile[]): string {

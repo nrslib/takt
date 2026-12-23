@@ -13,6 +13,9 @@ import { expandImageAttachmentPlaceholders } from '../infra/providers/imageAttac
 import { withExecutionEnvironment } from '../shared/utils/execution-env.js';
 import { toDisplayText } from '../features/tui/displayText.js';
 import { MAX_CONVERSATION_TEXT_BYTES } from '../shared/types/conversation-activity.js';
+import { recordMcpExecutionCredentials } from '../infra/config/runtime-provider/mcp-credentials.js';
+import { withProviderCredentialRedaction } from '../infra/provider-credential-redaction.js';
+import { AGENT_FAILURE_CATEGORIES } from '../shared/types/agent-failure.js';
 
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
@@ -28,6 +31,46 @@ function fixture() {
 const success = { persona: 'manager', status: 'done' as const, content: '', timestamp: new Date(),
   structuredOutput: { message: 'reply', summary: null }, sessionId: 'fresh-session' };
 const childCliGuidance = loadTemplate('parts/noninteractive_child_cli', 'en').trim();
+
+it.each([false, true])('redacts direct MCP output and keeps the internal assignment (recovery=%s)', async (recover) => {
+  const { input } = fixture();
+  const credential = 'fixture-manager-mcp-credential';
+  const server = { type: 'http' as const, url: 'https://example.invalid/mcp', headers: { Authorization: credential } };
+  recordMcpExecutionCredentials(server, {}, [credential]);
+  vi.spyOn(mcpAdapters, 'createMcpAdapter').mockReturnValue({
+    validate: vi.fn(), prepare: async () => ({ dispose: async () => {} }),
+    classifyFailure: () => ({ category: 'provider_error' }),
+  });
+  const category = AGENT_FAILURE_CATEGORIES.PROVIDER_ERROR;
+  let failAfterTools = false;
+  const call = vi.fn<ProviderAgent['call']>().mockImplementation((_prompt, options) =>
+    withProviderCredentialRedaction([], options, async (active) => {
+      if (recover && active.sessionId !== undefined) {
+        return { ...success, status: 'error', error: `prompt is too long ${credential}`, failureCategory: category };
+      }
+      active.onStream?.({ type: 'tool_use', data: { id: 'tool-1', tool: 'takt_add_workspace_repository', input: { note: credential } } });
+      active.onStream?.({ type: 'tool_result', data: {
+        id: 'tool-1', content: JSON.stringify({ workspace: { id: credential } }), isError: false,
+      } });
+      if (failAfterTools) return { ...success, status: 'error', error: `MCP failed ${credential}`, failureCategory: category };
+      return { ...success, structuredOutput: { message: `Reply ${credential}`, summary: null } };
+    }));
+  const executor = createManagerTurnExecutor('/repository', { ctx: { providerType: 'mock', lang: 'en', model: undefined,
+    mcpServers: { context: server }, provider: makeProvider({ setup: () => ({ call }) }) }, strategy: { systemPrompt: 'manager' } });
+  const onToolEvent = vi.fn();
+  const turn = { ...input, sessionId: recover ? input.sessionId : undefined, onToolEvent };
+  const response = await executor.execute(turn);
+  expect(call).toHaveBeenCalledTimes(recover ? 2 : 1);
+  expect(response.message).toBe('Reply [REDACTED]');
+  expect(response.assignment?.kind === 'workspace' && response.assignment.workspaceId === credential).toBe(true);
+  expect(onToolEvent).toHaveBeenCalledTimes(2);
+  expect(JSON.stringify(onToolEvent.mock.calls).includes(credential)).toBe(false);
+
+  failAfterTools = true;
+  const error = await executor.execute({ ...turn, sessionId: undefined }).catch((cause: unknown) => cause);
+  expect(error instanceof Error && !error.message.includes(credential)).toBe(true);
+  expect(error).toMatchObject({ message: 'MCP failed [REDACTED]', failureCategory: category });
+});
 
 it.each([undefined, 'prior-session'])('includes child CLI guidance in the turn for session %s', async (sessionId) => {
   const { call, executor, input } = fixture();

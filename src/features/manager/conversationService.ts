@@ -17,6 +17,9 @@ import type { TurnBusiness } from '../daemonTurn/processRuntime.js';
 import { TurnConversationState } from '../daemonTurn/conversationState.js';
 import { buildTurnBusinessContext } from '../daemonTurn/turnContext.js';
 import type { ConversationRuntime } from './conversationRuntime.js';
+import { getManagerProposalContext } from './proposal-output.js';
+import { redactExecutionSecrets, withExecutionSecrets } from '../../shared/utils/execution-secrets.js';
+import { createAgentFailureError, isAgentFailureError } from '../../shared/types/agent-failure.js';
 import type { ManagerTurnInput } from './turnExecutor.js';
 import type { IdentifiedToolActivityEvent } from '../../shared/tool-activity/types.js';
 import { conversationId } from '../../infra/conversations/identity.js';
@@ -177,6 +180,7 @@ export function createConversationTurnService(configDirectory: string, runtime: 
       let reference: ReturnType<typeof eventGoalReference>;
       let interruptedMessageDelivered = false;
       let verificationMessage: string | undefined;
+      let diagnosticSecrets: readonly string[] = [];
       let promptEvent = event;
       try {
         io.signal.throwIfAborted();
@@ -500,6 +504,8 @@ export function createConversationTurnService(configDirectory: string, runtime: 
                 imageAttachmentIds: [] } }) },
             });
             if (verify) verificationMessage = output.message;
+            const managerProposal = getManagerProposalContext(output);
+            diagnosticSecrets = managerProposal?.secrets ?? [];
             interruptedMessageDelivered = interruptedMessage != null && !verify;
             io.signal.throwIfAborted();
             const latest = assignment.kind === 'daemon' ? assignment
@@ -567,7 +573,7 @@ export function createConversationTurnService(configDirectory: string, runtime: 
               }
             }
             if (output.summary !== null && human && command.requestProposal === true && !verify && assignment.kind !== 'daemon') {
-              const { repositoryDirectory: requested, ...summary } = output.summary;
+              const { repositoryDirectory: requested, ...summary } = managerProposal?.summary ?? output.summary;
               const target = requested ?? (assignment.kind === 'repository' ? assignment.repositoryDirectory : undefined);
               if (target === undefined) throw new ConversationError('invalid_assignment');
               const repositoryDirectory = await resolveAssignedProjectRoot(target, assignment);
@@ -584,7 +590,7 @@ export function createConversationTurnService(configDirectory: string, runtime: 
             const accessNotice = workspaceAccess === undefined ? '' : managerWorkspaceAccessNotice(
               assignment.repositoryDirectories, latest.repositoryDirectories, workspaceAccess.missingDirectories, language);
             return { kind: 'completed', ...(proposalEvent === undefined ? {} : { proposalEvent }), result: managerResult ? { kind: 'notice', message: '' }
-              : { kind: 'reply', message: [output.message, accessNotice].filter(Boolean).join('\n\n') }, ...(patrol ? {} : { change: state.change({
+              : { kind: 'reply', message: redactExecutionSecrets([output.message, accessNotice].filter(Boolean).join('\n\n'), diagnosticSecrets) }, ...(patrol ? {} : { change: state.change({
               session: { ...state.current.session, sessionId: output.sessionId ?? null,
                 ...(assignment.kind !== 'daemon' && state.current.session.imageAttachmentIds === undefined && state.current.session.sessionId !== null ? {}
                   : { imageAttachmentIds: output.sessionId === undefined ? []
@@ -636,8 +642,15 @@ export function createConversationTurnService(configDirectory: string, runtime: 
                   ...command.imageAttachmentIds ?? []])],
               }) }) } : {}) };
         }
+        const detail = getErrorMessage(error);
+        const safeDetail = redactExecutionSecrets(detail, diagnosticSecrets);
+        let diagnosticError = error;
+        if (detail !== safeDetail && !(error instanceof ConversationError)) {
+          diagnosticError = isAgentFailureError(error) ? createAgentFailureError(error.failureCategory, safeDetail) : new Error(safeDetail);
+        }
         if (command.kind === 'message' && assignment.kind !== 'daemon') {
-          const notice = await notifyManagerTurnFailure(reference?.repositoryDirectory ?? cwd, reference?.goalId ?? undefined, error, input.turn.operationId);
+          const notice = await withExecutionSecrets(diagnosticSecrets, () =>
+            notifyManagerTurnFailure(reference?.repositoryDirectory ?? cwd, reference?.goalId ?? undefined, diagnosticError, input.turn.operationId));
           if (notice !== undefined) io.progress(notice);
         }
         const proposalReference = command.kind === 'message' ? command.proposalReference
@@ -648,7 +661,7 @@ export function createConversationTurnService(configDirectory: string, runtime: 
             message: getLabel('director.inventory.deleteStale', language) }
           : error instanceof IssueCreationUnconfirmedError ? { kind: 'error', code: 'registration_recovery',
             message: `${formatUnconfirmedIssue(error.attempt, language)}\n${getLabel('manager.issueRecoveryHint', language)}` }
-            : conversationErrorResult(error, language),
+            : conversationErrorResult(diagnosticError, language),
           ...(interruptedMessageDelivered ? { change: state.change({ interruptedMessage: null,
             ...(state.current.interruptedImageAttachmentIds === undefined ? {} : { interruptedImageAttachmentIds: [] }) }) } : {}) };
       } finally {

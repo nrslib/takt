@@ -38,6 +38,8 @@ import type {
 } from '../../../shared/types/provider.js';
 import { buildMcpServerSetIdentity } from '../../../infra/config/runtime-provider/mcp-schema.js';
 import { resolveMcpAssignment, type AgentExecutionContext } from '../../../infra/config/runtime-provider/mcp-assignment.js';
+import { originalProviderStreamEvent } from '../../../infra/provider-credential-redaction.js';
+import { withoutScopedExecutionSecrets } from '../../../shared/utils/execution-secrets.js';
 import type {
   WorkflowEngineOptions,
   PhaseName,
@@ -257,11 +259,14 @@ export class OptionsBuilder {
     return (event): void => {
       recordWorkflowStepProviderEventActivity(recordActivity, executionUnitKey, event);
       if (onProviderStream && provider) {
-        onProviderStream({
-          step: step.name,
-          provider,
-          providerModel: providerModel ?? '(default)',
-        }, event);
+        // Provider-event logging retains its own redaction rules.
+        withoutScopedExecutionSecrets(() => {
+          onProviderStream({
+            step: step.name,
+            provider,
+            providerModel: providerModel ?? '(default)',
+          }, originalProviderStreamEvent(event));
+        });
       }
       output?.(event);
     };
@@ -655,7 +660,7 @@ export class OptionsBuilder {
       return undefined;
     }
     const context = this.buildMcpAgentExecutionContext(step);
-    const resolved = resolveMcpAssignment(section, context);
+    const resolved = resolveMcpAssignment(section, context, this.getProjectCwd());
     if (!resolved.enabled) {
       return undefined;
     }

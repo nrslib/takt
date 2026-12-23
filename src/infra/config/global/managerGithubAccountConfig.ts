@@ -12,5 +12,5 @@ export function parseManagerGithubConfig(content: string) {
   const value: unknown = document.toJS() ?? {};
   if (typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid daemon configuration');
   const raw = (value as Record<string, unknown>).daemon;
-  return { document, daemon: DaemonConfigSchema.parse(raw === undefined ? {} : raw) };
+  return { document, raw: value as Record<string, unknown>, daemon: DaemonConfigSchema.parse(raw === undefined ? {} : raw) };
 }

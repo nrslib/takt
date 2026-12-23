@@ -15,6 +15,7 @@ import {
   StructuredOutputRejectedError,
 } from '../../agents/structured-caller/transport.js';
 import { validateStructuredOutputAgainstSchema } from './engine/structured-output-schema-validator.js';
+import { getAgentOutputContext } from '../../shared/utils/agent-output.js';
 
 export interface SelectorCandidate {
   readonly name: string;
@@ -227,19 +228,20 @@ export function validateSelectorResponse(
     ].join(': ');
     throw new Error(`${label.label} selector for "${stepName}" failed with ${diagnostics}`);
   }
+  const { structuredOutput } = getAgentOutputContext(response).original;
   try {
-    validateStructuredOutputAgainstSchema(response.structuredOutput, contract.validationSchema);
+    validateStructuredOutputAgainstSchema(structuredOutput, contract.validationSchema);
   } catch (error) {
     throw new Error(invalidSelectorOutputMessage(
       getErrorMessage(error),
-      response.structuredOutput,
+      structuredOutput,
       contract,
       stepName,
       redact,
       label,
     ));
   }
-  const selection = response.structuredOutput as {
+  const selection = structuredOutput as {
     readonly selected_ids: readonly string[];
     readonly rationale: string;
   };

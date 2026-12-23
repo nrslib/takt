@@ -1,4 +1,4 @@
-import { setExecutionSecrets } from '../shared/utils/execution-secrets.js';
+import { setExecutionSecrets, withExecutionSecrets } from '../shared/utils/execution-secrets.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createConversationTurnService } from '../features/manager/conversationService.js';
 import { buildManagerTurnPrompt } from '../features/manager/conversationPrompt.js';
@@ -1244,6 +1244,67 @@ it('rejects a proposal whose requested start branch cannot resolve locally', asy
   expect(outcome.change).toBeUndefined();
   expect(f.request).toHaveBeenCalledOnce();
   expect(f.request.mock.calls[0]![0]).toMatchObject({ kind: 'save_conversation', change: { proposal: { proposals: [] } } });
+});
+
+it.each([
+  'valid', 'outside assignment', 'missing start', 'missing integration', 'branch removed before approval',
+] as const)('validates manager proposal identifiers while protecting diagnostics (%s)', async (scenario) => {
+  const f = conversationFixture();
+  const repositoryDirectory = scenario === 'outside assignment' ? '/outside-repository' : '/repository';
+  const startBranch = scenario === 'missing start' ? 'release-missing' : 'release-next';
+  const integrationBranch = scenario === 'missing integration' ? 'release-missing' : 'release-base';
+  const secrets = ['posit', 'release'];
+  const executor = createManagerTurnExecutor('/repository', {
+    ctx: { providerType: 'mock', lang: 'en', model: undefined, provider: makeProvider({
+      setup: () => ({ call: async () => ({
+        persona: 'manager', status: 'done', content: '', timestamp: new Date(),
+        structuredOutput: { message: 'Use the release branch', summary: {
+          objective: 'Prepare release', acceptanceCriteria: ['Ready'], constraints: [], outOfScope: [],
+          repositoryDirectory, startBranch, integrationBranch,
+        } },
+      }) }),
+    }) }, strategy: { systemPrompt: 'manager' },
+  });
+  f.execute.mockImplementation((turn) => withExecutionSecrets(secrets, () => executor.execute(turn)));
+  let approval = false;
+  const canResolve = (branch: string | undefined) =>
+    branch === 'release-base' || (branch === 'release-next' && !(approval && scenario === 'branch removed before approval'));
+  doubles.validateBranches.mockImplementation((_cwd: string, start: string | undefined, integration: string | undefined) => {
+    for (const branch of [start, integration]) {
+      if (!canResolve(branch)) throw new Error(`Unable to resolve local branch "${branch}" to a commit`);
+    }
+  });
+
+  const proposalTurn = await f.run(humanMessage('Propose a goal', true));
+  if (scenario === 'outside assignment' || scenario === 'missing start' || scenario === 'missing integration') {
+    expect(typeof proposalTurn.kind === 'string' && proposalTurn.kind === 'completed' && proposalTurn.result.kind === 'error').toBe(true);
+    expect(JSON.stringify(proposalTurn).includes('release-missing')).toBe(false);
+    if (scenario !== 'outside assignment') expect(JSON.stringify(proposalTurn).includes('[REDACTED]-missing')).toBe(true);
+    expect(doubles.register).not.toHaveBeenCalled();
+    return;
+  }
+
+  if (proposalTurn.kind !== 'completed') throw new Error('Expected a completed proposal turn');
+  expect(proposalTurn.result.kind).toBe('reply');
+  expect('message' in proposalTurn.result && proposalTurn.result.message === 'Use the [REDACTED] branch').toBe(true);
+  const stored = f.state().proposals[0];
+  if (stored === undefined) throw new Error('Expected a pending proposal');
+  expect(stored.repositoryDirectory === repositoryDirectory).toBe(true);
+  expect(stored.summary.startBranch === startBranch && stored.summary.integrationBranch === integrationBranch).toBe(true);
+  // Recreate the approval input from persisted data outside the provider's secret scope.
+  f.restore();
+  approval = true;
+  const registered = await f.run({ kind: 'human_command', speaker: { namespace: 'human', id: 'test' },
+    command: { kind: 'approve_summary', proposalId: stored.proposalId, revision: stored.revision,
+      conversationId: f.input.turn.conversationId } });
+  if (scenario === 'branch removed before approval') {
+    expect(registered.kind === 'completed' && registered.result.kind === 'error').toBe(true);
+    expect(doubles.register).not.toHaveBeenCalled();
+  } else {
+    expect(registered.kind === 'completed' && registered.result.kind === 'goal_registered').toBe(true);
+    const [input] = doubles.register.mock.calls[0] ?? [];
+    expect(input?.cwd === repositoryDirectory && input?.startBranch === startBranch && input?.integrationBranch === integrationBranch).toBe(true);
+  }
 });
 it('releases a persisted reservation after an invalid local branch fails validation with no registration artifacts', async () => {
   const f = fixture(); const goalId = randomUUID();

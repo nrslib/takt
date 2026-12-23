@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createHash, randomUUID } from 'node:crypto';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { getGlobalConfigDir } from '../infra/config/paths.js';
+import { stringify } from 'yaml';
 import { deferred } from './helpers/controlledDaemon.js';
 import { TaskDispatcher } from '../features/daemon/taskDispatcher.js';
 import { RemoteWorkerRuntime } from '../features/workerPool/remoteWorkerRuntime.js';
@@ -10,11 +14,20 @@ import { RemoteAssignmentSchema, WorkerRejectedError, WorkerRequestSchema, execu
 const doubles = vi.hoisted(() => ({
   workers: new Map<string, { registration: WorkerRegistration; registered: boolean }>(),
   events: [] as string[], list: vi.fn(), authorize: vi.fn(), files: new Map<string, Buffer>(), write: vi.fn(),
+  beforeCredentialRead: vi.fn<() => Promise<void>>(),
 }));
-vi.mock('../infra/daemon/privateFile.js', () => ({
-  readPrivateFile: async (path: string) => doubles.files.get(path),
-  writePrivateFile: async (path: string, bytes: string) => { doubles.write(path, bytes); doubles.files.set(path, Buffer.from(bytes)); },
-}));
+vi.mock('../infra/daemon/privateFile.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../infra/daemon/privateFile.js')>();
+  return {
+    ...actual,
+    readPrivateFile: async (path: string, maxBytes: number, options?: { nonBlocking: boolean }) => {
+      if (!path.endsWith('credentials.yaml')) return doubles.files.get(path);
+      await doubles.beforeCredentialRead();
+      return actual.readPrivateFile(path, maxBytes, options);
+    },
+    writePrivateFile: async (path: string, bytes: string) => { doubles.write(path, bytes); doubles.files.set(path, Buffer.from(bytes)); },
+  };
+});
 vi.mock('../infra/worker-pool/workerRegistry.js', () => ({ WORKER_PULL_RESPONSES_DIRECTORY: 'worker-pull-responses', WorkerRegistry: class {
   list() {
     doubles.list();
@@ -36,17 +49,18 @@ vi.mock('../infra/worker-pool/workerRegistry.js', () => ({ WORKER_PULL_RESPONSES
 beforeEach(() => {
   doubles.workers.clear(); doubles.events.length = 0; doubles.files.clear();
   doubles.write.mockReset(); doubles.authorize.mockReset(); doubles.list.mockReset();
+  doubles.beforeCredentialRead.mockReset();
 });
 afterEach(() => vi.unstubAllEnvs());
 
-function fixture() {
+function fixture(project = '/project', configDirectory = '/config') {
   let now = 1000;
   let snapshotAvailable = true;
   let refuseClaim = false;
   const records: RemoteTaskRecord[] = [];
   const pending = ['a', 'b', 'c'];
   const operations: RemoteProjectRequest[] = [];
-  const remote = vi.fn(async (request: RemoteProjectRequest, projectId = '/project'): Promise<RemoteProjectReply> => {
+  const remote = vi.fn(async (request: RemoteProjectRequest, projectId = project): Promise<RemoteProjectReply> => {
     operations.push(request);
     if (request.kind === 'claim') {
       if (refuseClaim) return { kind: 'claim', assignment: null };
@@ -78,20 +92,20 @@ function fixture() {
   const pool = {
     setRemoteWorkers: vi.fn(), dispatch: vi.fn(async () => {}),
     remoteSnapshots: (): ReturnType<TaskDispatcher['remoteSnapshots']> => [snapshotAvailable
-      ? { projectId: '/project', kind: 'observed' as const, records: structuredClone(records) }
-      : { projectId: '/project', kind: 'missing' as const }],
+      ? { projectId: project, kind: 'observed' as const, records: structuredClone(records) }
+      : { projectId: project, kind: 'missing' as const }],
     hasProjectSnapshot: (_projectId: string) => snapshotAvailable,
     hasCompleteSnapshot: () => snapshotAvailable, restore: vi.fn(async () => {}),
     isProjectQuarantined: (_projectId: string) => false,
-    project: vi.fn((projectId: string) => projectId === '/project' ? ({ inspect: async () => ({ concurrency: 2, available: true, tasks: [] }),
+    project: vi.fn((projectId: string) => projectId === project ? ({ inspect: async () => ({ concurrency: 2, available: true, tasks: [] }),
       remote, start: async () => ({ kind: 'declined' as const }), setWaitingReasons: async () => ({ kind: 'updated' as const }), close: async () => {} }) : undefined),
-    pull: vi.fn((workerName: string) => pending[0] === undefined ? undefined : { projectId: '/project', taskName: pending[0], workerName }),
+    pull: vi.fn((workerName: string) => pending[0] === undefined ? undefined : { projectId: project, taskName: pending[0], workerName }),
     decline: vi.fn(), release: vi.fn(), close: async () => {},
     get activeTaskCount() { return records.filter((record) => record.status === 'running').length; },
   };
   const makeRuntime = (credentials?: RemoteCredentialsConfig,
     dispatcher: ConstructorParameters<typeof RemoteWorkerRuntime>[0]['dispatcher'] = pool) =>
-    new RemoteWorkerRuntime({ directory: '/config', dispatcher, version: '1.0', now: () => now, credentials });
+    new RemoteWorkerRuntime({ directory: configDirectory, dispatcher, version: '1.0', now: () => now, credentials });
   const worker = (name: string) => {
     const token = `test-${name}`;
     const registration = { name, registrationGeneration: randomUUID(), concurrency: 2, tokenHash: 'a'.repeat(64) };
@@ -119,6 +133,72 @@ function fixture() {
     setSnapshotAvailable: (value: boolean) => { snapshotAvailable = value; },
     advance: (ms: number) => { now += ms; } };
 }
+
+it('uses authorized credential sources and refuses delivery when the lease expires during a read', async () => {
+  const global = getGlobalConfigDir();
+  const project = join(global, 'project');
+  const projectConfig = join(project, '.takt');
+  mkdirSync(projectConfig, { recursive: true });
+  const credential = 'fixture-authorized-project-credential';
+  vi.stubEnv('FIXTURE_REMOTE_FILE_KEY', undefined);
+  const globalCredential = 'fixture-global-credential';
+  function writeCredential(directory: string, value: string | null) {
+    writeFileSync(join(directory, 'credentials.yaml'), stringify({
+      daemon: { remote_worker: { credentials: { providers: { openai: value, anthropic: 'fixture-undistributed-key' } } } },
+    }));
+  }
+  writeCredential(global, globalCredential);
+  writeCredential(projectConfig, credential);
+
+  const f = fixture(project, global);
+  const runtime = f.makeRuntime({ providers: { openai: '${FIXTURE_REMOTE_FILE_KEY}' } });
+  const readStarted = deferred<void>();
+  const resumeRead = deferred<void>();
+  try {
+    await runtime.restore();
+    await f.connect(runtime);
+    await f.send(runtime, f.message({ kind: 'pull' as const }));
+    const assigned = f.records[0]!.assignment;
+    const request = () => f.message({ kind: 'execution' as const, assignment: executionIdentity(assigned),
+      command: { kind: 'credentials' as const } });
+
+    async function expectCredential(expected: string) {
+      await f.send(runtime, request());
+      const reply = f.messages.at(-1);
+      const environment = reply?.kind === 'execution' && reply.response.kind === 'credentials' ? reply.response.environment : {};
+      expect(environment.OPENAI_API_KEY === expected).toBe(true);
+      expect(Object.hasOwn(environment, 'ANTHROPIC_API_KEY')).toBe(false);
+    }
+
+    vi.stubEnv('FIXTURE_REMOTE_FILE_KEY', 'fixture-environment-credential');
+    await expectCredential('fixture-environment-credential');
+    expect(doubles.beforeCredentialRead).not.toHaveBeenCalled();
+    vi.stubEnv('FIXTURE_REMOTE_FILE_KEY', undefined);
+    await expectCredential(credential);
+    writeCredential(projectConfig, null);
+    await expectCredential(globalCredential);
+
+    doubles.beforeCredentialRead.mockImplementationOnce(async () => {
+      readStarted.resolve();
+      await resumeRead.promise;
+    });
+    const inFlight = request();
+    const pending = f.send(runtime, inFlight);
+    await Promise.race([readStarted.promise, pending]);
+    f.advance(assigned.leaseExpiresAt - 1000);
+    const rejected = expect(pending).rejects.toThrow('Remote credential assignment is no longer valid');
+    resumeRead.resolve();
+    await rejected;
+    expect(f.messages.some((message) => message.kind === 'execution' && message.requestId === inFlight.requestId)).toBe(false);
+
+    const expired = request();
+    await expect(f.send(runtime, expired)).rejects.toThrow('Remote credential assignment is no longer valid');
+    expect(f.messages.some((message) => message.kind === 'execution' && message.requestId === expired.requestId)).toBe(false);
+  } finally {
+    resumeRead.resolve();
+    await runtime.close();
+  }
+});
 
 const receiveCases = ['connect', 'heartbeat', 'complete', 'pull', 'check'] as const;
 

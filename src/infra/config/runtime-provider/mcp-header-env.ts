@@ -13,6 +13,7 @@ export function getMcpHeaderEnvRefs(server: McpServerConfig): McpHeaderEnvRefs {
 export function interpolateMcpHeaders(
   headers: Record<string, string> | undefined,
   env: NodeJS.ProcessEnv,
+  fileReference?: (header: string, name: string, native: boolean) => string | undefined,
 ): { headers: Record<string, string> | undefined; refs: McpHeaderEnvRefs } {
   // Preserve original reference locations; legacy interpolation output must not
   // become a new provider reference when adapters consume the resolved headers.
@@ -31,10 +32,15 @@ export function interpolateMcpHeaders(
       if (match[1] !== undefined && depth > 0) continue;
       parts.push(value.slice(start, match.index));
       const name = match[2]!;
-      if (env[name] === undefined || (match[1] !== undefined && !Object.hasOwn(env, name))) {
+      const native = match[1] !== undefined;
+      const valueFromEnv = native && !Object.hasOwn(env, name) ? undefined : env[name];
+      const reference = valueFromEnv === undefined
+        ? fileReference?.(key, name, native)
+        : native ? name : String(valueFromEnv);
+      if (reference === undefined) {
         throw new Error(`MCP server configuration references undefined environment variable "${name}"`);
       }
-      parts.push(match[1] === undefined ? String(env[name]) : { env: name });
+      parts.push(native ? { env: reference } : reference);
       start = match.index + match[0].length;
       scanned = start;
     }

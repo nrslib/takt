@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { parse as parseYaml } from 'yaml';
+import { parseCredentialAwareYaml, warnLegacyConfigCredentials } from '../credentials.js';
 import type { SchemaShape, TracedValue } from 'traced-config';
 import { setNestedConfigValue } from '../env/config-env-overrides.js';
 import {
@@ -28,7 +28,6 @@ interface LoadConfigTraceOptions {
   content?: string;
   fileOrigin: 'global' | 'local';
   schema: SchemaShape;
-  parseErrorPrefix?: string;
   rootObjectError?: string;
   sanitize?: (value: unknown) => unknown;
   filePreferredEnvPaths: readonly string[];
@@ -52,16 +51,8 @@ function getNestedConfigValue(
 
 function createYamlParser(options: LoadConfigTraceOptions): (content: string) => unknown {
   return (content: string): unknown => {
-    let parsed: unknown;
-    try {
-      parsed = parseYaml(content);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      if (options.parseErrorPrefix) {
-        throw new Error(`${options.parseErrorPrefix}: ${message}`);
-      }
-      throw new Error(message);
-    }
+    const parsed = parseCredentialAwareYaml(content, options.configPath);
+    warnLegacyConfigCredentials(options.configPath, parsed);
 
     const sanitized = options.sanitize ? options.sanitize(parsed) : parsed;
     if (sanitized != null && !isRecord(sanitized)) {
@@ -240,7 +231,6 @@ export function loadProjectConfigTrace(
     content,
     fileOrigin: 'local',
     schema: getProjectTracedSchema(),
-    parseErrorPrefix: `Configuration error: failed to parse ${configPath}`,
     rootObjectError: `Configuration error: ${configPath} must be a YAML object.`,
     filePreferredEnvPaths,
   });

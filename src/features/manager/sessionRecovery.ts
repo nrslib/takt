@@ -2,6 +2,7 @@ import type { ProviderAgent, ProviderCallOptions } from '../../infra/providers/t
 import { createAgentFailureError, isAgentFailureError } from '../../shared/types/agent-failure.js';
 import { getErrorMessage } from '../../shared/utils/error.js';
 import { withToolActivityCall } from '../../shared/tool-activity/stream.js';
+import { getAgentOutputContext, preserveAgentOutput } from '../../shared/utils/agent-output.js';
 
 export async function callWithManagerSessionRecovery(
   agent: ProviderAgent,
@@ -13,6 +14,7 @@ export async function callWithManagerSessionRecovery(
 ) {
   let sessionId = options.sessionId;
   let usedTools = false;
+  let recoveryReason: string | undefined;
   const call = async (prompt: string) => {
     options.abortSignal?.throwIfAborted();
     const response = await agent.call(prompt, {
@@ -23,10 +25,12 @@ export async function callWithManagerSessionRecovery(
       }),
     });
     if (response.status !== 'done') {
-      if (response.failureCategory !== undefined) throw createAgentFailureError(response.failureCategory, response.error ?? 'Manager provider failed');
-      throw new Error(response.error ?? 'Manager provider failed');
+      recoveryReason = getAgentOutputContext(response).original.error;
+      const message = response.error ?? 'Manager provider failed';
+      if (response.failureCategory !== undefined) throw createAgentFailureError(response.failureCategory, message);
+      throw new Error(message);
     }
-    return { ...response, sessionId: response.sessionId ?? sessionId };
+    return preserveAgentOutput(response, { ...response, sessionId: response.sessionId ?? sessionId });
   };
   try {
     return await call(sessionId === undefined ? prompts.fresh : prompts.resume);
@@ -38,7 +42,8 @@ export async function callWithManagerSessionRecovery(
       sessionId = undefined;
       await invalidateSession?.();
     }
-    if (usedTools || options.abortSignal?.aborted || (!rejectedResume && !/prompt is too long/i.test(getErrorMessage(error)))) throw error;
+    if (usedTools || options.abortSignal?.aborted
+      || (!rejectedResume && !/prompt is too long/i.test(recoveryReason ?? getErrorMessage(error)))) throw error;
     sessionId = undefined;
     if (!rejectedResume) await invalidateSession?.();
     // Both recovery causes share this single retry; tool side effects are never replayed.
