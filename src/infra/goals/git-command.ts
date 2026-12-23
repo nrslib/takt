@@ -124,22 +124,25 @@ async function readPrBranchTip(cwd: string, branch: string, signal: AbortSignal)
   const advertised = await runGoalGit(cwd, ['ls-remote', '--exit-code', '--heads', 'origin', ref], 4096, signal, [0, 2]);
   if (advertised.code === 2) return undefined;
   if (advertised.truncated) throw new Error('PR remote ref output exceeds the limit');
-  const [sha, name] = advertised.output.toString('utf8').trim().split('\t');
-  if (name !== ref || !sha) throw new Error('Unexpected PR remote ref');
-  return sha;
+  const matches = advertised.output.toString('utf8').trimEnd().split('\n')
+    .map((line) => line.split('\t'))
+    .filter((fields) => fields.length === 2 && fields[1] === ref);
+  if (matches.length !== 1) throw new Error('Unexpected PR remote ref');
+  return parseObjectId(matches[0]![0]!);
 }
 
 export async function hasUnpublishedPrWork(
   cwd: string, branch: string, publishedHeadSha: string | undefined, signal: AbortSignal | undefined,
+  purpose: 'cleanup' | 'removal' = 'cleanup',
 ): Promise<boolean> {
   const timeout = AbortSignal.timeout(30_000);
   const checkSignal = signal === undefined ? timeout : AbortSignal.any([signal, timeout]);
   if (await goalGitText(cwd, ['status', '--porcelain', '--untracked-files=all'], checkSignal) !== '') return true;
-  const remoteSha = publishedHeadSha ?? await readPrBranchTip(cwd, branch, checkSignal);
-  if (remoteSha === undefined) return true;
-  const tip = parseObjectId(remoteSha);
+  const tip = publishedHeadSha === undefined ? await readPrBranchTip(cwd, branch, checkSignal) : parseObjectId(publishedHeadSha);
+  if (tip === undefined) return true;
   const local = await runGoalGit(cwd, ['rev-parse', '--verify', '--quiet', `${tip}^{commit}`], 0, checkSignal, [0, 1]);
   if (local.code === 1) {
+    if (purpose === 'cleanup') return true;
     // Caccia can push from a different clone. Fetch only the observed commit without moving any refs.
     await goalGitText(cwd, [
       'fetch', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules', '--refmap=', 'origin', tip,
@@ -147,11 +150,7 @@ export async function hasUnpublishedPrWork(
     if (await goalGitText(cwd, ['status', '--porcelain', '--untracked-files=all'], checkSignal) !== '') return true;
   }
   if (!await isGoalCommitIncluded(cwd, 'HEAD', tip, checkSignal)) return true;
-  // Recheck the branch last on removal, including after a fetch from another clone.
-  if (publishedHeadSha === undefined || local.code === 1) {
-    return await readPrBranchTip(cwd, branch, checkSignal) !== tip;
-  }
-  return false;
+  return purpose === 'removal' && await readPrBranchTip(cwd, branch, checkSignal) !== tip;
 }
 
 const CONTENT_OUTPUT_LIMIT = 8 * 1024 * 1024;

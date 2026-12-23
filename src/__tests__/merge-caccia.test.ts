@@ -291,6 +291,22 @@ describe('Merge workflows own Caccia execution', () => {
     }
   });
 
+  it('does not clear a later clone path when an earlier cleanup finishes for the same task name', async () => {
+    vi.spyOn(goalGit, 'hasUnpublishedPrWork').mockResolvedValue(true);
+    mocks.workflow.mockResolvedValue({ success: true });
+    mocks.status.mockResolvedValue({ merged: false });
+    await executePrWorkflow({ projectCwd: project, prNumber: 123, workflow: 'custom-merge',
+      until: 'prepare', settings: resolveMergeSettings(undefined) });
+    const runner = new TaskRunner(project);
+    const task = runner.listTaskStateItems()[0]!;
+    expect(task.status).toBe('completed');
+    expect(task.worktreePath).toBeDefined();
+    runner.clearCompletedPrMergeWorktree(task.name, 'earlier-clone');
+    expect(runner.listTaskStateItems()[0]?.worktreePath).toBe(task.worktreePath);
+    runner.clearCompletedPrMergeWorktree(task.name, task.worktreePath!);
+    expect(runner.listTaskStateItems()[0]?.worktreePath).toBeUndefined();
+  });
+
   it.each(['merge-review', '/workflows/merge-prepare.yaml'])('%s completes successfully through the merge entry without merging', async (workflow) => {
     mocks.workflow.mockResolvedValue({ success: true });
     mocks.status.mockResolvedValue({ merged: false });

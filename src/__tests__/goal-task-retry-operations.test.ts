@@ -164,7 +164,7 @@ it.each(['pending', 'completed', 'failed', 'exceeded', 'pr_failed'] as const)(
       expect((await removeTaktGoalTask({ ...input, reason: '片付け', discardUnmerged }, {}, signal)).isError).toBe(true);
     }
     expect(doubles.assertWorktree).toHaveBeenCalledWith(input.cwd, '/clone');
-    expect(doubles.unpublished).toHaveBeenCalledWith('/clone', goal.branch, undefined, signal);
+    expect(doubles.unpublished).toHaveBeenCalledWith('/clone', goal.branch, undefined, signal, 'removal');
     expect(doubles.cleanup).not.toHaveBeenCalled();
     expect(doubles.update).not.toHaveBeenCalled();
     expect((await removeTaktGoalTask({ ...input, reason: '破棄', discardUnmerged: true }, {}, signal)).isError).toBeUndefined();
@@ -191,3 +191,16 @@ it.each(['published', 'missing', 'inspection failure', 'invalid path'] as const)
     if (condition === 'missing' || condition === 'invalid path') expect(doubles.unpublished).not.toHaveBeenCalled();
   },
 );
+
+it('reports both sanitized causes when clone inspection and reservation release fail', async () => {
+  state = { ...state, mergeTask: true, worktreePath: '/clone' };
+  doubles.reserve.mockRejectedValue(new AggregateError([
+    new Error('Git unavailable at /private/project'), new Error('EACCES /private/tasks.yaml'),
+  ], 'Task cleanup and reservation release failed'));
+  const result = await removeTaktGoalTask({ ...input, reason: '片付け' }, {}, signal);
+  expect(result.isError).toBe(true);
+  const message = JSON.stringify(result.content);
+  expect(message).toContain('Git unavailable');
+  expect(message).toContain('permission denied');
+  expect(message).not.toContain('/private/');
+});

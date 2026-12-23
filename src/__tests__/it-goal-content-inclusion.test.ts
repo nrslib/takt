@@ -369,9 +369,10 @@ it('checks a commit pushed outside the PR clone without moving its refs or disca
   git(['clone', '--no-local', cwd, clone]);
   const refs = git(['-C', clone, 'show-ref']);
   const tip = commitFiles({ 'second.txt': 'published by Caccia' }, 'remote change');
+  expect(await hasUnpublishedPrWork(clone, 'main', tip, undefined)).toBe(true);
   expect(() => git(['-C', clone, 'cat-file', '-t', tip])).toThrow();
-  expect(await hasUnpublishedPrWork(clone, 'main', undefined, undefined)).toBe(false);
+  expect(await hasUnpublishedPrWork(clone, 'main', undefined, undefined, 'removal')).toBe(false);
   expect(git(['-C', clone, 'show-ref'])).toBe(refs);
   git(['-C', clone, 'commit', '--allow-empty', '-m', 'unpublished']);
-  expect(await hasUnpublishedPrWork(clone, 'main', undefined, undefined)).toBe(true);
+  expect(await hasUnpublishedPrWork(clone, 'main', undefined, undefined, 'removal')).toBe(true);
 });

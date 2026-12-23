@@ -109,7 +109,7 @@ it('propagates a merge-base failure instead of reporting an absent ancestor', as
 });
 it('detects uncommitted PR work without querying the remote', async () => {
   processOutput([Buffer.from(' M code.txt\n')]);
-  expect(await hasUnpublishedPrWork('/clone', 'feature/pr', undefined, undefined)).toBe(true);
+  expect(await hasUnpublishedPrWork('/clone', 'feature/pr', undefined, undefined, 'removal')).toBe(true);
   expect(doubles.spawn).toHaveBeenCalledOnce();
   expect(doubles.spawn.mock.calls[0]![1]).toEqual(expect.arrayContaining(['status', '--porcelain', '--untracked-files=all']));
 });
@@ -119,7 +119,7 @@ it.each([0, 1])('checks PR HEAD against the current remote tip (containment: %s)
   processOutput([]);
   processOutput([], code);
   if (code === 0) processOutput([Buffer.from(`${targetSha}\trefs/heads/feature/pr\n`)]);
-  expect(await hasUnpublishedPrWork('/clone', 'feature/pr', undefined, undefined)).toBe(code === 1);
+  expect(await hasUnpublishedPrWork('/clone', 'feature/pr', undefined, undefined, 'removal')).toBe(code === 1);
   expect(doubles.spawn.mock.calls[1]![1]).toEqual(expect.arrayContaining([
     'ls-remote', '--exit-code', '--heads', 'origin', 'refs/heads/feature/pr',
   ]));
@@ -136,25 +136,46 @@ it('does not authorize removal when fetching a missing PR commit fails', async (
   processOutput([]);
   processOutput([], 1);
   processOutput([], 128, 'remote unavailable');
-  await expect(hasUnpublishedPrWork('/clone', 'feature/pr', targetSha, undefined)).rejects.toThrow('fetch failed');
+  await expect(hasUnpublishedPrWork('/clone', 'feature/pr', targetSha, undefined, 'removal')).rejects.toThrow('fetch failed');
 });
-it.each(['moved', 'deleted'])('keeps the clone if the branch was %s before the final check', async (change) => {
+it.each([undefined, targetSha])('retains a clone missing the published commit during automatic cleanup (%s)', async (sha) => {
   processOutput([]);
-  processOutput([Buffer.from(`${targetSha}\trefs/heads/feature/pr\n`)]);
+  if (sha === undefined) processOutput([Buffer.from(`${targetSha}\trefs/heads/feature/pr\n`)]);
   processOutput([], 1);
-  processOutput([]);
-  processOutput([]);
-  processOutput([]);
-  if (change === 'deleted') processOutput([], 2);
-  else processOutput([Buffer.from(`${sourceSha}\trefs/heads/feature/pr\n`)]);
-  expect(await hasUnpublishedPrWork('/clone', 'feature/pr', undefined, undefined)).toBe(true);
-  expect(doubles.spawn.mock.calls.at(-2)![1]).toContain('merge-base');
-  expect(doubles.spawn.mock.calls.at(-1)![1]).toContain('ls-remote');
+  expect(await hasUnpublishedPrWork('/clone', 'feature/pr', sha, undefined)).toBe(true);
+  expect(doubles.spawn.mock.calls.at(-1)![1]).toContain('rev-parse');
 });
+it('uses only the exact PR branch when ls-remote returns multiple suffix matches', async () => {
+  const refs = Buffer.from(`${sourceSha}\trefs/heads/refs/heads/feature/pr\n${targetSha}\trefs/heads/feature/pr\n`);
+  processOutput([]);
+  processOutput([refs]);
+  processOutput([]);
+  processOutput([]);
+  processOutput([refs]);
+  expect(await hasUnpublishedPrWork('/clone', 'feature/pr', undefined, undefined, 'removal')).toBe(false);
+  expect(doubles.spawn.mock.calls[3]![1]).toContain(targetSha);
+});
+it.each([['moved', 1], ['deleted', 1], ['moved', 0], ['deleted', 0]] as const)(
+  'keeps the clone if the branch was %s before the final check (rev-parse %s)', async (change, code) => {
+    processOutput([]);
+    processOutput([Buffer.from(`${targetSha}\trefs/heads/feature/pr\n`)]);
+    processOutput([], code);
+    if (code === 1) {
+      processOutput([]);
+      processOutput([]);
+    }
+    processOutput([]);
+    if (change === 'deleted') processOutput([], 2);
+    else processOutput([Buffer.from(`${sourceSha}\trefs/heads/feature/pr\n`)]);
+    expect(await hasUnpublishedPrWork('/clone', 'feature/pr', undefined, undefined, 'removal')).toBe(true);
+    expect(doubles.spawn.mock.calls.at(-2)![1]).toContain('merge-base');
+    expect(doubles.spawn.mock.calls.at(-1)![1]).toContain('ls-remote');
+  },
+);
 it('keeps PR work if the remote branch is missing', async () => {
   processOutput([]);
   processOutput([], 2);
-  expect(await hasUnpublishedPrWork('/clone', 'feature/pr', undefined, undefined)).toBe(true);
+  expect(await hasUnpublishedPrWork('/clone', 'feature/pr', undefined, undefined, 'removal')).toBe(true);
 });
 it.each(['status', 'remote', 'containment', 'overflow'] as const)('propagates PR work inspection failure at %s', async (stage) => {
   if (stage !== 'status') processOutput([]);
@@ -162,7 +183,7 @@ it.each(['status', 'remote', 'containment', 'overflow'] as const)('propagates PR
   if (stage === 'containment') processOutput([]);
   if (stage === 'overflow') processOutput([Buffer.alloc(4097)]);
   else processOutput([], 128, 'Git unavailable');
-  await expect(hasUnpublishedPrWork('/clone', 'feature/pr', undefined, undefined)).rejects.toThrow();
+  await expect(hasUnpublishedPrWork('/clone', 'feature/pr', undefined, undefined, 'removal')).rejects.toThrow();
 });
 it('rejects incomplete output when a complete Git result is required', async () => {
   processOutput([Buffer.alloc(8 * 1024 * 1024 + 1)]);

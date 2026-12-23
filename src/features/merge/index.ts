@@ -236,7 +236,7 @@ export async function executePersistedPrMergeTask(
       assertReusableWorktreePath(projectCwd, worktreePath);
       if (!await hasUnpublishedPrWork(worktreePath, data.branch!, execution.result.headSha, undefined)) {
         rmSync(worktreePath, { recursive: true, force: true });
-        runner.clearCompletedPrMergeWorktree(task.name);
+        runner.clearCompletedPrMergeWorktree(task.name, worktreePath);
       }
     } catch (cleanupError) {
       log.error('PR workflow clone cleanup failed; the completed task retains its clone path', {

@@ -27,7 +27,7 @@ export function removeTaktGoalTask(input: RemoveGoalTaskInput, deps: McpOperatio
     const inspectClone = async (path: string) => {
       assertReusableWorktreePath(input.cwd, path);
       if (target.branch === undefined) throw new Error('PR merge task branch is missing');
-      if (await hasUnpublishedPrWork(path, target.branch, undefined, signal)) {
+      if (await hasUnpublishedPrWork(path, target.branch, undefined, signal, 'removal')) {
         throw new Error('PR merge task has unpublished changes; use discardUnmerged to discard them explicitly');
       }
     };

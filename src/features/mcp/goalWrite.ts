@@ -1,3 +1,5 @@
+import { safeExternalErrorMessage } from '../../shared/utils/safeExternalErrorMessage.js';
+import { textResult } from './response.js';
 import { GoalStore } from '../../infra/goals/store.js';
 import { isGoalPaused } from '../../infra/goals/state.js';
 import { resolveManagerNotificationOptions, sendSavedGoalNotifications } from '../manager/notifications.js';
@@ -51,5 +53,11 @@ export async function goalWrite(
     await sendSavedGoalNotifications(input.cwd, previous, current, options.webhookUrl,
       ...(reconciledPr ? [true] as const : [] as const));
     return jsonResult(result, prBodyFailed);
-  } catch (error) { return errorResult(errorContext, error); }
+  } catch (error) {
+    if (tool === 'remove' && error instanceof AggregateError) {
+      const causes = error.errors.map(safeExternalErrorMessage).join(' / ');
+      return textResult(`${errorContext}: ${safeExternalErrorMessage(error)} (${causes})`, true);
+    }
+    return errorResult(errorContext, error);
+  }
 }

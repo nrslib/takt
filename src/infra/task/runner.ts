@@ -87,8 +87,8 @@ export class TaskRunner {
     return this.lifecycle.enqueuePrMergeTask(input);
   }
 
-  clearCompletedPrMergeWorktree(taskName: string): void {
-    this.lifecycle.clearCompletedPrMergeWorktree(taskName);
+  clearCompletedPrMergeWorktree(taskName: string, worktreePath: string): void {
+    this.lifecycle.clearCompletedPrMergeWorktree(taskName, worktreePath);
   }
 
   recordPrMergeClonePrepared(taskName: string, executionId?: string): void {
