@@ -196,6 +196,7 @@ it('manager registers an Epic and repository goals covering every approved crite
   const progress = (await f.progress())!;
   expect(progress).toMatchObject({ state: 'completed', decision: f.epicDecision });
   const epic = await new EpicStore(f.directory, f.workspace.id).get(progress.epicId!);
+  expect(epic.members.map((member) => member.repositoryDirectory).sort()).toEqual([...f.repositories].sort());
   expect(epic.members).toEqual(progress.goals.map((goal) => ({ repositoryDirectory: goal.repositoryDirectory, goalId: goal.id })));
   expect(epic.acceptanceCriteria.map((criterion) => criterion.description)).toEqual(f.context.proposal.summary.acceptanceCriteria);
   expect(JSON.parse(epic.changes[0]!.reason).proposal).toEqual(f.context.proposal);
