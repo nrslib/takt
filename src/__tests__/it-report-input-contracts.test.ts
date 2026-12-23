@@ -120,6 +120,54 @@ describe('builtin implementation report input contracts', () => {
       expect(readFileSync(pinned, 'utf8')).toBe('PRIOR-DECISION-ONLY');
     });
 
+    it('uses the decision that triggered each remediation round (' + language + ')', () => {
+      writeFileSync(join(root, '.takt', 'config.yaml'), `language: ${language}\n`);
+      const workflow = loadWorkflowFromFile(join(getBuiltinWorkflowsDir(language), 'peer-review.yaml'), root);
+      const call = workflow.steps.find((step) => step.name === 'remediation')!;
+      if (call.kind !== 'workflow_call') throw new Error('Expected remediation call');
+      const planner = resolveWorkflowCallTarget(workflow, call, root)!.steps.find((step) => step.name === 'fix-plan')!;
+      const state = createInitialState(workflow, { projectCwd: root });
+      const participation = new WorkflowStepParticipationIndex(new Map());
+      const store = new ReportExecutionStore(root);
+      const record = (producer: string, content: string) => {
+        const identity = buildWorkflowStepParticipationIdentity(getWorkflowReference(workflow), producer, []);
+        const names = producer === 'final-gate' ? ['review-resolution.md', 'summary.md'] : ['review-resolution.md'];
+        const id = store.begin(identity, producer, root, names);
+        for (const name of names) {
+          const body = name === 'summary.md' ? 'GATE_SUMMARY' : content;
+          writeFileSync(join(root, name), body);
+          store.capture(root, name, body);
+        }
+        store.finish(id, true);
+        participation.record(workflow, producer, [], names);
+        state.stepOutputs.set(producer, { persona: producer, status: 'done', content, timestamp: new Date(0) });
+      };
+      const plan = () => {
+        const inputs = resolveDeclaredReportInputs(call, {
+          workflow, state, projectCwd: root, lookupCwd: root, reportDir: root, resumeStackPrefix: [],
+          sharedRuntime: { startedAtMs: 0, reportExecutions: store, workflowStepParticipationIndex: participation,
+            workflowCallInvocationEvidence: { kind: 'exact', index: new WorkflowCallInvocationIndex(new Map()) } },
+        })!;
+        return new InstructionBuilder(planner, makeInstructionContext({
+          reportDir: root, language, declaredReportInputs: [inputs],
+        })).prepare().text;
+      };
+      record('review-adjudication', 'NO_PENDING_FINDINGS');
+      record('final-gate', 'REJECT_FOUR_FINDINGS');
+      const rejection = plan();
+      expect(rejection).toContain('REJECT_FOUR_FINDINGS');
+      expect(rejection).not.toContain('NO_PENDING_FINDINGS');
+
+      record('review-adjudication', 'NEXT_ROUND_FINDING');
+      const next = plan();
+      expect(next).toContain('NEXT_ROUND_FINDING');
+      expect(next).not.toContain('REJECT_FOUR_FINDINGS');
+
+      const gate = buildWorkflowStepParticipationIdentity(getWorkflowReference(workflow), 'final-gate', []);
+      store.begin(gate, 'final-gate', root, ['review-resolution.md']);
+      expect(plan).toThrow(/incomplete/);
+    });
+
     it('resolves builtin report input declarations (' + language + ')', () => {
       writeFileSync(join(root, '.takt', 'config.yaml'), `language: ${language}\n`);
       const resolver: WorkflowCallResolver = ({ parentWorkflow, step }) => resolveWorkflowCallTarget(parentWorkflow, step, root);

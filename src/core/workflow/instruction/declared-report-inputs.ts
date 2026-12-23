@@ -84,10 +84,21 @@ function resolveReportInputEntry(
   declaration: WorkflowReportInput,
   names: readonly string[],
 ): DeclaredReportInputs {
-  const primary = context.workflow.steps.find((step) => step.name === declaration.fromStep);
-  const source = primary !== undefined && declaration.fallbackFromStep !== undefined && !hasSourceExecutionEvidence(primary, context)
-    ? context.workflow.steps.find((step) => step.name === declaration.fallbackFromStep)
-    : primary;
+  let source = context.workflow.steps.find((step) => step.name === declaration.fromStep);
+  if (source && declaration.fallbackFromStep) {
+    if (declaration.selectLatest) {
+      const store = context.sharedRuntime.reportExecutions;
+      const report = declaration.reports[0];
+      if (!store || !report) throw new Error('select_latest requires report execution records and an explicit report');
+      const identities = [source.name, declaration.fallbackFromStep].map((name) =>
+        buildWorkflowStepParticipationIdentity(getWorkflowReference(context.workflow), name, context.resumeStackPrefix));
+      if (store.latestProducer(identities, report) !== identities[0]) {
+        source = context.workflow.steps.find((step) => step.name === declaration.fallbackFromStep);
+      }
+    } else if (!hasSourceExecutionEvidence(source, context)) {
+      source = context.workflow.steps.find((step) => step.name === declaration.fallbackFromStep);
+    }
+  }
   if (source === undefined) {
     throw new Error(`Report input source "${declaration.fromStep}" is not a step in this workflow`);
   }

@@ -272,6 +272,16 @@ export class ReportExecutionStore {
     this.active.delete(id);
   }
 
+  latestProducer(identities: readonly string[], reportName: string): string {
+    const sources = new Map(identities.map((identity) => {
+      const saved = this.inherited.get(identity)?.get(reportName)?.savedIdentity;
+      return [saved ?? identity, identity] as const;
+    }));
+    const latest = this.read()?.executions.filter((entry) => sources.has(entry.identity)).at(-1);
+    if (!latest?.completed) throw new Error(`Latest execution for "${reportName}" is missing or incomplete`);
+    return sources.get(latest.identity)!;
+  }
+
   executions(identity: string): readonly ReportExecution[] {
     return this.read()?.executions.filter((entry) => entry.identity === identity) ?? [];
   }

@@ -285,6 +285,8 @@ steps:
   - name: remediation
     input_reports:
       - from_step: review-adjudication
+        fallback_from_step: final-gate
+        select_latest: true
         reports: [review-resolution.md]
         history: {previous: 2}
     description: 裁定で修正対象とした問題の修正計画を立て、実装と独立検証を繰り返して解消する
