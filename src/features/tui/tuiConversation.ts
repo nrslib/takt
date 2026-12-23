@@ -34,6 +34,7 @@ import {
   createImagePasteHandler,
   type ImageAttachmentStore,
   resolvePromptImageAttachments,
+  type SentImageAttachments,
 } from '../interactive/imageAttachments.js';
 import type { PastedImage } from '../interactive/inlineImagePaste.js';
 import type { UndeliveredMessages } from '../interactive/undeliveredMessages.js';
@@ -53,6 +54,8 @@ export interface TuiConversationOptions {
   workflowContext?: WorkflowContext;
   /** Images pasted during this run; referenced from prompts by placeholder. */
   attachmentStore: ImageAttachmentStore;
+  /** Images the user sent in this run; only these reach provider calls. */
+  sentImageAttachments?: SentImageAttachments;
   /** Task text supplied on the command line; seeds the conversation history. */
   userMessage?: string;
   /** Previous session transcript included once as reference on the first provider call. */
@@ -266,7 +269,7 @@ export function createTuiConversation(options: TuiConversationOptions): TuiConve
     ...(options.persistSession === false ? { persistSession: false } : {}),
     ...(options.sourceContext ? { sourceContext: options.sourceContext } : {}),
     resolveImageAttachments: (prompt) =>
-      resolvePromptImageAttachments(prompt, options.attachmentStore.listAttachments()),
+      resolvePromptImageAttachments(prompt, options.sentImageAttachments?.list() ?? []),
   });
 
   const previousOrder = resolvePreviousOrder(strategy.previousOrderContent);

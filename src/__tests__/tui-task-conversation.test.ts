@@ -257,6 +257,64 @@ describe('runTuiTaskConversation', () => {
         sessionStoreAttachments[0],
         sessionStoreAttachments[2],
       ]);
+      expect(mockCreateTuiConversation).toHaveBeenCalledOnce();
+      const conversationOptions = mockCreateTuiConversation.mock.calls[0]?.[0] as {
+        sentImageAttachments?: { list(): readonly InteractiveImageAttachment[] };
+      } | undefined;
+      expect(conversationOptions?.sentImageAttachments).toBeDefined();
+      expect(conversationOptions?.sentImageAttachments?.list()).toEqual([
+        sessionStoreAttachments[0],
+        sessionStoreAttachments[2],
+      ]);
+    } finally {
+      result?.cleanupAttachments?.();
+    }
+  });
+
+  it('should not give the summary confirmation or result an image saved after its placeholder was sent', async () => {
+    mockCreateTuiConversation.mockReturnValue({
+      submit: vi.fn().mockResolvedValue({ kind: 'assistant_response', content: 'ok' }),
+      createInstruction: vi.fn(),
+    });
+    const submitInput = (text: string) => ({
+      text,
+      abortSignal: new AbortController().signal,
+      onAssistantChunk: vi.fn(),
+    });
+    const normalizeSummaryTask = vi.fn((
+      task: string,
+      attachments: readonly InteractiveImageAttachment[],
+    ) => ({ task, attachments }));
+    const selectGoAction = vi.fn().mockResolvedValue('execute');
+    mockRunTuiConversation.mockImplementation(async (options: {
+      conversation: {
+        submit: (value: { text: string }) => Promise<unknown>;
+      };
+      chooseAction: (
+        task: string,
+        origin?: string,
+      ) => Promise<{ action: string; task: string } | null>;
+    }) => {
+      await options.conversation.submit(submitInput('look at [Image #1] before any image is saved'));
+      sessionStoreAttachments.push({
+        placeholder: '[Image #1]',
+        tempPath: '/tmp/image-1.png',
+        fileName: 'image-1.png',
+      });
+      const chosen = await options.chooseAction('revised order', 'go');
+      expect(chosen).toEqual({ action: 'execute', task: 'revised order' });
+      return { action: 'execute', task: chosen?.task ?? '' };
+    });
+
+    let result: Awaited<ReturnType<typeof runTuiTaskConversation>> | undefined;
+    try {
+      result = await runTuiTaskConversation({
+        cwd: '/repo',
+        plan: createPlan({ selectGoAction, normalizeSummaryTask }),
+      });
+      expect(normalizeSummaryTask).toHaveBeenCalledExactlyOnceWith('revised order', []);
+      expect(result.attachments).toBeUndefined();
+      expect(result.cleanupAttachments).toBeDefined();
     } finally {
       result?.cleanupAttachments?.();
     }
