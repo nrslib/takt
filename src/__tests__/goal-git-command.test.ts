@@ -117,13 +117,14 @@ it.each([0, 1])('checks PR HEAD against the current remote tip (containment: %s)
   processOutput([]);
   processOutput([Buffer.from(`${targetSha}\trefs/heads/feature/pr\n`)]);
   processOutput([]);
+  processOutput([Buffer.from(`${targetSha}\trefs/heads/feature/pr\n`)]);
   processOutput([], code);
-  if (code === 0) processOutput([Buffer.from(`${targetSha}\trefs/heads/feature/pr\n`)]);
+  if (code === 0) processOutput([]);
   expect(await hasUnpublishedPrWork('/clone', 'feature/pr', undefined, undefined, 'removal')).toBe(code === 1);
   expect(doubles.spawn.mock.calls[1]![1]).toEqual(expect.arrayContaining([
     'ls-remote', '--exit-code', '--heads', 'origin', 'refs/heads/feature/pr',
   ]));
-  expect(doubles.spawn.mock.calls[3]![1]).toEqual(expect.arrayContaining(['merge-base', '--is-ancestor', 'HEAD', targetSha]));
+  expect(doubles.spawn.mock.calls[4]![1]).toEqual(expect.arrayContaining(['merge-base', '--is-ancestor', 'HEAD', targetSha]));
 });
 it('uses an already observed PR tip when checking cleanup after execution', async () => {
   processOutput([]);
@@ -150,28 +151,38 @@ it('uses only the exact PR branch when ls-remote returns multiple suffix matches
   processOutput([]);
   processOutput([refs]);
   processOutput([]);
-  processOutput([]);
   processOutput([refs]);
+  processOutput([]);
+  processOutput([]);
   expect(await hasUnpublishedPrWork('/clone', 'feature/pr', undefined, undefined, 'removal')).toBe(false);
-  expect(doubles.spawn.mock.calls[3]![1]).toContain(targetSha);
+  expect(doubles.spawn.mock.calls[4]![1]).toContain(targetSha);
 });
 it.each([['moved', 1], ['deleted', 1], ['moved', 0], ['deleted', 0]] as const)(
   'keeps the clone if the branch was %s before the final check (rev-parse %s)', async (change, code) => {
     processOutput([]);
     processOutput([Buffer.from(`${targetSha}\trefs/heads/feature/pr\n`)]);
     processOutput([], code);
-    if (code === 1) {
-      processOutput([]);
-      processOutput([]);
-    }
-    processOutput([]);
+    if (code === 1) processOutput([]);
     if (change === 'deleted') processOutput([], 2);
     else processOutput([Buffer.from(`${sourceSha}\trefs/heads/feature/pr\n`)]);
     expect(await hasUnpublishedPrWork('/clone', 'feature/pr', undefined, undefined, 'removal')).toBe(true);
-    expect(doubles.spawn.mock.calls.at(-2)![1]).toContain('merge-base');
     expect(doubles.spawn.mock.calls.at(-1)![1]).toContain('ls-remote');
   },
 );
+it.each([0, 1])('keeps edits made during the last remote query (rev-parse %s)', async (code) => {
+  const tip = Buffer.from(`${targetSha}\trefs/heads/feature/pr\n`);
+  processOutput([]);
+  processOutput([tip]);
+  processOutput([], code);
+  if (code === 1) processOutput([]);
+  processOutput([tip]);
+  processOutput([]);
+  processOutput([Buffer.from('?? local.txt\n')]);
+  expect(await hasUnpublishedPrWork('/clone', 'feature/pr', undefined, undefined, 'removal')).toBe(true);
+  expect(doubles.spawn.mock.calls.at(-3)![1]).toContain('ls-remote');
+  expect(doubles.spawn.mock.calls.at(-2)![1]).toContain('merge-base');
+  expect(doubles.spawn.mock.calls.at(-1)![1]).toContain('status');
+});
 it('keeps PR work if the remote branch is missing', async () => {
   processOutput([]);
   processOutput([], 2);
@@ -180,7 +191,10 @@ it('keeps PR work if the remote branch is missing', async () => {
 it.each(['status', 'remote', 'containment', 'overflow'] as const)('propagates PR work inspection failure at %s', async (stage) => {
   if (stage !== 'status') processOutput([]);
   if (stage === 'containment') processOutput([Buffer.from(`${targetSha}\trefs/heads/feature/pr\n`)]);
-  if (stage === 'containment') processOutput([]);
+  if (stage === 'containment') {
+    processOutput([]);
+    processOutput([Buffer.from(`${targetSha}\trefs/heads/feature/pr\n`)]);
+  }
   if (stage === 'overflow') processOutput([Buffer.alloc(4097)]);
   else processOutput([], 128, 'Git unavailable');
   await expect(hasUnpublishedPrWork('/clone', 'feature/pr', undefined, undefined, 'removal')).rejects.toThrow();

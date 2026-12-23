@@ -137,7 +137,8 @@ export async function hasUnpublishedPrWork(
 ): Promise<boolean> {
   const timeout = AbortSignal.timeout(30_000);
   const checkSignal = signal === undefined ? timeout : AbortSignal.any([signal, timeout]);
-  if (await goalGitText(cwd, ['status', '--porcelain', '--untracked-files=all'], checkSignal) !== '') return true;
+  const hasChanges = async () => await goalGitText(cwd, ['status', '--porcelain', '--untracked-files=all'], checkSignal) !== '';
+  if (await hasChanges()) return true;
   const tip = publishedHeadSha === undefined ? await readPrBranchTip(cwd, branch, checkSignal) : parseObjectId(publishedHeadSha);
   if (tip === undefined) return true;
   const local = await runGoalGit(cwd, ['rev-parse', '--verify', '--quiet', `${tip}^{commit}`], 0, checkSignal, [0, 1]);
@@ -147,10 +148,11 @@ export async function hasUnpublishedPrWork(
     await goalGitText(cwd, [
       'fetch', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules', '--refmap=', 'origin', tip,
     ], checkSignal);
-    if (await goalGitText(cwd, ['status', '--porcelain', '--untracked-files=all'], checkSignal) !== '') return true;
   }
+  if (purpose === 'removal' && await readPrBranchTip(cwd, branch, checkSignal) !== tip) return true;
+  // A user can edit or commit during network I/O even while the task is reserved.
   if (!await isGoalCommitIncluded(cwd, 'HEAD', tip, checkSignal)) return true;
-  return purpose === 'removal' && await readPrBranchTip(cwd, branch, checkSignal) !== tip;
+  return purpose === 'removal' && await hasChanges();
 }
 
 const CONTENT_OUTPUT_LIMIT = 8 * 1024 * 1024;
