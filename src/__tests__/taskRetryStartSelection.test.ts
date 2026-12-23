@@ -263,6 +263,23 @@ describe('invalid saved resume position', () => {
     expect(description).not.toMatch(/valid prefix/i);
   });
 
+  it.each([
+    ['project:root', 'caccia_failed', 2],
+    ['builtin:root', 'caccia_limit', 2],
+    ['builtin:root', 'caccia_failed', undefined],
+  ] as const)('preserves %s / %s without a matching built-in failed attempt (%s)', (ref, step, attempts) => {
+    const root = makeWorkflow({
+      name: 'merge-prepare', ref,
+      steps: [systemStep('caccia', [{ type: 'caccia', pr: 42 }]), systemStep(step, [{ type: 'comment_pr', pr: 42, body: 'stop' }])],
+    });
+    const point = rootResumePoint(step, 'system');
+    const resumePoint = { ...point, stack: [{ ...point.stack[0]!, workflow: root.name, workflow_ref: ref,
+      step_iterations: { [step]: 1, ...(attempts === undefined ? {} : { caccia: attempts }) } }] };
+    const options = { ...pathContext, resumePoint };
+    const { defaultId } = buildTaskRetryStartOptions(root, options);
+    expect(resolveTaskRetryStartOption(root, options, defaultId).selection).toEqual({ kind: 'resume', resumePoint });
+  });
+
   it('should notify and cancel without a picker when an invalid checkpoint has no restart target', async () => {
     const root = makeWorkflow({
       name: 'default', ref: 'project:root',

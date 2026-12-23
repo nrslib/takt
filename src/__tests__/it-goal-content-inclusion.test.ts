@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { checkGoalCompletion, completeGoal, reopenGoal } from '../infra/goals/integration.js';
-import { isGoalCommitIncluded, isGoalContentIncluded, isGoalContentIncludedSync } from '../infra/goals/git-command.js';
+import { hasUnpublishedPrWork, isGoalCommitIncluded, isGoalContentIncluded, isGoalContentIncludedSync } from '../infra/goals/git-command.js';
 import { buildSafeGitEnvironment } from '../infra/task/git-environment.js';
 import { GoalStore } from '../infra/goals/store.js';
 import type { Goal } from '../infra/goals/schema.js';
@@ -362,4 +362,16 @@ it.each([false, true])('rechecks recorded local gitlink inclusion=%s at the reop
     expect(await store.get(goal.id)).toEqual({ ...before, status: 'created', workLog: [expect.objectContaining({ summary: '追加の修正' })] });
   }
   expect(save).toHaveBeenCalledOnce();
+});
+
+it('checks a commit pushed outside the PR clone without moving its refs or discarding local commits', async () => {
+  const clone = join(cwd, 'pr-clone');
+  git(['clone', '--no-local', cwd, clone]);
+  const refs = git(['-C', clone, 'show-ref']);
+  const tip = commitFiles({ 'second.txt': 'published by Caccia' }, 'remote change');
+  expect(() => git(['-C', clone, 'cat-file', '-t', tip])).toThrow();
+  expect(await hasUnpublishedPrWork(clone, 'main', undefined, undefined)).toBe(false);
+  expect(git(['-C', clone, 'show-ref'])).toBe(refs);
+  git(['-C', clone, 'commit', '--allow-empty', '-m', 'unpublished']);
+  expect(await hasUnpublishedPrWork(clone, 'main', undefined, undefined)).toBe(true);
 });

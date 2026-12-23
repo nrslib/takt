@@ -116,18 +116,33 @@ it('detects uncommitted PR work without querying the remote', async () => {
 it.each([0, 1])('checks PR HEAD against the current remote tip (containment: %s)', async (code) => {
   processOutput([]);
   processOutput([Buffer.from(`${targetSha}\trefs/heads/feature/pr\n`)]);
+  processOutput([]);
   processOutput([], code);
   expect(await hasUnpublishedPrWork('/clone', 'feature/pr', undefined, undefined)).toBe(code === 1);
   expect(doubles.spawn.mock.calls[1]![1]).toEqual(expect.arrayContaining([
     'ls-remote', '--exit-code', '--heads', 'origin', 'refs/heads/feature/pr',
   ]));
-  expect(doubles.spawn.mock.calls[2]![1]).toEqual(expect.arrayContaining(['merge-base', '--is-ancestor', 'HEAD', targetSha]));
+  expect(doubles.spawn.mock.calls[3]![1]).toEqual(expect.arrayContaining(['merge-base', '--is-ancestor', 'HEAD', targetSha]));
 });
 it('uses an already observed PR tip when checking cleanup after execution', async () => {
   processOutput([]);
+  processOutput([]);
   processOutput([], 0);
   expect(await hasUnpublishedPrWork('/clone', 'feature/pr', targetSha, undefined)).toBe(false);
-  expect(doubles.spawn).toHaveBeenCalledTimes(2);
+  expect(doubles.spawn).toHaveBeenCalledTimes(3);
+});
+it('does not authorize removal when fetching a missing PR commit fails', async () => {
+  processOutput([]);
+  processOutput([], 1);
+  processOutput([], 128, 'remote unavailable');
+  await expect(hasUnpublishedPrWork('/clone', 'feature/pr', targetSha, undefined)).rejects.toThrow('fetch failed');
+});
+it('keeps PR work if the branch moved during the fetch', async () => {
+  processOutput([]);
+  processOutput([], 1);
+  processOutput([]);
+  processOutput([Buffer.from(`${sourceSha}\trefs/heads/feature/pr\n`)]);
+  expect(await hasUnpublishedPrWork('/clone', 'feature/pr', targetSha, undefined)).toBe(true);
 });
 it('keeps PR work if the remote branch is missing', async () => {
   processOutput([]);
@@ -137,6 +152,7 @@ it('keeps PR work if the remote branch is missing', async () => {
 it.each(['status', 'remote', 'containment', 'overflow'] as const)('propagates PR work inspection failure at %s', async (stage) => {
   if (stage !== 'status') processOutput([]);
   if (stage === 'containment') processOutput([Buffer.from(`${targetSha}\trefs/heads/feature/pr\n`)]);
+  if (stage === 'containment') processOutput([]);
   if (stage === 'overflow') processOutput([Buffer.alloc(4097)]);
   else processOutput([], 128, 'Git unavailable');
   await expect(hasUnpublishedPrWork('/clone', 'feature/pr', undefined, undefined)).rejects.toThrow();

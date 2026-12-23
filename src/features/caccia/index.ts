@@ -43,12 +43,20 @@ const PUSHED_HEAD_WAIT_MS = 30_000;
 const ownedTemporaryClones = new Map<string, () => void>();
 let temporaryCloneExitListenerInstalled = false;
 
+function removeCloneDirectory(cwd: string, force: boolean): void {
+  try {
+    rmSync(cwd, { recursive: true, force, maxRetries: 3, retryDelay: 100 });
+  } catch (error) {
+    throw new Error(`Caccia temporary clone cleanup failed: ${getErrorMessage(error)}`, { cause: error });
+  }
+}
+
 function cleanupOwnedTemporaryClonesOnExit(): void {
   const failures: Array<{ cwd: string; error: unknown }> = [];
   for (const [cwd, releaseGitOperations] of [...ownedTemporaryClones]) {
     releaseGitOperations();
     try {
-      rmSync(cwd, { recursive: true, force: true });
+      removeCloneDirectory(cwd, true);
       ownedTemporaryClones.delete(cwd);
     } catch (error) {
       failures.push({ cwd, error });
@@ -83,7 +91,7 @@ function registerOwnedTemporaryClone(cwd: string, releaseGitOperations: () => vo
 
 function removeOwnedTemporaryClone(cwd: string, force: boolean): void {
   ownedTemporaryClones.get(cwd)?.();
-  rmSync(cwd, { recursive: true, force });
+  removeCloneDirectory(cwd, force);
   ownedTemporaryClones.delete(cwd);
   if (ownedTemporaryClones.size === 0 && temporaryCloneExitListenerInstalled) {
     process.removeListener('exit', cleanupOwnedTemporaryClonesOnExit);

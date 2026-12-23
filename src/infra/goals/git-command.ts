@@ -119,20 +119,35 @@ export async function hasGoalMergeBase(
   return result.code === 0;
 }
 
+async function readPrBranchTip(cwd: string, branch: string, signal: AbortSignal): Promise<string | undefined> {
+  const ref = toLocalBranchRef(branch);
+  const advertised = await runGoalGit(cwd, ['ls-remote', '--exit-code', '--heads', 'origin', ref], 4096, signal, [0, 2]);
+  if (advertised.code === 2) return undefined;
+  if (advertised.truncated) throw new Error('PR remote ref output exceeds the limit');
+  const [sha, name] = advertised.output.toString('utf8').trim().split('\t');
+  if (name !== ref || !sha) throw new Error('Unexpected PR remote ref');
+  return sha;
+}
+
 export async function hasUnpublishedPrWork(
   cwd: string, branch: string, publishedHeadSha: string | undefined, signal: AbortSignal | undefined,
 ): Promise<boolean> {
   const timeout = AbortSignal.timeout(30_000);
   const checkSignal = signal === undefined ? timeout : AbortSignal.any([signal, timeout]);
   if (await goalGitText(cwd, ['status', '--porcelain', '--untracked-files=all'], checkSignal) !== '') return true;
-  let remoteSha = publishedHeadSha;
-  if (remoteSha === undefined) {
-    const advertised = await runGoalGit(cwd, ['ls-remote', '--exit-code', '--heads', 'origin', toLocalBranchRef(branch)], 4096, checkSignal, [0, 2]);
-    if (advertised.code === 2) return true;
-    if (advertised.truncated) throw new Error('PR remote ref output exceeds the limit');
-    remoteSha = advertised.output.toString('utf8').split(/\s/u)[0]!;
+  const remoteSha = publishedHeadSha ?? await readPrBranchTip(cwd, branch, checkSignal);
+  if (remoteSha === undefined) return true;
+  const tip = parseObjectId(remoteSha);
+  const local = await runGoalGit(cwd, ['rev-parse', '--verify', '--quiet', `${tip}^{commit}`], 0, checkSignal, [0, 1]);
+  if (local.code === 1) {
+    // Caccia can push from a different clone. Fetch only the observed commit without moving any refs.
+    await goalGitText(cwd, [
+      'fetch', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules', '--refmap=', 'origin', tip,
+    ], checkSignal);
+    if (await readPrBranchTip(cwd, branch, checkSignal) !== tip) return true;
+    if (await goalGitText(cwd, ['status', '--porcelain', '--untracked-files=all'], checkSignal) !== '') return true;
   }
-  return !await isGoalCommitIncluded(cwd, 'HEAD', remoteSha, checkSignal);
+  return !await isGoalCommitIncluded(cwd, 'HEAD', tip, checkSignal);
 }
 
 const CONTENT_OUTPUT_LIMIT = 8 * 1024 * 1024;
