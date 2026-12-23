@@ -1,3 +1,4 @@
+import { TaskDeletionService } from '../infra/task/taskDeletionService.js';
 vi.mock('../infra/goals/branch-sync.js', async (original) => ({ ...await original<typeof import('../infra/goals/branch-sync.js')>(), synchronizeGoalBranch: vi.fn(async () => ({ status: 'unchanged', localSha: 'a'.repeat(40) })) }));
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -301,9 +302,17 @@ describe('Merge workflows own Caccia execution', () => {
     const task = runner.listTaskStateItems()[0]!;
     expect(task.status).toBe('completed');
     expect(task.worktreePath).toBeDefined();
-    runner.clearCompletedPrMergeWorktree(task.name, 'earlier-clone');
+    const cleanup = vi.fn(async () => true);
+    await runner.cleanupCompletedPrMergeWorktree(task.name, 'earlier-clone', cleanup);
+    expect(cleanup).not.toHaveBeenCalled();
     expect(runner.listTaskStateItems()[0]?.worktreePath).toBe(task.worktreePath);
-    runner.clearCompletedPrMergeWorktree(task.name, task.worktreePath!);
+    const service = new TaskDeletionService(new TaskStore(project));
+    await runner.cleanupCompletedPrMergeWorktree(task.name, task.worktreePath!, async () => {
+      const remove = vi.fn();
+      await expect(service.deleteLocalTaskWithInspection(task, remove)).rejects.toThrow('deletion already in progress');
+      expect(remove).not.toHaveBeenCalled();
+      return true;
+    });
     expect(runner.listTaskStateItems()[0]?.worktreePath).toBeUndefined();
   });
 

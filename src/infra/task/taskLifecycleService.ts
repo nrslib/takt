@@ -133,13 +133,6 @@ export class TaskLifecycleService {
     return toTaskInfo(this.projectDir, this.tasksFile, state.tasks[state.tasks.length - 1]!);
   }
 
-  clearCompletedPrMergeWorktree(taskName: string, worktreePath: string): void {
-    this.store.update((current) => ({ tasks: current.tasks.map((task) =>
-      task.name === taskName && task.merge_task === true && task.status === 'completed' && task.worktree_path === worktreePath
-        ? { ...task, worktree_path: undefined } : task),
-    }));
-  }
-
   recordPrMergeClonePrepared(taskName: string, executionId?: string): void {
     this.store.update((current) => {
       const index = current.tasks.findIndex((task) => task.name === taskName);

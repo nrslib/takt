@@ -137,8 +137,7 @@ export async function hasUnpublishedPrWork(
 ): Promise<boolean> {
   const timeout = AbortSignal.timeout(30_000);
   const checkSignal = signal === undefined ? timeout : AbortSignal.any([signal, timeout]);
-  const hasChanges = async () => await goalGitText(cwd, ['status', '--porcelain', '--untracked-files=all'], checkSignal) !== '';
-  if (await hasChanges()) return true;
+  if (await goalGitText(cwd, ['status', '--porcelain', '--untracked-files=all'], checkSignal) !== '') return true;
   const tip = publishedHeadSha === undefined ? await readPrBranchTip(cwd, branch, checkSignal) : parseObjectId(publishedHeadSha);
   if (tip === undefined) return true;
   const local = await runGoalGit(cwd, ['rev-parse', '--verify', '--quiet', `${tip}^{commit}`], 0, checkSignal, [0, 1]);
@@ -149,14 +148,16 @@ export async function hasUnpublishedPrWork(
       'fetch', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules', '--refmap=', 'origin', tip,
     ], checkSignal);
   }
-  if (purpose === 'cleanup') return !await isGoalCommitIncluded(cwd, 'HEAD', tip, checkSignal);
-
-  // A user can edit or commit during network I/O even while the task is reserved.
-  const readHead = async () => parseObjectId(await goalGitText(cwd, ['rev-parse', '--verify', 'HEAD^{commit}'], checkSignal));
-  const head = await readHead();
+  const head = parseObjectId(await goalGitText(cwd, ['rev-parse', '--verify', 'HEAD^{commit}'], checkSignal));
   if (!await isGoalCommitIncluded(cwd, head, tip, checkSignal)) return true;
-  if (await readPrBranchTip(cwd, branch, checkSignal) !== tip || await hasChanges()) return true;
-  return await readHead() !== head;
+  if (purpose === 'removal' && await readPrBranchTip(cwd, branch, checkSignal) !== tip) return true;
+
+  // Check the worktree and the inspected commit together, with no separate Git call after status.
+  const status = await goalGitText(cwd, [
+    'status', '--porcelain=v2', '--branch', '--no-ahead-behind', '--untracked-files=all', '-z',
+  ], checkSignal);
+  const records = status.split('\0');
+  return !records.includes(`# branch.oid ${head}`) || records.some((line) => line !== '' && !line.startsWith('# '));
 }
 
 const CONTENT_OUTPUT_LIMIT = 8 * 1024 * 1024;

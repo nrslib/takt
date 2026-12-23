@@ -62,6 +62,19 @@ export class TaskDeletionService {
     }
   }
 
+  async cleanupCompletedPrClone(target: TaskState, cleanup: () => Promise<boolean>): Promise<void> {
+    if (target.status !== 'completed' || !target.mergeTask || !target.worktreePath || target.remoteAssignment !== undefined) {
+      throw new Error('Expected a completed local PR task with a clone');
+    }
+    const deletionId = this.reserve(target.name, target.status, target);
+    try {
+      const removed = await cleanup();
+      this.clearDeletionReservation(target.name, target.status, deletionId, removed ? target.worktreePath : undefined);
+    } catch (error) {
+      this.releaseAfterFailure(target.name, target.status, deletionId, error);
+    }
+  }
+
   async deleteRemoteTask(
     name: string, status: DeletableTaskStatus, signal: AbortSignal, cleanup?: () => void, expected?: TaskState,
   ): Promise<void> {
@@ -150,12 +163,15 @@ export class TaskDeletionService {
     });
   }
 
-  private clearDeletionReservation(name: string, status: DeletableTaskStatus, deletionId: string): void {
+  private clearDeletionReservation(
+    name: string, status: DeletableTaskStatus, deletionId: string, removedClone?: string,
+  ): void {
     this.store.update((current) => ({
       tasks: current.tasks.map((task) => {
         if (task.name !== name || task.status !== status || task.deletion?.id !== deletionId) return task;
         const restored = { ...task };
         delete restored.deletion;
+        if (removedClone !== undefined && restored.worktree_path === removedClone) delete restored.worktree_path;
         return restored;
       }),
     }), { deletionId });

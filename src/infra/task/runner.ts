@@ -87,8 +87,10 @@ export class TaskRunner {
     return this.lifecycle.enqueuePrMergeTask(input);
   }
 
-  clearCompletedPrMergeWorktree(taskName: string, worktreePath: string): void {
-    this.lifecycle.clearCompletedPrMergeWorktree(taskName, worktreePath);
+  async cleanupCompletedPrMergeWorktree(taskName: string, worktreePath: string, cleanup: () => Promise<boolean>): Promise<void> {
+    const target = this.listTaskStateItems().find((task) => task.name === taskName);
+    if (target?.worktreePath !== worktreePath || !target.mergeTask || target.status !== 'completed') return;
+    await this.deletion.cleanupCompletedPrClone(target, cleanup);
   }
 
   recordPrMergeClonePrepared(taskName: string, executionId?: string): void {
