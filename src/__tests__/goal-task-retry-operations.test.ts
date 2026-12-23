@@ -204,3 +204,19 @@ it('reports both sanitized causes when clone inspection and reservation release 
   expect(message).toContain('permission denied');
   expect(message).not.toContain('/private/');
 });
+
+it('sanitizes nested file errors without looping on cyclic aggregate causes', async () => {
+  state = { ...state, mergeTask: true };
+  const nested = new AggregateError([
+    new Error('ENOSPC /private/write'), new Error('EACCES /private/temporary'),
+  ], 'Private file operation and cleanup failed');
+  const failure = new AggregateError([new Error('Git unavailable'), nested], 'Task cleanup failed');
+  nested.errors.push(failure);
+  doubles.reserve.mockRejectedValue(failure);
+  const result = await removeTaktGoalTask({ ...input, reason: '片付け' }, {}, signal);
+  expect(result.isError).toBe(true);
+  const message = JSON.stringify(result.content);
+  expect(message).toContain('Git unavailable / Private file operation and cleanup failed / ENOSPC');
+  expect(message).toContain('permission denied');
+  expect(message).not.toContain('/private/');
+});

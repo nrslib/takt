@@ -23,6 +23,22 @@ const inputSchemas = {
   merge_pr: mergeGoalPrInputSchema,
 };
 
+function removalFailureDetails(error: AggregateError): string {
+  const messages: string[] = [];
+  const seen = new Set<AggregateError>([error]);
+  const pending: unknown[] = [...error.errors].reverse();
+  while (pending.length > 0) {
+    const cause = pending.pop();
+    if (cause instanceof AggregateError) {
+      if (seen.has(cause)) continue;
+      seen.add(cause);
+      for (let i = cause.errors.length - 1; i >= 0; i--) pending.push(cause.errors[i]);
+    }
+    messages.push(safeExternalErrorMessage(cause));
+  }
+  return messages.join(' / ');
+}
+
 export async function goalWrite(
   input: GoalIdentityInput, deps: McpOperationDependencies, signal: AbortSignal,
   action: (options: ReturnType<typeof resolveManagerNotificationOptions>) => Promise<Record<string, unknown>>,
@@ -55,7 +71,7 @@ export async function goalWrite(
     return jsonResult(result, prBodyFailed);
   } catch (error) {
     if (tool === 'remove' && error instanceof AggregateError) {
-      const causes = error.errors.map(safeExternalErrorMessage).join(' / ');
+      const causes = removalFailureDetails(error);
       return textResult(`${errorContext}: ${safeExternalErrorMessage(error)} (${causes})`, true);
     }
     return errorResult(errorContext, error);
