@@ -149,10 +149,14 @@ export async function hasUnpublishedPrWork(
       'fetch', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules', '--refmap=', 'origin', tip,
     ], checkSignal);
   }
-  if (purpose === 'removal' && await readPrBranchTip(cwd, branch, checkSignal) !== tip) return true;
+  if (purpose === 'cleanup') return !await isGoalCommitIncluded(cwd, 'HEAD', tip, checkSignal);
+
   // A user can edit or commit during network I/O even while the task is reserved.
-  if (!await isGoalCommitIncluded(cwd, 'HEAD', tip, checkSignal)) return true;
-  return purpose === 'removal' && await hasChanges();
+  const readHead = async () => parseObjectId(await goalGitText(cwd, ['rev-parse', '--verify', 'HEAD^{commit}'], checkSignal));
+  const head = await readHead();
+  if (!await isGoalCommitIncluded(cwd, head, tip, checkSignal)) return true;
+  if (await readPrBranchTip(cwd, branch, checkSignal) !== tip || await hasChanges()) return true;
+  return await readHead() !== head;
 }
 
 const CONTENT_OUTPUT_LIMIT = 8 * 1024 * 1024;
