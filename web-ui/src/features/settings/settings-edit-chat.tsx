@@ -32,7 +32,14 @@ export function SettingsEditChat({ file, projectId, targetName, base, open, disa
   const closeButton = useRef<HTMLButtonElement>(null);
   const sending = pending !== undefined;
   const speech = useSpeechInput(JSON.stringify([projectId, file]), open && !disabled && !sending,
-    (text) => setInput((current) => (current + text).slice(0, 4_000)));
+    (text) => setInput((current) => {
+      const combined = current + text;
+      const next = combined.slice(0, 4_000);
+      const lastCodeUnit = next.charCodeAt(next.length - 1);
+      const nextCodeUnit = combined.charCodeAt(next.length);
+      return lastCodeUnit >= 0xD800 && lastCodeUnit <= 0xDBFF && nextCodeUnit >= 0xDC00 && nextCodeUnit <= 0xDFFF
+        ? next.slice(0, -1) : next;
+    }));
   const stale = proposal !== undefined && (proposal.base.snapshot !== base.snapshot || proposal.base.draft !== base.draft);
 
   useLayoutEffect(() => {

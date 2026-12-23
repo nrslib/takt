@@ -45,7 +45,14 @@ export function WorkflowEditChat({ scope, file, content, step, disabled, inputRe
   const [pending, setPending] = useState<{ message: string; startedAt: number }>();
   const sending = pending !== undefined;
   const speech = useSpeechInput(JSON.stringify([scope, file, step]), open && !disabled && !sending,
-    (text) => setInput((current) => (current + text).slice(0, 4_000)));
+    (text) => setInput((current) => {
+      const combined = current + text;
+      const next = combined.slice(0, 4_000);
+      const lastCodeUnit = next.charCodeAt(next.length - 1);
+      const nextCodeUnit = combined.charCodeAt(next.length);
+      return lastCodeUnit >= 0xD800 && lastCodeUnit <= 0xDBFF && nextCodeUnit >= 0xDC00 && nextCodeUnit <= 0xDFFF
+        ? next.slice(0, -1) : next;
+    }));
   const request = useRef<AbortController>(null);
   useEffect(() => () => request.current?.abort(), []);
 

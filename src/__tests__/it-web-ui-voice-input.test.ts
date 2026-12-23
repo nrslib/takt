@@ -309,6 +309,22 @@ describe('Web UI 音声入力', () => {
     });
   });
 
+  browserTest.each(['設定', 'Workflow'] as const)('%s の音声追記でサロゲートペアを分断しない', async (surface) => {
+    await withPage('standard', async (page, origin) => {
+      const { input, area } = await openSurface(page, origin, surface);
+      const cases = [
+        { prefix: 'a'.repeat(3_999), expected: 'a'.repeat(3_999), transcript: '𠮷' },
+        { prefix: 'a'.repeat(3_998), expected: 'a'.repeat(3_998) + '𠮷', transcript: '𠮷' },
+      ];
+      for (const { prefix, expected, transcript } of cases) {
+        await input.fill(prefix);
+        await startButton(area).click();
+        await recognize(page, transcript);
+        await expectValue(input, expected);
+      }
+    });
+  });
+
   browserTest('設定チャットのアンマウントで認識を中断し、別のチャットへ古い発話を渡さない', async () => {
     await withPage('standard', async (page, origin) => {
       const settings = await openSurface(page, origin, '設定');
