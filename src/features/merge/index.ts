@@ -235,7 +235,9 @@ export async function executePersistedPrMergeTask(
     try {
       await runner.cleanupCompletedPrMergeWorktree(task.name, worktreePath, async () => {
         assertReusableWorktreePath(projectCwd, worktreePath);
-        if (await hasUnpublishedPrWork(worktreePath, data.branch!, execution.result.headSha, undefined)) return false;
+        if (await hasUnpublishedPrWork(
+          worktreePath, data.branch!, execution.result.headSha, undefined, execution.result.merged ? 'merged' : 'cleanup',
+        )) return false;
         assertReusableWorktreePath(projectCwd, worktreePath);
         rmSync(worktreePath, { recursive: true, force: true });
         return true;

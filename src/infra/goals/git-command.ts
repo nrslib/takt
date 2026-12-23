@@ -133,7 +133,7 @@ async function readPrBranchTip(cwd: string, branch: string, signal: AbortSignal)
 
 export async function hasUnpublishedPrWork(
   cwd: string, branch: string, publishedHeadSha: string | undefined, signal: AbortSignal | undefined,
-  purpose: 'cleanup' | 'removal' = 'cleanup',
+  purpose: 'cleanup' | 'merged' | 'removal' = 'cleanup',
 ): Promise<boolean> {
   const timeout = AbortSignal.timeout(30_000);
   const checkSignal = signal === undefined ? timeout : AbortSignal.any([signal, timeout]);
@@ -142,7 +142,7 @@ export async function hasUnpublishedPrWork(
   if (tip === undefined) return true;
   const local = await runGoalGit(cwd, ['rev-parse', '--verify', '--quiet', `${tip}^{commit}`], 0, checkSignal, [0, 1]);
   if (local.code === 1) {
-    if (purpose === 'cleanup') return true;
+    if (purpose !== 'removal') return true;
     // Caccia can push from a different clone. Fetch only the observed commit without moving any refs.
     await goalGitText(cwd, [
       'fetch', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules', '--refmap=', 'origin', tip,
@@ -150,7 +150,10 @@ export async function hasUnpublishedPrWork(
   }
   const head = parseObjectId(await goalGitText(cwd, ['rev-parse', '--verify', 'HEAD^{commit}'], checkSignal));
   if (!await isGoalCommitIncluded(cwd, head, tip, checkSignal)) return true;
-  if (await readPrBranchTip(cwd, branch, checkSignal) !== tip) return true;
+  const currentTip = await readPrBranchTip(cwd, branch, checkSignal);
+  // A merged PR can lose its branch as part of the merge itself.
+  const deletedAfterMerge = purpose === 'merged' && publishedHeadSha !== undefined && currentTip === undefined;
+  if (currentTip !== tip && !deletedAfterMerge) return true;
 
   // Check the worktree and the inspected commit together, with no separate Git call after status.
   const status = await goalGitText(cwd, [

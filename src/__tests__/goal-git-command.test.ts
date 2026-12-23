@@ -144,6 +144,22 @@ it.each(['matching', 'moved', 'deleted'])('revalidates an observed PR tip during
   expect(await hasUnpublishedPrWork('/clone', 'feature/pr', targetSha, undefined)).toBe(change !== 'matching');
   expect(doubles.spawn.mock.calls[4]![1]).toContain('ls-remote');
 });
+it.each(['clean', 'dirty', 'moved', 'no provider tip'])(
+  'only allows cleanup after branch deletion with a confirmed merged tip and a clean clone (%s)', async (condition) => {
+    processOutput([]);
+    const sha = condition === 'no provider tip' ? undefined : targetSha;
+    if (sha === undefined) processOutput([Buffer.from(`${targetSha}\trefs/heads/feature/pr\n`)]);
+    processOutput([]);
+    processOutput([Buffer.from(sourceSha)]);
+    processOutput([], 0);
+    if (condition === 'moved') processOutput([Buffer.from(`${sourceSha}\trefs/heads/feature/pr\n`)]);
+    else processOutput([], 2);
+    if (condition === 'clean' || condition === 'dirty') {
+      processOutput([prStatus(sourceSha, condition === 'dirty' ? '? local.txt\0' : '')]);
+    }
+    expect(await hasUnpublishedPrWork('/clone', 'feature/pr', sha, undefined, 'merged')).toBe(condition !== 'clean');
+  },
+);
 it('does not authorize removal when fetching a missing PR commit fails', async () => {
   processOutput([]);
   processOutput([], 1);

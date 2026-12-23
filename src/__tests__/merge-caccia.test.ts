@@ -418,7 +418,7 @@ describe('Merge workflows own Caccia execution', () => {
         const retried = runner.claimNextTasks(1)[0]!;
         mocks.workflow.mockResolvedValueOnce({ success: true });
         expect(await executePersistedPrMergeTask(retried, runner, project)).toMatchObject({ success: true, merged: true, outcome: 'merged' });
-        expect(unpublished).toHaveBeenCalledExactlyOnceWith(failed.worktreePath, details.headBranch, undefined, undefined);
+        expect(unpublished).toHaveBeenCalledExactlyOnceWith(failed.worktreePath, details.headBranch, undefined, undefined, 'merged');
         expect(existsSync(failed.worktreePath!)).toBe(false);
         expect(stop).toHaveBeenCalledTimes(2);
       }
