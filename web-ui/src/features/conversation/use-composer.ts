@@ -146,8 +146,11 @@ export function useComposer(scope: string | null, target: string | null, context
   }
 
   function retryAction(entry: Delivery | undefined): (() => void) | undefined {
-    return operationIds && entry?.phase === 'unconfirmed' && entry.command.clientOperationId !== undefined
-      ? () => void send(entry.attempt, entry.command) : undefined;
+    if (!operationIds || entry?.phase !== 'unconfirmed' || entry.command.clientOperationId === undefined) return undefined;
+    const reference = entry.command.kind === 'message' ? entry.command.proposalReference : undefined;
+    if (reference && entry.attempt.target !== DIRECTOR && !latestPage?.proposals.some(({ proposalId, revision }) =>
+      proposalId === reference.proposalId && revision === reference.revision)) return undefined;
+    return () => void send(entry.attempt, entry.command);
   }
 
   function releaseAction(entry: Delivery | undefined): (() => void) | undefined {

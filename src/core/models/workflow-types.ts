@@ -225,6 +225,7 @@ export interface WorkflowCallInvocationRecord {
 export interface WorkflowReportInput {
   fromStep: string;
   fallbackFromStep?: string;
+  selectLatest?: true;
   reports: readonly string[] | 'all';
   optionalIfUnrun?: true;
   previousOnly?: true;

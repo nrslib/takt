@@ -32,7 +32,6 @@ const {
   mockWarn,
   mockIsWorkflowPath,
   mockLoadWorkflowByIdentifier,
-  mockLoadAllStandaloneWorkflowsWithSources,
   mockResolveTaskOrderContent,
   mockPersistTaskOrderRevision,
   mockCleanupPersistedTaskOrderRevision,
@@ -65,10 +64,6 @@ const {
   mockWarn: vi.fn(),
   mockIsWorkflowPath: vi.fn((_workflow: string) => false),
   mockLoadWorkflowByIdentifier: vi.fn(() => ({ name: 'path-workflow' })),
-  mockLoadAllStandaloneWorkflowsWithSources: vi.fn(() => new Map<string, unknown>([
-    ['default', {}],
-    ['selected-workflow', {}],
-  ])),
   mockResolveTaskOrderContent: vi.fn(() => 'done'),
   mockPersistTaskOrderRevision: vi.fn((projectDir: string, taskDir?: string): PersistedTaskOrderRevision =>
     createPersistedTaskOrderRevisionMock(projectDir, taskDir)),
@@ -110,7 +105,6 @@ vi.mock('../infra/config/index.js', () => ({
   getWorkflowDescription: mockGetWorkflowDescription,
   isWorkflowPath: mockIsWorkflowPath,
   loadWorkflowByIdentifier: mockLoadWorkflowByIdentifier,
-  loadAllStandaloneWorkflowsWithSources: mockLoadAllStandaloneWorkflowsWithSources,
 }));
 
 vi.mock('../features/interactive/assistantConfig.js', () => ({
@@ -305,10 +299,6 @@ describe('instructBranch direct execution flow', () => {
     mockFindRunForTask.mockReturnValue(null);
     mockIsWorkflowPath.mockImplementation((workflow: string) => workflow.startsWith('/') || workflow.startsWith('~') || workflow.startsWith('./') || workflow.startsWith('../') || workflow.endsWith('.yaml') || workflow.endsWith('.yml'));
     mockLoadWorkflowByIdentifier.mockReturnValue({ name: 'path-workflow' });
-    mockLoadAllStandaloneWorkflowsWithSources.mockReturnValue(new Map<string, unknown>([
-      ['default', {}],
-      ['selected-workflow', {}],
-    ]));
     mockStartReExecution.mockReturnValue({
       name: 'done-task',
       content: 'done',

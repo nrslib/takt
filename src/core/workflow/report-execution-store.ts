@@ -75,6 +75,7 @@ export class ReportExecutionStore {
   private readonly started = new Set<string>();
   private readonly inherited = new Map<string, Map<string, {
     savedIdentity: string;
+    unavailable?: true;
     publicPath: string;
     fixed?: { path: string; execution: ReportExecutionMetadata; origin: ReportExecutionMetadata; contentSha256?: string };
   }>>();
@@ -104,7 +105,7 @@ export class ReportExecutionStore {
       const producerName = reportProducerPath(producer.reportName);
       const version = execution?.reports[producerName];
       // An execution without completed output must never borrow an older public body.
-      if (execution !== undefined && (!execution.completed || version == null)) continue;
+      const unavailable = execution !== undefined && (!execution.completed || version == null);
       const fixed = version == null ? undefined : {
         path: resolve(this.reportsRoot, version),
         execution: reportExecutionMetadata(state!.lineage, execution!),
@@ -113,6 +114,7 @@ export class ReportExecutionStore {
       };
       const reports = this.inherited.get(producer.identity) ?? new Map();
       reports.set(producer.reportName, { savedIdentity: execution?.identity ?? producer.savedIdentity, publicPath: resolve(this.reportsRoot, publicName.parse(producer.reportPath)),
+        ...(unavailable ? { unavailable: true } : {}),
         ...(fixed === undefined ? {} : { fixed }),
       });
       this.inherited.set(producer.identity, reports);
@@ -145,7 +147,7 @@ export class ReportExecutionStore {
     content: string; path: string; execution?: ReportExecutionMetadata; origin?: ReportExecutionMetadata; history?: string;
   } | undefined {
     const report = this.inherited.get(identity)?.get(reportName);
-    if (report === undefined || !this.isInheritedProducer(identity)) return undefined;
+    if (report === undefined || report.unavailable || !this.isInheritedProducer(identity)) return undefined;
     const history = previous === undefined ? {} : { history: this.history(report.savedIdentity, reportName, previous) };
     if (report.fixed !== undefined) {
       const snapshot = readPrivateFileState(report.fixed.path);
@@ -270,6 +272,36 @@ export class ReportExecutionStore {
       else delete execution.completionOrder;
     });
     this.active.delete(id);
+  }
+
+  latestProducers(primary: string, alternate: string): { useAlternate: boolean; hasPrimary: boolean } {
+    // A direct producer has one execution identity across all its output paths.
+    const saved = (identity: string) => {
+      const reports = this.inherited.get(identity);
+      if (!reports) return identity;
+      const ids = new Set([...reports.values()].map((report) => report.savedIdentity));
+      if (ids.size !== 1) throw new Error('Ambiguous inherited report producer');
+      return [...ids][0]!;
+    };
+    // A first attempt interrupted before participation has no inherited report.
+    // Both direct producers belong to the same workflow call.
+    const source = (identity: string, sibling: string) => {
+      if (!this.isInheritedProducer(identity) || this.inherited.has(identity)) return saved(identity);
+      const frame = parseWorkflowExecutionIdentity(saved(sibling));
+      const step = parseWorkflowExecutionIdentity(identity)?.step;
+      if (!frame || !step) throw new Error('Invalid report producer identity');
+      return serializeWorkflowExecutionIdentity({ ...frame, step });
+    };
+    const first = source(primary, alternate);
+    const second = source(alternate, primary);
+    const executions = this.read()?.executions;
+    const latest = executions?.filter((entry) => entry.identity === first || entry.identity === second).at(-1);
+    if (!executions || !latest) throw new Error('Missing execution order for select_latest. Rerun the report producers before resuming.');
+    if (!latest.completed) throw new Error('Latest report execution is incomplete');
+    return {
+      useAlternate: latest.identity === second,
+      hasPrimary: executions.filter((entry) => entry.identity === first).at(-1)?.completed === true,
+    };
   }
 
   executions(identity: string): readonly ReportExecution[] {
