@@ -7,7 +7,9 @@ import {
   runSingleFreshPhase1Retry,
 } from '../core/workflow/engine/phase1-empty-recovery.js';
 import { AGENT_FAILURE_CATEGORIES } from '../shared/types/agent-failure.js';
+import { Phase1ResumeRecoveryError } from '../core/workflow/phase1-recovery-result.js';
 import { makeStep } from './test-helpers.js';
+import { DebugLogger } from '../shared/utils/debug.js';
 
 function response(overrides: Partial<AgentResponse>): AgentResponse {
   return {
@@ -20,6 +22,162 @@ function response(overrides: Partial<AgentResponse>): AgentResponse {
 }
 
 describe('Phase 1 empty response recovery', () => {
+  it.each([
+    response({ sessionId: undefined }),
+    response({ content: '', sessionId: undefined }),
+    response({ status: 'error', content: '', error: 'parse failed',
+      failureCategory: AGENT_FAILURE_CATEGORIES.PROVIDER_STREAM_PARSE_ERROR }),
+    response({ status: 'error', failureCategory: AGENT_FAILURE_CATEGORIES.SESSION_VERIFICATION_FAILED }),
+    response({ status: 'error', failureCategory: AGENT_FAILURE_CATEGORIES.CREDENTIAL_BINDING_CHANGED }),
+  ])('preserves a non-refusal response in resume-only mode (%j)', async (initial) => {
+    const execute = vi.fn().mockResolvedValue(initial);
+    const discardSession = vi.fn();
+    const result = await runPhase1WithEmptyRecovery({ instruction: 'Live', initialSessionId: 'old',
+      resumeRefusalOnly: true, execute, discardSession });
+    expect(execute).toHaveBeenCalledOnce();
+    expect(discardSession).not.toHaveBeenCalled();
+    expect(result.response).toEqual({ ...initial, sessionId: 'old' });
+    expect(result.recovery).toBeUndefined();
+  });
+
+  it.each([
+    { requestId: 'old', responseId: 'provider-session', expectedId: 'provider-session' },
+    { requestId: undefined, responseId: 'provider-session', expectedId: 'provider-session' },
+    { requestId: undefined, responseId: undefined, expectedId: undefined },
+  ])('prefers the response session without inventing an ID (%j)', async ({ requestId, responseId, expectedId }) => {
+    const initial = response({ sessionId: responseId });
+    const execute = vi.fn().mockResolvedValue(initial);
+    const discardSession = vi.fn();
+    const result = await runPhase1WithEmptyRecovery({ instruction: 'Live', initialSessionId: requestId,
+      resumeRefusalOnly: true, execute, discardSession });
+    expect(result.response).toEqual({ ...initial, sessionId: expectedId });
+    expect(execute).toHaveBeenCalledOnce();
+    expect(discardSession).not.toHaveBeenCalled();
+  });
+
+  it.each(['done', 'error', 'empty', 'throw'] as const)('recovers only once in resume-only mode (fresh=%s)', async (outcome) => {
+    const cause = new Error('fresh failure');
+    const execute = vi.fn<Parameters<typeof runPhase1WithEmptyRecovery>[0]['execute']>()
+      .mockResolvedValueOnce(response({ status: 'error', content: '', error: 'resume refused',
+        failureCategory: AGENT_FAILURE_CATEGORIES.SESSION_CONTINUATION_UNSUPPORTED }));
+    if (outcome === 'throw') execute.mockRejectedValueOnce(cause);
+    else execute.mockResolvedValueOnce(response({ status: outcome === 'error' ? 'error' : 'done',
+      content: outcome === 'empty' ? '' : 'fresh', error: outcome === 'error' ? 'fresh failure' : undefined }));
+    const discardSession = vi.fn();
+    const result = runPhase1WithEmptyRecovery({ instruction: 'Live', initialSessionId: 'old',
+      resumeRefusalOnly: true, execute, discardSession });
+    if (outcome === 'throw') {
+      await expect(result).rejects.toBeInstanceOf(Phase1ResumeRecoveryError);
+      await expect(result).rejects.toMatchObject({ cause: { message: cause.message } });
+    } else {
+      const recovered = await result;
+      expect(recovered.response.status).toBe(outcome === 'done' ? 'done' : 'error');
+      expect(recovered.response.sessionId).toBeUndefined();
+      expect(recovered.recovery).toEqual({ sessionDiscarded: true, resumeRecoveryFailed: outcome !== 'done' });
+    }
+    expect(discardSession).toHaveBeenCalledWith('old');
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(execute.mock.calls.map(([attempt]) => attempt.sessionId)).toEqual(['old', undefined]);
+    expect(execute.mock.calls[1]![0].reason).toBe('resume_refusal_fresh');
+  });
+
+  it.each(['limit', 'response', 'throw', 'empty'] as const)('omits session IDs from the %s refusal logs', async (failureAt) => {
+    const diagnostic = 'No conversation found with session ID: fixture-session';
+    const failure = new Error(diagnostic);
+    const execute = vi.fn<Parameters<typeof runPhase1WithEmptyRecovery>[0]['execute']>();
+    if (failureAt === 'limit') {
+      execute.mockResolvedValueOnce(response({ content: '' })).mockResolvedValueOnce(response({ content: '' }));
+    }
+    execute.mockResolvedValueOnce(response({ status: 'error', content: '', error: diagnostic,
+      failureCategory: AGENT_FAILURE_CATEGORIES.SESSION_CONTINUATION_UNSUPPORTED }));
+    if (failureAt === 'throw') execute.mockRejectedValueOnce(failure);
+    if (failureAt === 'response') execute.mockResolvedValueOnce(response({ status: 'error', error: diagnostic,
+      failureCategory: AGENT_FAILURE_CATEGORIES.PROVIDER_STREAM_PARSE_ERROR }));
+    if (failureAt === 'empty') execute.mockResolvedValueOnce(response({ content: '', sessionId: 'fresh' }));
+    const logger = vi.spyOn(DebugLogger.getInstance(), 'writeLog').mockImplementation(() => {});
+    try {
+      const result = runPhase1WithEmptyRecovery({ instruction: 'Review', initialSessionId: 'old', execute, discardSession: vi.fn() });
+      if (failureAt === 'throw') {
+        await expect(result).rejects.toBeInstanceOf(Phase1ResumeRecoveryError);
+        await expect(result).rejects.toMatchObject({ cause: { message: diagnostic } });
+      } else {
+        const recovered = await result;
+        expect(recovered.response.status).toBe('error');
+        expect(recovered.recovery?.resumeRecoveryFailed).toBe(true);
+        if (failureAt !== 'empty') expect(recovered.response.error).toBe(diagnostic);
+      }
+      const warnings = logger.mock.calls.filter(([level, component]) => level === 'WARN' && component === 'phase1-recovery');
+      expect(warnings).toHaveLength(1);
+      const data = warnings[0]![3];
+      expect(data).toMatchObject({ step: 'reviewer', attempt: failureAt === 'limit' ? 3 : 2,
+        failureReason: failureAt === 'empty' ? PHASE1_EMPTY_OUTPUT_ERROR
+          : failureAt === 'response' ? AGENT_FAILURE_CATEGORIES.PROVIDER_STREAM_PARSE_ERROR
+          : AGENT_FAILURE_CATEGORIES.SESSION_CONTINUATION_UNSUPPORTED });
+      expect(JSON.stringify(data)).not.toContain('fixture-session');
+      const events = logger.mock.calls.filter(([level, component]) => (
+        (level === 'INFO' || level === 'WARN') && component === 'phase1-recovery'
+      ));
+      expect(events).toHaveLength(failureAt === 'limit' ? 1 : 2);
+      for (const [, , , eventData] of events) expect(JSON.stringify(eventData)).not.toContain('fixture-session');
+      if (failureAt !== 'limit') {
+        expect(events[0]![3]).toMatchObject({ step: 'reviewer', attempt: 2, reason: 'resume_refusal_fresh',
+          failureReason: AGENT_FAILURE_CATEGORIES.SESSION_CONTINUATION_UNSUPPORTED });
+      }
+      expect(execute).toHaveBeenCalledTimes(failureAt === 'limit' ? 3 : 2);
+    } finally { logger.mockRestore(); }
+  });
+
+  it.each([
+    { kind: 'resume', detail: 'No conversation found with session ID: fixture-session' },
+    { kind: 'parse', detail: 'First parse failure with session ID: fixture-session' },
+    { kind: 'parse', detail: 'Second parse failure with session ID: fixture-session' },
+    { kind: 'unclassified', detail: 'Provider failure with session ID: fixture-session' },
+    { kind: 'empty', detail: undefined },
+    { kind: 'nonempty', detail: undefined },
+  ] as const)('separates the $kind retry log reason from prompt details ($detail)', async ({ kind, detail }) => {
+    const failureCategory = kind === 'resume' ? AGENT_FAILURE_CATEGORIES.SESSION_CONTINUATION_UNSUPPORTED
+      : kind === 'parse' ? AGENT_FAILURE_CATEGORIES.PROVIDER_STREAM_PARSE_ERROR : undefined;
+    const empty = kind === 'empty';
+    const normal = kind === 'nonempty';
+    const initial = response({ status: empty || normal ? 'done' : 'error', content: normal ? 'complete' : '',
+      error: detail, failureCategory });
+    const execute = vi.fn<Parameters<typeof runPhase1WithEmptyRecovery>[0]['execute']>()
+      .mockImplementationOnce(async (_attempt, observe) => {
+        observe({ type: 'tool_use', data: { id: 'write', tool: 'Write', input: {} } });
+        return initial;
+      })
+      .mockResolvedValueOnce(response({ content: 'fresh result', sessionId: 'fresh' }));
+    const discardSession = vi.fn();
+    const logger = vi.spyOn(DebugLogger.getInstance(), 'writeLog').mockImplementation(() => {});
+    try {
+      const result = await runPhase1WithEmptyRecovery({ instruction: 'Review',
+        initialSessionId: empty || normal ? undefined : 'old', execute, discardSession });
+      const events = logger.mock.calls.filter(([level, component]) => (
+        (level === 'INFO' || level === 'WARN') && component === 'phase1-recovery'
+      ));
+      expect(execute).toHaveBeenCalledTimes(normal ? 1 : 2);
+      expect(result.response.status).toBe('done');
+      if (normal) {
+        expect(events).toHaveLength(0);
+        expect(discardSession).not.toHaveBeenCalled();
+        expect(result.response.content).toBe(initial.content);
+      } else {
+        const reason = kind === 'resume' ? 'resume_refusal_fresh' : empty ? 'empty_fresh' : 'provider_error_fresh';
+        expect(events).toHaveLength(1);
+        expect(events[0]![0]).toBe('INFO');
+        expect(events[0]![3]).toMatchObject({ step: 'reviewer', attempt: 2, reason,
+          failureReason: empty ? PHASE1_EMPTY_OUTPUT_ERROR : failureCategory ?? 'error' });
+        expect(JSON.stringify(events[0]![3])).not.toContain('fixture-session');
+        expect(execute.mock.calls[1]![0]).toMatchObject({ reason, sessionId: undefined,
+          recoveryContext: { failureReason: detail === undefined ? PHASE1_EMPTY_OUTPUT_ERROR
+            : detail.replace('fixture-session', '[REDACTED]'),
+            tools: [{ tool: 'Write', toolUse: 1, toolOutput: 0, toolResult: 0 }] } });
+        expect(result.response.content).toBe('fresh result');
+        expect(result.response.sessionId).toBe('fresh');
+      }
+    } finally { logger.mockRestore(); }
+  });
+
   it('records a resolved thrown attempt as one failed completion and one failed usage', async () => {
     const onPhaseComplete = vi.fn();
     const recordFailure = vi.fn();
@@ -209,7 +367,7 @@ describe('Phase 1 empty response recovery', () => {
     expect(result.response.structuredOutput).toEqual(terminalResponse.structuredOutput);
   });
 
-  it.each([AGENT_FAILURE_CATEGORIES.SESSION_CONTINUATION_UNSUPPORTED, AGENT_FAILURE_CATEGORIES.CREDENTIAL_BINDING_CHANGED])('does not discard the session or start a fresh Phase 1 after %s', async (failureCategory) => {
+  it.each([AGENT_FAILURE_CATEGORIES.SESSION_VERIFICATION_FAILED, AGENT_FAILURE_CATEGORIES.CREDENTIAL_BINDING_CHANGED])('does not discard the session or start a fresh Phase 1 after %s', async (failureCategory) => {
     const continuationRefusal = response({
       status: 'error',
       content: 'DeepSeek Harness cannot continue this session after runtime replacement or teardown; start a new TAKT session or run.',
@@ -231,7 +389,7 @@ describe('Phase 1 empty response recovery', () => {
     expect(execute).toHaveBeenCalledWith(expect.objectContaining({
       reason: 'initial',
       sessionId: 'persisted-session',
-    }));
+    }), expect.any(Function));
     expect(discardSession).not.toHaveBeenCalled();
     expect(result.response).toMatchObject({
       status: 'error',
@@ -239,6 +397,188 @@ describe('Phase 1 empty response recovery', () => {
       failureCategory,
     });
     expect(result.finalAttempt.reason).toBe('initial');
+  });
+
+  it.each(['initial', 'empty_continuation'] as const)(
+    'discards the refused session before one fresh retry after the %s attempt',
+    async (refusedAttempt) => {
+      let savedSession: string | undefined = 'persisted-session';
+      const refusal = response({
+        status: 'error',
+        content: 'This session cannot be continued.',
+        error: 'This session cannot be continued.',
+        failureCategory: AGENT_FAILURE_CATEGORIES.SESSION_CONTINUATION_UNSUPPORTED,
+      });
+      const execute = vi.fn<Parameters<typeof runPhase1WithEmptyRecovery>[0]['execute']>();
+      if (refusedAttempt === 'empty_continuation') {
+        execute.mockResolvedValueOnce(response({ content: '', sessionId: savedSession }));
+      }
+      execute.mockResolvedValueOnce(refusal).mockImplementationOnce(async (attempt) => {
+        expect(savedSession).toBeUndefined();
+        expect(attempt.sessionId).toBeUndefined();
+        return response({ sessionId: undefined, content: 'recovered review' });
+      });
+      const discardSession = vi.fn((sessionId: string | undefined) => {
+        expect(sessionId).toBe('persisted-session');
+        savedSession = undefined;
+      });
+
+      const result = await runPhase1WithEmptyRecovery({
+        instruction: 'Review the current implementation.',
+        initialSessionId: savedSession,
+        execute,
+        discardSession,
+      });
+
+      expect(execute.mock.calls.map(([attempt]) => attempt.sessionId)).toEqual(
+        refusedAttempt === 'initial'
+          ? ['persisted-session', undefined]
+          : ['persisted-session', 'persisted-session', undefined],
+      );
+      expect(discardSession).toHaveBeenCalledOnce();
+      expect(result.response).toMatchObject({ status: 'done', content: 'recovered review' });
+      expect(result.response.sessionId).toBeUndefined();
+    },
+  );
+
+  it.each(['initial', 'empty_continuation'] as const)(
+    'ends with an error when the fresh retry after refusal in %s fails',
+    async (refusedAttempt) => {
+      for (const retryResponse of [
+        response({ status: 'error', content: '', error: 'fresh provider failure' }),
+        response({ content: '', sessionId: 'fresh-but-empty' }),
+        response({ status: 'error', content: '', error: 'still refused',
+          failureCategory: AGENT_FAILURE_CATEGORIES.SESSION_CONTINUATION_UNSUPPORTED }),
+      ]) {
+        const execute = vi.fn<Parameters<typeof runPhase1WithEmptyRecovery>[0]['execute']>();
+        if (refusedAttempt === 'empty_continuation') {
+          execute.mockResolvedValueOnce(response({ content: '', sessionId: 'persisted-session' }));
+        }
+        execute.mockResolvedValueOnce(response({
+          status: 'error', content: '', error: 'resume refused',
+          failureCategory: AGENT_FAILURE_CATEGORIES.SESSION_CONTINUATION_UNSUPPORTED,
+        })).mockResolvedValueOnce(retryResponse);
+
+        const result = await runPhase1WithEmptyRecovery({
+          instruction: 'Review', initialSessionId: 'persisted-session', execute, discardSession: vi.fn(),
+        });
+
+        expect(execute).toHaveBeenCalledTimes(refusedAttempt === 'initial' ? 2 : 3);
+        expect(execute.mock.calls.at(-1)?.[0].sessionId).toBeUndefined();
+        expect(result.response.status).toBe('error');
+      }
+    },
+  );
+
+  it('does not start a fourth execution when the third execution refuses continuation', async () => {
+    const execute = vi.fn()
+      .mockResolvedValueOnce(response({ content: '', sessionId: 'persisted-session' }))
+      .mockResolvedValueOnce(response({ content: '', sessionId: 'persisted-session' }))
+      .mockResolvedValueOnce(response({
+        status: 'error', content: '', error: 'resume refused',
+        failureCategory: AGENT_FAILURE_CATEGORIES.SESSION_CONTINUATION_UNSUPPORTED,
+      }));
+
+    const discardSession = vi.fn();
+    const result = await runPhase1WithEmptyRecovery({
+      instruction: 'Review', initialSessionId: 'persisted-session', execute, discardSession,
+    });
+
+    expect(execute).toHaveBeenCalledTimes(3);
+    expect(discardSession).toHaveBeenCalledExactlyOnceWith('persisted-session');
+    expect(result.response).toMatchObject({
+      status: 'error',
+      error: 'resume refused',
+      failureCategory: AGENT_FAILURE_CATEGORIES.SESSION_CONTINUATION_UNSUPPORTED,
+    });
+    expect(result.response).not.toHaveProperty('sessionId');
+    expect(result.finalAttempt.sequence).toBe(3);
+    expect(result.recovery).toEqual({ sessionDiscarded: true, resumeRecoveryFailed: true });
+  });
+
+  it('returns a nonempty successful response without retrying or discarding its session', async () => {
+    const done = response({ content: 'Review complete', sessionId: 'persisted-session' });
+    const execute = vi.fn().mockResolvedValue(done);
+    const discardSession = vi.fn();
+
+    const result = await runPhase1WithEmptyRecovery({
+      instruction: 'Review', initialSessionId: 'persisted-session', execute, discardSession,
+    });
+
+    expect(execute).toHaveBeenCalledOnce();
+    expect(discardSession).not.toHaveBeenCalled();
+    expect(result.response).toEqual(done);
+  });
+
+  it('propagates terminal refusal on the third fresh execution without starting a fourth', async () => {
+    const execute = vi.fn()
+      .mockResolvedValueOnce(response({ content: '' }))
+      .mockResolvedValueOnce(response({ status: 'error', error: 'parse failed' }))
+      .mockResolvedValueOnce(response({
+        status: 'error', error: 'resume refused',
+        failureCategory: AGENT_FAILURE_CATEGORIES.SESSION_CONTINUATION_UNSUPPORTED,
+      }));
+    const result = await runPhase1WithEmptyRecovery({
+      instruction: 'Review', initialSessionId: undefined, execute, discardSession: vi.fn(),
+    });
+    expect(execute).toHaveBeenCalledTimes(3);
+    expect(result.response).toMatchObject({ status: 'error', error: 'resume refused' });
+    expect(result.recovery).toEqual({ sessionDiscarded: true, resumeRecoveryFailed: true });
+  });
+
+  it('propagates a thrown fresh retry as a terminal resume recovery failure', async () => {
+    const failure = new Error('fresh provider threw');
+    const execute = vi.fn()
+      .mockResolvedValueOnce(response({
+        status: 'error', error: 'resume refused',
+        failureCategory: AGENT_FAILURE_CATEGORIES.SESSION_CONTINUATION_UNSUPPORTED,
+      }))
+      .mockRejectedValueOnce(failure);
+    const discardSession = vi.fn();
+    const result = runPhase1WithEmptyRecovery({
+      instruction: 'Review', initialSessionId: 'refused', execute, discardSession,
+    });
+    await expect(result).rejects.toBeInstanceOf(Phase1ResumeRecoveryError);
+    await expect(result).rejects.toHaveProperty('cause', failure);
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(discardSession).toHaveBeenCalledExactlyOnceWith('refused');
+  });
+
+  it.each([undefined, '', '   '])('retains a failure category when the provider error text is %j', async (error) => {
+    const execute = vi.fn()
+      .mockResolvedValueOnce(response({
+        status: 'error', error,
+        failureCategory: AGENT_FAILURE_CATEGORIES.PROVIDER_STREAM_PARSE_ERROR,
+      }))
+      .mockResolvedValueOnce(response({}));
+    const result = await runPhase1WithEmptyRecovery({
+      instruction: 'Review', initialSessionId: undefined, execute, discardSession: vi.fn(),
+    });
+    expect(result.finalAttempt.recoveryContext?.failureReason)
+      .toBe(AGENT_FAILURE_CATEGORIES.PROVIDER_STREAM_PARSE_ERROR);
+    expect(execute).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps late stream observations bound to their original attempt', async () => {
+    let firstObserver: Parameters<Parameters<typeof runPhase1WithEmptyRecovery>[0]['execute']>[1] | undefined;
+    const result = await runPhase1WithEmptyRecovery({
+      instruction: 'Review', initialSessionId: undefined, discardSession: vi.fn(),
+      execute: async (attempt, observe) => {
+        if (attempt.sequence === 1) {
+          firstObserver = observe;
+          return response({ content: '' });
+        }
+        if (attempt.sequence === 2) {
+          firstObserver!({ type: 'tool_use', data: { id: 'same', tool: 'LatePreviousTool', input: {} } });
+          observe({ type: 'tool_use', data: { id: 'same', tool: 'CurrentTool', input: {} } });
+          return response({ status: 'error', error: 'parse failed' });
+        }
+        return response({});
+      },
+    });
+    expect(result.finalAttempt.recoveryContext?.tools).toEqual([
+      { tool: 'CurrentTool', toolUse: 1, toolOutput: 0, toolResult: 0 },
+    ]);
   });
 
   it.each(['initial', 'empty_continuation'] as const)(

@@ -93,6 +93,188 @@ describe('progress notes across provider attempts', () => {
     providerMock.mockReturnValue({ supportsStructuredOutput: false, supportsNativeImageInput: false, supportedMcpTransports: new Set(mcp ? ['http'] : []), keepsAllowedToolWithoutEdit: () => true, getRuntimeInstructions: () => null, setup: call } satisfies Provider);
   }
 
+  it.each((['normal', 'parallel'] as const).flatMap((mode) =>
+    (['en', 'ja'] as const).flatMap((language) =>
+      (['empty', 'provider_error', 'resume_refusal'] as const).map((failure) => ({ mode, language, failure })),
+    ),
+  ))('delivers previous-attempt observations without notes for $mode $failure recovery in $language', async ({ mode, language, failure }) => {
+    writeFileSync(join(cwd, '.gitignore'), '.takt/\n');
+    const siblingInstruction = 'Inspect the independent sibling boundary';
+    const review = { name: 'coding-review', edit: true, session: 'continue', instruction: originalInstruction,
+      rules: [{ condition: 'when(true)', next: 'COMPLETE' }] };
+    const workflow = normalizeWorkflowConfig({
+      name: 'previous-attempt-information', initial_step: mode === 'normal' ? 'coding-review' : 'reviewers', max_steps: 1,
+      steps: mode === 'normal' ? [review] : [{ name: 'reviewers', parallel: [review, {
+        name: 'security-review', edit: false, instruction: siblingInstruction,
+        rules: [{ condition: 'when(true)', next: 'COMPLETE' }],
+      }],
+        rules: [{ condition: 'when(true)', next: 'COMPLETE' }] }],
+    }, cwd);
+    const prompts: string[] = [];
+    const systemPrompts: string[] = [];
+    const sessions: Array<string | undefined> = [];
+    const onProviderStream = vi.fn();
+    const failureMessage = failure === 'resume_refusal' ? 'resume refused by provider'
+      : 'kiro-cli compacted the context without returning a response';
+    const actual = await vi.importActual<typeof import('../infra/providers/index.js')>('../infra/providers/index.js');
+    // Kiro's client emits these tool events and no visible text for compaction-only output.
+    // Keep its adapter real; the CLI boundary supplies the deterministic event sequence.
+    providerMock.mockReturnValue(actual.getProvider('kiro'));
+    clientMock.mockImplementation(async (_name: string, prompt: string, callOptions: ProviderCallOptions & { systemPrompt?: string }) => {
+      if (prompt.includes(siblingInstruction)) {
+        callOptions.onStream?.({ type: 'tool_use', data: { id: 'write-1', tool: 'SiblingOnlyTool', input: {} } });
+        return { ...response('done'), content: 'Sibling approved', sessionId: 'sibling-session' };
+      }
+      prompts.push(prompt);
+      systemPrompts.push(callOptions.systemPrompt ?? '');
+      sessions.push(callOptions.sessionId);
+      expect(callOptions.permissionMode).toBe('edit');
+      if (prompts.length > 1) return { ...response('done'), content: 'Recovered result', sessionId: 'fresh-session' };
+      callOptions.onStream?.({ type: 'tool_use', data: { id: 'write-1', tool: 'Write File', input: { content: 'private-input-marker' } } });
+      callOptions.onStream?.({ type: 'tool_result', data: { id: 'write-1', content: 'private-output-marker', isError: false } });
+      callOptions.onStream?.({ type: 'tool_use', data: { id: 'write-2', tool: 'Write File', input: {} } });
+      for (let index = 0; index < 3; index++) {
+        callOptions.onStream?.({ type: 'tool_output', data: { tool: 'Run Command', output: 'private-output-marker' } });
+      }
+      if (failure === 'empty') return { ...response('done'), content: '', sessionId: undefined };
+      callOptions.onStream?.({ type: 'result', data: { result: '', sessionId: callOptions.sessionId ?? '', success: false, error: failureMessage } });
+      return { ...response('error'), content: failureMessage, error: failureMessage,
+        sessionId: callOptions.sessionId,
+        ...(failure === 'resume_refusal' ? { failureCategory: 'session_continuation_unsupported' as const } : {}) };
+    });
+    const sessionKey = JSON.stringify(['coding-review', 'kiro', 'test']);
+    const engine = new WorkflowEngine(workflow, cwd, 'Review', {
+      projectCwd: cwd, provider: 'kiro', model: 'test', language, reportDirName: 'previous-attempt-information',
+      ...(failure === 'resume_refusal' ? { initialSessions: { [sessionKey]: 'persisted-session' } } : {}),
+      onProviderStream,
+    });
+
+    try {
+      const state = await engine.run();
+
+      expect(state.status).toBe('completed');
+      expect(prompts).toHaveLength(2);
+      expect(sessions).toEqual([failure === 'resume_refusal' ? 'persisted-session' : undefined, undefined]);
+      const retryPrompt = prompts[1]!;
+      expect(progressNotesData(retryPrompt)).toBeUndefined();
+      expect(retryPrompt).toMatch(/Write File[\s\S]*?tool_use[^\d\n]*2/);
+      expect(retryPrompt).toMatch(/Write File[\s\S]*?tool_result[^\d\n]*1/);
+      expect(retryPrompt).toMatch(/Run Command[\s\S]*?tool_output[^\d\n]*3/);
+      expect(retryPrompt).not.toContain('SiblingOnlyTool');
+      if (failure === 'empty') expect(retryPrompt).toMatch(/empty|空/i);
+      else expect(retryPrompt).toContain(failureMessage);
+      expect(retryPrompt).toMatch(language === 'ja'
+        ? /進捗メモ[^\n]*(?:なし|ない|空|利用不可|未記録)/
+        : /progress notes[^\n]*(?:absent|unavailable|none|no\b|missing)/i);
+      const guidance = `${systemPrompts[1]}\n${retryPrompt}`;
+      expect(guidance).toMatch(language === 'ja' ? /今の状態|現在の状態/ : /check the current state/i);
+      expect(guidance).toMatch(language === 'ja' ? /完了済みの作業や副作用を繰り返さない/ : /do not repeat work or side effects/i);
+      expect(onProviderStream.mock.calls.filter(([, event]) => event.type === 'tool_use'))
+        .toHaveLength(mode === 'normal' ? 2 : 3);
+      expect(state.personaSessions.get(sessionKey)).toBe('fresh-session');
+      if (mode === 'parallel') expect(state.stepOutputs.get('security-review')?.content).toBe('Sibling approved');
+    } finally { engine.removeAllListeners(); }
+  });
+
+  it.each(['normal', 'parallel'] as const)('keeps tool observations separate between successive fresh attempts in a $mode step', async (mode) => {
+    const review = { name: 'coding-review', edit: false, instruction: originalInstruction,
+      rules: [{ condition: 'when(true)', next: 'COMPLETE' }] };
+    const workflow = normalizeWorkflowConfig({ name: 'attempt-isolation', max_steps: 1,
+      initial_step: mode === 'normal' ? 'coding-review' : 'reviewers',
+      steps: mode === 'normal' ? [review] : [{ name: 'reviewers', parallel: [review],
+        rules: [{ condition: 'when(true)', next: 'COMPLETE' }] }],
+    }, cwd);
+    const prompts: string[] = [];
+    provider(() => ({ call: async (prompt, callOptions) => {
+      prompts.push(prompt);
+      if (prompts.length === 1) {
+        callOptions.onStream?.({ type: 'tool_use', data: { id: 'reused-id', tool: 'FirstAttemptTool', input: {} } });
+        return { ...response('done'), content: '', sessionId: undefined };
+      }
+      if (prompts.length === 2) {
+        callOptions.onStream?.({ type: 'tool_use', data: { id: 'reused-id', tool: 'SecondAttemptTool', input: {} } });
+        callOptions.onStream?.({ type: 'tool_result', data: { id: 'reused-id', content: '', isError: false } });
+        return { ...response('error'), content: '', sessionId: undefined, error: 'second attempt failed' };
+      }
+      return response('done');
+    } }));
+    const engine = new WorkflowEngine(workflow, cwd, 'Review', {
+      projectCwd: cwd, provider: 'codex', model: 'test', reportDirName: 'attempt-isolation',
+    });
+    try {
+      expect((await engine.run()).status).toBe('completed');
+      expect(prompts).toHaveLength(3);
+      expect(prompts[1]).toMatch(/FirstAttemptTool[\s\S]*?tool_use[^\d\n]*1/);
+      expect(prompts[2]).toContain('second attempt failed');
+      expect(prompts[2]).toMatch(/SecondAttemptTool[\s\S]*?tool_use[^\d\n]*1/);
+      expect(prompts[2]).toMatch(/SecondAttemptTool[\s\S]*?tool_result[^\d\n]*1/);
+      expect(prompts[2]).not.toContain('FirstAttemptTool');
+    } finally { engine.removeAllListeners(); }
+  });
+
+  it('reports absent tool observations when the failed provider attempt emitted no events', async () => {
+    const workflow = normalizeWorkflowConfig({ name: 'no-tool-observations', initial_step: 'coding-review', max_steps: 1,
+      steps: [{ name: 'coding-review', edit: false, instruction: originalInstruction,
+        rules: [{ condition: 'when(true)', next: 'COMPLETE' }] }],
+    }, cwd);
+    const prompts: string[] = [];
+    provider(() => ({ call: async (prompt) => {
+      prompts.push(prompt);
+      return prompts.length === 1 ? { ...response('error'), content: '', error: 'provider failed before any observed events' } : response('done');
+    } }));
+    const engine = new WorkflowEngine(workflow, cwd, 'Review', {
+      projectCwd: cwd, provider: 'codex', model: 'test', language: 'en', reportDirName: 'no-tool-observations',
+    });
+    try {
+      expect((await engine.run()).status).toBe('completed');
+      expect(prompts).toHaveLength(2);
+      expect(prompts[1]).toContain('provider failed before any observed events');
+      expect(prompts[1]).toMatch(/(?:no|0)[^\n]*tool[^\n]*observ|tool[^\n]*(?:none observed|not observed|no observations)/i);
+      expect(progressNotesData(prompts[1]!)).toBeUndefined();
+    } finally { engine.removeAllListeners(); }
+  });
+
+  it.each(['present', 'create_failure', 'append_failure', 'read_failure', 'source_changed'] as const)(
+    'retains recovery information when progress notes are %s', async (notesState) => {
+      writeFileSync(join(cwd, '.gitignore'), '.takt/\n');
+      const workflow = normalizeWorkflowConfig({ name: 'notes-availability', initial_step: 'coding-review', max_steps: 1,
+        steps: [{ name: 'coding-review', edit: false, instruction: originalInstruction,
+          rules: [{ condition: 'when(true)', next: 'COMPLETE' }] }],
+      }, cwd);
+      const unavailable = new ProgressNotesUnavailableError('notes storage unavailable');
+      const storeSpy = notesState === 'create_failure' ? vi.spyOn(ProgressNotesStore, 'create').mockRejectedValue(unavailable)
+        : notesState === 'append_failure' ? vi.spyOn(ProgressNotesStore.prototype, 'append').mockImplementation(() => { throw unavailable; })
+        : notesState === 'read_failure' ? vi.spyOn(ProgressNotesStore.prototype, 'read').mockImplementation(() => { throw unavailable; })
+        : undefined;
+      const prompts: string[] = [];
+      provider(() => ({ call: async (prompt, callOptions) => {
+        prompts.push(prompt);
+        if (prompts.length > 1) return response('done');
+        leaveNote(callOptions);
+        callOptions.onStream?.({ type: 'tool_use', data: { id: 'read-1', tool: 'Read File', input: {} } });
+        if (notesState === 'source_changed') writeFileSync(join(cwd, 'input.ts'), 'export const changed = true;\n');
+        return { ...response('error'), error: 'provider failed after inspection', content: '' };
+      } }));
+      const engine = new WorkflowEngine(workflow, cwd, 'Review', {
+        projectCwd: cwd, provider: 'codex', model: 'test', reportDirName: 'notes-availability', language: 'en',
+      });
+
+      try {
+        expect((await engine.run()).status).toBe('completed');
+        expect(prompts).toHaveLength(2);
+        expect(prompts[1]).toContain('provider failed after inspection');
+        expect(prompts[1]).toMatch(/Read File[\s\S]*?tool_use[^\d\n]*1/);
+        if (notesState === 'present') {
+          expect(progressNotesData(prompts[1]!)).toContain(progress);
+          expect(prompts[1]).toMatch(/progress notes[^\n]*(?:present|available|yes)/i);
+        } else {
+          expect(progressNotesData(prompts[1]!)).toBeUndefined();
+          expect(prompts[1]).toMatch(/progress notes[^\n]*(?:absent|unavailable|none|no\b|missing)/i);
+        }
+      } finally { engine.removeAllListeners(); storeSpy?.mockRestore(); }
+    },
+  );
+
   it('records ordinary notes without adding tools and reloads latest evidence for compaction and a fresh session', async () => {
     const prompts: string[] = [];
     let calls = 0;
@@ -495,6 +677,147 @@ describe('progress notes across provider attempts', () => {
     expect(result.response.status).toBe('done');
     expect(calls).toBe(2);
     expect((await ProgressNotesStore.create(cwd, context, originalInstruction)).log).toContain(progress);
+  });
+
+  it.each((['normal', 'parallel'] as const).flatMap((mode) =>
+    (['done', 'error'] as const).map((freshStatus) => ({ mode, freshStatus })),
+  ))('propagates resume-refusal recovery through $mode completion retry when fresh status is $freshStatus', async ({ mode, freshStatus }) => {
+    const review = { name: 'coding-review', edit: false, instruction: originalInstruction,
+      completion_retry: { min_retry: 1, max_retry: 1, retry_instruction: 'Inspect the remaining boundary' },
+      rules: [{ condition: 'when(true)', next: 'COMPLETE' }] };
+    const workflow = normalizeWorkflowConfig({ name: 'completion-refusal', max_steps: 1,
+      initial_step: mode === 'normal' ? 'coding-review' : 'reviewers',
+      steps: mode === 'normal' ? [review] : [{ name: 'reviewers', parallel: [review],
+        rules: [{ condition: 'when(true)', next: 'COMPLETE' }] }],
+    }, cwd);
+    const prompts: string[] = [];
+    const sessions: Array<string | undefined> = [];
+    provider(({ name }) => ({ call: async (prompt, callOptions) => {
+      if (name === 'review-completion-judge') return { ...response('done'), structuredOutput: { complete: true, reason: 'covered', missing_paths: [] } };
+      prompts.push(prompt);
+      sessions.push(callOptions.sessionId);
+      if (prompts.length === 1) return { ...response('done'), content: 'Initial review' };
+      if (prompts.length === 2) {
+        callOptions.onStream?.({ type: 'tool_use', data: { id: 'inspect', tool: 'Read File', input: {} } });
+        return { ...response('error'), content: '', error: 'resume refused during completion retry',
+          failureCategory: 'session_continuation_unsupported' };
+      }
+      return { ...response(freshStatus), content: freshStatus === 'done' ? 'Fresh review' : '',
+        error: freshStatus === 'error' ? 'fresh completion retry failed' : undefined, sessionId: undefined };
+    } }));
+    const engine = new WorkflowEngine(workflow, cwd, 'Review', {
+      projectCwd: cwd, provider: 'codex', model: 'test', reportDirName: 'completion-refusal',
+    });
+    try {
+      const state = await engine.run();
+
+      expect(sessions).toEqual([undefined, 'thread', undefined]);
+      expect(prompts[2]).toContain('resume refused during completion retry');
+      expect(prompts[2]).toMatch(/Read File[\s\S]*?tool_use[^\d\n]*1/);
+      expect([...state.personaSessions.values()]).not.toContain('thread');
+      expect(state.status).toBe(freshStatus === 'done' ? 'completed' : 'aborted');
+      expect(state.stepOutputs.get('coding-review')).toMatchObject({
+        status: freshStatus, ...(freshStatus === 'done' ? { content: 'Fresh review' } : { error: 'fresh completion retry failed' }),
+      });
+    } finally { engine.removeAllListeners(); }
+  });
+
+  it('ends a refused completion retry before another companion review can replace its failure', async () => {
+    writeFileSync(join(cwd, '.gitignore'), '.takt/\n');
+    const workflow = {
+      ...normalizeWorkflowConfig({ name: 'completion-companion-refusal', initial_step: 'coding-review', max_steps: 1,
+        steps: [{ name: 'coding-review', edit: false, instruction: originalInstruction, companion: ['reviewer'],
+          completion_retry: { min_retry: 1, max_retry: 1, retry_instruction: 'Inspect the remaining boundary' },
+          rules: [{ condition: 'when(true)', next: 'COMPLETE' }] }],
+      }, cwd),
+      companions: { reviewer: { name: 'reviewer', description: 'Review coverage', instruction: 'Check coverage', instructionRef: 'reviewer', intervalMs: 60_000 } },
+    };
+    let calls = 0;
+    let companionCalls = 0;
+    let diffReads = 0;
+    provider(({ name }) => ({ call: async () => {
+      if (name === 'review-completion-judge') return { ...response('done'), structuredOutput: { complete: true, reason: 'covered', missing_paths: [] } };
+      if (name === 'reviewer') return { ...response('done'), structuredOutput: {
+        findings: companionCalls++ === 0 ? [] : [{ severity: 'must_fix', file: 'input.ts', line: 1, finding: 'Another follow-up' }], notes: null,
+      } };
+      calls++;
+      if (calls === 1 || calls > 3) return { ...response('done'), content: 'Earlier success' };
+      return { ...response('error'), content: '', error: calls === 2 ? 'resume refused' : 'fresh retry failed',
+        ...(calls === 2 ? { failureCategory: 'session_continuation_unsupported' as const } : {}), sessionId: undefined };
+    } }));
+    const engine = new WorkflowEngine(workflow, cwd, 'Review', {
+      projectCwd: cwd, provider: 'codex', model: 'test', reportDirName: 'completion-companion-refusal',
+      companionEnabled: true, companionReviewMode: 'completion', companionFixPolicy: 'single',
+      companionProviders: { reviewer: { provider: 'codex', model: 'test' } },
+      companionDiffReader: {
+        readBaselineSha: async () => 'baseline',
+        readDiff: async () => ({ status: 'ok', snapshot: { digest: `review-${++diffReads}`, changedLines: 10,
+          content: '+review', changedFiles: ['input.ts'], fileFingerprints: { 'input.ts': `file-${diffReads}` },
+          hunkFingerprints: { 'input.ts:1-1': `hunk-${diffReads}` }, omittedBytes: 0, truncated: false } }),
+      },
+    });
+    try {
+      const state = await engine.run();
+      expect(state.status).toBe('aborted');
+      expect(state.stepOutputs.get('coding-review')).toMatchObject({ status: 'error', error: 'fresh retry failed' });
+      expect(calls).toBe(3);
+      expect(companionCalls).toBe(1);
+      expect([...state.personaSessions.values()]).not.toContain('thread');
+    } finally { engine.removeAllListeners(); }
+  });
+
+  it.each((['single', 'loop'] as const).flatMap((fixPolicy) =>
+    (['done', 'error'] as const).map((freshStatus) => ({ fixPolicy, freshStatus })),
+  ))('propagates resume-refusal recovery through companion $fixPolicy when fresh status is $freshStatus', async ({ fixPolicy, freshStatus }) => {
+    writeFileSync(join(cwd, '.gitignore'), '.takt/\n');
+    const workflow = {
+      ...normalizeWorkflowConfig({ name: 'companion-refusal', initial_step: 'coding-review', max_steps: 1,
+        steps: [{ name: 'coding-review', edit: false, session: 'continue', instruction: originalInstruction,
+          companion: ['reviewer'], rules: [{ condition: 'when(true)', next: 'COMPLETE' }] }],
+      }, cwd),
+      companions: { reviewer: { name: 'reviewer', description: 'Review coverage', instruction: 'Check review coverage', instructionRef: 'reviewer', intervalMs: 60_000 } },
+    };
+    const prompts: string[] = [];
+    const sessions: Array<string | undefined> = [];
+    let companionCalls = 0;
+    provider(({ name }) => ({ call: async (prompt, callOptions) => {
+      if (name === 'reviewer') return { ...response('done'), structuredOutput: {
+        findings: companionCalls++ === 0 ? [{ severity: 'must_fix', file: 'input.ts', line: 1, finding: 'Inspect the retry boundary' }] : [], notes: null,
+      } };
+      prompts.push(prompt);
+      sessions.push(callOptions.sessionId);
+      if (prompts.length === 1) return { ...response('done'), content: 'Initial review' };
+      if (prompts.length === 2) {
+        callOptions.onStream?.({ type: 'tool_use', data: { id: 'inspect', tool: 'Read File', input: {} } });
+        return { ...response('error'), content: '', error: 'resume refused during companion follow-up',
+          failureCategory: 'session_continuation_unsupported' };
+      }
+      return { ...response(freshStatus), content: freshStatus === 'done' ? 'Fresh follow-up' : '',
+        error: freshStatus === 'error' ? 'fresh companion follow-up failed' : undefined, sessionId: undefined };
+    } }));
+    const engine = new WorkflowEngine(workflow, cwd, 'Review', {
+      projectCwd: cwd, provider: 'codex', model: 'test', reportDirName: 'companion-refusal',
+      companionEnabled: true, companionReviewMode: 'completion', companionFixPolicy: fixPolicy,
+      companionProviders: { reviewer: { provider: 'codex', model: 'test' } },
+      companionDiffReader: {
+        readBaselineSha: async () => 'baseline',
+        readDiff: async () => ({ status: 'ok', snapshot: { digest: 'review-input', changedLines: 1,
+          content: '+validation review', changedFiles: ['input.ts'], fileFingerprints: { 'input.ts': 'file-1' },
+          hunkFingerprints: { 'input.ts:1-1': 'hunk-1' }, omittedBytes: 0, truncated: false } }),
+      },
+    });
+    try {
+      const state = await engine.run();
+
+      expect(sessions).toEqual([undefined, 'thread', undefined]);
+      expect(prompts[2]).toContain('resume refused during companion follow-up');
+      expect(prompts[2]).toMatch(/Read File[\s\S]*?tool_use[^\d\n]*1/);
+      expect([...state.personaSessions.values()]).not.toContain('thread');
+      expect(state.status).toBe(freshStatus === 'done' ? 'completed' : 'aborted');
+      expect(state.stepOutputs.get('coding-review')).toMatchObject({
+        status: freshStatus, ...(freshStatus === 'done' ? { content: 'Fresh follow-up' } : { error: 'fresh companion follow-up failed' }),
+      });
+    } finally { engine.removeAllListeners(); }
   });
 
   it.each((['single', 'loop'] as const).flatMap((fixPolicy) =>

@@ -6,6 +6,8 @@ import { createTeamLeaderPartCancellation } from '../core/workflow/engine/team-l
 import { Phase1ExecutionLog } from '../core/workflow/phase1-execution-log.js';
 import type { ParallelLogger } from '../core/workflow/engine/parallel-logger.js';
 import type { StreamCallback } from '../shared/types/provider.js';
+import type { CompanionStepRuntime } from '../core/workflow/companion/step-runtime.js';
+import { buildPartScopedSessionKey } from '../core/workflow/engine/team-leader-part-runner.js';
 
 vi.mock('../agents/runner.js', () => ({ runAgent: vi.fn() }));
 import { runAgent } from '../agents/runner.js';
@@ -31,6 +33,34 @@ function loggerDouble(): ParallelLogger {
 }
 
 describe('team leader part execution log', () => {
+  it('saves the fresh part session returned by companion recovery', async () => {
+    vi.mocked(runAgent).mockResolvedValueOnce({ ...completed, sessionId: 'refused' });
+    const updateSession = vi.fn();
+    const runtime = {
+      beginReviewAttempt: vi.fn(),
+      composeOptions: (options: object) => options,
+      [Symbol.dispose]: vi.fn(),
+    } as unknown as CompanionStepRuntime;
+    let expectedKey: string | undefined;
+    const result = await runTeamLeaderPart(
+      optionsBuilder, step, undefined, part, 0, 1000, updateSession, loggerDouble(),
+      { enabled: false, workflowName: 'test', iteration: 1 },
+      () => ({ phase1Instruction: 'Inspect', instructionWithoutLiveIntervention: 'Inspect', reviewScope: { kind: 'not_a_git_repository' } }),
+      undefined, undefined,
+      {
+        forceNewSession: false, providerInfo,
+        createCompanionRuntime: async () => runtime,
+        completeCompanionReview: async (input) => {
+          expectedKey = buildPartScopedSessionKey(input.partStep, providerInfo);
+          return { ...completed, content: 'fresh result', sessionId: 'fresh' };
+        },
+      },
+    );
+    expect(expectedKey).toContain('review.part-1');
+    expect(updateSession).toHaveBeenCalledExactlyOnceWith(expectedKey, 'fresh');
+    expect(result.response).toMatchObject({ status: 'done', content: 'fresh result', sessionId: 'fresh' });
+  });
+
   it.each(['response_race', 'throw'] as const)('records cancellation without a completed result (%s)', async (mode) => {
     const controller = new AbortController();
     const cancellation = createTeamLeaderPartCancellation(part.id);

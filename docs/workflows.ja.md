@@ -1098,6 +1098,10 @@ promotion は並列サブ step ではサポートされません。
 | `quality_gates` | - | agent step 完了 gate。文字列は AI 向け指示、`type: command` は互換性のために残す legacy 機械検査 |
 | `machine_checks` | - | 外部定義の決定論的検査。required/advisory、実行条件、証跡、上限付き再試行を指定 |
 
+Phase 1 では空応答と provider error に対する既存の回復を維持します。`session_continuation_unsupported` で継続を拒否された場合は保存済みセッションを破棄し、新しいセッションで1回再送します。初回を含む最大3回の上限は変わりません。この再送も失敗した場合は completion retry や companion 修正中でも以前の成功応答へ戻さず、エラーで終了します。`session_verification_failed` と `credential_binding_changed` はこの再送の対象外です。通常 step と並列 sub-step に同じ規則を適用し、成功した兄弟の結果は保持します。
+
+新しいセッションへの回復プロンプトには前回の失敗理由、観測したツール名とイベント種別ごとの回数、進捗メモの有無を添えます。ツールイベントは作業完了の証拠ではなく、観測がないことも未実行の証拠にはなりません。メモや前回のツール結果がなくても現在の状態を確認し、完了済みの作業や副作用を繰り返さずに残作業を続けます。再送開始と引き継ぎ失敗はログに記録します。空でない正常応答の処理は変わりません。
+
 `completion_retry` には object を指定して有効にします。省略すると無効です。object には instruction facet `retry_instruction` が必須で、元の reviewer instruction の scope や権限を変えずにレビューの不足を補う方法を記述します。
 
 `min_retry` は `4` 以下の任意の非負整数、`max_retry` は任意の非負整数で、再試行回数を指定します。`max_retry` を省略した場合の既定値は内部の上限である `4`（`min_retry` は `0`）です。この場合、`min_retry` を満たした後は completion judge が `complete: true` を返すと早期に停止し、不完全な結果が続く間はその上限まで再走査します。`max_retry` を明示した場合はその値が優先され、`4` を超える非負整数も指定できます。`true`、`false`、文字列、空 object、`mode` などの未対応 field は拒否されます。
