@@ -85,7 +85,9 @@ export function reportInputNames(
           }
           const outputs = names(getReportFiles(producer.outputContracts));
           for (const report of selected) {
-            if (!outputs.includes(report)) throw new Error(`Report "${report}" is missing from "${producer.name}"`);
+            if (outputs.filter((name) => name === report).length !== 1) {
+              throw new Error(`Report "${report}" must match exactly one output of "${producer.name}"`);
+            }
           }
         }
       } else {

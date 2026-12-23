@@ -75,6 +75,7 @@ export class ReportExecutionStore {
   private readonly started = new Set<string>();
   private readonly inherited = new Map<string, Map<string, {
     savedIdentity: string;
+    unavailable?: true;
     publicPath: string;
     fixed?: { path: string; execution: ReportExecutionMetadata; origin: ReportExecutionMetadata; contentSha256?: string };
   }>>();
@@ -104,7 +105,7 @@ export class ReportExecutionStore {
       const producerName = reportProducerPath(producer.reportName);
       const version = execution?.reports[producerName];
       // An execution without completed output must never borrow an older public body.
-      if (execution !== undefined && (!execution.completed || version == null)) continue;
+      const unavailable = execution !== undefined && (!execution.completed || version == null);
       const fixed = version == null ? undefined : {
         path: resolve(this.reportsRoot, version),
         execution: reportExecutionMetadata(state!.lineage, execution!),
@@ -113,6 +114,7 @@ export class ReportExecutionStore {
       };
       const reports = this.inherited.get(producer.identity) ?? new Map();
       reports.set(producer.reportName, { savedIdentity: execution?.identity ?? producer.savedIdentity, publicPath: resolve(this.reportsRoot, publicName.parse(producer.reportPath)),
+        ...(unavailable ? { unavailable: true } : {}),
         ...(fixed === undefined ? {} : { fixed }),
       });
       this.inherited.set(producer.identity, reports);
@@ -145,7 +147,7 @@ export class ReportExecutionStore {
     content: string; path: string; execution?: ReportExecutionMetadata; origin?: ReportExecutionMetadata; history?: string;
   } | undefined {
     const report = this.inherited.get(identity)?.get(reportName);
-    if (report === undefined || !this.isInheritedProducer(identity)) return undefined;
+    if (report === undefined || report.unavailable || !this.isInheritedProducer(identity)) return undefined;
     const history = previous === undefined ? {} : { history: this.history(report.savedIdentity, reportName, previous) };
     if (report.fixed !== undefined) {
       const snapshot = readPrivateFileState(report.fixed.path);
@@ -272,14 +274,21 @@ export class ReportExecutionStore {
     this.active.delete(id);
   }
 
-  latestProducer(identities: readonly string[], reportName: string): string {
-    const sources = new Map(identities.map((identity) => {
-      const saved = this.inherited.get(identity)?.get(reportName)?.savedIdentity;
-      return [saved ?? identity, identity] as const;
-    }));
-    const latest = this.read()?.executions.filter((entry) => sources.has(entry.identity)).at(-1);
-    if (!latest?.completed) throw new Error(`Latest execution for "${reportName}" is missing or incomplete`);
-    return sources.get(latest.identity)!;
+  latestProducers(primary: string, alternate: string): { useAlternate: boolean; hasPrimary: boolean } {
+    // A direct producer has one execution identity across all its output paths.
+    const saved = (identity: string) => {
+      const reports = this.inherited.get(identity);
+      if (!reports) return identity;
+      const ids = new Set([...reports.values()].map((report) => report.savedIdentity));
+      if (ids.size !== 1) throw new Error('Ambiguous inherited report producer');
+      return [...ids][0]!;
+    };
+    const first = saved(primary);
+    const second = saved(alternate);
+    const executions = this.read()?.executions.filter((entry) => entry.identity === first || entry.identity === second);
+    const latest = executions?.at(-1);
+    if (!latest?.completed) throw new Error('Latest report execution is missing or incomplete');
+    return { useAlternate: latest.identity === second, hasPrimary: executions!.some((entry) => entry.identity === first) };
   }
 
   executions(identity: string): readonly ReportExecution[] {

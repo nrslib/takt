@@ -156,7 +156,12 @@ describe('builtin implementation report input contracts', () => {
       record('final-gate', 'REJECT_FOUR_FINDINGS');
       const rejection = plan();
       expect(rejection).toContain('REJECT_FOUR_FINDINGS');
-      expect(rejection).not.toContain('NO_PENDING_FINDINGS');
+      expect(rejection).toContain('NO_PENDING_FINDINGS');
+      expect(rejection).toContain('review-adjudication/review-resolution.md');
+      expect(rejection).not.toContain('GATE_SUMMARY');
+      const judge = workflow.loopMonitors!.find((monitor) => monitor.cycle.includes('final-gate'))!.judge;
+      expect(reportInputEntries(judge.inputReports).find((entry) => entry.fromStep === 'review-adjudication'))
+        .toEqual(reportInputEntries(call.inputReports)[0]);
 
       record('review-adjudication', 'NEXT_ROUND_FINDING');
       const next = plan();
@@ -831,6 +836,53 @@ describe('primary-first reviewer report selection', () => {
     });
     fixture.store.restoreInheritedReports(producers);
     expect(fixture.resolve().reports[0]).toMatchObject({ producer: 'follow-up', content: 'EARLIER-SAVED' });
+  });
+
+  it.each(['review', 'follow-up'])('rejects duplicate basenames on either latest producer (%s)', (producer) => {
+    const workflow = { name: 'latest-review', initialStep: 'review', maxSteps: 20,
+      steps: ['review', 'follow-up'].map((name) => makeStep({ name,
+        outputContracts: (name === producer ? ['left/review.md', 'right/review.md'] : ['review.md'])
+          .map((path) => ({ name: path, format: 'Review' })),
+      })) };
+    expect(() => reportInputNames(workflow, { name: 'consume', inputReports: {
+      fromStep: 'review', fallbackFromStep: 'follow-up', selectLatest: true, reports: ['review.md'],
+    } }, { projectCwd: root, lookupCwd: root })).toThrow(/exactly one output/);
+  });
+
+  it.each(['review.md', 'decisions/review.md'])('resolves rebound latest producer for %s and rejects missing evidence', (reportName) => {
+    const workflow = { name: 'latest-review', initialStep: 'review', maxSteps: 20,
+      steps: ['review', 'gate'].map((name) => makeStep({ name, outputContracts: [{ name: reportName, format: 'Review' }] })) };
+    const state = createInitialState(workflow, { projectCwd: root });
+    const participation = new WorkflowStepParticipationIndex(new Map());
+    const store = new ReportExecutionStore(root);
+    const producers = ['review', 'gate'].map((name) => {
+      const savedIdentity = buildWorkflowStepParticipationIdentity('old', name, []);
+      const id = store.begin(savedIdentity, name, root, [reportName]);
+      store.capture(root, reportName, name);
+      store.finish(id, true);
+      participation.record(workflow, name, [], [reportName]);
+      state.restoredStepIterationNames.add(name);
+      return { identity: buildWorkflowStepParticipationIdentity(getWorkflowReference(workflow), name, []),
+        savedIdentity, reportName, reportPath: reportName };
+    });
+    const resolve = () => {
+      const restored = new ReportExecutionStore(root);
+      restored.restoreInheritedReports(producers);
+      return resolveDeclaredReportInputs({ name: 'consume', inputReports: {
+        fromStep: 'review', fallbackFromStep: 'gate', selectLatest: true, reports: ['review.md'],
+      } }, { workflow, state, projectCwd: root, lookupCwd: root, reportDir: root, resumeStackPrefix: [],
+        sharedRuntime: { startedAtMs: 0, reportExecutions: restored, workflowStepParticipationIndex: participation,
+          workflowCallInvocationEvidence: { kind: 'exact', index: new WorkflowCallInvocationIndex(new Map()) } },
+      })!;
+    };
+    expect(resolve().reports).toMatchObject([
+      { reference: 'review.md', content: 'gate' },
+      { reference: 'review/review.md', content: 'review' },
+    ]);
+    const pending = store.begin(producers[1]!.savedIdentity, 'gate', root, [reportName]);
+    expect(resolve).toThrow(/incomplete/);
+    store.finish(pending, true);
+    expect(resolve).toThrow(/Missing required report/);
   });
 
   it('selects an inherited child report when the workflow-call execution has no report body', () => {

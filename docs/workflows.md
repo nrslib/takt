@@ -1027,7 +1027,7 @@ An agent step, `workflow_call`, or parallel parent/sub-step can declare report i
 
 `fallback_from_step` selects a completed report from another step with the same report contract only while `from_step` has not run. An incomplete or missing report after the primary source starts still fails. `previous_only: true` with the consumer's own step as `from_step` selects the latest completed report before the current execution. It marks an absent previous version as unavailable. `previous_only` requires explicit report names and cannot be combined with `fallback_from_step` or `optional_if_unrun`.
 
-With `select_latest: true`, TAKT selects whichever of `from_step` and `fallback_from_step` started last. An incomplete latest execution fails resolution. List explicit report names produced directly by both steps. This option excludes `optional_if_unrun` and `previous_only`.
+With `select_latest: true`, TAKT selects whichever of `from_step` and `fallback_from_step` started last. An incomplete latest execution fails resolution. List explicit report names produced directly by both steps. This option excludes `optional_if_unrun` and `previous_only`. When the alternate ran last, the latest primary decision, if executed, is also supplied as `producer/report-name` for context.
 
 Multiple producers can be declared as a nonempty array. The single-object form remains supported. Each entry independently applies `optional_if_unrun` and `history`:
 
