@@ -36,7 +36,9 @@ import {
   loadWorkflowFromFile,
   loadWorkflowByIdentifier,
   resolveWorkflowCallTarget,
-  listStandaloneWorkflowEntries,
+  listWorkflowSelectionEntries,
+  loadAllWorkflowSelectionEntriesWithSources,
+  checkSelectedWorkflow,
   listWorkflows,
   listWorkflowEntries,
   loadAllWorkflows,
@@ -1071,6 +1073,122 @@ steps:
 
 });
 
+describe('workflow selection entries', () => {
+  let tempDir: string;
+  let projectWorkflowsDir: string;
+
+  beforeEach(() => {
+    tempDir = mkdtempSync(join(tmpdir(), 'takt-test-'));
+    projectWorkflowsDir = join(tempDir, '.takt', 'workflows');
+    mkdirSync(projectWorkflowsDir, { recursive: true });
+    setBuiltinWorkflowsEnabledForTest(false);
+  });
+
+  afterEach(() => {
+    rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  it.each([
+    ['internal', 'subworkflow: { callable: true, visibility: internal }\n' + SAMPLE_WORKFLOW],
+    ['malformed', 'name: [unclosed'],
+  ])('rejects a listed user workflow after a project override appears (%s)', (_, content) => {
+    const globalDir = join(process.env.TAKT_CONFIG_DIR!, 'workflows');
+    mkdirSync(globalDir, { recursive: true });
+    const name = randomUUID();
+    const userPath = join(globalDir, name + '.yaml');
+    writeFileSync(userPath, SAMPLE_WORKFLOW);
+    try {
+      expect(loadAllWorkflowSelectionEntriesWithSources(tempDir).get(name)?.source).toBe('user');
+      writeFileSync(join(projectWorkflowsDir, name + '.yml'), content);
+      expect(checkSelectedWorkflow(name, tempDir)).toEqual(expect.stringContaining(name));
+
+      expect(listWorkflowSelectionEntries(tempDir).some(entry => entry.name === name)).toBe(false);
+      expect(loadAllWorkflowSelectionEntriesWithSources(tempDir).has(name)).toBe(false);
+    } finally {
+      rmSync(userPath);
+    }
+  });
+
+  it('prefers .yaml over .yml in both selectors and at execution', () => {
+    const yaml = join(projectWorkflowsDir, 'duplicate.yaml');
+    writeFileSync(yaml, SAMPLE_WORKFLOW);
+    writeFileSync(join(projectWorkflowsDir, 'duplicate.yml'), INVALID_ALLOWED_TOOLS_WORKFLOW);
+
+    expect(listWorkflowSelectionEntries(tempDir).find(entry => entry.name === 'duplicate')?.path).toBe(yaml);
+    expect(loadAllWorkflowSelectionEntriesWithSources(tempDir).get('duplicate')?.config.name).toBe('test-workflow');
+    expect(loadWorkflowByIdentifier('duplicate', tempDir)?.name).toBe('test-workflow');
+  });
+
+  it('reads name and description without loading the workflow body', () => {
+    writeFileSync(join(projectWorkflowsDir, 'project-custom.yaml'), SAMPLE_WORKFLOW);
+
+    const workflows = loadAllWorkflowSelectionEntriesWithSources(tempDir);
+
+    expect(workflows.get('project-custom')).toEqual({
+      source: 'project',
+      config: { name: 'test-workflow', description: 'Test workflow' },
+    });
+  });
+
+  it('lists a workflow whose body is invalid, and checkSelectedWorkflow reports it', () => {
+    writeFileSync(join(projectWorkflowsDir, 'broken.yaml'), INVALID_ALLOWED_TOOLS_WORKFLOW);
+    const onWarning = vi.fn();
+
+    const entries = listWorkflowSelectionEntries(tempDir, { onWarning });
+
+    expect(entries.map((entry) => entry.name)).toContain('broken');
+    expect(onWarning).not.toHaveBeenCalled();
+    expect(checkSelectedWorkflow('broken', tempDir)).toEqual(expect.stringContaining('broken'));
+  });
+
+  it('accepts a valid picked workflow', () => {
+    writeFileSync(join(projectWorkflowsDir, 'project-custom.yaml'), SAMPLE_WORKFLOW);
+
+    expect(checkSelectedWorkflow('project-custom', tempDir)).toBeUndefined();
+  });
+
+  it('reports a picked workflow that no longer exists', () => {
+    expect(checkSelectedWorkflow('missing-workflow', tempDir)).toEqual(expect.stringContaining('missing-workflow'));
+  });
+
+  it('hides internal callable workflows', () => {
+    writeFileSync(join(projectWorkflowsDir, 'internal-child.yaml'), `name: internal-child
+subworkflow:
+  callable: true
+  visibility: internal
+initial_step: step1
+max_steps: 1
+steps:
+  - name: step1
+    persona: coder
+    instruction: "{task}"
+`);
+
+    expect(listWorkflowSelectionEntries(tempDir).map((entry) => entry.name)).not.toContain('internal-child');
+  });
+
+  it('warns about and skips a file that is not a YAML mapping', () => {
+    writeFileSync(join(projectWorkflowsDir, 'not-a-mapping.yaml'), '- just\n- a list\n');
+    writeFileSync(join(projectWorkflowsDir, 'bad-yaml.yaml'), 'name: [unclosed\n');
+    const onWarning = vi.fn();
+
+    const names = listWorkflowSelectionEntries(tempDir, { onWarning }).map((entry) => entry.name);
+
+    expect(names).not.toContain('not-a-mapping');
+    expect(names).not.toContain('bad-yaml');
+    expect(onWarning).toHaveBeenCalledTimes(2);
+  });
+
+  it('lists the same builtin workflows as the fully validated loader', () => {
+    setBuiltinWorkflowsEnabledForTest(true);
+
+    const light = [...loadAllWorkflowSelectionEntriesWithSources(tempDir).keys()].sort();
+    const full = [...loadAllStandaloneWorkflowsWithSources(tempDir).keys()].sort();
+
+    expect(light).toEqual(full);
+  });
+});
+
 describe('internal callable workflow visibility', () => {
   let tempDir: string;
 
@@ -1199,14 +1317,20 @@ steps:
   it('should hide public callable workflows with required params from standalone loaders', () => {
     writePublicCallableWorkflow();
     const standaloneWarning = vi.fn();
-    const standaloneEntries = listStandaloneWorkflowEntries(tempDir, { onWarning: standaloneWarning });
     const standaloneWithSources = loadAllStandaloneWorkflowsWithSources(tempDir, { onWarning: standaloneWarning });
     const standalone = loadAllStandaloneWorkflows(tempDir, { onWarning: standaloneWarning });
 
-    expect(standaloneEntries.map((entry) => entry.name)).not.toContain('public-callable');
     expect(standaloneWithSources.has('public-callable')).toBe(false);
     expect(standalone.has('public-callable')).toBe(false);
     expect(standaloneWarning).toHaveBeenCalledWith(
+      expect.stringContaining('requires workflow_call arg "review_knowledge"'),
+    );
+  }, 30_000);
+
+  it('should reject a picked public callable workflow with required params in the selection check', () => {
+    writePublicCallableWorkflow();
+
+    expect(checkSelectedWorkflow('public-callable', tempDir)).toEqual(
       expect.stringContaining('requires workflow_call arg "review_knowledge"'),
     );
   }, 30_000);
