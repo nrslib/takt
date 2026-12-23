@@ -56,8 +56,18 @@ it('prepares the shared store image and maps its returned placeholder to its per
   expect(doubles.createStore).toHaveBeenCalledExactlyOnceWith('/repo');
   expect(doubles.ensure).toHaveBeenCalledExactlyOnceWith('/repo', ['.takt', 'tmp', 'images']);
   expect(doubles.ensure.mock.invocationCallOrder[0]).toBeLessThan(doubles.save.mock.invocationCallOrder[0]!);
-  expect(await images.resolve('Inspect ' + image.placeholder)).toEqual({ text: 'Inspect ' + image.placeholder, ids: [image.id] });
+  expect(await images.select('Inspect ' + image.placeholder)()).toEqual({ text: 'Inspect ' + image.placeholder, ids: [image.id] });
   expect(doubles.select).toHaveBeenCalledExactlyOnceWith('Inspect ' + image.placeholder, [{ ...stored, placeholder: image.placeholder }]);
+});
+
+it('runs image validation only when the queued send runs, not while selecting images at Enter', async () => {
+  const images = create();
+  await doubles.pasteInput!.sink.saveInlineImage({ data: Buffer.from('png'), mimeType: 'image/png' });
+  doubles.select.mockImplementation(() => { throw new Error('Image source unavailable'); });
+  const resolveImages = images.select(`Inspect ${image.placeholder}`);
+  expect(doubles.select).not.toHaveBeenCalled();
+  await expect(resolveImages()).rejects.toThrow();
+  expect(doubles.select).toHaveBeenCalledOnce();
 });
 
 it('reprepares a draft after a rapid disconnect and reconnect without an intervening render', async () => {
@@ -70,7 +80,7 @@ it('reprepares a draft after a rapid disconnect and reconnect without an interve
     doubles.connection = 'connected'; doubles.listener!();
     const resumed = { id: '22222222-2222-4222-8222-222222222222', placeholder: '[Image #8]', path: '/persistent/image-8.png' };
     doubles.prepare.mockResolvedValueOnce(resumed);
-    expect(await images.resolve('Inspect ' + image.placeholder)).toEqual({ text: 'Inspect ' + resumed.placeholder, ids: [resumed.id] });
+    expect(await images.select('Inspect ' + image.placeholder)()).toEqual({ text: 'Inspect ' + resumed.placeholder, ids: [resumed.id] });
     expect(doubles.prepare).toHaveBeenCalledTimes(2);
   } finally { unsubscribe(); }
 });
@@ -85,17 +95,37 @@ it('resolves both the original and reassigned image numbers after reconnect with
     doubles.connection = 'connected'; doubles.listener!();
     const resumed = { id: '22222222-2222-4222-8222-222222222222', placeholder: '[Image #8]', path: '/persistent/image-8.png' };
     doubles.prepare.mockResolvedValueOnce(resumed);
-    expect(await images.resolve(`Inspect ${image.placeholder}`)).toEqual({ text: `Inspect ${resumed.placeholder}`, ids: [resumed.id] });
-    expect(await images.resolve(`Inspect ${resumed.placeholder}`)).toEqual({ text: `Inspect ${resumed.placeholder}`, ids: [resumed.id] });
-    expect(await images.resolve(`Inspect ${image.placeholder} and ${resumed.placeholder}`))
+    expect(await images.select(`Inspect ${image.placeholder}`)()).toEqual({ text: `Inspect ${resumed.placeholder}`, ids: [resumed.id] });
+    expect(await images.select(`Inspect ${resumed.placeholder}`)()).toEqual({ text: `Inspect ${resumed.placeholder}`, ids: [resumed.id] });
+    expect(await images.select(`Inspect ${image.placeholder} and ${resumed.placeholder}`)())
       .toEqual({ text: `Inspect ${resumed.placeholder} and ${resumed.placeholder}`, ids: [resumed.id] });
     doubles.connection = 'disconnected'; doubles.listener!();
     doubles.connection = 'connected'; doubles.listener!();
     const second = { id: '33333333-3333-4333-8333-333333333333', placeholder: '[Image #9]', path: '/persistent/image-9.png' };
     doubles.prepare.mockResolvedValueOnce(second);
-    expect(await images.resolve(`Inspect ${resumed.placeholder}`)).toEqual({ text: `Inspect ${second.placeholder}`, ids: [second.id] });
-    expect(await images.resolve(`Inspect ${image.placeholder} and ${second.placeholder}`))
+    expect(await images.select(`Inspect ${resumed.placeholder}`)()).toEqual({ text: `Inspect ${second.placeholder}`, ids: [second.id] });
+    expect(await images.select(`Inspect ${image.placeholder} and ${second.placeholder}`)())
       .toEqual({ text: `Inspect ${second.placeholder} and ${second.placeholder}`, ids: [second.id] });
+  } finally { unsubscribe(); }
+});
+
+it('keeps the images chosen at Enter when a later image reuses the same number', async () => {
+  doubles.select.mockImplementation(selectReferencedImageAttachments);
+  const images = create();
+  const unsubscribe = (doubles.effect.mock.calls[0]![0] as () => () => void)();
+  try {
+    const selectedBeforeSave = images.select(`Inspect ${image.placeholder}`);
+    await doubles.pasteInput!.sink.saveInlineImage({ data: Buffer.from('png'), mimeType: 'image/png' });
+    const selectedAfterSave = images.select(`Inspect ${image.placeholder}`);
+    doubles.connection = 'disconnected'; doubles.listener!();
+    doubles.connection = 'connected'; doubles.listener!();
+    const replaced = { id: '22222222-2222-4222-8222-222222222222', placeholder: image.placeholder, path: '/persistent/image-7b.png' };
+    doubles.prepare.mockResolvedValueOnce(replaced);
+    await doubles.pasteInput!.sink.saveInlineImage({ data: Buffer.from('png'), mimeType: 'image/png' });
+    const resumed = { id: '33333333-3333-4333-8333-333333333333', placeholder: '[Image #8]', path: '/persistent/image-8.png' };
+    doubles.prepare.mockResolvedValueOnce(resumed);
+    expect(await selectedBeforeSave()).toEqual({ text: `Inspect ${image.placeholder}`, ids: [] });
+    expect(await selectedAfterSave()).toEqual({ text: `Inspect ${resumed.placeholder}`, ids: [resumed.id] });
   } finally { unsubscribe(); }
 });
 

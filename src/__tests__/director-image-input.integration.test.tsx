@@ -399,6 +399,45 @@ it('discards a split image header continuation after Ctrl+C and sends only later
   }
 });
 
+it.each([
+  { name: 'text naming a number that had no image yet', sent: 'See [Image #2]', later: '[Image #2]',
+    queued: { kind: 'message', text: 'See [Image #2]' } },
+  { name: 'text naming an image whose number a later image reuses', sent: 'See [Image #1]', later: '[Image #1]',
+    queued: { kind: 'message', text: 'See [Image #3]', imageAttachmentIds: ['33333333-3333-4333-8333-333333333333'] } },
+])('keeps the images chosen at Enter for queued $name', async ({ sent, later, queued }) => {
+  const c = mount();
+  const resumed = { id: '33333333-3333-4333-8333-333333333333', placeholder: '[Image #3]', path: '/private/director/image-3.png' };
+  const resuming = deferred<typeof resumed>();
+  c.app.stdin.write('\x16');
+  await waitFor(() => expect(c.prompt()).toContain('[Image #1]'));
+  c.client.change({ connection: 'disconnected' });
+  c.client.change({ connection: 'connected', readStatus: 'complete' });
+  c.client.prepareImage.mockReturnValueOnce(resuming.promise);
+  try {
+    c.app.stdin.write(ENTER);
+    await waitFor(() => expect(c.client.prepareImage).toHaveBeenCalledTimes(2));
+    await draft(c, sent);
+    c.app.stdin.write(ENTER);
+    await waitFor(() => expect(c.prompt()).toContain(getLabel('director.placeholder', 'en')));
+
+    c.client.prepareImage.mockResolvedValueOnce({ id: '99999999-9999-4999-8999-999999999999', placeholder: later, path: '/private/director/later.png' });
+    c.app.stdin.write('\x16');
+    await waitFor(() => expect(c.prompt()).toContain(later));
+    c.app.stdin.write('\x03');
+    await waitFor(() => expect(c.prompt()).toContain(getLabel('director.placeholder', 'en')));
+    expect(c.client.submit).not.toHaveBeenCalled();
+
+    resuming.resolve(resumed);
+    await waitFor(() => expect(c.client.commands()).toEqual([
+      { kind: 'message', text: '[Image #3]', imageAttachmentIds: [resumed.id] }, queued,
+    ]));
+  } finally {
+    resuming.resolve(resumed);
+    c.app.unmount();
+    rmSync(c.root, { recursive: true, force: true });
+  }
+});
+
 it('exits on Ctrl+C with an empty Director input while preparing an image and cleans up', async () => {
   const c = mount();
   const preparing = deferred<ManagerImageAttachmentReference>();

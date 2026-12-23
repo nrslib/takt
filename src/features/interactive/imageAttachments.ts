@@ -102,7 +102,7 @@ export function cleanupInteractiveResultAttachments(result: ImageAttachmentClean
 }
 
 export interface SentImageAttachments {
-  record(text: readonly string[]): void;
+  record(placeholders: readonly string[]): void;
   list(): InteractiveImageAttachment[];
 }
 

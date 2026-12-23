@@ -189,6 +189,8 @@ function continuesImageHeader(payload: string): boolean {
  * can never extend a held sequence and the held bytes belong back in the editor.
  * An event whose text carries a control character other than the sequence's own
  * terminator (Enter, Ctrl+J) is treated the same way and reported as unconsumed.
+ * When the event completes a marker whose start Ctrl+C cleared, only the text up
+ * to the image's terminator is checked for them; the text after it is returned.
  *
  * A clearing buffer drops chunks whose payload stays within the image data
  * alphabet (base64 plus `; : % . _ -`, where `%` carries OSC 1337 width and
@@ -250,15 +252,17 @@ export function consumeImagePasteInput(
   }
   const clearedPrefix = buffer.clearedPrefix;
   if (clearedPrefix !== undefined) {
-    if (chunk === '' || endsHold(chunk)) {
+    const accumulated = buffer.held + chunk;
+    const completesMarker = accumulated.startsWith(INLINE_IMAGE_MARKER);
+    const end = completesMarker ? imageTerminator(accumulated, rejectInvalidImages) : -1;
+    // Controls after the terminator belong to the text that follows the cleared image.
+    if (chunk === '' || endsHold(end < 0 ? chunk : accumulated.slice(0, end))) {
       return release(buffer.held.slice(clearedPrefix), false);
     }
-    const accumulated = buffer.held + chunk;
     if (isMarkerPrefix(accumulated)) {
       return { buffer: { held: accumulated, clearedPrefix }, outcome: { kind: 'pending' } };
     }
-    if (accumulated.startsWith(INLINE_IMAGE_MARKER)) {
-      const end = imageTerminator(accumulated, rejectInvalidImages);
+    if (completesMarker) {
       return end >= 0
         ? release(accumulated.slice(end + 1), true)
         : { buffer: discardImagePasteInput({ held: accumulated }), outcome: { kind: 'pending' } };

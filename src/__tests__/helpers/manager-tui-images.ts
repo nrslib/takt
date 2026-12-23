@@ -462,6 +462,42 @@ it('discards a split image header continuation after Ctrl+C and sends only later
   await waitFor(() => expect(context.client.commands()).toEqual([{ kind: 'message', text: 'Next message' }]));
 });
 
+it.each([
+  { name: 'text naming a number that had no image yet', sent: 'See [Image #2]', later: '[Image #2]',
+    queued: { kind: 'message', text: 'See [Image #2]' } },
+  { name: 'text naming an image whose number a later image reuses', sent: 'See [Image #1]', later: '[Image #1]',
+    queued: { kind: 'message', text: 'See [Image #3]', imageAttachmentIds: ['33333333-3333-4333-8333-333333333333'] } },
+])('keeps the images chosen at Enter for queued $name', async ({ sent, later, queued }) => {
+  const context = mountImages();
+  const resumed = { id: '33333333-3333-4333-8333-333333333333', placeholder: '[Image #3]', path: '/private/manager-images/image-3.png' };
+  const resuming = deferred<typeof resumed>();
+  context.app.stdin.write('\x16');
+  await waitFor(() => expect(promptFrame(context)).toContain('[Image #1]'));
+  context.client.change({ connection: 'disconnected' });
+  context.client.change({ connection: 'connected', readStatus: 'complete' });
+  context.client.prepareImage.mockReturnValueOnce(resuming.promise);
+  try {
+    context.app.stdin.write(ENTER);
+    await waitFor(() => expect(context.client.prepareImage).toHaveBeenCalledTimes(2));
+    context.app.stdin.write(sent);
+    await waitFor(() => expect(promptFrame(context)).toContain(sent));
+    context.app.stdin.write(ENTER);
+    await waitFor(() => expect(promptFrame(context)).toContain('Discuss your goal'));
+
+    context.client.prepareImage.mockResolvedValueOnce({ id: '99999999-9999-4999-8999-999999999999', placeholder: later, path: '/private/manager-images/later.png' });
+    context.app.stdin.write('\x16');
+    await waitFor(() => expect(promptFrame(context)).toContain(later));
+    context.app.stdin.write('\x03');
+    await waitFor(() => expect(promptFrame(context)).toContain('Discuss your goal'));
+    expect(context.client.submit).not.toHaveBeenCalled();
+
+    resuming.resolve(resumed);
+    await waitFor(() => expect(context.client.commands()).toEqual([
+      { kind: 'message', text: '[Image #3]', imageAttachmentIds: [resumed.id] }, queued,
+    ]));
+  } finally { resuming.resolve(resumed); }
+});
+
 it('exits on Ctrl+C with an empty input while preparing an image and cleans up without submitting', async () => {
   const context = mountImages();
   const preparation = deferred<{ id: string; placeholder: string; path: string }>();

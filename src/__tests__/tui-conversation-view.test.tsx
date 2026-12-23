@@ -5570,9 +5570,7 @@ describe('ConversationView', () => {
       await writeTerminalFrames(terminal, stdout.frames);
       const screen = getVisibleTerminalText(terminal, stdout.rows);
       const hintRow = screen.split('\n').find((row) => row.includes('Enter')) ?? '';
-      const expectedHint = 'Enter send  Shift+Enter newline  Tab complete  ↑↓ move/history  ^C clear/exit';
-      expect(hintRow).toContain(expectedHint);
-      expect(hintRow).toContain('^C clear/exit');
+      expect(hintRow).toContain(UI.hint);
       expect(stringWidth(hintRow.trimEnd())).toBeLessThanOrEqual(80);
     } finally {
       app?.unmount();

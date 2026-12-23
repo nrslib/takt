@@ -277,9 +277,10 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
   usePaste(pasteText);
   const sendMessage = (text: string, target: PendingQuestion | null): void => {
     const attachment = target === null ? proposalDiscussion.getTarget() : null;
+    const resolveImages = images.select(text);
     const sending = messageQueue.current.then(async () => {
       if (!mounted.current || exiting.current) return;
-      const resolved = await images.resolve(text);
+      const resolved = await resolveImages();
       const trimmed = resolved.text.trim();
       const prepared = resolved.text.startsWith(SKILL_PREFIX)
         ? await prepareSkillSubmission(trimmed, lang)
