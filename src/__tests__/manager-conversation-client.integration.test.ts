@@ -2344,7 +2344,7 @@ it('connects to the current daemon when the previous daemon stops during assignm
   client = new ConversationIpcClient(assignment, undefined, { reconnect: false, port: { ...port, async resolve(selected) {
     const resolved = await port.resolve(selected);
     await server.close();
-    await removeDaemonOwner(directory, owner, { signal: new AbortController().signal, timeoutMs: 5000 });
+    await removeDaemonOwner(directory, owner, new AbortController().signal);
     expired = true;
     return resolved;
   } } });

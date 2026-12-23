@@ -9,6 +9,7 @@ const turnData = (prompt: string) => JSON.parse(prompt.slice(prompt.lastIndexOf(
 import type { ConversationRuntime, PreparedConversationRuntime } from '../features/manager/conversationRuntime.js';
 import type { DaemonStateRequest } from '../core/daemon/processProtocol.js';
 import type { TurnIo } from '../features/daemonTurn/processRuntime.js';
+import type { MeasureSaveWrite } from '../infra/daemon/lock.js';
 import { turnStart, deferred } from './helpers/daemon-turn.js';
 import { goalRecord } from './helpers/goal-fixtures.js';
 import { randomUUID } from 'node:crypto';
@@ -95,8 +96,8 @@ vi.mock('../features/manager/imageAttachments.js', async (original) => ({
 vi.mock('../features/daemonTurn/turnContext.js', () => ({ buildTurnBusinessContext: async () => 'saved-goal-memory' }));
 vi.mock('../infra/config/resolveConfigValue.js', () => ({ resolveConfigValue: () => 'en' }));
 vi.mock('../infra/conversations/managerLifecycleLock.js', () => ({
-  withManagerLifecycleLock: async (_directory: string, _id: string, signal: AbortSignal, action: () => Promise<unknown>) => {
-    signal.throwIfAborted(); return action();
+  withManagerLifecycleLock: async (_directory: string, _id: string, signal: AbortSignal, action: (measureWrite: MeasureSaveWrite) => Promise<unknown>) => {
+    signal.throwIfAborted(); return action((write) => write());
   },
 }));
 
@@ -137,7 +138,7 @@ it.each(['none', 'present', 'unknown'] as const)('reconciles a legacy manager re
   if (artifacts === 'unknown') doubles.artifacts.mockRejectedValue(new Error('inspection failed'));
   else doubles.artifacts.mockResolvedValue(artifacts === 'present');
   const outcome = await f.service.execute(f.input, f.io);
-  expect(doubles.register).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: recovery.goalId, ...recovery.summary }), f.io.signal);
+  expect(doubles.register).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: recovery.goalId, ...recovery.summary }), f.io.signal, expect.any(Function));
   expect(doubles.artifacts).toHaveBeenCalledExactlyOnceWith('/repository', recovery.goalId);
   expect(f.request.mock.calls.flatMap(([request]) => request.kind === 'save_conversation' ? [request.change.registrationRecovery] : []))
     .toEqual(artifacts === 'none' ? [recovery, null] : [recovery]);
@@ -1159,7 +1160,7 @@ it('saves an explicitly requested proposal and registers it only after approval'
     command: { proposalId: pending.proposalId, kind: 'approve_summary', revision: pending.revision, conversationId: turnConversationId } })).toMatchObject({ kind: 'completed', result: { kind: 'goal_registered' } });
   expect(doubles.register).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
     ...summary, creationOrigin: 'manager',
-  }), expect.any(AbortSignal));
+  }), expect.any(AbortSignal), expect.any(Function));
   expect(f.state()).toMatchObject({ proposals: [], approvals: [{ state: 'registered', revision: pending.revision }] });
 });
 
@@ -1194,7 +1195,7 @@ it('saves approval reservation before registering a goal and uses the returned s
   expect(doubles.register).not.toHaveBeenCalled();
   confirmation.resolve();
   const outcome = await execution;
-  expect(doubles.register).toHaveBeenCalledWith(expect.objectContaining({ cwd: '/repository', objective: 'goal' }), f.io.signal);
+  expect(doubles.register).toHaveBeenCalledWith(expect.objectContaining({ cwd: '/repository', objective: 'goal' }), f.io.signal, expect.any(Function));
   expect(outcome).toMatchObject({ kind: 'completed', result: { kind: 'goal_registered', goal }, change: { expectedVersion: 42,
     approvals: [{ state: 'registered' }], proposal: { revision: 2, proposals: [] } } });
   expect(f.execute).not.toHaveBeenCalled();
@@ -1215,8 +1216,8 @@ it('uses the canonical destination repository for workspace approval locking and
   doubles.register.mockResolvedValue(goalRecord());
   expect(await f.service.execute(f.input, f.io)).toMatchObject({ kind: 'completed', result: { kind: 'goal_registered' } });
   expect(fsPromises.realpath).toHaveBeenCalledWith('/second');
-  expect(lock).toHaveBeenCalledWith('/config', conversationId({ kind: 'repository', repositoryDirectory: '/canonical' }), f.io.signal, expect.any(Function));
-  expect(doubles.register).toHaveBeenCalledWith(expect.objectContaining({ cwd: '/canonical' }), f.io.signal);
+  expect(lock).toHaveBeenCalledWith('/config', conversationId({ kind: 'repository', repositoryDirectory: '/canonical' }), f.io.signal, expect.any(Function), { daemonSave: true });
+  expect(doubles.register).toHaveBeenCalledWith(expect.objectContaining({ cwd: '/canonical' }), f.io.signal, expect.any(Function));
 });
 
 it('never creates a goal if the reservation is rejected', async () => {
@@ -1290,7 +1291,7 @@ it('resumes a saved goal when its approved branch disappears before approval is 
   expect(doubles.validateBranches).not.toHaveBeenCalled();
   expect(doubles.register).toHaveBeenCalledWith(expect.objectContaining({ cwd: '/repository', id: goal.id,
     objective: goal.objective, acceptanceCriteria: goal.acceptanceCriteria, constraints: goal.constraints,
-    outOfScope: goal.outOfScope, startBranch: goal.startBranch, integrationBranch: goal.integrationBranch }), f.io.signal);
+    outOfScope: goal.outOfScope, startBranch: goal.startBranch, integrationBranch: goal.integrationBranch }), f.io.signal, expect.any(Function));
   expect(outcome).toMatchObject({ kind: 'completed', result: { kind: 'goal_registered', goal },
     change: { approvals: [{ state: 'registered', goalId: goal.id }], proposal: { proposals: [] } } });
 });
@@ -1897,7 +1898,7 @@ it.each(['repository', 'director'] as const)('adds exactly the verified Quint to
     f.input.event.event = { kind: 'human_command', speaker: { namespace: 'human', id: 'test' },
       command: { kind: 'approve_summary', proposalId: saved.proposalId, revision: saved.revision, conversationId: f.input.turn.conversationId } };
     expect(await f.service.execute(f.input, f.io)).toMatchObject({ kind: 'completed', result: { kind: 'goal_registered' } });
-    expect(doubles.register).toHaveBeenCalledWith(expect.objectContaining({ specifications: saved.summary.specifications }), f.io.signal);
+    expect(doubles.register).toHaveBeenCalledWith(expect.objectContaining({ specifications: saved.summary.specifications }), f.io.signal, expect.any(Function));
   }
 });
 

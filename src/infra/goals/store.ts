@@ -13,6 +13,7 @@ import { assertSafePath, lstatOrUndefined, inspectPrivateArtifactPath, assertAnc
 import { withFileLock } from '../fs/file-lock.js';
 import { GoalIdSchema, GoalRecordObjectSchema, GoalSchema, type Goal } from './schema.js';
 import { withGoalExecutionLock } from './execution-lock.js';
+import type { MeasureSaveWrite } from '../daemon/lock.js';
 
 const GOAL_FILE_NAME = 'goal.json';
 const REGISTERED_INTEGRATION_BRANCH_FILE = 'registered-integration-branch.json';
@@ -37,7 +38,7 @@ export class GoalStore {
     this.root = join(cwd, '.takt', 'goals');
   }
 
-  async create(input: Goal): Promise<Goal> {
+  async create(input: Goal, measureWrite: MeasureSaveWrite = (write) => write()): Promise<Goal> {
     const goal = GoalSchema.parse(input);
     const directory = dirname(this.filePath(goal.id));
     this.assertAbsent(goal.id);
@@ -47,11 +48,18 @@ export class GoalStore {
     const staging = mkdtempSync(join(taktDirectory, '.goal-registration-'));
     try {
       // Publish the goal and its approved destination together without changing goal.json.
-      writePrivateFile(join(staging, REGISTERED_INTEGRATION_BRANCH_FILE), JSON.stringify(goal.integrationBranch));
-      writePrivateFile(join(staging, GOAL_FILE_NAME), JSON.stringify(goal));
+      const integrationBranch = JSON.stringify(goal.integrationBranch);
+      const contents = JSON.stringify(goal);
+      measureWrite(() => {
+        writePrivateFile(join(staging, REGISTERED_INTEGRATION_BRANCH_FILE), integrationBranch);
+        writePrivateFile(join(staging, GOAL_FILE_NAME), contents);
+      });
       // An earlier interrupted registration may have created an empty destination.
-      if (lstatOrUndefined(directory) !== undefined) rmdirSync(directory);
-      renameSync(staging, directory);
+      const hasDestination = lstatOrUndefined(directory) !== undefined;
+      measureWrite(() => {
+        if (hasDestination) rmdirSync(directory);
+        renameSync(staging, directory);
+      });
       return goal;
     } catch (error) {
       try { rmSync(staging, { recursive: true, force: true }); }
@@ -141,13 +149,15 @@ export class GoalStore {
     return goal;
   }
 
-  async update(id: string, transform: (goal: Goal) => Goal, onSaved?: () => void): Promise<Goal> {
+  async update(id: string, transform: (goal: Goal) => Goal, onSaved?: () => void,
+    measureWrite: MeasureSaveWrite = (write) => write()): Promise<Goal> {
     const filePath = this.filePath(id);
     assertSafePath(filePath, false);
     return withFileLock(`${filePath}.lock`, () => withGoalExecutionLock(this.cwd, () => {
       const goal = GoalSchema.parse(transform(this.getSync(id)));
       if (goal.id !== id) throw new Error('Goal update cannot change its ID');
-      writePrivateFile(filePath, JSON.stringify(goal));
+      const contents = JSON.stringify(goal);
+      measureWrite(() => writePrivateFile(filePath, contents));
       onSaved?.();
       return goal;
     }));

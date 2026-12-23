@@ -106,6 +106,15 @@ async function fixture(seed?: (directory: string, repository: string) => Promise
   } finally { ipc.initializingCount--; }
 }
 
+async function stopWithUnsettledTurn(daemon: Awaited<ReturnType<typeof fixture>>): Promise<void> {
+  await expect(daemon.close()).rejects.toMatchObject({
+    errors: [expect.objectContaining({
+      errors: [expect.objectContaining({ message: 'Unsettled turns remain at shutdown' })],
+    })],
+  });
+  cleanups.splice(cleanups.indexOf(daemon.close), 1);
+}
+
 it('releases fixture initialization protection after both successful and failed opens', async () => {
   const f = await fixture();
   expect(ipc.initializingCount).toBe(0);
@@ -1297,7 +1306,6 @@ it.each([true, false])('defers a paused task result across restart and handles i
   expect(parseTurnProcessMessage({ protocolVersion: 1, launchId: 'paused', kind: 'turn_finished',
     turn: completion.turn, outcome }, 'paused')).toMatchObject({ kind: 'turn_finished', outcome: { kind: 'deferred' } });
   await f.runner.finish(completion, outcome);
-  await f.dispatcher.retryStorage();
   await f.dispatcher.drain();
   expect(f.runner.calls).toHaveLength(1);
   expect(resolve).not.toHaveBeenCalled();
@@ -1336,7 +1344,6 @@ it.each([true, false])('defers a paused task result across restart and handles i
   const retried = await runner.started(4);
   expect(retried.input.event).toEqual(completion.input.event);
   await perform(retried);
-  await restarted.retryStorage();
   await restarted.drain();
   expect(runner.calls).toHaveLength(4);
   const taskCalls = execute.mock.calls.filter(([input]) => input.prompt.includes(success ? 'task_completed' : 'task_failed'));
@@ -1914,7 +1921,7 @@ it.each(['notice-only', 'second-target-rejected'] as const)('finishes a Director
   expect(saves).toContainEqual(expect.objectContaining({ operationId: turn.turn.operationId, outcome: expect.objectContaining({ kind: 'completed', result }) }));
 });
 
-it('posts one Slack batch for a saved result notice after restart and a settlement retry', async () => {
+it('posts one Slack batch after restoring a saved result whose settlement failed', async () => {
   const deliver = vi.fn(async (_batch: readonly { id: string; message: string }[]) => {});
   vi.spyOn(slackPorts, 'createDaemonSlackPorts').mockResolvedValue({ listening: false, notifications: { deliver },
     delivery: { async deliver() { return { kind: 'delivered' }; } }, stopAccepting() {}, async close() {} });
@@ -1949,7 +1956,7 @@ it('posts one Slack batch for a saved result notice after restart and a settleme
     .toMatchObject({ kind: 'error', code: 'forbidden' });
   const markSettled = FileEventStore.prototype.markSettled;
   let failed = false;
-  vi.spyOn(FileEventStore.prototype, 'markSettled').mockImplementation(async function (this: FileEventStore, eventId, result) {
+  const settle = vi.spyOn(FileEventStore.prototype, 'markSettled').mockImplementation(async function (this: FileEventStore, eventId, result) {
     if (result.operationId === retry.turn.operationId && !failed) {
       failed = true;
       throw new Error('Simulated settlement failure');
@@ -1957,13 +1964,76 @@ it('posts one Slack batch for a saved result notice after restart and a settleme
     await markSettled.call(this, eventId, result);
   });
   await resumed.runner.finish(retry, { kind: 'completed', result: { kind: 'notice', message: '' } });
+  await resumed.dispatcher.drain();
   expect(deliver.mock.calls.flatMap(([batch]) => batch)).toEqual([]);
-  await resumed.dispatcher.retryStorage();
-  expect(await resumed.conversations.notifications.read(id)).toMatchObject({ id, message: request.message, turnOperationId: retry.turn.operationId });
-  expect(resumed.dispatcher.hasPendingEvents).toBe(false);
+  expect(resumed.runner.committed).toEqual([]);
   expect(resumed.runner.calls).toHaveLength(1);
-  await resumed.conversations.close();
+  await stopWithUnsettledTurn(resumed);
+  const store = new FileEventStore(resumed.directory);
+  const pending = [];
+  for await (const record of (await store.restore()).pending) pending.push(record);
+  expect(pending).toEqual([expect.objectContaining({
+    state: 'settling', result: expect.objectContaining({ ...retry.turn, outcome: { kind: 'completed', result: { kind: 'notice', message: '' } } }),
+  })]);
+  settle.mockRestore();
+
+  const restored = await fixture();
+  await restored.dispatcher.drain();
+  expect(await restored.conversations.notifications.read(id)).toMatchObject({ id, message: request.message, turnOperationId: retry.turn.operationId });
+  expect(await store.accept(retry.input.event)).toMatchObject({ kind: 'duplicate', state: 'settled' });
+  expect(restored.dispatcher.hasPendingEvents).toBe(false);
+  expect(restored.runner.calls).toEqual([]);
+  expect(restored.runner.committed).toMatchObject([retry.turn]);
+  await restored.close();
   expect(deliver.mock.calls.map(([batch]) => batch).filter((batch) => batch.length > 0)).toMatchObject([[{ id, message: request.message }]]);
+});
+
+it.each(['saveResult', 'apply', 'markSettled'] as const)('reports %s I/O failure without automatically retrying settlement', async (stage) => {
+  const f = await fixture();
+  accepted(await f.post('settlement-io-failure'));
+  const turn = await f.runner.started(1);
+  const failure = Object.assign(new Error('Settlement write failed'), { code: 'EIO' });
+  const writes = vi.fn<(result: TurnResult) => void>();
+  const check = (result: TurnResult) => {
+    if (result.operationId !== turn.turn.operationId) return;
+    writes(result);
+    if (writes.mock.calls.length === 1) throw failure;
+  };
+  if (stage === 'apply') {
+    const apply = f.conversations.apply.bind(f.conversations);
+    vi.spyOn(f.conversations, 'apply').mockImplementation(async (result) => {
+      check(result);
+      await apply(result);
+    });
+  } else {
+    const save = FileEventStore.prototype[stage];
+    vi.spyOn(FileEventStore.prototype, stage).mockImplementation(async function (this: FileEventStore, eventId, result) {
+      check(result);
+      await save.call(this, eventId, result);
+    });
+  }
+  const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    await f.runner.finish(turn);
+    await f.dispatcher.drain();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await f.dispatcher.drain();
+    expect(stderr.mock.calls.filter(([message]) => typeof message === 'string'
+      && message.includes('Daemon settle failed: Settlement write failed'))).toHaveLength(1);
+    expect(writes).toHaveBeenCalledTimes(1);
+    expect(f.runner.committed).toEqual([]);
+  } finally {
+    vi.useRealTimers();
+  }
+  await stopWithUnsettledTurn(f);
+  const pending = [];
+  for await (const record of (await new FileEventStore(f.directory).restore()).pending) pending.push(record);
+  expect(pending).toEqual([expect.objectContaining({
+    event: turn.input.event, state: stage === 'saveResult' ? 'running' : 'settling',
+  })]);
+  expect(writes).toHaveBeenCalledTimes(1);
+  expect(f.runner.committed).toEqual([]);
 });
 
 it('redelivers an executing director request after shutdown in its original order and reports explicit interruption', async () => {

@@ -7,6 +7,7 @@ import {
 import { assertSafePath, lstatOrUndefined } from '../../shared/utils/private-path-identity.js';
 import { EpicIdSchema, EpicSchema, type Epic } from './schema.js';
 import { finishEpic } from './state.js';
+import type { MeasureSaveWrite } from '../daemon/lock.js';
 
 const EPIC_FILE_NAME = 'epic.json';
 class InvalidEpicFileError extends Error {}
@@ -20,12 +21,13 @@ export class EpicStore {
     this.root = join(configDirectory, 'workspaces', this.workspaceId, 'epics');
   }
 
-  async create(input: unknown): Promise<Epic> {
+  async create(input: unknown, measureWrite: MeasureSaveWrite = (write) => write()): Promise<Epic> {
     const epic = this.validate(input);
     const path = this.filePath(epic.id);
     assertSafePath(path, false);
     ensurePrivateDirectory(dirname(path));
-    writeNewPrivateFileWithMode(path, JSON.stringify(epic), 0o600);
+    const contents = JSON.stringify(epic);
+    measureWrite(() => writeNewPrivateFileWithMode(path, contents, 0o600));
     return epic;
   }
 
@@ -35,12 +37,13 @@ export class EpicStore {
     return epic;
   }
 
-  save(input: Epic): Epic {
+  save(input: Epic, measureWrite: MeasureSaveWrite = (write) => write()): Epic {
     const epic = this.validate(input);
     const path = this.filePath(epic.id);
     assertSafePath(path, false);
     if (this.read(epic.id) === undefined) throw new Error(`Epic does not exist: ${epic.id}`);
-    writePrivateFile(path, JSON.stringify(epic));
+    const contents = JSON.stringify(epic);
+    measureWrite(() => writePrivateFile(path, contents));
     return epic;
   }
 

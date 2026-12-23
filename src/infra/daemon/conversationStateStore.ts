@@ -8,7 +8,7 @@ import type { DaemonStateReply } from '../../core/daemon/processProtocol.js';
 import { ConversationChangeSchema, StoredTurnSchema, normalizeStoredConversationChange } from './eventRecord.js';
 import { ApprovalSchema, RegistrationRecoverySchema, ConversationAgentOverridesSchema, ConversationIdSchema, ConversationRecordSchema,
   PendingSummarySchema, parseStoredConversation, type ConversationRecord } from '../conversations/schema.js';
-import { FileAsyncLock } from './lock.js';
+import { FileAsyncLock, type DaemonSaveAttempt } from './lock.js';
 import { appendPrivateFile, ensurePrivateDirectory, readAppendedPrivateFile, readEntirePrivateFile, writePrivateFile, type PrivateFilePosition } from './privateFile.js';
 import { ManagerToolActivityEntrySchema } from '../../shared/tool-activity/schema.js';
 import { limitToolOutput, SAVED_TOOL_OUTPUT_BYTES } from '../../shared/tool-activity/outputLimit.js';
@@ -148,7 +148,8 @@ export class ConversationStateStore {
   }
 
   async withConversationLock<T>(id: string, action: () => Promise<T>): Promise<T> {
-    return this.lock.exclusive(`${this.path(id)}.lock`, action, { signal: new AbortController().signal, timeoutMs: 5000 });
+    return this.lock.save([`${this.path(id)}.lock`],
+      { signal: new AbortController().signal, operation: 'conversation-lock', acquisitionOnly: true }, action);
   }
 
   retainHistory(id: string): () => void {
@@ -241,31 +242,31 @@ export class ConversationStateStore {
   }
 
   async retireLegacy(id: string, operationId: string | null): Promise<void> {
-    await this.lock.exclusive(`${this.path(id)}.lock`, async () => {
+    await this.lock.save([`${this.path(id)}.lock`], { signal: new AbortController().signal, operation: 'conversation-retire' }, async (attempt) => {
       const stored = await this.load(id);
       if (stored === undefined) throw new Error('Unknown legacy conversation');
       stored.record = { ...stored.record, running: operationId === null ? null : stored.record.running, directorMessages: operationId === null ? stored.record.directorMessages
         : stored.record.directorMessages?.filter((message) => message.operationId !== operationId) };
-      await this.write(stored);
-    }, { signal: new AbortController().signal, timeoutMs: 5000 });
+      await this.write(stored, attempt);
+    });
   }
 
   async create(input: ConversationRecord, signal: AbortSignal = new AbortController().signal): Promise<ConversationTurnState> {
     signal.throwIfAborted();
     const record = ConversationRecordSchema.parse(input);
-    return this.lock.exclusive(`${this.path(record.id)}.lock`, async () => {
+    return this.lock.save([`${this.path(record.id)}.lock`], { signal, operation: 'conversation-create' }, async (attempt) => {
       const existing = await this.load(record.id);
-      signal.throwIfAborted();
+      attempt.signal.throwIfAborted();
       if (existing !== undefined) return this.state(existing);
       const stored: StoredConversation = { record, metadata: { version: 0, receipts: [] } };
-      await this.write(stored, signal);
+      await this.write(stored, attempt);
       return this.state(stored);
-    }, { signal, timeoutMs: 5000 });
+    });
   }
 
-  private async write(stored: StoredConversation, signal?: AbortSignal): Promise<void> {
+  private async write(stored: StoredConversation, attempt: DaemonSaveAttempt): Promise<void> {
     const content = JSON.stringify({ ...ConversationRecordSchema.parse(stored.record), daemonState: stored.metadata });
-    await writePrivateFile(this.path(stored.record.id), content, signal);
+    await attempt.write((signal) => writePrivateFile(this.path(stored.record.id), content, signal));
   }
 
   async save(turn: TurnIdentity, input: ConversationChange, signal: AbortSignal): Promise<DaemonStateReply> {
@@ -275,55 +276,48 @@ export class ConversationStateStore {
   private async saveChange(turn: TurnIdentity, input: ConversationChange, signal: AbortSignal, rebaseInterrupted: boolean,
     appendInterrupted = false): Promise<DaemonStateReply> {
     const identity = StoredTurnSchema.parse(turn);
-    const change = ConversationChangeSchema.parse(JSON.parse(JSON.stringify(input)) as unknown);
-    let committed: Extract<DaemonStateReply, { kind: 'state_saved' }> | undefined;
-    try {
-      return await this.lock.exclusive(`${this.path(identity.conversationId)}.lock`, async () => {
-        signal.throwIfAborted();
-        const stored = await this.load(identity.conversationId);
-        if (stored === undefined) return { kind: 'error', code: 'forbidden', message: 'Unknown conversation' };
-        const previous = stored.metadata.receipts.find((entry) => entry.change.operationId === change.operationId);
-        if (previous !== undefined) {
-          if (rebaseInterrupted && change.expectedVersion < previous.change.expectedVersion) change.expectedVersion = previous.change.expectedVersion;
-          if (!receiptMatches(previous, identity, change)) {
-            return { kind: 'error', code: 'forbidden', message: 'Operation ID was reused with different content or turn' };
-          }
-          return committed = { kind: 'state_saved', version: previous.version, duplicate: true };
+    const parsed = ConversationChangeSchema.parse(JSON.parse(JSON.stringify(input)) as unknown);
+    return this.lock.save([`${this.path(identity.conversationId)}.lock`], { signal, operation: 'conversation-save' }, async (attempt) => {
+      const change = { ...parsed };
+      const stored = await this.load(identity.conversationId);
+      if (stored === undefined) return { kind: 'error', code: 'forbidden', message: 'Unknown conversation' };
+      const previous = stored.metadata.receipts.find((entry) => entry.change.operationId === change.operationId);
+      if (previous !== undefined) {
+        if (rebaseInterrupted && change.expectedVersion < previous.change.expectedVersion) change.expectedVersion = previous.change.expectedVersion;
+        if (!receiptMatches(previous, identity, change)) {
+          return { kind: 'error', code: 'forbidden', message: 'Operation ID was reused with different content or turn' };
         }
-        // 中断時は、確定後に子へ届かなかった保存の版へ後片付けを載せ直す。
-        if (rebaseInterrupted && change.expectedVersion < stored.metadata.version) change.expectedVersion = stored.metadata.version;
-        if (change.expectedVersion !== stored.metadata.version) return { kind: 'error', code: 'version_conflict', message: 'Conversation version changed' };
-        const interruptedMessage = appendInterrupted && stored.record.interruptedMessage != null && change.interruptedMessage != null
-          ? `${stored.record.interruptedMessage}\n\n${change.interruptedMessage}` : change.interruptedMessage;
-        const interruptedImageAttachmentIds = appendInterrupted && change.interruptedImageAttachmentIds !== undefined
-          ? [...new Set([...(stored.record.interruptedImageAttachmentIds ?? []), ...change.interruptedImageAttachmentIds])]
-          : change.interruptedImageAttachmentIds;
-        const checked = ConversationRecordSchema.safeParse({ ...stored.record,
-          ...(change.session === undefined ? {} : { provider: change.session.provider, model: change.session.model, sessionId: change.session.sessionId,
-            contextKey: change.session.contextKey, agentOverrides: change.session.agentOverrides,
-            sessionImageAttachmentIds: change.session.imageAttachmentIds }),
-          ...(change.proposal === undefined ? {} : { revision: change.proposal.revision, proposals: change.proposal.proposals }),
-          ...(change.approvals === undefined ? {} : { approvals: change.approvals }),
-          ...(change.registrationRecovery === undefined ? {} : { registrationRecovery: change.registrationRecovery ?? undefined }),
-          ...(interruptedMessage === undefined ? {} : { interruptedMessage }),
-          ...(interruptedImageAttachmentIds === undefined ? {} : { interruptedImageAttachmentIds }),
-        });
-        if (!checked.success) return { kind: 'error', code: 'forbidden', message: 'Conversation change violates saved assignment or proposal' };
-        const nextVersion = stored.metadata.version + 1;
-        if (!Number.isSafeInteger(nextVersion)) throw new Error('Conversation version exhausted');
-        // 中断本文は会話レコードに保存済みのため、receipt ではダイジェストだけを保持する。
-        const savedChange = receiptChangeFor(change);
-        const receipts = [...stored.metadata.receipts, { turn: identity, change: savedChange, version: nextVersion }].slice(-MAX_RECEIPTS);
-        while (receipts.length > 1 && Buffer.byteLength(JSON.stringify(receipts)) > MAX_RECEIPT_BYTES) receipts.shift();
-        await this.write({ record: checked.data, metadata: { ...stored.metadata, version: nextVersion,
-          receipts } }, signal);
-        return committed = { kind: 'state_saved', version: nextVersion, duplicate: false };
-      }, { signal, timeoutMs: 5000 });
-    } catch (error) {
-      // 公開が完了した保存を、その後の取消によって未確定へ戻さない。
-      if (committed !== undefined && signal.aborted && error === signal.reason) return committed;
-      throw error;
-    }
+        return { kind: 'state_saved', version: previous.version, duplicate: true };
+      }
+      // 中断時は、確定後に子へ届かなかった保存の版へ後片付けを載せ直す。
+      if (rebaseInterrupted && change.expectedVersion < stored.metadata.version) change.expectedVersion = stored.metadata.version;
+      if (change.expectedVersion !== stored.metadata.version) return { kind: 'error', code: 'version_conflict', message: 'Conversation version changed' };
+      const interruptedMessage = appendInterrupted && stored.record.interruptedMessage != null && change.interruptedMessage != null
+        ? `${stored.record.interruptedMessage}\n\n${change.interruptedMessage}` : change.interruptedMessage;
+      const interruptedImageAttachmentIds = appendInterrupted && change.interruptedImageAttachmentIds !== undefined
+        ? [...new Set([...(stored.record.interruptedImageAttachmentIds ?? []), ...change.interruptedImageAttachmentIds])]
+        : change.interruptedImageAttachmentIds;
+      const checked = ConversationRecordSchema.safeParse({ ...stored.record,
+        ...(change.session === undefined ? {} : { provider: change.session.provider, model: change.session.model, sessionId: change.session.sessionId,
+          contextKey: change.session.contextKey, agentOverrides: change.session.agentOverrides,
+          sessionImageAttachmentIds: change.session.imageAttachmentIds }),
+        ...(change.proposal === undefined ? {} : { revision: change.proposal.revision, proposals: change.proposal.proposals }),
+        ...(change.approvals === undefined ? {} : { approvals: change.approvals }),
+        ...(change.registrationRecovery === undefined ? {} : { registrationRecovery: change.registrationRecovery ?? undefined }),
+        ...(interruptedMessage === undefined ? {} : { interruptedMessage }),
+        ...(interruptedImageAttachmentIds === undefined ? {} : { interruptedImageAttachmentIds }),
+      });
+      if (!checked.success) return { kind: 'error', code: 'forbidden', message: 'Conversation change violates saved assignment or proposal' };
+      const nextVersion = stored.metadata.version + 1;
+      if (!Number.isSafeInteger(nextVersion)) throw new Error('Conversation version exhausted');
+      // 中断本文は会話レコードに保存済みのため、receipt ではダイジェストだけを保持する。
+      const savedChange = receiptChangeFor(change);
+      const receipts = [...stored.metadata.receipts, { turn: identity, change: savedChange, version: nextVersion }].slice(-MAX_RECEIPTS);
+      while (receipts.length > 1 && Buffer.byteLength(JSON.stringify(receipts)) > MAX_RECEIPT_BYTES) receipts.shift();
+      await this.write({ record: checked.data, metadata: { ...stored.metadata, version: nextVersion,
+        receipts } }, attempt);
+      return { kind: 'state_saved', version: nextVersion, duplicate: false };
+    });
   }
 
   async apply(result: TurnResult): Promise<void> {

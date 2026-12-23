@@ -57,6 +57,7 @@ vi.mock('../features/manager/assignment.js', async (original) => {
 const execute = vi.fn(async (value: ManagerTurnInput) => ({ message: value.prompt, summary: null, sessionId: 'persisted-session', assignment: value.assignment }));
 const resolveRuntime = vi.fn();
 let fixture: Awaited<ReturnType<typeof conversationDaemon>>;
+let closeFixture: () => Promise<void>;
 let repository: string;
 let id: string;
 beforeEach(async () => {
@@ -74,8 +75,12 @@ beforeEach(async () => {
   const record = conversationRecord(repository); id = record.id;
   await writeFile(join(directory, 'conversations', `${id}.json`), JSON.stringify(record));
   fixture = await conversationDaemon(directory, { resolve: resolveRuntime, async close() {} });
+  closeFixture = fixture.close;
 });
-afterEach(async () => { await fixture.close(); vi.restoreAllMocks(); });
+afterEach(async () => {
+  try { await closeFixture(); }
+  finally { vi.restoreAllMocks(); }
+});
 
 async function open() {
   const outputs: PortOutput[] = [];
@@ -793,17 +798,26 @@ it('keeps an accepted message alive after its last attachment detaches', async (
   expect((await fixture.store.read(id))!.state.session.sessionId).toBe('persisted-session');
 });
 
-it('does not execute again when result persistence fails and only retries the saved outcome', async () => {
+it('reports result persistence failure without saving or executing the result again', async () => {
   const port = await open(); const failure = new Error('disk unavailable');
   const save = vi.spyOn(fixture.events, 'saveResult').mockRejectedValueOnce(failure);
+  closeFixture = async () => {
+    try {
+      await expect(fixture.close()).rejects.toMatchObject({
+        errors: [expect.objectContaining({ message: 'Unsettled turns remain at shutdown' })],
+      });
+    } finally { await fixture.input.close(); }
+  };
   const failed = deferred<void>();
   const before = fixture.failures.push.bind(fixture.failures);
   vi.spyOn(fixture.failures, 'push').mockImplementation((...errors) => { failed.resolve(); return before(...errors); });
   expect(await port.submit('one call')).toMatchObject({ kind: 'accepted' });
   await failed.promise;
-  expect(save).toHaveBeenCalledOnce(); expect(execute).toHaveBeenCalledOnce();
-  await fixture.dispatcher.retryStorage(); await port.completed.promise;
+  await fixture.dispatcher.drain();
+  expect(fixture.failures).toEqual([failure]);
+  expect(save).toHaveBeenCalledOnce();
   expect(execute).toHaveBeenCalledOnce();
+  expect(port.outputs.filter(({ kind }) => kind === 'result')).toEqual([]);
 });
 
 it('returns unavailable for disabled formal specs before resolving a failing runtime', async () => {

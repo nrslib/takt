@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { withWorkspaceEpicLock } from '../infra/epics/lock.js';
 import { epicWorkspaceId } from './helpers/epic-fixtures.js';
 import { deferred } from './helpers/daemon-turn.js';
+import type { MeasureSaveWrite } from '../infra/daemon/lock.js';
 
 const doubles = vi.hoisted(() => ({ realpath: vi.fn(), exclusive: vi.fn(), lstat: vi.fn(), stat: vi.fn(), directory: vi.fn() }));
 vi.mock('node:fs/promises', async (original) => ({
@@ -19,7 +20,8 @@ beforeEach(() => {
   doubles.lstat.mockResolvedValue(directory);
   doubles.stat.mockResolvedValue(directory);
   doubles.directory.mockResolvedValue(undefined);
-  doubles.exclusive.mockImplementation(async (_path: string, action: () => Promise<unknown>) => action());
+  doubles.exclusive.mockImplementation(async (_path: string, action: (measureWrite: MeasureSaveWrite) => Promise<unknown>) =>
+    action((write) => write()));
 });
 
 describe('workspace Epic exclusion scope', () => {

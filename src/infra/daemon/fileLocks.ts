@@ -1,6 +1,16 @@
-import { FileAsyncLock, type FileLockContentionOptions } from './lock.js';
+import { FileAsyncLock, type FileLockContentionOptions, type MeasureSaveWrite } from './lock.js';
+import type { DiagnosticWriter } from './diagnostics.js';
 
-export async function acquireFileLocks(paths: readonly string[], signal: AbortSignal, options?: FileLockContentionOptions): Promise<() => Promise<void>> {
+export interface FileLockOptions extends FileLockContentionOptions {
+  daemonSave?: true;
+  diagnosticWriter?: DiagnosticWriter;
+}
+
+export async function acquireFileLocks(paths: readonly string[], signal: AbortSignal, options?: FileLockOptions): Promise<() => Promise<void>> {
+  const orderedPaths = [...new Set(paths)].sort();
+  if (options?.daemonSave === true) {
+    return new FileAsyncLock().acquireForSave(orderedPaths, { ...options, signal, operation: 'file-locks' });
+  }
   const releases: Array<() => Promise<void>> = [];
   const release = async () => {
     const failures: unknown[] = [];
@@ -11,7 +21,7 @@ export async function acquireFileLocks(paths: readonly string[], signal: AbortSi
     if (failures.length > 1) throw new AggregateError(failures, 'File lock cleanup failed');
   };
   try {
-    for (const path of [...new Set(paths)].sort()) {
+    for (const path of orderedPaths) {
       signal.throwIfAborted();
       releases.push(await new FileAsyncLock().acquire(path, { signal, timeoutMs: 5000, ...options }));
     }
@@ -23,12 +33,19 @@ export async function acquireFileLocks(paths: readonly string[], signal: AbortSi
   }
 }
 
-export async function withFileLocks<T>(paths: readonly string[], signal: AbortSignal, action: () => Promise<T>,
-  options?: FileLockContentionOptions): Promise<T> {
+export async function withFileLocks<T>(paths: readonly string[], signal: AbortSignal, action: (measureWrite: MeasureSaveWrite) => Promise<T>,
+  options?: FileLockOptions): Promise<T> {
+  if (options?.daemonSave === true) {
+    const orderedPaths = [...new Set(paths)].sort();
+    return new FileAsyncLock().save(orderedPaths, { ...options, signal, operation: 'file-locks', acquisitionOnly: true }, ({ measureWrite }) => {
+      signal.throwIfAborted();
+      return action(measureWrite);
+    });
+  }
   const release = await acquireFileLocks(paths, signal, options);
   const failures: unknown[] = [];
   let value!: T;
-  try { signal.throwIfAborted(); value = await action(); } catch (error) { failures.push(error); }
+  try { signal.throwIfAborted(); value = await action((write) => write()); } catch (error) { failures.push(error); }
   try { await release(); } catch (error) { failures.push(error); }
   if (failures.length === 1) throw failures[0];
   if (failures.length > 1) throw new AggregateError(failures, 'File lock operation and cleanup failed');

@@ -138,9 +138,8 @@ describe('workspace Epic storage', () => {
   });
 
   it.each([
-    ['epic_verification_result', false], ['epic_completed', false],
-    ['epic_verification_result', true], ['epic_completed', true],
-  ] as const)('recovers failed %s notification storage with restart=%s without executing the turn again', async (kind, restart) => {
+    'epic_verification_result', 'epic_completed',
+  ] as const)('restores failed %s notification storage without executing the turn again', async (kind) => {
     const workspace = await createWorkspace({ globalConfigDirectory: configDirectory, name: 'Notification recovery', repositoryDirectories: [] });
     const record = { ...completedRecord(undefined), workspaceId: workspace.id };
     const epics = new EpicStore(configDirectory, workspace.id);
@@ -179,18 +178,20 @@ describe('workspace Epic storage', () => {
       const unsaved = [];
       for await (const notice of context.notifications.iterate()) unsaved.push(notice);
       expect(unsaved).toEqual([]);
-      if (restart) {
-        await expect(context.dispatcher.control({ kind: 'stop' })).rejects.toBeInstanceOf(AggregateError);
-        context = await create();
-        await context.dispatcher.drain();
-      } else await context.dispatcher.retryStorage();
-      expect(context.runner.calls).toHaveLength(restart ? 0 : 1);
+      const beforeRestart = await context.dispatcher.snapshot(id);
+      try {
+        for await (const item of beforeRestart.items) expect(item.kind).not.toBe('display_event');
+      } finally { beforeRestart.complete(); }
+      await expect(context.dispatcher.control({ kind: 'stop' })).rejects.toBeInstanceOf(AggregateError);
+      context = await create();
+      await context.dispatcher.drain();
+      expect(context.runner.calls).toHaveLength(0);
       expect(context.runner.committed).toEqual([expect.objectContaining(call.turn)]);
       const settled = await context.store.accept(call.input.event);
       expect(settled).toMatchObject({ kind: 'duplicate', state: 'settled' });
       expect(await context.dispatcher.accept(event)).toEqual(admission);
       await context.dispatcher.drain();
-      expect(context.runner.calls).toHaveLength(restart ? 0 : 1);
+      expect(context.runner.calls).toHaveLength(0);
       const saved = [];
       for await (const notice of context.notifications.iterate()) saved.push(notice);
       expect(saved).toEqual([{ id: event.eventId, conversationId: id, message: expect.stringContaining(kind === 'epic_completed' ? 'completed' : 'verification succeeded') }]);

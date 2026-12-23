@@ -112,7 +112,7 @@ it('applies only the saved proposal through an authenticated approval and reject
   expect(await requests.handle(turn, { kind: 'approve_goal_revision', proposalId, revision: 1 }, signal,
     { kind: 'human_approval', proposalId, revision: 1, occurredAt: approvedAt })).toMatchObject({ kind: 'goal_revised', version: 2, notificationPending: false });
   expect(f.update).toHaveBeenCalledExactlyOnceWith(repository, { proposalId, proposalRevision: 1, directorConversationId: directorId,
-    managerId, goalRevision: revision, agreement, approvedAt }, signal);
+    managerId, goalRevision: revision, agreement, approvedAt }, signal, expect.any(Function));
   await expect(approveGoalRevision(f.conversations, { accept: f.accept }, turn, proposalId, 2, approvedAt, signal)).rejects.toThrow('Stale');
   f.resolve.mockResolvedValueOnce({ kind: 'repository', repositoryDirectory: '/other' });
   await expect(approveGoalRevision(f.conversations, { accept: f.accept }, turn, proposalId, 1, approvedAt, signal)).rejects.toThrow('assignment');

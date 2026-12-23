@@ -15,6 +15,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync,mkdirSync,mkdtempSync,readFileSync,realpathSync,rmSync,symlinkSync,writeFileSync } from 'node:fs';
 import * as fs from 'node:fs';
 import * as fsPromises from 'node:fs/promises';
+import * as privateSyncFiles from '../shared/utils/private-file.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
@@ -36,6 +37,7 @@ import { GoalStore } from '../infra/goals/store.js';
 import { setGoalExecutionStatus } from '../infra/goals/execution.js';
 import { formatGoalNotification } from '../infra/goals/notifications.js';
 import { FileAsyncLock } from '../infra/daemon/lock.js';
+import { whileDaemonSaveLockIsHeld } from './helpers/daemon-save-contention.js';
 import * as goalBranchSync from '../infra/goals/branch-sync.js';
 import * as goalGit from '../infra/goals/git-command.js';
 import { isGoalContentIncluded } from '../infra/goals/git-command.js';
@@ -3136,6 +3138,54 @@ describe('goal creation through the standalone MCP', () => {
   function createGoalThroughMcp(client: Client) {
     return client.callTool({ name: createGoalTool, arguments: createArguments() });
   }
+
+  it.each([4_000, 31_000])('logs a measured standalone registration with its lifecycle lock held %i ms', async (duration) => {
+    await withServer(cwd, 'all', async (client) => {
+      const directory = realpathSync(getGlobalConfigDir());
+      const managerId = conversationId({ kind: 'repository', repositoryDirectory: cwd });
+      const lockPath = join(directory, 'conversations', 'manager-locks', `${managerId}.lock`);
+      const original = privateSyncFiles.writePrivateFile;
+      const write = vi.spyOn(privateSyncFiles, 'writePrivateFile').mockImplementation((file, content) => {
+        if (file.startsWith(join(cwd, '.takt', '.goal-registration-')) && file.endsWith('/goal.json')) vi.advanceTimersByTime(2_000);
+        original(file, content);
+      });
+      const { result, times } = await whileDaemonSaveLockIsHeld(lockPath, duration, () => createGoalThroughMcp(client));
+      expect(result.isError, firstTextContent(result.content)).toBeUndefined();
+      expect(times).toEqual(duration === 4_000 ? [0] : [0, 31_000]);
+      expect(new GoalStore(cwd).getSync(createdId).id).toBe(createdId);
+      expect(goalBranches()).toHaveLength(1);
+      expect(readManagerEvents(cwd).map(({ event }) => event.goalId)).toEqual([createdId]);
+      expect(write.mock.calls.filter(([file]) => file.endsWith('/goal.json'))).toHaveLength(1);
+      const logs = join(directory, 'daemon-logs');
+      const messages = fs.readdirSync(logs).map((file) => (JSON.parse(readFileSync(join(logs, file), 'utf8')) as {message: string}).message);
+      expect(messages.filter((message) => message.startsWith('Daemon storage file-locks')).sort()).toEqual(duration === 4_000
+        ? ['Daemon storage file-locks attempt=1 outcome=saved lockWaitMs=4000 writeMs=2000']
+        : ['Daemon storage file-locks attempt=1 outcome=retry lockWaitMs=30000 writeMs=0',
+          'Daemon storage file-locks attempt=2 outcome=saved lockWaitMs=0 writeMs=2000']);
+    });
+  });
+
+  it.each([10_000, 94_000])('uses the daemon save deadline for a standalone goal registration held %i ms', async (durationMs) => {
+    await withServer(cwd, 'all', async (client) => {
+      const directory = realpathSync(getGlobalConfigDir());
+      const managerId = conversationId({ kind: 'repository', repositoryDirectory: cwd });
+      const path = join(directory, 'conversations', 'manager-locks', `${managerId}.lock`);
+      const { result, times } = await whileDaemonSaveLockIsHeld(path, durationMs, () =>
+        client.callTool({ name: createGoalTool, arguments: createArguments() }, undefined, { timeout: 120_000 }));
+      if (durationMs === 10_000) {
+        expect(result.isError).toBeUndefined();
+        expect(times).toEqual([0]);
+        expect(new GoalStore(cwd).getSync(createdId).id).toBe(createdId);
+        expect(readManagerEvents(cwd)).toHaveLength(1);
+      } else {
+        expect(result.isError).toBe(true);
+        expect(firstTextContent(result.content)).toContain('I/O deadline exceeded');
+        expect(times).toEqual([0, 31_000, 64_000]);
+        expect(existsSync(join(cwd, '.takt', 'goals'))).toBe(false);
+        expect(readManagerEvents(cwd)).toEqual([]);
+      }
+    });
+  });
 
   it('preserves explicit manager creation and its human question route', async () => {
     await withServer(cwd, 'all', async (client) => {

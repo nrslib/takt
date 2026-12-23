@@ -14,6 +14,7 @@ import {
 } from './taskRetryService.js';
 import type { PrExecutionContext } from '../../core/workflow/system/pr-execution-context.js';
 import type { FileLockAcquisitionErrorHandler } from '../fs/file-lock.js';
+import type { MeasureSaveWrite } from '../daemon/lock.js';
 
 export type { TaskInfo, TaskResult, TaskListItem, TaskState };
 
@@ -83,8 +84,8 @@ export class TaskRunner {
     return this.lifecycle.startPrMergeTask(input);
   }
 
-  enqueuePrMergeTask(input: PrMergeTaskInput & { goalId: string }): TaskInfo {
-    return this.lifecycle.enqueuePrMergeTask(input);
+  enqueuePrMergeTask(input: PrMergeTaskInput & { goalId: string }, measureWrite?: MeasureSaveWrite): TaskInfo {
+    return this.lifecycle.enqueuePrMergeTask(input, measureWrite);
   }
 
   clearCompletedPrMergeWorktree(taskName: string): void {
@@ -244,8 +245,8 @@ export class TaskRunner {
     return this.deletion.deleteTaskWithCleanup(name, kind, cleanup);
   }
 
-  deleteFinishedGoalTasks(goalId: string): void {
-    this.deletion.deleteFinishedGoalTasks(goalId);
+  deleteFinishedGoalTasks(goalId: string, measureWrite?: MeasureSaveWrite): void {
+    this.deletion.deleteFinishedGoalTasks(goalId, measureWrite);
   }
 
   exceedTask(taskName: string, options: ExceedTaskOptions): void {

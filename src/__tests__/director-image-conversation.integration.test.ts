@@ -34,6 +34,8 @@ import type { DirectorStateActions } from '../features/director/mcp.js';
 import * as privateFiles from '../infra/daemon/privateFile.js';
 import { deferred } from './helpers/daemon-turn.js';
 import { FileAsyncLock } from '../infra/daemon/lock.js';
+import { installDaemonErrorLog } from '../infra/daemon/diagnostics.js';
+import { DaemonLogger } from '../infra/daemon/logger.js';
 
 vi.mock('../infra/task/repositoryDirectory.js', async (original) => ({
   ...await original<typeof import('../infra/task/repositoryDirectory.js')>(),
@@ -113,6 +115,82 @@ it('accepts director image bytes through preparation and submission and delivers
   expect(await readFile(image.path)).toEqual(png);
   f.temporary.cleanup();
 });
+
+it.each(['metadata', 'body', 'wait', 'retry'] as const)('records the time spent on image preparation at the %s boundary', async (boundary) => {
+  const f = await fixture();
+  const opened = await f.open();
+  const store = new ConversationImageStore(f.root, id);
+  const path = join(store.directory, '.lock');
+  const privateMarker = 'private-image-test-content';
+  const bytes = Buffer.concat([png, Buffer.from(privateMarker)]);
+  const source = await f.temporary.saveImage(bytes, 'image/png');
+  const logger = new DaemonLogger(f.config);
+  const restoreLog = installDaemonErrorLog((message) => logger.write('error', message), (message) => logger.write('info', message));
+  let unlock: (() => Promise<void>) | undefined;
+  let delayedWrite: { mockRestore(): void } | undefined;
+  const waiting = deferred<void>();
+  if (boundary === 'wait' || boundary === 'retry') {
+    unlock = await new FileAsyncLock().acquire(path, { signal: new AbortController().signal, timeoutMs: 5_000 });
+    const acquire = FileAsyncLock.prototype.acquire;
+    vi.spyOn(FileAsyncLock.prototype, 'acquire').mockImplementation(function (this: FileAsyncLock, file, options) {
+      const result = acquire.call(this, file, options);
+      if (file === path) waiting.resolve();
+      return result;
+    });
+  } else if (boundary === 'metadata') {
+    const write = privateFiles.writePrivateFile;
+    delayedWrite = vi.spyOn(privateFiles, 'writePrivateFile').mockImplementation(async (file, ...args) => {
+      if (file === join(store.directory, 'images.json')) vi.advanceTimersByTime(3_000);
+      await write(file, ...args);
+    });
+  } else {
+    const write = privateFiles.writeNewPrivateFile;
+    delayedWrite = vi.spyOn(privateFiles, 'writeNewPrivateFile').mockImplementation(async (file, data) => {
+      if (file.startsWith(join(store.directory, 'attachments') + sep)) vi.advanceTimersByTime(6_000);
+      await write(file, data);
+    });
+  }
+  vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] });
+  try {
+    const pending = f.daemon.input.prepareImage({ attachmentId: opened.attachmentId, sourcePath: source.tempPath });
+    if (unlock !== undefined) {
+      void pending.catch(waiting.reject);
+      await waiting.promise;
+      await vi.advanceTimersByTimeAsync(boundary === 'retry' ? 30_000 : 6_000);
+      await unlock();
+      unlock = undefined;
+      if (boundary === 'retry') await vi.advanceTimersByTimeAsync(1_000);
+    }
+    const image = await pending;
+    expect(await readFile(image.path)).toEqual(bytes);
+    expect((await store.read()).images.map(({ id }) => id)).toEqual([image.id]);
+  } finally {
+    await unlock?.();
+    delayedWrite?.mockRestore();
+    vi.useRealTimers();
+    restoreLog();
+    await logger.close();
+    f.temporary.cleanup();
+  }
+  const logDirectory = join(f.config, 'daemon-logs');
+  const entries = await Promise.all((await readdir(logDirectory)).map(async (file) =>
+    JSON.parse(await readFile(join(logDirectory, file), 'utf8')) as { level: string; message: string }));
+  const messages = entries.filter(({ level, message }) => level === 'info' && message.startsWith('Daemon storage image-attachments'))
+    .map(({ message }) => message);
+  if (boundary === 'retry') {
+    const attempts = expect.arrayContaining([
+      expect.stringMatching(/attempt=1 outcome=retry lockWaitMs=30000 writeMs=0$/u),
+      expect.stringMatching(/attempt=2 outcome=saved lockWaitMs=0 writeMs=0$/u),
+    ]);
+    expect(messages).toHaveLength(2);
+    expect(messages).toEqual(attempts);
+    expect([...messages].reverse()).toEqual(attempts);
+  } else {
+    const times = boundary === 'wait' ? 'lockWaitMs=6000 writeMs=0' : 'lockWaitMs=0 writeMs=6000';
+    expect(messages).toEqual([expect.stringContaining(`attempt=1 outcome=saved ${times}`)]);
+  }
+  expect(messages.every((message) => !message.includes(privateMarker))).toBe(true);
+}, 10_000);
 
 it('assigns a different number on a second director connection without changing the first saved image', async () => {
   const f = await fixture();
@@ -380,7 +458,9 @@ it.each([
       return write(path, bytes);
     });
   }
-  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  const info = vi.fn(async (_message: string) => {});
+  const restoreLog = installDaemonErrorLog(info, info);
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
   const pending = f.relay([first.id, second.id], 'Inspect both images')
     .then((reply) => ({ reply }), (error: unknown) => ({ error }));
   try {
@@ -399,10 +479,14 @@ it.each([
     expect(await f.events.readTurns(f.managerId)).toMatchObject([{ operationId: saved.operationId, pending: true }]);
     expect(result).toMatchObject({ reply: { kind: 'event_accepted', admission: { kind: 'accepted',
       eventId: saved.eventId, operationId: saved.operationId, acceptedSequence: saved.acceptedSequence } } });
+    const messages = info.mock.calls.flatMap(([message]) => message.startsWith('Daemon storage image-attachments') ? [message] : []);
+    expect(messages).toEqual(boundary === 'target' && elapsed > 0
+      ? [`Daemon storage image-attachments attempt=1 outcome=saved lockWaitMs=0 writeMs=${elapsed}`] : []);
   } finally {
     resume.resolve();
     await pending;
     vi.useRealTimers();
+    restoreLog();
   }
 });
 
@@ -436,8 +520,8 @@ it.each(['source', 'target'] as const)('rejects before admission when acquisitio
     pending = f.relay([first.id, second.id], 'Inspect both images')
       .then((reply) => ({ reply }), (error: unknown) => ({ error }));
     await waiting.promise;
-    await vi.advanceTimersByTimeAsync(6000);
-    expect(await pending).toHaveProperty('error');
+    await vi.advanceTimersByTimeAsync(94_000);
+    expect(await pending).toHaveProperty('error', expect.objectContaining({ name: 'TimeoutError', message: 'I/O deadline exceeded' }));
     expect(f.ingress.accept).not.toHaveBeenCalled();
     expect(f.saved).toHaveLength(1);
     expect(await f.events.readTurns(f.managerId)).toEqual([]);

@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { z } from 'zod/v4';
 import type { IoOptions } from '../../core/daemon/io.js';
 import { FileAsyncLock } from './lock.js';
+import { withDaemonStorageDiagnostics } from './diagnostics.js';
 import { ensurePrivateDirectory, hasCode, readPrivateFile, writePrivateFile } from './privateFile.js';
 import { observeProcess } from './process.js';
 
@@ -26,26 +27,26 @@ export async function writeDaemonOwner(directory: string, owner: DaemonOwner, si
 
 export async function registerDaemonOwner(directory: string, owner: DaemonOwner, options: IoOptions): Promise<boolean> {
   await ensurePrivateDirectory(directory);
-  return new FileAsyncLock().exclusive(`${ownerPath(directory)}.lock`, async () => {
+  return new FileAsyncLock().save([`${ownerPath(directory)}.lock`], { signal: options.signal, operation: 'owner-register' }, async (attempt) => {
     const existing = await readDaemonOwner(directory);
     if (existing !== undefined) {
       const observed = await observeProcess({ pid: existing.pid, startTime: existing.identity.startTime }, options);
       if (observed.kind === 'alive') return false;
       if (observed.kind === 'unknown') throw new Error(`Cannot verify daemon owner: ${observed.reason}`);
     }
-    await writeDaemonOwner(directory, owner, options.signal);
+    await attempt.write((signal) => writeDaemonOwner(directory, owner, signal));
     return true;
-  }, options);
+  });
 }
 
-export async function removeDaemonOwner(directory: string, expected: DaemonOwner, options: IoOptions): Promise<void> {
+export async function removeDaemonOwner(directory: string, expected: DaemonOwner, signal: AbortSignal): Promise<void> {
   if (await readDaemonOwner(directory) === undefined) return;
-  await new FileAsyncLock().exclusive(`${ownerPath(directory)}.lock`, async () => {
-    const owner = await readDaemonOwner(directory);
-    if (owner === undefined || owner.pid !== expected.pid || owner.identity.startTime !== expected.identity.startTime) return;
-    options.signal.throwIfAborted();
-    await unlink(ownerPath(directory)).catch((error: unknown) => { if (!hasCode(error, 'ENOENT')) throw error; });
-  }, options);
+  await withDaemonStorageDiagnostics(() => directory, (diagnosticWriter) => new FileAsyncLock().save(
+    [`${ownerPath(directory)}.lock`], { signal, operation: 'owner-remove', diagnosticWriter }, async (attempt) => {
+      const owner = await readDaemonOwner(directory);
+      if (owner === undefined || owner.pid !== expected.pid || owner.identity.startTime !== expected.identity.startTime) return;
+      await attempt.write(() => unlink(ownerPath(directory)).catch((error: unknown) => { if (!hasCode(error, 'ENOENT')) throw error; }));
+    }));
 }
 
 export async function isDaemonOwnerRunning(owner: DaemonOwner, options: IoOptions): Promise<boolean> {

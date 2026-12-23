@@ -66,6 +66,13 @@ export class MemoryEventStore implements EventStore {
     if (record.state !== 'running' || !isDeepStrictEqual(record.turn, { conversationId: result.conversationId, operationId: result.operationId, generation: result.generation })) throw new Error('Result has no matching running turn');
     this.records.set(eventId, { state: 'settling', event: result.event, result });
   });
+  readonly saveResultIfStarted = vi.fn(async (eventId: string, result: TurnResult) => {
+    const record = this.records.get(eventId)!;
+    if (!isDeepStrictEqual(record.event, result.event)) throw new Error('Result event mismatch');
+    if (record.state === 'queued') return false;
+    await this.saveResult(eventId, result);
+    return true;
+  });
   readonly markSettled = vi.fn(async (eventId: string, result: TurnResult) => {
     await this.beforeSettle(eventId);
     const record = this.records.get(eventId)!;

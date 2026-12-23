@@ -24,7 +24,8 @@ vi.mock('../infra/goals/git-command.js', () => ({ runGoalGit: doubles.git, resol
 vi.mock('../infra/goals/store.js', () => ({ GoalStore: class { getSync = doubles.goal; update = doubles.updateGoal; } }));
 vi.mock('../infra/goals/execution-lock.js', () => ({ withGoalExecutionLock: (_cwd: string, action: () => unknown) => action() }));
 vi.mock('../infra/goals/agreement-lock.js', () => ({ withGoalAgreementLock: async (_cwd: string, _goalId: string,
-  _signal: AbortSignal | undefined, action: () => Promise<unknown>) => action() }));
+  _signal: AbortSignal | undefined, action: (measureWrite: import('../infra/daemon/lock.js').MeasureSaveWrite) => Promise<unknown>) =>
+  action((write) => write()) }));
 vi.mock('../infra/goals/events.js', () => ({ saveManagerEvent: vi.fn() }));
 vi.mock('../infra/config/managerConfig.js', () => ({ resolveManagerConfig: doubles.config }));
 vi.mock('../infra/config/index.js', async (original) => ({

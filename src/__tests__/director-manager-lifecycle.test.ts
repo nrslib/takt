@@ -3,17 +3,18 @@ import { addDirectorManager, fireDirectorManager } from '../features/director/ma
 import { DaemonRouting } from '../features/daemon/routing.js';
 import { conversationId } from '../infra/conversations/identity.js';
 import { goalRecord } from './helpers/goal-fixtures.js';
+import type { MeasureSaveWrite } from '../infra/daemon/lock.js';
 
 const doubles = vi.hoisted(() => ({ git: vi.fn(), register: vi.fn(), goals: vi.fn(), setFired: vi.fn(), isFired: vi.fn(), realpath: vi.fn(), workspace: vi.fn(), saveAccount: vi.fn() }));
 vi.mock('../infra/config/global/workspaceRegistry.js', () => ({ getOrCreateWorkspaceForRepositories: doubles.workspace }));
 vi.mock('../infra/config/global/managerGithubAccounts.js', () => ({ saveManagerGithubAccount: doubles.saveAccount }));
 vi.mock('../infra/task/gitRepositoryDirectory.js', () => ({ resolveGitRepositoryDirectory: doubles.git }));
 vi.mock('../infra/conversations/managerLifecycleLock.js', () => ({
-  withManagerLifecycleLock: async (_directory: string, _id: string, signal: AbortSignal, action: () => Promise<unknown>) => {
-    signal.throwIfAborted(); return action();
+  withManagerLifecycleLock: async (_directory: string, _id: string, signal: AbortSignal, action: (measureWrite: MeasureSaveWrite) => Promise<unknown>) => {
+    signal.throwIfAborted(); return action((write) => write());
   },
-  withManagerLifecycleLocks: async (_directory: string, _ids: readonly string[], signal: AbortSignal, action: () => Promise<unknown>) => {
-    signal.throwIfAborted(); return action();
+  withManagerLifecycleLocks: async (_directory: string, _ids: readonly string[], signal: AbortSignal, action: (measureWrite: MeasureSaveWrite) => Promise<unknown>) => {
+    signal.throwIfAborted(); return action((write) => write());
   },
 }));
 vi.mock('node:fs/promises', async (original) => ({ ...await original<typeof import('node:fs/promises')>(),
@@ -206,7 +207,7 @@ it.each([
 it('fires a manager without goals by updating only its director lifecycle state', async () => {
   const abortSignal = signal();
   expect(await fireDirectorManager(conversations().routing, id, abortSignal)).toEqual({ managerId: id });
-  expect(doubles.setFired).toHaveBeenCalledExactlyOnceWith(id, true, abortSignal);
+  expect(doubles.setFired).toHaveBeenCalledExactlyOnceWith(id, true, abortSignal, expect.any(Function));
   expect(doubles.register).not.toHaveBeenCalled();
 });
 

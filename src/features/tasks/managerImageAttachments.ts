@@ -3,8 +3,11 @@ import { createHash, randomUUID } from 'node:crypto';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { z } from 'zod/v4';
 import type { RunPaths } from '../../core/workflow/run/run-paths.js';
+import { getGlobalConfigDir } from '../../infra/config/paths.js';
 import { ConversationImageStore } from '../../infra/conversations/imageAttachments.js';
 import { ConversationIdSchema } from '../../infra/conversations/schema.js';
+import { withDaemonStorageDiagnostics } from '../../infra/daemon/diagnostics.js';
+import type { MeasureSaveWrite } from '../../infra/daemon/lock.js';
 import { ensurePrivateImageDirectory, writePrivateImageCopy } from '../../infra/fs/private-image-copy.js';
 import { reserveTaskSpecDirectory, cleanupTaskSpecDirectory, type SaveEnqueuedTaskFile, type EnqueuedTaskPublicationScope } from '../../infra/task/enqueueService.js';
 import { hasTaskDirectory } from '../../infra/task/taskStateReader.js';
@@ -29,6 +32,10 @@ export function readManagerImageTask(taskDirectory: string): z.infer<typeof imag
   finally { fs.closeSync(file); }
 }
 
+function saveManagerImages<T>(store: ConversationImageStore, action: (measureWrite: MeasureSaveWrite) => Promise<T>): Promise<T> {
+  return withDaemonStorageDiagnostics(getGlobalConfigDir, (writer) => store.exclusiveWithAcquisitionTimeout(action, undefined, writer));
+}
+
 export async function withManagerImageTask<T>(input: {
   imageRoot: string; conversationId: string; repositoryDirectory: string; task: string; saveTaskFile: SaveEnqueuedTaskFile;
 }, action: (task: string, saveTaskFile: SaveEnqueuedTaskFile, selectedImagePaths: readonly string[]) => Promise<T>): Promise<T> {
@@ -36,7 +43,7 @@ export async function withManagerImageTask<T>(input: {
   const paths = selectWorkflowImagePaths(input.task, join(store.directory, 'attachments'));
   if (paths.length === 0) return action(input.task, input.saveTaskFile, paths);
   const task = normalizeWorkflowImagePaths(input.task, paths.map((path) => ({ path, fileName: basename(path) })));
-  const publicationScope: EnqueuedTaskPublicationScope = (publish) => store.exclusiveWithAcquisitionTimeout(async () => {
+  const publicationScope: EnqueuedTaskPublicationScope = (publish) => saveManagerImages(store, async (measureWrite) => {
     const metadata = await store.read();
     const selected = paths.map((path) => {
       const image = metadata.images.find((image) => store.path(image.fileName) === path);
@@ -48,18 +55,23 @@ export async function withManagerImageTask<T>(input: {
     const reference = { id: referenceId, repositoryDirectory: input.repositoryDirectory,
       taskDirectory: prepared.taskDir, imageIds: selected.map((image) => image.id), copies: [] };
     try {
-      await store.save({ ...metadata, workflows: [...metadata.workflows ?? [], reference] });
+      await store.save({ ...metadata, workflows: [...metadata.workflows ?? [], reference] }, measureWrite);
       ensurePrivateImageDirectory(input.repositoryDirectory, prepared.taskDir);
       writePrivateImageCopy(input.repositoryDirectory, join(prepared.taskDir, '.gitignore'), Buffer.from('*\n'));
       const images = [];
       for (const { id, path, fileName } of selected) {
         const bytes = await readManagerImage(input.imageRoot, path);
-        writePrivateImageCopy(input.repositoryDirectory, join(prepared.taskDir, 'attachments', fileName), bytes);
+        await measureWrite(async () => {
+          writePrivateImageCopy(input.repositoryDirectory, join(prepared.taskDir, 'attachments', fileName), bytes);
+        });
         images.push({ id, path, fileName, sha256: createHash('sha256').update(bytes).digest('hex') });
       }
-      writePrivateImageCopy(input.repositoryDirectory, join(prepared.taskDir, metadataFile), Buffer.from(JSON.stringify({
+      const contents = Buffer.from(JSON.stringify({
         sourceRoot: input.imageRoot, conversationId: input.conversationId, referenceId, images,
-      })));
+      }));
+      await measureWrite(async () => {
+        writePrivateImageCopy(input.repositoryDirectory, join(prepared.taskDir, metadataFile), contents);
+      });
       writePrivateImageCopy(input.repositoryDirectory, join(prepared.taskDir, 'order.md'), Buffer.from(task));
       return publish(prepared);
     } catch (error) {
@@ -68,7 +80,7 @@ export async function withManagerImageTask<T>(input: {
       if (!published) {
         cleanupTaskSpecDirectory(prepared.taskDir);
         const latest = await store.read();
-        await store.save({ ...latest, workflows: latest.workflows?.filter((workflow) => workflow.id !== referenceId) });
+        await store.save({ ...latest, workflows: latest.workflows?.filter((workflow) => workflow.id !== referenceId) }, measureWrite);
       }
       throw error;
     }
@@ -82,7 +94,7 @@ export async function registerManagerImageRun(sourceTaskDir: string, paths: RunP
   const task = readManagerImageTask(sourceTaskDir);
   if (task === undefined) return;
   const store = new ConversationImageStore(task.sourceRoot, task.conversationId);
-  await store.exclusive(async () => {
+  await withDaemonStorageDiagnostics(getGlobalConfigDir, (writer) => store.exclusiveForSave(async (attempt) => {
     const metadata = await store.read();
     const workflow = metadata.workflows?.find((workflow) => workflow.id === task.referenceId);
     if (workflow === undefined || workflow.taskDirectory !== sourceTaskDir
@@ -92,8 +104,8 @@ export async function registerManagerImageRun(sourceTaskDir: string, paths: RunP
     if (suffix !== join('context', 'task')) throw new Error('Invalid manager image run context');
     if (workflow.copies.some((copy) => copy.taskDirectory === paths.contextTaskAbs)) return;
     await store.save({ ...metadata, workflows: metadata.workflows!.map((entry) => entry.id !== workflow.id ? entry
-      : { ...entry, copies: [...entry.copies, { root: runRoot, taskDirectory: paths.contextTaskAbs }] }) });
-  });
+      : { ...entry, copies: [...entry.copies, { root: runRoot, taskDirectory: paths.contextTaskAbs }] }) }, attempt.write);
+  }, writer));
 }
 
 export function copyPrivateTaskAttachments(source: string, destination: string, root: string): void {

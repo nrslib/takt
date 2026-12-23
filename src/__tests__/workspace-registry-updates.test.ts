@@ -3,6 +3,7 @@ import { addWorkspaceRepository, createWorkspace, getOrCreateWorkspaceForReposit
 import { withManagerLifecycleLock } from '../infra/conversations/managerLifecycleLock.js';
 import { conversationId } from '../infra/conversations/identity.js';
 import { deferred } from './helpers/daemon-turn.js';
+import type { MeasureSaveWrite } from '../infra/daemon/lock.js';
 
 const doubles = vi.hoisted(() => ({ read: vi.fn(), write: vi.fn(), lock: vi.fn(), assignment: vi.fn(), entries: vi.fn() }));
 vi.mock('../infra/conversations/managerLifecycleLock.js', () => ({ withManagerLifecycleLock: doubles.lock }));
@@ -32,8 +33,8 @@ beforeEach(() => {
   vi.resetAllMocks();
   doubles.read.mockRejectedValue(missingWorkspaceFile());
   doubles.entries.mockResolvedValue([]);
-  doubles.assignment.mockImplementation(async (_directory: string, _repositories: readonly string[], signal: AbortSignal, action: () => Promise<unknown>) => {
-    signal.throwIfAborted(); return action();
+  doubles.assignment.mockImplementation(async (_directory: string, _repositories: readonly string[], signal: AbortSignal, action: (measureWrite: MeasureSaveWrite) => Promise<unknown>) => {
+    signal.throwIfAborted(); return action((write) => write());
   });
 });
 
@@ -80,8 +81,8 @@ it('awaits workspace publication and forwards its cancellation signal before ret
 
 it('keeps a failed workspace publication unassigned and permits a successful retry', async () => {
   let saved: string | undefined; const released: string[][] = [];
-  doubles.assignment.mockImplementation(async (_directory: string, repositories: string[], _signal: AbortSignal, action: () => Promise<unknown>) => {
-    try { return await action(); } finally { released.push(repositories); }
+  doubles.assignment.mockImplementation(async (_directory: string, repositories: string[], _signal: AbortSignal, action: (measureWrite: MeasureSaveWrite) => Promise<unknown>) => {
+    try { return await action((write) => write()); } finally { released.push(repositories); }
   });
   doubles.write.mockImplementationOnce(() => { throw new Error('save failed'); }).mockImplementation((_path: string, value: string) => { saved = value; });
   const input = { globalConfigDirectory: '/config', name: 'apps', repositoryDirectories: ['/a', '/b'] };
@@ -103,11 +104,11 @@ it.each(['rename', 'remove'] as const)('preserves the latest members when %s ove
   });
   doubles.write.mockImplementation((_path: string, value: string) => { saved = value; });
   let tail = Promise.resolve();
-  doubles.lock.mockImplementation(async (_directory: string, _id: string, signal: AbortSignal, action: () => Promise<unknown>) => {
+  doubles.lock.mockImplementation(async (_directory: string, _id: string, signal: AbortSignal, action: (measureWrite: MeasureSaveWrite) => Promise<unknown>) => {
     const previous = tail; const done = deferred<void>(); tail = done.promise;
     if (doubles.lock.mock.calls.length === 2) secondAttempt.resolve();
     await previous;
-    try { signal.throwIfAborted(); return await action(); } finally { done.resolve(); }
+    try { signal.throwIfAborted(); return await action((write) => write()); } finally { done.resolve(); }
   });
   const adding = addWorkspaceRepository('/config', id, '/b');
   await reading.promise;

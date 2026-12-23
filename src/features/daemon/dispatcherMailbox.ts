@@ -19,11 +19,24 @@ export function reply<T>(): Reply<T> {
 
 export type Completion<T> = { ok: true; value: T } | { ok: false; error: unknown };
 
+export type AdmissionResult = Admission | { kind: 'storage_failed'; error: unknown };
+
+export interface AdmissionReply extends Reply<AdmissionResult> {
+  publicPromise: Promise<Admission>;
+}
+
+export function admissionReply(): AdmissionReply {
+  const response = reply<AdmissionResult>();
+  const publicPromise = response.promise.then<Admission>((result) =>
+    result.kind === 'storage_failed' ? { kind: 'rejected', reason: 'storage' } : result);
+  return { ...response, publicPromise };
+}
+
 export type DispatcherNotice =
   | { kind: 'restore_sequence'; sequence: number }
   | { kind: 'restore_event'; stored: StoredEvent }
   | { kind: 'restore_complete'; reply: Reply<void> }
-  | { kind: 'accept'; input: EventInput; operationId: string; response: { reply: Reply<Admission> } }
+  | { kind: 'accept'; input: EventInput; operationId: string; response: { reply: AdmissionReply } }
   | { kind: 'admission_saved'; event: AcceptedEvent; result: Completion<Awaited<ReturnType<EventStore['accept']>>> }
   | { kind: 'start_saved'; turn: TurnIdentity; result: Completion<void> }
   | { kind: 'turn_state_read'; turn: TurnIdentity; result: Completion<ConversationTurnState> }
@@ -32,14 +45,15 @@ export type DispatcherNotice =
   | { kind: 'progress_delivered'; turn: TurnIdentity; id: number; result: Completion<void> }
   | { kind: 'request'; turn: TurnIdentity; request: DaemonStateRequest; signal: AbortSignal; reply: Reply<DaemonStateReply> }
   | { kind: 'request_completed'; turn: TurnIdentity; id: number; result: Completion<DaemonStateReply> }
-  | { kind: 'result_saved' | 'result_applied' | 'result_settled' | 'result_committed'; turn: TurnIdentity; attempt: number; result: Completion<void> }
+  | { kind: 'result_saved'; turn: TurnIdentity; result: Completion<boolean> }
+  | { kind: 'result_applied' | 'result_settled' | 'result_committed'; turn: TurnIdentity; result: Completion<void> }
   | { kind: 'snapshot'; capture?: (snapshot: ConversationSnapshot) => void; conversationId: string; toolHistory: boolean; reply: Reply<ConversationSnapshot>;
     timing?: IpcRequestTiming }
   | { kind: 'snapshot_read'; id: number; conversationId: string; reply: Reply<ConversationSnapshot>; result: Completion<ConversationSnapshot> }
   | { kind: 'control'; event: ControlEvent; response: { reply: Reply<ControlReceipt> } }
   | { kind: 'runner_closed' | 'resources_closed'; result: Completion<void> }
   | { kind: 'shutdown_drained' }
-  | { kind: 'retry_storage' | 'drain'; reply: Reply<void> }
+  | { kind: 'drain'; reply: Reply<void> }
   | { kind: 'effect_completed'; id: number; result: Completion<void> };
 
 /** 副作用は状態を捕捉せず、完了値だけをメールボックスへ返す。 */

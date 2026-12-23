@@ -1,6 +1,7 @@
 import { resolveTaskOrderContent } from '../tasks/orderRevision.js';
 import { appendGoalWorkLog } from '../../infra/goals/workLog.js';
 import { GoalStore } from '../../infra/goals/store.js';
+import { withDaemonStorageDiagnostics } from '../../infra/daemon/diagnostics.js';
 import { createGoal } from '../../infra/goals/service.js';
 import { getGlobalConfigDir } from '../../infra/config/paths.js';
 import { conversationId } from '../../infra/conversations/identity.js';
@@ -108,8 +109,9 @@ export async function createTaktGoal(input: GoalCreateInput, deps: McpOperationD
     const configDirectory = getGlobalConfigDir();
     await mkdir(configDirectory, { recursive: true, mode: 0o700 });
     const managerId = conversationId({ kind: 'repository', repositoryDirectory: root });
-    const goal = await withManagerLifecycleLock(configDirectory, managerId, signal,
-      () => createGoal({ ...input, cwd: root }, signal));
+    const goal = await withDaemonStorageDiagnostics(() => configDirectory, (diagnosticWriter) =>
+      withManagerLifecycleLock(configDirectory, managerId, signal,
+        (measureWrite) => createGoal({ ...input, cwd: root }, signal, measureWrite), { daemonSave: true, diagnosticWriter }));
     return jsonResult({ goal: goalWriteSummary(goal) });
   } catch (error) { return errorResult('Goal creation failed', error); }
 }

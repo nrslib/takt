@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { getSelfProcessIdentity } from './process.js';
 import type { TasksFileData } from './schema.js';
 import { TaskStore } from './store.js';
+import type { MeasureSaveWrite } from '../daemon/lock.js';
 
 type DeletableTaskStatus = 'pending' | 'failed' | 'completed' | 'exceeded' | 'pr_failed';
 
@@ -109,7 +110,7 @@ export class TaskDeletionService {
   }
 
   /** Removes only the records; branches and clones stay as they are. */
-  deleteFinishedGoalTasks(goalId: string): void {
+  deleteFinishedGoalTasks(goalId: string, measureWrite?: MeasureSaveWrite): void {
     this.store.update((current) => {
       const unfinished = current.tasks.filter((task) => task.goal_id === goalId
         && (task.status === 'pending' || task.status === 'running'));
@@ -117,7 +118,7 @@ export class TaskDeletionService {
         throw new Error(`Goal has pending or running tasks: ${unfinished.map((task) => task.name).join(', ')}`);
       }
       return { tasks: current.tasks.filter((task) => task.goal_id !== goalId) };
-    });
+    }, { measureWrite });
   }
 
   private clearDeletionReservation(name: string, status: DeletableTaskStatus, deletionId: string): void {

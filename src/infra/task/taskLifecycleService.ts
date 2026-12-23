@@ -20,6 +20,7 @@ import { getErrorMessage } from '../../shared/utils/error.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
 import { parseGitHubPullRequestTarget } from '../github/pull-request-target.js';
 import type { Goal } from '../goals/schema.js';
+import type { MeasureSaveWrite } from '../daemon/lock.js';
 import { GoalStore } from '../goals/store.js';
 import { isGoalPaused } from '../goals/state.js';
 import { withGoalExecutionLock } from '../goals/execution-lock.js';
@@ -63,7 +64,7 @@ export class TaskLifecycleService {
     return this.createPrMergeTask(input, 'running');
   }
 
-  enqueuePrMergeTask(input: PrMergeTaskInput & { goalId: string }): TaskInfo {
+  enqueuePrMergeTask(input: PrMergeTaskInput & { goalId: string }, measureWrite?: MeasureSaveWrite): TaskInfo {
     return withGoalExecutionLock(this.projectDir, () => {
       const goal = new GoalStore(this.projectDir).getSync(input.goalId);
       if (isGoalPaused(goal) || goal.executionStatus === 'aborted' || goal.status !== 'awaiting_merge'
@@ -72,12 +73,13 @@ export class TaskLifecycleService {
         || goal.branch !== input.headBranch || goal.integrationBranch !== input.baseBranch) {
         throw new Error('Goal is no longer available for this PR merge task');
       }
-      return this.createPrMergeTask(input, 'pending', goal);
+      return this.createPrMergeTask(input, 'pending', goal, measureWrite);
     });
   }
 
   private createPrMergeTask(
     input: PrMergeTaskInput & { parentTaskName?: string; goalId?: string }, status: 'pending' | 'running', goal?: Goal,
+    measureWrite?: MeasureSaveWrite,
   ): TaskInfo {
     const content = [
       `Evaluate pull request #${input.prNumber} using this workflow. Review the cumulative PR diff and record the outcome on the PR.`,
@@ -129,7 +131,7 @@ export class TaskLifecycleService {
       );
       if (conflict) throw conflict;
       return { tasks: [...current.tasks, record] };
-    });
+    }, { measureWrite });
     return toTaskInfo(this.projectDir, this.tasksFile, state.tasks[state.tasks.length - 1]!);
   }
 
