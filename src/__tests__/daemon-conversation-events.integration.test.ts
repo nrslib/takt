@@ -64,6 +64,9 @@ import * as providers from '../infra/providers/index.js';
 import type { ProviderAgent } from '../infra/providers/types.js';
 import { makeProvider } from './test-helpers.js';
 import { firstTextContent } from './helpers/mcp-content.js';
+import { makeGoalRequest } from '../features/manager/goalProposalRequest.js';
+import * as repositoryDirectory from '../infra/task/repositoryDirectory.js';
+import { getLabel } from '../shared/i18n/index.js';
 
 const turnData = (prompt: string) => JSON.parse(prompt.slice(prompt.lastIndexOf('\n\n') + 2));
 const ipc = vi.hoisted(() => ({ initializingCount: 0 }));
@@ -1635,10 +1638,14 @@ it.each([
   expect(f.runner.calls).toHaveLength(3);
 });
 
-it.each([false, true])('reads the complete saved result before its event turn (interrupt the event turn: %s)', async (interrupt) => {
+it.each([
+  { interrupt: false, next: 'saves a proposal on the next explicit request' },
+  { interrupt: true, next: 'can still read the result after interruption' },
+])('reads the complete saved result before its event turn and $next', async ({ interrupt }) => {
   const f = await fixture(async (directory) => { await writeFile(join(directory, 'config.yaml'), 'provider: mock\nlanguage: ja\n'); });
   const assignment = { kind: 'daemon' as const };
   const director = conversationId(assignment);
+  const store = new ConversationStateStore(f.directory);
   const followUp = '何か結果は届いた？';
   const reply = `#2043 の調査結果\n${'調査記録'.repeat(90)}\n#2053 の調査結果\n${'確認した受け入れ条件'.repeat(90)}\n以上が2件です。`;
   const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
@@ -1694,12 +1701,14 @@ it.each([false, true])('reads the complete saved result before its event turn (i
   const first = await f.runner.started(1);
   const request = '最近の Issue を調べて、対応するべき候補を教えてください。';
   const receipt = await f.dispatcher.request(first.turn, { kind: 'accept_director_message', conversationId: f.id,
-    eventId: 'investigate', requestId: 'investigate', text: request, origin: 'human', occurredAt: '2026-11-03T00:00:00Z' }, first.signal);
+    eventId: 'investigate', requestId: 'investigate', text: request, origin: 'director', occurredAt: '2026-11-03T00:00:00Z' }, first.signal);
   if (receipt.kind !== 'event_accepted') throw new Error('Expected manager acceptance');
   accepted(receipt.admission);
   const { operationId } = receipt.admission;
   await f.runner.finish(first);
   const manager = await f.runner.started(2);
+  expect(manager.input.event.event).toMatchObject({ kind: 'director_message', text: request, origin: 'director' });
+  expect((await store.read(director))?.record.proposals).toEqual([]);
 
   const applying = deferred<void>();
   const apply = deferred<void>();
@@ -1740,9 +1749,13 @@ it.each([false, true])('reads the complete saved result before its event turn (i
 
   const outcome = await executeDirector(delivery);
   expect(turnData(callProvider.mock.calls[1]![0])).toEqual({ kind: 'manager_result', operationId, managerId: f.id, outcome: 'completed' });
+  expect(callProvider.mock.calls[1]![1]?.outputSchema).toMatchObject({ properties: {
+    summary: { type: 'null' }, proposalAction: { type: 'null' },
+  } });
   expect(outcome).toMatchObject({ kind: 'completed', result: { kind: 'notice', message: '' } });
   await f.runner.finish(delivery, outcome);
   expect(await f.conversations.notifications.read(`result-${operationId}`)).toBeUndefined();
+  expect((await store.read(director))?.record.proposals).toEqual([]);
 
   const snapshot = await f.dispatcher.snapshot(director, { toolHistory: true });
   try {
@@ -1753,6 +1766,31 @@ it.each([false, true])('reads the complete saved result before its event turn (i
     expect(entries).toMatchObject([{ tool: 'mcp__takt_director__takt_get_director_history',
       status: 'success', transcriptSummaryOnly: true, result: reply }]);
   } finally { snapshot.cancel(); }
+
+  vi.spyOn(repositoryDirectory, 'resolveGitRepositoryDirectory').mockResolvedValue(f.repository);
+  const command = makeGoalRequest('ja', 'director');
+  const agreement = { objective: '確認済みの Issue に対応する', acceptanceCriteria: ['確認済みの受け入れ条件を満たす'], constraints: [], outOfScope: [] };
+  callProvider.mockImplementationOnce(async (prompt, options) => {
+    expect(turnData(prompt)).toMatchObject({ text: getLabel('director.goalProposalRequest', 'ja'), requestProposal: true, proposals: [] });
+    expect(options?.sessionId).toBe('director-session');
+    return { persona: 'director', status: 'done', content: '', sessionId: 'director-session', timestamp: new Date(), structuredOutput: {
+      message: '調査結果に基づく案を用意しました。', proposalAction: { kind: 'create' },
+      summary: { ...agreement, managerId: f.id, repositoryDirectory: f.repository },
+    } };
+  });
+  accepted(await f.dispatcher.accept({ ...input('create-proposal-after-result', director),
+    event: { kind: 'human_command', command, speaker: { namespace: 'test', id: 'person' } } }));
+  const proposalTurn = await f.runner.started(5);
+  expect(proposalTurn.turn.conversationId).toBe(director);
+  const proposed = await executeDirector(proposalTurn);
+  expect(proposed).toMatchObject({ kind: 'completed', proposalEvent: { proposals: [expect.objectContaining({
+    managerId: f.id, repositoryDirectory: f.repository, summary: agreement,
+  })] } });
+  await f.runner.finish(proposalTurn, proposed);
+  await f.dispatcher.drain();
+  expect((await store.read(director))?.record).toMatchObject({ approvals: [], proposals: [expect.objectContaining({
+    managerId: f.id, repositoryDirectory: f.repository, summary: agreement,
+  })] });
 });
 
 it('processes a director message and records the error when result candidates cannot be read', async () => {
