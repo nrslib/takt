@@ -44,9 +44,7 @@ export class TaskDeletionService {
     let cleanupSucceeded: boolean;
     try { cleanupSucceeded = cleanup(); }
     catch (error) {
-      try { this.clearDeletionReservation(name, status, deletionId); }
-      catch (releaseError) { throw new AggregateError([error, releaseError], `Task cleanup failed and its deletion reservation could not be cleared: ${name}`); }
-      throw error;
+      this.releaseAfterFailure(name, status, deletionId, error);
     }
     return this.finish(name, status, deletionId, cleanupSucceeded);
   }
@@ -60,8 +58,7 @@ export class TaskDeletionService {
       await cleanup();
       this.finish(name, status, deletionId, true);
     } catch (error) {
-      this.clearDeletionReservation(name, status, deletionId);
-      throw error;
+      this.releaseAfterFailure(name, status, deletionId, error);
     }
   }
 
@@ -81,7 +78,18 @@ export class TaskDeletionService {
       }
       cleanup?.();
       this.finish(name, status, deletionId, true);
-    } catch (error) { this.clearDeletionReservation(name, status, deletionId); throw error; }
+    } catch (error) {
+      this.releaseAfterFailure(name, status, deletionId, error);
+    }
+  }
+
+  private releaseAfterFailure(name: string, status: DeletableTaskStatus, deletionId: string, error: unknown): never {
+    try {
+      this.clearDeletionReservation(name, status, deletionId);
+    } catch (releaseError) {
+      throw new AggregateError([error, releaseError], `Task cleanup failed and its deletion reservation could not be cleared: ${name}`);
+    }
+    throw error;
   }
 
   private reserve(name: string, status: DeletableTaskStatus, expected?: TaskState): string {

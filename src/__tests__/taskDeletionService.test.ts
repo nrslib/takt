@@ -92,3 +92,16 @@ it('rejects a different run with the same task name and status before clone clea
   expect(cleanup).not.toHaveBeenCalled();
   expect(f.state().tasks[0]?.deletion).toBeUndefined();
 });
+
+it('preserves both errors when inspection and releasing its reservation fail', async () => {
+  const f = fixture();
+  const target = toTaskState(f.store.getTasksFilePath(), f.state().tasks[0]!);
+  const inspection = new Error('Git inspection failed');
+  const release = new Error('Task store unavailable');
+  const deletion = f.service.deleteLocalTaskWithInspection(target, async () => {
+    f.update.mockImplementationOnce(() => { throw release; });
+    throw inspection;
+  });
+  await expect(deletion).rejects.toBeInstanceOf(AggregateError);
+  await expect(deletion).rejects.toMatchObject({ errors: [inspection, release] });
+});

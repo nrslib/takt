@@ -144,10 +144,14 @@ export async function hasUnpublishedPrWork(
     await goalGitText(cwd, [
       'fetch', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules', '--refmap=', 'origin', tip,
     ], checkSignal);
-    if (await readPrBranchTip(cwd, branch, checkSignal) !== tip) return true;
     if (await goalGitText(cwd, ['status', '--porcelain', '--untracked-files=all'], checkSignal) !== '') return true;
   }
-  return !await isGoalCommitIncluded(cwd, 'HEAD', tip, checkSignal);
+  if (!await isGoalCommitIncluded(cwd, 'HEAD', tip, checkSignal)) return true;
+  // Recheck the branch last on removal, including after a fetch from another clone.
+  if (publishedHeadSha === undefined || local.code === 1) {
+    return await readPrBranchTip(cwd, branch, checkSignal) !== tip;
+  }
+  return false;
 }
 
 const CONTENT_OUTPUT_LIMIT = 8 * 1024 * 1024;

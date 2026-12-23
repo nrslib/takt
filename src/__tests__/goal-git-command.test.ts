@@ -118,6 +118,7 @@ it.each([0, 1])('checks PR HEAD against the current remote tip (containment: %s)
   processOutput([Buffer.from(`${targetSha}\trefs/heads/feature/pr\n`)]);
   processOutput([]);
   processOutput([], code);
+  if (code === 0) processOutput([Buffer.from(`${targetSha}\trefs/heads/feature/pr\n`)]);
   expect(await hasUnpublishedPrWork('/clone', 'feature/pr', undefined, undefined)).toBe(code === 1);
   expect(doubles.spawn.mock.calls[1]![1]).toEqual(expect.arrayContaining([
     'ls-remote', '--exit-code', '--heads', 'origin', 'refs/heads/feature/pr',
@@ -137,12 +138,18 @@ it('does not authorize removal when fetching a missing PR commit fails', async (
   processOutput([], 128, 'remote unavailable');
   await expect(hasUnpublishedPrWork('/clone', 'feature/pr', targetSha, undefined)).rejects.toThrow('fetch failed');
 });
-it('keeps PR work if the branch moved during the fetch', async () => {
+it.each(['moved', 'deleted'])('keeps the clone if the branch was %s before the final check', async (change) => {
   processOutput([]);
+  processOutput([Buffer.from(`${targetSha}\trefs/heads/feature/pr\n`)]);
   processOutput([], 1);
   processOutput([]);
-  processOutput([Buffer.from(`${sourceSha}\trefs/heads/feature/pr\n`)]);
-  expect(await hasUnpublishedPrWork('/clone', 'feature/pr', targetSha, undefined)).toBe(true);
+  processOutput([]);
+  processOutput([]);
+  if (change === 'deleted') processOutput([], 2);
+  else processOutput([Buffer.from(`${sourceSha}\trefs/heads/feature/pr\n`)]);
+  expect(await hasUnpublishedPrWork('/clone', 'feature/pr', undefined, undefined)).toBe(true);
+  expect(doubles.spawn.mock.calls.at(-2)![1]).toContain('merge-base');
+  expect(doubles.spawn.mock.calls.at(-1)![1]).toContain('ls-remote');
 });
 it('keeps PR work if the remote branch is missing', async () => {
   processOutput([]);
