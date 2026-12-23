@@ -10,7 +10,7 @@ const classifyUnknownCreationTime = (runtimeStateLock as any).classifyWindowsPro
   pid: number,
 ) => boolean | undefined;
 const waitForTreeExit = (runtimeStateLock as any).waitForDeepSeekRuntimeTreeExit as (options: {
-  probe: () => boolean | undefined;
+  probe: (remainingMs: number) => boolean | undefined;
   timeoutMs: number;
   now: () => number;
   sleep: (ms: number) => Promise<void>;
@@ -201,5 +201,35 @@ describe('DeepSeek runtime tree exit wait (pure)', () => {
     });
     expect(result).toBe(false);
     expect(probes).toBeGreaterThan(1);
+  });
+
+  it('does not treat an indeterminate probe as an exited process', async () => {
+    let now = 0;
+    const result = await waitForTreeExit({
+      probe: () => undefined,
+      timeoutMs: 100,
+      now: () => now,
+      sleep: async (ms) => { now += Math.max(ms, 1); },
+    });
+    expect(result).toBe(false);
+  });
+
+  it('bounds the whole wait when each probe consumes its remaining budget', async () => {
+    let now = 0;
+    const receivedBudgets: number[] = [];
+    const result = await waitForTreeExit({
+      probe: (remainingMs) => {
+        receivedBudgets.push(remainingMs);
+        now += Math.min(5_000, remainingMs);
+        return true;
+      },
+      timeoutMs: 13_000,
+      now: () => now,
+      sleep: async (ms) => { now += Math.max(ms, 1); },
+    });
+    expect(result).toBe(false);
+    expect(receivedBudgets.length).toBeGreaterThan(1);
+    expect(receivedBudgets.at(-1)!).toBeLessThan(5_000);
+    expect(now).toBeLessThanOrEqual(13_000);
   });
 });

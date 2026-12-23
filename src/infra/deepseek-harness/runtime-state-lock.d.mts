@@ -7,6 +7,7 @@ export const DEEPSEEK_CLEANUP_BLOCKED_MESSAGE: string;
 export function withDeepSeekRuntimeStateFileLock<T>(
   stateDirectory: string,
   operation: (lock: DeepSeekRuntimeStateFileLock) => Promise<T>,
+  options?: { deadline?: number },
 ): Promise<T>;
 
 export function assertDeepSeekRuntimeCreationAllowedLocked(
@@ -50,7 +51,7 @@ export function markDeepSeekCleanupBarrierLocked(
 export function publishDeepSeekStartupBarrierLocked(stateDirectory: string): Promise<void>;
 export function releaseDeepSeekStartupBarrierLocked(stateDirectory: string): Promise<void>;
 
-export function listWindowsProcesses(): { pid: number; ppid: number; createdAt: number }[] | undefined;
+export function listWindowsProcesses(timeoutMs?: number): { pid: number; ppid: number; createdAt: number }[] | undefined;
 
 export function collectWindowsDescendantPids(
   processes: { pid: number; ppid: number; createdAt: number }[],
@@ -69,10 +70,10 @@ export function classifyWindowsProcessWithoutCreationTime(
   rootPid: number,
 ): boolean | undefined;
 
-export function resolveWindowsProcessCreatedAt(pid: number): Promise<number | undefined>;
+export function resolveWindowsProcessCreatedAt(pid: number, timeoutMs?: number): Promise<number | undefined>;
 
 export function waitForDeepSeekRuntimeTreeExit(options: {
-  probe: () => boolean | undefined;
+  probe: (remainingMs: number) => boolean | undefined;
   timeoutMs: number;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;

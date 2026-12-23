@@ -423,6 +423,33 @@ describe('DeepSeek runtime liveness on Windows', () => {
     );
   });
 
+  it('passes the caller budget to Windows process enumeration', async () => {
+    overridePlatform('win32');
+    const childProcess = await import('node:child_process');
+    vi.mocked(childProcess.spawnSync).mockReturnValue({ status: 0, stdout: '[]', stderr: '', error: null, signal: null, output: [] } as any);
+
+    listWindowsProcesses(700);
+    expect(vi.mocked(childProcess.spawnSync).mock.calls.at(-1)?.[2]).toMatchObject({ timeout: 700 });
+
+    listWindowsProcesses();
+    expect(vi.mocked(childProcess.spawnSync).mock.calls.at(-1)?.[2]).toMatchObject({ timeout: 5_000 });
+  });
+
+  it('gives up lock acquisition at the supplied deadline', async () => {
+    const lockDirectory = join(stateDirectory, '.runtime-state-lock');
+    await mkdir(lockDirectory, { recursive: true });
+    await writeFile(join(lockDirectory, 'owner'), `${process.pid}\n\n`);
+    const startedAt = Date.now();
+
+    await expect(withDeepSeekRuntimeStateFileLock(stateDirectory, async () => undefined, {
+      deadline: startedAt + 200,
+    })).rejects.toThrow();
+
+    const elapsed = Date.now() - startedAt;
+    expect(elapsed).toBeGreaterThanOrEqual(150);
+    expect(elapsed).toBeLessThan(2_000);
+  }, 10_000);
+
   it('returns undefined when neither SystemRoot nor windir is set', () => {
     overridePlatform('win32');
     delete process.env.SystemRoot;

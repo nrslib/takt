@@ -17,6 +17,7 @@ const PROCESS_CREATION_TIME_ATTEMPTS = 3;
 const PROCESS_CREATION_TIME_RETRY_DELAY_MS = 25;
 const PROCESS_CREATION_TIME_RETRY_BUDGET_MS = 500;
 const RUNTIME_EXIT_POLL_INTERVAL_MS = 25;
+const WINDOWS_PROCESS_ENUMERATION_TIMEOUT_MS = 5_000;
 export const DEEPSEEK_CLEANUP_BLOCKED_MESSAGE =
   'DeepSeek Harness runtime cleanup is unconfirmed; no new runtime can start. Confirm that all previous DeepSeek runtimes, supervisors, tool processes, and other TAKT processes using the same state directory have exited; do not restart them until manual cleanup is complete, then manually remove .runtime-state-lock and cleanup-blocked (and .runtime-state-lock.reclaim if present) from deepseek-harness/state/ under the TAKT config directory.';
 export const DEEPSEEK_RUNTIME_BUSY_MESSAGE =
@@ -62,8 +63,8 @@ function toWindowsProcess(entry) {
   return { pid, ppid, createdAt };
 }
 
-/** Enumerate Windows processes via PowerShell without native code. */
-export function listWindowsProcesses() {
+/** Enumerate Windows processes via PowerShell without native code, bounded by the caller's budget. */
+export function listWindowsProcesses(timeoutMs = WINDOWS_PROCESS_ENUMERATION_TIMEOUT_MS) {
   if (process.platform !== 'win32') return undefined;
   const systemRoot = process.env.SystemRoot ?? process.env.windir;
   if (systemRoot === undefined) return undefined;
@@ -71,7 +72,8 @@ export function listWindowsProcesses() {
   const result = spawnSync(
     powershell,
     ['-NoProfile', '-NonInteractive', '-Command', "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,@{Name='CreationDate';Expression={$_.CreationDate.ToUniversalTime().ToString('o')}} | ConvertTo-Json -Compress"],
-    { encoding: 'utf8', timeout: 5000, windowsHide: true },
+    // A zero timeout would disable the bound, so keep at least 1 ms.
+    { encoding: 'utf8', timeout: Math.max(timeoutMs, 1), windowsHide: true },
   );
   if (result.error || result.status !== 0) return undefined;
   const stdout = typeof result.stdout === 'string' ? result.stdout.trim() : '';
@@ -166,12 +168,15 @@ export function classifyWindowsProcessWithoutCreationTime(processes, rootPid) {
   return false;
 }
 
-/** Resolve a Windows process creation time with bounded retries for slow/stale snapshots. */
-export async function resolveWindowsProcessCreatedAt(pid) {
+/** Resolve a Windows process creation time within a total budget for slow/stale snapshots. */
+export async function resolveWindowsProcessCreatedAt(pid, timeoutMs = WINDOWS_PROCESS_ENUMERATION_TIMEOUT_MS) {
   if (process.platform !== 'win32') return undefined;
   const startedAt = Date.now();
+  const deadline = startedAt + timeoutMs;
   for (let attempt = 0; attempt < PROCESS_CREATION_TIME_ATTEMPTS; attempt += 1) {
-    const processes = listWindowsProcesses();
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) break;
+    const processes = listWindowsProcesses(remainingMs);
     if (Array.isArray(processes)) {
       const match = processes.find((item) => item.pid === pid);
       if (match !== undefined) return match.createdAt;
@@ -179,12 +184,13 @@ export async function resolveWindowsProcessCreatedAt(pid) {
     if (attempt + 1 >= PROCESS_CREATION_TIME_ATTEMPTS) break;
     // Enumeration can itself be slow; never retry past the total budget.
     if (Date.now() - startedAt >= PROCESS_CREATION_TIME_RETRY_BUDGET_MS) break;
-    await delay(PROCESS_CREATION_TIME_RETRY_DELAY_MS);
+    if (Date.now() >= deadline) break;
+    await delay(Math.min(PROCESS_CREATION_TIME_RETRY_DELAY_MS, deadline - Date.now()));
   }
   return undefined;
 }
 
-/** Wait a bounded interval for a runtime tree to exit, re-probing the same tree each time. */
+/** Wait a bounded interval for a runtime tree to exit, re-probing the same tree with the remaining budget. */
 export async function waitForDeepSeekRuntimeTreeExit({
   probe,
   timeoutMs,
@@ -193,10 +199,12 @@ export async function waitForDeepSeekRuntimeTreeExit({
 }) {
   const deadline = now() + timeoutMs;
   while (now() <= deadline) {
-    if (probe() === false) return true;
-    await sleep(RUNTIME_EXIT_POLL_INTERVAL_MS);
+    if (probe(Math.max(deadline - now(), 0)) === false) return true;
+    const remainingMs = deadline - now();
+    if (remainingMs <= 0) return false;
+    await sleep(Math.min(RUNTIME_EXIT_POLL_INTERVAL_MS, remainingMs));
   }
-  return probe() === false;
+  return false;
 }
 
 /** Plan Windows process-tree termination targets from ChildProcess liveness.
@@ -439,7 +447,7 @@ async function readLockOwnerRecord(lockDirectory) {
 }
 
 /** Decide whether a parsed lock owner has exited, reusing the cached Windows snapshot. */
-function isStaleLockOwner(ownerRecord, ownerPid, ownerCreatedAt, cache) {
+function isStaleLockOwner(ownerRecord, ownerPid, ownerCreatedAt, cache, deadline) {
   const alive = isProcessAlive(ownerPid);
   if (alive === false) return true;
   if (alive !== true || process.platform !== 'win32') return false;
@@ -449,7 +457,9 @@ function isStaleLockOwner(ownerRecord, ownerPid, ownerCreatedAt, cache) {
       && now - cache.at < WINDOWS_PROCESS_LIST_CACHE_MS) {
       return;
     }
-    cache.processes = listWindowsProcesses();
+    const remainingMs = deadline - now;
+    if (remainingMs <= 0) return;
+    cache.processes = listWindowsProcesses(remainingMs);
     cache.at = now;
     cache.owner = ownerRecord;
     cache.cached = true;
@@ -541,7 +551,7 @@ async function reclaimStaleLockUnderClaim(stateDirectory, lockDirectory, ownerRe
 }
 
 /** Serialize runtime publication/cleanup across processes; never steal a stale lock. */
-export async function withDeepSeekRuntimeStateFileLock(stateDirectory, operation) {
+export async function withDeepSeekRuntimeStateFileLock(stateDirectory, operation, options = {}) {
   try {
     await mkdir(stateDirectory, { recursive: true, mode: 0o700 });
   } catch {
@@ -549,7 +559,7 @@ export async function withDeepSeekRuntimeStateFileLock(stateDirectory, operation
   }
 
   const lockDirectory = join(stateDirectory, LOCK_DIRECTORY_NAME);
-  const deadline = Date.now() + LOCK_WAIT_TIMEOUT_MS;
+  const deadline = options.deadline ?? Date.now() + LOCK_WAIT_TIMEOUT_MS;
   // Enumerating Windows processes is a synchronous PowerShell call; cache it
   // for a coarse interval so a live owner is not re-enumerated every retry.
   const windowsProcessCache = {
@@ -574,7 +584,7 @@ export async function withDeepSeekRuntimeStateFileLock(stateDirectory, operation
       const reclaimable = !retainedLock
         && Number.isSafeInteger(owner.pid)
         && owner.pid > 0
-        && isStaleLockOwner(owner.record, owner.pid, owner.createdAt, windowsProcessCache);
+        && isStaleLockOwner(owner.record, owner.pid, owner.createdAt, windowsProcessCache, deadline);
       if (reclaimable && Date.now() < deadline) {
         const processed = await reclaimStaleLockUnderClaim(stateDirectory, lockDirectory, owner.record);
         if (!processed) await delay(LOCK_RETRY_DELAY_MS);
@@ -619,7 +629,7 @@ export async function withDeepSeekRuntimeStateFileLock(stateDirectory, operation
   let ownerCreatedAt = '';
   try {
     if (process.platform === 'win32') {
-      const createdAt = await resolveWindowsProcessCreatedAt(process.pid);
+      const createdAt = await resolveWindowsProcessCreatedAt(process.pid, Math.max(deadline - Date.now(), 0));
       if (createdAt !== undefined) ownerCreatedAt = String(createdAt);
     }
     try {
