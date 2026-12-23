@@ -445,7 +445,7 @@ describe('manager summary transcript and terminal height', () => {
     });
   });
 
-  it.each(['patrol', 'human'] as const)('displays a %s result once when markSettled fails after delivery and storage is retried', async (kind) => {
+  it.each(['patrol', 'human'] as const)('displays a %s result once when markSettled fails after delivery', async (kind) => {
     const context = mountTerminal('ja');
     const h = await harness();
     const conversations = new DaemonConversations(new ConversationStateStore(getGlobalConfigDir()),
@@ -455,7 +455,7 @@ describe('manager summary transcript and terminal height', () => {
     const record = conversationRecord(summaryRepository);
     writeLegacyConversation(getGlobalConfigDir(), record);
     h.owner.apply = vi.fn((result) => conversations.apply(result));
-    h.store.beforeSettle = vi.fn().mockRejectedValueOnce(new Error('settlement storage failed')).mockResolvedValue(undefined);
+    h.store.beforeSettle = vi.fn().mockRejectedValue(new Error('settlement storage failed'));
     try {
       await waitFor(() => expect(prompt().disabled).toBe(true));
       await h.dispatcher.accept({ ...input('result-retry', record.id, kind === 'patrol' ? 'other' : 'human'),
@@ -463,17 +463,15 @@ describe('manager summary transcript and terminal height', () => {
       const turn = await h.runner.started(1);
       const message = '見回り: ゴール1件、異常なし';
       await h.runner.finish(turn, { kind: 'completed', result: { kind: 'reply', message } });
-      await conversations.close();
+      await h.dispatcher.drain();
       await waitFor(() => expect(transcript().filter((entry) => entry.content === message)).toHaveLength(1));
-      expect(h.store.records.get('result-retry')?.state).toBe('settling');
-      await h.dispatcher.retryStorage();
-      await conversations.close();
+      await expect(h.dispatcher.control({ kind: 'stop' })).rejects.toBeInstanceOf(AggregateError);
       await context.text();
-      expect(h.owner.apply).toHaveBeenCalledTimes(2);
-      expect(h.store.records.get('result-retry')?.state).toBe('settled');
+      expect(h.owner.apply).toHaveBeenCalledOnce();
+      expect(h.store.markSettled).toHaveBeenCalledOnce();
+      expect(h.store.records.get('result-retry')?.state).toBe('settling');
       expect(transcript().filter((entry) => entry.content === message)).toHaveLength(1);
     } finally {
-      await h.dispatcher.control({ kind: 'stop' });
       await conversations.close();
       context.dispose();
     }

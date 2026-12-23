@@ -4,7 +4,7 @@ import { AsyncCommand } from '../infra/daemon/command.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { appendFile, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FileEventStore } from '../infra/daemon/eventStore.js';
 import { ConversationStateStore } from '../infra/daemon/conversationStateStore.js';
@@ -21,6 +21,7 @@ import type { ConversationToolEvent } from '../shared/types/conversation-activit
 import { readDaemonOwner, registerDaemonOwner, removeDaemonOwner, writeDaemonOwner } from '../infra/daemon/owner.js';
 import { conversationIpcEndpoint, readDaemonIpcState, resolveDaemonConfigDirectory, writeDaemonIpcState } from '../infra/daemon/ipcEndpoint.js';
 import { DaemonLogger } from '../infra/daemon/logger.js';
+import { installDaemonErrorLog } from '../infra/daemon/diagnostics.js';
 import { DaemonPersistedFiles } from '../infra/daemon/persistedFiles.js';
 import { DaemonNotifications, managerResultNotificationId } from '../infra/daemon/notifications.js';
 import { ProposalDeliveries } from '../infra/daemon/proposalDeliveries.js';
@@ -37,8 +38,9 @@ import { goalId, goalRecord } from './helpers/goal-fixtures.js';
 import { scenarioText, secretFragmentsIn, splitSecretScenarios } from './helpers/split-secret-scenarios.js';
 
 const injection = vi.hoisted(() => ({
-  beforeSync: undefined as (() => Promise<void>) | undefined,
-  afterRename: undefined as (() => void) | undefined,
+  beforeSync: undefined as ((path: string) => Promise<void>) | undefined,
+  afterRename: undefined as ((path: string) => void) | undefined,
+  afterTemporaryUnlink: undefined as ((path: string) => void) | undefined,
   renameFailure: false,
   afterRenameFailure: false,
   eventDirectorySyncFailure: false,
@@ -66,6 +68,7 @@ vi.mock('node:fs/promises', async (original) => {
         throw Object.assign(new Error('lock release failed'), { code: 'EIO' });
       }
       await fs.unlink(...args);
+      if (String(args[0]).endsWith('.tmp')) injection.afterTemporaryUnlink?.(String(args[0]));
     },
     open: async (...args: Parameters<typeof fs.open>) => {
       if (injection.unlinkBeforeOpen !== undefined && String(args[0]).endsWith(injection.unlinkBeforeOpen)) {
@@ -97,7 +100,7 @@ vi.mock('node:fs/promises', async (original) => {
             throw Object.assign(new Error('event directory sync failed'), { code: 'EIO' });
           }
           await target.sync();
-          if (temporary) await injection.beforeSync?.();
+          if (temporary) await injection.beforeSync?.(String(args[0]));
         };
         return typeof value === 'function' ? value.bind(target) : value;
       } });
@@ -105,7 +108,7 @@ vi.mock('node:fs/promises', async (original) => {
     rename: async (...args: Parameters<typeof fs.rename>) => {
       if (injection.renameFailure) { injection.renameFailure = false; throw Object.assign(new Error('rename failed'), { code: 'EIO' }); }
       await fs.rename(...args);
-      injection.afterRename?.();
+      injection.afterRename?.(String(args[1]));
       if (injection.afterRenameFailure) { injection.afterRenameFailure = false; throw Object.assign(new Error('commit acknowledgement failed'), { code: 'EIO' }); }
     },
   };
@@ -160,7 +163,7 @@ afterEach(async () => {
   vi.useRealTimers();
   injection.beforeSync = undefined; injection.afterRename = undefined; injection.renameFailure = false; injection.afterRenameFailure = false; injection.lockReleaseFailures = 0; injection.unlinkBeforeOpen = undefined;
   injection.eventDirectorySyncFailure = false; injection.eventUnlinkFailure = undefined;
-  injection.temporaryUnlinkFailure = false;
+  injection.temporaryUnlinkFailure = false; injection.afterTemporaryUnlink = undefined;
   injection.toolReadBytes = 0; injection.failToolRead = false;
   for (const path of roots.splice(0)) await rm(path, { recursive: true, force: true });
 });
@@ -294,6 +297,208 @@ describe('durable manager patrol timestamps', () => {
     const records = await patrolRecords(directory);
     await expect(records.read('/workspace/a/service')).rejects.toThrow();
   });
+});
+
+describe('daemon event storage deadlines', () => {
+  function holdEventLock(directory: string) {
+    return new FileAsyncLock().acquire(join(directory, 'daemon-events', '.lock'), io());
+  }
+
+  async function savedEvents(directory: string) {
+    const records = [];
+    for await (const value of (await new FileEventStore(directory).restore()).pending) records.push(value.event);
+    return records;
+  }
+
+  it('saves after a ten-second lock wait and logs wait and write times without event content', async () => {
+    vi.useFakeTimers();
+    const directory = await root();
+    const eventDirectory = join(directory, 'daemon-events');
+    const unlock = await holdEventLock(directory);
+    const logger = new DaemonLogger(directory);
+    const restoreLog = installDaemonErrorLog((message) => logger.write('error', message), (message) => logger.write('info', message));
+    const privateWords = ['fixture-private-payload', 'fixture-private-detail'];
+    const input = event('slow-save', 1, privateWords.join(' '));
+    injection.beforeSync = async (path) => {
+      if (dirname(path) === eventDirectory) vi.advanceTimersByTime(125);
+    };
+
+    try {
+      const save = new FileEventStore(directory).accept(input);
+      void save.catch(() => undefined);
+      try { await vi.advanceTimersByTimeAsync(10_000); }
+      finally { await unlock(); }
+      await expect(save).resolves.toEqual({ kind: 'stored' });
+      expect(await savedEvents(directory)).toEqual([input]);
+    } finally {
+      restoreLog();
+      await logger.close();
+    }
+
+    const logDirectory = join(directory, 'daemon-logs');
+    const messages = await Promise.all((await readdir(logDirectory)).map(async (file) => {
+      const entry = JSON.parse(await readFile(join(logDirectory, file), 'utf8')) as { message: string };
+      return entry.message;
+    }));
+    expect(messages.some((message) => /\b(?:lockWaitMs|waitMs)"?\s*[:=]\s*10000\b/i.test(message)
+      && /\bwriteMs"?\s*[:=]\s*125\b/i.test(message))).toBe(true);
+    for (const message of messages) {
+      for (const word of privateWords) expect(message.toLowerCase()).not.toContain(word);
+    }
+  });
+
+  it.each([
+    { heldFor: 30_000, backoff: 1_000 },
+    { heldFor: 61_000, backoff: 3_000 },
+  ])('stores the event once after releasing the lock at $heldFor ms and retrying after $backoff ms', async ({ heldFor, backoff }) => {
+    vi.useFakeTimers();
+    const directory = await root();
+    const unlock = await holdEventLock(directory);
+    const hadBeenPublished = vi.fn();
+    const log = vi.fn(async (_message: string) => {});
+    const restoreLog = installDaemonErrorLog(log, log);
+    const started = Date.now();
+    const input = event('retried-save', 1);
+    injection.afterRename = () => hadBeenPublished(Date.now() - started);
+
+    try {
+      const save = new FileEventStore(directory).accept(input);
+      void save.catch(() => undefined);
+      try { await vi.advanceTimersByTimeAsync(heldFor); }
+      finally { await unlock(); }
+      await vi.advanceTimersByTimeAsync(backoff - 1);
+      expect(hadBeenPublished).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(save).resolves.toEqual({ kind: 'stored' });
+      expect(hadBeenPublished.mock.calls).toEqual([[heldFor + backoff]]);
+      expect(await savedEvents(directory)).toEqual([input]);
+      expect(log.mock.calls.some(([message]) => /\b(?:lockWaitMs|waitMs)"?\s*[:=]\s*30000\b/i.test(message)
+        && /\bwriteMs"?\s*[:=]\s*0\b/i.test(message))).toBe(true);
+    } finally { restoreLog(); }
+  }, 10_000);
+
+  it('returns the deadline error after three attempts without publishing an event', async () => {
+    vi.useFakeTimers();
+    const directory = await root();
+    const unlock = await holdEventLock(directory);
+    const finished = vi.fn();
+    const save = new FileEventStore(directory).accept(event('exhausted-save', 1));
+    void save.then(finished, finished);
+    try {
+      await vi.advanceTimersByTimeAsync(93_999);
+      expect(finished).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(finished).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        name: 'TimeoutError', message: 'I/O deadline exceeded',
+      }));
+      expect(await readdir(join(directory, 'daemon-events'))).toEqual(['.lock']);
+    } finally { await unlock(); }
+    expect(await savedEvents(directory)).toEqual([]);
+  });
+
+  it('keeps later events from publishing ahead of an event waiting to retry', async () => {
+    vi.useFakeTimers();
+    const directory = await root();
+    const unlock = await holdEventLock(directory);
+    const store = new FileEventStore(directory);
+    const earlier = event('earlier-save', 1);
+    const later = event('later-save', 2);
+    const published: string[] = [];
+    injection.afterRename = (path) => {
+      if (dirname(path) === join(directory, 'daemon-events')) published.push(basename(path));
+    };
+
+    const first = store.accept(earlier);
+    void first.catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(29_999);
+    const second = store.accept(later);
+    const receipts = Promise.allSettled([first, second]);
+    try { await vi.advanceTimersByTimeAsync(1); }
+    finally { await unlock(); }
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await receipts).toEqual([
+      { status: 'fulfilled', value: { kind: 'stored' } },
+      { status: 'fulfilled', value: { kind: 'stored' } },
+    ]);
+    expect(published).toEqual([earlier, later].map((input) => `${createHash('sha256').update(input.eventId).digest('hex')}.json`));
+    const history = await new FileEventStore(directory).readTurns(earlier.conversationId);
+    expect(history.map((entry) => entry.operationId)).toEqual([earlier.operationId, later.operationId]);
+  }, 10_000);
+
+  it('retries an expired event write after cleaning up its unpublished file', async () => {
+    vi.useFakeTimers();
+    const directory = await root();
+    const eventDirectory = join(directory, 'daemon-events');
+    const input = event('expired-before-publication', 1);
+    const firstWrite = deferred<'cleaned' | 'published'>();
+    const published = vi.fn();
+    let synced = 0;
+    injection.beforeSync = async (path) => {
+      if (dirname(path) === eventDirectory && ++synced === 1) vi.advanceTimersByTime(30_000);
+    };
+    injection.afterTemporaryUnlink = (path) => {
+      if (dirname(path) === eventDirectory) firstWrite.resolve('cleaned');
+    };
+    injection.afterRename = (path) => {
+      if (dirname(path) !== eventDirectory) return;
+      published();
+      firstWrite.resolve('published');
+    };
+
+    const save = new FileEventStore(directory).accept(input);
+    void save.catch(firstWrite.reject);
+    const firstOutcome = await firstWrite.promise;
+    await vi.advanceTimersByTimeAsync(1_000);
+    const outcome = await save.then((value) => ({ value }), (error: unknown) => ({ error }));
+    expect(firstOutcome).toBe('cleaned');
+    expect(outcome).toEqual({ value: { kind: 'stored' } });
+    expect(published).toHaveBeenCalledTimes(1);
+    expect(await savedEvents(directory)).toEqual([input]);
+  }, 10_000);
+
+  it('returns the original success when an event crosses its deadline after publication', async () => {
+    vi.useFakeTimers();
+    const directory = await root();
+    const input = event('already-published', 1);
+    const published = vi.fn();
+    injection.afterRename = (path) => {
+      if (dirname(path) !== join(directory, 'daemon-events')) return;
+      published();
+      vi.advanceTimersByTime(30_001);
+    };
+
+    await expect(new FileEventStore(directory).accept(input)).resolves.toEqual({ kind: 'stored' });
+    expect(published).toHaveBeenCalledTimes(1);
+    expect(await savedEvents(directory)).toEqual([input]);
+  }, 10_000);
+
+  it('runs Director registration only once after retrying lock acquisition', async () => {
+    vi.useFakeTimers();
+    const store = new FileEventStore(await root());
+    const operationId = 'registration-retry';
+    const entered = deferred<void>();
+    const release = deferred<void>();
+    const holder = store.withDirectorRegistrationLock(operationId, signal(), async () => {
+      entered.resolve();
+      await release.promise;
+    });
+    void holder.catch(entered.reject);
+    await entered.promise;
+    const register = vi.fn(async () => {
+      vi.advanceTimersByTime(30_001);
+      return { goalId };
+    });
+    const registration = store.withDirectorRegistrationLock(operationId, signal(), register);
+    void registration.catch(() => undefined);
+
+    try { await vi.advanceTimersByTimeAsync(30_000); }
+    finally { release.resolve(); await holder; }
+    await vi.advanceTimersByTimeAsync(999);
+    expect(register).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(registration).resolves.toEqual({ goalId });
+    expect(register).toHaveBeenCalledTimes(1);
+  }, 10_000);
 });
 
 describe('durable daemon event storage', () => {
@@ -1331,6 +1536,26 @@ describe('conditional conversation state persistence', () => {
     expect((await readdir(join(directory, 'conversations'))).sort()).toEqual([`${id}.json`]);
   });
 
+  it('acknowledges the original conversation version when the deadline passes after publication', async () => {
+    vi.useFakeTimers();
+    const directory = await root();
+    const store = new ConversationStateStore(directory);
+    await store.create(record());
+    const published = vi.fn();
+    injection.afterRename = (path) => {
+      if (path !== join(directory, 'conversations', `${id}.json`)) return;
+      published();
+      vi.advanceTimersByTime(30_001);
+    };
+
+    const change = { operationId: 'published-after-deadline', expectedVersion: 0,
+      session: { provider: 'codex' as const, model: null, sessionId: 'kept' } };
+    await expect(store.save(turn, change, signal())).resolves.toEqual({ kind: 'state_saved', version: 1, duplicate: false });
+    expect(published).toHaveBeenCalledTimes(1);
+    const restored = await new ConversationStateStore(directory).read(id);
+    expect(restored?.state).toMatchObject({ version: 1, session: { sessionId: 'kept' } });
+  }, 10_000);
+
   it('waits for cancellation cleanup before replying, without publishing a version', async () => {
     const directory = await root();
     const store = new ConversationStateStore(directory);
@@ -1432,13 +1657,13 @@ describe('private asynchronous I/O and existing files', () => {
     expect(await registerDaemonOwner(directory, owner, io())).toBe(true);
     expect(await registerDaemonOwner(directory, owner, io())).toBe(false);
     expect(await readDaemonOwner(directory)).toEqual(owner);
-    await removeDaemonOwner(directory, { ...owner, pid: 123 }, io());
+    await removeDaemonOwner(directory, { ...owner, pid: 123 }, signal());
     expect(await readDaemonOwner(directory)).toEqual(owner);
     const state = { protocolVersion: 1 as const, endpoint: conversationIpcEndpoint(directory, process.platform, 501), capability: 'a'.repeat(64), owner };
     await writeDaemonIpcState(directory, state);
     expect(await readDaemonIpcState(directory)).toEqual(state);
     await writeDaemonOwner(directory, owner);
-    await removeDaemonOwner(directory, owner, io());
+    await removeDaemonOwner(directory, owner, signal());
     expect(await readDaemonOwner(directory)).toBeUndefined();
   });
 
@@ -1497,6 +1722,24 @@ describe('private asynchronous I/O and existing files', () => {
     expect(await store.find('C', '2')).toBeDefined();
     expect(await store.find('C', '3')).toBeDefined();
   });
+
+  it('saves a Slack inquiry binding once after waiting to retry its storage lock', async () => {
+    vi.useFakeTimers();
+    const directory = await root();
+    const repositoryDirectory = '/repo';
+    const binding = { channelId: 'C', parentTs: '1', questionId: '650e8400-e29b-41d4-a716-446655440001',
+      target: { goalId, repositoryDirectory } };
+    const name = `${createHash('sha256').update(repositoryDirectory).digest('hex')}.json`;
+    const path = join(directory, 'slack-inquiries', name);
+    const unlock = await new FileAsyncLock().acquire(`${path}.lock`, io());
+    const save = new SlackInquiryBindings(directory, repositoryDirectory).save(binding);
+    void save.catch(() => undefined);
+    try { await vi.advanceTimersByTimeAsync(30_000); }
+    finally { await unlock(); }
+    await vi.advanceTimersByTimeAsync(1_000);
+    await save;
+    expect(JSON.parse(await readFile(path, 'utf8'))).toEqual([binding]);
+  }, 10_000);
 });
 
 

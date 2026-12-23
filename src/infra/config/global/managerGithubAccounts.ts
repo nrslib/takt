@@ -2,6 +2,7 @@ import { lstat, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { GithubAccountSchema, ManagerIdSchema } from '../../../core/models/daemon-config-schema.js';
 import { withFileLocks } from '../../daemon/fileLocks.js';
+import { FileAsyncLock, type MeasureSaveWrite } from '../../daemon/lock.js';
 import { hasCode, PrivateFileCapacityError, readPrivateFile, writePrivateFile } from '../../daemon/privateFile.js';
 import { invalidateGlobalConfigCache } from './globalConfigCache.js';
 
@@ -25,23 +26,29 @@ export async function readManagerGithubAccounts(directory: string): Promise<Reco
 }
 
 export async function saveManagerGithubAccount(directory: string, managerId: string, githubAccount: string | null,
-  signal: AbortSignal): Promise<void> {
+  signal: AbortSignal, measureLifecycleWrite?: MeasureSaveWrite): Promise<void> {
   const account = githubAccount === null ? null : GithubAccountSchema.parse(githubAccount);
   ManagerIdSchema.parse(managerId);
-  await withFileLocks([join(directory, managerGithubConfigLockFilename)], signal, async () => {
+  await new FileAsyncLock().save([join(directory, managerGithubConfigLockFilename)], {
+    signal, operation: 'manager-github-account',
+    recoveryGuard: (recover, attemptSignal) => withManagerGithubAccountRecoveryGuard(directory, attemptSignal, recover, { useSignalDeadline: true }),
+  }, async (attempt) => {
     const { target, document, daemon } = await accountDocument(directory);
     const accounts = { ...daemon.manager_github_accounts };
     if (account === null) delete accounts[managerId];
     else accounts[managerId] = account;
-    await writeAccounts(target, document, accounts, signal);
-  }, { recoveryGuard: (recover) => withManagerGithubAccountRecoveryGuard(directory, signal, recover) });
+    await attempt.write((writeSignal) => writeAccounts(target, document, accounts, writeSignal, measureLifecycleWrite));
+  });
 }
 
 export async function withManagerGithubAccountMove<T>(directory: string, sourceManagerId: string, targetManagerId: string,
-  signal: AbortSignal, action: () => Promise<T>, isTargetPublished?: () => Promise<boolean>): Promise<T> {
+  signal: AbortSignal, action: (measureWrite: MeasureSaveWrite) => Promise<T>, isTargetPublished?: () => Promise<boolean>,
+  measureAssignmentWrite?: MeasureSaveWrite): Promise<T> {
   ManagerIdSchema.parse(sourceManagerId);
   ManagerIdSchema.parse(targetManagerId);
-  return withFileLocks([join(directory, managerGithubConfigLockFilename)], signal, async () => {
+  return withFileLocks([join(directory, managerGithubConfigLockFilename)], signal, async (measureAccountWrite) => {
+    const measureWrite: MeasureSaveWrite = measureAssignmentWrite === undefined ? measureAccountWrite
+      : (write) => measureAssignmentWrite(() => measureAccountWrite(write));
     const { target, document, daemon } = await accountDocument(directory);
     const accounts = { ...daemon.manager_github_accounts };
     const sourceAccount = accounts[sourceManagerId];
@@ -49,13 +56,13 @@ export async function withManagerGithubAccountMove<T>(directory: string, sourceM
     if (targetAccount !== undefined && targetAccount !== sourceAccount) {
       throw new Error('GitHub account assignment conflicts with the target Manager');
     }
-    if (sourceAccount === undefined) return action();
+    if (sourceAccount === undefined) return action(measureWrite);
     if (targetAccount === undefined) {
       accounts[targetManagerId] = sourceAccount;
-      await writeAccounts(target, document, accounts, signal);
+      await writeAccounts(target, document, accounts, signal, measureWrite);
     }
     let result: T;
-    try { result = await action(); }
+    try { result = await action(measureWrite); }
     catch (error) {
       if (targetAccount === undefined) {
         if (isTargetPublished === undefined) {
@@ -68,26 +75,29 @@ export async function withManagerGithubAccountMove<T>(directory: string, sourceM
         }
         if (targetPublished) throw error;
         delete accounts[targetManagerId];
-        await writeAccounts(target, document, accounts, signal).catch((cleanupError: unknown) => {
+        await writeAccounts(target, document, accounts, signal, measureWrite).catch((cleanupError: unknown) => {
           throw new AggregateError([error, cleanupError], 'Workspace creation and account rollback failed');
         });
       }
       throw error;
     }
     delete accounts[sourceManagerId];
-    await writeAccounts(target, document, accounts, signal);
+    await writeAccounts(target, document, accounts, signal, measureWrite);
     return result;
-  }, { recoveryGuard: (recover) => withManagerGithubAccountRecoveryGuard(directory, signal, recover) });
+  }, {
+    daemonSave: true,
+    recoveryGuard: (recover, attemptSignal) => withManagerGithubAccountRecoveryGuard(directory, attemptSignal, recover, { useSignalDeadline: true }),
+  });
 }
 
 async function writeAccounts(target: string, document: ReturnType<typeof parseManagerGithubConfig>['document'],
-  accounts: Record<string, string>, signal: AbortSignal): Promise<void> {
+  accounts: Record<string, string>, signal: AbortSignal, measureWrite: MeasureSaveWrite = (write) => write()): Promise<void> {
   if (Object.keys(accounts).length === 0) document.deleteIn(['daemon', 'manager_github_accounts']);
   else document.setIn(['daemon', 'manager_github_accounts'], accounts);
   const content = document.toString();
   if (Buffer.byteLength(content, 'utf8') > maxManagerGithubConfigBytes) {
     throw new PrivateFileCapacityError(`Daemon configuration exceeds capacity: ${target}`);
   }
-  await writePrivateFile(target, content, signal);
+  await measureWrite(() => writePrivateFile(target, content, signal));
   invalidateGlobalConfigCache();
 }

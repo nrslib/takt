@@ -67,8 +67,7 @@ export class DaemonNotifications {
 
   async save(input: z.infer<typeof notification>, signal: AbortSignal, duplicate?: 'match_content'): Promise<boolean> {
     const value = notification.parse(input);
-    return this.lock.exclusive(join(this.directory, '.lock'), async () => {
-      signal.throwIfAborted();
+    return this.lock.save([join(this.directory, '.lock')], { signal, operation: 'notification' }, async (attempt) => {
       const name = `${key(value.id)}.json`;
       const path = join(this.directory, name);
       const serialized = JSON.stringify(value);
@@ -87,13 +86,13 @@ export class DaemonNotifications {
           if (saved.subject?.key === value.subject.key && saved.subject.state === value.subject.state) return false;
         }
       }
-      await writePrivateFile(path, serialized, signal);
+      await attempt.write((writeSignal) => writePrivateFile(path, serialized, writeSignal));
       this.generation += 1;
       this.index.stamp = undefined;
       const info = await this.metadata(path);
       if (info !== undefined) this.retain(name, value, Buffer.byteLength(serialized), info);
       return true;
-    }, { signal, timeoutMs: 5000 });
+    });
   }
 
   async *iterate(): AsyncGenerator<Notification> {

@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { mkdir, rm, symlink, writeFile } from 'node:fs/promises';
+import * as files from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { daemonEntryPath, ensureDaemon, runDaemonForeground, stopDaemon } from '../features/daemon/lifecycle.js';
@@ -7,6 +8,7 @@ import type { DaemonOwner } from '../infra/daemon/owner.js';
 import { packageVersion } from '../shared/package-info.js';
 import { withExecutionEnvironment } from '../shared/utils/execution-env.js';
 import { enterCentralExecution } from '../shared/utils/child-process-env.js';
+import { FileAsyncLock } from '../infra/daemon/lock.js';
 
 const doubles = vi.hoisted(() => ({
   read: vi.fn(), running: vi.fn(), remove: vi.fn(), spawn: vi.fn(),
@@ -25,7 +27,9 @@ vi.mock('../infra/daemon/owner.js', () => ({
 vi.mock('node:child_process', () => ({ spawn: doubles.spawn }));
 vi.mock('node:fs/promises', async (original) => ({ ...await original<typeof import('node:fs/promises')>(), open: doubles.open }));
 vi.mock('node:timers/promises', () => ({ setTimeout: doubles.delay }));
-vi.mock('../infra/daemon/privateFile.js', () => ({ ensurePrivateDirectory: doubles.directory }));
+vi.mock('../infra/daemon/privateFile.js', async (original) => ({
+  ...await original<typeof import('../infra/daemon/privateFile.js')>(), ensurePrivateDirectory: doubles.directory,
+}));
 vi.mock('../shared/utils/cli-invocation.js', () => ({ resolveCliInvocation: () => ({ cliPath: daemonEntryPath(), args: [daemonEntryPath()] }) }));
 
 const owner: DaemonOwner = {
@@ -39,6 +43,7 @@ beforeEach(() => {
   vi.restoreAllMocks();
   vi.clearAllMocks();
   doubles.read.mockReset().mockReturnValue(undefined);
+  doubles.remove.mockReset();
   doubles.entry.mockReset();
   doubles.running.mockReset().mockReturnValue(true);
   socket = { destroy: vi.fn() };
@@ -258,7 +263,7 @@ it.each([{ version: 'old-version' }, { cliPath: '/old/cli.js' }])('stops the old
   await ensureDaemon();
   expect(kill).toHaveBeenCalledExactlyOnceWith(old.pid, 'SIGTERM');
   expect(kill.mock.invocationCallOrder[0]).toBeLessThan(doubles.spawn.mock.invocationCallOrder[0]!);
-  expect(doubles.remove).toHaveBeenCalledWith(process.env.TAKT_CONFIG_DIR, old, expect.objectContaining({ timeoutMs: 5000 }));
+  expect(doubles.remove).toHaveBeenCalledWith(process.env.TAKT_CONFIG_DIR, old, expect.any(AbortSignal));
   expect(doubles.spawn).toHaveBeenCalledOnce();
 });
 
@@ -415,6 +420,47 @@ it('does not signal an absent or dead owner', async () => {
   expect(kill).not.toHaveBeenCalled();
   expect(doubles.remove).toHaveBeenCalledOnce();
 });
+
+it.each(['stop', 'reconnect', 'mismatched', 'connected'] as const)(
+  'persists owner removal diagnostics through the CLI lifecycle (%s)', async (mode) => {
+    const directory = process.env.TAKT_CONFIG_DIR!;
+    const logs = join(directory, 'daemon-logs');
+    const path = join(directory, 'daemon.json');
+    const saved = mode === 'mismatched' ? { ...owner, identity: { startTime: 'replacement' } } : owner;
+    await mkdir(logs, { recursive: true });
+    await writeFile(path, JSON.stringify(saved), { mode: 0o600 });
+    const actualOwner = await vi.importActual<typeof import('../infra/daemon/owner.js')>('../infra/daemon/owner.js');
+    const actualFs = await vi.importActual<typeof files>('node:fs/promises');
+    doubles.open.mockImplementation((...args: Parameters<typeof files.open>) =>
+      String(args[0]).includes('daemon-start-') ? Promise.resolve({ fd: 42, close: doubles.close }) : actualFs.open(...args));
+    doubles.read.mockReturnValue(owner);
+    doubles.remove.mockImplementation(actualOwner.removeDaemonOwner);
+    vi.spyOn(FileAsyncLock.prototype, 'acquire').mockResolvedValue(async () => {});
+    let elapsed = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => elapsed);
+    vi.spyOn(files, 'unlink').mockImplementation(async (target) => {
+      await actualFs.unlink(target);
+      if (target === path) elapsed += 6_000;
+    });
+    if (mode === 'stop' || mode === 'mismatched') {
+      doubles.running.mockResolvedValue(false);
+      await stopDaemon();
+    } else {
+      if (mode === 'reconnect') doubles.running.mockResolvedValueOnce(true).mockResolvedValueOnce(false).mockResolvedValueOnce(false);
+      await ensureDaemon();
+      expect(socket.destroy).toHaveBeenCalledOnce();
+    }
+    const messages = await Promise.all((await files.readdir(logs)).filter((file) => file.endsWith('.json')).map(async (file) =>
+      (JSON.parse(await files.readFile(join(logs, file), 'utf8')) as { message: string }).message));
+    if (mode === 'stop' || mode === 'reconnect') {
+      await expect(files.readFile(path)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(messages).toEqual(['Daemon storage owner-remove attempt=1 outcome=saved lockWaitMs=0 writeMs=6000']);
+    } else {
+      expect(JSON.parse(await files.readFile(path, 'utf8'))).toEqual(saved);
+      expect(messages).toEqual([]);
+    }
+  },
+);
 
 it('propagates spawn failure and closes the log descriptor', async () => {
   const failure = new Error('spawn failed');

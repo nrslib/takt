@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { opendir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod/v4';
-import { FileAsyncLock } from './lock.js';
+import { FileAsyncLock, type DaemonSaveAttempt } from './lock.js';
 import { ensurePrivateDirectory, readEntirePrivateFile, writePrivateFile } from './privateFile.js';
 
 const delivery = z.object({ key: z.string(), digest: z.string(), state: z.enum(['sending', 'completed', 'rejected']),
@@ -30,7 +30,7 @@ export class ProposalDeliveries {
 
   async prepareEvent(eventId: string, target: string, groups: string[][]): Promise<z.infer<typeof proposalBatch>> {
     const path = join(this.batchDirectory, `${createHash('sha256').update(eventId).digest('hex')}.json`);
-    return this.lock.exclusive(`${path}.lock`, async () => {
+    return this.lock.save([`${path}.lock`], { signal: new AbortController().signal, operation: 'proposal-batch' }, async (attempt) => {
       const raw = await readEntirePrivateFile(path);
       if (raw !== undefined) {
         const saved = proposalBatch.parse(JSON.parse(raw.toString('utf8')) as unknown);
@@ -38,29 +38,29 @@ export class ProposalDeliveries {
         return saved;
       }
       const saved = proposalBatch.parse({ eventId, target, groups });
-      await writePrivateFile(path, JSON.stringify(saved));
+      await attempt.write((signal) => writePrivateFile(path, JSON.stringify(saved), signal));
       return saved;
-    }, { signal: new AbortController().signal, timeoutMs: 5000 });
+    });
   }
 
   async begin(key: string, content: string, target: string): Promise<ProposalDeliveryStart> {
     const digest = createHash('sha256').update(content).digest('hex');
     const path = this.path(key);
-    return this.lock.exclusive(`${path}.lock`, async () => {
+    return this.lock.save([`${path}.lock`], { signal: new AbortController().signal, operation: 'proposal-start' }, async (attempt) => {
       const raw = await readEntirePrivateFile(path);
       if (raw !== undefined) {
         const saved = delivery.parse(JSON.parse(raw.toString('utf8')) as unknown);
         if (saved.key !== key) throw new Error('Proposal delivery identity mismatch');
-        return this.resume(saved, path, content, digest);
+        return this.resume(saved, path, content, digest, attempt);
       }
       const legacy = await this.findLegacy(key);
-      if (legacy !== undefined) return this.resume(legacy.saved, legacy.path, content, digest, legacy.target);
-      await writePrivateFile(path, JSON.stringify({ key, digest, state: 'sending', target, content }));
+      if (legacy !== undefined) return this.resume(legacy.saved, legacy.path, content, digest, attempt, legacy.target);
+      await attempt.write((signal) => writePrivateFile(path, JSON.stringify({ key, digest, state: 'sending', target, content }), signal));
       return { state: 'started', key, target, content };
-    }, { signal: new AbortController().signal, timeoutMs: 5000 });
+    });
   }
 
-  private async resume(saved: SavedDelivery, path: string, content: string, digest: string,
+  private async resume(saved: SavedDelivery, path: string, content: string, digest: string, attempt: DaemonSaveAttempt,
     legacyTarget?: string): Promise<ProposalDeliveryStart> {
     if (saved.state === 'completed') return { state: 'completed' };
     if (saved.state === 'sending') return { state: 'uncertain' };
@@ -69,7 +69,7 @@ export class ProposalDeliveries {
     const originalContent = saved.content ?? (saved.digest === digest ? content : undefined);
     if (originalTarget === undefined || originalContent === undefined) return { state: 'unreplayable' };
     const record: SavedDelivery = { key: saved.key, digest: saved.digest, state: 'sending', target: originalTarget, content: originalContent };
-    await writePrivateFile(path, JSON.stringify(record));
+    await attempt.write((signal) => writePrivateFile(path, JSON.stringify(record), signal));
     return { state: 'started', key: saved.key, target: originalTarget, content: originalContent };
   }
 
@@ -120,24 +120,24 @@ export class ProposalDeliveries {
 
   async reject(key: string, rejection: { retryAt?: number }): Promise<void> {
     const path = this.path(key);
-    await this.lock.exclusive(`${path}.lock`, async () => {
+    await this.lock.save([`${path}.lock`], { signal: new AbortController().signal, operation: 'proposal-reject' }, async (attempt) => {
       const raw = await readEntirePrivateFile(path);
       if (raw === undefined) throw new Error('Proposal delivery was not started');
       const saved = delivery.parse(JSON.parse(raw.toString('utf8')) as unknown);
       if (saved.key !== key || saved.state !== 'sending') throw new Error('Proposal delivery is not sending');
-      await writePrivateFile(path, JSON.stringify(delivery.parse({ ...saved, state: 'rejected', ...rejection })));
-    }, { signal: new AbortController().signal, timeoutMs: 5000 });
+      await attempt.write((signal) => writePrivateFile(path, JSON.stringify(delivery.parse({ ...saved, state: 'rejected', ...rejection })), signal));
+    });
   }
 
   async complete(key: string, timestamp: string): Promise<void> {
     const path = this.path(key);
-    await this.lock.exclusive(`${path}.lock`, async () => {
+    await this.lock.save([`${path}.lock`], { signal: new AbortController().signal, operation: 'proposal-complete' }, async (attempt) => {
       const raw = await readEntirePrivateFile(path);
       if (raw === undefined) throw new Error('Proposal delivery was not started');
       const saved = delivery.parse(JSON.parse(raw.toString('utf8')) as unknown);
       if (saved.key !== key) throw new Error('Proposal delivery identity mismatch');
-      await writePrivateFile(path, JSON.stringify({ ...saved, state: 'completed', timestamp }));
-    }, { signal: new AbortController().signal, timeoutMs: 5000 });
+      await attempt.write((signal) => writePrivateFile(path, JSON.stringify({ ...saved, state: 'completed', timestamp }), signal));
+    });
   }
 
   private path(key: string): string {

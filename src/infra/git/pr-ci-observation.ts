@@ -39,12 +39,16 @@ export async function observePrCi(cwd: string, identity: readonly (string | numb
       throw new Error('PR CI observation path is not a directory');
     }
     await ensurePrivateDirectory(directory);
-    return await new FileAsyncLock().exclusiveWithAcquisitionTimeout(path + '.lock', async () => {
+    return await new FileAsyncLock().exclusiveWithAcquisitionTimeout(path + '.lock', async (measureWrite) => {
+      const saveObservation = (value: z.infer<typeof ObservationSchema>) => {
+        const content = JSON.stringify(value);
+        return measureWrite(() => writePrivateFile(path, content));
+      };
       const resetMarkerExists = await readPrivateFile(resetMarkerPath, 16) !== undefined;
       let resetRequired = pendingResetPaths.has(path) || resetMarkerExists;
       if (resetRequired) {
         pendingResetPaths.add(path);
-        if (!resetMarkerExists) await writeResetMarker(resetMarkerPath);
+        if (!resetMarkerExists) await measureWrite(() => writeResetMarker(resetMarkerPath));
       }
 
       const content = await readEntirePrivateFile(path);
@@ -61,10 +65,10 @@ export async function observePrCi(cwd: string, identity: readonly (string | numb
         if (previous.firstObservedAt !== null && previous.firstObservedAt <= now
           && (!eligible || previous.headSha !== headSha)) {
           pendingResetPaths.add(path);
-          await writeResetMarker(resetMarkerPath);
+          await measureWrite(() => writeResetMarker(resetMarkerPath));
           resetRequired = true;
-          await writePrivateFile(path, JSON.stringify({ ...previous, firstObservedAt: previous.lastObservedAt }));
-          await clearResetMarker(resetMarkerPath);
+          await saveObservation({ ...previous, firstObservedAt: previous.lastObservedAt });
+          await measureWrite(() => clearResetMarker(resetMarkerPath));
           pendingResetPaths.delete(path);
         }
         return undefined;
@@ -75,12 +79,12 @@ export async function observePrCi(cwd: string, identity: readonly (string | numb
       if (previous !== undefined && previous.firstObservedAt !== null
         && (!eligible || previous.headSha !== headSha)) {
         pendingResetPaths.add(path);
-        if (!resetRequired) await writeResetMarker(resetMarkerPath);
+        if (!resetRequired) await measureWrite(() => writeResetMarker(resetMarkerPath));
         resetRequired = true;
       }
-      await writePrivateFile(path, JSON.stringify({ headSha, firstObservedAt, lastObservedAt: now }));
+      await saveObservation({ headSha, firstObservedAt, lastObservedAt: now });
       if (resetRequired) {
-        await clearResetMarker(resetMarkerPath);
+        await measureWrite(() => clearResetMarker(resetMarkerPath));
         pendingResetPaths.delete(path);
       }
       return firstObservedAt === null ? undefined : now - firstObservedAt;

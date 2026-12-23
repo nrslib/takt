@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, readdirSync, writeFileSync, realpathSync, rmSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
-import { join } from 'node:path';
+import { basename, join, sep } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -12,6 +12,7 @@ import { goalRecord, goalInput } from './helpers/goal-fixtures.js';
 import { GoalStore } from '../infra/goals/store.js';
 import { conversationId } from '../infra/conversations/identity.js';
 import { registerProject } from '../infra/config/global/projectRegistry.js';
+import { createWorkspace } from '../infra/config/global/workspaceRegistry.js';
 import { conversationDaemon } from './helpers/conversation-daemon.js';
 import { makeGoalRequest } from '../features/manager/goalProposalRequest.js';
 import { createTuiConversationPort } from '../features/manager/tuiConversationPort.js';
@@ -34,6 +35,7 @@ import { StandaloneInquiryStore } from '../infra/goals/standalone-inquiries.js';
 import { deferred } from './helpers/controlledDaemon.js';
 import { conversationRecord } from './helpers/conversation-fixtures.js';
 import { writePrivateFile } from '../infra/daemon/privateFile.js';
+import * as daemonFiles from '../infra/daemon/privateFile.js';
 import { ConversationStateStore } from '../infra/daemon/conversationStateStore.js';
 import type { DirectorRegistrationProgress } from '../core/daemon/goalRegistration.js';
 import { parseDirectorResponse } from '../features/director/turnResponse.js';
@@ -44,6 +46,9 @@ import { publishGoalRevisions } from '../features/director/goalRevision.js';
 import { DaemonPersistedFiles } from '../infra/daemon/persistedFiles.js';
 import { FileDaemonWatchSource } from '../features/daemon/watchSource.js';
 import { GitHubProvider } from '../infra/github/GitHubProvider.js';
+import { FileAsyncLock } from '../infra/daemon/lock.js';
+import { installDaemonErrorLog } from '../infra/daemon/diagnostics.js';
+import * as privateSyncFiles from '../shared/utils/private-file.js';
 
 function recoveryRuntime() {
   const execute = vi.fn<PreparedConversationRuntime['executor']['execute']>().mockResolvedValue({ message: 'Continued', summary: null,
@@ -51,6 +56,29 @@ function recoveryRuntime() {
   const runtime: ConversationRuntime = { async resolve() { return { provider: 'mock', model: null, language: 'en', contextKey: 'test', executor: { execute } }; }, async close() {} };
   return { runtime, execute };
 }
+
+function observeManagerRegistration(managerId: string) {
+  let now = 0;
+  const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+  const acquire = FileAsyncLock.prototype.acquire;
+  const locks = vi.spyOn(FileAsyncLock.prototype, 'acquire').mockImplementation(async function (this: FileAsyncLock, path, options) {
+    const release = await acquire.call(this, path, options);
+    if (path.endsWith(`/manager-locks/${managerId}.lock`)) now += 4_000;
+    return release;
+  });
+  const original = privateSyncFiles.writePrivateFile;
+  const write = vi.spyOn(privateSyncFiles, 'writePrivateFile').mockImplementation((path, contents) => {
+    if (path.includes('/.goal-registration-') && path.endsWith('/goal.json')) now += 2_000;
+    original(path, contents);
+  });
+  const messages: string[] = [];
+  const restore = installDaemonErrorLog(async () => {}, async (message) => {
+    if (message.startsWith('Daemon storage file-locks')) messages.push(message);
+  });
+  return { messages, close() { restore(); write.mockRestore(); locks.mockRestore(); clock.mockRestore(); } };
+}
+
+const managerRegistrationDiagnostic = 'Daemon storage file-locks attempt=1 outcome=saved lockWaitMs=4000 writeMs=2000';
 
 it.each(['success', 'uncertain', 'preflight'] as const)('recovers the approved Manager Issue after %s and restart', async (scenario) => {
   repository = realpathSync(repository);
@@ -87,6 +115,7 @@ it.each(['success', 'uncertain', 'preflight'] as const)('recovers the approved M
       await daemon.settled();
     } finally { daemon.input.detach(opened.attachmentId); }
   };
+  const diagnostics = observeManagerRegistration(record.id);
   try {
     await send(approve);
     expect(prepare).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ path: 'owner/registration' }), repository, expect.any(AbortSignal));
@@ -120,9 +149,10 @@ it.each(['success', 'uncertain', 'preflight'] as const)('recovers the approved M
     const goals = (await new GoalStore(repository).list()).goals;
     expect(goals).toHaveLength(1);
     expect(goals[0]?.trackingIssue).toEqual(scenario === 'uncertain' ? undefined : trackingIssue);
+    expect(diagnostics.messages).toEqual([managerRegistrationDiagnostic]);
     await send({ kind: 'message', text: 'Continue the conversation' });
     expect(execute).toHaveBeenCalledOnce();
-  } finally { await daemon.close(); }
+  } finally { diagnostics.close(); await daemon.close(); }
 });
 
 it.each([false, true, 'unapproved'] as const)('recovers only an approved legacy manager reservation across daemon restart (existing=%s)', async (existing) => {
@@ -144,6 +174,7 @@ it.each([false, true, 'unapproved'] as const)('recovers only an approved legacy 
     pending, approval: existing === 'unapproved' ? null : { state: 'reserved', revision: pending.revision, goalId, repositoryDirectory: repository } }));
   const { runtime, execute } = recoveryRuntime();
   let daemon = await conversationDaemon(directory, runtime);
+  const diagnostics = observeManagerRegistration(original.id);
   try {
     const before = await daemon.store.read(original.id);
     expect(before!.state.proposals).toEqual([]);
@@ -178,7 +209,8 @@ it.each([false, true, 'unapproved'] as const)('recovers only an approved legacy 
     daemon = await conversationDaemon(directory, runtime);
     expect((await daemon.store.read(original.id))!.state.registrationRecovery).toBeUndefined();
     expect((await new GoalStore(repository).list()).goals).toHaveLength(existing === 'unapproved' ? 0 : 1);
-  } finally { await daemon.close(); }
+    expect(diagnostics.messages).toEqual(existing === false ? [managerRegistrationDiagnostic] : []);
+  } finally { diagnostics.close(); await daemon.close(); }
 });
 
 it.each([
@@ -258,12 +290,17 @@ const revisedAgreement = { objective: 'Revised article delivery', outOfScope: ['
   specifications: { gherkin: 'Feature: Revised delivery\n  Scenario: Public articles\n    Then only public articles are delivered\n' } };
 const revisionReason = 'The agreed audience and acceptance criteria changed';
 
-async function goalRevisionFixture() {
+async function goalRevisionFixture(workspace = false) {
   const config = 'provider: mock\nlanguage: en\nmanager:\n  auto_run: false\n';
   writeFileSync(join(getGlobalConfigDir(), 'config.yaml'), config);
   mkdirSync(join(repository, '.takt'), { recursive: true });
   writeFileSync(join(repository, '.takt', 'config.yaml'), config);
-  return directorRegistrationFixture();
+  const assignment = workspace
+    ? { kind: 'workspace' as const, workspaceId: (await createWorkspace({
+      globalConfigDirectory: getGlobalConfigDir(), name: 'Revision workspace', repositoryDirectories: [repository],
+    })).id }
+    : { kind: 'repository' as const, repositoryDirectory: repository };
+  return { ...await directorRegistrationFixture(undefined, { managerId: conversationId(assignment) }), assignment };
 }
 
 function emitGoalRevision(f: Awaited<ReturnType<typeof directorRegistrationFixture>>, goal: Goal,
@@ -320,15 +357,15 @@ it('goal revision keeps an existing registration proposal and restores both with
   } finally { await f.close(); }
 });
 
-it('goal revision approval persists the new agreement and previous contents and notifies the same manager session', async () => {
-  const f = await goalRevisionFixture();
+it.each([null, 3_000, 4_000])('goal revision approval persists the agreement and notifies the same manager session (Epic wait: %s)', async (epicWait) => {
+  const f = await goalRevisionFixture(epicWait !== null);
   try {
     const originalAgreement = { ...goalInput(), specifications: { gherkin: 'Feature: Previous delivery', alloy: 'sig PreviousDelivery {}' } };
     const goal = await registerReservedGoal({ ...request(), ...originalAgreement });
     const log = { id: randomUUID(), recordedAt: '2026-12-01T00:00:00.000Z', summary: 'Previously integrated work' };
     await new GoalStore(repository).update(goal.id, (current) => ({ ...current, workLog: [log] }));
     const managerDelivery = { deliver: vi.fn(async () => ({ kind: 'delivered' as const })) };
-    const manager = await createTuiConversationPort(f.directory, managerDelivery).resolve({ kind: 'repository', repositoryDirectory: repository });
+    const manager = await createTuiConversationPort(f.directory, managerDelivery).resolve(f.assignment);
     const opened = await f.daemon().input.open(manager, managerDelivery);
     opened.read.cancel();
     f.managerExecute.mockResolvedValue({ message: 'Current agreement read', summary: null, sessionId: 'live-manager-session', assignment: undefined });
@@ -340,11 +377,38 @@ it('goal revision approval persists the new agreement and previous contents and 
     const refs = git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads');
     const proposal = await proposeGoalRevision(f, goal);
     const beforeApproval = Date.now();
-    await f.submit(revisionDecision(proposal));
-    await f.daemon().settled();
+    let now = 0;
+    const messages: string[] = [];
+    const restoreDiagnostics = installDaemonErrorLog(async () => {}, async (message) => { messages.push(message); });
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+    const acquire = FileAsyncLock.prototype.acquire;
+    const locks = vi.spyOn(FileAsyncLock.prototype, 'acquire').mockImplementation(async function (this: FileAsyncLock, path, options) {
+      const release = await acquire.call(this, path, options);
+      if (path.includes(`${sep}assignment-locks${sep}`)) now += epicWait === null ? 4_000 : 1_000;
+      if (epicWait !== null && basename(path) === 'epics.lock') now += epicWait;
+      return release;
+    });
+    const pathToGoal = realpathSync(savedPath());
+    const write = daemonFiles.writePrivateFile;
+    const writes = vi.spyOn(daemonFiles, 'writePrivateFile').mockImplementation(async (path, content, ...args) => {
+      if (path === pathToGoal && String(content).includes('"notificationPending":true')) now += 2_000;
+      await write(path, content, ...args);
+    });
+    try {
+      const receipt = await f.submit(revisionDecision(proposal));
+      if (receipt.kind !== 'accepted') throw new Error('Expected approval to be accepted');
+      await f.daemon().settled();
+      expect(f.delivery.deliver.mock.calls.map(([, value]) => value)).toContainEqual(expect.objectContaining({
+        kind: 'result', operationId: receipt.operationId, result: expect.objectContaining({ kind: 'notice' }),
+      }));
+      expect(messages.filter((message) => /^Daemon storage (exclusive|file-locks) /u.test(message))).toEqual(
+        epicWait === null ? ['Daemon storage file-locks attempt=1 outcome=saved lockWaitMs=4000 writeMs=2000']
+          : epicWait === 4_000 ? ['Daemon storage exclusive attempt=1 outcome=saved lockWaitMs=4000 writeMs=2000'] : []);
+    } finally { writes.mockRestore(); locks.mockRestore(); clock.mockRestore(); restoreDiagnostics(); }
     const afterApproval = Date.now();
     const saved = await new GoalStore(repository).get(goal.id);
     expect(saved).toMatchObject({ ...revisedAgreement, acceptanceCriteriaVersion: 2, id: goal.id, branch: goal.branch, workLog: expect.arrayContaining([log]) });
+    expect(saved.definitionHistory).toHaveLength(1);
     const objects = storedObjects(saved);
     expect(objects).toContainEqual(expect.objectContaining(originalAgreement));
     expect(objects.some((value) => Object.values(value).includes(1))).toBe(true);
@@ -736,7 +800,7 @@ it.each([{ revision: 5 }, { proposalId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' }
 
 async function directorRegistrationFixture(registrationContext?: 'forward' | 'omit', options: {
   decision?: DirectorRegistrationDecision; readHistory?: boolean; beforeRegistrationTool?: Parameters<Client['callTool']>[0];
-  followUpTool?: Parameters<Client['callTool']>[0];
+  followUpTool?: Parameters<Client['callTool']>[0]; managerId?: string;
 } = {}) {
   const directory = getGlobalConfigDir();
   const toolResults: Array<Awaited<ReturnType<Client['callTool']>>> = [];
@@ -797,7 +861,7 @@ async function directorRegistrationFixture(registrationContext?: 'forward' | 'om
   }
   const managerRuntime = registrationContext === undefined ? undefined : createConversationRuntime(directory);
   await registerProject({ globalConfigDirectory: directory, projectDirectory: repository, command: 'manager', managerUsed: true });
-  const managerId = conversationId({ kind: 'repository', repositoryDirectory: repository });
+  const managerId = options.managerId ?? conversationId({ kind: 'repository', repositoryDirectory: repository });
   const summary = { ...goalInput(), acceptanceCriteria: ['公開記事を一覧できる', '非公開記事は表示されない'],
     constraints: ['既存の公開 API を維持する'], specifications: { gherkin: 'Feature: 記事一覧\n  Scenario: 公開記事だけを表示する\n    Then 非公開記事は表示されない' },
     managerId, repositoryDirectory: repository, startBranch: 'main', integrationBranch: 'main' };

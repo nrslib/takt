@@ -10,6 +10,7 @@ import { DaemonEpicFiles } from '../../infra/daemon/epicFiles.js';
 import { conversationId } from '../../infra/conversations/identity.js';
 import { DaemonRouting } from '../daemon/routing.js';
 import { withWorkspaceEpicLock } from '../../infra/epics/lock.js';
+import type { MeasureSaveWrite } from '../../infra/daemon/lock.js';
 import { withRepositoryAssignmentLocks } from '../../infra/conversations/assignmentLock.js';
 import type { ManagerAssignment } from '../manager/startupResolution.js';
 import { DirectorManagerStateStore } from '../../infra/director/managerState.js';
@@ -78,25 +79,23 @@ export async function approveGoalRevision(conversations: DaemonConversations, in
   const files = new DaemonPersistedFiles(conversations.routing.directory);
   // 更新に使う内容は保存済みの案だけから取得する。
   const { objective, outOfScope, acceptanceCriteria, constraints, specifications } = pending.summary;
-  const reviseUnderAssignmentLock = () => withRepositoryAssignmentLocks(conversations.routing.directory, [repositoryDirectory], signal, async () => {
-    const identity = await conversations.routing.resolve({ kind: 'repository', repositoryDirectory });
-    if (conversationId(identity) !== managerConversationId
-      || await new DirectorManagerStateStore(conversations.routing.directory).isFired(managerConversationId)) {
-      throw new Error('Revision target is outside the active manager assignment');
-    }
-    await conversations.ensure(identity);
-    signal.throwIfAborted();
-    const revise = async () => {
+  const reviseUnderAssignmentLock = (measureEpicWrite: MeasureSaveWrite = (write) => write()) =>
+    withRepositoryAssignmentLocks(conversations.routing.directory, [repositoryDirectory], signal, async (measureAssignmentWrite) => {
+      const identity = await conversations.routing.resolve({ kind: 'repository', repositoryDirectory });
+      if (conversationId(identity) !== managerConversationId
+        || await new DirectorManagerStateStore(conversations.routing.directory).isFired(managerConversationId)) {
+        throw new Error('Revision target is outside the active manager assignment');
+      }
+      await conversations.ensure(identity);
+      signal.throwIfAborted();
       await assertStandaloneGoal(conversations.routing.directory, identity, repositoryDirectory, goalRevision.goalId);
       signal.throwIfAborted();
       return files.reviseGoal(repositoryDirectory, {
         proposalId, proposalRevision: revision, directorConversationId: turn.conversationId, managerId: managerConversationId,
         goalRevision, agreement: { objective, outOfScope, acceptanceCriteria, constraints,
           ...(specifications === undefined ? {} : { specifications }) }, approvedAt,
-      }, signal);
-    };
-    return revise();
-  });
+      }, signal, (write) => measureEpicWrite(() => measureAssignmentWrite(write)));
+    }, { daemonSave: true });
   // Workspace Epic locks precede repository assignment locks in workspace removal.
   let goal = initialIdentity.kind === 'workspace'
     ? await withWorkspaceEpicLock(conversations.routing.directory, initialIdentity.workspaceId, reviseUnderAssignmentLock)

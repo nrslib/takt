@@ -124,13 +124,13 @@ export function createDaemonStateRequests(options: {
             return { kind: 'director_manager_added', ...await addDirectorManager(conversations, request.repositoryDirectories, signal,
               ...(request.githubAccount === undefined ? [] : [request.githubAccount])) };
           }
-          if (request.kind === 'set_manager_github_account') return await withManagerLifecycleLock(conversations.routing.directory, request.managerId, signal, async () => {
+          if (request.kind === 'set_manager_github_account') return await withManagerLifecycleLock(conversations.routing.directory, request.managerId, signal, async (measureLifecycleWrite) => {
             const assignment = (await conversations.routing.assignments()).find((item) => conversationId(item) === request.managerId);
             if (assignment === undefined || assignment.kind === 'daemon'
               || await new DirectorManagerStateStore(conversations.routing.directory).isFired(request.managerId)) return forbidden();
-            await saveManagerGithubAccount(conversations.routing.directory, request.managerId, request.githubAccount, signal);
+            await saveManagerGithubAccount(conversations.routing.directory, request.managerId, request.githubAccount, signal, measureLifecycleWrite);
             return { kind: 'manager_github_account_set', managerId: request.managerId, githubAccount: request.githubAccount };
-          });
+          }, { daemonSave: true });
           return { kind: 'director_manager_fired', ...await fireDirectorManager(conversations.routing, request.managerId, signal) };
         } catch (error) {
           signal.throwIfAborted();

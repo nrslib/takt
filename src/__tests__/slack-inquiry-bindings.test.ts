@@ -1,12 +1,15 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { SlackInquiryBindings, slackInquiryKey } from '../infra/slack/inquiryBindings.js';
+import type { DaemonSaveAttempt } from '../infra/daemon/lock.js';
 const files = vi.hoisted(() => ({ content: undefined as string | undefined, write: vi.fn() }));
 vi.mock('../infra/daemon/privateFile.js', () => ({
   readPrivateFile: async () => files.content === undefined ? undefined : Buffer.from(files.content),
   writePrivateFile: files.write,
 }));
 vi.mock('../infra/daemon/lock.js', () => ({ FileAsyncLock: class {
-  async exclusive<T>(_path: string, action: () => Promise<T>): Promise<T> { return action(); }
+  async save<T>(_paths: readonly string[], { signal }: { signal: AbortSignal }, action: (attempt: DaemonSaveAttempt) => Promise<T>): Promise<T> {
+    return action({ signal, measureWrite: (write) => write(), write: (write) => write(signal), handOff: () => signal.throwIfAborted() });
+  }
 } }));
 const binding = { channelId: 'C0123', parentTs: '1700000000.000001', questionId: '650e8400-e29b-41d4-a716-446655440001',
   target: { goalId: '550e8400-e29b-41d4-a716-446655440000', repositoryDirectory: '/repo' } };

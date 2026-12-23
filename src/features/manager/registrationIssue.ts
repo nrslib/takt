@@ -2,6 +2,7 @@ import { resolveIssueRepositoryProvider } from '../../infra/git/index.js';
 import { parseRemoteRepositoryUrl } from '../../infra/git/detect.js';
 import { goalGitText } from '../../infra/goals/git-command.js';
 import { withRepositoryAssignmentLocks } from '../../infra/conversations/assignmentLock.js';
+import type { MeasureSaveWrite } from '../../infra/daemon/lock.js';
 import { conversationId } from '../../infra/conversations/identity.js';
 import type { RegistrationIssue, TrackingIssue } from '../../infra/goals/registration-issue-schema.js';
 import type { ManagerGoalSummary } from '../../infra/goals/schema.js';
@@ -19,7 +20,7 @@ interface TrackingIssueRegistration {
   registrationId: string;
   summary: ManagerGoalSummary;
   registrationIssue: RegistrationIssue;
-  save: (state: RegistrationIssue) => Promise<void>;
+  save: (state: RegistrationIssue, measureWrite: MeasureSaveWrite) => Promise<void>;
   signal: AbortSignal;
 }
 
@@ -28,16 +29,17 @@ export async function registerTrackingIssue(input: TrackingIssueRegistration): P
   if (registrationIssue.state === 'created') return registrationIssue.issue;
   if (registrationIssue.state === 'skipped') return undefined;
   if (registrationIssue.state === 'started') throw new IssueCreationUnconfirmedError(registrationIssue);
-  return withRepositoryAssignmentLocks(configDirectory, [repositoryDirectory], signal, async () => {
+  return withRepositoryAssignmentLocks(configDirectory, [repositoryDirectory], signal, async (measureWrite) => {
     const assignment = await resolveCurrentManagerAssignment(owner, configDirectory);
     const managerId = conversationId(owner);
     if (managerId !== conversationId(assignment)) throw new Error('The goal repository assignment changed');
     const root = await resolveAssignedProjectRoot(repositoryDirectory, assignment);
-    return createTrackingIssue(input, managerId, root);
-  });
+    return createTrackingIssue(input, managerId, root, measureWrite);
+  }, { daemonSave: true });
 }
 
-async function createTrackingIssue(input: TrackingIssueRegistration, managerId: string, repositoryDirectory: string): Promise<TrackingIssue> {
+async function createTrackingIssue(input: TrackingIssueRegistration, managerId: string, repositoryDirectory: string,
+  measureWrite: MeasureSaveWrite): Promise<TrackingIssue> {
   const { configDirectory, registrationId, summary, signal, save } = input;
   const repository = parseRemoteRepositoryUrl(await goalGitText(repositoryDirectory, ['remote', 'get-url', 'origin'], signal));
   if (repository === undefined) throw new Error('The goal repository origin does not identify a VCS repository');
@@ -59,11 +61,11 @@ async function createTrackingIssue(input: TrackingIssueRegistration, managerId: 
     const prepared = await provider.prepareTrackingIssue(repository, repositoryDirectory, signal);
     signal.throwIfAborted();
     // A provider response can be lost after publication. Persisting the attempt first prevents a second write.
-    await save({ state: 'started', ...attempt });
+    await save({ state: 'started', ...attempt }, measureWrite);
     try {
       signal.throwIfAborted();
       const issue = await prepared.create({ title, body });
-      await save({ state: 'created', issue });
+      await save({ state: 'created', issue }, measureWrite);
       return { issue };
     } catch {
       return { unconfirmed: true };

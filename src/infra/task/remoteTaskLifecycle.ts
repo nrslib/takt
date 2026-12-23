@@ -261,7 +261,7 @@ export class RemoteTaskLifecycle {
       let unreadable = false;
       let saved: ReturnType<TaskStore['update']> | undefined;
       try {
-        saved = await withGoalAgreementLock(this.cwd, record.goal_id, lockSignal, async () => withGoalExecutionLock(this.cwd, () => this.store.update((current) => {
+        saved = await withGoalAgreementLock(this.cwd, record.goal_id, lockSignal, async (measureWrite) => withGoalExecutionLock(this.cwd, () => this.store.update((current) => {
           if (deadlineAt !== undefined && Date.now() >= deadlineAt) return undefined;
           const task = current.tasks.find((task) => task.name === request.taskName);
           if (task?.status !== 'pending' || task.goal_id !== record.goal_id || task.deletion !== undefined || task.merge_task === true
@@ -287,7 +287,7 @@ export class RemoteTaskLifecycle {
             started_at: new Date().toISOString(), completed_at: null, owner_pid: null, owner_start_time: null,
             run_slug: `remote-${executionId}`, completion: undefined, stop_request: undefined,
           }) };
-        })));
+        }, { measureWrite })));
       } catch (error) {
         if (error === claimDeadlineError) return { kind: 'claim', assignment: null };
         throw error;

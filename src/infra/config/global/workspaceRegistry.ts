@@ -3,6 +3,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { basename, isAbsolute, join } from 'node:path';
 import { z } from 'zod';
 import { writePrivateFile } from '../../daemon/privateFile.js';
+import type { MeasureSaveWrite } from '../../daemon/lock.js';
 import { resolveGitRepositoryDirectory } from '../../task/repositoryDirectory.js';
 import { conversationId } from '../../conversations/identity.js';
 import { withManagerLifecycleLock } from '../../conversations/managerLifecycleLock.js';
@@ -21,10 +22,12 @@ function workspaceDirectory(globalConfigDirectory: string, id: string): string {
   return join(globalConfigDirectory, 'workspaces', WorkspaceIdSchema.parse(id));
 }
 
-async function writeWorkspace(globalConfigDirectory: string, workspace: Workspace, signal: AbortSignal): Promise<Workspace> {
+async function writeWorkspace(globalConfigDirectory: string, workspace: Workspace, signal: AbortSignal,
+  measureWrite: MeasureSaveWrite = (write) => write()): Promise<Workspace> {
   const parsed = WorkspaceSchema.parse(workspace);
   const directory = workspaceDirectory(globalConfigDirectory, parsed.id);
-  await writePrivateFile(join(directory, WORKSPACE_FILE_NAME), `${JSON.stringify(parsed, null, 2)}\n`, signal);
+  const content = `${JSON.stringify(parsed, null, 2)}\n`;
+  await measureWrite(() => writePrivateFile(join(directory, WORKSPACE_FILE_NAME), content, signal));
   return parsed;
 }
 
@@ -98,18 +101,19 @@ export async function createWorkspaceWithAssignmentLocksHeld(options: {
   readonly repositoryDirectories: readonly string[];
   readonly id: string;
   readonly signal: AbortSignal;
+  readonly measureWrite: MeasureSaveWrite;
 }): Promise<Workspace> {
-  return publishWorkspace(options.globalConfigDirectory, options.name, options.repositoryDirectories, options.signal, options.id);
+  return publishWorkspace(options.globalConfigDirectory, options.name, options.repositoryDirectories, options.signal, options.id, options.measureWrite);
 }
 
 async function publishWorkspace(globalConfigDirectory: string, name: string, repositoryDirectories: readonly string[], signal: AbortSignal,
-  id: string = randomUUID()): Promise<Workspace> {
+  id: string = randomUUID(), measureWrite?: MeasureSaveWrite): Promise<Workspace> {
   signal.throwIfAborted();
   const workspace = WorkspaceSchema.parse({ id, name, repositoryDirectories });
   if (await readWorkspace(globalConfigDirectory, id) !== undefined) throw new Error(`Workspace already exists: ${id}`);
   for (const directory of repositoryDirectories) await assertUnassigned(globalConfigDirectory, directory, workspace.id);
   signal.throwIfAborted();
-  return writeWorkspace(globalConfigDirectory, workspace, signal);
+  return writeWorkspace(globalConfigDirectory, workspace, signal, measureWrite);
 }
 
 // The director retains assignment locks until its response completes; reacquiring them here would deadlock.
@@ -136,10 +140,11 @@ export async function addWorkspaceRepository(globalConfigDirectory: string, id: 
   });
 }
 
-export async function removeWorkspaceRepository(globalConfigDirectory: string, id: string, repositoryDirectory: string): Promise<Workspace> {
+export async function removeWorkspaceRepository(globalConfigDirectory: string, id: string, repositoryDirectory: string,
+  measureWrite?: MeasureSaveWrite): Promise<Workspace> {
   return updateWorkspace(globalConfigDirectory, id, [repositoryDirectory], async (workspace) => ({
     ...workspace, repositoryDirectories: workspace.repositoryDirectories.filter((directory) => directory !== repositoryDirectory),
-  }));
+  }), measureWrite);
 }
 
 export async function renameWorkspace(globalConfigDirectory: string, id: string, name: string): Promise<Workspace> {
@@ -147,12 +152,18 @@ export async function renameWorkspace(globalConfigDirectory: string, id: string,
 }
 
 async function updateWorkspace(globalConfigDirectory: string, id: string, repositories: readonly string[],
-  update: (workspace: Workspace) => Promise<Workspace>): Promise<Workspace> {
+  update: (workspace: Workspace) => Promise<Workspace>, measureOuterWrite: MeasureSaveWrite = (write) => write()): Promise<Workspace> {
   const managerId = conversationId({ kind: 'workspace', workspaceId: WorkspaceIdSchema.parse(id) });
   const signal = new AbortController().signal;
-  return withManagerLifecycleLock(globalConfigDirectory, managerId, signal, () => withRepositoryAssignmentLocks(globalConfigDirectory, repositories, signal, async () => {
+  const daemonSave = { daemonSave: true } as const;
+  const save = async (measureWrite: MeasureSaveWrite) => {
     const workspace = await requireWorkspace(globalConfigDirectory, id);
     const updated = await update(workspace);
-    return updated === workspace ? workspace : writeWorkspace(globalConfigDirectory, updated, signal);
-  }));
+    return updated === workspace ? workspace
+      : writeWorkspace(globalConfigDirectory, updated, signal, (write) => measureOuterWrite(() => measureWrite(write)));
+  };
+  return withManagerLifecycleLock(globalConfigDirectory, managerId, signal, (measureLifecycleWrite) =>
+    repositories.length === 0 ? save(measureLifecycleWrite)
+      : withRepositoryAssignmentLocks(globalConfigDirectory, repositories, signal, (measureAssignmentWrite) =>
+        save((write) => measureLifecycleWrite(() => measureAssignmentWrite(write))), daemonSave), daemonSave);
 }

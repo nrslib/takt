@@ -7,6 +7,7 @@ import {
 } from '../infra/epics/service.js';
 import { epicDefinition, epicWorkspaceId, secondGoalId, verificationResultFor } from './helpers/epic-fixtures.js';
 import { goalRecord } from './helpers/goal-fixtures.js';
+import type { MeasureSaveWrite } from '../infra/daemon/lock.js';
 
 const doubles = vi.hoisted(() => ({ records: new Map<string, unknown>(), list: vi.fn(), workspace: vi.fn(), member: vi.fn(), targets: vi.fn(), lock: vi.fn() }));
 vi.mock('../infra/config/global/workspaceRegistry.js', () => ({ readWorkspace: doubles.workspace }));
@@ -17,10 +18,10 @@ vi.mock('../infra/epics/targets.js', async (original) => ({
 vi.mock('../infra/epics/store.js', () => ({
   EpicStore: class {
     constructor(_directory: string, private readonly workspaceId: string) {}
-    async create(input: Epic) {
+    async create(input: Epic, measureWrite: MeasureSaveWrite = (write) => write()) {
       if (doubles.records.has(input.id)) throw new Error('Duplicate Epic');
       const epic = this.validate(input);
-      doubles.records.set(epic.id, structuredClone(epic));
+      measureWrite(() => doubles.records.set(epic.id, structuredClone(epic)));
       return epic;
     }
     async get(id: string) {
@@ -28,10 +29,10 @@ vi.mock('../infra/epics/store.js', () => ({
       if (epic.workspaceId !== this.workspaceId) throw new Error('Workspace mismatch');
       return epic;
     }
-    save(input: Epic) {
+    save(input: Epic, measureWrite: MeasureSaveWrite = (write) => write()) {
       const epic = this.validate(input);
       if (!doubles.records.has(epic.id)) throw new Error('Missing Epic');
-      doubles.records.set(epic.id, structuredClone(epic));
+      measureWrite(() => doubles.records.set(epic.id, structuredClone(epic)));
       return epic;
     }
     async list(page?: { offset: number; limit: number }) {
@@ -54,7 +55,8 @@ beforeEach(() => {
   vi.resetAllMocks();
   doubles.records.clear();
   doubles.workspace.mockResolvedValue({ id: owner.workspaceId, name: '連携', repositoryDirectories: [member.repositoryDirectory] });
-  doubles.lock.mockImplementation(async (_directory: string, _workspaceId: string, action: () => Promise<unknown>) => action());
+  doubles.lock.mockImplementation(async (_directory: string, _workspaceId: string, action: (measureWrite: MeasureSaveWrite) => Promise<unknown>) =>
+    action((write) => write()));
   doubles.member.mockImplementation(async (_workspace: unknown, input: EpicMember) => ({ ...input }));
   doubles.targets.mockImplementation(async (_workspace: unknown, members: EpicMember[]) => {
     if (members.length === 0) throw new Error('Empty members');

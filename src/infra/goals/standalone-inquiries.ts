@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { z } from 'zod/v4';
 import { writeFileAtomic } from '../../shared/utils/atomic-file.js';
 import { projectIdForCanonicalDirectory } from '../config/global/projectRegistry.js';
+import type { MeasureSaveWrite } from '../daemon/lock.js';
 import { withInquiryLock } from './inquiry-lock.js';
 import { createInquiry, answerInquiry, withdrawInquiry } from './inquiry.js';
 import { StandaloneInquirySchema, type GoalAnswerInput, type GoalQuestion, type GoalQuestionInput } from './schema.js';
@@ -137,19 +138,20 @@ export class StandaloneInquiryStore {
       : question);
   }
 
-  async withdraw(id: string, reason?: string, validate?: (question: GoalQuestion) => void): Promise<GoalQuestion> {
+  async withdraw(id: string, reason?: string, validate?: (question: GoalQuestion) => void,
+    measureWrite?: MeasureSaveWrite): Promise<GoalQuestion> {
     return this.update(id, (question) => {
       validate?.(question);
       return withdrawInquiry(question, reason);
-    });
+    }, measureWrite);
   }
 
-  private async update(id: string, transform: (question: GoalQuestion) => GoalQuestion): Promise<GoalQuestion> {
+  private async update(id: string, transform: (question: GoalQuestion) => GoalQuestion, measureWrite?: MeasureSaveWrite): Promise<GoalQuestion> {
     return withInquiryLock(this.configDirectory, async () => {
       const path = join(await this.directory(), `${IdSchema.parse(id)}.json`);
       const question = await this.read(path, id);
       const updated = transform(question);
-      return updated === question ? question : this.write(path, updated);
+      return updated === question ? question : this.write(path, updated, measureWrite);
     });
   }
 
@@ -175,9 +177,10 @@ export class StandaloneInquiryStore {
     throw new Error('Question ID already exists');
   }
 
-  private write(path: string, question: GoalQuestion): GoalQuestion {
+  private write(path: string, question: GoalQuestion, measureWrite: MeasureSaveWrite = (write) => write()): GoalQuestion {
     const parsed = StandaloneInquirySchema.parse(question);
-    writeFileAtomic(path, `${JSON.stringify(parsed, null, 2)}\n`, 0o600);
+    const contents = `${JSON.stringify(parsed, null, 2)}\n`;
+    measureWrite(() => writeFileAtomic(path, contents, 0o600));
     return parsed;
   }
 }

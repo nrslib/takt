@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
-import { beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ConversationImageMetadata } from '../infra/conversations/imageAttachments.js';
+import { FileAsyncLock, type DaemonSaveAttempt, type MeasureSaveWrite } from '../infra/daemon/lock.js';
 import { withManagerImageTask, readManagerImageTask, registerManagerImageRun, normalizeManagerImageTaskOrder,
   copyPrivateTaskAttachments, replacePrivateStagedOrder } from '../features/tasks/managerImageAttachments.js';
 import { buildRunPaths, buildRunPathsFromRunsDirectory } from '../core/workflow/run/run-paths.js';
@@ -10,7 +11,8 @@ import { conversationId } from '../infra/conversations/identity.js';
 
 const io = vi.hoisted(() => ({ metadata: { images: [], lastIndex: 1 } as ConversationImageMetadata,
   tasks: [] as { task_dir: string }[], hasTaskDirectory: vi.fn(), read: vi.fn(), lstat: vi.fn(), open: vi.fn(), close: vi.fn(), list: vi.fn(),
-  save: vi.fn(), ensure: vi.fn(), copy: vi.fn(), rename: vi.fn(), remove: vi.fn(), cleanup: vi.fn(), reserve: vi.fn(), resolve: vi.fn() }));
+  readMetadata: vi.fn(), beforePublish: vi.fn(), afterPublish: vi.fn(), save: vi.fn(), ensure: vi.fn(), copy: vi.fn(), rename: vi.fn(),
+  remove: vi.fn(), cleanup: vi.fn(), reserve: vi.fn(), resolve: vi.fn() }));
 vi.mock('node:fs', () => ({ constants: { O_RDONLY: 0, O_NOFOLLOW: 1 }, lstatSync: io.lstat,
   openSync: io.open, closeSync: io.close, readFileSync: io.read, readdirSync: io.list, renameSync: io.rename, rmSync: io.remove }));
 vi.mock('../infra/fs/private-image-copy.js', () => ({ ensurePrivateImageDirectory: io.ensure, writePrivateImageCopy: io.copy }));
@@ -19,14 +21,31 @@ vi.mock('../infra/task/taskStateReader.js', () => ({
 }));
 vi.mock('../infra/task/enqueueService.js', () => ({ reserveTaskSpecDirectory: io.reserve, cleanupTaskSpecDirectory: io.cleanup }));
 vi.mock('../features/manager/imageAttachments.js', () => ({ readManagerImage: io.resolve }));
+vi.mock('../infra/daemon/diagnostics.js', () => ({
+  withDaemonStorageDiagnostics: async (_directory: () => string, action: (writer: (message: string) => Promise<void>) => Promise<unknown>) =>
+    action(async () => {}),
+  writeDaemonDiagnostic: vi.fn(),
+}));
 vi.mock('../infra/conversations/imageAttachments.js', () => ({ ConversationImageStore: class {
   readonly directory: string;
   constructor(root: string, id: string) { this.directory = join(root, '.takt', 'manager-images', id); }
   path(name: string) { return join(this.directory, 'attachments', name); }
-  async read() { return structuredClone(io.metadata); }
-  async save(value: ConversationImageMetadata) { io.save(value); io.metadata = structuredClone(value); }
-  exclusive<T>(action: () => Promise<T>) { return action(); }
-  exclusiveWithAcquisitionTimeout<T>(action: () => Promise<T>) { return action(); }
+  async read() { await io.readMetadata(); return structuredClone(io.metadata); }
+  async save(value: ConversationImageMetadata, write: (action: (signal?: AbortSignal) => Promise<void>) => Promise<void>) {
+    await write(async (signal) => {
+      await io.beforePublish();
+      signal?.throwIfAborted();
+      io.save(value);
+      io.metadata = structuredClone(value);
+      await io.afterPublish();
+    });
+  }
+  exclusiveWithAcquisitionTimeout<T>(action: (measureWrite: MeasureSaveWrite) => Promise<T>) {
+    return action((write) => write());
+  }
+  exclusiveForSave<T>(action: (attempt: DaemonSaveAttempt) => Promise<T>) {
+    return new FileAsyncLock().save([this.directory], { signal: new AbortController().signal, operation: 'image-attachments' }, action);
+  }
 } }));
 const root = resolve('/managed/project');
 const cid = conversationId({ kind: 'repository', repositoryDirectory: root });
@@ -40,6 +59,7 @@ const marker = { sourceRoot: root, conversationId: cid, referenceId,
 
 beforeEach(() => {
   vi.resetAllMocks();
+  vi.spyOn(FileAsyncLock.prototype, 'acquire').mockResolvedValue(async () => {});
   io.metadata = { images: [{ id, owner: referenceId, placeholder: '[Image #1]', fileName: 'image-1.png' }], lastIndex: 1 };
   io.tasks = [];
   io.open.mockReturnValue(3);
@@ -51,6 +71,7 @@ beforeEach(() => {
   io.hasTaskDirectory.mockImplementation(async (repository: string, directory: string) =>
     io.tasks.some((task) => resolve(repository, task.task_dir) === directory));
 });
+afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
 it('normalizes a selected task, reserves its ownership before publication and keeps published ownership', async () => {
   const save = vi.fn<SaveEnqueuedTaskFile>(async (_cwd, _content, _options, _prepare, _signal, scope) => {
@@ -174,6 +195,40 @@ it('registers each run copy once before staging and rejects a released workflow 
   expect(io.metadata.workflows[0]!.copies).toEqual([{ root: paths.runRootAbs, taskDirectory: paths.contextTaskAbs }]);
   io.metadata.workflows = [];
   await expect(registerManagerImageRun(taskDirectory, paths)).rejects.toThrow();
+});
+
+it.each([
+  ['readMetadata', 29_000, false], ['readMetadata', 31_000, false], ['beforePublish', 31_000, false],
+  ['afterPublish', 31_000, false], ['readMetadata', 31_000, true],
+] as const)('applies the run reference deadline at %s (%i ms, exhausts: %s)', async (boundary, duration, exhausts) => {
+  vi.useFakeTimers();
+  io.metadata.workflows = [{ id: referenceId, repositoryDirectory: root, taskDirectory, imageIds: [id], copies: [] }];
+  const delay = () => new Promise<void>((resolve) => { setTimeout(resolve, duration); });
+  if (exhausts) io[boundary].mockImplementation(delay);
+  else io[boundary].mockImplementationOnce(delay);
+  const paths = buildRunPaths(root, 'image-run');
+  const staging = vi.fn();
+  const registering = registerManagerImageRun(taskDirectory, paths).then(staging);
+  if (exhausts) {
+    const rejected = expect(registering).rejects.toThrow('I/O deadline exceeded');
+    await vi.advanceTimersByTimeAsync(3 * duration + 4_000);
+    await rejected;
+    expect(io.readMetadata).toHaveBeenCalledTimes(3);
+    expect(io.save).not.toHaveBeenCalled();
+    expect(staging).not.toHaveBeenCalled();
+    expect(io.metadata.workflows[0]!.copies).toEqual([]);
+    return;
+  }
+  await vi.advanceTimersByTimeAsync(duration);
+  if (boundary !== 'afterPublish' && duration === 31_000) {
+    expect(io.save).not.toHaveBeenCalled();
+    expect(staging).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1_000);
+  }
+  await registering;
+  expect(io.save).toHaveBeenCalledOnce();
+  expect(staging).toHaveBeenCalledOnce();
+  expect(io.metadata.workflows[0]!.copies).toEqual([{ root: paths.runRootAbs, taskDirectory: paths.contextTaskAbs }]);
 });
 
 it('registers image copies when the run directory is outside the project', async () => {

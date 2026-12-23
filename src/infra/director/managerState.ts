@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 import { z } from 'zod/v4';
 import { readPrivateFile, writePrivateFile } from '../daemon/privateFile.js';
+import type { MeasureSaveWrite } from '../daemon/lock.js';
 
 const managerIdSchema = z.string().regex(/^manager-[a-f0-9]{64}$/);
 const stateSchema = z.object({ managerId: managerIdSchema, fired: z.boolean() }).strict();
@@ -20,8 +21,10 @@ export class DirectorManagerStateStore {
     return state.fired;
   }
 
-  async setFired(managerId: string, fired: boolean, signal: AbortSignal): Promise<void> {
+  async setFired(managerId: string, fired: boolean, signal: AbortSignal,
+    measureWrite: MeasureSaveWrite = (write) => write()): Promise<void> {
     const state = stateSchema.parse({ managerId, fired });
-    await writePrivateFile(this.path(managerId), JSON.stringify(state), signal);
+    const content = JSON.stringify(state);
+    await measureWrite(() => writePrivateFile(this.path(managerId), content, signal));
   }
 }

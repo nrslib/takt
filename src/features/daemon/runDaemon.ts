@@ -81,7 +81,6 @@ export async function startDaemon(options: {
   let workerServer: Awaited<ReturnType<typeof createWorkerServer>> | undefined;
   let epicWatcher: WatchLoop | undefined;
   let preparedLoop: WatchLoop | undefined;
-  let storageRetry: ReturnType<typeof setTimeout> | undefined;
   let stopping = false;
   let ready = false;
   let finishStartup!: () => void;
@@ -138,12 +137,6 @@ export async function startDaemon(options: {
   resources, limits: { maxPendingEvents, maxPendingBytes: 1024 * 1024 },
   onFailure: ({ phase, error }) => {
     reportDaemonError(`Daemon ${phase} failed: ${getErrorMessage(error)}`);
-    if (phase === 'progress' || stopping || storageRetry !== undefined) return;
-    storageRetry = setTimeout(() => {
-      storageRetry = undefined;
-      void dispatcher.retryStorage().catch(reportDaemonError);
-    }, 1000);
-    storageRetry.unref();
   } });
   const images = new ManagerImageAttachments(eventStore);
   const input = createDaemonConversationInput({ ingress: dispatcher, configDirectory: directory, language: global.language ?? 'en',
@@ -165,7 +158,7 @@ export async function startDaemon(options: {
   };
   let closing: Promise<void> | undefined;
   const close = (): Promise<void> => {
-    stopping = true; clearTimeout(storageRetry);
+    stopping = true;
     markStopped();
     input.stopAccepting(); ipc?.stopAccepting(); slack?.stopAccepting();
     if (closing === undefined) {
@@ -346,10 +339,20 @@ export async function runDaemon(resident = false): Promise<void> {
   const metadata = JSON.parse(content.toString('utf8')) as { version: string };
   const owner: DaemonOwner = { pid: process.pid, identity: { startTime: identity.startTime }, version: metadata.version,
     cliPath: fileURLToPath(new URL('../../app/daemon/index.js', import.meta.url)), ...(resident ? { resident: true } : {}) };
-  if (!await registerDaemonOwner(directory, owner, io)) {
-    if (resident) {
-      throw new Error('A daemon is already running; resident startup was not performed. Run "takt daemon stop", then start it with "takt daemon --resident".');
-    }
+  const logger = new DaemonLogger(directory);
+  const restoreDiagnosticLog = installDaemonErrorLog((message) => logger.write('error', message), (message) => logger.write('info', message));
+  let registered: boolean;
+  try {
+    registered = await registerDaemonOwner(directory, owner, io);
+  } catch (error) {
+    restoreDiagnosticLog();
+    try { await logger.close(); } catch (cleanup) { throw new DaemonCleanupError([error, cleanup], 'Daemon registration and logging failed'); }
+    throw error;
+  }
+  if (!registered) {
+    restoreDiagnosticLog();
+    await logger.close();
+    if (resident) throw new Error('A daemon is already running; resident startup was not performed. Run "takt daemon stop", then start it with "takt daemon --resident".');
     return;
   }
   const appToken = process.env.TAKT_SLACK_APP_TOKEN;
@@ -360,8 +363,6 @@ export async function runDaemon(resident = false): Promise<void> {
   const stopped = new Promise<void>((resolve) => controller.signal.addEventListener('abort', () => resolve(), { once: true }));
   const stop = (): void => controller.abort();
   process.on('SIGTERM', stop); process.on('SIGINT', stop);
-  const logger = new DaemonLogger(directory);
-  const restoreErrorLog = installDaemonErrorLog((message) => logger.write('error', message));
   let daemon: Awaited<ReturnType<typeof startDaemon>> | undefined;
   let cleanupSucceeded = true;
   const failures: unknown[] = [];
@@ -396,11 +397,11 @@ export async function runDaemon(resident = false): Promise<void> {
       failures.push(error);
     } finally {
       if (!cleanupSucceeded) reportDaemonError('Daemon cleanup incomplete; owner retained, undelivered wait results or child processes may remain');
-      restoreErrorLog();
-      try { await logger.close(); } catch (error) { failures.push(error); }
       if (cleanupSucceeded) {
-        try { await removeDaemonOwner(directory, owner, io); } catch (error) { failures.push(error); }
+        try { await removeDaemonOwner(directory, owner, io.signal); } catch (error) { failures.push(error); }
       }
+      restoreDiagnosticLog();
+      try { await logger.close(); } catch (error) { failures.push(error); }
       process.removeListener('SIGTERM', stop); process.removeListener('SIGINT', stop);
     }
   }

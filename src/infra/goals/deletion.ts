@@ -7,11 +7,12 @@ import { isGoalFinished } from './activity.js';
 import { deleteGoalEvents } from './events.js';
 import { GoalStore } from './store.js';
 import type { Goal } from './schema.js';
+import type { MeasureSaveWrite } from '../daemon/lock.js';
 
 interface GoalDeletionOptions {
   signal: AbortSignal;
   validateGoal?: (goal: Goal) => void;
-  withAssignmentLock(action: () => Promise<void>): Promise<void>;
+  withAssignmentLock(action: (measureWrite: MeasureSaveWrite) => Promise<void>): Promise<void>;
 }
 
 /**
@@ -26,11 +27,13 @@ export async function deleteFinishedGoal(
   options?: GoalDeletionOptions,
 ): Promise<void> {
   const goal: EpicMember = { repositoryDirectory: cwd, goalId };
-  const remove = async (): Promise<void> => {
+  const remove = async (measureWrite: MeasureSaveWrite): Promise<void> => {
     await assertNoWorkspaceEpicReferences(globalConfigDirectory, goal);
-    await deleteGoalRecords(cwd, goalId, options);
+    await deleteGoalRecords(cwd, goalId, options, measureWrite);
   };
-  const removeFromAssignment = options === undefined ? remove : () => options.withAssignmentLock(remove);
+  const removeFromAssignment = (measureEpicWrite: MeasureSaveWrite = (write) => write()) => options === undefined
+    ? remove(measureEpicWrite)
+    : options.withAssignmentLock((measureAssignmentWrite) => remove((write) => measureEpicWrite(() => measureAssignmentWrite(write))));
   if (managerWorkspaceId === undefined) {
     await removeFromAssignment();
     return;
@@ -47,12 +50,13 @@ async function assertNoWorkspaceEpicReferences(globalConfigDirectory: string, go
   }
 }
 
-async function deleteGoalRecords(cwd: string, goalId: string, options: GoalDeletionOptions | undefined): Promise<void> {
+async function deleteGoalRecords(cwd: string, goalId: string, options: GoalDeletionOptions | undefined,
+  measureWrite: MeasureSaveWrite): Promise<void> {
   await new GoalStore(cwd).delete(goalId, (goal) => {
     options?.signal.throwIfAborted();
     if (!isGoalFinished(goal)) throw new Error('Only a completed or aborted goal can be deleted');
     options?.validateGoal?.(goal);
-    new TaskRunner(cwd).deleteFinishedGoalTasks(goalId);
+    new TaskRunner(cwd).deleteFinishedGoalTasks(goalId, measureWrite);
     // ゴールのディレクトリより先に消し、途中で失敗してもゴールが残って削除をやり直せるようにする。
     deleteGoalEvents(cwd, goalId);
   });

@@ -1,10 +1,14 @@
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createWorkspace, removeWorkspaceRepository } from '../infra/config/global/workspaceRegistry.js';
+import { registerProject } from '../infra/config/global/projectRegistry.js';
+import { FileAsyncLock, type MeasureSaveWrite } from '../infra/daemon/lock.js';
+import { installDaemonErrorLog } from '../infra/daemon/diagnostics.js';
+import * as privateFiles from '../shared/utils/private-file.js';
 import { abortEpic, addEpicMember, createEpic } from '../infra/epics/index.js';
 import type { EpicOwner } from '../infra/epics/schema.js';
 import { deleteFinishedGoal } from '../infra/goals/deletion.js';
@@ -22,6 +26,7 @@ import { removeManagerRepository } from '../features/manager/workspaceOperations
 import { conversationDaemon } from './helpers/conversation-daemon.js';
 import { epicDefinition } from './helpers/epic-fixtures.js';
 import { goalId, goalRecord } from './helpers/goal-fixtures.js';
+import { whileDaemonSaveLockIsHeld } from './helpers/daemon-save-contention.js';
 
 const lockWait = vi.hoisted(() => ({ before: undefined as (() => Promise<void>) | undefined }));
 // ロックを待つ間に別の操作が進む順序を、時間に頼らず再現するため、次に取るロックの前に一度だけ処理を挟む。
@@ -29,7 +34,8 @@ vi.mock('../infra/epics/lock.js', async (importOriginal) => {
   const original = await importOriginal<typeof import('../infra/epics/lock.js')>();
   return {
     ...original,
-    withWorkspaceEpicLock: async <T>(configDirectory: string, workspaceId: string, action: () => Promise<T>): Promise<T> => {
+    withWorkspaceEpicLock: async <T>(configDirectory: string, workspaceId: string,
+      action: (measureWrite: MeasureSaveWrite) => Promise<T>): Promise<T> => {
       const before = lockWait.before;
       lockWait.before = undefined;
       if (before !== undefined) await before();
@@ -161,7 +167,60 @@ describe('deleteFinishedGoal', () => {
         .toMatchObject({ kind: 'turn_result', result: { kind: 'notice' } });
     });
 
+    it.each([
+      ['manager-locks', 4_000], ['assignment-locks', 4_000], ['epics.lock', 4_000],
+      ['manager-locks', 31_000], ['assignment-locks', 31_000],
+    ] as const)('measures one Director deletion write with %s held for %i ms', async (lock, durationMs) => {
+      addGoalTask('selected-goal-task', goalId, 'completed');
+      addGoalTask('other-goal-task', otherGoalId, 'pending');
+      if (lock === 'manager-locks' && durationMs === 4_000) {
+        await removeWorkspaceRepository(directory, workspaceId, cwd);
+        await registerProject({ globalConfigDirectory: directory, projectDirectory: cwd, command: 'manager', managerUsed: true });
+        target.managerId = conversationId({ kind: 'repository', repositoryDirectory: cwd });
+      }
+      const repositoryId = conversationId({ kind: 'repository', repositoryDirectory: cwd });
+      const lockPath = lock === 'epics.lock' ? join(directory, 'workspaces', workspaceId, lock)
+        : join(directory, 'conversations', lock, `${lock === 'manager-locks' ? target.managerId : repositoryId}.lock`);
+      const tasksFile = new TaskStore(cwd).getTasksFilePath();
+      const messages: string[] = [];
+      const restore = installDaemonErrorLog(async () => {}, async (message) => { messages.push(message); });
+      const original = privateFiles.writePrivateFileWithMode;
+      const writes = vi.spyOn(privateFiles, 'writePrivateFileWithMode').mockImplementation((path, ...args) => {
+        if (path === tasksFile) vi.advanceTimersByTime(2_000);
+        original(path, ...args);
+      });
+      try {
+        const { result, times } = await whileDaemonSaveLockIsHeld(lockPath, durationMs, submitDeletion);
+        expect(result).toMatchObject({ kind: 'turn_result', result: { kind: 'notice' } });
+        expect(times).toEqual(durationMs === 31_000 ? [0, 31_000] : [0]);
+        expect(writes.mock.calls.filter(([path]) => path === tasksFile)).toHaveLength(1);
+        expect(taskNames()).toEqual(['other-goal-task']);
+        expect(new GoalStore(cwd).find(goalId)).toBeUndefined();
+        const operation = lock === 'epics.lock' ? 'exclusive' : 'file-locks';
+        expect(messages.filter((message) => message.startsWith(`Daemon storage ${operation} `))).toEqual(durationMs === 31_000 ? [
+          'Daemon storage file-locks attempt=1 outcome=retry lockWaitMs=30000 writeMs=0',
+          'Daemon storage file-locks attempt=2 outcome=saved lockWaitMs=0 writeMs=2000',
+        ] : [`Daemon storage ${operation} attempt=1 outcome=saved lockWaitMs=4000 writeMs=2000`]);
+      } finally { writes.mockRestore(); restore(); }
+    });
+
+    it('keeps the task file and goal when a pending task blocks Director deletion', async () => {
+      addGoalTask('selected-goal-pending-task', goalId, 'pending');
+      const path = new TaskStore(cwd).getTasksFilePath();
+      const before = readFileSync(path);
+      const writes = vi.spyOn(privateFiles, 'writePrivateFileWithMode');
+      try {
+        expect(await submitDeletion()).toMatchObject({ kind: 'turn_result', result: { kind: 'error' } });
+        expect(readFileSync(path)).toEqual(before);
+        expect(writes.mock.calls.filter(([file]) => file === path)).toHaveLength(0);
+        expect(await new GoalStore(cwd).get(goalId)).toMatchObject({ id: goalId, status: 'completed' });
+      } finally { writes.mockRestore(); }
+    });
+
     it('rejects a Director deletion if the repository changes workspace before the Epic lock is acquired', async () => {
+      addGoalTask('selected-goal-task', goalId, 'completed');
+      const path = new TaskStore(cwd).getTasksFilePath();
+      const before = readFileSync(path);
       lockWait.before = async () => {
         await removeManagerRepository({ kind: 'workspace', workspaceId, name: 'Director deletion',
           repositoryDirectories: [cwd, otherRepository] }, cwd, directory);
@@ -170,6 +229,7 @@ describe('deleteFinishedGoal', () => {
 
       expect(await submitDeletion()).toMatchObject({ kind: 'turn_result', result: { kind: 'error', code: 'invalid_assignment' } });
       expect(await new GoalStore(cwd).get(goalId)).toMatchObject({ id: goalId, status: 'completed' });
+      expect(readFileSync(path)).toEqual(before);
     });
 
     it('reports the referencing Epic and preserves the selected goal', async () => {
