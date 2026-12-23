@@ -48,6 +48,7 @@ export interface RunTuiTaskConversationOptions {
   readonly onHandoff?: (
     id: TuiHandoffId,
     text: string,
+    images?: readonly string[],
   ) => Promise<TuiHandoffOutcome>;
   readonly dispatch?: (result: InteractiveModeResult) => Promise<string | null>;
 }
@@ -123,12 +124,15 @@ export async function runTuiTaskConversation(
       resolveLocalCommand(text) {
         return baseConversation.resolveLocalCommand(text);
       },
+      selectImages(text) {
+        return baseConversation.selectImages(text);
+      },
       async submit(input) {
-        sentImageAttachments.record(input.text);
+        sentImageAttachments.record(input.images ?? []);
         return baseConversation.submit(input);
       },
       async createInstruction(input) {
-        sentImageAttachments.record(input.text);
+        sentImageAttachments.record(input.images ?? []);
         return baseConversation.createInstruction(input);
       },
       async resumeSession(sessionId) {

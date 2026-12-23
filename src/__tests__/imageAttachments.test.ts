@@ -7,8 +7,11 @@ import {
   cleanupInteractiveResultAttachments,
   createImageAttachmentStore,
   createImagePasteHandler,
+  createSentImageAttachments,
   createSessionImageAttachmentStore,
   resolvePromptImageAttachments,
+  selectNamedImages,
+  type InteractiveImageAttachment,
 } from '../features/interactive/imageAttachments.js';
 
 const tempRoots = new Set<string>();
@@ -220,6 +223,102 @@ describe('createImageAttachmentStore', () => {
     const [attachment] = store.listAttachments();
     expect(attachment?.tempPath).toBe(path.join(tmpRoot, 'session-paste', 'attachments', 'image-1.png'));
     expect(fs.readFileSync(attachment!.tempPath)).toEqual(Buffer.from('paste'));
+  });
+});
+
+describe('selectNamedImages', () => {
+  function createStore(attachments: readonly InteractiveImageAttachment[]) {
+    return createImageAttachmentStore({
+      tmpRoot: createTempRoot(),
+      sessionId: 'select-named',
+      initialAttachments: attachments,
+    });
+  }
+
+  const image = {
+    placeholder: '[Image #1]',
+    tempPath: '/tmp/s/attachments/image-1.png',
+    fileName: 'image-1.png',
+  };
+
+  it.each([
+    '見て /tmp/s/attachments/image-1.png',
+    'file:///tmp/s/attachments/image-1.png',
+    'path=/tmp/s/attachments/image-1.png.',
+  ])('should select a temp path that stands on its own in %j', (text) => {
+    const store = createStore([image]);
+
+    expect(selectNamedImages(store, text)).toEqual(['[Image #1]']);
+  });
+
+  it('should select the slash-separated form of a stored temp path', () => {
+    const store = createStore([{
+      placeholder: '[Image #1]',
+      tempPath: 'C:\\tmp\\image-1.png',
+      fileName: 'image-1.png',
+    }]);
+
+    expect(selectNamedImages(store, 'see C:/tmp/image-1.png')).toEqual(['[Image #1]']);
+  });
+
+  it.each([
+    '/tmp/s/attachments/image-1.png.bak',
+    '/tmp/s/attachments/image-1.png-old',
+    '/tmp/s/attachments/image-1.png2',
+    '/tmp/s/attachments/image-1.png_old',
+    '/mnt/backup/tmp/s/attachments/image-1.png',
+  ])('should not select a temp path whose boundary is part of a longer token in %j', (text) => {
+    const store = createStore([image]);
+
+    expect(selectNamedImages(store, text)).toEqual([]);
+  });
+
+  it('should keep matching placeholders and return them in store order without duplicates', () => {
+    const first = image;
+    const second = {
+      placeholder: '[Image #2]',
+      tempPath: '/tmp/s/attachments/image-2.png',
+      fileName: 'image-2.png',
+    };
+    const store = createStore([first, second]);
+
+    expect(selectNamedImages(store, '/tmp/s/attachments/image-2.png and [Image #1] and [Image #1]'))
+      .toEqual(['[Image #1]', '[Image #2]']);
+    expect(selectNamedImages(store, 'no image named here')).toEqual([]);
+  });
+});
+
+describe('createSentImageAttachments', () => {
+  function createStore(attachments: readonly InteractiveImageAttachment[]) {
+    return createImageAttachmentStore({
+      tmpRoot: createTempRoot(),
+      sessionId: 'sent-images',
+      initialAttachments: attachments,
+    });
+  }
+
+  const attachments: readonly InteractiveImageAttachment[] = [
+    { placeholder: '[Image #1]', tempPath: '/tmp/sent/image-1.png', fileName: 'image-1.png' },
+    { placeholder: '[Image #2]', tempPath: '/tmp/sent/image-2.png', fileName: 'image-2.png' },
+    { placeholder: '[Image #3]', tempPath: '/tmp/sent/image-3.png', fileName: 'image-3.png' },
+  ];
+
+  it('should list only the recorded placeholders in store order', () => {
+    const sent = createSentImageAttachments(createStore(attachments));
+
+    sent.record(['[Image #3]', '[Image #1]']);
+
+    expect(sent.list()).toEqual([attachments[0], attachments[2]]);
+  });
+
+  it('should keep earlier records and ignore unknown placeholders', () => {
+    const sent = createSentImageAttachments(createStore(attachments));
+
+    sent.record(['[Image #2]']);
+    sent.record(['[Image #999]']);
+    sent.record([]);
+
+    expect(sent.list()).toEqual([attachments[1]]);
   });
 });
 

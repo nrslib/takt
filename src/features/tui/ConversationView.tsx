@@ -81,8 +81,13 @@ export type ConversationExit =
   | { kind: 'choose_action'; task: string; origin?: InteractiveResultSource }
   | { kind: 'resume_session' }
   /** The caller runs `id` with Ink unmounted, then this view is mounted again. */
-  | { kind: 'handoff'; id: TuiHandoffId; text?: string }
+  | { kind: 'handoff'; id: TuiHandoffId; text?: string; images?: readonly string[] }
   | { kind: 'failed'; error: unknown };
+
+export interface ConversationQueueEntry {
+  readonly text: string;
+  readonly images: readonly string[];
+}
 
 /**
  * What survives a mount: the recall history, the lines still waiting, and the
@@ -90,7 +95,7 @@ export type ConversationExit =
  */
 export interface ConversationCarryOver {
   readonly history: readonly string[];
-  readonly queue: readonly string[];
+  readonly queue: readonly ConversationQueueEntry[];
   /**
    * Absent when the prompt stood empty. That is a state the prompt is really
    * in, not a draft that failed to come along: a mount that ends on a typed
@@ -133,7 +138,7 @@ export interface ConversationViewProps {
    */
   readonly residentSession: boolean;
   /** Lines still waiting from the mount before this one. */
-  readonly initialQueue: readonly string[];
+  readonly initialQueue: readonly ConversationQueueEntry[];
   /** Reads the live run status while this mounted view remains open. */
   readonly liveStatusReader?: () => string;
   /** Polling interval for the live run status. */
@@ -210,8 +215,8 @@ export function ConversationView({
    * key handlers and the drain read, the state is its render mirror — the same
    * split the editor buffer uses, for the same reason.
    */
-  const queueRef = useRef<readonly string[]>(initialQueue);
-  const [queue, setQueueView] = useState<readonly string[]>(initialQueue);
+  const queueRef = useRef<readonly ConversationQueueEntry[]>(initialQueue);
+  const [queue, setQueueView] = useState<readonly ConversationQueueEntry[]>(initialQueue);
   /**
    * The call Esc would stop, and the id that says whose outcome may still be
    * applied: an interrupted call settles later, and by then its answer belongs
@@ -474,7 +479,7 @@ export function ConversationView({
     resetCompletion();
   }, [writeEditor, resetCompletion]);
 
-  const writeQueue = useCallback((next: readonly string[]) => {
+  const writeQueue = useCallback((next: readonly ConversationQueueEntry[]) => {
     queueRef.current = next;
     setQueueView(next);
   }, []);
@@ -506,6 +511,7 @@ export function ConversationView({
 
   const runSubmission = useCallback(async (
     text: string,
+    images: readonly string[],
     controller: AbortController,
     submissionId: number,
     display: ToolActivityDisplay,
@@ -534,6 +540,7 @@ export function ConversationView({
       }
       const submitInput = {
         text: submissionText,
+        images,
         abortSignal: controller.signal,
         onAssistantChunk: (chunk: string) => {
           if (!isCurrent()) {
@@ -636,7 +643,7 @@ export function ConversationView({
    * by then the user may well be typing the next one. Clearing the buffer here
    * would take that half-written line away from them.
    */
-  const startSubmission = useCallback((text: string) => {
+  const startSubmission = useCallback((text: string, images: readonly string[]) => {
     // The seeded auto-submit carries no note of its own; its user line is already
     // in the initial transcript, so an empty row would just be noise.
     if (text !== '') {
@@ -658,7 +665,7 @@ export function ConversationView({
       controller,
       isInstruction: submitMode === 'summarize' || isInstructionRequest(text),
     };
-    trackPendingWork({ controller, completion: runSubmission(text, controller, submissionId, display) });
+    trackPendingWork({ controller, completion: runSubmission(text, images, controller, submissionId, display) });
   }, [appendTranscript, runSubmission, submitMode, trackPendingWork]);
 
   /**
@@ -737,7 +744,7 @@ export function ConversationView({
     updateEditor(applyEditorKey(editorRef.current, { kind: 'paste', text }));
   });
 
-  const applyLocalCommand = useCallback((command: TuiLocalCommand, text: string) => {
+  const applyLocalCommand = useCallback((command: TuiLocalCommand, text: string, images: readonly string[]) => {
     switch (command.kind) {
       case 'cancel':
         void finishRun({ kind: 'result', result: CANCELLED });
@@ -775,6 +782,7 @@ export function ConversationView({
           kind: 'handoff',
           id: command.id,
           ...(command.text === undefined ? {} : { text: command.text }),
+          ...(images.length === 0 ? {} : { images }),
         });
         return;
       // Neither of these ends the mount, so whatever was queued behind them
@@ -800,13 +808,13 @@ export function ConversationView({
   }, [appendTranscript, captureClipboardImage, finishRun]);
 
   /** One queued or typed line, sent exactly as if it had just been typed. */
-  const submitLine = useCallback((text: string) => {
+  const submitLine = useCallback((text: string, images: readonly string[]) => {
     const command = conversation.resolveLocalCommand(text);
     if (command) {
-      applyLocalCommand(command, text);
+      applyLocalCommand(command, text, images);
       return;
     }
-    startSubmission(text);
+    startSubmission(text, images);
   }, [applyLocalCommand, conversation, startSubmission]);
 
   /**
@@ -823,27 +831,28 @@ export function ConversationView({
       return;
     }
     const queued = queueRef.current;
-    const isBoundary = (line: string): boolean => conversation.isCommandLine(line)
-      || (enableSkillExpansion === true && line.startsWith(SKILL_PREFIX));
+    const isBoundary = (entry: ConversationQueueEntry): boolean => conversation.isCommandLine(entry.text)
+      || (enableSkillExpansion === true && entry.text.startsWith(SKILL_PREFIX));
     const [head] = queued;
     if (head === undefined) {
       return;
     }
     if (isBoundary(head)) {
       writeQueue(queued.slice(1));
-      submitLine(head);
+      submitLine(head.text, head.images);
       return;
     }
     let end = 0;
     while (end < queued.length) {
-      const line = queued[end];
-      if (line === undefined || isBoundary(line)) {
+      const entry = queued[end];
+      if (entry === undefined || isBoundary(entry)) {
         break;
       }
       end += 1;
     }
     writeQueue(queued.slice(end));
-    submitLine(queued.slice(0, end).join('\n'));
+    const batch = queued.slice(0, end);
+    submitLine(batch.map((entry) => entry.text).join('\n'), batch.flatMap((entry) => entry.images));
   }, [conversation, submitLine, writeQueue, enableSkillExpansion]);
   // Assigned in an effect rather than during render: React may throw a render
   // away, and the ref must hold the function of the render that was committed.
@@ -855,7 +864,7 @@ export function ConversationView({
   useEffect(() => {
     if (autoSubmit && !autoSubmittedRef.current) {
       autoSubmittedRef.current = true;
-      startSubmission('');
+      startSubmission('', []);
     }
   }, [autoSubmit, startSubmission]);
 
@@ -947,6 +956,7 @@ export function ConversationView({
       if (!text) {
         return;
       }
+      const images = conversation.selectImages(text);
       // Read from the ref, not the rendered flag: two Enters can arrive before
       // React re-renders, and the second must still see the call the first one
       // started.
@@ -959,14 +969,14 @@ export function ConversationView({
       // and that line is theirs to keep.
       updateEditor(commitEditorInput(editorRef.current, text));
       if (leaving?.kind === 'cancel') {
-        applyLocalCommand(leaving, text);
+        applyLocalCommand(leaving, text, images);
         return;
       }
       if (busy) {
-        writeQueue([...queueRef.current, text]);
+        writeQueue([...queueRef.current, { text, images }]);
         return;
       }
-      submitLine(text);
+      submitLine(text, images);
       return;
     }
     if (key.backspace) {
@@ -992,7 +1002,7 @@ export function ConversationView({
       const last = queued[queued.length - 1];
       writeQueue(queued.slice(0, -1));
       if (last !== undefined) {
-        updateEditor(replaceEditorText(editorRef.current, last));
+        updateEditor(replaceEditorText(editorRef.current, last.text));
       }
       return;
     }
@@ -1038,7 +1048,10 @@ export function ConversationView({
         {showThinkingRow && <Text dimColor wrap="truncate-end">{`${THINKING_MARKER}${thinkingLine}`}</Text>}
         <ToolActivityView page={toolPage} state={toolView} labels={toolLabels} height={toolHistoryHeight} />
         {showQueueSummary && (
-          <QueueView heading={queuedSummary} lines={queue.slice(queue.length - visibleQueueRows)} />
+          <QueueView
+            heading={queuedSummary}
+            lines={queue.slice(queue.length - visibleQueueRows).map((entry) => entry.text)}
+          />
         )}
         <PromptInput
           text={editor.text}

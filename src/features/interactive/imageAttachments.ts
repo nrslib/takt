@@ -102,26 +102,43 @@ export function cleanupInteractiveResultAttachments(result: ImageAttachmentClean
 }
 
 export interface SentImageAttachments {
-  record(text: string): void;
+  record(text: readonly string[]): void;
   list(): InteractiveImageAttachment[];
 }
 
 export function createSentImageAttachments(store: ImageAttachmentStore): SentImageAttachments {
   const sent = new Set<string>();
   return {
-    record(text) {
-      for (const { placeholder, tempPath } of store.listAttachments()) {
-        if (
-          text.includes(placeholder)
-          || text.includes(tempPath)
-          || text.includes(tempPath.replace(/\\/g, '/'))
-        ) {
-          sent.add(placeholder);
-        }
+    record(placeholders) {
+      for (const placeholder of placeholders) {
+        sent.add(placeholder);
       }
     },
     list: () => store.listAttachments().filter(({ placeholder }) => sent.has(placeholder)),
   };
+}
+
+function containsPathToken(text: string, filePath: string): boolean {
+  const escaped = filePath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?<![\\w-])${escaped}(?![\\w-]|\\.[A-Za-z0-9])`).test(text);
+}
+
+/** Placeholders of the stored images a line names, by number or by temp path. */
+export function selectNamedImages(store: ImageAttachmentStore, text: string): readonly string[] {
+  const selected: string[] = [];
+  const seen = new Set<string>();
+  for (const { placeholder, tempPath } of store.listAttachments()) {
+    if (seen.has(placeholder)) continue;
+    if (
+      text.includes(placeholder)
+      || containsPathToken(text, tempPath)
+      || containsPathToken(text, tempPath.replace(/\\/g, '/'))
+    ) {
+      selected.push(placeholder);
+      seen.add(placeholder);
+    }
+  }
+  return selected;
 }
 
 export function buildInteractiveResultWithAttachments(
