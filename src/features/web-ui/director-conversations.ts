@@ -67,6 +67,8 @@ export class DirectorConversations {
     };
     return this.use(assignment, async (entry) => {
       const { client } = entry;
+      const unsupported = client.unsupportedGoalProposal(command);
+      if (unsupported !== undefined) return unsupported;
       if (command.kind === 'message' && command.requestProposalBatch === true && client.features?.directorProposalBatch !== true) {
         return { kind: 'error', code: 'unsupported_proposal_batch',
           message: '接続中の daemon はゴール案の一括作成に対応していません。' } satisfies Submission;

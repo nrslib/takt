@@ -271,12 +271,12 @@ it('keeps a CR-only bracketed paste as an unsent multi-line draft until Enter', 
   await vi.waitFor(() => expect(client.commands()).toEqual([{ kind: 'message', text: 'first\nsecond' }]));
 });
 
-it.each(['ja', 'en'] as const)('requests single or batch Director goal proposals based on /make-goal input (%s)', async (lang) => {
+it.each(['ja', 'en'] as const)('sends single and batch Director requests by command name in TUI (%s)', async (lang) => {
   const client = new ManagerClientDouble();
   const app = render(createElement(DirectorView, { client, startedAt, lang, onExit: vi.fn() }));
   await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.placeholder', lang)));
 
-  for (const text of ['`/make-goal`', '/make-goal please', '/make', '  /make-goal  ']) {
+  for (const text of ['`/make-goal`', '/make', '  /make-goal  ', '/make-goal 音声入力の件', '/make-goals', '/make-goals 1 Issue に1案']) {
     app.stdin.write(`\x1b[200~${text}\x1b[201~`);
     await vi.waitFor(() => expect(app.lastFrame()).toContain(text.trim()));
     app.stdin.write('\r');
@@ -285,10 +285,13 @@ it.each(['ja', 'en'] as const)('requests single or batch Director goal proposals
 
   await vi.waitFor(() => expect(client.commands()).toEqual([
     { kind: 'message', text: '`/make-goal`' },
-    { kind: 'message', text: '/make-goal please', requestProposal: true, requestProposalBatch: true },
     { kind: 'message', text: '/make' },
-    { kind: 'message', text: getLabel('director.goalProposalRequest', lang), display: false, requestProposal: true },
+    expect.objectContaining({ kind: 'message', requestProposal: true }),
+    expect.objectContaining({ kind: 'message', requestProposal: true, text: expect.stringContaining('音声入力の件') }),
+    expect.objectContaining({ kind: 'message', requestProposal: true, requestProposalBatch: true }),
+    expect.objectContaining({ kind: 'message', requestProposal: true, requestProposalBatch: true, text: expect.stringContaining('1 Issue に1案') }),
   ]));
+  for (const index of [2, 3]) expect(client.commands()[index]).not.toHaveProperty('requestProposalBatch', true);
 });
 
 it('completes /make-goal with Tab and waits for Enter to request a Director proposal', async () => {
@@ -297,15 +300,17 @@ it('completes /make-goal with Tab and waits for Enter to request a Director prop
   await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.placeholder', 'en')));
 
   app.stdin.write('/make');
-  await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('manager.makeGoalDescription', 'en')));
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.makeGoalDescription', 'en')));
+  expect(app.lastFrame()).toContain(getLabel('director.makeGoalsDescription', 'en'));
   app.stdin.write('\t');
   await vi.waitFor(() => expect(app.lastFrame()).toContain('❯ /make-goal'));
   expect(client.commands()).toEqual([]);
   app.stdin.write('\r');
 
   await vi.waitFor(() => expect(client.commands()).toEqual([
-    { kind: 'message', text: getLabel('director.goalProposalRequest', 'en'), display: false, requestProposal: true },
+    expect.objectContaining({ kind: 'message', requestProposal: true }),
   ]));
+  expect(client.commands()[0]).not.toHaveProperty('requestProposalBatch', true);
 });
 
 it('keeps /make-goal as discussion text while discussing a Director question', async () => {

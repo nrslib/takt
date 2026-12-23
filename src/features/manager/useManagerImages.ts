@@ -96,7 +96,7 @@ export function useManagerImages(input: {
     defer(action: () => void) {
       void awaitPendingWork(pending.current).then(() => { if (!stopped.current) action(); });
     },
-    async resolve(text: string): Promise<{ text: string; ids: string[] }> {
+    async resolve(text: string): Promise<{ text: string; ids: string[]; textWithoutImages: string }> {
       const referenced = resolveReferencedImageAttachments(text, [...images.current].map(([placeholder, { source }]) => ({ ...source, placeholder })));
       const replacements = new Map<string, string>();
       const ids = new Set<string>();
@@ -110,7 +110,12 @@ export function useManagerImages(input: {
         replacements.set(placeholder, entry.image.placeholder);
         ids.add(entry.image.id);
       }
-      return { text: text.replace(/\[Image #\d+\]/gu, (placeholder) => replacements.get(placeholder) ?? placeholder), ids: [...ids] };
+      const imageReference = /\[Image #\d+\]/gu;
+      return {
+        text: text.replace(imageReference, (placeholder) => replacements.get(placeholder) ?? placeholder),
+        ids: [...ids],
+        textWithoutImages: text.replace(imageReference, (placeholder) => replacements.has(placeholder) ? '' : placeholder),
+      };
     },
     stop,
   };

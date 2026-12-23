@@ -114,6 +114,28 @@ it('accepts director image bytes through preparation and submission and delivers
   f.temporary.cleanup();
 });
 
+it.each(['single', 'batch'] as const)('delivers the image and $mode proposal metadata in the same Director turn', async (mode) => {
+  const f = await fixture();
+  const opened = await f.open();
+  const image = await f.daemon.input.prepareImage({ attachmentId: opened.attachmentId, sourcePath: f.source.tempPath });
+  const goalProposalRequest = mode === 'single' ? { mode } : { mode, comment: 'One proposal per Issue' };
+  try {
+    expect(await f.submit(opened.attachmentId, {
+      kind: 'message', text: `Prepare the requested proposal.\n\n${image.placeholder}`, goalProposalRequest, requestProposal: true,
+      ...(mode === 'batch' ? { requestProposalBatch: true } : {}), imageAttachmentIds: [image.id],
+    })).toMatchObject({ kind: 'accepted' });
+    await f.daemon.settled();
+    expect(f.call).toHaveBeenCalledOnce();
+    const [prompt, options] = f.call.mock.calls[0]!;
+    const humanBody = prompt.split('\n\nImage attachments: ')[0]!.split('\n\n').at(-1)!;
+    expect(JSON.parse(humanBody)).toMatchObject({ goalProposalRequest, requestProposal: true });
+    expect(options.imageAttachments).toEqual([image]);
+    expect(await readFile(image.path)).toEqual(png);
+  } finally {
+    f.temporary.cleanup();
+  }
+});
+
 it('assigns a different number on a second director connection without changing the first saved image', async () => {
   const f = await fixture();
   const first = await f.open();

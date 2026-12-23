@@ -14,6 +14,7 @@ import { directorManagerItemKey, snapshotItemKey } from './snapshotChanges.js';
 import { ToolActivityTurnStateSchema, ManagerToolActivityEntrySchema } from '../../shared/tool-activity/schema.js';
 import type { ConversationDisplayAssignment } from './conversationPort.js';
 import { DirectorNoticeAttributionSchema } from '../director/notificationDisplay.js';
+import { GoalProposalRequestSchema } from '../../shared/types/goal-proposal-request.js';
 
 const sequence = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const repository = z.string().refine(isAbsolute);
@@ -95,7 +96,8 @@ const savedOperationId = z.string().min(1).max(128);
 const snapshotItemFor = (state: z.ZodType<ConversationState>) => z.discriminatedUnion('kind', [
   EpicSnapshotSchema,
   z.object({ kind: z.literal('tool_history'), history: ToolActivityTurnStateSchema, acceptedSequence: sequence.optional() }).strict(),
-  z.object({ kind: z.literal('user_message'), operationId: savedOperationId, message: z.string(), acceptedSequence: sequence, pending: z.boolean() }).strict(),
+  z.object({ kind: z.literal('user_message'), operationId: savedOperationId, message: z.string(), acceptedSequence: sequence, pending: z.boolean(),
+    goalProposalRequest: GoalProposalRequestSchema.optional() }).strict(),
   z.object({ kind: z.literal('turn_result'), operationId: savedOperationId, acceptedSequence: sequence, result: operationResultSchema }).strict(),
   z.object({ kind: z.literal('state'), state }).strict(),
   z.object({ kind: z.literal('assignment'), assignment: displayAssignmentSchema }).strict(),
@@ -116,7 +118,7 @@ const outputItemFor = (state: z.ZodType<ConversationState>) => z.discriminatedUn
   ConversationTextSchema.extend({ operationId: z.uuid(), generation: sequence }).strict(),
   z.object({ kind: z.literal('activity'), operationId: z.uuid(), generation: sequence,
     activity: ConversationActivitySchema }).strict(),
-  z.object({ kind: z.literal('user_message'), operationId: z.uuid(), message: z.string() }).strict(),
+  z.object({ kind: z.literal('user_message'), operationId: z.uuid(), message: z.string(), goalProposalRequest: GoalProposalRequestSchema.optional() }).strict(),
   z.object({ kind: z.literal('notice'), ...noticeSchema.shape }).strict(),
   ...(['reply', 'progress'] as const).map((kind) => z.object({ kind: z.literal(kind), operationId: z.uuid(), message: z.string() }).strict()),
   ...(['pending', 'running'] as const).map((kind) => z.object({ kind: z.literal(kind), state }).strict()),

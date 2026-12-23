@@ -4,6 +4,7 @@ import { z } from 'zod/v4';
 import { preparedNoticeId, type MessageAttachment } from '../../shared/conversations/message-attachment.js';
 import type { InspectedWorker } from '../../core/worker-pool/inspection.js';
 import type { ToolActivityStatus } from '../../shared/tool-activity/types.js';
+import { GoalProposalModeSchema, type GoalProposalRequest } from '../../shared/types/goal-proposal-request.js';
 
 export const DIRECTOR_ID = 'director';
 
@@ -33,7 +34,7 @@ export const directorImageCommand = messageCommand.extend({ text: z.string().tri
 
 export const directorCommand = z.discriminatedUnion('kind', [
   messageCommand.refine(validMessageReference),
-  z.object({ kind: z.literal('create-proposal'), comment: text.optional(), clientOperationId }).strict(),
+  z.object({ kind: z.literal('create-proposal'), mode: GoalProposalModeSchema, comment: text.optional(), clientOperationId }).strict(),
   z.object({ kind: z.literal('inquiry'), inquiry: opaqueId, text: text.optional(), report: z.enum(['completed', 'unable']).optional(), clientOperationId }).strict(),
   z.object({ kind: z.literal('goal-execution'), goal: opaqueId, action: z.enum(['pause', 'resume']), clientOperationId }).strict(),
   z.object({ kind: z.literal('delete-goal'), goal: opaqueId, confirmation: opaqueId, clientOperationId }).strict(),
@@ -104,7 +105,8 @@ export type Inventory = {
   incomplete: boolean;
 };
 
-export type HistoryEntry = { id: string; sequence: number; role: 'user' | 'assistant'; text: string; speech?: true; operationNotice?: true; attachment?: MessageAttachment };
+export type HistoryEntry = { id: string; sequence: number; role: 'user' | 'assistant'; text: string; speech?: true;
+  operationNotice?: true; attachment?: MessageAttachment; goalProposalRequest?: GoalProposalRequest };
 export type HistoryCursor = { sequence: number; reply: boolean };
 export type Proposal = {
   proposalId: string;
@@ -187,7 +189,8 @@ export type Worker = Pick<InspectedWorker, 'kind' | 'status' | 'name'> & {
 };
 export type WorkerListing = { workers: readonly Worker[]; availability?: 'unsupported' };
 export type LogSubject = { agent: string } | { task: string };
-export type AgentLogEvent = { type: string; message: string; timestamp?: string; status?: string; step?: string; phase?: number };
+export type AgentLogEvent = { type: string; message: string; timestamp?: string; status?: string; step?: string; phase?: number;
+  goalProposalMode?: GoalProposalRequest['mode'] };
 export type AgentLog = {
   status: 'available' | 'empty' | 'incomplete' | 'unavailable';
   events?: readonly AgentLogEvent[];

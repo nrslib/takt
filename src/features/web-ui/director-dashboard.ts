@@ -3,6 +3,7 @@ import { DIRECTOR_COMMAND_BYTE_LIMIT } from '../../shared/types/director-command
 import { webOperationRequestId, type WebOperation } from '../../core/daemon/webOperation.js';
 import { z } from 'zod/v4';
 import { messageWithAttachment, plainConversationMessage } from '../../shared/conversations/message-attachment.js';
+import { UNSUPPORTED_GOAL_PROPOSAL_REQUEST } from '../../shared/conversations/goal-proposal-error.js';
 import { truncateUtf8 } from '../../shared/utils/utf8.js';
 import { DaemonNotifications } from '../../infra/daemon/notifications.js';
 import { conversationId } from '../../infra/conversations/identity.js';
@@ -12,8 +13,8 @@ import { StandaloneInquiryStore } from '../../infra/goals/standalone-inquiries.j
 import { isGoalFinished } from '../../infra/goals/activity.js';
 import { GoalAnswerInputSchema, type GoalAnswerInput, type GoalQuestion } from '../../infra/goals/schema.js';
 import { goalDeletionVersion } from '../director/deleteGoal.js';
-import { MAKE_GOAL_COMMAND } from '../manager/conversationCommands.js';
-import { directorGoalRequestKind, makeDirectorGoalBatchRequest, makeGoalRequest } from '../manager/goalProposalRequest.js';
+import { makeDirectorGoalRequest, parseDirectorGoalRequest } from '../manager/goalProposalRequest.js';
+import type { GoalProposalRequest } from '../../shared/types/goal-proposal-request.js';
 import { globalDaemonConfiguration } from '../daemon/configuration.js';
 import { DaemonRouting } from '../daemon/routing.js';
 import { standaloneInquiries } from '../daemon/conversationProjection.js';
@@ -49,7 +50,7 @@ const goalSpecificationsQuery = z.object({ goal: opaqueId,
 const MAX_WORKER_WORKFLOW_READS = 2;
 
 export class DirectorDashboardError extends Error {
-  constructor(readonly status: number, message: string) { super(message); }
+  constructor(readonly status: number, message: string, readonly code?: typeof UNSUPPORTED_GOAL_PROPOSAL_REQUEST) { super(message); }
 }
 
 function parse<T>(schema: z.ZodType<T>, value: unknown): T {
@@ -161,20 +162,15 @@ export class DirectorDashboard {
 
   private async submitCommand(input: z.output<typeof directorCommand>, webOperation: WebOperation | undefined,
     images?: readonly PastedImage[]): Promise<CommandReceipt> {
-    const goalRequest = input.kind === 'message' && input.target === DIRECTOR_ID && input.goal === undefined
-      && input.preparedNotice === undefined && input.proposalReference === undefined && images === undefined
-      ? directorGoalRequestKind(input.text, 'web') : undefined;
-    if (input.kind === 'create-proposal' && input.comment !== undefined) {
-      return this.accept(director, makeDirectorGoalBatchRequest(`${MAKE_GOAL_COMMAND} ${input.comment}`), webOperation);
-    }
-    if (input.kind === 'create-proposal' || goalRequest === 'single') {
-      const directory = await resolveDaemonConfigDirectory(this.configDirectory);
-      const { language = 'en' } = await globalDaemonConfiguration(directory);
-      const request = makeGoalRequest(language, 'director');
-      return this.accept(director, input.kind === 'create-proposal' ? { ...request, display: true } : request, webOperation);
+    if (input.kind === 'create-proposal') {
+      const { mode, comment } = input;
+      return this.submitGoalProposal({ mode, ...(comment === undefined ? {} : { comment }) }, webOperation);
     }
     if (input.kind === 'message' && input.target === DIRECTOR_ID && input.goal === undefined) {
-      if (goalRequest === 'batch') return this.accept(director, makeDirectorGoalBatchRequest(input.text), webOperation);
+      if (input.preparedNotice === undefined && input.proposalReference === undefined) {
+        const request = parseDirectorGoalRequest(input.text, 'web');
+        if (request !== undefined) return this.submitGoalProposal(request, webOperation, input.text, images);
+      }
       return this.accept(director, {
         kind: 'message', text: input.preparedNotice !== undefined
           ? await this.noticeMessage(input.preparedNotice, input.text)
@@ -278,6 +274,13 @@ export class DirectorDashboard {
       pullRequest: pullRequest.url,
       notice: truncateUtf8(detail, 8 * 1024).value,
     });
+  }
+
+  private async submitGoalProposal(request: GoalProposalRequest, webOperation: WebOperation | undefined, sourceText?: string,
+    images?: readonly PastedImage[]) {
+    const directory = await resolveDaemonConfigDirectory(this.configDirectory);
+    const { language = 'en' } = await globalDaemonConfiguration(directory);
+    return this.accept(director, makeDirectorGoalRequest(language, request, sourceText), webOperation, images);
   }
 
   async acceptance(params: URLSearchParams): Promise<AcceptanceResult> {
@@ -495,8 +498,11 @@ export class DirectorDashboard {
     if (submission.kind === 'error' && submission.code === 'storage_error' && webOperation !== undefined) {
       throw new DirectorDashboardError(503, '処理の受付を確認できません。');
     }
-    if (submission.kind === 'error') throw new DirectorDashboardError(409, submission.code === 'request_conflict'
-      ? '送信識別子は別の操作に使用されています。' : sanitizeSensitiveText(submission.message));
+    if (submission.kind === 'error') {
+      const message = submission.code === 'request_conflict' ? '送信識別子は別の操作に使用されています。' : sanitizeSensitiveText(submission.message);
+      const code = submission.code === UNSUPPORTED_GOAL_PROPOSAL_REQUEST ? submission.code : undefined;
+      throw new DirectorDashboardError(409, message, code);
+    }
     if (request.kind === 'message' || request.kind === 'abort_turn') return { operationId: submission.operationId };
     if (submission.eventId === undefined) throw new DirectorDashboardError(503, '処理の受付を確認できません。');
     return { operationId: submission.operationId, eventId: submission.eventId, status: 'pending',

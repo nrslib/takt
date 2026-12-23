@@ -29,8 +29,8 @@ import { useConversationToolHistory } from '../manager/useConversationToolHistor
 import { conversationActivityLabel } from '../tui/statusText.js';
 import { measureWidth } from '../../shared/utils/grapheme.js';
 import type { OperationResult, PortOutput } from '../manager/conversationPort.js';
-import { MAKE_GOAL_COMMAND } from '../manager/conversationCommands.js';
-import { directorGoalRequestKind, makeDirectorGoalBatchRequest, makeGoalRequest } from '../manager/goalProposalRequest.js';
+import { MAKE_GOAL_COMMAND, MAKE_GOALS_COMMAND } from '../manager/conversationCommands.js';
+import { makeDirectorGoalRequest, parseDirectorGoalRequest } from '../manager/goalProposalRequest.js';
 import { DirectorInventoryDialog, useDirectorInventory } from './DirectorInventoryDialog.js';
 import { DirectorGoalDeletionDialog } from './DirectorGoalDeletionDialog.js';
 import { useDirectorGoalDeletion } from './useDirectorGoalDeletion.js';
@@ -40,7 +40,10 @@ import { useManagerImages } from '../manager/useManagerImages.js';
 import { DirectorProposalDialog } from './DirectorProposalDialog.js';
 import { useDirectorProposals } from './useDirectorProposals.js';
 
-const DIRECTOR_COMMANDS = [{ command: MAKE_GOAL_COMMAND, labelKey: 'manager.makeGoalDescription' }];
+const DIRECTOR_COMMANDS = [
+  { command: MAKE_GOAL_COMMAND, labelKey: 'director.makeGoalDescription' },
+  { command: MAKE_GOALS_COMMAND, labelKey: 'director.makeGoalsDescription' },
+];
 type DirectorTranscriptKind = 'status' | 'speech' | 'user' | 'queue_receipt';
 
 export function DirectorView({ client, lang, onExit, startedAt }: {
@@ -132,7 +135,7 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
     write(`${author}｜${content}`, 'speech');
   };
   const appendUserMessage = ({ operationId, message }: { operationId: string; message: string }, write = append): void => {
-    if (displayedMessages.current.has(operationId)) return;
+    if (message === '' || displayedMessages.current.has(operationId)) return;
     displayedMessages.current.add(operationId);
     write(displayedConversationMessage(message).text, 'user');
   };
@@ -287,12 +290,13 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
       if (!mounted.current || exiting.current) return;
       if (prepared.kind === 'error') { append(prepared.message); return; }
       const proposalReference = proposalDiscussion.take(attachment);
-      const request = target === null ? directorGoalRequestKind(trimmed, 'tui') : undefined;
-      const command = request === 'single' ? makeGoalRequest(lang, 'director')
-        : request === 'batch' && attachment === null && resolved.ids.length === 0 ? makeDirectorGoalBatchRequest(trimmed)
-          : { kind: 'message' as const, text: target === null ? prepared.text : questionDiscussionMessage(target, prepared.text, lang) };
-      append(request === 'single' ? command.text : trimmed, 'user');
-      const result = await client.submit({ ...command, ...(proposalReference === undefined ? {} : { proposalReference }),
+      const request = target === null ? parseDirectorGoalRequest(resolved.textWithoutImages, 'tui') : undefined;
+      const command = request !== undefined && (request.mode === 'single' || attachment === null)
+        ? makeDirectorGoalRequest(lang, request, trimmed)
+        : { kind: 'message' as const, text: target === null ? prepared.text : questionDiscussionMessage(target, prepared.text, lang) };
+      append(command.display === false ? command.text : trimmed, 'user');
+      const submissionText = command.display === false && resolved.ids.length > 0 ? `${command.text}\n\n${trimmed}` : command.text;
+      const result = await client.submit({ ...command, text: submissionText, ...(proposalReference === undefined ? {} : { proposalReference }),
         ...(resolved.ids.length === 0 ? {} : { imageAttachmentIds: resolved.ids }),
       }, (id) => { displayedMessages.current.add(id); });
       if (result.kind === 'error') append(result.message);

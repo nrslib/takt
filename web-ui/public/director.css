@@ -542,6 +542,8 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
 .message header { font-size: 12px; font-weight: 650; color: var(--quiet); }
 .message:not([data-user]) header { color: var(--accent); font-size: 13px; }
 .message[data-user] { justify-self: end; width: fit-content; max-width: min(91%, 40rem); padding: 10px 16px; background: var(--bubble); border-radius: 16px 16px 4px 16px; }
+.message[data-goal-proposal] { justify-self: center; max-width: min(91%, 40rem); padding: 8px 14px; border: 1px solid var(--rule); border-radius: 8px; }
+.goal-proposal-comment { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 /* Keep row offsets stable when scrollTop rounds to whole pixels. */
 .conversation-scrollport .message { line-height: 27px; }
 .conversation-scrollport .message header { line-height: 22px; }
@@ -991,6 +993,9 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
 .settings-dialog-actions { justify-content: flex-end; }
 .goal-proposal-dialog { --dialog-width: 480px; }
 .goal-proposal-dialog form { display: grid; gap: 8px; }
+.goal-proposal-mode { display: flex; flex-wrap: wrap; gap: 8px 16px; margin: 0; padding: 4px 0; border: 0; }
+.goal-proposal-mode label { display: inline-flex; align-items: center; gap: 6px; }
+.goal-proposal-mode input { width: auto; }
 .goal-proposal-dialog textarea { max-height: 40dvh; }
 .goal-proposal-dialog .proposal-dialog-actions { justify-content: flex-end; }
 .goal-delete-dialog .scope { justify-content: flex-end; }

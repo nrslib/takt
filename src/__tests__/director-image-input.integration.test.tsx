@@ -127,6 +127,34 @@ it('keeps a text-only director message independent of image storage', async () =
   expect(c.client.prepareImage).not.toHaveBeenCalled();
 });
 
+it.each([
+  { text: '/make-goal', mode: 'single' },
+  { text: '/make-goal 音声入力の件', mode: 'single', comment: '音声入力の件' },
+  { text: '/make-goals', mode: 'batch' },
+  { text: '/make-goals 1 Issue に1案', mode: 'batch', comment: '1 Issue に1案' },
+] as const)('sends $text pasted with a real image as a $mode proposal', async ({ text, mode, ...details }) => {
+  const c = mount();
+  await draft(c, text);
+  c.app.stdin.write('\x16');
+  await waitFor(() => expect(c.prompt()).toContain(`${text}${image.placeholder}`));
+  c.app.stdin.write(ENTER);
+  await waitFor(() => expect(c.client.submit).toHaveBeenCalledOnce());
+  const [sent] = c.client.commands();
+  expect(sent).toMatchObject({ kind: 'message', requestProposal: true, imageAttachmentIds: [image.id], text: expect.stringContaining(image.placeholder) });
+  if (sent?.kind !== 'message') throw new Error('Expected a Director message');
+  expect(sent.goalProposalRequest).toStrictEqual({ mode, ...details });
+  expect(sent.requestProposalBatch).toBe(mode === 'batch' ? true : undefined);
+});
+
+it('keeps a literal image reference adjacent to a batch command without a prepared image', async () => {
+  const c = mount();
+  const text = '/make-goals[Image #1]';
+  await draft(c, text);
+  c.app.stdin.write(ENTER);
+  await waitFor(() => expect(c.client.commands()).toEqual([{ kind: 'message', text }]));
+  expect(c.client.prepareImage).not.toHaveBeenCalled();
+});
+
 it('reports an image preparation failure while preserving the text draft', async () => {
   const c = mount();
   c.client.prepareImage.mockRejectedValueOnce(new Error('Image preparation unavailable'));

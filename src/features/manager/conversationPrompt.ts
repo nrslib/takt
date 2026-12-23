@@ -65,6 +65,7 @@ export function buildManagerTurnPrompt(input: {
         ...(input.managerResultLookupFailed ? { managerResultLookupFailed: true } : {}),
         ...(event.command.requestProposal === true ? { requestProposal: true } : {}),
         ...(event.command.requestProposalBatch === true ? { requestProposalBatch: true } : {}),
+        ...(event.command.goalProposalRequest === undefined ? {} : { goalProposalRequest: event.command.goalProposalRequest }),
       });
       break;
     case 'director_message':

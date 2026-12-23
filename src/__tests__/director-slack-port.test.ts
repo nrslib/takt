@@ -558,20 +558,28 @@ it('binds Slack speech to the daemon conversation and preserves the original mes
   expect(input.detach).toHaveBeenCalledExactlyOnceWith('attachment');
 });
 
-it.each(['ja', 'en'] as const)('distinguishes single, batch and quoted Director make-goal requests in Slack (%s)', async (lang) => {
+it.each(['ja', 'en'] as const)('sends single and batch Director requests by command name in Slack (%s)', async (lang) => {
   const { port, input } = fixture(lang);
   try {
-    for (const text of ['`make-goal`', '> make-goal', 'make-goals please', 'make-goal one per Issue', '/make-goal one per Issue', '  make-goal  ', '/make-goal']) await port.receive(endpoint, text);
+    for (const text of ['`make-goal`', '> make-goal', '  make-goal  ', '/make-goal', 'make-goal 音声入力の件',
+      '/make-goal 音声入力の件', 'make-goals', '/make-goals', 'make-goals 1 Issue に1案', '/make-goals 1 Issue に1案']) {
+      await port.receive(endpoint, text);
+    }
 
-    expect(input.submit.mock.calls.map(([submission]) => submission.command)).toEqual([
+    const commands = input.submit.mock.calls.map(([submission]) => submission.command);
+    expect(commands).toEqual([
       { kind: 'message', text: '`make-goal`' },
       { kind: 'message', text: '> make-goal' },
-      { kind: 'message', text: 'make-goals please' },
-      { kind: 'message', text: 'make-goal one per Issue', requestProposal: true, requestProposalBatch: true },
-      { kind: 'message', text: '/make-goal one per Issue', requestProposal: true, requestProposalBatch: true },
-      { kind: 'message', text: getLabel('director.goalProposalRequest', lang), display: false, requestProposal: true },
-      { kind: 'message', text: getLabel('director.goalProposalRequest', lang), display: false, requestProposal: true },
+      expect.objectContaining({ kind: 'message', requestProposal: true }),
+      expect.objectContaining({ kind: 'message', requestProposal: true }),
+      expect.objectContaining({ kind: 'message', requestProposal: true, text: expect.stringContaining('音声入力の件') }),
+      expect.objectContaining({ kind: 'message', requestProposal: true, text: expect.stringContaining('音声入力の件') }),
+      expect.objectContaining({ kind: 'message', requestProposal: true, requestProposalBatch: true }),
+      expect.objectContaining({ kind: 'message', requestProposal: true, requestProposalBatch: true }),
+      expect.objectContaining({ kind: 'message', requestProposal: true, requestProposalBatch: true, text: expect.stringContaining('1 Issue に1案') }),
+      expect.objectContaining({ kind: 'message', requestProposal: true, requestProposalBatch: true, text: expect.stringContaining('1 Issue に1案') }),
     ]);
+    for (const command of commands.slice(2, 6)) expect(command).not.toHaveProperty('requestProposalBatch', true);
   } finally { await port.close(); }
 });
 
