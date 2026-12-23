@@ -409,9 +409,10 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     const attachment = discussing === null && !['/verify', CLEAR_COMMAND].includes(text.trim()) ? proposalDiscussion.getTarget() : null;
     if (summaryRequest) setSummarizing(true);
     resetChoice();
+    const resolveImages = images.select(text);
     const sending = messageQueue.current.then(async () => {
       if (!mounted.current || exiting.current) return;
-      const resolved = await images.resolve(text);
+      const resolved = await resolveImages();
       const prepared = await prepareSkillSubmission(resolved.text, lang);
       if (!mounted.current || exiting.current) return;
       if (prepared.kind === 'error') { append(prepared.message); return; }

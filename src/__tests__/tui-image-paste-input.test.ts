@@ -431,6 +431,35 @@ describe('inline image paste reassembly', () => {
       expect(typedAfter(cleared, ['e=inline=1:AAAA', '\x07tail'], rejectInvalidImages)).toBe('tail');
     });
 
+    it.each([
+      { received: [], rejectInvalidImages: false, terminator: '\x07' },
+      { received: [], rejectInvalidImages: true, terminator: '\x07' },
+      { received: ['1337;Fil'], rejectInvalidImages: false, terminator: '\x07' },
+      { received: ['1337;Fil'], rejectInvalidImages: true, terminator: '\x07' },
+      { received: ['1337;Fil'], rejectInvalidImages: true, terminator: '\\' },
+      { received: ['1337;File'], rejectInvalidImages: true, terminator: '\x07' },
+    ])('should keep only the text after the image when control characters follow its terminator in the event completing the marker ($received, rejectInvalidImages=$rejectInvalidImages, terminator $terminator)', ({ received, rejectInvalidImages, terminator }) => {
+      const cleared = clearedAfter([OPENER, ...received], rejectInvalidImages);
+      const remainder = '1337;File='.slice(received.join('').length);
+
+      expect(consumeImagePasteInput(cleared, `${remainder}inline=1:AAAA${terminator}tail\nend`, rejectInvalidImages)).toEqual({
+        buffer: { held: '' }, outcome: { kind: 'passthrough', text: 'tail\nend', consumed: true },
+      });
+    });
+
+    it.each([
+      { label: 'a control character before the image terminator', received: ['1337;Fil'], event: 'e=inline=1:AA\nAA\x07tail' },
+      { label: 'ordinary text with a backslash and a newline', received: [], event: 'a\\b\n' },
+      { label: 'ordinary text with BEL and a newline', received: [], event: 'a\x07b\n' },
+      { label: 'Enter', received: ['1337;Fil'], event: '\r' },
+    ].flatMap((scenario) => [false, true].map((rejectInvalidImages) => ({ ...scenario, rejectInvalidImages }))))('should leave $label to the caller after Ctrl+C cleared a partial marker (rejectInvalidImages=$rejectInvalidImages)', ({ received, event, rejectInvalidImages }) => {
+      const cleared = clearedAfter([OPENER, ...received], rejectInvalidImages);
+
+      expect(consumeImagePasteInput(cleared, event, rejectInvalidImages)).toEqual({
+        buffer: { held: '' }, outcome: { kind: 'passthrough', text: '', consumed: false },
+      });
+    });
+
     it.each([false, true])('should keep characters typed in pieces after the cleared partial marker when they never complete it (rejectInvalidImages=%s)', (rejectInvalidImages) => {
       const cleared = clearedAfter([OPENER], rejectInvalidImages);
 

@@ -108,21 +108,25 @@ export function useManagerImages(input: {
         if (!stopped.current && deferGeneration.current === generation) action();
       });
     },
-    async resolve(text: string): Promise<{ text: string; ids: string[] }> {
-      const referenced = resolveReferencedImageAttachments(text, [...images.current].map(([placeholder, { source }]) => ({ ...source, placeholder })));
-      const replacements = new Map<string, string>();
-      const ids = new Set<string>();
-      for (const { placeholder } of referenced) {
-        const entry = images.current.get(placeholder)!;
-        if (entry.epoch !== epoch.current) {
-          entry.image = await latest.current.client.prepareImage(entry.source.tempPath);
-          entry.epoch = epoch.current;
-          images.current.set(entry.image.placeholder, entry);
+    /** Fixes the images a submission names; call the returned function when its turn to be sent comes. */
+    select(text: string): () => Promise<{ text: string; ids: string[] }> {
+      const selected = new Map([...images.current].filter(([placeholder]) => text.includes(placeholder)));
+      return async () => {
+        const referenced = resolveReferencedImageAttachments(text, [...selected].map(([placeholder, { source }]) => ({ ...source, placeholder })));
+        const replacements = new Map<string, string>();
+        const ids = new Set<string>();
+        for (const { placeholder } of referenced) {
+          const entry = selected.get(placeholder)!;
+          if (entry.epoch !== epoch.current) {
+            entry.image = await latest.current.client.prepareImage(entry.source.tempPath);
+            entry.epoch = epoch.current;
+            images.current.set(entry.image.placeholder, entry);
+          }
+          replacements.set(placeholder, entry.image.placeholder);
+          ids.add(entry.image.id);
         }
-        replacements.set(placeholder, entry.image.placeholder);
-        ids.add(entry.image.id);
-      }
-      return { text: text.replace(/\[Image #\d+\]/gu, (placeholder) => replacements.get(placeholder) ?? placeholder), ids: [...ids] };
+        return { text: text.replace(/\[Image #\d+\]/gu, (placeholder) => replacements.get(placeholder) ?? placeholder), ids: [...ids] };
+      };
     },
     stop,
   };
