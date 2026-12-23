@@ -34,6 +34,7 @@ import {
   createImagePasteHandler,
   type ImageAttachmentStore,
   resolvePromptImageAttachments,
+  selectNamedImages,
   type SentImageAttachments,
 } from '../interactive/imageAttachments.js';
 import type { PastedImage } from '../interactive/inlineImagePaste.js';
@@ -148,6 +149,8 @@ function createCommandAvailability(
 
 export interface TuiSubmitInput {
   text: string;
+  /** Images selected when Enter was pressed; omitted means none. */
+  images?: readonly string[];
   abortSignal: AbortSignal;
   onAssistantChunk: (chunk: string) => void;
   onStreamEvent?: StreamCallback;
@@ -209,6 +212,8 @@ export interface TuiConversation {
    * so a local command never raises the thinking indicator.
    */
   resolveLocalCommand(text: string): TuiLocalCommand | null;
+  /** Placeholders of stored images named by the text at the moment it was entered. */
+  selectImages(text: string): readonly string[];
   submit(input: TuiSubmitInput): Promise<TuiSubmission>;
   /** Summarize straight into a task instruction, skipping the chat turn. */
   createInstruction(input: TuiSubmitInput): Promise<TuiSubmission>;
@@ -323,6 +328,10 @@ export function createTuiConversation(options: TuiConversationOptions): TuiConve
 
     getSourceContext(): string | undefined {
       return session.getSourceContext();
+    },
+
+    selectImages(text: string): readonly string[] {
+      return selectNamedImages(options.attachmentStore, text);
     },
 
     resolveLocalCommand(text: string): TuiLocalCommand | null {

@@ -194,12 +194,15 @@ function createConversationFacade(
     resolveLocalCommand(text: string) {
       return current().resolveLocalCommand(text);
     },
+    selectImages(text: string) {
+      return current().selectImages(text);
+    },
     submit(input: TuiSubmitInput): Promise<TuiSubmission> {
-      sentImageAttachments.record(input.text);
+      sentImageAttachments.record(input.images ?? []);
       return current().submit(input);
     },
     createInstruction(input: TuiSubmitInput): Promise<TuiSubmission> {
-      sentImageAttachments.record(input.text);
+      sentImageAttachments.record(input.images ?? []);
       return current().createInstruction(input);
     },
     resumeSession(sessionId: string): Promise<string | undefined> {

@@ -558,6 +558,27 @@ describe('TUI conversation layer', () => {
     }
   });
 
+  it('should select images from the conversation attachment store', async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'takt-tui-select-images-'));
+    try {
+      const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      const store = createImageAttachmentStore({ tmpRoot, sessionId: 'select-images' });
+      const image = await store.saveImage(png, 'image/png');
+      const conversation = createTuiConversation({
+        cwd: '/repo',
+        plan: createPlan(),
+        workflowContext: WORKFLOW_CONTEXT,
+        attachmentStore: store,
+        enableSettingsCommands: true,
+      });
+
+      expect(conversation.selectImages(`see ${image.tempPath}.`)).toEqual([image.placeholder]);
+      expect(conversation.selectImages('plain message')).toEqual([]);
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
   it('should localize a fixed session failure', async () => {
     mockCallAIWithRetry.mockResolvedValueOnce({ result: null, sessionId: undefined });
     const chunks: string[] = [];

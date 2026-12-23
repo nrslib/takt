@@ -44,6 +44,8 @@ export type ImagePasteOutcome =
 export interface ImagePasteBuffer {
   /** Bytes withheld from the editor because they may still open an image. */
   readonly held: string;
+  /** Prefix of `held` that belonged to the draft Ctrl+C cleared. */
+  readonly clearedPrefix?: number;
   /** Malformed image data is being discarded until its terminator. */
   readonly discarding?: boolean;
   /**
@@ -106,6 +108,9 @@ export function discardImagePasteInput(buffer: ImagePasteBuffer): ImagePasteBuff
     return buffer.held.includes(':')
       ? { held: '', clearing: true }
       : clearingHeaderBuffer(headerParamAfter(buffer.held.slice(INLINE_IMAGE_MARKER.length)));
+  }
+  if (buffer.held !== '' && isMarkerPrefix(buffer.held)) {
+    return { held: buffer.held, clearedPrefix: buffer.held.length };
   }
   return createImagePasteBuffer();
 }
@@ -242,6 +247,25 @@ export function consumeImagePasteInput(
     if (end >= 0) return release(chunk.slice(end + 1), true);
     if (chunk === '') return { buffer: createImagePasteBuffer(), outcome: { kind: 'none' } };
     return { buffer, outcome: { kind: 'pending' } };
+  }
+  const clearedPrefix = buffer.clearedPrefix;
+  if (clearedPrefix !== undefined) {
+    if (chunk === '' || endsHold(chunk)) {
+      return release(buffer.held.slice(clearedPrefix), false);
+    }
+    const accumulated = buffer.held + chunk;
+    if (isMarkerPrefix(accumulated)) {
+      return { buffer: { held: accumulated, clearedPrefix }, outcome: { kind: 'pending' } };
+    }
+    if (accumulated.startsWith(INLINE_IMAGE_MARKER)) {
+      const end = imageTerminator(accumulated, rejectInvalidImages);
+      return end >= 0
+        ? release(accumulated.slice(end + 1), true)
+        : { buffer: discardImagePasteInput({ held: accumulated }), outcome: { kind: 'pending' } };
+    }
+    const remainder = accumulated.slice(clearedPrefix);
+    const result = consumeImagePasteInput(createImagePasteBuffer(), remainder, rejectInvalidImages);
+    return result.outcome.kind === 'none' ? release(remainder, true) : result;
   }
   if (buffer.held === '') {
     // Only the lone opener starts a hold; anything else is ordinary input.

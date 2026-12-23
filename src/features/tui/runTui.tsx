@@ -375,12 +375,15 @@ export async function runTui(options: RunTuiOptions): Promise<TuiRunResult> {
       resolveLocalCommand(text: string) {
         return currentConversation.resolveLocalCommand(text);
       },
+      selectImages(text: string) {
+        return currentConversation.selectImages(text);
+      },
       async submit(input: TuiSubmitInput): Promise<TuiSubmission> {
         const rebuildError = await ensureCurrentConversation();
         if (rebuildError !== undefined) {
           return { kind: 'error', message: rebuildError };
         }
-        sentImageAttachments.record(input.text);
+        sentImageAttachments.record(input.images ?? []);
         return currentConversation.submit(input);
       },
       async createInstruction(input: TuiSubmitInput): Promise<TuiSubmission> {
@@ -388,7 +391,7 @@ export async function runTui(options: RunTuiOptions): Promise<TuiRunResult> {
         if (rebuildError !== undefined) {
           return { kind: 'error', message: rebuildError };
         }
-        sentImageAttachments.record(input.text);
+        sentImageAttachments.record(input.images ?? []);
         return currentConversation.createInstruction(input);
       },
       async resumeSession(sessionId: string): Promise<string | undefined> {

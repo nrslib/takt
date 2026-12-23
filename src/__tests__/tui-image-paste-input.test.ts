@@ -370,14 +370,13 @@ describe('inline image paste reassembly', () => {
       }
 
       const cleared = discardImagePasteInput(buffer);
-      expect(cleared).toEqual({ held: '' });
-      expect(consumeImagePasteInput(cleared, 'next').outcome).toEqual({ kind: 'none' });
+      expect(typedAfter(cleared, ['next'], false)).toBe('next');
     });
 
     it('should start discarding once the recognized inline-image marker has arrived', () => {
       let buffer = consumeImagePasteInput(createImagePasteBuffer(), OPENER).buffer;
       buffer = consumeImagePasteInput(buffer, '1337;Fil').buffer;
-      expect(discardImagePasteInput(buffer)).toEqual({ held: '' });
+      expect(typedAfter(discardImagePasteInput(buffer), ['e=inline=1:AAAA\x07tail'], false)).toBe('tail');
 
       buffer = consumeImagePasteInput(buffer, 'e=').buffer;
       expect(buffer.held).toBe(']1337;File=');
@@ -414,6 +413,63 @@ describe('inline image paste reassembly', () => {
       }
       return typed;
     }
+
+    it.each([
+      ['only the opener', []],
+      ['a partial sequence prefix', ['1337;Fil']],
+      ['the marker missing its final character', ['1337;File']],
+    ])('should discard the remaining image data when the marker completes after Ctrl+C cleared %s', (_label, received) => {
+      const cleared = clearedAfter([OPENER, ...received], false);
+      const remainder = '1337;File='.slice(received.join('').length);
+
+      expect(typedAfter(cleared, [`${remainder}inline=1:AAAA\x07hello`], false)).toBe('hello');
+    });
+
+    it.each([false, true])('should discard a completed marker and its data arriving in later events after Ctrl+C (rejectInvalidImages=%s)', (rejectInvalidImages) => {
+      const cleared = clearedAfter([OPENER, '1337;Fil'], rejectInvalidImages);
+
+      expect(typedAfter(cleared, ['e=inline=1:AAAA', '\x07tail'], rejectInvalidImages)).toBe('tail');
+    });
+
+    it.each([false, true])('should keep characters typed in pieces after the cleared partial marker when they never complete it (rejectInvalidImages=%s)', (rejectInvalidImages) => {
+      const cleared = clearedAfter([OPENER], rejectInvalidImages);
+
+      expect(typedAfter(cleared, ['1', '3', ' items'], rejectInvalidImages)).toBe('13 items');
+    });
+
+    it.each([false, true])('should keep 1337 and the following text after the cleared partial marker without discarding them as an image (rejectInvalidImages=%s)', (rejectInvalidImages) => {
+      const cleared = clearedAfter([OPENER], rejectInvalidImages);
+
+      expect(typedAfter(cleared, ['1337', ' items'], rejectInvalidImages)).toBe('1337 items');
+    });
+
+    it.each([
+      { lastMarkerChar: 'i', continuation: 'nline=1:iVBORw0KGgo=\x07hello' },
+      { lastMarkerChar: 'n', continuation: 'ame=shot.png;inline=1:iVBORw0KGgo=\x07hello' },
+    ].flatMap(({ lastMarkerChar, continuation }) => (
+      [false, true].map((rejectInvalidImages) => ({ lastMarkerChar, continuation, rejectInvalidImages }))
+    )))('should discard a chunk that completes the marker with one more character after Ctrl+C cleared it (rejectInvalidImages=$rejectInvalidImages)', ({ lastMarkerChar, continuation, rejectInvalidImages }) => {
+      const cleared = clearedAfter([OPENER], rejectInvalidImages);
+
+      expect(typedAfter(cleared, [`1337;File=${lastMarkerChar}`, continuation], rejectInvalidImages)).toBe('hello');
+    });
+
+    it.each([false, true])('should receive a new image when its opener arrives after Ctrl+C cleared a partial marker (rejectInvalidImages=%s)', (rejectInvalidImages) => {
+      const cleared = clearedAfter([OPENER], rejectInvalidImages);
+
+      const opened = consumeImagePasteInput(cleared, OPENER, rejectInvalidImages);
+      expect(opened.outcome).toEqual({ kind: 'pending' });
+      const result = consumeImagePasteInput(opened.buffer, IMAGE_PAYLOAD, rejectInvalidImages);
+
+      expect(result).toEqual({
+        buffer: { held: '' },
+        outcome: {
+          kind: 'image',
+          image: { mimeType: 'image/png', data: IMAGE_BYTES },
+          rest: '',
+        },
+      });
+    });
 
     type HeaderContinuationRow = {
       readonly label: string;

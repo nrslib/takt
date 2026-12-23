@@ -20,9 +20,10 @@ import type { ProviderAgent, ProviderCallOptions } from '../infra/providers/inde
 import { SlashCommand } from '../shared/constants.js';
 import { matchSlashCommand } from '../features/interactive/commandMatcher.js';
 import { filterSlashCommands } from '../features/interactive/slashCommandRegistry.js';
-import type {
-  ImageAttachmentStore,
-  InteractiveImageAttachment,
+import {
+  selectNamedImages,
+  type ImageAttachmentStore,
+  type InteractiveImageAttachment,
 } from '../features/interactive/imageAttachments.js';
 import { getLabel } from '../shared/i18n/index.js';
 import { describeExecutionResult } from '../features/interactive/operationFeedback.js';
@@ -314,6 +315,7 @@ function createConversationDouble(
       sourceContext = nextSourceContext;
     }),
     getSourceContext: vi.fn(() => sourceContext),
+    selectImages: vi.fn(() => []),
     pasteClipboardImage: vi.fn(),
     sealImages: vi.fn(),
     saveInlineImage: vi.fn(),
@@ -424,6 +426,26 @@ describe('runTui', () => {
     await waitForMount(tree, 1);
     try {
       expect(tree.conversationProps()).toMatchObject({ enableSkillExpansion: true });
+    } finally {
+      tree.conversationProps().onExit(
+        { kind: 'result', result: { action: 'cancel', task: '' } }, { history: [], queue: [] },
+      );
+      const result = await run;
+      if (result.kind === 'selected') result.result.cleanupAttachments?.();
+    }
+  });
+
+  it('delegates image selection to the current conversation', async () => {
+    const selectImages = vi.fn((text: string) =>
+      text.includes('[Image #1]') ? ['[Image #1]'] : []);
+    mockCreateTuiConversation.mockReturnValue(createConversationDouble({ selectImages }));
+    const tree = scriptRender();
+    const run = startRun();
+    await waitForMount(tree, 1);
+    try {
+      expect(tree.conversationProps().conversation.selectImages('use [Image #1]'))
+        .toEqual(['[Image #1]']);
+      expect(selectImages).toHaveBeenCalledWith('use [Image #1]');
     } finally {
       tree.conversationProps().onExit(
         { kind: 'result', result: { action: 'cancel', task: '' } }, { history: [], queue: [] },
@@ -764,13 +786,13 @@ describe('runTui', () => {
     try {
       tree.conversationProps().onExit(
         { kind: 'handoff', id: 'mode' },
-        { history: ['prior input'], queue: ['queued input'] },
+        { history: ['prior input'], queue: [{ text: 'queued input', images: [] }] },
       );
       await waitForMount(tree, 2);
       expect(mockResolveFormalSpecConfiguration).toHaveBeenCalledOnce();
       expect(mockResolveFormalSpecConfiguration).toHaveBeenCalledWith(expect.any(String), { allowCancel: true });
       expect(tree.conversationProps().initialHistory).toEqual(['prior input']);
-      expect(tree.conversationProps().initialQueue).toEqual(['queued input']);
+      expect(tree.conversationProps().initialQueue).toEqual([{ text: 'queued input', images: [] }]);
 
       await tree.conversationProps().conversation.submit({
         text: 'continue the task', abortSignal: new AbortController().signal, onAssistantChunk: () => undefined,
@@ -1336,7 +1358,7 @@ describe('runTui', () => {
         }
         tree.conversationProps().onExit(
           { kind: 'handoff', id },
-          { history: ['prior input'], queue: ['queued input'] },
+          { history: ['prior input'], queue: [{ text: 'queued input', images: [] }] },
         );
         await waitForMount(tree, 2);
 
@@ -1356,7 +1378,7 @@ describe('runTui', () => {
         expect(mockCreateTuiConversation).toHaveBeenCalledTimes(1);
         expect(initial.snapshotHistory).not.toHaveBeenCalled();
         expect(tree.conversationProps().initialHistory).toEqual(['prior input']);
-        expect(tree.conversationProps().initialQueue).toEqual(['queued input']);
+        expect(tree.conversationProps().initialQueue).toEqual([{ text: 'queued input', images: [] }]);
         await tree.conversationProps().conversation.submit(submitInput());
         expect(initial.submit).toHaveBeenCalledTimes(1);
 
@@ -3078,6 +3100,7 @@ describe('runTui', () => {
         const first = tree.conversationProps();
         await first.conversation.submit({
           text: 'Review task with [Image #1]',
+          images: ['[Image #1]'],
           abortSignal: new AbortController().signal,
           onAssistantChunk: vi.fn(),
         });
@@ -3158,6 +3181,7 @@ describe('runTui', () => {
           const first = tree.conversationProps();
           await first.conversation.submit({
             text: 'Review task with [Image #1]',
+            images: ['[Image #1]'],
             abortSignal: new AbortController().signal,
             onAssistantChunk: vi.fn(),
           });
@@ -3459,6 +3483,7 @@ describe('runTui', () => {
         await waitForMount(tree, 1);
         await tree.conversationProps().conversation.submit({
           text: 'run with [Image #1]',
+          images: ['[Image #1]'],
           abortSignal: new AbortController().signal,
           onAssistantChunk: vi.fn(),
         });
@@ -3509,8 +3534,9 @@ describe('runTui', () => {
 
   describe('task attachment filtering', () => {
     const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-    const input = (text: string) => ({
+    const input = (text: string, images?: readonly string[]) => ({
       text,
+      ...(images === undefined ? {} : { images }),
       abortSignal: new AbortController().signal,
       onAssistantChunk: vi.fn(),
     });
@@ -3595,7 +3621,7 @@ describe('runTui', () => {
       let exitRequested = false;
       try {
         await waitForMount(tree, 1);
-        await tree.conversationProps().conversation.submit(input('use [Image #1] for this task'));
+        await tree.conversationProps().conversation.submit(input('use [Image #1] for this task', ['[Image #1]']));
         tree.conversationProps().onExit(
           { kind: 'choose_action', task: 'summary without a placeholder', origin: 'go' },
           { history: ['use [Image #1] for this task'], queue: [] },
@@ -3645,7 +3671,7 @@ describe('runTui', () => {
       let exitRequested = false;
       try {
         await waitForMount(tree, 1);
-        await tree.conversationProps().conversation.submit(input('/go [Image #1] implement it'));
+        await tree.conversationProps().conversation.submit(input('/go [Image #1] implement it', ['[Image #1]']));
         tree.conversationProps().onExit(
           { kind: 'choose_action', task: 'generated instruction', origin: 'go' },
           { history: ['/go [Image #1] implement it'], queue: [] },
@@ -3699,13 +3725,13 @@ describe('runTui', () => {
       let exitRequested = false;
       try {
         await waitForMount(tree, 1);
-        await tree.conversationProps().conversation.submit(input('keep [Image #1]'));
+        await tree.conversationProps().conversation.submit(input('keep [Image #1]', ['[Image #1]']));
         tree.conversationProps().onExit(
           { kind: 'handoff', id: 'model', text: 'temporary-model' },
           { history: ['keep [Image #1]', '/model temporary-model'], queue: [] },
         );
         await waitForMount(tree, 2);
-        await tree.conversationProps().conversation.createInstruction(input('add [Image #2]'));
+        await tree.conversationProps().conversation.createInstruction(input('add [Image #2]', ['[Image #2]']));
         expect(mockCreateTuiConversation).toHaveBeenCalledTimes(2);
         const conversationOptions = mockCreateTuiConversation.mock.calls.map(
           ([options]) => options as {
@@ -3758,7 +3784,7 @@ describe('runTui', () => {
       let exitRequested = false;
       try {
         await waitForMount(tree, 1);
-        await tree.conversationProps().conversation.submit(input('use [Image #1]'));
+        await tree.conversationProps().conversation.submit(input('use [Image #1]', ['[Image #1]']));
         tree.conversationProps().onExit(
           { kind: 'choose_action', task: 'first task', origin: 'go' },
           { history: ['use [Image #1]'], queue: [] },
@@ -3854,7 +3880,7 @@ describe('runTui', () => {
       let exitRequested = false;
       try {
         await waitForMount(tree, 1);
-        await tree.conversationProps().conversation.submit(input('look at [Image #1] before any image is saved'));
+        await tree.conversationProps().conversation.submit(input('look at [Image #1] before any image is saved', []));
         const savedAfter = await store.saveImage(PNG, 'image/png');
         expect(savedAfter.placeholder).toBe('[Image #1]');
 
@@ -3867,7 +3893,7 @@ describe('runTui', () => {
         const firstDispatched = dispatch.mock.calls[0]?.[1] as { attachments?: readonly unknown[] };
         expect(firstDispatched.attachments).toBeUndefined();
 
-        await tree.conversationProps().conversation.submit(input('now use [Image #1]'));
+        await tree.conversationProps().conversation.submit(input('now use [Image #1]', ['[Image #1]']));
         tree.conversationProps().onExit(
           { kind: 'choose_action', task: 'second task', origin: 'go' },
           { history: ['look at [Image #1] before any image is saved', 'now use [Image #1]'], queue: [] },
@@ -3935,15 +3961,15 @@ describe('runTui', () => {
           await waitForMount(tree, 2);
 
           const conversationFacade = tree.conversationProps().conversation;
-          const sendThroughRoute = (text: string) => route === 'submit'
-            ? conversationFacade.submit(input(text))
-            : conversationFacade.createInstruction(input(text));
-          const rejectedResult = await sendThroughRoute(`rejected ${rejected.placeholder}`);
+          const sendThroughRoute = (text: string, images: readonly string[]) => route === 'submit'
+            ? conversationFacade.submit(input(text, images))
+            : conversationFacade.createInstruction(input(text, images));
+          const rejectedResult = await sendThroughRoute(`rejected ${rejected.placeholder}`, [rejected.placeholder]);
           expect(rejectedResult).toEqual({
             kind: 'error',
             message: 'Failed to switch conversation settings: rebuild failed',
           });
-          const resentResult = await sendThroughRoute(`resent ${resent.placeholder}`);
+          const resentResult = await sendThroughRoute(`resent ${resent.placeholder}`, [resent.placeholder]);
           expect(resentResult).toMatchObject(
             route === 'submit'
               ? { kind: 'assistant_response' }
@@ -4003,7 +4029,7 @@ describe('runTui', () => {
       let exitRequested = false;
       try {
         await waitForMount(tree, 1);
-        await expect(tree.conversationProps().conversation.submit(input('use [Image #1]')))
+        await expect(tree.conversationProps().conversation.submit(input('use [Image #1]', ['[Image #1]'])))
           .resolves.toEqual({ kind: 'error', message: 'provider unavailable' });
 
         tree.conversationProps().onExit(
@@ -4048,7 +4074,7 @@ describe('runTui', () => {
         { placeholder: '[Image #3]', tempPath: '/tmp/image-3.png', fileName: 'image-3.png' },
         { placeholder: '[Image #4]', tempPath: '/tmp/image-4.png', fileName: 'image-4.png' },
       ];
-      await createRealStore(tmpRoot, attachments);
+      const store = await createRealStore(tmpRoot, attachments);
       const tree = scriptRender();
       const dispatch = vi.fn().mockResolvedValue({ kind: 'dispatched', notice: 'Execution finished.' });
       const run = startRun({ dispatch });
@@ -4056,9 +4082,8 @@ describe('runTui', () => {
       let exitRequested = false;
       try {
         await waitForMount(tree, 1);
-        await tree.conversationProps().conversation.submit(
-          input('C:\\tmp\\image-1.png and C:/tmp/image-2.png and /tmp/image-3.png'),
-        );
+        const text = 'C:\\tmp\\image-1.png and C:/tmp/image-2.png and /tmp/image-3.png';
+        await tree.conversationProps().conversation.submit(input(text, selectNamedImages(store, text)));
         tree.conversationProps().onExit(
           { kind: 'choose_action', task: 'summary', origin: 'go' },
           { history: [], queue: [] },
@@ -4098,7 +4123,7 @@ describe('runTui', () => {
       const attachments: InteractiveImageAttachment[] = [
         { placeholder: '[Image #1]', tempPath: 'C:\\tmp\\image-1.png', fileName: 'image-1.png' },
       ];
-      await createRealStore(tmpRoot, attachments);
+      const store = await createRealStore(tmpRoot, attachments);
       const tree = scriptRender();
       const dispatch = vi.fn().mockResolvedValue({ kind: 'dispatched', notice: 'Execution finished.' });
       const run = startRun({ dispatch });
@@ -4106,7 +4131,8 @@ describe('runTui', () => {
       let exitRequested = false;
       try {
         await waitForMount(tree, 1);
-        await tree.conversationProps().conversation.submit(input('show C:/tmp/image-10.png'));
+        const text = 'show C:/tmp/image-10.png';
+        await tree.conversationProps().conversation.submit(input(text, selectNamedImages(store, text)));
         tree.conversationProps().onExit(
           { kind: 'choose_action', task: 'summary', origin: 'go' },
           { history: [], queue: [] },

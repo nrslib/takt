@@ -194,6 +194,27 @@ describe('runTuiTaskConversation', () => {
     await runTuiTaskConversation({ cwd: '/repo', plan: createPlan({}) });
   });
 
+  it('should delegate image selection to the conversation', async () => {
+    const selectImages = vi.fn((text: string) =>
+      text.includes('[Image #1]') ? ['[Image #1]'] : []);
+    mockCreateTuiConversation.mockReturnValue({
+      selectImages,
+      submit: vi.fn(),
+      createInstruction: vi.fn(),
+      resumeSession: vi.fn(),
+    });
+    mockRunTuiConversation.mockImplementation(async (options: {
+      conversation: { selectImages: (text: string) => readonly string[] };
+    }) => {
+      expect(options.conversation.selectImages('use [Image #1]')).toEqual(['[Image #1]']);
+      return { action: 'cancel', task: '' };
+    });
+
+    await runTuiTaskConversation({ cwd: '/repo', plan: createPlan({}) });
+
+    expect(selectImages).toHaveBeenCalledWith('use [Image #1]');
+  });
+
   it('should give the summary confirmation and the result only the sent images', async () => {
     sessionStoreAttachments.push(
       { placeholder: '[Image #1]', tempPath: '/tmp/image-1.png', fileName: 'image-1.png' },
@@ -206,8 +227,9 @@ describe('runTuiTaskConversation', () => {
         kind: 'task_instruction', task: 'draft', origin: 'go', notices: [],
       }),
     });
-    const submitInput = (text: string) => ({
+    const submitInput = (text: string, images?: readonly string[]) => ({
       text,
+      ...(images === undefined ? {} : { images }),
       abortSignal: new AbortController().signal,
       onAssistantChunk: vi.fn(),
     });
@@ -229,8 +251,8 @@ describe('runTuiTaskConversation', () => {
         origin?: string,
       ) => Promise<{ action: string; task: string } | null>;
     }) => {
-      await options.conversation.submit(submitInput('use [Image #1]'));
-      await options.conversation.createInstruction(submitInput('and [Image #3]'));
+      await options.conversation.submit(submitInput('use [Image #1]', ['[Image #1]']));
+      await options.conversation.createInstruction(submitInput('and [Image #3]', ['[Image #3]']));
       const chosen = await options.chooseAction('revised order', 'go');
       expect(chosen).toEqual({
         action: 'execute',
@@ -276,8 +298,9 @@ describe('runTuiTaskConversation', () => {
       submit: vi.fn().mockResolvedValue({ kind: 'assistant_response', content: 'ok' }),
       createInstruction: vi.fn(),
     });
-    const submitInput = (text: string) => ({
+    const submitInput = (text: string, images?: readonly string[]) => ({
       text,
+      ...(images === undefined ? {} : { images }),
       abortSignal: new AbortController().signal,
       onAssistantChunk: vi.fn(),
     });
@@ -295,7 +318,7 @@ describe('runTuiTaskConversation', () => {
         origin?: string,
       ) => Promise<{ action: string; task: string } | null>;
     }) => {
-      await options.conversation.submit(submitInput('look at [Image #1] before any image is saved'));
+      await options.conversation.submit(submitInput('look at [Image #1] before any image is saved', []));
       sessionStoreAttachments.push({
         placeholder: '[Image #1]',
         tempPath: '/tmp/image-1.png',
