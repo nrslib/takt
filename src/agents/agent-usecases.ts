@@ -77,7 +77,7 @@ export async function executeIsolatedStructuredInternalAgent(
     mcpAssignment,
     ...executionOptions
   } = options;
-  const mcp = resolveInternalAgentMcpServers(mcpAssignment);
+  const mcp = resolveInternalAgentMcpServers(mcpAssignment, undefined, options.projectCwd ?? options.cwd);
   return runAgent(persona, instruction, {
     ...executionOptions,
     executionProfile: 'isolated-structured',

@@ -8,6 +8,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Store TAKT credentials in environment variables, project `.takt/credentials.yaml`, or global `~/.takt/credentials.yaml`, in that order. Project initialization ignores the populated file in Git and makes an empty sample available.
+
+### Deprecated
+
+- Plaintext credentials in `config.yaml` and `runtime.yaml` now produce migration warnings that omit secret values. The next release will treat those entries as errors.
+
 ## [0.82.0] - 2026-12-19
 
 ### Added

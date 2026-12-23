@@ -1,3 +1,4 @@
+import { mcpExecutionCredentials } from '../../config/runtime-provider/mcp-credentials.js';
 /**
  * OpenCode SDK MCP adapter (issue #1137).
  *
@@ -6,7 +7,7 @@
  * values so the shared server pool does not mix them (order.md:191-195).
  */
 
-import { createHash } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import { filterMcpHeaderEnvServers } from './header-env.js';
 import type {
   ProviderMcpAdapter,
@@ -18,6 +19,8 @@ import type {
 import { isStdioServer } from './types.js';
 import { getMcpHeaderEnvRefs } from '../../config/runtime-provider/mcp-header-env.js';
 import { validateTransports, noopDispose, classifyMcpFailure } from './adapter.js';
+
+const poolIdentityKey = randomBytes(32);
 
 export function createOpenCodeMcpAdapter(): ProviderMcpAdapter {
   return {
@@ -33,13 +36,12 @@ export function createOpenCodeMcpAdapter(): ProviderMcpAdapter {
         return { dispose: noopDispose };
       }
       const serverConfig = toOpenCodeServerConfig(servers.servers);
+      const { nativeEnv } = mcpExecutionCredentials(servers.servers);
       return {
         dispose: noopDispose,
         serverConfig,
-        identity: JSON.stringify([
-          servers.identity,
-          hashOpenCodeHeaders(serverConfig),
-        ]),
+        ...(Object.keys(nativeEnv).length === 0 ? {} : { env: nativeEnv }),
+        identity: fingerprintOpenCodeConnection(servers.identity, serverConfig, nativeEnv),
       };
     },
     classifyFailure(error) {
@@ -48,14 +50,19 @@ export function createOpenCodeMcpAdapter(): ProviderMcpAdapter {
   };
 }
 
-function hashOpenCodeHeaders(servers: Record<string, ReturnType<typeof toOpenCodeServer>>): string {
-  const headers = Object.keys(servers).sort().flatMap((serverName) => {
-    const server = servers[serverName]!;
-    if (server.type !== 'remote') return [];
-    const values = server.headers ?? {};
-    return [[serverName, Object.keys(values).sort().map((name) => [name, values[name]])]];
+function fingerprintOpenCodeConnection(identity: string,
+  servers: Record<string, ReturnType<typeof toOpenCodeServer>>,
+  nativeEnv: Record<string, string>,
+): string {
+  const sortedEntries = (fields: Record<string, string> = {}) =>
+    Object.keys(fields).sort().map((name) => [name, fields[name]]);
+  const connections = Object.keys(servers).sort().map((name) => {
+    const server = servers[name]!;
+    return server.type === 'local'
+      ? [name, server.type, server.command, sortedEntries(server.environment)]
+      : [name, server.type, server.url, sortedEntries(server.headers)];
   });
-  return createHash('sha256').update(JSON.stringify(headers)).digest('hex');
+  return createHmac('sha256', poolIdentityKey).update(JSON.stringify([identity, connections, sortedEntries(nativeEnv)])).digest('hex');
 }
 
 function toOpenCodeServerConfig(

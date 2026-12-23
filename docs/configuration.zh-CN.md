@@ -97,14 +97,7 @@ assistant:
 #   claude-sdk:
 #     default_permission_mode: edit
 
-# API key 配置（可选）
-# 可由 TAKT_ANTHROPIC_API_KEY / TAKT_OPENAI_API_KEY / TAKT_OPENCODE_API_KEY / TAKT_CURSOR_API_KEY / TAKT_COPILOT_GITHUB_TOKEN / TAKT_KIRO_API_KEY 覆盖。DeepSeek Harness 使用官方 credential store（$DSH_HOME/.credentials.yaml，默认 ~/.dsh/.credentials.yaml）或 DEEPSEEK_API_KEY，可选 DEEPSEEK_BASE_URL，而不是 YAML API key 字段。
-# anthropic_api_key: sk-ant-...  # Claude（Anthropic）
-# openai_api_key: sk-...         # Codex（OpenAI）
-# opencode_api_key: ...          # OpenCode
-# cursor_api_key: ...            # Cursor Agent（可选；也支持登录 session）
-# copilot_github_token: ...      # Copilot（GitHub token）
-# kiro_api_key: ...              # Kiro CLI
+# 请将 TAKT 凭据存放在项目的 `.takt/credentials.yaml` 或全局的 `~/.takt/credentials.yaml`。可以使用 `.takt/credentials.sample.yaml` 作为模板。请勿将填入实际值的凭据文件提交到 Git。
 
 # CLI 路径覆盖（可选）
 # 覆盖 provider CLI 二进制文件（必须是可执行文件的绝对路径）
@@ -314,7 +307,7 @@ daemon:
 
 使用 `port: 0` 时，可在 `~/.takt/daemon-logs/*.json` 的启动 info 记录的 `message` 中查看实际监听端口。设置 `TAKT_CONFIG_DIR` 后，保存位置为 `$TAKT_CONFIG_DIR/daemon-logs/*.json`。请将 `Daemon started (12345), worker port: 49152` 中的 PID 与当前 daemon 的 PID 核对。手动启动（`takt daemon --resident`）和自动启动都会写入此记录。使用监听主机和记录的端口组成 worker URL，例如主机 `127.0.0.1` 和端口 `49152` 对应 `http://127.0.0.1:49152`。连接 localhost 以外的地址必须使用 HTTPS。使用反向代理时，worker 应连接代理的公开 HTTPS URL，由代理转发到 daemon 内部的监听主机和端口；公开端口可能与日志记录的内部端口不同。
 
-认证值仅接受 `${ENV_NAME}` 引用，不接受明文秘密值。引用在 daemon 环境中解析，变量为空、未设置或超过8192字节时，分发失败。不会自动分发未配置的环境变量。
+使用 `${ENV_NAME}` 引用指定 daemon 要分发的字段。TAKT 优先查找 daemon 环境变量，再查找分配项目和全局凭据文件中 `daemon.remote_worker.credentials` 下的对应字段。如果变量为空或未设置，TAKT 会先查找分配到的项目中的凭据文件，再查找 daemon 的全局凭据文件。缺少凭据或凭据超过 8192 字节时，分发失败。仅分发 daemon 配置中指定的字段。
 
 | `providers` 键 | 任务子进程变量 |
 |----------------|----------------|
@@ -897,14 +890,16 @@ export TAKT_CURSOR_API_KEY=...
 # GitHub Copilot CLI
 export TAKT_COPILOT_GITHUB_TOKEN=ghp_...
 
-# Kiro CLI（当 TAKT_KIRO_API_KEY 和 kiro_api_key 未设置时，也接受 KIRO_API_KEY）
+# Kiro CLI（优先级见下文）
 export TAKT_KIRO_API_KEY=...
 ```
 
-### 配置文件
+### 凭据文件
+
+请将 TAKT 凭据存放在项目的 `.takt/credentials.yaml` 或全局的 `~/.takt/credentials.yaml`。可以使用 `.takt/credentials.sample.yaml` 作为模板。请勿将填入实际值的凭据文件提交到 Git。
 
 ```yaml
-# ~/.takt/config.yaml
+# ~/.takt/credentials.yaml
 anthropic_api_key: sk-ant-...  # Claude
 openai_api_key: sk-...         # Codex
 opencode_api_key: ...          # OpenCode
@@ -915,7 +910,7 @@ kiro_api_key: ...              # Kiro CLI
 
 ### 优先级
 
-环境变量优先于 `config.yaml`。
+查找顺序为环境变量、项目凭据文件、全局凭据文件。当前版本仍会读取 `config.yaml` 和 `runtime.yaml` 中的旧凭据，并在警告中说明迁移位置。下一个版本会将这些文件中的明文凭据视为错误。
 
 | Provider | 环境变量 | 配置 key |
 |----------|----------|----------|
@@ -926,10 +921,10 @@ kiro_api_key: ...              # Kiro CLI
 | DeepSeek Harness | 官方 store `$DSH_HOME/.credentials.yaml`（默认 `~/.dsh/.credentials.yaml`）或 `DEEPSEEK_API_KEY`（可选 `DEEPSEEK_BASE_URL`） | - |
 | Cursor Agent | `TAKT_CURSOR_API_KEY` | `cursor_api_key` |
 | GitHub Copilot CLI | `TAKT_COPILOT_GITHUB_TOKEN` | `copilot_github_token` |
-| Kiro CLI | `TAKT_KIRO_API_KEY`（`KIRO_API_KEY` fallback） | `kiro_api_key` |
+| Kiro CLI | `TAKT_KIRO_API_KEY`、`KIRO_API_KEY`（见下文） | `kiro_api_key` |
 | Devin CLI | `devin auth login` 凭据存储 | - |
 
-如果将 API key 写入配置文件，请勿将该文件 commit 到 Git；更推荐环境变量，并可将 `~/.takt/config.yaml` 加入全局 `.gitignore`。
+如果任一 `credentials.yaml` 中有 Kiro 密钥，优先顺序为 `TAKT_KIRO_API_KEY`、`KIRO_API_KEY`、项目凭据文件、全局凭据文件。如果两个凭据文件都没有 Kiro 密钥，则按 `TAKT_KIRO_API_KEY`、`config.yaml` 中原有的 `kiro_api_key`、`KIRO_API_KEY` 的顺序查找。TAKT 将选定的密钥作为 `KIRO_API_KEY` 传递给子进程。
 
 ### 安全
 
@@ -1349,6 +1344,8 @@ runtime 与旧版 provider 设置不能混用：
 首次启动时，TAKT 会原子写入 `~/.takt/runtime.yaml`，不会覆盖已有文件，也不会自动生成项目 `.takt/runtime.yaml`。新环境会把选定的 provider/model 写入 `provider.profiles.default`，并设置 `provider.defaults.profile: default`。已有旧版 provider 设置的环境只会收到一个 inactive 的 `version: 1` 文件，因此迁移前行为不会改变。
 
 ## `runtime.yaml` 中的 Runtime MCP 配置
+
+在 `runtime.yaml` 的认证字段中保留 `Bearer ${MCP_TOKEN}` 等引用。将值存放在环境变量 `MCP_TOKEN` 或凭据文件的 `mcp.servers.<server>.MCP_TOKEN` 中。`<server>` 对应 `runtime.yaml` 中的服务器名。
 
 `runtime.yaml` 的顶层 `mcp` 部分定义 MCP server，并将其分配给 agent。它与 `provider` 并列，也可以在没有 `provider` 部分时单独启用。此时 provider/model 仍通过旧版 `config.yaml` 解析，同时向 agent 提供 MCP server。
 

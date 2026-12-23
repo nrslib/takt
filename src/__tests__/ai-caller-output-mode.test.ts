@@ -11,6 +11,7 @@ import { EXIT_SIGINT } from '../shared/exitCodes.js';
 import { createAssistantConversationPlan } from '../features/interactive/conversationPlan.js';
 import { StreamDisplay } from '../shared/ui/index.js';
 import { formatTaskStateReferenceMarker } from '../shared/task-state-reference.js';
+import { recordMcpExecutionCredentials } from '../infra/config/runtime-provider/mcp-credentials.js';
 
 const { mockInfo, mockError, mockBlankLine, mockCreateMcpAdapter } = vi.hoisted(() => ({
   mockInfo: vi.fn(),
@@ -573,9 +574,13 @@ describe('AI call output ownership', () => {
     expect(prepared.dispose).toHaveBeenCalledOnce();
   });
 
-  it.each(['tool_result', 'tool_output'] as const)(
-    'should retain the run reference from a successful MCP %s event',
-    async (eventType) => {
+  it.each([
+    ['tool_result', true], ['tool_result', false], ['tool_output', true], ['tool_output', false],
+  ] as const)(
+    'tracks the original run reference for MCP %s with matching ID %s',
+    async (eventType, matches) => {
+      const credential = 'payments';
+      const runSlug = 'payments-run';
       const prepared = { dispose: vi.fn(async () => {}) };
       mockCreateMcpAdapter.mockReturnValue({
         validate: vi.fn(),
@@ -583,22 +588,25 @@ describe('AI call output ownership', () => {
         classifyFailure: vi.fn(),
       });
       const ctx = createContext();
-      ctx.mcpServers = { takt: { type: 'stdio', command: 'takt-mcp' } };
-      const marker = formatTaskStateReferenceMarker('run-from-mcp');
+      const server = { type: 'stdio' as const, command: 'takt-mcp' };
+      recordMcpExecutionCredentials(server, {}, [credential]);
+      ctx.mcpServers = { takt: server };
+      const marker = formatTaskStateReferenceMarker(runSlug);
+      const resultId = matches ? 'tool-1' : 'unmatched-tool';
       const event: StreamEvent = eventType === 'tool_result'
         ? {
           type: 'tool_result',
-          data: { id: 'tool-1', content: marker, isError: false },
+          data: { id: resultId, content: marker, isError: false },
         }
         : {
           type: 'tool_output',
-          data: { id: 'tool-1', tool: 'takt_get_run', output: marker },
+          data: { id: resultId, tool: 'takt_get_run', output: marker },
         };
       vi.spyOn(ctx.provider, 'setup').mockReturnValue({
         call: async (_prompt, options) => {
           options.onStream?.({
             type: 'tool_use',
-            data: { id: 'tool-1', tool: 'takt_get_run', input: { runSlug: 'run-from-mcp' } },
+            data: { id: 'tool-1', tool: 'takt_get_run', input: { runSlug } },
           });
           options.onStream?.(event);
           return {
@@ -610,16 +618,20 @@ describe('AI call output ownership', () => {
         },
       });
 
+      const onStream = vi.fn();
       const { result } = await callAIWithRetry(
         'inspect the selected task',
         'system',
         ['Read'],
         '/repo',
         ctx,
-        { outputMode: 'silent', onStream: vi.fn() },
+        { outputMode: 'silent', onStream },
       );
 
-      expect(result).toMatchObject({ success: true, content: 'answer', referenceRunSlug: 'run-from-mcp' });
+      expect(result?.success).toBe(true);
+      expect(result?.referenceRunSlug === (matches ? runSlug : undefined)).toBe(true);
+      expect(onStream.mock.calls).toHaveLength(2);
+      expect(JSON.stringify(onStream.mock.calls).includes(credential)).toBe(false);
       expect(prepared.dispose).toHaveBeenCalledOnce();
     },
   );

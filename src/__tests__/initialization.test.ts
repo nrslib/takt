@@ -3,9 +3,10 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdirSync, rmSync, existsSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, existsSync, writeFileSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { parseDocument } from 'yaml';
 
 // Mock the home directory to use a temp directory
 const testHomeDir = join(tmpdir(), `takt-test-${Date.now()}`);
@@ -25,8 +26,8 @@ vi.mock('../shared/prompt/index.js', () => ({
 }));
 
 // Import after mocks are set up
-const { needsLanguageSetup, promptProviderSelection } = await import('../infra/config/global/initialization.js');
-const { getGlobalConfigPath } = await import('../infra/config/paths.js');
+const { initProjectDirs, needsLanguageSetup, promptProviderSelection } = await import('../infra/config/global/initialization.js');
+const { getGlobalConfigDir, getGlobalConfigPath } = await import('../infra/config/paths.js');
 const { copyProjectResourcesToDir, getLanguageResourcesDir, getProjectResourcesDir } = await import('../infra/resources/index.js');
 const { selectOptionWithDefault } = await import('../shared/prompt/index.js');
 
@@ -77,6 +78,53 @@ describe('initialization', () => {
   });
 
 });
+
+describe('project credentials initialization', () => {
+  const credentialsPath = '.takt/credentials.yaml';
+
+  it.skipIf(process.platform === 'win32')('creates the project credentials file with mode 0600', () => {
+    const project = join(getGlobalConfigDir(), 'project');
+    mkdirSync(project);
+
+    initProjectDirs(project);
+
+    const stat = statSync(join(project, credentialsPath), { throwIfNoEntry: false });
+    expect(stat?.isFile()).toBe(true);
+    expect(stat && (stat.mode & 0o777)).toBe(0o600);
+  });
+
+  it('preserves a user-owned credentials file on repeated project initialization', () => {
+    const project = join(getGlobalConfigDir(), 'project');
+    mkdirSync(join(project, '.takt'), { recursive: true });
+    const path = join(project, credentialsPath);
+    const content = 'openai_api_key: fixture-existing-project-credential\n';
+    writeFileSync(path, content, { mode: 0o640 });
+    const beforeMode = statSync(path).mode & 0o777;
+
+    initProjectDirs(project);
+    initProjectDirs(project);
+
+    expect(readFileSync(path, 'utf-8') === content).toBe(true);
+    expect(statSync(path).mode & 0o777).toBe(beforeMode);
+  });
+
+  it('provides a repository credentials sample with names and only empty values', () => {
+    const sample = new URL('../../.takt/credentials.sample.yaml', import.meta.url);
+    expect(existsSync(sample)).toBe(true);
+    const document = parseDocument(readFileSync(sample, 'utf-8'));
+    expect(document.errors.length).toBe(0);
+    const parsed: unknown = document.toJS();
+    expect(parsed !== null && typeof parsed === 'object' && Object.hasOwn(parsed, 'openai_api_key')).toBe(true);
+    expect(containsOnlyEmptyCredentialValues(parsed)).toBe(true);
+  });
+});
+
+function containsOnlyEmptyCredentialValues(value: unknown): boolean {
+  if (value === null || value === '') return true;
+  if (typeof value !== 'object' || Array.isArray(value)) return false;
+  const children: unknown[] = Object.values(value);
+  return children.length > 0 && children.every(containsOnlyEmptyCredentialValues);
+}
 
 describe('copyProjectResourcesToDir', () => {
   const testProjectDir = join(tmpdir(), `takt-project-test-${Date.now()}`);

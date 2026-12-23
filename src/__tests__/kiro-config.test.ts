@@ -198,7 +198,7 @@ describe('Kiro global config', () => {
     expect(config.kiroApiKey).toBe('kiro-from-yaml');
   });
 
-  it('Given Kiro fields in config object, When saved and reloaded, Then YAML round-trips canonical snake_case keys', () => {
+  it('round-trips the Kiro CLI path without writing a resolved API key to config.yaml', () => {
     writeFileSync(configPath, 'language: en\nprovider: kiro\n', 'utf-8');
 
     const config = loadGlobalConfig();
@@ -209,11 +209,11 @@ describe('Kiro global config', () => {
 
     const raw = readFileSync(configPath, 'utf-8');
     expect(raw).toContain('kiro_cli_path:');
-    expect(raw).toContain('kiro_api_key: kiro-saved');
+    expect(raw).not.toContain('kiro_api_key:');
 
     const reloaded = loadGlobalConfig();
     expect(reloaded.kiroCliPath).toBe(config.kiroCliPath);
-    expect(reloaded.kiroApiKey).toBe('kiro-saved');
+    expect(reloaded.kiroApiKey).toBeUndefined();
   });
 
   it('Given TAKT_KIRO_API_KEY, When resolver runs, Then env wins over YAML', () => {
@@ -259,6 +259,17 @@ describe('Kiro global config', () => {
     );
 
     expect(resolveKiroApiKey()).toBe('kiro-from-official-env');
+  });
+
+  it.each([
+    ['kiro_api_key: [\n', /credentials\.yaml/],
+    ['kiro_api_key: 123\n', /Expected a string/],
+  ] as const)('uses Kiro native auth when a lower-priority file is invalid (%#)', (yaml, diagnostic) => {
+    writeFileSync(join(taktDir, 'credentials.yaml'), yaml);
+    process.env.KIRO_API_KEY = 'fixture-kiro-auth';
+    expect(resolveKiroApiKey() === 'fixture-kiro-auth').toBe(true);
+    delete process.env.KIRO_API_KEY;
+    expect(() => resolveKiroApiKey()).toThrow(diagnostic);
   });
 
   it('Given TAKT_KIRO_CLI_PATH, When resolver runs, Then env executable path wins over YAML', () => {

@@ -1,3 +1,4 @@
+import { withExecutionSecrets } from '../../shared/utils/execution-secrets.js';
 import type { ChildProcess } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 import { randomBytes } from 'node:crypto';
@@ -18,6 +19,7 @@ export interface OpenCodeServerStartOptions {
   timeoutMs: number;
   config: Record<string, unknown>;
   mcpServerNames?: readonly string[];
+  mcpEnvironment?: Readonly<Record<string, string>>;
   childProcessEnv?: Readonly<Record<string, string>>;
   executionEnvironmentSnapshot?: NodeJS.ProcessEnv;
 }
@@ -130,9 +132,11 @@ function formatStreamError(stream: string, error: unknown): Error {
   return new Error(`OpenCode server ${stream} stream failed: ${sanitizeSensitiveText(getErrorMessage(error))}`);
 }
 
-export async function startOpenCodeServer(
-  options: OpenCodeServerStartOptions,
-): Promise<OpenCodeServerProcess> {
+export function startOpenCodeServer(options: OpenCodeServerStartOptions): Promise<OpenCodeServerProcess> {
+  return withExecutionSecrets(Object.values(options.mcpEnvironment ?? {}), () => spawnOpenCodeServer(options));
+}
+
+async function spawnOpenCodeServer(options: OpenCodeServerStartOptions): Promise<OpenCodeServerProcess> {
   const password = randomBytes(32).toString('base64url');
   const child = crossSpawn(
     options.runtime.command,
@@ -140,6 +144,7 @@ export async function startOpenCodeServer(
     {
       env: {
         ...buildEnvWithNestedObservabilitySnapshot(process.env, options.childProcessEnv, options.executionEnvironmentSnapshot),
+        ...options.mcpEnvironment,
         OPENCODE_CONFIG_CONTENT: JSON.stringify(options.config),
         OPENCODE_PASSWORD: password,
       },

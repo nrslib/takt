@@ -12,6 +12,8 @@ import type {
 import type { WorkflowEngineOptions } from '../core/workflow/types.js';
 import { DynamicFacetSelectionStore } from '../core/workflow/dynamic-facets/dynamicFacetSelectionStore.js';
 import { assertStrictStructuredOutputSchema } from '../core/workflow/engine/structured-output-schema-validator.js';
+import { withProviderCredentialRedaction } from '../infra/provider-credential-redaction.js';
+import { DebugLogger } from '../shared/utils/debug.js';
 
 vi.mock('../agents/structured-caller/transport.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../agents/structured-caller/transport.js')>();
@@ -32,6 +34,42 @@ import { normalizeClaudeTerminalResponse } from '../infra/claude-terminal/respon
 import * as contextBuilder from '../core/workflow/dynamic-facets/dynamicFacetContextBuilder.js';
 
 const mockedExecuteAgent = vi.mocked(executeStructuredAgent);
+
+it.each([
+  { candidate: 'fixture-choice', registered: true, native: true },
+  { candidate: 'prefix-fixture-choice', registered: true, native: false },
+  { candidate: 'fixture-choice', registered: false, native: true },
+])('validates original facet selection (registered=$registered, native=$native)', async ({ candidate, registered, native }) => {
+  const secret = 'fixture-choice';
+  const debug = vi.spyOn(DebugLogger.prototype, 'writeLog').mockImplementation(() => {});
+  const transport = await vi.importActual<typeof import('../agents/structured-caller/transport.js')>('../agents/structured-caller/transport.js');
+  mockedExecuteAgent.mockImplementationOnce(transport.executeStructuredAgent);
+  const payload = { selected_ids: [candidate], rationale: `Selected ${candidate}` };
+  vi.mocked(executeAgent).mockImplementationOnce(() => withProviderCredentialRedaction([secret], {}, async () => ({
+    persona: 'selector', status: 'done', timestamp: new Date(),
+    content: native ? '' : JSON.stringify(payload),
+    ...(native ? { structuredOutput: payload } : {}),
+  })));
+  const deps = buildDeps({ engineOptions: makeOptions({
+    selectorProvider: { ...makeOptions().selectorProvider!, provider: native ? 'mock' : 'cursor' },
+  }) });
+  const coordinator = new DynamicFacetSelectorCoordinator(deps);
+  const pool = makePool([{ id: registered ? candidate : 'known', description: 'fixture facet' }]);
+  const run = coordinator.resolveDynamicFacets(makeStep(), makeState(), 'task', pool);
+
+  if (registered) {
+    const selected = await run;
+    expect(selected.selectedIds[0] === candidate).toBe(true);
+    expect(vi.mocked(deps.commitSelection).mock.calls[0]?.[1].selected_ids[0] === candidate).toBe(true);
+    expect(JSON.stringify(debug.mock.calls).includes('Dynamic facet selection resolved')).toBe(true);
+  } else {
+    const message = await run.then(() => '', (error: Error) => error.message);
+    expect(message).toContain('invalid structured output');
+    expect(message.includes(secret)).toBe(false);
+    expect(deps.commitSelection).not.toHaveBeenCalled();
+  }
+  expect(JSON.stringify(debug.mock.calls).includes(secret)).toBe(false);
+});
 
 afterEach(() => {
   vi.restoreAllMocks();

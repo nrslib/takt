@@ -38,7 +38,9 @@ daemon:
         openai: ${WORKER_OPENAI_KEY}
 ```
 
-参照先の秘密値は daemon を起動するサービスの環境へ、クラウドの秘密情報管理などから注入します。名前は例であり、TAKT が自動的に読む環境変数名ではありません。不要な認証の項目は削除してください。設定した参照先が空か未設定だと認証配送が失敗します。daemon 自身の Git・gh・manager 用認証も、その実行環境で別途利用できるようにします。`credentials` はリモートタスクへの配布設定です。
+配布する項目ごとに daemon の設定へ `${ENV_NAME}` の参照を記載します。TAKT はまず daemon を起動するサービスの環境変数を確認します。その変数が空か未設定の場合は、割当先プロジェクトの `.takt/credentials.yaml`、daemon のグローバル設定ディレクトリ（既定は `~/.takt`、`TAKT_CONFIG_DIR` で変更可能）の `credentials.yaml` の順に確認します。どちらのファイルでも `daemon.remote_worker.credentials` 配下の対応する `git`、`gh`、`providers.<provider>` に値を置きます。
+
+どの設定先からも値を取得できない場合や、選択した値が8,192バイトを超える場合は配布に失敗します。不要な配布項目は削除してください。daemon 自身が使う Git・gh・manager の認証は daemon の実行環境で別途設定します。
 
 組み込み上限を1にしておくと PRマージ用タスクも実行できます。0にすると通常タスクもマージ用タスクも組み込みでは実行されず、マージ用タスクは進みません。未指定時との違い、配布できる provider の一覧と優先関係は[daemon 設定](./configuration.ja.md#daemon-worker-pool)を参照してください。
 

@@ -11,6 +11,7 @@ import { getErrorMessage } from '../../shared/utils/error.js';
 import { normalizeErrorReason } from '../../shared/utils/errorReason.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
 import { resolveManagerNotificationOptions, sendSavedGoalNotifications } from './notifications.js';
+import { redactExecutionSecrets } from '../../shared/utils/execution-secrets.js';
 
 const log = createLogger('manager-turn-failure-notification');
 
@@ -21,7 +22,7 @@ export async function notifyManagerTurnFailure(cwd: string, goalId: string | und
     const language = resolveConfigValue(cwd, 'language');
     if (goalId === undefined) {
       const reason = normalizeErrorReason(error);
-      const heading = `*Manager｜${getLabel('manager.slack.goalStatuses.blocked', language)} · ${basename(cwd)}*`;
+      const heading = `*Manager｜${getLabel('manager.slack.goalStatuses.blocked', language)} · ${basename(redactExecutionSecrets(cwd))}*`;
       const message = heading + '\n' + getLabel('manager.conversationFailureNotification', language, { reason });
       if (webhookUrl) {
         const text = containsSlackPrBodyCommand(getErrorMessage(error))

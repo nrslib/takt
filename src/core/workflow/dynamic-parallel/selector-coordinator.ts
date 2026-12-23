@@ -1,3 +1,6 @@
+import { mcpExecutionCredentials } from '../../../infra/config/runtime-provider/mcp-credentials.js';
+import { redactExecutionSecrets, redactExecutionValue, withExecutionSecrets } from '../../../shared/utils/execution-secrets.js';
+import { getAgentOutputContext } from '../../../shared/utils/agent-output.js';
 import {
   executeStructuredAgent,
   StructuredAgentResponseError,
@@ -162,7 +165,8 @@ export class DynamicParallelSelectorCoordinator {
         selectionHint,
       })),
     });
-    const redact = createSelectorRedactor(sensitiveValues.values);
+    let secrets: readonly string[] = [];
+    const redact = createSelectorRedactor(sensitiveValues.values, (text) => redactExecutionSecrets(text, secrets));
     let response: AgentResponse | undefined;
     let selectorResult: ReturnType<typeof validateSelectorResponse>;
     let selected: Set<string>;
@@ -175,7 +179,10 @@ export class DynamicParallelSelectorCoordinator {
         renderPhaseContext(assignment, 1, this.deps.engineOptions.language ?? 'en'),
         instruction,
       ].join('\n\n');
-      const mcp = resolveInternalAgentMcpServers(this.deps.engineOptions.mcpAssignment);
+      const mcp = resolveInternalAgentMcpServers(
+        this.deps.engineOptions.mcpAssignment, undefined, this.deps.engineOptions.projectCwd ?? this.deps.getCwd(),
+      );
+      secrets = mcpExecutionCredentials(mcp.servers ?? {}).values;
       response = await executeStructuredAgent(
         phaseInstruction,
         selectorContract.providerSchema,
@@ -207,6 +214,7 @@ export class DynamicParallelSelectorCoordinator {
           mcpAssignment: this.deps.engineOptions.mcpAssignment,
         },
       );
+      secrets = [...secrets, ...getAgentOutputContext(response).secrets];
       signal?.throwIfAborted();
       selectorResult = validateSelectorResponse(
         response,
@@ -256,11 +264,11 @@ export class DynamicParallelSelectorCoordinator {
     await this.deps.commitSelection(identity, snapshot);
     signal?.throwIfAborted();
     state.activeDynamicParallelSelectionIdentity = identity;
-    this.logSelection(step, identity, snapshot, 'selector', {
+    withExecutionSecrets(secrets, () => this.logSelection(step, identity, snapshot, 'selector', {
       selectorProvider: selectorProvider.provider,
       selectorProviderSource: selectorProvider.providerSource,
       rationale: truncateUtf8(selectorResult.rationale, SELECTOR_RATIONALE_LOG_MAX_BYTES).value,
-    });
+    }));
     signal?.throwIfAborted();
     return participants;
   }
@@ -288,7 +296,7 @@ export class DynamicParallelSelectorCoordinator {
       throw new Error(`Step "${step.name}" is not a dynamic parallel step`);
     }
     const selected = new Set(snapshot.selected_pool_ids);
-    log.debug('Dynamic parallel selection resolved', {
+    log.debug('Dynamic parallel selection resolved', redactExecutionValue({
       step: step.name,
       identity,
       round: snapshot.round,
@@ -302,6 +310,6 @@ export class DynamicParallelSelectorCoordinator {
       unselected: step.parallel.pool
         .filter((subStep) => !selected.has(subStep.name))
         .map((subStep) => subStep.name),
-    });
+    }));
   }
 }

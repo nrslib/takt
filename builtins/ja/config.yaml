@@ -157,16 +157,10 @@ language: ja         # 表示言語: ja | en
 #       quality_gates:
 #         - "Code follows conventions"
 
-# 認証情報（環境変数優先）
-# anthropic_api_key: "sk-ant-..." # Claude APIキー
-# openai_api_key: "sk-..."         # Codex APIキー
-# gemini_api_key: "..."            # Gemini APIキー
-# google_api_key: "..."            # Google APIキー
-# groq_api_key: "..."              # Groq APIキー
-# openrouter_api_key: "..."        # OpenRouter APIキー
-# opencode_api_key: "..."          # OpenCode APIキー
-# cursor_api_key: "..."            # Cursor APIキー
-# kiro_api_key: "..."              # Kiro APIキー
+# 認証情報（プロバイダーの API キー、Copilot のトークン）
+# 環境変数、プロジェクトの .takt/credentials.yaml、
+# グローバルの ~/.takt/credentials.yaml の順に読み込みます。
+# キー名は .takt/credentials.sample.yaml を参照してください。
 
 # CLIパス
 # codex_cli_path: "/absolute/path/to/codex"    # Codex CLI絶対パス
@@ -175,7 +169,6 @@ language: ja         # 表示言語: ja | en
 # copilot_cli_path: "/absolute/path/to/copilot" # Copilot CLI絶対パス
 # kiro_cli_path: "/absolute/path/to/kiro-cli"   # Kiro CLI絶対パス
 # devin_cli_path: "/absolute/path/to/devin"     # Devin CLI絶対パス
-# copilot_github_token: "ghp_..."              # Copilot GitHubトークン
 
 # その他
 # bookmarks_file: ~/.takt/preferences/bookmarks.yaml   # ブックマーク保存先

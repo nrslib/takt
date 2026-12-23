@@ -1,3 +1,6 @@
+import { mcpExecutionCredentials } from '../infra/config/runtime-provider/mcp-credentials.js';
+import { withExecutionSecrets } from '../shared/utils/execution-secrets.js';
+import { preserveAgentOutput } from '../shared/utils/agent-output.js';
 import { createHash } from 'node:crypto';
 import {
   loadCustomAgents,
@@ -74,7 +77,7 @@ function withCompactionUsage(response: AgentResponse, usages: readonly (Provider
     && Number.isFinite(usage.totalTokens));
   if (!complete) {
     const reason = known.find((usage) => usage.usageMissing)?.reason ?? USAGE_MISSING_REASONS.NOT_AVAILABLE;
-    return { ...response, providerUsage: { usageMissing: true, reason } };
+    return preserveAgentOutput(response, { ...response, providerUsage: { usageMissing: true, reason } });
   }
   const sum = (field: 'inputTokens' | 'outputTokens' | 'totalTokens'): number =>
     known.reduce((total, usage) => total + (usage[field] ?? 0), 0);
@@ -85,7 +88,7 @@ function withCompactionUsage(response: AgentResponse, usages: readonly (Provider
   const cachedInputTokens = sumOptional('cachedInputTokens');
   const cacheCreationInputTokens = sumOptional('cacheCreationInputTokens');
   const cacheReadInputTokens = sumOptional('cacheReadInputTokens');
-  return {
+  return preserveAgentOutput(response, {
     ...response,
     providerUsage: {
       usageMissing: false,
@@ -96,7 +99,7 @@ function withCompactionUsage(response: AgentResponse, usages: readonly (Provider
       ...(cacheCreationInputTokens === undefined ? {} : { cacheCreationInputTokens }),
       ...(cacheReadInputTokens === undefined ? {} : { cacheReadInputTokens }),
     },
-  };
+  });
 }
 type RunnerHandoffOptions = RunAgentOptions;
 type AgentExecutionResolution = {
@@ -264,6 +267,7 @@ export class AgentRunner {
   ): ProviderCallOptions {
     return {
       cwd: options.cwd,
+      ...(options.projectCwd === undefined ? {} : { projectCwd: options.projectCwd }),
       ...(resolution.provider !== 'opencode' || options.openCodeExternalDirectories === undefined
         ? {}
         : { openCodeExternalDirectories: options.openCodeExternalDirectories }),
@@ -395,7 +399,8 @@ export class AgentRunner {
           options.onStream?.(event);
         },
       };
-      const response = await agent.call(task, observedOptions);
+      const response = await withExecutionSecrets(mcpExecutionCredentials(observedOptions.mcpServers ?? {}).values,
+        () => agent.call(task, observedOptions));
       recorder?.finish(response);
       const responseSessionId = response.sessionId ?? options.sessionId;
       recordSelection(responseSessionId, options.sessionId, compactionSessionId !== undefined && compactionSessionId === responseSessionId);
@@ -453,9 +458,9 @@ export class AgentRunner {
           },
         };
         const instruction = recovering ? recorder.recoveryInstruction() : task;
-        const response = recovering
-          ? await recoverFromCompaction.call(agent, instruction, callOptions)
-          : await agent.call(instruction, callOptions);
+        const invoke = recovering ? recoverFromCompaction : agent.call;
+        const response = await withExecutionSecrets(mcpExecutionCredentials(callOptions.mcpServers ?? {}).values,
+          () => invoke.call(agent, instruction, callOptions));
         recorder.finish(response);
         usages.push(response.providerUsage);
         const responseSessionId = response.sessionId ?? currentOptions.sessionId;

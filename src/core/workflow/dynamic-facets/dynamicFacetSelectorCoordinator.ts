@@ -1,3 +1,6 @@
+import { mcpExecutionCredentials } from '../../../infra/config/runtime-provider/mcp-credentials.js';
+import { redactExecutionSecrets, redactExecutionValue, withExecutionSecrets } from '../../../shared/utils/execution-secrets.js';
+import { getAgentOutputContext } from '../../../shared/utils/agent-output.js';
 import {
   executeStructuredAgent,
   StructuredAgentResponseError,
@@ -158,7 +161,8 @@ export class DynamicFacetSelectorCoordinator {
       targetAgentPrompt,
       candidates: pool.candidates.map((candidate) => ({ id: candidate.id, description: candidate.description })),
     });
-    const redact = createSelectorRedactor(sensitiveValues.values);
+    let secrets: readonly string[] = [];
+    const redact = createSelectorRedactor(sensitiveValues.values, (text) => redactExecutionSecrets(text, secrets));
 
     let response: AgentResponse | undefined;
     let selectorResult: ReturnType<typeof validateSelectorResponse>;
@@ -171,7 +175,10 @@ export class DynamicFacetSelectorCoordinator {
         renderPhaseContext(assignment, 1, this.deps.engineOptions.language ?? 'en'),
         instruction,
       ].join('\n\n');
-      const mcp = resolveInternalAgentMcpServers(this.deps.engineOptions.mcpAssignment);
+      const mcp = resolveInternalAgentMcpServers(
+        this.deps.engineOptions.mcpAssignment, undefined, this.deps.engineOptions.projectCwd ?? this.deps.getCwd(),
+      );
+      secrets = mcpExecutionCredentials(mcp.servers ?? {}).values;
       response = await executeStructuredAgent(
         phaseInstruction,
         selectorContract.providerSchema,
@@ -203,6 +210,7 @@ export class DynamicFacetSelectorCoordinator {
           mcpAssignment: this.deps.engineOptions.mcpAssignment,
         },
       );
+      secrets = [...secrets, ...getAgentOutputContext(response).secrets];
       signal?.throwIfAborted();
       selectorResult = validateSelectorResponse(
         response,
@@ -257,11 +265,11 @@ export class DynamicFacetSelectorCoordinator {
     await this.deps.commitSelection(identity, snapshot);
     signal?.throwIfAborted();
     state.activeDynamicFacetSelectionIdentity = identity;
-    this.logSelection(step, identity, snapshot, 'selector', {
+    withExecutionSecrets(secrets, () => this.logSelection(step, identity, snapshot, 'selector', {
       selectorProvider: selectorProvider.provider,
       selectorProviderSource: selectorProvider.providerSource,
       rationale: truncateUtf8(selectorResult.rationale, SELECTOR_RATIONALE_LOG_MAX_BYTES).value,
-    });
+    }));
     signal?.throwIfAborted();
     return this.buildResult(pool, snapshot, selectedIds, step);
   }
@@ -346,13 +354,13 @@ export class DynamicFacetSelectorCoordinator {
       readonly rationale: string;
     },
   ): void {
-    log.debug('Dynamic facet selection resolved', {
+    log.debug('Dynamic facet selection resolved', redactExecutionValue({
       step: step.name,
       identity,
       round: snapshot.round,
       selectionSource,
       ...selectorDetails,
       selected: snapshot.selected_ids,
-    });
+    }));
   }
 }

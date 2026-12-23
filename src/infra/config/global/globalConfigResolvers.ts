@@ -2,20 +2,36 @@ import type { GlobalConfig } from '../../../core/models/config-types.js';
 import { envVarNameFromPath } from '../env/config-env-overrides.js';
 import { loadGlobalConfig, validateCliPath } from './globalConfigCore.js';
 
-export function resolveAnthropicApiKey(): string | undefined {
-  const envKey = process.env[envVarNameFromPath('anthropic_api_key')];
+import { CredentialFileContentError, PROVIDER_CREDENTIAL_FIELDS } from '../credentials.js';
+import { createCredentialFileResolver } from '../credentials-file-sync.js';
+import { getGlobalConfigDir, getProjectConfigDir } from '../paths.js';
+
+function resolveProviderCredential(provider: keyof typeof PROVIDER_CREDENTIAL_FIELDS, projectCwd: string | undefined): string | undefined {
+  const [key, field, nativeEnv] = PROVIDER_CREDENTIAL_FIELDS[provider];
+  const envKey = process.env[envVarNameFromPath(key)];
   if (envKey) return envKey;
 
-  const config = loadGlobalConfig();
-  return config.anthropicApiKey;
+  const nativeKey = provider === 'openai' ? process.env.CODEX_API_KEY || process.env[nativeEnv] : process.env[nativeEnv];
+  const projectDir = projectCwd === undefined ? undefined : getProjectConfigDir(projectCwd);
+  let fileValue: string | undefined;
+  try {
+    fileValue = createCredentialFileResolver(getGlobalConfigDir(), projectDir)([key]);
+  } catch (error) {
+    if (nativeKey && error instanceof CredentialFileContentError) return nativeKey;
+    throw error;
+  }
+  if (fileValue === undefined) return loadGlobalConfig()[field];
+  // Preserve each provider's legacy fallback when there is no file value.
+  // When a file participates, its value has lower priority than native environment authentication.
+  return nativeKey || fileValue;
 }
 
-export function resolveOpenaiApiKey(): string | undefined {
-  const envKey = process.env[envVarNameFromPath('openai_api_key')];
-  if (envKey) return envKey;
+export function resolveAnthropicApiKey(projectCwd?: string): string | undefined {
+  return resolveProviderCredential('anthropic', projectCwd);
+}
 
-  const config = loadGlobalConfig();
-  return config.openaiApiKey;
+export function resolveOpenaiApiKey(projectCwd?: string): string | undefined {
+  return resolveProviderCredential('openai', projectCwd);
 }
 
 export function resolveCodexCliPath(): string | undefined {
@@ -57,20 +73,12 @@ export function resolveCursorCliPath(): string | undefined {
   return validateCliPath(config.cursorCliPath, 'cursor_cli_path');
 }
 
-export function resolveOpencodeApiKey(): string | undefined {
-  const envKey = process.env[envVarNameFromPath('opencode_api_key')];
-  if (envKey) return envKey;
-
-  const config = loadGlobalConfig();
-  return config.opencodeApiKey;
+export function resolveOpencodeApiKey(projectCwd?: string): string | undefined {
+  return resolveProviderCredential('opencode', projectCwd);
 }
 
-export function resolveCursorApiKey(): string | undefined {
-  const envKey = process.env[envVarNameFromPath('cursor_api_key')];
-  if (envKey) return envKey;
-
-  const config = loadGlobalConfig();
-  return config.cursorApiKey;
+export function resolveCursorApiKey(projectCwd?: string): string | undefined {
+  return resolveProviderCredential('cursor', projectCwd);
 }
 
 export function resolveCopilotCliPath(): string | undefined {
@@ -112,20 +120,10 @@ export function resolveDevinCliPath(): string | undefined {
   return validateCliPath(config.devinCliPath, 'devin_cli_path');
 }
 
-export function resolveCopilotGithubToken(): string | undefined {
-  const envKey = process.env[envVarNameFromPath('copilot_github_token')];
-  if (envKey) return envKey;
-
-  const config = loadGlobalConfig();
-  return config.copilotGithubToken;
+export function resolveCopilotGithubToken(projectCwd?: string): string | undefined {
+  return resolveProviderCredential('copilot', projectCwd);
 }
 
-export function resolveKiroApiKey(): string | undefined {
-  const envKey = process.env[envVarNameFromPath('kiro_api_key')];
-  if (envKey) return envKey;
-
-  const config = loadGlobalConfig();
-  if (config.kiroApiKey) return config.kiroApiKey;
-
-  return process.env.KIRO_API_KEY;
+export function resolveKiroApiKey(projectCwd?: string): string | undefined {
+  return resolveProviderCredential('kiro', projectCwd) || process.env.KIRO_API_KEY;
 }

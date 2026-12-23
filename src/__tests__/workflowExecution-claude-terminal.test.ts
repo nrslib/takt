@@ -3,9 +3,18 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { WorkflowConfig, WorkflowResumePoint } from '../core/models/index.js';
+import type { ProviderEventLogRecord } from '../core/logging/providerEvent.js';
+import { createProviderEventLogger } from '../core/logging/providerEventLogger.js';
+import type { AgentResponse, WorkflowConfig, WorkflowResumePoint } from '../core/models/index.js';
+import { WorkflowEngine } from '../core/workflow/index.js';
+import type { WorkflowStepFailureSummary } from '../core/workflow/types.js';
 import { buildWorkflowStepParticipationIdentity } from '../core/workflow/workflow-step-participation-index.js';
 import { normalizeRule } from '../infra/config/loaders/workflowRuleNormalizer.js';
+import { normalizeWorkflowConfig } from '../infra/config/loaders/workflowParser.js';
+import { ClaudeTerminalProvider } from '../infra/providers/claude-terminal.js';
+import type { StreamEvent } from '../shared/types/provider.js';
+import { DebugLogger } from '../shared/utils/debug.js';
+import { registerExecutionSecrets, withExecutionEnvironment } from '../shared/utils/execution-env.js';
 
 const terminalMocks = vi.hoisted(() => ({
   start: vi.fn().mockResolvedValue({ id: 'tmux-session', name: 'takt-claude-terminal' }),
@@ -159,6 +168,168 @@ describe('executeWorkflow claude-terminal integration', () => {
     }
     await rm(projectDir, { recursive: true, force: true });
     await rm(globalConfigDir, { recursive: true, force: true });
+  });
+
+  it.each(['sensitive key', 'ordinary key', 'invalid verdict', 'valid response'] as const)(
+    'publishes the structured response and diagnostics safely for a %s', async (scenario) => {
+      const valid = scenario === 'valid response';
+      const invalidVerdict = scenario === 'invalid verdict';
+      const credential = valid ? 'defect' : 'fixture-claude-terminal-credential';
+      const key = scenario === 'sensitive key' ? credential : 'unexpected_field';
+      const payload = valid || invalidVerdict
+        ? { decision: valid ? 'defect' : 'unknown' }
+        : { [key]: 1, '[REDACTED]': 2 };
+      const configDirectory = join(projectDir, '.takt');
+      const schemaDirectory = join(configDirectory, 'schemas');
+      await mkdir(schemaDirectory, { recursive: true });
+      await writeFile(join(configDirectory, 'credentials.yaml'), JSON.stringify({
+        mcp: { servers: { auth: { FIXTURE_TERMINAL_TOKEN: credential } } },
+      }));
+      await writeFile(join(schemaDirectory, 'decision.json'), JSON.stringify({
+        type: 'object', properties: { decision: { type: 'string', enum: ['defect', 'external'] } }, additionalProperties: false,
+      }));
+      terminalMocks.waitForAssistantResponse.mockResolvedValue({
+        sessionId: 'claude-session-1',
+        assistantText: JSON.stringify(payload),
+        events: [],
+      });
+
+      const config = normalizeWorkflowConfig({
+        name: 'claude-terminal-structured-output', initial_step: 'execute', max_steps: 3,
+        schemas: { decision: 'decision' },
+        steps: [
+          {
+            name: 'execute', persona: 'implement', instruction: 'Respond with a decision.',
+            structured_output: { schema_ref: 'decision' },
+            rules: [{ condition: 'when(structured.execute.decision == "defect")', next: 'fix_ci' }],
+          },
+          {
+            name: 'fix_ci', persona: 'implement', instruction: 'Fix the CI failure.',
+            rules: [{ condition: 'always', next: 'COMPLETE' }],
+          },
+        ],
+      }, projectDir);
+      const resultEvents: Extract<StreamEvent, { type: 'result' }>[] = [];
+      const engine = new WorkflowEngine(config, projectDir, 'task', {
+        projectCwd: projectDir, provider: 'claude-terminal',
+        providerSource: 'runtime-v1', reportDirName: 'structured-output',
+        mcpAssignment: {
+          servers: { auth: { command: 'fixture-terminal-mcp', env: { API_TOKEN: '${FIXTURE_TERMINAL_TOKEN}' } } },
+          defaults: { servers: ['auth'] },
+        },
+        onStream: (event) => { if (event.type === 'result') resultEvents.push(event); },
+      });
+      let failure: WorkflowStepFailureSummary | undefined;
+      engine.on('workflow:abort', (_state, _reason, _kind, result) => { failure = result; });
+      const startedSteps: string[] = [];
+      engine.on('step:start', (step) => { startedSteps.push(step.name); });
+
+      const returned: AgentResponse[] = [];
+      const realSetup = ClaudeTerminalProvider.prototype.setup;
+      const setup = vi.spyOn(ClaudeTerminalProvider.prototype, 'setup').mockImplementation(function (this: ClaudeTerminalProvider, config) {
+        const agent = realSetup.call(this, config);
+        return { ...agent, call: async (prompt, options) => {
+          const response = await agent.call(prompt, options);
+          returned.push(response);
+          return response;
+        } };
+      });
+      const debug = vi.spyOn(DebugLogger.prototype, 'writeLog').mockImplementation(() => {});
+      try {
+        const state = await engine.run();
+        expect(terminalMocks.waitForAssistantResponse).toHaveBeenCalled();
+        expect(returned.length).toBeGreaterThan(0);
+        expect(resultEvents.length).toBeGreaterThan(0);
+        if (valid) {
+          expect(state.status).toBe('completed');
+          expect(state.structuredOutputs.get('execute')?.decision === 'defect').toBe(true);
+          expect(startedSteps).toEqual(['execute', 'fix_ci']);
+          expect(resultEvents.every(({ data }) => data.success)).toBe(true);
+          return;
+        }
+
+        expect(state.status).toBe('aborted');
+        expect(state.structuredOutputs.has('execute')).toBe(false);
+        expect(startedSteps).toEqual(['execute']);
+        expect(failure?.failureCategory).toBe('provider_error');
+        expect(returned.every((response) => response.status === 'error' && response.failureCategory === 'provider_error')).toBe(true);
+        expect(resultEvents.every(({ data }) => !data.success)).toBe(true);
+
+        const log = JSON.stringify(debug.mock.calls.filter(([, component, message]) =>
+          component === 'step-executor' && message === 'Structured output failed'));
+        const userError = JSON.stringify(failure);
+        const stream = JSON.stringify(resultEvents);
+        const publicResponses = JSON.stringify(returned);
+        expect.soft(userError.includes(credential), 'workflow failure must hide the credential').toBe(false);
+        expect.soft(log.includes(credential), 'step diagnostic log must hide the credential').toBe(false);
+        expect.soft(stream.includes(credential), 'result event must hide the credential').toBe(false);
+        expect.soft(publicResponses.includes(credential), 'public provider response must hide the credential').toBe(false);
+        if (invalidVerdict) {
+          expect(failure?.error).toMatch(/structured output validation failed.*decision/iu);
+          return;
+        }
+
+        const publicKey = scenario === 'sensitive key' ? '[REDACTED]' : key;
+        for (const diagnostic of [failure?.error, log, ...resultEvents.map(({ data }) => data.error)]) {
+          expect(diagnostic?.includes('structured output validation failed')).toBe(true);
+          expect(diagnostic?.includes(publicKey)).toBe(true);
+        }
+        for (const response of returned) {
+          const rejected = response.rejectedStructuredOutput;
+          expect(Object.keys(rejected ?? {}).length).toBe(2);
+          expect(rejected?.['[REDACTED]']).toBe(2);
+          expect(rejected?.[scenario === 'sensitive key' ? '[REDACTED]#1' : key]).toBe(1);
+        }
+      } finally {
+        setup.mockRestore();
+        debug.mockRestore();
+      }
+    },
+  );
+
+  it('keeps provider-event log redaction independent of credentials loaded for the MCP call', async () => {
+    const configDirectory = join(projectDir, '.takt');
+    const mcpCredential = 'defect';
+    const executionCredential = 'fixture-registered-execution-value';
+    await mkdir(configDirectory, { recursive: true });
+    await writeFile(join(configDirectory, 'credentials.yaml'), JSON.stringify({
+      mcp: { servers: { auth: { FIXTURE_TERMINAL_TOKEN: mcpCredential } } },
+    }));
+    terminalMocks.waitForAssistantResponse.mockResolvedValue({
+      sessionId: 'claude-session-1',
+      assistantText: `Found a ${mcpCredential} (${executionCredential})`,
+      events: [],
+    });
+    const logger = createProviderEventLogger({
+      logsDir: projectDir, sessionId: 'provider-log', runId: 'fixture-run', enabled: true,
+    });
+    const streamedText: string[] = [];
+    const engine = new WorkflowEngine(makeConfig(), projectDir, 'task', {
+      projectCwd: projectDir,
+      provider: 'claude-terminal',
+      providerSource: 'runtime-v1',
+      mcpAssignment: {
+        servers: { auth: { command: 'fixture-terminal-mcp', env: { API_TOKEN: '${FIXTURE_TERMINAL_TOKEN}' } } },
+        defaults: { servers: ['auth'] },
+      },
+      onStream: (event) => { if (event.type === 'text') streamedText.push(event.data.text); },
+      onProviderStream: (context, event) => logger.logEvent(context, event),
+    });
+
+    const state = await withExecutionEnvironment({}, async () => {
+      registerExecutionSecrets([executionCredential]);
+      const result = await engine.run();
+      logger.flush();
+      return result;
+    });
+
+    expect(state.status).toBe('completed');
+    const records = (await readFile(logger.filepath, 'utf8')).trim().split('\n')
+      .map((line) => JSON.parse(line) as ProviderEventLogRecord);
+    const savedText = records.filter((record) => record.event_type === 'text')
+      .map((record) => record.data.text).join('');
+    expect(savedText === `Found a ${mcpCredential} ([REDACTED])`).toBe(true);
+    expect(streamedText.join('') === 'Found a [REDACTED] ([REDACTED])').toBe(true);
   });
 
   it('Given workflow root deny ask handler, When claude-terminal runs through executeWorkflow, Then terminal startup is not blocked', async () => {

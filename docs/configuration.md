@@ -100,14 +100,7 @@ assistant:
 #   claude-sdk:
 #     default_permission_mode: edit
 
-# API Key configuration (optional)
-# Can be overridden by environment variables TAKT_ANTHROPIC_API_KEY / TAKT_OPENAI_API_KEY / TAKT_OPENCODE_API_KEY / TAKT_CURSOR_API_KEY / TAKT_COPILOT_GITHUB_TOKEN / TAKT_KIRO_API_KEY. DeepSeek Harness uses its official credential store ($DSH_HOME/.credentials.yaml, default ~/.dsh/.credentials.yaml) or DEEPSEEK_API_KEY, with optional DEEPSEEK_BASE_URL (not YAML API-key fields).
-# anthropic_api_key: sk-ant-...  # For Claude (Anthropic)
-# openai_api_key: sk-...         # For Codex (OpenAI)
-# opencode_api_key: ...          # For OpenCode
-# cursor_api_key: ...            # For Cursor Agent (optional; login session fallback is also supported)
-# copilot_github_token: ...      # For Copilot (GitHub token)
-# kiro_api_key: ...              # For Kiro CLI
+# Store TAKT credentials in the project’s `.takt/credentials.yaml` or the global `~/.takt/credentials.yaml`. Use `.takt/credentials.sample.yaml` as a template and keep populated credentials files out of Git.
 
 # CLI path overrides (optional)
 # Override provider CLI binaries (must be absolute paths to executable files)
@@ -325,7 +318,7 @@ Omitting `remote_worker` disables the network listener. An explicit builtin limi
 
 When `port: 0` is used, find the actual listening port in the startup info record's `message` in `~/.takt/daemon-logs/*.json`. If `TAKT_CONFIG_DIR` is set, look in `$TAKT_CONFIG_DIR/daemon-logs/*.json` instead. Match the PID in `Daemon started (12345), worker port: 49152` to the current daemon's PID. Manual startup (`takt daemon --resident`) and automatic startup both write this record. Combine the listening host and the recorded port to form the worker URL; for example, host `127.0.0.1` and port `49152` give `http://127.0.0.1:49152`. Worker URLs outside localhost require HTTPS. With a reverse proxy, use its public HTTPS URL for workers and forward it to the daemon's internal listening host and port; the public port can differ from the recorded port.
 
-Credential values accept only `${ENV_NAME}` references, not plaintext secrets. References resolve in the daemon's environment. Empty, unset, or larger-than-8192-byte values cause delivery to fail. Unconfigured environment variables are not automatically distributed.
+Keep `${ENV_NAME}` references in the daemon configuration to enable the corresponding delivery slots. TAKT first reads the daemon environment and then the matching slot under `daemon.remote_worker.credentials` in the assigned project or global credentials file. If the variable is empty or unset, TAKT searches the assigned project's credentials file first and then the daemon's global credentials file. A delivery fails if the selected value is missing or exceeds 8192 bytes. Only slots enabled by the daemon configuration are sent.
 
 | `providers` key | Task subprocess variable |
 |-----------------|--------------------------|
@@ -980,14 +973,16 @@ export TAKT_CURSOR_API_KEY=...
 # For GitHub Copilot CLI
 export TAKT_COPILOT_GITHUB_TOKEN=ghp_...
 
-# For Kiro CLI (`KIRO_API_KEY` is also accepted if TAKT_KIRO_API_KEY and kiro_api_key are unset)
+# For Kiro CLI (see the Kiro priority rules below)
 export TAKT_KIRO_API_KEY=...
 ```
 
-### Config File
+### Credentials File
+
+Store TAKT credentials in the project’s `.takt/credentials.yaml` or the global `~/.takt/credentials.yaml`. Use `.takt/credentials.sample.yaml` as a template and keep populated credentials files out of Git.
 
 ```yaml
-# ~/.takt/config.yaml
+# ~/.takt/credentials.yaml
 anthropic_api_key: sk-ant-...  # For Claude
 openai_api_key: sk-...         # For Codex
 opencode_api_key: ...          # For OpenCode
@@ -998,7 +993,7 @@ kiro_api_key: ...              # For Kiro CLI
 
 ### Priority
 
-Environment variables take precedence over `config.yaml` settings.
+Environment variables take precedence, followed by the project credentials file and then the global credentials file. This release still accepts legacy values in `config.yaml` and `runtime.yaml` and warns where to move them. The next release will treat legacy plaintext credentials in those files as errors.
 
 | Provider | Environment Variable | Config Key |
 |----------|---------------------|------------|
@@ -1009,19 +1004,18 @@ Environment variables take precedence over `config.yaml` settings.
 | DeepSeek Harness | Official store `$DSH_HOME/.credentials.yaml` (default `~/.dsh/.credentials.yaml`) or `DEEPSEEK_API_KEY` (optional `DEEPSEEK_BASE_URL`) | - |
 | Cursor Agent | `TAKT_CURSOR_API_KEY` | `cursor_api_key` |
 | GitHub Copilot CLI | `TAKT_COPILOT_GITHUB_TOKEN` | `copilot_github_token` |
-| Kiro CLI | `TAKT_KIRO_API_KEY` (`KIRO_API_KEY` fallback) | `kiro_api_key` |
+| Kiro CLI | `TAKT_KIRO_API_KEY`, `KIRO_API_KEY` (see below) | `kiro_api_key` |
 | Devin CLI | `devin auth login` credential store | - |
+
+When either `credentials.yaml` contains a Kiro key, Kiro uses the first available value in this order: `TAKT_KIRO_API_KEY`, `KIRO_API_KEY`, the project credentials file, then the global credentials file. If neither credentials file contains a Kiro key, the order is `TAKT_KIRO_API_KEY`, the legacy `kiro_api_key` in `config.yaml`, then `KIRO_API_KEY`.
 
 ### Security
 
-- If you write API keys in `config.yaml`, be careful not to commit this file to Git.
-- Consider using environment variables instead.
-- Add `~/.takt/config.yaml` to your global `.gitignore` if needed.
 - Cursor provider can run without API key when `cursor-agent login` is already configured.
 - If you set credentials, installing the corresponding CLI tool (Claude SDK, Codex, or Pi) is not necessary. TAKT directly calls the respective API. DeepSeek Harness requires `takt install deepseek-harness` and supports Linux x64/arm64 with glibc `>= 2.28`, macOS arm64 `>= 14.0`, and Windows x64.
 - TAKT passes the selected DeepSeek credential reference to the official runtime and never reads, copies, or rewrites saved credential values.
 - Copilot provider requires the `copilot` CLI to be installed. The GitHub token is used for authentication.
-- Kiro provider requires the `kiro-cli` CLI to be installed. `TAKT_KIRO_API_KEY` / `kiro_api_key` is passed to the child process as `KIRO_API_KEY`; if neither is set, TAKT uses the official `KIRO_API_KEY` environment variable.
+- Kiro provider requires the `kiro-cli` CLI to be installed. TAKT passes the selected key to the child process as `KIRO_API_KEY`.
 - Devin provider requires the `devin` CLI to be installed and authenticated with `devin auth login`; TAKT passes no credentials to the child process beyond `WINDSURF_API_KEY`, which is forwarded to the Devin child environment when set.
 
 ### CLI Path Overrides
@@ -1524,6 +1518,8 @@ the following legacy settings:
 On first launch TAKT generates `~/.takt/runtime.yaml` atomically and never overwrites an existing file; the project `.takt/runtime.yaml` is never generated automatically. A fresh environment is written with the selected provider/model as `provider.profiles.default` plus `provider.defaults.profile: default`. An environment that already has legacy provider settings receives only an inactive `version: 1` file, so its behavior does not change until you migrate.
 
 ## Runtime MCP Configuration in `runtime.yaml`
+
+Keep references such as `Bearer ${MCP_TOKEN}` in `runtime.yaml`. Set `MCP_TOKEN` in the environment or under `mcp.servers.<server>.MCP_TOKEN` in a credentials file. The server name matches the entry in `runtime.yaml`.
 
 The `mcp` section in `runtime.yaml` defines MCP servers and assigns them to agents. It sits alongside `provider` at the top level and can be active without a `provider` section. In that case, provider/model resolution continues through legacy `config.yaml` while MCP servers are injected.
 
