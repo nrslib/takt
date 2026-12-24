@@ -1,5 +1,3 @@
-import { getAgentOutputContext, preserveAgentOutput } from '../../../shared/utils/agent-output.js';
-import { redactExecutionSecrets, redactExecutionValue, withExecutionSecrets } from '../../../shared/utils/execution-secrets.js';
 import { reportInputEntries } from '../../models/workflow-report-input.js';
 import { maskMachineCheckPolicyIds } from '../machine-checks/directives.js';
 import { machineCheckDisplayResolver, prepareMachineCheckReviewResults } from '../machine-checks/review-results.js';
@@ -12,6 +10,7 @@ import { machineCheckDisplayResolver, prepareMachineCheckReviewResults } from '.
  */
 
 import { existsSync, writeFileSync } from 'node:fs';
+import { redactExecutionSecrets } from '../../../shared/utils/execution-secrets.js';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { renderPhaseContext, stripPhaseContext } from '../../../shared/prompts/phase-context.js';
 import type {
@@ -1376,14 +1375,13 @@ export class StepExecutor {
       return { response };
     }
 
-    const { original, secrets } = getAgentOutputContext(response);
     try {
-      let structuredOutput = original.structuredOutput;
+      let structuredOutput = response.structuredOutput;
       if (structuredOutput === undefined) {
         if (supportsStructuredOutput !== false) {
           throw new Error('Structured output response is missing');
         }
-        structuredOutput = parseStructuredOutputObject(original.content);
+        structuredOutput = parseStructuredOutputObject(response.content);
       }
 
       const validationSchema = step.structuredOutput.validationSchema
@@ -1394,17 +1392,17 @@ export class StepExecutor {
         language: this.deps.getLanguage(),
       });
       validateStructuredOutputAgainstSchema(structuredOutput, validationSchema);
-      if (structuredOutput === original.structuredOutput) {
+      if (structuredOutput === response.structuredOutput) {
         return { response };
       }
       return {
-        response: preserveAgentOutput({ ...original, structuredOutput }, {
+        response: {
           ...response,
           structuredOutput,
-        }, secrets),
+        },
       };
     } catch (error) {
-      const detail = withExecutionSecrets(secrets, () => redactExecutionSecrets(getErrorMessage(error)));
+      const detail = getErrorMessage(error);
       const failureReason = supportsStructuredOutput !== false
         && response.structuredOutput === undefined
         ? 'missing'
@@ -1426,7 +1424,7 @@ export class StepExecutor {
           ? 'schema_config'
           : 'model_output',
         ...(error instanceof StructuredOutputValueValidationError
-          ? { invalidIssues: withExecutionSecrets(secrets, () => redactExecutionValue(error.issues)) }
+          ? { invalidIssues: error.issues }
           : {}),
       };
     }

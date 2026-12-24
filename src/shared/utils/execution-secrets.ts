@@ -8,16 +8,14 @@ export function setExecutionSecrets(values: readonly string[]): void {
   secrets = [...new Set(values.filter((value) => value.length > 0))].sort((a, b) => b.length - a.length);
 }
 
-export function getExecutionSecrets(): readonly string[] { return [...secrets, ...executionEnvironmentSecrets(), ...(scopedSecrets.getStore() ?? [])]; }
+export function getExecutionSecrets(): readonly string[] {
+  return [...secrets, ...executionEnvironmentSecrets(), ...(scopedSecrets.getStore() ?? [])];
+}
 
 export function withExecutionSecrets<T>(values: readonly (string | undefined)[], action: () => T): T {
   const active = values.filter((value): value is string => value !== undefined && value.length > 0);
   if (active.length === 0) return action();
   return scopedSecrets.run([...(scopedSecrets.getStore() ?? []), ...active], action);
-}
-
-export function withoutScopedExecutionSecrets<T>(action: () => T): T {
-  return scopedSecrets.run([], action);
 }
 
 function executionSecretRepresentations(values: readonly string[]): string[] {

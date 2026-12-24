@@ -18,8 +18,6 @@ import type { ProviderType } from '../../shared/types/provider.js';
 import type { RunAgentOptions } from '../runner.js';
 import { executeAgent } from '../agent-usecases.js';
 import { parseStructuredOutputObject } from './shared.js';
-import { getAgentOutputContext, preserveAgentOutput } from '../../shared/utils/agent-output.js';
-import { redactExecutionSecrets, redactExecutionValue, withExecutionSecrets } from '../../shared/utils/execution-secrets.js';
 
 export type StructuredAgentControlSource = 'explicit' | 'synthetic';
 
@@ -245,27 +243,20 @@ export async function executeStructuredAgent<T extends Record<string, unknown>>(
       response,
     );
   }
-  const { original, secrets } = getAgentOutputContext(response);
   let structuredOutput: Record<string, unknown>;
   try {
-    structuredOutput = original.structuredOutput ?? parseStructuredOutputObject(original.content);
+    structuredOutput = response.structuredOutput
+      ?? parseStructuredOutputObject(response.content);
     validateStructuredOutputAgainstSchema(structuredOutput, schema);
   } catch (error) {
-    const detail = error instanceof Error ? error.message : 'Structured output validation failed';
-    const message = redactExecutionSecrets(detail, secrets);
-    const rejectedOutput = response.structuredOutput;
-    const rejectedResponse = secrets.length === 0 || rejectedOutput === undefined
-      ? response
-      : preserveAgentOutput(response, {
-        ...response,
-        structuredOutput: withExecutionSecrets(secrets, () => redactExecutionValue(rejectedOutput)),
-      });
-    throw new StructuredAgentContractError(message, rejectedResponse, {
-      cause: secrets.length === 0 ? error : new Error(message),
-    });
+    throw new StructuredAgentContractError(
+      error instanceof Error ? error.message : 'Structured output validation failed',
+      response,
+      { cause: error },
+    );
   }
-  const parsedResponse = { ...response, structuredOutput: structuredOutput as T };
-  return secrets.length === 0
-    ? parsedResponse
-    : preserveAgentOutput({ ...original, structuredOutput }, parsedResponse, secrets);
+  return {
+    ...response,
+    structuredOutput: structuredOutput as T,
+  };
 }

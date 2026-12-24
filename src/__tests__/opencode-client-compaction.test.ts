@@ -1,6 +1,7 @@
 vi.mock('../infra/managed-providers/loader.js', () => import('./helpers/managed-sdk.js'));
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createOpenCodeServerStartMock } from './helpers/opencode-server-process-test-helpers.js';
+import { compactSessionBeforePhase1 } from '../core/workflow/engine/session-compaction.js';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -30,7 +31,7 @@ vi.mock('../infra/opencode/server-process.js', () => ({
   startOpenCodeServer: createOpenCodeServerStartMock(createOpencodeMock),
 }));
 
-const { OpenCodeClient, resetSharedServer } = await import('../infra/opencode/client.js');
+const { OpenCodeClient, compactOpenCodeSession, resetSharedServer } = await import('../infra/opencode/client.js');
 
 type SummarizeRequestOptions = {
   signal?: AbortSignal;
@@ -73,6 +74,33 @@ describe('OpenCodeClient compactSession', () => {
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it('keeps the resolved OpenCode key out of the warning for a failed compaction', async () => {
+    const credential = 'fixture-opencode-compaction-key';
+    const model = 'opencode/big-pickle';
+    const failure = vi.spyOn(OpenCodeClient.prototype, 'compactSession')
+      .mockRejectedValue(new Error(`summary failed for ${credential}`));
+    const warn = vi.fn();
+    try {
+      await expect(compactSessionBeforePhase1({
+        name: 'review', persona: 'reviewer', personaDisplayName: 'Reviewer', instruction: 'review', session: 'compact',
+      }, {
+        cwd: '/repo', sessionId: 'thread-1', resolvedProvider: 'opencode', resolvedModel: model,
+      }, {
+        getProvider: () => ({
+          supportsNativeImageInput: false, supportsStructuredOutput: false, getRuntimeInstructions: () => null,
+          keepsAllowedToolWithoutEdit: () => false,
+          setup: () => { throw new Error('Compaction must not set up a turn'); },
+          compactSession: (options) => compactOpenCodeSession({ ...options, opencodeApiKey: credential }),
+        }),
+        warn,
+      })).rejects.toThrow('summary failed for [REDACTED]');
+      expect(warn).toHaveBeenCalledExactlyOnceWith(expect.any(String),
+        expect.objectContaining({ error: 'summary failed for [REDACTED]' }));
+    } finally {
+      failure.mockRestore();
+    }
   });
 
   it('Given an existing session When compactSession runs Then it calls session.summarize with the SDK payload and abort signal', async () => {

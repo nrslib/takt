@@ -27,6 +27,18 @@ import { TaskPrefixWriter } from '../shared/ui/TaskPrefixWriter.js';
 import { isQueryActive, registerQuery, unregisterQuery } from '../infra/claude/query-manager.js';
 import { makeMachineCheckEvidence } from './helpers/machine-check-evidence.js';
 import { machineCheckFingerprint } from '../core/workflow/machine-checks/attempts.js';
+import { mapTaktAcpUpdateToSessionUpdate } from '../app/acp/sessionUpdates.js';
+import { withProviderCredentialRedaction } from '../infra/provider-credential-redaction.js';
+import type { StreamCallback } from '../shared/types/provider.js';
+import { CodexClient } from '../infra/codex/client.js';
+
+const codexEvents = vi.hoisted(() => ({ runStreamed: vi.fn() }));
+vi.mock('../infra/managed-providers/loader.js', () => import('./helpers/managed-sdk.js'));
+vi.mock('@openai/codex-sdk', () => ({
+  Codex: class {
+    startThread() { return { runStreamed: codexEvents.runStreamed }; }
+  },
+}));
 
 class TestEngine extends EventEmitter {
   public abort = vi.fn();
@@ -1828,6 +1840,24 @@ describe('bindWorkflowExecutionEvents', () => {
     expect(terminalMessage).toContain(errorMessage);
   });
 
+  it('prints the redacted retry time from the Codex response in the terminal summary', async () => {
+    const credential = '7:04 PM';
+    const { engine, out } = createBridgeHarness();
+    const step = { name: 'review', personaDisplayName: 'Reviewer', instruction: '' } as WorkflowStep;
+    codexEvents.runStreamed.mockResolvedValueOnce({ events: (async function* () {
+      yield { type: 'item.completed', item: { id: 'message-1', type: 'agent_message',
+        text: `You've hit your usage limit. Try again at ${credential}.` } };
+      yield { type: 'turn.completed', usage: { input_tokens: 1, output_tokens: 1 } };
+    })() });
+    const response = await new CodexClient().call('coder', 'prompt', { cwd: '/tmp/project', openaiApiKey: credential });
+    engine.emit('step:start', step, 1, 'instruction', { provider: 'codex', model: 'gpt-test' }, 'parent', step.name);
+    engine.emit('step:complete', step, response, 'instruction', step.name);
+
+    const terminalMessage = out.error.mock.calls[0]?.[0] as string;
+    expect(terminalMessage).toContain('retry after [REDACTED]');
+    expect(terminalMessage).not.toContain(credential);
+  });
+
   it('UTF-8 byte budget を超える長い rate limit 要約を省き、元エラーを表示する', () => {
     const errorMessage = 'Original provider error remains visible';
     const resetAtRaw = '時'.repeat(
@@ -2007,6 +2037,33 @@ describe('bindWorkflowExecutionEvents', () => {
       reportDirectory: '/tmp/project/run/reports',
       ndjsonLogPath: '/tmp/project/run/logs/session.jsonl',
     });
+  });
+
+  it.each([
+    { matched: true, failed: false },
+    { matched: true, failed: true },
+    { matched: false, failed: true },
+  ])('preserves ACP tool result semantics with matched=$matched failed=$failed', async ({ matched, failed }) => {
+    const eventSink = vi.fn();
+    const { bridge } = createBridgeHarness({ eventSink });
+    const id = 'fixture-tool-id';
+    const credential = 'fixture-tool-credential';
+    await withProviderCredentialRedaction([credential], {
+      onStream: bridge.emitProviderOutput as StreamCallback,
+    }, async ({ onStream }) => {
+      if (matched) onStream({ type: 'tool_use', data: { id, tool: 'read', input: {} } });
+      onStream({ type: 'tool_result', data: { id, content: `Result: ${credential}`, isError: failed } });
+      return { persona: 'reviewer', status: 'done', content: '', timestamp: new Date() };
+    });
+    await bridge.flushEventSink();
+    const event = eventSink.mock.calls.at(-1)?.[0];
+    const update = mapTaktAcpUpdateToSessionUpdate({ kind: 'workflow_event', event });
+    const content = { type: 'text', text: `Result: ${failed ? '[REDACTED]' : credential}` };
+    expect(update).toEqual(matched
+      ? { sessionUpdate: 'tool_call_update', toolCallId: id, status: failed ? 'failed' : 'completed',
+        content: [{ type: 'content', content }] }
+      : { sessionUpdate: 'agent_message_chunk', content });
+    expect(event.isError).toBe(failed);
   });
 
   it('event sink へ provider output の公開種別を渡す', async () => {

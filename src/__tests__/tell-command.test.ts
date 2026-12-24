@@ -4,8 +4,6 @@ import { PassThrough } from 'node:stream';
 import type { TellableRunningTask } from '../features/tasks/liveIntervention.js';
 import { getDisplayWidth } from '../shared/utils/text.js';
 import { makeSessionContext } from './test-helpers.js';
-import { formatTaskStateReferenceMarker } from '../shared/task-state-reference.js';
-import { withExecutionSecrets } from '../shared/utils/execution-secrets.js';
 
 function terminalTextWidth(text: string): number {
   const input = Object.assign(new PassThrough(), { isTTY: true });
@@ -387,43 +385,6 @@ describe('runTellCommand', () => {
     expect(notice).toContain('provider unavailable');
     expect(notice).not.toContain('local-task: not a worktree clone');
     expect(mockConfirmWithCancel).not.toHaveBeenCalled();
-    expect(mockIssueTellableRunningTask).not.toHaveBeenCalled();
-  });
-
-  it.each([true, false])('uses the original Assistant reference as the tell default when result ID matches: %s', async (matches) => {
-    const credential = 'payments';
-    const { callAIWithRetry: callAssistant } = await vi.importActual<typeof import('../features/interactive/aiCaller.js')>(
-      '../features/interactive/aiCaller.js',
-    );
-    const context = makeSessionContext();
-    context.provider = {
-      ...context.provider,
-      setup: () => ({ call: async (_prompt, options) => {
-        options.onStream?.({ type: 'tool_use', data: { id: 'task-state-1', tool: 'takt_get_run', input: { runSlug: alternateTarget.runSlug } } });
-        options.onStream?.({ type: 'tool_result', data: { id: matches ? 'task-state-1' : 'unmatched',
-          content: formatTaskStateReferenceMarker(alternateTarget.runSlug), isError: false } });
-        return { persona: 'assistant', content: 'Found the run.', status: 'done', timestamp: new Date() };
-      } }),
-    };
-    const onStream = vi.fn();
-    const { result } = await withExecutionSecrets([credential],
-      () => callAssistant('Inspect', 'system', undefined, '/project', context, { outputMode: 'silent', persistSession: false, onStream }));
-    expect(result?.success).toBe(true);
-    expect(JSON.stringify(onStream.mock.calls).includes(credential)).toBe(false);
-
-    mockInspectTellableRunningTasks.mockReturnValue({ tasks: [target, alternateTarget], excluded: [] });
-    mockCallAIWithRetry.mockResolvedValue({ result: null, error: 'target unavailable' });
-    mockSelectOptionWithDefault.mockResolvedValueOnce(undefined);
-    mockSelectOption.mockResolvedValueOnce(undefined);
-    await runTellCommand({ cwd: '/project', lang: 'en', inlineText: 'Send an update.', history: [],
-      sessionContext: context, preferredRunSlug: result?.referenceRunSlug });
-
-    if (matches) {
-      expect(mockSelectOptionWithDefault).toHaveBeenCalledWith(expect.any(String), expect.any(Array), alternateTarget.runSlug);
-    } else {
-      expect(mockSelectOptionWithDefault).not.toHaveBeenCalled();
-      expect(mockSelectOption).toHaveBeenCalled();
-    }
     expect(mockIssueTellableRunningTask).not.toHaveBeenCalled();
   });
 

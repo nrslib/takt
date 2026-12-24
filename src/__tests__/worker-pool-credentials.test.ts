@@ -1,5 +1,6 @@
 import { withProviderCredentialRedaction } from '../infra/provider-credential-redaction.js';
 import { afterEach, expect, it } from 'vitest';
+import type { StreamEvent } from '../shared/types/provider.js';
 import { RemoteCredentialsConfigSchema, DaemonConfigSchema } from '../core/models/daemon-config-schema.js';
 import { resolveRemoteCredentials, remoteCredentialConfigOverrides } from '../features/workerPool/remoteCredentials.js';
 import { setExecutionSecrets, withExecutionSecrets, redactExecutionSecrets, getExecutionSecrets, redactExecutionValue, redactTruncatedExecutionSecrets } from '../shared/utils/execution-secrets.js';
@@ -169,19 +170,25 @@ it('keeps credential redaction scoped to overlapping asynchronous calls', async 
   expect(getExecutionSecrets().some((value) => value === first || value === second)).toBe(false);
 });
 
-it('redacts credentials echoed in provider errors and streamed events while retaining the response timestamp', async () => {
-  const secret = 'a';
+it('redacts provider diagnostics without altering response content or streamed text', async () => {
+  const secret = 'fixture-provider-credential';
   const timestamp = new Date();
-  const events: unknown[] = [];
+  const content = `Provider output: ${secret}`;
+  const events: StreamEvent[] = [];
   const response = await withProviderCredentialRedaction([secret], {
-    onStream: (event) => events.push(event),
+    onStream: (event) => {
+      expect(getExecutionSecrets()).not.toContain(secret);
+      events.push(event);
+    },
   }, async (options) => {
-    options.onStream({ type: 'text', data: { text: `Authentication error: ${secret}` } });
-    return { persona: 'fixture', status: 'error', timestamp, content: secret, error: secret };
+    options.onStream({ type: 'text', data: { text: content } });
+    options.onStream({ type: 'error', data: { message: `Authentication error: ${secret}` } });
+    return { persona: 'fixture', status: 'error', timestamp, content, error: `Authentication error: ${secret}` };
   });
 
-  expect(response.timestamp).toBe(timestamp);
-  expect(response.error).toBe('[REDACTED]');
-  expect(response.content).toBe('[REDACTED]');
-  expect(events).toEqual([{ type: 'text', data: { text: 'Authentic[REDACTED]tion error: [REDACTED]' } }]);
+  expect(response).toMatchObject({ timestamp, status: 'error', content, error: 'Authentication error: [REDACTED]' });
+  expect(events).toEqual([
+    { type: 'text', data: { text: content } },
+    { type: 'error', data: { message: 'Authentication error: [REDACTED]' } },
+  ]);
 });

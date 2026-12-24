@@ -3,7 +3,6 @@ import { randomUUID } from 'node:crypto';
 import stringWidth from 'string-width';
 import type { Goal } from '../infra/goals/schema.js';
 import { goalRecord } from './helpers/goal-fixtures.js';
-import { withExecutionSecrets } from '../shared/utils/execution-secrets.js';
 
 const doubles = vi.hoisted(() => ({
   update: vi.fn(), options: vi.fn(), language: vi.fn(), label: vi.fn(), send: vi.fn(), slack: vi.fn(), log: vi.fn(),
@@ -35,17 +34,6 @@ beforeEach(() => {
 });
 
 describe('notifyManagerTurnFailure', () => {
-  it.each(['credential substring', 'saved repository path'])('redacts the published repository heading with a %s', async (scope) => {
-    const credential = 'fixture-heading-credential';
-    const repositoryDirectory = `/repo/${credential}`;
-    const scopedValue = scope === 'saved repository path' ? repositoryDirectory : credential;
-    const message = await withExecutionSecrets([scopedValue], () =>
-      notifyManagerTurnFailure(repositoryDirectory, undefined, new Error('Registration blocked')));
-    expect(message?.includes('· [REDACTED]')).toBe(true);
-    expect(doubles.slack).toHaveBeenCalledOnce();
-    expect(JSON.stringify([message, doubles.slack.mock.calls]).includes(credential)).toBe(false);
-  });
-
   describe.each(['conversation', 'goal'] as const)('%s failure reason normalization', (destination) => {
     it.each([
       { name: 'ANSI-obfuscated sensitive key', raw: 'failed api_\u001b[31mtoken\u001b[0m=fixture-secret', expected: 'failed api_token=[REDACTED]' },
