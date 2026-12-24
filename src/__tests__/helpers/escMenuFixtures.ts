@@ -25,7 +25,6 @@ const menuMocks = vi.hoisted(() => ({
   findExistingPr: vi.fn(),
   createPullRequestSafely: vi.fn(),
   loadWorkflow: vi.fn(),
-  loadWorkflows: vi.fn(),
   loadRunSessionContext: vi.fn(),
   listRecentRuns: vi.fn(),
   updatePersonaSession: vi.fn(),
@@ -52,7 +51,6 @@ vi.mock('../../infra/config/index.js', async (importOriginal) => ({
   resolveConfigValues: () => ({ language: 'en', interactivePreviewSteps: 1 }),
   resolveWorkflowConfigValues: () => ({ language: 'en', interactivePreviewSteps: 1 }),
   resolveNonWorkflowProviderOptions: () => undefined,
-  loadAllStandaloneWorkflowsWithSources: (...args: unknown[]) => menuMocks.loadWorkflows(...args),
   loadWorkflowByIdentifier: (...args: unknown[]) => menuMocks.loadWorkflow(...args),
   getWorkflowDescription: (): ReturnType<typeof import('../../infra/config/index.js').getWorkflowDescription> => ({
     name: 'menu-workflow', description: 'Menu workflow', workflowStructure: 'implement', stepPreviews: [], companionReviewMode: 'completion',
@@ -134,9 +132,6 @@ export function createEscMenuFixture() {
     steps: [{ name: 'implement', personaDisplayName: 'Implement', instruction: 'Implement' }],
   }, 'project:menu-workflow');
   menuMocks.loadWorkflow.mockReturnValue(workflow);
-  const workflows: ReturnType<typeof import('../../infra/config/index.js').loadAllStandaloneWorkflowsWithSources> =
-    new Map([['menu-workflow', { config: workflow, source: 'project' }]]);
-  menuMocks.loadWorkflows.mockReturnValue(workflows);
   menuMocks.listRecentRuns.mockReturnValue([{
     slug: 'previous-run', task: 'Keep scope', workflow: 'menu-workflow', status: 'completed', startTime: '2026-10-08T00:00:00Z',
   }]);

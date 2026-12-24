@@ -2,6 +2,8 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import type { SettingsChatMessage, SettingsChatProposal, SettingsYamlFile, SettingsYamlSnapshot } from '../../../../src/core/models/settings-yaml.js';
 import { requestSettingsChat } from '../../../public/api.js';
 import { EditorChatActivity, EditorChatTranscript } from '../../shared/editor-chat.js';
+import { useSpeechInput } from '../../shared/use-speech-input.js';
+import { SpeechInputButton } from '../../shared/speech-input-button.js';
 
 export interface SettingsChatBase {
   snapshot: SettingsYamlSnapshot;
@@ -29,6 +31,15 @@ export function SettingsEditChat({ file, projectId, targetName, base, open, disa
   const composer = useRef<HTMLTextAreaElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
   const sending = pending !== undefined;
+  const speech = useSpeechInput(JSON.stringify([projectId, file]), open && !disabled && !sending,
+    (text) => setInput((current) => {
+      const combined = current + text;
+      const next = combined.slice(0, 4_000);
+      const lastCodeUnit = next.charCodeAt(next.length - 1);
+      const nextCodeUnit = combined.charCodeAt(next.length);
+      return lastCodeUnit >= 0xD800 && lastCodeUnit <= 0xDBFF && nextCodeUnit >= 0xDC00 && nextCodeUnit <= 0xDFFF
+        ? next.slice(0, -1) : next;
+    }));
   const stale = proposal !== undefined && (proposal.base.snapshot !== base.snapshot || proposal.base.draft !== base.draft);
 
   useLayoutEffect(() => {
@@ -41,6 +52,7 @@ export function SettingsEditChat({ file, projectId, targetName, base, open, disa
   async function send() {
     const message = input.trim();
     if (!open || disabled || message === '' || request.current !== null) return;
+    speech.cancel();
     const controller = new AbortController();
     request.current = controller;
     setPending({ message, startedAt: performance.now() });
@@ -73,6 +85,7 @@ export function SettingsEditChat({ file, projectId, targetName, base, open, disa
   }
 
   function close() {
+    speech.cancel();
     cancel();
     onClose();
   }
@@ -125,9 +138,12 @@ export function SettingsEditChat({ file, projectId, targetName, base, open, disa
           event.currentTarget.form?.requestSubmit();
         }} />
       <p id="settings-ai-message-help" className="small">メッセージと一部の設定値を AI に送ります。認証情報は入力しないでください。</p>
-      {pending !== undefined ? <div className="scope"><EditorChatActivity startedAt={pending.startedAt} />
-        <button type="button" onClick={() => { cancel(); setNotice('相談を中断しました。'); composer.current?.focus(); }}>中断</button></div>
-        : <button className="primary" disabled={disabled || input.trim() === ''}>送信</button>}
+      <div className="editor-chat-actions">
+        <SpeechInputButton speech={speech} />
+        {pending !== undefined ? <div className="scope"><EditorChatActivity startedAt={pending.startedAt} />
+          <button type="button" onClick={() => { cancel(); setNotice('相談を中断しました。'); composer.current?.focus(); }}>中断</button></div>
+          : <button className="primary" disabled={disabled || input.trim() === ''}>送信</button>}
+      </div>
     </form>
   </aside>;
 }
