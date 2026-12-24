@@ -1728,10 +1728,7 @@ it('rejects approval after the workspace no longer owns the proposal repository'
   const pending = (await fixture.store.read(target))!.record.proposals[0]!;
   await removeWorkspaceRepository(directory, workspace.id, repository);
   const response = await api('commands', { kind: 'proposal', target, proposalId: pending.proposalId, revision: pending.revision, approve: true });
-  expect(response.status).toBe(202);
-  const receipt = receiptSchema.parse(await response.json());
-  await fixture.settled();
-  expect(await json(operationPath(receipt))).toMatchObject({ status: 'failed' });
+  expect(response.status, await response.clone().text()).toBe(409);
   expect((await new GoalStore(repository).list()).goals).toEqual([]);
   expect((await fixture.store.read(target))!.record.proposals).toEqual([pending]);
 });

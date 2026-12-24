@@ -5562,10 +5562,20 @@ steps:
       let created = false;
       const commands: Array<Record<string, unknown>> = [];
       await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
-        const target = new URL(route.request().url()).searchParams.get('target');
+        const { searchParams } = new URL(route.request().url());
+        const target = searchParams.get('target');
         const state: DashboardState = {
           webOperationIds: true,
           inventory: { managers: [first, second], goals: [], inquiries: [], running: false, incomplete: false },
+          ...(searchParams.get('goals') === '1' ? {
+            managerProposals: {
+              incomplete: false,
+              proposals: created ? [{
+                target: first.id, proposalId: proposal.proposalId, revision: proposal.revision,
+                repository: proposal.repository, title: proposal.title,
+              }] : [],
+            },
+          } : {}),
           conversation: target === null ? undefined : { messages: [], next: null, running: false, incomplete: false,
             proposalDiscussion: true, quintProposalVerification: true, proposals: created && target === first.id ? [proposal] : [] },
         };

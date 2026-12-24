@@ -279,8 +279,7 @@ export class DirectorDashboard {
         const goal = await this.verifyGoal(manager, selected.goal.repositoryDirectory, selected.goal.id);
         message = goalMessage({ ...selected, goal: { ...selected.goal, title: goal.title, objective: goal.objective } }, input.text);
       }
-      return this.accept(assignment, { kind: 'message', text: message,
-        ...(input.proposalReference === undefined ? {} : { proposalReference: input.proposalReference }) }, webOperation, images);
+      return this.accept(assignment, { kind: 'message', text: message }, webOperation, images);
     }
     if (input.kind === 'proposal' || input.kind === 'verify-proposal-quint') {
       const { proposalId, revision } = input;
