@@ -74,14 +74,6 @@ function collectValues(value: unknown, values: Set<string>, seen = new WeakSet<o
   }
 }
 
-function collectEmbeddedValues(value: unknown, values: Set<string>, seen = new WeakSet<object>()): void {
-  if (typeof value === 'string' && value !== REDACTED) collectEmbeddedSensitiveValues(value, values);
-  else if (value !== null && typeof value === 'object' && !seen.has(value)) {
-    seen.add(value);
-    Object.values(value).forEach((item) => collectEmbeddedValues(item, values, seen));
-  }
-}
-
 function isMergeKey(key: unknown, mergeEnabled: boolean): boolean {
   return isScalar(key) && ((typeof key.value === 'symbol' && key.value.description === '<<')
     || (mergeEnabled && key.value === '<<' && (key.type === undefined || key.type === 'PLAIN')));
@@ -177,7 +169,11 @@ function inspectSettings(source: string, file: SettingsYamlFile, savedSlots?: Re
     locate(doc.contents, []);
     visitLogical(doc.contents, []);
   }
-  collectEmbeddedValues(value, values);
+  for (const { node } of entries) {
+    if (isScalar(node) && typeof node.value === 'string' && node.value !== REDACTED) {
+      collectEmbeddedSensitiveValues(node.value, values);
+    }
+  }
   for (const node of sensitive.keys()) collectValues(node.toJS(doc), values);
 
   const slots = new Map<string, ProtectedSlot>();
@@ -258,10 +254,13 @@ export function restoreSettingsYaml(original: string, candidate: string, file: S
     return { ...slot, text: previous.original.replace(/\r?\n$/u, '') };
   });
   const savedComments = settingsComments(original);
-  const protectedCommentEdits = savedComments.map((comment) => ({
+  const slotRanges = Array.from(saved.slots.values(), ({ start, end }) => ({ start, end }));
+  const commentsOutsideSlots = savedComments.filter((comment) =>
+    !slotRanges.some(({ start, end }) => comment.start >= start && comment.end <= end));
+  const protectedCommentEdits = commentsOutsideSlots.map((comment) => ({
     ...comment, text: redactSettingsText(comment.text, saved.values),
   }));
-  const hasProtectedComments = protectedCommentEdits.some((comment, index) => comment.text !== savedComments[index]?.text);
+  const hasProtectedComments = protectedCommentEdits.some((comment, index) => comment.text !== commentsOutsideSlots[index]?.text);
   if (!hasProtectedComments) return mergeRanges(candidate, edits);
 
   const candidateComments = settingsComments(candidate);
@@ -270,7 +269,7 @@ export function restoreSettingsYaml(original: string, candidate: string, file: S
     throw new ProtectedSettingsError();
   }
   const commentEdits = candidateComments.flatMap((comment, index) => {
-    const previous = savedComments[index];
+    const previous = commentsOutsideSlots[index];
     return previous !== undefined && comment.text !== previous.text
       ? [{ ...comment, text: previous.text }]
       : [];

@@ -173,6 +173,35 @@ describe('settings privacy', () => {
     });
   });
 
+  it('collects embedded credentials from shadowed YAML merge nodes before projecting settings', () => {
+    const source = [
+      '%YAML 1.1', '---', 'base: &base',
+      '  <<: &source {endpoint: "https://example.invalid/mcp?token=fixture-shadowed-token"}',
+      '  endpoint: "https://example.invalid/override?token=fixture-override-token"',
+      'child:', '  <<: *base', '  endpoint: "https://example.invalid/child?token=fixture-child-token"',
+      'model: fixture-shadowed-token', '',
+    ].join('\n');
+    expect(settingsModelValues(source, 'runtime.yaml', new Set())).toMatchObject({ model: '[REDACTED]' });
+    expect(JSON.stringify(settingsModelValues(source, 'runtime.yaml', new Set())))
+      .not.toContain('fixture-shadowed-token');
+  });
+
+  it('restores comments inside protected slots with their original values and checks outside comments', () => {
+    const source = [
+      'openai_api_key: |- # copied: fixture-secret', '  fixture-secret',
+      'daemon:', '  remote_worker:', '    credentials:',
+      '      git: "${FIXTURE_GIT_TOKEN}" # copied: ${FIXTURE_GIT_TOKEN}',
+      'concurrency: 2', '# copied outside: ${FIXTURE_GIT_TOKEN}', '',
+    ].join('\n');
+    const safe = protectSettingsYaml(source, 'config.yaml').content;
+    const candidate = safe.replace('concurrency: 2', 'concurrency: 3');
+    expect(restoreSettingsYaml(source, candidate, 'config.yaml'))
+      .toBe(source.replace('concurrency: 2', 'concurrency: 3'));
+    expect(() => restoreSettingsYaml(
+      source, candidate.replace('# copied outside: [REDACTED]', '# changed'), 'config.yaml',
+    )).toThrow(ProtectedSettingsError);
+  });
+
   it('lists local paths and projects only the directory explicitly shared for the current message', () => {
     const source = 'provider: { directories: { "/private/alpha": first, "/private/beta": second } }\n';
     expect(listSettingsLocalPaths(parse(source), 'runtime.yaml')).toEqual(['/private/alpha', '/private/beta']);
