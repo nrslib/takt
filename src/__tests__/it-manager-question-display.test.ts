@@ -26,12 +26,15 @@ import * as workflowCore from '../core/workflow/index.js';
 import { formatTaskHistorySummary } from '../features/interactive/interactive-summary.js';
 import { ManagerView } from '../features/manager/ManagerView.js';
 import { buildManagerTurnPrompt } from '../features/manager/conversationPrompt.js';
+import { createWorkspaceManagerContext, type ManagerAssignment } from '../features/manager/startupResolution.js';
 import { ManagerServiceClient, spyConversationCommand, submitAndWait } from './helpers/manager-service-client.js';
 import { createTaktMcpServer } from '../features/mcp/server.js';
 import { executeTaskAndCompleteWithDetails,executeTaskWithResult } from '../features/tasks/execute/taskExecution.js';
 import { listTasksNonInteractive } from '../features/tasks/list/listNonInteractive.js';
 import { invalidateGlobalConfigCache } from '../infra/config/global/globalConfig.js';
+import { createWorkspace } from '../infra/config/global/workspaceRegistry.js';
 import { resolveManagerConfig } from '../infra/config/managerConfig.js';
+import { getGlobalConfigDir } from '../infra/config/paths.js';
 import { invalidateResolvedConfigCache } from '../infra/config/resolveConfigValue.js';
 import { appendGoalNotification,formatGoalQuestionNotification } from '../infra/goals/notifications.js';
 import { addGoalQuestion,withdrawGoalQuestion } from '../infra/goals/questions.js';
@@ -47,6 +50,7 @@ import { TaskStore } from '../infra/task/store.js';
 import * as repositories from '../infra/task/repositoryDirectory.js';
 import { getLabel } from '../shared/i18n/index.js';
 import { goalId,goalRecord } from './helpers/goal-fixtures.js';
+import { DOWN, ENTER } from './helpers/manager-tui-fixtures.js';
 import { registerManagerTypedAnswerTests } from './helpers/manager-typed-answers.js';
 
 registerManagerTypedAnswerTests();
@@ -103,7 +107,9 @@ afterEach(async () => {
   }
 });
 
-async function mountGoalControls(lang: 'ja' | 'en', goal: Goal) {
+async function mountGoalControls(lang: 'ja' | 'en', goal: Goal, assignment: ManagerAssignment = {
+  kind: 'repository', repositoryDirectory: cwd, repositoryDirectories: [cwd],
+}) {
   const config = join(cwd, '.takt', 'config.yaml');
   const source = readFileSync(config, 'utf8');
   writeFileSync(config, /^language:/mu.test(source) ? source.replace(/^language:.*$/mu, `language: ${lang}`) : `${source}\nlanguage: ${lang}\n`);
@@ -117,12 +123,12 @@ async function mountGoalControls(lang: 'ja' | 'en', goal: Goal) {
   const provider = new MockProvider();
   vi.spyOn(provider, 'setup').mockReturnValue({ call });
   session = new ManagerServiceClient({
-    cwd,
+    cwd, assignment,
     plan: { ctx: { providerType: 'mock', model: undefined, lang, provider },
       strategy: { systemPrompt: 'manager fixture' } },
   });
   await session.ready;
-  app = render(createElement(ManagerView, { cwd, lang, client: session, assignment: { kind: 'repository', repositoryDirectory: cwd, repositoryDirectories: [cwd] }, initialDiagnostics: [], onExit: vi.fn() }));
+  app = render(createElement(ManagerView, { cwd, lang, client: session, assignment, initialDiagnostics: [], onExit: vi.fn() }));
   await waitFor(() => expect(app!.lastFrame()).toContain(basename(cwd)));
   const send = async (text: string): Promise<void> => {
     app!.stdin.write(text);
@@ -639,6 +645,67 @@ it('keeps a finished goal when its deletion is cancelled', async () => {
   await waitFor(() => expect(app!.lastFrame()).not.toContain(getLabel('manager.deleteConfirmation', 'en')));
   expect(submit).not.toHaveBeenCalled();
   expect(await store.get(finished.id)).toEqual(finished);
+});
+
+it.each([
+  { scenario: '[SCN-1-P1]', duplicate: false },
+  { scenario: '[SCN-1-N1]', duplicate: true },
+])('$scenario applies the Manager workspace ID check to confirmed batch targets (duplicate=$duplicate)', async ({ duplicate }) => {
+  const otherRepository = join(cwd, 'other-repository');
+  mkdirSync(otherRepository);
+  const globalConfigDirectory = getGlobalConfigDir();
+  const workspace = await createWorkspace({ globalConfigDirectory, name: 'Deletion workspace', repositoryDirectories: [cwd, otherRepository] });
+  const { assignment } = createWorkspaceManagerContext(workspace, globalConfigDirectory);
+  const first: Goal = { ...goalRecord(), id: '550e8400-e29b-41d4-a716-446655440001',
+    objective: 'First completed goal', status: 'completed', completion: finishedCompletion };
+  const next: Goal = { ...first, id: '550e8400-e29b-41d4-a716-446655440002', objective: 'Next completed goal' };
+  await new GoalStore(cwd).create(next);
+  const otherStore = new GoalStore(otherRepository);
+  if (duplicate) await otherStore.create(first);
+  const { store, call } = await mountGoalControls('en', first, assignment);
+  const submit = vi.spyOn(session!, 'submit');
+
+  await openMenu('goal');
+  await waitFor(() => {
+    expect(menuRows()[0]).toContain(first.objective);
+    expect(menuRows()[1]).toContain(next.objective);
+  });
+  app!.stdin.write(' ');
+  app!.stdin.write(DOWN);
+  app!.stdin.write(' ');
+  app!.stdin.write('d');
+  await waitFor(() => {
+    const frame = app!.lastFrame()!;
+    expect(frame).toContain(getLabel('manager.deleteConfirmation', 'en'));
+    expect(frame).toContain(first.objective);
+    expect(frame).toContain(next.objective);
+  });
+  expect(submit).not.toHaveBeenCalled();
+  app!.stdin.write(DOWN);
+  app!.stdin.write(ENTER);
+
+  await waitFor(() => {
+    expect(session!.results.map(({ kind }) => kind)).toEqual([duplicate ? 'error' : 'notice', 'notice']);
+    expect(store.find(next.id)).toBeUndefined();
+    if (duplicate) {
+      const result = session!.results[0];
+      if (result?.kind !== 'error') throw new Error('Missing rejection for the first goal');
+      expect(result.message).toContain('one assigned repository');
+      const frame = app!.lastFrame()!.replace(/\s+/gu, '');
+      const targetAndReason = `${first.objective}${cwd} · ${first.id}${result.message}`;
+      expect(frame).toContain(targetAndReason.replace(/\s+/gu, ''));
+    }
+  });
+  expect(submit.mock.calls.map(([command]) => command)).toEqual([first, next].map(({ id }) => ({
+    kind: 'delete_goal', goalId: id, repositoryDirectory: cwd,
+  })));
+  if (duplicate) {
+    expect(await store.get(first.id)).toEqual(first);
+    expect(await otherStore.get(first.id)).toEqual(first);
+  } else {
+    expect(store.find(first.id)).toBeUndefined();
+  }
+  expect(call).not.toHaveBeenCalled();
 });
 
 it.each(['abort', 'delete'] as const)('closes the %s confirmation and returns to the conversation when another operation removes its goal', async (kind) => {

@@ -117,8 +117,8 @@ describe('deleteFinishedGoal', () => {
       await new GoalStore(cwd).create({ ...goalRecord(), status: 'completed', completion });
     });
 
-    async function submitDeletion({ clearConversation = false, manager = false, specifyRepository = true }:
-      { clearConversation?: boolean; manager?: boolean; specifyRepository?: boolean } = {}) {
+    async function submitDeletion({ clearConversation = false, manager = false, specifyRepository = true, repositoryDirectory = cwd }:
+      { clearConversation?: boolean; manager?: boolean; specifyRepository?: boolean; repositoryDirectory?: string } = {}) {
       const resolve = vi.fn<ConversationRuntime['resolve']>(async () => { throw new Error('Deletion must not call a provider'); });
       const daemon = await conversationDaemon(directory, { resolve, async close() {} });
       const delivery = { async deliver() { return { kind: 'delivered' as const }; } };
@@ -127,7 +127,7 @@ describe('deleteFinishedGoal', () => {
         const { attachmentId, read } = await daemon.input.open(selected, delivery);
         read.cancel();
         const command = manager
-          ? { kind: 'delete_goal' as const, goalId, ...(specifyRepository ? { repositoryDirectory: cwd } : {}) }
+          ? { kind: 'delete_goal' as const, goalId, ...(specifyRepository ? { repositoryDirectory } : {}) }
           : { kind: 'delete_director_goal' as const, target };
         const receipt = await daemon.input.submit({ attachmentId, requestId: randomUUID(), speaker: selected.speaker, command });
         if (receipt.kind !== 'accepted') throw new Error(receipt.message);
@@ -167,8 +167,36 @@ describe('deleteFinishedGoal', () => {
       expect(await new GoalStore(otherRepository).get(goalId)).toEqual(other);
     });
 
-    it('deletes only the repository specified by the Manager command when goal IDs collide', async () => {
-      const other = { ...goalRecord(), executionStatus: 'aborted' as const };
+    it.each([
+      { operation: 'single', specifyRepository: false },
+      { operation: 'batch', specifyRepository: true },
+    ])('rejects the Manager $operation deletion when two assigned repositories contain the same goal ID', async ({ specifyRepository }) => {
+      const store = new GoalStore(cwd);
+      const before = await store.get(goalId);
+      const otherStore = new GoalStore(otherRepository);
+      const other = { ...goalRecord(), status: 'completed' as const, completion };
+      await otherStore.create(other);
+
+      expect(await submitDeletion({ manager: true, specifyRepository })).toMatchObject({ kind: 'turn_result', result: {
+        kind: 'error', message: expect.stringContaining('one assigned repository'),
+      } });
+      expect(await store.get(goalId)).toEqual(before);
+      expect(await otherStore.get(goalId)).toEqual(other);
+    });
+
+    it('rejects a Manager deletion if the only matching goal is outside the confirmed repository', async () => {
+      const store = new GoalStore(cwd);
+      const before = await store.get(goalId);
+
+      expect(await submitDeletion({ manager: true, repositoryDirectory: otherRepository })).toMatchObject({
+        kind: 'turn_result', result: { kind: 'error', code: 'invalid_assignment' },
+      });
+      expect(await store.get(goalId)).toEqual(before);
+      expect(new GoalStore(otherRepository).find(goalId)).toBeUndefined();
+    });
+
+    it('deletes only records in the repository specified by the Manager command for a unique goal ID', async () => {
+      const other = { ...goalRecord(), id: otherGoalId, executionStatus: 'aborted' as const };
       await new GoalStore(otherRepository).create(other);
       addGoalTask('selected-completed-task', goalId, 'completed');
       saveManagerEvent(cwd, { kind: 'registered', goalId });
@@ -179,7 +207,7 @@ describe('deleteFinishedGoal', () => {
       expect(await submitDeletion({ manager: true })).toMatchObject({ kind: 'turn_result', result: { kind: 'notice' } });
 
       expect(new GoalStore(cwd).find(goalId)).toBeUndefined();
-      expect(await new GoalStore(otherRepository).get(goalId)).toEqual(other);
+      expect(await new GoalStore(otherRepository).get(other.id)).toEqual(other);
       expect(taskNames()).toEqual([]);
       expect(readManagerEvents(cwd)).toEqual([]);
       expect(git(cwd, 'branch', '--list', goalRecord().branch, '--format=%(refname:short)')).toBe(goalRecord().branch);
@@ -220,7 +248,8 @@ describe('deleteFinishedGoal', () => {
     });
 
     it.each(['notice', 'error'] as const)('restores a Manager batch %s after another attachment clears history and resumes once', async (kind) => {
-      await new GoalStore(otherRepository).create({ ...goalRecord(), status: 'completed', completion });
+      const secondGoalId = '550e8400-e29b-41d4-a716-446655440002';
+      await new GoalStore(otherRepository).create({ ...goalRecord(), id: secondGoalId, status: 'completed', completion });
       await new GoalStore(cwd).create({ ...goalRecord(), id: otherGoalId, executionStatus: 'aborted' });
       if (kind === 'error') addGoalTask('unfinished-selected-task', goalId, 'pending');
       const resolve = vi.fn<ConversationRuntime['resolve']>(async () => { throw new Error('Deletion must not call a provider'); });
@@ -263,7 +292,7 @@ describe('deleteFinishedGoal', () => {
           return receipt;
         });
         app = render(createElement(Probe));
-        const targets = client.getSnapshot().items.flatMap((item) => item.kind === 'goal' && item.goal.id === goalId
+        const targets = client.getSnapshot().items.flatMap((item) => item.kind === 'goal' && (item.goal.id === goalId || item.goal.id === secondGoalId)
           ? [{ managerId: selected.conversationId, goal: item.goal }] : []);
         expect(targets.map(({ goal }) => goal.repositoryDirectory)).toEqual([cwd, otherRepository]);
         lockWait.before = async () => { entered.resolve(); await release.promise; };
@@ -322,7 +351,7 @@ describe('deleteFinishedGoal', () => {
         expect(batch.deleted.has(goalDeletionTargetKey(targets[0]!))).toBe(kind === 'notice');
         expect(batch.deleted.has(goalDeletionTargetKey(targets[1]!))).toBe(true);
         expect(new GoalStore(cwd).find(goalId) !== undefined).toBe(kind === 'error');
-        expect(new GoalStore(otherRepository).find(goalId)).toBeUndefined();
+        expect(new GoalStore(otherRepository).find(secondGoalId)).toBeUndefined();
         expect(await new GoalStore(cwd).get(otherGoalId)).toMatchObject({ id: otherGoalId });
         if (kind === 'error') {
           expect(firstResult.result.message).toContain('unfinished-selected-task');

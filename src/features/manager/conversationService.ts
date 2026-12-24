@@ -619,6 +619,8 @@ export function createConversationTurnService(configDirectory: string, runtime: 
               if (event.kind !== 'human_command' || input.event.source !== 'tui' || event.speaker.namespace === 'agent') {
                 throw new ConversationError('invalid_input');
               }
+              const repository = await findAssignedGoalRepository(command.goalId, assignment);
+              if (repository !== command.repositoryDirectory) throw new ConversationError('invalid_assignment');
               await deleteDirectorGoal(configDirectory, { managerId: input.turn.conversationId,
                 repositoryDirectory: command.repositoryDirectory, goalId: command.goalId }, io.signal);
             } else {
