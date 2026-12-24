@@ -13,6 +13,7 @@ concurrency:
 
 jobs:
   global-install:
+    if: &release_or_manual ${{ github.event_name == 'workflow_dispatch' || startsWith(github.head_ref, 'release/') }}
     name: Global install of packed TAKT (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
@@ -70,6 +71,7 @@ jobs:
         run: npm run test:deepseek-harness:types
 
   test-shard:
+    if: ${{ github.event_name != 'push' }}
     name: test shard (${{ matrix.shard }}/8)
     runs-on: ubuntu-latest
     strategy:
@@ -95,7 +97,7 @@ jobs:
   test:
     runs-on: ubuntu-latest
     needs: test-shard
-    if: ${{ always() }}
+    if: ${{ always() && github.event_name != 'push' }}
     permissions:
       contents: read
     steps:
@@ -106,6 +108,7 @@ jobs:
           fi
 
   it:
+    if: ${{ github.event_name != 'push' }}
     name: test:it
     runs-on: ubuntu-latest
     permissions:
@@ -173,7 +176,7 @@ jobs:
 
   heavy_it_worker_remote:
     name: Remote worker isolation (macOS)
-    if: ${{ github.event_name == 'pull_request' }}
+    if: ${{ startsWith(github.head_ref, 'release/') }}
     runs-on: macos-15
     permissions:
       contents: read
@@ -197,13 +200,18 @@ jobs:
     permissions:
       contents: read
     steps:
-      - run: |
-          if [ "${{ needs.heavy_it_shard.result }}" != "success" ] || [ "${{ needs.heavy_it_serial.result }}" != "success" ] || [ "${{ needs.heavy_it_worker_remote.result }}" != "success" ]; then
-            echo "Heavy integration jobs did not all succeed"
+      - env:
+          EXPECTED_REMOTE: ${{ startsWith(github.head_ref, 'release/') && 'success' || 'skipped' }}
+        run: |
+          if [ "${{ needs.heavy_it_shard.result }}" != "success" ] ||
+             [ "${{ needs.heavy_it_serial.result }}" != "success" ] ||
+             [ "${{ needs.heavy_it_worker_remote.result }}" != "$EXPECTED_REMOTE" ]; then
+            echo "Unexpected Heavy IT results: parallel=${{ needs.heavy_it_shard.result }} serial=${{ needs.heavy_it_serial.result }} remote=${{ needs.heavy_it_worker_remote.result }} (expected $EXPECTED_REMOTE)"
             exit 1
           fi
 
   deepseek-harness-cross-platform:
+    if: *release_or_manual
     name: DeepSeek Harness SDK mock (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
@@ -227,6 +235,7 @@ jobs:
       - run: npm test -- src/__tests__/deepseek-harness-client.test.ts
 
   windows-private-artifacts:
+    if: *release_or_manual
     runs-on: windows-latest
     permissions:
       contents: read
@@ -253,6 +262,7 @@ jobs:
         run: npm test -- src/__tests__/it-project-execution-lock.test.ts src/__tests__/watcher.test.ts
 
   pi-cross-platform:
+    if: *release_or_manual
     name: Pi SDK (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:

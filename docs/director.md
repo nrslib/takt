@@ -31,6 +31,10 @@ The daemon starts if needed and owns the conversation. Closing and reopening the
 
 Human and event turns incur provider costs.
 
+## Voice input in the Web UI
+
+In supported browsers, `takt ui` offers voice input in Director and Manager conversations, Settings and Workflow editing chats, and the legacy Viewer chat. Press the voice input button to start; press it again or finish speaking to stop. Recognition uses the UI language and appends text to the existing draft. Review the text and send it manually; voice input never sends automatically. Microphone denial or recognition failure preserves the draft and displays a message. Unsupported browsers hide the button and retain normal typing and sending. TUI and Slack voice input are outside this feature.
+
 ## Discuss pasted images
 
 Clipboard image paste with `Ctrl+V` in the conversation input is supported on macOS only. You can also paste an image directly in a compatible terminal. The message contains a reference such as `[Image #1]`. Press `Enter` to send the text and image; if preparation is still running, submission waits for it to finish. Images also work when discussing a human inquiry with director.
