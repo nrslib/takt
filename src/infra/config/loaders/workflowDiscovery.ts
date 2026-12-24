@@ -53,6 +53,31 @@ type WorkflowEntryLoader<Config extends WorkflowConfig | WorkflowDiscoveryConfig
   cwd: string,
 ) => Config;
 
+/**
+ * Reads only the top-level fields a workflow selector shows. Facets,
+ * steps and workflow_call contracts are left to the full load of the
+ * workflow the user picks, so listing stays proportional to the file count.
+ */
+export function loadWorkflowSelectionEntry(entry: WorkflowDirEntry): WorkflowDiscoveryConfig {
+  const raw: unknown = parseYaml(readWorkflowFile(entry.path));
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    throw new Error('Workflow file must be a YAML mapping');
+  }
+  const { name, description, subworkflow } = raw as Record<string, unknown>;
+  const config: WorkflowDiscoveryConfig = { name: typeof name === 'string' ? name : entry.name };
+  if (typeof description === 'string') {
+    config.description = description;
+  }
+  if (typeof subworkflow === 'object' && subworkflow !== null) {
+    const { callable, visibility } = subworkflow as Record<string, unknown>;
+    config.subworkflow = {
+      ...(typeof callable === 'boolean' ? { callable } : {}),
+      ...(visibility === 'internal' ? { visibility } : {}),
+    };
+  }
+  return config;
+}
+
 function isHiddenInternalWorkflow(config: Pick<WorkflowConfig, 'subworkflow'>): boolean {
   return config.subworkflow?.visibility === 'internal';
 }

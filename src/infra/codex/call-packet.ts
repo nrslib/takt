@@ -6,7 +6,7 @@ import { assertSafePath } from '../../shared/utils/private-path-identity.js';
 import { createLogger } from '../../shared/utils/debug.js';
 import type { ProviderCallOptions } from '../providers/types.js';
 
-type CallPacketOptions = Pick<ProviderCallOptions, 'executionPhase' | 'compactionHandoffDirectory'>;
+type CallPacketOptions = Pick<ProviderCallOptions, 'executionPhase' | 'compactionHandoffDirectory' | 'model' | 'compactionAssignment'>;
 const log = createLogger('codex-call-packet');
 
 function isUnwritable(error: unknown): boolean {
@@ -15,13 +15,25 @@ function isUnwritable(error: unknown): boolean {
   return code === 'EACCES' || code === 'EPERM' || code === 'EROFS' || code === 'ENOSPC' || code === 'EDQUOT';
 }
 
+function reviewGuidance(options: CallPacketOptions): string | undefined {
+  if (options.executionPhase !== 1 || !options.model || !/^gpt-\d+(?:\.\d+)?-(?:luna|sol)$/.test(options.model)) {
+    return undefined;
+  }
+  switch (options.compactionAssignment) {
+    case 'fix-verifier': return loadTemplate('codex_fix_verification', 'en');
+    case 'review-adjudication': return loadTemplate('codex_review_adjudication', 'en');
+    default: return undefined;
+  }
+}
+
 export function prepareCodexCallPacket(
   systemPrompt: string | undefined,
   prompt: string,
   options: CallPacketOptions,
 ): { input: string; developerInstructions: string } {
+  const guidance = reviewGuidance(options);
   const input = JSON.stringify({
-    taktCurrentInstructions: systemPrompt ?? null,
+    taktCurrentInstructions: guidance ? [systemPrompt, guidance].filter(Boolean).join('\n\n') : systemPrompt ?? null,
     userInstruction: prompt,
   });
   const sessionInstructions = loadTemplate('codex_session_instructions', 'en');

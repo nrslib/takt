@@ -97,12 +97,13 @@ describe('task list confirmation to menu routes', () => {
     { kind: 'pr_failed', action: 'Instruct', actionIndex: 1 },
   ] as const)('$kind / $action returns after workflow ESC and continues after Yes', async ({ kind, actionIndex }) => {
     for (const answer of ['\x1B', 'y\r']) {
-      menuMocks.loadWorkflow.mockClear();
       menuMocks.requeueExceededTask.mockClear();
       const startMark = terminal.mark();
       const { run } = startList(kind);
       const actionMark = await openAction(kind, actionIndex, startMark);
       await terminal.waitForPrompt(workflowPrompt(), actionMark);
+      // The reuse check loads the previous workflow before this prompt; only loads after the answer count.
+      menuMocks.loadWorkflow.mockClear();
       const confirmationMark = terminal.mark();
       await terminal.send(answer);
       if (answer === '\x1B') {

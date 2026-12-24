@@ -1,7 +1,8 @@
 import { info, warn } from '../../shared/ui/index.js';
 import {
-  loadAllStandaloneWorkflowsWithSources,
-  listStandaloneWorkflowEntries,
+  checkSelectedWorkflow,
+  loadAllWorkflowSelectionEntriesWithSources,
+  listWorkflowSelectionEntries,
   getWorkflowCategories,
   getWorkflowDescriptions,
   resolveIgnoredWorkflows,
@@ -36,31 +37,64 @@ export async function selectWorkflow(
 ): Promise<string | null> {
   const fallbackToDefault = options?.fallbackToDefault !== false;
   const categoryConfig = getWorkflowCategories(cwd);
+  const lookupOptions = options?.workflowSystemCommandsPolicy === undefined
+    ? undefined
+    : { workflowSystemCommandsPolicy: options.workflowSystemCommandsPolicy };
 
-  if (categoryConfig) {
-    const allWorkflows = loadAllStandaloneWorkflowsWithSources(cwd, { onWarning: warn, ...(options?.workflowSystemCommandsPolicy === undefined ? {} : { workflowSystemCommandsPolicy: options.workflowSystemCommandsPolicy }) });
-    if (allWorkflows.size === 0) {
-      if (fallbackToDefault) {
-        info(`No workflows found. Using default workflow: ${DEFAULT_WORKFLOW_NAME}`);
-        return DEFAULT_WORKFLOW_NAME;
-      }
-      info('No workflows found.');
-      return null;
+  // The list only reads each file's top-level fields, so a workflow is fully
+  // loaded once picked. One that fails is reported, dropped, and the user
+  // picks again.
+  const usable = (identifier: string): boolean => {
+    const problem = checkSelectedWorkflow(identifier, cwd, lookupOptions);
+    if (problem !== undefined) {
+      warn(problem);
     }
-    const categorized = buildCategorizedWorkflows(allWorkflows, categoryConfig, resolveIgnoredWorkflows(cwd));
-    warnMissingWorkflows(categorized.missingWorkflows.filter((missing) => missing.source === 'user'));
-    return selectWorkflowFromCategorizedWorkflows(categorized);
-  }
+    return problem === undefined;
+  };
 
-  const entries = listStandaloneWorkflowEntries(cwd, { onWarning: warn, ...(options?.workflowSystemCommandsPolicy === undefined ? {} : { workflowSystemCommandsPolicy: options.workflowSystemCommandsPolicy }) });
-  if (entries.length === 0) {
-    if (fallbackToDefault) {
+  const noWorkflowsFound = (): string | null => {
+    if (fallbackToDefault && usable(DEFAULT_WORKFLOW_NAME)) {
       info(`No workflows found. Using default workflow: ${DEFAULT_WORKFLOW_NAME}`);
       return DEFAULT_WORKFLOW_NAME;
     }
     info('No workflows found.');
     return null;
+  };
+
+  if (categoryConfig) {
+    const allWorkflows = loadAllWorkflowSelectionEntriesWithSources(cwd, { onWarning: warn });
+    if (allWorkflows.size === 0) {
+      return noWorkflowsFound();
+    }
+    const ignoredWorkflows = resolveIgnoredWorkflows(cwd);
+    let categorized = buildCategorizedWorkflows(allWorkflows, categoryConfig, ignoredWorkflows);
+    warnMissingWorkflows(categorized.missingWorkflows.filter((missing) => missing.source === 'user'));
+    for (;;) {
+      const selected = await selectWorkflowFromCategorizedWorkflows(categorized);
+      if (selected === null || usable(selected)) {
+        return selected;
+      }
+      allWorkflows.delete(selected);
+      if (allWorkflows.size === 0) {
+        return null;
+      }
+      categorized = buildCategorizedWorkflows(allWorkflows, categoryConfig, ignoredWorkflows);
+    }
   }
 
-  return selectWorkflowFromEntries(entries, getWorkflowDescriptions(cwd));
+  let entries = listWorkflowSelectionEntries(cwd, { onWarning: warn });
+  if (entries.length === 0) {
+    return noWorkflowsFound();
+  }
+  const descriptions = getWorkflowDescriptions(cwd);
+  for (;;) {
+    const selected = await selectWorkflowFromEntries(entries, descriptions);
+    if (selected === null || usable(selected)) {
+      return selected;
+    }
+    entries = entries.filter((entry) => entry.name !== selected);
+    if (entries.length === 0) {
+      return null;
+    }
+  }
 }
