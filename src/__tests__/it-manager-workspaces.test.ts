@@ -2286,11 +2286,13 @@ describe('manager workspace storage and repository boundaries', () => {
       await vi.waitFor(() => expect(app.lastFrame()).not.toContain(goal.objective));
       await renameManagerWorkspace(assignment, '新しい担当', globalDirectory);
       await addManagerRepository(assignment, repositoryC, globalDirectory);
-      setMockScenario([{ persona: 'manager', status: 'done', content: JSON.stringify({ message: '担当を確認', summary: null }) }]);
+      setMockScenario([{ persona: 'manager', status: 'done',
+        content: JSON.stringify({ message: '担当を確認', summary: null, proposalAction: null }) }]);
       app.stdin.write('担当を確認');
       await vi.waitFor(() => expect(app.lastFrame()).toContain('担当を確認'));
       app.stdin.write('\r');
       await vi.waitFor(() => {
+        expect(client.results.at(-1)).toEqual({ kind: 'reply', message: '担当を確認' });
         expect(app.lastFrame()!.split('\n').at(-1)).toBe('担当: a ほか 2 件 | 進行中 1 ／ マージ待ち 0 ／ 未回答 0');
       }, { timeout: 30_000 });
     } finally { app.unmount(); await client.dispose(); }

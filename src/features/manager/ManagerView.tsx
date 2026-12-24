@@ -301,8 +301,11 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     const goalOperation = goalOperations.current.get(operationId);
     appendResult(result, operationId, goalOperation?.goal);
     goalOperations.current.delete(operationId);
-    if (goalOperation?.kind === 'abort') setAbortTarget(result.kind === 'error'
-      ? { goal: goalOperation.goal, retry: true, kind: 'abort' } : null);
+    if (goalOperation?.kind === 'abort') {
+      const retry = result.kind === 'error';
+      if (retry) resetChoice();
+      setAbortTarget(retry ? { goal: goalOperation.goal, retry: true, kind: 'abort' } : null);
+    }
     if (summaryOperation.current === operationId) {
       if (result.kind === 'reply' && latest.current.state?.proposals[0] == null) append(getLabel('manager.goSummaryUnavailable', lang));
       summaryOperation.current = null;
