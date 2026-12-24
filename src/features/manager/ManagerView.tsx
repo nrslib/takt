@@ -79,6 +79,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   const [entries, setEntries] = useState<TranscriptEntry[]>(() => initialDiagnostics.map((content) => ({ role: 'system', content: toDisplayText(content) })));
   const [transcriptGeneration, setTranscriptGeneration] = useState(0);
   const [approve, setApprove] = useState(false);
+  const [proposalMenuOpen, setProposalMenuOpen] = useState(false);
   const [sending, setSending] = useState(false);
   const [activity, setActivity] = useState<{ operationId: string; generation: number; value: ConversationActivity } | null>(null);
   const submitting = useRef(0);
@@ -199,6 +200,12 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     discussProposal: proposalDiscussion.select,
   });
   const { pending, setPending } = summaryApproval;
+  const showPendingProposal = (proposal = client.getSnapshot().state?.proposals[0] ?? null): void => {
+    proposalDiscussion.detach();
+    setPending(proposal);
+    setProposalMenuOpen(proposal !== null);
+    summaryApproval.reset();
+  };
   const edit = (next: EditorState): void => { editorRef.current = next; setEditor(next); };
   const editAnswer = (next: EditorState): void => { answerEditorRef.current = next; setAnswerEditor(next); };
   const editDiscussion = (next: EditorState): void => { discussionEditorRef.current = next; setDiscussionEditor(next); };
@@ -242,6 +249,9 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     summaryApproval.reset();
     resetChoice();
   }, [state?.conversationId, state?.revision, state?.proposals[0]?.proposalId]);
+  useEffect(() => {
+    if (pending === null) setProposalMenuOpen(false);
+  }, [pending]);
   useEffect(() => {
     appendSummary(state);
   }, [state?.conversationId, state?.proposals[0], lang]);
@@ -356,6 +366,12 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
         if (tools.liveReady()) appendTool(output.entry);
       } else if (output.kind === 'result') {
         setActivity((current) => current?.operationId === output.operationId ? null : current);
+        const reopenedProposal = output.reopenProposal;
+        if (reopenedProposal !== undefined) {
+          const proposal = client.getSnapshot().state?.proposals.find(({ proposalId, revision }) =>
+            proposalId === reopenedProposal.proposalId && revision === reopenedProposal.revision);
+          if (proposal !== undefined) showPendingProposal(proposal);
+        }
         showResult(output.result, output.operationId);
       } else if (output.kind === 'activity') {
         const current = client.getSnapshot();
@@ -503,7 +519,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     && !isRegistering(current) && pending !== null && !selection.isOpen() && !questionInput && abortTarget === null;
   const summaryVisible = isSummaryVisible(snapshot);
   const proposalAttachment = !questionInput && conversationInput ? proposalDiscussion.target : null;
-  const selectingSummary = summaryVisible && editor.text === '';
+  const selectingSummary = summaryVisible && (editor.text === '' || proposalMenuOpen);
   const repositoryDirectories = currentAssignment.repositoryDirectories;
   const startupRepositoryDirectory = assignment.startupRepositoryDirectory ?? cwd;
   const headingRepository = repositoryDirectories.includes(startupRepositoryDirectory) ? startupRepositoryDirectory : repositoryDirectories[0];
@@ -571,11 +587,8 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     },
     abortConfirmation, questionAnswer, summaryApproval, isSummaryVisible: () => isSummaryVisible(client.getSnapshot()), selection, selectTarget,
     confirmGoalOperation: (target) => changeGoal(target.kind, target.goal, true, target.retry), saveAnswer, openMenu,
-    showProposal: () => {
-      proposalDiscussion.detach();
-      setPending(client.getSnapshot().state?.proposals[0] ?? null);
-      summaryApproval.reset();
-    },
+    showProposal: () => showPendingProposal(),
+    proposalMenuOpen,
     register: (proposal, createIssue) => submitProposal({ kind: 'approve_summary', createIssue }, proposal),
     verifyProposal: (proposal) => submitProposal({ kind: 'verify_summary_quint' }, proposal),
     hasProposalAttachment: proposalDiscussion.target !== null,

@@ -15,6 +15,7 @@ export function useManagerInput({
   exiting, active, isRegistering, savingAnswer, editorRef, edit, submit, onExit, contentWidth, canApprove, abortTurn,
   abortConfirmation, questionAnswer, summaryApproval, isSummaryVisible, selection, selectTarget, confirmGoalOperation, saveAnswer, register, verifyProposal, hasProposalAttachment, clearProposalDiscussion, onInputUnavailable,
   openMenu, showProposal, slashCompletion, isEpicsOpen, openEpics, handleEpicInput, browseTools, images, currentHandlers,
+  proposalMenuOpen,
 }: {
   images: ReturnType<typeof useManagerImages>;
   currentHandlers: RefObject<{ pasteText(text: string): void; handleInput(input: string, key: Key): void } | null>;
@@ -44,6 +45,7 @@ export function useManagerInput({
   onInputUnavailable: (confirming: ManagerGoalConfirmationTarget['kind']) => void;
   openMenu: (kind: ManagerSelectionCommand) => void;
   showProposal: () => void;
+  proposalMenuOpen: boolean;
   isEpicsOpen: () => boolean;
   openEpics: () => void;
   handleEpicInput: (key: Key) => void;
@@ -53,7 +55,7 @@ export function useManagerInput({
   const { abortTarget } = abortConfirmation;
   const { answerTarget, discussion, finishDiscussion } = questionAnswer;
   const pending = hasProposalAttachment ? null : summaryApproval.pending;
-  const canShowIssueChoice = (): boolean => editorRef.current.text === '' && isSummaryVisible();
+  const canShowIssueChoice = (): boolean => (editorRef.current.text === '' || proposalMenuOpen) && isSummaryVisible();
   const editDraft = (next: EditorState): void => {
     if (!isRegistering() && pending !== null
       && answerTarget === null && discussion === null && !selection.isOpen() && abortTarget === null
@@ -152,7 +154,7 @@ export function useManagerInput({
       if (questionAnswer.handleInput(key, submitInput, editorRef, saveAnswer)) return;
     }
     if (!isRegistering() && canApprove() && answerTarget === null && discussion === null && pending !== null
-      && (key.escape || (editorRef.current.text === ''
+      && (key.escape || ((editorRef.current.text === '' || proposalMenuOpen)
         && (key.upArrow || key.downArrow || (editKey === null && !key.return)
           || (key.return && !key.shift && !key.meta))))) {
       if (summaryApproval.handleInput(pending, key, verifyProposal)) return;

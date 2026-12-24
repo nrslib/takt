@@ -876,6 +876,44 @@ it('closes the pending proposal without dismissing it and reopens it on the same
   expect(context.client.commands()).toEqual([]);
 });
 
+it('reopens the saved proposal when the Manager turn redisplays it', async () => {
+  const context = mount('en');
+  await showProposal(context);
+  const pending = context.client.getSnapshot().state!.proposals[0]!;
+  context.app.stdin.write(ESC);
+  await waitFor(() => expect(context.app.lastFrame()).not.toContain(getLabel('manager.summary.confirmation', 'en')));
+
+  context.client.output({ kind: 'result', operationId: randomUUID(), result: { kind: 'reply', message: 'Proposal redisplayed' },
+    reopenProposal: { proposalId: pending.proposalId, revision: pending.revision } });
+
+  await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.summary.confirmation', 'en')));
+  expect(context.app.lastFrame()).toContain(pending.summary.objective);
+});
+
+it('lets Ctrl+P operate a saved proposal without consuming the conversation draft', async () => {
+  const context = mount('en');
+  await showProposal(context);
+  context.app.stdin.write(ESC);
+  await waitFor(() => expect(context.app.lastFrame()).not.toContain(getLabel('manager.summary.confirmation', 'en')));
+  context.app.stdin.write('Keep this draft');
+  await waitFor(() => expect(promptFrame(context)).toContain('Keep this draft'));
+
+  context.app.stdin.write('\x10');
+  await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.summary.confirmation', 'en')));
+  expect(promptFrame(context)).toContain('Keep this draft');
+  context.app.stdin.write(UP);
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.summary.issueQuestion', 'en')));
+  expect(promptFrame(context)).toContain('Keep this draft');
+  expect(context.client.commands()).toEqual([]);
+
+  context.app.stdin.write(ESC);
+  context.app.stdin.write(ESC);
+  await waitFor(() => expect(context.app.lastFrame()).not.toContain(getLabel('manager.summary.confirmation', 'en')));
+  expect(promptFrame(context)).toContain('Keep this draft');
+  expect(context.client.commands()).toEqual([]);
+});
+
 it('keeps a pending proposal when typing resumes the Manager conversation', async () => {
   const context = mount('en');
   await showProposal(context);

@@ -539,7 +539,8 @@ export function createConversationTurnService(configDirectory: string, runtime: 
               if (action.kind === 'redisplay') {
                 if (output.summary !== null) throw new ConversationError('invalid_input');
                 proposalEvent = { proposals, message: proposals.length === 0 ? output.message
-                  : proposals.map((value) => `${value.proposalId} (v${value.revision}): ${value.summary.objective}`).join('\n') };
+                  : proposals.map((value) => `${value.proposalId} (v${value.revision}): ${value.summary.objective}`).join('\n'),
+                ...(managerTuiHumanInput && proposals.length > 0 ? { redisplay: true } : {}) };
               } else {
                 if (output.summary === null || action.kind !== 'revise' && !command.requestProposal) throw new ConversationError('invalid_input');
                 const selected = action.kind === 'revise' ? requireProposal(state.current, action.proposalId, action.revision) : undefined;

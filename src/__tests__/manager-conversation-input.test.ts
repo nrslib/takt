@@ -26,6 +26,7 @@ function fixture() {
     selectTarget: vi.fn(), confirmGoalOperation: vi.fn(async () => {}), saveAnswer: vi.fn(async () => {}), register: vi.fn(async () => {}),
     verifyProposal: vi.fn(async () => {}),
     hasProposalAttachment: false,
+    proposalMenuOpen: false,
     clearProposalDiscussion: () => false,
     onInputUnavailable: vi.fn(), openMenu: vi.fn(), showProposal: vi.fn(), slashCompletion: { active: false, completions: [], completionIndex: 0, reset: vi.fn(), handleInput: vi.fn(() => false) },
     isEpicsOpen: vi.fn(() => false), openEpics: vi.fn(), handleEpicInput: vi.fn(),

@@ -173,11 +173,14 @@ beforeEach(async () => {
         prompted(humanText);
         const text = humanText.split('\n').at(-1);
         const draft = proposalResponses.get(text ?? '');
-        if (draft?.proposalAction?.kind === 'create_batch') {
-          const body = z.object({ requestProposalBatch: z.literal(true).optional() })
-            .parse(JSON.parse(input.prompt.slice(input.prompt.lastIndexOf('\n\n') + 2)));
-          proposalBatchMode({ modelMode: input.directorProposalBatch, promptMode: body.requestProposalBatch });
+        let promptMode: true | undefined;
+        const promptBody = input.prompt.slice(input.prompt.lastIndexOf('\n\n') + 2);
+        if (promptBody.startsWith('{')) {
+          const body = JSON.parse(promptBody) as unknown;
+          if (typeof body === 'object' && body !== null && !Array.isArray(body)
+            && (body as Record<string, unknown>).requestProposalBatch === true) promptMode = true;
         }
+        proposalBatchMode({ modelMode: input.directorProposalBatch, promptMode });
         return { message: `応答 ${text}`, summary: null, ...draft,
           sessionId: 'test', assignment: input.assignment };
       } },
@@ -1710,7 +1713,7 @@ it('uses a Manager comment for a single proposal without enabling Director batch
   expect(response.status).toBe(202);
   await fixture.settled();
   expect(prompted).toHaveBeenCalledWith(`${makeGoalRequest('en', 'manager').text}\n\n${comment}`);
-  expect(proposalBatchMode).not.toHaveBeenCalled();
+  expect(proposalBatchMode).toHaveBeenCalledExactlyOnceWith({ modelMode: undefined, promptMode: undefined });
   expect((await fixture.store.read(target))!.record.proposals).toEqual([expect.objectContaining({ managerId: target, summary })]);
   expect((await new GoalStore(repository).list()).goals).toEqual([]);
 });
@@ -1871,7 +1874,7 @@ it.each(['Web composer', 'Web command', 'TUI'] as const)('saves six independent 
     try {
       app.stdin.write(`\u001b[200~${request}\u001b[201~`);
       app.stdin.write('\r');
-      await vi.waitFor(() => expect(proposalBatchMode).toHaveBeenCalledOnce());
+      await vi.waitFor(() => expect(proposalBatchMode).toHaveBeenLastCalledWith({ modelMode: true, promptMode: true }));
       await fixture.settled();
     } finally {
       app.unmount();
@@ -1888,7 +1891,7 @@ it.each(['Web composer', 'Web command', 'TUI'] as const)('saves six independent 
   expect(new Set(stored.proposals.map(({ proposalId }) => proposalId)).size).toBe(7);
   expect(stored.approvals).toEqual(before.approvals);
   expect(await new GoalStore(repository).list()).toEqual({ goals: [], errors: [] });
-  expect(proposalBatchMode).toHaveBeenCalledExactlyOnceWith({ modelMode: true, promptMode: true });
+  expect(proposalBatchMode).toHaveBeenLastCalledWith({ modelMode: true, promptMode: true });
   expect((await openTui(director)).getSnapshot().state?.proposals).toEqual(stored.proposals);
   expect(conversation.proposals.map(({ proposalId, revision }) => ({ proposalId, revision })))
     .toEqual(stored.proposals.map(({ proposalId, revision }) => ({ proposalId, revision })));

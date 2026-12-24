@@ -1159,6 +1159,20 @@ describe('Manager TUI pending proposal actions', () => {
     return pending;
   }
 
+  it('marks a Manager redisplay so the TUI can reopen the saved proposal', async () => {
+    const f = conversationFixture();
+    const pending = await createPending(f);
+    f.execute.mockResolvedValueOnce({ ...createOutput(), message: 'Proposal redisplayed', summary: null,
+      proposalAction: { kind: 'redisplay' } });
+
+    const outcome = await f.run(humanMessage('Show the saved proposal'));
+
+    expect(outcome).toMatchObject({ kind: 'completed', result: { kind: 'reply', message: 'Proposal redisplayed' },
+      proposalEvent: { proposals: [pending], redisplay: true } });
+    expect(f.state().proposals).toEqual([pending]);
+    expect(outcome.change?.proposal).toBeUndefined();
+  });
+
   it('passes proposal actions through the real Manager executor and parser for creation and editing', async () => {
     const f = conversationFixture();
     const response = { persona: 'manager', status: 'done' as const, timestamp: new Date(), content: '', sessionId: 'manager-session' };
