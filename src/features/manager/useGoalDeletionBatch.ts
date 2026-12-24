@@ -105,7 +105,7 @@ export function useGoalDeletionBatch(client: Pick<ConversationIpcClient, 'getSna
   };
   const handleInput = (key: Key): boolean => {
     const active = confirming.current;
-    if (active === null) return busy() && key.return;
+    if (active === null) return false;
     if (key.escape) confirm(null);
     else if (key.upArrow || key.downArrow) confirm({ ...active, approve: key.downArrow });
     else if (key.return) {
@@ -117,6 +117,6 @@ export function useGoalDeletionBatch(client: Pick<ConversationIpcClient, 'getSna
     }
     return true;
   };
-  return { confirmation, open, handleInput, observeResult, busy: busy(),
+  return { confirmation, open, handleInput, observeResult, busy: busy(), isBusy: busy,
     deleted: new Set(entries.filter(({ status }) => status === 'deleted').map(({ target }) => goalDeletionTargetKey(target))) };
 }

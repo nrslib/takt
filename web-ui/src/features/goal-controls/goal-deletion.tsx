@@ -15,6 +15,7 @@ export function useGoalDeletion(available: boolean, refresh: () => void, goals: 
   const [stale, setStale] = useState<ReadonlyMap<string, string>>(() => new Map());
   const [working, setWorking] = useState(false);
   const submitting = useRef(false);
+  const batchActionFocus = useRef<HTMLDivElement>(null);
   const mounted = useRef(true);
   const latest = useRef({ available, inventoryAvailable, goals });
   latest.current = { available, inventoryAvailable, goals };
@@ -24,7 +25,23 @@ export function useGoalDeletion(available: boolean, refresh: () => void, goals: 
     setSelected((current) => {
       const retained = [...current].filter(([id]) => submissions.get(id)?.phase !== 'completed'
         && (!inventoryAvailable || goals.some((goal) => goal.id === id)));
-      return retained.length === current.size ? current : new Map(retained);
+      if (retained.length !== current.size) return new Map(retained);
+      let changed = false;
+      const next = new Map(current);
+      for (const [id, selectedGoal] of current) {
+        if (!inventoryAvailable) continue;
+        const latestGoal = goals.find((goal) => goal.id === id);
+        if (latestGoal !== undefined && (latestGoal.deletionVersion !== selectedGoal.deletionVersion
+          || latestGoal.managerId !== selectedGoal.managerId || latestGoal.repositoryId !== selectedGoal.repositoryId
+          || latestGoal.repository !== selectedGoal.repository || latestGoal.goalId !== selectedGoal.goalId
+          || latestGoal.title !== selectedGoal.title
+          || latestGoal.objective !== selectedGoal.objective || latestGoal.lane !== selectedGoal.lane
+          || latestGoal.executionStatus !== selectedGoal.executionStatus)) {
+          next.set(id, latestGoal);
+          changed = true;
+        }
+      }
+      return changed ? next : current;
     });
   }, [goals, inventoryAvailable, submissions]);
 
@@ -36,15 +53,19 @@ export function useGoalDeletion(available: boolean, refresh: () => void, goals: 
   }
 
   function canSelect(goal: Goal): boolean {
-    return available && inventoryAvailable && !working
-      && goal.deletionVersion !== undefined && canSubmit(submissions.get(goal.id));
+    return available && inventoryAvailable && !working && (selected.has(goal.id)
+      || goal.deletionVersion !== undefined && canSubmit(submissions.get(goal.id)));
   }
 
   function toggle(goal: Goal): void {
-    if (!canSelect(goal)) return;
+    if (!available || !inventoryAvailable || working) return;
     setSelected((current) => {
       const next = new Map(current);
-      if (next.has(goal.id)) next.delete(goal.id); else next.set(goal.id, { ...goal });
+      if (next.has(goal.id)) next.delete(goal.id);
+      else {
+        if (goal.deletionVersion === undefined || !canSubmit(submissions.get(goal.id))) return current;
+        next.set(goal.id, { ...goal });
+      }
       return next;
     });
   }
@@ -69,6 +90,11 @@ export function useGoalDeletion(available: boolean, refresh: () => void, goals: 
           if (!mounted.current) break;
           if (!currentTarget(goal) || goal.deletionVersion === undefined) {
             setStale((current) => new Map(current).set(goal.id, 'ゴールの情報が変わりました。内容を確認し直してください。'));
+            continue;
+          }
+          const submission = submissions.get(goal.id);
+          if (!canSubmit(submission)) {
+            setStale((current) => new Map(current).set(goal.id, submission?.message ?? '削除処理を開始できません。'));
             continue;
           }
           await remove(goal, goal.deletionVersion);
@@ -108,9 +134,11 @@ export function useGoalDeletion(available: boolean, refresh: () => void, goals: 
   });
   const completedCount = batchTargets.filter((goal) => deleted.has(goal.id)).length;
   return { deleted, controls, pending, available, selected, canSelect, toggle, working, confirmation, failures, completedCount,
+    batchActionFocus,
     canConfirm: confirmation !== null && !working && confirmation.every(currentTarget), approve,
-    openConfirmation: () => {
+    openConfirmation: (focusTarget?: HTMLDivElement | null) => {
       if (selected.size === 0 || submitting.current || !available || !inventoryAvailable) return;
+      if (focusTarget !== undefined) batchActionFocus.current = focusTarget;
       const targets = [...selected.values()];
       targets.sort((left, right) => goals.findIndex(({ id }) => id === left.id) - goals.findIndex(({ id }) => id === right.id));
       setConfirmation(targets);
@@ -126,8 +154,9 @@ export function GoalDeletionCheckbox({ goal, deletion }: { goal: Goal; deletion:
 
 export function GoalDeletionBatchActions({ deletion }: { deletion: ReturnType<typeof useGoalDeletion> }) {
   if (!deletion.available) return null;
-  return <div className="goal-consult small">
-    <button type="button" disabled={deletion.selected.size === 0 || deletion.working} onClick={deletion.openConfirmation}>
+  return <div ref={deletion.batchActionFocus} className="goal-consult small" tabIndex={-1}>
+    <button type="button" disabled={deletion.selected.size === 0 || deletion.working}
+      onClick={(event) => deletion.openConfirmation(event.currentTarget.closest<HTMLDivElement>('.goal-consult'))}>
       選んだゴールをまとめて削除（{deletion.selected.size}件）
     </button>
     {deletion.working && <p role="status">処理結果を確認しています。</p>}
@@ -140,7 +169,8 @@ export function GoalDeletionBatchActions({ deletion }: { deletion: ReturnType<ty
 
 export function GoalDeletionBatchConfirmation({ deletion }: { deletion: ReturnType<typeof useGoalDeletion> }) {
   if (deletion.confirmation === null) return null;
-  return <ModalDialog title="ゴールを削除しますか？" className="goal-delete-dialog" onCancel={deletion.cancelConfirmation}>
+  return <ModalDialog title="ゴールを削除しますか？" className="goal-delete-dialog" onCancel={deletion.cancelConfirmation}
+    fallbackFocus={deletion.batchActionFocus}>
     <ul style={{ maxHeight: '50vh', overflowY: 'auto' }}>{deletion.confirmation.map((goal) => <li key={goal.id}>
       <p>{titleOf(goal)} · {goal.repository}</p><p className="goal-record-id">ID {goal.goalId}</p>
       <p className="goal-record-id">Manager {goal.managerId}</p>

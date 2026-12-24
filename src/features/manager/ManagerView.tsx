@@ -564,7 +564,14 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     ...(hiddenQueued > 0 ? [getLabel('tui.ui.queuedMore', lang, { count: String(hiddenQueued) })] : [])].join('  ');
   const promptRows = Math.min(MAX_VISIBLE_ROWS, layoutPromptRows(visibleEditor.text, visibleEditor.cursor, contentWidth).rows.length);
   const completionRows = conversationInput ? Math.min(3, slashCompletion.completions.length) : 0;
-  const toolContentHeight = epicsOpen || selection.selection !== null || answerTarget !== null || abortTarget !== null ? 0
+  const deletionDialogRows = Math.max(1, (rows ?? 24)
+    - noticeMessages.reduce((total, message) => total + layoutQuestionBody(message, statusWidth).length, 0)
+    - (imageNotice === null ? 0 : layoutQuestionBody(imageNotice, statusWidth).length)
+    - 1 - queueRows - Number(discussion !== null) - Number(proposalAttachment !== null)
+    - (summaryVisible ? summaryDialogRows(statusWidth, lang) : 0) - promptRows - 2 - completionRows
+    - (showShortcuts ? shortcuts.height : 0) - (splitStatus ? 2 : 1) - 1);
+  const toolContentHeight = epicsOpen || selection.selection !== null || answerTarget !== null || abortTarget !== null
+    || goalDeletion.confirmation !== null ? 0
     : Math.max(0, (rows ?? 24) - promptRows - 2 - completionRows - 1 - (showShortcuts ? shortcuts.height : 0) - queueRows
       - (splitStatus ? 2 : 1) - (summaryVisible ? summaryDialogRows(statusWidth, lang) : 0) - Number(discussion !== null) - Number(proposalAttachment !== null)
       - Number(snapshot.connection !== 'connected') - Number(snapshot.readStatus !== 'complete') - Number(state?.interrupted === true));
@@ -590,7 +597,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     handleEpicInput: (key) => epics.handleInput(key, Math.max(0, epicDetailLines.length - epicPageRows), epicPageRows),
     slashCompletion,
     browseTools: (direction) => tools.browse(direction, toolHeight),
-    handleDeletionInput: (key) => goalDeletion.handleInput(key) || goalDeletion.busy && key.return,
+    handleDeletionInput: (key) => goalDeletion.handleInput(key),
     onInputUnavailable: (confirming) => append(getLabel(confirming === 'delete'
       ? 'manager.inputUnavailableDuringDelete' : 'manager.inputUnavailableDuringAbort', lang)),
   });
@@ -612,7 +619,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
       detailLines={epicDetailLines} pageRows={epicPageRows} titleLines={epicTitleLines} hintLines={epicHintLines}
       lang={lang} workspace={currentAssignment.kind === 'workspace'} />}
     {goalDeletion.confirmation !== null ? <GoalDeletionBatchDialog {...goalDeletion.confirmation} columns={columns ?? 80}
-      rows={rows ?? 24} lang={lang} /> : selection.selection !== null && <ManagerSelectionDialog selection={selection.selection} lang={lang} />}
+      rows={deletionDialogRows} lang={lang} /> : selection.selection !== null && <ManagerSelectionDialog selection={selection.selection} lang={lang} />}
     {answerTarget !== null && selection.selection === null && <ManagerAnswerDialog answerTarget={answerTarget} bodyText={questionAnswer.bodyText} bodyRange={questionAnswer.bodyRange} lang={lang} />}
     {!epicsOpen && abortTarget !== null && selection.selection === null && <ManagerAbortDialog abortTarget={abortTarget} approve={approve} lang={lang} />}
     {summaryVisible && pending !== null && <ManagerSummaryDialog pending={pending} choice={summaryApproval.choice}

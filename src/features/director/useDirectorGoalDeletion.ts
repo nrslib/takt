@@ -85,14 +85,14 @@ export function useDirectorGoalDeletion(client: Pick<ConversationIpcClient, 'get
       refresh();
     });
   };
-  const handleInput = (input: string, key: Key, selected: GoalItem | undefined, marked: readonly GoalItem[]): boolean => {
+  const handleInput = (input: string, key: Key, selected: GoalItem | undefined, marked: readonly GoalItem[], inventoryOpen: boolean): boolean => {
     if (batch.handleInput(key)) return true;
-    if (!key.ctrl && !key.meta && !key.super && !key.hyper && input.toLowerCase() === 'd'
+    if (inventoryOpen && !key.ctrl && !key.meta && !key.super && !key.hyper && input.toLowerCase() === 'd'
       && selected !== undefined && marked.length > 0 && deletion === null) {
       batch.open(marked);
       return true;
     }
-    if (batch.busy && (key.return || input.toLowerCase() === 'd')) return true;
+    if (inventoryOpen && batch.isBusy() && (key.return || input.toLowerCase() === 'd')) return true;
     const active = latest.current;
     if (active?.kind === 'confirming') {
       if (key.escape) update(null);
@@ -103,7 +103,7 @@ export function useDirectorGoalDeletion(client: Pick<ConversationIpcClient, 'get
       }
       return true;
     }
-    if (key.ctrl || key.meta || key.super || key.hyper || input.toLowerCase() !== 'd'
+    if (!inventoryOpen || key.ctrl || key.meta || key.super || key.hyper || input.toLowerCase() !== 'd'
       || selected === undefined || !isGoalFinished(selected.goal)) return false;
     if (active === null) {
       if (matchesConfirmation(client.getSnapshot(), selected)) update({ kind: 'confirming', item: selected, approve: false });

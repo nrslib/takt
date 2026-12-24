@@ -336,3 +336,41 @@ it.each(['success', 'cancel', 'partial failure', 'deselect'] as const)('handles 
     expect(inventory).not.toContain(items[2]!.goal.objective);
   });
 });
+
+it('reserves Manager screen rows for a batch confirmation and passes Enter while waiting', async () => {
+  const repositories = Array.from({ length: 5 }, (_, index) => `/projects/${'long-repository-path-'.repeat(2)}${index}`);
+  const assignment = { kind: 'workspace' as const, workspaceId: '550e8400-e29b-41d4-a716-446655440001',
+    name: 'Release', repositoryDirectories: repositories };
+  const items: Extract<SnapshotDisplayItem, { kind: 'goal' }>[] = repositories.map((repositoryDirectory, index) => ({
+    kind: 'goal', goal: { id: `goal-${index}`, objective: `Goal ${index} ${'with a long objective '.repeat(4)}`,
+      repositoryDirectory, status: 'completed', executionStatus: 'active', awaitingHumanMerge: false },
+  }));
+  const client = new ManagerClientDouble({ items: [{ kind: 'assignment', assignment }, ...items],
+    state: { conversationId: conversationId(assignment), assignment, revision: 0, proposals: [], approvals: [], running: null, interrupted: false } });
+  const app = render(createElement(ManagerView, { cwd: repositories[0]!, lang: 'en', client, assignment,
+    initialDiagnostics: [], onExit: vi.fn() }));
+  Object.defineProperties(app.stdout, {
+    columns: { configurable: true, value: 48 },
+    rows: { configurable: true, value: 24 },
+  });
+  app.stdout.emit('resize');
+  app.stdin.write(GOAL_MENU);
+  await waitFor(() => expect(app.lastFrame()).toContain('Goal 0'));
+  for (let index = 0; index < items.length; index++) {
+    if (index > 0) app.stdin.write(DOWN);
+    app.stdin.write(' ');
+  }
+  app.stdin.write('d');
+  await waitFor(() => {
+    expect(app.lastFrame()).toContain(getLabel('manager.deleteConfirmation', 'en'));
+    expect(app.lastFrame()!.split('\n').length).toBeLessThanOrEqual(24);
+  });
+
+  app.stdin.write(DOWN);
+  app.stdin.write(ENTER);
+  await waitFor(() => expect(client.commands()).toHaveLength(1));
+  app.stdin.write(ESC);
+  app.stdin.write('follow-up');
+  app.stdin.write(ENTER);
+  await waitFor(() => expect(client.commands()).toContainEqual({ kind: 'message', text: 'follow-up' }));
+});

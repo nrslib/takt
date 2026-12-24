@@ -28,7 +28,7 @@ async function openGoals(...goals: GoalItem[]) {
   const app = render(createElement(DirectorView, { client, lang: 'en', startedAt: Date.now(), onExit: vi.fn() }));
   await waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.inputHint', 'en', { count: '' })));
   app.stdin.write(GOAL_MENU);
-  await waitFor(() => expect(app.lastFrame()).toContain(goals[0]!.goal.objective));
+  await waitFor(() => expect(app.lastFrame()).toContain(goals[0]!.goal.objective.slice(0, 32)));
   return { client, app };
 }
 
@@ -221,6 +221,51 @@ it('keeps conversation input available after closing a goal list with marked goa
   app.stdin.write('d');
   await waitFor(() => expect(app.lastFrame()).toContain(confirmation));
   expect(client.commands()).toEqual([]);
+});
+
+it('routes conversation input after closing the goal list while batch deletion is waiting', async () => {
+  const { client, app } = await openGoals(goal('/projects/selected'));
+  app.stdin.write(' ');
+  app.stdin.write('d');
+  await waitFor(() => expect(app.lastFrame()).toContain(confirmation));
+  app.stdin.write(DOWN);
+  app.stdin.write(ENTER);
+  await waitFor(() => expect(client.commands()).toHaveLength(1));
+
+  app.stdin.write(ESC);
+  await waitFor(() => expect(app.lastFrame()).not.toContain('Goals · 1'));
+  app.stdin.write('d');
+  app.stdin.write('raft');
+  app.stdin.write(ENTER);
+  await waitFor(() => expect(client.commands()).toContainEqual({ kind: 'message', text: 'draft' }));
+});
+
+it('reserves notification rows around a long batch confirmation', async () => {
+  const items = Array.from({ length: 5 }, (_, index) => goal(`/projects/${'long-repository-path-'.repeat(2)}${index}`,
+    { objective: `Goal ${index} ${'long objective '.repeat(3)}` }));
+  const { client, app } = await openGoals(...items);
+  Object.defineProperties(app.stdout, {
+    columns: { configurable: true, value: 48 },
+    rows: { configurable: true, value: 24 },
+  });
+  app.stdout.emit('resize');
+  for (let index = 0; index < items.length; index++) {
+    if (index > 0) app.stdin.write(DOWN);
+    app.stdin.write(' ');
+  }
+  app.stdin.write('d');
+  await waitFor(() => expect(app.lastFrame()).toContain(confirmation));
+  const error = `Unable to refresh the current goal inventory: ${'details '.repeat(16)}`;
+  client.change({ connection: 'disconnected', readStatus: 'incomplete', error });
+  await waitFor(() => {
+    const frame = stripAnsi(app.lastFrame()!);
+    const compact = (text: string): string => text.replace(/\s+/gu, '');
+    expect(frame.split('\n').length).toBeLessThanOrEqual(24);
+    expect(compact(frame)).toContain(compact(getLabel('manager.conversation.disconnected', 'en')));
+    expect(compact(frame)).toContain(compact(getLabel('manager.conversation.incomplete', 'en')));
+    expect(compact(frame)).toContain(compact(error));
+    expect(compact(frame)).toContain('long-repository-path');
+  });
 });
 
 it('retains marked goals across list pages and confirms targets from both pages', async () => {

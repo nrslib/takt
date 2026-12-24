@@ -8,7 +8,7 @@ type Submission = { phase: 'failed' | 'completed'; message: string }
   | { phase: 'acceptance-unconfirmed'; message: string; command: Extract<DirectorCommand, { kind: 'delete-goal' }> };
 type Deletion = { selected: ReadonlyMap<string, Goal>; confirmation: readonly Goal[] | null; working: boolean;
   canConfirm: boolean; deleted: ReadonlySet<string>; failures: readonly { goal: Goal; message: string }[];
-  toggle(goal: Goal): void; openConfirmation(): void; cancelConfirmation(): void; approve(): void;
+  canSelect(goal: Goal): boolean; toggle(goal: Goal): void; openConfirmation(): void; cancelConfirmation(): void; approve(): void;
   controls(id: string): { message?: string; delete(goal: Goal, confirmation: string): void } };
 // Load browser code at runtime so its DOM types do not enter the Node test type-checking project.
 const modulePath = '../../web-ui/src/features/goal-controls/goal-deletion.tsx';
@@ -101,15 +101,19 @@ it.each(['version', 'owner'] as const)('rejects confirmation when the selected %
   f.deletion().openConfirmation();
   await waitFor(() => expect(f.deletion().canConfirm).toBe(true));
   const changed = change === 'version' ? { deletionVersion: 'changed-version' } : { managerId: 'other-manager' };
-  f.update([{ ...f.goals[0]!, ...changed }, ...f.goals.slice(1)]);
+  const updated = { ...f.goals[0]!, ...changed };
+  f.update([updated, ...f.goals.slice(1)]);
   await waitFor(() => expect(f.deletion().canConfirm).toBe(false));
+  expect(f.deletion().confirmation).toEqual([f.goals[0]]);
+  await waitFor(() => expect([...f.deletion().selected.values()]).toEqual([updated]));
   f.deletion().cancelConfirmation();
   await waitFor(() => expect(f.deletion().confirmation).toBeNull());
   f.deletion().openConfirmation();
-  await waitFor(() => expect(f.deletion().confirmation).toEqual([f.goals[0]]));
-  expect(f.deletion().canConfirm).toBe(false);
+  await waitFor(() => expect(f.deletion().confirmation).toEqual([updated]));
+  expect(f.deletion().canConfirm).toBe(true);
   f.deletion().approve();
-  expect(doubles.calls).not.toHaveBeenCalled();
+  await waitFor(() => expect(doubles.calls).toHaveBeenCalledExactlyOnceWith(updated.id,
+    { kind: 'delete-goal', goal: updated.id, confirmation: updated.deletionVersion }));
 });
 
 it.each([false, true])('confirms and sends only remaining goals after a selected goal is deleted individually (remaining goal already selected=%s)', async (alreadySelected) => {
@@ -158,10 +162,37 @@ it.each(['failed', 'acceptance-unconfirmed'] as const)('keeps selections when an
   await waitFor(() => expect(f.deletion().controls(first.id).message).toBe(result.message));
   expect(f.deletion().deleted.has(first.id)).toBe(false);
   expect([...f.deletion().selected.values()]).toEqual([first, second]);
+  expect(f.deletion().canSelect(first)).toBe(true);
+  f.deletion().toggle(first);
+  await waitFor(() => expect([...f.deletion().selected.values()]).toEqual([second]));
   f.deletion().openConfirmation();
-  await waitFor(() => expect(f.deletion().confirmation).toEqual([first, second]));
+  await waitFor(() => expect(f.deletion().confirmation).toEqual([second]));
   f.deletion().cancelConfirmation();
   expect(doubles.calls).toHaveBeenCalledOnce();
+});
+
+it('reports a selected target that cannot be resubmitted and continues with later targets', async () => {
+  const f = fixture('done');
+  const first = f.goals[0]!;
+  const second = f.goals[1]!;
+  const unresolved: Submission = { phase: 'acceptance-unconfirmed', message: 'Acceptance is unconfirmed',
+    command: { kind: 'delete-goal', goal: first.id, confirmation: first.deletionVersion!,
+      clientOperationId: '550e8400-e29b-41d4-a716-446655440099' } };
+  doubles.submit.mockResolvedValueOnce(unresolved).mockResolvedValueOnce({ phase: 'completed', message: 'Deleted' });
+  f.deletion().toggle(first);
+  f.deletion().toggle(second);
+  await waitFor(() => expect(f.deletion().selected.size).toBe(2));
+  f.deletion().controls(first.id).delete(first, first.deletionVersion!);
+  await waitFor(() => expect(f.deletion().controls(first.id).message).toBe(unresolved.message));
+  f.deletion().openConfirmation();
+  await waitFor(() => expect(f.deletion().canConfirm).toBe(true));
+  f.deletion().approve();
+  await waitFor(() => {
+    expect(f.deletion().working).toBe(false);
+    expect(f.deletion().failures).toEqual([{ goal: first, message: unresolved.message }]);
+  });
+  expect(doubles.calls).toHaveBeenCalledTimes(2);
+  expect(f.deletion().deleted.has(second.id)).toBe(true);
 });
 
 it.each([true, false])('removes absent selections only when the inventory is available (initially available=%s)', async (inventoryAvailable) => {

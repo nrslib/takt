@@ -16,15 +16,16 @@ function fixture(repositoryDirectories: readonly string[] = ['/first', '/second'
   }));
   client.change({ items: targets.map(({ goal }) => ({ kind: 'goal', goal: { ...goal, awaitingHumanMerge: false } })) });
   const report = vi.fn();
+  const unhandledReturn = vi.fn();
   let batch!: ReturnType<typeof useGoalDeletionBatch>;
   function Probe() {
     const snapshot = useSyncExternalStore(client.subscribe, client.getSnapshot);
     batch = useGoalDeletionBatch(client, snapshot, 'en', report, client.refresh);
-    useInput((_input, key) => { batch.handleInput(key); });
+    useInput((_input, key) => { if (!batch.handleInput(key) && key.return) unhandledReturn(); });
     return <Text>{batch.confirmation === null ? 'list' : 'confirm'} {snapshot.connection}/{snapshot.readStatus}</Text>;
   }
   const app = render(createElement(Probe));
-  return { client, targets, report, app, batch: () => batch };
+  return { client, targets, report, unhandledReturn, app, batch: () => batch };
 }
 
 it('keeps manager, repository and goal identity distinct and copies confirmation targets', async () => {
@@ -86,6 +87,13 @@ async function approve(f: ReturnType<typeof fixture>): Promise<void> {
   f.app.stdin.write(DOWN); f.app.stdin.write(ENTER);
   await waitFor(() => expect(f.client.commands()).toHaveLength(1));
 }
+
+it('passes Enter through while a batch result is pending', async () => {
+  const f = fixture();
+  await approve(f);
+  f.app.stdin.write(ENTER);
+  expect(f.unhandledReturn).toHaveBeenCalledOnce();
+});
 
 function disconnectFirstSubmission(f: ReturnType<typeof fixture>): void {
   f.client.submit.mockImplementationOnce(async () => {

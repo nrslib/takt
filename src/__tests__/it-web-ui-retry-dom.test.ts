@@ -6175,6 +6175,8 @@ steps:
       const panel = page.getByRole('complementary', { name: 'Goals', exact: true });
       const board = page.getByRole('region', { name: 'Board', exact: true });
       const root = surface === 'Goals' ? panel : board;
+      const batchActions = surface === 'Goals' ? panel.locator('#sidebar-goals > .goal-consult').first()
+        : board.locator('.board-content > .goal-consult').first();
       const row = (goal: Goal): Locator => surface === 'Goals'
         ? panel.getByRole('listitem').filter({ has: page.getByText(goal.title!, { exact: true }) })
         : board.locator('.goal-card-group').filter({ has: page.getByText(goal.title!, { exact: true }) });
@@ -6212,6 +6214,8 @@ steps:
         await page.clock.runFor(4_000);
         return [...observed].sort();
       }, { timeout: 10_000 }).toEqual(selected.map(({ id }) => id).sort());
+      await confirmation.waitFor({ state: 'hidden' });
+      await batchActions.and(page.locator(':focus')).waitFor();
       expect(decisions).toEqual(selected.map(({ id, deletionVersion }) => ({ kind: 'delete-goal', goal: id,
         confirmation: deletionVersion, clientOperationId: expect.stringMatching(/^[a-f0-9-]{36}$/u) })));
       expect(new Set(decisions.map(({ clientOperationId }) => clientOperationId)).size).toBe(3);
