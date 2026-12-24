@@ -2,19 +2,33 @@ import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 import { GlobalConfigSchema, ProjectConfigSchema } from '../core/models/config-schemas.js';
 import { RuntimeProviderFileSchema } from '../infra/config/runtime-provider/schema.js';
-import { settingsFields } from '../features/web-ui/settings-fields.js';
+import { settingsFieldCatalog, settingsFields } from '../features/web-ui/settings-fields.js';
 
 const catalogs = [
-  ['global config', settingsFields('config.yaml', 'global'), GlobalConfigSchema.shape],
-  ['project config', settingsFields('config.yaml', 'project'), ProjectConfigSchema.shape],
-  ['runtime', settingsFields('runtime.yaml', 'global'), RuntimeProviderFileSchema.shape],
+  ['global config', 'config.yaml', 'global', GlobalConfigSchema.shape],
+  ['project config', 'config.yaml', 'project', ProjectConfigSchema.shape],
+  ['global runtime', 'runtime.yaml', 'global', RuntimeProviderFileSchema.shape],
+  ['project runtime', 'runtime.yaml', 'project', RuntimeProviderFileSchema.shape],
 ] as const;
 
 describe('settings catalog help', () => {
-  it.each(catalogs)('supplies a description and a valid example for every %s field', (_name, fields, schemas) => {
+  it.each(catalogs)('supplies bilingual help and a valid example for every %s field', (_name, file, scope, schemas) => {
+    const fields = settingsFieldCatalog(file, scope);
     expect(fields.map(({ name }) => name)).toEqual(Object.keys(schemas));
-    for (const { name, description, exampleYaml } of fields) {
-      expect(description.trim(), name).not.toBe('');
+    const guide = settingsFields(file, scope);
+    for (const [index, { english, ...field }] of fields.entries()) {
+      const { name, description, defaultNote, exampleYaml } = field;
+      expect(description, name).toMatch(/\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana}/u);
+      expect(english.description, name).toMatch(/[a-z]/iu);
+      expect(english.description, name).not.toMatch(/\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana}/u);
+      if (defaultNote !== undefined) {
+        expect(defaultNote.trim(), name).not.toBe('');
+        expect(english.defaultNote, name).toMatch(/[a-z]/iu);
+        expect(english.defaultNote, name).not.toMatch(/\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana}/u);
+      } else {
+        expect(english.defaultNote, name).toBeUndefined();
+      }
+      expect(guide[index]).toStrictEqual(field);
       const example = parse(exampleYaml) as Record<string, unknown>;
       expect(Object.keys(example)).toEqual([name]);
       const schema = (schemas as Record<string, { safeParse(value: unknown): { success: boolean } }>)[name];

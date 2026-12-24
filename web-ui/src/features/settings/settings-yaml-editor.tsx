@@ -1,9 +1,10 @@
+import { t } from '../../../public/i18n.js';
+import { settingsErrorMessage, useSettingsLocale } from './settings-language.js';
 import { useEffect, useEffectEvent, useReducer, useRef, useState } from 'react';
 import {
   getDashboardConcurrency, getDashboardSettingsFields, getDashboardSettingsYaml, saveDashboardSettingsYaml,
-  type SettingsProject, type SettingsYamlFile, type SettingsYamlSnapshot,
+  type SettingsFieldCatalogEntry, type SettingsProject, type SettingsYamlFile, type SettingsYamlSnapshot,
 } from '../../../public/api.js';
-import type { SettingsField } from '../../../../src/core/models/settings-yaml.js';
 import { SideDrawer } from '../../shared/side-drawer.js';
 import { SettingsDialog } from './settings-dialog.js';
 import { SettingsEditChat, type SettingsChatBase } from './settings-edit-chat.js';
@@ -20,6 +21,7 @@ export function SettingsYamlEditor({ visible, projects, sessionReady, sessionErr
   disabled: boolean;
   onSaving: (saving: boolean) => void;
 }) {
+  const locale = useSettingsLocale();
   const [file, setFile] = useState<SettingsYamlFile>('config.yaml');
   const [project, setProject] = useState<SettingsProject | null>(null);
   const [raw, setRaw] = useState(false);
@@ -27,11 +29,11 @@ export function SettingsYamlEditor({ visible, projects, sessionReady, sessionErr
   const [version, reload] = useReducer((current: number) => current + 1, 0);
   const [{ snapshot, draft }, setDocument] = useState<{ snapshot?: SettingsYamlSnapshot; draft: string }>({ draft: '' });
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string>();
+  const [error, setError] = useState<{ cause: unknown; key: string }>();
   const [conflict, setConflict] = useState(false);
   const [saved, setSaved] = useState(false);
-  const [concurrency, setConcurrency] = useState<{ value: number } | { error: string }>();
-  const [catalog, setCatalog] = useState<{ fields: readonly SettingsField[] } | { error: string }>();
+  const [concurrency, setConcurrency] = useState<{ value: number } | { error: unknown }>();
+  const [catalog, setCatalog] = useState<{ fields: readonly SettingsFieldCatalogEntry[] } | { error: unknown }>();
   const [confirmation, setConfirmation] = useState<{ change: SettingsChange; trigger: HTMLElement }>();
   const [chatOpen, setChatOpen] = useState(false);
   const chatTrigger = useRef<HTMLButtonElement>(null);
@@ -56,7 +58,7 @@ export function SettingsYamlEditor({ visible, projects, sessionReady, sessionErr
       if (controller.signal.aborted) return;
       setDocument({ snapshot: result, draft: result.content });
     }).catch((error: unknown) => {
-      if (!controller.signal.aborted) setError(errorMessage(error, 'YAML を開けませんでした。'));
+      if (!controller.signal.aborted) setError({ cause: error, key: 'settings.loadFailed' });
     });
     return () => controller.abort();
   }, [file, projectId, projectUnavailable, sessionReady, version, visible]);
@@ -67,7 +69,7 @@ export function SettingsYamlEditor({ visible, projects, sessionReady, sessionErr
     void getDashboardSettingsFields(file, projectId, controller.signal).then((fields) => {
       if (!controller.signal.aborted) setCatalog({ fields });
     }).catch((error: unknown) => {
-      if (!controller.signal.aborted) setCatalog({ error: errorMessage(error, '設定項目を読み込めませんでした。') });
+      if (!controller.signal.aborted) setCatalog({ error });
     });
     return () => controller.abort();
   }, [file, projectId, projectUnavailable, sessionReady, version, visible]);
@@ -79,7 +81,7 @@ export function SettingsYamlEditor({ visible, projects, sessionReady, sessionErr
     void getDashboardConcurrency(projectId, controller.signal).then(({ concurrency, inputConcurrency }) => {
       if (!controller.signal.aborted) setConcurrency(concurrency === null ? { value: inputConcurrency } : undefined);
     }).catch((error: unknown) => {
-      if (!controller.signal.aborted) setConcurrency({ error: errorMessage(error, '並列実行数を読み込めませんでした。') });
+      if (!controller.signal.aborted) setConcurrency({ error });
     });
     return () => controller.abort();
   }, [file, projectId, projectUnavailable, snapshot]);
@@ -140,7 +142,7 @@ export function SettingsYamlEditor({ visible, projects, sessionReady, sessionErr
       setSaved(true);
     } catch (error) {
       setConflict(error instanceof Error && 'status' in error && error.status === 409);
-      setError(errorMessage(error, 'YAML を保存できませんでした。'));
+      setError({ cause: error, key: 'settings.saveFailed' });
     } finally {
       setSaving(false);
       onSaving(false);
@@ -165,79 +167,79 @@ export function SettingsYamlEditor({ visible, projects, sessionReady, sessionErr
     chatTrigger.current?.focus();
   }
 
+  const localizedCatalog = catalog !== undefined && 'fields' in catalog
+    ? { fields: catalog.fields.map(({ english, ...field }) => locale === 'en' ? { ...field, ...english } : field) }
+    : catalog;
+
   return <div className="settings-yaml-editor">
     <div className="settings-yaml-toolbar">
       <div className="scope settings-yaml-target">
-        <label className="sr-only" htmlFor="settings-yaml-target">設定の対象</label>
+        <label className="sr-only" htmlFor="settings-yaml-target">{t('settings.target')}</label>
         <select id="settings-yaml-target" value={projectId ?? ''} disabled={locked} onChange={(event) => {
           const id = event.target.value;
           event.currentTarget.value = projectId ?? '';
           const target = projects?.find((candidate) => candidate.id === id);
           if (id === '' || target !== undefined) changeTarget(file, target ?? null, event.currentTarget);
         }}>
-          <option value="">グローバル</option>
-          {projectUnavailable && <option value={project.id} disabled>{project.name}（利用不可）</option>}
-          {projects !== undefined && projects.length > 0 && <optgroup label="プロジェクト">
+          <option value="">{t('settings.global')}</option>
+          {projectUnavailable && <option value={project.id} disabled>{t('settings.unavailableProjectOption', { name: project.name })}</option>}
+          {projects !== undefined && projects.length > 0 && <optgroup label={t('settings.projects')}>
             {projects.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
           </optgroup>}
         </select>
-        <div className="scope settings-yaml-files" role="group" aria-label="設定ファイル">
+        <div className="scope settings-yaml-files" role="group" aria-label={t('settings.files')}>
           {FILES.map((candidate) => <button key={candidate} type="button" aria-pressed={candidate === file}
             disabled={locked || projectUnavailable} onClick={(event) => changeTarget(candidate, project, event.currentTarget)}>{candidate}</button>)}
         </div>
       </div>
       <div className="scope settings-yaml-actions">
         <button type="button" ref={chatTrigger} disabled={snapshot === undefined || chatDisabled} aria-expanded={chatOpen}
-          aria-controls="settings-ai-panel" onClick={() => { if (chatOpen) closeChat(); else setChatOpen(true); }}>AIに相談</button>
+          aria-controls="settings-ai-panel" onClick={() => { if (chatOpen) closeChat(); else setChatOpen(true); }}>{t('settings.chat')}</button>
         <button type="button" disabled={snapshot === undefined || locked}
-          onClick={() => setRaw(!raw)}>{raw ? '項目で編集' : 'YAML を直接編集'}</button>
+          onClick={() => setRaw(!raw)}>{t(raw ? 'settings.fieldMode' : 'settings.yamlMode')}</button>
         <button type="button" className="primary" disabled={!dirty || locked || conflict || projectUnavailable} onClick={() => { void save(); }}>
-          {saving ? '保存中…' : '保存'}
+          {t(saving ? 'settings.saving' : 'settings.save')}
         </button>
       </div>
     </div>
     {snapshot === undefined
       ? <div className="settings-yaml-split">
-          <section className="settings-yaml-pane" aria-label="設定項目">
-            <h2>設定項目</h2>
-            {error === undefined && !sessionError && !projectUnavailable && <p className="settings-yaml-loading" role="status">YAML を読み込んでいます…</p>}
+          <section className="settings-yaml-pane" aria-label={t('settings.fields')}>
+            <h2>{t('settings.fields')}</h2>
+            {error === undefined && !sessionError && !projectUnavailable && <p className="settings-yaml-loading" role="status">{t('settings.loadingYaml')}</p>}
           </section>
           <section className="settings-yaml-pane" aria-label="YAML"><h2>YAML</h2></section>
         </div>
       : <div className="settings-yaml-layout">
           <div className="settings-yaml-document">
             <YamlFieldEditor key={JSON.stringify([file, projectId])} source={draft} original={snapshot.content} activeId={activeId}
-              disabled={locked || projectUnavailable} raw={raw} catalog={catalog} concurrency={concurrency}
+              disabled={locked || projectUnavailable} raw={raw} catalog={localizedCatalog} concurrency={concurrency}
               revision={snapshot.revision} onBeginEdit={() => readRequest.current?.abort()} onSelect={setActiveId} onChange={edit} />
           </div>
           {visible && sessionReady && !projectUnavailable && <SideDrawer className="settings-chat-drawer" open={chatOpen}>
             <SettingsEditChat key={JSON.stringify([file, projectId, version])} file={file} projectId={projectId}
-              targetName={project?.name ?? 'グローバル'} base={{ snapshot, draft }} open={chatOpen} disabled={chatDisabled}
+              targetName={project?.name ?? t('settings.global')} base={{ snapshot, draft }} open={chatOpen} disabled={chatDisabled}
               onClose={closeChat} onApply={applyChatProposal} onReload={(trigger) => requestChange('reload', trigger)} />
           </SideDrawer>}
         </div>}
-    {projectUnavailable && <p className="settings-feedback" data-error="" role="alert">このプロジェクトの設定は現在保存できません。</p>}
+    {projectUnavailable && <p className="settings-feedback" data-error="" role="alert">{t('settings.unavailableProjectSave')}</p>}
     {!projectUnavailable && (error !== undefined || saved) && <div className="scope">
-      {error !== undefined && <p className="settings-feedback" data-error="" role="alert">{error}</p>}
-      {saved && <p className="settings-feedback" role="status">保存しました。</p>}
+      {error !== undefined && <p className="settings-feedback" data-error="" role="alert">{settingsErrorMessage(error.cause, error.key)}</p>}
+      {saved && <p className="settings-feedback" role="status">{t('settings.saved')}</p>}
       {(conflict || snapshot === undefined) && <button type="button" disabled={locked}
-        onClick={(event) => requestChange('reload', event.currentTarget)}>{dirty ? '変更を破棄して読み直す' : '読み直す'}</button>}
+        onClick={(event) => requestChange('reload', event.currentTarget)}>{t(dirty ? 'settings.reloadDiscard' : 'settings.reload')}</button>}
     </div>}
-    {pending !== undefined && <SettingsDialog title="未保存の変更があります" restoreFocusTo={confirmation?.trigger}
+    {pending !== undefined && <SettingsDialog title={t('settings.unsavedChanges')} restoreFocusTo={confirmation?.trigger}
       onCancel={() => setConfirmation(undefined)}>
-      <p>{pending === 'reload' ? `${file} を読み直しますか？`
-        : `${pending.project?.name ?? 'グローバル'} の ${pending.file} に切り替えますか？`}</p>
-      {pendingUnavailable && <p role="alert">選んだプロジェクトは現在利用できません。</p>}
+      <p>{pending === 'reload' ? t('settings.confirmReload', { file })
+        : t('settings.confirmSwitch', { target: pending.project?.name ?? t('settings.global'), file: pending.file })}</p>
+      {pendingUnavailable && <p role="alert">{t('settings.targetUnavailable')}</p>}
       <div className="scope settings-dialog-actions">
-        <button type="button" data-initial-focus onClick={() => setConfirmation(undefined)}>キャンセル</button>
+        <button type="button" data-initial-focus onClick={() => setConfirmation(undefined)}>{t('settings.cancel')}</button>
         <button type="button" disabled={pendingUnavailable} onClick={() => applyChange(pending)}>
-          {pending === 'reload' ? '破棄して読み直す' : '破棄して切り替える'}
+          {t(pending === 'reload' ? 'settings.discardReload' : 'settings.discardSwitch')}
         </button>
       </div>
     </SettingsDialog>}
   </div>;
-}
-
-function errorMessage(error: unknown, fallback: string): string {
-  return error instanceof Error ? error.message : fallback;
 }

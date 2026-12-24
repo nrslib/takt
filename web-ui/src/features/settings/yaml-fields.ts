@@ -1,5 +1,6 @@
 import { isMap, isNode, isScalar, isSeq, LineCounter, parseDocument, type Document, type Node, type Pair, type ParsedNode } from 'yaml';
 import { settingsYamlMapping, type SettingsValue } from '../../../../src/core/models/settings-yaml.js';
+import { SettingsInputError } from './settings-language.js';
 
 const BOM = '\uFEFF';
 type YamlFieldValue = string | number | boolean;
@@ -9,6 +10,7 @@ type RootMapping = NonNullable<ReturnType<typeof settingsYamlMapping>>;
 interface YamlItem {
   id: string;
   label: string;
+  itemNumber?: number;
   line: number;
   endLine: number;
 }
@@ -68,7 +70,8 @@ export function inspectYamlFields(source: string): YamlFields | undefined {
     const line = lineCounter.linePos(keyStart ?? start).line;
     const item = {
       id: JSON.stringify(path),
-      label: typeof key === 'number' ? `項目 ${key + 1}` : key ?? '',
+      label: key === undefined ? '' : String(key),
+      itemNumber: typeof key === 'number' ? key + 1 : undefined,
       line,
       endLine: lineCounter.linePos(Math.max(start, end - 1)).line,
     };
@@ -156,7 +159,7 @@ function parseRoot(source: string) {
   const document = parseDocument(source, { keepSourceTokens: true });
   const mapping = settingsYamlMapping(document.contents);
   if (document.errors.length > 0 || mapping === undefined) {
-    throw new Error('YAML の構文を確認してください。');
+    throw new SettingsInputError('settings.invalidYaml');
   }
   return { document, mapping };
 }
@@ -169,7 +172,7 @@ function parseSetting(name: string, replacement: string): Pair<ParsedNode, Parse
   if (document.directives?.docStart || document.directives?.docEnd || mapping?.flow ||
       entry === undefined || items?.length !== 1 || pairName(entry) !== name ||
       offset === undefined || offset !== lineStart(replacement, offset)) {
-    throw new Error(`${name} だけを編集してください。最上位のキーは行頭に書きます。`);
+    throw new SettingsInputError('settings.editOnlyField', { name });
   }
   return entry;
 }
@@ -195,7 +198,7 @@ function keyOffset(pair: Pair<unknown, unknown> | undefined): number | undefined
 function settingSpan(source: string, mapping: RootMapping, index: number, documentEnd: number) {
   const pair = mapping.items[index];
   const key = isNode(pair?.key) ? pair.key.range : undefined;
-  if (pair === undefined || key == null) throw new Error('設定項目の位置を読み込めませんでした。');
+  if (pair === undefined || key == null) throw new SettingsInputError('settings.fieldLocationFailed');
   const value = isNode(pair.value) ? pair.value.range ?? undefined : undefined;
   if (mapping.flow) return { start: key[0], end: value?.[1] ?? key[1], indent: '' };
   const offset = keyOffset(pair) ?? key[0];

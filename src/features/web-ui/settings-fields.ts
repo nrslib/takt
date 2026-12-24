@@ -1,7 +1,7 @@
 import { stringify } from 'yaml';
 import { z } from 'zod/v4';
 import { GlobalConfigSchema, ProjectConfigSchema } from '../../core/models/config-schemas.js';
-import type { SettingsField, SettingsYamlFile } from '../../core/models/settings-yaml.js';
+import type { SettingsField, SettingsFieldCatalogEntry, SettingsYamlFile } from '../../core/models/settings-yaml.js';
 import { RuntimeProviderFileSchema } from '../../infra/config/runtime-provider/schema.js';
 import { projectConfigDefault } from '../../infra/config/resolveConfigValue.js';
 import { configFieldHelp, runtimeFieldHelp } from './settings-field-help.js';
@@ -29,10 +29,14 @@ const catalogs = {
 };
 
 export function settingsFields(file: SettingsYamlFile, scope: Scope): readonly SettingsField[] {
+  return settingsFieldCatalog(file, scope).map(({ english: _english, ...field }) => field);
+}
+
+export function settingsFieldCatalog(file: SettingsYamlFile, scope: Scope): readonly SettingsFieldCatalogEntry[] {
   return catalogs[file === 'runtime.yaml' ? 'runtime' : scope];
 }
 
-function fieldsFor(file: SettingsYamlFile, scope: Scope): readonly SettingsField[] {
+function fieldsFor(file: SettingsYamlFile, scope: Scope): readonly SettingsFieldCatalogEntry[] {
   const schema = file === 'runtime.yaml' ? RuntimeProviderFileSchema : scope === 'global' ? GlobalConfigSchema : ProjectConfigSchema;
   const root = z.toJSONSchema(schema, { io: 'input', unrepresentable: 'any' });
   const global = file === 'config.yaml' ? z.toJSONSchema(settingsSchema(file, 'global'), { io: 'input', unrepresentable: 'any' }) : undefined;
@@ -51,10 +55,11 @@ function fieldsFor(file: SettingsYamlFile, scope: Scope): readonly SettingsField
     return {
       name,
       required: root.required?.includes(name) === true,
-      description: hints.description,
+      description: hints.description.ja,
       exampleYaml: stringify({ [name]: hints.example }).trimEnd(),
       defaultYaml: defaultValue === undefined ? undefined : stringify(defaultValue).trimEnd(),
-      defaultNote: hints.defaultNote,
+      defaultNote: hints.defaultNote?.ja,
+      english: { description: hints.description.en, defaultNote: hints.defaultNote?.en },
       kind,
       choices,
       minimum: field.minimum,

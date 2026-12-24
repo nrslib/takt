@@ -18,6 +18,7 @@ import type {
   RuntimeProviderAssignment,
 } from './schema.js';
 import { hasActiveProviderContent } from './schema.js';
+import type { RoutingTier } from '../../../core/models/config-types.js';
 import type { ContextWindowSetting } from '../../../core/models/workflow-provider-options.js';
 import { validateProviderModelRequirements } from '../../../core/workflow/provider-model-requirements.js';
 
@@ -36,11 +37,89 @@ export interface RuntimeProviderAssignmentOrigins {
   readonly targets?: string;
 }
 
+export class RuntimeRoutingRuleError extends Error {
+  constructor(readonly rule: 'unknownInternalAgent' | 'internalAgentPool' | 'missingRouterProfile'
+    | 'missingRoutingTier' | 'missingFallbackProfile' | 'fallbackOutsidePool' | 'conflictingRoutingTiers', message: string) {
+    super(message);
+  }
+}
+
+const internalAgentSeats = {
+  selector: 'selector',
+  assistant: 'assistant',
+  'loop-judge': 'loopJudge',
+  'review-completion-judge': 'completionRetryJudge',
+} as const;
+
+export function validateInternalAgentAssignment(key: string, assignment: RuntimeProviderAssignment) {
+  if (!Object.hasOwn(internalAgentSeats, key)) {
+    throw new RuntimeRoutingRuleError('unknownInternalAgent',
+      `runtime.yaml \`provider.targets.internal_agents\` supports only ${Object.keys(internalAgentSeats)
+        .map((name) => `\`${name}\``)
+        .join(', ')}, got "${key}"`,
+    );
+  }
+  if (assignment.pool !== undefined) {
+    throw new RuntimeRoutingRuleError('internalAgentPool',
+      `runtime.yaml \`provider.targets.internal_agents.${key}\` cannot use a \`pool\`; internal agents require a fixed \`profile\``,
+    );
+  }
+  return internalAgentSeats[key as keyof typeof internalAgentSeats];
+}
+
+export function requireRouterProfile(profile: string | undefined): string {
+  if (profile === undefined) {
+    throw new RuntimeRoutingRuleError('missingRouterProfile', 'runtime.yaml `provider.auto_routing` requires a `router_profile`');
+  }
+  return profile;
+}
+
+const ROUTING_TIERS: readonly string[] = ['low', 'medium', 'high'] satisfies readonly RoutingTier[];
+
+export function requireRoutingTier(tier: string | undefined, poolName: string, profileName: string): RoutingTier {
+  if (tier === undefined) {
+    throw new RuntimeRoutingRuleError('missingRoutingTier',
+      `runtime.yaml \`provider.auto_routing.pools.${poolName}\` candidate "${profileName}" requires a \`tier\``,
+    );
+  }
+  if (!ROUTING_TIERS.includes(tier)) {
+    throw new Error(
+      `runtime.yaml \`provider.auto_routing.pools.${poolName}\` candidate "${profileName}" tier "${tier}" must be one of: ${ROUTING_TIERS.join(', ')}`,
+    );
+  }
+  return tier as RoutingTier;
+}
+
+export function validateRoutingTierConsistency(profileName: string, previousTier: RoutingTier | undefined, tier: RoutingTier): void {
+  if (previousTier !== undefined && previousTier !== tier) {
+    throw new RuntimeRoutingRuleError('conflictingRoutingTiers',
+      `runtime.yaml auto_routing profile "${profileName}" is used with conflicting tiers "${previousTier}" and "${tier}"`,
+    );
+  }
+}
+
+export function validatePoolFallback(poolName: string, candidates: readonly { profile: string }[], fallback: string | undefined): string {
+  if (fallback === undefined) {
+    throw new RuntimeRoutingRuleError('missingFallbackProfile',
+      `runtime.yaml \`provider.auto_routing.pools.${poolName}\` requires a \`fallback_profile\``,
+    );
+  }
+  if (!candidates.some(({ profile }) => profile === fallback)) {
+    throw new RuntimeRoutingRuleError('fallbackOutsidePool',
+      `runtime.yaml \`provider.auto_routing.pools.${poolName}.fallback_profile\` "${fallback}" must be one of the pool candidates`,
+    );
+  }
+  return fallback;
+}
+
 /**
  * Validate every profile/pool reference in the section up front. Throws on unknown
  * references, cyclic `extends`, missing providers, and OpenCode profiles missing models.
  */
-export function validateRuntimeProviderSection(section: RuntimeProviderSection, origins?: RuntimeProviderAssignmentOrigins): void {
+export function validateRuntimeProviderSection(
+  section: RuntimeProviderSection, origins?: RuntimeProviderAssignmentOrigins,
+  validateOptions?: (name: string, profile: FlatProfile) => void,
+): void {
   if (hasActiveProviderContent(section) && section.defaults === undefined) {
     throw new Error('runtime.yaml active provider section must specify `provider.defaults`');
   }
@@ -51,7 +130,7 @@ export function validateRuntimeProviderSection(section: RuntimeProviderSection, 
 
   const flatProfiles = flattenProfiles(section.profiles ?? {});
   const poolNames = new Set(Object.keys(section.auto_routing?.pools ?? {}));
-  validateReferences(section, flatProfiles, poolNames, origins);
+  validateReferences(section, flatProfiles, poolNames, origins, validateOptions);
 }
 
 /** Resolve every `extends` chain into flat profiles; throw on cycles and unknown parents. */
@@ -112,7 +191,9 @@ function validateReferences(
   flatProfiles: Map<string, FlatProfile>,
   poolNames: Set<string>,
   origins?: RuntimeProviderAssignmentOrigins,
+  validateOptions?: (name: string, profile: FlatProfile) => void,
 ): void {
+  const optionsValidated = new Set<string>();
   const assertProfile = (name: string, referencedBy: string): void => {
     const profile = flatProfiles.get(name);
     if (!profile) {
@@ -129,6 +210,10 @@ function validateReferences(
       } catch (error) {
         throw new Error(`Profile "${name}" referenced by ${referencedBy}: ${(error as Error).message}`);
       }
+    }
+    if (validateOptions !== undefined && !optionsValidated.has(name)) {
+      validateOptions(name, profile);
+      optionsValidated.add(name);
     }
   };
   const assertPool = (name: string, referencedBy: string): void => {

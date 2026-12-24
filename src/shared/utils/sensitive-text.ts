@@ -251,7 +251,11 @@ export function addSensitiveValue(values: Set<string>, rawValue: string, key?: s
 }
 
 export function sanitizeTextWithValues(text: string, sensitiveValues: ReadonlySet<string>): string {
-  return sanitizeSensitiveText(maskSensitiveRanges(text, knownValueRanges(text, sensitiveValues)));
+  return sanitizeSensitiveText(maskKnownSensitiveValues(text, sensitiveValues));
+}
+
+export function maskKnownSensitiveValues(text: string, sensitiveValues: ReadonlySet<string>): string {
+  return maskSensitiveRanges(text, knownValueRanges(text, sensitiveValues));
 }
 
 function addMatches(
