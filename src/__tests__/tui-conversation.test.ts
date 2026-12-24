@@ -495,6 +495,8 @@ describe('TUI conversation layer', () => {
       const sentImageAttachments = {
         record: () => undefined,
         list: () => [sent],
+        select: () => [],
+        withdraw: () => undefined,
       };
       const conversationOptions = {
         cwd: '/repo',
@@ -574,6 +576,29 @@ describe('TUI conversation layer', () => {
 
       expect(conversation.selectImages(`see ${image.tempPath}.`)).toEqual([image.placeholder]);
       expect(conversation.selectImages('plain message')).toEqual([]);
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('should not select images a cleared draft withdrew', async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'takt-tui-withdraw-images-'));
+    try {
+      const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      const store = createImageAttachmentStore({ tmpRoot, sessionId: 'withdraw-images' });
+      const image = await store.saveImage(png, 'image/png');
+      const conversation = createTuiConversation({
+        cwd: '/repo',
+        plan: createPlan(),
+        workflowContext: WORKFLOW_CONTEXT,
+        attachmentStore: store,
+        enableSettingsCommands: true,
+      });
+
+      conversation.withdrawImages(`use ${image.placeholder}`);
+
+      expect(conversation.selectImages(`use ${image.placeholder}`)).toEqual([]);
+      expect(conversation.selectImages(`see ${image.tempPath}`)).toEqual([]);
     } finally {
       rmSync(tmpRoot, { recursive: true, force: true });
     }

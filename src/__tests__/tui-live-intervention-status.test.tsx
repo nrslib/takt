@@ -58,6 +58,7 @@ function createConversation(): TuiConversation {
     resumeSession: vi.fn(),
     getSessionId: vi.fn(() => undefined),
     selectImages: vi.fn(() => []),
+    withdrawImages: vi.fn(),
     pasteClipboardImage: vi.fn(),
     sealImages: vi.fn(),
     saveInlineImage: vi.fn(),

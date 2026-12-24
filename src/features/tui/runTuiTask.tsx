@@ -127,6 +127,9 @@ export async function runTuiTaskConversation(
       selectImages(text) {
         return baseConversation.selectImages(text);
       },
+      withdrawImages(text) {
+        baseConversation.withdrawImages(text);
+      },
       async submit(input) {
         sentImageAttachments.record(input.images ?? []);
         return baseConversation.submit(input);

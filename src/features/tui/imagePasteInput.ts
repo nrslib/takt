@@ -50,10 +50,14 @@ export interface ImagePasteBuffer {
   readonly discarding?: boolean;
   /**
    * The cleared draft's interrupted image payload is being discarded until its
-   * terminator. Unlike `discarding`, input outside the image data alphabet ends
-   * this state so the user can type again.
+   * terminator. Typing or pasting while it is awaited keeps this state (marked
+   * `resumed`); only image-shaped continuation chunks are dropped after that.
    */
   readonly clearing?: boolean;
+  /** The user typed or pasted while the cleared image's rest is still awaited. */
+  readonly resumed?: boolean;
+  /** The event before was a discarded chunk of that rest, so a lone ST is its terminator. */
+  readonly receiving?: boolean;
   /**
    * The clearing state started before the image header's `:` arrived, so the
    * continuation is recognized by its OSC 1337 parameters, and by a chunk that
@@ -89,15 +93,45 @@ function clearingHeaderBuffer(param: string): ImagePasteBuffer {
     : { held: '', clearing: true, clearingHeader: true, clearingParam: param };
 }
 
+/** A base64 run far longer than any typed word: a read of the cleared image's data. */
+const IMAGE_DATA_RUN = /[A-Za-z0-9+/=]{128,}$/u;
+
+/** Marks that the user typed or pasted while the rest of a cleared image is still awaited. */
+export function resumeImagePasteInput(buffer: ImagePasteBuffer): ImagePasteBuffer {
+  if (buffer.clearing === true) return { held: '', clearing: true, resumed: true };
+  return buffer.clearedPrefix === undefined ? buffer
+    : { held: buffer.held.slice(0, buffer.clearedPrefix), clearedPrefix: buffer.clearedPrefix, resumed: true };
+}
+
+/** Reads input that is not the rest of a cleared image, which stays awaited. A new image's opener ends the wait. */
+function keepAwaiting(buffer: ImagePasteBuffer, chunk: string, rejectInvalidImages: boolean): ImagePasteResult {
+  const read = consumeImagePasteInput(createImagePasteBuffer(), chunk, rejectInvalidImages);
+  if (read.outcome.kind !== 'none') return read;
+  return { buffer: chunk === '' ? buffer : resumeImagePasteInput(buffer), outcome: read.outcome };
+}
+
+/** Reads an event after the user typed or pasted: only a chunk no one types is the rest of the cleared image. */
+function consumeAfterResume(buffer: ImagePasteBuffer, chunk: string, rejectInvalidImages: boolean): ImagePasteResult {
+  const bell = chunk.indexOf(BELL);
+  if (bell >= 0) return release(chunk.slice(bell + 1), true);
+  if (rejectInvalidImages && buffer.receiving === true && chunk === '\\') return release('', true);
+  const completesMarker = buffer.held !== '' && !endsHold(chunk) && (buffer.held + chunk).startsWith(INLINE_IMAGE_MARKER);
+  return completesMarker || IMAGE_DATA_RUN.test(chunk)
+    ? { buffer: { held: '', clearing: true, resumed: true, receiving: true }, outcome: { kind: 'pending' } }
+    : keepAwaiting(buffer, chunk, rejectInvalidImages);
+}
+
 /**
  * Drops the draft and discards an interrupted image payload until its
  * terminator. A hold that has only reached the image marker is remembered as a
  * mid-header discard, keeping the parameter being written after the last `;`
  * (up to `MAX_PENDING_INLINE_IMAGE_CHARS`), so its continuation is still
  * recognized; another Ctrl+C keeps that parameter and an existing malformed
- * image discard becomes resumable so Ctrl+C never traps input.
+ * image discard becomes resumable so Ctrl+C never traps input. Once input has
+ * arrived after the clear, another Ctrl+C keeps the buffer as it is.
  */
 export function discardImagePasteInput(buffer: ImagePasteBuffer): ImagePasteBuffer {
+  if (buffer.resumed === true) return buffer;
   if (buffer.clearingHeader === true) {
     return clearingHeaderBuffer(buffer.clearingParam ?? '');
   }
@@ -192,19 +226,23 @@ function continuesImageHeader(payload: string): boolean {
  * When the event completes a marker whose start Ctrl+C cleared, only the text up
  * to the image's terminator is checked for them; the text after it is returned.
  *
- * A clearing buffer drops chunks whose payload stays within the image data
- * alphabet (base64 plus `; : % . _ -`, where `%` carries OSC 1337 width and
- * height percentages) until a terminator. While the clear interrupted the image
- * header, chunks that carry an OSC 1337 parameter before `:` followed by base64
- * data (or no `:` yet) are dropped too, as are chunks that complete the partial
- * parameter kept after the last `;` into a header reaching `:` with base64 data
- * after it (at least one character after `:` when the chunk ends there),
- * keeping the header state until a `:` is discarded. The partial parameter is
- * updated while no `:` has arrived and dropped, ending the mid-header state,
- * once it would exceed `MAX_PENDING_INLINE_IMAGE_CHARS`. A chunk with BEL drops
- * through BEL and returns the rest. Any other event is re-evaluated against an
- * empty buffer, so a lone opener starts another image and ordinary input
- * returns to the caller.
+ * A clearing buffer drops chunks that continue the interrupted image payload
+ * until its terminator. Before anything is typed, chunks whose payload stays
+ * within the image data alphabet (base64 plus `; : % . _ -`, where `%` carries
+ * OSC 1337 width and height percentages) continue it too, as do chunks that
+ * continue an interrupted header or complete the partial parameter kept after
+ * the last `;` into a header reaching `:` with base64 data after it (at least
+ * one character after `:` when the chunk ends there), keeping the header state
+ * until a `:` is discarded. The partial parameter is updated while no `:` has
+ * arrived and dropped, ending the mid-header state, once it would exceed
+ * `MAX_PENDING_INLINE_IMAGE_CHARS`. A chunk with BEL drops through BEL and
+ * returns the rest. Once input has arrived after the clear (`resumed`), only a
+ * chunk carrying BEL, a lone ST after a discarded chunk for manager callers, a
+ * chunk ending in 128 or more base64 characters, or input that completes a
+ * held marker is dropped; typed text is returned to the caller while the wait
+ * stays active. Any other event that is not image-shaped is re-evaluated
+ * against an empty buffer, so a lone opener starts another image and ordinary
+ * input returns to the caller.
  *
  * Never throws: by default malformed or oversized sequences pass through.
  * Manager callers opt into rejecting recognized image payloads instead.
@@ -219,6 +257,7 @@ export function consumeImagePasteInput(
     return { buffer: end < 0 ? { held: '', discarding: true } : createImagePasteBuffer(),
       outcome: { kind: 'error', rest: end < 0 ? '' : text.slice(end + 1) } };
   };
+  if (buffer.resumed === true) return consumeAfterResume(buffer, chunk, rejectInvalidImages);
   if (buffer.clearing) {
     const end = imageTerminator(chunk, rejectInvalidImages);
     const payload = end < 0 ? chunk : chunk.slice(0, end);
@@ -230,7 +269,7 @@ export function consumeImagePasteInput(
         && isHeaderPrefix(position + payload))
       || (!/[^A-Za-z0-9+/=;:%._-]/u.test(payload) && (end >= 0 || chunk.length > 1));
     if (!continuesImage) {
-      return consumeImagePasteInput(createImagePasteBuffer(), chunk, rejectInvalidImages);
+      return keepAwaiting(buffer, chunk, rejectInvalidImages);
     }
     if (end >= 0) return release(chunk.slice(end + 1), true);
     if (buffer.clearingHeader === true && !payload.includes(':')) {
@@ -254,22 +293,29 @@ export function consumeImagePasteInput(
   if (clearedPrefix !== undefined) {
     const accumulated = buffer.held + chunk;
     const completesMarker = accumulated.startsWith(INLINE_IMAGE_MARKER);
+    if (chunk === '') {
+      const typed = buffer.held.slice(clearedPrefix);
+      return typed === ''
+        ? keepAwaiting(buffer, chunk, rejectInvalidImages)
+        : { buffer: resumeImagePasteInput(buffer), outcome: { kind: 'passthrough', text: typed, consumed: false } };
+    }
     const end = completesMarker ? imageTerminator(accumulated, rejectInvalidImages) : -1;
     // Controls after the terminator belong to the text that follows the cleared image.
-    if (chunk === '' || endsHold(end < 0 ? chunk : accumulated.slice(0, end))) {
-      return release(buffer.held.slice(clearedPrefix), false);
+    if (endsHold(end < 0 ? chunk : accumulated.slice(0, end))) {
+      return { buffer: resumeImagePasteInput(buffer), outcome: { kind: 'passthrough', text: buffer.held.slice(clearedPrefix), consumed: false } };
     }
     if (isMarkerPrefix(accumulated)) {
       return { buffer: { held: accumulated, clearedPrefix }, outcome: { kind: 'pending' } };
     }
     if (completesMarker) {
-      return end >= 0
-        ? release(accumulated.slice(end + 1), true)
-        : { buffer: discardImagePasteInput({ held: accumulated }), outcome: { kind: 'pending' } };
+      if (end >= 0) return release(accumulated.slice(end + 1), true);
+      return { buffer: discardImagePasteInput({ held: accumulated }), outcome: { kind: 'pending' } };
     }
     const remainder = accumulated.slice(clearedPrefix);
-    const result = consumeImagePasteInput(createImagePasteBuffer(), remainder, rejectInvalidImages);
-    return result.outcome.kind === 'none' ? release(remainder, true) : result;
+    const result = keepAwaiting(buffer, remainder, rejectInvalidImages);
+    return result.outcome.kind === 'none'
+      ? { ...result, outcome: { kind: 'passthrough', text: remainder, consumed: true } }
+      : result;
   }
   if (buffer.held === '') {
     // Only the lone opener starts a hold; anything else is ordinary input.

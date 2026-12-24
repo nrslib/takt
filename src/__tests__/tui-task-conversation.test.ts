@@ -215,6 +215,26 @@ describe('runTuiTaskConversation', () => {
     expect(selectImages).toHaveBeenCalledWith('use [Image #1]');
   });
 
+  it('should delegate image withdrawal to the conversation', async () => {
+    const withdrawImages = vi.fn();
+    mockCreateTuiConversation.mockReturnValue({
+      withdrawImages,
+      submit: vi.fn(),
+      createInstruction: vi.fn(),
+      resumeSession: vi.fn(),
+    });
+    mockRunTuiConversation.mockImplementation(async (options: {
+      conversation: { withdrawImages: (text: string) => void };
+    }) => {
+      options.conversation.withdrawImages('use [Image #1]');
+      return { action: 'cancel', task: '' };
+    });
+
+    await runTuiTaskConversation({ cwd: '/repo', plan: createPlan({}) });
+
+    expect(withdrawImages).toHaveBeenCalledWith('use [Image #1]');
+  });
+
   it('should give the summary confirmation and the result only the sent images', async () => {
     sessionStoreAttachments.push(
       { placeholder: '[Image #1]', tempPath: '/tmp/image-1.png', fileName: 'image-1.png' },

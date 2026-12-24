@@ -197,6 +197,27 @@ describe('exec conversation on the TUI', () => {
     expect(conversation.selectImages('plain text')).toEqual([]);
   });
 
+  it('should not select a withdrawn image by placeholder or temp path', () => {
+    const first = {
+      placeholder: '[Image #1]',
+      tempPath: '/tmp/exec-tui-conversation/image-1.png',
+      fileName: 'image-1.png',
+    };
+    const second = {
+      placeholder: '[Image #2]',
+      tempPath: '/tmp/exec-tui-conversation/image-2.png',
+      fileName: 'image-2.png',
+    };
+    const { conversation } = createConversation([first, second]);
+
+    conversation.withdrawImages(`use [Image #1] and ${second.tempPath}`);
+
+    expect(conversation.selectImages('use [Image #1]')).toEqual([]);
+    expect(conversation.selectImages(`see ${first.tempPath}`)).toEqual([]);
+    expect(conversation.selectImages('use [Image #2]')).toEqual([]);
+    expect(conversation.selectImages('plain text')).toEqual([]);
+  });
+
   it('should report the reason a failed call gave and keep the run going', async () => {
     mockAskExecAssistant.mockRejectedValue(new Error('opencode server did not start'));
     const { conversation, turns } = createConversation();
