@@ -74,6 +74,14 @@ function collectValues(value: unknown, values: Set<string>, seen = new WeakSet<o
   }
 }
 
+function collectEmbeddedValues(value: unknown, values: Set<string>, seen = new WeakSet<object>()): void {
+  if (typeof value === 'string' && value !== REDACTED) collectEmbeddedSensitiveValues(value, values);
+  else if (value !== null && typeof value === 'object' && !seen.has(value)) {
+    seen.add(value);
+    Object.values(value).forEach((item) => collectEmbeddedValues(item, values, seen));
+  }
+}
+
 function isMergeKey(key: unknown, mergeEnabled: boolean): boolean {
   return isScalar(key) && ((typeof key.value === 'symbol' && key.value.description === '<<')
     || (mergeEnabled && key.value === '<<' && (key.type === undefined || key.type === 'PLAIN')));
@@ -169,6 +177,7 @@ function inspectSettings(source: string, file: SettingsYamlFile, savedSlots?: Re
     locate(doc.contents, []);
     visitLogical(doc.contents, []);
   }
+  collectEmbeddedValues(value, values);
   for (const node of sensitive.keys()) collectValues(node.toJS(doc), values);
 
   const slots = new Map<string, ProtectedSlot>();
@@ -192,13 +201,12 @@ function inspectSettings(source: string, file: SettingsYamlFile, savedSlots?: Re
   return { value, slots, values };
 }
 
-function protectedComments(source: string, values: ReadonlySet<string>) {
-  const edits: { start: number; end: number; text: string }[] = [];
+function settingsComments(source: string): { start: number; end: number; text: string }[] {
+  const comments = new Map<number, { start: number; end: number; text: string }>();
   function redact(tokens: readonly CST.Token[] | undefined): void {
     for (const token of tokens ?? []) {
       if (token.type !== 'comment') continue;
-      const text = redactSettingsText(token.source, values);
-      if (text !== token.source) edits.push({ start: token.offset, end: token.offset + token.source.length, text });
+      comments.set(token.offset, { start: token.offset, end: token.offset + token.source.length, text: token.source });
     }
   }
   for (const token of new Parser().parse(source)) {
@@ -216,6 +224,15 @@ function protectedComments(source: string, values: ReadonlySet<string>) {
       redact([token]);
       if (token.type === 'doc-end') redact(token.end);
     }
+  }
+  return [...comments.values()].sort((a, b) => a.start - b.start);
+}
+
+function protectedComments(source: string, values: ReadonlySet<string>) {
+  const edits: { start: number; end: number; text: string }[] = [];
+  for (const comment of settingsComments(source)) {
+    const text = redactSettingsText(comment.text, values);
+    if (text !== comment.text) edits.push({ ...comment, text });
   }
   return edits;
 }
@@ -240,7 +257,25 @@ export function restoreSettingsYaml(original: string, candidate: string, file: S
     if (previous === undefined || !slot.masked || previous.logicalPaths !== slot.logicalPaths) throw new ProtectedSettingsError();
     return { ...slot, text: previous.original.replace(/\r?\n$/u, '') };
   });
-  return mergeRanges(candidate, edits);
+  const savedComments = settingsComments(original);
+  const protectedCommentEdits = savedComments.map((comment) => ({
+    ...comment, text: redactSettingsText(comment.text, saved.values),
+  }));
+  const hasProtectedComments = protectedCommentEdits.some((comment, index) => comment.text !== savedComments[index]?.text);
+  if (!hasProtectedComments) return mergeRanges(candidate, edits);
+
+  const candidateComments = settingsComments(candidate);
+  if (candidateComments.length !== protectedCommentEdits.length
+    || candidateComments.some((comment, index) => comment.text !== protectedCommentEdits[index]?.text)) {
+    throw new ProtectedSettingsError();
+  }
+  const commentEdits = candidateComments.flatMap((comment, index) => {
+    const previous = savedComments[index];
+    return previous !== undefined && comment.text !== previous.text
+      ? [{ ...comment, text: previous.text }]
+      : [];
+  });
+  return mergeRanges(candidate, [...edits, ...commentEdits]);
 }
 
 export function redactSettingsText(text: string, values: ReadonlySet<string>, freeText = true): string {
@@ -249,7 +284,9 @@ export function redactSettingsText(text: string, values: ReadonlySet<string>, fr
 }
 
 export function settingsModelValues(source: string, file: SettingsYamlFile, sharedPaths: ReadonlySet<string>) {
-  const { value, values } = inspectSettings(protectSettingsYaml(source, file).content, file);
+  const protectedSource = protectSettingsYaml(source, file);
+  const { value } = inspectSettings(protectedSource.content, file);
+  const { values } = protectedSource;
   function project(input: unknown, path: SettingsPath, local: boolean): unknown {
     if (typeof input === 'string') {
       const localPath = local ? input : settingsLocalPathPart(path, input, file);

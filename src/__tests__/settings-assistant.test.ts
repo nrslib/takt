@@ -157,8 +157,20 @@ describe('settings privacy', () => {
     const source = '# copied: REDACTED\nopenai_api_key: REDACTED\nbase_branch: main # REDACTED\ncursor_api_key: x\nexample: keep\n';
     const { content } = protectSettingsYaml(source, 'config.yaml');
     expect(content).toBe('# copied: [REDACTED]\nopenai_api_key: "[REDACTED]"\nbase_branch: main # [REDACTED]\ncursor_api_key: "[REDACTED]"\nexample: keep\n');
-    expect(parse(restoreSettingsYaml(source, content.replace('example: keep', 'example: "[REDACTED]"'), 'config.yaml')))
+    const candidate = content.replace('example: keep', 'example: "[REDACTED]"');
+    expect(restoreSettingsYaml(source, candidate, 'config.yaml'))
+      .toBe(source.replace('example: keep', 'example: "[REDACTED]"'));
+    expect(parse(restoreSettingsYaml(source, candidate, 'config.yaml')))
       .toEqual({ ...parse(source), example: '[REDACTED]' });
+    expect(() => restoreSettingsYaml(source, content.replace('# copied: [REDACTED]', '# changed'), 'config.yaml'))
+      .toThrow(ProtectedSettingsError);
+  });
+
+  it('collects embedded credentials from ordinary string values before projecting settings', () => {
+    const source = 'endpoint: "https://example.invalid/mcp?token=fixture-url-token"\nmodel: fixture-url-token\n';
+    expect(settingsModelValues(source, 'runtime.yaml', new Set())).toEqual({
+      endpoint: '[REDACTED]', model: '[REDACTED]',
+    });
   });
 
   it('lists local paths and projects only the directory explicitly shared for the current message', () => {
@@ -167,6 +179,16 @@ describe('settings privacy', () => {
     expect(settingsModelValues(source, 'runtime.yaml', new Set(['/private/alpha'])))
       .toEqual({ provider: { directories: { '/private/alpha': 'first' } } });
     expect(settingsModelValues(source, 'runtime.yaml', new Set())).toEqual({ provider: { directories: {} } });
+  });
+
+  it('treats quality gate cwd values as private local paths unless explicitly shared', () => {
+    const path = '/private/customer/project';
+    const source = `workflow_overrides: {quality_gates: [{cwd: ${path}}]}\n`;
+    expect(listSettingsLocalPaths(parse(source), 'config.yaml')).toEqual([path]);
+    expect(settingsModelValues(source, 'config.yaml', new Set()))
+      .toEqual({ workflow_overrides: { quality_gates: [{ cwd: '[LOCAL PATH]' }] } });
+    expect(settingsModelValues(source, 'config.yaml', new Set([path])))
+      .toEqual({ workflow_overrides: { quality_gates: [{ cwd: path }] } });
   });
 
   it('treats submodule entries as paths and preserves the all selector', () => {

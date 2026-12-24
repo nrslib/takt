@@ -45,7 +45,7 @@ import { readProjectRegistry, registerProject } from '../infra/config/global/pro
 import { createWorkspace, removeWorkspaceRepository } from '../infra/config/global/workspaceRegistry.js';
 import { getGlobalConfigDir } from '../infra/config/paths.js';
 import { invalidateGlobalConfigCache, loadGlobalConfig, saveGlobalConfig } from '../infra/config/global/globalConfig.js';
-import { updateSettingsYaml } from '../infra/config/settingsYaml.js';
+import { SettingsYamlConflict, updateSettingsYaml } from '../infra/config/settingsYaml.js';
 import { conversationId } from '../infra/conversations/identity.js';
 import { ConversationImageStore } from '../infra/conversations/imageAttachments.js';
 import { answerInquiry, createInquiry } from '../infra/goals/inquiry.js';
@@ -2307,6 +2307,20 @@ it('invalidates settings caches when a write fails after publishing new YAML', a
     expect(await readFile(path, 'utf8')).toBe('concurrency: 4\n');
     expect(loadGlobalConfig().concurrency).toBe(4);
   } finally { publish.mockRestore(); }
+});
+
+it('detects an external settings change during an asynchronous no-op validation', async () => {
+  const path = join(await realpath(directory), 'config.yaml');
+  const initial = 'concurrency: 2\n';
+  const external = 'concurrency: 4\n';
+  await writeFile(path, initial);
+  await expect(updateSettingsYaml({ scope: 'global', directory, file: 'config.yaml' }, directory,
+    AbortSignal.timeout(5_000), async (snapshot) => {
+      await Promise.resolve();
+      await writeFile(path, external);
+      return snapshot.content;
+    })).rejects.toBeInstanceOf(SettingsYamlConflict);
+  expect(await readFile(path, 'utf8')).toBe(external);
 });
 
 it.each([

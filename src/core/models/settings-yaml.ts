@@ -84,7 +84,7 @@ export function settingsYamlMapping(node: ParsedNode | null) {
 
 
 export function isSettingsLocalPathValue(key: string, value: unknown): boolean {
-  return /(?:^|_)(?:path|paths|dir|dirs|directories|file)$/u.test(key)
+  return key === 'cwd' || /(?:^|_)(?:path|paths|dir|dirs|directories|file)$/u.test(key)
     || key === 'submodules' && Array.isArray(value)
     || key === 'command' && typeof value === 'string' && /[/\\]/u.test(value);
 }

@@ -70,7 +70,13 @@ export async function updateSettingsYaml(settings: SettingsYamlTarget, lockDirec
     try {
       const source = await readSettingsYamlSource(root, settings);
       const content = await edit(source.config);
-      if (content === source.config.content) return source.config;
+      if (content === source.config.content) {
+        const current = await readSettingsYamlSource(root, settings);
+        if (current.target !== source.target || current.config.revision !== source.config.revision) {
+          throw new SettingsYamlConflict('Settings file changed');
+        }
+        return source.config;
+      }
       if (Buffer.byteLength(content, 'utf8') > MAX_SETTINGS_YAML_BYTES) throw new Error('Settings file exceeds capacity');
       await mkdir(dirname(source.target), { recursive: true });
       await writePrivateFile(source.target, content, signal, {
