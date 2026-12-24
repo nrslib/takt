@@ -64,12 +64,12 @@ export function useManagerInput({
   const pending = hasProposalAttachment ? null : summaryApproval.pending;
   const canShowIssueChoice = (): boolean => (editorRef.current.text === '' || proposalMenuOpen) && isSummaryVisible();
   const editDraft = (next: EditorState): void => {
-    if (!isRegistering() && pending !== null
+    const draftChanged = next.text !== editorRef.current.text;
+    const shouldCloseProposal = draftChanged && !isRegistering() && pending !== null
       && answerTarget === null && discussion === null && !selection.isOpen() && abortTarget === null
-      && next.text !== editorRef.current.text
-      && !isProposalCommandDraft(next.text)) {
-      summaryApproval.close();
-    }
+      && !isProposalCommandDraft(next.text);
+    if (shouldCloseProposal) summaryApproval.close();
+    else if (draftChanged) summaryApproval.reset();
     edit(next);
     slashCompletion.reset();
   };

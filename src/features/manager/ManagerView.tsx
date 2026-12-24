@@ -568,7 +568,8 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   const queueHeading = [getLabel('tui.ui.queuedCount', lang, { count: String(queuedMessages.length) }),
     ...(hiddenQueued > 0 ? [getLabel('tui.ui.queuedMore', lang, { count: String(hiddenQueued) })] : [])].join('  ');
   const promptRows = Math.min(MAX_VISIBLE_ROWS, layoutPromptRows(visibleEditor.text, visibleEditor.cursor, contentWidth).rows.length);
-  const completionRows = conversationInput ? Math.min(3, slashCompletion.completions.length) : 0;
+  const visibleCompletions = conversationInput && !proposalMenuOpen ? slashCompletion.completions : [];
+  const completionRows = Math.min(3, visibleCompletions.length);
   const toolContentHeight = epicsOpen || selection.selection !== null || answerTarget !== null || abortTarget !== null ? 0
     : Math.max(0, (rows ?? 24) - promptRows - 2 - completionRows - 1 - (showShortcuts ? shortcuts.height : 0) - queueRows
       - (splitStatus ? 2 : 1) - (summaryVisible ? summaryDialogRows(statusWidth, lang) : 0) - Number(discussion !== null) - Number(proposalAttachment !== null)
@@ -639,7 +640,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
         : answerTarget === null ? (ja ? 'ゴールを相談してください' : 'Discuss your goal') : getLabel('manager.answerPrompt', lang)}
       hint={inputHint} showHint={false}
       maxVisibleRows={epicsOpen ? epicPromptRows : undefined}
-      completions={conversationInput ? slashCompletion.completions : []}
+      completions={visibleCompletions}
       completionIndex={slashCompletion.completionIndex}
       maxVisibleCompletions={3}
       disabled={epicsOpen || selection.selection !== null || abortTarget !== null || selectingSummary} />

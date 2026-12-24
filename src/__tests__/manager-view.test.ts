@@ -914,11 +914,24 @@ it('lets Ctrl+P operate a saved proposal without consuming the conversation draf
   expect(context.client.commands()).toEqual([]);
 });
 
-it('submits a slash command from an open proposal menu without dismissing the proposal', async () => {
+it('hides completion choices while the proposal menu handles arrow navigation', async () => {
+  const context = mount('en');
+  await showProposal(context);
+  context.app.stdin.write('\x10');
+  await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.summary.confirmation', 'en')));
+  context.app.stdin.write('/');
+  await waitFor(() => expect(promptFrame(context)).toContain('❯ /'));
+
+  expect(promptFrame(context)).not.toContain(`/make-goal  ${getLabel('manager.makeGoalDescription', 'en')}`);
+  expect(promptFrame(context)).not.toContain(`/verify  ${getLabel('interactive.commands.verify', 'en')}`);
+});
+
+it('submits a slash command from an open proposal menu without dismissing the proposal after earlier navigation', async () => {
   const context = mount('en');
   await showProposal(context);
   const pending = context.client.getSnapshot().state!.proposals[0]!;
   context.app.stdin.write('\x10');
+  context.app.stdin.write(UP);
   await typeAndSubmit(context, '/verify');
   await waitFor(() => expect(context.client.commands()).toEqual([{ kind: 'message', text: '/verify' }]));
   expect(context.client.getSnapshot().state!.proposals).toEqual([pending]);
@@ -937,6 +950,21 @@ it('completes a slash command while a proposal menu is open', async () => {
   await waitFor(() => expect(promptFrame(context)).toContain('/verify'));
   expect(context.app.lastFrame()).toContain(getLabel('manager.summary.confirmation', 'en'));
   expect(context.client.commands()).toEqual([]);
+});
+
+it('clears an earlier proposal choice when Tab completes a slash command', async () => {
+  const context = mount('en');
+  await showProposal(context);
+  context.app.stdin.write('\x10');
+  context.app.stdin.write('\x1b[200~/ver\x1b[201~');
+  await waitFor(() => expect(promptFrame(context)).toContain('/ver'));
+  context.app.stdin.write(UP);
+  context.app.stdin.write('\t');
+  await waitFor(() => expect(promptFrame(context)).toContain('/verify'));
+  context.app.stdin.write(ENTER);
+
+  await waitFor(() => expect(context.client.commands()).toHaveLength(1));
+  expect(context.client.commands()[0]).toMatchObject({ kind: 'message', text: expect.stringMatching(/^\/verify\s*$/u) });
 });
 
 it('runs a selected proposal action while preserving a slash-command draft', async () => {
