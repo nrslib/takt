@@ -2183,7 +2183,7 @@ describe('goal PR publication and merge through manager MCP', () => {
         expect(saved).toEqual(before);
         expect(saved.workLog.at(-1)?.summary).toContain('Goal PR push failed');
         expect(saved.notifications?.at(-1)).toMatchObject({ kind: 'blocked', severity: 'error' });
-        expect(saveManagerEvent).toHaveBeenLastCalledWith(cwd, expect.objectContaining({ kind: 'pr_failed', expectedSha: nextSha }));
+        expect(saveManagerEvent).toHaveBeenLastCalledWith(cwd, expect.objectContaining({ kind: 'pr_failed', expectedSha: nextSha }), expect.any(Function));
       } else {
         expect(saved.completion?.targetSha).toBe(prHeadSha);
       }
@@ -2487,7 +2487,7 @@ describe('goal PR publication and merge through manager MCP', () => {
       expect(saved.workLog.at(-1)?.summary).toContain(`fixture body ${operation} failed`);
       expect(saved.notifications).toEqual([...before.notifications!, expect.objectContaining({ kind: 'blocked', severity: 'error' })]);
       expect(saveManagerEvent).toHaveBeenLastCalledWith(cwd, expect.objectContaining({ kind: 'pr_failed', goalId, expectedSha: sha,
-        reason: expect.stringContaining(`fixture body ${operation} failed`) }));
+        reason: expect.stringContaining(`fixture body ${operation} failed`) }), expect.any(Function));
       expect(prStatus.command.mock.calls.filter(([args]) => args[1] === 'edit')).toHaveLength(operation === 'read' ? 0 : 1);
       expect(prs[0]!.body).toBe(bodyBefore);
     });
