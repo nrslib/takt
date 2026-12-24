@@ -1,4 +1,8 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { parseDocument } from 'yaml';
+import { listSettingsLocalPaths } from '../../../../src/core/models/settings-yaml.js';
+import { t } from '../../../public/i18n.js';
+import { settingsErrorMessage, useSettingsLocale } from './settings-language.js';
 import type { SettingsChatMessage, SettingsChatProposal, SettingsYamlFile, SettingsYamlSnapshot } from '../../../../src/core/models/settings-yaml.js';
 import { requestSettingsChat } from '../../../public/api.js';
 import { EditorChatActivity, EditorChatTranscript } from '../../shared/editor-chat.js';
@@ -19,13 +23,23 @@ export function SettingsEditChat({ file, projectId, targetName, base, open, disa
   onReload: (trigger: HTMLElement) => void;
   onApply: (base: SettingsChatBase, content: string) => boolean;
 }) {
-  const [messages, setMessages] = useState<SettingsChatMessage[]>([]);
+  const locale = useSettingsLocale();
+  const [messages, setMessages] = useState<(SettingsChatMessage & { credentialGuidance?: true })[]>([]);
   const [input, setInput] = useState('');
   const [proposal, setProposal] = useState<{ base: SettingsChatBase; result: SettingsChatProposal }>();
-  const [error, setError] = useState<{ message: string; conflict: boolean }>();
+  const [error, setError] = useState<{ cause: unknown; conflict: boolean }>();
   const [notice, setNotice] = useState('');
-  const [pending, setPending] = useState<{ message: string; startedAt: number }>();
+  const [pending, setPending] = useState<number>();
+  const [sharedPaths, setSharedPaths] = useState<readonly string[]>([]);
+  const paths = useMemo(() => {
+    if (!open) return [];
+    try {
+      const document = parseDocument(base.draft);
+      return document.errors.length === 0 ? listSettingsLocalPaths(document.toJS(), file) : [];
+    } catch { return []; }
+  }, [base.draft, file, open]);
   const request = useRef<AbortController>(null);
+  const previouslyShared = useRef(new Set<string>());
   const composer = useRef<HTMLTextAreaElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
   const sending = pending !== undefined;
@@ -43,20 +57,33 @@ export function SettingsEditChat({ file, projectId, targetName, base, open, disa
     if (!open || disabled || message === '' || request.current !== null) return;
     const controller = new AbortController();
     request.current = controller;
-    setPending({ message, startedAt: performance.now() });
+    setPending(performance.now());
     setError(undefined);
     setNotice('');
+    const currentPaths = paths.filter((path) => sharedPaths.includes(path));
+    const privatePaths = [...previouslyShared.current].filter((path) => !currentPaths.includes(path));
+    for (const path of currentPaths) previouslyShared.current.add(path);
+    setSharedPaths([]);
     try {
       const reply = await requestSettingsChat(file, projectId, {
-        content: base.draft, revision: base.snapshot.revision, message, history: messages.slice(-12),
+        content: base.draft, revision: base.snapshot.revision, message, locale,
+        history: messages.slice(-12).map(({ role, text }) => ({
+          role, text: privatePaths.reduce((redacted, path) => redacted.replaceAll(path, '[LOCAL PATH]'), text),
+        })),
+        sharedPaths: currentPaths,
       }, controller.signal);
       if (controller.signal.aborted) return;
-      setMessages((current) => [...current, { role: 'user', text: message }, { role: 'assistant', text: reply.message }]);
       setInput('');
-      if (reply.proposal !== null) setProposal({ base, result: reply.proposal });
+      setMessages((current) => [
+        ...current,
+        ...(reply.userMessage === undefined ? [] : [{ role: 'user' as const, text: reply.userMessage }]),
+        { role: 'assistant', text: reply.message, credentialGuidance: reply.credentialGuidance },
+      ]);
+      if (reply.credentialGuidance) setProposal(undefined);
+      else if (reply.proposal !== null) setProposal({ base, result: reply.proposal });
     } catch (cause) {
       if (controller.signal.aborted) return;
-      setError({ message: cause instanceof Error ? cause.message : 'AI の応答を取得できませんでした。',
+      setError({ cause,
         conflict: cause instanceof Error && 'status' in cause && cause.status === 409 });
     } finally {
       if (request.current === controller) {
@@ -70,6 +97,7 @@ export function SettingsEditChat({ file, projectId, targetName, base, open, disa
     request.current?.abort();
     request.current = null;
     setPending(undefined);
+    setSharedPaths([]);
   }
 
   function close() {
@@ -81,7 +109,7 @@ export function SettingsEditChat({ file, projectId, targetName, base, open, disa
     if (proposal === undefined || disabled || stale || request.current !== null || error?.conflict) return;
     if (onApply(proposal.base, proposal.result.content)) {
       setProposal(undefined);
-      setNotice('下書きに反映しました。「保存」でファイルに書き込みます。');
+      setNotice('settings.applied');
       composer.current?.focus();
     }
   }
@@ -93,41 +121,52 @@ export function SettingsEditChat({ file, projectId, targetName, base, open, disa
     close();
   }}>
     <div className="editor-chat-heading">
-      <h3 id="settings-ai-heading">AIに相談</h3>
-      <button type="button" ref={closeButton} aria-label="AIに相談を閉じる" onClick={close}>×</button>
+      <h3 id="settings-ai-heading">{t('settings.chat')}</h3>
+      <button type="button" ref={closeButton} aria-label={t('settings.closeChat')} onClick={close}>×</button>
     </div>
     <p className="small settings-chat-target">{targetName} · <code>{file}</code></p>
-    <EditorChatTranscript messages={messages} pending={pending?.message} open={open} />
-    {proposal !== undefined && <section className="settings-chat-proposal" aria-label="設定の変更案">
-      <h4>変更案</h4>
-      <ul>{proposal.result.changes.map(({ key, before, after }) => <li key={key}>
-        <code>{key}</code>
-        <span><del>{before === null ? '未設定' : JSON.stringify(before)}</del>{' → '}<ins>{JSON.stringify(after)}</ins></span>
+    <EditorChatTranscript messages={messages.map(({ role, text, credentialGuidance }) => ({
+      role, text: credentialGuidance ? t('settings.credentialGuidance') : text,
+    }))} open={open} />
+    {proposal !== undefined && <section className="settings-chat-proposal" aria-label={t('settings.proposal')}>
+      <h4>{t('settings.proposalTitle')}</h4>
+      <ul>{proposal.result.changes.map((change) => <li key={JSON.stringify(change.path)}>
+        <code>{change.path.map((part) => typeof part === 'string' && part.includes('.') ? `[${JSON.stringify(part)}]` : part).join('.')}</code>
+        <span><del>{change.op === 'add' ? t('settings.unset') : JSON.stringify(change.before)}</del>{' → '}
+          <ins>{change.op === 'remove' ? t('settings.removed') : JSON.stringify(change.after)}</ins></span>
       </li>)}</ul>
-      {stale && <p role="status">下書きが変わりました。変更案を作り直してください。</p>}
+      {stale && <p role="status">{t('settings.stale')}</p>}
       <div className="scope">
-        <button type="button" onClick={() => { setProposal(undefined); composer.current?.focus(); }}>取り消す</button>
+        <button type="button" onClick={() => { setProposal(undefined); composer.current?.focus(); }}>{t('settings.discard')}</button>
         <button type="button" className="primary" disabled={disabled || stale || sending || error?.conflict}
-          onClick={applyProposal}>下書きに反映</button>
+          onClick={applyProposal}>{t('settings.apply')}</button>
       </div>
     </section>}
     {error !== undefined && <div className="scope">
-      <p className="settings-feedback" data-error="" role="alert">{error.message}</p>
-      {error.conflict && <button type="button" disabled={disabled} onClick={(event) => onReload(event.currentTarget)}>読み直す</button>}
+      <p className="settings-feedback" data-error="" role="alert">{settingsErrorMessage(error.cause, 'settings.chatFailed')}</p>
+      {error.conflict && <button type="button" disabled={disabled} onClick={(event) => onReload(event.currentTarget)}>{t('settings.reload')}</button>}
     </div>}
-    {notice !== '' && <p className="settings-feedback" role="status">{notice}</p>}
+    {notice !== '' && <p className="settings-feedback" role="status">{t(notice)}</p>}
     <form onSubmit={(event) => { event.preventDefault(); void send(); }}>
-      <textarea ref={composer} aria-label="AI へのメッセージ" aria-describedby="settings-ai-message-help"
-        placeholder="設定の意味や変更したいことを入力" value={sending ? '' : input} maxLength={4_000} rows={3}
+      <textarea ref={composer} aria-label={t('settings.message')} aria-describedby="settings-ai-message-help"
+        placeholder={t('settings.messagePlaceholder')} value={sending ? '' : input} maxLength={4_000} rows={3}
         disabled={disabled} readOnly={sending} onChange={(event) => setInput(event.target.value)} onKeyDown={(event) => {
           if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
           event.preventDefault();
           event.currentTarget.form?.requestSubmit();
         }} />
-      <p id="settings-ai-message-help" className="small">メッセージと一部の設定値を AI に送ります。認証情報は入力しないでください。</p>
-      {pending !== undefined ? <div className="scope"><EditorChatActivity startedAt={pending.startedAt} />
-        <button type="button" onClick={() => { cancel(); setNotice('相談を中断しました。'); composer.current?.focus(); }}>中断</button></div>
-        : <button className="primary" disabled={disabled || input.trim() === ''}>送信</button>}
+      <p id="settings-ai-message-help" className="small">{t('settings.help')}</p>
+      {paths.length > 0 && <details>
+        <summary>{t('settings.sharePaths')}</summary>
+        {paths.map((path) => <div key={path}><label>
+          <input type="checkbox" checked={sharedPaths.includes(path)} disabled={disabled || sending}
+            onChange={(event) => setSharedPaths((selected) => event.target.checked
+              ? [...selected, path] : selected.filter((entry) => entry !== path))} /> <code>{path}</code>
+        </label></div>)}
+      </details>}
+      {pending !== undefined ? <div className="scope"><EditorChatActivity startedAt={pending} labels={{ waiting: t('settings.waiting'), elapsed: (seconds) => t('settings.elapsed', { seconds }) }} />
+        <button type="button" onClick={() => { cancel(); setNotice('settings.cancelled'); composer.current?.focus(); }}>{t('settings.cancelChat')}</button></div>
+        : <button className="primary" disabled={disabled || input.trim() === ''}>{t('settings.send')}</button>}
     </form>
   </aside>;
 }
