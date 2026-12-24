@@ -1,7 +1,6 @@
-import { mcpExecutionCredentials } from '../../infra/config/runtime-provider/mcp-credentials.js';
-import { originalProviderStreamEvent, withProviderCredentialRedaction } from '../../infra/provider-credential-redaction.js';
-import { redactExecutionSecrets } from '../../shared/utils/execution-secrets.js';
 import { resolveToolActivityDisplayMode } from '../../shared/ui/ToolActivityDisplay.js';
+import { mcpExecutionCredentials } from '../../infra/config/runtime-provider/mcp-credentials.js';
+import { withProviderCredentialRedaction } from '../../infra/provider-credential-redaction.js';
 /**
  * AI call with automatic retry on stale/invalid session.
  *
@@ -426,7 +425,7 @@ export async function callAIWithRetry(
       let usedTools = false;
       const trackedStream: StreamCallback = (event) => {
         if (event.type === 'tool_use' || event.type === 'tool_output' || event.type === 'tool_result') usedTools = true;
-        if (stream !== undefined) referenceTracker.observe(originalProviderStreamEvent(event));
+        if (stream !== undefined) referenceTracker.observe(event);
         stream?.(event);
       };
       const resolvedMcpServers = options.internalAgentIsolation === 'strict-readonly'
@@ -459,13 +458,11 @@ export async function callAIWithRetry(
         if (abortController.signal.aborted) {
           throw abortController.signal.reason ?? new DOMException('The AI call was aborted', 'AbortError');
         }
-        const credentials = mcpExecutionCredentials(resolvedMcpServers?.servers ?? {}).values;
-        const callOptions = providerCallOptions(activeSessionId, withToolActivityCall(trackedStream), conversationMcp);
-        const response = await withProviderCredentialRedaction(credentials, callOptions, (providerOptions) =>
-          providerAgent.call(promptForProvider, providerOptions)).catch((cause: unknown) => {
-            if (credentials.length === 0) throw cause;
-            throw new Error(redactExecutionSecrets(getErrorMessage(cause), credentials));
-          });
+        const response = await withProviderCredentialRedaction(
+          mcpExecutionCredentials(resolvedMcpServers?.servers ?? {}).values,
+          providerCallOptions(activeSessionId, withToolActivityCall(trackedStream), conversationMcp),
+          (options) => providerAgent.call(promptForProvider, options),
+        );
         return {
           response,
           usedTools,

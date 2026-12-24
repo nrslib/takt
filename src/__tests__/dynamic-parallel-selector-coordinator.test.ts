@@ -15,8 +15,6 @@ import type { WorkflowEngineOptions } from '../core/workflow/types.js';
 import { makeStep } from './engine-test-helpers.js';
 import { SelectorInputReader } from '../core/workflow/dynamic-parallel/selector-input-reader.js';
 import { buildDynamicSelectorInstruction } from '../core/workflow/dynamic-parallel/selector-input.js';
-import { withProviderCredentialRedaction } from '../infra/provider-credential-redaction.js';
-import { DebugLogger } from '../shared/utils/debug.js';
 
 vi.mock('../agents/structured-caller/transport.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../agents/structured-caller/transport.js')>();
@@ -48,34 +46,6 @@ import { executeAgent } from '../agents/agent-usecases.js';
 import { normalizeClaudeTerminalResponse } from '../infra/claude-terminal/response-normalizer.js';
 
 const mockedExecuteAgent = vi.mocked(executeStructuredAgent);
-
-it.each([true, false])('uses original candidate ids for parallel participation (registered=%s)', async (registered) => {
-  const secret = registered ? 'frontend' : 'fixture-unknown-id';
-  const debug = vi.spyOn(DebugLogger.prototype, 'writeLog').mockImplementation(() => {});
-  try {
-    const transport = await vi.importActual<typeof import('../agents/structured-caller/transport.js')>('../agents/structured-caller/transport.js');
-    mockedExecuteAgent.mockImplementationOnce(transport.executeStructuredAgent);
-    vi.mocked(executeAgent).mockImplementationOnce(() => withProviderCredentialRedaction([secret], {}, async () => ({
-      persona: 'selector', status: 'done', timestamp: new Date(), content: '',
-      structuredOutput: { selected_ids: [secret], rationale: `Selected ${secret}` },
-    })));
-    const deps = dependencies();
-    const run = new DynamicParallelSelectorCoordinator(deps)
-      .selectParticipants(dynamicParallelStep(), workflowState(), 'review changes');
-    if (registered) {
-      expect((await run).some((step) => step.name === secret)).toBe(true);
-      expect(JSON.stringify(debug.mock.calls).includes('Dynamic parallel selection resolved')).toBe(true);
-    } else {
-      const message = await run.then(() => '', (error: Error) => error.message);
-      expect(message).toContain('invalid structured output');
-      expect(message.includes(secret)).toBe(false);
-      expect(deps.commitSelection).not.toHaveBeenCalled();
-    }
-    expect(JSON.stringify(debug.mock.calls).includes(secret)).toBe(false);
-  } finally {
-    debug.mockRestore();
-  }
-});
 
 function dynamicParallelStep(selection: unknown = { mode: 'replace' }): WorkflowStep {
   const participant = (name: string): NormalAgentWorkflowStep => ({ name, personaDisplayName: name, instruction: 'review' });

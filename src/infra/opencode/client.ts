@@ -1,5 +1,5 @@
 import { withProviderCredentialRedaction } from '../provider-credential-redaction.js';
-import { withExecutionSecrets } from '../../shared/utils/execution-secrets.js';
+import { redactExecutionSecrets, withExecutionSecrets } from '../../shared/utils/execution-secrets.js';
 import type { AgentResponse } from '../../core/models/index.js';
 import { loadManagedSdk } from '../managed-providers/loader.js';
 import { managedFailureResponse, managedFailureStream, withUpdateAdvice } from '../managed-providers/messages.js';
@@ -88,5 +88,15 @@ export function callOpenCodeCustom(
 }
 
 export function compactOpenCodeSession(options: OpenCodeCompactSessionOptions): Promise<void> {
-  return withExecutionSecrets([options.opencodeApiKey], () => defaultClient.compactSession(options));
+  const credentials = [options.opencodeApiKey];
+  return withExecutionSecrets(credentials, async () => {
+    try {
+      await defaultClient.compactSession(options);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      const safeDetail = redactExecutionSecrets(detail);
+      if (safeDetail === detail) throw error;
+      throw new Error(safeDetail);
+    }
+  });
 }

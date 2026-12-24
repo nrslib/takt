@@ -11,7 +11,6 @@ import { executeAgent } from '../agents/agent-usecases.js';
 import type { AgentResponse } from '../core/models/types.js';
 import type { StepProviderOptions } from '../core/models/workflow-types.js';
 import { normalizeClaudeTerminalResponse } from '../infra/claude-terminal/response-normalizer.js';
-import { withProviderCredentialRedaction } from '../infra/provider-credential-redaction.js';
 import {
   AGENT_FAILURE_CATEGORIES,
   AgentFailureError,
@@ -204,30 +203,24 @@ describe('executeStructuredAgent', () => {
   });
 
   it('uses the prompt JSON fallback and validates providers without native structured output', async () => {
-    const verdictSchema = {
-      type: 'object',
-      properties: { verdict: { type: 'string', enum: ['defect', 'external'] } },
-      required: ['verdict'],
-      additionalProperties: false,
-    };
-    vi.mocked(executeAgent).mockImplementation(() => withProviderCredentialRedaction(['defect'], {}, async () => ({
+    vi.mocked(executeAgent).mockResolvedValue({
       persona: 'judge',
       status: 'done',
-      content: '```json\n{"verdict":"defect"}\n```',
+      content: '```json\n{"complete":true}\n```',
       timestamp: new Date(),
-    })));
+    });
 
-    const response = await executeStructuredAgent<{ verdict: string }>('review evidence', verdictSchema, {
+    const response = await executeStructuredAgent<{ complete: boolean }>('review evidence', schema, {
       name: 'judge',
       cwd: '/repo',
       language: 'en',
       resolution: { provider: 'cursor' },
     });
 
-    expect(response.structuredOutput?.verdict === 'defect').toBe(true);
+    expect(response.structuredOutput).toEqual({ complete: true });
     const [, instruction, options] = vi.mocked(executeAgent).mock.calls[0]!;
     expect(instruction).toContain('review evidence');
-    expect(instruction).toContain('"verdict"');
+    expect(instruction).toContain('"complete"');
     expect(options).not.toHaveProperty('outputSchema');
   });
 

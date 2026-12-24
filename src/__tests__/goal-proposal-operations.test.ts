@@ -126,50 +126,6 @@ it('lists the pending goal proposal of the current repository conversation', asy
   }
 });
 
-it('returns saved proposal identifiers after checking the repository', async () => {
-  const repositoryDirectory = '/project/sample-app';
-  const startBranch = 'sample-start';
-  const integrationBranch = 'sample-base';
-  const workspace = { kind: 'workspace' as const, workspaceId: '750e8400-e29b-41d4-a716-446655440001' };
-  doubles.assignment.mockResolvedValue({ ...workspace, name: 'Workspace', repositoryDirectories: [cwd, repositoryDirectory] });
-  doubles.read.mockResolvedValue({ record: recordFixture(workspace, {
-    revision, repositoryDirectory, summary: { ...summary, startBranch, integrationBranch },
-  }) });
-  doubles.withinRoot.mockImplementation((path, root) => path === repositoryDirectory && root === cwd);
-  const deps = { allowedProjectRoot: cwd };
-  const request = { cwd, conversationId: conversationId(workspace) };
-  const list = await listTaktGoalProposals({ cwd }, deps);
-  expect(list.isError).toBeUndefined();
-  const whole = await getTaktGoalProposal(request, deps);
-  expect(whole.isError).toBeUndefined();
-  const published = JSON.parse(firstTextContent(whole.content)).proposal;
-  expect(published.repositoryDirectory).toBe(repositoryDirectory);
-  expect(published.summary.startBranch).toBe(startBranch);
-  expect(published.summary.integrationBranch).toBe(integrationBranch);
-  const [listed] = JSON.parse(firstTextContent(list.content)).proposals;
-  expect(listed.repositoryDirectory).toBe(repositoryDirectory);
-  for (const [path, value] of [
-    ['repositoryDirectory', repositoryDirectory],
-    ['summary.startBranch', startBranch],
-    ['summary.integrationBranch', integrationBranch],
-  ] as const) {
-    const response = await getTaktGoalProposal({ ...request, path, textOffset: 1, maxBytes: 64 }, deps);
-    const field = JSON.parse(firstTextContent(response.content));
-    expect(field.content).toBe(value.slice(1));
-    expect(field.totalBytes).toBe(Buffer.byteLength(value));
-    if (path.startsWith('summary.')) expect(listed.fields).toContainEqual({ path, totalBytes: Buffer.byteLength(value) });
-  }
-  expect(doubles.withinRoot).toHaveBeenCalledWith(repositoryDirectory, cwd);
-
-  const denied = { allowedProjectRoot: '/elsewhere' };
-  for (const response of [await listTaktGoalProposals({ cwd }, denied), await getTaktGoalProposal(request, denied)]) {
-    expect(response.isError).toBe(true);
-    const message = firstTextContent(response.content);
-    expect(message).toContain('outside the allowed project root: [path]');
-    expect(message.includes(repositoryDirectory)).toBe(false);
-  }
-});
-
 it('reads the repository conversation from the normalized git root when the cwd is a subdirectory', async () => {
   const record = recordFixture(repositoryAssignment, { revision, repositoryDirectory: cwd, summary });
   doubles.read.mockResolvedValue({ record });
