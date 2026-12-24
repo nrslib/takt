@@ -9,7 +9,7 @@ type Submission = { phase: 'failed' | 'completed'; message: string }
 type Deletion = { selected: ReadonlyMap<string, Goal>; confirmation: readonly Goal[] | null; working: boolean;
   canConfirm: boolean; deleted: ReadonlySet<string>; failures: readonly { goal: Goal; message: string }[];
   canSelect(goal: Goal): boolean; toggle(goal: Goal): void; openConfirmation(): void; cancelConfirmation(): void; approve(): void;
-  controls(id: string): { message?: string; delete(goal: Goal, confirmation: string): void } };
+  controls(id: string): { message?: string; delete(goal: Goal, confirmation: string): void; recheck?: () => void } };
 // Load browser code at runtime so its DOM types do not enter the Node test type-checking project.
 const modulePath = '../../web-ui/src/features/goal-controls/goal-deletion.tsx';
 const { GoalDeletionBatchActions, GoalDeletionBatchConfirmation, GoalDeletionCheckbox, useGoalDeletion } = await import(modulePath) as {
@@ -19,7 +19,8 @@ const { GoalDeletionBatchActions, GoalDeletionBatchConfirmation, GoalDeletionChe
   GoalDeletionCheckbox(props: { goal: Goal; deletion: Deletion }): ReactNode;
 };
 
-const doubles = vi.hoisted(() => ({ submit: vi.fn<(id: string) => Promise<Submission>>(), calls: vi.fn() }));
+const doubles = vi.hoisted(() => ({ submit: vi.fn<(id: string) => Promise<Submission>>(),
+  recheck: vi.fn<(id: string) => Promise<Submission>>(), calls: vi.fn() }));
 vi.mock('../../web-ui/src/shared/markdown-view.js', () => ({ markdownPreview: (text: string) => text }));
 vi.mock('../../web-ui/src/shared/operations.js', async (original) => ({
   ...await original<Record<string, unknown>>(),
@@ -30,7 +31,11 @@ vi.mock('../../web-ui/src/shared/operations.js', async (original) => ({
       const result = await doubles.submit(id);
       setSubmissions((current) => new Map(current).set(id, result));
       return result;
-    }, recheck: vi.fn(), retry: vi.fn(), release: vi.fn() };
+    }, recheck: async (id: string) => {
+      const result = await doubles.recheck(id);
+      setSubmissions((current) => new Map(current).set(id, result));
+      return result;
+    }, retry: vi.fn(), release: vi.fn() };
   },
 }));
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
@@ -193,6 +198,43 @@ it('reports a selected target that cannot be resubmitted and continues with late
   });
   expect(doubles.calls).toHaveBeenCalledTimes(2);
   expect(f.deletion().deleted.has(second.id)).toBe(true);
+});
+
+it.each([
+  { phase: 'completed', message: 'Deleted' },
+  { phase: 'failed', message: 'Deletion failed after recheck' },
+] as const)('updates the batch result after rechecking an unconfirmed individual deletion (%s)', async (result) => {
+  const f = fixture('done');
+  const first = f.goals[0]!;
+  const second = f.goals[1]!;
+  const unresolved: Submission = { phase: 'acceptance-unconfirmed', message: 'Acceptance is unconfirmed',
+    command: { kind: 'delete-goal', goal: first.id, confirmation: first.deletionVersion!,
+      clientOperationId: '550e8400-e29b-41d4-a716-446655440099' } };
+  doubles.submit.mockResolvedValueOnce(unresolved).mockResolvedValueOnce({ phase: 'completed', message: 'Deleted' });
+  f.deletion().toggle(first);
+  f.deletion().toggle(second);
+  await waitFor(() => expect(f.deletion().selected.size).toBe(2));
+  f.deletion().controls(first.id).delete(first, first.deletionVersion!);
+  await waitFor(() => expect(f.deletion().controls(first.id).message).toBe(unresolved.message));
+  f.deletion().openConfirmation();
+  await waitFor(() => expect(f.deletion().canConfirm).toBe(true));
+  f.deletion().approve();
+  await waitFor(() => {
+    expect(f.deletion().working).toBe(false);
+    expect(f.deletion().failures).toEqual([{ goal: first, message: unresolved.message }]);
+  });
+  expect(f.deletion().deleted.has(second.id)).toBe(true);
+
+  doubles.recheck.mockResolvedValue(result);
+  await f.deletion().controls(first.id).recheck?.();
+  await waitFor(() => {
+    if (result.phase === 'completed') {
+      expect(f.deletion().failures).toEqual([]);
+      expect(f.deletion().deleted.has(first.id)).toBe(true);
+    } else {
+      expect(f.deletion().failures).toEqual([{ goal: first, message: result.message }]);
+    }
+  });
 });
 
 it.each([true, false])('removes absent selections only when the inventory is available (initially available=%s)', async (inventoryAvailable) => {

@@ -94,7 +94,6 @@ export function useGoalDeletion(available: boolean, refresh: () => void, goals: 
           }
           const submission = submissions.get(goal.id);
           if (!canSubmit(submission)) {
-            setStale((current) => new Map(current).set(goal.id, submission?.message ?? '削除処理を開始できません。'));
             continue;
           }
           await remove(goal, goal.deletionVersion);
@@ -129,8 +128,10 @@ export function useGoalDeletion(available: boolean, refresh: () => void, goals: 
 
   const failures = batchTargets.flatMap((goal) => {
     const entry = submissions.get(goal.id);
-    const message = stale.get(goal.id) ?? (entry?.phase === 'failed' || entry?.phase === 'rejected' ? entry.message : undefined);
-    return message === undefined ? [] : [{ goal, message }];
+    const staleMessage = stale.get(goal.id);
+    if (staleMessage !== undefined) return [{ goal, message: staleMessage }];
+    if (entry === undefined || (!isUnresolved(entry) && entry.phase !== 'failed' && entry.phase !== 'rejected')) return [];
+    return [{ goal, message: entry.message }];
   });
   const completedCount = batchTargets.filter((goal) => deleted.has(goal.id)).length;
   return { deleted, controls, pending, available, selected, canSelect, toggle, working, confirmation, failures, completedCount,
