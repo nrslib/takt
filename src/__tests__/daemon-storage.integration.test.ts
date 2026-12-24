@@ -1475,6 +1475,36 @@ describe('conditional conversation state persistence', () => {
     expect(await restarted.save(turn, { ...change, operationId: 'other' }, signal())).toMatchObject({ kind: 'error', code: 'version_conflict' });
   });
 
+  it('returns a committed duplicate receipt when cancellation arrives during its lookup', async () => {
+    const directory = await root();
+    const store = new ConversationStateStore(directory);
+    await store.create(record());
+    const change = { operationId: 'cancelled-duplicate-lookup', expectedVersion: 0,
+      session: { provider: 'codex', model: null, sessionId: 'saved' } };
+    await store.save(turn, change, signal());
+
+    const entered = deferred<void>();
+    const release = deferred<void>();
+    const internalStore = store as unknown as { load: (conversationId: string) => Promise<unknown> };
+    const load = internalStore.load.bind(store);
+    const loadSpy = vi.spyOn(internalStore, 'load').mockImplementation(async (conversationId) => {
+      entered.resolve();
+      await release.promise;
+      return load(conversationId);
+    });
+    const abort = new AbortController();
+    const retry = store.save(turn, change, abort.signal);
+    try {
+      await entered.promise;
+      abort.abort();
+      release.resolve();
+      await expect(retry).resolves.toEqual({ kind: 'state_saved', version: 1, duplicate: true });
+    } finally {
+      release.resolve();
+      loadSpy.mockRestore();
+    }
+  });
+
   it('reconciles a committed conversation save and rejects operation reuse by another turn', async () => {
     const directory = await root();
     const store = new ConversationStateStore(directory);

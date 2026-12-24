@@ -163,6 +163,7 @@ async function startDaemon(directory: string, cliPath: string, mode: 'managed' |
     }
     await delay(PROCESS_POLL_MS);
   }
+  if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
   throw new Error('Daemon startup was not confirmed; see the global logs directory');
 }
 

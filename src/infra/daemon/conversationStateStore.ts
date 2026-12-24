@@ -287,6 +287,7 @@ export class ConversationStateStore {
         if (!receiptMatches(previous, identity, change)) {
           return { kind: 'error', code: 'forbidden', message: 'Operation ID was reused with different content or turn' };
         }
+        attempt.markCommitted();
         return { kind: 'state_saved', version: previous.version, duplicate: true };
       }
       // 中断時は、確定後に子へ届かなかった保存の版へ後片付けを載せ直す。

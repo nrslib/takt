@@ -148,6 +148,8 @@ export interface DaemonSaveAttempt {
   signal: AbortSignal;
   measureWrite: MeasureSaveWrite;
   write<T>(action: (signal: AbortSignal) => Promise<T>): Promise<T>;
+  /** 操作が確定済みの結果を確認したことを記録する。 */
+  markCommitted(): void;
   /** Defer to a downstream operation's own deadline without retrying its side effects. */
   handOff(): void;
 }
@@ -229,6 +231,10 @@ export class FileAsyncLock implements AsyncLock {
         const value = await action({
           signal: attemptSignal,
           measureWrite,
+          markCommitted: () => {
+            committed = true;
+            scope.close();
+          },
           write: async (write) => {
             const writeSignal = committed ? options.signal : attemptSignal;
             writeSignal.throwIfAborted();

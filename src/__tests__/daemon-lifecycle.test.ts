@@ -37,7 +37,7 @@ const owner: DaemonOwner = {
 };
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 let socket: { destroy: ReturnType<typeof vi.fn> };
-let child: EventEmitter & { pid: number; exitCode: number | null; signalCode: string | null; unref: ReturnType<typeof vi.fn> };
+let child: EventEmitter & { pid: number; exitCode: number | null; signalCode: string | null; unref: ReturnType<typeof vi.fn>; kill: ReturnType<typeof vi.fn> };
 
 beforeEach(() => {
   vi.restoreAllMocks();
@@ -50,7 +50,7 @@ beforeEach(() => {
   doubles.ready.mockReset().mockResolvedValue(socket);
   doubles.open.mockResolvedValue({ fd: 42, close: doubles.close });
   doubles.delay.mockReset().mockResolvedValue(undefined);
-  child = Object.assign(new EventEmitter(), { pid: owner.pid, exitCode: null, signalCode: null, unref: vi.fn() });
+  child = Object.assign(new EventEmitter(), { pid: owner.pid, exitCode: null, signalCode: null, unref: vi.fn(), kill: vi.fn() });
   doubles.spawn.mockReset().mockImplementation(() => {
     queueMicrotask(() => { doubles.read.mockReturnValue(owner); child.emit('spawn'); });
     return child;
@@ -489,6 +489,7 @@ it.each(['start', 'stop'] as const)('keeps waiting bounded when %s cannot be con
   if (operation === 'start') {
     doubles.spawn.mockImplementation(() => { queueMicrotask(() => child.emit('spawn')); return child; });
     await expect(ensureDaemon()).rejects.toThrow();
+    expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGTERM');
     expect(doubles.close).toHaveBeenCalledWith();
   } else {
     doubles.read.mockReturnValue(owner);

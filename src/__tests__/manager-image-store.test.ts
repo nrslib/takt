@@ -25,7 +25,7 @@ const directory = () => ({ isDirectory: () => true, isSymbolicLink: () => false 
 beforeEach(() => {
   vi.restoreAllMocks();
   saveLock.mockReset().mockImplementation((_paths: string[], { signal }: { signal: AbortSignal }, action: (attempt: DaemonSaveAttempt) => Promise<unknown>) =>
-    action({ signal, measureWrite, write: (write) => write(signal), handOff: () => signal.throwIfAborted() }));
+    action({ signal, measureWrite, write: (write) => write(signal), markCommitted() {}, handOff: () => signal.throwIfAborted() }));
   for (const mock of Object.values(io)) mock.mockReset();
   io.mkdir.mockResolvedValue(undefined); io.chmod.mockResolvedValue(undefined);
   io.lstat.mockResolvedValue(directory()); io.unlink.mockResolvedValue(undefined);

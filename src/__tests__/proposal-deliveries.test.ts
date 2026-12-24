@@ -16,7 +16,7 @@ vi.mock('node:fs/promises', async (importOriginal) => ({
 vi.mock('../infra/daemon/lock.js', () => ({
   FileAsyncLock: class {
     async save<T>(_paths: readonly string[], { signal }: { signal: AbortSignal }, operation: (attempt: DaemonSaveAttempt) => Promise<T>): Promise<T> {
-      return operation({ signal, measureWrite: (write) => write(), write: (action) => action(signal), handOff: () => signal.throwIfAborted() });
+      return operation({ signal, measureWrite: (write) => write(), write: (action) => action(signal), markCommitted() {}, handOff: () => signal.throwIfAborted() });
     }
   },
 }));
