@@ -250,6 +250,35 @@ function resolveReportInputEntry(
   };
 }
 
+function resolveLatestReports(
+  consumer: Pick<WorkflowStep, 'name' | 'inputReports'>,
+  context: DeclaredReportInputContext,
+  declaration: WorkflowReportInput,
+  names: readonly string[],
+): DeclaredReportInputs {
+  const store = context.sharedRuntime.reportExecutions;
+  const alternate = declaration.fallbackFromStep;
+  if (!store || !alternate) throw new Error('select_latest requires execution records and two producers');
+  const identity = (name: string) =>
+    buildWorkflowStepParticipationIdentity(getWorkflowReference(context.workflow), name, context.resumeStackPrefix);
+  const { useAlternate, hasPrimary } = store.latestProducers(identity(declaration.fromStep), identity(alternate));
+  const read = (fromStep: string) => {
+    const input = resolveReportInputEntry(consumer, context, {
+      fromStep, reports: names, history: declaration.history,
+    }, names);
+    if (input.reports.length !== names.length) throw new Error(`Missing required report from "${fromStep}"`);
+    return input.reports;
+  };
+  const reports = read(useAlternate ? alternate : declaration.fromStep);
+  if (!useAlternate || !hasPrimary) return { declaredNames: names, reports };
+
+  // Keep the primary decision as context without shadowing the latest report reference.
+  const prior = read(declaration.fromStep).map((report) => ({
+    ...report, reference: `${declaration.fromStep}/${report.reference}`,
+  }));
+  return { declaredNames: [...names, ...prior.map((report) => report.reference)], reports: [...reports, ...prior] };
+}
+
 export function resolveDeclaredReportInputs(
   consumer: Pick<WorkflowStep, 'name' | 'inputReports'>,
   context: DeclaredReportInputContext,
@@ -261,7 +290,8 @@ export function resolveDeclaredReportInputs(
     return source?.kind === 'workflow_call' && !hasSourceExecutionEvidence(source, context);
   });
   const inputs = reportInputEntries(consumer.inputReports).map((entry, index) =>
-    resolveReportInputEntry(consumer, context, entry, names[index]!));
+    entry.selectLatest ? resolveLatestReports(consumer, context, entry, names[index]!)
+      : resolveReportInputEntry(consumer, context, entry, names[index]!));
   const unavailable = inputs.flatMap((input) => input.unavailable ?? []);
   return {
     declaredNames: inputs.flatMap((input) => input.declaredNames),

@@ -344,12 +344,12 @@ async function waitForExit(child: ReturnType<typeof spawn>): Promise<void> {
   await new Promise<void>((resolve) => child.once('exit', () => resolve()));
 }
 
-/** Find a nonexistent process-group ID for deterministic stale-owner cleanup fixtures. */
-function unusedProcessGroupPid(): number {
+/** Find an unused Windows PID or POSIX process-group ID for deterministic stale-owner cleanup fixtures. */
+function unusedRuntimePid(): number {
   let pid = process.pid + 100_000;
   while (true) {
     try {
-      process.kill(-pid, 0);
+      process.kill(process.platform === 'win32' ? pid : -pid, 0);
       pid += 100_000;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
@@ -3975,22 +3975,14 @@ describe('DeepSeek Harness TypeScript SDK client', () => {
       `${path.basename(patchDirectory)}.confirmed`,
     );
     await mkdir(runtimePaths.owners, { recursive: true });
-    let runtimePid = process.pid + 100_000;
-    while (true) {
-      try {
-        process.kill(-runtimePid, 0);
-        runtimePid += 100_000;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
-        break;
-      }
-    }
+    const runtimePid = unusedRuntimePid();
     const ownerPath = join(runtimePaths.owners, 'dead-runtime-with-cleanup.json');
     await writeFile(ownerPath, JSON.stringify({
       parentPid: runtimePid,
       supervisorPid: runtimePid,
       runtimePid,
-      runtimeCreatedAt: 1000,
+      // A reused Windows PID can have unrelated descendants predating this fixture.
+      runtimeCreatedAt: Date.now(),
       cleanupPaths,
       cleanupConfirmationPath: receiptPath,
       cleanupRoot: dirname(cleanupPaths[0]!),
@@ -4012,7 +4004,7 @@ describe('DeepSeek Harness TypeScript SDK client', () => {
   it.skipIf(process.platform === 'win32')('reconciles an exited legacy owner without removing unowned resources', async () => {
     const runtimePaths = getDeepSeekRuntimePaths();
     const unownedResource = await mkdtemp(join(temporaryRoot, 'unowned-legacy-resource-'));
-    const runtimePid = unusedProcessGroupPid();
+    const runtimePid = unusedRuntimePid();
     await mkdir(runtimePaths.owners, { recursive: true });
     const ownerPath = join(runtimePaths.owners, 'legacy-runtime.json');
     await writeFile(ownerPath, JSON.stringify({
@@ -4035,7 +4027,7 @@ describe('DeepSeek Harness TypeScript SDK client', () => {
     await writeFile(cleanupRoot, 'not a directory');
     const cleanupPath = join(cleanupRoot, 'takt-deepseek-cleanup-failure');
     const receiptPath = join(runtimePaths.state, 'cleanup-receipts', 'takt-deepseek-cleanup-failure.confirmed');
-    const runtimePid = unusedProcessGroupPid();
+    const runtimePid = unusedRuntimePid();
     const ownerPath = join(runtimePaths.owners, 'cleanup-failure-runtime.json');
     await writeFile(ownerPath, JSON.stringify({
       parentPid: runtimePid,
