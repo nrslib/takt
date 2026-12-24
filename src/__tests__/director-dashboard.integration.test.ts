@@ -20,6 +20,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished,
 import { isMap, parseDocument, stringify } from 'yaml';
 import { z } from 'zod/v4';
 import { DirectorInquiryReminders } from '../features/daemon/directorInquiryReminders.js';
+import { DaemonRouting } from '../features/daemon/routing.js';
 import { FileDaemonWatchSource } from '../features/daemon/watchSource.js';
 import { WatchObservations } from '../features/daemon/watchers/observations.js';
 import { FileWatchRecords } from '../infra/daemon/watchRecords.js';
@@ -4771,6 +4772,73 @@ it.each(['created', 'skipped'] as const)('reports the saved Manager registration
   });
 });
 
+it('discusses a Manager proposal only with the selected Manager and current revision', async () => {
+  const assignment = manager(repository);
+  const target = conversationId(assignment);
+  const client = await openTui(assignment);
+  const specifications = { gherkin: 'Feature: Scope\n  Scenario: Review\n    Given password="fixture-value"',
+    quint: 'module Review {}', alloy: 'sig Review {}' };
+  const summary = { objective: 'Discuss this scope', acceptanceCriteria: ['Check scope'], constraints: [], outOfScope: [], specifications };
+  expect(await client.submit({ kind: 'propose_summary', conversationId: target, summary })).toMatchObject({ kind: 'accepted' });
+  await fixture.settled();
+  const [proposal] = (await json('state?target=director&goals=1')).managerProposals!.proposals;
+  if (proposal === undefined) throw new Error('Missing Manager proposal');
+  const { proposalId, revision } = proposal;
+  const command = { kind: 'message', target, text: 'Review scope', proposalReference: { proposalId, revision } };
+  expect((await api('commands', { ...command, target: conversationId(manager(alternateRepository)) })).status).toBe(409);
+  expect((await api('commands', { ...command, proposalReference: { proposalId, revision: revision + 1 } })).status).toBe(409);
+  expect((await api('commands', command)).status).toBe(202);
+  await fixture.settled();
+  const { conversation } = await json(`state?target=${target}`);
+  expect(conversation.messages).toContainEqual(expect.objectContaining({
+    text: command.text, attachment: { kind: 'proposal', id: proposalId, revision, title: proposal.title },
+  }));
+  expect(conversation.proposals).toContainEqual(expect.objectContaining({ proposalId, revision,
+    specifications: { ...specifications, gherkin: specifications.gherkin.replace('fixture-value', '[REDACTED]') },
+  }));
+});
+
+it('lists only proposals for repositories still assigned to the workspace Manager', async () => {
+  const { id } = await createWorkspace({ globalConfigDirectory: directory, name: 'Release', repositoryDirectories: [repository, alternateRepository] });
+  const assignment = { kind: 'workspace' as const, workspaceId: id };
+  const target = conversationId(assignment);
+  const client = await openTui(assignment);
+  const specifications = { gherkin: 'Feature: Release\n  Scenario: Private scope\n    Given an owned repository' };
+  const summary = { objective: 'Prepare release', acceptanceCriteria: ['Check release'], constraints: [], outOfScope: [], specifications };
+  expect(await client.submit({ kind: 'propose_summary', conversationId: target, summary, repositoryDirectory: repository }))
+    .toMatchObject({ kind: 'accepted' });
+  await fixture.settled();
+
+  const [proposal] = (await json(`state?target=${target}`)).conversation.proposals;
+  expect(proposal?.specifications).toEqual(specifications);
+  const reference = { proposalId: proposal!.proposalId, revision: proposal!.revision };
+  const assignments = vi.spyOn(DaemonRouting.prototype, 'assignments');
+  const snapshot = changeAfterDirectorSnapshot(async () => {
+    assignments.mockClear().mockRejectedValue(new Error('Unrelated workspace not ready'));
+  });
+  try {
+    const before = await json(`state?target=${target}&goals=1`);
+    expect(before.managerProposals).toEqual({ incomplete: false, proposals: [expect.objectContaining({ target, repository: 'project' })] });
+    expect(before.conversation.proposals).toContainEqual(expect.objectContaining(reference));
+    expect(assignments).not.toHaveBeenCalled();
+  } finally {
+    snapshot.mockRestore();
+    assignments.mockRestore();
+  }
+
+  await removeWorkspaceRepository(directory, id, repository);
+  const after = await json(`state?target=${target}&goals=1`);
+  expect(after.managerProposals).toEqual({ incomplete: false, proposals: [] });
+  expect(after.conversation.proposals).toEqual([]);
+  expect((await json(`state?target=${target}`)).conversation.proposals).toEqual([]);
+  expect((await api('commands', { kind: 'message', target, text: 'Review scope', proposalReference: reference })).status).toBe(409);
+  expect((await api('commands', { kind: 'proposal', target, approve: false, ...reference })).status).toBe(409);
+  await rename(repository, join(directory, 'offline'));
+  const unavailable = await json(`state?target=${target}&goals=1`);
+  expect(unavailable.managerProposals).toEqual({ incomplete: true, proposals: [] });
+  expect(unavailable.conversation).toMatchObject({ proposalListIncomplete: true, proposals: [] });
+});
+
 it('checks a saved proposal result only while its Manager remains assigned', async () => {
   const assignment = manager(repository);
   const target = conversationId(assignment);
@@ -4782,12 +4850,18 @@ it('checks a saved proposal result only while its Manager remains assigned', asy
   const { conversation } = await json(`state?target=${target}`);
   const [proposal] = conversation.proposals;
   expect(proposal?.objective).toBe(summary.objective);
+  const goals = await json('state?target=director&goals=1');
+  expect(goals.managerProposals).toEqual({ incomplete: false, proposals: [{
+    target, proposalId: proposal!.proposalId, revision: proposal!.revision, repository: proposal!.repository, title: proposal!.title,
+  }] });
+  expect(goals.boardProposals).toEqual([]);
   const posted = await api('commands', { kind: 'proposal', target, proposalId: proposal!.proposalId, revision: proposal!.revision, approve: false });
   expect(posted.status, await posted.clone().text()).toBe(202);
   const receipt = receiptSchema.parse(await posted.json());
   await fixture.settled();
   expect(await json(operationPath(receipt))).toMatchObject({ status: 'completed' });
   expect((await json(`state?target=${target}`)).conversation.proposals).toEqual([]);
+  expect((await json('state?target=director&goals=1')).managerProposals?.proposals).toEqual([]);
 
   await new DirectorManagerStateStore(directory).setFired(target, true, new AbortController().signal);
   expect((await api(operationPath(receipt))).status).toBe(409);

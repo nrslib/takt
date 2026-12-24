@@ -36,8 +36,9 @@ vi.mock('../infra/config/index.js', async (importOriginal) => {
 });
 
 const configMock = vi.hoisted(() => ({
-  loadAllStandaloneWorkflowsWithSources: vi.fn(),
-  listStandaloneWorkflowEntries: vi.fn(),
+  loadAllWorkflowSelectionEntriesWithSources: vi.fn(),
+  listWorkflowSelectionEntries: vi.fn(),
+  checkSelectedWorkflow: vi.fn(),
   getWorkflowCategories: vi.fn(),
   getWorkflowDescriptions: vi.fn(),
   resolveIgnoredWorkflows: vi.fn(),
@@ -482,8 +483,10 @@ describe('selectWorkflow', () => {
   beforeEach(() => {
     selectOptionMock.mockReset();
     bookmarkState.bookmarks = [];
-    configMock.loadAllStandaloneWorkflowsWithSources.mockReset();
-    configMock.listStandaloneWorkflowEntries.mockReset();
+    configMock.loadAllWorkflowSelectionEntriesWithSources.mockReset();
+    configMock.listWorkflowSelectionEntries.mockReset();
+    configMock.checkSelectedWorkflow.mockReset();
+    configMock.checkSelectedWorkflow.mockReturnValue(undefined);
     configMock.getWorkflowCategories.mockReset();
     configMock.getWorkflowDescriptions.mockReset();
     configMock.resolveIgnoredWorkflows.mockReset();
@@ -494,16 +497,26 @@ describe('selectWorkflow', () => {
 
   it('should return default workflow when no workflows found and fallbackToDefault is true', async () => {
     configMock.getWorkflowCategories.mockReturnValue(null);
-    configMock.listStandaloneWorkflowEntries.mockReturnValue([]);
+    configMock.listWorkflowSelectionEntries.mockReturnValue([]);
 
     const result = await selectWorkflow('/cwd');
 
     expect(result).toBe('default');
   });
 
+  it('warns and stops when the default workflow is not selectable', async () => {
+    configMock.getWorkflowCategories.mockReturnValue(null);
+    configMock.listWorkflowSelectionEntries.mockReturnValue([]);
+    configMock.checkSelectedWorkflow.mockReturnValue('internal workflow');
+
+    expect(await selectWorkflow('/cwd')).toBeNull();
+    expect(configMock.checkSelectedWorkflow).toHaveBeenCalledWith('default', '/cwd', undefined);
+    expect(uiMock.warn).toHaveBeenCalledWith('internal workflow');
+  });
+
   it('should return null when no workflows found and fallbackToDefault is false', async () => {
     configMock.getWorkflowCategories.mockReturnValue(null);
-    configMock.listStandaloneWorkflowEntries.mockReturnValue([]);
+    configMock.listWorkflowSelectionEntries.mockReturnValue([]);
 
     const result = await selectWorkflow('/cwd', { fallbackToDefault: false });
 
@@ -512,7 +525,7 @@ describe('selectWorkflow', () => {
 
   it('should prompt selection even when only one workflow exists', async () => {
     configMock.getWorkflowCategories.mockReturnValue(null);
-    configMock.listStandaloneWorkflowEntries.mockReturnValue([
+    configMock.listWorkflowSelectionEntries.mockReturnValue([
       { name: 'only-workflow', path: '/tmp/only-workflow.yaml', source: 'user' },
     ]);
     selectOptionMock.mockResolvedValueOnce('only-workflow');
@@ -532,7 +545,7 @@ describe('selectWorkflow', () => {
     };
 
     configMock.getWorkflowCategories.mockReturnValue({ categories: ['Dev'] });
-    configMock.loadAllStandaloneWorkflowsWithSources.mockReturnValue(workflowMap);
+    configMock.loadAllWorkflowSelectionEntriesWithSources.mockReturnValue(workflowMap);
     configMock.buildCategorizedWorkflows.mockReturnValue(categorized);
 
     selectOptionMock
@@ -543,7 +556,7 @@ describe('selectWorkflow', () => {
 
     expect(result).toBe('my-workflow');
     expect(configMock.buildCategorizedWorkflows).toHaveBeenCalled();
-    expect(configMock.loadAllStandaloneWorkflowsWithSources).toHaveBeenCalledWith('/cwd', {
+    expect(configMock.loadAllWorkflowSelectionEntriesWithSources).toHaveBeenCalledWith('/cwd', {
       onWarning: uiMock.warn,
     });
   });
@@ -557,7 +570,7 @@ describe('selectWorkflow', () => {
     };
 
     configMock.getWorkflowCategories.mockReturnValue({ categories: ['Dev'] });
-    configMock.loadAllStandaloneWorkflowsWithSources.mockImplementation(
+    configMock.loadAllWorkflowSelectionEntriesWithSources.mockImplementation(
       (_cwd: string, options?: { onWarning?: (message: string) => void }) => {
         options?.onWarning?.('Workflow "broken" failed to load: steps.0.allowed_tools: Invalid input');
         return workflowMap;
@@ -578,7 +591,7 @@ describe('selectWorkflow', () => {
   it('should use directory-based selection when no category config', async () => {
     configMock.getWorkflowCategories.mockReturnValue(null);
     configMock.getWorkflowDescriptions.mockReturnValue({ 'custom-flow': 'Custom workflow' });
-    configMock.listStandaloneWorkflowEntries.mockReturnValue([
+    configMock.listWorkflowSelectionEntries.mockReturnValue([
       { name: 'custom-flow', path: '/tmp/custom-flow.yaml', source: 'user' },
       { name: 'builtin-flow', path: '/tmp/builtin-flow.yaml', source: 'builtin' },
     ]);
@@ -590,7 +603,7 @@ describe('selectWorkflow', () => {
     const result = await selectWorkflow('/cwd');
 
     expect(result).toBe('custom-flow');
-    expect(configMock.listStandaloneWorkflowEntries).toHaveBeenCalledWith('/cwd', {
+    expect(configMock.listWorkflowSelectionEntries).toHaveBeenCalledWith('/cwd', {
       onWarning: uiMock.warn,
     });
     expect(configMock.getWorkflowDescriptions).toHaveBeenCalledWith('/cwd');
@@ -599,9 +612,9 @@ describe('selectWorkflow', () => {
     ]));
   });
 
-  it('should exclude invalid workflows from normal selection path and forward warnings to UI', async () => {
+  it('should forward unreadable workflow warnings to UI in normal selection path', async () => {
     configMock.getWorkflowCategories.mockReturnValue(null);
-    configMock.listStandaloneWorkflowEntries.mockImplementation(
+    configMock.listWorkflowSelectionEntries.mockImplementation(
       (_cwd: string, options?: { onWarning?: (message: string) => void }) => {
         options?.onWarning?.('Workflow "broken" failed to load: steps.0: Invalid input');
         return [
@@ -629,7 +642,7 @@ describe('selectWorkflow', () => {
 
   it('should preserve repertoire package-qualified names in normal selection path', async () => {
     configMock.getWorkflowCategories.mockReturnValue(null);
-    configMock.listStandaloneWorkflowEntries.mockReturnValue([
+    configMock.listWorkflowSelectionEntries.mockReturnValue([
       { name: '@owner/repo-a/build', path: '/tmp/repo-a.yaml', source: 'repertoire' },
       { name: '@owner/repo-b/build', path: '/tmp/repo-b.yaml', source: 'repertoire' },
     ]);
@@ -650,7 +663,7 @@ describe('selectWorkflow', () => {
 
   it('should sanitize terminal control characters in normal selection labels and warnings', async () => {
     configMock.getWorkflowCategories.mockReturnValue(null);
-    configMock.listStandaloneWorkflowEntries.mockImplementation(
+    configMock.listWorkflowSelectionEntries.mockImplementation(
       (_cwd: string, options?: { onWarning?: (message: string) => void }) => {
         options?.onWarning?.('Workflow "bad\\nname" failed to load: invalid\\tfield');
         return [
@@ -672,9 +685,99 @@ describe('selectWorkflow', () => {
     );
   });
 
+  it('should fully check only the picked workflow and pass the system commands policy', async () => {
+    const policy = { allowed: [] };
+    configMock.getWorkflowCategories.mockReturnValue(null);
+    configMock.listWorkflowSelectionEntries.mockReturnValue([
+      { name: 'flow-a', path: '/tmp/flow-a.yaml', source: 'user' },
+      { name: 'flow-b', path: '/tmp/flow-b.yaml', source: 'user' },
+    ]);
+    selectOptionMock.mockResolvedValueOnce('flow-a');
+
+    const result = await selectWorkflow('/cwd', { workflowSystemCommandsPolicy: policy as never });
+
+    expect(result).toBe('flow-a');
+    expect(configMock.checkSelectedWorkflow).toHaveBeenCalledTimes(1);
+    expect(configMock.checkSelectedWorkflow).toHaveBeenCalledWith('flow-a', '/cwd', { workflowSystemCommandsPolicy: policy });
+  });
+
+  it('should warn, drop a picked workflow that fails to load, and let the user pick again', async () => {
+    configMock.getWorkflowCategories.mockReturnValue(null);
+    configMock.listWorkflowSelectionEntries.mockReturnValue([
+      { name: 'broken-flow', path: '/tmp/broken-flow.yaml', source: 'user' },
+      { name: 'valid-flow', path: '/tmp/valid-flow.yaml', source: 'user' },
+    ]);
+    configMock.checkSelectedWorkflow.mockImplementation((identifier: string) =>
+      identifier === 'broken-flow' ? 'Workflow "broken-flow" failed to load: facet missing' : undefined);
+    selectOptionMock
+      .mockResolvedValueOnce('broken-flow')
+      .mockResolvedValueOnce('valid-flow');
+
+    const result = await selectWorkflow('/cwd');
+
+    expect(result).toBe('valid-flow');
+    expect(uiMock.warn).toHaveBeenCalledWith('Workflow "broken-flow" failed to load: facet missing');
+    const secondOptions = selectOptionMock.mock.calls[1]![1] as SelectionOption[];
+    expect(secondOptions.map((option) => option.value)).not.toContain('broken-flow');
+  });
+
+  it('should drop a failing workflow from the category-based selection and rebuild the categories', async () => {
+    const workflowMap = createWorkflowMap([
+      { name: 'broken-flow', source: 'user' },
+      { name: 'valid-flow', source: 'user' },
+    ]);
+    configMock.getWorkflowCategories.mockReturnValue({ categories: ['Dev'] });
+    configMock.loadAllWorkflowSelectionEntriesWithSources.mockReturnValue(workflowMap);
+    configMock.buildCategorizedWorkflows.mockImplementation((all: Map<string, WorkflowWithSource>) => ({
+      categories: [{ name: 'Dev', workflows: [...all.keys()], children: [] }],
+      allWorkflows: all,
+      missingWorkflows: [],
+    }));
+    configMock.checkSelectedWorkflow.mockImplementation((identifier: string) =>
+      identifier === 'broken-flow' ? 'Workflow "broken-flow" failed to load: facet missing' : undefined);
+    selectOptionMock
+      .mockResolvedValueOnce('__custom_category__:Dev')
+      .mockResolvedValueOnce('broken-flow')
+      .mockResolvedValueOnce('__custom_category__:Dev')
+      .mockResolvedValueOnce('valid-flow');
+
+    const result = await selectWorkflow('/cwd');
+
+    expect(result).toBe('valid-flow');
+    expect(workflowMap.has('broken-flow')).toBe(false);
+    expect(configMock.buildCategorizedWorkflows).toHaveBeenCalledTimes(2);
+  });
+
+  it('should return null when every picked workflow fails to load', async () => {
+    configMock.getWorkflowCategories.mockReturnValue(null);
+    configMock.listWorkflowSelectionEntries.mockReturnValue([
+      { name: 'broken-flow', path: '/tmp/broken-flow.yaml', source: 'user' },
+    ]);
+    configMock.checkSelectedWorkflow.mockReturnValue('Workflow "broken-flow" failed to load: facet missing');
+    selectOptionMock.mockResolvedValueOnce('broken-flow');
+
+    const result = await selectWorkflow('/cwd');
+
+    expect(result).toBeNull();
+    expect(selectOptionMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('should not check a workflow when the selection is cancelled', async () => {
+    configMock.getWorkflowCategories.mockReturnValue(null);
+    configMock.listWorkflowSelectionEntries.mockReturnValue([
+      { name: 'flow-a', path: '/tmp/flow-a.yaml', source: 'user' },
+    ]);
+    selectOptionMock.mockResolvedValueOnce(null);
+
+    const result = await selectWorkflow('/cwd');
+
+    expect(result).toBeNull();
+    expect(configMock.checkSelectedWorkflow).not.toHaveBeenCalled();
+  });
+
   it('should show workflow empty-state messages when no workflows are available', async () => {
     configMock.getWorkflowCategories.mockReturnValue(null);
-    configMock.listStandaloneWorkflowEntries.mockReturnValue([]);
+    configMock.listWorkflowSelectionEntries.mockReturnValue([]);
 
     const result = await selectWorkflow('/cwd', { fallbackToDefault: false });
 
@@ -697,7 +800,7 @@ describe('selectWorkflow', () => {
     };
 
     configMock.getWorkflowCategories.mockReturnValue({ categories: ['Dev'] });
-    configMock.loadAllStandaloneWorkflowsWithSources.mockReturnValue(workflowMap);
+    configMock.loadAllWorkflowSelectionEntriesWithSources.mockReturnValue(workflowMap);
     configMock.buildCategorizedWorkflows.mockReturnValue(categorized);
     selectOptionMock
       .mockResolvedValueOnce('__custom_category__:Dev')
