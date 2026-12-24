@@ -18,6 +18,12 @@ takt ui restart --port 4180
 
 失敗したタスクと実行上限に達したタスクは、Run 詳細の `Requeue` から同じワークフローと実行設定で再投入できます。
 
+## 音声入力
+
+対応ブラウザーでは Director・Manager の会話、設定・Workflow の編集チャット、旧 Viewer のチャットで音声入力を使えます。「音声入力」を押して話し、再度押すか話し終わると停止します。認識結果は入力欄の末尾に追加されます。内容を確認してから手動で送信してください。
+
+認識言語は UI の言語に合わせます。マイクの利用許可が必要です。Web Speech API に対応しないブラウザーでは音声ボタンを表示せず、文字入力と送信はそのまま使えます。TUI と Slack は対象外です。
+
 ## Director
 
 Director との会話は起動時に表示される URL の末尾に `/director` を付けても開けます。
@@ -25,6 +31,8 @@ Director との会話は起動時に表示される URL の末尾に `/director`
 Director は同じ `TAKT_CONFIG_DIR` で稼働中の daemon に接続します。daemon がなければ、最初の接続で常駐 daemon を自動で起動します。`takt ui stop` と `takt ui restart` は Web UI のプロセスを操作します。daemon を停止するときは `takt daemon stop` を使います。
 
 会話と問い合わせは daemon を経由して `takt director` や `takt manager` と共有します。「Board」のゴールを選ぶと担当 Manager との会話が開き、ゴールを参照したまま Director に切り替えられます。「Agents」では Director と Manager の活動履歴に加え、Worker の現在の割り当てと実行ログを確認できます。「Inbox」では問い合わせと操作依頼を開いて回答できます。
+
+「Goals」の「登録案」には Director と Manager の案が分かれて表示されます。Manager の案には担当者名も表示されます。会話先を切り替えずに案の詳細を開き、承認するか見送るかを選べます。「Directorと相談」または「Managerと相談」を押すと、その案を添付した状態で提案者との会話が開きます。
 
 ## Workflow と設定
 
