@@ -55,7 +55,8 @@ export function useComposer(scope: string | null, target: string | null, context
   const proposalDelivery = deliveries.get(CREATE_PROPOSAL);
   const pendingProposalComment = (proposalDelivery?.phase === 'unconfirmed' || proposalDelivery?.phase === 'checking')
     && proposalDelivery.command.kind === 'create-proposal' ? proposalDelivery.command.comment ?? '' : undefined;
-  const canSend = available && scope !== null && (draft.text.trim() !== '' || draft.images.length !== 0) && permitsSend(delivery);
+  const canCompose = available && scope !== null && permitsSend(delivery);
+  const canSend = canCompose && (draft.text.trim() !== '' || draft.images.length !== 0);
   const canOpenProposal = allowMakeProposal && (creationAvailable || proposalDelivery !== undefined);
   const canCreate = creationAvailable && allowMakeProposal && permitsSend(proposalDelivery);
   const pendingDraft = delivery !== undefined && 'attempt' in delivery ? delivery.attempt.draft : undefined;
@@ -182,10 +183,13 @@ export function useComposer(scope: string | null, target: string | null, context
   }
 
   return {
-    draft: draft.text, images: draft.images, canSend, pending, draftConflict: conflictMessage, status: statusOf(delivery),
+    draft: draft.text, images: draft.images, canSend, canCompose, pending, draftConflict: conflictMessage, status: statusOf(delivery),
     imageError: imageError?.scope === scope ? imageError.message : undefined,
     onDraft(text: string) {
       updateDraft((current) => ({ ...current, text }));
+    },
+    onAppendDraft(text: string) {
+      updateDraft((current) => ({ ...current, text: current.text + text }));
     },
     onImages(files: readonly File[]) {
       if (scope === null) return;

@@ -143,6 +143,7 @@ export const auditedIntegrationBoundaryTestFiles = Object.freeze([
   'src/__tests__/it-update-notifier-sigint.test.ts',
   // Launches a real Chrome/Chromium child process for browser layout assertions.
   'src/__tests__/it-web-ui-retry-dom.test.ts',
+  'src/__tests__/it-web-ui-voice-input.test.ts',
   'src/__tests__/kiro-config.test.ts',
   'src/__tests__/machine-check-engine.test.ts',
   'src/__tests__/manager-slack-conversation.integration.test.ts',

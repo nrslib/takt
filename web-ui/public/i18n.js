@@ -4,6 +4,11 @@ export const SUPPORTED_LOCALES = Object.freeze(['ja', 'en']);
 
 const DICTIONARY = Object.freeze({
   ja: Object.freeze({
+    'speech.start': '音声入力を開始',
+    'speech.stop': '音声入力を停止',
+    'speech.listening': '音声入力中',
+    'speech.permission': 'マイクの利用を許可してください。',
+    'speech.failed': '音声入力に失敗しました。もう一度お試しください。',
     'app.viewer': 'Viewer',
     'app.mainNavigation': 'メインナビゲーション',
     'app.createTask': 'タスクを作成',
@@ -368,6 +373,11 @@ const DICTIONARY = Object.freeze({
     'task.current': '現在: {step}',
   }),
   en: Object.freeze({
+    'speech.start': 'Start voice input',
+    'speech.stop': 'Stop voice input',
+    'speech.listening': 'Listening',
+    'speech.permission': 'Allow microphone access to use voice input.',
+    'speech.failed': 'Voice input failed. Please try again.',
     'app.viewer': 'Viewer',
     'app.mainNavigation': 'Main navigation',
     'app.createTask': 'New task',
