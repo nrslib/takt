@@ -4,6 +4,7 @@ import { DIRECTOR_IMAGE_COUNT_LIMIT } from '../../../../src/shared/types/directo
 import type { ConversationPage, DirectorCommand } from '../../../../src/features/web-ui/director-api.js';
 import { DIRECTOR } from '../../shared/director-target.js';
 import { acceptanceReference, checkAcceptance, confirmReleaseWithoutReceipt, isDefinitiveRejection, prepareSubmission, sendSavedCommand, UNCONFIRMED_ACCEPTANCE } from '../../shared/acceptance.js';
+import { clearAcceptedDeliveries } from './composer-deliveries.js';
 
 type MessageCommand = Extract<DirectorCommand, { kind: 'message' }>;
 type MessageContext = Pick<MessageCommand, 'goal' | 'proposalReference' | 'preparedNotice'>;
@@ -68,16 +69,8 @@ export function useComposer(scope: string | null, target: string | null, context
 
   useEffect(() => {
     if (latestPage === null) return;
-    if (scope === null) return;
-    setDeliveries((current) => {
-      const entry = current.get(scope);
-      if (entry?.phase !== 'accepted' || latestPage.runningResponse?.operationId !== entry.operationId
-        && !latestPage.messages.some(({ id }) => id === entry.operationId)) return current;
-      const next = new Map(current);
-      next.delete(scope);
-      return next;
-    });
-  }, [latestPage, scope]);
+    setDeliveries((current) => clearAcceptedDeliveries(current, scope === null ? [proposalKey] : [scope, proposalKey], latestPage));
+  }, [deliveries, latestPage, proposalKey, scope]);
 
   function record(key: string, result: Delivery): void {
     setDeliveries((current) => new Map(current).set(key, result));

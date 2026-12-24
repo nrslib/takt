@@ -128,6 +128,36 @@ it('submits /verify from the TUI without dismissing the pending proposal while t
   expect(f.options.submit).toHaveBeenCalledExactlyOnceWith('/verify');
 });
 
+it('routes proposal navigation ahead of slash completion while the proposal menu is open', () => {
+  const f = fixture();
+  const pending = { proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 1, repositoryDirectory: '/repo', summary: {
+    objective: 'Export', outOfScope: [], acceptanceCriteria: ['Check specifications'], constraints: [],
+    specifications: { gherkin: 'Feature: Export' },
+  } };
+  f.options.summaryApproval.pending = pending;
+  f.options.editorRef.current = createEditorState('/ver');
+  f.options.proposalMenuOpen = true;
+  f.options.slashCompletion.active = true;
+  const input = f.bind();
+  input('', { ...key, downArrow: true });
+  expect(f.options.slashCompletion.handleInput).not.toHaveBeenCalled();
+  expect(f.options.summaryApproval.handleInput).toHaveBeenCalledExactlyOnceWith(pending,
+    expect.objectContaining({ downArrow: true }), f.options.verifyProposal);
+});
+
+it('submits command text from an open proposal menu without treating Enter as dismissal', () => {
+  const f = fixture();
+  f.options.summaryApproval.pending = { proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 1,
+    repositoryDirectory: '/repo', summary: { objective: 'Export', outOfScope: [],
+      acceptanceCriteria: ['Check specifications'], constraints: [], specifications: { gherkin: 'Feature: Export' } } };
+  f.options.editorRef.current = createEditorState('/verify');
+  f.options.proposalMenuOpen = true;
+  const input = f.bind();
+  input('', { ...key, return: true });
+  expect(f.options.summaryApproval.handleInput).not.toHaveBeenCalled();
+  expect(f.options.submit).toHaveBeenCalledExactlyOnceWith('/verify');
+});
+
 it('routes Ctrl+T to Epics before turn interruption and blocks pasted conversation input while browsing', () => {
   const f = fixture();
   vi.mocked(f.options.isEpicsOpen).mockReturnValue(true);

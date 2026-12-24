@@ -11,6 +11,13 @@ import type { PendingSummary } from '../../infra/conversations/schema.js';
 import type { ManagerSelectedTarget, ManagerSelectionCommand, useManagerSelection } from './useManagerSelection.js';
 import { CLEAR_COMMAND, MAKE_GOAL_COMMAND } from './conversationCommands.js';
 
+const PROPOSAL_COMMAND_PREFIXES = [MAKE_GOAL_COMMAND, '/verify', CLEAR_COMMAND];
+
+function isProposalCommandDraft(text: string): boolean {
+  const trimmed = text.trim();
+  return trimmed !== '' && PROPOSAL_COMMAND_PREFIXES.some((command) => command.startsWith(trimmed));
+}
+
 export function useManagerInput({
   exiting, active, isRegistering, savingAnswer, editorRef, edit, submit, onExit, contentWidth, canApprove, abortTurn,
   abortConfirmation, questionAnswer, summaryApproval, isSummaryVisible, selection, selectTarget, confirmGoalOperation, saveAnswer, register, verifyProposal, hasProposalAttachment, clearProposalDiscussion, onInputUnavailable,
@@ -60,7 +67,7 @@ export function useManagerInput({
     if (!isRegistering() && pending !== null
       && answerTarget === null && discussion === null && !selection.isOpen() && abortTarget === null
       && next.text !== editorRef.current.text
-      && !(next.text.trim() !== '' && [MAKE_GOAL_COMMAND, '/verify', CLEAR_COMMAND].some((command) => command.startsWith(next.text.trim())))) {
+      && !isProposalCommandDraft(next.text)) {
       summaryApproval.close();
     }
     edit(next);
@@ -142,7 +149,8 @@ export function useManagerInput({
     }
     const editKey = resolveEditorKey(input, key, contentWidth);
     if (key.ctrl && editKey === null) return;
-    if (answerTarget === null && (discussion === null || slashCompletion.active) && slashCompletion.handleInput(key, (text) => {
+    if (answerTarget === null && !(proposalMenuOpen && pending !== null)
+      && (discussion === null || slashCompletion.active) && slashCompletion.handleInput(key, (text) => {
       editDraft(replaceEditorText(editorRef.current, text));
     })) return;
     // Ink は本文と同じチャンクに入った CR/LF を Enter と分類しない。
@@ -153,10 +161,10 @@ export function useManagerInput({
     if (answerTarget !== null) {
       if (questionAnswer.handleInput(key, submitInput, editorRef, saveAnswer)) return;
     }
+    const proposalNavigation = key.upArrow || key.downArrow || (editKey === null && !key.return)
+      || (key.return && !key.shift && !key.meta && !isProposalCommandDraft(editorRef.current.text));
     if (!isRegistering() && canApprove() && answerTarget === null && discussion === null && pending !== null
-      && (key.escape || ((editorRef.current.text === '' || proposalMenuOpen)
-        && (key.upArrow || key.downArrow || (editKey === null && !key.return)
-          || (key.return && !key.shift && !key.meta))))) {
+      && (key.escape || ((editorRef.current.text === '' || proposalMenuOpen) && proposalNavigation))) {
       if (summaryApproval.handleInput(pending, key, verifyProposal)) return;
     }
     if (submitInput) {

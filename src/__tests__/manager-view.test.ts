@@ -914,6 +914,16 @@ it('lets Ctrl+P operate a saved proposal without consuming the conversation draf
   expect(context.client.commands()).toEqual([]);
 });
 
+it('submits a slash command from an open proposal menu without dismissing the proposal', async () => {
+  const context = mount('en');
+  await showProposal(context);
+  const pending = context.client.getSnapshot().state!.proposals[0]!;
+  context.app.stdin.write('\x10');
+  await typeAndSubmit(context, '/verify');
+  await waitFor(() => expect(context.client.commands()).toEqual([{ kind: 'message', text: '/verify' }]));
+  expect(context.client.getSnapshot().state!.proposals).toEqual([pending]);
+});
+
 it('keeps a pending proposal when typing resumes the Manager conversation', async () => {
   const context = mount('en');
   await showProposal(context);
