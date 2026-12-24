@@ -149,7 +149,8 @@ export function useManagerInput({
     }
     const editKey = resolveEditorKey(input, key, contentWidth);
     if (key.ctrl && editKey === null) return;
-    if (answerTarget === null && !(proposalMenuOpen && pending !== null)
+    if (answerTarget === null && (!(proposalMenuOpen && pending !== null)
+      || (key.tab && slashCompletion.completions.length > 0))
       && (discussion === null || slashCompletion.active) && slashCompletion.handleInput(key, (text) => {
       editDraft(replaceEditorText(editorRef.current, text));
     })) return;
@@ -162,7 +163,8 @@ export function useManagerInput({
       if (questionAnswer.handleInput(key, submitInput, editorRef, saveAnswer)) return;
     }
     const proposalNavigation = key.upArrow || key.downArrow || (editKey === null && !key.return)
-      || (key.return && !key.shift && !key.meta && !isProposalCommandDraft(editorRef.current.text));
+      || (key.return && !key.shift && !key.meta
+        && (!isProposalCommandDraft(editorRef.current.text) || summaryApproval.isChoiceNavigated()));
     if (!isRegistering() && canApprove() && answerTarget === null && discussion === null && pending !== null
       && (key.escape || ((editorRef.current.text === '' || proposalMenuOpen) && proposalNavigation))) {
       if (summaryApproval.handleInput(pending, key, verifyProposal)) return;

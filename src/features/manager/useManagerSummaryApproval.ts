@@ -16,9 +16,11 @@ export function useManagerSummaryApproval({ dismissSummary, discussProposal }: {
   discussProposal: (proposal: PendingSummary) => void;
 }) {
   const selected = useRef<GoalProposalChoice>('dismiss');
+  const choiceNavigated = useRef(false);
   const [choice, setChoice] = useState<GoalProposalChoice>('dismiss');
   const reset = () => {
     selected.current = 'dismiss';
+    choiceNavigated.current = false;
     setChoice(selected.current);
   };
   const [pending, updatePending] = useState<PendingSummary | null>(null);
@@ -57,6 +59,7 @@ export function useManagerSummaryApproval({ dismissSummary, discussProposal }: {
   const handleInput = (target: PendingSummary, key: Key,
     verify: (target: PendingSummary) => Promise<void>): boolean => {
     if (key.upArrow || key.downArrow) {
+      choiceNavigated.current = true;
       selected.current = moveGoalProposalChoice(selected.current, key.upArrow);
       setChoice(selected.current);
       return true;
@@ -79,5 +82,6 @@ export function useManagerSummaryApproval({ dismissSummary, discussProposal }: {
   };
 
   return { pending, setPending, choice, reset, close, handleInput, issueChoice, handleIssueInput,
-    closeIssueChoice: () => setIssueChoice(null), isChoosingIssue: () => latestIssueChoice.current !== null };
+    closeIssueChoice: () => setIssueChoice(null), isChoosingIssue: () => latestIssueChoice.current !== null,
+    isChoiceNavigated: () => choiceNavigated.current };
 }

@@ -924,6 +924,37 @@ it('submits a slash command from an open proposal menu without dismissing the pr
   expect(context.client.getSnapshot().state!.proposals).toEqual([pending]);
 });
 
+it('completes a slash command while a proposal menu is open', async () => {
+  const context = mount('en');
+  await showProposal(context);
+  context.app.stdin.write('\x10');
+  await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.summary.confirmation', 'en')));
+  context.app.stdin.write('\x1b[200~/ver\x1b[201~');
+  await waitFor(() => expect(promptFrame(context)).toContain('/ver'));
+
+  context.app.stdin.write('\t');
+
+  await waitFor(() => expect(promptFrame(context)).toContain('/verify'));
+  expect(context.app.lastFrame()).toContain(getLabel('manager.summary.confirmation', 'en'));
+  expect(context.client.commands()).toEqual([]);
+});
+
+it('runs a selected proposal action while preserving a slash-command draft', async () => {
+  const context = mount('en');
+  await showProposal(context);
+  context.app.stdin.write('\x10');
+  await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.summary.confirmation', 'en')));
+  context.app.stdin.write('\x1b[200~/verify\x1b[201~');
+  await waitFor(() => expect(promptFrame(context)).toContain('/verify'));
+
+  context.app.stdin.write(UP);
+  context.app.stdin.write(ENTER);
+
+  await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.summary.issueQuestion', 'en')));
+  expect(promptFrame(context)).toContain('/verify');
+  expect(context.client.commands()).toEqual([]);
+});
+
 it('keeps a pending proposal when typing resumes the Manager conversation', async () => {
   const context = mount('en');
   await showProposal(context);

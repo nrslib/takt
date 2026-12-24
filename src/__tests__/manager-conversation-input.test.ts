@@ -20,7 +20,8 @@ function fixture() {
     questionAnswer: { answerTarget: null, bodyText: '', bodyRange: undefined, discussion: null, finishDiscussion: vi.fn(() => null), clearAnswer: vi.fn(() => true), beginAnswer: vi.fn(), switchToFreeText: vi.fn(),
       handleNavigation: vi.fn(() => false), handleInput: vi.fn(() => true) },
     summaryApproval: { choice: 'dismiss', reset: vi.fn(), pending: null, setPending: vi.fn(), close: vi.fn(), handleInput: vi.fn(() => true),
-      issueChoice: null, handleIssueInput: vi.fn(() => false), closeIssueChoice: vi.fn(), isChoosingIssue: vi.fn(() => false) },
+      issueChoice: null, handleIssueInput: vi.fn(() => false), closeIssueChoice: vi.fn(), isChoosingIssue: vi.fn(() => false),
+      isChoiceNavigated: vi.fn(() => false) },
     isSummaryVisible: () => false,
     selection: { selection: null, open: vi.fn(() => true), close: vi.fn(), refresh: vi.fn(), handleInput: vi.fn(), isOpen: vi.fn(() => false) },
     selectTarget: vi.fn(), confirmGoalOperation: vi.fn(async () => {}), saveAnswer: vi.fn(async () => {}), register: vi.fn(async () => {}),
@@ -143,6 +144,44 @@ it('routes proposal navigation ahead of slash completion while the proposal menu
   expect(f.options.slashCompletion.handleInput).not.toHaveBeenCalled();
   expect(f.options.summaryApproval.handleInput).toHaveBeenCalledExactlyOnceWith(pending,
     expect.objectContaining({ downArrow: true }), f.options.verifyProposal);
+});
+
+it('routes Tab to slash completion while the proposal menu is open', () => {
+  const f = fixture();
+  f.options.summaryApproval.pending = { proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 1,
+    repositoryDirectory: '/repo', summary: { objective: 'Export', outOfScope: [],
+      acceptanceCriteria: ['Check specifications'], constraints: [], specifications: { gherkin: 'Feature: Export' } } };
+  f.options.editorRef.current = createEditorState('/ver');
+  f.options.proposalMenuOpen = true;
+  f.options.slashCompletion.completions = [{ command: '/verify', description: 'Verify proposal' }];
+  f.options.slashCompletion.handleInput = vi.fn((pressedKey, complete) => {
+    if (!pressedKey.tab) return false;
+    complete('/verify ');
+    return true;
+  });
+  const input = f.bind();
+  input('', { ...key, tab: true });
+  expect(f.options.slashCompletion.handleInput).toHaveBeenCalledOnce();
+  expect(f.options.summaryApproval.handleInput).not.toHaveBeenCalled();
+  expect(f.options.submit).not.toHaveBeenCalled();
+  expect(f.options.edit).toHaveBeenCalledOnce();
+  expect(f.options.summaryApproval.close).not.toHaveBeenCalled();
+});
+
+it('runs an explicitly selected proposal action with a command draft', () => {
+  const f = fixture();
+  const pending = { proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 1,
+    repositoryDirectory: '/repo', summary: { objective: 'Export', outOfScope: [],
+      acceptanceCriteria: ['Check specifications'], constraints: [], specifications: { gherkin: 'Feature: Export' } } };
+  f.options.summaryApproval.pending = pending;
+  f.options.editorRef.current = createEditorState('/verify');
+  f.options.proposalMenuOpen = true;
+  f.options.summaryApproval.isChoiceNavigated = vi.fn(() => true);
+  const input = f.bind();
+  input('', { ...key, upArrow: true });
+  input('', { ...key, return: true });
+  expect(f.options.summaryApproval.handleInput).toHaveBeenCalledTimes(2);
+  expect(f.options.submit).not.toHaveBeenCalled();
 });
 
 it('submits command text from an open proposal menu without treating Enter as dismissal', () => {
