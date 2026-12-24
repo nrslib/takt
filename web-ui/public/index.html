@@ -201,6 +201,10 @@
               ></textarea>
               <button id="chat-send-button" type="submit" aria-label="メッセージを送信" title="⌘ Enterで送信" data-i18n-aria-label="app.sendMessage" data-i18n-title="app.sendShortcut">↑</button>
             </div>
+            <div class="chat-voice-controls">
+              <button id="chat-voice-button" type="button" aria-label="音声入力を開始" aria-pressed="false" hidden>音声入力を開始</button>
+              <span id="chat-voice-status" role="status"></span>
+            </div>
             <div class="chat-command-row">
               <button id="chat-setup-button" class="chat-command-button" type="button" data-i18n="app.setup">/setup</button>
               <button id="chat-go-button" class="chat-command-button" type="button" data-i18n="app.go">/go</button>

@@ -311,6 +311,7 @@ async function loadAssets() {
     ['/director.css', '../../../web-ui/public/director.css', 'text/css; charset=utf-8'],
     ['/director.js', '../../../dist/web-ui/director.js', 'text/javascript; charset=utf-8'],
     ['/app.js', '../../../web-ui/public/app.js', 'text/javascript; charset=utf-8'],
+    ['/speech-input.js', '../../../web-ui/public/speech-input.js', 'text/javascript; charset=utf-8'],
     ['/i18n.js', '../../../web-ui/public/i18n.js', 'text/javascript; charset=utf-8'],
     ['/api.js', '../../../web-ui/public/api.js', 'text/javascript; charset=utf-8'],
     ['/execution-model.js', '../../../web-ui/public/execution-model.js', 'text/javascript; charset=utf-8'],

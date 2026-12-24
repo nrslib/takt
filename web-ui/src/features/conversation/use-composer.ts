@@ -66,7 +66,8 @@ export function useComposer(scope: string | null, target: string | null, context
   const proposalDelivery = deliveries.get(CREATE_PROPOSAL);
   const pendingProposal = (proposalDelivery?.phase === 'unconfirmed' || proposalDelivery?.phase === 'checking')
     && proposalDelivery.command.kind === 'create-proposal' ? proposalDelivery.command : undefined;
-  const canSend = available && scope !== null && (draft.text.trim() !== '' || draft.images.length !== 0) && permitsSend(delivery);
+  const canCompose = available && scope !== null && permitsSend(delivery);
+  const canSend = canCompose && (draft.text.trim() !== '' || draft.images.length !== 0);
   const canOpenProposal = allowMakeProposal && (creationAvailable || proposalDelivery !== undefined);
   const canCreate = creationAvailable && allowMakeProposal && permitsSend(proposalDelivery);
   const pendingDraft = delivery !== undefined && 'attempt' in delivery ? delivery.attempt.draft : undefined;
@@ -159,8 +160,11 @@ export function useComposer(scope: string | null, target: string | null, context
   }
 
   function retryAction(entry: Delivery | undefined): (() => void) | undefined {
-    return operationIds && entry?.phase === 'unconfirmed' && entry.command.clientOperationId !== undefined
-      ? () => void send(entry.attempt, entry.command) : undefined;
+    if (!operationIds || entry?.phase !== 'unconfirmed' || entry.command.clientOperationId === undefined) return undefined;
+    const reference = entry.command.kind === 'message' ? entry.command.proposalReference : undefined;
+    if (reference && entry.attempt.target !== DIRECTOR && !latestPage?.proposals.some(({ proposalId, revision }) =>
+      proposalId === reference.proposalId && revision === reference.revision)) return undefined;
+    return () => void send(entry.attempt, entry.command);
   }
 
   function releaseAction(entry: Delivery | undefined): (() => void) | undefined {
@@ -193,10 +197,13 @@ export function useComposer(scope: string | null, target: string | null, context
   }
 
   return {
-    draft: draft.text, images: draft.images, canSend, pending, draftConflict: conflictMessage, status: statusOf(delivery),
+    draft: draft.text, images: draft.images, canSend, canCompose, pending, draftConflict: conflictMessage, status: statusOf(delivery),
     imageError: imageError?.scope === scope ? imageError.message : undefined,
     onDraft(text: string) {
       updateDraft((current) => ({ ...current, text }));
+    },
+    onAppendDraft(text: string) {
+      updateDraft((current) => ({ ...current, text: current.text + text }));
     },
     onImages(files: readonly File[]) {
       if (scope === null) return;

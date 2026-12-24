@@ -1,8 +1,8 @@
 import { confirmWithCancel, type CancellablePromptResult } from '../../../shared/prompt/index.js';
 import { getLabel } from '../../../shared/i18n/index.js';
-import { createLogger, getErrorMessage } from '../../../shared/utils/index.js';
+import { createLogger, getErrorMessage, sanitizeTerminalText } from '../../../shared/utils/index.js';
 import { warn } from '../../../shared/ui/index.js';
-import { isWorkflowPath, loadAllStandaloneWorkflowsWithSources, loadWorkflowByIdentifier } from '../../../infra/config/index.js';
+import { isWorkflowPath, loadWorkflowByIdentifier } from '../../../infra/config/index.js';
 import { buildAutoRequeueNote } from '../../../infra/task/index.js';
 import { selectWorkflow } from '../../workflowSelection/index.js';
 import { parse as parseYaml } from 'yaml';
@@ -35,19 +35,15 @@ function resolveReusableWorkflowName(
   if (!workflow) {
     return null;
   }
-  if (isWorkflowPath(workflow)) {
-    try {
-      return loadWorkflowByIdentifier(workflow, projectDir, { lookupCwd }) ? workflow : null;
-    } catch (error) {
-      warn(`Previous workflow could not be reused: ${getErrorMessage(error)}`);
-      return null;
-    }
-  }
-  const availableWorkflows = loadAllStandaloneWorkflowsWithSources(projectDir, { onWarning: warn });
-  if (!availableWorkflows.has(workflow)) {
+  try {
+    const loaded = isWorkflowPath(workflow)
+      ? loadWorkflowByIdentifier(workflow, projectDir, { lookupCwd })
+      : loadWorkflowByIdentifier(workflow, projectDir);
+    return loaded !== null && loaded.subworkflow?.visibility !== 'internal' ? workflow : null;
+  } catch (error) {
+    warn(`Previous workflow could not be reused: ${sanitizeTerminalText(getErrorMessage(error))}`);
     return null;
   }
-  return workflow;
 }
 
 export async function selectWorkflowWithOptionalReuse(

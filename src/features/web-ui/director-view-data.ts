@@ -356,7 +356,6 @@ export function interruptibleResponse(snapshot: ConversationClientSnapshot) {
 export function conversationPage(snapshot: ConversationClientSnapshot, before: HistoryCursor | undefined,
   goals: readonly DirectorGoal[], notices: readonly PreparedNotice[] | undefined,
   directorReports?: ReadonlyMap<string, DirectorReport>): ConversationPage {
-  const director = snapshot.state?.assignment.kind === 'daemon';
   const clearRequests = new Map<string, number>();
   for (const item of snapshot.items) {
     if (item.kind === 'user_message' && item.message.trim() === CLEAR_COMMAND) clearRequests.set(item.operationId, item.acceptedSequence);
@@ -408,7 +407,7 @@ export function conversationPage(snapshot: ConversationClientSnapshot, before: H
     verifyingProposal: snapshot.readStatus === 'complete' ? snapshot.state?.running?.verification : undefined,
     incomplete: snapshot.readStatus === 'incomplete',
     proposals: snapshot.state?.proposals.map((proposal) => {
-      const specifications = director && proposal.goalRevision === undefined ? displaySpecifications(proposal.summary.specifications) : undefined;
+      const specifications = proposal.goalRevision === undefined ? displaySpecifications(proposal.summary.specifications) : undefined;
       return {
         ...proposalHeader(proposal), revision: proposal.revision,
         objective: proposal.summary.objective, acceptanceCriteria: proposal.summary.acceptanceCriteria,
