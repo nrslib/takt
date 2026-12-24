@@ -9,7 +9,7 @@ type Submission = { phase: 'failed' | 'completed'; message: string }
 type Deletion = { selected: ReadonlyMap<string, Goal>; confirmation: readonly Goal[] | null; working: boolean;
   canConfirm: boolean; deleted: ReadonlySet<string>; failures: readonly { goal: Goal; message: string }[];
   canSelect(goal: Goal): boolean; toggle(goal: Goal): void; openConfirmation(): void; cancelConfirmation(): void; approve(): void;
-  controls(id: string): { message?: string; delete(goal: Goal, confirmation: string): void; recheck?: () => void } };
+  controls(id: string): { message?: string; delete(goal: Goal, confirmation: string): void; recheck?: () => void; release?: () => void } };
 // Load browser code at runtime so its DOM types do not enter the Node test type-checking project.
 const modulePath = '../../web-ui/src/features/goal-controls/goal-deletion.tsx';
 const { GoalDeletionBatchActions, GoalDeletionBatchConfirmation, GoalDeletionCheckbox, useGoalDeletion } = await import(modulePath) as {
@@ -35,7 +35,14 @@ vi.mock('../../web-ui/src/shared/operations.js', async (original) => ({
       const result = await doubles.recheck(id);
       setSubmissions((current) => new Map(current).set(id, result));
       return result;
-    }, retry: vi.fn(), release: vi.fn() };
+    }, retry: vi.fn(), release: (id: string) => {
+      setSubmissions((current) => {
+        const next = new Map(current);
+        next.delete(id);
+        return next;
+      });
+      return true;
+    } };
   },
 }));
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
@@ -198,6 +205,44 @@ it('reports a selected target that cannot be resubmitted and continues with late
   });
   expect(doubles.calls).toHaveBeenCalledTimes(2);
   expect(f.deletion().deleted.has(second.id)).toBe(true);
+});
+
+it('keeps the batch reason for an unsubmitted target after its confirmation is released', async () => {
+  const f = fixture('done');
+  const first = f.goals[0]!;
+  const second = f.goals[1]!;
+  const unresolved: Submission = { phase: 'acceptance-unconfirmed', message: 'Acceptance is unconfirmed',
+    command: { kind: 'delete-goal', goal: second.id, confirmation: second.deletionVersion!,
+      clientOperationId: '550e8400-e29b-41d4-a716-446655440099' } };
+  let finishFirst!: (result: Submission) => void;
+  doubles.submit.mockImplementation(async (id) => id === second.id
+    ? unresolved
+    : new Promise((resolve) => { finishFirst = resolve; }));
+
+  f.deletion().toggle(first);
+  f.deletion().toggle(second);
+  await waitFor(() => expect(f.deletion().selected.size).toBe(2));
+  f.deletion().controls(second.id).delete(second, second.deletionVersion!);
+  await waitFor(() => expect(f.deletion().controls(second.id).message).toBe(unresolved.message));
+  f.deletion().openConfirmation();
+  await waitFor(() => expect(f.deletion().canConfirm).toBe(true));
+  f.deletion().approve();
+  await waitFor(() => expect(doubles.calls).toHaveBeenCalledTimes(2));
+
+  f.deletion().controls(second.id).release?.();
+  await waitFor(() => expect(f.deletion().controls(second.id).message).toBeUndefined());
+  finishFirst({ phase: 'completed', message: 'Deleted' });
+
+  await waitFor(() => {
+    expect(f.deletion().working).toBe(false);
+    expect(f.deletion().failures).toEqual([{ goal: second, message: unresolved.message }]);
+  });
+  expect(doubles.calls).toHaveBeenCalledTimes(2);
+  expect(f.deletion().deleted.has(first.id)).toBe(true);
+  expect(f.deletion().deleted.has(second.id)).toBe(false);
+  const markup = renderToStaticMarkup(<GoalDeletionBatchActions deletion={f.deletion()} />);
+  expect(markup).toContain(unresolved.message);
+  expect(markup).toContain(second.repository);
 });
 
 it.each([

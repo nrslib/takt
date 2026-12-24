@@ -13,6 +13,7 @@ export function useGoalDeletion(available: boolean, refresh: () => void, goals: 
   const [confirmation, setConfirmation] = useState<readonly Goal[] | null>(null);
   const [batchTargets, setBatchTargets] = useState<readonly Goal[]>([]);
   const [stale, setStale] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const [unsentReasons, setUnsentReasons] = useState<ReadonlyMap<string, string>>(() => new Map());
   const [working, setWorking] = useState(false);
   const submitting = useRef(false);
   const batchActionFocus = useRef<HTMLDivElement>(null);
@@ -83,6 +84,7 @@ export function useGoalDeletion(available: boolean, refresh: () => void, goals: 
     setConfirmation(null);
     setBatchTargets(targets);
     setStale(new Map());
+    setUnsentReasons(new Map());
     setSelected((current) => new Map([...current].filter(([id]) => !targets.some((goal) => goal.id === id))));
     void (async () => {
       try {
@@ -94,6 +96,9 @@ export function useGoalDeletion(available: boolean, refresh: () => void, goals: 
           }
           const submission = submissions.get(goal.id);
           if (!canSubmit(submission)) {
+            if (submission !== undefined && submission.phase !== 'completed') {
+              setUnsentReasons((current) => new Map(current).set(goal.id, submission.message));
+            }
             continue;
           }
           await remove(goal, goal.deletionVersion);
@@ -129,9 +134,13 @@ export function useGoalDeletion(available: boolean, refresh: () => void, goals: 
   const failures = batchTargets.flatMap((goal) => {
     const entry = submissions.get(goal.id);
     const staleMessage = stale.get(goal.id);
+    const unsentMessage = unsentReasons.get(goal.id);
     if (staleMessage !== undefined) return [{ goal, message: staleMessage }];
-    if (entry === undefined || (!isUnresolved(entry) && entry.phase !== 'failed' && entry.phase !== 'rejected')) return [];
-    return [{ goal, message: entry.message }];
+    if (entry !== undefined) {
+      if (!isUnresolved(entry) && entry.phase !== 'failed' && entry.phase !== 'rejected') return [];
+      return [{ goal, message: entry.message }];
+    }
+    return unsentMessage === undefined ? [] : [{ goal, message: unsentMessage }];
   });
   const completedCount = batchTargets.filter((goal) => deleted.has(goal.id)).length;
   return { deleted, controls, pending, available, selected, canSelect, toggle, working, confirmation, failures, completedCount,
