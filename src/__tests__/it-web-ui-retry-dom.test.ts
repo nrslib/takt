@@ -5014,7 +5014,17 @@ steps:
       await page.emulateMedia({ reducedMotion: 'reduce' });
       expect(await page.evaluate("getComputedStyle(document.querySelector('.goals-drawer')).transitionDuration")).toBe('0s');
       await composer.fill('Keep the layout draft');
-      await page.evaluate("document.querySelector('#messages').scrollTop = 200");
+      const scrollPosition = await log.evaluate((element) => {
+        const scrollport = element as unknown as { scrollHeight: number; clientHeight: number; scrollTop: number };
+        const latestOffset = scrollport.scrollHeight - scrollport.clientHeight;
+        scrollport.scrollTop = latestOffset / 2;
+        return {
+          top: scrollport.scrollTop,
+          fromLatest: scrollport.scrollHeight - scrollport.clientHeight - scrollport.scrollTop,
+        };
+      });
+      expect(scrollPosition.top).toBeGreaterThan(12);
+      expect(scrollPosition.fromLatest).toBeGreaterThan(12);
       await page.getByRole('button', { name: '最新の発言へ戻る' }).waitFor();
       const surfaceBeforeCollapse = (await surface.boundingBox())!.width;
       const scrollBeforeCollapse = await log.evaluate((element) => 'scrollTop' in element ? element.scrollTop : null);
