@@ -173,6 +173,22 @@ describe('settings privacy', () => {
     });
   });
 
+  it('collects embedded credentials from values under numeric YAML keys before projecting settings', () => {
+    const source = '123: "token=fixture-numeric-key-token"\nmodel: fixture-numeric-key-token\n';
+    expect(settingsModelValues(source, 'runtime.yaml', new Set())).toEqual({
+      123: 'token=[REDACTED]', model: '[REDACTED]',
+    });
+  });
+
+  it('redacts map keys that match known credential values', () => {
+    const source = 'openai_api_key: fixture-map-key-secret\nfixture-map-key-secret: ordinary\n';
+    const projected = settingsModelValues(source, 'config.yaml', new Set());
+    expect(projected).toEqual({
+      openai_api_key: '[REDACTED]', '[REDACTED]': 'ordinary',
+    });
+    expect(JSON.stringify(projected)).not.toContain('fixture-map-key-secret');
+  });
+
   it('collects embedded credentials from shadowed YAML merge nodes before projecting settings', () => {
     const source = [
       '%YAML 1.1', '---', 'base: &base',

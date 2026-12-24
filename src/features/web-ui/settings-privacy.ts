@@ -1,4 +1,4 @@
-import { CST, isAlias, isMap, isNode, isScalar, isSeq, Parser, type Node } from 'yaml';
+import { CST, isAlias, isMap, isNode, isScalar, isSeq, Parser, visit, type Node } from 'yaml';
 import { isSettingsLocalPathValue, listSettingsLocalPaths, settingsLocalPathPart, type SettingsPath, type SettingsYamlFile } from '../../core/models/settings-yaml.js';
 import { isMcpCredentialFlag, isMcpCredentialKey, parseMcpFlag } from '../../infra/config/runtime-provider/mcp-credential-fields.js';
 import { parseSettingsYaml } from '../../infra/config/settingsYaml.js';
@@ -169,11 +169,11 @@ function inspectSettings(source: string, file: SettingsYamlFile, savedSlots?: Re
     locate(doc.contents, []);
     visitLogical(doc.contents, []);
   }
-  for (const { node } of entries) {
+  visit(doc, (_key, node) => {
     if (isScalar(node) && typeof node.value === 'string' && node.value !== REDACTED) {
       collectEmbeddedSensitiveValues(node.value, values);
     }
-  }
+  });
   for (const node of sensitive.keys()) collectValues(node.toJS(doc), values);
 
   const slots = new Map<string, ProtectedSlot>();
@@ -299,7 +299,7 @@ export function settingsModelValues(source: string, file: SettingsYamlFile, shar
       .filter(([key]) => !directories || sharedPaths.has(key))
       .map(([key, item]) => {
         const pathValue = !directories && (local || isSettingsLocalPathValue(key, item));
-        return [key, project(item, [...path, key], pathValue)];
+        return [redactSettingsText(key, values, false), project(item, [...path, key], pathValue)];
       }));
   }
   return project(value, [], false);
