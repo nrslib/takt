@@ -10,7 +10,7 @@ import { layoutShortcutHints, ShortcutHints } from '../tui/ShortcutHints.js';
 import { ToolActivityView } from '../tui/ToolActivityView.js';
 import { TranscriptView, type TranscriptEntry } from '../tui/TranscriptEntryView.js';
 import { FALLBACK_USER_MESSAGE_COLORS } from '../tui/terminalColors.js';
-import { createEditorState, applyEditorKey, clearEditorInput, commitEditorInput, rememberEditorText, replaceEditorText } from '../tui/editorState.js';
+import { createEditorState, applyEditorKey, clearEditorInput, commitEditorInput, draftTexts, rememberEditorText, replaceEditorText } from '../tui/editorState.js';
 import { prepareSkillSubmission } from '../tui/skillSubmission.js';
 import { SKILL_PREFIX } from '../tui/skillInput.js';
 import { useConversationSkillCompletion } from '../tui/useConversationSkillCompletion.js';
@@ -167,6 +167,7 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
       editDiscussion(createEditorState(''));
       if (draft.trim() !== '') {
         edit(rememberEditorText(editorRef.current, draft));
+        images.keep(draft);
         append(getLabel('manager.discussionDraftSaved', lang));
       } else append(getLabel('manager.discussionClosed', lang));
     }
@@ -242,6 +243,7 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
   const images = useManagerImages({ lang, client, connection: snapshot.connection,
     enabled: answerTarget === null && selection.selection === null && inventory.navigation === null && proposals.navigation === null
       && deletion.confirmation === null && !savingAnswer.current && !exiting.current,
+    keptDraft: questionInput ? draftTexts(editorRef.current) : '',
     insert: (text) => {
       if (discussion === null) edit(applyEditorKey(editorRef.current, { kind: 'insert', text }));
       else editDiscussion(applyEditorKey(discussionEditorRef.current, { kind: 'insert', text }));
@@ -312,7 +314,7 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
       const activeEditor = discussion !== null ? discussionEditorRef.current
         : answerTarget !== null ? answerEditorRef.current : editorRef.current;
       if (editable && activeEditor.text !== '') {
-        images.paste.discardPendingInserts();
+        images.clearDraft(draftTexts(activeEditor));
         if (discussion !== null) editDiscussion(clearEditorInput(discussionEditorRef.current));
         else if (answerTarget !== null) editAnswer(clearEditorInput(answerEditorRef.current));
         else edit(clearEditorInput(editorRef.current));
@@ -324,7 +326,17 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
       return;
     }
     if (key.ctrl && input === 'd') { exiting.current = true; void images.stop(); onExit(); return; }
-    if (images.hasPending()) { images.defer(() => currentHandlers.current?.handleInput(input, key)); return; }
+    if (images.hasPending()) {
+      images.defer(() => currentHandlers.current?.handleInput(input, key), key.ctrl || key.meta ? '' : input);
+      return;
+    }
+    const acceptsImages = answerTarget === null && !proposals.isOpen() && !selection.isOpen()
+      && !inventory.isOpen() && deletion.confirmation === null && !savingAnswer.current;
+    const trailing = acceptsImages ? null : images.paste.discardClearedRest(input, key);
+    if (trailing !== null) {
+      if (trailing !== '') handleInput(trailing, key);
+      return;
+    }
     const currentTurn = key.escape ? proposals.readVerificationTurn() : undefined;
     if (currentTurn !== undefined) {
       void client.submit({ kind: 'abort_turn', operationId: currentTurn.operationId, generation: currentTurn.generation })
@@ -359,8 +371,10 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
       }
       return;
     }
-    if (images.paste.routeInput(input, key)) return;
-    if (key.ctrl && input === 'v') { images.paste.captureClipboard(); return; }
+    if (acceptsImages) {
+      if (images.paste.routeInput(input, key)) return;
+      if (key.ctrl && input === 'v') { images.paste.captureClipboard(); return; }
+    }
     if (discussion !== null) {
       if (key.escape) { editDiscussion(createEditorState('')); finishDiscussion(true); return; }
       if (completion.handleInput(key, (text) => editDiscussion(replaceEditorText(discussionEditorRef.current, text)))) return;

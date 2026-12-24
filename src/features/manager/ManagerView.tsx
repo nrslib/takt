@@ -34,7 +34,7 @@ import { prepareSkillSubmission } from '../tui/skillSubmission.js';
 import { TranscriptView, type TranscriptEntry } from '../tui/TranscriptEntryView.js';
 import { StatusLine } from '../tui/StatusLine.js';
 import { layoutShortcutHints, ShortcutHints } from '../tui/ShortcutHints.js';
-import { applyEditorKey, createEditorState, rememberEditorText, type EditorState } from '../tui/editorState.js';
+import { applyEditorKey, createEditorState, draftTexts, rememberEditorText, type EditorState } from '../tui/editorState.js';
 import { FALLBACK_USER_MESSAGE_COLORS } from '../tui/terminalColors.js';
 import { toDisplayText, toSingleLineText } from '../tui/displayText.js';
 import { getErrorMessage } from '../../shared/utils/index.js';
@@ -233,6 +233,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
       editDiscussion(createEditorState(''));
       if (draft.trim() !== '') {
         edit(rememberEditorText(editorRef.current, draft));
+        images.keep(draft);
         append(getLabel('manager.discussionDraftSaved', lang));
       } else append(getLabel('manager.discussionClosed', lang));
     }
@@ -493,6 +494,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   useEffect(() => { resetCompletion(); }, [discussion, resetCompletion]);
   const [imageNotice, setImageNotice] = useState<string | null>(null);
   const images = useManagerImages({ lang, client, connection: snapshot.connection, enabled: conversationInput && !exiting.current,
+    keptDraft: questionInput ? draftTexts(editorRef.current) : '',
     insert: (text) => {
       if (discussion === null) edit(applyEditorKey(editorRef.current, { kind: 'insert', text }));
       else editDiscussion(applyEditorKey(discussionEditorRef.current, { kind: 'insert', text }));

@@ -9,6 +9,8 @@ import type { ManagerImageAttachmentReference, StoredImageAttachment } from '../
 
 export function useManagerImages(input: {
   lang: 'ja' | 'en'; enabled: boolean; connection: 'connecting' | 'connected' | 'disconnected';
+  /** The conversation draft kept behind an answer or a question discussion; empty while it is being edited. */
+  keptDraft: string;
   client: Pick<ConversationIpcClient, 'prepareImage' | 'getImageDirectory' | 'subscribe' | 'getSnapshot'>;
   insert(text: string): void; notice(message: string | null): void;
 }) {
@@ -19,7 +21,11 @@ export function useManagerImages(input: {
   const stopped = useRef(false);
   const stopping = useRef<Promise<void> | undefined>(undefined);
   const pending = useRef(new Set<PendingWork>());
-  const deferGeneration = useRef(0);
+  /** The part of `pending` that new input waits for; clearing the draft releases it. */
+  const blocking = useRef(new Set<PendingWork>());
+  /** The input that waits for `blocking`, by the text the image reader would have read. */
+  const deferred = useRef(new Set<{ readonly text: string }>());
+  const draftGeneration = useRef(0);
   const epoch = useRef(0);
   const previousConnection = useRef(input.connection);
   const observeConnection = (connection: typeof input.connection): void => {
@@ -28,7 +34,7 @@ export function useManagerImages(input: {
   };
   observeConnection(input.connection);
   useEffect(() => input.client.subscribe(() => observeConnection(input.client.getSnapshot().connection)), [input.client]);
-  const images = useRef(new Map<string, { image: ManagerImageAttachmentReference; source: StoredImageAttachment; epoch: number }>());
+  const images = useRef(new Map<string, { image: ManagerImageAttachmentReference; source: StoredImageAttachment; epoch: number; entered?: boolean }>());
   const getStore = async (client: typeof input.client): Promise<ImageAttachmentStore> => {
     const root = await client.getImageDirectory();
     if (stopped.current) throw new Error('Image input stopped');
@@ -49,11 +55,11 @@ export function useManagerImages(input: {
     if (stopped.current) throw new Error('Image input stopped');
     return store;
   };
-  const prepare = async (store: ImageAttachmentStore, client: typeof input.client, placeholder: string): Promise<string> => {
+  const prepare = async (store: ImageAttachmentStore, client: typeof input.client, placeholder: string, generation: number): Promise<string> => {
     const source = store.listAttachments().find((image) => image.placeholder === placeholder);
     if (source === undefined) throw new Error('Missing pasted image');
     const image = await client.prepareImage(source.tempPath);
-    if (!stopped.current) images.current.set(image.placeholder, { image, source, epoch: epoch.current });
+    if (!stopped.current && draftGeneration.current === generation) images.current.set(image.placeholder, { image, source, epoch: epoch.current });
     return image.placeholder;
   };
   const sealImages = (): void => { for (const store of ownedStores.current) store.seal(); };
@@ -61,13 +67,15 @@ export function useManagerImages(input: {
     sink: {
       async pasteClipboardImage(signal) {
         const client = latest.current.client;
+        const generation = draftGeneration.current;
         const store = await getStore(client);
-        return prepare(store, client, await createClipboardImagePasteHandler(store)(signal));
+        return prepare(store, client, await createClipboardImagePasteHandler(store)(signal), generation);
       },
       async saveInlineImage(image) {
         const client = latest.current.client;
+        const generation = draftGeneration.current;
         const store = await getStore(client);
-        return prepare(store, client, await createImagePasteHandler(store)(image));
+        return prepare(store, client, await createImagePasteHandler(store)(image), generation);
       },
       sealImages,
     },
@@ -75,18 +83,14 @@ export function useManagerImages(input: {
     setNotice: (message) => { if (!stopped.current) latest.current.notice(message); },
     track(work) {
       pending.current.add(work);
-      void work.completion.finally(() => pending.current.delete(work));
+      blocking.current.add(work);
+      void work.completion.finally(() => {
+        pending.current.delete(work);
+        blocking.current.delete(work);
+      });
     },
     isStopped: () => stopped.current || !latest.current.enabled,
   });
-  // Clearing a draft drops both the delayed image insert and the input that waited for it.
-  const paste = {
-    ...pasteHandlers,
-    discardPendingInserts: () => {
-      pasteHandlers.discardPendingInserts();
-      deferGeneration.current += 1;
-    },
-  };
   const stop = (): Promise<void> => {
     stopped.current = true;
     sealImages();
@@ -100,17 +104,37 @@ export function useManagerImages(input: {
   };
   useEffect(() => () => { void stop(); }, []);
   return {
-    paste,
-    hasPending: () => pending.current.size > 0,
-    defer(action: () => void) {
-      const generation = deferGeneration.current;
-      void awaitPendingWork(pending.current).then(() => {
-        if (!stopped.current && deferGeneration.current === generation) action();
+    paste: pasteHandlers,
+    hasPending: () => blocking.current.size > 0,
+    defer(action: () => void, text = '') {
+      const generation = draftGeneration.current;
+      const entry = { text };
+      deferred.current.add(entry);
+      void awaitPendingWork(blocking.current).then(() => {
+        deferred.current.delete(entry);
+        if (!stopped.current && draftGeneration.current === generation) action();
       });
+    },
+    /** Keeps the images an unsent draft names, because the draft itself stays recallable. */
+    keep(text: string): void {
+      for (const [placeholder, entry] of images.current) if (text.includes(placeholder)) entry.entered = true;
+    },
+    /** Drops a cleared draft's late image insert, the input that waited for it, and the images no entered text named. */
+    clearDraft(text: string): void {
+      pasteHandlers.discardPendingInserts([...deferred.current].map(({ text: unread }) => unread));
+      deferred.current.clear();
+      draftGeneration.current += 1;
+      blocking.current.clear();
+      for (const [placeholder, entry] of images.current) {
+        if (entry.entered !== true && text.includes(placeholder) && !latest.current.keptDraft.includes(placeholder)) {
+          images.current.delete(placeholder);
+        }
+      }
     },
     /** Fixes the images a submission names; call the returned function when its turn to be sent comes. */
     select(text: string): () => Promise<{ text: string; ids: string[] }> {
       const selected = new Map([...images.current].filter(([placeholder]) => text.includes(placeholder)));
+      for (const entry of selected.values()) entry.entered = true;
       return async () => {
         const referenced = resolveReferencedImageAttachments(text, [...selected].map(([placeholder, { source }]) => ({ ...source, placeholder })));
         const replacements = new Map<string, string>();

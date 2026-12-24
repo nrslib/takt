@@ -29,7 +29,7 @@ vi.mock('../features/tui/useImagePaste.js', async (original) => ({
   ...await original<typeof import('../features/tui/useImagePaste.js')>(),
   useImagePaste(input: ImagePasteInput): ImagePasteHandlers {
     doubles.pasteInput = input;
-    return { routeInput: () => false, flushPending: () => {}, captureClipboard: () => {}, discardPendingInserts: () => {} };
+    return { routeInput: () => false, flushPending: () => {}, captureClipboard: () => {}, discardPendingInserts: () => {}, discardClearedRest: () => null };
   },
 }));
 const stored: StoredImageAttachment = { placeholder: '[Image #1]', tempPath: '/temporary/image-1.png', fileName: 'image-1.png' };
@@ -43,7 +43,8 @@ beforeEach(() => {
   doubles.ensure.mockReset().mockResolvedValue('/repo/.takt/tmp/images');
   doubles.createStore.mockReset().mockImplementation(() => ({ saveImage: doubles.save, listAttachments: doubles.list, cleanup: doubles.cleanup, seal: doubles.seal }));
 });
-const create = () => useManagerImages({ lang: 'en', enabled: true, connection: 'connected',
+const create = (keptDraft = '') => useManagerImages({ lang: 'en', enabled: true, connection: 'connected',
+  keptDraft,
   client: { prepareImage: doubles.prepare, getImageDirectory: doubles.root,
     getSnapshot: () => ({ connection: doubles.connection, readStatus: 'complete', state: null, items: [], error: null }),
     subscribe: (listener) => { doubles.listener = listener; return () => { doubles.listener = undefined; }; } },
@@ -222,4 +223,88 @@ it('seals and aborts tracked work before cleaning up, and ignores late insertion
   expect(doubles.cleanup).toHaveBeenCalledOnce();
   doubles.pasteInput!.insertAtCaret('late image'); doubles.pasteInput!.setNotice('late error');
   expect(doubles.insert).not.toHaveBeenCalled(); expect(doubles.notice).not.toHaveBeenCalled();
+});
+
+it('clears pending input waits and drops actions deferred before the draft was cleared', async () => {
+  const images = create();
+  let finish!: () => void;
+  const completion = new Promise<void>((resolve) => { finish = resolve; });
+  doubles.pasteInput!.track({ controller: new AbortController(), completion });
+  const action = vi.fn();
+  images.defer(action);
+  expect(images.hasPending()).toBe(true);
+
+  images.clearDraft(`use ${image.placeholder}`);
+
+  expect(images.hasPending()).toBe(false);
+  finish();
+  await completion;
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(action).not.toHaveBeenCalled();
+});
+
+it('removes images a cleared draft names unless the background draft keeps them', async () => {
+  doubles.select.mockImplementation(selectReferencedImageAttachments);
+  const images = create();
+  await doubles.pasteInput!.sink.saveInlineImage({ data: Buffer.from('png'), mimeType: 'image/png' });
+
+  images.clearDraft(`use ${image.placeholder}`);
+
+  expect(await images.select(`use ${image.placeholder}`)())
+    .toEqual({ text: `use ${image.placeholder}`, ids: [] });
+
+  const kept = create(`use ${image.placeholder}`);
+  await doubles.pasteInput!.sink.saveInlineImage({ data: Buffer.from('png'), mimeType: 'image/png' });
+
+  kept.clearDraft(`use ${image.placeholder}`);
+
+  expect(await kept.select(`use ${image.placeholder}`)())
+    .toEqual({ text: `use ${image.placeholder}`, ids: [image.id] });
+});
+
+it('keeps images named by an unsent draft saved to history', async () => {
+  doubles.select.mockImplementation(selectReferencedImageAttachments);
+  const images = create();
+  await doubles.pasteInput!.sink.saveInlineImage({ data: Buffer.from('png'), mimeType: 'image/png' });
+
+  images.keep(`use ${image.placeholder}`);
+  images.clearDraft(`use ${image.placeholder}`);
+
+  expect(await images.select(`use ${image.placeholder}`)())
+    .toEqual({ text: `use ${image.placeholder}`, ids: [image.id] });
+});
+
+it('keeps an image an entered line named when the draft is cleared later', async () => {
+  doubles.select.mockImplementation(selectReferencedImageAttachments);
+  const images = create();
+  await doubles.pasteInput!.sink.saveInlineImage({ data: Buffer.from('png'), mimeType: 'image/png' });
+  await images.select(`use ${image.placeholder}`)();
+
+  images.clearDraft(`use ${image.placeholder}`);
+
+  expect(await images.select(`use ${image.placeholder}`)())
+    .toEqual({ text: `use ${image.placeholder}`, ids: [image.id] });
+});
+
+it('waits for a cleared image preparation before cleaning up on stop', async () => {
+  const images = create();
+  await doubles.pasteInput!.sink.saveInlineImage({ data: Buffer.from('png'), mimeType: 'image/png' });
+  let finish!: () => void;
+  const completion = new Promise<void>((resolve) => { finish = resolve; });
+  const controller = new AbortController();
+  doubles.pasteInput!.track({ controller, completion });
+  images.clearDraft(`use ${image.placeholder}`);
+  expect(images.hasPending()).toBe(false);
+
+  let stopped = false;
+  const stopping = images.stop().then(() => { stopped = true; });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(controller.signal.aborted).toBe(true);
+  expect(stopped).toBe(false);
+  expect(doubles.cleanup).not.toHaveBeenCalled();
+
+  finish();
+  await stopping;
+  expect(stopped).toBe(true);
+  expect(doubles.cleanup).toHaveBeenCalled();
 });

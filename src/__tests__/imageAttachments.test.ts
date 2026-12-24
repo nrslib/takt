@@ -320,6 +320,28 @@ describe('createSentImageAttachments', () => {
 
     expect(sent.list()).toEqual([attachments[1]]);
   });
+
+  it('should withdraw images a cleared draft names by placeholder or temp path', () => {
+    const sent = createSentImageAttachments(createStore(attachments));
+
+    sent.withdraw('use [Image #1] and /tmp/sent/image-2.png');
+
+    expect(sent.select('use [Image #1]')).toEqual([]);
+    expect(sent.select('see /tmp/sent/image-1.png')).toEqual([]);
+    expect(sent.select('use [Image #2]')).toEqual([]);
+    expect(sent.select('see /tmp/sent/image-2.png')).toEqual([]);
+    expect(sent.select('use [Image #3]')).toEqual(['[Image #3]']);
+  });
+
+  it('should not withdraw images an earlier line already selected', () => {
+    const sent = createSentImageAttachments(createStore(attachments));
+
+    expect(sent.select('use [Image #1]')).toEqual(['[Image #1]']);
+    sent.withdraw('use [Image #1] and [Image #2]');
+
+    expect(sent.select('use [Image #1] and [Image #2] and [Image #3]'))
+      .toEqual(['[Image #1]', '[Image #3]']);
+  });
 });
 
 describe('resolvePromptImageAttachments', () => {

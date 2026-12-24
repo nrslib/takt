@@ -48,8 +48,8 @@ import { dirname, join } from 'node:path';
 import {
   cleanupImageAttachmentStore,
   createImageAttachmentStore,
+  createSentImageAttachments,
   createSessionImageAttachmentStore,
-  selectNamedImages,
   type ImageAttachmentStore,
 } from '../features/interactive/imageAttachments.js';
 import { stripAnsi } from '../shared/utils/text.js';
@@ -729,6 +729,7 @@ function createScriptedConversation(
   localCommands: ReadonlyMap<string, TuiLocalCommand>,
   commandAvailability: CommandAvailability,
   selectImages: (text: string) => readonly string[] = () => [],
+  withdrawImages: (text: string) => void = () => {},
 ): ScriptedConversation {
   const submitCalls: TuiSubmitInput[] = [];
   const instructionCalls: TuiSubmitInput[] = [];
@@ -768,6 +769,7 @@ function createScriptedConversation(
     savedImages,
 
     selectImages,
+    withdrawImages,
 
     sealImages(): void {
       sealCalls.push(true);
@@ -821,10 +823,12 @@ function createImageStoreConversation(
     readonly commandAvailability?: CommandAvailability;
   } = {},
 ) {
+  const sentImageAttachments = createSentImageAttachments(store);
   const base = createScriptedConversation(
     options.localCommands ?? NO_LOCAL_COMMANDS,
     options.commandAvailability ?? NO_ORDER_COMMANDS,
-    (text) => selectNamedImages(store, text),
+    (text) => sentImageAttachments.select(text),
+    (text) => sentImageAttachments.withdraw(text),
   );
   return {
     ...base,
@@ -6328,7 +6332,7 @@ describe('ConversationView', () => {
   it.each([
     ['an arrow key', ARROW_LEFT],
     ['a Ctrl chord', CTRL_K],
-  ])('should resume accepting input after %s ends image discarding', async (_label, keySequence) => {
+  ])('should keep discarding a cleared image after %s and accept what is typed next', async (_label, keySequence) => {
     const conversation = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
     const app = renderConversation(conversation, 'chat', vi.fn());
     try {
@@ -6342,8 +6346,17 @@ describe('ConversationView', () => {
 
       app.stdin.write(keySequence);
       await flushFrames();
-      app.stdin.write('next');
+      app.stdin.write('iVBORw0KGgo=');
       await flushFrames();
+
+      const afterContinuation = app.lastFrame() ?? '';
+      expect(afterContinuation).toContain(UI.placeholder);
+      expect(afterContinuation).not.toContain('iVBORw0KGgo=');
+
+      for (const character of 'next') {
+        app.stdin.write(character);
+        await flushFrames();
+      }
 
       expect(app.lastFrame() ?? '').toContain(visiblePromptLine('next'));
       app.stdin.write(ENTER);
@@ -7663,7 +7676,7 @@ describe('ConversationView Enter-time image selection', () => {
     }
   });
 
-  it('should select a cleared image again when the recalled number is submitted', async () => {
+  it('should not attach a cleared image when the recalled number is submitted', async () => {
     const { store, cleanup } = createTestImageStore('recall-cleared');
     const conversation = createImageStoreConversation(store);
     const app = renderConversation(conversation, 'chat', vi.fn(), {
@@ -7686,7 +7699,7 @@ describe('ConversationView Enter-time image selection', () => {
       await flushFrames();
 
       expect(conversation.submitCalls[0]?.text).toBe('[Image #1]');
-      expect(conversation.submitCalls[0]?.images).toEqual(['[Image #1]']);
+      expect(conversation.submitCalls[0]?.images).toEqual([]);
     } finally {
       app.unmount();
       cleanup();
@@ -7721,6 +7734,297 @@ describe('ConversationView Enter-time image selection', () => {
       await flushFrames();
       expect(conversation.submitCalls).toHaveLength(1);
       expect(conversation.submitCalls[0]?.text).toBe('hello');
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it('should not attach a cleared image named later by number or temp path', async () => {
+    const { store, cleanup } = createTestImageStore('cleared-named');
+    const conversation = createImageStoreConversation(store);
+    const app = renderConversation(conversation, 'chat', vi.fn());
+    try {
+      await flushFrames();
+      app.stdin.write(INLINE_IMAGE_PASTE);
+      await vi.waitFor(() => expect(store.listAttachments()).toHaveLength(1));
+      await flushFrames();
+      const attachment = store.listAttachments()[0]!;
+      expect(app.lastFrame() ?? '').toContain(visiblePromptLine('[Image #1]'));
+
+      app.stdin.write(CTRL_C);
+      await flushFrames();
+
+      app.stdin.write('use [Image #1]');
+      await flushFrames();
+      app.stdin.write(ENTER);
+      await flushFrames();
+      expect(conversation.submitCalls[0]?.text).toBe('use [Image #1]');
+      expect(conversation.submitCalls[0]?.images).toEqual([]);
+
+      conversation.resolveWith({ kind: 'assistant_response', content: 'answer' });
+      await flushFrames();
+
+      app.stdin.write(`see ${attachment.tempPath}`);
+      await flushFrames();
+      app.stdin.write(ENTER);
+      await flushFrames();
+      expect(conversation.submitCalls[1]?.text).toBe(`see ${attachment.tempPath}`);
+      expect(conversation.submitCalls[1]?.images).toEqual([]);
+    } finally {
+      app.unmount();
+      cleanup();
+    }
+  });
+
+  it('should not attach an image whose save finished after its draft was cleared', async () => {
+    const { store, cleanup } = createTestImageStore('cleared-saving');
+    const sentImageAttachments = createSentImageAttachments(store);
+    let started = false;
+    let releaseSave!: () => void;
+    const saveBlocked = new Promise<void>((resolve) => { releaseSave = resolve; });
+    const conversation = {
+      ...createScriptedConversation(
+        NO_LOCAL_COMMANDS,
+        NO_ORDER_COMMANDS,
+        (text) => sentImageAttachments.select(text),
+        (text) => sentImageAttachments.withdraw(text),
+      ),
+      saveInlineImage: async (image: PastedImage): Promise<string> => {
+        started = true;
+        await saveBlocked;
+        const saved = await store.saveImage(image.data, image.mimeType);
+        return saved.placeholder;
+      },
+    };
+    const app = renderConversation(conversation, 'chat', vi.fn());
+    try {
+      await flushFrames();
+      app.stdin.write('draft');
+      await flushFrames();
+      app.stdin.write(INLINE_IMAGE_PASTE);
+      await vi.waitFor(() => expect(started).toBe(true));
+
+      app.stdin.write(CTRL_C);
+      await flushFrames();
+      releaseSave();
+      await vi.waitFor(() => expect(store.listAttachments()).toHaveLength(1));
+      await flushFrames();
+
+      expect(app.lastFrame() ?? '').not.toContain(PASTED_IMAGE_PLACEHOLDER);
+      app.stdin.write('use [Image #1]');
+      await flushFrames();
+      app.stdin.write(ENTER);
+      await flushFrames();
+      expect(conversation.submitCalls[0]?.text).toBe('use [Image #1]');
+      expect(conversation.submitCalls[0]?.images).toEqual([]);
+    } finally {
+      releaseSave();
+      app.unmount();
+      cleanup();
+    }
+  });
+
+  it('should keep a queued line image after a cleared draft names the same number', async () => {
+    const { store, cleanup } = createTestImageStore('queued-cleared-same');
+    const conversation = createImageStoreConversation(store);
+    const app = renderConversation(conversation, 'chat', vi.fn());
+    try {
+      await flushFrames();
+      app.stdin.write('first question');
+      await flushFrames();
+      app.stdin.write(ENTER);
+      await flushFrames();
+
+      app.stdin.write(INLINE_IMAGE_PASTE);
+      await vi.waitFor(() => expect(store.listAttachments()).toHaveLength(1));
+      await flushFrames();
+      app.stdin.write(ENTER);
+      await flushFrames();
+
+      app.stdin.write('draft [Image #1]');
+      await flushFrames();
+      app.stdin.write(CTRL_C);
+      await flushFrames();
+
+      conversation.resolveWith({ kind: 'assistant_response', content: 'first answer' });
+      await flushFrames();
+
+      expect(conversation.submitCalls[1]?.text).toBe('[Image #1]');
+      expect(conversation.submitCalls[1]?.images).toEqual(['[Image #1]']);
+    } finally {
+      app.unmount();
+      cleanup();
+    }
+  });
+
+  it('should keep an entered image attached when its history line is sent again after a cleared draft', async () => {
+    const { store, cleanup } = createTestImageStore('entered-history');
+    const conversation = createImageStoreConversation(store);
+    const app = renderConversation(conversation, 'chat', vi.fn());
+    try {
+      await flushFrames();
+      app.stdin.write(INLINE_IMAGE_PASTE);
+      await vi.waitFor(() => expect(store.listAttachments()).toHaveLength(1));
+      await flushFrames();
+      app.stdin.write(ENTER);
+      await flushFrames();
+      expect(conversation.submitCalls[0]?.images).toEqual(['[Image #1]']);
+
+      conversation.resolveWith({ kind: 'assistant_response', content: 'answer' });
+      await flushFrames();
+
+      app.stdin.write('[Image #1]');
+      await flushFrames();
+      app.stdin.write(CTRL_C);
+      await flushFrames();
+      app.stdin.write(ARROW_UP);
+      await flushFrames();
+      expect(app.lastFrame() ?? '').toContain(visiblePromptLine('[Image #1]'));
+
+      app.stdin.write(ENTER);
+      await flushFrames();
+      expect(conversation.submitCalls[1]?.text).toBe('[Image #1]');
+      expect(conversation.submitCalls[1]?.images).toEqual(['[Image #1]']);
+    } finally {
+      app.unmount();
+      cleanup();
+    }
+  });
+
+  it.each([
+    ['Ctrl+O', '\x0f'],
+    ['PageUp', '\x1b[5~'],
+    ['Tab', '\t'],
+    ['left arrow', ARROW_LEFT],
+  ])('should keep discarding a cleared image after %s and not insert its data', async (_label, keySequence) => {
+    const conversation = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
+    const app = renderConversation(conversation, 'chat', vi.fn());
+    try {
+      await flushFrames();
+      app.stdin.write('draft');
+      await flushFrames();
+      writeIncompleteInlineImage(app);
+      await flushFrames();
+      app.stdin.write(CTRL_C);
+      await flushFrames();
+
+      app.stdin.write(keySequence);
+      await flushFrames();
+      app.stdin.write('iVBORw0KGgo=\x07');
+      await flushFrames();
+
+      const frame = app.lastFrame() ?? '';
+      expect(frame).toContain(UI.placeholder);
+      expect(frame).not.toContain('iVBORw0KGgo=');
+      expect(conversation.savedImages).toHaveLength(0);
+      expect(conversation.submitCalls).toHaveLength(0);
+
+      app.stdin.write('next');
+      await flushFrames();
+      expect(app.lastFrame() ?? '').toContain(visiblePromptLine('next'));
+      app.stdin.write(ENTER);
+      await flushFrames();
+      expect(conversation.submitCalls[0]?.text).toBe('next');
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it('should accept the text after a cleared image continuation when Ctrl+O is pressed mid-marker', async () => {
+    const conversation = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
+    const app = renderConversation(conversation, 'chat', vi.fn());
+    try {
+      await flushFrames();
+      app.stdin.write('draft');
+      await flushFrames();
+      app.stdin.write('\x1b]');
+      await flushFrames();
+      app.stdin.write(CTRL_C);
+      await flushFrames();
+      expect(app.lastFrame() ?? '').toContain(UI.placeholder);
+
+      app.stdin.write('\x0f');
+      await flushFrames();
+      app.stdin.write('1337;File=inline=1:AAAA\x07hello');
+      await flushFrames();
+
+      const frame = app.lastFrame() ?? '';
+      expect(frame).toContain(visiblePromptLine('hello'));
+      expect(frame).not.toContain('1337');
+      expect(conversation.savedImages).toHaveLength(0);
+
+      app.stdin.write(ENTER);
+      await flushFrames();
+      expect(conversation.submitCalls[0]?.text).toBe('hello');
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it('should withdraw a cleared draft image stashed behind history browsing', async () => {
+    const { store, cleanup } = createTestImageStore('stashed-cleared');
+    const conversation = createImageStoreConversation(store);
+    const app = renderConversation(conversation, 'chat', vi.fn(), {
+      initialHistory: ['previous'],
+    });
+    try {
+      await flushFrames();
+      app.stdin.write(INLINE_IMAGE_PASTE);
+      await vi.waitFor(() => expect(store.listAttachments()).toHaveLength(1));
+      await flushFrames();
+      expect(app.lastFrame() ?? '').toContain(visiblePromptLine(PASTED_IMAGE_PLACEHOLDER));
+
+      app.stdin.write(ARROW_UP);
+      await flushFrames();
+      expect(app.lastFrame() ?? '').toContain(visiblePromptLine('previous'));
+
+      app.stdin.write(CTRL_C);
+      await flushFrames();
+
+      app.stdin.write('use [Image #1]');
+      await flushFrames();
+      app.stdin.write(ENTER);
+      await flushFrames();
+      expect(conversation.submitCalls[0]?.text).toBe('use [Image #1]');
+      expect(conversation.submitCalls[0]?.images).toEqual([]);
+    } finally {
+      app.unmount();
+      cleanup();
+    }
+  });
+
+  it.each([
+    ['a single character', 'a', 'a'],
+    ['a bracketed paste', '\x1b[200~pasted\x1b[201~', 'pasted'],
+    ['Enter', ENTER, ''],
+  ])('should keep discarding a cleared image payload after %s', async (_label, input, expected) => {
+    const conversation = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
+    const app = renderConversation(conversation, 'chat', vi.fn());
+    try {
+      await flushFrames();
+      app.stdin.write('draft');
+      await flushFrames();
+      writeIncompleteInlineImage(app);
+      await flushFrames();
+      app.stdin.write(CTRL_C);
+      await flushFrames();
+
+      app.stdin.write(input);
+      await flushFrames();
+      app.stdin.write('iVBORw0KGgo=\x07');
+      await flushFrames();
+
+      const frame = app.lastFrame() ?? '';
+      expect(frame).toContain(expected === '' ? UI.placeholder : visiblePromptLine(expected));
+      expect(frame).not.toContain('iVBORw0KGgo=');
+      expect(conversation.savedImages).toHaveLength(0);
+
+      app.stdin.write('next');
+      await flushFrames();
+      app.stdin.write(ENTER);
+      await flushFrames();
+      expect(conversation.submitCalls).toHaveLength(1);
+      expect(conversation.submitCalls[0]?.text).toBe(`${expected}next`);
     } finally {
       app.unmount();
     }

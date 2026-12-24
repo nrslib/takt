@@ -378,6 +378,9 @@ export async function runTui(options: RunTuiOptions): Promise<TuiRunResult> {
       selectImages(text: string) {
         return currentConversation.selectImages(text);
       },
+      withdrawImages(text: string) {
+        currentConversation.withdrawImages(text);
+      },
       async submit(input: TuiSubmitInput): Promise<TuiSubmission> {
         const rebuildError = await ensureCurrentConversation();
         if (rebuildError !== undefined) {

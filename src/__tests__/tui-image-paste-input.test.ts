@@ -297,7 +297,7 @@ describe('inline image paste reassembly', () => {
 
       const result = consumeImagePasteInput(cleared, 'next message!', rejectInvalidImages);
 
-      expect(result).toEqual({ buffer: { held: '' }, outcome: { kind: 'none' } });
+      expect(result.outcome).toEqual({ kind: 'none' });
     });
 
     it('should stop discarding a broken image for an ordinary sentence even when manager treats backslash as a terminator', () => {
@@ -305,7 +305,7 @@ describe('inline image paste reassembly', () => {
 
       const result = consumeImagePasteInput(cleared, 'see C:\\work dir!', true);
 
-      expect(result).toEqual({ buffer: { held: '' }, outcome: { kind: 'none' } });
+      expect(result.outcome).toEqual({ kind: 'none' });
     });
 
     it.each([false, true])('should keep discarding a broken image for width and height percentages (rejectInvalidImages=%s)', (rejectInvalidImages) => {
@@ -317,24 +317,24 @@ describe('inline image paste reassembly', () => {
     });
 
     it.each([
-      ['an event with no text', ''],
-      ['Enter', '\r'],
-      ['Tab', '\t'],
-      ['DEL', '\x7f'],
-      ['a C1 control byte', '\u009b'],
-    ])('should stop discarding a broken image when %s arrives and leave the key to the caller', (_label, chunk) => {
+      ['an event with no text', '', 'pending'],
+      ['Enter', '\r', 'none'],
+      ['Tab', '\t', 'none'],
+      ['DEL', '\x7f', 'none'],
+      ['a C1 control byte', '\u009b', 'none'],
+    ])('should keep the buffer waiting for a broken image when %s arrives and leave the key to the caller', (_label, chunk, nextOutcome) => {
       const cleared = discardImagePasteInput(heldRecognizedImage());
       const result = consumeImagePasteInput(cleared, chunk);
 
-      expect(result).toEqual({ buffer: { held: '' }, outcome: { kind: 'none' } });
-      expect(consumeImagePasteInput(result.buffer, 'next').outcome).toEqual({ kind: 'none' });
+      expect(result.outcome).toEqual({ kind: 'none' });
+      expect(consumeImagePasteInput(result.buffer, 'next').outcome).toEqual({ kind: nextOutcome });
     });
 
     it('should stop discarding a broken image when a single character arrives and handle it as an ordinary event', () => {
       const cleared = discardImagePasteInput(heldRecognizedImage());
       const result = consumeImagePasteInput(cleared, 'a');
 
-      expect(result).toEqual({ buffer: { held: '' }, outcome: { kind: 'none' } });
+      expect(result.outcome).toEqual({ kind: 'none' });
       expect(consumeImagePasteInput(result.buffer, 'next').outcome).toEqual({ kind: 'none' });
     });
 
@@ -342,7 +342,7 @@ describe('inline image paste reassembly', () => {
       const cleared = discardImagePasteInput(heldRecognizedImage());
       const result = consumeImagePasteInput(cleared, '日本語');
 
-      expect(result).toEqual({ buffer: { held: '' }, outcome: { kind: 'none' } });
+      expect(result.outcome).toEqual({ kind: 'none' });
       expect(consumeImagePasteInput(result.buffer, 'next').outcome).toEqual({ kind: 'none' });
     });
 
@@ -431,6 +431,41 @@ describe('inline image paste reassembly', () => {
       expect(typedAfter(cleared, ['e=inline=1:AAAA', '\x07tail'], rejectInvalidImages)).toBe('tail');
     });
 
+    const recoveredImage = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      Buffer.alloc(300, 0x41),
+    ]);
+    const recoveredBase64 = recoveredImage.toString('base64');
+
+    it.each([false, true])('should keep resumed after discarding a long base64 chunk and type the next word (rejectInvalidImages=%s)', (rejectInvalidImages) => {
+      const cleared = clearedAfter([OPENER, `1337;File=inline=1:${recoveredBase64.slice(0, 16)}`], rejectInvalidImages);
+      const longChunk = recoveredBase64.slice(16, 216);
+      const rest = recoveredBase64.slice(216);
+
+      expect(typedAfter(cleared, ['a', longChunk, 'hello', `${rest}\x07`], rejectInvalidImages)).toBe('ahello');
+    });
+
+    it.each([false, true])('should discard a long image data chunk arriving after the remaining marker fragment (rejectInvalidImages=%s)', (rejectInvalidImages) => {
+      const cleared = clearedAfter([OPENER, '1337;Fil'], rejectInvalidImages);
+
+      const typed = typedAfter(cleared, ['a', 'e', `=inline=1:${recoveredBase64}`, '\x07'], rejectInvalidImages);
+
+      expect(typed).toBe('ae');
+      expect(typed).not.toContain(recoveredBase64.slice(0, 32));
+    });
+
+    it.each([false, true])('should keep resumed after discarding the chunk completing the cleared marker (rejectInvalidImages=%s)', (rejectInvalidImages) => {
+      const cleared = clearedAfter([OPENER, '1337;Fil'], rejectInvalidImages);
+
+      expect(typedAfter(cleared, ['a', 'e=inline=1:AAAA', 'hello'], rejectInvalidImages)).toBe('ahello');
+    });
+
+    it('should end a resumed cleared image on a lone ST after a data chunk in manager mode', () => {
+      const cleared = clearedAfter([OPENER, `1337;File=inline=1:${recoveredBase64.slice(0, 8)}`], true);
+
+      expect(typedAfter(cleared, ['a', recoveredBase64.slice(8), '\\', 'ok'], true)).toBe('aok');
+    });
+
     it.each([
       { received: [], rejectInvalidImages: false, terminator: '\x07' },
       { received: [], rejectInvalidImages: true, terminator: '\x07' },
@@ -455,8 +490,8 @@ describe('inline image paste reassembly', () => {
     ].flatMap((scenario) => [false, true].map((rejectInvalidImages) => ({ ...scenario, rejectInvalidImages }))))('should leave $label to the caller after Ctrl+C cleared a partial marker (rejectInvalidImages=$rejectInvalidImages)', ({ received, event, rejectInvalidImages }) => {
       const cleared = clearedAfter([OPENER, ...received], rejectInvalidImages);
 
-      expect(consumeImagePasteInput(cleared, event, rejectInvalidImages)).toEqual({
-        buffer: { held: '' }, outcome: { kind: 'passthrough', text: '', consumed: false },
+      expect(consumeImagePasteInput(cleared, event, rejectInvalidImages).outcome).toEqual({
+        kind: 'passthrough', text: '', consumed: false,
       });
     });
 
@@ -722,7 +757,7 @@ describe('inline image paste reassembly', () => {
         expect(withSeparator).toEqual({ buffer: { held: '', clearing: true }, outcome: { kind: 'pending' } });
 
         const ordinary = consumeImagePasteInput(withSeparator.buffer, 'name=a b', rejectInvalidImages);
-        expect(ordinary).toEqual({ buffer: { held: '' }, outcome: { kind: 'none' } });
+        expect(ordinary.outcome).toEqual({ kind: 'none' });
       },
     );
 
@@ -829,9 +864,8 @@ describe('inline image paste reassembly', () => {
           outcome: { kind: 'pending' },
         });
 
-        expect(consumeImagePasteInput(overLimit.buffer, 'next message!', rejectInvalidImages)).toEqual({
-          buffer: { held: '' },
-          outcome: { kind: 'none' },
+        expect(consumeImagePasteInput(overLimit.buffer, 'next message!', rejectInvalidImages).outcome).toEqual({
+          kind: 'none',
         });
         expect(consumeImagePasteInput(overLimit.buffer, 'AAAA', rejectInvalidImages)).toEqual({
           buffer: { held: '', clearing: true },
@@ -959,9 +993,8 @@ describe('inline image paste reassembly', () => {
       ({ event, rejectInvalidImages }) => {
         const cleared = clearedAfter([OPENER, '1337;File='], rejectInvalidImages);
 
-        expect(consumeImagePasteInput(cleared, event, rejectInvalidImages)).toEqual({
-          buffer: { held: '' },
-          outcome: { kind: 'none' },
+        expect(consumeImagePasteInput(cleared, event, rejectInvalidImages).outcome).toEqual({
+          kind: 'none',
         });
       },
     );
@@ -975,7 +1008,103 @@ describe('inline image paste reassembly', () => {
       const cleared = discardImagePasteInput(result.buffer);
       expect(cleared).toEqual({ held: '', clearing: true });
       const resumed = consumeImagePasteInput(cleared, 'a', true);
-      expect(resumed).toEqual({ buffer: { held: '' }, outcome: { kind: 'none' } });
+      expect(resumed.outcome).toEqual({ kind: 'none' });
     });
+  });
+
+  describe('cleared image input combinations', () => {
+    const largeImage = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      Buffer.alloc(3000, 0x41),
+    ]);
+    const largeBase64 = largeImage.toString('base64');
+    const body = `1337;File=inline=1;name=shot.png;size=${largeImage.length}:${largeBase64}`;
+    const colon = body.indexOf(':');
+    const cuts = [
+      { label: 'after the opener', received: '' },
+      { label: 'inside 1337', received: '13' },
+      { label: 'inside File=', received: '1337;Fil' },
+      { label: 'inside a parameter name', received: '1337;File=inline=1;na' },
+      { label: 'inside the file name', received: '1337;File=inline=1;name=shot' },
+      { label: 'just after the colon', received: body.slice(0, colon + 1) },
+      { label: 'inside the image data', received: body.slice(0, colon + 1 + 500) },
+    ] as const;
+
+    type BetweenOp = { readonly event: string } | { readonly clear: true };
+    const betweenCases: readonly {
+      readonly label: string;
+      readonly ops: readonly BetweenOp[];
+      readonly expected: string;
+    }[] = [
+      { label: 'no input', ops: [], expected: '' },
+      { label: 'an empty event', ops: [{ event: '' }], expected: '' },
+      { label: 'Enter', ops: [{ event: '\r' }], expected: '' },
+      { label: 'Ctrl+J', ops: [{ event: '\n' }], expected: '\n' },
+      { label: 'one character', ops: [{ event: 'a' }], expected: 'a' },
+      { label: 'Japanese text', ops: [{ event: '日本語' }], expected: '日本語' },
+      { label: 'a space', ops: [{ event: ' ' }], expected: ' ' },
+      { label: 'a character then hello', ops: [{ event: 'a' }, { event: 'hello' }], expected: 'ahello' },
+      {
+        label: 'a character, another Ctrl+C and hello',
+        ops: [{ event: 'a' }, { clear: true }, { event: 'hello' }],
+        expected: 'ahello',
+      },
+    ];
+
+    function applyInput(
+      state: { buffer: ImagePasteBuffer; typed: string },
+      event: string,
+      rejectInvalidImages: boolean,
+    ): void {
+      const read = consumeImagePasteInput(state.buffer, event, rejectInvalidImages);
+      state.buffer = read.buffer;
+      if (read.outcome.kind === 'none' || (read.outcome.kind === 'passthrough' && !read.outcome.consumed)) {
+        if (event !== '' && event !== '\r') state.typed += event;
+      }
+      if (read.outcome.kind === 'passthrough') {
+        state.typed += read.outcome.text;
+      } else if (read.outcome.kind === 'error') {
+        throw new Error(`unexpected image error with rest ${JSON.stringify(read.outcome.rest)}`);
+      }
+    }
+
+    const cases = ([false, true] as const).flatMap((rejectInvalidImages) => {
+      return cuts.flatMap((cut) => betweenCases.flatMap((between) => (
+        ['once', '1024'].map((delivery) => ({
+          rejectInvalidImages,
+          cut,
+          between,
+          delivery,
+          name: `${cut.label} | ${between.label} | ${delivery}`,
+        }))
+      )));
+    });
+
+    it.each(cases)(
+      'should keep only typed text after clearing $name',
+      ({ rejectInvalidImages, cut, between, delivery }) => {
+        const beforeClear = cut.received === '' ? [OPENER] : [OPENER, cut.received];
+        let buffer = createImagePasteBuffer();
+        for (const event of beforeClear) {
+          buffer = consumeImagePasteInput(buffer, event, rejectInvalidImages).buffer;
+        }
+        let state = { buffer: discardImagePasteInput(buffer), typed: '' };
+
+        for (const op of between.ops) {
+          if ('clear' in op) state.buffer = discardImagePasteInput(state.buffer);
+          else applyInput(state, op.event, rejectInvalidImages);
+        }
+
+        const remainder = `${body.slice(cut.received.length)}\x07`;
+        const events = delivery === 'once'
+          ? [remainder]
+          : Array.from({ length: Math.ceil(remainder.length / 1024) }, (_, index) =>
+            remainder.slice(index * 1024, (index + 1) * 1024));
+        for (const event of events) applyInput(state, event, rejectInvalidImages);
+
+        expect(state.typed).toBe(between.expected);
+        expect(state.buffer).toEqual(createImagePasteBuffer());
+      },
+    );
   });
 });

@@ -12,7 +12,6 @@ import {
   createClipboardImagePasteHandler,
   createImagePasteHandler,
   resolvePromptImageAttachments,
-  selectNamedImages,
   type ImageAttachmentStore,
   type SentImageAttachments,
 } from '../interactive/imageAttachments.js';
@@ -67,7 +66,11 @@ export function createExecTuiConversation(options: ExecTuiConversationOptions): 
     },
 
     selectImages(text: string): readonly string[] {
-      return selectNamedImages(options.attachmentStore, text);
+      return options.sentImageAttachments.select(text);
+    },
+
+    withdrawImages(text: string): void {
+      options.sentImageAttachments.withdraw(text);
     },
 
     resolveLocalCommand(text: string): TuiLocalCommand | null {

@@ -329,7 +329,7 @@ describe('managed provider preparation around TUI mounts', () => {
       const execStore = attachmentStore();
       const active = method === 'exec' ? createExecTuiConversation({
         cwd: '/repo', attachmentStore: execStore,
-        sentImageAttachments: { record: vi.fn(), list: () => [] },
+        sentImageAttachments: { record: vi.fn(), list: () => [], select: () => [], withdraw: vi.fn() },
         session: () => ({ ...ctx, facetLookupConfig: { enableBuiltinWorkflows: true, language: 'en' },
           codexSkillInheritance: { repo: false, user: false } }),
         systemPrompt: () => 'system', onTurn: vi.fn(), onInterruptedMessage: vi.fn(),

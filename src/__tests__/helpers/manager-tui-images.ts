@@ -7,9 +7,10 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ManagerView } from '../../features/manager/ManagerView.js';
 import { readClipboardImage } from '../../features/interactive/clipboardImage.js';
 import { MAX_INLINE_IMAGE_BYTES } from '../../features/interactive/inlineImagePaste.js';
+import { createInquiry } from '../../infra/goals/inquiry.js';
 import { getLabel } from '../../shared/i18n/index.js';
 import { deferred } from './daemon-turn.js';
-import { ManagerClientDouble, ENTER, promptFrame, waitFor } from './manager-tui-fixtures.js';
+import { ManagerClientDouble, ENTER, ESC, QUESTION_MENU, UP, promptFrame, waitFor } from './manager-tui-fixtures.js';
 
 const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const imageId = '11111111-1111-4111-8111-111111111111';
@@ -515,4 +516,511 @@ it('exits on Ctrl+C with an empty input while preparing an image and cleans up w
   } finally {
     preparation.resolve({ id: imageId, placeholder: '[Image #1]', path: '/private/manager-images/image-1.png' });
   }
+});
+
+it('clears a manager draft while preparing an image and sends the next message without waiting for it', async () => {
+  const context = mountImages();
+  const preparation = deferred<{ id: string; placeholder: string; path: string }>();
+  context.client.prepareImage.mockReturnValueOnce(preparation.promise);
+  context.app.stdin.write('Unsent draft');
+  await waitFor(() => expect(promptFrame(context)).toContain('Unsent draft'));
+  try {
+    context.app.stdin.write('\x16');
+    await waitFor(() => expect(context.client.prepareImage).toHaveBeenCalledOnce());
+    context.app.stdin.write('\x03');
+    await waitFor(() => {
+      expect(promptFrame(context)).toContain('Discuss your goal');
+      expect(promptFrame(context)).not.toContain('Unsent draft');
+    });
+
+    context.app.stdin.write('post');
+    await waitFor(() => expect(promptFrame(context)).toContain('post'));
+    context.app.stdin.write(ENTER);
+    await waitFor(() => expect(context.client.commands()).toEqual([{ kind: 'message', text: 'post' }]));
+
+    preparation.resolve({ id: imageId, placeholder: '[Image #1]', path: '/private/manager-images/image-1.png' });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(promptFrame(context)).not.toContain('[Image #1]');
+
+    context.app.stdin.write('use [Image #1]');
+    await waitFor(() => expect(promptFrame(context)).toContain('use [Image #1]'));
+    context.app.stdin.write(ENTER);
+    await waitFor(() => expect(context.client.commands()).toEqual([
+      { kind: 'message', text: 'post' },
+      { kind: 'message', text: 'use [Image #1]' },
+    ]));
+  } finally {
+    preparation.resolve({ id: imageId, placeholder: '[Image #1]', path: '/private/manager-images/image-1.png' });
+  }
+});
+
+it('sends a cleared manager image number without attaching the image', async () => {
+  const context = mountImages();
+  context.app.stdin.write('\x16');
+  await waitFor(() => expect(promptFrame(context)).toContain('[Image #1]'));
+  context.app.stdin.write('\x03');
+  await waitFor(() => {
+    expect(promptFrame(context)).toContain('Discuss your goal');
+    expect(promptFrame(context)).not.toContain('[Image #1]');
+  });
+
+  context.app.stdin.write('use [Image #1]');
+  await waitFor(() => expect(promptFrame(context)).toContain('use [Image #1]'));
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(context.client.commands()).toEqual([
+    { kind: 'message', text: 'use [Image #1]' },
+  ]));
+});
+
+it('keeps a sent manager image attachable after a draft naming its number is cleared', async () => {
+  const context = mountImages();
+  context.app.stdin.write('\x16');
+  await waitFor(() => expect(promptFrame(context)).toContain('[Image #1]'));
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(context.client.commands()).toEqual([
+    { kind: 'message', text: '[Image #1]', imageAttachmentIds: [imageId] },
+  ]));
+
+  context.app.stdin.write('[Image #1]');
+  await waitFor(() => expect(promptFrame(context)).toContain('[Image #1]'));
+  context.app.stdin.write('\x03');
+  await waitFor(() => expect(promptFrame(context)).toContain('Discuss your goal'));
+
+  context.app.stdin.write('again [Image #1]');
+  await waitFor(() => expect(promptFrame(context)).toContain('again [Image #1]'));
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(context.client.commands()).toEqual([
+    { kind: 'message', text: '[Image #1]', imageAttachmentIds: [imageId] },
+    { kind: 'message', text: 'again [Image #1]', imageAttachmentIds: [imageId] },
+  ]));
+});
+
+it.each(['\x07', '\x1b\\'])('keeps discarding a cleared manager image payload after Ctrl+O until its %j terminator and sends only the next input', async (terminator) => {
+  const context = mountImages();
+  const encoded = osc(png).slice(0, -1);
+  context.app.stdin.write('draft');
+  await waitFor(() => expect(promptFrame(context)).toContain('draft'));
+  context.app.stdin.write('\x1b]');
+  context.app.stdin.write(encoded.slice(0, 30));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  context.app.stdin.write('\x03');
+  await waitFor(() => {
+    expect(promptFrame(context)).toContain('Discuss your goal');
+    expect(promptFrame(context)).not.toContain('draft');
+  });
+
+  context.app.stdin.write('\x0f');
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  context.app.stdin.write(encoded.slice(30) + terminator);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+
+  expect(promptFrame(context)).toContain('Discuss your goal');
+  expect(promptFrame(context)).not.toContain('Rw0KGgo');
+  expect(context.client.prepareImage).not.toHaveBeenCalled();
+  expect(context.client.submit).not.toHaveBeenCalled();
+
+  context.app.stdin.write('next');
+  await waitFor(() => expect(promptFrame(context)).toContain('next'));
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(context.client.commands()).toEqual([{ kind: 'message', text: 'next' }]));
+});
+
+it('keeps a manager conversation draft image when a cleared discussion draft names the same number', async () => {
+  const context = mountImages();
+  const assignment = context.client.getSnapshot().items[0]!;
+  const question = createInquiry({ body: 'Which output format?' });
+  const target = { goalId: null, owner: { kind: 'repository' as const, repositoryDirectory: context.cwd } };
+  context.client.change({ items: [assignment, { kind: 'inquiry', inquiry: { target, question } }] });
+  await waitFor(() => expect(context.app.lastFrame()).toContain('Pending 1'));
+
+  context.app.stdin.write('\x16');
+  await waitFor(() => expect(promptFrame(context)).toContain('[Image #1]'));
+
+  context.app.stdin.write(QUESTION_MENU);
+  await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.selectionTitles.answer', 'en')));
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(promptFrame(context)).toContain(getLabel('manager.answerPrompt', 'en')));
+
+  context.app.stdin.write('\t');
+  await waitFor(() => expect(context.app.lastFrame()).toContain('› Discuss this question'));
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(context.app.lastFrame()).toContain('Discussing question'));
+
+  context.app.stdin.write('use [Image #1]');
+  await waitFor(() => expect(promptFrame(context)).toContain('use [Image #1]'));
+  context.app.stdin.write('\x03');
+  await waitFor(() => expect(promptFrame(context)).not.toContain('[Image #1]'));
+
+  context.app.stdin.write(ESC);
+  await waitFor(() => expect(promptFrame(context)).toContain(getLabel('manager.answerPrompt', 'en')));
+  context.app.stdin.write(ESC);
+  await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.selectionTitles.answer', 'en')));
+  context.app.stdin.write(ESC);
+  await waitFor(() => expect(promptFrame(context)).toContain('[Image #1]'));
+
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(context.client.commands()).toEqual([
+    { kind: 'message', text: '[Image #1]', imageAttachmentIds: [imageId] },
+  ]));
+});
+
+it('ends a cleared image wait on a lone BEL and runs the Ctrl+G goal operation', async () => {
+  const context = mountImages();
+  context.app.stdin.write('draft');
+  await waitFor(() => expect(promptFrame(context)).toContain('draft'));
+  context.app.stdin.write('\x1b]');
+  context.app.stdin.write('1337;File=inline=1;size=8:');
+  await waitFor(() => expect(promptFrame(context)).toContain('draft'));
+  context.app.stdin.write('\x03');
+  await waitFor(() => expect(promptFrame(context)).toContain('Discuss your goal'));
+
+  context.app.stdin.write('\x07');
+  await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.selectionEmpty.goal', 'en')));
+
+  context.app.stdin.write('next');
+  await waitFor(() => expect(promptFrame(context)).toContain('next'));
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(context.client.commands()).toEqual([{ kind: 'message', text: 'next' }]));
+});
+
+it('withdraws a cleared manager draft image stashed behind history browsing', async () => {
+  const context = mountImages();
+  context.app.stdin.write('Earlier message');
+  await waitFor(() => expect(promptFrame(context)).toContain('Earlier message'));
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(context.client.commands()).toEqual([
+    { kind: 'message', text: 'Earlier message' },
+  ]));
+
+  context.app.stdin.write('\x16');
+  await waitFor(() => expect(promptFrame(context)).toContain('[Image #1]'));
+
+  context.app.stdin.write(UP);
+  await waitFor(() => expect(promptFrame(context)).toContain('Earlier message'));
+  context.app.stdin.write('\x03');
+  await waitFor(() => {
+    expect(promptFrame(context)).toContain('Discuss your goal');
+    expect(promptFrame(context)).not.toContain('[Image #1]');
+  });
+
+  context.app.stdin.write('use [Image #1]');
+  await waitFor(() => expect(promptFrame(context)).toContain('use [Image #1]'));
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(context.client.commands()).toEqual([
+    { kind: 'message', text: 'Earlier message' },
+    { kind: 'message', text: 'use [Image #1]' },
+  ]));
+});
+
+it('keeps a manager discussion draft image recalled from history after its draft is cleared', async () => {
+  const context = mountImages();
+  const assignment = context.client.getSnapshot().items[0]!;
+  const question = createInquiry({ body: 'Which output format?' });
+  const target = { goalId: null, owner: { kind: 'repository' as const, repositoryDirectory: context.cwd } };
+  context.client.change({ items: [assignment, { kind: 'inquiry', inquiry: { target, question } }] });
+  await waitFor(() => expect(context.app.lastFrame()).toContain('Pending 1'));
+
+  context.app.stdin.write(QUESTION_MENU);
+  await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.selectionTitles.answer', 'en')));
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(promptFrame(context)).toContain(getLabel('manager.answerPrompt', 'en')));
+  context.app.stdin.write('\t');
+  await waitFor(() => expect(context.app.lastFrame()).toContain('› Discuss this question'));
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(context.app.lastFrame()).toContain('Discussing question'));
+
+  context.app.stdin.write('\x16');
+  await waitFor(() => expect(promptFrame(context)).toContain('[Image #1]'));
+  context.client.change({ items: [assignment] });
+  await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.discussionDraftSaved', 'en')));
+
+  context.app.stdin.write(UP);
+  await waitFor(() => expect(promptFrame(context)).toContain('[Image #1]'));
+  context.app.stdin.write('\x03');
+  await waitFor(() => expect(promptFrame(context)).not.toContain('[Image #1]'));
+  context.app.stdin.write(UP);
+  await waitFor(() => expect(promptFrame(context)).toContain('[Image #1]'));
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(context.client.commands()).toEqual([
+    { kind: 'message', text: '[Image #1]', imageAttachmentIds: [imageId] },
+  ]));
+});
+
+it.each([
+  { label: 'a single character', input: 'a', typed: 'a' },
+  { label: 'a bracketed paste', input: '\x1b[200~pasted\x1b[201~', typed: 'pasted' },
+  { label: 'Enter', input: ENTER, typed: '' },
+])('keeps discarding a cleared manager image payload after $label', async ({ input, typed }) => {
+  const context = mountImages();
+  const encoded = osc(png).slice(0, -1);
+  context.app.stdin.write('draft');
+  await waitFor(() => expect(promptFrame(context)).toContain('draft'));
+  context.app.stdin.write('\x1b]');
+  context.app.stdin.write(encoded.slice(0, 30));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  context.app.stdin.write('\x03');
+  await waitFor(() => {
+    expect(promptFrame(context)).toContain('Discuss your goal');
+    expect(promptFrame(context)).not.toContain('draft');
+  });
+
+  context.app.stdin.write(input);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  context.app.stdin.write(encoded.slice(30) + '\x07');
+  await new Promise<void>((resolve) => setImmediate(resolve));
+
+  expect(promptFrame(context)).not.toContain('Rw0KGgo');
+  expect(context.client.prepareImage).not.toHaveBeenCalled();
+
+  context.app.stdin.write('next');
+  await waitFor(() => expect(promptFrame(context)).toContain(`${typed}next`));
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(context.client.commands()).toEqual([
+    { kind: 'message', text: `${typed}next` },
+  ]));
+});
+
+it('keeps discarding a cleared manager image payload after typed text with an ST terminator', async () => {
+  const context = mountImages();
+  const encoded = osc(Buffer.concat([png, Buffer.alloc(240, 0x41)])).slice(0, -1);
+  context.app.stdin.write('draft');
+  await waitFor(() => expect(promptFrame(context)).toContain('draft'));
+  context.app.stdin.write('\x1b]');
+  context.app.stdin.write(encoded.slice(0, 30));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  context.app.stdin.write('\x03');
+  await waitFor(() => {
+    expect(promptFrame(context)).toContain('Discuss your goal');
+    expect(promptFrame(context)).not.toContain('draft');
+  });
+
+  context.app.stdin.write('a');
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  context.app.stdin.write(encoded.slice(30) + '\x1b\\');
+  await new Promise<void>((resolve) => setImmediate(resolve));
+
+  expect(promptFrame(context)).toContain('a');
+  expect(promptFrame(context)).not.toContain('QUFB');
+  expect(context.client.prepareImage).not.toHaveBeenCalled();
+
+  context.app.stdin.write('next');
+  await waitFor(() => expect(promptFrame(context)).toContain('anext'));
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(context.client.commands()).toEqual([
+    { kind: 'message', text: 'anext' },
+  ]));
+});
+
+async function addManagerQuestion(
+  context: ReturnType<typeof mountImages>,
+  question: ReturnType<typeof createInquiry>,
+): Promise<void> {
+  const assignment = context.client.getSnapshot().items[0]!;
+  const target = { goalId: null, owner: { kind: 'repository' as const, repositoryDirectory: context.cwd } };
+  context.client.change({ items: [assignment, { kind: 'inquiry', inquiry: { target, question } }] });
+  await waitFor(() => expect(context.app.lastFrame()).toContain('Pending 1'));
+}
+
+async function openManagerAnswer(context: ReturnType<typeof mountImages>): Promise<void> {
+  context.app.stdin.write(QUESTION_MENU);
+  await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.selectionTitles.answer', 'en')));
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(promptFrame(context)).toContain(getLabel('manager.answerPrompt', 'en')));
+}
+
+it('discards the rest of a manager image started while another image preparation is pending', async () => {
+  const context = mountImages();
+  const preparation = deferred<{ id: string; placeholder: string; path: string }>();
+  context.client.prepareImage.mockReturnValueOnce(preparation.promise);
+  context.app.stdin.write('draft');
+  await waitFor(() => expect(promptFrame(context)).toContain('draft'));
+  context.app.stdin.write('\x16');
+  await waitFor(() => expect(context.client.prepareImage).toHaveBeenCalledOnce());
+
+  context.app.stdin.write('\x1b]');
+  context.app.stdin.write('1337;File=inline=1;size=8:iVB');
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  context.app.stdin.write('\x03');
+  await waitFor(() => {
+    expect(promptFrame(context)).toContain('Discuss your goal');
+    expect(promptFrame(context)).not.toContain('draft');
+  });
+
+  context.app.stdin.write('ORw0KGgo=\x07');
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(promptFrame(context)).not.toContain('ORw0KGgo');
+  expect(promptFrame(context)).not.toContain('Rw0KGgo');
+
+  preparation.resolve({ id: imageId, placeholder: '[Image #1]', path: '/private/manager-images/image-1.png' });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(promptFrame(context)).not.toContain('[Image #1]');
+
+  context.app.stdin.write('next');
+  await waitFor(() => expect(promptFrame(context)).toContain('next'));
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(context.client.commands()).toEqual([{ kind: 'message', text: 'next' }]));
+  expect(context.client.prepareImage).toHaveBeenCalledOnce();
+});
+
+it('discards a cleared manager image rest after returning from discussion to the selected answer', async () => {
+  const context = mountImages();
+  await addManagerQuestion(context, createInquiry({ body: 'Which output format?', options: ['CSV', 'JSON'] }));
+  await openManagerAnswer(context);
+  context.app.stdin.write('\t');
+  await waitFor(() => expect(context.app.lastFrame()).toContain('› Discuss this question'));
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(context.app.lastFrame()).toContain('Discussing question'));
+  context.app.stdin.write('draft');
+  await waitFor(() => expect(promptFrame(context)).toContain('draft'));
+  context.app.stdin.write('\x1b]');
+  context.app.stdin.write('1337;File=inline=1;size=8:iVB');
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  context.app.stdin.write('\x03');
+  await waitFor(() => expect(promptFrame(context)).toContain(getLabel('manager.discussionPlaceholder', 'en')));
+
+  context.app.stdin.write(ESC);
+  await waitFor(() => expect(promptFrame(context)).toContain(getLabel('manager.answerPrompt', 'en')));
+  context.app.stdin.write('ORw0KGgo=\x07');
+  await new Promise<void>((resolve) => setImmediate(resolve));
+
+  expect(promptFrame(context)).toContain(getLabel('manager.answerPrompt', 'en'));
+  expect(promptFrame(context)).not.toContain('Rw0KGgo');
+  context.app.stdin.write('ok');
+  await waitFor(() => expect(promptFrame(context)).toContain('ok'));
+});
+
+it('discards a cleared manager image rest in a free-text answer', async () => {
+  const context = mountImages();
+  await addManagerQuestion(context, createInquiry({ body: 'Which branch?' }));
+  context.app.stdin.write('draft');
+  await waitFor(() => expect(promptFrame(context)).toContain('draft'));
+  context.app.stdin.write('\x1b]');
+  context.app.stdin.write('1337;File=inline=1;size=8:iVB');
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  context.app.stdin.write('\x03');
+  await waitFor(() => expect(promptFrame(context)).toContain('Discuss your goal'));
+
+  await openManagerAnswer(context);
+  context.app.stdin.write('ORw0KGgo=\x07');
+  await new Promise<void>((resolve) => setImmediate(resolve));
+
+  expect(promptFrame(context)).toContain(getLabel('manager.answerPrompt', 'en'));
+  expect(promptFrame(context)).not.toContain('Rw0KGgo');
+  context.app.stdin.write('ok');
+  await waitFor(() => expect(promptFrame(context)).toContain('ok'));
+});
+
+it('ends a cleared manager image wait on a terminator arriving in the selection list', async () => {
+  const context = mountImages();
+  await addManagerQuestion(context, createInquiry({ body: 'Which branch?' }));
+  context.app.stdin.write('draft');
+  await waitFor(() => expect(promptFrame(context)).toContain('draft'));
+  context.app.stdin.write('\x1b]');
+  context.app.stdin.write('1337;File=inline=1;size=8:iVB');
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  context.app.stdin.write('\x03');
+  await waitFor(() => expect(promptFrame(context)).toContain('Discuss your goal'));
+
+  context.app.stdin.write(QUESTION_MENU);
+  await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.selectionTitles.answer', 'en')));
+  context.app.stdin.write('ORw0KGgo=\x07');
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(context.app.lastFrame()).not.toContain('Rw0KGgo');
+
+  context.app.stdin.write(ESC);
+  await waitFor(() => expect(promptFrame(context)).toContain('Discuss your goal'));
+  context.app.stdin.write('next');
+  await waitFor(() => expect(promptFrame(context)).toContain('next'));
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(context.client.commands()).toEqual([{ kind: 'message', text: 'next' }]));
+});
+
+it('does not attach a cleared manager image when its number was sent before the image existed', async () => {
+  const context = mountImages();
+  context.app.stdin.write('[Image #1]');
+  await waitFor(() => expect(promptFrame(context)).toContain('[Image #1]'));
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(context.client.commands()).toEqual([{ kind: 'message', text: '[Image #1]' }]));
+  context.app.stdin.write('\x16');
+  await waitFor(() => expect(promptFrame(context)).toContain('[Image #1]'));
+  context.app.stdin.write('\x03');
+  await waitFor(() => expect(promptFrame(context)).toContain('Discuss your goal'));
+
+  context.app.stdin.write('use [Image #1]');
+  await waitFor(() => expect(promptFrame(context)).toContain('use [Image #1]'));
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(context.client.commands()).toEqual([
+    { kind: 'message', text: '[Image #1]' },
+    { kind: 'message', text: 'use [Image #1]' },
+  ]));
+});
+
+it('does not attach a cleared manager image when its earlier history line is sent again', async () => {
+  const context = mountImages();
+  context.app.stdin.write('[Image #1]');
+  await waitFor(() => expect(promptFrame(context)).toContain('[Image #1]'));
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(context.client.commands()).toEqual([{ kind: 'message', text: '[Image #1]' }]));
+  context.app.stdin.write('\x16');
+  await waitFor(() => expect(promptFrame(context)).toContain('[Image #1]'));
+  context.app.stdin.write('\x03');
+  await waitFor(() => expect(promptFrame(context)).toContain('Discuss your goal'));
+
+  context.app.stdin.write(UP);
+  await waitFor(() => expect(promptFrame(context)).toContain('[Image #1]'));
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(context.client.commands()).toEqual([
+    { kind: 'message', text: '[Image #1]' },
+    { kind: 'message', text: '[Image #1]' },
+  ]));
+});
+
+it('keeps a manager answer free of a cleared image ST terminator with an answer choice selected', async () => {
+  const context = mountImages();
+  const data = Buffer.concat([png, Buffer.alloc(240, 0x41)]);
+  const encoded = data.toString('base64');
+  await addManagerQuestion(context, createInquiry({ body: 'Which output format?', options: ['CSV', 'JSON'] }));
+  context.app.stdin.write('draft');
+  await waitFor(() => expect(promptFrame(context)).toContain('draft'));
+  context.app.stdin.write('\x1b]');
+  context.app.stdin.write(`1337;File=inline=1;size=${data.length}:${encoded.slice(0, 20)}`);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  context.app.stdin.write('\x03');
+  await waitFor(() => expect(promptFrame(context)).toContain('Discuss your goal'));
+  await openManagerAnswer(context);
+
+  context.app.stdin.write(`${encoded.slice(20)}\x1b\\`);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+
+  expect(promptFrame(context)).toContain(getLabel('manager.answerPrompt', 'en'));
+  expect(promptFrame(context)).not.toContain('QUFB');
+  expect(promptFrame(context)).not.toContain('\\');
+  context.app.stdin.write('\\');
+  await waitFor(() => expect(promptFrame(context)).toContain('\\'));
+});
+
+it('keeps a manager answer free of a cleared image ST terminator after one typed character', async () => {
+  const context = mountImages();
+  const data = Buffer.concat([png, Buffer.alloc(240, 0x41)]);
+  const encoded = data.toString('base64');
+  await addManagerQuestion(context, createInquiry({ body: 'Which output format?', options: ['CSV', 'JSON'] }));
+  context.app.stdin.write('draft');
+  await waitFor(() => expect(promptFrame(context)).toContain('draft'));
+  context.app.stdin.write('\x1b]');
+  context.app.stdin.write(`1337;File=inline=1;size=${data.length}:${encoded.slice(0, 20)}`);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  context.app.stdin.write('\x03');
+  await waitFor(() => expect(promptFrame(context)).toContain('Discuss your goal'));
+  await openManagerAnswer(context);
+  context.app.stdin.write('a');
+  await waitFor(() => expect(promptFrame(context)).toContain('a'));
+
+  context.app.stdin.write(`${encoded.slice(20)}\x1b\\`);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+
+  expect(promptFrame(context)).toContain('a');
+  expect(promptFrame(context)).not.toContain('QUFB');
+  expect(promptFrame(context)).not.toContain('\\');
+  context.app.stdin.write('\\');
+  await waitFor(() => expect(promptFrame(context)).toContain('a\\'));
 });

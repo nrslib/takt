@@ -102,13 +102,33 @@ export function cleanupInteractiveResultAttachments(result: ImageAttachmentClean
 }
 
 export interface SentImageAttachments {
+  /** Placeholders of the images a line entered now names, leaving out the withdrawn ones. */
+  select(text: string): readonly string[];
+  /** Withdraws the images a cleared draft names, except those an entered line already named. */
+  withdraw(text: string): void;
   record(placeholders: readonly string[]): void;
   list(): InteractiveImageAttachment[];
 }
 
 export function createSentImageAttachments(store: ImageAttachmentStore): SentImageAttachments {
   const sent = new Set<string>();
+  const entered = new Set<string>();
+  const withdrawn = new Set<string>();
   return {
+    select(text) {
+      const selected = selectNamedImages(store, text).filter((placeholder) => !withdrawn.has(placeholder));
+      for (const placeholder of selected) {
+        entered.add(placeholder);
+      }
+      return selected;
+    },
+    withdraw(text) {
+      for (const placeholder of selectNamedImages(store, text)) {
+        if (!entered.has(placeholder)) {
+          withdrawn.add(placeholder);
+        }
+      }
+    },
     record(placeholders) {
       for (const placeholder of placeholders) {
         sent.add(placeholder);

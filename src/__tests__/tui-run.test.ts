@@ -316,6 +316,7 @@ function createConversationDouble(
     }),
     getSourceContext: vi.fn(() => sourceContext),
     selectImages: vi.fn(() => []),
+    withdrawImages: vi.fn(),
     pasteClipboardImage: vi.fn(),
     sealImages: vi.fn(),
     saveInlineImage: vi.fn(),
@@ -446,6 +447,24 @@ describe('runTui', () => {
       expect(tree.conversationProps().conversation.selectImages('use [Image #1]'))
         .toEqual(['[Image #1]']);
       expect(selectImages).toHaveBeenCalledWith('use [Image #1]');
+    } finally {
+      tree.conversationProps().onExit(
+        { kind: 'result', result: { action: 'cancel', task: '' } }, { history: [], queue: [] },
+      );
+      const result = await run;
+      if (result.kind === 'selected') result.result.cleanupAttachments?.();
+    }
+  });
+
+  it('delegates image withdrawal to the current conversation', async () => {
+    const withdrawImages = vi.fn();
+    mockCreateTuiConversation.mockReturnValue(createConversationDouble({ withdrawImages }));
+    const tree = scriptRender();
+    const run = startRun();
+    await waitForMount(tree, 1);
+    try {
+      tree.conversationProps().conversation.withdrawImages('use [Image #1]');
+      expect(withdrawImages).toHaveBeenCalledWith('use [Image #1]');
     } finally {
       tree.conversationProps().onExit(
         { kind: 'result', result: { action: 'cancel', task: '' } }, { history: [], queue: [] },

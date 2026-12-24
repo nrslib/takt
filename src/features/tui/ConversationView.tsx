@@ -30,6 +30,7 @@ import {
   clearEditorInput,
   commitEditorInput,
   createEditorState,
+  draftTexts,
   replaceEditorText,
   type EditorDraft,
   type EditorState,
@@ -734,6 +735,7 @@ export function ConversationView({
     setNotice,
     track: trackPendingWork,
     isStopped: () => exitedRef.current || cancellingRef.current,
+    onClearedImageSaved: conversation.withdrawImages,
   });
 
   usePaste((text) => {
@@ -893,6 +895,7 @@ export function ConversationView({
       }
       if (input === 'c' && editorRef.current.text !== '') {
         discardPendingImageInserts();
+        conversation.withdrawImages(draftTexts(editorRef.current));
         updateEditor(clearEditorInput(editorRef.current));
         return;
       }

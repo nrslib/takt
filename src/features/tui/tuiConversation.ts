@@ -32,9 +32,9 @@ import type { ConversationMessage } from '../interactive/interactiveApplication.
 import {
   createClipboardImagePasteHandler,
   createImagePasteHandler,
+  createSentImageAttachments,
   type ImageAttachmentStore,
   resolvePromptImageAttachments,
-  selectNamedImages,
   type SentImageAttachments,
 } from '../interactive/imageAttachments.js';
 import type { PastedImage } from '../interactive/inlineImagePaste.js';
@@ -214,6 +214,8 @@ export interface TuiConversation {
   resolveLocalCommand(text: string): TuiLocalCommand | null;
   /** Placeholders of stored images named by the text at the moment it was entered. */
   selectImages(text: string): readonly string[];
+  /** Ctrl+C cleared this draft: its images can no longer be named by a later line. */
+  withdrawImages(text: string): void;
   submit(input: TuiSubmitInput): Promise<TuiSubmission>;
   /** Summarize straight into a task instruction, skipping the chat turn. */
   createInstruction(input: TuiSubmitInput): Promise<TuiSubmission>;
@@ -252,6 +254,7 @@ export interface TuiConversationWithSourceContext extends TuiConversation {
 
 export function createTuiConversation(options: TuiConversationOptions): TuiConversationWithSourceContext {
   const { ctx, strategy } = options.plan;
+  const sentImages = options.sentImageAttachments ?? createSentImageAttachments(options.attachmentStore);
 
   const session = createConversationSession({
     cwd: options.cwd,
@@ -274,7 +277,7 @@ export function createTuiConversation(options: TuiConversationOptions): TuiConve
     ...(options.persistSession === false ? { persistSession: false } : {}),
     ...(options.sourceContext ? { sourceContext: options.sourceContext } : {}),
     resolveImageAttachments: (prompt) =>
-      resolvePromptImageAttachments(prompt, options.sentImageAttachments?.list() ?? []),
+      resolvePromptImageAttachments(prompt, sentImages.list()),
   });
 
   const previousOrder = resolvePreviousOrder(strategy.previousOrderContent);
@@ -331,7 +334,11 @@ export function createTuiConversation(options: TuiConversationOptions): TuiConve
     },
 
     selectImages(text: string): readonly string[] {
-      return selectNamedImages(options.attachmentStore, text);
+      return sentImages.select(text);
+    },
+
+    withdrawImages(text: string): void {
+      sentImages.withdraw(text);
     },
 
     resolveLocalCommand(text: string): TuiLocalCommand | null {
