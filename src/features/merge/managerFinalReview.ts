@@ -94,18 +94,19 @@ export function createManagerFinalReview(options: ReviewOptions): PrFinalReview 
     if (!approval && (await observeTarget(head)).base !== base) {
       throw new Error('PR merge base changed during manager final review');
     }
-    const status = await fetchStatus();
-    if (status.headSha !== head || status.number !== pr || status.merged) {
-      throw new Error('PR changed or was merged during manager final review');
-    }
-    if (!acceptsPrStatus(status) || isMergeStatePending(status)
-      || (head === options.preparedHead && !isPreparedPrMergeable(status))) {
-      throw new Error(`PR status changed during manager final review: ${JSON.stringify({
-        finished: status.ci.finished, passed: status.ci.passed, mergeable: status.mergeable,
-        mergeStateStatus: status.mergeStateStatus, reviewDecision: status.reviewDecision,
-      })}`);
-    }
     return withGoalAgreementLock(projectCwd, goalId, abortSignal, async () => {
+      const status = await fetchStatus();
+      if (status.headSha !== head || status.number !== pr || status.merged) {
+        throw new Error('PR changed or was merged during manager final review');
+      }
+      if (!acceptsPrStatus(status) || isMergeStatePending(status)
+        || (head === options.preparedHead && !isPreparedPrMergeable(status))) {
+        throw new Error(`PR status changed during manager final review: ${JSON.stringify({
+          finished: status.ci.finished, passed: status.ci.passed, mergeable: status.mergeable,
+          mergeStateStatus: status.mergeStateStatus, reviewDecision: status.reviewDecision,
+        })}`);
+      }
+      abortSignal?.throwIfAborted();
       const current = options.readGoal();
       if (current.acceptanceCriteriaVersion !== goal.acceptanceCriteriaVersion
         || !isDeepStrictEqual(goalAgreement(current), goalAgreement(goal))) {

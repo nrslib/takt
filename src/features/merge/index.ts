@@ -438,6 +438,11 @@ async function runPrMergeWorkflow(
   }
   const fetchStatus = provider.fetchPrStatus.bind(provider);
   const fetchDetails = provider.fetchPrDetails.bind(provider);
+  const fetchCurrentHead = async () => {
+    const latest = await fetchDetails(request.prNumber, request.projectCwd, request.abortSignal);
+    assertSavedPrMergeIdentity(data, latest, request.prNumber);
+    return latest.headSha;
+  };
   const goalId = data.goal_id;
   const reviewConfig = goalId === undefined ? undefined : resolveManagerConfig(request.projectCwd).finalReview;
   const finalReview = goalId !== undefined && reviewConfig?.enabled
@@ -448,9 +453,7 @@ async function runPrMergeWorkflow(
       preparedHead: reusePreparedHead ? headSha : undefined,
       refreshTarget: async () => {
         await cloneGit.operations.fetch('base', toLocalBranchRef(details.baseBranch));
-        const latest = await fetchDetails(request.prNumber, request.projectCwd, request.abortSignal);
-        assertSavedPrMergeIdentity(data, latest, request.prNumber);
-        return latest.headSha;
+        return fetchCurrentHead();
       },
       status: () => fetchStatus(request.prNumber, request.projectCwd,
         { signal: request.abortSignal, ci: request.settings.ci }),
@@ -509,11 +512,18 @@ async function runPrMergeWorkflow(
   if (!result.success) log.error('PR workflow failed', { prNumber: request.prNumber });
   const { merged, headSha: publishedHeadSha } = await fetchStatus(request.prNumber, request.projectCwd,
     { signal: request.abortSignal });
-  if (result.success && !merged && finalReview) {
-    await finalReview.run(request.prNumber, result.preparedPrHeadSha ?? publishedHeadSha, head => head);
-  }
   const preparedPrHeadSha = data.goal_id !== undefined && data.merge_until === 'prepare' && result.success && !merged
     && result.preparedPrHeadSha === publishedHeadSha ? result.preparedPrHeadSha : undefined;
+  if (result.success && !merged && finalReview) {
+    if (finalReview.preparing && result.preparedPrHeadSha !== undefined) {
+      // The built-in preparation reviewed this head before posting. Only recheck the target.
+      if (preparedPrHeadSha === undefined || preparedPrHeadSha !== await fetchCurrentHead()) {
+        throw new Error('PR head changed after the preparation comment');
+      }
+    } else {
+      await finalReview.run(request.prNumber, result.preparedPrHeadSha ?? publishedHeadSha, head => head);
+    }
+  }
   return { success: result.success, merged, headSha: publishedHeadSha,
     ...(preparedPrHeadSha === undefined ? {} : { preparedPrHeadSha }),
     ...(!result.success && result.reason !== undefined ? { failureReason: sanitizeSensitiveText(result.reason) } : {}),

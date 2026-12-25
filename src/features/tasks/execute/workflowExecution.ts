@@ -397,6 +397,7 @@ async function executeWorkflowInternal(
   let eventBridge: WorkflowExecutionEventBridge | undefined;
   let cacciaFailure: { step: string; reason: string } | undefined;
   let activeStep: WorkflowStep;
+  let activeWorkflow: WorkflowConfig;
   let runExecution: Pick<WorkflowRunExecutionHandle, 'run'> | undefined;
   let runExecutionControl: WorkflowRunExecutionControl | undefined;
   let abortHandler: AbortHandler | undefined;
@@ -581,7 +582,7 @@ async function executeWorkflowInternal(
           return createDefaultSystemStepServices({
             ...serviceOptions,
             finalReview: options.finalReview,
-            finalReviewStatusInput: options.finalReview && workflowConfig.steps.find(step => step.name === 'wait_ci')
+            finalReviewStatusInput: options.finalReview && activeWorkflow.steps.find(step => step.name === 'wait_ci')
               ?.systemInputs?.find(input => input.type === 'pr_status' && input.recheck_caccia_from !== undefined),
             completesWorkflow: activeStep.rules?.some(rule => rule.next === 'COMPLETE'),
             runPaths: bootstrap.runPaths,
@@ -637,6 +638,7 @@ async function executeWorkflowInternal(
             steps = getAllParallelSubSteps(step.parallel);
           }
         }
+        activeWorkflow = workflow;
       });
 
       engine.on('step:complete', (_step: WorkflowStep, response: AgentResponse) => {
