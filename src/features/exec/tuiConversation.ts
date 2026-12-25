@@ -69,8 +69,8 @@ export function createExecTuiConversation(options: ExecTuiConversationOptions): 
       return options.sentImageAttachments.select(text);
     },
 
-    withdrawImages(text: string): void {
-      options.sentImageAttachments.withdraw(text);
+    withdrawImages(text: string, queued: readonly string[]): void {
+      options.sentImageAttachments.withdraw(text, queued);
     },
 
     resolveLocalCommand(text: string): TuiLocalCommand | null {

@@ -728,6 +728,7 @@ export function ConversationView({
     flushPending: flushPendingImagePasteText,
     captureClipboard: captureClipboardImage,
     discardPendingInserts: discardPendingImageInserts,
+    discardClearedRest: discardClearedImageRest,
   } = useImagePaste({
     sink: conversation,
     lang,
@@ -735,7 +736,7 @@ export function ConversationView({
     setNotice,
     track: trackPendingWork,
     isStopped: () => exitedRef.current || cancellingRef.current,
-    onClearedImageSaved: conversation.withdrawImages,
+    onClearedImageSaved: (placeholder) => conversation.withdrawImages(placeholder, []),
   });
 
   usePaste((text) => {
@@ -895,7 +896,7 @@ export function ConversationView({
       }
       if (input === 'c' && editorRef.current.text !== '') {
         discardPendingImageInserts();
-        conversation.withdrawImages(draftTexts(editorRef.current));
+        conversation.withdrawImages(draftTexts(editorRef.current), queueRef.current.flatMap(({ images }) => images));
         updateEditor(clearEditorInput(editorRef.current));
         return;
       }
@@ -905,6 +906,7 @@ export function ConversationView({
     // Only a teardown stops the keyboard: the draft stays editable while the
     // assistant answers, and what is submitted then joins the queue.
     if (cancellingRef.current) {
+      discardClearedImageRest(input, key);
       return;
     }
 

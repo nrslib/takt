@@ -214,8 +214,8 @@ export interface TuiConversation {
   resolveLocalCommand(text: string): TuiLocalCommand | null;
   /** Placeholders of stored images named by the text at the moment it was entered. */
   selectImages(text: string): readonly string[];
-  /** Ctrl+C cleared this draft: its images can no longer be named by a later line. */
-  withdrawImages(text: string): void;
+  /** Ctrl+C cleared this draft: a later line can no longer name its images, except those already sent or in `queued`. */
+  withdrawImages(text: string, queued: readonly string[]): void;
   submit(input: TuiSubmitInput): Promise<TuiSubmission>;
   /** Summarize straight into a task instruction, skipping the chat turn. */
   createInstruction(input: TuiSubmitInput): Promise<TuiSubmission>;
@@ -337,8 +337,8 @@ export function createTuiConversation(options: TuiConversationOptions): TuiConve
       return sentImages.select(text);
     },
 
-    withdrawImages(text: string): void {
-      sentImages.withdraw(text);
+    withdrawImages(text: string, queued: readonly string[]): void {
+      sentImages.withdraw(text, queued);
     },
 
     resolveLocalCommand(text: string): TuiLocalCommand | null {

@@ -7,6 +7,15 @@ import { awaitPendingWork, drainPendingWork, useImagePaste, type PendingWork } f
 import { resolveReferencedImageAttachments } from '../../shared/utils/imageAttachmentReferences.js';
 import type { ManagerImageAttachmentReference, StoredImageAttachment } from '../../shared/types/image-attachments.js';
 
+export interface ImageSelection {
+  /** Call when the submission's turn to be sent comes. */
+  resolve(): Promise<{ text: string; ids: string[] }>;
+  /** The submission was accepted: it holds its images for good. */
+  accept(): void;
+  /** The submission is over: unless it was accepted, it no longer holds its images. */
+  release(): void;
+}
+
 export function useManagerImages(input: {
   lang: 'ja' | 'en'; enabled: boolean; connection: 'connecting' | 'connected' | 'disconnected';
   /** The conversation draft kept behind an answer or a question discussion; empty while it is being edited. */
@@ -34,7 +43,11 @@ export function useManagerImages(input: {
   };
   observeConnection(input.connection);
   useEffect(() => input.client.subscribe(() => observeConnection(input.client.getSnapshot().connection)), [input.client]);
-  const images = useRef(new Map<string, { image: ManagerImageAttachmentReference; source: StoredImageAttachment; epoch: number; entered?: boolean }>());
+  const images = useRef(new Map<string, { image: ManagerImageAttachmentReference; source: StoredImageAttachment; epoch: number;
+    /** The kept draft already named this number when the image arrived, so it does not mean this image. */
+    keptDraftOlder: boolean; withdrawn?: boolean;
+    /** How many submissions, waiting or accepted, carry this image: clearing a draft withdraws only an image none does. */
+    holds: number }>());
   const getStore = async (client: typeof input.client): Promise<ImageAttachmentStore> => {
     const root = await client.getImageDirectory();
     if (stopped.current) throw new Error('Image input stopped');
@@ -59,7 +72,10 @@ export function useManagerImages(input: {
     const source = store.listAttachments().find((image) => image.placeholder === placeholder);
     if (source === undefined) throw new Error('Missing pasted image');
     const image = await client.prepareImage(source.tempPath);
-    if (!stopped.current && draftGeneration.current === generation) images.current.set(image.placeholder, { image, source, epoch: epoch.current });
+    if (!stopped.current && draftGeneration.current === generation) {
+      images.current.set(image.placeholder, { image, source, epoch: epoch.current,
+        keptDraftOlder: latest.current.keptDraft.includes(image.placeholder), holds: 0 });
+    }
     return image.placeholder;
   };
   const sealImages = (): void => { for (const store of ownedStores.current) store.seal(); };
@@ -115,27 +131,24 @@ export function useManagerImages(input: {
         if (!stopped.current && draftGeneration.current === generation) action();
       });
     },
-    /** Keeps the images an unsent draft names, because the draft itself stays recallable. */
-    keep(text: string): void {
-      for (const [placeholder, entry] of images.current) if (text.includes(placeholder)) entry.entered = true;
-    },
-    /** Drops a cleared draft's late image insert, the input that waited for it, and the images no entered text named. */
+    /** Drops a cleared draft's late image insert and the input that waited for it, and withdraws the images it names. */
     clearDraft(text: string): void {
       pasteHandlers.discardPendingInserts([...deferred.current].map(({ text: unread }) => unread));
       deferred.current.clear();
       draftGeneration.current += 1;
       blocking.current.clear();
-      for (const [placeholder, entry] of images.current) {
-        if (entry.entered !== true && text.includes(placeholder) && !latest.current.keptDraft.includes(placeholder)) {
-          images.current.delete(placeholder);
-        }
-      }
+      // One image can go by several numbers after a reconnect.
+      const named = (draft: string) => [...images.current].filter(([placeholder]) => draft.includes(placeholder)).map(([, entry]) => entry);
+      const kept = new Set(named(latest.current.keptDraft).filter((entry) => !entry.keptDraftOlder));
+      for (const entry of named(text)) if (entry.holds === 0 && !kept.has(entry)) entry.withdrawn = true;
     },
-    /** Fixes the images a submission names; call the returned function when its turn to be sent comes. */
-    select(text: string): () => Promise<{ text: string; ids: string[] }> {
-      const selected = new Map([...images.current].filter(([placeholder]) => text.includes(placeholder)));
-      for (const entry of selected.values()) entry.entered = true;
-      return async () => {
+    /** Fixes the images a submission names and holds them for it. */
+    select(text: string): ImageSelection {
+      const selected = new Map([...images.current].filter(([placeholder, entry]) => text.includes(placeholder)
+        && entry.withdrawn !== true));
+      for (const entry of selected.values()) entry.holds += 1;
+      let settled = false;
+      const resolve = async (): Promise<{ text: string; ids: string[] }> => {
         const referenced = resolveReferencedImageAttachments(text, [...selected].map(([placeholder, { source }]) => ({ ...source, placeholder })));
         const replacements = new Map<string, string>();
         const ids = new Set<string>();
@@ -150,6 +163,15 @@ export function useManagerImages(input: {
           ids.add(entry.image.id);
         }
         return { text: text.replace(/\[Image #\d+\]/gu, (placeholder) => replacements.get(placeholder) ?? placeholder), ids: [...ids] };
+      };
+      return {
+        resolve,
+        accept: () => { settled = true; },
+        release: () => {
+          if (settled) return;
+          settled = true;
+          for (const entry of selected.values()) entry.holds -= 1;
+        },
       };
     },
     stop,

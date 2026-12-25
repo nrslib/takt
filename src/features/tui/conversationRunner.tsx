@@ -30,6 +30,7 @@ import {
   type ConversationQueueEntry,
 } from './ConversationView.js';
 import type { EditorDraft } from './editorState.js';
+import { useClearedImageRest } from './useImagePaste.js';
 import { mountInk } from './inkMount.js';
 import type { TranscriptEntry } from './TranscriptEntryView.js';
 import { resolveUserMessageColors } from './terminalColors.js';
@@ -109,8 +110,10 @@ interface DispatchViewProps {
 
 function DispatchView({ placeholder, dispatch, settle, fail }: DispatchViewProps) {
   const started = useRef(false);
-  useInput(() => {
+  const clearedImageRest = useClearedImageRest();
+  useInput((input, key) => {
     // Dispatch owns neither commands nor drafts. Input is intentionally consumed.
+    clearedImageRest.read(input, key);
   });
   useEffect(() => {
     if (started.current) return;

@@ -804,6 +804,7 @@
     "src/__tests__/resume-report-snapshot.test.ts",
     "src/__tests__/retry-mode-flow.test.ts",
     "src/__tests__/retrySlashCommand.test.ts",
+    "src/__tests__/retryTaskSpecAttachments.test.ts",
     "src/__tests__/reusedWorktree.test.ts",
     "src/__tests__/run-failure.test.ts",
     "src/__tests__/runAllTasks-concurrency.test.ts",

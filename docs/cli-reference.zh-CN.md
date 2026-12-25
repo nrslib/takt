@@ -471,7 +471,9 @@ MCP 可以加入任务队列、读取 task/run 状态，并向正在运行的 cl
 
 `takt exec` 启动无需手写 workflow YAML 的交互式任务录入模式。Assistant agent 澄清需求，`/go` 将对话转换成生成的 workflow，Worker agent 实现任务，Review agent 审查结果，Replanning agent 在需要时询问用户方向，循环检测防止无效循环。
 在 exec 对话和 `/setup` 的单问题输入框中，有文字时 `Ctrl+C` 会清空草稿。
-输入框为空时，会取消 `/setup` 的问题并返回 `/setup` 菜单，`takt exec` 不会结束。
+对话的输入框为空时，会结束 `takt exec`。
+`/setup` 问题的输入框为空时，只关闭该问题，`takt exec` 不会结束。
+此时会放弃该项设置的更改，或沿用问题中显示的当前值继续。
 
 ```bash
 takt exec          # 使用上一次配置；首次使用时采用默认配置

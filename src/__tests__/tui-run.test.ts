@@ -463,8 +463,8 @@ describe('runTui', () => {
     const run = startRun();
     await waitForMount(tree, 1);
     try {
-      tree.conversationProps().conversation.withdrawImages('use [Image #1]');
-      expect(withdrawImages).toHaveBeenCalledWith('use [Image #1]');
+      tree.conversationProps().conversation.withdrawImages('use [Image #1]', ['[Image #2]']);
+      expect(withdrawImages).toHaveBeenCalledWith('use [Image #1]', ['[Image #2]']);
     } finally {
       tree.conversationProps().onExit(
         { kind: 'result', result: { action: 'cancel', task: '' } }, { history: [], queue: [] },

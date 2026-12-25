@@ -36,6 +36,46 @@ function createAttachment(root: string, content: string): TaskAttachment {
 }
 
 describe('prepareRetryTaskSpecWithAttachments', () => {
+  it('should not give an attachment the number of an image the note names without attaching it', () => {
+    const projectDir = createTempRoot();
+    const attachment = { ...createAttachment(projectDir, 'new-image'), placeholder: '[Image #2]', fileName: 'image-2.png' };
+
+    const prepared = prepareRetryTaskSpecWithAttachments(
+      projectDir, 'Original task without images', 'Ignore [Image #1] and check [Image #2].', [attachment],
+    );
+
+    expect(prepared?.retryNote).toBe('Ignore [Image #1] and check [Image #2].');
+    expect(fs.readdirSync(path.join(prepared!.taskDir, 'attachments'))).toEqual(['image-2.png']);
+  });
+
+  it.each([
+    { label: 'the number the attachment would take', named: '[Image #1]', file: 'image-2.png' },
+    { label: 'a number past the safe integer range', named: '[Image #9007199254740992]', file: 'image-1.png' },
+  ])('should renumber an attachment around $label', ({ named, file }) => {
+    const projectDir = createTempRoot();
+    const attachment = { ...createAttachment(projectDir, 'new-image'), placeholder: '[Image #7]', fileName: 'image-7.png' };
+
+    const prepared = prepareRetryTaskSpecWithAttachments(
+      projectDir, 'Original task without images', `Ignore ${named} and check [Image #7].`, [attachment],
+    );
+
+    expect(prepared?.retryNote).toBe(`Ignore ${named} and check [Image #${file.match(/\d+/)![0]}].`);
+    expect(fs.readdirSync(path.join(prepared!.taskDir, 'attachments'))).toEqual([file]);
+  });
+
+  it('should number attachments past a huge number the original task already uses', () => {
+    const projectDir = createTempRoot();
+    const attachments = [1, 2].map((index) => ({
+      ...createAttachment(projectDir, `new-image-${index}`), placeholder: `[Image #${index}]`, fileName: `image-${index}.png`,
+    }));
+
+    const prepared = prepareRetryTaskSpecWithAttachments(
+      projectDir, 'Original [Image #9007199254740992]', 'Keep [Image #9007199254740992], add [Image #1] and [Image #2].', attachments,
+    );
+
+    expect(prepared?.retryNote).toBe('Keep [Image #9007199254740992], add [Image #9007199254740993] and [Image #9007199254740994].');
+  });
+
   it('should copy existing task_dir attachments and renumber newly pasted images', () => {
     const projectDir = createTempRoot();
     const sourceTaskDirRelative = '.takt/tasks/source-task';
@@ -109,6 +149,23 @@ describe('prepareRetryTaskSpecWithAttachments', () => {
     expect(fs.readFileSync(path.join(prepared.taskDir, 'attachments', 'image-2.png'), 'utf-8')).toBe('new-image');
 
     cleanupPreparedRetryTaskSpec(prepared);
+  });
+
+  it.each([
+    { label: 'the original task already names [Image #7]', base: 'Original task with [Image #7].',
+      file: 'image-8.png', retryNote: 'Ignore [Image #1] and check [Image #8].' },
+    { label: 'the original task has no image', base: 'Original task without images',
+      file: 'image-2.png', retryNote: 'Ignore [Image #1] and check [Image #2].' },
+  ])('should number a new attachment after the original task and skip an unattached note number when $label', ({ base, file, retryNote }) => {
+    const projectDir = createTempRoot();
+    const attachment = { ...createAttachment(projectDir, 'new-image'), placeholder: '[Image #7]', fileName: 'image-7.png' };
+
+    const prepared = prepareRetryTaskSpecWithAttachments(
+      projectDir, base, 'Ignore [Image #1] and check [Image #7].', [attachment],
+    );
+
+    expect(prepared?.retryNote).toBe(retryNote);
+    expect(fs.readdirSync(path.join(prepared!.taskDir, 'attachments'))).toEqual([file]);
   });
 
   it('should reject symlinked task_dir order.md before preparing retry attachments', () => {

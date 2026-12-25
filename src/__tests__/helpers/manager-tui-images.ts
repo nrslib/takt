@@ -499,6 +499,36 @@ it.each([
   } finally { resuming.resolve(resumed); }
 });
 
+it('lets a later message name the image a waiting message holds after a draft naming it was cleared', async () => {
+  const context = mountImages();
+  const resumed = { id: '33333333-3333-4333-8333-333333333333', placeholder: '[Image #1]', path: '/private/manager-images/image-1.png' };
+  const resuming = deferred<typeof resumed>();
+  context.app.stdin.write('\x16');
+  await waitFor(() => expect(promptFrame(context)).toContain('[Image #1]'));
+  context.client.change({ connection: 'disconnected' });
+  context.client.change({ connection: 'connected', readStatus: 'complete' });
+  context.client.prepareImage.mockReturnValueOnce(resuming.promise);
+  try {
+    context.app.stdin.write(ENTER);
+    await waitFor(() => expect(context.client.prepareImage).toHaveBeenCalledTimes(2));
+    context.app.stdin.write('draft [Image #1]');
+    await waitFor(() => expect(promptFrame(context)).toContain('draft [Image #1]'));
+    context.app.stdin.write('\x03');
+    await waitFor(() => expect(promptFrame(context)).toContain('Discuss your goal'));
+    context.app.stdin.write('again [Image #1]');
+    await waitFor(() => expect(promptFrame(context)).toContain('again [Image #1]'));
+    context.app.stdin.write(ENTER);
+    await waitFor(() => expect(promptFrame(context)).toContain('Discuss your goal'));
+    expect(context.client.submit).not.toHaveBeenCalled();
+
+    resuming.resolve(resumed);
+    await waitFor(() => expect(context.client.commands()).toEqual([
+      { kind: 'message', text: '[Image #1]', imageAttachmentIds: [resumed.id] },
+      { kind: 'message', text: 'again [Image #1]', imageAttachmentIds: [resumed.id] },
+    ]));
+  } finally { resuming.resolve(resumed); }
+});
+
 it('exits on Ctrl+C with an empty input while preparing an image and cleans up without submitting', async () => {
   const context = mountImages();
   const preparation = deferred<{ id: string; placeholder: string; path: string }>();
@@ -595,6 +625,74 @@ it('keeps a sent manager image attachable after a draft naming its number is cle
   ]));
 });
 
+it.each([
+  { label: 'the daemon rejected its message', reject: true },
+  { label: 'its skill could not be read after a reconnect', reject: false },
+])('decides whether a cleared manager image stays usable by what was accepted when $label', async ({ reject }) => {
+  const context = mountImages();
+  const send = async (text: string): Promise<void> => {
+    if (text !== '') context.app.stdin.write(text);
+    await waitFor(() => expect(promptFrame(context)).toContain('[Image #1]'));
+    context.app.stdin.write(ENTER);
+    await waitFor(() => expect(promptFrame(context)).toContain('Discuss your goal'));
+  };
+  if (reject) context.client.submit.mockResolvedValueOnce({ kind: 'error', code: 'queue_full', message: getLabel('manager.conversation.queue_full', 'en') });
+  context.app.stdin.write('\x16');
+  await send('');
+  await waitFor(() => expect(context.client.submit).toHaveBeenCalledTimes(1));
+  context.app.stdin.write('draft [Image #1]');
+  await waitFor(() => expect(promptFrame(context)).toContain('draft [Image #1]'));
+  context.app.stdin.write('\x03');
+  await waitFor(() => expect(promptFrame(context)).toContain('Discuss your goal'));
+  if (!reject) {
+    context.client.change({ connection: 'disconnected' });
+    context.client.change({ connection: 'connected', readStatus: 'complete' });
+    context.client.prepareImage.mockResolvedValue({
+      id: '22222222-2222-4222-8222-222222222222', placeholder: '[Image #1]', path: '/private/manager-images/image-1.png',
+    });
+    await send('/skill:claude:no-such-skill-for-image [Image #1]');
+    await waitFor(() => expect(context.client.prepareImage).toHaveBeenCalledTimes(2));
+  }
+
+  await send('use [Image #1]');
+  await waitFor(() => expect(context.client.submit).toHaveBeenCalledTimes(2));
+  expect(context.client.commands()[1]).toEqual({ kind: 'message', text: 'use [Image #1]',
+    ...(reject ? {} : { imageAttachmentIds: ['22222222-2222-4222-8222-222222222222'] }) });
+});
+
+it('does not attach an image cleared from a discussion when the conversation draft wrote its number first', async () => {
+  const context = mountImages();
+  const assignment = context.client.getSnapshot().items[0]!;
+  const question = createInquiry({ body: 'Which output format?' });
+  const target = { goalId: null, owner: { kind: 'repository' as const, repositoryDirectory: context.cwd } };
+  context.client.change({ items: [assignment, { kind: 'inquiry', inquiry: { target, question } }] });
+  await waitFor(() => expect(context.app.lastFrame()).toContain('Pending 1'));
+  context.app.stdin.write('[Image #1]');
+  await waitFor(() => expect(promptFrame(context)).toContain('[Image #1]'));
+
+  context.app.stdin.write(QUESTION_MENU);
+  await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.selectionTitles.answer', 'en')));
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(promptFrame(context)).toContain(getLabel('manager.answerPrompt', 'en')));
+  context.app.stdin.write('\t');
+  await waitFor(() => expect(context.app.lastFrame()).toContain('› Discuss this question'));
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(context.app.lastFrame()).toContain('Discussing question'));
+  context.app.stdin.write('\x16');
+  await waitFor(() => expect(promptFrame(context)).toContain('[Image #1]'));
+  context.app.stdin.write('\x03');
+  await waitFor(() => expect(promptFrame(context)).not.toContain('[Image #1]'));
+
+  context.app.stdin.write(ESC);
+  await waitFor(() => expect(promptFrame(context)).toContain(getLabel('manager.answerPrompt', 'en')));
+  context.app.stdin.write(ESC);
+  await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.selectionTitles.answer', 'en')));
+  context.app.stdin.write(ESC);
+  await waitFor(() => expect(promptFrame(context)).toContain('[Image #1]'));
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(context.client.commands()).toEqual([{ kind: 'message', text: '[Image #1]' }]));
+});
+
 it.each(['\x07', '\x1b\\'])('keeps discarding a cleared manager image payload after Ctrl+O until its %j terminator and sends only the next input', async (terminator) => {
   const context = mountImages();
   const encoded = osc(png).slice(0, -1);
@@ -664,7 +762,7 @@ it('keeps a manager conversation draft image when a cleared discussion draft nam
   ]));
 });
 
-it('ends a cleared image wait on a lone BEL and runs the Ctrl+G goal operation', async () => {
+it('runs the Ctrl+G goal operation and reads later input after a lone BEL during a cleared image wait', async () => {
   const context = mountImages();
   context.app.stdin.write('draft');
   await waitFor(() => expect(promptFrame(context)).toContain('draft'));
@@ -712,7 +810,7 @@ it('withdraws a cleared manager draft image stashed behind history browsing', as
   ]));
 });
 
-it('keeps a manager discussion draft image recalled from history after its draft is cleared', async () => {
+it('withdraws a manager discussion draft image recalled from history when Ctrl+C clears it', async () => {
   const context = mountImages();
   const assignment = context.client.getSnapshot().items[0]!;
   const question = createInquiry({ body: 'Which output format?' });
@@ -742,12 +840,33 @@ it('keeps a manager discussion draft image recalled from history after its draft
   await waitFor(() => expect(promptFrame(context)).toContain('[Image #1]'));
   context.app.stdin.write(ENTER);
   await waitFor(() => expect(context.client.commands()).toEqual([
-    { kind: 'message', text: '[Image #1]', imageAttachmentIds: [imageId] },
+    { kind: 'message', text: '[Image #1]' },
   ]));
+});
+
+it('withdraws a manager image whose line failed before it was sent when Ctrl+C clears the recalled line', async () => {
+  const context = mountImages();
+  context.app.stdin.write('/skill:claude:no-such-skill-for-image ');
+  context.app.stdin.write('\x16');
+  await waitFor(() => expect(promptFrame(context)).toContain('[Image #1]'));
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(context.app.lastFrame()).toContain('no-such-skill-for-image'));
+  await waitFor(() => expect(promptFrame(context)).not.toContain('[Image #1]'));
+  context.app.stdin.write(UP);
+  await waitFor(() => expect(promptFrame(context)).toContain('[Image #1]'));
+  context.app.stdin.write('\x03');
+  await waitFor(() => expect(promptFrame(context)).not.toContain('[Image #1]'));
+
+  context.app.stdin.write('use [Image #1]');
+  await waitFor(() => expect(promptFrame(context)).toContain('use [Image #1]'));
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(context.client.commands()).toEqual([{ kind: 'message', text: 'use [Image #1]' }]));
 });
 
 it.each([
   { label: 'a single character', input: 'a', typed: 'a' },
+  { label: 'Ctrl+G', input: '\x07', typed: '' },
+  { label: 'a closing bracket and a letter', input: ']x', typed: ']x' },
   { label: 'a bracketed paste', input: '\x1b[200~pasted\x1b[201~', typed: 'pasted' },
   { label: 'Enter', input: ENTER, typed: '' },
 ])('keeps discarding a cleared manager image payload after $label', async ({ input, typed }) => {
@@ -764,7 +883,7 @@ it.each([
     expect(promptFrame(context)).not.toContain('draft');
   });
 
-  context.app.stdin.write(input);
+  for (const character of input.startsWith('\x1b') ? [input] : input) context.app.stdin.write(character);
   await new Promise<void>((resolve) => setImmediate(resolve));
   context.app.stdin.write(encoded.slice(30) + '\x07');
   await new Promise<void>((resolve) => setImmediate(resolve));
@@ -1023,4 +1142,28 @@ it('keeps a manager answer free of a cleared image ST terminator after one typed
   expect(promptFrame(context)).not.toContain('\\');
   context.app.stdin.write('\\');
   await waitFor(() => expect(promptFrame(context)).toContain('a\\'));
+});
+
+it('withdraws a manager image whose re-preparation failed after a reconnect when Ctrl+C clears the draft naming it', async () => {
+  const context = mountImages();
+  context.app.stdin.write('\x16');
+  await waitFor(() => expect(promptFrame(context)).toContain('[Image #1]'));
+  context.client.change({ connection: 'disconnected' });
+  context.client.change({ connection: 'connected', readStatus: 'complete' });
+  context.client.prepareImage.mockRejectedValueOnce(new Error('Image preparation unavailable'));
+
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(context.app.lastFrame()).toContain('Image preparation unavailable'));
+  expect(context.client.submit).not.toHaveBeenCalled();
+
+  context.app.stdin.write('draft [Image #1]');
+  await waitFor(() => expect(promptFrame(context)).toContain('draft [Image #1]'));
+  context.app.stdin.write('\x03');
+  await waitFor(() => expect(promptFrame(context)).toContain('Discuss your goal'));
+
+  context.app.stdin.write('use [Image #1]');
+  await waitFor(() => expect(promptFrame(context)).toContain('use [Image #1]'));
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(context.client.commands()).toEqual([{ kind: 'message', text: 'use [Image #1]' }]));
+  expect(context.client.prepareImage).toHaveBeenCalledTimes(2);
 });

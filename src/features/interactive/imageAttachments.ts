@@ -102,31 +102,25 @@ export function cleanupInteractiveResultAttachments(result: ImageAttachmentClean
 }
 
 export interface SentImageAttachments {
-  /** Placeholders of the images a line entered now names, leaving out the withdrawn ones. */
+  /** Placeholders of the images a line entered now names, leaving out the withdrawn ones that were never sent. */
   select(text: string): readonly string[];
-  /** Withdraws the images a cleared draft names, except those an entered line already named. */
-  withdraw(text: string): void;
+  /** Withdraws the images a cleared draft names, except those a queued line still holds. */
+  withdraw(text: string, queued: readonly string[]): void;
   record(placeholders: readonly string[]): void;
   list(): InteractiveImageAttachment[];
 }
 
 export function createSentImageAttachments(store: ImageAttachmentStore): SentImageAttachments {
   const sent = new Set<string>();
-  const entered = new Set<string>();
   const withdrawn = new Set<string>();
   return {
     select(text) {
-      const selected = selectNamedImages(store, text).filter((placeholder) => !withdrawn.has(placeholder));
-      for (const placeholder of selected) {
-        entered.add(placeholder);
-      }
-      return selected;
+      return selectNamedImages(store, text)
+        .filter((placeholder) => sent.has(placeholder) || !withdrawn.has(placeholder));
     },
-    withdraw(text) {
+    withdraw(text, queued) {
       for (const placeholder of selectNamedImages(store, text)) {
-        if (!entered.has(placeholder)) {
-          withdrawn.add(placeholder);
-        }
+        if (!queued.includes(placeholder)) withdrawn.add(placeholder);
       }
     },
     record(placeholders) {
@@ -140,7 +134,7 @@ export function createSentImageAttachments(store: ImageAttachmentStore): SentIma
 
 function containsPathToken(text: string, filePath: string): boolean {
   const escaped = filePath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`(?<![\\w-])${escaped}(?![\\w-]|\\.[A-Za-z0-9])`).test(text);
+  return new RegExp(`(?<![\\w.~-])${escaped}(?![\\w/\\\\-]|\\.[\\p{L}\\p{N}])`, 'u').test(text);
 }
 
 /** Placeholders of the stored images a line names, by number or by temp path. */
