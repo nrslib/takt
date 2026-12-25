@@ -56,7 +56,7 @@ export interface PrDetails extends Omit<PrExecutionContext, 'prNumber'> {
 }
 
 export interface PrFinalReview {
-  readonly preparing: boolean;
+  readonly onPreparationComment?: (head: string) => void;
   run<T>(pr: number, expectedHead: string | undefined, publish: (head: string) => T,
     fetchStatus?: () => Promise<PrStatus>): Promise<T>;
 }

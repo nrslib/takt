@@ -165,6 +165,30 @@ describe('SystemStepExecutor rule resolution', () => {
     }));
   });
 
+  it('binds each concurrent effect to its own workflow status input and completion rule', async () => {
+    const systemStepServicesFactory = vi.fn(() => ({
+      resolveSystemInput: vi.fn(), executeEffect: vi.fn().mockResolvedValue({ success: true }),
+    }));
+    const status = { type: 'pr_status', source: 'current_pr', as: 'status', recheck_caccia_from: 'caccia' } as const;
+    await Promise.all(['prepared', 'warning'].map(name => {
+      const child = new SystemStepExecutor({
+        task: '', projectCwd: '/project', getCwd: () => '/execution',
+        getRuleContext: () => ({}), getStatusJudgmentContext, systemStepServicesFactory,
+        finalReviewStatusInput: name === 'prepared' ? status : undefined,
+      });
+      return child.run(makeStep({
+        name, kind: 'system', effects: [{ type: 'comment_pr', pr: 42, body: name }],
+        rules: [makeRule('when(true)', name === 'prepared' ? 'COMPLETE' : 'ABORT')],
+      }), createState());
+    }));
+    expect(systemStepServicesFactory).toHaveBeenCalledWith(expect.objectContaining({
+      stepName: 'prepared', completesWorkflow: true, finalReviewStatusInput: status,
+    }));
+    expect(systemStepServicesFactory).toHaveBeenCalledWith(expect.objectContaining({
+      stepName: 'warning', completesWorkflow: false, finalReviewStatusInput: undefined,
+    }));
+  });
+
   it('evaluates current command bindings without persisting short aliases', async () => {
     const inputExecutor = new SystemStepExecutor({
       task: '', projectCwd: '/project', getCwd: () => '/execution',

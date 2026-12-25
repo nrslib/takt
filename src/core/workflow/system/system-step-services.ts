@@ -157,4 +157,4 @@ export interface SystemStepServices {
   ): Promise<Record<string, unknown>>;
 }
 
-export type SystemStepServicesFactory = (options: SystemStepServicesOptions) => SystemStepServices;
+export type SystemStepServicesFactory = (options: SystemStepServicesOptions & { readonly stepName: string }) => SystemStepServices;

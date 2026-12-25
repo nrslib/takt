@@ -42,7 +42,7 @@ interface ReviewOptions {
   goalId: string;
   prNumber: number;
   projectCwd: string;
-  preparing: boolean;
+  onPreparationComment?: PrFinalReview['onPreparationComment'];
   preparedHead?: string;
   readGoal: () => Goal;
   status: () => Promise<PrStatus>;
@@ -131,5 +131,5 @@ export function createManagerFinalReview(options: ReviewOptions): PrFinalReview 
       return { decision: result.data.decision, reason: sanitizeSensitiveText(result.data.reason) };
     }
   }
-  return { preparing: options.preparing, run };
+  return { onPreparationComment: options.onPreparationComment, run };
 }

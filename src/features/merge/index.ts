@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import type { MergeSettings } from '../../core/models/config-types.js';
 import type { WorkflowPrListWhere } from '../../core/models/workflow-system-input-types.js';
+import { acceptsPrStatus, isMergeStatePending } from '../../core/workflow/system/pr-ci-policy.js';
 import { matchesPrWhere } from '../../core/workflow/system/pr-matcher.js';
 import { createPullRequestContext } from '../../core/workflow/pr-context.js';
 import { getGitProvider } from '../../infra/git/index.js';
@@ -444,10 +445,12 @@ async function runPrMergeWorkflow(
     return latest.headSha;
   };
   const goalId = data.goal_id;
+  let notifiedHead: string | undefined;
   const reviewConfig = goalId === undefined ? undefined : resolveManagerConfig(request.projectCwd).finalReview;
   const finalReview = goalId !== undefined && reviewConfig?.enabled
     ? createManagerFinalReview({
-      config: reviewConfig, goalId, prNumber: request.prNumber, preparing: data.merge_until === 'prepare',
+      config: reviewConfig, goalId, prNumber: request.prNumber,
+      onPreparationComment: data.merge_until === 'prepare' ? head => { notifiedHead = head; } : undefined,
       projectCwd: request.projectCwd, git, abortSignal: request.abortSignal,
       readGoal: () => readMergeGoal(request.projectCwd, goalId, task),
       preparedHead: reusePreparedHead ? headSha : undefined,
@@ -510,19 +513,38 @@ async function runPrMergeWorkflow(
     skipWorktreeRuntimeProtection: true,
   }, ...(request.pullRequest === undefined ? [] : [{ gitProvider: provider }]));
   if (!result.success) log.error('PR workflow failed', { prNumber: request.prNumber });
-  const { merged, headSha: publishedHeadSha } = await fetchStatus(request.prNumber, request.projectCwd,
-    { signal: request.abortSignal });
-  const preparedPrHeadSha = data.goal_id !== undefined && data.merge_until === 'prepare' && result.success && !merged
-    && result.preparedPrHeadSha === publishedHeadSha ? result.preparedPrHeadSha : undefined;
-  if (result.success && !merged && finalReview) {
-    if (finalReview.preparing && result.preparedPrHeadSha !== undefined) {
-      // The built-in preparation reviewed this head before posting. Only recheck the target.
-      if (preparedPrHeadSha === undefined || preparedPrHeadSha !== await fetchCurrentHead()) {
+  // A custom comment can complete its workflow without producing a reusable prepared head.
+  async function readCompletionStatus() {
+    const current = await fetchStatus(request.prNumber, request.projectCwd,
+      { signal: request.abortSignal, ...(notifiedHead && { ci: request.settings.ci }) });
+    if (notifiedHead && !current.merged) {
+      if (current.headSha !== notifiedHead || await fetchCurrentHead() !== notifiedHead) {
         throw new Error('PR head changed after the preparation comment');
       }
-    } else {
-      await finalReview.run(request.prNumber, result.preparedPrHeadSha ?? publishedHeadSha, head => head);
+      if (result.preparedPrHeadSha !== undefined && (!acceptsPrStatus(current) || isMergeStatePending(current))) {
+        throw new Error('PR checks no longer pass after the preparation comment');
+      }
     }
+    return current;
+  }
+  const status = await readCompletionStatus().catch((error: unknown) => {
+    if (notifiedHead && !request.abortSignal?.aborted) {
+      try {
+        const correction = provider.commentOnPr(request.prNumber,
+          `TAKT could not confirm preparation for head ${notifiedHead}. Disregard the earlier preparation notice and recheck this PR before merging.`,
+          request.projectCwd);
+        if (!correction.success) throw new Error(correction.error);
+      } catch (failure) {
+        throw new Error(`${getErrorMessage(error)}. Could not post correction: ${sanitizeSensitiveText(getErrorMessage(failure))}`);
+      }
+    }
+    throw error;
+  });
+  const { merged, headSha: publishedHeadSha } = status;
+  const preparedPrHeadSha = data.goal_id !== undefined && data.merge_until === 'prepare' && result.success && !merged
+    && result.preparedPrHeadSha === publishedHeadSha ? result.preparedPrHeadSha : undefined;
+  if (result.success && !merged && finalReview && !notifiedHead) {
+    await finalReview.run(request.prNumber, result.preparedPrHeadSha ?? publishedHeadSha, head => head);
   }
   return { success: result.success, merged, headSha: publishedHeadSha,
     ...(preparedPrHeadSha === undefined ? {} : { preparedPrHeadSha }),

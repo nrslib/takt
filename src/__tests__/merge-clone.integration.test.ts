@@ -1403,9 +1403,9 @@ describe('Merge PR persistent clone ownership', () => {
       },
     );
 
-    it.each(['reject', 'failure_comment', 'agreement', 'base_branch', 'merge_base', 'ci', 'changes_requested'] as const)(
+    it.each(['reject', 'custom_ci_after_comment', 'failure_comment', 'agreement', 'base_branch', 'merge_base', 'ci', 'changes_requested'] as const)(
       'revalidates the goal PR before a custom workflow publishes its final effect: %s', async scenario => {
-        const preparing = scenario === 'reject' || scenario === 'failure_comment';
+        const preparing = scenario === 'reject' || scenario === 'failure_comment' || scenario === 'custom_ci_after_comment';
         const workflow = join(project, 'publish.yaml');
         writeFileSync(workflow, [
           'name: publish', 'initial_step: publish', 'steps:', '  - name: publish', '    mode: system', '    effects:',
@@ -1419,7 +1419,13 @@ describe('Merge PR persistent clone ownership', () => {
         mocks.workflow.mockImplementation((request: WorkflowExecutionRequest, context) => actual.runWorkflowExecution({
           ...request, agentOverrides: { provider: 'mock' }, outputMode: 'silent',
         }, context));
-        const comment = vi.spyOn(GitHubProvider.prototype, 'commentOnPr').mockReturnValue({ success: true });
+        const comment = vi.spyOn(GitHubProvider.prototype, 'commentOnPr').mockImplementation(() => {
+          if (scenario === 'custom_ci_after_comment') {
+            mocks.status.mockResolvedValue({ number: 123, headSha: prHead, ci: { finished: false, passed: false },
+              merged: false, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', reviewDecision: '' });
+          }
+          return { success: true };
+        });
         const merge = vi.spyOn(GitHubProvider.prototype, 'mergePr').mockReturnValue({ success: true });
         vi.mocked(runAgent).mockImplementation(async () => {
           if (scenario === 'agreement') {
@@ -1442,15 +1448,20 @@ describe('Merge PR persistent clone ownership', () => {
         });
         const task = runner.claimNextTasks(1)[0]!;
         const result = await executePersistedPrMergeTask(task, runner, project, undefined, { outputMode: 'silent' });
-        expect(result).toMatchObject({ success: false, outcome: 'unresolved' });
+        if (scenario === 'custom_ci_after_comment') {
+          expect(result).toMatchObject({ success: true, outcome: 'prepared' });
+          expect(result.completion?.preparedPrHeadSha).toBeUndefined();
+        } else {
+          expect(result).toMatchObject({ success: false, outcome: 'unresolved' });
+        }
         expect(runAgent).toHaveBeenCalledTimes(scenario === 'failure_comment' ? 0 : 1);
-        expect(comment).toHaveBeenCalledTimes(scenario === 'failure_comment' ? 1 : 0);
+        expect(comment).toHaveBeenCalledTimes(preparing && scenario !== 'reject' ? 1 : 0);
         expect(merge).not.toHaveBeenCalled();
       },
     );
 
     it.each([
-      'review_lock_head', 'review_child_threads', 'review_ci_after_comment', 'review_base_after_comment', 'review_head_after_comment',
+      'review_lock_head', 'review_child_threads', 'review_ci_after_comment', 'review_details_after_comment', 'review_base_after_comment', 'review_head_after_comment',
       'review_prepare_threads', 'review_merge_threads', 'review_approved', 'review_rejected', 'review_changed', 'review_uncertain', 'review_failed', 'review_invalid',
       'unchanged', 'no_ci', 'skip_ci', 'rerunning_ci', 'new_caccia_fix', 'unresolved_caccia', 'unknown_after_caccia_push',
       'behind', 'behind_after_caccia', 'behind_after_caccia_failed_ci', 'blocked', 'blocked_then_resolved',
@@ -1616,6 +1627,7 @@ describe('Merge PR persistent clone ownership', () => {
       });
       const comment = vi.spyOn(GitHubProvider.prototype, 'commentOnPr').mockImplementation((_pr, body) => {
         if (scenario === 'head_changed_at_prepare_completion' && step === 'prepared') advancePr();
+        if (scenario === 'review_details_after_comment') mocks.details.mockRejectedValue(new Error('Details unavailable'));
         if (scenario === 'review_base_after_comment' || scenario === 'review_head_after_comment') {
           mocks.details.mockResolvedValue({ number: 123, headBranch: goal.branch, headRepositoryUrl: fork,
             headRepositoryPushUrls: [fork], sameRepository: true,
@@ -1650,15 +1662,18 @@ describe('Merge PR persistent clone ownership', () => {
             taskName: queued.taskName, runSlug: expect.any(String), result: expect.objectContaining({ preparedPrHeadSha: preparedHead }) }) }));
         } finally { finishNotification.resolve(); await preparing; }
       }
-      if (scenario === 'review_base_after_comment' || scenario === 'review_head_after_comment') {
+      if (scenario.endsWith('_after_comment')) {
         expect(await preparing).toMatchObject({ fail: 1 });
-        expect(comment).toHaveBeenCalledOnce();
+        expect(comment).toHaveBeenCalledTimes(2);
+        expect(comment.mock.calls[1]?.[1]).toContain(`head ${preparedHead}. Disregard the earlier preparation notice`);
         expect(reviewAgent).toHaveBeenCalledOnce();
         expect(notify).not.toHaveBeenCalled();
         expect(merge).not.toHaveBeenCalled();
         const completion = runner.listTaskStateItems().find(task => task.name === queued.taskName)?.completion;
         expect(completion).toMatchObject({ success: false, mergeOutcome: 'unresolved',
-          failureReason: expect.stringContaining(scenario === 'review_base_after_comment' ? 'identity changed' : 'head changed') });
+          failureReason: expect.stringContaining(scenario === 'review_base_after_comment' ? 'identity changed'
+            : scenario === 'review_details_after_comment' ? 'Details unavailable'
+            : scenario === 'review_ci_after_comment' ? 'checks no longer pass' : 'head changed') });
         expect(completion?.preparedPrHeadSha).toBeUndefined();
         return;
       }

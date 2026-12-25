@@ -396,8 +396,6 @@ async function executeWorkflowInternal(
   let openCodeExternalDirectories: readonly string[] | undefined;
   let eventBridge: WorkflowExecutionEventBridge | undefined;
   let cacciaFailure: { step: string; reason: string } | undefined;
-  let activeStep: WorkflowStep;
-  let activeWorkflow: WorkflowConfig;
   let runExecution: Pick<WorkflowRunExecutionHandle, 'run'> | undefined;
   let runExecutionControl: WorkflowRunExecutionControl | undefined;
   let abortHandler: AbortHandler | undefined;
@@ -578,13 +576,10 @@ async function executeWorkflowInternal(
         prGitOperations: prExecution.prGitOperations,
         phase1ProcessSafetyByStep,
         systemStepServicesFactory: (serviceOptions) => {
-          const stepName = activeStep.name;
+          const { stepName } = serviceOptions;
           return createDefaultSystemStepServices({
             ...serviceOptions,
             finalReview: options.finalReview,
-            finalReviewStatusInput: options.finalReview && activeWorkflow.steps.find(step => step.name === 'wait_ci')
-              ?.systemInputs?.find(input => input.type === 'pr_status' && input.recheck_caccia_from !== undefined),
-            completesWorkflow: activeStep.rules?.some(rule => rule.next === 'COMPLETE'),
             runPaths: bootstrap.runPaths,
             ...gitSafety,
             ...(options.cacciaExecutionSource === undefined ? {} : { cacciaService: {
@@ -613,7 +608,6 @@ async function executeWorkflowInternal(
 
       engine.on('step:start', (startedStep: WorkflowStep, _iteration, _instruction, _provider, _workflowName,
         _resumeStepName, _stepIteration, stack) => {
-        activeStep = startedStep;
         if (cacciaFailure !== undefined) {
           const reference = `${cacciaFailure.step}.caccia.error`;
           const reportsFailure = startedStep.effects?.some((effect) => effect.type === 'comment_pr'
@@ -638,7 +632,6 @@ async function executeWorkflowInternal(
             steps = getAllParallelSubSteps(step.parallel);
           }
         }
-        activeWorkflow = workflow;
       });
 
       engine.on('step:complete', (_step: WorkflowStep, response: AgentResponse) => {

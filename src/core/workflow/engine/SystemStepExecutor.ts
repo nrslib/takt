@@ -5,6 +5,7 @@ import type {
   SystemStepRuntimeState,
   SystemStepInputResolutionContext,
   SystemStepServicesFactory,
+  SystemStepServicesOptions,
 } from '../system/system-step-services.js';
 import { resolveWorkflowStateReference } from '../state/workflow-state-access.js';
 import { waitForStepDelay } from './step-delay.js';
@@ -36,6 +37,7 @@ interface SystemStepExecutorDeps extends PrMergeOptions {
     runtime?: RuntimeStepResolution,
   ) => StatusJudgmentPhaseContext;
   readonly systemStepServicesFactory?: SystemStepServicesFactory;
+  readonly finalReviewStatusInput?: SystemStepServicesOptions['finalReviewStatusInput'];
   readonly abortSignal?: AbortSignal;
   readonly persistState?: (state: WorkflowState) => void;
   readonly createProviderStream?: (step: WorkflowStep, provider: ProviderType, model: string | undefined) => StreamCallback | undefined;
@@ -101,6 +103,9 @@ export class SystemStepExecutor {
     }
     const createProviderStream = this.deps.createProviderStream;
     return this.deps.systemStepServicesFactory({
+      stepName: step.name,
+      completesWorkflow: step.rules?.some(rule => rule.next === 'COMPLETE'),
+      finalReviewStatusInput: this.deps.finalReviewStatusInput,
       cwd,
       contextDirectory: this.deps.getContextDirectory?.(),
       projectCwd: this.deps.projectCwd,

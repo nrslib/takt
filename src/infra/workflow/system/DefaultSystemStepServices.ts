@@ -209,12 +209,16 @@ async function runEffect(
       return enqueueTaskEffect(options, payload as Parameters<typeof enqueueTaskEffect>[1]);
     case 'comment_pr': {
       const comment = payload as Parameters<typeof commentPrEffect>[1];
-      if (options.finalReview?.preparing && options.completesWorkflow) {
+      const onPreparationComment = options.finalReview?.onPreparationComment;
+      if (options.finalReview && onPreparationComment && options.completesWorkflow) {
         const status = state.systemContexts.get('wait_ci')?.status;
         const head = status && typeof status === 'object' && 'headSha' in status && typeof status.headSha === 'string'
           ? status.headSha : undefined;
-        return options.finalReview.run(comment.pr, head, () => commentPrEffect(options, comment),
-          finalReviewStatus(options, state));
+        return options.finalReview.run(comment.pr, head, reviewedHead => {
+          const result = commentPrEffect(options, comment);
+          if (result.success === true) onPreparationComment(reviewedHead);
+          return result;
+        }, finalReviewStatus(options, state));
       }
       return commentPrEffect(options, comment);
     }
