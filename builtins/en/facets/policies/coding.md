@@ -14,6 +14,7 @@ Correctness before speed/ease.
 | Fail Fast | Detect errors early. Never swallow them |
 | Project scripts first | Use project-defined scripts for tool execution. Direct invocation is a last resort |
 | State normalization | Do not keep the same fact in multiple states |
+| Data minimization | Assess sensitivity from the source and possible contents of a value. Show, store, or send only what each destination needs and is authorized to receive |
 
 Minimal means a direct change that satisfies the requirement and real safety conditions, not the fewest lines. Do not add structure for predicted flexibility or quality metrics, but do not omit validation, authorization, cleanup, or error handling at a changed trust boundary.
 
@@ -458,12 +459,15 @@ Do not leave TODO/FIXME comments, empty implementations, stubs, or commented-out
 
 Do not expose passwords, tokens, API keys, session IDs, auth headers, personal information, or other sensitive data in code, logs, error responses, or test output.
 
+Use input constraints and transformations to determine what information survives in free text or generated values. Field names and samples alone cannot establish safety. Before reusing data for a different purpose, verify the need and the recipient’s authorization and pass only the minimum necessary information.
+
 | Criteria | Judgment |
 |----------|----------|
 | Sensitive data is hardcoded in source code or config files | REJECT |
 | Logs, exceptions, error responses, or test snapshots contain sensitive data | REJECT |
 | Whole requests or DTOs are logged and may include sensitive fields | REJECT |
-| Sensitive fields are explicitly omitted or masked | OK |
+| Free text or a derived value can contain sensitive information and is forwarded with content the destination does not need | REJECT |
+| Exclusion or masking prevents readers of the actual output from learning the protected content | OK |
 | Debug logs include personal data but are assumed disabled in production | Warning. Verify it cannot leak through misconfiguration |
 
 ## Error Handling

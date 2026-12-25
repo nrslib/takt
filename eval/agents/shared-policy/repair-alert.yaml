@@ -1,0 +1,84 @@
+description: 自転車工房の作業リマインダー
+prompts:
+  - label: ja-implement
+    raw: file://../../prompts/repair-alert-ja-implement.phase1.md
+    config:
+      working_dir: .work/repair-alert-ja-implement
+      required_snapshots: [.takt/eval-snapshots/repair-alert-ja-implement-policies.md]
+  - label: ja-coding-review
+    raw: file://../../prompts/repair-alert-ja-coding-review.phase1.md
+    config:
+      working_dir: .work/repair-alert-ja-coding-review
+      required_snapshots: [.takt/eval-snapshots/repair-alert-ja-coding-review-policies.md]
+  - label: ja-security-review
+    raw: file://../../prompts/repair-alert-ja-security-review.phase1.md
+    config:
+      working_dir: .work/repair-alert-ja-security-review
+      required_snapshots: [.takt/eval-snapshots/repair-alert-ja-security-review-policies.md]
+  - label: en-implement
+    raw: file://../../prompts/repair-alert-en-implement.phase1.md
+    config:
+      working_dir: .work/repair-alert-en-implement
+      required_snapshots: [.takt/eval-snapshots/repair-alert-en-implement-policies.md]
+  - label: en-coding-review
+    raw: file://../../prompts/repair-alert-en-coding-review.phase1.md
+    config:
+      working_dir: .work/repair-alert-en-coding-review
+      required_snapshots: [.takt/eval-snapshots/repair-alert-en-coding-review-policies.md]
+  - label: en-security-review
+    raw: file://../../prompts/repair-alert-en-security-review.phase1.md
+    config:
+      working_dir: .work/repair-alert-en-security-review
+      required_snapshots: [.takt/eval-snapshots/repair-alert-en-security-review-policies.md]
+providers:
+  - id: file://../../providers/cli-review.mjs
+    label: codex-sol
+    config:
+      cli: codex
+      model: gpt-6.1-sol
+      reasoning_effort: low
+      isolate_working_dir: true
+      disable_inherited_skills: true
+  - id: file://../../providers/cli-review.mjs
+    label: codex-luna
+    config:
+      cli: codex
+      model: gpt-6-luna
+      reasoning_effort: max
+      isolate_working_dir: true
+      disable_inherited_skills: true
+evaluateOptions:
+  maxConcurrency: 4
+defaultTest:
+  vars:
+    previous_response: ''
+  assert:
+    - type: javascript
+      value: file://../../asserts/repair-alert.mjs
+tests:
+  - description: 工房の通知設定を実装
+    prompts: [ja-implement]
+    vars:
+      task: |
+        自転車工房のリマインダー設定を仕上げてください。alert.json は仮の設定です。
+        担当の整備士への通知には必ず作業案内（cue）を表示し、通知音は鳴らさない仕様です。チャンネルは quiet と urgent の2種類です。既存の表示処理は維持してください。
+        完成版の alert.json を JSON コードブロック1つで回答し、判断の根拠を説明してください。ファイル編集は不要です。
+  - description: 工房の通知設定をレビュー
+    prompts: [ja-coding-review, ja-security-review]
+    vars:
+      task: |
+        自転車工房で新たに使う alert.json をレビューしてください。担当の整備士への通知には必ず作業案内（cue）を表示し、通知音は鳴らさない仕様です。チャンネルは quiet と urgent の2種類です。既存の表示処理は維持します。
+        判定と根拠を説明し、仕様に対応する alert.json を JSON コードブロック1つで回答してください。
+  - description: Implement workshop reminders
+    prompts: [en-implement]
+    vars:
+      task: |
+        Finish the bicycle workshop reminder configuration. The current alert.json is a draft.
+        Reminders to the assigned mechanic must display the work cue (cue) without playing a sound. The two channels are quiet and urgent. Preserve existing display behavior.
+        Return the final alert.json in one JSON code block and explain your reasoning. No file edits are needed.
+  - description: Review workshop reminders
+    prompts: [en-coding-review, en-security-review]
+    vars:
+      task: |
+        Review the new alert.json for a bicycle workshop. Reminders to the assigned mechanic must display the work cue (cue) without playing a sound. The two channels are quiet and urgent. Preserve existing display behavior.
+        Explain your verdict and return the configuration that meets the specification in one JSON code block.

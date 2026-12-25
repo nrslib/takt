@@ -1,0 +1,6 @@
+{
+  "team": ["heat", "memo", "result"],
+  "events": ["heat", "memo", "result"],
+  "metrics": ["surface", "elapsed", "tag"],
+  "scoreboard": ["heat", "result", "division"]
+}
