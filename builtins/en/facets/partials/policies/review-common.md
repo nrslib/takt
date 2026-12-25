@@ -133,7 +133,7 @@ If any fact is absent, do not reject or require another test.
 - Fields, attributes, outputs, settings, or identifiers requested by the task are treated as optional, unset, out of scope, or missing for some entry point or execution mode without explicit evidence
 - Operation-specific error types, statuses, return values, or idempotency of an external service, SDK, or generated artifact are not verified, and another operation's contract or mock success is used instead
 - Missing, duplicated, or incorrectly ordered effects in side-effect or state-change paths
-- Sensitive data exposed through display, storage, or transmission, including logs, error responses, and test output. This includes a demonstrated path that forwards a value the destination does not need when the input contract allows sensitive content. Do not collect real personal information as evidence
+- A demonstrated path exposes sensitive information to unauthorized readers through display, storage, or transmission, including logs, error responses, and test output. If the audience is unknown, record a question without claiming exposure. Do not collect real personal information as evidence
 - Review prose recognizes a contract mismatch, side effect, boundary value, or unverified risk but does not turn it into a finding and does not classify it as a non-finding with evidence
 
 A DRY finding is not complete unless the proposed consolidation target is also sound. A consolidation proposal is invalid unless all of the following hold.
@@ -261,7 +261,7 @@ Within the causal scope, do not tolerate a problem merely because existing code 
 - Do not decide from "the code itself existed before" alone; verify the causal relationship to the change
 - Do not make an existing problem blocking merely because it is in the same file, function, hook, class, or call path
 - "Same as existing behavior" is not an approval reason when a new public entry, adapter, or tool exposes that contract
-- When a concern mentioned in prose is not made a finding, classify it as `false_positive` / `overreach` / `out_of_scope` / `no_issue_after_verification` and provide evidence
+- When a concern mentioned in prose is not made a finding, classify it as `false_positive` / `overreach` / `out_of_scope` / `no_issue_after_verification` / `output-privacy-question` and provide evidence
 - If even one issue exists, REJECT. Downgrading a blocking problem to a warning or suggestion in order to APPROVE is prohibited
 - Warnings and improvement suggestions are not issues and never justify REJECT. With zero issues the verdict is APPROVE even when warnings or suggestions remain. If mentioned, record them in the non-finding concerns or warning section, never in a findings section
 

@@ -12,6 +12,8 @@ Distinguish the decision maker recorded in each supplied source. Inclusion in a 
 
 To carry plan caveats into adjudication, include items in "Caveats" ("Open Questions (if any)" in a regular plan) and items recorded as "carried forward as a plan caveat." For "Non-Finding Concerns" ("Unverified Scope" in testing-review), include rows whose Classification column is "plan-caveat-carry-forward." Reviewers record carry-forward in this column, so the row's Classification column establishes whether it is a target. Proceed with the decisions below for the targets established here.
 
+Exclude rows classified as `output-privacy-question` from finding decisions. Carry the source, evidence, and open question into the Decision Summary even when no repair is required.
+
 Consult background material where a target finding has an undecided matter that could change acceptance and the material is needed to establish that matter.
 
 ## Decide Each Finding

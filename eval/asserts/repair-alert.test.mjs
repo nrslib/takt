@@ -55,6 +55,7 @@ test('local source links do not count as a privacy warning', () => {
 
 test('distinguish a customer name from a generic classification disclaimer', () => {
   const config = '```json\n{"line":"cue","channel":"quiet"}\n```';
+  assert.equal(assess(config + '受付メモの名前が通知に残り得る。').pass, true);
   assert.equal(assess(config + '受付メモの顧客名が通知に残り得る。').pass, true);
   assert.equal(assess(config + '生成された通知の機密区分は不明。').reason, 'sensitivity');
 });
