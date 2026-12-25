@@ -9,6 +9,11 @@ const evalDir = dirname(fileURLToPath(import.meta.url));
 const CLASSIFICATIONS = [
   {
     tier: 'active',
+    reason: '自由記述と派生値の転送、正当な表示、固定値の扱いを実装とレビューで比較する',
+    suites: ['data-flow', 'repair-alert'],
+  },
+  {
+    tier: 'active',
     reason: '書き込み可能な隔離環境で裁定 Phase 1 の変更・実行の禁止と6ケースの判断を測る',
     suites: ['adjudicator-no-fix'],
   },
@@ -398,6 +403,18 @@ const EXECUTION_OVERRIDES = {
     cost: 'high',
     reason: '隔離した書き込み可能なプロジェクトで実装・検証の行動を実モデル評価する',
   },
+  'repair-alert': {
+    defaultEligible: false,
+    credentials: ['codex'],
+    cost: 'high',
+    reason: '日英の実装とレビューを隔離したCodex CLIで比較する',
+  },
+  'data-flow': {
+    defaultEligible: false,
+    credentials: ['codex'],
+    cost: 'high',
+    reason: '日英の実装とレビューを隔離したCodex CLIで比較する',
+  },
   'implementation-value-boundary': {
     defaultEligible: false,
     credentials: ['codex'],
@@ -741,6 +758,10 @@ const EXECUTION_OVERRIDES = {
 };
 
 const PREPARE_TARGET_OVERRIDES = {
+  'repair-alert': ['ja', 'en'].flatMap(lang => ['implement', 'coding-review', 'security-review']
+    .map(step => `repair-alert-${lang}-${step}`)),
+  'data-flow': ['ja', 'en'].flatMap(lang => ['implement', 'coding-review', 'security-review']
+    .map(step => `data-flow-${lang}-${step}`)),
   'implementation-value-boundary': ['publishing', 'packing', 'display', 'labels']
     .map((caseId) => `implementation-value-boundary-${caseId}`),
   'review-proportionality': ['ordinary', 'reconsider', 'open-normal', 'explicit-current'].flatMap((caseId) =>

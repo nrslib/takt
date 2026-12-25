@@ -39,6 +39,8 @@ Small / Medium / Large
 - **理由**: {選んだ理由}
 ```
 
+{{include:instructions/output-privacy}}
+
 **必須出力（見出しを含める）**
 ## 作業結果
 - {実施内容の要約}

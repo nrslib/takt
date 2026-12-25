@@ -24,6 +24,8 @@ Use reports in the Report Directory as the primary source of truth. If additiona
 1. Inspect the full diff and check that no unauthorized rename, move, comment deletion, UI copy change, accessible-name change, or test expectation change remains
 2. When a specification change replaces an old design, confirm that positive verification of the new specification exists and that absence of the old design is not used as its substitute. Do not remove a negative test that verifies an explicit rejection or exclusion contract
 
+{{include:instructions/output-privacy}}
+
 **Required output (include headings)**
 ## Work Results
 - {Summary of actions taken}

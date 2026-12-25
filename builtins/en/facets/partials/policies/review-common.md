@@ -260,7 +260,7 @@ Within the causal scope, do not tolerate a problem merely because existing code 
 - Do not decide from "the code itself existed before" alone; verify the causal relationship to the change
 - Do not make an existing problem blocking merely because it is in the same file, function, hook, class, or call path
 - "Same as existing behavior" is not an approval reason when a new public entry, adapter, or tool exposes that contract
-- When a concern mentioned in prose is not made a finding, classify it as `false_positive` / `overreach` / `out_of_scope` / `no_issue_after_verification` and provide evidence
+- When a concern mentioned in prose is not made a finding, classify it as `false_positive` / `overreach` / `out_of_scope` / `no_issue_after_verification` / `output-privacy-question` and provide evidence
 - If even one issue exists, REJECT. Downgrading a blocking problem to a warning or suggestion in order to APPROVE is prohibited
 - Warnings and improvement suggestions are not issues and never justify REJECT. With zero issues the verdict is APPROVE even when warnings or suggestions remain. If mentioned, record them in the non-finding concerns or warning section, never in a findings section
 

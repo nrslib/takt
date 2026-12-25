@@ -260,7 +260,7 @@ finding は現在のコード、型、スキーマ、一次仕様、または提
 - 「コード自体は以前から存在していた」だけでは判定せず、変更との因果関係を確認する
 - 同じファイル、関数、hook、クラス、呼び出し経路にあるという理由だけで既存問題をブロッキングにしない
 - 「既存実装と同じ挙動」は、新しい公開入口・adapter・tool がその契約を露出する変更の承認理由にならない
-- 本文で触れた懸念を指摘にしない場合は、`false_positive` / `overreach` / `out_of_scope` / `no_issue_after_verification` のいずれかに分類し、根拠を示す
+- 本文で触れた懸念を指摘にしない場合は、`false_positive` / `overreach` / `out_of_scope` / `no_issue_after_verification` / `output-privacy-question` のいずれかに分類し、根拠を示す
 - issue が1件でもあればREJECT。ブロッキング問題を警告や提案へ格下げして APPROVE することは禁止
 - Warning と改善提案は issue ではなく、REJECT の根拠にしない。issue が0件なら、Warning や改善提案が残っていても判定は APPROVE とする。言及する場合は、指摘にしなかった懸念または警告の欄へ記録し、finding 欄には入れない
 
