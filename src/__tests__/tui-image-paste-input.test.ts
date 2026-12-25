@@ -7,9 +7,12 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+  carryImagePasteInput,
   consumeImagePasteInput,
   createImagePasteBuffer,
   discardImagePasteInput,
+  MAX_HEADER_PARAM_CHARS,
+  resumeImagePasteInputForView,
   type ImagePasteBuffer,
   type ImagePasteOutcome,
 } from '../features/tui/imagePasteInput.js';
@@ -275,10 +278,10 @@ describe('inline image paste reassembly', () => {
 
     it('should discard the rest of a recognized image until BEL and accept the text after it', () => {
       const cleared = discardImagePasteInput(heldRecognizedImage());
-      expect(cleared).toEqual({ held: '', clearing: true });
+      expect(cleared).toEqual({ held: '', clearing: true, receiving: true });
 
       const continued = consumeImagePasteInput(cleared, 'AAAA');
-      expect(continued).toEqual({ buffer: { held: '', clearing: true }, outcome: { kind: 'pending' } });
+      expect(continued).toEqual({ buffer: { held: '', clearing: true, receiving: true }, outcome: { kind: 'pending' } });
 
       const tail = consumeImagePasteInput(continued.buffer, '\x07tail');
       expect(tail).toEqual({ buffer: { held: '' }, outcome: { kind: 'passthrough', text: 'tail', consumed: true } });
@@ -286,7 +289,7 @@ describe('inline image paste reassembly', () => {
 
     it.each(['\x07', '\\'])('should end manager image discarding at %j and keep trailing text', (terminator) => {
       const cleared = discardImagePasteInput(heldRecognizedImage(true));
-      expect(cleared).toEqual({ held: '', clearing: true });
+      expect(cleared).toEqual({ held: '', clearing: true, receiving: true });
 
       const tail = consumeImagePasteInput(cleared, `AAAA${terminator}tail`, true);
       expect(tail).toEqual({ buffer: { held: '' }, outcome: { kind: 'passthrough', text: 'tail', consumed: true } });
@@ -313,7 +316,7 @@ describe('inline image paste reassembly', () => {
 
       const result = consumeImagePasteInput(cleared, ';width=50%;inline=1:iVBO', rejectInvalidImages);
 
-      expect(result).toEqual({ buffer: { held: '', clearing: true }, outcome: { kind: 'pending' } });
+      expect(result).toEqual({ buffer: { held: '', clearing: true, receiving: true }, outcome: { kind: 'pending' } });
     });
 
     it.each([
@@ -350,7 +353,7 @@ describe('inline image paste reassembly', () => {
       const cleared = discardImagePasteInput(heldRecognizedImage());
       const opened = consumeImagePasteInput(cleared, OPENER);
 
-      expect(opened).toEqual({ buffer: { held: ']' }, outcome: { kind: 'pending' } });
+      expect(opened).toEqual({ buffer: { held: ']', awaiting: true }, outcome: { kind: 'pending' } });
       const image = consumeImagePasteInput(opened.buffer, IMAGE_PAYLOAD);
       expect(image).toEqual({
         buffer: { held: '' },
@@ -754,7 +757,7 @@ describe('inline image paste reassembly', () => {
         expect(headerOnly.outcome).toEqual({ kind: 'pending' });
 
         const withSeparator = consumeImagePasteInput(headerOnly.buffer, ').png;size=8:iVBO', rejectInvalidImages);
-        expect(withSeparator).toEqual({ buffer: { held: '', clearing: true }, outcome: { kind: 'pending' } });
+        expect(withSeparator).toEqual({ buffer: { held: '', clearing: true, receiving: true }, outcome: { kind: 'pending' } });
 
         const ordinary = consumeImagePasteInput(withSeparator.buffer, 'name=a b', rejectInvalidImages);
         expect(ordinary.outcome).toEqual({ kind: 'none' });
@@ -850,13 +853,13 @@ describe('inline image paste reassembly', () => {
     );
 
     it.each([false, true])(
-      'should drop the mid-header state when the kept header parameter exceeds the pending limit (rejectInvalidImages=%s)',
+      'should drop the mid-header state when the kept header parameter exceeds the length limit (rejectInvalidImages=%s)',
       (rejectInvalidImages) => {
         const cleared = clearedAfter([OPENER, '1337;File=inline=1;'], rejectInvalidImages);
 
         const overLimit = consumeImagePasteInput(
           cleared,
-          'A'.repeat(MAX_PENDING_INLINE_IMAGE_CHARS + 1),
+          'A'.repeat(MAX_HEADER_PARAM_CHARS + 1),
           rejectInvalidImages,
         );
         expect(overLimit).toEqual({
@@ -868,17 +871,17 @@ describe('inline image paste reassembly', () => {
           kind: 'none',
         });
         expect(consumeImagePasteInput(overLimit.buffer, 'AAAA', rejectInvalidImages)).toEqual({
-          buffer: { held: '', clearing: true },
+          buffer: { held: '', clearing: true, receiving: true },
           outcome: { kind: 'pending' },
         });
       },
     );
 
     it.each([false, true])(
-      'should keep the mid-header state when the kept header parameter is exactly at the pending limit (rejectInvalidImages=%s)',
+      'should keep the mid-header state when the kept header parameter is exactly at the length limit (rejectInvalidImages=%s)',
       (rejectInvalidImages) => {
         const cleared = clearedAfter([OPENER, '1337;File=inline=1;'], rejectInvalidImages);
-        const atLimit = 'A'.repeat(MAX_PENDING_INLINE_IMAGE_CHARS);
+        const atLimit = 'A'.repeat(MAX_HEADER_PARAM_CHARS);
 
         const result = consumeImagePasteInput(cleared, atLimit, rejectInvalidImages);
 
@@ -890,10 +893,10 @@ describe('inline image paste reassembly', () => {
     );
 
     it.each([false, true])(
-      'should keep the mid-header state when a long event ends in a kept parameter at the pending limit (rejectInvalidImages=%s)',
+      'should keep the mid-header state when a long event ends in a kept parameter at the length limit (rejectInvalidImages=%s)',
       (rejectInvalidImages) => {
         const cleared = clearedAfter([OPENER, '1337;File=inline=1;'], rejectInvalidImages);
-        const atLimit = 'A'.repeat(MAX_PENDING_INLINE_IMAGE_CHARS);
+        const atLimit = 'A'.repeat(MAX_HEADER_PARAM_CHARS);
 
         const result = consumeImagePasteInput(cleared, `name=shot;${atLimit}`, rejectInvalidImages);
 
@@ -1106,5 +1109,156 @@ describe('inline image paste reassembly', () => {
         expect(state.buffer).toEqual(createImagePasteBuffer());
       },
     );
+  });
+});
+
+describe('typing while the rest of a cleared image is awaited', () => {
+  const awaiting = { held: '', clearing: true, resumed: true } as const;
+  const rest = `${'A'.repeat(512)}\x07`;
+  const read = (buffer: ImagePasteBuffer, chunks: readonly string[], rejectInvalidImages = false) => {
+    let text = '';
+    let current = buffer;
+    for (const chunk of chunks) {
+      const { buffer: next, outcome } = consumeImagePasteInput(current, chunk, rejectInvalidImages);
+      current = next;
+      if (outcome.kind === 'none') text += chunk;
+      else if (outcome.kind === 'passthrough') text += outcome.consumed ? outcome.text : outcome.text + chunk;
+      else if (outcome.kind === 'image') text += '<image>';
+    }
+    return { text, buffer: current };
+  };
+
+  it.each([
+    { label: 'the bracket and a letter', chunks: [']', 'x', rest], text: ']x' },
+    { label: 'the bracket alone', chunks: [']', rest, 'x'], text: ']x' },
+    { label: 'the bracket and a digit of the marker', chunks: [']', '1', '2', rest], text: ']12' },
+    { label: 'two brackets', chunks: [']', ']', 'x', rest], text: ']]x' },
+    { label: 'the bracket and a key without text', chunks: [']', '', rest], text: ']' },
+    { label: 'text after the end', chunks: [']', `${rest}y`], text: ']y' },
+  ])('keeps the wait after $label', ({ chunks, text }) => {
+    for (const start of [awaiting, { held: '', clearing: true }]) {
+      expect(read(start, chunks)).toEqual({ text, buffer: { held: '' } });
+    }
+  });
+
+  it('reads a new image that opens during the wait', () => {
+    expect(read(awaiting, [']', '1337;File=inline=1:iVBORw0KGgo=\x07']).text).toBe('<image>');
+  });
+
+  it('drops the rest of either image when Ctrl+C clears the opener', () => {
+    const held = consumeImagePasteInput(awaiting, ']').buffer;
+    expect(read(discardImagePasteInput(held), ['1337;File=inline=1:', 'A'.repeat(512), 'A\x07x']).text).toBe('x');
+    expect(read(discardImagePasteInput(held), [`${rest}x`]).text).toBe('x');
+  });
+
+  describe.each([false, true])('rejectInvalidImages=%s', (rejectInvalidImages) => {
+    const opened = discardImagePasteInput(consumeImagePasteInput(createImagePasteBuffer(), ']', rejectInvalidImages).buffer);
+
+    it.each([
+      { label: 'a digit of the marker', typed: ['1'], text: '1' },
+      { label: 'two digits of the marker', typed: ['1', '3'], text: '13' },
+    ])('drops the whole image that follows a cleared opener and $label', ({ typed, text }) => {
+      expect(read(opened, [...typed, '1337;File=inline=1:iVBORw0KGgo=\x07x'], rejectInvalidImages).text).toBe(`${text}x`);
+      expect(read(opened, [...typed, '1337;File=inline=1:iVBORw0KGgo=', '\x07x'], rejectInvalidImages).text).toBe(`${text}x`);
+      expect(read(opened, [...typed, '1337;File=inline=1:iVBORw0KGgo=\x07x\r'], rejectInvalidImages).text).toBe(`${text}x\r`);
+    });
+
+    it('takes a lone ST right after image data as the end of the image', () => {
+      const data = 'A'.repeat(512);
+      const received = discardImagePasteInput({ held: ']1337;File=inline=1:iVBORw0KGgo=' });
+      expect(read(received, ['\\', 'x'], rejectInvalidImages)).toEqual({ text: 'x', buffer: { held: '' } });
+      expect(read(received, ['a', '\\', rest], rejectInvalidImages).text).toBe('a\\');
+      expect(read({ held: '', clearing: true }, [data, '\\', 'x'], rejectInvalidImages)).toEqual({ text: 'x', buffer: { held: '' } });
+      expect(read(awaiting, ['a', data, '\\', 'x'], rejectInvalidImages)).toEqual({ text: 'ax', buffer: { held: '' } });
+      expect(read(awaiting, [data, 'a', '\\', rest], rejectInvalidImages).text).toBe('a\\');
+      expect(read(opened, ['1337;File=inline=1:iVBORw0KGgo=', '\\', 'x'], rejectInvalidImages)).toEqual({ text: 'x', buffer: { held: '' } });
+    });
+
+    it('does not keep a header parameter over the length limit when Ctrl+C clears the header', () => {
+      const header = (length: number): ImagePasteBuffer =>
+        ({ held: `]1337;File=inline=1;${'A'.repeat(length)}` });
+
+      expect(discardImagePasteInput(header(MAX_HEADER_PARAM_CHARS)).clearingParam).toHaveLength(MAX_HEADER_PARAM_CHARS);
+      expect(discardImagePasteInput(header(MAX_HEADER_PARAM_CHARS + 1))).toEqual({ held: '', clearing: true });
+    });
+  });
+
+  describe('when the view changes', () => {
+    const data = 'A'.repeat(128);
+    const clearedDuringData = (): ImagePasteBuffer =>
+      discardImagePasteInput({ held: ']1337;File=inline=1:iVBORw0KGgo=' });
+    const clearedDuringHeader = (): ImagePasteBuffer =>
+      discardImagePasteInput({ held: ']1337;File=name=shot.png;si' });
+    const clearedAtMarker = (): ImagePasteBuffer =>
+      discardImagePasteInput({ held: ']1337;File=' });
+    const viewChanges = [
+      { label: 'the conversation view is rebuilt', change: carryImagePasteInput },
+      { label: 'a screen that takes no images reads it', change: resumeImagePasteInputForView },
+    ] as const;
+
+    it.each(viewChanges.flatMap(({ label, change }) => (
+      [false, true].map((rejectInvalidImages) => ({ label, change, rejectInvalidImages }))
+    )))('drops a header continuation chunk after $label (rejectInvalidImages=$rejectInvalidImages)', ({ change, rejectInvalidImages }) => {
+      const changed = change(clearedDuringHeader());
+
+      expect(read(changed, ['ze=4:', '\x07', 'x'], rejectInvalidImages)).toEqual({ text: 'x', buffer: { held: '' } });
+    });
+
+    it.each(viewChanges)('drops a header continuation chunk followed by long data after $label', ({ change }) => {
+      const changed = change(clearedDuringHeader());
+
+      expect(read(changed, ['ze=4:', data, '\x07', 'x'])).toEqual({ text: 'x', buffer: { held: '' } });
+    });
+
+    it.each(viewChanges)('drops a header continuation after clearing at the marker and $label', ({ change }) => {
+      const changed = change(clearedAtMarker());
+
+      expect(read(changed, ['name=a b.png;size=4:', '\x07', 'x'])).toEqual({ text: 'x', buffer: { held: '' } });
+    });
+
+    it.each(viewChanges)('keeps a word that is not a header continuation after $label', ({ change }) => {
+      const changed = change(clearedDuringHeader());
+
+      expect(read(changed, ['hello']).text).toBe('hello');
+    });
+
+    it.each(viewChanges)('keeps single-character typing after $label', ({ change }) => {
+      const changed = change(clearedDuringHeader());
+
+      expect(read(changed, ['h', 'i']).text).toBe('hi');
+    });
+
+    it.each(viewChanges)('keeps a word after clearing at the marker and $label', ({ change }) => {
+      const changed = change(clearedAtMarker());
+
+      expect(read(changed, ['hello']).text).toBe('hello');
+    });
+
+    it('keeps a lone ST as the terminator after typing and more image data arrive before the change', () => {
+      const typed = read(clearedDuringData(), ['あ']);
+      expect(typed.text).toBe('あ');
+      const received = read(typed.buffer, [data]);
+      expect(received.text).toBe('');
+      const carried = carryImagePasteInput(received.buffer);
+      expect(read(carried, ['\\', 'x'])).toEqual({ text: 'x', buffer: { held: '' } });
+    });
+
+    it('keeps a lone ST as typed text when the change follows typing', () => {
+      const typed = read(clearedDuringData(), ['あ']);
+      expect(typed.text).toBe('あ');
+      const carried = carryImagePasteInput(typed.buffer);
+      expect(read(carried, ['\\']).text).toBe('\\');
+    });
+
+    it('keeps a lone ST as the terminator on a screen that takes no images', () => {
+      const watched = resumeImagePasteInputForView(clearedDuringData());
+      expect(read(watched, ['\\', 'x'])).toEqual({ text: 'x', buffer: { held: '' } });
+    });
+
+    it('keeps a lone ST as typed text on a screen that takes no images after typing', () => {
+      const typed = read(clearedDuringData(), ['あ']);
+      const watched = resumeImagePasteInputForView(typed.buffer);
+      expect(read(watched, ['\\']).text).toBe('\\');
+    });
   });
 });

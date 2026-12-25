@@ -167,7 +167,6 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
       editDiscussion(createEditorState(''));
       if (draft.trim() !== '') {
         edit(rememberEditorText(editorRef.current, draft));
-        images.keep(draft);
         append(getLabel('manager.discussionDraftSaved', lang));
       } else append(getLabel('manager.discussionClosed', lang));
     }
@@ -279,10 +278,10 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
   usePaste(pasteText);
   const sendMessage = (text: string, target: PendingQuestion | null): void => {
     const attachment = target === null ? proposalDiscussion.getTarget() : null;
-    const resolveImages = images.select(text);
+    const named = images.select(text);
     const sending = messageQueue.current.then(async () => {
       if (!mounted.current || exiting.current) return;
-      const resolved = await resolveImages();
+      const resolved = await named.resolve();
       const trimmed = resolved.text.trim();
       const prepared = resolved.text.startsWith(SKILL_PREFIX)
         ? await prepareSkillSubmission(trimmed, lang)
@@ -297,13 +296,13 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
       append(request === 'single' ? command.text : trimmed, 'user');
       const result = await client.submit({ ...command, ...(proposalReference === undefined ? {} : { proposalReference }),
         ...(resolved.ids.length === 0 ? {} : { imageAttachmentIds: resolved.ids }),
-      }, (id) => { displayedMessages.current.add(id); });
+      }, (id) => { displayedMessages.current.add(id); named.accept(); });
       if (result.kind === 'error') append(result.message);
       else if (result.queuedMessageCount !== undefined) {
         append(getLabel('manager.conversation.queued', lang, { count: String(result.queuedMessageCount) }), 'queue_receipt');
       }
     });
-    messageQueue.current = sending.catch((error: unknown) => append(getErrorMessage(error)));
+    messageQueue.current = sending.catch((error: unknown) => append(getErrorMessage(error))).finally(named.release);
   };
   const handleInput = (input: string, key: Key): void => {
     if (exiting.current) return;

@@ -210,7 +210,7 @@ describe('exec conversation on the TUI', () => {
     };
     const { conversation } = createConversation([first, second]);
 
-    conversation.withdrawImages(`use [Image #1] and ${second.tempPath}`);
+    conversation.withdrawImages(`use [Image #1] and ${second.tempPath}`, []);
 
     expect(conversation.selectImages('use [Image #1]')).toEqual([]);
     expect(conversation.selectImages(`see ${first.tempPath}`)).toEqual([]);

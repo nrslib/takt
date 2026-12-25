@@ -400,6 +400,38 @@ it('discards a split image header continuation after Ctrl+C and sends only later
   }
 });
 
+it('lets a later message name the image a waiting message holds after a draft naming it was cleared', async () => {
+  const c = mount();
+  const resumed = { id: '33333333-3333-4333-8333-333333333333', placeholder: '[Image #1]', path: '/private/director/image-1.png' };
+  const resuming = deferred<typeof resumed>();
+  c.app.stdin.write('\x16');
+  await waitFor(() => expect(c.prompt()).toContain('[Image #1]'));
+  c.client.change({ connection: 'disconnected' });
+  c.client.change({ connection: 'connected', readStatus: 'complete' });
+  c.client.prepareImage.mockReturnValueOnce(resuming.promise);
+  try {
+    c.app.stdin.write(ENTER);
+    await waitFor(() => expect(c.client.prepareImage).toHaveBeenCalledTimes(2));
+    await draft(c, 'draft [Image #1]');
+    c.app.stdin.write('\x03');
+    await waitFor(() => expect(c.prompt()).toContain(getLabel('director.placeholder', 'en')));
+    await draft(c, 'again [Image #1]');
+    c.app.stdin.write(ENTER);
+    await waitFor(() => expect(c.prompt()).toContain(getLabel('director.placeholder', 'en')));
+    expect(c.client.submit).not.toHaveBeenCalled();
+
+    resuming.resolve(resumed);
+    await waitFor(() => expect(c.client.commands()).toEqual([
+      { kind: 'message', text: '[Image #1]', imageAttachmentIds: [resumed.id] },
+      { kind: 'message', text: 'again [Image #1]', imageAttachmentIds: [resumed.id] },
+    ]));
+  } finally {
+    resuming.resolve(resumed);
+    c.app.unmount();
+    rmSync(c.root, { recursive: true, force: true });
+  }
+});
+
 it.each([
   { name: 'text naming a number that had no image yet', sent: 'See [Image #2]', later: '[Image #2]',
     queued: { kind: 'message', text: 'See [Image #2]' } },
@@ -654,7 +686,7 @@ it('withdraws a cleared Director draft image stashed behind history browsing', a
   }
 });
 
-it('keeps a Director discussion draft image recalled from history after its draft is cleared', async () => {
+it('withdraws a Director discussion draft image recalled from history when Ctrl+C clears it', async () => {
   const c = mount();
   const baseItems = c.client.getSnapshot().items;
   const question = { id: randomUUID(), kind: 'question' as const, recipient: 'human' as const, status: 'pending' as const,
@@ -689,7 +721,7 @@ it('keeps a Director discussion draft image recalled from history after its draf
     await waitFor(() => expect(c.prompt()).toContain(image.placeholder));
     c.app.stdin.write(ENTER);
     await waitFor(() => expect(c.client.commands()).toEqual([
-      { kind: 'message', text: image.placeholder, imageAttachmentIds: [image.id] },
+      { kind: 'message', text: image.placeholder },
     ]));
   } finally {
     c.app.unmount();
@@ -701,6 +733,7 @@ it.each([
   { label: 'a single character', input: 'a', typed: 'a' },
   { label: 'a bracketed paste', input: '\x1b[200~pasted\x1b[201~', typed: 'pasted' },
   { label: 'Enter', input: ENTER, typed: '' },
+  { label: 'a closing bracket and a letter', input: ']x', typed: ']x' },
 ])('keeps discarding a cleared Director image payload after $label', async ({ input, typed }) => {
   const c = mount();
   const payloadText = payload();
@@ -715,7 +748,7 @@ it.each([
       expect(c.prompt()).not.toContain('draft');
     });
 
-    c.app.stdin.write(input);
+    for (const character of input.startsWith('\x1b') ? [input] : input) c.app.stdin.write(character);
     await new Promise<void>((resolve) => setImmediate(resolve));
     c.app.stdin.write(payloadText.slice(30) + '\x07');
     await new Promise<void>((resolve) => setImmediate(resolve));
@@ -1011,6 +1044,55 @@ it('keeps a Director answer free of a cleared image ST terminator after one type
     expect(c.prompt()).not.toContain('\\');
     c.app.stdin.write('\\');
     await waitFor(() => expect(c.prompt()).toContain('a\\'));
+  } finally {
+    c.app.unmount();
+    rmSync(c.root, { recursive: true, force: true });
+  }
+});
+
+it.each([
+  { label: 'the daemon rejects it', failure: 'rejected' },
+  { label: 'its skill cannot be read', failure: 'skill' },
+  { label: 'its image cannot be re-prepared after a reconnect', failure: 'reprepare' },
+] as const)('does not attach a cleared Director image to a later message when $label', async ({ failure }) => {
+  const c = mount();
+  try {
+    let submits = 0;
+    if (failure === 'rejected') {
+      const message = getLabel('manager.conversation.queue_full', 'en');
+      c.app.stdin.write('\x16');
+      await waitFor(() => expect(c.prompt()).toContain(image.placeholder));
+      c.client.submit.mockResolvedValueOnce({ kind: 'error', code: 'queue_full', message });
+      c.app.stdin.write(ENTER);
+      await waitFor(() => expect(c.app.lastFrame()!.replace(/\s+/gu, '')).toContain(message.replace(/\s+/gu, '')));
+      submits = 1;
+    } else if (failure === 'skill') {
+      await draft(c, '/skill:claude:no-such-skill-for-image');
+      c.app.stdin.write(' ');
+      c.app.stdin.write('\x16');
+      await waitFor(() => expect(c.prompt()).toContain(image.placeholder));
+      c.app.stdin.write(ENTER);
+      await waitFor(() => expect(c.app.lastFrame()!.replace(/\s+/gu, '')).toContain('no-such-skill-for-image'));
+    } else {
+      c.app.stdin.write('\x16');
+      await waitFor(() => expect(c.prompt()).toContain(image.placeholder));
+      c.client.change({ connection: 'disconnected' });
+      c.client.change({ connection: 'connected', readStatus: 'complete' });
+      c.client.prepareImage.mockRejectedValueOnce(new Error('Image preparation unavailable'));
+      c.app.stdin.write(ENTER);
+      await waitFor(() => expect(c.app.lastFrame()!.replace(/\s+/gu, '')).toContain('Imagepreparationunavailable'));
+    }
+    expect(c.client.submit).toHaveBeenCalledTimes(submits);
+
+    await draft(c, `draft ${image.placeholder}`);
+    c.app.stdin.write('\x03');
+    await waitFor(() => expect(c.prompt()).toContain(getLabel('director.placeholder', 'en')));
+
+    await draft(c, `use ${image.placeholder}`);
+    c.app.stdin.write(ENTER);
+    await waitFor(() => expect(c.client.submit).toHaveBeenCalledTimes(submits + 1));
+    expect(c.client.commands().at(-1)).toEqual({ kind: 'message', text: `use ${image.placeholder}` });
+    if (failure === 'reprepare') expect(c.client.prepareImage).toHaveBeenCalledTimes(2);
   } finally {
     c.app.unmount();
     rmSync(c.root, { recursive: true, force: true });

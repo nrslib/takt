@@ -224,15 +224,15 @@ describe('runTuiTaskConversation', () => {
       resumeSession: vi.fn(),
     });
     mockRunTuiConversation.mockImplementation(async (options: {
-      conversation: { withdrawImages: (text: string) => void };
+      conversation: { withdrawImages: (text: string, queued: readonly string[]) => void };
     }) => {
-      options.conversation.withdrawImages('use [Image #1]');
+      options.conversation.withdrawImages('use [Image #1]', ['[Image #2]']);
       return { action: 'cancel', task: '' };
     });
 
     await runTuiTaskConversation({ cwd: '/repo', plan: createPlan({}) });
 
-    expect(withdrawImages).toHaveBeenCalledWith('use [Image #1]');
+    expect(withdrawImages).toHaveBeenCalledWith('use [Image #1]', ['[Image #2]']);
   });
 
   it('should give the summary confirmation and the result only the sent images', async () => {

@@ -197,8 +197,8 @@ function createConversationFacade(
     selectImages(text: string) {
       return current().selectImages(text);
     },
-    withdrawImages(text: string) {
-      current().withdrawImages(text);
+    withdrawImages(text: string, queued: readonly string[]) {
+      current().withdrawImages(text, queued);
     },
     submit(input: TuiSubmitInput): Promise<TuiSubmission> {
       sentImageAttachments.record(input.images ?? []);

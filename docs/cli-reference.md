@@ -430,7 +430,9 @@ After delivery succeeds, `takt_tell_run` and CLI `/tell` append instructions to 
 
 `takt exec` starts TAKT's interactive task-entry mode without writing workflow YAML by hand. The Assistant agent clarifies the request, `/go` turns the conversation into a generated workflow, Worker agent(s) implement the task, Review agent(s) review the result, the Replanning agent asks the user for direction when needed, and loop detection prevents repeated unproductive cycles.
 In the exec conversation and the single-question input shown by `/setup`, `Ctrl+C` clears the draft when there is text.
-With an empty input, the `/setup` question is cancelled and returns to the `/setup` menu without ending `takt exec`.
+With an empty input, `Ctrl+C` in the conversation ends `takt exec`.
+In a `/setup` question with an empty input, it closes only that question without ending `takt exec`.
+The setting is then left unchanged, or `/setup` goes on with the current value shown in the question.
 
 ```bash
 takt exec          # use previous config, or default on first run

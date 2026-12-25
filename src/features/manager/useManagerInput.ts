@@ -84,7 +84,9 @@ export function useManagerInput({
         && answerTarget?.stage !== 'report' && !savingAnswer.current;
       if (editable && editorRef.current.text !== '') {
         images.clearDraft(draftTexts(editorRef.current));
-        editDraft(clearEditorInput(editorRef.current));
+        // Not an edit of the draft: a pending proposal stays.
+        edit(clearEditorInput(editorRef.current));
+        slashCompletion.reset();
         return;
       }
       exiting.current = true;

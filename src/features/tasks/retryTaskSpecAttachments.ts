@@ -47,15 +47,17 @@ function getImageAttachmentExtension(fileName: string): string {
   return ext;
 }
 
-function resolveMaxImageIndex(content: string): number {
+/** Kept as a bigint: past the safe integer range, a number no longer grows by adding 1. */
+function resolveMaxImageIndex(content: string): bigint {
   const matches = content.matchAll(/\[Image #(\d+)\]|attachments\/image-(\d+)\.[A-Za-z0-9]+/g);
-  let maxIndex = 0;
+  let maxIndex = 0n;
   for (const match of matches) {
     const rawIndex = match[1] ?? match[2];
     if (rawIndex === undefined) {
       continue;
     }
-    maxIndex = Math.max(maxIndex, Number(rawIndex));
+    const index = BigInt(rawIndex);
+    if (index > maxIndex) maxIndex = index;
   }
   return maxIndex;
 }
@@ -65,12 +67,16 @@ function renumberRetryAttachments(
   retryNote: string,
   attachments: readonly TaskAttachment[],
 ): { retryNote: string; attachments: TaskAttachment[] } {
-  let nextImageIndex = resolveMaxImageIndex(baseContent) + 1;
+  const attached = new Set(attachments.map(({ placeholder }) => placeholder));
+  // A number in the note that no attachment carries keeps its meaning, so none may take it over.
+  const reserved = new Set((retryNote.match(/\[Image #\d+\]/g) ?? []).filter((placeholder) => !attached.has(placeholder)));
+  let nextImageIndex = resolveMaxImageIndex(baseContent) + 1n;
   const placeholderReplacements = new Map<string, string>();
   const adjustedAttachments = attachments.map((attachment) => {
+    while (reserved.has(`[Image #${nextImageIndex}]`)) nextImageIndex += 1n;
     const placeholder = `[Image #${nextImageIndex}]`;
     const fileName = `image-${nextImageIndex}${getImageAttachmentExtension(attachment.fileName)}`;
-    nextImageIndex += 1;
+    nextImageIndex += 1n;
     placeholderReplacements.set(attachment.placeholder, placeholder);
     return {
       ...attachment,

@@ -595,7 +595,7 @@ describe('TUI conversation layer', () => {
         enableSettingsCommands: true,
       });
 
-      conversation.withdrawImages(`use ${image.placeholder}`);
+      conversation.withdrawImages(`use ${image.placeholder}`, []);
 
       expect(conversation.selectImages(`use ${image.placeholder}`)).toEqual([]);
       expect(conversation.selectImages(`see ${image.tempPath}`)).toEqual([]);

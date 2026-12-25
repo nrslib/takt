@@ -220,19 +220,43 @@ it('keeps sent history for Up after Ctrl+C clears the draft and closes slash com
   await waitFor(() => expect(promptFrame(context)).toContain('remembered message'));
 });
 
-it.each(['ctrl-c', 'backspace'] as const)('withdraws a displayed proposal when clearing /ma with %s like ordinary text', async (method) => {
+it.each([
+  { label: 'a command typed under the proposal', before: '', after: '/ma' },
+  { label: 'a draft older than the proposal', before: 'next message', after: '' },
+])('keeps a displayed proposal when Ctrl+C clears $label', async ({ before, after }) => {
+  const context = mount();
+  if (before !== '') {
+    context.app.stdin.write(before);
+    await waitFor(() => expect(promptFrame(context)).toContain(before));
+  }
+  await showProposal(context);
+  if (after !== '') {
+    context.app.stdin.write(after);
+    await waitFor(() => expect(promptFrame(context)).toContain(after));
+  }
+
+  context.app.stdin.write(CTRL_C);
+  await waitFor(() => expect(promptFrame(context)).not.toContain(before + after));
+  await new Promise<void>((resolve) => setTimeout(resolve, 50));
+  expect(context.client.commands()).toEqual([]);
+  expect(context.onExit).not.toHaveBeenCalled();
+
+  approveSummary(context);
+  await waitFor(() => expect(context.client.commands()).toEqual([
+    { kind: 'approve_summary', createIssue: false, proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: managerConversationId },
+  ]));
+});
+
+it('withdraws a displayed proposal when /ma is deleted with Backspace like ordinary text', async () => {
   const context = mount();
   await showProposal(context);
   context.app.stdin.write('/ma');
   await waitFor(() => expect(promptFrame(context)).toContain('/ma'));
   expect(context.client.commands()).toEqual([]);
 
-  if (method === 'ctrl-c') context.app.stdin.write(CTRL_C);
-  else {
-    context.app.stdin.write(BACKSPACE);
-    context.app.stdin.write(BACKSPACE);
-    context.app.stdin.write(BACKSPACE);
-  }
+  context.app.stdin.write(BACKSPACE);
+  context.app.stdin.write(BACKSPACE);
+  context.app.stdin.write(BACKSPACE);
   await waitFor(() => expect(context.client.commands()).toEqual([{
     kind: 'dismiss_summary', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: managerConversationId,
   }]));

@@ -243,6 +243,7 @@ describe('selectNamedImages', () => {
 
   it.each([
     '見て /tmp/s/attachments/image-1.png',
+    '見て /tmp/s/attachments/image-1.pngを見て',
     'file:///tmp/s/attachments/image-1.png',
     'path=/tmp/s/attachments/image-1.png.',
   ])('should select a temp path that stands on its own in %j', (text) => {
@@ -266,7 +267,13 @@ describe('selectNamedImages', () => {
     '/tmp/s/attachments/image-1.png-old',
     '/tmp/s/attachments/image-1.png2',
     '/tmp/s/attachments/image-1.png_old',
+    '/tmp/s/attachments/image-1.png.旧',
+    '/tmp/s/attachments/image-1.png/other',
+    '/tmp/s/attachments/image-1.png\\other',
     '/mnt/backup/tmp/s/attachments/image-1.png',
+    './tmp/s/attachments/image-1.png',
+    '../tmp/s/attachments/image-1.png',
+    '~/tmp/s/attachments/image-1.png',
   ])('should not select a temp path whose boundary is part of a longer token in %j', (text) => {
     const store = createStore([image]);
 
@@ -324,7 +331,7 @@ describe('createSentImageAttachments', () => {
   it('should withdraw images a cleared draft names by placeholder or temp path', () => {
     const sent = createSentImageAttachments(createStore(attachments));
 
-    sent.withdraw('use [Image #1] and /tmp/sent/image-2.png');
+    sent.withdraw('use [Image #1] and /tmp/sent/image-2.png', []);
 
     expect(sent.select('use [Image #1]')).toEqual([]);
     expect(sent.select('see /tmp/sent/image-1.png')).toEqual([]);
@@ -333,14 +340,26 @@ describe('createSentImageAttachments', () => {
     expect(sent.select('use [Image #3]')).toEqual(['[Image #3]']);
   });
 
-  it('should not withdraw images an earlier line already selected', () => {
+  it('should keep the images a queued line holds when a cleared draft names them', () => {
     const sent = createSentImageAttachments(createStore(attachments));
 
-    expect(sent.select('use [Image #1]')).toEqual(['[Image #1]']);
-    sent.withdraw('use [Image #1] and [Image #2]');
+    sent.withdraw('use [Image #1] and [Image #2]', ['[Image #1]']);
+
+    expect(sent.select('use [Image #1] and [Image #2]')).toEqual(['[Image #1]']);
+  });
+
+  it('should keep sent images selectable and withdraw entered but unsent ones', () => {
+    const sent = createSentImageAttachments(createStore(attachments));
+
+    sent.record(sent.select('use [Image #1]'));
+    const queued = sent.select('use [Image #2]');
+    sent.withdraw('use [Image #1] and [Image #2]', []);
 
     expect(sent.select('use [Image #1] and [Image #2] and [Image #3]'))
       .toEqual(['[Image #1]', '[Image #3]']);
+
+    sent.record(queued);
+    expect(sent.select('use [Image #2]')).toEqual(['[Image #2]']);
   });
 });
 
