@@ -671,7 +671,9 @@ With `enabled: true`, a read-only subagent starts a fresh session to compare the
 
 Enabling final review also checks PR status and CI before a custom `merge.prepare_workflow` posts a preparation comment. Pending or failed CI blocks the comment even if the workflow has no wait step. Passing CI is optional when TAKT confirms that no CI applies or you explicitly set `merge.ci: skip`.
 
-TAKT treats a successful `comment_pr` that leads to `next: COMPLETE` or a child workflow's `return: prepared` as a preparation notification. If a step has only a `comment_pr` effect and its `when` rules select `ABORT` for a negative verdict, TAKT posts the rejection directly. If the route cannot be determined before posting, any preparation rule triggers final review.
+TAKT treats a successful `comment_pr` that leads to `next: COMPLETE` or a child workflow's `return: prepared` as a preparation notification. If a step has only a `comment_pr` effect and its `when` rules select `ABORT` for a negative verdict, TAKT posts the rejection directly. If a step has multiple effects, conditions other than `when`, or interactive-only rules, any preparation rule triggers final review for all its `comment_pr` effects. To post a rejection independently, use a separate step with no preparation rule.
+
+PR status rechecks use the last `pr_status` input resolved with `rerun_from` or `recheck_caccia_from` in the current workflow, including after a resume. A custom preparation workflow uses the decision at posting time. A subsequent CI rerun on the same head does not by itself reverse a successful task. Only the built-in `merge-prepare` workflow records a reusable prepared head and sends a preparation notification to Slack.
 
 If TAKT cannot confirm preparation after posting, for example because the PR target changed, it attempts to post a correction on the same PR. This is best effort. Interruptions or posting failures can leave the original comment in place without a correction. TAKT does not retry the correction after a restart.
 

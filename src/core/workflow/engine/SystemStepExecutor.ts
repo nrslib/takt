@@ -5,7 +5,6 @@ import type {
   SystemStepRuntimeState,
   SystemStepInputResolutionContext,
   SystemStepServicesFactory,
-  SystemStepServicesOptions,
 } from '../system/system-step-services.js';
 import { resolveWorkflowStateReference } from '../state/workflow-state-access.js';
 import { waitForStepDelay } from './step-delay.js';
@@ -36,8 +35,8 @@ interface SystemStepExecutorDeps extends PrMergeOptions {
     lastResponse: string,
     runtime?: RuntimeStepResolution,
   ) => StatusJudgmentPhaseContext;
+  readonly workflowSteps?: readonly WorkflowStep[];
   readonly systemStepServicesFactory?: SystemStepServicesFactory;
-  readonly finalReviewStatusInput?: SystemStepServicesOptions['finalReviewStatusInput'];
   readonly abortSignal?: AbortSignal;
   readonly persistState?: (state: WorkflowState) => void;
   readonly createProviderStream?: (step: WorkflowStep, provider: ProviderType, model: string | undefined) => StreamCallback | undefined;
@@ -117,8 +116,8 @@ export class SystemStepExecutor {
     const createProviderStream = this.deps.createProviderStream;
     return this.deps.systemStepServicesFactory({
       stepName: step.name,
+      workflowSteps: this.deps.workflowSteps,
       isPreparationComment: () => isPreparationComment(step, evaluationState()),
-      finalReviewStatusInput: this.deps.finalReviewStatusInput,
       cwd,
       contextDirectory: this.deps.getContextDirectory?.(),
       projectCwd: this.deps.projectCwd,
@@ -208,6 +207,8 @@ export class SystemStepExecutor {
           resolutionContext.resolvedBindings.set(input.as, resolvedInput);
         }
       }
+      // Keep PR observations in execution order across polling loops and checkpoint restores.
+      if (step.systemInputs?.some(input => input.type === 'pr_status')) state.systemContexts.delete(step.name);
       state.systemContexts.set(step.name, resolvedContext);
       return true;
     };

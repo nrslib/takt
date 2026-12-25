@@ -1403,38 +1403,76 @@ describe('Merge PR persistent clone ownership', () => {
       },
     );
 
-    it('keeps the successful same-head CI rerun when recording a preparation comment', async () => {
-      const { runner } = await queuedGoal('prepare');
+    it.each([
+      ['prepare', 'rerun-only'], ['merge', 'rerun-only'],
+      ['prepare', 'late threads'], ['merge', 'late threads'],
+      ['prepare', 'identify before push'], ['prepare', 'optional rerun before push'],
+    ] as const)('resumes %s from saved PR contexts with %s', async (until, scenario) => {
+      const { runner } = await queuedGoal(until);
       writeFileSync(join(project, '.takt', 'config.yaml'), 'provider: mock\nmanager:\n  final_review:\n    enabled: true\n');
       invalidateAllResolvedConfigCache();
       const rerun = { number: 123, headSha: prHead, runs: [{ id: 17, attempt: 1 }] };
       const status = await mocks.status();
+      const pushed = scenario === 'identify before push' || scenario === 'optional rerun before push';
+      mocks.reviewThreads.mockResolvedValue(scenario === 'late threads');
       mocks.status.mockImplementation(async (_pr, _cwd, options) =>
-        options?.rerun ? status : { ...status, ci: { finished: true, passed: false } });
+        mocks.merge.mock.calls.length ? { ...status, merged: true }
+          : options?.rerun || pushed ? status : { ...status, ci: { finished: true, passed: false } });
       vi.mocked(runAgent).mockResolvedValue({ persona: 'manager-final-review', status: 'done', content: '',
         timestamp: new Date(), structuredOutput: { decision: 'approve', reason: 'Matches requirements' } });
       mocks.workflow.mockImplementation(async (request: WorkflowExecutionRequest) => {
-        const comment = { type: 'comment_pr', pr: 123, body: 'Prepared' } as const;
-        const config = normalizeWorkflowConfig({ name: 'prepare', initial_step: 'publish', steps: [
-          { name: 'publish', mode: 'system', effects: [comment], rules: [{ condition: 'when(true)', next: 'COMPLETE' }] },
+        const effect = until === 'prepare' ? { type: 'comment_pr', pr: 123, body: 'Prepared' } as const
+          : { type: 'merge_pr', pr: 123 } as const;
+        const config = normalizeWorkflowConfig({ name: 'publish', initial_step: 'publish', steps: [
+          { name: 'publish', mode: 'system', effects: [effect], rules: [{ condition: 'when(true)', next: 'COMPLETE' }] },
         ] }, project);
         const state = createInitialState(config, { provider: 'mock', projectCwd: project });
-        state.effectResults.set('rerun_ci', { rerun_ci: { success: true, rerun } });
-        state.systemContexts.set('wait_ci', { status });
-        const service = createDefaultSystemStepServices({
+        const identify = { type: 'pr_status', source: 'current_pr', as: 'pr' } as const;
+        const step = until === 'prepare' ? 'wait_ci' : 'verify_retry';
+        const input = { type: 'pr_status', source: 'current_pr', as: 'checks',
+          rerun_from: '{effect:retry.rerun_ci.rerun}',
+          ...(scenario === 'late threads' && { recheck_caccia_from: 'caccia' }) } as const;
+        if (pushed) {
+          const previous = { ...status, headSha: baseHead };
+          if (scenario === 'optional rerun before push') state.systemContexts.set(step, { checks: previous });
+          else state.systemContexts.set('identify', { pr: previous });
+          state.effectResults.set('push', { commit_and_push: { success: true, headSha: prHead } });
+        } else {
+          state.effectResults.set('retry', { rerun_ci: { success: true, rerun } });
+          state.effectResults.set('caccia', { caccia: { headSha: prHead, outcome: 'success' } });
+          state.systemContexts.set(step, { checks: status });
+          state.systemContexts.set('identify', { pr: status });
+        }
+        const options = {
           cwd: request.cwd, projectCwd: project, task: request.task, prExecutionContext: request.prExecutionContext,
           finalReview: request.finalReview, isPreparationComment: () => true,
-          finalReviewStatusInput: { type: 'pr_status', source: 'current_pr', as: 'status',
-            rerun_from: '{effect:rerun_ci.rerun_ci.rerun}' },
-        });
-        await service.executeEffect(comment, { pr: 123, body: comment.body }, state);
-        return { success: true, preparedPrHeadSha: prHead };
+          workflowSteps: [{ name: step, systemInputs: [input] }, { name: 'identify', systemInputs: [identify] }],
+        };
+        const { type: _type, ...payload } = effect;
+        await createDefaultSystemStepServices(options).executeEffect(effect, payload, state);
+        return { success: true, ...(until === 'prepare' && { preparedPrHeadSha: prHead }) };
       });
       const task = runner.claimNextTasks(1)[0]!;
-      const result = await executePersistedPrMergeTask(task, runner, project, undefined, { outputMode: 'silent' });
-      expect(result.completion).toMatchObject({ success: true, preparedPrHeadSha: prHead });
-      expect(mocks.status.mock.calls.at(-1)?.[2]).toMatchObject({ rerun });
-      expect(mocks.comment).toHaveBeenCalledOnce();
+      const pending = executePersistedPrMergeTask(task, runner, project, undefined, { outputMode: 'silent' });
+      if (scenario === 'late threads') {
+        await expect(pending).rejects.toThrow('New CodeRabbit review threads');
+        expect(mocks.reviewThreads).toHaveBeenCalledOnce();
+        expect(mocks.comment).not.toHaveBeenCalled();
+        expect(mocks.merge).not.toHaveBeenCalled();
+        return;
+      }
+      const result = await pending;
+      expect(result.success).toBe(true);
+      if (scenario === 'rerun-only') expect(mocks.status.mock.calls.at(-2)?.[2]).toMatchObject({ rerun });
+      if (until === 'prepare') {
+        expect(result.completion?.preparedPrHeadSha).toBe(prHead);
+        if (scenario === 'rerun-only') expect(mocks.status.mock.calls.at(-1)?.[2]).toMatchObject({ rerun });
+        if (pushed) expect(mocks.status.mock.calls.at(-2)?.[2]?.rerun).toBeUndefined();
+        expect(mocks.comment).toHaveBeenCalledOnce();
+      } else {
+        expect(result.outcome).toBe('merged');
+        expect(mocks.merge).toHaveBeenCalledOnce();
+      }
     });
 
     it.each(['prepared', 'failed'] as const)('reviews only a child preparation return: %s', async label => {

@@ -170,27 +170,42 @@ describe('SystemStepExecutor rule resolution', () => {
     const systemStepServicesFactory = vi.fn((_options: SystemStepServicesOptions) => ({
       resolveSystemInput: vi.fn(), executeEffect: vi.fn().mockResolvedValue({ success: true }),
     }));
-    const status = { type: 'pr_status', source: 'current_pr', as: 'status', recheck_caccia_from: 'caccia' } as const;
+    const status = makeStep({ name: 'checks', kind: 'system',
+      systemInputs: [{ type: 'pr_status', source: 'current_pr', as: 'status', recheck_caccia_from: 'caccia' }] });
     await Promise.all(['prepared', 'warning'].map(name => {
       const child = new SystemStepExecutor({
         task: '', projectCwd: '/project', getCwd: () => '/execution',
         getRuleContext: () => ({}), getStatusJudgmentContext, systemStepServicesFactory,
-        finalReviewStatusInput: name === 'prepared' ? status : undefined,
+        workflowSteps: name === 'prepared' ? [status] : [],
       });
       return child.run(makeStep({
         name, kind: 'system', effects: [{ type: 'comment_pr', pr: 42, body: name }],
         rules: [makeRule('when(true)', name === 'prepared' ? 'COMPLETE' : 'ABORT')],
       }), createState());
     }));
-    expect(systemStepServicesFactory).toHaveBeenCalledWith(expect.objectContaining({
-      stepName: 'prepared', finalReviewStatusInput: status,
-    }));
-    expect(systemStepServicesFactory).toHaveBeenCalledWith(expect.objectContaining({
-      stepName: 'warning', finalReviewStatusInput: undefined,
-    }));
     for (const [options] of systemStepServicesFactory.mock.calls) {
-      expect(options.isPreparationComment?.()).toBe(options.finalReviewStatusInput === status);
+      const prepared = 'stepName' in options && options.stepName === 'prepared';
+      expect(options.workflowSteps).toEqual(prepared ? [status] : []);
+      expect(options.isPreparationComment?.()).toBe(prepared);
     }
+  });
+
+  it('keeps the last PR status step last after a CI retry', async () => {
+    const state = createState();
+    state.systemContexts.set('wait_ci', {});
+    state.systemContexts.set('refresh_ci', {});
+    const child = new SystemStepExecutor({
+      task: '', projectCwd: '/project', getCwd: () => '/execution',
+      getRuleContext: () => ({}), getStatusJudgmentContext,
+      systemStepServicesFactory: () => ({
+        resolveSystemInput: vi.fn().mockResolvedValue({ headSha: 'updated' }), executeEffect: vi.fn(),
+      }),
+    });
+    await child.run(makeStep({
+      name: 'wait_ci', kind: 'system', rules: [makeRule('when(true)', 'COMPLETE')],
+      systemInputs: [{ type: 'pr_status', source: 'current_pr', as: 'status', recheck_caccia_from: 'caccia' }],
+    }), state);
+    expect([...state.systemContexts.keys()]).toEqual(['refresh_ci', 'wait_ci']);
   });
 
   it.each([true, false])('checks the comment success route against the structured verdict %s', async approved => {

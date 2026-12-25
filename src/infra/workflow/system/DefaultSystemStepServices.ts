@@ -180,15 +180,24 @@ function resolveInput(
 }
 
 function finalReviewStatus(options: SystemStepServicesOptions, state: WorkflowState) {
-  const input = options.finalReviewStatusInput;
-  if (input?.type !== 'pr_status' || !state.systemContexts.has('wait_ci')) return undefined;
-  return async () => {
-    const status = await resolvePrStatusInput(options, input, state, { signal: options.abortSignal });
-    if (status.hasLateCodeRabbitReviewThreads) {
-      throw new Error('New CodeRabbit review threads arrived during manager final review');
+  for (const [name, context] of [...state.systemContexts].reverse()) {
+    const step = options.workflowSteps?.find(candidate => candidate.name === name);
+    for (const input of [...(step?.systemInputs ?? [])].reverse()) {
+      if (input.type !== 'pr_status' || (input.rerun_from === undefined && input.recheck_caccia_from === undefined)) continue;
+      if (!Object.hasOwn(context, input.as)) continue;
+      return {
+        input,
+        recheck: async () => {
+          const status = await resolvePrStatusInput(options, input, state, { signal: options.abortSignal });
+          if (status.hasLateCodeRabbitReviewThreads) {
+            throw new Error('New CodeRabbit review threads arrived during manager final review');
+          }
+          return status;
+        },
+      };
     }
-    return status;
-  };
+  }
+  return undefined;
 }
 
 async function runEffect(
@@ -211,16 +220,14 @@ async function runEffect(
       const comment = payload as Parameters<typeof commentPrEffect>[1];
       const onPreparationComment = options.finalReview?.onPreparationComment;
       if (options.finalReview && onPreparationComment && options.isPreparationComment?.()) {
-        const status = state.systemContexts.get('wait_ci')?.status;
-        const head = status && typeof status === 'object' && 'headSha' in status && typeof status.headSha === 'string'
-          ? status.headSha : undefined;
-        const input = options.finalReviewStatusInput;
-        const rerun = input?.type === 'pr_status' && status ? prCiStatusOptions(input, state, {}).rerun : undefined;
-        return options.finalReview.run(comment.pr, head, reviewedHead => {
+        const observed = finalReviewStatus(options, state);
+        const rerun = observed && prCiStatusOptions(observed.input, state, {}).rerun;
+        // Only an accepted rerun pins a head. Otherwise review the clone HEAD against the live PR.
+        return options.finalReview.run(comment.pr, rerun?.headSha, reviewedHead => {
           const result = commentPrEffect(options, comment);
           if (result.success === true) onPreparationComment(reviewedHead, rerun?.headSha === reviewedHead ? rerun : undefined);
           return result;
-        }, finalReviewStatus(options, state));
+        }, observed?.recheck);
       }
       return commentPrEffect(options, comment);
     }
@@ -239,7 +246,7 @@ async function runEffect(
       const merge = payload as Parameters<typeof mergePrEffect>[1];
       if (!options.finalReview) return mergePrEffect(options, merge);
       return options.finalReview.run(merge.pr, merge.head_sha,
-        head => mergePrEffect(options, { pr: merge.pr, head_sha: head }), finalReviewStatus(options, state));
+        head => mergePrEffect(options, { pr: merge.pr, head_sha: head }), finalReviewStatus(options, state)?.recheck);
     }
     case 'close_pr':
       return closePrEffect(options, payload as Parameters<typeof closePrEffect>[1]);

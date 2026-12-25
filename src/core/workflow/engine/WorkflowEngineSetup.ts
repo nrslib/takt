@@ -663,8 +663,7 @@ export function createWorkflowEngineServices(params: WorkflowEngineSetupParams):
       runtime,
     ),
     systemStepServicesFactory: params.options.systemStepServicesFactory,
-    finalReviewStatusInput: params.config.steps.find(step => step.name === 'wait_ci')
-      ?.systemInputs?.find(input => input.type === 'pr_status' && input.recheck_caccia_from !== undefined),
+    workflowSteps: params.config.steps,
   });
 
   const loopMonitorJudgeRunner = new LoopMonitorJudgeRunner({
