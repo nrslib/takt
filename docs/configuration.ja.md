@@ -219,6 +219,7 @@ dynamic parallel と `dynamic_facets` の selector は読み取り専用で、`R
 | `sync_project_local_takt_on_retry` | boolean | `true` | 既存 worktree の再試行位置を選ぶ前、または SDK を確認する前にルートの project-local `.takt` を同期します。SDK 導入を断った場合や選択を中止した場合も同期済みのファイルは残ります。`false` では worktree 側のコピーを維持します。 |
 | `worktree_dir` | string | - | 共有クローンのディレクトリ（デフォルトは `../{clone-name}`） |
 | `manager.main_merge` | `"approve"` \| `"auto"` \| `"branch"` \| `"local"` | `"approve"` | manager がゴールを完成させる方式。プロジェクトの値がグローバルより優先されます。[ゴールの完成方式](#ゴールの完成方式)を参照。 |
+| `manager.final_review.enabled` | boolean | `false` | ゴール PR の仕上げ時に[最終レビュー](#ゴール-pr-の最終レビュー)を行います。 |
 | `manager.preserve_goal_worktree` | boolean | `false` | manager がゴールタスクの成果を取り込んだ後も worktree と run 証跡を保持します。[ゴールタスクの worktree 保持](#ゴールタスクの-worktree-保持)を参照。 |
 | `allow_git_hooks` | boolean | `false` | TAKT 管理の auto-commit 時に git hooks を許可 |
 | `allow_git_filters` | boolean | `false` | TAKT 管理の auto-commit 時に git filter を許可 |
@@ -647,6 +648,34 @@ manager:
 blocked の応答にも、同じサニタイズ済みの理由を `reason` として返し、blocked 通知を無効にしていても返します。
 
 `until: prepare` は `merge.prepare_workflow`（未設定なら `merge-prepare`）を使います。`until: merge` は `merge.workflow`（未設定なら `merge-review-fix-simple`）を使い、manager はワークフロー名を指定しません。`merge.prepare_workflow` はこの manager の操作だけに適用され、`takt merge` の workflow 選択は変わりません。`merge.auto_start` は通常タスクの PR 公開後の起動を制御し、ゴール PR は manager が明示的にタスクを積みます。
+
+## ゴール PR の最終レビュー
+
+`manager.final_review` をプロジェクトの `.takt/config.yaml` またはグローバルの `~/.takt/config.yaml` に指定します。既定では無効です。プロジェクトに指定するとブロック全体がグローバルの設定に優先します。
+
+```yaml
+manager:
+  final_review:
+    enabled: true
+    # persona: coding-reviewer
+    # instruction: review-merge-quality
+    # policy: [review]
+    # knowledge: [architecture]
+```
+
+`enabled: true` にすると、読み取り専用のサブエージェントが新しいセッションでゴールの要求と PR の累積差分を照合します。CI の合否は従来どおりワークフローが確認します。承認が得られるまで準備完了の通知と `merge_pr` を止めます。否決、判断保留、実行失敗の場合は理由を Manager に返し、結果を `unresolved` とします。同じ PR の同じ head では承認を再利用します。head、差分の起点、要求、レビュー指示、モデル設定のいずれかが変わると再判定します。
+
+独自の `merge.prepare_workflow` でも、最終レビューを有効にすると準備完了コメントの投稿前に PR の状態と CI を確認します。ワークフロー自体に待機処理がなくても、CI が未完了または失敗していれば投稿を止めます。CI 対象なしと判定した場合や `merge.ci: skip` を明示した場合は CI 通過を求めません。
+
+準備完了コメントの投稿前に最終レビューを行うのは `until: prepare` のみです。`until: merge` では `merge_pr` の実行前に最終レビューを行います。マージ成功の報告など `comment_pr` の投稿自体は対象外です。
+
+`until: prepare` で準備完了コメントとみなすのは `comment_pr` が成功したときに `next: COMPLETE` に進むものと、子ワークフローが `return: prepared` を返すものです。単独の `comment_pr` で `when` 規則が否決時に `ABORT` を選ぶ場合は否決理由をそのまま投稿します。複数の効果を持つステップや `when` 以外の条件、対話時専用の規則があるステップでは、準備完了の規則があればすべての `comment_pr` が最終レビューの対象です。否決理由を必ず投稿したい場合は準備完了の規則を持たない別のステップに分けてください。
+
+PR の状態を再確認するときは、実行中のワークフローで `rerun_from` または `recheck_caccia_from` を指定して取得した最後の `pr_status` を再開時も含めて使います。独自の準備ワークフローでは投稿時点の判定を使い、同じ head の CI が投稿後に再実行されても、それだけで準備タスクの成功を取り消しません。準備済み head の保存と Slack への準備完了通知は組み込みの `merge-prepare` に限ります。
+
+投稿後に PR の対象変更などで準備完了を確認できなくなった場合は、同じ PR に訂正の投稿を試みます。処理の中断や投稿失敗で訂正が届かないことがあります。再起動後の自動再送はありません。
+
+既定の指示は `review-merge-quality` です。任意の項目にはファセット名を指定します。`persona` と `instruction` は各1件、`policy` と `knowledge` はリストです。プロジェクト、グローバル、組み込みの順で各ファセットを探します。モデルは `runtime.yaml` の `provider.targets.internal_agents.manager-final-review` にプロファイルを割り当てて選択します。省略時は通常の既定モデルを使います。隔離された構造化出力に対応するプロバイダーが必要です。
 
 ## ゴール PR の push 認証
 
@@ -1281,6 +1310,8 @@ provider:
         profile: router
       review-completion-judge:
         profile: router
+      manager-final-review:
+        profile: router
 
   auto_routing:
     strategy: balanced
@@ -1457,7 +1488,7 @@ defaults
   < steps
 ```
 
-内部 agent（`selector`、`assistant`、`loop-judge`、`review-completion-judge`）は独立した解決順序を使います。`selector` は動的な作業選択、`assistant` は対話セッション、`loop-judge` は loop monitor の判定、`review-completion-judge` は opt-in した reviewer に再確認が必要かの判定を担当します。各 agent の設定は省略でき、未指定なら通常の既定解決を使います。廃止した `manager-permission-judge` は読み飛ばします。
+内部 agent（`selector`、`assistant`、`loop-judge`、`review-completion-judge`、`manager-final-review`）は独立した解決順序を使います。`selector` は動的な作業選択、`assistant` は対話セッション、`loop-judge` は loop monitor の判定、`review-completion-judge` は opt-in した reviewer に再確認が必要かの判定を担当します。各 agent の設定は省略でき、未指定なら通常の既定解決を使います。廃止した `manager-permission-judge` は読み飛ばします。
 
 ```text
 defaults

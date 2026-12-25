@@ -116,6 +116,8 @@ export interface SystemStepGitProvider {
 }
 
 export interface SystemStepServicesOptions extends PrMergeOptions {
+  readonly workflowSteps?: readonly Pick<WorkflowStep, 'name' | 'systemInputs'>[];
+  readonly isPreparationComment?: () => boolean;
   readonly runPaths?: RunPaths;
   readonly cacciaService?: {
     execute(prNumber: number): Promise<Record<string, unknown>>;
@@ -155,4 +157,4 @@ export interface SystemStepServices {
   ): Promise<Record<string, unknown>>;
 }
 
-export type SystemStepServicesFactory = (options: SystemStepServicesOptions) => SystemStepServices;
+export type SystemStepServicesFactory = (options: SystemStepServicesOptions & { readonly stepName: string }) => SystemStepServices;

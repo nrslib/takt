@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { SystemStepServicesOptions } from '../core/workflow/system/system-step-services.js';
 import type { WorkflowState } from '../core/models/types.js';
 import type { StatusJudgmentPhaseContext } from '../core/workflow/phase-runner.js';
 import { makeRule, makeStep } from './test-helpers.js';
@@ -163,6 +164,100 @@ describe('SystemStepExecutor rule resolution', () => {
       cwd: '/execution',
       projectCwd: '/project',
     }));
+  });
+
+  it('binds each concurrent effect to its own workflow status input and completion rule', async () => {
+    const systemStepServicesFactory = vi.fn((_options: SystemStepServicesOptions) => ({
+      resolveSystemInput: vi.fn(), executeEffect: vi.fn().mockResolvedValue({ success: true }),
+    }));
+    const status = makeStep({ name: 'checks', kind: 'system',
+      systemInputs: [{ type: 'pr_status', source: 'current_pr', as: 'status', recheck_caccia_from: 'caccia' }] });
+    await Promise.all(['prepared', 'warning'].map(name => {
+      const child = new SystemStepExecutor({
+        task: '', projectCwd: '/project', getCwd: () => '/execution',
+        getRuleContext: () => ({}), getStatusJudgmentContext, systemStepServicesFactory,
+        workflowSteps: name === 'prepared' ? [status] : [],
+      });
+      return child.run(makeStep({
+        name, kind: 'system', effects: [{ type: 'comment_pr', pr: 42, body: name }],
+        rules: [makeRule('when(true)', name === 'prepared' ? 'COMPLETE' : 'ABORT')],
+      }), createState());
+    }));
+    for (const [options] of systemStepServicesFactory.mock.calls) {
+      const prepared = 'stepName' in options && options.stepName === 'prepared';
+      expect(options.workflowSteps).toEqual(prepared ? [status] : []);
+      expect(options.isPreparationComment?.()).toBe(prepared);
+    }
+  });
+
+  it('keeps the last PR status step last after a CI retry', async () => {
+    const state = createState();
+    state.systemContexts.set('wait_ci', {});
+    state.systemContexts.set('refresh_ci', {});
+    const child = new SystemStepExecutor({
+      task: '', projectCwd: '/project', getCwd: () => '/execution',
+      getRuleContext: () => ({}), getStatusJudgmentContext,
+      systemStepServicesFactory: () => ({
+        resolveSystemInput: vi.fn().mockResolvedValue({ headSha: 'updated' }), executeEffect: vi.fn(),
+      }),
+    });
+    await child.run(makeStep({
+      name: 'wait_ci', kind: 'system', rules: [makeRule('when(true)', 'COMPLETE')],
+      systemInputs: [{ type: 'pr_status', source: 'current_pr', as: 'status', recheck_caccia_from: 'caccia' }],
+    }), state);
+    expect([...state.systemContexts.keys()]).toEqual(['refresh_ci', 'wait_ci']);
+  });
+
+  it.each([true, false])('checks the comment success route against the structured verdict %s', async approved => {
+    const state = createState();
+    state.structuredOutputs.set('judge', { approved });
+    const check = vi.fn();
+    const child = new SystemStepExecutor({
+      task: '', projectCwd: '/project', getCwd: () => '/execution',
+      getRuleContext: () => ({}), getStatusJudgmentContext,
+      systemStepServicesFactory: options => ({
+        resolveSystemInput: vi.fn(),
+        async executeEffect() {
+          check(options.isPreparationComment?.());
+          expect(state.effectResults.has('route')).toBe(false);
+          return { success: true };
+        },
+      }),
+    });
+    await child.run(makeStep({
+      name: 'route', kind: 'system', effects: [{ type: 'comment_pr', pr: 42, body: 'Review result' }],
+      rules: [makeRule('when(effect.route.comment_pr.success == true && structured.judge.approved == true)', 'COMPLETE'),
+        makeRule('when(true)', 'ABORT')],
+    }), state);
+    expect(check).toHaveBeenCalledWith(approved);
+  });
+
+  it.each(['approved', 'rejected'])('uses temporary command aliases for the %s preparation route', async status => {
+    const state = createState();
+    const check = vi.fn();
+    const child = new SystemStepExecutor({
+      task: '', projectCwd: '/project', getCwd: () => '/execution',
+      getRuleContext: () => ({}), getStatusJudgmentContext,
+      systemStepServicesFactory: options => ({
+        resolveSystemInput: () => ({ json: { status } }),
+        async executeEffect(_effect, _payload, current) {
+          check(options.isPreparationComment?.());
+          expect(current.systemContexts.has('approval')).toBe(false);
+          return { success: true };
+        },
+      }),
+    });
+    const result = await child.run(makeStep({
+      name: 'route', kind: 'system',
+      systemInputs: [{ type: 'command', as: 'approval', command: 'fixed', timeout_ms: 1, output: 'json' }],
+      effects: [{ type: 'comment_pr', pr: 42, body: 'Verdict' }],
+      rules: [makeRule('when(context.approval.json.status == "approved")', 'COMPLETE'),
+        makeRule('when(true)', 'ABORT')],
+    }), state);
+    expect(check).toHaveBeenCalledWith(status === 'approved');
+    expect(result.matchedRuleIndex).toBe(status === 'approved' ? 0 : 1);
+    expect(state.systemContexts.has('approval')).toBe(false);
+    expect(state.systemContexts.get('route')).toEqual({ approval: { json: { status } } });
   });
 
   it('evaluates current command bindings without persisting short aliases', async () => {

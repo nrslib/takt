@@ -35,10 +35,24 @@ interface SystemStepExecutorDeps extends PrMergeOptions {
     lastResponse: string,
     runtime?: RuntimeStepResolution,
   ) => StatusJudgmentPhaseContext;
+  readonly workflowSteps?: readonly WorkflowStep[];
   readonly systemStepServicesFactory?: SystemStepServicesFactory;
   readonly abortSignal?: AbortSignal;
   readonly persistState?: (state: WorkflowState) => void;
   readonly createProviderStream?: (step: WorkflowStep, provider: ProviderType, model: string | undefined) => StreamCallback | undefined;
+}
+
+function isPreparationComment(step: WorkflowStep, state: WorkflowState): boolean {
+  const rules = step.rules ?? [];
+  const prepares = (rule: typeof rules[number]) => rule.next === 'COMPLETE' || rule.returnValue === 'prepared';
+  if (!rules.some(prepares)) return false;
+  // A single comment can report either verdict. Evaluate its success route without publishing it.
+  if (step.effects?.length !== 1 || rules.some(rule => rule.condition.kind !== 'when' || rule.interactiveOnly)) return true;
+  const effectResults = new Map(state.effectResults);
+  effectResults.set(step.name, { comment_pr: { success: true, failed: false } });
+  const selected = rules.find(rule => rule.condition.kind === 'when'
+    && evaluateWhenExpression(rule.condition.expression, { ...state, effectResults }));
+  return selected === undefined || prepares(selected);
 }
 
 function isTemplateValue(value: string): boolean {
@@ -95,12 +109,15 @@ export class SystemStepExecutor {
     ]);
   }
 
-  private requireServices(cwd: string, step: WorkflowStep) {
+  private requireServices(cwd: string, step: WorkflowStep, evaluationState: () => WorkflowState) {
     if (!this.deps.systemStepServicesFactory) {
       throw new Error('System step services are not configured');
     }
     const createProviderStream = this.deps.createProviderStream;
     return this.deps.systemStepServicesFactory({
+      stepName: step.name,
+      workflowSteps: this.deps.workflowSteps,
+      isPreparationComment: () => isPreparationComment(step, evaluationState()),
       cwd,
       contextDirectory: this.deps.getContextDirectory?.(),
       projectCwd: this.deps.projectCwd,
@@ -150,17 +167,6 @@ export class SystemStepExecutor {
     });
   }
 
-  private async executeEffect(
-    step: WorkflowStep,
-    effect: WorkflowEffect,
-    state: WorkflowState,
-    cwd: string,
-  ): Promise<Record<string, unknown>> {
-    const payload = resolveEffectPayload(effect, state);
-    const services = this.requireServices(cwd, step);
-    return services.executeEffect(effect, payload, state);
-  }
-
   async run(
     step: WorkflowStep,
     state: WorkflowState,
@@ -183,7 +189,7 @@ export class SystemStepExecutor {
       commandBindings.clear();
       const resolvedContext: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
       if ((step.systemInputs?.length ?? 0) > 0) {
-        const services = this.requireServices(cwd, step);
+        const services = this.requireServices(cwd, step, evaluationState);
         const resolutionContext: SystemStepInputResolutionContext = {
           cache: new Map(),
           resolvedBindings: new Map(),
@@ -201,6 +207,8 @@ export class SystemStepExecutor {
           resolutionContext.resolvedBindings.set(input.as, resolvedInput);
         }
       }
+      // Keep PR observations in execution order across polling loops and checkpoint restores.
+      if (step.systemInputs?.some(input => input.type === 'pr_status')) state.systemContexts.delete(step.name);
       state.systemContexts.set(step.name, resolvedContext);
       return true;
     };
@@ -241,7 +249,9 @@ export class SystemStepExecutor {
     if (!systemWaitTimeout && step.effects && step.effects.length > 0) {
       const stepEffectResults: Record<string, unknown> = {};
       for (const effect of step.effects) {
-        stepEffectResults[effect.type] = await this.executeEffect(step, effect, state, cwd);
+        const payload = resolveEffectPayload(effect, state);
+        const services = this.requireServices(cwd, step, evaluationState);
+        stepEffectResults[effect.type] = await services.executeEffect(effect, payload, state);
         state.effectResults.set(step.name, { ...stepEffectResults });
         this.deps.persistState?.(state);
       }

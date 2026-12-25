@@ -505,6 +505,7 @@ steps:
     const git = vi.spyOn(childProcess, 'execFileSync').mockReturnValue('feature/pr');
     const environment = vi.spyOn(gitEnvironment, 'buildSafeGitEnvironment').mockResolvedValue({});
     const services = (received.systemStepServicesFactory as SystemStepServicesFactory)({
+      stepName: 'check',
       cwd: cloneCwd, projectCwd, task: 'Review PR 123', prExecutionContext: received.prExecutionContext as typeof prExecutionContext,
       prGitOperations: received.prGitOperations as typeof prGitOperations,
     });

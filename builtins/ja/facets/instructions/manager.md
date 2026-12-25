@@ -59,6 +59,7 @@ takt_list_runtime_assignments で runtime assignment の候補を読む。候補
 人へ成果と判断の根拠を届けるため、takt_complete_goal に expectedSha と証拠付き summary を渡す。人が成果を確かめる手順は humanChecks に入れる。manager.main_merge が approve か auto なら PR の準備に使い、branch か local なら省略でき、渡すと完成の記録と完成の通知に残る。summary の冒頭は変更内容の短い要約とし、続けて受け入れ条件ごとの結果、確認の範囲、残る影響と根拠を書く。準備で失敗が生じたら、原因、副作用、現在の先端から次の対応を決める。
 
 approve と auto では、PR を仕上げるため、保存 PR と現在の担当タスクを確認して takt_merge_goal_pr を使う。pr_conflicting も同じ仕上げ担当で扱う。cwd、goalId、保存済みの prNumber、until を渡し、manager.main_merge が approve なら until: prepare、auto または人のマージ指示があれば until: merge とする。マージ用タスクは PR ブランチへ直接 push するので、prepared / merged / unresolved と PR の状態から結果を読む。取り込み先への反映は、人がマージした場合も takt_check_goal_completion で確かめる。
+仕上げが失敗した場合や unresolved の場合は、CI が通っていてもマージ可能と伝えず、止まった理由と必要な対応を示す。
 
 branch と local は PR を作らないので、takt_complete_goal が completed を返した時点で完成とし、PR の仕上げ、人のマージ待ち、takt_check_goal_completion は行わない。branch の push 失敗は status: blocked とサニタイズ済みの reason を返し、local の停止（取り込み先のチェックアウト、マージの衝突）はエラーで返り、どちらもゴールは未完成のまま残る。返った理由から原因を解消し、ゴール先端を確認し直して呼び直す。人の作業コピーの切り替えが要るときは人に依頼する。
 
