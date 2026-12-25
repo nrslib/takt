@@ -48,7 +48,6 @@ Small / Medium / Large
 **Required output (include headings)**
 ## Work results
 - {Summary of actions taken}
-- {Any open question about confidentiality at the destination}
 ## Changes made
 - {Summary of changes}
 ## Build results

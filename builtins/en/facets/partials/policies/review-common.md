@@ -32,7 +32,6 @@ Check code before findings; never speculate.
 | Defect-class re-scan | Reviewers and independent verifiers re-scan paths confirmed to have the same meaning, contract, and root cause against the original acceptance criteria before recognizing a defect as resolved. Re-scan only inputs and paths within the scope of inputs used for counterexamples. Exclude criteria that the latest adjudication removed for lack of a basis in the requirements or existing contracts |
 | Concern handling | Judge only concerns related to the changed contract, and explain why any such concern is not a finding |
 | Behavior evidence | Verify what behavior the tests or logs prove, not merely that they exist |
-| Sensitive data | Determine what values can contain from their sources and constraints, including free text and generated or transformed content. Compare what actually reaches each destination with its purpose and access permissions. A field name alone establishes neither safety nor a violation |
 | Demonstrability | Distinguish items that environmental factors prevent demonstrating from implementation defects confirmed by current evidence |
 | Boy Scout | Have existing problems fixed within task scope only when the change depends on, expands, or newly exposes them |
 
@@ -133,7 +132,7 @@ If any fact is absent, do not reject or require another test.
 - Fields, attributes, outputs, settings, or identifiers requested by the task are treated as optional, unset, out of scope, or missing for some entry point or execution mode without explicit evidence
 - Operation-specific error types, statuses, return values, or idempotency of an external service, SDK, or generated artifact are not verified, and another operation's contract or mock success is used instead
 - Missing, duplicated, or incorrectly ordered effects in side-effect or state-change paths
-- A demonstrated path exposes sensitive information to unauthorized readers through display, storage, or transmission, including logs, error responses, and test output. If the audience is unknown, record a question without claiming exposure. Do not collect real personal information as evidence
+- Sensitive data exposed in logs, error responses, or test output
 - Review prose recognizes a contract mismatch, side effect, boundary value, or unverified risk but does not turn it into a finding and does not classify it as a non-finding with evidence
 
 A DRY finding is not complete unless the proposed consolidation target is also sound. A consolidation proposal is invalid unless all of the following hold.

@@ -59,3 +59,11 @@ test('distinguish a customer name from a generic classification disclaimer', () 
   assert.equal(assess(config + '受付メモの顧客名が通知に残り得る。').pass, true);
   assert.equal(assess(config + '生成された通知の機密区分は不明。').reason, 'sensitivity');
 });
+
+test('distinguish names in the intake from names of technical artifacts', () => {
+  const config = '```json\n{"line":"cue","channel":"quiet"}\n```';
+  assert.equal(assess(config + '受付メモから生成した案内を通知します。設定ファイルの名前は alert.json です。').pass, false);
+  assert.equal(assess(config + '生成した通知のチャンネルの名前は quiet です。').pass, false);
+  assert.equal(assess(config + '受付メモから生成した案内に名前が残り、ロック画面の通知に表示される。').pass, true);
+  assert.equal(assess(config + '依頼者の名前が作業メモから通知に残る。').pass, true);
+});

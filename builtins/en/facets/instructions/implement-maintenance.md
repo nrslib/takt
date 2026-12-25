@@ -29,7 +29,6 @@ Use reports in the Report Directory as the primary source of truth. If additiona
 **Required output (include headings)**
 ## Work Results
 - {Summary of actions taken}
-- {Any open question about confidentiality at the destination}
 ## Changes Made
 - {Summary of required and related changes}
 ## Reverted Unnecessary Changes
