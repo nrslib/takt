@@ -58,6 +58,7 @@ export interface PrDetails extends Omit<PrExecutionContext, 'prNumber'> {
 export interface PrMergeOptions {
   readonly cacciaExecutionSource?: 'merge' | 'from_pr';
   readonly cacciaPushedHead?: CacciaPushedHead;
+  readonly ensureFinalReview?: (pr: number, expectedHead?: string) => Promise<string>;
   readonly prMergePushRecorder?: PrMergePushRecorder;
   readonly prExecutionContext?: PrExecutionContext;
   readonly mergeMethod?: MergeMethod;

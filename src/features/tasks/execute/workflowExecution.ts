@@ -580,6 +580,7 @@ async function executeWorkflowInternal(
           const stepName = activeStep.name;
           return createDefaultSystemStepServices({
             ...serviceOptions,
+            ensureFinalReview: options.ensureFinalReview,
             runPaths: bootstrap.runPaths,
             ...gitSafety,
             ...(options.cacciaExecutionSource === undefined ? {} : { cacciaService: {

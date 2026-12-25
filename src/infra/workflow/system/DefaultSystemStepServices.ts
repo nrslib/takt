@@ -196,6 +196,13 @@ async function runEffect(
     case 'enqueue_task':
       return enqueueTaskEffect(options, payload as Parameters<typeof enqueueTaskEffect>[1]);
     case 'comment_pr':
+      if (options.ensureFinalReview && ['prepared', 'prepared_none', 'prepared_skipped'].includes(state.currentStep)) {
+        const status = state.systemContexts.get('wait_ci')?.status;
+        if (!status || typeof status !== 'object' || !('headSha' in status) || typeof status.headSha !== 'string') {
+          throw new Error('Missing PR head for manager final review');
+        }
+        await options.ensureFinalReview(payload.pr as number, status.headSha);
+      }
       return commentPrEffect(options, payload as Parameters<typeof commentPrEffect>[1]);
     case 'sync_with_root': {
       const result = await syncWithRootEffect(options, payload as Parameters<typeof syncWithRootEffect>[1]);
@@ -209,6 +216,11 @@ async function runEffect(
     case 'resolve_conflicts_with_ai':
       return resolveConflictsWithAiEffect(options, payload as Parameters<typeof resolveConflictsWithAiEffect>[1]);
     case 'merge_pr':
+      if (options.ensureFinalReview) {
+        const pr = payload.pr as number;
+        const head = await options.ensureFinalReview(pr, payload.head_sha as string | undefined);
+        return mergePrEffect(options, { pr, head_sha: head });
+      }
       return mergePrEffect(options, payload as Parameters<typeof mergePrEffect>[1]);
     case 'close_pr':
       return closePrEffect(options, payload as Parameters<typeof closePrEffect>[1]);

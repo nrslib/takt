@@ -25,7 +25,7 @@ import { getEffectiveRuntimeProviderFile } from './schema.js';
 import { createRuntimeProviderResolutionContext } from './resolution-context.js';
 import { applyDeepSeekEnvironmentOptions } from './environment-options.js';
 
-export type RuntimeInternalAgent = 'selector' | 'assistant';
+export type RuntimeInternalAgent = 'selector' | 'assistant' | 'managerFinalReview';
 
 /**
  * Compile the active runtime.yaml provider section for a seam that resolves provider/model outside

@@ -42,6 +42,8 @@ import { isGoalCompletedWithoutPullRequest } from '../../infra/goals/state.js';
 import { GoalBranchSyncError, synchronizeGoalBranch } from '../../infra/goals/branch-sync.js';
 import { hasUnpublishedPrWork } from '../../infra/goals/git-command.js';
 import type { GoalPrClonePushIdentity } from '../../infra/goals/repository-push.js';
+import { resolveManagerConfig } from '../../infra/config/managerConfig.js';
+import { createManagerFinalReview } from './managerFinalReview.js';
 import { GoalStore } from '../../infra/goals/store.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
 import { synchronizeRetryPrHead } from './retry-sync.js';
@@ -428,7 +430,17 @@ async function runPrMergeWorkflow(
       },
     };
   }
+  const fetchStatus = provider.fetchPrStatus.bind(provider);
+  const reviewConfig = data.goal_id === undefined ? undefined : resolveManagerConfig(request.projectCwd).finalReview;
+  const ensureFinalReview = data.goal_id !== undefined && reviewConfig?.enabled
+    ? createManagerFinalReview({
+      config: reviewConfig, goalId: data.goal_id, prNumber: request.prNumber,
+      projectCwd: request.projectCwd, cwd, baseRef: prContext.baseDiffRef!, git, abortSignal: request.abortSignal,
+      remoteHead: async () => (await fetchStatus(request.prNumber, request.projectCwd,
+        { signal: request.abortSignal })).headSha,
+    }) : undefined;
   const result = await runWorkflowExecution({
+    ...(ensureFinalReview && { ensureFinalReview }),
     ...request.display,
     eventSink: (event) => {
       if (event.type === 'progress' && event.level === 'warn') {
@@ -479,8 +491,11 @@ async function runPrMergeWorkflow(
     skipWorktreeRuntimeProtection: true,
   }, ...(request.pullRequest === undefined ? [] : [{ gitProvider: provider }]));
   if (!result.success) log.error('PR workflow failed', { prNumber: request.prNumber });
-  const { merged, headSha: publishedHeadSha } = await provider.fetchPrStatus(request.prNumber, request.projectCwd,
+  const { merged, headSha: publishedHeadSha } = await fetchStatus(request.prNumber, request.projectCwd,
     { signal: request.abortSignal });
+  if (result.success && !merged && ensureFinalReview) {
+    await ensureFinalReview(request.prNumber, result.preparedPrHeadSha ?? publishedHeadSha);
+  }
   const preparedPrHeadSha = data.goal_id !== undefined && data.merge_until === 'prepare' && result.success && !merged
     && result.preparedPrHeadSha === publishedHeadSha ? result.preparedPrHeadSha : undefined;
   return { success: result.success, merged, headSha: publishedHeadSha,

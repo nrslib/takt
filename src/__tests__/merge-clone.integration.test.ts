@@ -1401,14 +1401,19 @@ describe('Merge PR persistent clone ownership', () => {
     );
 
     it.each([
-      'unchanged', 'no_ci', 'skip_ci', 'rerunning_ci', 'new_caccia_fix', 'unresolved_caccia', 'unknown_after_caccia_push',
+      'review_approved', 'review_rejected', 'review_changed', 'unchanged', 'no_ci', 'skip_ci', 'rerunning_ci', 'new_caccia_fix', 'unresolved_caccia', 'unknown_after_caccia_push',
       'behind', 'behind_after_caccia', 'behind_after_caccia_failed_ci', 'blocked', 'blocked_then_resolved',
       'late_threads_block_merge', 'unstable', 'prepare_caccia_rate_limited',
       'head_changed_after_prepare', 'head_changed_in_wait', 'head_changed_at_prepare_completion',
     ] as const)('uses the prepared head only while the current PR supports it: %s', async (scenario) => {
       const { goal, runner, queued } = await queuedGoal('prepare');
+      const review = scenario.startsWith('review_');
+      if (review) mocks.agent.mockResolvedValue({ status: 'done', structuredOutput: {
+        decision: scenario === 'review_rejected' ? 'reject' : 'approve', reason: 'Requirement check',
+      } });
       writeFileSync(join(project, '.takt', 'config.yaml'),
         'provider: mock\nlanguage: en\nvcs_provider: github\ncaccia:\n  enabled: true\n'
+        + (review ? 'manager:\n  final_review:\n    enabled: true\n' : '')
         + (scenario === 'skip_ci' ? 'merge:\n  ci: skip\n' : ''));
       invalidateAllResolvedConfigCache();
       const webhookUrl = 'https://example.test/notifications';
@@ -1551,6 +1556,15 @@ describe('Merge PR persistent clone ownership', () => {
             taskName: queued.taskName, runSlug: expect.any(String), result: expect.objectContaining({ preparedPrHeadSha: preparedHead }) }) }));
         } finally { finishNotification.resolve(); await preparing; }
       }
+      if (scenario === 'review_rejected') {
+        expect(await preparing).toMatchObject({ fail: 1 });
+        expect(notify).not.toHaveBeenCalled();
+        expect(comment).not.toHaveBeenCalled();
+        expect(merge).not.toHaveBeenCalled();
+        expect(runner.listTaskStateItems().find(task => task.name === queued.taskName)?.completion?.failureReason)
+          .toContain('Requirement check');
+        return;
+      }
       expect(await preparing).toMatchObject({ success: 1, fail: 0, executedTaskNames: [queued.taskName] });
       const completedPreparation = runner.listTaskStateItems().find((task) => task.name === queued.taskName)?.completion;
       const savedPreparation = scenario !== 'head_changed_at_prepare_completion' && scenario !== 'prepare_caccia_rate_limited';
@@ -1566,7 +1580,16 @@ describe('Merge PR persistent clone ownership', () => {
       expect(merge).not.toHaveBeenCalled();
       expect(mocks.reviewThreads).toHaveBeenCalledTimes(scenario === 'prepare_caccia_rate_limited' ? 1 : 2);
 
-      if (scenario === 'head_changed_after_prepare') advancePr();
+      if (review) {
+        expect(mocks.agent).toHaveBeenCalledOnce();
+        const [, input, options] = mocks.agent.mock.calls[0]!;
+        expect(Object.keys(JSON.parse(input))).toEqual(['requirements', 'diff']);
+        expect(JSON.parse(input).requirements.objective).toBe(goal.objective);
+        expect(options.internalSystemPrompt).toContain('CI status');
+        expect(options.resolvedExecution.permissionMode).toBe('readonly');
+        expect(options.sessionId).toBeUndefined();
+      }
+      if (scenario === 'head_changed_after_prepare' || scenario === 'review_changed') advancePr();
       if (scenario === 'behind' || scenario === 'unchanged') advanceBase();
       phase = 'merge';
       statusReads.length = 0;
@@ -1586,7 +1609,7 @@ describe('Merge PR persistent clone ownership', () => {
       const pushes = gitCommands.mock.calls.filter(([, args]) => args[0] === 'push');
       const baseFetches = gitCommands.mock.calls.filter(([, args]) =>
         args[0] === 'fetch' && args.at(-1)?.startsWith('refs/heads/main:'));
-      const requiresSync = !savedPreparation || baseMovesDuringCaccia || scenario === 'behind' || scenario === 'head_changed_after_prepare';
+      const requiresSync = !savedPreparation || baseMovesDuringCaccia || scenario === 'behind' || scenario === 'head_changed_after_prepare' || scenario === 'review_changed';
       expect(pushes).toHaveLength(requiresSync ? 1 : 0);
       expect(baseFetches).toHaveLength(requiresSync ? 2 : 1);
       expect(runAgent).not.toHaveBeenCalled();
@@ -1598,6 +1621,7 @@ describe('Merge PR persistent clone ownership', () => {
         return;
       }
       expect(result).toMatchObject({ success: true, outcome: 'merged' });
+      if (review) expect(mocks.agent).toHaveBeenCalledTimes(scenario === 'review_changed' ? 2 : 1);
       expect(merge).toHaveBeenCalledExactlyOnceWith(123, project, 'squash', remoteHead(), { deleteBranch: false });
       expect(mocks.caccia).toHaveBeenCalledTimes(hasNewThreads || lateThreadsArrived || scenario === 'prepare_caccia_rate_limited' ? 1 : 0);
       if (scenario === 'late_threads_block_merge') {
