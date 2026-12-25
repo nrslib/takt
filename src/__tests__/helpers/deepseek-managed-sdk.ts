@@ -10,8 +10,14 @@ export interface DeepSeekTestHarnessClient {
   initialize(params: Record<string, unknown>): Promise<unknown>;
 }
 
+export interface DeepSeekTestHarnessSession {
+  readonly id: string;
+  run(input: string, options?: Record<string, unknown>): Promise<unknown>;
+}
+
 export interface DeepSeekTestSdk extends ManagedDeepSeekSdk {
   HarnessClient: new (options?: Record<string, unknown>) => DeepSeekTestHarnessClient;
+  HarnessSession: { prototype: DeepSeekTestHarnessSession };
 }
 
 export interface DeepSeekTestModules {

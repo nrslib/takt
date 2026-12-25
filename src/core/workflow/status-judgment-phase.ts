@@ -148,6 +148,7 @@ export async function runStatusJudgmentPhase(
         getPromptParts: () => resolvedPromptParts,
       },
       async () => {
+        const statusConstraints = ctx.resolveStatusPhaseConstraints(step, resolvedStepProvider.permissionMode);
         const judgeResult = await ctx.structuredCaller.judgeStatus(structuredInstruction, tagInstruction, semanticCandidates, {
         judgmentInput,
         cwd: ctx.cwd,
@@ -164,7 +165,8 @@ export async function runStatusJudgmentPhase(
           resolvedStepProvider.modelSource,
         ) ? { allowDefaultModel: true } : {}),
         resolvedProviderOptions: resolvedStepProvider.providerOptions,
-        permissionMode: resolvedStepProvider.permissionMode,
+        permissionMode: statusConstraints.permissionMode,
+        allowedToolsSource: statusConstraints.allowedToolsSource,
         language: ctx.language,
         abortSignal: ctx.abortSignal,
         failureDir: ctx.failureDir,
