@@ -220,10 +220,8 @@ it.each(['typed', 'Tab completion', 'pasted'] as const)('regenerates a displayed
   expect((context.client.getSnapshot().state?.approvals[0] ?? null)).toBeNull();
 });
 
-it.each(['empty', 'draft', 'proposal'].flatMap((state) => [
-  { name: 'Ctrl+N', key: '\x0e' }, { name: 'Ctrl+P', key: '\x10' },
-].map((entry) => ({ state, ...entry }))))(
-  'keeps $state input and the displayed proposal unchanged after retired key $name', async ({ state, key }) => {
+it.each(['empty', 'draft', 'proposal'] as const)(
+  'keeps %s input and the displayed proposal unchanged after retired key Ctrl+N', async (state) => {
     const client = new ManagerClientDouble();
     const context = mount('en', client);
     if (state === 'proposal') await showProposal(context);
@@ -232,7 +230,7 @@ it.each(['empty', 'draft', 'proposal'].flatMap((state) => [
       await waitFor(() => expect(promptFrame(context)).toContain('unsent draft'));
     } else await waitFor(() => expect(promptFrame(context)).toContain('Discuss your goal'));
     const before = context.app.lastFrame();
-    context.app.stdin.write(key);
+    context.app.stdin.write('\x0e');
     await new Promise<void>((resolve) => { setTimeout(resolve, 50); });
     expect(context.client.commands()).toEqual([]);
     expect(context.app.lastFrame()).toBe(before);
@@ -260,15 +258,17 @@ it.each(['empty', 'draft', 'proposal'] as const)('opens Epic browsing and restor
   expect(client.commands()).toEqual([]);
 });
 
-it('withdraws the displayed proposal when a /make-goal prefix becomes ordinary conversation input', async () => {
+it('keeps the saved proposal when a /make-goal prefix becomes ordinary conversation input', async () => {
   const context = mount();
   await showProposal(context);
+  const pending = context.client.getSnapshot().state!.proposals;
   context.app.stdin.write('/ma');
   await waitFor(() => expect(promptFrame(context)).toContain('/ma'));
   expect(context.client.commands()).toEqual([]);
   context.app.stdin.write('p');
   await waitFor(() => {
-    expect(context.client.commands()).toEqual([{ kind: 'dismiss_summary', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: managerConversationId }]);
+    expect(context.client.commands()).toEqual([]);
+    expect(context.client.getSnapshot().state!.proposals).toEqual(pending);
     expect(promptFrame(context)).toContain('/map');
   });
 });
@@ -329,19 +329,21 @@ it.each(['ja', 'en'] as const)('returns to conversation input without registrati
   ]));
 });
 
-it.each([ENTER, ESC, '修正', '/g', '\x1b[13;2u', '\x1b[13;3u'])('immediately withdraws revision four on editing or continuing with %j', async (input) => {
+it.each([ESC, '修正', '/g', '\x1b[13;2u', '\x1b[13;3u'])('keeps revision four on closing or editing with %j', async (input) => {
   const context = mount();
   await showProposal(context);
+  const pending = context.client.getSnapshot().state!.proposals;
   context.app.stdin.write(input);
-  await waitFor(() => expect(context.client.commands()[0]).toEqual({ kind: 'dismiss_summary', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: managerConversationId }));
-  expect(context.client.commands().some((command) => command.kind === 'approve_summary')).toBe(false);
+  await waitFor(() => expect(context.app.lastFrame()).not.toContain(getLabel('manager.summary.confirmation', 'en')));
+  expect(context.client.commands()).toEqual([]);
+  expect(context.client.getSnapshot().state!.proposals).toEqual(pending);
 });
 
-it('restores the authoritative proposal when immediate withdrawal is refused', async () => {
+it('restores the authoritative proposal when explicit withdrawal is refused', async () => {
   const context = mount();
   await showProposal(context);
   context.client.submit.mockResolvedValueOnce({ kind: 'error', code: 'queue_full', message: getLabel('manager.conversation.queue_full', 'en') });
-  context.app.stdin.write(ESC);
+  context.app.stdin.write(ENTER);
   await waitFor(() => {
     expect(context.client.commands()).toEqual([{ kind: 'dismiss_summary', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: managerConversationId }]);
     expect(context.app.lastFrame()).toContain(summaryA.objective);

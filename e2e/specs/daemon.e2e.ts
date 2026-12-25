@@ -37,7 +37,7 @@ MockProvider.prototype.setup = function(config) {
 `);
   const scenario = join(isolated.taktDir, 'images.json');
   writeFileSync(scenario, JSON.stringify(['Image request completed.', 'Text request completed.'].map((message) => ({ persona: 'manager', content: '',
-    structured_output: { message, summary: null } }))));
+    structured_output: { message, summary: null, proposalAction: null } }))));
   let session: TaktPtySession | undefined;
   try {
     session = startTaktPty({ args: ['manager'], cwd: repository.path, injectProvider: false,
@@ -101,7 +101,7 @@ it('runs manager and director turns through the dedicated daemon and restores th
     const repository = await realpath(process.cwd());
     await registerProject({ globalConfigDirectory: directory, projectDirectory: repository, command: 'manager', managerUsed: true });
     await writeFile(process.env.TAKT_MOCK_SCENARIO, JSON.stringify([
-      { persona: 'manager', content: '', structured_output: { message: 'manager response', summary: null },
+      { persona: 'manager', content: '', structured_output: { message: 'manager response', summary: null, proposalAction: null },
         mcp_tool_calls: [{ server: TAKT_MANAGER_MCP_SERVER_NAME, tool: 'takt_list_goals', arguments: { cwd: repository } }] },
       { persona: 'director', content: 'director response' },
     ]));
