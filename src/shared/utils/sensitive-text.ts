@@ -45,7 +45,7 @@ const SENSITIVE_HEADER_ASSIGNMENT_BARE_VALUE_REGEX = new RegExp(
   'gi',
 );
 const SENSITIVE_HEADER_ASSIGNMENT_COLON_VALUE_REGEX = new RegExp(
-  String.raw`((?:session[_-]?id)\s*:\s*["']?)([^"';,\s}\]]+)(["']?)`,
+  String.raw`((?:session[ _-]?id)\s*:\s*["']?)(?!\[REDACTED\])([^"';,\s}\]]+)(["']?)`,
   'gi',
 );
 // `(?<!-)` skips `--` start positions preceded by another `-`: such a match

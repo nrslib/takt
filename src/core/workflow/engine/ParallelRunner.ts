@@ -15,7 +15,8 @@ import type {
   WorkflowResumePointEntry,
 } from '../../models/types.js';
 import { isDynamicParallelSubSteps } from '../../models/types.js';
-import { executeAgent } from '../../../agents/agent-usecases.js';
+import { runAgent } from '../../../agents/runner.js';
+import type { Phase1RecoveryContext } from '../../../shared/types/phase1-recovery.js';
 import { getWorkflowResumeFrameKind, isWorkflowCallStep } from '../step-kind.js';
 import { ParallelLogger } from './parallel-logger.js';
 import { runReportPhase, ReportPhaseGenerationError } from '../phase-runner.js';
@@ -54,13 +55,18 @@ import type { WorkflowCallRunner } from './WorkflowCallRunner.js';
 import {
   getWorkflowCallChildExecutionState,
   type WorkflowCallIsolatedStateSync,
+  type WorkflowCallSessionUpdate,
   type WorkflowCallSessionUpdates,
 } from './WorkflowCallExecutor.js';
 import { compactSessionBeforePhase1 } from './session-compaction.js';
 import { Phase1ReportInputTracker } from '../instruction/report-inputs.js';
 import { Phase1ExecutionLog } from '../phase1-execution-log.js';
 import { getReportFiles } from '../output-contract-files.js';
-import { invalidateExpectedPersonaSession, invalidatePersonaSessionIfExpected } from './session-invalidation.js';
+import {
+  invalidateExpectedPersonaSession,
+  invalidatePersonaSessionIfExpected,
+  withoutExpectedPersonaSession,
+} from './session-invalidation.js';
 import { recordAgentUsageEvent } from './agent-usage-event.js';
 import {
   aggregateConditionsOf,
@@ -416,7 +422,19 @@ export class ParallelRunner {
     const attemptIteration = state.iteration;
     const previousConclusions = this.rateLimitedAttemptConclusionsByStep.get(step.name);
     this.rateLimitedAttemptConclusionsByStep.delete(step.name);
-    const attemptState = captureParallelAttemptState(state);
+    let attemptState = captureParallelAttemptState(state);
+    const discardedSessions = new Map<string, Set<string>>();
+    const recordDiscardedSession = (sessionKey: string, sessionId: string | undefined): void => {
+      if (sessionId !== undefined && sessionId !== 'new') {
+        const ids = discardedSessions.get(sessionKey) ?? new Set<string>();
+        ids.add(sessionId);
+        discardedSessions.set(sessionKey, ids);
+      }
+      attemptState = {
+        ...attemptState,
+        personaSessions: withoutExpectedPersonaSession(attemptState.personaSessions, sessionKey, sessionId),
+      };
+    };
     // Progress notes identity and the active retry request outlive rolled-back parallel attempts.
     const progressNotesRequests = new Map<string, ParallelProgressNotesRequest>();
     const lastOutput = state.lastOutput;
@@ -458,6 +476,8 @@ export class ParallelRunner {
           maxSteps,
           updatePersonaSession,
           invalidatedSessions,
+          recordDiscardedSession,
+          discardedSessions,
           progressNotesRequests,
           pendingGateFailures,
           attemptIteration,
@@ -512,6 +532,8 @@ export class ParallelRunner {
     maxSteps: WorkflowMaxSteps,
     updatePersonaSession: (persona: string, sessionId: string | undefined) => void,
     invalidatedSessions: Map<string, string>,
+    recordDiscardedSession: (sessionKey: string, sessionId: string | undefined) => void,
+    discardedSessions: ReadonlyMap<string, ReadonlySet<string>>,
     progressNotesRequests: Map<string, ParallelProgressNotesRequest>,
     pendingGateFailures: Map<string, AgentResponse>,
     attemptIteration: number,
@@ -528,11 +550,19 @@ export class ParallelRunner {
     }
     const liveIntervention = this.deps.engineOptions.liveIntervention;
     const invalidatedSessionKeys = new Set<string>();
+    const resolveSessionId = (sessionKey: string, sessionId: string | undefined): string | undefined => (
+      sessionId !== undefined && discardedSessions.get(sessionKey)?.has(sessionId) ? undefined : sessionId
+    );
     const updatePersonaSessionForAttempt = (sessionKey: string, sessionId: string | undefined): void => {
-      if (sessionId !== undefined && invalidatedSessionKeys.has(sessionKey)) {
+      if (sessionId !== undefined && (invalidatedSessionKeys.has(sessionKey)
+        || resolveSessionId(sessionKey, sessionId) === undefined)) {
         return;
       }
       updatePersonaSession(sessionKey, sessionId);
+    };
+    const discardSession = (sessionKey: string, sessionId: string | undefined): void => {
+      recordDiscardedSession(sessionKey, sessionId);
+      invalidatePersonaSessionIfExpected(state, sessionKey, sessionId, updatePersonaSessionForAttempt);
     };
     const recordSessionInvalidation = (sessionKey: string, expectedSessionId: string | undefined): void => {
       if (
@@ -1044,7 +1074,8 @@ export class ParallelRunner {
           language: agentOptions.language,
           instruction: phase1RecoveryInstruction,
           initialSessionId: agentOptions.sessionId,
-          execute: async (attempt) => {
+          resolveSessionId: (sessionId) => resolveSessionId(subSessionKey, sessionId),
+          execute: async (attempt, observe) => {
             const result = await executeObservedPhase1Attempt({
               enabled: this.deps.observabilityEnabled,
               runId: this.deps.observabilityRunId,
@@ -1066,6 +1097,10 @@ export class ParallelRunner {
                   {
                     ...agentCallOptions,
                     progressNotesInstruction: progressNotesRequest.identityInstruction,
+                    onStream: (event) => {
+                      observe(event);
+                      agentCallOptions.onStream?.(event);
+                    },
                     progressNotesRecoveryInstruction: composeRecoveryInstruction(
                       phase1RecoveryInstruction,
                       attempt.reason === 'empty_continuation' ? attemptInstruction : '',
@@ -1073,6 +1108,7 @@ export class ParallelRunner {
                     sessionId,
                     onPromptResolved,
                   },
+                  attempt.recoveryContext,
                   executableSubStep.completionRetry === undefined,
                 )
               ),
@@ -1098,14 +1134,7 @@ export class ParallelRunner {
             phase1ExecutionLog?.recordResult(result.response);
             return result.response;
           },
-          discardSession: (sessionId) => {
-            invalidatePersonaSessionIfExpected(
-              state,
-              subSessionKey,
-              sessionId,
-              updatePersonaSessionForAttempt,
-            );
-          },
+          discardSession: (sessionId) => discardSession(subSessionKey, sessionId),
           recordSupersededAttempt: (supersededResponse, attempt) => {
             if (promptResolvedAttempts.has(attempt.sequence)) {
               completeObservedPhase1Attempt({
@@ -1192,6 +1221,7 @@ export class ParallelRunner {
         let completionRetryDiagnostic: string | undefined;
         if (executableSubStep.completionRetry !== undefined) {
           let reviewerPhaseExecutionSequence = phase1Result.finalAttempt.sequence + 1;
+          const reviewerSessionId = subResponse.sessionId;
           const completion = await this.deps.stepExecutor.completeReviewerResponse({
             step: executableSubStep,
             originalInstruction: subInstruction.text,
@@ -1220,7 +1250,8 @@ export class ParallelRunner {
                 language: agentOptions.language,
                 instruction: retryRecoveryInstruction,
                 initialSessionId: sessionId,
-                execute: async (attempt) => {
+                resolveSessionId: (attemptSessionId) => resolveSessionId(subSessionKey, attemptSessionId),
+                execute: async (attempt, observe) => {
                   const observedAttempt = resolveObservedAttempt(attempt);
                   const observed = await executeObservedPhase1Attempt({
                     enabled: this.deps.observabilityEnabled,
@@ -1243,12 +1274,17 @@ export class ParallelRunner {
                         {
                           ...agentCallOptions,
                           progressNotesInstruction: progressNotesRequest.identityInstruction,
+                          onStream: (event) => {
+                            observe(event);
+                            agentCallOptions.onStream?.(event);
+                          },
                           progressNotesRecoveryInstruction: composeRecoveryInstruction(
                             retryRecoveryInstruction, attemptInstruction,
                           ),
                           sessionId: attemptSessionId,
                           onPromptResolved,
                         },
+                        attempt.recoveryContext,
                         false,
                       )
                     ),
@@ -1267,7 +1303,7 @@ export class ParallelRunner {
                   phase1ExecutionLog?.recordResult(observed.response);
                   return observed.response;
                 },
-                discardSession: () => undefined,
+                discardSession: (sessionId) => discardSession(subSessionKey, sessionId),
                 recordSupersededAttempt: (response, attempt) => {
                   const observedAttempt = resolveObservedAttempt(attempt);
                   completeObservedPhase1Attempt({
@@ -1287,7 +1323,7 @@ export class ParallelRunner {
                   );
                 },
               });
-              return this.deps.stepExecutor.finalizeObservedReviewerAttempt({
+              const response = this.deps.stepExecutor.finalizeObservedReviewerAttempt({
                 eventStep: subStep,
                 executableStep: executableSubStep,
                 iteration: parentIteration,
@@ -1303,10 +1339,15 @@ export class ParallelRunner {
                   usage,
                 ),
               });
+              return { response, recovery: retry.recovery };
             },
           });
           subResponse = completion.response;
-          updatePersonaSessionForAttempt(subSessionKey, completion.reviewerSessionId);
+          if (completion.reviewerSessionId !== undefined) {
+            updatePersonaSessionForAttempt(subSessionKey, completion.reviewerSessionId);
+          } else {
+            invalidatePersonaSessionIfExpected(state, subSessionKey, reviewerSessionId, updatePersonaSessionForAttempt);
+          }
           completionRetryDiagnostic = completion.diagnostic === undefined
             ? undefined
             : formatCompletionRetryDiagnostic(
@@ -1618,11 +1659,28 @@ export class ParallelRunner {
         ? result.value.response.machineCheckAbort === true
         : result.reason instanceof WorkflowCallAbortedError && result.reason.failure.kind === 'machine_check'
     ));
+    const discardedWorkflowCallSessions = settled.flatMap((result) => {
+      const sessionUpdates = result.status === 'fulfilled'
+        ? result.value.workflowCallSessionUpdates
+        : getWorkflowCallChildExecutionState(result.reason)?.sessionUpdates;
+      return [...(sessionUpdates ?? [])].flatMap(([sessionKey, update]) => (
+        (update.discardedSessionIds ?? []).map((sessionId) => [sessionKey, sessionId] as const)
+      ));
+    });
+    for (const [sessionKey, sessionId] of discardedWorkflowCallSessions) {
+      recordDiscardedSession(sessionKey, sessionId);
+    }
+    const invalidateDiscardedWorkflowCallSessions = (): void => {
+      for (const [sessionKey, sessionId] of discardedWorkflowCallSessions) {
+        invalidatePersonaSessionIfExpected(state, sessionKey, sessionId, updatePersonaSessionForAttempt);
+      }
+    };
     if (!hasTerminalMachineCheckAbort
       && (restartRequested || hasPendingOutsideDelivery(liveIntervention, liveDelivery))) {
       if (liveIntervention === undefined) {
         throw new Error('Live intervention restart requested without a live intervention channel');
       }
+      invalidateDiscardedWorkflowCallSessions();
       await liveDeliveryCommitter?.settle();
       const restartDelivery = await liveIntervention.prepareDelivery({
         language: this.deps.engineOptions.language,
@@ -1694,7 +1752,8 @@ export class ParallelRunner {
       };
     });
     const executedSubResults = subResults.filter((result) => !reusedResults.has(result.subStep.name));
-    this.mergeWorkflowCallSubStepEffects(step, executedSubResults, state, updatePersonaSessionForAttempt);
+    this.mergeWorkflowCallSubStepEffects(step, executedSubResults, state, updatePersonaSessionForAttempt, resolveSessionId);
+    invalidateDiscardedWorkflowCallSessions();
     // A fallback retry runs on the fallback provider, but the routing decision belongs to the routed provider.
     const routingSubResults = executedSubResults.map((result) => {
       const routedProviderInfo = providerInfoByStep.get(result.subStep.name);
@@ -2056,6 +2115,7 @@ export class ParallelRunner {
     subResults: ParallelSubStepResult[],
     state: WorkflowState,
     updatePersonaSession: (persona: string, sessionId: string | undefined) => void,
+    resolveSessionId: (sessionKey: string, sessionId: string | undefined) => string | undefined,
   ): void {
     let didSyncWorkflowCallState = false;
     for (const result of subResults) {
@@ -2078,7 +2138,7 @@ export class ParallelRunner {
       }
       didSyncWorkflowCallState = true;
     }
-    this.mergeWorkflowCallSessionUpdates(subResults, state, updatePersonaSession);
+    this.mergeWorkflowCallSessionUpdates(subResults, state, updatePersonaSession, resolveSessionId);
     if (didSyncWorkflowCallState) {
       const occurrence = state.stepIterations.get(step.name);
       if (occurrence === undefined) {
@@ -2092,8 +2152,9 @@ export class ParallelRunner {
     subResults: ParallelSubStepResult[],
     state: WorkflowState,
     updatePersonaSession: (persona: string, sessionId: string | undefined) => void,
+    resolveSessionId: (sessionKey: string, sessionId: string | undefined) => string | undefined,
   ): void {
-    const updatesBySessionKey = new Map<string, Array<{ expectedSessionId: string | undefined; sessionId: string | undefined }>>();
+    const updatesBySessionKey = new Map<string, WorkflowCallSessionUpdate[]>();
     for (const result of subResults) {
       if (!result.workflowCallSessionUpdates || result.workflowCallExecutionRejected) {
         continue;
@@ -2107,9 +2168,13 @@ export class ParallelRunner {
 
     for (const [sessionKey, updates] of updatesBySessionKey) {
       const currentSessionId = state.personaSessions.get(sessionKey);
-      const applicableUpdates = updates.filter((update) => update.expectedSessionId === currentSessionId);
+      const applicableUpdates = updates.filter((update) => update.expectedSessionId === currentSessionId
+        && resolveSessionId(sessionKey, update.sessionId) === update.sessionId);
       const finalUpdate = applicableUpdates.at(-1);
       if (finalUpdate !== undefined) {
+        for (const sessionId of finalUpdate.discardedSessionIds ?? []) {
+          invalidatePersonaSessionIfExpected(state, sessionKey, sessionId, updatePersonaSession);
+        }
         updatePersonaSession(sessionKey, finalUpdate.sessionId);
       }
     }
@@ -2164,11 +2229,12 @@ export class ParallelRunner {
     providerInfo: NonNullable<StepRunResult['providerInfo']>,
     instruction: string,
     options: RunAgentOptions,
+    phase1Recovery: Phase1RecoveryContext | undefined,
     recordUsage = true,
   ): Promise<AgentResponse> {
     let response: AgentResponse;
     try {
-      response = await executeAgent(subStep.persona, instruction, options);
+      response = await runAgent(subStep.persona, instruction, options, phase1Recovery);
     } catch (error) {
       if (recordUsage) recordAgentUsageEvent(
         this.deps.engineOptions,

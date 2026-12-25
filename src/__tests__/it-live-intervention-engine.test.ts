@@ -65,6 +65,8 @@ vi.mock('../shared/ui/index.js', async (importOriginal) => ({
 }));
 
 import { runAgent } from '../agents/runner.js';
+import { AGENT_FAILURE_CATEGORIES } from '../shared/types/agent-failure.js';
+import { DebugLogger } from '../shared/utils/debug.js';
 import { createTaktMcpServer } from '../app/mcp/server.js';
 import { WorkflowEngine, type WorkflowEngineOptions } from '../core/workflow/index.js';
 import { RuleEvaluator as ActualRuleEvaluator } from '../core/workflow/evaluation/RuleEvaluator.js';
@@ -274,6 +276,317 @@ describe('WorkflowEngine live intervention integration', () => {
       store: new LiveInterventionFileStore(projectCwd, runSlug),
     };
   }
+
+  it.each(['live-session', undefined])('keeps the request session for the next intervention (response ID=%s)', async (returnedSessionId) => {
+    const store = new LiveInterventionFileStore(projectCwd, REPORT_DIR);
+    let calls = 0;
+    vi.mocked(runAgent).mockImplementation(async (persona, instruction, options) => {
+      calls += 1;
+      options.onPromptResolved?.({ systemPrompt: persona ?? '', userInstruction: instruction });
+      options.onDispatch?.(options.permissionMode);
+      if (calls === 1) await store.issue('First live instruction');
+      if (calls === 2) await store.issue('Second live instruction');
+      return makeResponse({ content: `applied ${calls}`,
+        sessionId: calls === 2 ? returnedSessionId : 'live-session' });
+    });
+    engine = new WorkflowEngine(buildSingleStepConfig([makeRule('done', 'COMPLETE')]),
+      projectCwd, 'Apply live instructions', createEngineOptions(projectCwd, store));
+    const state = await engine.run();
+    expect(state.status).toBe('completed');
+    expect(calls).toBe(3);
+    expect(vi.mocked(runAgent).mock.calls.map(([, , options]) => options.sessionId))
+      .toEqual([undefined, 'live-session', 'live-session']);
+    expect(state.lastOutput).toMatchObject({ status: 'done', content: 'applied 3', sessionId: 'live-session' });
+    expect(store.read()).toMatchObject({ pending: 0, deliveredSameSession: 2 });
+    const delivered = readFileSync(store.getFilePath(), 'utf8').trim().split('\n')
+      .map((line) => JSON.parse(line) as { type: string; instructionIds?: number[] })
+      .filter((record) => record.type === 'delivered');
+    expect(delivered.map((record) => record.instructionIds)).toEqual([[1], [2]]);
+  });
+
+  it.each(['new-live', undefined])('recovers a refused live session without duplicating delivery (fresh ID=%s)', async (freshSessionId) => {
+    const store = new LiveInterventionFileStore(projectCwd, REPORT_DIR);
+    const usage = vi.fn();
+    const starts: string[] = [];
+    const completions: Array<{ id: string; status: string }> = [];
+    const completedUsage: number[] = [];
+    let calls = 0;
+    vi.mocked(runAgent).mockImplementation(async (persona, instruction, options) => {
+      calls += 1;
+      options.onPromptResolved?.({ systemPrompt: persona ?? '', userInstruction: instruction });
+      options.onDispatch?.(options.permissionMode);
+      if (calls === 1) await store.issue('Apply the live requirement');
+      if (calls === 2) {
+        options.onStream?.({ type: 'tool_use', data: { id: 'write', tool: 'Write', input: {} } });
+        return makeResponse({ status: 'error', content: '', sessionId: undefined,
+          error: 'No conversation found with session ID: old-live',
+          failureCategory: AGENT_FAILURE_CATEGORIES.SESSION_CONTINUATION_UNSUPPORTED,
+          providerUsage: { totalTokens: 22, usageMissing: false } });
+      }
+      return makeResponse({ content: calls === 1 ? 'initial result' : 'fresh live result',
+        sessionId: calls === 1 ? 'old-live' : freshSessionId,
+        providerUsage: { totalTokens: calls === 1 ? 11 : 33, usageMissing: false } });
+    });
+    engine = new WorkflowEngine(buildSingleStepConfig([makeRule('done', 'COMPLETE')]),
+      projectCwd, 'Original phase one task', { ...createEngineOptions(projectCwd, store), onDelegatedAgentUsage: usage });
+    engine.on('phase:start', (step, phase, _name, _instruction, _parts, id) => {
+      if (step.name === 'review' && phase === 1) starts.push(id!);
+    });
+    engine.on('phase:complete', (step, phase, _name, _content, status, _error, id) => {
+      if (step.name === 'review' && phase === 1) completions.push({ id: id!, status });
+    });
+    engine.on('step:complete', (_step, result) => completedUsage.push(result.providerUsage?.totalTokens ?? 0));
+    const state = await engine.run();
+
+    expect(state.status).toBe('completed');
+    expect(vi.mocked(runAgent).mock.calls.map(([, , options]) => options.sessionId))
+      .toEqual([undefined, 'old-live', undefined]);
+    expect(starts).toEqual(['review:1:1:1', 'review:1:1:2', 'review:1:1:3']);
+    expect(completions).toEqual(starts.map((id, index) => ({ id, status: index === 1 ? 'error' : 'done' })));
+    expect(usage.mock.calls.map(([, result]) => result.usage?.totalTokens)).toEqual([11, 22]);
+    expect(completedUsage).toEqual([33]);
+    expect([...state.personaSessions.values()]).not.toContain('old-live');
+    if (freshSessionId !== undefined) expect([...state.personaSessions.values()]).toContain(freshSessionId);
+    expect(state.stepOutputs.get('review')).toMatchObject({ content: 'fresh live result', status: 'done' });
+    expect(state.stepOutputs.get('review')?.sessionId).toBe(freshSessionId);
+    expect(store.read()).toMatchObject({ pending: 0, deliveredSameSession: 1 });
+    const delivered = readFileSync(store.getFilePath(), 'utf8').trim().split('\n')
+      .map((line) => JSON.parse(line) as { type: string; instructionIds?: number[] })
+      .filter((record) => record.type === 'delivered');
+    expect(delivered.map((record) => record.instructionIds)).toEqual([[1]]);
+    const fresh = vi.mocked(runAgent).mock.calls[2]!;
+    expect(fresh[1]).toContain('Original phase one task');
+    expect(fresh[1]).toContain('Apply the live requirement');
+    expect(fresh[3]).toEqual({ failureReason: 'No conversation found with session ID: [REDACTED]',
+      tools: [{ tool: 'Write', toolUse: 1, toolOutput: 0, toolResult: 0 }] });
+  });
+
+  it.each(['error', 'empty', 'throw', 'undispatched'] as const)('propagates a failed live fresh retry (%s)', async (outcome) => {
+    const store = new LiveInterventionFileStore(projectCwd, REPORT_DIR);
+    const logger = vi.spyOn(DebugLogger.getInstance(), 'writeLog').mockImplementation(() => {});
+    let calls = 0;
+    vi.mocked(runAgent).mockImplementation(async (persona, instruction, options) => {
+      calls += 1;
+      options.onPromptResolved?.({ systemPrompt: persona ?? '', userInstruction: instruction });
+      if (calls === 1 || outcome !== 'undispatched') options.onDispatch?.(options.permissionMode);
+      if (calls === 1) {
+        await store.issue('Live requirement');
+        return makeResponse({ sessionId: 'old-live' });
+      }
+      if (calls === 2) return makeResponse({ status: 'error', content: '', sessionId: undefined,
+        error: 'resume refused', failureCategory: AGENT_FAILURE_CATEGORIES.SESSION_CONTINUATION_UNSUPPORTED });
+      if (outcome === 'throw' || outcome === 'undispatched') throw new Error('fresh provider failure');
+      return makeResponse({ status: outcome === 'error' ? 'error' : 'done',
+        content: outcome === 'empty' ? '' : 'fresh failure', error: outcome === 'error' ? 'fresh provider failure' : undefined,
+        sessionId: undefined });
+    });
+    engine = new WorkflowEngine(buildSingleStepConfig([makeRule('done', 'COMPLETE')]),
+      projectCwd, 'test task', createEngineOptions(projectCwd, store));
+    expect((await engine.run()).status).toBe('aborted');
+    expect(calls).toBe(3);
+    expect(vi.mocked(runAgent).mock.calls.map(([, , options]) => options.sessionId))
+      .toEqual([undefined, 'old-live', undefined]);
+    expect([...engine.getState().personaSessions.values()]).not.toContain('old-live');
+    expect(logger.mock.calls.filter(([level, component]) => level === 'WARN' && component === 'phase1-recovery'))
+      .toHaveLength(1);
+    expect(store.read()).toMatchObject({ deliveredSameSession: outcome === 'undispatched' ? 0 : 1,
+      unconsumedWarned: outcome === 'undispatched' ? 1 : 0 });
+  });
+
+  it.each(['done', 'error'] as const)('keeps live recovery after completion retry (fresh=%s)', async (freshStatus) => {
+    const store = new LiveInterventionFileStore(projectCwd, REPORT_DIR);
+    const config: WorkflowConfig = {
+      name: 'live-refusal-completion', initialStep: 'review', maxSteps: 1,
+      steps: [makeStep('review', { completionRetry: { minRetry: 0, maxRetry: 1, retryInstruction: 'Check the missing path' },
+        outputContracts: [{ name: 'review.md', format: 'markdown', useJudge: false }],
+        rules: [makeRule('done', 'COMPLETE')] })],
+    };
+    let calls = 0;
+    let judges = 0;
+    const starts: string[] = [];
+    const completions: string[] = [];
+    vi.mocked(runAgent).mockImplementation(async (persona, instruction, options) => {
+      if (options.internalAgentName === 'review-completion-judge') {
+        judges += 1;
+        return makeResponse({ structuredOutput: { complete: judges === 2, reason: 'decision',
+          missing_paths: judges === 2 ? [] : [{ path: 'consumer.ts', reason: 'missing' }] } });
+      }
+      calls += 1;
+      options.onPromptResolved?.({ systemPrompt: persona ?? '', userInstruction: instruction });
+      options.onDispatch?.(options.permissionMode);
+      if (calls === 2) await store.issue('Live after completion follow-up');
+      if (calls === 3) return makeResponse({ status: 'error', content: '', sessionId: undefined,
+        error: 'resume refused', failureCategory: AGENT_FAILURE_CATEGORIES.SESSION_CONTINUATION_UNSUPPORTED });
+      return makeResponse({ status: calls === 4 ? freshStatus : 'done',
+        content: calls === 4 ? 'fresh live completion result' : `review ${calls}`,
+        error: calls === 4 && freshStatus === 'error' ? 'fresh failed' : undefined,
+        sessionId: calls === 4 ? undefined : `review-session-${calls}` });
+    });
+    engine = new WorkflowEngine(config, projectCwd, 'original review', createEngineOptions(projectCwd, store));
+    engine.on('phase:start', (step, phase, _name, _instruction, _parts, id) => {
+      if (step.name === 'review' && phase === 1) starts.push(id!);
+    });
+    engine.on('phase:complete', (step, phase, _name, _content, _status, _error, id) => {
+      if (step.name === 'review' && phase === 1) completions.push(id!);
+    });
+    const state = await engine.run();
+    expect(state.status).toBe(freshStatus === 'done' ? 'completed' : 'aborted');
+    expect(state.lastOutput).toMatchObject({ status: freshStatus, content: 'fresh live completion result' });
+    expect(state.lastOutput?.sessionId).toBeUndefined();
+    expect(calls).toBe(4);
+    expect(judges).toBe(freshStatus === 'done' ? 2 : 1);
+    const main = vi.mocked(runAgent).mock.calls.filter(([, , options]) => options.internalAgentName !== 'review-completion-judge');
+    expect(main.map(([, , options]) => options.sessionId))
+      .toEqual([undefined, 'review-session-1', 'review-session-2', undefined]);
+    expect(main[3]![1]).toContain('Check the missing path');
+    expect(starts).toEqual([1, 2, 3, 4].map((sequence) => `review:1:1:${sequence}`));
+    expect(completions).toEqual(starts);
+    expect([...state.personaSessions.values()]).not.toContain('review-session-2');
+    expect(store.read()).toMatchObject({ pending: 0, deliveredSameSession: 1 });
+  });
+
+  it.each([
+    { policy: 'single' as const, freshStatus: 'done' as const, continueLoop: false },
+    { policy: 'loop' as const, freshStatus: 'done' as const, continueLoop: false },
+    { policy: 'single' as const, freshStatus: 'error' as const, continueLoop: false },
+    { policy: 'loop' as const, freshStatus: 'error' as const, continueLoop: false },
+    { policy: 'loop' as const, freshStatus: 'done' as const, continueLoop: true },
+    { policy: 'single' as const, freshStatus: 'throw' as const, continueLoop: false },
+    { policy: 'loop' as const, freshStatus: 'throw' as const, continueLoop: false },
+  ])('keeps live recovery through Companion $policy (fresh=$freshStatus, continue=$continueLoop)', async ({ policy, freshStatus, continueLoop }) => {
+    const store = new LiveInterventionFileStore(projectCwd, REPORT_DIR);
+    let calls = 0;
+    let reviews = 0;
+    const usage = vi.fn();
+    const completedUsage: Array<{ step: string; tokens: number | undefined; success: boolean }> = [];
+    vi.mocked(runAgent).mockImplementation(async (persona, instruction, options) => {
+      if (options.internalAgentName === 'reviewer') {
+        reviews += 1;
+        return makeResponse({ structuredOutput: { findings: reviews === 1 || (continueLoop && reviews === 2) ? [{ severity: 'must_fix',
+          file: 'changed.ts', line: 1, finding: 'Fix the implementation path' }] : [], notes: null } });
+      }
+      calls += 1;
+      options.onPromptResolved?.({ systemPrompt: persona ?? '', userInstruction: instruction });
+      options.onDispatch?.(options.permissionMode);
+      if (calls === 2) await store.issue('Live after Companion follow-up');
+      if (calls === 3) return makeResponse({ status: 'error', content: '', sessionId: undefined,
+        error: 'resume refused', failureCategory: AGENT_FAILURE_CATEGORIES.SESSION_CONTINUATION_UNSUPPORTED,
+        providerUsage: { totalTokens: 300, usageMissing: false } });
+      if (calls === 4 && freshStatus === 'throw') throw new Error('fresh live exception');
+      return makeResponse({ status: calls === 4 && freshStatus === 'error' ? 'error' : 'done',
+        content: calls === 4 ? 'fresh live implementation' : `implementation ${calls}`,
+        error: calls === 4 && freshStatus === 'error' ? 'fresh failed' : undefined,
+        sessionId: calls === 4 ? undefined : `implementer-session-${calls}`,
+        providerUsage: { totalTokens: calls * 100, usageMissing: false } });
+    });
+    engine = new WorkflowEngine(buildCompanionStatusConfig('live-refusal-companion'), projectCwd, 'original implementation', {
+      ...createEngineOptions(projectCwd, store), companionEnabled: true, companionFixPolicy: policy,
+      companionProviders: { reviewer: { provider: 'mock' } },
+      companionDiffReader: createCompanionDiffReader(continueLoop ? undefined : 'current-digest'),
+      onDelegatedAgentUsage: usage,
+    });
+    engine.on('step:complete', (step, result) => completedUsage.push({
+      step: step.name, tokens: result.providerUsage?.totalTokens, success: result.status === 'done',
+    }));
+    const state = await engine.run();
+    expect(state.status).toBe(freshStatus === 'done' ? 'completed' : 'aborted');
+    const delegated = usage.mock.calls.filter(([context]) => context.step === 'implement');
+    expect(delegated.filter(([, result]) => result.usage !== undefined)
+      .map(([, result]) => ({ tokens: result.usage.totalTokens, success: result.success }))
+      .sort((a, b) => a.tokens - b.tokens)).toEqual([
+      { tokens: 100, success: true }, { tokens: 200, success: true }, { tokens: 300, success: false },
+      ...(continueLoop ? [{ tokens: 400, success: true }] : []),
+    ]);
+    expect(delegated.filter(([, result]) => result.usage === undefined))
+      .toHaveLength(freshStatus === 'throw' ? 1 : 0);
+    expect(completedUsage).toEqual(freshStatus === 'throw' ? [] : [{
+      step: 'implement', tokens: continueLoop ? 500 : 400, success: freshStatus === 'done',
+    }]);
+    if (freshStatus === 'throw') {
+      expect(calls).toBe(4);
+      expect(store.read()).toMatchObject({ pending: 0, deliveredSameSession: 1 });
+      return;
+    }
+    expect(state.lastOutput).toMatchObject({ status: freshStatus,
+      content: continueLoop ? 'implementation 5' : 'fresh live implementation' });
+    if (!continueLoop) expect(state.lastOutput?.sessionId).toBeUndefined();
+    const main = vi.mocked(runAgent).mock.calls.filter(([, , options]) => options.internalAgentName !== 'reviewer');
+    expect(main.map(([, , options]) => options.sessionId))
+      .toEqual([undefined, 'implementer-session-1', 'implementer-session-2', undefined,
+        ...(continueLoop ? [undefined] : [])]);
+    expect(main[3]![1]).toContain('Fix the implementation path');
+    expect(main[3]![1]).toContain('Live after Companion follow-up');
+    expect([...state.personaSessions.values()]).not.toContain('implementer-session-2');
+    expect(store.read()).toMatchObject({ pending: 0, deliveredSameSession: 1 });
+  });
+
+  it('does not restore completion success after a refused live Companion turn fails fresh', async () => {
+    const store = new LiveInterventionFileStore(projectCwd, REPORT_DIR);
+    const config: WorkflowConfig = {
+      ...buildCompanionStatusConfig('live-refusal-completion-companion'), initialStep: 'review',
+      steps: [makeStep('review', { companion: { fixed: ['reviewer'], pool: [] },
+        completionRetry: { minRetry: 0, maxRetry: 1, retryInstruction: 'Recheck the missing path' },
+        outputContracts: [{ name: 'review.md', format: 'markdown', useJudge: false }],
+        rules: [makeRule('done', 'COMPLETE')] })],
+    };
+    let calls = 0;
+    let reviews = 0;
+    let judges = 0;
+    const completions: Array<{ id: string; status: string }> = [];
+    const delegatedUsage = vi.fn();
+    const finalUsage: Array<{ tokens: number | undefined; success: boolean }> = [];
+    vi.mocked(runAgent).mockImplementation(async (persona, instruction, options) => {
+      if (options.internalAgentName === 'review-completion-judge') {
+        judges += 1;
+        return makeResponse({ structuredOutput: { complete: false, reason: 'missing',
+          missing_paths: [{ path: 'consumer.ts', reason: 'missing' }] } });
+      }
+      if (options.internalAgentName === 'reviewer') {
+        reviews += 1;
+        return makeResponse({ structuredOutput: { findings: reviews === 2 ? [{ severity: 'must_fix',
+          file: 'changed.ts', line: 1, finding: 'Fix the missing path' }] : [], notes: null } });
+      }
+      calls += 1;
+      options.onPromptResolved?.({ systemPrompt: persona ?? '', userInstruction: instruction });
+      options.onDispatch?.(options.permissionMode);
+      if (calls === 3) await store.issue('Live inside completion and Companion');
+      if (calls === 4) return makeResponse({ status: 'error', content: '', sessionId: undefined,
+        error: 'resume refused', failureCategory: AGENT_FAILURE_CATEGORIES.SESSION_CONTINUATION_UNSUPPORTED,
+        providerUsage: { totalTokens: 400, usageMissing: false } });
+      return makeResponse({ status: calls === 5 ? 'error' : 'done',
+        content: calls === 5 ? 'fresh failed inside completion and Companion' : `review ${calls}`,
+        error: calls === 5 ? 'fresh failed' : undefined,
+        sessionId: calls === 5 ? undefined : `review-session-${calls}`,
+        providerUsage: { totalTokens: calls * 100, usageMissing: false } });
+    });
+    engine = new WorkflowEngine(config, projectCwd, 'original review', {
+      ...createEngineOptions(projectCwd, store), companionEnabled: true, companionFixPolicy: 'single',
+      companionProviders: { reviewer: { provider: 'mock' } }, companionDiffReader: createCompanionDiffReader(),
+      onDelegatedAgentUsage: delegatedUsage,
+    });
+    engine.on('step:complete', (_step, result) => finalUsage.push({
+      tokens: result.providerUsage?.totalTokens, success: result.status === 'done',
+    }));
+    engine.on('phase:complete', (step, phase, _name, _content, status, _error, id) => {
+      if (step.name === 'review' && phase === 1) completions.push({ id: id!, status });
+    });
+    const state = await engine.run();
+    expect(state.status).toBe('aborted');
+    expect(state.lastOutput).toMatchObject({ status: 'error', content: 'fresh failed inside completion and Companion' });
+    expect(calls).toBe(5);
+    expect(reviews).toBe(2);
+    expect(judges).toBe(1);
+    expect(completions).toEqual([1, 2, 3, 4, 5]
+      .map((sequence) => ({ id: `review:1:1:${sequence}`, status: sequence >= 4 ? 'error' : 'done' })));
+    expect(store.read()).toMatchObject({ pending: 0, deliveredSameSession: 1 });
+    expect(delegatedUsage.mock.calls.filter(([context]) => context.step === 'review')
+      .map(([, result]) => ({ tokens: result.usage?.totalTokens, success: result.success }))
+      .sort((a, b) => a.tokens - b.tokens)).toEqual([
+      { tokens: 100, success: true }, { tokens: 200, success: true },
+      { tokens: 300, success: true }, { tokens: 400, success: false },
+    ]);
+    expect(finalUsage).toEqual([{ tokens: 500, success: false }]);
+  });
 
   it('passes a tell received by the coder exactly once to later child agents and the parent planner', async () => {
     const runSlug = 'tell-coder-to-adjudicator';

@@ -1,5 +1,21 @@
 import type { AgentResponse, WorkflowState } from '../../models/types.js';
 
+export function withoutExpectedPersonaSession(
+  sessions: ReadonlyMap<string, string>,
+  sessionKey: string,
+  expectedSessionId: string | undefined,
+): Map<string, string> {
+  const remainingSessions = new Map(sessions);
+  if (
+    expectedSessionId !== undefined
+    && expectedSessionId !== 'new'
+    && remainingSessions.get(sessionKey) === expectedSessionId
+  ) {
+    remainingSessions.delete(sessionKey);
+  }
+  return remainingSessions;
+}
+
 export function invalidateExpectedPersonaSession(
   state: WorkflowState,
   sessionKey: string,

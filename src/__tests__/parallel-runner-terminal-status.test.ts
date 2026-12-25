@@ -38,8 +38,8 @@ import {
   MAX_AGENT_FAILURE_MESSAGE_BYTES,
 } from '../shared/types/agent-failure.js';
 
-vi.mock('../agents/agent-usecases.js', () => ({
-  executeAgent: vi.fn(),
+vi.mock('../agents/runner.js', () => ({
+  runAgent: vi.fn(),
 }));
 
 vi.mock('../core/workflow/evaluation/index.js', async (importOriginal) => {
@@ -57,7 +57,7 @@ vi.mock('../core/workflow/phase-runner.js', async (importOriginal) => ({
   runStatusJudgmentPhase: vi.fn().mockResolvedValue({ label: '', method: 'auto_select' }),
 }));
 
-import { executeAgent } from '../agents/agent-usecases.js';
+import { runAgent } from '../agents/runner.js';
 import { runReportPhase, runStatusJudgmentPhase, ReportPhaseGenerationError } from '../core/workflow/phase-runner.js';
 import { mockRuleEvaluation } from './rule-evaluator-test-double.js';
 
@@ -173,7 +173,7 @@ function configureDistinctProviderInfo(deps: ParallelRunnerDeps): void {
 }
 
 function mockResponsesByPersona(responses: Readonly<Record<string, AgentResponse>>): void {
-  vi.mocked(executeAgent).mockImplementation(async (persona, instruction, options) => {
+  vi.mocked(runAgent).mockImplementation(async (persona, instruction, options) => {
     options.onPromptResolved?.({
       systemPrompt: 'system prompt',
       userInstruction: instruction,
@@ -243,7 +243,7 @@ function makeRunner(options: {
 }
 
 function queueAgentResponse(response: AgentResponse): void {
-  vi.mocked(executeAgent).mockImplementationOnce(async (_persona, instruction, options) => {
+  vi.mocked(runAgent).mockImplementationOnce(async (_persona, instruction, options) => {
     options.onPromptResolved?.({
       systemPrompt: 'system prompt',
       userInstruction: instruction,
@@ -253,7 +253,7 @@ function queueAgentResponse(response: AgentResponse): void {
 }
 
 function queueAgentRejection(error: Error): void {
-  vi.mocked(executeAgent).mockImplementationOnce(async (_persona, instruction, options) => {
+  vi.mocked(runAgent).mockImplementationOnce(async (_persona, instruction, options) => {
     options.onPromptResolved?.({
       systemPrompt: 'system prompt',
       userInstruction: instruction,
@@ -268,7 +268,7 @@ const CONCLUDED_REVIEW = 'security-review';
 /** The first call of the rate-limited reviewer hits the limit. Every other call approves. */
 function mockRateLimitOnFirstReviewCall(): void {
   const callsByPersona = new Map<string, number>();
-  vi.mocked(executeAgent).mockImplementation(async (persona, instruction, options) => {
+  vi.mocked(runAgent).mockImplementation(async (persona, instruction, options) => {
     options.onPromptResolved?.({
       systemPrompt: 'system prompt',
       userInstruction: instruction,
@@ -295,7 +295,7 @@ function mockRateLimitOnFirstReviewCall(): void {
 }
 
 function agentCallCount(persona: string): number {
-  return vi.mocked(executeAgent).mock.calls.filter(([calledPersona]) => calledPersona === persona).length;
+  return vi.mocked(runAgent).mock.calls.filter(([calledPersona]) => calledPersona === persona).length;
 }
 
 function makeRateLimitFallbackRuntime(originalIteration: number): RuntimeStepResolution {
@@ -420,7 +420,7 @@ describe('ParallelRunner terminal sub-step statuses', () => {
     });
     const cleanup = new AbortController();
     const onProviderAbort = vi.fn();
-    vi.mocked(executeAgent).mockImplementation(async (_persona, instruction, options) => {
+    vi.mocked(runAgent).mockImplementation(async (_persona, instruction, options) => {
       options.onPromptResolved?.({ systemPrompt: 'system prompt', userInstruction: instruction });
       const signal = options.abortSignal;
       if (signal === undefined) throw new Error('The provider must receive an abort signal');
@@ -434,7 +434,7 @@ describe('ParallelRunner terminal sub-step statuses', () => {
     const execution = runner.runParallelStep(step, state, 'task', 5, vi.fn(), undefined, 1, deadlineContext);
     try {
       await vi.advanceTimersByTimeAsync(0);
-      expect(executeAgent).toHaveBeenCalledOnce();
+      expect(runAgent).toHaveBeenCalledOnce();
       const deadlineSignal = vi.mocked(deps.optionsBuilder.buildAgentOptions).mock.results[0]?.value.abortSignal;
       expect(deadlineSignal?.aborted).toBe(false);
       expect(onProviderAbort).not.toHaveBeenCalled();
@@ -499,7 +499,7 @@ describe('ParallelRunner terminal sub-step statuses', () => {
     const providerAborted = vi.fn();
     const siblingEvents = new EventEmitter();
     const cleanup = new AbortController();
-    vi.mocked(executeAgent).mockImplementation(async (persona, instruction, options) => {
+    vi.mocked(runAgent).mockImplementation(async (persona, instruction, options) => {
       options.onPromptResolved?.({ systemPrompt: 'system prompt', userInstruction: instruction });
       const signal = options.abortSignal;
       if (signal === undefined) throw new Error('The provider must receive an abort signal');
@@ -520,12 +520,12 @@ describe('ParallelRunner terminal sub-step statuses', () => {
     const execution = runner.runParallelStep(step, state, 'task', 5, vi.fn(), undefined, 1, deadlineContext);
     try {
       await vi.advanceTimersByTimeAsync(0);
-      expect(executeAgent).toHaveBeenCalledTimes(2);
+      expect(runAgent).toHaveBeenCalledTimes(2);
       expect(begin).toHaveBeenCalledWith(`parallel:${checked.name}`, expect.objectContaining({ provider: 'claude' }));
       expect(begin).toHaveBeenCalledWith(`parallel:${sibling.name}`, expect.objectContaining({
         provider: providers === 'shared' ? 'claude' : SECURITY_PROVIDER_INFO.provider,
       }));
-      const calls = vi.mocked(executeAgent).mock.calls;
+      const calls = vi.mocked(runAgent).mock.calls;
       const checkedSignal = calls.find(([persona]) => persona === checked.persona)?.[2].abortSignal;
       const siblingSignal = calls.find(([persona]) => persona === sibling.persona)?.[2].abortSignal;
       expect(checkedSignal?.aborted).toBe(false);
@@ -603,7 +603,7 @@ describe('ParallelRunner terminal sub-step statuses', () => {
     const siblingEvents = new EventEmitter();
     const siblingStarted = once(siblingEvents, 'started', { signal: cleanup.signal });
     const onSiblingAbort = vi.fn();
-    vi.mocked(executeAgent).mockImplementation(async (persona, instruction, options) => {
+    vi.mocked(runAgent).mockImplementation(async (persona, instruction, options) => {
       options.onPromptResolved?.({ systemPrompt: 'system prompt', userInstruction: instruction });
       if (persona === checked.persona) {
         await siblingStarted;
@@ -637,7 +637,7 @@ describe('ParallelRunner terminal sub-step statuses', () => {
     );
     const [result] = await Promise.all([execution, siblingStarted]);
 
-    expect(vi.mocked(executeAgent).mock.calls.map(([persona]) => persona).sort()).toEqual([checked.persona, sibling.persona].sort());
+    expect(vi.mocked(runAgent).mock.calls.map(([persona]) => persona).sort()).toEqual([checked.persona, sibling.persona].sort());
     expect(onSiblingAbort).toHaveBeenCalledExactlyOnceWith(expect.arrayContaining([
       expect.objectContaining({ stepName: checked.name, status: 'FAIL', exhausted: true }),
     ]));
@@ -697,7 +697,7 @@ describe('ParallelRunner terminal sub-step statuses', () => {
       machineCheckAttempts.beginStep(step.name, step.name),
     );
 
-    expect(vi.mocked(executeAgent).mock.calls.map(([persona]) => persona)).toEqual([checked.name]);
+    expect(vi.mocked(runAgent).mock.calls.map(([persona]) => persona)).toEqual([checked.name]);
     expect(state.stepOutputs.get(sibling.name)?.status).toBe('error');
     expect(result.response).toMatchObject({
       status: 'error',
@@ -734,7 +734,7 @@ describe('ParallelRunner terminal sub-step statuses', () => {
       expect(recordMissingReports.mock.calls).toStrictEqual(
         recordsMissingReports ? [[reportChild, reportDir, new Set()]] : [],
       );
-      expect(executeAgent).toHaveBeenCalledTimes(2);
+      expect(runAgent).toHaveBeenCalledTimes(2);
       // The report-failing child must not reach Phase 3; the other child may.
       expect(vi.mocked(runStatusJudgmentPhase).mock.calls.every(([child]) => child.name !== reportChild.name)).toBe(true);
     },
@@ -761,7 +761,7 @@ describe('ParallelRunner terminal sub-step statuses', () => {
       'ai-antipattern-review-2nd',
       'security-review',
     ]);
-    expect(executeAgent).not.toHaveBeenCalled();
+    expect(runAgent).not.toHaveBeenCalled();
   });
 
   it('keeps final provider/model preflight for agent sub-steps', async () => {
@@ -784,7 +784,7 @@ describe('ParallelRunner terminal sub-step statuses', () => {
       'ai-antipattern-review-2nd',
       'security-review',
     ]);
-    expect(executeAgent).not.toHaveBeenCalled();
+    expect(runAgent).not.toHaveBeenCalled();
   });
 
   it('returns parent error when one sub-step returns error and another approves', async () => {
@@ -860,12 +860,50 @@ describe('ParallelRunner terminal sub-step statuses', () => {
 
     expect(result.response.status).toBe('done');
     expect(result.response.matchedRuleIndex).toBe(0);
-    expect(executeAgent).toHaveBeenCalledTimes(3);
-    const retriedCall = vi.mocked(executeAgent).mock.calls[2];
+    expect(runAgent).toHaveBeenCalledTimes(3);
+    const retriedCall = vi.mocked(runAgent).mock.calls[2];
     expect(retriedCall?.[0]).toBe('ai-antipattern-review-2nd');
     expect(retriedCall?.[2].sessionId).toBeUndefined();
     expect(updateSession).toHaveBeenCalledWith(subSessionKey, undefined);
     expect(updateSession).toHaveBeenLastCalledWith(subSessionKey, 'fresh-session');
+  });
+
+  it('recovers only the failed reviewer among five reviewers and preserves the four successful outputs', async () => {
+    const { runner } = makeRunner();
+    const names = ['coding-review', 'security-review', 'architecture-review', 'testing-review', 'ai-antipattern-review'];
+    const step = makeStep({
+      name: 'reviewers', instruction: 'Review', parallel: names.map(makeReviewStep),
+      rules: [makeRule('all("approved")', 'COMPLETE')],
+    });
+    const state = makeState();
+    const successfulResponses = new Map(names.map((name) => [name, makeAgentResponse({
+      persona: name, content: `approved: ${name}`, sessionId: `session-${name}`,
+    })]));
+    const calls = new Map<string, number>();
+    vi.mocked(mockRuleEvaluation).mockReturnValue({ index: 0, method: 'phase3_tag' });
+    vi.mocked(runAgent).mockImplementation(async (persona, instruction, options) => {
+      options.onPromptResolved?.({ systemPrompt: 'system', userInstruction: instruction });
+      const name = persona!;
+      const count = (calls.get(name) ?? 0) + 1;
+      calls.set(name, count);
+      if (name === 'coding-review' && count === 1) {
+        return makeAgentResponse({ persona: name, status: 'error', content: '',
+          error: 'provider stream parse error', failureCategory: 'provider_stream_parse_error' });
+      }
+      return successfulResponses.get(name)!;
+    });
+
+    const result = await runner.runParallelStep(step, state, 'Review', 5, vi.fn());
+
+    expect(result.response.status).toBe('done');
+    expect(result.response.matchedRuleIndex).toBe(0);
+    expect(Object.fromEntries(calls)).toEqual(Object.fromEntries(names.map((name) => [name, name === 'coding-review' ? 2 : 1])));
+    const retryCall = vi.mocked(runAgent).mock.calls.filter(([persona]) => persona === 'coding-review')[1]!;
+    expect(retryCall[2].sessionId).toBeUndefined();
+    for (const name of names) {
+      expect(state.stepOutputs.get(name)).toMatchObject(successfulResponses.get(name)!);
+      expect(result.response.content).toContain(`approved: ${name}`);
+    }
   });
 
   it('propagates the sum of child retry counts to the aggregated response', async () => {
@@ -1078,10 +1116,10 @@ describe('ParallelRunner terminal sub-step statuses', () => {
 
     await runner.runParallelStep(step, makeState(), 'test task', 5, vi.fn());
 
-    expect(executeAgent).toHaveBeenCalledTimes(2);
+    expect(runAgent).toHaveBeenCalledTimes(2);
     expect(deps.runQualityGates).toHaveBeenCalledTimes(2);
     for (const [name, signal] of subStepSignals) {
-      const providerCall = vi.mocked(executeAgent).mock.calls.find(([, instruction]) => instruction === `instruction:${name}`);
+      const providerCall = vi.mocked(runAgent).mock.calls.find(([, instruction]) => instruction === `instruction:${name}`);
       const gateCall = vi.mocked(deps.runQualityGates).mock.calls.find(([options]) => options.step.name === name);
       expect(providerCall?.[2].abortSignal, name).toBe(signal);
       expect(gateCall?.[0].signal, name).toBe(signal);
@@ -1546,7 +1584,7 @@ describe('ParallelRunner terminal sub-step statuses', () => {
     'keeps one rejected primary as response and workflow failure source (reversed=%s)',
     async (reversed) => {
       const { runner } = makeRunner();
-      vi.mocked(executeAgent).mockImplementation(async (persona) => {
+      vi.mocked(runAgent).mockImplementation(async (persona) => {
         throw new Error(`${persona ?? 'unknown'} rejected`);
       });
       const primaryStep = reversed ? 'security-review' : 'ai-antipattern-review-2nd';
@@ -1813,7 +1851,7 @@ describe('ParallelRunner terminal sub-step statuses', () => {
     const result = await runner.runParallelStep(step, state, 'test task', 5, vi.fn());
 
     // rate limit は新セッション再試行の対象外（既存の rate_limited 経路に委ねる）
-    expect(vi.mocked(executeAgent)).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(runAgent)).toHaveBeenCalledTimes(2);
     expect(result.response.status).toBe('error');
   });
 
@@ -1972,7 +2010,7 @@ describe('ParallelRunner terminal sub-step statuses', () => {
     // Then
     expect(agentCallCount(RATE_LIMITED_REVIEW)).toBe(2);
     expect(agentCallCount(CONCLUDED_REVIEW)).toBe(2);
-    const concludedInstructions = vi.mocked(executeAgent).mock.calls
+    const concludedInstructions = vi.mocked(runAgent).mock.calls
       .filter(([persona]) => persona === CONCLUDED_REVIEW)
       .map(([, instruction]) => String(instruction));
     expect(concludedInstructions[0]).not.toContain(livePrompt);
@@ -2027,7 +2065,7 @@ describe('ParallelRunner terminal sub-step statuses', () => {
     );
 
     // Then: 指示なしの試行では結論を再利用し、指示が届いた後のやり直しでは両方の sub-step を指示つきで実行する
-    const instructionsOf = (persona: string): string[] => vi.mocked(executeAgent).mock.calls
+    const instructionsOf = (persona: string): string[] => vi.mocked(runAgent).mock.calls
       .filter(([calledPersona]) => calledPersona === persona)
       .map(([, instruction]) => String(instruction));
     const rateLimitedInstructions = instructionsOf(RATE_LIMITED_REVIEW);
