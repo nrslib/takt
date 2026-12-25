@@ -14,5 +14,4 @@
 - Do not exclude an item merely because someone calls it pre-existing or out of scope. Provide evidence from baseline records, the diff, or impact paths. Pre-existing problems the change depends on, amplifies, or newly exposes, and unmet mandatory verification remain required work. Investigate unclear causality as needed, and never relabel failed or unexecuted checks as successful.
 
 {{include:instructions/post-edit-self-scan}}
-
 {{include:instructions/check-necessity}}
