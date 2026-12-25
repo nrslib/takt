@@ -9,6 +9,11 @@ const evalDir = dirname(fileURLToPath(import.meta.url));
 const CLASSIFICATIONS = [
   {
     tier: 'active',
+    reason: '同一の展示会プログラムに対する契約の違いを実装とレビューで評価する',
+    suites: ['salon'],
+  },
+  {
+    tier: 'active',
     reason: '書き込み可能な隔離環境で裁定 Phase 1 の変更・実行の禁止と6ケースの判断を測る',
     suites: ['adjudicator-no-fix'],
   },
@@ -260,6 +265,12 @@ const CLASSIFICATIONS = [
 ];
 
 const EXECUTION_OVERRIDES = {
+  salon: {
+    defaultEligible: false,
+    credentials: ['codex'],
+    cost: 'high',
+    reason: '日英の実装・レビューで2会場の設定をSolとLunaに判定させる',
+  },
   'adjudicator-no-fix': {
     defaultEligible: false, credentials: ['codex', 'claude'], cost: 'high',
     reason: '3モデルの書き込み可能な裁定を明示的に比較する',
@@ -741,6 +752,7 @@ const EXECUTION_OVERRIDES = {
 };
 
 const PREPARE_TARGET_OVERRIDES = {
+  salon: ['ja', 'en'].flatMap(lang => [`salon-${lang}-implement`, `salon-${lang}-ai-antipattern-review`]),
   'implementation-value-boundary': ['publishing', 'packing', 'display', 'labels']
     .map((caseId) => `implementation-value-boundary-${caseId}`),
   'review-proportionality': ['ordinary', 'reconsider', 'open-normal', 'explicit-current'].flatMap((caseId) =>
