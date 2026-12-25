@@ -116,7 +116,7 @@ export interface SystemStepGitProvider {
 }
 
 export interface SystemStepServicesOptions extends PrMergeOptions {
-  readonly completesWorkflow?: boolean;
+  readonly isPreparationComment?: () => boolean;
   readonly finalReviewStatusInput?: NonNullable<WorkflowStep['systemInputs']>[number];
   readonly runPaths?: RunPaths;
   readonly cacciaService?: {

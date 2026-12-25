@@ -669,7 +669,11 @@ manager:
 
 With `enabled: true`, a read-only subagent starts a fresh session to compare the goal requirements with the cumulative PR diff. The workflow still checks CI separately. Preparation notifications and `merge_pr` require approval. Rejection, uncertainty or failure returns the reason to Manager and leaves the result `unresolved`. Approval is reused for the same PR head. A change to the head, merge base, requirements, review prompt or model settings triggers a new review.
 
-In a custom `merge.prepare_workflow`, TAKT treats a `comment_pr` effect as a preparation notification when its step has a rule that transitions to `COMPLETE`.
+Enabling final review also checks PR status and CI before a custom `merge.prepare_workflow` posts a preparation comment. Pending or failed CI blocks the comment even if the workflow has no wait step. Passing CI is optional when TAKT confirms that no CI applies or you explicitly set `merge.ci: skip`.
+
+TAKT treats a successful `comment_pr` that leads to `next: COMPLETE` or a child workflow's `return: prepared` as a preparation notification. If a step has only a `comment_pr` effect and its `when` rules select `ABORT` for a negative verdict, TAKT posts the rejection directly. If the route cannot be determined before posting, any preparation rule triggers final review.
+
+If TAKT cannot confirm preparation after posting, for example because the PR target changed, it attempts to post a correction on the same PR. This is best effort. Interruptions or posting failures can leave the original comment in place without a correction. TAKT does not retry the correction after a restart.
 
 The default instruction is `review-merge-quality`. Optionally specify facet names for `persona` and `instruction`, and lists of names for `policy` and `knowledge`. Each name resolves in project, global, then builtin order. Assign a profile to `provider.targets.internal_agents.manager-final-review` in `runtime.yaml` to select a model. Otherwise the usual default applies. The provider must support isolated structured execution.
 

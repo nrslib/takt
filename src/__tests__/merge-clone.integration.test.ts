@@ -1403,9 +1403,75 @@ describe('Merge PR persistent clone ownership', () => {
       },
     );
 
-    it.each(['reject', 'custom_ci_after_comment', 'failure_comment', 'agreement', 'base_branch', 'merge_base', 'ci', 'changes_requested'] as const)(
+    it('keeps the successful same-head CI rerun when recording a preparation comment', async () => {
+      const { runner } = await queuedGoal('prepare');
+      writeFileSync(join(project, '.takt', 'config.yaml'), 'provider: mock\nmanager:\n  final_review:\n    enabled: true\n');
+      invalidateAllResolvedConfigCache();
+      const rerun = { number: 123, headSha: prHead, runs: [{ id: 17, attempt: 1 }] };
+      const status = await mocks.status();
+      mocks.status.mockImplementation(async (_pr, _cwd, options) =>
+        options?.rerun ? status : { ...status, ci: { finished: true, passed: false } });
+      vi.mocked(runAgent).mockResolvedValue({ persona: 'manager-final-review', status: 'done', content: '',
+        timestamp: new Date(), structuredOutput: { decision: 'approve', reason: 'Matches requirements' } });
+      mocks.workflow.mockImplementation(async (request: WorkflowExecutionRequest) => {
+        const comment = { type: 'comment_pr', pr: 123, body: 'Prepared' } as const;
+        const config = normalizeWorkflowConfig({ name: 'prepare', initial_step: 'publish', steps: [
+          { name: 'publish', mode: 'system', effects: [comment], rules: [{ condition: 'when(true)', next: 'COMPLETE' }] },
+        ] }, project);
+        const state = createInitialState(config, { provider: 'mock', projectCwd: project });
+        state.effectResults.set('rerun_ci', { rerun_ci: { success: true, rerun } });
+        state.systemContexts.set('wait_ci', { status });
+        const service = createDefaultSystemStepServices({
+          cwd: request.cwd, projectCwd: project, task: request.task, prExecutionContext: request.prExecutionContext,
+          finalReview: request.finalReview, isPreparationComment: () => true,
+          finalReviewStatusInput: { type: 'pr_status', source: 'current_pr', as: 'status',
+            rerun_from: '{effect:rerun_ci.rerun_ci.rerun}' },
+        });
+        await service.executeEffect(comment, { pr: 123, body: comment.body }, state);
+        return { success: true, preparedPrHeadSha: prHead };
+      });
+      const task = runner.claimNextTasks(1)[0]!;
+      const result = await executePersistedPrMergeTask(task, runner, project, undefined, { outputMode: 'silent' });
+      expect(result.completion).toMatchObject({ success: true, preparedPrHeadSha: prHead });
+      expect(mocks.status.mock.calls.at(-1)?.[2]).toMatchObject({ rerun });
+      expect(mocks.comment).toHaveBeenCalledOnce();
+    });
+
+    it.each(['prepared', 'failed'] as const)('reviews only a child preparation return: %s', async label => {
+      const directory = join(project, '.takt', 'workflows');
+      mkdirSync(directory, { recursive: true });
+      const wrapper = join(directory, 'wrapper.yaml');
+      writeFileSync(wrapper, [
+        'name: wrapper', 'initial_step: prepare', 'steps:', '  - name: prepare',
+        '    kind: workflow_call', '    call: child-prepare', '    rules:',
+        `      - condition: ${label}`, `        next: ${label === 'prepared' ? 'COMPLETE' : 'ABORT'}`,
+        '      - condition: ABORT', '        next: ABORT',
+      ].join('\n'));
+      writeFileSync(join(directory, 'child-prepare.yaml'), [
+        'name: child-prepare', 'subworkflow:', '  callable: true', `  returns: [${label}]`,
+        'initial_step: result', 'steps:', '  - name: result', '    mode: system', '    effects:',
+        '      - type: comment_pr', '        pr: 123', '        body: Result',
+        '    rules:', '      - condition: when(true)', `        return: ${label}`,
+      ].join('\n'));
+      const { runner } = await queuedGoal('prepare', false, wrapper);
+      const actual = await vi.importActual<typeof import('../features/tasks/execute/workflowExecutionApi.js')>(
+        '../features/tasks/execute/workflowExecutionApi.js');
+      mocks.workflow.mockImplementation((request: WorkflowExecutionRequest, context) => actual.runWorkflowExecution({
+        ...request, agentOverrides: { provider: 'mock' }, outputMode: 'silent',
+      }, context));
+      vi.mocked(runAgent).mockResolvedValue({ persona: 'manager-final-review', status: 'done', content: '',
+        timestamp: new Date(), structuredOutput: { decision: 'reject', reason: 'Missing requirement' } });
+      const comment = vi.spyOn(GitHubProvider.prototype, 'commentOnPr').mockReturnValue({ success: true });
+      const task = runner.claimNextTasks(1)[0]!;
+      const result = await executePersistedPrMergeTask(task, runner, project, undefined, { outputMode: 'silent' });
+      expect(result.outcome).toBe('unresolved');
+      expect(runAgent).toHaveBeenCalledTimes(label === 'prepared' ? 1 : 0);
+      expect(comment).toHaveBeenCalledTimes(label === 'prepared' ? 0 : 1);
+    });
+
+    it.each(['reject', 'custom_ci_pending', 'custom_ci_after_comment', 'failure_comment', 'agreement', 'base_branch', 'merge_base', 'ci', 'changes_requested'] as const)(
       'revalidates the goal PR before a custom workflow publishes its final effect: %s', async scenario => {
-        const preparing = scenario === 'reject' || scenario === 'failure_comment' || scenario === 'custom_ci_after_comment';
+        const preparing = scenario === 'reject' || scenario === 'failure_comment' || scenario.startsWith('custom_ci_');
         const workflow = join(project, 'publish.yaml');
         writeFileSync(workflow, [
           'name: publish', 'initial_step: publish', 'steps:', '  - name: publish', '    mode: system', '    effects:',
@@ -1438,9 +1504,9 @@ describe('Merge PR persistent clone ownership', () => {
             mocks.details.mockResolvedValue({ ...details, baseBranch: 'release' });
           }
           if (scenario === 'merge_base') git(fork, 'update-ref', 'refs/heads/main', git(fork, 'rev-parse', `${prHead}^`));
-          if (scenario === 'ci' || scenario === 'changes_requested') {
+          if (scenario === 'ci' || scenario === 'changes_requested' || scenario === 'custom_ci_pending') {
             const status = await mocks.status();
-            mocks.status.mockResolvedValue({ ...status, ci: { finished: true, passed: scenario !== 'ci' },
+            mocks.status.mockResolvedValue({ ...status, ci: { finished: scenario !== 'custom_ci_pending', passed: scenario === 'changes_requested' },
               reviewDecision: scenario === 'changes_requested' ? 'CHANGES_REQUESTED' : 'APPROVED' });
           }
           return { persona: 'manager-final-review', content: '', timestamp: new Date(), status: 'done',
@@ -1455,7 +1521,7 @@ describe('Merge PR persistent clone ownership', () => {
           expect(result).toMatchObject({ success: false, outcome: 'unresolved' });
         }
         expect(runAgent).toHaveBeenCalledTimes(scenario === 'failure_comment' ? 0 : 1);
-        expect(comment).toHaveBeenCalledTimes(preparing && scenario !== 'reject' ? 1 : 0);
+        expect(comment).toHaveBeenCalledTimes(scenario === 'failure_comment' || scenario === 'custom_ci_after_comment' ? 1 : 0);
         expect(merge).not.toHaveBeenCalled();
       },
     );

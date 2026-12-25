@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import type { MergeSettings } from '../../core/models/config-types.js';
 import type { WorkflowPrListWhere } from '../../core/models/workflow-system-input-types.js';
+import type { PrCiRerun } from '../../core/workflow/system/pr-ci.js';
 import { acceptsPrStatus, isMergeStatePending } from '../../core/workflow/system/pr-ci-policy.js';
 import { matchesPrWhere } from '../../core/workflow/system/pr-matcher.js';
 import { createPullRequestContext } from '../../core/workflow/pr-context.js';
@@ -445,12 +446,12 @@ async function runPrMergeWorkflow(
     return latest.headSha;
   };
   const goalId = data.goal_id;
-  let notifiedHead: string | undefined;
+  let preparation: { head: string; rerun?: PrCiRerun } | undefined;
   const reviewConfig = goalId === undefined ? undefined : resolveManagerConfig(request.projectCwd).finalReview;
   const finalReview = goalId !== undefined && reviewConfig?.enabled
     ? createManagerFinalReview({
       config: reviewConfig, goalId, prNumber: request.prNumber,
-      onPreparationComment: data.merge_until === 'prepare' ? head => { notifiedHead = head; } : undefined,
+      onPreparationComment: data.merge_until === 'prepare' ? (head, rerun) => { preparation = { head, rerun }; } : undefined,
       projectCwd: request.projectCwd, git, abortSignal: request.abortSignal,
       readGoal: () => readMergeGoal(request.projectCwd, goalId, task),
       preparedHead: reusePreparedHead ? headSha : undefined,
@@ -513,10 +514,11 @@ async function runPrMergeWorkflow(
     skipWorktreeRuntimeProtection: true,
   }, ...(request.pullRequest === undefined ? [] : [{ gitProvider: provider }]));
   if (!result.success) log.error('PR workflow failed', { prNumber: request.prNumber });
+  const notifiedHead = preparation?.head;
   // A custom comment can complete its workflow without producing a reusable prepared head.
   async function readCompletionStatus() {
     const current = await fetchStatus(request.prNumber, request.projectCwd,
-      { signal: request.abortSignal, ...(notifiedHead && { ci: request.settings.ci }) });
+      { signal: request.abortSignal, ...(preparation && { ci: request.settings.ci, rerun: preparation.rerun }) });
     if (notifiedHead && !current.merged) {
       if (current.headSha !== notifiedHead || await fetchCurrentHead() !== notifiedHead) {
         throw new Error('PR head changed after the preparation comment');

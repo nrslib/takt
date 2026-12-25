@@ -27,7 +27,7 @@ import { enqueueTaskEffect } from './system-enqueue-effect.js';
 import { resolveConflictsWithAiEffect, syncWithRootEffect } from './system-sync-effects.js';
 import { resolveIssueListInput, resolveIssueSelectionInput } from './system-issue-input-resolver.js';
 import { resolvePrListInput, resolvePrSelectionInput, resolvePrStatusInput } from './system-pr-input-resolver.js';
-import { resolvePrCiFailure, rerunCiEffect } from './system-pr-ci.js';
+import { prCiStatusOptions, resolvePrCiFailure, rerunCiEffect } from './system-pr-ci.js';
 
 function listQueueTasks(projectCwd: string) {
   return new TaskRunner(projectCwd).listAllTaskItems();
@@ -210,13 +210,15 @@ async function runEffect(
     case 'comment_pr': {
       const comment = payload as Parameters<typeof commentPrEffect>[1];
       const onPreparationComment = options.finalReview?.onPreparationComment;
-      if (options.finalReview && onPreparationComment && options.completesWorkflow) {
+      if (options.finalReview && onPreparationComment && options.isPreparationComment?.()) {
         const status = state.systemContexts.get('wait_ci')?.status;
         const head = status && typeof status === 'object' && 'headSha' in status && typeof status.headSha === 'string'
           ? status.headSha : undefined;
+        const input = options.finalReviewStatusInput;
+        const rerun = input?.type === 'pr_status' && status ? prCiStatusOptions(input, state, {}).rerun : undefined;
         return options.finalReview.run(comment.pr, head, reviewedHead => {
           const result = commentPrEffect(options, comment);
-          if (result.success === true) onPreparationComment(reviewedHead);
+          if (result.success === true) onPreparationComment(reviewedHead, rerun?.headSha === reviewedHead ? rerun : undefined);
           return result;
         }, finalReviewStatus(options, state));
       }
