@@ -13,7 +13,12 @@ import { parseWorkflowCallNamespaceSegment } from '../workflow-call-namespace.js
 const RESULTS_FILE = 'workflow-results.json';
 const OCCURRENCES_DIRECTORY = 'workflow-results';
 const scopes = z.record(z.string(), z.record(z.string(), z.unknown()));
-const snapshotSchema = z.object({ context: scopes, effect: scopes, structured: scopes }).strict();
+const snapshotSchema = z.object({
+  context: scopes,
+  context_order: z.array(z.string()).optional(),
+  effect: scopes,
+  structured: scopes,
+}).strict();
 const occurrenceSchema = z.object({ step: z.string(), occurrence: z.number().int().positive() });
 const resultsSchema = z.object({
   version: z.literal(2),
@@ -66,7 +71,10 @@ export class WorkflowResultsStore {
           if (restore) {
             const snapshot = selected?.latest;
             if (snapshot !== undefined && snapshot !== null) {
-              for (const [scope, value] of Object.entries(snapshot.context)) this.state.systemContexts.set(scope, value);
+              const order = snapshot.context_order ?? Object.keys(snapshot.context);
+              for (const scope of order) {
+                if (Object.hasOwn(snapshot.context, scope)) this.state.systemContexts.set(scope, snapshot.context[scope]!);
+              }
               for (const [scope, value] of Object.entries(snapshot.effect)) this.state.effectResults.set(scope, value);
               for (const [scope, value] of Object.entries(snapshot.structured)) this.state.structuredOutputs.set(scope, value);
             } else this.warnUnavailable(path);
@@ -110,8 +118,13 @@ export class WorkflowResultsStore {
     // Results only support future resumes; persistence must not change the running step's outcome.
     try {
       if (occurrenceDirectory !== undefined) mkdirSync(occurrenceDirectory, { recursive: true });
+      const context = Object.fromEntries(this.state.systemContexts);
+      const order = [...this.state.systemContexts.keys()];
+      // Integer-like step names enumerate in numeric order, losing the last PR status step on resume.
+      const reordered = Object.keys(context).some((scope, index) => scope !== order[index]);
       const latest = JSON.parse(JSON.stringify({
-        context: Object.fromEntries(this.state.systemContexts),
+        context,
+        ...(reordered && { context_order: order }),
         effect: Object.fromEntries(this.state.effectResults),
         structured: Object.fromEntries(this.state.structuredOutputs),
       })) as Snapshot;

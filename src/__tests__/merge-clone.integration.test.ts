@@ -51,6 +51,7 @@ import * as threatCheck from '../features/merge/threat-check.js';
 import { createCheckoutFilter } from './helpers/checkout-filter.js';
 import { runAgent } from '../agents/runner.js';
 import { issueTellableRunningTask } from '../features/tasks/liveIntervention.js';
+import { WorkflowResultsStore } from '../core/workflow/run/workflow-results.js';
 import { buildRunPaths } from '../core/workflow/run/run-paths.js';
 import { LiveInterventionFileStore } from '../infra/workflow/live-intervention-store.js';
 import { stageTaskSpecForExecution } from '../features/tasks/execute/taskSpecContext.js';
@@ -1428,7 +1429,7 @@ describe('Merge PR persistent clone ownership', () => {
         ] }, project);
         const state = createInitialState(config, { provider: 'mock', projectCwd: project });
         const identify = { type: 'pr_status', source: 'current_pr', as: 'pr' } as const;
-        const step = until === 'prepare' ? 'wait_ci' : 'verify_retry';
+        const step = scenario === 'late threads' ? '1' : until === 'prepare' ? 'wait_ci' : 'verify_retry';
         const input = { type: 'pr_status', source: 'current_pr', as: 'checks',
           rerun_from: '{effect:retry.rerun_ci.rerun}',
           ...(scenario === 'late threads' && { recheck_caccia_from: 'caccia' }) } as const;
@@ -1440,16 +1441,24 @@ describe('Merge PR persistent clone ownership', () => {
         } else {
           state.effectResults.set('retry', { rerun_ci: { success: true, rerun } });
           state.effectResults.set('caccia', { caccia: { headSha: prHead, outcome: 'success' } });
+          if (scenario === 'late threads') state.systemContexts.set('2', { checks: status });
           state.systemContexts.set(step, { checks: status });
           state.systemContexts.set('identify', { pr: status });
         }
         const options = {
           cwd: request.cwd, projectCwd: project, task: request.task, prExecutionContext: request.prExecutionContext,
           finalReview: request.finalReview, isPreparationComment: () => true,
-          workflowSteps: [{ name: step, systemInputs: [input] }, { name: 'identify', systemInputs: [identify] }],
+          workflowSteps: [
+            { name: '2', systemInputs: [{ ...input, recheck_caccia_from: undefined }] },
+            { name: step, systemInputs: [input] }, { name: 'identify', systemInputs: [identify] },
+          ],
         };
+        const directory = mkdtempSync(join(root, 'saved-pr-'));
+        new WorkflowResultsStore(directory, config, state).startStep('publish', 1);
+        const restored = createInitialState(config, { provider: 'mock', projectCwd: project });
+        new WorkflowResultsStore(directory, config, restored).initialize(directory, true, false, 1);
         const { type: _type, ...payload } = effect;
-        await createDefaultSystemStepServices(options).executeEffect(effect, payload, state);
+        await createDefaultSystemStepServices(options).executeEffect(effect, payload, restored);
         return { success: true, ...(until === 'prepare' && { preparedPrHeadSha: prHead }) };
       });
       const task = runner.claimNextTasks(1)[0]!;
