@@ -219,6 +219,7 @@ dynamic parallel と `dynamic_facets` の selector は読み取り専用で、`R
 | `sync_project_local_takt_on_retry` | boolean | `true` | 既存 worktree の再試行位置を選ぶ前、または SDK を確認する前にルートの project-local `.takt` を同期します。SDK 導入を断った場合や選択を中止した場合も同期済みのファイルは残ります。`false` では worktree 側のコピーを維持します。 |
 | `worktree_dir` | string | - | 共有クローンのディレクトリ（デフォルトは `../{clone-name}`） |
 | `manager.main_merge` | `"approve"` \| `"auto"` \| `"branch"` \| `"local"` | `"approve"` | manager がゴールを完成させる方式。プロジェクトの値がグローバルより優先されます。[ゴールの完成方式](#ゴールの完成方式)を参照。 |
+| `manager.final_review.enabled` | boolean | `false` | ゴール PR の仕上げ時に[最終レビュー](#ゴール-pr-の最終レビュー)を行います。 |
 | `manager.preserve_goal_worktree` | boolean | `false` | manager がゴールタスクの成果を取り込んだ後も worktree と run 証跡を保持します。[ゴールタスクの worktree 保持](#ゴールタスクの-worktree-保持)を参照。 |
 | `allow_git_hooks` | boolean | `false` | TAKT 管理の auto-commit 時に git hooks を許可 |
 | `allow_git_filters` | boolean | `false` | TAKT 管理の auto-commit 時に git filter を許可 |
@@ -647,6 +648,26 @@ manager:
 blocked の応答にも、同じサニタイズ済みの理由を `reason` として返し、blocked 通知を無効にしていても返します。
 
 `until: prepare` は `merge.prepare_workflow`（未設定なら `merge-prepare`）を使います。`until: merge` は `merge.workflow`（未設定なら `merge-review-fix-simple`）を使い、manager はワークフロー名を指定しません。`merge.prepare_workflow` はこの manager の操作だけに適用され、`takt merge` の workflow 選択は変わりません。`merge.auto_start` は通常タスクの PR 公開後の起動を制御し、ゴール PR は manager が明示的にタスクを積みます。
+
+## ゴール PR の最終レビュー
+
+`manager.final_review` をプロジェクトの `.takt/config.yaml` またはグローバルの `~/.takt/config.yaml` に指定します。既定では無効です。プロジェクトに指定するとブロック全体がグローバルの設定に優先します。
+
+```yaml
+manager:
+  final_review:
+    enabled: true
+    # persona: coding-reviewer
+    # instruction: review-merge-quality
+    # policy: [review]
+    # knowledge: [architecture]
+```
+
+`enabled: true` にすると、読み取り専用のサブエージェントが新しいセッションでゴールの要求と PR の累積差分を照合します。CI の合否は従来どおりワークフローが確認します。承認が得られるまで準備完了の通知と `merge_pr` を止めます。否決、判断保留、実行失敗の場合は理由を Manager に返し、結果を `unresolved` とします。同じ PR の同じ head では承認を再利用します。head、差分の起点、要求、レビュー指示、モデル設定のいずれかが変わると再判定します。
+
+独自の `merge.prepare_workflow` では、`COMPLETE` への遷移規則を持つステップの `comment_pr` が準備完了通知として扱われます。
+
+既定の指示は `review-merge-quality` です。任意の項目にはファセット名を指定します。`persona` と `instruction` は各1件、`policy` と `knowledge` はリストです。プロジェクト、グローバル、組み込みの順で各ファセットを探します。モデルは `runtime.yaml` の `provider.targets.internal_agents.manager-final-review` にプロファイルを割り当てて選択します。省略時は通常の既定モデルを使います。隔離された構造化出力に対応するプロバイダーが必要です。
 
 ## ゴール PR の push 認証
 
@@ -1281,6 +1302,8 @@ provider:
         profile: router
       review-completion-judge:
         profile: router
+      manager-final-review:
+        profile: router
 
   auto_routing:
     strategy: balanced
@@ -1457,7 +1480,7 @@ defaults
   < steps
 ```
 
-内部 agent（`selector`、`assistant`、`loop-judge`、`review-completion-judge`）は独立した解決順序を使います。`selector` は動的な作業選択、`assistant` は対話セッション、`loop-judge` は loop monitor の判定、`review-completion-judge` は opt-in した reviewer に再確認が必要かの判定を担当します。各 agent の設定は省略でき、未指定なら通常の既定解決を使います。廃止した `manager-permission-judge` は読み飛ばします。
+内部 agent（`selector`、`assistant`、`loop-judge`、`review-completion-judge`、`manager-final-review`）は独立した解決順序を使います。`selector` は動的な作業選択、`assistant` は対話セッション、`loop-judge` は loop monitor の判定、`review-completion-judge` は opt-in した reviewer に再確認が必要かの判定を担当します。各 agent の設定は省略でき、未指定なら通常の既定解決を使います。廃止した `manager-permission-judge` は読み飛ばします。
 
 ```text
 defaults

@@ -219,6 +219,7 @@ Dynamic parallel and `dynamic_facets` selectors use read-only mode with only `Re
 | `sync_project_local_takt_on_retry` | boolean | `true` | Sync the root project-local `.takt` into a reused worktree before selecting a retry position or checking SDKs. Synced files remain if SDK installation is declined or the selection is cancelled. Set `false` to keep the worktree copy. |
 | `worktree_dir` | string | - | Directory for shared clones (defaults to `../{clone-name}`) |
 | `manager.main_merge` | `"approve"` \| `"auto"` \| `"branch"` \| `"local"` | `"approve"` | How manager completes goals. The project value overrides the global value; see [Goal completion modes](#goal-completion-modes). |
+| `manager.final_review.enabled` | boolean | `false` | Run a [final review](#final-review-of-goal-prs) when finishing a goal PR. |
 | `manager.preserve_goal_worktree` | boolean | `false` | Preserve goal task worktrees and their run artifacts after manager integrates them; see [Goal task worktree retention](#goal-task-worktree-retention). |
 | `allow_git_hooks` | boolean | `false` | Allow git hooks during TAKT-managed auto-commit |
 | `allow_git_filters` | boolean | `false` | Allow git filters during TAKT-managed auto-commit |
@@ -651,6 +652,26 @@ A failed push in `branch` mode leaves the goal uncompleted and records the reaso
 The blocked response also returns that sanitized reason as `reason`, even when blocked notifications are disabled.
 
 `until: prepare` uses `merge.prepare_workflow`, defaulting to `merge-prepare`. `until: merge` uses `merge.workflow`, defaulting to `merge-review-fix-simple`; manager does not select a workflow name. `merge.prepare_workflow` applies only to this manager operation and does not change workflow selection for `takt merge`. `merge.auto_start` controls startup after ordinary task PR publication. Manager explicitly enqueues goal PR merge tasks.
+
+## Final review of goal PRs
+
+Set `manager.final_review` in project `.takt/config.yaml` or global `~/.takt/config.yaml`. It is off by default. The project block replaces the entire global block.
+
+```yaml
+manager:
+  final_review:
+    enabled: true
+    # persona: coding-reviewer
+    # instruction: review-merge-quality
+    # policy: [review]
+    # knowledge: [architecture]
+```
+
+With `enabled: true`, a read-only subagent starts a fresh session to compare the goal requirements with the cumulative PR diff. The workflow still checks CI separately. Preparation notifications and `merge_pr` require approval. Rejection, uncertainty or failure returns the reason to Manager and leaves the result `unresolved`. Approval is reused for the same PR head. A change to the head, merge base, requirements, review prompt or model settings triggers a new review.
+
+In a custom `merge.prepare_workflow`, TAKT treats a `comment_pr` effect as a preparation notification when its step has a rule that transitions to `COMPLETE`.
+
+The default instruction is `review-merge-quality`. Optionally specify facet names for `persona` and `instruction`, and lists of names for `policy` and `knowledge`. Each name resolves in project, global, then builtin order. Assign a profile to `provider.targets.internal_agents.manager-final-review` in `runtime.yaml` to select a model. Otherwise the usual default applies. The provider must support isolated structured execution.
 
 ## Goal PR push authentication
 
@@ -1293,6 +1314,8 @@ provider:
         profile: router
       review-completion-judge:
         profile: router
+      manager-final-review:
+        profile: router
 
   auto_routing:
     strategy: balanced
@@ -1479,7 +1502,7 @@ defaults
   < steps
 ```
 
-The internal `selector`, `assistant`, `loop-judge` and `review-completion-judge` agents resolve separately. `selector` chooses dynamic work, `assistant` backs interactive sessions, `loop-judge` evaluates loop monitors, and `review-completion-judge` decides whether an opted-in reviewer needs another pass. Configuration for each agent is optional; omitted entries use normal defaults. The retired `manager-permission-judge` setting is ignored.
+The internal `selector`, `assistant`, `loop-judge`, `review-completion-judge` and `manager-final-review` agents resolve separately. `selector` chooses dynamic work, `assistant` backs interactive sessions, `loop-judge` evaluates loop monitors, and `review-completion-judge` decides whether an opted-in reviewer needs another pass. Configuration for each agent is optional; omitted entries use normal defaults. The retired `manager-permission-judge` setting is ignored.
 
 ```text
 defaults

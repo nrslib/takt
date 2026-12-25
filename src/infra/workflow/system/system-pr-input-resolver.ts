@@ -18,7 +18,7 @@ import { parseGitHubPullRequestTarget } from '../../github/pull-request-target.j
 import { fetchOpenPrList } from './system-git-context.js';
 import { matchesPrWhere } from '../../../core/workflow/system/pr-matcher.js';
 import { prCiStatusOptions } from './system-pr-ci.js';
-import { ciAccepted, ciWaitFinished, isMergeStatePending } from '../../../core/workflow/system/pr-ci-policy.js';
+import { acceptsPrStatus, ciAccepted, ciWaitFinished, isMergeStatePending, isPreparedPrMergeable } from '../../../core/workflow/system/pr-ci-policy.js';
 import {
   getCachedCandidateSnapshot,
   readPreviousSelectedNumber,
@@ -38,16 +38,12 @@ function preparedPrStatus(
     preparedMergeStatePending: preparedWithoutSync && isMergeStatePending(status),
     preparedNeedsSync: preparedWithoutSync && (status.mergeable === 'CONFLICTING'
       || status.mergeStateStatus === 'DIRTY' || status.mergeStateStatus === 'BEHIND'),
-    preparedMergeable: status.mergeable === 'MERGEABLE' && !status.merged
-      && ['CLEAN', 'HAS_HOOKS', 'UNSTABLE'].includes(status.mergeStateStatus)
-      && ['', 'APPROVED'].includes(status.reviewDecision),
+    preparedMergeable: isPreparedPrMergeable(status),
   };
 }
 
 function shouldRecheckCaccia(status: PrStatus, state: WorkflowState | undefined, cacciaStepName: string): boolean {
-  if (!ciAccepted(status.ci) || !ciWaitFinished(status.ci) || status.ci.rerunHeadChange !== undefined) return false;
-  if ((status.mergeable !== 'MERGEABLE' && status.mergeable !== 'BEHIND')
-    || status.reviewDecision === 'CHANGES_REQUESTED') return false;
+  if (!acceptsPrStatus(status)) return false;
   const result = state?.effectResults.get(cacciaStepName)?.caccia;
   if (typeof result !== 'object' || result === null || !('headSha' in result) || !('outcome' in result)) {
     throw new Error(`Missing Caccia result from step ${cacciaStepName} for pr_status recheck`);

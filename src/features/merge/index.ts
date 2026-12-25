@@ -146,6 +146,18 @@ async function createPrMergeTask(request: PrWorkflowRequest, runner: TaskRunner,
       runner.enqueuePrMergeTask({ ...input, goalId: goal.id }));
 }
 
+function readMergeGoal(projectCwd: string, goalId: string, task: TaskInfo) {
+  const data = task.data!;
+  const goal = withGoalExecutionLock(projectCwd, () => new GoalStore(projectCwd).getSync(goalId));
+  if (goal.status !== 'awaiting_merge' || goal.executionStatus !== 'active'
+    || goal.branch !== data.branch || goal.integrationBranch !== data.base_branch
+    || goal.pullRequest === undefined || goal.pullRequest.number !== data.pr_number || task.prUrl === undefined
+    || parseGitHubPullRequestTarget(goal.pullRequest.url).url !== parseGitHubPullRequestTarget(task.prUrl).url) {
+    throw new Error('Goal is no longer available for this PR merge task');
+  }
+  return goal;
+}
+
 export async function executePersistedPrMergeTask(
   task: TaskInfo, runner: TaskRunner, projectCwd: string,
   abortSignal?: AbortSignal, display?: MergeDisplayOptions,
@@ -177,13 +189,7 @@ export async function executePersistedPrMergeTask(
     if (goalId !== undefined) {
       // A retry can publish its running record without the goal lock. Read the goal only after
       // that record exists, under the same execution lock used to save a non-PR completion.
-      const goal = withGoalExecutionLock(projectCwd, () => new GoalStore(projectCwd).getSync(goalId));
-      if (goal.status !== 'awaiting_merge' || goal.executionStatus !== 'active'
-        || goal.branch !== data.branch || goal.integrationBranch !== data.base_branch
-        || goal.pullRequest?.number !== data.pr_number || task.prUrl === undefined
-        || parseGitHubPullRequestTarget(goal.pullRequest.url).url !== parseGitHubPullRequestTarget(task.prUrl).url) {
-        throw new Error('Goal is no longer available for this PR merge task');
-      }
+      readMergeGoal(projectCwd, goalId, task);
     }
     const settings = resolveMergeSettings(resolveConfigValue(projectCwd, 'merge'));
     const request: PrWorkflowRequest = {
@@ -431,16 +437,26 @@ async function runPrMergeWorkflow(
     };
   }
   const fetchStatus = provider.fetchPrStatus.bind(provider);
-  const reviewConfig = data.goal_id === undefined ? undefined : resolveManagerConfig(request.projectCwd).finalReview;
-  const ensureFinalReview = data.goal_id !== undefined && reviewConfig?.enabled
+  const fetchDetails = provider.fetchPrDetails.bind(provider);
+  const goalId = data.goal_id;
+  const reviewConfig = goalId === undefined ? undefined : resolveManagerConfig(request.projectCwd).finalReview;
+  const finalReview = goalId !== undefined && reviewConfig?.enabled
     ? createManagerFinalReview({
-      config: reviewConfig, goalId: data.goal_id, prNumber: request.prNumber,
-      projectCwd: request.projectCwd, cwd, baseRef: prContext.baseDiffRef!, git, abortSignal: request.abortSignal,
-      remoteHead: async () => (await fetchStatus(request.prNumber, request.projectCwd,
-        { signal: request.abortSignal })).headSha,
+      config: reviewConfig, goalId, prNumber: request.prNumber, preparing: data.merge_until === 'prepare',
+      projectCwd: request.projectCwd, git, abortSignal: request.abortSignal,
+      readGoal: () => readMergeGoal(request.projectCwd, goalId, task),
+      preparedHead: reusePreparedHead ? headSha : undefined,
+      refreshTarget: async () => {
+        await cloneGit.operations.fetch('base', toLocalBranchRef(details.baseBranch));
+        const latest = await fetchDetails(request.prNumber, request.projectCwd, request.abortSignal);
+        assertSavedPrMergeIdentity(data, latest, request.prNumber);
+        return latest.headSha;
+      },
+      status: () => fetchStatus(request.prNumber, request.projectCwd,
+        { signal: request.abortSignal, ci: request.settings.ci }),
     }) : undefined;
   const result = await runWorkflowExecution({
-    ...(ensureFinalReview && { ensureFinalReview }),
+    ...(finalReview && { finalReview }),
     ...request.display,
     eventSink: (event) => {
       if (event.type === 'progress' && event.level === 'warn') {
@@ -493,8 +509,8 @@ async function runPrMergeWorkflow(
   if (!result.success) log.error('PR workflow failed', { prNumber: request.prNumber });
   const { merged, headSha: publishedHeadSha } = await fetchStatus(request.prNumber, request.projectCwd,
     { signal: request.abortSignal });
-  if (result.success && !merged && ensureFinalReview) {
-    await ensureFinalReview(request.prNumber, result.preparedPrHeadSha ?? publishedHeadSha);
+  if (result.success && !merged && finalReview) {
+    await finalReview.run(request.prNumber, result.preparedPrHeadSha ?? publishedHeadSha, head => head);
   }
   const preparedPrHeadSha = data.goal_id !== undefined && data.merge_until === 'prepare' && result.success && !merged
     && result.preparedPrHeadSha === publishedHeadSha ? result.preparedPrHeadSha : undefined;

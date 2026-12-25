@@ -580,7 +580,10 @@ async function executeWorkflowInternal(
           const stepName = activeStep.name;
           return createDefaultSystemStepServices({
             ...serviceOptions,
-            ensureFinalReview: options.ensureFinalReview,
+            finalReview: options.finalReview,
+            finalReviewStatusInput: options.finalReview && workflowConfig.steps.find(step => step.name === 'wait_ci')
+              ?.systemInputs?.find(input => input.type === 'pr_status' && input.recheck_caccia_from !== undefined),
+            completesWorkflow: activeStep.rules?.some(rule => rule.next === 'COMPLETE'),
             runPaths: bootstrap.runPaths,
             ...gitSafety,
             ...(options.cacciaExecutionSource === undefined ? {} : { cacciaService: {

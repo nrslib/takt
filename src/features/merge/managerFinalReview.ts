@@ -1,15 +1,20 @@
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { join } from 'node:path';
 import { z } from 'zod';
-import { executeAgent } from '../../agents/agent-usecases.js';
+import { executeIsolatedStructuredInternalAgent } from '../../agents/agent-usecases.js';
 import type { ManagerFinalReviewConfig } from '../../core/models/config-types.js';
 import { resolveConfigValue, resolveNonWorkflowProviderOptions } from '../../infra/config/index.js';
 import { resolveFacetByNameWithSource, resolveRefToContent } from '../../infra/config/loaders/resource-resolver.js';
+import { resolveNonWorkflowProviderModel } from '../../infra/config/nonWorkflowProvider.js';
 import type { FacetType } from '../../infra/config/paths.js';
-import { readPrivateFile, writePrivateFile } from '../../infra/daemon/privateFile.js';
-import { GoalStore } from '../../infra/goals/store.js';
+import { goalAgreement } from '../../infra/goals/revision.js';
+import type { Goal } from '../../infra/goals/schema.js';
+import { withGoalAgreementLock } from '../../infra/goals/agreement-lock.js';
+import type { PrFinalReview, PrStatus } from '../../core/workflow/system/pr-execution-context.js';
+import { acceptsPrStatus, isMergeStatePending, isPreparedPrMergeable } from '../../core/workflow/system/pr-ci-policy.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
-import { resolveAssistantProviderModel } from '../interactive/assistantConfig.js';
+import { readPrivateFileState, writePrivateFile } from '../../shared/utils/private-file.js';
 
 const decisionSchema = z.object({
   decision: z.enum(['approve', 'reject', 'uncertain']),
@@ -36,67 +41,94 @@ interface ReviewOptions {
   config: ManagerFinalReviewConfig;
   goalId: string;
   prNumber: number;
-  cwd: string;
   projectCwd: string;
-  baseRef: string;
+  preparing: boolean;
+  preparedHead?: string;
+  readGoal: () => Goal;
+  status: () => Promise<PrStatus>;
   git: (args: string[]) => Promise<{ stdout: string }>;
-  remoteHead: () => Promise<string>;
+  refreshTarget: () => Promise<string>;
   abortSignal?: AbortSignal;
 }
 
-export function createManagerFinalReview(options: ReviewOptions) {
-  const { projectCwd, cwd, goalId, prNumber, git, abortSignal } = options;
-  async function verifyHead(expectedHead?: string) {
+export function createManagerFinalReview(options: ReviewOptions): PrFinalReview {
+  const { projectCwd, goalId, prNumber, git, abortSignal } = options;
+
+  async function observeTarget(expectedHead?: string) {
     abortSignal?.throwIfAborted();
     const head = (await git(['rev-parse', 'HEAD'])).stdout.trim();
-    if ((expectedHead !== undefined && head !== expectedHead) || head !== await options.remoteHead()) {
+    if ((expectedHead !== undefined && head !== expectedHead) || head !== await options.refreshTarget()) {
       throw new Error('PR head changed during manager final review');
     }
     await git(['diff', '--quiet', 'HEAD', '--']);
-    return head;
+    const base = (await git(['merge-base', 'FETCH_HEAD', head])).stdout.trim();
+    return { head, base };
   }
 
-  return async (pr: number, expectedHead?: string): Promise<string> => {
+  async function run<T>(pr: number, expectedHead: string | undefined, publish: (head: string) => T,
+    fetchStatus = options.status): Promise<T> {
     if (pr !== prNumber) throw new Error('PR number mismatch during manager final review');
-    const head = await verifyHead(expectedHead);
-    const base = (await git(['rev-parse', '--verify', `${options.baseRef}^{commit}`])).stdout.trim();
-    const { objective, acceptanceCriteria, constraints, outOfScope } = await new GoalStore(projectCwd).get(goalId);
-    const requirements = { objective, acceptanceCriteria, constraints, outOfScope };
+    const { head, base } = await observeTarget(expectedHead);
+    const goal = options.readGoal();
+    const requirements = goalAgreement(goal);
+    if (requirements.specifications) delete requirements.specifications.quintTrace;
     const prompt = reviewPrompt(projectCwd, options.config);
-    const resolved = resolveAssistantProviderModel(projectCwd, undefined, 'managerFinalReview');
+    const resolved = resolveNonWorkflowProviderModel(projectCwd, 'managerFinalReview');
     if (!resolved.provider) throw new Error('Manager final review provider is not configured');
-    const execution = {
-      provider: resolved.provider, model: resolved.model, permissionMode: 'readonly' as const,
-      providerOptions: resolved.runtimeManaged ? resolved.providerOptions
-        : resolveNonWorkflowProviderOptions(projectCwd, undefined, undefined, resolved.provider),
-    };
+    const providerOptions = resolved.runtimeManaged ? resolved.providerOptions
+      : resolveNonWorkflowProviderOptions(projectCwd, undefined, undefined, resolved.provider);
+    const resolution = { provider: resolved.provider, model: resolved.model, providerOptions: providerOptions ?? {} };
     const key = createHash('sha256').update(JSON.stringify({
-      goalId, prNumber, head, base, requirements, prompt, execution,
+      goalId, prNumber, head, base, version: goal.acceptanceCriteriaVersion, requirements, prompt, resolution,
     })).digest('hex');
     const path = join(projectCwd, '.takt', 'goals', goalId, 'final-review.json');
-    const previous = await readPrivateFile(path, 1024 * 1024);
-    if (previous) {
-      const saved = decisionSchema.extend({ key: z.literal(key), head: z.literal(head) })
-        .safeParse(JSON.parse(previous.toString('utf8')));
-      if (saved.success && saved.data.decision === 'approve') return head;
+    const previous = readPrivateFileState(path);
+    const saved = 'content' in previous && decisionSchema.extend({ key: z.literal(key), head: z.literal(head) })
+      .safeParse(JSON.parse(previous.content.toString('utf8')));
+    const approval = saved && saved.success && saved.data.decision === 'approve' ? saved.data : undefined;
+    const decision = approval ?? await review();
+    if (decision.decision !== 'approve') {
+      throw new Error(`Manager final review (${decision.decision}): ${decision.reason}`);
     }
 
-    const diff = (await git(['diff', '--no-ext-diff', '--no-textconv', `${base}...${head}`, '--'])).stdout;
-    const response = await executeAgent(undefined, JSON.stringify({ requirements, diff }), {
-      cwd, projectCwd, internalAgentName: 'manager-final-review', internalSystemPrompt: prompt,
-      resolvedExecution: execution, allowedTools: ['Read', 'Glob', 'Grep'], abortSignal,
-      outputSchema: z.toJSONSchema(decisionSchema),
-    });
-    abortSignal?.throwIfAborted();
-    const result = decisionSchema.safeParse(response.structuredOutput);
-    if (response.status !== 'done' || response.error !== undefined || !result.success) {
-      throw new Error('Manager final review returned no valid decision');
+    if (!approval && (await observeTarget(head)).base !== base) {
+      throw new Error('PR merge base changed during manager final review');
     }
-    await verifyHead(head);
-    const { decision } = result.data;
-    const reason = sanitizeSensitiveText(result.data.reason);
-    await writePrivateFile(path, JSON.stringify({ key, head, decision, reason }), abortSignal);
-    if (decision !== 'approve') throw new Error(`Manager final review (${decision}): ${reason}`);
-    return head;
-  };
+    const status = await fetchStatus();
+    if (status.headSha !== head || status.number !== pr || status.merged) {
+      throw new Error('PR changed or was merged during manager final review');
+    }
+    if (!acceptsPrStatus(status) || isMergeStatePending(status)
+      || (head === options.preparedHead && !isPreparedPrMergeable(status))) {
+      throw new Error(`PR status changed during manager final review: ${JSON.stringify({
+        finished: status.ci.finished, passed: status.ci.passed, mergeable: status.mergeable,
+        mergeStateStatus: status.mergeStateStatus, reviewDecision: status.reviewDecision,
+      })}`);
+    }
+    return withGoalAgreementLock(projectCwd, goalId, abortSignal, async () => {
+      const current = options.readGoal();
+      if (current.acceptanceCriteriaVersion !== goal.acceptanceCriteriaVersion
+        || !isDeepStrictEqual(goalAgreement(current), goalAgreement(goal))) {
+        throw new Error('Goal agreement changed during manager final review');
+      }
+      if (!approval) writePrivateFile(path, JSON.stringify({ key, head, ...decision }));
+      return publish(head);
+    });
+
+    async function review() {
+      const diff = (await git(['diff', '--no-ext-diff', '--no-textconv', base, head, '--'])).stdout;
+      const response = await executeIsolatedStructuredInternalAgent(
+        prompt, JSON.stringify({ requirements, diff }), z.toJSONSchema(decisionSchema),
+        { cwd: projectCwd, projectCwd, agentName: 'manager-final-review', resolution, abortSignal },
+      );
+      abortSignal?.throwIfAborted();
+      const result = decisionSchema.safeParse(response.structuredOutput);
+      if (response.error !== undefined) throw new Error(`Manager final review failed: ${sanitizeSensitiveText(response.error)}`);
+      if (response.status !== 'done' || !result.success) {
+        throw new Error('Manager final review returned an invalid decision');
+      }
+      return { decision: result.data.decision, reason: sanitizeSensitiveText(result.data.reason) };
+    }
+  }
+  return { preparing: options.preparing, run };
 }

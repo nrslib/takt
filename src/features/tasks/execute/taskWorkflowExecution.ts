@@ -152,7 +152,7 @@ export async function executeTaskWorkflow(
     cacciaExecutionSource,
     goalPrClonePush,
     cacciaPushedHead,
-    ensureFinalReview,
+    finalReview,
     prMergePushRecorder,
     prExecutionContext,
     mergeMethod,
@@ -265,7 +265,7 @@ export async function executeTaskWorkflow(
     cacciaExecutionSource,
     ...(goalPrClonePush === undefined ? {} : { goalPrClonePush }),
     cacciaPushedHead,
-    ensureFinalReview,
+    finalReview,
     prMergePushRecorder,
     prExecutionContext: prExecutionContext?.preparedHeadSha !== undefined && !preparedHeadCanBeReused
       ? { ...prExecutionContext, preparedHeadSha: undefined } : prExecutionContext,

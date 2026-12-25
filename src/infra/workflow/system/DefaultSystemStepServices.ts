@@ -179,6 +179,18 @@ function resolveInput(
   }
 }
 
+function finalReviewStatus(options: SystemStepServicesOptions, state: WorkflowState) {
+  const input = options.finalReviewStatusInput;
+  if (input?.type !== 'pr_status' || !state.systemContexts.has('wait_ci')) return undefined;
+  return async () => {
+    const status = await resolvePrStatusInput(options, input, state, { signal: options.abortSignal });
+    if (status.hasLateCodeRabbitReviewThreads) {
+      throw new Error('New CodeRabbit review threads arrived during manager final review');
+    }
+    return status;
+  };
+}
+
 async function runEffect(
   options: SystemStepServicesOptions,
   effect: WorkflowEffect,
@@ -195,15 +207,17 @@ async function runEffect(
       return commitAndPushEffect(options, payload as Parameters<typeof commitAndPushEffect>[1]);
     case 'enqueue_task':
       return enqueueTaskEffect(options, payload as Parameters<typeof enqueueTaskEffect>[1]);
-    case 'comment_pr':
-      if (options.ensureFinalReview && ['prepared', 'prepared_none', 'prepared_skipped'].includes(state.currentStep)) {
+    case 'comment_pr': {
+      const comment = payload as Parameters<typeof commentPrEffect>[1];
+      if (options.finalReview?.preparing && options.completesWorkflow) {
         const status = state.systemContexts.get('wait_ci')?.status;
-        if (!status || typeof status !== 'object' || !('headSha' in status) || typeof status.headSha !== 'string') {
-          throw new Error('Missing PR head for manager final review');
-        }
-        await options.ensureFinalReview(payload.pr as number, status.headSha);
+        const head = status && typeof status === 'object' && 'headSha' in status && typeof status.headSha === 'string'
+          ? status.headSha : undefined;
+        return options.finalReview.run(comment.pr, head, () => commentPrEffect(options, comment),
+          finalReviewStatus(options, state));
       }
-      return commentPrEffect(options, payload as Parameters<typeof commentPrEffect>[1]);
+      return commentPrEffect(options, comment);
+    }
     case 'sync_with_root': {
       const result = await syncWithRootEffect(options, payload as Parameters<typeof syncWithRootEffect>[1]);
       const concurrency = options.prExecutionContext?.mergeConcurrency;
@@ -215,13 +229,12 @@ async function runEffect(
     }
     case 'resolve_conflicts_with_ai':
       return resolveConflictsWithAiEffect(options, payload as Parameters<typeof resolveConflictsWithAiEffect>[1]);
-    case 'merge_pr':
-      if (options.ensureFinalReview) {
-        const pr = payload.pr as number;
-        const head = await options.ensureFinalReview(pr, payload.head_sha as string | undefined);
-        return mergePrEffect(options, { pr, head_sha: head });
-      }
-      return mergePrEffect(options, payload as Parameters<typeof mergePrEffect>[1]);
+    case 'merge_pr': {
+      const merge = payload as Parameters<typeof mergePrEffect>[1];
+      if (!options.finalReview) return mergePrEffect(options, merge);
+      return options.finalReview.run(merge.pr, merge.head_sha,
+        head => mergePrEffect(options, { pr: merge.pr, head_sha: head }), finalReviewStatus(options, state));
+    }
     case 'close_pr':
       return closePrEffect(options, payload as Parameters<typeof closePrEffect>[1]);
   }

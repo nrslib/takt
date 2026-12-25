@@ -60,9 +60,8 @@ export function resolveAssistantConfigLayers(projectDir: string): AssistantProvi
 export function resolveAssistantProviderModel(
   projectDir: string,
   cliOverrides?: AssistantCliOverrides,
-  agent: 'assistant' | 'managerFinalReview' = 'assistant',
 ): ResolvedAssistantProvider {
-  const runtime = resolveRuntimeInternalAgentProvider(projectDir, agent);
+  const runtime = resolveRuntimeInternalAgentProvider(projectDir, 'assistant');
   if (runtime !== undefined) {
     return resolveAssistantFromRuntimeV1(runtime, projectDir, cliOverrides);
   }

@@ -29,7 +29,9 @@ vi.mock('../infra/github/issue.js', async (importOriginal) => ({
 vi.mock('../features/caccia/index.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../features/caccia/index.js')>()), runCaccia: mocks.caccia,
 }));
-vi.mock('../agents/agent-usecases.js', () => ({ executeAgent: mocks.agent }));
+vi.mock('../agents/agent-usecases.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../agents/agent-usecases.js')>()), executeAgent: mocks.agent,
+}));
 vi.mock('../agents/runner.js', () => ({ runAgent: vi.fn() }));
 vi.mock('../features/tasks/execute/workflowExecutionApi.js', () => ({ runWorkflowExecution: mocks.workflow }));
 vi.mock('../shared/utils/index.js', async (importOriginal) => ({
@@ -1309,9 +1311,10 @@ describe('Merge PR persistent clone ownership', () => {
   });
 
   describe('goal PR merge tasks through the daemon worker pool', () => {
-    async function queuedGoal(until: 'prepare' | 'merge', trailingSlash = false) {
+    async function queuedGoal(until: 'prepare' | 'merge', trailingSlash = false, workflow?: string) {
       mkdirSync(join(project, '.takt'), { recursive: true });
-      writeFileSync(join(project, '.takt', 'config.yaml'), 'provider: mock\nbranch_name_strategy: romaji\nmanager:\n  auto_run: false\n');
+      writeFileSync(join(project, '.takt', 'config.yaml'), 'provider: mock\nbranch_name_strategy: romaji\nmanager:\n  auto_run: false\n'
+        + (workflow ? `  final_review:\n    enabled: true\nmerge:\n  ${until === 'prepare' ? 'prepare_workflow' : 'workflow'}: ${workflow}\n` : ''));
       git(root, 'config', '--file', join(root, 'gitconfig'), '--unset-all', `url.file://${project}.insteadOf`);
       git(root, 'config', '--file', join(root, 'gitconfig'), `url.file://${fork}.insteadOf`, 'git@github.com:org/repo.git');
       git(project, 'remote', 'add', 'origin', 'git@github.com:org/repo.git');
@@ -1400,20 +1403,83 @@ describe('Merge PR persistent clone ownership', () => {
       },
     );
 
+    it.each(['reject', 'failure_comment', 'agreement', 'base_branch', 'merge_base', 'ci', 'changes_requested'] as const)(
+      'revalidates the goal PR before a custom workflow publishes its final effect: %s', async scenario => {
+        const preparing = scenario === 'reject' || scenario === 'failure_comment';
+        const workflow = join(project, 'publish.yaml');
+        writeFileSync(workflow, [
+          'name: publish', 'initial_step: publish', 'steps:', '  - name: publish', '    mode: system', '    effects:',
+          ...(preparing ? ['      - type: comment_pr', '        pr: 123', '        body: Final result']
+            : ['      - type: merge_pr', '        pr: 123']),
+          '    rules:', '      - condition: when(true)', `        next: ${scenario === 'failure_comment' ? 'ABORT' : 'COMPLETE'}`,
+        ].join('\n'));
+        const { goal, runner } = await queuedGoal(preparing ? 'prepare' : 'merge', false, workflow);
+        const actual = await vi.importActual<typeof import('../features/tasks/execute/workflowExecutionApi.js')>(
+          '../features/tasks/execute/workflowExecutionApi.js');
+        mocks.workflow.mockImplementation((request: WorkflowExecutionRequest, context) => actual.runWorkflowExecution({
+          ...request, agentOverrides: { provider: 'mock' }, outputMode: 'silent',
+        }, context));
+        const comment = vi.spyOn(GitHubProvider.prototype, 'commentOnPr').mockReturnValue({ success: true });
+        const merge = vi.spyOn(GitHubProvider.prototype, 'mergePr').mockReturnValue({ success: true });
+        vi.mocked(runAgent).mockImplementation(async () => {
+          if (scenario === 'agreement') {
+            await new GoalStore(project).update(goal.id, current => ({
+              ...current, objective: 'Updated objective', acceptanceCriteriaVersion: current.acceptanceCriteriaVersion + 1,
+            }));
+          }
+          if (scenario === 'base_branch') {
+            const details = await mocks.details();
+            mocks.details.mockResolvedValue({ ...details, baseBranch: 'release' });
+          }
+          if (scenario === 'merge_base') git(fork, 'update-ref', 'refs/heads/main', git(fork, 'rev-parse', `${prHead}^`));
+          if (scenario === 'ci' || scenario === 'changes_requested') {
+            const status = await mocks.status();
+            mocks.status.mockResolvedValue({ ...status, ci: { finished: true, passed: scenario !== 'ci' },
+              reviewDecision: scenario === 'changes_requested' ? 'CHANGES_REQUESTED' : 'APPROVED' });
+          }
+          return { persona: 'manager-final-review', content: '', timestamp: new Date(), status: 'done',
+            structuredOutput: { decision: scenario === 'reject' ? 'reject' : 'approve', reason: 'Quality assessment' } };
+        });
+        const task = runner.claimNextTasks(1)[0]!;
+        const result = await executePersistedPrMergeTask(task, runner, project, undefined, { outputMode: 'silent' });
+        expect(result).toMatchObject({ success: false, outcome: 'unresolved' });
+        expect(runAgent).toHaveBeenCalledTimes(scenario === 'failure_comment' ? 0 : 1);
+        expect(comment).toHaveBeenCalledTimes(scenario === 'failure_comment' ? 1 : 0);
+        expect(merge).not.toHaveBeenCalled();
+      },
+    );
+
     it.each([
-      'review_approved', 'review_rejected', 'review_changed', 'unchanged', 'no_ci', 'skip_ci', 'rerunning_ci', 'new_caccia_fix', 'unresolved_caccia', 'unknown_after_caccia_push',
+      'review_prepare_threads', 'review_merge_threads', 'review_approved', 'review_rejected', 'review_changed', 'review_uncertain', 'review_failed', 'review_invalid',
+      'unchanged', 'no_ci', 'skip_ci', 'rerunning_ci', 'new_caccia_fix', 'unresolved_caccia', 'unknown_after_caccia_push',
       'behind', 'behind_after_caccia', 'behind_after_caccia_failed_ci', 'blocked', 'blocked_then_resolved',
       'late_threads_block_merge', 'unstable', 'prepare_caccia_rate_limited',
       'head_changed_after_prepare', 'head_changed_in_wait', 'head_changed_at_prepare_completion',
     ] as const)('uses the prepared head only while the current PR supports it: %s', async (scenario) => {
       const { goal, runner, queued } = await queuedGoal('prepare');
       const review = scenario.startsWith('review_');
-      if (review) mocks.agent.mockResolvedValue({ status: 'done', structuredOutput: {
-        decision: scenario === 'review_rejected' ? 'reject' : 'approve', reason: 'Requirement check',
-      } });
+      const reviewAgent = vi.mocked(runAgent);
+      const customReview = scenario === 'review_changed';
+      if (customReview) {
+        for (const kind of ['personas', 'policies', 'knowledge', 'instructions']) {
+          const directory = join(project, '.takt', 'facets', kind);
+          mkdirSync(directory, { recursive: true });
+          writeFileSync(join(directory, 'custom.md'), `Review fixture for ${kind}`);
+        }
+      }
+      if (review) reviewAgent.mockResolvedValue({
+        persona: 'manager-final-review', content: '', timestamp: new Date(),
+        status: scenario === 'review_failed' ? 'error' : 'done',
+        ...(scenario === 'review_failed' ? { error: 'Provider unavailable' } : {}),
+        structuredOutput: scenario === 'review_invalid' ? {} : {
+          decision: scenario === 'review_rejected' ? 'reject' : scenario === 'review_uncertain' ? 'uncertain' : 'approve',
+          reason: 'Requirement check',
+        },
+      });
       writeFileSync(join(project, '.takt', 'config.yaml'),
         'provider: mock\nlanguage: en\nvcs_provider: github\ncaccia:\n  enabled: true\n'
         + (review ? 'manager:\n  final_review:\n    enabled: true\n' : '')
+        + (customReview ? '    persona: custom\n    policy: [custom]\n    knowledge: [custom]\n    instruction: custom\n' : '')
         + (scenario === 'skip_ci' ? 'merge:\n  ci: skip\n' : ''));
       invalidateAllResolvedConfigCache();
       const webhookUrl = 'https://example.test/notifications';
@@ -1507,8 +1573,12 @@ describe('Merge PR persistent clone ownership', () => {
       });
       const hasNewThreads = baseMovesDuringCaccia
         || ['new_caccia_fix', 'unresolved_caccia', 'unknown_after_caccia_push', 'blocked_then_resolved'].includes(scenario);
-      mocks.reviewThreads.mockImplementation(async () => phase === 'merge'
-        ? (hasNewThreads || lateThreadsArrived) && !cacciaResolved : scenario === 'prepare_caccia_rate_limited');
+      mocks.reviewThreads.mockImplementation(async () => {
+        if (scenario === 'review_prepare_threads') return reviewAgent.mock.calls.length > 0;
+        if (scenario === 'review_merge_threads') return reviewAgent.mock.calls.length > 1;
+        return phase === 'merge' ? (hasNewThreads || lateThreadsArrived) && !cacciaResolved
+          : scenario === 'prepare_caccia_rate_limited';
+      });
       mocks.caccia.mockImplementation(async (input: Parameters<typeof runCaccia>[0]) => {
         expect(input.entry).toBe('linked');
         if (input.entry !== 'linked') throw new Error('Expected linked Caccia');
@@ -1556,13 +1626,18 @@ describe('Merge PR persistent clone ownership', () => {
             taskName: queued.taskName, runSlug: expect.any(String), result: expect.objectContaining({ preparedPrHeadSha: preparedHead }) }) }));
         } finally { finishNotification.resolve(); await preparing; }
       }
-      if (scenario === 'review_rejected') {
+      if (['review_prepare_threads', 'review_rejected', 'review_uncertain', 'review_failed', 'review_invalid'].includes(scenario)) {
         expect(await preparing).toMatchObject({ fail: 1 });
         expect(notify).not.toHaveBeenCalled();
         expect(comment).not.toHaveBeenCalled();
         expect(merge).not.toHaveBeenCalled();
-        expect(runner.listTaskStateItems().find(task => task.name === queued.taskName)?.completion?.failureReason)
-          .toContain('Requirement check');
+        const reason = scenario === 'review_prepare_threads' ? 'CodeRabbit'
+          : scenario === 'review_failed' ? 'Provider unavailable'
+          : scenario === 'review_invalid' ? 'invalid' : 'Requirement check';
+        expect(readManagerEvents(project)[0]?.event).toMatchObject({
+          kind: 'completion', taskName: queued.taskName,
+          result: { success: false, mergeOutcome: 'unresolved', failureReason: expect.stringContaining(reason) },
+        });
         return;
       }
       expect(await preparing).toMatchObject({ success: 1, fail: 0, executedTaskNames: [queued.taskName] });
@@ -1578,18 +1653,33 @@ describe('Merge PR persistent clone ownership', () => {
         expect(notify).not.toHaveBeenCalled();
       }
       expect(merge).not.toHaveBeenCalled();
-      expect(mocks.reviewThreads).toHaveBeenCalledTimes(scenario === 'prepare_caccia_rate_limited' ? 1 : 2);
+      expect(mocks.reviewThreads).toHaveBeenCalledTimes(scenario === 'prepare_caccia_rate_limited' ? 1 : review ? 3 : 2);
 
       if (review) {
-        expect(mocks.agent).toHaveBeenCalledOnce();
-        const [, input, options] = mocks.agent.mock.calls[0]!;
-        expect(Object.keys(JSON.parse(input))).toEqual(['requirements', 'diff']);
-        expect(JSON.parse(input).requirements.objective).toBe(goal.objective);
-        expect(options.internalSystemPrompt).toContain('CI status');
-        expect(options.resolvedExecution.permissionMode).toBe('readonly');
+        expect(reviewAgent).toHaveBeenCalledOnce();
+        const [, input, options] = reviewAgent.mock.calls[0]!;
+        expect(JSON.parse(input)).toEqual({
+          requirements: { objective: goal.objective, acceptanceCriteria: goal.acceptanceCriteria,
+            constraints: goal.constraints, outOfScope: goal.outOfScope },
+          diff: git(fork, 'diff', `${baseHead}...${preparedHead}`) + '\n',
+        });
+        expect(options).toMatchObject({
+          internalAgentName: 'manager-final-review', internalAgentIsolation: 'strict-readonly',
+          allowedTools: [], resolvedExecution: { permissionMode: 'readonly' },
+        });
         expect(options.sessionId).toBeUndefined();
+        if (customReview) {
+          for (const kind of ['personas', 'policies', 'knowledge', 'instructions']) {
+            expect(options.internalSystemPrompt).toContain(`Review fixture for ${kind}`);
+          }
+          reviewAgent.mockResolvedValueOnce({
+            persona: 'manager-final-review', content: '', timestamp: new Date(), status: 'done',
+            structuredOutput: { decision: 'reject', reason: 'Changed implementation' },
+          });
+        }
       }
-      if (scenario === 'head_changed_after_prepare' || scenario === 'review_changed') advancePr();
+      const changedAfterPreparation = ['head_changed_after_prepare', 'review_changed', 'review_merge_threads'].includes(scenario);
+      if (changedAfterPreparation) advancePr();
       if (scenario === 'behind' || scenario === 'unchanged') advanceBase();
       phase = 'merge';
       statusReads.length = 0;
@@ -1609,10 +1699,17 @@ describe('Merge PR persistent clone ownership', () => {
       const pushes = gitCommands.mock.calls.filter(([, args]) => args[0] === 'push');
       const baseFetches = gitCommands.mock.calls.filter(([, args]) =>
         args[0] === 'fetch' && args.at(-1)?.startsWith('refs/heads/main:'));
-      const requiresSync = !savedPreparation || baseMovesDuringCaccia || scenario === 'behind' || scenario === 'head_changed_after_prepare' || scenario === 'review_changed';
+      const requiresSync = !savedPreparation || baseMovesDuringCaccia || scenario === 'behind' || changedAfterPreparation;
       expect(pushes).toHaveLength(requiresSync ? 1 : 0);
       expect(baseFetches).toHaveLength(requiresSync ? 2 : 1);
-      expect(runAgent).not.toHaveBeenCalled();
+      if (!review) expect(runAgent).not.toHaveBeenCalled();
+      if (scenario === 'review_changed' || scenario === 'review_merge_threads') {
+        expect(reviewAgent).toHaveBeenCalledTimes(2);
+        expect(result).toMatchObject({ success: false, outcome: 'unresolved',
+          completion: { failureReason: expect.stringContaining(scenario === 'review_changed' ? 'Changed implementation' : 'CodeRabbit') } });
+        expect(merge).not.toHaveBeenCalled();
+        return;
+      }
       if (scenario === 'blocked' || scenario === 'head_changed_in_wait' || scenario === 'unresolved_caccia') {
         expect(result).toMatchObject({ success: false, outcome: 'unresolved' });
         expect(merge).not.toHaveBeenCalled();
@@ -1621,7 +1718,7 @@ describe('Merge PR persistent clone ownership', () => {
         return;
       }
       expect(result).toMatchObject({ success: true, outcome: 'merged' });
-      if (review) expect(mocks.agent).toHaveBeenCalledTimes(scenario === 'review_changed' ? 2 : 1);
+      if (review) expect(reviewAgent).toHaveBeenCalledOnce();
       expect(merge).toHaveBeenCalledExactlyOnceWith(123, project, 'squash', remoteHead(), { deleteBranch: false });
       expect(mocks.caccia).toHaveBeenCalledTimes(hasNewThreads || lateThreadsArrived || scenario === 'prepare_caccia_rate_limited' ? 1 : 0);
       if (scenario === 'late_threads_block_merge') {

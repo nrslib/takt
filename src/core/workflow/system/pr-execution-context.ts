@@ -55,10 +55,16 @@ export interface PrDetails extends Omit<PrExecutionContext, 'prNumber'> {
   readonly sameRepository: boolean;
 }
 
+export interface PrFinalReview {
+  readonly preparing: boolean;
+  run<T>(pr: number, expectedHead: string | undefined, publish: (head: string) => T,
+    fetchStatus?: () => Promise<PrStatus>): Promise<T>;
+}
+
 export interface PrMergeOptions {
   readonly cacciaExecutionSource?: 'merge' | 'from_pr';
   readonly cacciaPushedHead?: CacciaPushedHead;
-  readonly ensureFinalReview?: (pr: number, expectedHead?: string) => Promise<string>;
+  readonly finalReview?: PrFinalReview;
   readonly prMergePushRecorder?: PrMergePushRecorder;
   readonly prExecutionContext?: PrExecutionContext;
   readonly mergeMethod?: MergeMethod;
