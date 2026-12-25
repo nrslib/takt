@@ -1,3 +1,7 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { removeCloneDirectory } from '../features/caccia/temporary-clone.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DebugLogger } from '../shared/utils/debug.js';
 import type { CacciaInput, CacciaResult } from '../features/caccia/index.js';
@@ -13,6 +17,10 @@ const mocks = vi.hoisted(() => ({
   hasThreads: vi.fn<typeof hasCodeRabbitReviewThreads>(),
   config: vi.fn(), git: vi.fn(), details: vi.fn(), threat: vi.fn(), detect: vi.fn(), comment: vi.fn(), execFile: vi.fn(),
 }));
+vi.mock('node:fs', async (original) => {
+  const fs = await original<typeof import('node:fs')>();
+  return { ...fs, rmSync: vi.fn(fs.rmSync) };
+});
 vi.mock('node:child_process', async (original) => ({
   ...await original<typeof import('node:child_process')>(), execFile: mocks.execFile,
 }));
@@ -54,6 +62,29 @@ function captureScreen() {
   return { text: () => stripAnsi(chunks.join('')), raw: () => chunks.join('') };
 }
 describe('Caccia effect result', () => {
+  it.each([['EACCES', 'permission denied'], ['EPERM', 'permission denied'], ['ENOENT', 'not found']])(
+    'preserves the clone cleanup operation and masks %s details', async (code, reason) => {
+      const clone = mkdtempSync(join(tmpdir(), 'takt-cleanup-failure-'));
+      const cause = new Error(`${code}: ${clone} @reviewer`);
+      try {
+        vi.mocked(rmSync).mockImplementationOnce(() => { throw cause; });
+        const message = `Caccia temporary clone cleanup failed: ${reason}`;
+        let failure: unknown;
+        mocks.run.mockImplementationOnce(async () => {
+          try { removeCloneDirectory(clone, false); }
+          catch (error) { failure = error; throw error; }
+          throw new Error('Expected clone cleanup failure');
+        });
+        expect(await cacciaEffect(options(), 123)).toMatchObject({ failed: true, error: message });
+        expect(failure).toBeInstanceOf(CacciaWorkflowError);
+        expect((failure as Error).cause).toBe(cause);
+      } finally {
+        const fs = await vi.importActual<typeof import('node:fs')>('node:fs');
+        fs.rmSync(clone, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('preserves a sanitized report diagnostic even when it contains a generic error keyword', async () => {
     const failure = new CacciaWorkflowError('permission denied while inspecting design; T4, T5 require a decision; @reviewer /private/source.ts');
     mocks.run.mockRejectedValueOnce(failure);

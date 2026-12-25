@@ -1,4 +1,5 @@
-import { mkdtempSync, readFileSync, rmSync, writeSync } from 'node:fs';
+import { removeCloneDirectory } from './temporary-clone.js';
+import { mkdtempSync, readFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { resolveConfigValue } from '../../infra/config/index.js';
@@ -48,7 +49,7 @@ function cleanupOwnedTemporaryClonesOnExit(): void {
   for (const [cwd, releaseGitOperations] of [...ownedTemporaryClones]) {
     releaseGitOperations();
     try {
-      rmSync(cwd, { recursive: true, force: true });
+      removeCloneDirectory(cwd, true);
       ownedTemporaryClones.delete(cwd);
     } catch (error) {
       failures.push({ cwd, error });
@@ -83,7 +84,7 @@ function registerOwnedTemporaryClone(cwd: string, releaseGitOperations: () => vo
 
 function removeOwnedTemporaryClone(cwd: string, force: boolean): void {
   ownedTemporaryClones.get(cwd)?.();
-  rmSync(cwd, { recursive: true, force });
+  removeCloneDirectory(cwd, force);
   ownedTemporaryClones.delete(cwd);
   if (ownedTemporaryClones.size === 0 && temporaryCloneExitListenerInstalled) {
     process.removeListener('exit', cleanupOwnedTemporaryClonesOnExit);

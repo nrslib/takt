@@ -1,3 +1,5 @@
+import { safeExternalErrorMessage } from '../../shared/utils/safeExternalErrorMessage.js';
+import { textResult } from './response.js';
 import { GoalStore } from '../../infra/goals/store.js';
 import { isGoalPaused } from '../../infra/goals/state.js';
 import { resolveManagerNotificationOptions, sendSavedGoalNotifications } from '../manager/notifications.js';
@@ -20,6 +22,22 @@ const inputSchemas = {
   stop: stopGoalTaskInputSchema,
   merge_pr: mergeGoalPrInputSchema,
 };
+
+function removalFailureDetails(error: AggregateError): string {
+  const messages: string[] = [];
+  const seen = new Set<AggregateError>([error]);
+  const pending: unknown[] = [...error.errors].reverse();
+  while (pending.length > 0) {
+    const cause = pending.pop();
+    if (cause instanceof AggregateError) {
+      if (seen.has(cause)) continue;
+      seen.add(cause);
+      for (let i = cause.errors.length - 1; i >= 0; i--) pending.push(cause.errors[i]);
+    }
+    messages.push(safeExternalErrorMessage(cause));
+  }
+  return messages.join(' / ');
+}
 
 export async function goalWrite(
   input: GoalIdentityInput, deps: McpOperationDependencies, signal: AbortSignal,
@@ -51,5 +69,11 @@ export async function goalWrite(
     await sendSavedGoalNotifications(input.cwd, previous, current, options.webhookUrl,
       ...(reconciledPr ? [true] as const : [] as const));
     return jsonResult(result, prBodyFailed);
-  } catch (error) { return errorResult(errorContext, error); }
+  } catch (error) {
+    if (tool === 'remove' && error instanceof AggregateError) {
+      const causes = removalFailureDetails(error);
+      return textResult(`${errorContext}: ${safeExternalErrorMessage(error)} (${causes})`, true);
+    }
+    return errorResult(errorContext, error);
+  }
 }

@@ -1,3 +1,6 @@
+import {
+  buildTaskRetryStartOptions, resolveTaskRetryStartOption, resolveTaskRetryStartOwnership,
+} from '../features/tasks/list/taskRetryStartSelection.js';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -49,6 +52,44 @@ describe('workflow results across resume', () => {
       projectCwd: project, provider: 'mock', reportDirName: 'original', ...options,
     });
   }
+
+  it('resumes a failed built-in Caccia attempt with the saved PR and without replaying push or comment', async () => {
+    const config = normalizeWorkflowConfig({
+      name: 'merge-prepare', initial_step: 'identify', max_steps: 16,
+      steps: [
+        { name: 'identify', mode: 'system', system_inputs: [{ type: 'pr_status', source: 'current_pr', as: 'pr' }],
+          rules: [{ condition: 'when(true)', next: 'push' }] },
+        { name: 'push', mode: 'system', effects: [{ type: 'commit_and_push', pr: 123 }],
+          rules: [{ condition: 'when(true)', next: 'caccia' }] },
+        { name: 'caccia', mode: 'system', effects: [{ type: 'caccia', pr: '{context:identify.pr.number}' }],
+          rules: [{ condition: 'when(effect.caccia.caccia.success == false)', next: 'caccia_failed' },
+            { condition: 'when(true)', next: 'COMPLETE' }] },
+        { name: 'caccia_failed', mode: 'system', effects: [{ type: 'comment_pr', pr: 123, body: 'failed' }],
+          rules: [{ condition: 'when(true)', next: 'ABORT' }] },
+      ],
+    }, project);
+    attachWorkflowOpaqueRef(config, buildBuiltinWorkflowRef('ja/workflows/merge-prepare.yaml', 'fixture'));
+    const resolveSystemInput = vi.fn(() => ({ number: 123 }));
+    const executeEffect = vi.fn<SystemStepServices['executeEffect']>(async (effect) => ({ success: effect.type !== 'caccia' }));
+    const systemStepServicesFactory = () => ({ resolveSystemInput, executeEffect });
+    const original = createEngine(config, { systemStepServicesFactory });
+    expect((await original.run()).status).toBe('aborted');
+    const resumePoint = original.getResumePoint()!;
+    expect(resumePoint.stack[0]?.step).toBe('caccia_failed');
+    const options = { projectCwd: project, lookupCwd: project, resumePoint };
+    const { defaultId } = buildTaskRetryStartOptions(config, options);
+    const { selection } = resolveTaskRetryStartOption(config, options, defaultId);
+    const retry = resolveTaskRetryStartOwnership(selection, config);
+    expect(retry.startStep).toBe('caccia');
+    executeEffect.mockResolvedValue({ success: true });
+    const resumed = createEngine(config, { ...retry, systemStepServicesFactory, reportDirName: 'resumed',
+      resumeSource: { sourceRunSlug: 'original', resumeMode: 'retry' } });
+    expect((await resumed.run()).status).toBe('completed');
+    expect(resolveSystemInput).toHaveBeenCalledOnce();
+    expect(executeEffect.mock.calls.map(([effect]) => effect.type)).toEqual(['commit_and_push', 'caccia', 'comment_pr', 'caccia']);
+    expect(executeEffect.mock.calls.at(-1)?.[1]).toMatchObject({ pr: 123 });
+    expect(resumePoint.stack[0]?.step).toBe('caccia_failed');
+  });
 
   it.each([
     ['start_step', false, 'retry'], ['resume_point', false, 'retry'],

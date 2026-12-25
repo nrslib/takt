@@ -33,6 +33,7 @@ vi.mock('node:fs', async (importOriginal) => {
   mockMkdtempSync.mockImplementation((prefix: string) => actual.mkdtempSync(prefix));
   return {
     ...actual,
+    rmSync: vi.fn(actual.rmSync),
     mkdtempSync: (...args: Parameters<typeof actual.mkdtempSync>) => (
       Reflect.apply(mockMkdtempSync, undefined, args)
     ),
@@ -576,6 +577,7 @@ describe('Caccia real Git isolation', () => {
       throw new Error('Expected Caccia to allocate its clone before Git setup failed');
     }
     temporaryRoots.push(cloneCwd);
+    expect(rmSync).toHaveBeenCalledWith(cloneCwd, expect.objectContaining({ recursive: true, maxRetries: 3, retryDelay: 100 }));
     expect(existsSync(cloneCwd)).toBe(false);
     expect(process.listenerCount('exit')).toBe(exitListenerCount);
     expect(mockRunWorkflowExecution).not.toHaveBeenCalled();

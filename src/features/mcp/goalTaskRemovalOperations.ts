@@ -8,7 +8,7 @@ import { TaskDeletionService } from '../../infra/task/taskDeletionService.js';
 import { TaskStore } from '../../infra/task/store.js';
 import { lstatIfExists } from '../../shared/utils/pathBoundary.js';
 import { assertReusableWorktreePath } from '../tasks/execute/reusedWorktree.js';
-import { deleteTaskResources } from '../tasks/list/taskDeleteActions.js';
+import { cleanupPrMergeClone, deleteTaskResources } from '../tasks/list/taskDeleteActions.js';
 import { deleteBranch } from '../tasks/list/taskBranchLifecycleActions.js';
 import { goalWrite } from './goalWrite.js';
 import type { McpOperationDependencies } from './operations.js';
@@ -24,14 +24,13 @@ export function removeTaktGoalTask(input: RemoveGoalTaskInput, deps: McpOperatio
     if (target === undefined) return result;
     if (target.goalId !== goal.id) throw new Error('Task does not belong to this goal');
     if (target.status === 'running') throw new Error('Cannot remove a running task');
-    if (target.mergeTask === true && input.discardUnmerged !== true
-      && target.worktreePath !== undefined && lstatIfExists(target.worktreePath) !== null) {
-      assertReusableWorktreePath(input.cwd, target.worktreePath);
+    const inspectClone = async (path: string) => {
+      assertReusableWorktreePath(input.cwd, path);
       if (target.branch === undefined) throw new Error('PR merge task branch is missing');
-      if (await hasUnpublishedPrWork(target.worktreePath, target.branch, undefined, signal)) {
+      if (await hasUnpublishedPrWork(path, target.branch, undefined, signal, 'removal')) {
         throw new Error('PR merge task has unpublished changes; use discardUnmerged to discard them explicitly');
       }
-    }
+    };
     const hasResult = target.status === 'completed' || target.status === 'pr_failed'
       || target.completion?.sha !== undefined || target.completion?.workflowResult === 'completed';
     if (hasResult && target.mergeTask !== true && input.discardUnmerged !== true) {
@@ -49,14 +48,29 @@ export function removeTaktGoalTask(input: RemoveGoalTaskInput, deps: McpOperatio
       summary: `Removed ${input.taskName}${input.discardUnmerged === true ? ' (discardUnmerged: true)' : ''}: ${input.reason}`,
     });
     signal.throwIfAborted();
-    const task = runner.listAllTaskItems().find((item) => item.name === input.taskName);
-    if (task === undefined || task.kind !== target.status) throw new Error('Task is not available for removal');
-    if (task.remoteAssignment !== undefined) {
-      await new TaskDeletionService(new TaskStore(input.cwd)).deleteRemoteTask(task.name, task.kind, signal, () => {
-        if (task.branch !== undefined && !deleteBranch(input.cwd, { ...task, worktreePath: undefined },
-          { quiet: true, requireCleanupSuccess: true, resume: true })) throw new Error('Task branch cleanup failed');
+    if (target.mergeTask && target.remoteAssignment === undefined) {
+      const path = target.worktreePath;
+      await new TaskDeletionService(new TaskStore(input.cwd)).deleteLocalTaskWithInspection(target, async () => {
+        if (path === undefined || lstatIfExists(path) === null) return;
+        if (input.discardUnmerged !== true) await inspectClone(path);
+        signal.throwIfAborted();
+        cleanupPrMergeClone(input.cwd, path);
       });
-    } else if (!deleteTaskResources(task, { quiet: true, requireCleanupSuccess: true })) throw new Error('Task branch cleanup failed');
+    } else {
+      const task = runner.listAllTaskItems().find((item) => item.name === input.taskName);
+      if (task === undefined || task.kind !== target.status || task.worktreePath !== target.worktreePath
+        || task.executionId !== target.executionId || (task.remoteAssignment === undefined) !== (target.remoteAssignment === undefined)) {
+        throw new Error('Task is not available for removal');
+      }
+      if (task.remoteAssignment !== undefined) {
+        if (target.mergeTask && input.discardUnmerged !== true && target.worktreePath !== undefined
+          && lstatIfExists(target.worktreePath) !== null) await inspectClone(target.worktreePath);
+        await new TaskDeletionService(new TaskStore(input.cwd)).deleteRemoteTask(task.name, task.kind, signal, () => {
+          if (task.branch !== undefined && !deleteBranch(input.cwd, { ...task, worktreePath: undefined },
+            { quiet: true, requireCleanupSuccess: true, resume: true })) throw new Error('Task branch cleanup failed');
+        }, target);
+      } else if (!deleteTaskResources(task, { quiet: true, requireCleanupSuccess: true })) throw new Error('Task branch cleanup failed');
+    }
     await store.update(goal.id, (current) => appendGoalWorkLog(current, workLog));
     return result;
   }, 'Goal task removal failed', 'remove');

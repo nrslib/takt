@@ -119,20 +119,48 @@ export async function hasGoalMergeBase(
   return result.code === 0;
 }
 
+async function readPrBranchTip(cwd: string, branch: string, signal: AbortSignal): Promise<string | undefined> {
+  const ref = toLocalBranchRef(branch);
+  const advertised = await runGoalGit(cwd, ['ls-remote', '--exit-code', '--heads', 'origin', ref], 4096, signal, [0, 2]);
+  if (advertised.code === 2) return undefined;
+  if (advertised.truncated) throw new Error('PR remote ref output exceeds the limit');
+  const matches = advertised.output.toString('utf8').trimEnd().split('\n')
+    .map((line) => line.split('\t'))
+    .filter((fields) => fields.length === 2 && fields[1] === ref);
+  if (matches.length !== 1) throw new Error('Unexpected PR remote ref');
+  return parseObjectId(matches[0]![0]!);
+}
+
 export async function hasUnpublishedPrWork(
   cwd: string, branch: string, publishedHeadSha: string | undefined, signal: AbortSignal | undefined,
+  purpose: 'cleanup' | 'merged' | 'removal' = 'cleanup',
 ): Promise<boolean> {
   const timeout = AbortSignal.timeout(30_000);
   const checkSignal = signal === undefined ? timeout : AbortSignal.any([signal, timeout]);
   if (await goalGitText(cwd, ['status', '--porcelain', '--untracked-files=all'], checkSignal) !== '') return true;
-  let remoteSha = publishedHeadSha;
-  if (remoteSha === undefined) {
-    const advertised = await runGoalGit(cwd, ['ls-remote', '--exit-code', '--heads', 'origin', toLocalBranchRef(branch)], 4096, checkSignal, [0, 2]);
-    if (advertised.code === 2) return true;
-    if (advertised.truncated) throw new Error('PR remote ref output exceeds the limit');
-    remoteSha = advertised.output.toString('utf8').split(/\s/u)[0]!;
+  const tip = publishedHeadSha === undefined ? await readPrBranchTip(cwd, branch, checkSignal) : parseObjectId(publishedHeadSha);
+  if (tip === undefined) return true;
+  const local = await runGoalGit(cwd, ['rev-parse', '--verify', '--quiet', `${tip}^{commit}`], 0, checkSignal, [0, 1]);
+  if (local.code === 1) {
+    if (purpose !== 'removal') return true;
+    // Caccia can push from a different clone. Fetch only the observed commit without moving any refs.
+    await goalGitText(cwd, [
+      'fetch', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules', '--refmap=', 'origin', tip,
+    ], checkSignal);
   }
-  return !await isGoalCommitIncluded(cwd, 'HEAD', remoteSha, checkSignal);
+  const head = parseObjectId(await goalGitText(cwd, ['rev-parse', '--verify', 'HEAD^{commit}'], checkSignal));
+  if (!await isGoalCommitIncluded(cwd, head, tip, checkSignal)) return true;
+  const currentTip = await readPrBranchTip(cwd, branch, checkSignal);
+  // A merged PR can lose its branch as part of the merge itself.
+  const deletedAfterMerge = purpose === 'merged' && publishedHeadSha !== undefined && currentTip === undefined;
+  if (currentTip !== tip && !deletedAfterMerge) return true;
+
+  // Check the worktree and the inspected commit together, with no separate Git call after status.
+  const status = await goalGitText(cwd, [
+    'status', '--porcelain=v2', '--branch', '--no-ahead-behind', '--untracked-files=all', '-z',
+  ], checkSignal);
+  const records = status.split('\0');
+  return !records.includes(`# branch.oid ${head}`) || records.some((line) => line !== '' && !line.startsWith('# '));
 }
 
 const CONTENT_OUTPUT_LIMIT = 8 * 1024 * 1024;
