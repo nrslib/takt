@@ -46,13 +46,14 @@ describe('compactSessionBeforePhase1', () => {
     const warn = vi.fn();
     const step = makeCompactStep();
     const providerOptions = { opencode: { skills: { enabled: true } } };
-    const agentOptions = makeAgentOptions({ providerOptions });
+    const agentOptions = makeAgentOptions({ cwd: '/worktree', projectCwd: '/repo', providerOptions });
 
     await compactSessionBeforePhase1(step, agentOptions, { getProvider, warn });
 
     expect(getProvider).toHaveBeenCalledWith('opencode');
     expect(compactSession).toHaveBeenCalledWith({
-      cwd: '/repo',
+      cwd: '/worktree',
+      projectCwd: '/repo',
       sessionId: 'session-1',
       model: 'opencode/big-pickle',
       abortSignal: undefined,

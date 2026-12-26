@@ -6,7 +6,7 @@
  * - Config.yaml fallback when env var is not set
  * - Undefined when neither is set
  * - Schema validation for API key fields
- * - GlobalConfig load/save round-trip with API keys
+ * - existing API keys survive unrelated config updates
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
@@ -41,6 +41,7 @@ vi.mock('../infra/config/paths.js', async (importOriginal) => {
   return {
     ...original,
     getGlobalConfigPath: () => configPath,
+    getGlobalConfigDir: () => taktDir,
     getTaktDir: () => taktDir,
   };
 });
@@ -62,6 +63,73 @@ const {
   validateCliPath,
   invalidateGlobalConfigCache,
 } = await import('../infra/config/global/globalConfig.js');
+const { resolveConfigValue, resolveConfigValueWithSource } = await import('../infra/config/resolveConfigValue.js');
+
+describe('credential files in typed config resolution', () => {
+  beforeEach(() => {
+    mkdirSync(taktDir, { recursive: true });
+    vi.stubEnv('TAKT_CONFIG_DIR', taktDir);
+    invalidateGlobalConfigCache();
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+    invalidateGlobalConfigCache();
+    rmSync(testDir, { recursive: true, force: true });
+  });
+
+  it.each([
+    ['gemini', 'geminiApiKey', 'gemini_api_key', 'GEMINI_API_KEY'],
+    ['google', 'googleApiKey', 'google_api_key', 'GOOGLE_API_KEY'],
+    ['groq', 'groqApiKey', 'groq_api_key', 'GROQ_API_KEY'],
+    ['openrouter', 'openrouterApiKey', 'openrouter_api_key', 'OPENROUTER_API_KEY'],
+  ] as const)('resolves the %s key and reports the source after removing each higher-priority value', (provider, field, yamlKey, nativeEnv) => {
+    const taktEnv = `TAKT_${nativeEnv}`;
+    const project = join(testDir, 'project');
+    const local = join(project, '.takt');
+    mkdirSync(local, { recursive: true });
+    const projectFile = join(local, 'credentials.yaml');
+    const globalFile = join(taktDir, 'credentials.yaml');
+    const legacy = 'fixture-legacy-credential';
+    const nodeWarning = vi.spyOn(process, 'emitWarning').mockImplementation(() => undefined);
+    const consoleWarning = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    function expectResolution(value: string | undefined, source: 'env' | 'project' | 'global' | 'default'): void {
+      const resolved = resolveConfigValueWithSource(project, field);
+      expect(resolved.source).toBe(source);
+      expect(resolved.value === value).toBe(true);
+      expect(resolveConfigValue(project, field) === value).toBe(true);
+    }
+
+    vi.stubEnv(taktEnv, 'fixture-takt-credential');
+    vi.stubEnv(nativeEnv, 'fixture-native-credential');
+    writeFileSync(projectFile, `${yamlKey}: fixture-project-credential\n`);
+    writeFileSync(globalFile, `${yamlKey}: fixture-global-credential\n`);
+    writeFileSync(configPath, `${yamlKey}: ${legacy}\n`);
+
+    expectResolution('fixture-takt-credential', 'env');
+    vi.stubEnv(taktEnv, undefined);
+    expectResolution('fixture-native-credential', 'env');
+    vi.stubEnv(nativeEnv, undefined);
+    expectResolution('fixture-project-credential', 'project');
+    writeFileSync(projectFile, `daemon: { remote_worker: { credentials: { providers: { ${provider}: fixture-worker-credential } } } }\n`);
+    expectResolution('fixture-global-credential', 'global');
+
+    const messages = [...nodeWarning.mock.calls, ...consoleWarning.mock.calls].map((args) => args.map(String).join(' '));
+    expect(messages.some((message) =>
+      message.includes('config.yaml') && message.includes(yamlKey) && message.includes('credentials.yaml'))).toBe(true);
+    expect(messages.some((message) => message.includes(legacy))).toBe(false);
+
+    rmSync(globalFile);
+    expectResolution(legacy, 'global');
+    invalidateGlobalConfigCache();
+    expect(loadGlobalConfig()[field] === legacy).toBe(true);
+    writeFileSync(configPath, '{}\n');
+    invalidateGlobalConfigCache();
+    expectResolution(undefined, 'default');
+  });
+});
 
 describe('GlobalConfigSchema API key fields', () => {
   it('should accept config without API keys', () => {
@@ -175,7 +243,7 @@ describe('GlobalConfig load/save with API keys', () => {
     expect(config.openrouterApiKey).toBeUndefined();
   });
 
-  it('should save and reload config with API keys', () => {
+  it('should omit new API keys when saving config', () => {
     // Write initial config
     const yaml = [
       'language: en',
@@ -194,13 +262,9 @@ describe('GlobalConfig load/save with API keys', () => {
     saveGlobalConfig(config);
 
     const reloaded = loadGlobalConfig();
-    expect(reloaded.anthropicApiKey).toBe('sk-ant-saved');
-    expect(reloaded.openaiApiKey).toBe('sk-openai-saved');
-    expect(reloaded.geminiApiKey).toBe('gemini-saved');
-    expect(reloaded.googleApiKey).toBe('google-saved');
-    expect(reloaded.groqApiKey).toBe('groq-saved');
-    expect(reloaded.openrouterApiKey).toBe('openrouter-saved');
-    expect(reloaded.cursorApiKey).toBe('cursor-saved');
+    for (const key of ['anthropicApiKey', 'openaiApiKey', 'geminiApiKey', 'googleApiKey', 'groqApiKey', 'openrouterApiKey', 'cursorApiKey'] as const) {
+      expect(reloaded[key] === undefined).toBe(true);
+    }
   });
 
   it('should not persist API keys when not set', () => {
@@ -356,6 +420,30 @@ describe('resolveOpenaiApiKey', () => {
     writeFileSync(configPath, 'language: [\n', 'utf-8');
 
     expect(() => resolveOpenaiApiKey()).toThrow();
+  });
+
+  it.each([
+    ['openai_api_key: [\n', /credentials\.yaml/],
+    ['openai_api_key: 123\n', /Expected a string/],
+  ] as const)('uses Codex native auth when a lower-priority file is invalid (%#)', (yaml, diagnostic) => {
+    const codex = process.env.CODEX_API_KEY;
+    const openai = process.env.OPENAI_API_KEY;
+    delete process.env.TAKT_OPENAI_API_KEY;
+    writeFileSync(join(taktDir, 'credentials.yaml'), yaml);
+    try {
+      process.env.CODEX_API_KEY = 'fixture-codex-auth';
+      process.env.OPENAI_API_KEY = 'fixture-openai-auth';
+      expect(resolveOpenaiApiKey() === 'fixture-codex-auth').toBe(true);
+      delete process.env.CODEX_API_KEY;
+      expect(resolveOpenaiApiKey() === 'fixture-openai-auth').toBe(true);
+      delete process.env.OPENAI_API_KEY;
+      expect(() => resolveOpenaiApiKey()).toThrow(diagnostic);
+    } finally {
+      if (codex === undefined) delete process.env.CODEX_API_KEY;
+      else process.env.CODEX_API_KEY = codex;
+      if (openai === undefined) delete process.env.OPENAI_API_KEY;
+      else process.env.OPENAI_API_KEY = openai;
+    }
   });
 });
 

@@ -32,6 +32,10 @@ import type { StepProviderOptions } from '../../core/models/workflow-types.js';
 import type { ProviderType } from '../../shared/types/provider.js';
 import { isDebugLoggingConfigured } from './debugLogging.js';
 import { getConfigSnapshot, getProjectConfigSnapshot } from './configSnapshot.js';
+import { PROVIDER_CREDENTIAL_FIELDS } from './credentials.js';
+import { createCredentialFileResolver } from './credentials-file-sync.js';
+import { envVarNameFromPath } from './env/config-env-overrides.js';
+import { getGlobalConfigDir, getProjectConfigDir } from './paths.js';
 
 export type { ConfigParameterKey } from './resolvedConfig.js';
 export { invalidateResolvedConfigCache, invalidateAllResolvedConfigCache } from './resolutionCache.js';
@@ -402,11 +406,48 @@ function resolveUncachedConfigValue<K extends ConfigParameterKey>(
   return resolveByRegistry(projectDir, key, project, global, options);
 }
 
+const credentialFields = [
+  PROVIDER_CREDENTIAL_FIELDS.gemini,
+  PROVIDER_CREDENTIAL_FIELDS.google,
+  PROVIDER_CREDENTIAL_FIELDS.groq,
+  PROVIDER_CREDENTIAL_FIELDS.openrouter,
+] as const;
+type CredentialField = typeof credentialFields[number];
+const credentialsByConfigKey = new Map<ConfigParameterKey, CredentialField>(
+  credentialFields.map((field) => [field[1], field]),
+);
+
+function resolveCredentialConfigValue(
+  projectDir: string,
+  [yamlKey, , nativeEnv]: CredentialField,
+): ResolvedConfigValue<CredentialField[1]> {
+  const legacy = loadGlobalConfigTraceState().getFileValue(yamlKey);
+  const environment = process.env[envVarNameFromPath(yamlKey)] || process.env[nativeEnv];
+  if (environment) return { value: environment, source: 'env' };
+
+  const projectConfigDir = getProjectConfigDir(projectDir);
+  const project = createCredentialFileResolver(projectConfigDir, undefined)([yamlKey]);
+  if (project !== undefined) return { value: project, source: 'project' };
+
+  const globalConfigDir = getGlobalConfigDir();
+  const global = globalConfigDir === projectConfigDir
+    ? undefined
+    : createCredentialFileResolver(globalConfigDir, undefined)([yamlKey]);
+  if (global !== undefined) return { value: global, source: 'global' };
+  return typeof legacy === 'string'
+    ? { value: legacy, source: 'global' }
+    : { value: undefined, source: 'default' };
+}
+
 export function resolveConfigValueWithSource<K extends ConfigParameterKey>(
   projectDir: string,
   key: K,
   options?: ResolveConfigOptions,
 ): ResolvedConfigValue<K> {
+  const credential = credentialsByConfigKey.get(key);
+  if (credential !== undefined) {
+    return resolveCredentialConfigValue(projectDir, credential) as ResolvedConfigValue<K>;
+  }
   const resolved = resolveUncachedConfigValue(projectDir, key, options);
   if (!options?.workflowContext && getConfigSnapshot() === undefined) {
     setCachedResolvedValue(projectDir, key, resolved.value);
@@ -419,7 +460,10 @@ export function resolveConfigValue<K extends ConfigParameterKey>(
   key: K,
   options?: ResolveConfigOptions,
 ): LoadedConfig[K] {
-  if (!options?.workflowContext && getConfigSnapshot() === undefined && hasCachedResolvedValue(projectDir, key)) {
+  if (!credentialsByConfigKey.has(key)
+    && !options?.workflowContext
+    && getConfigSnapshot() === undefined
+    && hasCachedResolvedValue(projectDir, key)) {
     return getCachedResolvedValue(projectDir, key) as LoadedConfig[K];
   }
   return resolveConfigValueWithSource(projectDir, key, options).value;

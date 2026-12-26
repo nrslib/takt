@@ -42,6 +42,7 @@ export async function compactSessionBeforePhase1(
   try {
     await provider.compactSession({
       cwd: agentOptions.cwd,
+      ...(agentOptions.projectCwd === undefined ? {} : { projectCwd: agentOptions.projectCwd }),
       sessionId: agentOptions.sessionId,
       ...(agentOptions.resolvedProvider !== 'opencode' || agentOptions.openCodeExternalDirectories === undefined
         ? {}

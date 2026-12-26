@@ -39,6 +39,7 @@ export function createCompactionAssessor(
     }).replaceAll('<', '\\u003c').replaceAll('>', '\\u003e').replaceAll('&', '\\u0026');
     const assessment = await assessor.call(evidence, {
       cwd: options.cwd,
+      ...(options.projectCwd === undefined ? {} : { projectCwd: options.projectCwd }),
       model: options.model,
       allowDefaultModel: options.allowDefaultModel,
       contextWindow: options.contextWindow,

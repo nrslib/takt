@@ -100,14 +100,7 @@ assistant:
 #   claude-sdk:
 #     default_permission_mode: edit
 
-# API キー設定（省略可）
-# 環境変数 TAKT_ANTHROPIC_API_KEY / TAKT_OPENAI_API_KEY / TAKT_OPENCODE_API_KEY / TAKT_CURSOR_API_KEY / TAKT_COPILOT_GITHUB_TOKEN / TAKT_KIRO_API_KEY で上書き可能。DeepSeek Harness は公式store（$DSH_HOME/.credentials.yaml、既定 ~/.dsh/.credentials.yaml）または DEEPSEEK_API_KEY と任意の DEEPSEEK_BASE_URL を使います（YAML の API キー項目はありません）。
-# anthropic_api_key: sk-ant-...  # Claude（Anthropic）用
-# openai_api_key: sk-...         # Codex（OpenAI）用
-# opencode_api_key: ...          # OpenCode 用
-# cursor_api_key: ...            # Cursor Agent 用（省略時は login セッションにフォールバック）
-# copilot_github_token: ...      # Copilot 用（GitHub トークン）
-# kiro_api_key: ...              # Kiro CLI 用
+# 認証情報はプロジェクトの `.takt/credentials.yaml` またはグローバルの `~/.takt/credentials.yaml` に置きます。空のひな形には `.takt/credentials.sample.yaml` を使います。値を入れたファイルは Git に含めないでください。
 
 # CLI パス上書き（省略可）
 # provider の CLI バイナリを上書き（実行可能ファイルの絶対パスが必要）
@@ -325,7 +318,7 @@ daemon:
 
 `port: 0` の実ポートは `~/.takt/daemon-logs/*.json` にある起動infoの `message` で確認できます。`TAKT_CONFIG_DIR` を指定した場合の保存先は `$TAKT_CONFIG_DIR/daemon-logs/*.json` です。`Daemon started (12345), worker port: 49152` のPIDを現在の daemon のPIDと照合してください。手動起動（`takt daemon --resident`）と自動起動の両方で記録されます。待受ホストと記録されたポートから worker の接続URLを作ります。たとえばホストが `127.0.0.1` で実ポートが `49152` なら `http://127.0.0.1:49152` です。localhost以外への接続にはHTTPSが必要です。リバースプロキシを使う場合は公開HTTPS URLを worker に指定し、daemon内部の待受ホストと実ポートへ転送します。公開ポートとログに記録された内部ポートは異なる場合があります。
 
-認証設定の値は `${ENV_NAME}` 形式の参照だけを受け付け、平文の秘密値は受け付けません。参照先は daemon の環境で解決されます。空・未設定、または8192バイトを超える値では認証配送が失敗します。設定していない環境変数を自動で全配送することはありません。
+配布対象の欄には `${ENV_NAME}` 形式の参照を書きます。daemon の環境変数を先に参照し、未設定なら割り当て先プロジェクトとグローバルの秘密ファイルを順に調べます。環境変数が空の場合も未設定時と同じ順序で秘密ファイルを調べます。秘密ファイルでは `daemon.remote_worker.credentials` 配下の対応する欄に値を書きます。値が未設定か8192バイトを超える場合は配布に失敗します。配布対象は daemon 設定で指定した欄に限ります。
 
 | `providers` のキー | タスク子環境の変数 |
 |--------------------|--------------------|
@@ -973,14 +966,16 @@ export TAKT_CURSOR_API_KEY=...
 # GitHub Copilot CLI 用
 export TAKT_COPILOT_GITHUB_TOKEN=ghp_...
 
-# Kiro CLI 用（TAKT_KIRO_API_KEY と kiro_api_key が未設定の場合は KIRO_API_KEY も使用）
+# Kiro CLI 用（Kiro の優先順位は下記を参照）
 export TAKT_KIRO_API_KEY=...
 ```
 
-### 設定ファイル
+### 秘密ファイル
+
+認証情報はプロジェクトの `.takt/credentials.yaml` またはグローバルの `~/.takt/credentials.yaml` に置きます。空のひな形には `.takt/credentials.sample.yaml` を使います。値を入れたファイルは Git に含めないでください。
 
 ```yaml
-# ~/.takt/config.yaml
+# ~/.takt/credentials.yaml
 anthropic_api_key: sk-ant-...  # Claude 用
 openai_api_key: sk-...         # Codex 用
 opencode_api_key: ...          # OpenCode 用
@@ -991,7 +986,7 @@ kiro_api_key: ...              # Kiro CLI 用
 
 ### 優先順位
 
-環境変数は `config.yaml` の設定よりも優先されます。
+環境変数、プロジェクトの秘密ファイル、グローバルの秘密ファイルの順に読み込みます。この版は `config.yaml` と `runtime.yaml` にある従来の値も読み込み、警告で移行先を示します。次の版では両ファイルの平文の秘密をエラーとして扱います。
 
 | Provider | 環境変数 | 設定キー |
 |----------|---------|---------|
@@ -1002,19 +997,18 @@ kiro_api_key: ...              # Kiro CLI 用
 | DeepSeek Harness | 公式store `$DSH_HOME/.credentials.yaml`（既定 `~/.dsh/.credentials.yaml`）または `DEEPSEEK_API_KEY`（任意で `DEEPSEEK_BASE_URL`） | - |
 | Cursor Agent | `TAKT_CURSOR_API_KEY` | `cursor_api_key` |
 | GitHub Copilot CLI | `TAKT_COPILOT_GITHUB_TOKEN` | `copilot_github_token` |
-| Kiro CLI | `TAKT_KIRO_API_KEY`（`KIRO_API_KEY` フォールバック） | `kiro_api_key` |
+| Kiro CLI | `TAKT_KIRO_API_KEY`、`KIRO_API_KEY`（下記参照） | `kiro_api_key` |
 | Devin CLI | `devin auth login` のクレデンシャルストア | - |
+
+いずれかの `credentials.yaml` に Kiro のキーがある場合は `TAKT_KIRO_API_KEY`、`KIRO_API_KEY`、プロジェクトの秘密ファイル、グローバルの秘密ファイルの順で選びます。どちらの秘密ファイルにも Kiro のキーがない場合は `TAKT_KIRO_API_KEY`、`config.yaml` の従来の `kiro_api_key`、`KIRO_API_KEY` の順です。
 
 ### セキュリティ
 
-- `config.yaml` に API キーを記載する場合、このファイルを Git にコミットしないよう注意してください。
-- 環境変数の使用を検討してください。
-- 必要に応じて `~/.takt/config.yaml` をグローバル `.gitignore` に追加してください。
 - Cursor provider は `cursor-agent login` が済んでいれば API キーなしでも動作できます。
 - 認証情報を設定すれば、対応する CLI ツール（Claude SDK、Codex、Pi）のインストールは不要です。TAKT が対応する API を直接呼び出します。DeepSeek Harness は固定済み TypeScript SDK/runtime を使い、glibc `>= 2.28` の Linux x64/arm64、macOS arm64 `>= 14.0`、Windows x64 に対応します。
 - DeepSeek credential は公式 runtime に渡します。TAKT は保存済み credential 値を読みません。
 - Copilot provider は `copilot` CLI のインストールが必要です。GitHub トークンは認証に使用されます。
-- Kiro provider は `kiro-cli` CLI のインストールが必要です。`TAKT_KIRO_API_KEY` / `kiro_api_key` は子プロセスの `KIRO_API_KEY` として渡されます。どちらも未設定の場合は公式の `KIRO_API_KEY` 環境変数を使用します。
+- Kiro provider には `kiro-cli` のインストールが必要です。TAKT は選択したキーを子プロセスの `KIRO_API_KEY` として渡します。
 - Devin provider は `devin` CLI のインストールと `devin auth login` による認証が必要です。TAKT は子プロセスにクレデンシャルを渡しませんが、例外として `WINDSURF_API_KEY` が設定されている場合はその値を子プロセスの環境へ引き継ぎます。
 
 ### CLI パス上書き
@@ -1502,6 +1496,8 @@ the following legacy settings:
 初回起動時、TAKT は `~/.takt/runtime.yaml` を atomic に生成し、既存ファイルは上書きしません。project 側の `.takt/runtime.yaml` は自動生成されません。新規環境では選択された provider/model を `provider.profiles.default` と `provider.defaults.profile: default` として書き込みます。legacy provider 設定が既に存在する環境には inactive な `version: 1` ファイルだけを生成し、移行するまで動作は変わりません。
 
 ## `runtime.yaml` の Runtime MCP 設定
+
+`runtime.yaml` の認証欄には `Bearer ${MCP_TOKEN}` のような参照を書きます。値は環境変数 `MCP_TOKEN` または秘密ファイルの `mcp.servers.<server>.MCP_TOKEN` に置きます。`<server>` は `runtime.yaml` のサーバー名です。
 
 `runtime.yaml` の `mcp` セクションは MCP server の定義と agent への割り当てを管理します。`provider` と同じトップレベルに置き、`provider` セクションなしでも単独で有効化できます。その場合は従来の `config.yaml` で provider/model を解決し、MCP server を注入します。
 

@@ -1,3 +1,4 @@
+import { withProviderCredentialRedaction } from '../provider-credential-redaction.js';
 /**
  * Cursor Agent CLI integration for agent interactions
  */
@@ -731,7 +732,7 @@ export async function callCursor(
   prompt: string,
   options: CursorCallOptions,
 ): Promise<AgentResponse> {
-  return defaultClient.call(agentType, prompt, options);
+  return withProviderCredentialRedaction([options.cursorApiKey], options, (resolved) => defaultClient.call(agentType, prompt, resolved));
 }
 
 export async function callCursorCustom(
@@ -740,5 +741,5 @@ export async function callCursorCustom(
   systemPrompt: string,
   options: CursorCallOptions,
 ): Promise<AgentResponse> {
-  return defaultClient.callCustom(agentName, prompt, systemPrompt, options);
+  return withProviderCredentialRedaction([options.cursorApiKey], options, (resolved) => defaultClient.callCustom(agentName, prompt, systemPrompt, resolved));
 }

@@ -29,7 +29,7 @@ function toKiroOptions(options: ProviderCallOptions, systemPrompt?: string): Kir
     permissionMode: options.permissionMode,
     onStream: options.onStream,
     onActivity: options.onActivity,
-    kiroApiKey: options.kiroApiKey ?? resolveKiroApiKey(),
+    kiroApiKey: options.kiroApiKey ?? resolveKiroApiKey(options.projectCwd ?? options.cwd),
     kiroCliPath: resolveKiroCliPath(),
     agent: options.providerOptions?.kiro?.agent,
     effort: options.providerOptions?.kiro?.effort,

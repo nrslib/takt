@@ -1,4 +1,7 @@
 import { createHash } from 'node:crypto';
+import { mcpExecutionCredentials } from '../infra/config/runtime-provider/mcp-credentials.js';
+import { withProviderCredentialRedaction } from '../infra/provider-credential-redaction.js';
+import { redactExecutionSecrets, withExecutionSecrets } from '../shared/utils/execution-secrets.js';
 import {
   loadCustomAgents,
   loadAgentPrompt,
@@ -264,6 +267,7 @@ export class AgentRunner {
   ): ProviderCallOptions {
     return {
       cwd: options.cwd,
+      ...(options.projectCwd === undefined ? {} : { projectCwd: options.projectCwd }),
       ...(resolution.provider !== 'opencode' || options.openCodeExternalDirectories === undefined
         ? {}
         : { openCodeExternalDirectories: options.openCodeExternalDirectories }),
@@ -385,6 +389,7 @@ export class AgentRunner {
       contextWindowSessions.set(sessionKey, { setting: JSON.stringify(setting ?? 'auto'), selection });
     };
     const recoverFromCompaction = agent.recoverFromCompaction;
+    const credentials = mcpExecutionCredentials(selectedOptions.mcpServers ?? {}).values;
     if (options.executionPhase !== 1 || recoverFromCompaction === undefined || recorder === undefined) {
       let compactionSessionId: string | undefined;
       const observedOptions = {
@@ -395,7 +400,8 @@ export class AgentRunner {
           options.onStream?.(event);
         },
       };
-      const response = await agent.call(task, observedOptions);
+      const response = await withProviderCredentialRedaction(credentials, observedOptions,
+        (resolved) => agent.call(task, resolved));
       recorder?.finish(response);
       const responseSessionId = response.sessionId ?? options.sessionId;
       recordSelection(responseSessionId, options.sessionId, compactionSessionId !== undefined && compactionSessionId === responseSessionId);
@@ -453,9 +459,9 @@ export class AgentRunner {
           },
         };
         const instruction = recovering ? recorder.recoveryInstruction() : task;
-        const response = recovering
-          ? await recoverFromCompaction.call(agent, instruction, callOptions)
-          : await agent.call(instruction, callOptions);
+        const invoke = recovering ? recoverFromCompaction : agent.call;
+        const response = await withProviderCredentialRedaction(credentials, callOptions,
+          (resolved) => invoke.call(agent, instruction, resolved));
         recorder.finish(response);
         usages.push(response.providerUsage);
         const responseSessionId = response.sessionId ?? currentOptions.sessionId;
@@ -479,13 +485,15 @@ export class AgentRunner {
         let needsRecovery: boolean = true;
         if (agent.assessCompactedResponse !== undefined && responseSessionId !== undefined
           && (response.content.trim() !== '' || response.structuredOutput !== undefined)) {
-          let assessment: Awaited<ReturnType<NonNullable<ProviderAgent['assessCompactedResponse']>>>;
+          const assessCompactedResponse = agent.assessCompactedResponse;
+          let assessment: Awaited<ReturnType<typeof assessCompactedResponse>>;
           try {
-            assessment = await agent.assessCompactedResponse(
+            assessment = await withExecutionSecrets(credentials, () => assessCompactedResponse.call(
+              agent,
               recorder.recoveryInstruction(),
               response,
               { ...callOptions, sessionId: responseSessionId },
-            );
+            ));
           } catch (cause) {
             assessment = {
               decision: 'error',
@@ -496,7 +504,7 @@ export class AgentRunner {
           usages.push(assessment.usage);
           if (currentOptions.abortSignal?.aborted) return finishCancellation(response, currentOptions.abortSignal);
           if (assessment.decision === 'error') {
-            const error = assessment.error ?? 'Compaction completion assessment failed';
+            const error = redactExecutionSecrets(assessment.error ?? 'Compaction completion assessment failed', credentials);
             if (assessment.errorKind === 'rate_limit') {
               currentOptions.onStream?.({
                 type: 'result',

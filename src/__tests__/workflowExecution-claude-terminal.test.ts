@@ -4,8 +4,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WorkflowConfig, WorkflowResumePoint } from '../core/models/index.js';
+import { WorkflowEngine } from '../core/workflow/index.js';
 import { buildWorkflowStepParticipationIdentity } from '../core/workflow/workflow-step-participation-index.js';
 import { normalizeRule } from '../infra/config/loaders/workflowRuleNormalizer.js';
+import { normalizeWorkflowConfig } from '../infra/config/loaders/workflowParser.js';
 
 const terminalMocks = vi.hoisted(() => ({
   start: vi.fn().mockResolvedValue({ id: 'tmux-session', name: 'takt-claude-terminal' }),
@@ -159,6 +161,53 @@ describe('executeWorkflow claude-terminal integration', () => {
     }
     await rm(projectDir, { recursive: true, force: true });
     await rm(globalConfigDir, { recursive: true, force: true });
+  });
+
+  it('uses the original structured decision in when even when it equals an MCP credential', async () => {
+    const configDirectory = join(projectDir, '.takt');
+    const schemaDirectory = join(configDirectory, 'schemas');
+    await mkdir(schemaDirectory, { recursive: true });
+    await writeFile(join(configDirectory, 'credentials.yaml'), JSON.stringify({
+      mcp: { servers: { auth: { FIXTURE_TERMINAL_TOKEN: 'defect' } } },
+    }));
+    await writeFile(join(schemaDirectory, 'decision.json'), JSON.stringify({
+      type: 'object', properties: { decision: { type: 'string', enum: ['defect', 'external'] } },
+      additionalProperties: false,
+    }));
+    terminalMocks.waitForAssistantResponse.mockResolvedValueOnce({
+      sessionId: 'claude-session-1', assistantText: '{"decision":"defect"}', events: [],
+    });
+    const config = normalizeWorkflowConfig({
+      name: 'claude-terminal-structured-output', initial_step: 'classify', max_steps: 3,
+      schemas: { decision: 'decision' },
+      steps: [
+        {
+          name: 'classify', persona: 'implement', instruction: 'Respond with a decision.',
+          structured_output: { schema_ref: 'decision' },
+          rules: [{ condition: 'when(structured.classify.decision == "defect")', next: 'fix_ci' }],
+        },
+        {
+          name: 'fix_ci', persona: 'implement', instruction: 'Fix the CI failure.',
+          rules: [{ condition: 'always', next: 'COMPLETE' }],
+        },
+      ],
+    }, projectDir);
+    const engine = new WorkflowEngine(config, projectDir, 'task', {
+      projectCwd: projectDir, provider: 'claude-terminal', providerSource: 'runtime-v1',
+      reportDirName: 'structured-output',
+      mcpAssignment: {
+        servers: { auth: { command: 'fixture-terminal-mcp', env: { API_TOKEN: '${FIXTURE_TERMINAL_TOKEN}' } } },
+        defaults: { servers: ['auth'] },
+      },
+    });
+    const startedSteps: string[] = [];
+    engine.on('step:start', (step) => { startedSteps.push(step.name); });
+
+    const state = await engine.run();
+
+    expect(state.status).toBe('completed');
+    expect(state.structuredOutputs.get('classify')).toEqual({ decision: 'defect' });
+    expect(startedSteps).toEqual(['classify', 'fix_ci']);
   });
 
   it('Given workflow root deny ask handler, When claude-terminal runs through executeWorkflow, Then terminal startup is not blocked', async () => {

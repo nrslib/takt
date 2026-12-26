@@ -1,3 +1,4 @@
+import { withProviderCredentialRedaction } from '../provider-credential-redaction.js';
 /**
  * High-level Claude client for agent interactions
  *
@@ -146,7 +147,7 @@ export async function callClaude(
   prompt: string,
   options: ClaudeCallOptions,
 ): Promise<AgentResponse> {
-  return defaultClient.call(agentType, prompt, options);
+  return withProviderCredentialRedaction([options.anthropicApiKey], options, (resolved) => defaultClient.call(agentType, prompt, resolved));
 }
 
 export async function callClaudeCustom(
@@ -155,5 +156,5 @@ export async function callClaudeCustom(
   systemPrompt: string,
   options: ClaudeCallOptions,
 ): Promise<AgentResponse> {
-  return defaultClient.callCustom(agentName, prompt, systemPrompt, options);
+  return withProviderCredentialRedaction([options.anthropicApiKey], options, (resolved) => defaultClient.callCustom(agentName, prompt, systemPrompt, resolved));
 }

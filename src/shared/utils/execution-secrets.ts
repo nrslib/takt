@@ -1,16 +1,26 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { executionEnvironmentSecrets } from './execution-env.js';
 // Each remote task has its own process. Values registered here never affect the worker process.
 let secrets: readonly string[] = [];
+const scopedSecrets = new AsyncLocalStorage<readonly string[]>();
 
 export function setExecutionSecrets(values: readonly string[]): void {
   secrets = [...new Set(values.filter((value) => value.length > 0))].sort((a, b) => b.length - a.length);
 }
 
-export function getExecutionSecrets(): readonly string[] { return [...secrets, ...executionEnvironmentSecrets()]; }
+export function getExecutionSecrets(): readonly string[] {
+  return [...secrets, ...executionEnvironmentSecrets(), ...(scopedSecrets.getStore() ?? [])];
+}
+
+export function withExecutionSecrets<T>(values: readonly (string | undefined)[], action: () => T): T {
+  const active = values.filter((value): value is string => value !== undefined && value.length > 0);
+  if (active.length === 0) return action();
+  return scopedSecrets.run([...(scopedSecrets.getStore() ?? []), ...active], action);
+}
 
 function executionSecretRepresentations(values: readonly string[]): string[] {
   return [...new Set(values.filter((value) => value.length > 0).flatMap((value) =>
-    [value, JSON.stringify(value).slice(1, -1), encodeURIComponent(value)]))].sort((a, b) => b.length - a.length);
+    [value, JSON.stringify(value).slice(1, -1), encodeURIComponent(value.toWellFormed())]))].sort((a, b) => b.length - a.length);
 }
 
 function redactRepresentations(text: string, representations: readonly string[]): string {

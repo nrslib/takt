@@ -31,7 +31,7 @@ function toCopilotOptions(options: ProviderCallOptions): CopilotCallOptions {
     internalAgentIsolation: options.internalAgentIsolation,
     onStream: options.onStream,
     onActivity: options.onActivity,
-    copilotGithubToken: options.copilotGithubToken ?? resolveCopilotGithubToken(),
+    copilotGithubToken: options.copilotGithubToken ?? resolveCopilotGithubToken(options.projectCwd ?? options.cwd),
     copilotCliPath: resolveCopilotCliPath(),
     childProcessEnv: options.childProcessEnv,
     preparedMcp: options.preparedMcp,

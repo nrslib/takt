@@ -3,6 +3,7 @@ import { join, relative } from 'node:path';
 import { MAX_AGENT_FAILURE_MESSAGE_BYTES } from '../../shared/types/agent-failure.js';
 import { ensurePrivateDirectory, writeNewPrivateFileWithMode } from '../../shared/utils/private-file.js';
 import { createLogger, getErrorMessage } from '../../shared/utils/index.js';
+import { redactExecutionSecrets } from '../../shared/utils/execution-secrets.js';
 import { truncateUtf8WithMarker } from '../../shared/utils/text.js';
 import type { CodexCallOptions } from './types.js';
 
@@ -17,9 +18,10 @@ export function boundCodexFailureMessage(
   options: CodexFailureMessageOptions,
   persistFullText: boolean,
 ): string {
-  const totalBytes = Buffer.byteLength(message, 'utf8');
+  const diagnostic = redactExecutionSecrets(message);
+  const totalBytes = Buffer.byteLength(diagnostic, 'utf8');
   if (totalBytes <= MAX_AGENT_FAILURE_MESSAGE_BYTES) {
-    return message;
+    return diagnostic;
   }
 
   let fullTextPath: string | undefined;
@@ -30,7 +32,7 @@ export function boundCodexFailureMessage(
     );
     try {
       ensurePrivateDirectory(options.failureDir);
-      writeNewPrivateFileWithMode(filePath, message, CODEX_FAILURE_FILE_MODE);
+      writeNewPrivateFileWithMode(filePath, diagnostic, CODEX_FAILURE_FILE_MODE);
       fullTextPath = relative(options.cwd, filePath);
     } catch (error) {
       log.warn('Failed to persist full Codex failure text', {
@@ -42,7 +44,7 @@ export function boundCodexFailureMessage(
   }
 
   return truncateUtf8WithMarker(
-    message,
+    diagnostic,
     MAX_AGENT_FAILURE_MESSAGE_BYTES,
     (omittedBytes) => fullTextPath === undefined
       ? `[TRUNCATED: ${omittedBytes} bytes]`

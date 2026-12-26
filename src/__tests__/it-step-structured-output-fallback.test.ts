@@ -6,6 +6,8 @@ import { normalizeWorkflowConfig } from '../infra/config/loaders/workflowParser.
 import { createDefaultStructuredOutputNormalizers } from '../infra/workflow/structured-output/followup-task-normalizer.js';
 import type { WorkflowStepFailureSummary } from '../core/workflow/types.js';
 import { AGENT_FAILURE_CATEGORIES } from '../shared/types/agent-failure.js';
+import { withProviderCredentialRedaction } from '../infra/provider-credential-redaction.js';
+import type { ProviderCallOptions } from '../infra/providers/types.js';
 
 const {
   mockGetProvider,
@@ -59,12 +61,18 @@ describe('workflow structured_output fallback integration', () => {
     rmSync(projectDir, { recursive: true, force: true });
   });
 
-  it('parses step structured_output from prompt-based JSON when the resolved provider lacks native support', async () => {
+  it('takes the matching branch when the JSON fallback value equals a credential', async () => {
+    mockProviderCall.mockImplementation((_provider, _prompt, options: ProviderCallOptions) => withProviderCredentialRedaction(['noop'], options, async () => ({
+      persona: 'planner',
+      status: 'done',
+      content: '```json\n{"action":"noop"}\n```',
+      timestamp: new Date('2026-04-01T00:00:00.000Z'),
+    })));
     const config = normalizeWorkflowConfig(
       {
         name: 'step-structured-output-fallback',
         initial_step: 'plan_followup',
-        max_steps: 2,
+        max_steps: 3,
         schemas: {
           'followup-task': 'followup-task',
         },
@@ -79,9 +87,15 @@ describe('workflow structured_output fallback integration', () => {
             rules: [
               {
                 condition: 'when(structured.plan_followup.action == "noop")',
-                next: 'COMPLETE',
+                next: 'finish_followup',
               },
             ],
+          },
+          {
+            name: 'finish_followup',
+            persona: 'planner',
+            instruction: 'Finish the follow-up.',
+            rules: [{ condition: 'always', next: 'COMPLETE' }],
           },
         ],
       },
@@ -101,14 +115,13 @@ describe('workflow structured_output fallback integration', () => {
       reportDirName: 'test-report-dir',
     });
 
+    const startedSteps: string[] = [];
+    engine.on('step:start', (step) => { startedSteps.push(step.name); });
     const state = await engine.run();
-    const stateRecord = state as unknown as Record<string, unknown>;
-
     expect(state.status).toBe('completed');
     expect(mockGetProvider).toHaveBeenCalledWith('cursor');
-    expect((stateRecord.structuredOutputs as Map<string, unknown>).get('plan_followup')).toEqual({
-      action: 'noop',
-    });
+    expect(state.structuredOutputs.get('plan_followup')?.action === 'noop').toBe(true);
+    expect(startedSteps).toEqual(['plan_followup', 'finish_followup']);
   });
 
   it('provider stream parse failure bypasses structured_output fallback and preserves its category', async () => {
