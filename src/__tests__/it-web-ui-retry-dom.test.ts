@@ -4341,7 +4341,14 @@ steps:
       await page.emulateMedia({ reducedMotion: 'reduce' });
       expect(await page.evaluate("getComputedStyle(document.querySelector('.goals-drawer')).transitionDuration")).toBe('0s');
       await composer.fill('Keep the layout draft');
-      await page.evaluate("document.querySelector('#messages').scrollTop = 200");
+      const distanceFromLatest = await page.evaluate(`(() => {
+        const viewport = document.querySelector('#messages');
+        if (viewport === null) throw new Error('Conversation log not found');
+        viewport.scrollTop = Math.max(0, viewport.scrollHeight - viewport.clientHeight - 100);
+        viewport.dispatchEvent(new Event('scroll', { bubbles: true }));
+        return viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight;
+      })()`);
+      expect(distanceFromLatest).toBeGreaterThan(12);
       await page.getByRole('button', { name: '最新の発言へ戻る' }).waitFor();
       const surfaceBeforeCollapse = (await surface.boundingBox())!.width;
       const scrollBeforeCollapse = await log.evaluate((element) => 'scrollTop' in element ? element.scrollTop : null);
