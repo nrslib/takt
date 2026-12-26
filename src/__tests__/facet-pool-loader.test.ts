@@ -344,6 +344,67 @@ describe('facet_pools loader (C-INLINE-POOL, C-EXTERNAL-POOL, C-POOL-NORMALIZE, 
   });
 
   describe('C-EXTERNAL-POOL: external `uses`', () => {
+    it('uses a pool mapping before the same-named local facet and resolves unmapped candidate facets in order', () => {
+      writeProjectPool(projectDir, 'implementation-fix', `policies:
+  review: ./custom/review.md
+candidates:
+  - id: backend
+    description: Review backend changes
+    policy: [review, coding]
+    knowledge: backend
+`);
+      const reviewPath = writeFacet(projectDir, '.takt/facet-pools/custom/review.md', '# Mapped review\n');
+      writeFacet(projectDir, '.takt/facets/policies/review.md', '# Local review\n');
+      const codingPath = writeFacet(projectDir, '.takt/facets/policies/coding.md', '# Local coding\n');
+      const backendPath = writeFacet(projectDir, '.takt/facets/knowledge/backend.md', '# Local backend\n');
+      writeFacet(projectDir, '.takt/facet-pools/facets/knowledge/backend.md', '# Pool directory backend\n');
+
+      const workflowPath = writeWorkflow(
+        projectDir, 'external-pool-local', EXTERNAL_POOL_WORKFLOW.replace('max_selected: 3', 'max_selected: 1'), 'fix',
+      );
+      const candidate = loadWorkflowFromFile(workflowPath, projectDir).facetPools?.fix?.candidates[0];
+
+      expect(candidate?.resolvedPolicyContents).toEqual([
+        { sourcePath: reviewPath, refName: 'review', content: '# Mapped review\n' },
+        { sourcePath: codingPath, refName: 'coding', content: '# Local coding\n' },
+      ]);
+      expect(candidate?.resolvedKnowledgeContents).toEqual([
+        { sourcePath: backendPath, refName: 'backend', content: '# Local backend\n' },
+      ]);
+    });
+
+    it('fails when an explicit mapping points at a missing file even if the local name exists', () => {
+      writeProjectPool(projectDir, 'implementation-fix', `policies:
+  review: ./custom/missing.md
+candidates:
+  - id: review
+    description: Review changes
+    policy: review
+`);
+      writeFacet(projectDir, '.takt/facets/policies/review.md', '# Local review\n');
+      const workflowPath = writeWorkflow(
+        projectDir, 'external-pool-missing-map', EXTERNAL_POOL_WORKFLOW.replace('max_selected: 3', 'max_selected: 1'), 'fix',
+      );
+
+      expect(() => loadWorkflowFromFile(workflowPath, projectDir)).toThrow(/missing\.md/);
+    });
+
+    it('rejects a bare facet that points outside the pool resource root through a symlink', () => {
+      writeProjectPool(projectDir, 'implementation-fix', `candidates:
+  - id: review
+    description: Review changes
+    policy: review
+`);
+      const outsidePath = writeFacet(projectDir, 'facets/policies/review.md', '# Project review\n');
+      mkdirSync(join(projectDir, '.takt/facets/policies'), { recursive: true });
+      symlinkSync(outsidePath, join(projectDir, '.takt/facets/policies/review.md'));
+      const workflowPath = writeWorkflow(
+        projectDir, 'external-pool-link', EXTERNAL_POOL_WORKFLOW.replace('max_selected: 3', 'max_selected: 1'), 'fix',
+      );
+
+      expect(() => loadWorkflowFromFile(workflowPath, projectDir)).toThrow(/pool source layer root/);
+    });
+
     it('should load an external pool resource and resolve candidate facets from the pool file directory', () => {
       // External pool lives in project facet-pools/ with its own facets dir alongside
       writeProjectPool(projectDir, 'implementation-fix', EXTERNAL_POOL_BODY);
@@ -504,10 +565,7 @@ uses: another-pool
       expect(() => loadWorkflowFromFile(workflowPath, projectDir)).toThrow();
     });
 
-    it('should fail-fast when an external pool candidate references a bare name not in the pool section map (S2: no caller capture, no candidateDirs fallback)', () => {
-      // Pool defines candidates that reference a bare name "orphan-policy" with no map entry.
-      // The caller workflow has a "orphan-policy" alias in its policies section pointing to a project facet.
-      // The external pool must NOT capture the caller alias and must fail-fast on the unresolved bare name.
+    it('rejects an unmapped name missing from the pool resource root even when it exists elsewhere', () => {
       const poolBodyWithBare = `policies:
   transaction-correctness: ./facets/policies/transaction-correctness.md
 knowledge:
@@ -525,6 +583,8 @@ candidates:
       writeFacet(projectDir, '.takt/facet-pools/facets/knowledge/backend-api.md', '# ext\n');
       // Caller project facet that the pool must NOT capture.
       writeFacet(projectDir, 'facets/policies/orphan-policy.md', '# caller orphan policy\n');
+      writeFacet(projectDir, '.takt/facet-pools/facets/policies/orphan-policy.md', '# pool directory policy\n');
+      writeFacet(globalConfigDir, 'facets/policies/orphan-policy.md', '# global policy\n');
 
       const callerWorkflow = `
 policies:
@@ -707,19 +767,21 @@ candidates:
       expect(workflow.facetPools?.fix?.candidates.map((c) => c.id)).toEqual(['backend', 'transaction', 'backward-compatibility']);
     });
 
-    it('should resolve a global pool when no project-local pool exists (C-POOL-LOOKUP: global fallback)', () => {
-      writeGlobalPool(globalConfigDir, 'implementation-fix', EXTERNAL_POOL_BODY);
-      mkdirSync(join(globalConfigDir, 'facet-pools/facets/policies'), { recursive: true });
-      mkdirSync(join(globalConfigDir, 'facet-pools/facets/knowledge'), { recursive: true });
-      writeFacet(globalConfigDir, 'facet-pools/facets/policies/transaction-correctness.md', '# global\n');
-      writeFacet(globalConfigDir, 'facet-pools/facets/policies/backward-compatibility.md', '# global\n');
-      writeFacet(globalConfigDir, 'facet-pools/facets/knowledge/backend-api.md', '# global\n');
-      writeFacet(globalConfigDir, 'facet-pools/facets/knowledge/database-transaction.md', '# global\n');
+    it('resolves a global pool candidate from the global resource root even when the project has a matching facet', () => {
+      writeGlobalPool(globalConfigDir, 'implementation-fix', `candidates:
+  - id: backend
+    description: Backend work
+    knowledge: backend-api
+`);
+      const backend = writeFacet(globalConfigDir, 'facets/knowledge/backend-api.md', '# Global backend\n');
+      writeFacet(projectDir, '.takt/facets/knowledge/backend-api.md', '# Project backend\n');
 
-      const workflowPath = writeWorkflow(projectDir, 'ext-global-fallback', EXTERNAL_POOL_WORKFLOW, 'fix');
+      const workflowPath = writeWorkflow(
+        projectDir, 'ext-global-fallback', EXTERNAL_POOL_WORKFLOW.replace('max_selected: 3', 'max_selected: 1'), 'fix',
+      );
       const workflow = loadWorkflowFromFile(workflowPath, projectDir);
 
-      expect(workflow.facetPools?.fix?.candidates.map((c) => c.id)).toEqual(['backend', 'transaction', 'backward-compatibility']);
+      expect(workflow.facetPools?.fix?.candidates[0]?.resolvedKnowledgeContents[0]?.sourcePath).toBe(backend);
     });
 
     it('should reject a symlinked candidate directory (C-POOL-LOOKUP: symlink 拒否)', () => {
@@ -1086,15 +1148,36 @@ steps:
   describe('machine check directives in facet pools', () => {
     const checkId = 'ai-antipattern/redundant-optional-call';
 
+    it.each(['bare', 'mapped'] as const)('expands the same pool-local machine check include through a %s policy reference', (kind) => {
+      const localPath = writeFacet(projectDir, '.takt/facets/policies/review.md', 'Review body\n{{include:policies/common}}\n');
+      writeFacet(projectDir, '.takt/facets/partials/policies/common.md', `Pool partial\n{{machine_check:${checkId}}}\n`);
+      writeFacet(globalConfigDir, 'facets/partials/policies/common.md', 'Global partial\n');
+      const mappings = kind === 'mapped' ? 'policies:\n  review: ../facets/policies/review.md\n' : '';
+      writeProjectPool(projectDir, 'implementation-fix', `${mappings}candidates:
+  - id: review
+    description: Review changes
+    policy: review
+`);
+      const workflowPath = writeWorkflow(
+        projectDir, `external-pool-${kind}-include`, EXTERNAL_POOL_WORKFLOW.replace('max_selected: 3', 'max_selected: 1'), 'fix',
+      );
+
+      const candidate = loadWorkflowFromFile(workflowPath, projectDir).facetPools?.fix?.candidates[0];
+      expect(candidate?.resolvedPolicyContents[0]).toMatchObject({
+        sourcePath: localPath,
+        refName: 'review',
+        machineCheckIds: [checkId],
+      });
+      expect(candidate?.resolvedPolicyContents[0]?.content.trim()).toBe('Review body\nPool partial');
+    });
+
     function writeDirectivePoolWorkflow(kind: 'inline' | 'external', uses = checkId): string {
       const policy = `Rule body\n{{machine_check:${uses}}}\n`;
       if (kind === 'inline') {
         writeFacet(projectDir, 'facets/policies/review.md', policy);
       } else {
-        writeFacet(projectDir, '.takt/facet-pools/facets/policies/review.md', policy);
-        writeProjectPool(projectDir, 'review-pool', `policies:
-  review: ./facets/policies/review.md
-candidates:
+        writeFacet(projectDir, '.takt/facets/policies/review.md', policy);
+        writeProjectPool(projectDir, 'review-pool', `candidates:
   - id: review
     description: Review with machine checks
     policy: review

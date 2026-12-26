@@ -1,7 +1,10 @@
 import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join, relative, sep } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { collectStepFragmentUses, getOwnValue, isRecord } from '../../infra/config/loaders/workflowStepFragmentReader.js';
+import { collectPoolLocalFacetPaths } from '../../infra/config/loaders/facetPoolLocalFacet.js';
+import { ExternalFacetPoolFileRawSchema } from '../../infra/config/loaders/facetPoolSchema.js';
+import { isPathInside } from '../../shared/utils/pathBoundary.js';
 import { sanitizeTerminalText } from '../../shared/utils/text.js';
 import { STEP_FRAGMENT_EXTENSIONS } from './file-filter.js';
 
@@ -57,9 +60,11 @@ export function assertCopiedStepFragmentReferences(options: StepFragmentIntegrit
 
 interface FacetPoolIntegrityOptions {
   sources: readonly FragmentSource[];
+  externalPools: readonly FragmentSource[];
   packageRoot: string;
   copiedPoolNames: ReadonlySet<string>;
   copiedFacetNamesByType: ReadonlyMap<string, ReadonlySet<string>>;
+  copiedPaths: ReadonlySet<string>;
   owner: string;
   repo: string;
 }
@@ -167,6 +172,18 @@ function assertFacetPoolReferencesAreCopied(source: FragmentSource, options: Fac
 
 export function assertCopiedFacetPoolReferences(options: FacetPoolIntegrityOptions): void {
   for (const source of options.sources) assertFacetPoolReferencesAreCopied(source, options);
+  for (const source of options.externalPools) {
+    const pool = ExternalFacetPoolFileRawSchema.safeParse(parseYaml(source.content));
+    if (!pool.success) continue;
+    const sourceDir = dirname(join(options.packageRoot, source.path));
+    for (const facetPath of collectPoolLocalFacetPaths(pool.data, sourceDir, options.packageRoot)) {
+      if (!isPathInside(options.packageRoot, facetPath) || !existsSync(facetPath)) continue;
+      const localPath = relative(options.packageRoot, facetPath).split(sep).join('/');
+      if (!options.copiedPaths.has(localPath)) {
+        throw new Error(`Facet "${sanitizeTerminalText(localPath)}" referenced by ${sanitizeTerminalText(source.path)} is excluded from package installation`);
+      }
+    }
+  }
 }
 
 export function collectFacetPoolUses(value: unknown, refs = new Set<string>(), visited = new WeakSet<object>()): Set<string> {

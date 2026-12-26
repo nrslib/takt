@@ -191,6 +191,12 @@ export async function repertoireAddCommand(spec: string): Promise<void> {
     });
     const facetPoolFiles = targets.filter(t => t.relativePath.startsWith('facet-pools/'));
     const copiedPoolNames = new Set(facetPoolFiles.map((target) => target.relativePath.replace(/^facet-pools\//, '').replace(/\.ya?ml$/, '')));
+    const externalPools = facetPoolFiles
+      .filter(({ relativePath }) => /^facet-pools\/[^/]+\.ya?ml$/.test(relativePath))
+      .map(({ absolutePath, relativePath }) => ({
+        content: readRequiredPackageSource(absolutePath, relativePath),
+        path: relativePath,
+      }));
     const copiedFacetNamesByType = new Map<string, Set<string>>();
     for (const facetFile of facetFiles) {
       const parts = facetFile.relativePath.split('/');
@@ -207,9 +213,11 @@ export async function repertoireAddCommand(spec: string): Promise<void> {
     }
     assertCopiedFacetPoolReferences({
       sources: integritySources,
+      externalPools,
       packageRoot,
       copiedPoolNames,
       copiedFacetNamesByType,
+      copiedPaths: new Set(targets.map(({ relativePath }) => relativePath)),
       owner,
       repo,
     });

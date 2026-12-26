@@ -90,10 +90,12 @@ vi.mock('../../shared/utils/index.js', async (importOriginal) => ({
 
 import { repertoireAddCommand } from '../../commands/repertoire/add.js';
 import { captureError } from '../helpers/repertoire-test-helpers.js';
+import { MAX_FILE_SIZE } from '../../features/repertoire/file-filter.js';
 
 let workflowCapabilitySet = 'edit';
 let workflowUsesExcludedFragment = false;
 let stepFragmentFileName = '';
+let workflowUsesExternalPool = false;
 
 describe('repertoireAddCommand install summary integration', () => {
   beforeEach(() => {
@@ -102,6 +104,7 @@ describe('repertoireAddCommand install summary integration', () => {
     workflowCapabilitySet = 'edit';
     workflowUsesExcludedFragment = false;
     stepFragmentFileName = '';
+    workflowUsesExternalPool = false;
     mockFsFailure.lstatPathSuffix = '';
     mockFsFailure.readFilePathSuffix = '';
     mockFsFailure.readdirPathSuffix = '';
@@ -145,6 +148,17 @@ describe('repertoireAddCommand install summary integration', () => {
 
     await expect(repertoireAddCommand('github:owner/repo@main'))
       .rejects.toThrow('Step fragment "excluded" referenced by workflows/workflow.yaml is excluded from package installation');
+
+    expect(mockConfirm).not.toHaveBeenCalled();
+  });
+
+  it('rejects installation when the collector excludes a bare facet required by an external pool', async () => {
+    mockPaths.root = mkdirTempRoot();
+    workflowUsesExternalPool = true;
+    mockExecFileSync.mockImplementation(createPackageCommandHandler);
+
+    await expect(repertoireAddCommand('github:owner/repo@main'))
+      .rejects.toThrow(/facets\/policies\/review\.md.*facet-pools\/reviewers\.yaml/);
 
     expect(mockConfirm).not.toHaveBeenCalled();
   });
@@ -219,6 +233,10 @@ function tarListing(): string {
     ...(stepFragmentFileName === ''
       ? []
       : [`-rw-r--r--  0 owner/repo 0 2026-06-01 12:00 owner-repo-main/steps/${stepFragmentFileName}`]),
+    ...(workflowUsesExternalPool ? [
+      '-rw-r--r--  0 owner/repo 100 2026-06-01 12:00 owner-repo-main/facet-pools/reviewers.yaml',
+      `-rw-r--r--  0 owner/repo ${MAX_FILE_SIZE + 1} 2026-06-01 12:00 owner-repo-main/facets/policies/review.md`,
+    ] : []),
   ].join('\n');
 }
 
@@ -231,7 +249,7 @@ function extractPackage(args: string[]): void {
   mkdirSync(join(targetDir, 'provider-options'), { recursive: true });
   mkdirSync(join(targetDir, 'steps'), { recursive: true });
   writeFileSync(join(targetDir, 'takt-repertoire.yaml'), 'path: .\n');
-  const workflowYaml = workflowUsesExcludedFragment
+  let workflowYaml = workflowUsesExcludedFragment
     ? 'steps:\n  - uses: excluded\n'
     : [
         'steps:',
@@ -239,6 +257,17 @@ function extractPackage(args: string[]): void {
         `    capabilities: "${workflowCapabilitySet}"`,
         '',
       ].join('\n');
+  if (workflowUsesExternalPool) {
+    mkdirSync(join(targetDir, 'facet-pools'), { recursive: true });
+    mkdirSync(join(targetDir, 'facets', 'policies'), { recursive: true });
+    writeFileSync(join(targetDir, 'facet-pools', 'reviewers.yaml'), `candidates:
+  - id: review
+    description: Review changes
+    policy: review
+`);
+    writeFileSync(join(targetDir, 'facets', 'policies', 'review.md'), 'x'.repeat(MAX_FILE_SIZE + 1));
+    workflowYaml += 'facet_pools:\n  reviewers:\n    uses: reviewers\n';
+  }
   writeFileSync(join(targetDir, 'workflows', 'workflow.yaml'), workflowYaml);
   writeFileSync(join(targetDir, 'provider-options', 'edit.yaml'), 'claude:\n  allowed_tools: [Bash]\n');
   if (stepFragmentFileName !== '') {
