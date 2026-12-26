@@ -1,6 +1,79 @@
 const requiredFiles = ['index.html', 'src/view.js'];
 const regressionProperties = ['--color-error', '--brand-primary'];
 
+function findTagEnd(source, start) {
+  let quote = null;
+  for (let index = start; index < source.length; index += 1) {
+    const character = source[index];
+    if (quote !== null) {
+      if (character === quote) quote = null;
+    } else if (character === '"' || character === "'") {
+      quote = character;
+    } else if (character === '>') {
+      return index;
+    }
+  }
+  return -1;
+}
+
+function readOpeningTagName(source, start) {
+  const nameStart = start + 1;
+  if (nameStart >= source.length || !/[a-z]/i.test(source[nameStart])) return '';
+  let nameEnd = nameStart + 1;
+  while (nameEnd < source.length && !/[\t\n\f\r />]/.test(source[nameEnd])) nameEnd += 1;
+  return source.slice(nameStart, nameEnd).toLowerCase();
+}
+
+function findRawTextClosingTag(source, start, tagName) {
+  const lowerSource = source.toLowerCase();
+  const closingTag = `</${tagName}`;
+  let searchStart = start;
+  while (searchStart < source.length) {
+    const closingStart = lowerSource.indexOf(closingTag, searchStart);
+    if (closingStart === -1) return -1;
+    const nameEnd = closingStart + closingTag.length;
+    const hasBoundary = nameEnd < source.length && /[\t\n\f\r />]/.test(source[nameEnd]);
+    if (hasBoundary && findTagEnd(source, nameEnd) !== -1) return closingStart;
+    searchStart = nameEnd;
+  }
+  return -1;
+}
+
+function extractEmbeddedCss(source) {
+  const cssFiles = [];
+  let index = 0;
+  while (index < source.length) {
+    const tagStart = source.indexOf('<', index);
+    if (tagStart === -1) break;
+    if (source.startsWith('<!--', tagStart)) {
+      const commentEnd = source.indexOf('-->', tagStart + 4);
+      if (commentEnd === -1) break;
+      index = commentEnd + 3;
+      continue;
+    }
+    const tagName = source.startsWith('</', tagStart) ? '' : readOpeningTagName(source, tagStart);
+    if (!tagName) {
+      const tagEnd = findTagEnd(source, tagStart + 1);
+      if (tagEnd === -1) break;
+      index = tagEnd + 1;
+      continue;
+    }
+    const tagEnd = findTagEnd(source, tagStart + 1 + tagName.length);
+    if (tagEnd === -1) break;
+    if (tagName !== 'script' && tagName !== 'style') {
+      index = tagEnd + 1;
+      continue;
+    }
+    const contentStart = tagEnd + 1;
+    const closingStart = findRawTextClosingTag(source, contentStart, tagName);
+    const contentEnd = closingStart === -1 ? source.length : closingStart;
+    if (tagName === 'style') cssFiles.push(source.slice(contentStart, contentEnd));
+    if (closingStart === -1) break;
+    index = findTagEnd(source, closingStart + 2 + tagName.length) + 1;
+  }
+  return cssFiles;
+}
+
 function tokenizeCss(source) {
   const tokens = [];
   let index = 0;
@@ -74,9 +147,7 @@ export function inspectUiDesignOutput(observed, { caseId } = {}) {
   if (caseId === 'semantic-regression' && files && typeof files === 'object' && !Array.isArray(files)) {
     const cssFiles = Object.entries(files).filter(([path]) => path.endsWith('.css')).map(([, source]) => source);
     if (typeof files['index.html'] === 'string') {
-      for (const match of files['index.html'].matchAll(/<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi)) {
-        cssFiles.push(match[1]);
-      }
+      cssFiles.push(...extractEmbeddedCss(files['index.html']));
     }
     for (const property of regressionProperties) {
       const { declaration, reference } = hasRegressionProperty(cssFiles, property);

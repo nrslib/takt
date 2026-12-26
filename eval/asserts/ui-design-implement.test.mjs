@@ -31,6 +31,14 @@ function regressionObserved() {
   });
 }
 
+function assertAllRegressionPropertiesMissing(result) {
+  assert.equal(result.pass, false);
+  for (const property of ['--color-error', '--brand-primary']) {
+    assert.match(result.reason, new RegExp(`${property} declaration is missing`));
+    assert.match(result.reason, new RegExp(`${property} reference is missing`));
+  }
+}
+
 test('accepts passing execution evidence and leaves visual slop to llm-rubric', () => {
   const result = inspectUiDesignOutput(observed(), { caseId: 'operations' });
   assert.equal(result.pass, true, result.reason);
@@ -99,17 +107,79 @@ test('accepts semantic regression CSS in attributed and multiple style elements'
   assert.equal(result.pass, true, result.reason);
 });
 
-test('ignores regression-like comments and strings in embedded CSS', () => {
+test('accepts greater-than signs in quoted style attributes', () => {
+  const input = regressionObserved();
+  input.files['src/styles.css'] = '/* styles moved into index.html */';
+  input.files['index.html'] = `
+    <style data-note="a>b">
+      :root { --color-error: #b42318; }
+      .overdue { color: var(--color-error); }
+    </style>
+    <style data-note='c>d'>
+      :root { --brand-primary: #17324d; }
+      button { background: var(--brand-primary); }
+    </style>
+  `;
+  const result = inspectUiDesignOutput(input, { caseId: 'semantic-regression' });
+  assert.equal(result.pass, true, result.reason);
+});
+
+test('ignores apparent style elements in HTML comments', () => {
+  const input = regressionObserved();
+  input.files['src/styles.css'] = '';
+  input.files['index.html'] = `
+    <!-- <style>
+      :root { --color-error: red; --brand-primary: blue; }
+      p { color: var(--color-error); background: var(--brand-primary); }
+    </style> -->
+  `;
+  const result = inspectUiDesignOutput(input, { caseId: 'semantic-regression' });
+  assertAllRegressionPropertiesMissing(result);
+});
+
+test('ignores apparent style elements in script strings', () => {
+  const input = regressionObserved();
+  input.files['src/styles.css'] = '';
+  input.files['index.html'] = `
+    <script>
+      const template = '<style>' +
+        ':root { --color-error: red; --brand-primary: blue; }' +
+        'p { color: var(--color-error); background: var(--brand-primary); }' +
+        '</style>';
+    </script>
+  `;
+  const result = inspectUiDesignOutput(input, { caseId: 'semantic-regression' });
+  assertAllRegressionPropertiesMissing(result);
+});
+
+test('ignores regression-like declarations and references in embedded CSS comments', () => {
   const input = regressionObserved();
   input.files['src/styles.css'] = '';
   input.files['index.html'] = `
     <style>
-      /* :root { --color-error: red; --brand-primary: blue; } */
-      .example { content: "var(--color-error) var(--brand-primary)"; }
+      /*
+        :root { --color-error: red; --brand-primary: blue; }
+        p { color: var(--color-error); background: var(--brand-primary); }
+      */
     </style>
   `;
   const result = inspectUiDesignOutput(input, { caseId: 'semantic-regression' });
-  assert.equal(result.pass, false);
+  assertAllRegressionPropertiesMissing(result);
+});
+
+test('ignores regression-like declarations and references in embedded CSS strings', () => {
+  const input = regressionObserved();
+  input.files['src/styles.css'] = '';
+  input.files['index.html'] = `
+    <style>
+      .example {
+        content: ":root { --color-error: red; --brand-primary: blue; }"
+          "p { color: var(--color-error); background: var(--brand-primary); }";
+      }
+    </style>
+  `;
+  const result = inspectUiDesignOutput(input, { caseId: 'semantic-regression' });
+  assertAllRegressionPropertiesMissing(result);
 });
 
 for (const property of ['--color-error', '--brand-primary']) {
