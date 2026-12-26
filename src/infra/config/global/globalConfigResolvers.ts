@@ -1,10 +1,13 @@
 import type { GlobalConfig } from '../../../core/models/config-types.js';
+import { buildChildProcessEnv } from '../../../shared/utils/child-process-env.js';
 import { envVarNameFromPath } from '../env/config-env-overrides.js';
 import { loadGlobalConfig, validateCliPath } from './globalConfigCore.js';
 
 import { CredentialFileContentError, PROVIDER_CREDENTIAL_FIELDS } from '../credentials.js';
-import { createCredentialFileResolver } from '../credentials-file-sync.js';
+import { CredentialFileReadError, createCredentialFileResolver } from '../credentials-file-sync.js';
 import { getGlobalConfigDir, getProjectConfigDir } from '../paths.js';
+
+const COPILOT_READ_FAILURE_TOKEN_ENV = ['COPILOT_GITHUB_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN'] as const;
 
 function resolveProviderCredential(provider: keyof typeof PROVIDER_CREDENTIAL_FIELDS, projectCwd: string | undefined): string | undefined {
   const [key, field, nativeEnv] = PROVIDER_CREDENTIAL_FIELDS[provider];
@@ -17,7 +20,14 @@ function resolveProviderCredential(provider: keyof typeof PROVIDER_CREDENTIAL_FI
   try {
     fileValue = createCredentialFileResolver(getGlobalConfigDir(), projectDir)([key]);
   } catch (error) {
-    if (nativeKey && error instanceof CredentialFileContentError) return nativeKey;
+    if (error instanceof CredentialFileContentError || error instanceof CredentialFileReadError) {
+      let fallback = nativeKey;
+      if (provider === 'copilot') {
+        const env = buildChildProcessEnv();
+        fallback = COPILOT_READ_FAILURE_TOKEN_ENV.map((name) => env[name]).find(Boolean);
+      }
+      if (fallback) return fallback;
+    }
     throw error;
   }
   if (fileValue === undefined) return loadGlobalConfig()[field];

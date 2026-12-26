@@ -50,6 +50,7 @@ export function warnLegacyRuntimeCredentials(path: string, servers: Record<strin
       }
       for (const [index, { value, isHeader }] of mcpCredentialArguments(server.args ?? [])) {
         const header = isHeader ? /^([!#$%&'*+.^_`|~A-Za-z0-9-]+):/u.exec(value) : null;
+        if (header !== null && !isMcpCredentialKey(header[1]!)) continue;
         const credential = header === null ? value : value.slice(header[0].length).trimStart();
         if (containsLiteral(credential, header !== null && AUTHORIZATION_HEADER.test(header[1]!))) {
           keys.push(`${prefix}.args[${index}]`);
