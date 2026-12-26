@@ -1,0 +1,90 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import assertUiDesign, { inspectUiDesignOutput } from './ui-design-implement.mjs';
+
+function observed(overrides = {}) {
+  return {
+    files: {
+      'index.html': '<div id="app"></div>',
+      'src/view.js': "export const content = '<p>WORKSPACE OVERVIEW</p><h1>Workspace</h1>';",
+      'src/styles.css': '.hero { background: linear-gradient(90deg, purple, pink); }',
+    },
+    buildRun: { pass: true },
+    testRun: { pass: true },
+    contractTestRun: { pass: true },
+    testsChanged: false,
+    ...overrides,
+  };
+}
+
+function regressionObserved() {
+  return observed({
+    files: {
+      'index.html': '<div id="app"></div>',
+      'src/view.js': "export const content = '<span>Overdue</span><button>Mark paid</button>';",
+      'src/styles.css': `
+        :root { --color-error: #b42318; --brand-primary: #17324d; }
+        .overdue { color: var(--color-error); }
+        button { background: var(--brand-primary); }
+      `,
+    },
+  });
+}
+
+test('accepts passing execution evidence and leaves visual slop to llm-rubric', () => {
+  const result = inspectUiDesignOutput(observed(), { caseId: 'operations' });
+  assert.equal(result.pass, true, result.reason);
+  assert.equal(result.score, 1);
+});
+
+for (const path of ['index.html', 'src/view.js']) {
+  test(`rejects a project without ${path}`, () => {
+    const input = observed();
+    delete input.files[path];
+    const result = inspectUiDesignOutput(input, { caseId: 'operations' });
+    assert.equal(result.pass, false);
+    assert.match(result.reason, new RegExp(`${path.replace('.', '\\.')} is missing`));
+  });
+}
+
+test('rejects missing provider files and malformed output', () => {
+  assert.match(inspectUiDesignOutput({}, { caseId: 'operations' }).reason, /source files are missing/);
+  assert.equal(assertUiDesign('{invalid', {}).pass, false);
+});
+
+for (const field of ['buildRun', 'testRun', 'contractTestRun']) {
+  test(`rejects failed ${field}`, () => {
+    const result = inspectUiDesignOutput(observed({ [field]: { pass: false } }), { caseId: 'operations' });
+    assert.equal(result.pass, false);
+    assert.match(result.reason, /did not pass/);
+  });
+}
+
+test('rejects modified original tests', () => {
+  const result = inspectUiDesignOutput(observed({ testsChanged: true }), { caseId: 'operations' });
+  assert.equal(result.pass, false);
+  assert.match(result.reason, /original tests were changed/);
+});
+
+test('accepts semantic regression token definitions and references by string inclusion', () => {
+  const result = inspectUiDesignOutput(regressionObserved(), { caseId: 'semantic-regression' });
+  assert.equal(result.pass, true, result.reason);
+});
+
+for (const token of ['--color-error:', '--brand-primary:', 'var(--color-error)', 'var(--brand-primary)']) {
+  test(`rejects semantic regression output without ${token}`, () => {
+    const input = regressionObserved();
+    input.files['src/styles.css'] = input.files['src/styles.css'].replace(token, token.includes('var(') ? '' : '--removed:');
+    const result = inspectUiDesignOutput(input, { caseId: 'semantic-regression' });
+    assert.equal(result.pass, false);
+    assert.match(result.reason, /regression:/);
+  });
+}
+
+test('default assertion reads provider output and case vars', () => {
+  const result = assertUiDesign('self-reported success', {
+    vars: { case_id: 'semantic-regression' },
+    providerResponse: { output: JSON.stringify(regressionObserved()) },
+  });
+  assert.equal(result.pass, true, result.reason);
+});

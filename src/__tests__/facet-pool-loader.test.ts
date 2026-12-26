@@ -5,6 +5,8 @@ import { dirname, join } from 'node:path';
 import { invalidateAllResolvedConfigCache, invalidateGlobalConfigCache } from '../infra/config/index.js';
 import { getGlobalFacetPoolsDir, getProjectFacetPoolsDir, getBuiltinLanguageFacetPoolsDir, getBuiltinSharedFacetPoolsDir } from '../infra/config/paths.js';
 import { loadWorkflowFromFile } from '../infra/config/loaders/workflowFileLoader.js';
+import { loadWorkflowByIdentifier, resolveWorkflowCallTarget } from '../infra/config/loaders/workflowLoader.js';
+import { composeDynamicFacets } from '../core/workflow/dynamic-facets/dynamicFacetComposer.js';
 import { inspectWorkflowFile } from '../infra/config/loaders/workflowDoctor.js';
 import { getWorkflowDescription } from '../infra/config/loaders/workflowPreview.js';
 import type { AgentWorkflowStep, MachineCheckEvidence, WorkflowState } from '../core/models/types.js';
@@ -68,6 +70,77 @@ function errorMessage(action: () => unknown): string {
     return error instanceof Error ? error.message : String(error);
   }
   throw new Error('Expected action to throw');
+}
+
+function selectionState(stepName = 'edit', workflowName = 'machine-check-pool'): WorkflowState {
+  return {
+    workflowName,
+    currentStep: stepName,
+    iteration: 1,
+    stepOutputs: new Map(),
+    structuredOutputs: new Map(),
+    systemContexts: new Map(),
+    effectResults: new Map(),
+    userInputs: [],
+    personaSessions: new Map(),
+    stepIterations: new Map([[stepName, 1]]),
+    restoredStepIterationNames: new Set(),
+    dynamicParallelSelections: new Map(),
+    dynamicFacetSelections: new Map(),
+    status: 'running',
+  };
+}
+
+async function selectFacets(
+  workflowInput: string | ReturnType<typeof loadWorkflowFromFile>,
+  projectDir: string,
+  { poolName = 'review', selectedId = 'review', stepName = 'edit', task = 'Review', workflowName = 'machine-check-pool' } = {},
+) {
+  const workflow = typeof workflowInput === 'string'
+    ? loadWorkflowFromFile(workflowInput, projectDir)
+    : workflowInput;
+  const step = workflow.steps.find((candidate) => candidate.name === stepName);
+  const pool = workflow.facetPools?.[poolName];
+  if (step === undefined || pool === undefined || !('dynamicFacets' in step)) {
+    throw new Error('Expected a dynamic facet step and compiled pool');
+  }
+  vi.mocked(executeStructuredAgent).mockResolvedValueOnce({
+    persona: 'selector',
+    status: 'done',
+    content: '',
+    timestamp: new Date(),
+    structuredOutput: { selected_ids: [selectedId], rationale: 'Selected facet is relevant' },
+  });
+  const coordinator = new DynamicFacetSelectorCoordinator({
+    engineOptions: {
+      projectCwd: projectDir,
+      selectorProvider: {
+        provider: 'mock',
+        providerSource: 'step',
+        model: 'mock',
+        modelSource: 'step',
+        providerOptions: {},
+      },
+    } as unknown as WorkflowEngineOptions,
+    failureDir: join(projectDir, '.takt', 'runs', 'run', 'failures'),
+    selectionStore: new DynamicFacetSelectionStore(new Map()),
+    getWorkflowReference: () => workflowName,
+    workflowCallPath: [],
+    commitSelection: vi.fn().mockResolvedValue(undefined),
+    getReportDirectory: () => '.takt/reports',
+    getReportsRootDirectory: () => '.takt/reports',
+    getReportNames: () => [],
+    getCwd: () => projectDir,
+    inputReader: {
+      readInputs: vi.fn().mockResolvedValue({
+        reportDirectory: '.takt/reports',
+        reportNames: [],
+        changedPaths: ['src/input.ts'],
+      }),
+    } as unknown as ConstructorParameters<typeof DynamicFacetSelectorCoordinator>[0]['inputReader'],
+  });
+  const result = await coordinator.resolveDynamicFacets(step, selectionState(stepName, workflowName), task, pool);
+  return { result, step, pool };
 }
 
 const INLINE_POOL_WORKFLOW = `
@@ -927,6 +1000,89 @@ steps:
     });
   });
 
+  describe('builtin frontend pool composition through implementation call paths', () => {
+    it.each([
+      ['ja', 'default', 'coding-facets'],
+      ['en', 'default', 'coding-facets'],
+      ['ja', 'takt-default', 'takt-coding-facets'],
+      ['en', 'takt-default', 'takt-coding-facets'],
+    ])('resolves and deduplicates every candidate through %s %s', (language, workflowId, poolName) => {
+      writeFile(projectDir, '.takt/config.yaml', `language: ${language}\n`);
+      invalidateGlobalConfigCache();
+      invalidateAllResolvedConfigCache();
+      const parent = loadWorkflowByIdentifier(workflowId, projectDir);
+      const develop = parent?.steps.find((step) => step.name === parent.initialStep);
+      if (!parent || develop?.kind !== 'workflow_call') throw new Error(`Missing ${workflowId} develop call`);
+      const core = resolveWorkflowCallTarget(parent, develop, projectDir);
+      const implementCall = core?.steps.find((step) => step.name === 'implement');
+      if (!core || implementCall?.kind !== 'workflow_call') throw new Error('Missing implementation call');
+      const implementation = resolveWorkflowCallTarget(core, implementCall, projectDir);
+      const implement = implementation?.steps.find((step) => step.name === 'implement');
+      if (!implement || !isNormalAgentWorkflowStep(implement)) throw new Error('Missing implementation step');
+      expect(implement.dynamicFacets?.pool).toBe(poolName);
+      const poolReference = implement.dynamicFacets?.pool;
+      if (!poolReference) throw new Error('Missing implementation pool reference');
+      const pool = implementation?.facetPools?.[poolReference];
+      if (!pool || pool.candidates.length === 0) throw new Error(`Missing compiled ${poolReference} pool`);
+
+      for (const candidate of pool.candidates) {
+        expect(candidate.resolvedPolicyContents).toHaveLength(candidate.policyRefs.length);
+        expect(candidate.resolvedKnowledgeContents).toHaveLength(candidate.knowledgeRefs.length);
+        for (const resolved of [...candidate.resolvedPolicyContents, ...candidate.resolvedKnowledgeContents]) {
+          expect(resolved.content.trim().length).toBeGreaterThan(0);
+          expect(resolved.sourcePath).toEqual(expect.any(String));
+        }
+        if (candidate.resolvedPolicyContents.length === 0 || candidate.resolvedKnowledgeContents.length === 0) continue;
+        const fixedPolicy = candidate.resolvedPolicyContents[0]!;
+        const fixedKnowledge = candidate.resolvedKnowledgeContents[0]!;
+        const composed = composeDynamicFacets(pool, [candidate.id], {
+          policyContents: [fixedPolicy],
+          knowledgeContents: [fixedKnowledge],
+        });
+        expect(composed.policyContents).toHaveLength(candidate.resolvedPolicyContents.length);
+        expect(composed.knowledgeContents).toHaveLength(candidate.resolvedKnowledgeContents.length);
+        expect(composed.policyContents.filter((content) => content === fixedPolicy.content)).toHaveLength(1);
+        expect(composed.knowledgeContents.filter((content) => content === fixedKnowledge.content)).toHaveLength(1);
+        expect(composed.policyContents).toEqual(expect.arrayContaining(
+          candidate.resolvedPolicyContents.map(({ content }) => content),
+        ));
+        expect(composed.knowledgeContents).toEqual(expect.arrayContaining(
+          candidate.resolvedKnowledgeContents.map(({ content }) => content),
+        ));
+      }
+    });
+
+    it('composes selected ui-design policy and knowledge exactly once through the production selector path', async () => {
+      writeFile(projectDir, '.takt/config.yaml', 'language: ja\n');
+      invalidateGlobalConfigCache();
+      invalidateAllResolvedConfigCache();
+      const parent = loadWorkflowByIdentifier('default', projectDir);
+      const develop = parent?.steps.find((step) => step.name === parent.initialStep);
+      if (!parent || develop?.kind !== 'workflow_call') throw new Error('Missing default develop call');
+      const core = resolveWorkflowCallTarget(parent, develop, projectDir);
+      const implementCall = core?.steps.find((step) => step.name === 'implement');
+      if (!core || implementCall?.kind !== 'workflow_call') throw new Error('Missing implementation call');
+      const implementation = resolveWorkflowCallTarget(core, implementCall, projectDir);
+      if (!implementation) throw new Error('Missing implementation workflow');
+
+      const { result, pool } = await selectFacets(implementation, projectDir, {
+        poolName: 'coding-facets',
+        selectedId: 'frontend',
+        stepName: 'implement',
+        task: 'Implement a UI',
+        workflowName: 'development-implement-dynamic',
+      });
+      const frontend = pool.candidates.find((candidate) => candidate.id === 'frontend');
+      const uiDesignPolicy = frontend?.resolvedPolicyContents.find(({ sourcePath }) => sourcePath?.endsWith('/ui-design.md'));
+      const uiDesignKnowledge = frontend?.resolvedKnowledgeContents.find(({ sourcePath }) => sourcePath?.endsWith('/ui-design.md'));
+      expect(result.selectedIds).toEqual(['frontend']);
+      expect(uiDesignPolicy).toBeDefined();
+      expect(uiDesignKnowledge).toBeDefined();
+      expect(result.effectivePolicyContents.filter((content) => content === uiDesignPolicy?.content)).toHaveLength(1);
+      expect(result.effectiveKnowledgeContents.filter((content) => content === uiDesignKnowledge?.content)).toHaveLength(1);
+    });
+  });
+
   describe('machine check directives in facet pools', () => {
     const checkId = 'ai-antipattern/redundant-optional-call';
 
@@ -965,68 +1121,8 @@ steps:
 `, 'edit');
     }
 
-    function selectionState(): WorkflowState {
-      return {
-        workflowName: 'machine-check-pool',
-        currentStep: 'edit',
-        iteration: 1,
-        stepOutputs: new Map(),
-        structuredOutputs: new Map(),
-        systemContexts: new Map(),
-        effectResults: new Map(),
-        userInputs: [],
-        personaSessions: new Map(),
-        stepIterations: new Map([['edit', 1]]),
-        restoredStepIterationNames: new Set(),
-        dynamicParallelSelections: new Map(),
-        dynamicFacetSelections: new Map(),
-        status: 'running',
-      };
-    }
-
     async function selectDirectiveStep(workflowPath: string): Promise<AgentWorkflowStep> {
-      const workflow = loadWorkflowFromFile(workflowPath, projectDir);
-      const step = workflow.steps[0];
-      const pool = workflow.facetPools?.review;
-      if (step === undefined || pool === undefined || !('dynamicFacets' in step)) {
-        throw new Error('Expected a dynamic facet step and compiled pool');
-      }
-      vi.mocked(executeStructuredAgent).mockResolvedValueOnce({
-        persona: 'selector',
-        status: 'done',
-        content: '',
-        timestamp: new Date(),
-        structuredOutput: { selected_ids: ['review'], rationale: 'Review is relevant' },
-      });
-      const coordinator = new DynamicFacetSelectorCoordinator({
-        engineOptions: {
-          projectCwd: projectDir,
-          selectorProvider: {
-            provider: 'mock',
-            providerSource: 'step',
-            model: 'mock',
-            modelSource: 'step',
-            providerOptions: {},
-          },
-        } as unknown as WorkflowEngineOptions,
-        failureDir: join(projectDir, '.takt', 'runs', 'run', 'failures'),
-        selectionStore: new DynamicFacetSelectionStore(new Map()),
-        getWorkflowReference: () => 'machine-check-pool',
-        workflowCallPath: [],
-        commitSelection: vi.fn().mockResolvedValue(undefined),
-        getReportDirectory: () => '.takt/reports',
-        getReportsRootDirectory: () => '.takt/reports',
-        getReportNames: () => [],
-        getCwd: () => projectDir,
-        inputReader: {
-          readInputs: vi.fn().mockResolvedValue({
-            reportDirectory: '.takt/reports',
-            reportNames: [],
-            changedPaths: ['src/input.ts'],
-          }),
-        } as unknown as ConstructorParameters<typeof DynamicFacetSelectorCoordinator>[0]['inputReader'],
-      });
-      const result = await coordinator.resolveDynamicFacets(step, selectionState(), 'Review', pool);
+      const { result, step } = await selectFacets(workflowPath, projectDir);
       expect(result.machineCheckIds).toEqual([checkId]);
       return {
         ...step,
