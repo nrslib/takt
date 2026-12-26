@@ -311,10 +311,9 @@ function resolveLadderStages(
 /**
  * The profile that becomes the initial routing assignment for an assignment slot: a fixed
  * `profile`, or (issue #1208) a `ladder`'s first stage. Returns undefined for a `pool`
- * assignment (routed through auto_routing, not the fixed routing map) or an empty slot, so the
- * three consumers (defaults / targets / internal_agents) resolve the initial stage identically.
+ * assignment (routed through auto_routing, not the fixed routing map) or an empty slot.
  */
-function initialAssignmentProfile(
+export function initialAssignmentProfile(
   assignment: RuntimeProviderAssignment | undefined,
 ): string | undefined {
   return assignment?.profile ?? assignment?.ladder?.[0];

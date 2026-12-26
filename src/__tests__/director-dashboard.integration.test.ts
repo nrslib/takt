@@ -1559,21 +1559,150 @@ it.each(['normal', 'audit'] as const)('validates internal-agent names in the %s 
     targets: targets(selection === 'normal' ? name : 'selector'),
     ...(selection === 'audit' ? { assignments: { audit: { targets: targets(name) } } } : {}),
   } });
-  const valid = runtime('selector');
-  const original = '# before edit\n' + valid;
+  const original = '# before edit\n' + runtime('selector');
   await writeFile(path, original);
   const settings = settingsClient('runtime.yaml');
   const snapshot = await settings.read();
 
   const rejected = await settings.save({ ...snapshot, content: runtime('reviewer') });
   expect(rejected.status).toBe(422);
-  await expect(rejected.json()).resolves.toEqual({
-    error: '内部エージェントには selector、assistant、loop-judge、review-completion-judge のいずれかを指定してください。',
+  const body = await rejected.json();
+  expect(body).toEqual({
+    error: expect.stringContaining('selector、assistant、loop-judge、manager-final-review、review-completion-judge'),
     detail: { key: 'settings.unknownInternalAgent' },
   });
   await expect(readFile(path, 'utf8')).resolves.toBe(original);
+  const valid = runtime('manager-final-review');
   expect((await settings.save({ ...snapshot, content: valid })).status).toBe(200);
   await expect(readFile(path, 'utf8')).resolves.toBe(valid);
+});
+
+describe('Manager final review settings validation', () => {
+  const enabled = 'manager: {final_review: {enabled: true}}\n';
+  const disabled = 'manager: {final_review: {enabled: false}}\n';
+  const profiles = { codex: { provider: 'codex' }, pi: { provider: 'pi' } };
+  const finalReviewTarget = (profile: string) => ({ internal_agents: { 'manager-final-review': { profile } } });
+
+  function runtime(normal: string, audit: string) {
+    return stringify({ version: 1, provider: {
+      defaults: { profile: 'codex' }, profiles,
+      targets: { ...finalReviewTarget(normal), tags: { coding: { profile: 'pi' } } },
+      assignments: { audit: { targets: finalReviewTarget(audit) } },
+    } });
+  }
+
+  async function expectUnsupportedProvider(response: Response) {
+    expect(response.status).toBe(422);
+    await expect(response.json()).resolves.toMatchObject({
+      error: expect.stringContaining('隔離された構造化出力'),
+      detail: { key: 'settings.unsupportedManagerFinalReviewProvider' },
+    });
+  }
+
+  it.each(['normal', 'audit'] as const)('rejects an unsupported provider in the %s runtime assignment before saving', async (selection) => {
+    const path = join(directory, 'runtime.yaml');
+    const valid = runtime('codex', 'codex');
+    const original = '# before edit\n' + valid;
+    await writeFile(join(directory, 'config.yaml'), enabled);
+    await writeFile(path, original);
+    const settings = settingsClient('runtime.yaml');
+    const snapshot = await settings.read();
+    const invalid = runtime(selection === 'normal' ? 'pi' : 'codex', selection === 'audit' ? 'pi' : 'codex');
+
+    await expectUnsupportedProvider(await settings.save({ ...snapshot, content: invalid }));
+    await expect(readFile(path, 'utf8')).resolves.toBe(original);
+    expect((await settings.save({ ...snapshot, content: valid })).status).toBe(200);
+    await expect(readFile(path, 'utf8')).resolves.toBe(valid);
+  });
+
+  it.each(['normal', 'audit'] as const)('rejects enabling final review with an unsupported saved %s assignment', async (selection) => {
+    const configPath = join(directory, 'config.yaml');
+    const runtimePath = join(directory, 'runtime.yaml');
+    const unsupported = runtime(selection === 'normal' ? 'pi' : 'codex', selection === 'audit' ? 'pi' : 'codex');
+    await writeFile(configPath, disabled);
+    await writeFile(runtimePath, unsupported);
+    const settings = settingsClient('config.yaml');
+
+    await expectUnsupportedProvider(await settings.save({ ...await settings.read(), content: enabled }));
+    await expect(readFile(configPath, 'utf8')).resolves.toBe(disabled);
+    await expect(readFile(runtimePath, 'utf8')).resolves.toBe(unsupported);
+
+    const supported = runtime('codex', 'codex');
+    await writeFile(runtimePath, supported);
+    expect((await settings.save({ ...await settings.read(), content: enabled })).status).toBe(200);
+    await expect(readFile(configPath, 'utf8')).resolves.toBe(enabled);
+    await expect(readFile(runtimePath, 'utf8')).resolves.toBe(supported);
+  });
+
+  it('respects a registered project override when saving global runtime settings', async () => {
+    const configPath = join(directory, 'config.yaml');
+    const runtimePath = join(directory, 'runtime.yaml');
+    const projectDirectory = join(repository, '.takt');
+    const projectConfigPath = join(projectDirectory, 'config.yaml');
+    const projectRuntimePath = join(projectDirectory, 'runtime.yaml');
+    const globalRuntime = runtime('codex', 'codex');
+    const projectRuntime = stringify({ version: 1, provider: {
+      defaults: { profile: 'codex' }, profiles, targets: finalReviewTarget('pi'),
+    } });
+    await writeFile(configPath, enabled);
+    await writeFile(runtimePath, '# before edit\n' + globalRuntime);
+    await mkdir(projectDirectory, { recursive: true });
+    await writeFile(projectConfigPath, disabled);
+    await writeFile(projectRuntimePath, projectRuntime);
+    const settings = settingsClient('runtime.yaml');
+
+    expect((await settings.save({ ...await settings.read(), content: globalRuntime })).status).toBe(200);
+    await expect(readFile(runtimePath, 'utf8')).resolves.toBe(globalRuntime);
+
+    await writeFile(projectConfigPath, enabled);
+    await expectUnsupportedProvider(await settings.save({ ...await settings.read(), content: '# updated\n' + globalRuntime }));
+    await expect(readFile(runtimePath, 'utf8')).resolves.toBe(globalRuntime);
+    await expect(readFile(projectRuntimePath, 'utf8')).resolves.toBe(projectRuntime);
+  });
+
+  it.each([
+    ['default profile', (profile: string) => ({ defaults: { profile } })],
+    ['inherited provider', (profile: string) => ({
+      defaults: { profile: 'codex' },
+      profiles: { ...profiles, inherited: { extends: profile } },
+      targets: finalReviewTarget('inherited'),
+    })],
+    ['first ladder stage', (profile: string) => ({
+      defaults: { profile: 'codex' },
+      targets: { internal_agents: { 'manager-final-review': { ladder: [profile, profile === 'pi' ? 'codex' : 'pi'] } } },
+    })],
+  ] as const)('validates the %s selected for final review', async (_selection, providerFields) => {
+    const path = join(directory, 'runtime.yaml');
+    const content = (profile: string) => stringify({ version: 1, provider: { profiles, ...providerFields(profile) } });
+    const original = '# before edit\n' + content('codex');
+    await writeFile(join(directory, 'config.yaml'), enabled);
+    await writeFile(path, original);
+    const settings = settingsClient('runtime.yaml');
+    const snapshot = await settings.read();
+
+    await expectUnsupportedProvider(await settings.save({ ...snapshot, content: content('pi') }));
+    await expect(readFile(path, 'utf8')).resolves.toBe(original);
+    const valid = content('codex');
+    expect((await settings.save({ ...snapshot, content: valid })).status).toBe(200);
+    await expect(readFile(path, 'utf8')).resolves.toBe(valid);
+  });
+
+  it('uses the project provider ahead of the global provider when enabling final review without a runtime assignment', async () => {
+    const globalConfigPath = join(directory, 'config.yaml');
+    const projectDirectory = join(repository, '.takt');
+    const projectConfigPath = join(projectDirectory, 'config.yaml');
+    const project = await registerProject({ globalConfigDirectory: directory, projectDirectory: repository, command: 'ui' });
+    await writeFile(globalConfigPath, 'provider: codex\n');
+    await mkdir(projectDirectory, { recursive: true });
+    await writeFile(projectConfigPath, disabled);
+    const settings = settingsClient('config.yaml', project.id);
+    const snapshot = await settings.read();
+
+    await expectUnsupportedProvider(await settings.save({ ...snapshot, content: enabled + 'provider: pi\n' }));
+    await expect(readFile(projectConfigPath, 'utf8')).resolves.toBe(disabled);
+    expect((await settings.save({ ...snapshot, content: enabled })).status).toBe(200);
+    await expect(readFile(projectConfigPath, 'utf8')).resolves.toBe(enabled);
+  });
 });
 
 const routingPoolWithTwoCandidates = {
@@ -1715,6 +1844,68 @@ it('redacts known secrets from both settings layers in a project reference error
   expect(JSON.stringify(result)).not.toContain(projectSecret);
   await expect(readFile(globalPath, 'utf8')).resolves.toBe(original);
   await expect(readFile(projectPath, 'utf8')).resolves.toBe(project);
+});
+
+it.each(['normal', 'audit', 'extends'] as const)('protects project settings in the %s reference diagnostic when saving global config', async (selection) => {
+  const marker = 'fixture-local-header-value';
+  const local = join(repository, '.takt');
+  const configPath = join(directory, 'config.yaml');
+  const projectRuntimePath = join(local, 'runtime.yaml');
+  const original = 'concurrency: 2\n';
+  const content = 'concurrency: 3\n';
+  const targets = (profile: string) => ({ internal_agents: { 'manager-final-review': { profile } } });
+  const projectRuntime = (reference: string) => stringify({
+    version: 1,
+    mcp: { servers: { local: { type: 'http', url: 'https://example.invalid/mcp', headers: { Authorization: marker } } } },
+    provider: {
+      defaults: { profile: 'base' },
+      profiles: { base: { provider: 'codex' }, inherited: { extends: selection === 'extends' ? reference : 'base' } },
+      targets: targets(selection === 'normal' ? reference : selection === 'extends' ? 'inherited' : 'base'),
+      assignments: { audit: { targets: targets(selection === 'audit' ? reference : 'base') } },
+    },
+  });
+  await mkdir(local);
+  await writeFile(join(local, 'config.yaml'), 'manager: {final_review: {enabled: true}}\n');
+  await writeFile(configPath, original);
+  const settings = settingsClient('config.yaml');
+
+  for (const [reference, expectedName] of [
+    ['missing-ordinary', 'missing-ordinary'],
+    [`missing-${marker}`, 'missing-[REDACTED]'],
+  ] as const) {
+    await writeFile(projectRuntimePath, projectRuntime(reference));
+    const rejected = await settings.save({ ...await settings.read(), content });
+    expect(rejected.status).toBe(422);
+    const { error, detail } = z.object({
+      error: z.string(),
+      detail: z.object({ key: z.string(), variables: z.object({ name: z.string() }) }),
+    }).parse(await rejected.json());
+    expect(detail.key).toBe('settings.unknownProfile');
+    expect(error.includes(marker), 'error message must omit the protected value').toBe(false);
+    expect(detail.variables.name.includes(marker), 'translation variable must omit the protected value').toBe(false);
+    expect(error).toBe(`プロファイル「${expectedName}」が定義されていません。`);
+    expect(detail.variables.name).toBe(expectedName);
+    await expect(readFile(configPath, 'utf8')).resolves.toBe(original);
+  }
+
+  await writeFile(projectRuntimePath, projectRuntime('base'));
+  expect((await settings.save({ ...await settings.read(), content })).status).toBe(200);
+  await expect(readFile(configPath, 'utf8')).resolves.toBe(content);
+});
+
+it.each(['config.yaml', 'runtime.yaml'] as const)('accepts a registered project with a null %s when saving global config', async (file) => {
+  const local = join(repository, '.takt');
+  const globalPath = join(directory, 'config.yaml');
+  const original = 'concurrency: 2\n';
+  const content = 'concurrency: 3\n';
+  await mkdir(local);
+  await writeFile(globalPath, original);
+  await writeFile(join(local, 'config.yaml'), file === 'config.yaml' ? 'null\n' : '{}\n');
+  await writeFile(join(local, 'runtime.yaml'), file === 'runtime.yaml' ? 'null\n' : 'version: 1\n');
+  const settings = settingsClient('config.yaml');
+
+  expect((await settings.save({ ...await settings.read(), content })).status).toBe(200);
+  await expect(readFile(globalPath, 'utf8')).resolves.toBe(content);
 });
 
 it('saves a disabled companion-only named assignment alongside legacy provider settings', async () => {

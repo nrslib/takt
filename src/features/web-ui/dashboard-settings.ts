@@ -1,6 +1,8 @@
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { parse as parseYaml } from 'yaml';
 import { z } from 'zod/v4';
+import { resolveNonWorkflowProviderModelFromConfig } from '../../core/config/provider-resolution.js';
 import type { RoutingTier } from '../../core/models/config-types.js';
 import { ProjectConcurrencySchema, readProjectConcurrency, saveProjectConcurrency } from '../../infra/config/project/concurrency.js';
 import { omitDeprecatedAssistantGherkin } from '../../infra/config/deprecatedAssistantConfig.js';
@@ -14,9 +16,9 @@ import { withConfigSnapshot } from '../../infra/config/configSnapshot.js';
 import { parseRuntimeProviderFile, resolveRuntimeProviderCandidates, resolveRuntimeProviderLayers } from '../../infra/config/runtime-provider/loader.js';
 import { collectProjectLegacyProviderSignals } from '../../infra/config/runtime-provider/legacy-signals.js';
 import { determineProviderConfigMode, type LegacyProviderSignal } from '../../infra/config/runtime-provider/mode.js';
-import { normalizeRuntimeProfileOptions } from '../../infra/config/runtime-provider/environment.js';
-import { getEffectiveRuntimeProviderFile, hasActiveProviderContent, type RuntimeProviderFile } from '../../infra/config/runtime-provider/schema.js';
-import { RuntimeRoutingRuleError, requireRouterProfile, requireRoutingTier, validateInternalAgentAssignment, validatePoolFallback,
+import { initialAssignmentProfile, normalizeRuntimeProfileOptions } from '../../infra/config/runtime-provider/environment.js';
+import { getEffectiveRuntimeProviderFile, hasActiveProviderContent, type RuntimeProviderFile, type RuntimeProviderSection } from '../../infra/config/runtime-provider/schema.js';
+import { RuntimeRoutingRuleError, flattenProfiles, requireRouterProfile, requireRoutingTier, validateInternalAgentAssignment, validatePoolFallback,
   validateRoutingTierConsistency, validateRuntimeProviderSection } from '../../infra/config/runtime-provider/policy.js';
 import { validateMcpSectionReferences } from '../../infra/config/runtime-provider/mcp-schema.js';
 import { invalidateGlobalConfigCache } from '../../infra/config/global/globalConfig.js';
@@ -24,11 +26,13 @@ import { withGlobalConfigDirOverride } from '../../infra/config/paths.js';
 import { resolveConfigValueWithSource } from '../../infra/config/resolveConfigValue.js';
 import { resolveDaemonConfigDirectory } from '../../infra/daemon/ipcEndpoint.js';
 import { readDaemonOwner } from '../../infra/daemon/owner.js';
+import { providerSupportsIsolatedStructuredExecution } from '../../infra/providers/provider-capabilities.js';
+import { isProviderType } from '../../shared/types/provider.js';
 import { connectConversationIpc, conversationFeatures } from '../daemon/conversationReadiness.js';
 import { connectOrStartIndependentDaemon } from '../daemon/lifecycle.js';
 import { ConversationIpcClient } from '../manager/conversationIpcClient.js';
 import { settingsSchema } from './settings-fields.js';
-import { protectSettingsYaml, ProtectedSettingsError, redactSettingsText, restoreSettingsYaml } from './settings-privacy.js';
+import { protectSettingsYaml, ProtectedSettingsError, redactSettingsText, restoreSettingsYaml, settingsSecretValues } from './settings-privacy.js';
 import { readSettingsScope } from './settings-scope.js';
 import type { SettingsDraftAliases } from './settings-draft-aliases.js';
 
@@ -179,32 +183,41 @@ async function validateSettingsCombination(directory: string, target: SettingsYa
     ...protectSettingsYaml(globalSource.runtime, 'runtime.yaml').values,
   ]);
   function collectSecrets(layer: typeof projectSource): ReadonlySet<string> {
+    function savedSecrets(source: string, file: SettingsYamlTarget['file']) {
+      return parseYaml(source) === null ? [] : settingsSecretValues(source, file);
+    }
     return new Set([
       ...globalSecrets,
-      ...protectSettingsYaml(layer.config, 'config.yaml').values,
-      ...protectSettingsYaml(layer.runtime, 'runtime.yaml').values,
+      ...savedSecrets(layer.config, 'config.yaml'),
+      ...savedSecrets(layer.runtime, 'runtime.yaml'),
     ]);
   }
   let globalRuntime: RuntimeProviderFile | undefined;
   let globalConfig: ReturnType<typeof GlobalConfigManager.readSource>;
 
-  function collectLegacySignals(projectCwd: string, configSource: string) {
+  function readProjectContext(projectCwd: string, configSource: string) {
     return withGlobalConfigDirOverride(directory, () => {
       const project = readProjectConfigSource(getProjectConfigPath(projectCwd), configSource);
-      return withConfigSnapshot({ projectDir: projectCwd, global: globalConfig.config, project: project.config,
+      const legacy = withConfigSnapshot({ projectDir: projectCwd, global: globalConfig.config, project: project.config,
         globalTrace: globalConfig.trace, projectTrace: project.trace }, () => collectProjectLegacyProviderSignals(projectCwd));
+      return { config: project.config, legacy };
     });
   }
 
   function validateContext(project: RuntimeProviderFile | undefined, projectConfigDir: string,
-    legacy: LegacyProviderSignal[], secrets: ReadonlySet<string>): void {
-    const resolutions = runtimeEdit ? resolveRuntimeProviderCandidates(globalRuntime, project, projectConfigDir,
-      (merged) => validateCompanionProfiles(merged, secrets))
-      : [resolveRuntimeProviderLayers(globalRuntime, project, { projectConfigDir })];
+    projectContext: ReturnType<typeof readProjectContext>, secrets: ReadonlySet<string>): void {
+    const finalReview = projectContext.config.manager?.finalReview ?? globalConfig.config.manager?.finalReview;
+    const finalReviewEnabled = finalReview?.enabled === true;
+    const finalReviewCandidates: (RuntimeProviderSection | undefined)[] = [];
     try {
+      const validateMerged = runtimeEdit ? (merged: RuntimeProviderFile | undefined) => validateCompanionProfiles(merged, secrets) : undefined;
+      const resolutions = runtimeEdit || finalReviewEnabled
+        ? resolveRuntimeProviderCandidates(globalRuntime, project, projectConfigDir, validateMerged)
+        : [resolveRuntimeProviderLayers(globalRuntime, project, { projectConfigDir })];
       for (const resolved of resolutions) {
         const effective = getEffectiveRuntimeProviderFile(resolved.runtimeFile);
-        assertCompatibleProviderMode(effective, legacy);
+        assertCompatibleProviderMode(effective, projectContext.legacy);
+        if (finalReviewEnabled) finalReviewCandidates.push(effective?.provider);
         if (!runtimeEdit || effective?.provider === undefined) continue;
         // Each named selection is evaluated separately; validate only the selected fields here.
         validateRuntimeProviderSection({ ...effective.provider, assignments: undefined }, resolved.assignmentOrigins, (name, profile) => {
@@ -232,6 +245,15 @@ async function validateSettingsCombination(directory: string, target: SettingsYa
           }
         }
       }
+      for (const section of finalReviewCandidates) {
+        const provider = section !== undefined && hasActiveProviderContent(section)
+          ? resolveManagerFinalReviewRuntimeProvider(section, secrets)
+          : resolveNonWorkflowProviderModelFromConfig({ project: projectContext.config, global: globalConfig.config }).provider;
+        if (provider !== undefined && providerSupportsIsolatedStructuredExecution(provider) !== true) {
+          throw new DashboardSettingsError(422, 'Manager の最終レビューには隔離された構造化出力に対応するプロバイダーが必要です。',
+            undefined, { key: 'settings.unsupportedManagerFinalReviewProvider' });
+        }
+      }
     } catch (error) {
       throwRuntimeSettingsError(error, secrets);
     }
@@ -243,9 +265,9 @@ async function validateSettingsCombination(directory: string, target: SettingsYa
     const project = runtimeEdit && target.scope === 'project' ? candidate : parseRuntimeProviderFile('project runtime.yaml', projectSource.runtime);
     globalConfig = withGlobalConfigDirOverride(directory,
       () => GlobalConfigManager.readSource(join(directory, 'config.yaml'), globalSource.config));
-    const legacy = collectLegacySignals(projectDirectory ?? directory, projectSource.config);
+    const projectContext = readProjectContext(projectDirectory ?? directory, projectSource.config);
     const projectConfigDir = projectDirectory === undefined ? directory : getProjectConfigDir(projectDirectory);
-    validateContext(project, projectConfigDir, legacy, secrets);
+    validateContext(project, projectConfigDir, projectContext, secrets);
   } catch (error) {
     throwRuntimeSettingsError(error, secrets);
   }
@@ -256,11 +278,20 @@ async function validateSettingsCombination(directory: string, target: SettingsYa
       if (!available) continue;
       const project = await readLayer('project', canonicalDirectory);
       const runtime = parseRuntimeProviderFile('project runtime.yaml', project.runtime);
-      const legacy = collectLegacySignals(canonicalDirectory, project.config);
-      const projectSecrets = runtimeEdit ? collectSecrets(project) : globalSecrets;
-      validateContext(runtime, getProjectConfigDir(canonicalDirectory), legacy, projectSecrets);
+      const projectContext = readProjectContext(canonicalDirectory, project.config);
+      validateContext(runtime, getProjectConfigDir(canonicalDirectory), projectContext, collectSecrets(project));
     }
   }
+}
+
+function resolveManagerFinalReviewRuntimeProvider(section: RuntimeProviderSection, secrets: ReadonlySet<string>) {
+  const assignment = section.targets?.internal_agents?.['manager-final-review'] ?? section.defaults;
+  const name = initialAssignmentProfile(assignment);
+  if (name === undefined) throw new Error('Manager final review requires a fixed profile or ladder');
+  const profile = flattenProfiles(section.profiles ?? {}).get(name);
+  if (profile === undefined) throwUnknownRuntimeReference('profile', name, secrets);
+  if (!isProviderType(profile.provider)) throw new Error('Manager final review profile must define a provider');
+  return profile.provider;
 }
 
 function validateCompanionProfiles(runtimeFile: RuntimeProviderFile | undefined, secrets: ReadonlySet<string>): void {
@@ -286,7 +317,7 @@ function throwRuntimeSettingsError(error: unknown, secrets: ReadonlySet<string>)
   if (error instanceof DashboardSettingsError) throw error;
   if (error instanceof RuntimeRoutingRuleError) {
     const messages = {
-      unknownInternalAgent: '内部エージェントには selector、assistant、loop-judge、review-completion-judge のいずれかを指定してください。',
+      unknownInternalAgent: '内部エージェントには selector、assistant、loop-judge、manager-final-review、review-completion-judge のいずれかを指定してください。',
       internalAgentPool: '内部エージェントにはプールを割り当てられません。profile または ladder を指定してください。',
       missingRouterProfile: '自動ルーティングには router_profile を指定してください。',
       missingRoutingTier: '自動ルーティングの各候補には tier を指定してください。',

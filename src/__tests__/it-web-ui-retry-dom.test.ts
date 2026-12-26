@@ -3032,13 +3032,74 @@ steps:
     }
   });
 
+  browserRegressionTest('protects registered project settings in global save alerts in Japanese and English', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-global-settings-alert-'));
+    const configPath = join(directory, 'config.yaml');
+    const projectDirectory = join(directory, 'project');
+    const projectConfigDirectory = join(projectDirectory, '.takt');
+    const projectRuntimePath = join(projectConfigDirectory, 'runtime.yaml');
+    const marker = 'fixture-local-header-value';
+    const original = 'concurrency: 2\n';
+    const draft = 'concurrency: 3\n';
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let openedPage: Page | undefined;
+    try {
+      writeFileSync(configPath, original);
+      mkdirSync(projectConfigDirectory, { recursive: true });
+      writeFileSync(join(projectConfigDirectory, 'config.yaml'), 'manager: {final_review: {enabled: true}}\n');
+      await registerProject({ globalConfigDirectory: directory, projectDirectory, command: 'ui' });
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      const page = await openBrowserPage();
+      openedPage = page;
+      page.setDefaultTimeout(5_000);
+
+      const checkAlerts = async (edit: string, textbox: string, save: string, message: (name: string) => string) => {
+        await page.goto(origin);
+        await page.getByRole('button', { name: /^(?:Settings|設定)$/u }).click();
+        await page.getByRole('button', { name: edit, exact: true }).click();
+        const yaml = page.getByRole('textbox', { name: textbox, exact: true });
+        const alert = page.getByRole('alert');
+        const saveButton = page.getByRole('button', { name: save, exact: true });
+        await yaml.fill(draft);
+        for (const [reference, expectedName] of [
+          ['missing-ordinary', 'missing-ordinary'],
+          [`missing-${marker}`, 'missing-[REDACTED]'],
+        ] as const) {
+          writeFileSync(projectRuntimePath, stringifyYaml({
+            version: 1,
+            mcp: { servers: { local: { type: 'http', url: 'https://example.invalid/mcp', headers: { Authorization: marker } } } },
+            provider: { defaults: { profile: reference } },
+          }));
+          await saveButton.click();
+          await expect.poll(async () => (await alert.allTextContents()).includes(message(expectedName)),
+            { message: 'shows the safe undefined-profile diagnostic' }).toBe(true);
+          expect((await alert.innerText()).includes(marker)).toBe(false);
+          expect(readFileSync(configPath, 'utf8')).toBe(original);
+          expect(await yaml.inputValue()).toBe(draft);
+        }
+      };
+
+      await checkAlerts('YAML を直接編集', '設定 YAML', '保存', (name) => `プロファイル「${name}」が定義されていません。`);
+      await page.goto(`${origin}/viewer`);
+      await page.getByRole('button', { name: '表示言語を英語に切り替え', exact: true }).click();
+      await page.locator('html[lang="en"]').waitFor();
+      await checkAlerts('Edit YAML directly', 'Settings YAML', 'Save', (name) => `Profile “${name}” is not defined.`);
+    } finally {
+      await closeBrowserFixture(openedPage, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   browserRegressionTest('shows runtime routing save errors in Japanese and English', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-runtime-routing-save-'));
     const path = join(directory, 'runtime.yaml');
     const original = [
       'version: 1', 'provider:', '  defaults: {profile: base}',
-      '  profiles: {base: {provider: mock}, alt: {provider: mock}}',
-      '  targets: {tags: {coding: {pool: p}}, internal_agents: {selector: {profile: base}}}',
+      '  profiles: {base: {provider: mock}, alt: {provider: mock}, codex: {provider: codex}, pi: {provider: pi}}',
+      '  targets: {tags: {coding: {pool: p}}, internal_agents: {selector: {profile: base}, manager-final-review: {profile: codex}}}',
+      '  assignments:',
+      '    audit: {targets: {internal_agents: {assistant: {profile: base}}}}',
       '  auto_routing:', '    router_profile: base',
       '    pools:',
       '      p: {candidates: [{profile: base, tier: low}], fallback_profile: base}',
@@ -3055,10 +3116,15 @@ steps:
         ja: 'フォールバックには同じプールの候補に含まれるプロファイルを指定してください。',
         en: 'The fallback profile must be a candidate in the same pool.',
       },
+      ...['selector', 'assistant'].map((name) => ({
+        draft: original.replace(`${name}: {profile: base}`, 'reviewer: {profile: base}'),
+        ja: /内部エージェント.*selector、assistant、loop-judge、manager-final-review、review-completion-judge/u,
+        en: /Specify selector, assistant, loop-judge, manager-final-review, or review-completion-judge.*internal agent/u,
+      })),
       {
-        draft: original.replace('selector: {profile: base}', 'reviewer: {profile: base}'),
-        ja: '内部エージェントには selector、assistant、loop-judge、review-completion-judge のいずれかを指定してください。',
-        en: 'Specify selector, assistant, loop-judge, or review-completion-judge for the internal agent.',
+        draft: original.replace('manager-final-review: {profile: codex}', 'manager-final-review: {profile: pi}'),
+        ja: /最終レビュー.*隔離された構造化出力/u,
+        en: /final review.*isolated structured output/u,
       },
       {
         draft: original.replace('    router_profile: base\n', ''),
@@ -3084,6 +3150,7 @@ steps:
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
     let openedPage: Page | undefined;
     try {
+      writeFileSync(join(directory, 'config.yaml'), 'manager: {final_review: {enabled: true}}\n');
       writeFileSync(path, original);
       server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
       const origin = await listenWebUiServer(server, 0);
@@ -3099,9 +3166,14 @@ steps:
         for (const example of cases) {
           await yaml.fill(example.draft);
           await page.getByRole('button', { name: save, exact: true }).click();
-          await page.getByRole('alert').getByText(example[language], { exact: true }).waitFor();
+          const alert = page.getByRole('alert');
+          await alert.waitFor();
           expect(readFileSync(path, 'utf8')).toBe(original);
           expect(await yaml.inputValue()).toBe(example.draft);
+          const message = example[language];
+          expect.soft(await alert.innerText(), `${language}: ${example.draft}`).toEqual(
+            typeof message === 'string' ? message : expect.stringMatching(message),
+          );
         }
       };
 
