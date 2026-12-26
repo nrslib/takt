@@ -1753,11 +1753,11 @@ runtime 在运行且支持的配置未改变时，可在同一 session 中执行
 
 为避免 provider 错误正文回显 credential 后被保存或上传到 session 日志，TAKT 会禁用 runtime 的 JSONL session-persistence plugin 和 `dsh_session_log` API 上传。同一 runtime 内的 turn 仍保存在内存中并可继续执行。TAKT 不读取或删除已有的 DeepSeek session 文件。
 
-官方 SDK 的文件操作、搜索、shell、subagent/fork 和 workflow 工具保持启用。与其他本地 coding provider 一样，只应在可信 workspace 中运行；这不保证模型工具无法读取 credential。SDK 的 workspace-write 边界控制写入，而不是 secret 文件读取隔离。认证配置仍只传递 store path/reference，并将 credential binding 与 runtime home 分开。显式要求但不支持的 TAKT 控制仍在启动前拒绝，绝不静默忽略。
+官方 SDK 的文件操作、搜索、shell、subagent/fork 和 workflow 工具保持启用。与其他本地 coding provider 一样，只应在可信 workspace 中运行；这不保证模型工具无法读取 credential。SDK 的 workspace-write 边界控制写入，而不是 secret 文件读取隔离。认证配置仍只传递 store path/reference，并将 credential binding 与 runtime home 分开。TAKT 将 `readonly`/`edit`/`full` 权限模式（以及 `bypassPermissions`）按 step 映射到 SDK 的 permission preset `read-only`/`workspace-write`/`danger-full-access`，不同权限级别不会共享 process 或 session；只有显式指定 `full` 或 `bypassPermissions` 时才使用 `danger-full-access`。非交互运行不会等待 approval，sandbox 之外的操作会被拒绝。`allowedTools` 和只读文件引用因 SDK 无法强制执行而返回带解决方法的错误，`maxTurns` 因 SDK 没有 turn 上限而不会转发。与上一步 system prompt 不同的 step 会新建 session，不复用旧的 runtime。report phase 和 status phase 在只读的新 session 中运行：runtime 在创建 process 时安装 phase 的 prompt，因此不会复用 Phase 1 的 process。structured output 和 image attachment 仍不受支持。
 
 初始化 timeout 固定为 30 秒，与 turn 的 `request_timeout_ms` 和 shutdown 的 `shutdown_timeout_ms` 相互独立。SDK runtime 在 supervisor 下启动，该 supervisor 丢弃 stderr 并跟踪 process group。若无法确认 cleanup，所有后续 runtime 启动（包括新 session）都会被阻止，直到旧 process group 确认退出。SDK error 转换为固定诊断；不显示或分类 raw exception message、cause、data 或 stderr。
 
-持有共享 runtime-state lock 的进程被强制终止后，也可能继续阻止启动。lock 不会自动恢复。手动清理 TAKT config directory 中 `deepseek-harness/state/` 下的 `.runtime-state-lock` 和 `cleanup-blocked` 前，必须先确认旧 runtime、supervisor 和工具进程全部退出。不得仅为绕过 cleanup 失败而删除它们。
+持有者进程已退出的 `.runtime-state-lock` 会自动回收。cleanup barrier 在其记录的所有 runtime 都确认退出后会自动清除；只要记录的 runtime 可能仍存活或状态无法判定，就会保持 fail-closed。retained lock、旧格式的单行 lock 和回收用 claim 仍保持 fail-closed。手动清理 TAKT config directory 中 `deepseek-harness/state/` 下的 `.runtime-state-lock`、`.runtime-state-lock.reclaim`（如存在）和 `cleanup-blocked` 前，必须先确认旧 runtime、supervisor、工具进程以及使用同一 state directory 的其他 TAKT 进程全部退出，并在手动清理完成前不要重启它们。不得仅为绕过 cleanup 失败而删除它们。
 
 **旧环境的手动清理：** 先停止所有 TAKT/DeepSeek runtime、supervisor 和工具。检查 TAKT config directory（默认 `~/.takt`）中的 `deepseek-harness/venv/`、`deepseek-harness/pyproject.toml` 和 `deepseek-harness/uv.lock`，备份需要的旧数据后，仅删除确认为 Python 安装产物的文件。当前安装程序仍使用 `deepseek-harness/install.lock` 和 `sdk`，provider 也使用 `dsh-home/` 和 `state/`，不要删除整个 `deepseek-harness/`。旧 profile、plugin 和 session 历史不会导入；需要时请单独归档。若不打算更改认证，保留 `$DSH_HOME/.credentials.yaml` 和 `settings.yaml`，运行安装命令后再启动新的 TAKT session/run。
 
@@ -1765,11 +1765,11 @@ runtime 在运行且支持的配置未改变时，可在同一 session 中执行
 
 source maintainer 可运行 `node scripts/verify-deepseek-sdk-lock.mjs --pack`，检查管理侧 lock 和 npm pack 中的 manifest 与 lock。
 
-SDK 不提供此 provider 所需的 permission control，因此请求 permission mode/callback、`bypassPermissions` 或显式 allowed-tools list 的调用会在启动 runtime 前失败。非空 MCP server map、`maxTurns`、structured output 和 image attachment 也无法应用，因此会被拒绝。provider setup 时提供的 agent-level `systemPrompt` 会通过 SDK plugin 应用到 runtime。需要未支持的控制功能时，请使用兼容的 provider。SDK notification/result 会转换为既有的 text、thinking、tool、completion 和 error event。
+SDK 自身没有 permission mode/callback；TAKT 将 `readonly`/`edit`/`full` permission mode（以及 `bypassPermissions`）映射为 SDK permission preset `read-only`/`workspace-write`/`danger-full-access`，按 step 应用，不同权限级别不会共享 process/session。非交互运行不会等待 approval，sandbox 外的操作会被拒绝。`allowedTools` 和只读文件引用因 SDK 无法强制而返回错误，`maxTurns` 因 SDK 没有 turn 上限而不会转发。report phase 与 status phase 在只读的新 session 中执行：runtime 在创建 process 时安装 phase 的 prompt，因此不会复用 Phase 1 的 process。structured output 与 image attachment 仍不支持。provider setup 时提供的 agent-level `systemPrompt` 会通过 SDK plugin 应用到 runtime。需要未支持的控制功能时，请使用兼容的 provider。SDK notification/result 会转换为既有的 text、thinking、tool、completion 和 error event。
 
 旧版 Python/uv 管理文件和 `takt deepseek-harness install` 不再使用。TAKT 不会迁移或删除用户文件。如需删除旧 managed environment，请先检查再手动处理；`~/.dsh` credential store 仍由用户管理。
 
-默认交互会话使用 SDK 标准工具；显式 allowlist（包括 `[]`）仍不受支持。report phase 使用只读工具，status phase 使用禁用工具的空 allowlist；这些限制在 resume、新 session 重试及 DeepSeek fallback 路径中均会在 SDK 启动前拒绝。这是在执行前防止工具副作用，而不是执行后才检测。请为这些 phase 使用兼容的 provider。
+report phase 与 status phase 以只读方式执行；`allowedTools` 和只读文件引用会被拒绝而非静默忽略，`maxTurns` 因 SDK 没有 turn 上限而不会转发。
 
 persona 的 first-step 信息将未声明工具保留为 `undefined`，与显式 `[]` 区分；空和非空的显式列表都会传到 DeepSeek guard。DeepSeek 交互失败不使用通用 stale-session retry。拒绝限制时可保留仍运行的 session；遇到 `session_continuation_unsupported` 时则清除保存 ID，并说明下一个用户 turn 将创建没有旧历史的新 SDK session。历史恢复仍等待 SDK 支持，因此允许 ID 改变。不会静默重跑被拒绝的 turn，也不会放宽限制；workflow 继续执行仍需新的 TAKT session/run。
 

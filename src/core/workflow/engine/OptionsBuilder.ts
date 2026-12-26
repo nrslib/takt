@@ -1,4 +1,4 @@
-import type { WorkflowStep, WorkflowState, Language, WorkflowResumePointEntry, McpServerConfig } from '../../models/types.js';
+import type { WorkflowStep, WorkflowState, Language, WorkflowResumePointEntry, McpServerConfig, PermissionMode } from '../../models/types.js';
 import type { StepProviderOptions } from '../../models/workflow-types.js';
 import type { TaskReviewScope } from '../review-scope.js';
 import type { RunAgentOptions } from '../../../agents/runner.js';
@@ -28,6 +28,7 @@ import {
   providerSupportsPermissionControls,
   providerSupportsStructuredOutput,
   providerSupportsAllowedTools,
+  providerRequiresIsolatedReportSession,
 } from '../../../infra/providers/provider-capabilities.js';
 import { reportPhaseEventTools } from '../report-phase-tools.js';
 import type { ProgressNotesRequest } from '../progress-notes.js';
@@ -763,11 +764,6 @@ export class OptionsBuilder {
     const allowedTools = providerSupportsAllowedTools(resolvedProvider) === true
       ? [...reportPhaseEventTools(resolvedProvider)]
       : undefined;
-    if (resolvedProvider === 'deepseek-harness') {
-      // The SDK cannot enforce report-phase tool restrictions. Keep even the
-      // synthetic empty allowlist so the provider refuses before any tool runs.
-      return { allowedTools: allowedTools ?? [] };
-    }
     const supportsPermissionControls = providerSupportsPermissionControls(resolvedProvider);
     if (supportsPermissionControls === false) {
       // Preserve constraints for validation at providers without permission controls.
@@ -779,6 +775,23 @@ export class OptionsBuilder {
       permissionMode: 'readonly' as const,
       permissionResolution: undefined,
       allowedTools,
+    };
+  }
+
+  resolveStatusPhaseConstraints(
+    step: WorkflowStep,
+    stepPermissionMode: PermissionMode | undefined,
+    runtime?: RuntimeStepResolution,
+  ): { permissionMode: PermissionMode | undefined; allowedToolsSource: 'explicit' | 'synthetic' } {
+    const { provider } = this.resolveStepProviderModel(step, runtime);
+    const isDeepSeekHarness = provider === 'deepseek-harness';
+    // The status phase is tool-free judgment; DeepSeek Harness enforces that
+    // with the read-only preset and rejects any explicit tool allowlist. The
+    // empty allowlist is therefore marked synthetic there; other providers
+    // keep the step permission and the explicit empty allowlist.
+    return {
+      permissionMode: isDeepSeekHarness ? 'readonly' : stepPermissionMode,
+      allowedToolsSource: isDeepSeekHarness ? 'synthetic' : 'explicit',
     };
   }
 
@@ -796,10 +809,15 @@ export class OptionsBuilder {
     runtime?: RuntimeStepResolution,
   ): RunAgentOptions {
     const maxTurns = this.resolveSupportedMaxTurns(step, overrides.maxTurns, runtime);
+    const baseOptions = this.buildReadonlyPhaseBaseOptions(step, undefined, runtime);
+    // The DeepSeek Harness prompt is installed once per process and differs by
+    // execution phase, so a report phase must never resume the Phase 1 process.
+    // Start a new read-only session; other providers keep the existing resume.
+    const startsNewSession = providerRequiresIsolatedReportSession(baseOptions.resolvedProvider);
     return {
-      ...this.buildReadonlyPhaseBaseOptions(step, undefined, runtime),
+      ...baseOptions,
       ...this.resolveReportPhaseConstraints(step, runtime),
-      sessionId,
+      ...(startsNewSession ? {} : { sessionId }),
       ...(maxTurns !== undefined ? { maxTurns } : {}),
     };
   }
@@ -941,6 +959,8 @@ export class OptionsBuilder {
       ),
       structuredCaller: this.requireStructuredCaller(),
       resolveStepProviderModel: (step) => this.resolveStepProviderModel(step, runtime),
+      resolveStatusPhaseConstraints: (step, stepPermissionMode) =>
+        this.resolveStatusPhaseConstraints(step, stepPermissionMode, runtime),
       getSessionId: (persona: string) => state.personaSessions.get(persona),
       resolveSessionKey: (step) => {
         const providerInfo = this.resolveStepProviderModel(step, runtime);

@@ -299,14 +299,17 @@ describe('interactive session continuation refusal', () => {
     expect(result.result).toMatchObject({ success: true, content: 'mock DeepSeek response' });
   });
 
-  it('does not drop an explicit per-call DeepSeek permission constraint', async () => {
+  it('passes an explicit per-call DeepSeek permission constraint to the client', async () => {
     vi.clearAllMocks();
+    deepSeekClientCall.mockResolvedValue({
+      persona: 'interactive', status: 'done', content: 'mock DeepSeek response', timestamp: new Date(),
+    });
     const result = await callAIWithRetry('read only', 'system', undefined, '/workspace', makeSessionContext({
       provider: new DeepSeekHarnessProvider(), providerType: 'deepseek-harness',
     }), { outputMode: 'silent', permissionMode: 'readonly' });
-    expect(deepSeekClientCall).not.toHaveBeenCalled();
-    expect(result.result?.success).toBe(false);
-    expect(result.result?.content).toContain('permission');
+    expect(deepSeekClientCall).toHaveBeenCalledOnce();
+    expect(deepSeekClientCall.mock.calls[0]?.[2].permissionMode).toBe('read-only');
+    expect(result.result?.success).toBe(true);
   });
 
   it('preserves an explicit empty persona allowlist through plan and caller before SDK startup', async () => {
@@ -322,14 +325,14 @@ describe('interactive session continuation refusal', () => {
     expect(deepSeekClientCall).not.toHaveBeenCalled();
   });
 
-  it('does not retry a DeepSeek constraint refusal and can reuse the still-live session on a normal turn', async () => {
+  it('does not retry a DeepSeek allowedTools refusal and can reuse the still-live session on a normal turn', async () => {
     vi.clearAllMocks();
     const context = makeSessionContext({
       provider: new DeepSeekHarnessProvider(), providerType: 'deepseek-harness', sessionId: 'live-session',
     });
     const setup = vi.spyOn(context.provider, 'setup');
-    const refusal = await callAIWithRetry('read only', 'system', undefined, '/workspace', context,
-      { outputMode: 'silent', permissionMode: 'readonly' });
+    const refusal = await callAIWithRetry('read only', 'system', ['Read'], '/workspace', context,
+      { outputMode: 'silent' });
     expect(setup).toHaveBeenCalledOnce();
     expect(refusal.sessionId).toBe('live-session');
     expect(refusal.result?.success).toBe(false);

@@ -533,7 +533,7 @@ it('releases a persisted same-revision reservation and accepts dismissal, messag
       { cwd: fixture.repository, encoding: 'utf8', stdio: 'pipe' }).trim()).toBe('');
 
     await tui.ready(null);
-    tui.key('\x1b');
+    tui.key('\r');
     const dismissed = [{ proposalId: originalPending.proposalId, revision: originalPending.revision,
       repositoryDirectory: fixture.repository, state: 'dismissed' }];
     await vi.waitFor(async () => expect((await conversations.read(saved.id))?.record)
@@ -910,27 +910,16 @@ it('reauthenticates and restores the proposal on the same mounted screen after a
     await tui.continueSummary((saved.proposals[0] ?? null)!.revision, 'Continue from the same screen');
     await waitForManager(tui, 'Continue from the same screen');
     const dismissals = () => fixture.readObservations().filter(({ command, pid }) => command === 'dismiss_summary' && pid === tui.child.pid);
-    await vi.waitFor(() => {
-      const observations = dismissals();
-      expect(observations.filter(({ event }) => event === 'submit'), JSON.stringify(observations))
-        .toEqual([expect.objectContaining({ revision: (saved.proposals[0] ?? null)!.revision,
-          connection: 'connected', readStatus: 'complete', running: false })]);
-    }, { timeout: 30000 });
-    await vi.waitFor(() => {
-      const observations = dismissals();
-      expect(observations.filter(({ event }) => event === 'request'), JSON.stringify(observations))
-        .toEqual([expect.objectContaining({ method: 'submit', revision: (saved.proposals[0] ?? null)!.revision })]);
-      expect(observations.filter(({ event }) => event === 'submit_result'), JSON.stringify(fixture.readObservations()))
-        .toEqual([expect.objectContaining({ kind: 'accepted', revision: (saved.proposals[0] ?? null)!.revision })]);
-      expect(observations.filter(({ event }) => event === 'submit_error')).toEqual([]);
-    }, { timeout: 30000 });
     await vi.waitFor(async () => {
-      expect((await fixture.state())).toMatchObject({ proposals: [], running: null });
+      expect((await fixture.state())).toMatchObject({ proposals: saved.proposals, running: null });
       expect(await tui.frame()).not.toContain('Working');
     }, { timeout: 30000 });
+    expect(dismissals()).toEqual([]);
     expect(fixture.readObservations().filter(({ event, command, pid }) => event === 'request' && command === 'message' && pid === tui.child.pid)).toEqual([]);
     tui.key('\r');
     await waitForManager(tui, 'The daemon completed this request.');
+    await vi.waitFor(async () => expect(await fixture.state()).toMatchObject({ proposals: saved.proposals, running: null }), { timeout: 30000 });
+    expect(dismissals()).toEqual([]);
     expect(fixture.readObservations().filter(({ event, command, pid }) => event === 'request' && command === 'message' && pid === tui.child.pid)).toHaveLength(1);
     await tui.exit(); await second.exit();
   } finally { await fixture.cleanup(); }
