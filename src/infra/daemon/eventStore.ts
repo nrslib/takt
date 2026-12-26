@@ -15,7 +15,7 @@ import type { ConversationTurns, EventStore, StoredEvent } from '../../core/daem
 import { conversationId as idForAssignment } from '../conversations/identity.js';
 import type { ConversationAssignment } from '../conversations/schema.js';
 import { AcceptedEventSchema, EventRecordSchema, EventRecordWriteSchema, isRetiredWatchEvent, isRetiredProposalEvent, isLegacyDirectorRegistration, storedStandaloneInboxAnswer, TurnResultSchema, StoredTurnSchema, type EventRecord } from './eventRecord.js';
-import { ensurePrivateDirectory, hasCode, readEntirePrivateFile, syncPrivateDirectory, writePrivateFile } from './privateFile.js';
+import { ensurePrivateDirectory, hasCode, readEntirePrivateFile, syncPrivateDirectory } from './privateFile.js';
 import { FileAsyncLock, type DaemonSaveAttempt, type MeasureSaveWrite } from './lock.js';
 import { ConversationStateStore } from './conversationStateStore.js';
 import { DaemonPersistedFiles } from './persistedFiles.js';
@@ -88,8 +88,10 @@ export class FileEventStore implements EventStore, ConversationTurns {
     this.files = new DaemonPersistedFiles(configDirectory);
   }
 
-  private exclusive<T>(action: (attempt: DaemonSaveAttempt) => Promise<T>, signal = new AbortController().signal): Promise<T> {
-    return this.lock.save([join(this.directory, '.lock')], { signal, operation: 'events' }, action);
+  private exclusive<T>(action: (attempt: DaemonSaveAttempt) => Promise<T>,
+    { signal = new AbortController().signal, retryIo, recoverCommittedReleaseIo }:
+      { signal?: AbortSignal; retryIo?: true; recoverCommittedReleaseIo?: true } = {}): Promise<T> {
+    return this.lock.save([join(this.directory, '.lock')], { signal, operation: 'events', retryIo, recoverCommittedReleaseIo }, action);
   }
 
   private async read(path: string): Promise<EventRecord> {
@@ -346,12 +348,12 @@ export class FileEventStore implements EventStore, ConversationTurns {
         throw new Error('Approved director proposal required');
       }
       await this.write({ ...record, registration: value }, attempt, measureWrite);
-    });
+    }, { retryIo: true });
   }
 
   withDirectorRegistrationLock<T>(operationId: string, signal: AbortSignal, action: (measureWrite: MeasureSaveWrite) => Promise<T>): Promise<T> {
     return this.lock.save([join(this.directory, `registration-${fileKey(operationId)}.lock`)],
-      { signal, operation: 'director-registration', acquisitionOnly: true }, ({ measureWrite }) => action(measureWrite));
+      { signal, operation: 'director-registration', acquisitionOnly: true, retryIo: true }, ({ measureWrite }) => action(measureWrite));
   }
 
   private readDirectorDelegationRecord(operationId: string, signal: AbortSignal) {
@@ -360,7 +362,7 @@ export class FileEventStore implements EventStore, ConversationTurns {
       await this.refresh();
       const entry = this.directorDelegations.get(operationId);
       return entry === undefined ? undefined : this.read(entry.path);
-    }, signal);
+    }, { signal });
   }
 
   readDirectorObservation(operationId: string, signal: AbortSignal) {
@@ -374,7 +376,7 @@ export class FileEventStore implements EventStore, ConversationTurns {
         throw new Error('Stored director observation identity mismatch');
       }
       return event.observation;
-    }, signal);
+    }, { signal });
   }
 
   private async refresh(): Promise<void> {
@@ -428,10 +430,10 @@ export class FileEventStore implements EventStore, ConversationTurns {
     }
   }
 
-  private async write(record: EventRecord, attempt: DaemonSaveAttempt, measureWrite: MeasureSaveWrite = (write) => write()): Promise<void> {
+  private async write(record: EventRecord, attempt: DaemonSaveAttempt, measureWrite?: MeasureSaveWrite): Promise<void> {
     const content = JSON.stringify(EventRecordWriteSchema.parse(record));
     const path = this.path(record.event.eventId);
-    await attempt.write((signal) => measureWrite(() => writePrivateFile(path, content, signal)));
+    await attempt.writeFile(path, content, measureWrite);
   }
 
   async accept(input: AcceptedEvent): ReturnType<EventStore['accept']> {
@@ -464,7 +466,7 @@ export class FileEventStore implements EventStore, ConversationTurns {
           if (attempt.signal.aborted && error === attempt.signal.reason) writing = false;
           throw error;
         }
-      }));
+      }), { retryIo: event.event.kind === 'manager_result' ? true : undefined, recoverCommittedReleaseIo: true });
     } catch (error) {
       if (writing) await this.rollbackAcceptance(event.eventId);
       throw error;
@@ -522,32 +524,39 @@ export class FileEventStore implements EventStore, ConversationTurns {
       }
       await this.write({ state: 'running', event: record.event, turn: { conversationId: turn.conversationId, operationId: turn.operationId, generation: turn.generation },
         ...(record.registration === undefined ? {} : { registration: record.registration }) }, attempt);
-    });
+    }, { retryIo: true });
   }
 
   async saveResult(eventId: string, input: TurnResult): Promise<void> {
-    await this.persistResult(eventId, input, false);
+    await this.persistResult(eventId, input, 'require-started');
   }
 
   async saveResultIfStarted(eventId: string, input: TurnResult): Promise<boolean> {
-    return this.persistResult(eventId, input, true);
+    return this.persistResult(eventId, input, 'skip-queued');
   }
 
-  private async persistResult(eventId: string, input: TurnResult, skipQueued: boolean): Promise<boolean> {
+  async saveResultAfterStartFailure(eventId: string, input: TurnResult): Promise<void> {
+    await this.persistResult(eventId, input, 'start-failed');
+  }
+
+  private async persistResult(eventId: string, input: TurnResult, mode: 'require-started' | 'skip-queued' | 'start-failed'): Promise<boolean> {
     const result = TurnResultSchema.parse(JSON.parse(JSON.stringify(input)) as unknown);
+    if (mode === 'start-failed' && result.outcome.kind === 'completed') throw new Error('Completed result requires a successful start');
     return this.exclusive(async (attempt) => {
       const record = await this.read(this.path(eventId));
       this.assertResult(record.event, result);
-      if (skipQueued && record.state === 'queued') return false;
-      if (record.state === 'settling' || record.state === 'settled') {
+      if ('result' in record) {
         if (!isDeepStrictEqual(record.result, result)) throw new Error('Conflicting stored result');
         return true;
       }
-      if (record.state !== 'running' || record.turn.generation !== result.generation) throw new Error('Result has no matching running turn');
+      if (record.state === 'queued') {
+        if (mode === 'skip-queued') return false;
+        if (mode === 'require-started') throw new Error('Result has no matching running turn');
+      } else if (record.turn.generation !== result.generation) throw new Error('Result has no matching running turn');
       await this.write({ state: 'settling', event: record.event, result,
         ...(record.registration === undefined ? {} : { registration: record.registration }) }, attempt);
       return true;
-    });
+    }, { retryIo: true });
   }
 
   async markSettled(eventId: string, input: TurnResult): Promise<void> {
@@ -558,7 +567,7 @@ export class FileEventStore implements EventStore, ConversationTurns {
       if (record.state !== 'settling' && record.state !== 'settled' || !isDeepStrictEqual(record.result, result)) throw new Error('Result was not saved before settlement');
       if (record.state === 'settling') await this.write(result.outcome.kind === 'deferred'
         ? { state: 'queued', event: record.event, ...(record.registration === undefined ? {} : { registration: record.registration }) } : { ...record, state: 'settled' }, attempt);
-    });
+    }, { retryIo: true });
   }
 
   async restore(): ReturnType<EventStore['restore']> {

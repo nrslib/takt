@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 import { z } from 'zod/v4';
 import { readPrivateFile, writePrivateFile } from '../daemon/privateFile.js';
+import { reportDaemonError } from '../daemon/diagnostics.js';
 import type { MeasureSaveWrite } from '../daemon/lock.js';
 
 const managerIdSchema = z.string().regex(/^manager-[a-f0-9]{64}$/);
@@ -25,6 +26,6 @@ export class DirectorManagerStateStore {
     measureWrite: MeasureSaveWrite = (write) => write()): Promise<void> {
     const state = stateSchema.parse({ managerId, fired });
     const content = JSON.stringify(state);
-    await measureWrite(() => writePrivateFile(this.path(managerId), content, signal));
+    await measureWrite(() => writePrivateFile(this.path(managerId), content, signal, { reportCommittedCleanupFailure: reportDaemonError }));
   }
 }

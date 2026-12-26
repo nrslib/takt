@@ -3,7 +3,7 @@ import { isAbsolute, join, resolve } from 'node:path';
 import { z } from 'zod/v4';
 import { ConversationIdSchema } from './schema.js';
 import { FileAsyncLock, type DaemonSaveAttempt, type MeasureSaveWrite } from '../daemon/lock.js';
-import type { DiagnosticWriter } from '../daemon/diagnostics.js';
+import { reportDaemonError, type DiagnosticWriter } from '../daemon/diagnostics.js';
 import { readEntirePrivateFile, ensurePrivateDirectory, writePrivateFile } from '../daemon/privateFile.js';
 
 const image = z.object({ id: z.uuid(), owner: z.uuid(), placeholder: z.string().regex(/^\[Image #[1-9]\d*\]$/),
@@ -73,7 +73,8 @@ export class ConversationImageStore {
   }
   async save(value: ConversationImageMetadata, write: (action: (signal?: AbortSignal) => Promise<void>) => Promise<void>): Promise<void> {
     const content = JSON.stringify(metadata.parse(value));
-    await write((signal) => writePrivateFile(join(this.directory, 'images.json'), content, signal));
+    await write((signal) => writePrivateFile(join(this.directory, 'images.json'), content, signal,
+      { reportCommittedCleanupFailure: reportDaemonError }));
   }
   path(fileName: string): string {
     image.shape.fileName.parse(fileName);

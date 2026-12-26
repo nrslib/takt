@@ -30,6 +30,8 @@ export interface EventStore {
   saveResult(eventId: string, result: TurnResult): Promise<void>;
   // 開始保存に失敗したときは、同じ世代の開始記録が公開済みの場合だけ結果を保存する。
   saveResultIfStarted(eventId: string, result: TurnResult): Promise<boolean>;
+  // 開始保存の期限が尽きたターンの失敗結果を、ストレージ復旧後に queued または running から保存する。
+  saveResultAfterStartFailure(eventId: string, result: TurnResult): Promise<void>;
   // deferred はターンだけを終え、元イベントを queued に戻す。
   markSettled(eventId: string, result: TurnResult): Promise<void>;
   restore(): Promise<{ lastAcceptedSequence: number; pending: AsyncIterable<StoredEvent> }>;

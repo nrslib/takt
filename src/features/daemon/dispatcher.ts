@@ -53,8 +53,8 @@ interface ActiveTurn {
   progress: Map<number, { reply: Reply<void>; message: ConversationProgress }>;
   phase: 'starting' | 'reading' | 'running' | 'settling';
   result?: TurnResult;
-  save: 'waiting' | 'saving' | 'failed';
-  startSaveFailed?: true;
+  save: 'waiting' | 'waiting_for_admission' | 'saving' | 'failed';
+  startSaveFailed?: 'unconfirmed' | 'deadline_exhausted';
   resultDeliveryStarted?: true;
   finishReply?: Reply<void>;
 }
@@ -431,6 +431,7 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
       }
     }
     const accepted = saved.kind === 'stored' ? admission.event : saved.event;
+    this.resumeFailedStart(accepted.conversationId);
     if (accepted.lane === 'human' && (saved.kind === 'stored' || saved.state === 'queued')) {
       const active = this.active.get(accepted.conversationId);
       if (active?.event.event.kind === 'patrol' && active.phase !== 'settling') this.interrupt(active, 'requested', effects);
@@ -493,11 +494,15 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
     if (active === undefined || active.phase !== phase) return;
     const { event, turn, abort } = active;
     if (notice.kind === 'start_saved' && !notice.result.ok) {
-      active.startSaveFailed = true;
+      const exhausted = isDaemonStorageDeadlineExhausted(notice.result.error);
+      active.startSaveFailed = exhausted ? 'deadline_exhausted' : 'unconfirmed';
       this.failure('start', event, notice.result.error, effects);
       this.finish(active, active.interruption !== undefined ? { kind: 'interrupted' }
         : { kind: 'failed', message: 'Turn start could not be saved' }, effects);
-      if (isDaemonStorageDeadlineExhausted(notice.result.error)) active.save = 'failed';
+      if (exhausted) {
+        active.save = 'waiting_for_admission';
+        this.resumeFailedStart(event.conversationId);
+      }
       return;
     }
     if (notice.kind !== 'process_started' && active.interruption !== undefined) { this.finish(active, { kind: 'interrupted' }, effects); return; }
@@ -632,6 +637,14 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
     this.ancillary(() => requestAbort.abort(), effects);
   }
 
+  private resumeFailedStart(conversationId: string): void {
+    const active = this.active.get(conversationId);
+    if (active?.save !== 'waiting_for_admission') return;
+    const hasSavedLaterEvent = this.queues.pending(conversationId).some((event) =>
+      event.acceptedSequence > active.event.acceptedSequence && this.eventAdmissions.get(event.eventId)?.phase === 'accepted');
+    if (hasSavedLaterEvent) active.save = 'waiting';
+  }
+
   private beginSettlement(active: ActiveTurn, effects: DispatcherEffect[]): void {
     if (active.phase !== 'settling' || active.save !== 'waiting' || active.requests.size > 0 || active.progress.size > 0) return;
     if (active.result === undefined) throw new Error('Missing turn result');
@@ -639,7 +652,11 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
     active.save = 'saving';
     const { turn, event, startSaveFailed } = active;
     effects.push(effect(async () => {
-      if (startSaveFailed) return this.dependencies.store.saveResultIfStarted(event.eventId, result);
+      if (startSaveFailed === 'unconfirmed') return this.dependencies.store.saveResultIfStarted(event.eventId, result);
+      if (startSaveFailed === 'deadline_exhausted') {
+        await this.dependencies.store.saveResultAfterStartFailure(event.eventId, result);
+        return true;
+      }
       // 復元時は queued のイベントも精算前に開始済みとして記録する。
       await this.dependencies.store.markStarted(event.eventId, turn);
       await this.dependencies.store.saveResult(event.eventId, result);

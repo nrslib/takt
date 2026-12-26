@@ -125,8 +125,8 @@ export class PrivateFileWriteError extends Error {
 }
 
 export async function writePrivateFile(path: string, content: string | Uint8Array, signal?: AbortSignal,
-  options?: { directoryExists: true; mode?: number; beforePublish?: () => Promise<void>; overwrite?: boolean;
-    reportPublication?: true }): Promise<void> {
+  options?: { directoryExists?: true; mode?: number; beforePublish?: () => Promise<void>; overwrite?: boolean;
+    reportPublication?: true; reportCommittedCleanupFailure?: (error: unknown) => void }): Promise<void> {
   signal?.throwIfAborted();
   const directory = dirname(path);
   if (options?.directoryExists !== true) await ensurePrivateDirectory(directory);
@@ -156,6 +156,10 @@ export async function writePrivateFile(path: string, content: string | Uint8Arra
   try {
     await unlink(temporary).catch((error: unknown) => { if (!hasCode(error, 'ENOENT')) throw error; });
   } catch (error) {
+    if (!failed && hasCode(error, 'EIO') && options?.reportCommittedCleanupFailure !== undefined) {
+      options.reportCommittedCleanupFailure(error);
+      return;
+    }
     if (options?.reportPublication === true) {
       throw new PrivateFileWriteError(published, failed ? failure : error, failed ? error : undefined);
     }
@@ -166,4 +170,35 @@ export async function writePrivateFile(path: string, content: string | Uint8Arra
     if (options?.reportPublication === true) throw new PrivateFileWriteError(published, failure);
     throw failure;
   }
+}
+
+export function preparePrivateFileWrite(path: string, content: string,
+  reportCommittedCleanupFailure: (error: unknown) => void): (signal: AbortSignal) => Promise<void> {
+  let publication: 'not_published' | 'uncertain' | 'published' = 'not_published';
+  return async (signal) => {
+    signal.throwIfAborted();
+    // The rename may have succeeded even when its caller received an I/O error.
+    if (publication === 'uncertain') {
+      const saved = await readEntirePrivateFile(path);
+      publication = saved?.equals(Buffer.from(content)) === true ? 'published' : 'not_published';
+    }
+    if (publication === 'published') {
+      await syncPrivateDirectory(dirname(path));
+      return;
+    }
+    try {
+      await writePrivateFile(path, content, signal, {
+        directoryExists: true, reportPublication: true, reportCommittedCleanupFailure,
+        beforePublish: async () => { publication = 'uncertain'; },
+      });
+    } catch (error) {
+      if (!(error instanceof PrivateFileWriteError)) throw error;
+      if (error.cleanupError !== undefined) {
+        if (!error.published) throw new AggregateError([error.cause, error.cleanupError], 'Private file write and cleanup failed');
+        throw error;
+      }
+      if (error.published) publication = 'published';
+      throw error.cause;
+    }
+  };
 }

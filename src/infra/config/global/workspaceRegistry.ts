@@ -3,6 +3,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { basename, isAbsolute, join } from 'node:path';
 import { z } from 'zod';
 import { writePrivateFile } from '../../daemon/privateFile.js';
+import { reportDaemonError } from '../../daemon/diagnostics.js';
 import type { MeasureSaveWrite } from '../../daemon/lock.js';
 import { resolveGitRepositoryDirectory } from '../../task/repositoryDirectory.js';
 import { conversationId } from '../../conversations/identity.js';
@@ -23,11 +24,14 @@ function workspaceDirectory(globalConfigDirectory: string, id: string): string {
 }
 
 async function writeWorkspace(globalConfigDirectory: string, workspace: Workspace, signal: AbortSignal,
-  measureWrite: MeasureSaveWrite = (write) => write()): Promise<Workspace> {
+  measureWrite: MeasureSaveWrite = (write) => write(),
+  reportCommittedCleanupFailure?: (error: unknown) => void): Promise<Workspace> {
   const parsed = WorkspaceSchema.parse(workspace);
   const directory = workspaceDirectory(globalConfigDirectory, parsed.id);
   const content = `${JSON.stringify(parsed, null, 2)}\n`;
-  await measureWrite(() => writePrivateFile(join(directory, WORKSPACE_FILE_NAME), content, signal));
+  const cleanupOptions: [] | [{ reportCommittedCleanupFailure: (error: unknown) => void }] =
+    reportCommittedCleanupFailure === undefined ? [] : [{ reportCommittedCleanupFailure }];
+  await measureWrite(() => writePrivateFile(join(directory, WORKSPACE_FILE_NAME), content, signal, ...cleanupOptions));
   return parsed;
 }
 
@@ -103,17 +107,19 @@ export async function createWorkspaceWithAssignmentLocksHeld(options: {
   readonly signal: AbortSignal;
   readonly measureWrite: MeasureSaveWrite;
 }): Promise<Workspace> {
-  return publishWorkspace(options.globalConfigDirectory, options.name, options.repositoryDirectories, options.signal, options.id, options.measureWrite);
+  return publishWorkspace(options.globalConfigDirectory, options.name, options.repositoryDirectories,
+    options.signal, options.id, options.measureWrite, reportDaemonError);
 }
 
 async function publishWorkspace(globalConfigDirectory: string, name: string, repositoryDirectories: readonly string[], signal: AbortSignal,
-  id: string = randomUUID(), measureWrite?: MeasureSaveWrite): Promise<Workspace> {
+  id: string = randomUUID(), measureWrite?: MeasureSaveWrite,
+  reportCommittedCleanupFailure?: (error: unknown) => void): Promise<Workspace> {
   signal.throwIfAborted();
   const workspace = WorkspaceSchema.parse({ id, name, repositoryDirectories });
   if (await readWorkspace(globalConfigDirectory, id) !== undefined) throw new Error(`Workspace already exists: ${id}`);
   for (const directory of repositoryDirectories) await assertUnassigned(globalConfigDirectory, directory, workspace.id);
   signal.throwIfAborted();
-  return writeWorkspace(globalConfigDirectory, workspace, signal, measureWrite);
+  return writeWorkspace(globalConfigDirectory, workspace, signal, measureWrite, reportCommittedCleanupFailure);
 }
 
 // The director retains assignment locks until its response completes; reacquiring them here would deadlock.
@@ -124,7 +130,8 @@ export async function getOrCreateWorkspaceForRepositories(globalConfigDirectory:
   const existing = (await readWorkspaceRegistry(globalConfigDirectory)).find(workspace =>
     workspace.repositoryDirectories.length === requested.size && workspace.repositoryDirectories.every(directory => requested.has(directory)));
   signal.throwIfAborted();
-  return existing ?? publishWorkspace(globalConfigDirectory, generateWorkspaceName(canonicalRepositories), canonicalRepositories, signal);
+  return existing ?? publishWorkspace(globalConfigDirectory, generateWorkspaceName(canonicalRepositories),
+    canonicalRepositories, signal, undefined, undefined, reportDaemonError);
 }
 
 export function generateWorkspaceName(repositoryDirectories: readonly string[]): string {
@@ -160,7 +167,7 @@ async function updateWorkspace(globalConfigDirectory: string, id: string, reposi
     const workspace = await requireWorkspace(globalConfigDirectory, id);
     const updated = await update(workspace);
     return updated === workspace ? workspace
-      : writeWorkspace(globalConfigDirectory, updated, signal, (write) => measureOuterWrite(() => measureWrite(write)));
+      : writeWorkspace(globalConfigDirectory, updated, signal, (write) => measureOuterWrite(() => measureWrite(write)), reportDaemonError);
   };
   return withManagerLifecycleLock(globalConfigDirectory, managerId, signal, (measureLifecycleWrite) =>
     repositories.length === 0 ? save(measureLifecycleWrite)

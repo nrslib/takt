@@ -108,7 +108,8 @@ it('publishes a new image reference only after its bytes and metadata are saved'
   const saved = await new ManagerImageAttachments(references).prepare(cwd, cid, owner, join(cwd, '.takt', 'tmp', 'images', 'source', 'attachments', 'image-1.png'));
   expect(saved).toEqual({ id: expect.any(String), placeholder: '[Image #1]', path: path() });
   expect(state.write).toHaveBeenCalledExactlyOnceWith(path(), png);
-  expect(state.ignore).toHaveBeenCalledWith(join(cwd, '.takt', 'manager-images', cid, '.gitignore'), '*\n', expect.any(AbortSignal));
+  expect(state.ignore).toHaveBeenCalledWith(join(cwd, '.takt', 'manager-images', cid, '.gitignore'), '*\n', expect.any(AbortSignal),
+    { reportCommittedCleanupFailure: expect.any(Function) });
   expect(state.save.mock.calls).toEqual([
     [{ images: [], lastIndex: 1 }],
     [{ images: [{ ...stored(), id: saved.id }], lastIndex: 1 }],
