@@ -27,7 +27,7 @@ import { enqueueTaskEffect } from './system-enqueue-effect.js';
 import { resolveConflictsWithAiEffect, syncWithRootEffect } from './system-sync-effects.js';
 import { resolveIssueListInput, resolveIssueSelectionInput } from './system-issue-input-resolver.js';
 import { resolvePrListInput, resolvePrSelectionInput, resolvePrStatusInput } from './system-pr-input-resolver.js';
-import { resolvePrCiFailure, rerunCiEffect } from './system-pr-ci.js';
+import { prCiStatusOptions, resolvePrCiFailure, rerunCiEffect } from './system-pr-ci.js';
 
 function listQueueTasks(projectCwd: string) {
   return new TaskRunner(projectCwd).listAllTaskItems();
@@ -179,6 +179,27 @@ function resolveInput(
   }
 }
 
+function finalReviewStatus(options: SystemStepServicesOptions, state: WorkflowState) {
+  for (const [name, context] of [...state.systemContexts].reverse()) {
+    const step = options.workflowSteps?.find(candidate => candidate.name === name);
+    for (const input of [...(step?.systemInputs ?? [])].reverse()) {
+      if (input.type !== 'pr_status' || (input.rerun_from === undefined && input.recheck_caccia_from === undefined)) continue;
+      if (!Object.hasOwn(context, input.as)) continue;
+      return {
+        input,
+        recheck: async () => {
+          const status = await resolvePrStatusInput(options, input, state, { signal: options.abortSignal });
+          if (status.hasLateCodeRabbitReviewThreads) {
+            throw new Error('New CodeRabbit review threads arrived during manager final review');
+          }
+          return status;
+        },
+      };
+    }
+  }
+  return undefined;
+}
+
 async function runEffect(
   options: SystemStepServicesOptions,
   effect: WorkflowEffect,
@@ -195,8 +216,21 @@ async function runEffect(
       return commitAndPushEffect(options, payload as Parameters<typeof commitAndPushEffect>[1]);
     case 'enqueue_task':
       return enqueueTaskEffect(options, payload as Parameters<typeof enqueueTaskEffect>[1]);
-    case 'comment_pr':
-      return commentPrEffect(options, payload as Parameters<typeof commentPrEffect>[1]);
+    case 'comment_pr': {
+      const comment = payload as Parameters<typeof commentPrEffect>[1];
+      const onPreparationComment = options.finalReview?.onPreparationComment;
+      if (options.finalReview && onPreparationComment && options.isPreparationComment?.()) {
+        const observed = finalReviewStatus(options, state);
+        const rerun = observed && prCiStatusOptions(observed.input, state, {}).rerun;
+        // Only an accepted rerun pins a head. Otherwise review the clone HEAD against the live PR.
+        return options.finalReview.run(comment.pr, rerun?.headSha, reviewedHead => {
+          const result = commentPrEffect(options, comment);
+          if (result.success === true) onPreparationComment(reviewedHead, rerun?.headSha === reviewedHead ? rerun : undefined);
+          return result;
+        }, observed?.recheck);
+      }
+      return commentPrEffect(options, comment);
+    }
     case 'sync_with_root': {
       const result = await syncWithRootEffect(options, payload as Parameters<typeof syncWithRootEffect>[1]);
       const concurrency = options.prExecutionContext?.mergeConcurrency;
@@ -208,8 +242,12 @@ async function runEffect(
     }
     case 'resolve_conflicts_with_ai':
       return resolveConflictsWithAiEffect(options, payload as Parameters<typeof resolveConflictsWithAiEffect>[1]);
-    case 'merge_pr':
-      return mergePrEffect(options, payload as Parameters<typeof mergePrEffect>[1]);
+    case 'merge_pr': {
+      const merge = payload as Parameters<typeof mergePrEffect>[1];
+      if (!options.finalReview) return mergePrEffect(options, merge);
+      return options.finalReview.run(merge.pr, merge.head_sha,
+        head => mergePrEffect(options, { pr: merge.pr, head_sha: head }), finalReviewStatus(options, state)?.recheck);
+    }
     case 'close_pr':
       return closePrEffect(options, payload as Parameters<typeof closePrEffect>[1]);
   }
