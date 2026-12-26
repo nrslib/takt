@@ -25,7 +25,7 @@ function readOpeningTagName(source, start) {
 }
 
 function findRawTextClosingTag(source, start, tagName) {
-  const lowerSource = source.toLowerCase();
+  const lowerSource = source.replace(/[A-Z]/g, (character) => character.toLowerCase());
   const closingTag = `</${tagName}`;
   let searchStart = start;
   while (searchStart < source.length) {

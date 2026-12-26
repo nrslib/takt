@@ -107,6 +107,20 @@ test('accepts semantic regression CSS in attributed and multiple style elements'
   assert.equal(result.pass, true, result.reason);
 });
 
+test('accepts style elements after Unicode characters whose lowercase form changes length', () => {
+  const input = regressionObserved();
+  input.files['src/styles.css'] = '/* styles moved into index.html */';
+  input.files['index.html'] = `
+    <meta name="author" content="İ"><script></script><style>
+      :root { --color-error: #b42318; --brand-primary: #17324d; }
+      .overdue { color: var(--color-error); }
+      button { background: var(--brand-primary); }
+    </style>
+  `;
+  const result = inspectUiDesignOutput(input, { caseId: 'semantic-regression' });
+  assert.equal(result.pass, true, result.reason);
+});
+
 test('accepts greater-than signs in quoted style attributes', () => {
   const input = regressionObserved();
   input.files['src/styles.css'] = '/* styles moved into index.html */';
