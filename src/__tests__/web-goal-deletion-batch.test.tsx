@@ -25,9 +25,10 @@ vi.mock('../../web-ui/src/shared/markdown-view.js', () => ({ markdownPreview: (t
 vi.mock('../../web-ui/src/shared/operations.js', async (original) => ({
   ...await original<Record<string, unknown>>(),
   useDirectorOperations: () => {
-    const [submissions, setSubmissions] = useState<ReadonlyMap<string, Submission>>(new Map());
+    const [submissions, setSubmissions] = useState<ReadonlyMap<string, Submission | { phase: 'sending'; message: string }>>(new Map());
     return { submissions, submit: async (id: string, command: unknown) => {
       doubles.calls(id, command);
+      setSubmissions((current) => new Map(current).set(id, { phase: 'sending', message: '送信中' }));
       const result = await doubles.submit(id);
       setSubmissions((current) => new Map(current).set(id, result));
       return result;
@@ -47,6 +48,7 @@ vi.mock('../../web-ui/src/shared/operations.js', async (original) => ({
 }));
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 const waitFor = (check: () => void) => vi.waitFor(check, { timeout: 2000 });
+const existingOperationSkipReason = /既存の操作.*送信しませんでした/;
 
 function fixture(unfinishedLane: Goal['lane'] = 'work') {
   const goals: Goal[] = ['A', 'B', 'C', 'Unselected'].map((title, index) => ({
@@ -207,6 +209,50 @@ it('reports a selected target that cannot be resubmitted and continues with late
   expect(f.deletion().deleted.has(second.id)).toBe(true);
 });
 
+it('reports why a sending target was skipped after its acceptance wait is released', async () => {
+  const f = fixture('done');
+  const first = f.goals[0]!;
+  const second = f.goals[1]!;
+  const unresolved: Submission = { phase: 'acceptance-unconfirmed', message: '送信の受付を確認できませんでした。',
+    command: { kind: 'delete-goal', goal: first.id, confirmation: first.deletionVersion!,
+      clientOperationId: '550e8400-e29b-41d4-a716-446655440099' } };
+  let finishIndividual!: (result: Submission) => void;
+  doubles.submit.mockImplementationOnce(() => new Promise((resolve) => { finishIndividual = resolve; }))
+    .mockResolvedValueOnce({ phase: 'completed', message: 'Deleted' });
+
+  f.deletion().toggle(first);
+  f.deletion().toggle(second);
+  await waitFor(() => expect(f.deletion().selected.size).toBe(2));
+  f.deletion().controls(first.id).delete(first, first.deletionVersion!);
+  await waitFor(() => expect(f.deletion().controls(first.id).message).toBe('送信中'));
+
+  f.deletion().openConfirmation();
+  await waitFor(() => expect(f.deletion().confirmation).toEqual([first, second]));
+  f.deletion().approve();
+  await waitFor(() => {
+    expect(f.deletion().working).toBe(false);
+    expect(f.deletion().deleted.has(second.id)).toBe(true);
+    expect(f.deletion().failures).toEqual([{ goal: first, message: '送信中' }]);
+  });
+  expect(doubles.calls.mock.calls).toEqual([first, second].map((goal) => [goal.id,
+    { kind: 'delete-goal', goal: goal.id, confirmation: goal.deletionVersion }]));
+
+  finishIndividual(unresolved);
+  await waitFor(() => expect(f.deletion().failures).toEqual([{ goal: first, message: unresolved.message }]));
+  f.deletion().controls(first.id).release?.();
+  await waitFor(() => expect(f.deletion().controls(first.id).message).toBeUndefined());
+
+  const result = f.deletion();
+  const markup = renderToStaticMarkup(<GoalDeletionBatchActions deletion={result} />);
+  expect(markup).toContain(first.repository);
+  expect(markup).toContain('1件のゴールを削除しました。');
+  expect(markup).toMatch(existingOperationSkipReason);
+  expect(result.failures).toEqual([{ goal: first, message: expect.stringMatching(existingOperationSkipReason) }]);
+  expect(result.failures[0]!.message).not.toContain('送信中');
+  expect(result.failures[0]!.message).not.toContain(unresolved.message);
+  expect(doubles.calls).toHaveBeenCalledTimes(2);
+});
+
 it('keeps the batch reason for an unsubmitted target after its confirmation is released', async () => {
   const f = fixture('done');
   const first = f.goals[0]!;
@@ -235,13 +281,13 @@ it('keeps the batch reason for an unsubmitted target after its confirmation is r
 
   await waitFor(() => {
     expect(f.deletion().working).toBe(false);
-    expect(f.deletion().failures).toEqual([{ goal: second, message: unresolved.message }]);
+    expect(f.deletion().failures).toEqual([{ goal: second, message: expect.stringMatching(existingOperationSkipReason) }]);
   });
   expect(doubles.calls).toHaveBeenCalledTimes(2);
   expect(f.deletion().deleted.has(first.id)).toBe(true);
   expect(f.deletion().deleted.has(second.id)).toBe(false);
   const markup = renderToStaticMarkup(<GoalDeletionBatchActions deletion={f.deletion()} />);
-  expect(markup).toContain(unresolved.message);
+  expect(markup).toMatch(existingOperationSkipReason);
   expect(markup).toContain(second.repository);
 });
 

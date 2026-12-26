@@ -97,7 +97,7 @@ export function useGoalDeletion(available: boolean, refresh: () => void, goals: 
           const submission = submissions.get(goal.id);
           if (!canSubmit(submission)) {
             if (submission !== undefined && submission.phase !== 'completed') {
-              setUnsentReasons((current) => new Map(current).set(goal.id, submission.message));
+              setUnsentReasons((current) => new Map(current).set(goal.id, '既存の操作があるため、この一括削除では送信しませんでした。'));
             }
             continue;
           }
