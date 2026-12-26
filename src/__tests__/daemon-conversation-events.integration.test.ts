@@ -230,7 +230,8 @@ it.each(['lock release', 'file sync'] as const)('handles a one-time %s failure d
     const outcome = await service.execute(call.input, { signal: call.signal, progress() {}, request });
     const saves = request.mock.calls.flatMap(([value], offset) => value.kind === 'save_conversation'
       ? [{ change: value.change, reply: request.mock.results[offset]!.value }] : []);
-    expect(saves.length).toBeGreaterThan(0);
+    if (index === 1 && phase === 'lock release') expect(saves).toEqual([]);
+    else expect(saves.length).toBeGreaterThan(0);
     await f.runner.finish(call, outcome);
     if (index === 0 && phase === 'file sync') {
       await expect(saves[0]!.reply).rejects.toMatchObject({ code: 'EIO' });
