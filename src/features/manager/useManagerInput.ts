@@ -94,7 +94,8 @@ export function useManagerInput({
         && answerTarget?.stage !== 'report' && !savingAnswer.current;
       if (editable && editorRef.current.text !== '') {
         images.clearDraft(draftTexts(editorRef.current));
-        // Not an edit of the draft: a pending proposal stays.
+        // Keep a pending proposal when clearing the draft, and return its selected action to the default.
+        summaryApproval.reset();
         edit(clearEditorInput(editorRef.current));
         slashCompletion.reset();
         return;

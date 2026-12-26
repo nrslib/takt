@@ -10,6 +10,7 @@ import type { SnapshotItem } from '../../features/manager/conversationPort.js';
 
 const CTRL_C = '\x03';
 const CTRL_D = '\x04';
+const CTRL_P = '\x10';
 const TAB = '\t';
 const BACKSPACE = '\x7f';
 
@@ -245,6 +246,30 @@ it.each([
   await waitFor(() => expect(context.client.commands()).toEqual([
     { kind: 'approve_summary', createIssue: false, proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: managerConversationId },
   ]));
+});
+
+it('resets a navigated proposal action when Ctrl+C clears a command draft', async () => {
+  const context = mount();
+  await showProposal(context);
+  context.app.stdin.write(CTRL_P);
+  await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.summary.confirmation', 'en')));
+  context.app.stdin.write('/ver');
+  await waitFor(() => expect(promptFrame(context)).toContain('/ver'));
+  context.app.stdin.write(UP);
+
+  context.app.stdin.write(CTRL_C);
+  await waitFor(() => {
+    expect(promptFrame(context)).not.toContain('/ver');
+    expect(context.app.lastFrame()).toContain(getLabel('manager.summary.confirmation', 'en'));
+  });
+  expect(context.client.commands()).toEqual([]);
+  expect(context.onExit).not.toHaveBeenCalled();
+
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(context.client.commands()).toEqual([
+    { kind: 'dismiss_summary', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: managerConversationId },
+  ]));
+  expect(context.app.lastFrame()).not.toContain(getLabel('manager.summary.issueQuestion', 'en'));
 });
 
 it('keeps the saved proposal when /ma is deleted with Backspace like ordinary text', async () => {
