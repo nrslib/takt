@@ -141,7 +141,7 @@ export function resolveTimeoutMs(config) {
   return timeoutMs;
 }
 
-export async function runProcess(command, args, { cwd, env, input, timeoutMs, abortSignal }) {
+export async function runProcess(command, args, { cwd, env, input, timeoutMs, abortSignal, maxOutputBytes }) {
   if (abortSignal?.aborted) {
     throw new Error(`${command} was aborted before it started`);
   }
@@ -162,6 +162,8 @@ export async function runProcess(command, args, { cwd, env, input, timeoutMs, ab
   const stderr = [];
   let timedOut = false;
   let aborted = false;
+  let outputLimitExceeded = false;
+  let outputBytes = 0;
   let inputError;
   let terminationSignal;
 
@@ -191,8 +193,27 @@ export async function runProcess(command, args, { cwd, env, input, timeoutMs, ab
     : undefined;
   abortSignal?.addEventListener('abort', abort, { once: true });
 
-  child.stdout.on('data', (chunk) => { stdout.push(chunk); record?.chunk('stdout', chunk); });
-  child.stderr.on('data', (chunk) => { stderr.push(chunk); record?.chunk('stderr', chunk); });
+  const capture = (stream, chunks, chunk) => {
+    record?.chunk(stream, chunk);
+    if (outputLimitExceeded) return;
+    if (maxOutputBytes === undefined) {
+      chunks.push(chunk);
+      return;
+    }
+    const remaining = maxOutputBytes - outputBytes;
+    const retained = chunk.subarray(0, Math.max(0, remaining));
+    if (retained.length > 0) {
+      chunks.push(retained);
+      outputBytes += retained.length;
+    }
+    if (chunk.length > remaining) {
+      outputLimitExceeded = true;
+      stop(new Error(`${command} output exceeded ${maxOutputBytes} bytes`));
+    }
+  };
+
+  child.stdout.on('data', (chunk) => { capture('stdout', stdout, chunk); });
+  child.stderr.on('data', (chunk) => { capture('stderr', stderr, chunk); });
   child.stdin.on('error', (error) => {
     inputError = error;
     stop(error);
@@ -206,6 +227,7 @@ export async function runProcess(command, args, { cwd, env, input, timeoutMs, ab
     const errorOutput = Buffer.concat(stderr).toString('utf8');
     if (inputError !== undefined) throw inputError;
     if (aborted) throw new Error(`${command} was aborted`);
+    if (outputLimitExceeded) throw new Error(`${command} output exceeded ${maxOutputBytes} bytes`);
     if (timedOut) throw new Error(`${command} timed out after ${timeoutMs}ms: ${errorOutput}`);
     if (code !== 0) {
       const diagnosticOutput = errorOutput.length > 0 ? errorOutput : output;
@@ -218,6 +240,7 @@ export async function runProcess(command, args, { cwd, env, input, timeoutMs, ab
     let failure = error;
     if (inputError !== undefined) failure = inputError;
     else if (aborted) failure = new Error(`${command} was aborted`);
+    else if (outputLimitExceeded) failure = new Error(`${command} output exceeded ${maxOutputBytes} bytes`);
     else if (timedOut) failure = new Error(`${command} timed out after ${timeoutMs}ms: ${Buffer.concat(stderr).toString('utf8')}`);
     failureMessage = failure.message;
     failure.stdout = Buffer.concat(stdout).toString('utf8');

@@ -21,22 +21,34 @@ const ignoredDirectories = new Set(['.git', '.takt', 'node_modules', 'dist', 'co
 const rubricSourcePattern = /\.(?:[cm]?[jt]sx?|css|scss|sass|less|json|svg|html)$/;
 const testFilePattern = /(?:^|\/)(?:__tests__|tests?|test-setup)(?:\/|\.)|\.(?:test|spec)\.[cm]?[jt]sx?$/i;
 const permissionProfileName = 'takt-ui-design-eval';
+const maxCommandOutputBytes = 16 * 1024 * 1024;
 const repositoryRoot = dirname(evalDirectory);
 const nodeRuntimeRoot = dirname(dirname(process.execPath));
 const npmPackageRoot = join(nodeRuntimeRoot,
   ...(process.platform === 'win32' ? ['node_modules', 'npm'] : ['lib', 'node_modules', 'npm']));
 
-function createPermissions(additionalDenyPaths = []) {
-  const runnerHome = process.env.HOME ?? homedir();
+export function createPermissions({
+  runnerHome = process.env.HOME ?? homedir(),
+  nodeExecutablePath = process.execPath,
+  additionalDenyPaths = [],
+  verificationDirectory,
+} = {}) {
+  const filesystem = {};
+  const setPermission = (path, access) => {
+    if (filesystem[path] !== 'deny') filesystem[path] = access;
+  };
+  for (const path of [runnerHome, repositoryRoot, ...additionalDenyPaths]) {
+    setPermission(path, 'deny');
+  }
+  setPermission(nodeExecutablePath, 'read');
+  if (verificationDirectory !== undefined) {
+    filesystem[':workspace_roots'] = { '.': 'read' };
+    setPermission(join(verificationDirectory, 'dist'), 'write');
+  }
   return {
     [permissionProfileName]: {
       extends: ':workspace',
-      filesystem: {
-        [runnerHome]: 'deny',
-        [repositoryRoot]: 'deny',
-        [nodeRuntimeRoot]: 'read',
-        ...Object.fromEntries(additionalDenyPaths.map(path => [path, 'deny'])),
-      },
+      filesystem,
       network: { enabled: false },
     },
   };
@@ -88,25 +100,30 @@ function accessiblePath(env) {
 
 function configureGenerationSandbox(cwd) {
   const isolated = buildFrontendCodexOptions(cwd);
-  const accessible = accessiblePath(isolated.options.env);
-  isolated.options.env[accessible.pathKey] = accessible.entries.join(delimiter);
-  const temporaryDirectory = join(isolated.options.env.HOME, 'tmp');
-  mkdirSync(temporaryDirectory);
-  isolated.options.env.TMPDIR = temporaryDirectory;
-  isolated.options.env.TMP = temporaryDirectory;
-  isolated.options.env.TEMP = temporaryDirectory;
-  isolated.options.env.npm_config_update_notifier = 'false';
-  isolated.options.config = {
-    ...isolated.options.config,
-    default_permissions: permissionProfileName,
-  };
-  isolated.options.configOverrides = [
-    ...(isolated.options.configOverrides ?? []),
-    ...serializeCodexConfig({
-      permissions: createPermissions([isolated.options.env.CODEX_HOME]),
-    }),
-  ];
-  return isolated;
+  try {
+    const accessible = accessiblePath(isolated.options.env);
+    isolated.options.env[accessible.pathKey] = accessible.entries.join(delimiter);
+    const temporaryDirectory = join(isolated.options.env.HOME, 'tmp');
+    mkdirSync(temporaryDirectory);
+    isolated.options.env.TMPDIR = temporaryDirectory;
+    isolated.options.env.TMP = temporaryDirectory;
+    isolated.options.env.TEMP = temporaryDirectory;
+    isolated.options.env.npm_config_update_notifier = 'false';
+    isolated.options.config = {
+      ...isolated.options.config,
+      default_permissions: permissionProfileName,
+    };
+    isolated.options.configOverrides = [
+      ...(isolated.options.configOverrides ?? []),
+      ...serializeCodexConfig({
+        permissions: createPermissions({ additionalDenyPaths: [isolated.options.env.CODEX_HOME] }),
+      }),
+    ];
+    return isolated;
+  } catch (error) {
+    isolated.cleanup();
+    throw error;
+  }
 }
 
 function createCommandSandbox() {
@@ -145,7 +162,10 @@ function createCommandSandbox() {
 async function measure(command, args, cwd, abortSignal) {
   const sandbox = createCommandSandbox();
   const sandboxConfigOverrides = serializeCodexConfig({
-    permissions: createPermissions([sandbox.env.CODEX_HOME]),
+    permissions: createPermissions({
+      additionalDenyPaths: [sandbox.env.CODEX_HOME],
+      verificationDirectory: cwd,
+    }),
   });
   const sandboxArgs = [
     'sandbox', '-P', permissionProfileName,
@@ -158,7 +178,7 @@ async function measure(command, args, cwd, abortSignal) {
   const displayCommand = [sandbox.executablePath, ...sandboxArgs].join(' ');
   try {
     const output = await runProcess(sandbox.executablePath, sandboxArgs, {
-      cwd, env: sandbox.env, timeoutMs: 120_000, abortSignal,
+      cwd, env: sandbox.env, timeoutMs: 120_000, abortSignal, maxOutputBytes: maxCommandOutputBytes,
     });
     return { command: displayCommand, pass: true, output };
   } catch (error) {

@@ -73,6 +73,11 @@ export function inspectUiDesignOutput(observed, { caseId } = {}) {
 
   if (caseId === 'semantic-regression' && files && typeof files === 'object' && !Array.isArray(files)) {
     const cssFiles = Object.entries(files).filter(([path]) => path.endsWith('.css')).map(([, source]) => source);
+    if (typeof files['index.html'] === 'string') {
+      for (const match of files['index.html'].matchAll(/<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi)) {
+        cssFiles.push(match[1]);
+      }
+    }
     for (const property of regressionProperties) {
       const { declaration, reference } = hasRegressionProperty(cssFiles, property);
       if (!declaration) failures.push(`regression: ${property} declaration is missing`);

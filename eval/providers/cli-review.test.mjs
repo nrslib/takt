@@ -641,3 +641,10 @@ test('runProcess preserves partial event stdout on timeout', { timeout: 10000 },
     cwd: EVAL_DIR, input: '', timeoutMs: 2000,
   }), (error) => error.message.includes('timed out') && JSON.parse(error.stdout).type === 'turn.started');
 });
+
+test('runProcess terminates a process that exceeds the combined output byte limit', { timeout: 10000 }, async () => {
+  await assert.rejects(runProcess(process.execPath, ['-e', 'process.stdout.write("x".repeat(40)); process.stderr.write("y".repeat(40)); setInterval(() => {}, 1000)'], {
+    cwd: EVAL_DIR, input: '', timeoutMs: 5000, maxOutputBytes: 64,
+  }), (error) => error.message.includes('output exceeded 64 bytes')
+    && Buffer.byteLength(error.stdout) + Buffer.byteLength(error.stderr) === 64);
+});

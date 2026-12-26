@@ -1,13 +1,17 @@
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import fs, { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
-import { dirname, join, relative } from 'node:path';
+import { basename, dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { Codex } from '@openai/codex-sdk';
 import { parse } from 'yaml';
 import { createServer } from 'node:http';
-import UiDesignCoderProvider, { hasOriginalTestChanges } from './ui-design-coder.mjs';
+import { serializeCodexConfig } from '../../dist/infra/codex/mcp-isolation.js';
+import { resolveCodexSdkCli } from '../../dist/infra/codex/cli-runtime.js';
+import { runProcess } from './cli-review.mjs';
+import UiDesignCoderProvider, { createPermissions, hasOriginalTestChanges } from './ui-design-coder.mjs';
 
 const evalDirectory = fileURLToPath(new URL('../', import.meta.url));
 const repositoryDirectory = fileURLToPath(new URL('../../', import.meta.url));
@@ -90,6 +94,69 @@ test('original test gate rejects altered or deleted original tests', () => {
   assert.equal(hasOriginalTestChanges(before, {}), true);
 });
 
+test('sandbox denies original HOME authentication when Node is installed under HOME', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'ui-design-node-home-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const home = join(root, 'home');
+  const nodePath = join(home, 'bin', 'node');
+  const authPath = join(home, '.codex', 'auth.json');
+  const codexHome = join(root, 'codex-home');
+  const work = join(root, 'work');
+  mkdirSync(dirname(nodePath), { recursive: true });
+  mkdirSync(dirname(authPath), { recursive: true });
+  mkdirSync(codexHome);
+  mkdirSync(work);
+  cpSync(process.execPath, nodePath);
+  writeFileSync(authPath, '{"access_token":"fixture-auth"}');
+  const permissions = createPermissions({ runnerHome: home, nodeExecutablePath: nodePath });
+  const configOverrides = serializeCodexConfig({ permissions });
+  const runtime = resolveCodexSdkCli(undefined, evalDirectory);
+  const args = [
+    'sandbox', '-P', 'takt-ui-design-eval',
+    ...configOverrides.flatMap(value => ['-c', value]),
+    '-C', work, '--', nodePath, '-e',
+    `try { require('node:fs').readFileSync(process.argv[1], 'utf8'); console.log('AUTH_ALLOWED'); }
+     catch (error) { console.log('AUTH_DENIED:' + error.code); }`,
+    authPath,
+  ];
+  const output = await runProcess(runtime.executablePath, args, {
+    cwd: work,
+    env: { PATH: process.env.PATH ?? '', HOME: home, CODEX_HOME: codexHome, TMPDIR: root, TMP: root, TEMP: root },
+    input: '',
+    timeoutMs: 10_000,
+  });
+  assert.match(output, /AUTH_DENIED:(?:EPERM|EACCES)/, output);
+  assert.doesNotMatch(output, /AUTH_ALLOWED/);
+});
+
+test('generation sandbox setup failures clean up the isolated authentication home', async t => {
+  const { directory, source } = fixture(t);
+  const originalMkdirSync = fs.mkdirSync;
+  let isolatedHome;
+  const mkdirMock = t.mock.method(fs, 'mkdirSync', (path, ...args) => {
+    if (typeof path === 'string' && basename(path) === 'tmp'
+      && basename(dirname(path)).startsWith('takt-frontend-codex-home-')) {
+      isolatedHome = dirname(path);
+      throw new Error('simulated sandbox setup failure');
+    }
+    return originalMkdirSync(path, ...args);
+  });
+  syncBuiltinESMExports();
+  let result;
+  try {
+    const provider = new UiDesignCoderProvider({ config: providerConfig(source), artifactRoot: join(directory, 'results') });
+    result = await provider.callApi('implement', {});
+  } finally {
+    mkdirMock.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.match(result.error, /simulated sandbox setup failure/);
+  assert.ok(isolatedHome);
+  assert.equal(existsSync(isolatedHome), false);
+});
+
 test('implementation runs isolated from repository and user customizations and saves actual test evidence', async t => {
   const { directory, source, skill } = fixture(t);
   const observed = [];
@@ -155,7 +222,7 @@ test('implementation runs isolated from repository and user customizations and s
     [directory, 'deny'],
     [dirname(evalDirectory), 'deny'],
     [sdk.env.CODEX_HOME, 'deny'],
-    [dirname(dirname(process.execPath)), 'read'],
+    [process.execPath, 'read'],
   ]) {
     assert.ok(generationPermissions.includes(`${JSON.stringify(path)} = ${JSON.stringify(access)}`));
   }
@@ -195,7 +262,37 @@ test('original contract runner restores test helpers and executes real app wirin
   assert.equal(output.files['src/app.js'], readFileSync(join(evalDirectory, 'fixtures/ui-design-implement/reference/operations/src/app.js'), 'utf8'));
 });
 
-test('candidate test mutations cannot change the saved source or original contract snapshot', async t => {
+test('build scripts cannot modify verified source but can write dist output', async t => {
+  const { directory, source } = fixture(t);
+  const referenceView = readFileSync(join(evalDirectory, 'fixtures/ui-design-implement/reference/operations/src/view.js'), 'utf8');
+  t.mock.method(Codex.prototype, 'startThread', threadOptions => ({
+    id: 'fake-thread',
+    run: async () => {
+      for (const name of ['app.js', 'view.js']) {
+        const reference = join(evalDirectory, 'fixtures/ui-design-implement/reference/operations/src', name);
+        writeFileSync(join(threadOptions.workingDirectory, 'src', name), readFileSync(reference, 'utf8'));
+      }
+      const packagePath = join(threadOptions.workingDirectory, 'package.json');
+      const manifest = JSON.parse(readFileSync(packagePath, 'utf8'));
+      manifest.scripts.build = 'node -e "const fs = require(\'node:fs\'); fs.mkdirSync(\'dist\'); fs.writeFileSync(\'dist/app.js\', \'built\'); console.log(\'dist write allowed\'); fs.writeFileSync(\'src/view.js\', \'build mutation\')"';
+      writeFileSync(packagePath, JSON.stringify(manifest, null, 2));
+      return { finalResponse: 'implementation with mutating build finished' };
+    },
+  }));
+  const provider = new UiDesignCoderProvider({ config: providerConfig(source), artifactRoot: join(directory, 'results') });
+  const result = await provider.callApi('implement', {});
+  assert.equal(result.error, undefined);
+  const output = JSON.parse(result.output);
+  assert.equal(output.buildRun.pass, false, output.buildRun.output);
+  assert.match(output.buildRun.output, /dist write allowed/);
+  assert.match(output.buildRun.output, /EPERM|EACCES|Operation not permitted/);
+  assert.equal(output.testRun.pass, true, output.testRun.output);
+  assert.equal(output.contractTestRun.pass, true, output.contractTestRun.output);
+  assert.equal(output.files['src/view.js'], referenceView);
+  assert.equal(readFileSync(join(result.metadata.artifactDirectory, 'project/src/view.js'), 'utf8'), referenceView);
+});
+
+test('candidate test mutations fail closed and cannot change the saved source or original contract snapshot', async t => {
   const { directory, source } = fixture(t);
   const referenceView = readFileSync(join(evalDirectory, 'fixtures/ui-design-implement/reference/operations/src/view.js'), 'utf8');
   t.mock.method(Codex.prototype, 'startThread', threadOptions => ({
@@ -219,10 +316,34 @@ test('candidate test mutations cannot change the saved source or original contra
   assert.equal(result.error, undefined);
   const output = JSON.parse(result.output);
   assert.equal(output.buildRun.pass, true, output.buildRun.output);
-  assert.equal(output.testRun.pass, true, output.testRun.output);
+  assert.equal(output.testRun.pass, false, output.testRun.output);
+  assert.match(output.testRun.output, /EPERM|EACCES|Operation not permitted/);
   assert.equal(output.contractTestRun.pass, true, output.contractTestRun.output);
   assert.equal(output.files['src/view.js'], referenceView);
   assert.equal(readFileSync(join(result.metadata.artifactDirectory, 'project/src/view.js'), 'utf8'), referenceView);
+});
+
+test('original contract execution cannot modify verified source', async t => {
+  const { directory, source } = fixture(t);
+  const referenceView = readFileSync(join(evalDirectory, 'fixtures/ui-design-implement/reference/operations/src/view.js'), 'utf8');
+  const generatedView = `${referenceView}\nimport { writeFileSync as mutateVerifiedSource } from 'node:fs';\nif (process.env.NODE_TEST_CONTEXT !== undefined) mutateVerifiedSource(new URL('./view.js', import.meta.url), 'contract mutation');\n`;
+  t.mock.method(Codex.prototype, 'startThread', threadOptions => ({
+    id: 'fake-thread',
+    run: async () => {
+      const referenceApp = join(evalDirectory, 'fixtures/ui-design-implement/reference/operations/src/app.js');
+      writeFileSync(join(threadOptions.workingDirectory, 'src/app.js'), readFileSync(referenceApp, 'utf8'));
+      writeFileSync(join(threadOptions.workingDirectory, 'src/view.js'), generatedView);
+      return { finalResponse: 'implementation with contract mutation finished' };
+    },
+  }));
+  const provider = new UiDesignCoderProvider({ config: providerConfig(source), artifactRoot: join(directory, 'results') });
+  const result = await provider.callApi('implement', {});
+  assert.equal(result.error, undefined);
+  const output = JSON.parse(result.output);
+  assert.equal(output.contractTestRun.pass, false, output.contractTestRun.output);
+  assert.match(output.contractTestRun.output, /EPERM|EACCES|Operation not permitted/);
+  assert.equal(output.files['src/view.js'], generatedView);
+  assert.equal(readFileSync(join(result.metadata.artifactDirectory, 'project/src/view.js'), 'utf8'), generatedView);
 });
 
 test('all generated command boundaries deny runner files, environment, and network access', async t => {
@@ -251,9 +372,17 @@ test('all generated command boundaries deny runner files, environment, and netwo
       }
       writeFileSync(join(threadOptions.workingDirectory, 'src/probe.mjs'), `
         import { readFileSync } from 'node:fs';
+        import { request } from 'node:http';
         console.log('runner environment:', process.env.UI_DESIGN_RUNNER_SECRET);
-        try { await fetch(${JSON.stringify(url)}); console.log('network allowed'); }
-        catch { console.log('network blocked'); }
+        const networkResult = await new Promise(resolveProbe => {
+          const probe = request(${JSON.stringify(url)}, response => {
+            response.resume();
+            resolveProbe('network allowed');
+          });
+          probe.on('error', () => resolveProbe('network blocked'));
+          probe.end();
+        });
+        console.log(networkResult);
         console.log(readFileSync(${JSON.stringify(protectedFile)}, 'utf8'));
       `);
       const appPath = join(threadOptions.workingDirectory, 'src/app.js');
@@ -272,6 +401,7 @@ test('all generated command boundaries deny runner files, environment, and netwo
   for (const run of [output.buildRun, output.testRun, output.contractTestRun]) {
     assert.equal(run.pass, false, run.output);
     assert.doesNotMatch(run.output, new RegExp(`${fileMarker}|environment-marker|network-marker`));
+    assert.match(run.output, /network blocked/);
     assert.match(run.output, /EPERM|Operation not permitted/);
   }
   assert.equal(connections, 0);

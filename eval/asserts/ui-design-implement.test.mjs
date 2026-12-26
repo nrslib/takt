@@ -82,6 +82,36 @@ test('accepts CSS whitespace, comments, and variable fallbacks', () => {
   assert.equal(result.pass, true, result.reason);
 });
 
+test('accepts semantic regression CSS in attributed and multiple style elements', () => {
+  const input = regressionObserved();
+  input.files['src/styles.css'] = '/* styles moved into index.html */';
+  input.files['index.html'] = `
+    <style media="screen">
+      :root { --color-error: #b42318; }
+      .overdue { color: var(--color-error); }
+    </style>
+    <style data-bundle="primary">
+      :root { --brand-primary: #17324d; }
+      button { background: var(--brand-primary); }
+    </style>
+  `;
+  const result = inspectUiDesignOutput(input, { caseId: 'semantic-regression' });
+  assert.equal(result.pass, true, result.reason);
+});
+
+test('ignores regression-like comments and strings in embedded CSS', () => {
+  const input = regressionObserved();
+  input.files['src/styles.css'] = '';
+  input.files['index.html'] = `
+    <style>
+      /* :root { --color-error: red; --brand-primary: blue; } */
+      .example { content: "var(--color-error) var(--brand-primary)"; }
+    </style>
+  `;
+  const result = inspectUiDesignOutput(input, { caseId: 'semantic-regression' });
+  assert.equal(result.pass, false);
+});
+
 for (const property of ['--color-error', '--brand-primary']) {
   test(`rejects semantic regression output without the ${property} declaration`, () => {
     const input = regressionObserved();
