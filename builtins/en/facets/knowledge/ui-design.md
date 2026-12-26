@@ -2,11 +2,12 @@
 
 ## Allocating color and attention
 
-Color, contrast, and icons carry information through channels parallel to shape and text. Applying the same emphasis to many ordinary items disperses attention and weakens the signal from exceptions and primary actions.
+Color, contrast, and icons carry information through channels parallel to shape and text. Applying the same emphasis to many ordinary items disperses attention and weakens the signal from exceptions and primary actions. When every item shares the same normal state, show each required state name or normal value as ordinary text without emphasizing it with color, badges, or colored strips. Replace the emphasis with ordinary text rather than removing required normal-state information.
 
 | Condition | Meaning and options |
 |-----------|---------------------|
-| An exception, selection, or primary action must be distinguished from nearby ordinary items | Limited color, contrast, and font weight can carry the difference |
+| An exception that differs from the normal state, such as an error, unverified state, overdue item, or failure, a selection, or a primary action must be distinguished from nearby ordinary items | Limited color, contrast, and font weight can carry the difference |
+| Every item shares the same normal state | Keep each required state name or normal value as ordinary text without color, badge, or colored-strip emphasis |
 | Every item has the same colored badge or strip | Emphasis becomes ordinary background and text alone carries the state difference |
 | State is represented by color alone | The difference disappears with color vision or display conditions, so a state name or shape also carries the information |
 | A brand or design system defines colors | Existing tokens connect meanings to purposes and provide a foundation for consistency |
@@ -41,10 +42,11 @@ More decoration does not imply more polish. Whitespace, alignment, and repeated 
 
 ## Copy and action recognition
 
-Users predict their current location and an action's result from headings and action names. Repeating the same content in a small decorative label before a heading (an eyebrow), the heading, and a subtitle adds no information for that prediction.
+Users predict their current location and an action's result from headings and action names. Show a screen or region name in its heading alone, and default to adding nothing when the heading makes the location clear. Do not automatically add small labels, subtitles, or auxiliary elements before or after it; place necessary explanations next to the corresponding state, action, or input.
 
 | Condition | Meaning and options |
 |-----------|---------------------|
+| A small label, subtitle, or auxiliary element is proposed before or after a heading | Leave it out when the heading alone identifies the location. If a state, action, or input needs explanation, place it next to the corresponding element rather than around the heading. Translating or rephrasing the name adds no new information |
 | A primary action modifies or confirms existing data | A verb combined with its target makes the result easier to predict |
 | An action is named only `Submit` or `Run` | The form mechanism is clear but the domain outcome is not |
 | A promotional subtitle accompanies a feature name | Promotional language mixes with the feature identifier and weakens terminology consistency across screens |

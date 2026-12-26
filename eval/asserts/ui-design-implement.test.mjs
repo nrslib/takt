@@ -66,20 +66,49 @@ test('rejects modified original tests', () => {
   assert.match(result.reason, /original tests were changed/);
 });
 
-test('accepts semantic regression token definitions and references by string inclusion', () => {
+test('accepts semantic regression declarations and references by CSS syntax tokens', () => {
   const result = inspectUiDesignOutput(regressionObserved(), { caseId: 'semantic-regression' });
   assert.equal(result.pass, true, result.reason);
 });
 
-for (const token of ['--color-error:', '--brand-primary:', 'var(--color-error)', 'var(--brand-primary)']) {
-  test(`rejects semantic regression output without ${token}`, () => {
+test('accepts CSS whitespace, comments, and variable fallbacks', () => {
+  const input = regressionObserved();
+  input.files['src/styles.css'] = `
+    :root { --color-error /**/ : #b42318; --brand-primary /* retained */ : #17324d; }
+    .overdue { color: var( /**/ --color-error /**/ ); }
+    button { background: var(--brand-primary, #17324d); }
+  `;
+  const result = inspectUiDesignOutput(input, { caseId: 'semantic-regression' });
+  assert.equal(result.pass, true, result.reason);
+});
+
+for (const property of ['--color-error', '--brand-primary']) {
+  test(`rejects semantic regression output without the ${property} declaration`, () => {
     const input = regressionObserved();
-    input.files['src/styles.css'] = input.files['src/styles.css'].replace(token, token.includes('var(') ? '' : '--removed:');
+    input.files['src/styles.css'] = input.files['src/styles.css'].replace(`${property}:`, '--removed:');
     const result = inspectUiDesignOutput(input, { caseId: 'semantic-regression' });
     assert.equal(result.pass, false);
-    assert.match(result.reason, /regression:/);
+    assert.match(result.reason, new RegExp(`${property} declaration is missing`));
+  });
+
+  test(`rejects semantic regression output without the ${property} reference`, () => {
+    const input = regressionObserved();
+    input.files['src/styles.css'] = input.files['src/styles.css'].replace(`var(${property})`, 'initial');
+    const result = inspectUiDesignOutput(input, { caseId: 'semantic-regression' });
+    assert.equal(result.pass, false);
+    assert.match(result.reason, new RegExp(`${property} reference is missing`));
   });
 }
+
+test('ignores regression-like text in CSS comments and strings', () => {
+  const input = regressionObserved();
+  input.files['src/styles.css'] = `
+    /* :root { --color-error: red; --brand-primary: blue; } */
+    .example { content: "var(--color-error) var(--brand-primary)"; }
+  `;
+  const result = inspectUiDesignOutput(input, { caseId: 'semantic-regression' });
+  assert.equal(result.pass, false);
+});
 
 test('default assertion reads provider output and case vars', () => {
   const result = assertUiDesign('self-reported success', {

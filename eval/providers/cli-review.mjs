@@ -141,7 +141,7 @@ export function resolveTimeoutMs(config) {
   return timeoutMs;
 }
 
-export async function runProcess(command, args, { cwd, input, timeoutMs, abortSignal }) {
+export async function runProcess(command, args, { cwd, env, input, timeoutMs, abortSignal }) {
   if (abortSignal?.aborted) {
     throw new Error(`${command} was aborted before it started`);
   }
@@ -151,7 +151,7 @@ export async function runProcess(command, args, { cwd, input, timeoutMs, abortSi
   const managed = spawnManagedProcess(
     command,
     args,
-    { cwd, stdio: ['pipe', 'pipe', 'pipe'] },
+    { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] },
     controller.signal,
   );
   const { child } = managed;

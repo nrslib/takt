@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { invalidateAllResolvedConfigCache, invalidateGlobalConfigCache } from '../infra/config/index.js';
 import { getGlobalFacetPoolsDir, getProjectFacetPoolsDir, getBuiltinLanguageFacetPoolsDir, getBuiltinSharedFacetPoolsDir } from '../infra/config/paths.js';
 import { loadWorkflowFromFile } from '../infra/config/loaders/workflowFileLoader.js';
@@ -1073,8 +1073,8 @@ steps:
         workflowName: 'development-implement-dynamic',
       });
       const frontend = pool.candidates.find((candidate) => candidate.id === 'frontend');
-      const uiDesignPolicy = frontend?.resolvedPolicyContents.find(({ sourcePath }) => sourcePath?.endsWith('/ui-design.md'));
-      const uiDesignKnowledge = frontend?.resolvedKnowledgeContents.find(({ sourcePath }) => sourcePath?.endsWith('/ui-design.md'));
+      const uiDesignPolicy = frontend?.resolvedPolicyContents.find(({ sourcePath }) => sourcePath && basename(sourcePath) === 'ui-design.md');
+      const uiDesignKnowledge = frontend?.resolvedKnowledgeContents.find(({ sourcePath }) => sourcePath && basename(sourcePath) === 'ui-design.md');
       expect(result.selectedIds).toEqual(['frontend']);
       expect(uiDesignPolicy).toBeDefined();
       expect(uiDesignKnowledge).toBeDefined();

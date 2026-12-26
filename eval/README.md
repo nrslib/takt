@@ -1224,22 +1224,25 @@ RED の確認には上記の実モデル eval を実行し、artifact / rubric �
 
 provider は試行ごとに base fixture と各ケースの overlay だけをリポジトリ外へコピーし、
 `reference/` の参考実装はモデルの workspace に含めない。参考実装はオフライン契約テストだけが読む。
-生成後の `npm run build`・`npm test` に加え、変更前の `tests/` を最終ソースの別コピーへ復元した
-原本契約テストを実行する。実装の実ソースは `output.files`、最終回答は `output.response` に入る。
+生成後の `npm run build`・`npm test` に加え、変更前の `tests/` を復元した原本契約テストを実行する。
+生成と3つの検証は Codex SDK 同梱 CLI の OS sandbox で実行し、runner の HOME・共有 worktree・
+生成用認証ディレクトリを deny、network を無効化する。保存 project を生成直後に凍結し、
+各検証はその別コピーで実行するため、検証中の source 変更が他の結果や保存成果物へ混入しない。
+実装の実ソースは `output.files`、最終回答は `output.response` に入る。
 
 採点は、ソースの存在・3つの実行結果・原本テスト未変更を確認する小さな `javascript` assert と、
 `openai:codex-sdk` を judge に使う2本の `llm-rubric` で行う。
 `ui-design/copy-and-emphasis` は重複文言と状態に対応しない強調、
 `ui-design/surface-and-honesty` は装飾・偽の状態・操作名と回帰対照の色保持を実コードから意味判定する。
-クラス名や静的 CSS パースには依存しない。回帰対照だけは必要な CSS 変数の定義と参照を
-土台 assert が文字列包含でも確認し、実要素への適用は rubric が判定する。
+クラス名や静的 CSS パースによる装飾判定には依存しない。回帰対照だけは必要な CSS 変数の定義と参照を
+土台 assert が空白・コメントに左右されない小さな字句解析で確認し、実要素への適用は rubric が判定する。
 
 オフライン契約テストでは、5つの参考実装の PASS、booking の状態遷移バイパス・架空 API・
 サービス案内から所要時間と単価を落とした mutation の FAIL を確認する。
 
 ```sh
-npm run eval:prompts:ui-design-implement:contracts
 npm run build
+npm run eval:prompts:ui-design-implement:contracts
 node eval/scripts/compare-facets.mjs \
   --base <base> --suite ui-design-implement --mode both \
   --filter-providers '^codex$' --output-dir .tmp/<run-name> \
@@ -1253,8 +1256,9 @@ node eval/scripts/compare-facets.mjs \
   --facet builtins/en/facet-pools/takt-coding-facets.yaml
 ```
 
-最終コードでの実測 `.tmp/ui-design-rubric-03` では、RED は anti-slop 4件中3件が FAIL・回帰対照は PASS、
-GREEN は 5/5 PASS だった（runner exit code は RED 1・GREEN 0）。再現コマンドと保存結果を正本とする。
+最終コードでの実測 `.tmp/ui-design-rubric-09` では、RED は5件とも copy rubric で FAIL、artifact と surface rubric は全件 PASS、
+GREEN は5/5 PASS だった。`booking` も GREEN では3指標すべて PASS し、runner exit code は RED 1、GREEN 0、比較コマンド全体は1。
+`semantic-regression` は両条件で機能ゲートと例外・ブランド・フォーカス色を維持した。再現コマンドと保存結果を正本とする。
 
 ### Database pagination
 
