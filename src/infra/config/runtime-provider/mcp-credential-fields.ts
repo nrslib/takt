@@ -133,6 +133,10 @@ export function parseMcpFlag(argument: string): { readonly name: string; readonl
     : { name, inlineValue: argument.slice(separatorIndex + 1) };
 }
 
+export function isMcpCredentialArgument(argument: string): boolean {
+  const flag = parseMcpFlag(argument);
+  return flag !== undefined && isMcpCredentialFlag(flag.name);
+}
 
 interface McpUrlCredential {
   readonly start: number;
@@ -148,11 +152,12 @@ export function mcpUrlCredentials(url: string): McpUrlCredential[] {
   if (at >= schemeEnd) {
     credentials.push({ start: schemeEnd, value: url.slice(schemeEnd, at), key: 'userinfo' });
   }
-  for (const match of url.matchAll(/[?&#]([^=&#?]+)=([^&#?]*)/gu)) {
+  const authorityEnd = authority?.length ?? 0;
+  for (const match of url.slice(authorityEnd).matchAll(/[?&#]([^=&#?]+)=([^&#?]*)/gu)) {
     const key = new URLSearchParams(`${match[1]}=`).keys().next().value;
     const value = match[2]!;
     if (key !== undefined && isMcpCredentialKey(key)) {
-      credentials.push({ start: match.index + match[0].length - value.length, value, key });
+      credentials.push({ start: authorityEnd + match.index + match[0].length - value.length, value, key });
     }
   }
   return credentials;
@@ -169,8 +174,12 @@ export function mcpCredentialArguments(args: readonly string[]): Map<number, Mcp
     const flag = parseMcpFlag(args[index]!);
     if (flag === undefined || !isMcpCredentialFlag(flag.name)) continue;
     const isHeader = flag.name === '-H' || /(?:^|-)headers?$/u.test(normalizeMcpFlagName(flag.name));
-    if (flag.inlineValue !== undefined) credentials.set(index, { value: flag.inlineValue, isHeader });
-    else if (index + 1 < args.length) credentials.set(++index, { value: args[index]!, isHeader });
+    if (flag.inlineValue !== undefined) {
+      credentials.set(index, { value: flag.inlineValue, isHeader });
+      continue;
+    }
+    const next = args[index + 1];
+    if (next !== undefined && !isMcpCredentialArgument(next)) credentials.set(++index, { value: next, isHeader });
   }
   return credentials;
 }

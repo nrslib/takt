@@ -18,7 +18,7 @@ export function withExecutionSecrets<T>(values: readonly (string | undefined)[],
   return scopedSecrets.run([...(scopedSecrets.getStore() ?? []), ...active], action);
 }
 
-function executionSecretRepresentations(values: readonly string[]): string[] {
+export function executionSecretRepresentations(values: readonly string[]): string[] {
   return [...new Set(values.filter((value) => value.length > 0).flatMap((value) =>
     [value, JSON.stringify(value).slice(1, -1), encodeURIComponent(value.toWellFormed())]))].sort((a, b) => b.length - a.length);
 }

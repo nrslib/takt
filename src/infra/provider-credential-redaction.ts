@@ -4,7 +4,7 @@ import type { StreamCallback, StreamEvent } from '../shared/types/provider.js';
 import { createAgentFailureError, isAgentFailureError } from '../shared/types/agent-failure.js';
 import { getExecutionSecrets, redactExecutionSecrets, withExecutionSecrets } from '../shared/utils/execution-secrets.js';
 
-function redactStreamDiagnostic(event: StreamEvent): StreamEvent {
+export function redactStreamDiagnostic(event: StreamEvent): StreamEvent {
   switch (event.type) {
     case 'error':
       return { ...event, data: {
@@ -58,10 +58,21 @@ export function withProviderCredentialRedaction<Options extends { onStream?: Str
       if (message === detail) throw error;
       throw Object.assign(new Error(message), { name: error instanceof Error ? error.name : 'Error' });
     }
-    if (response.status === 'done' || response.error === undefined) return response;
-    const error = redactExecutionSecrets(response.error);
-    return error === response.error
-      ? response
-      : { ...response, error, content: response.content === response.error ? error : response.content };
+    if (response.status === 'done') return response;
+    const { error, rateLimitInfo } = response;
+    const safeError = error === undefined ? undefined : redactExecutionSecrets(error);
+    const resetAtRaw = rateLimitInfo?.resetAtRaw;
+    const safeResetAtRaw = resetAtRaw === undefined ? undefined : redactExecutionSecrets(resetAtRaw);
+    if (safeError === error && safeResetAtRaw === resetAtRaw) return response;
+    return {
+      ...response,
+      ...(safeError === error ? {} : {
+        error: safeError,
+        content: response.content === error && safeError !== undefined ? safeError : response.content,
+      }),
+      ...(safeResetAtRaw === resetAtRaw || rateLimitInfo === undefined ? {} : {
+        rateLimitInfo: { ...rateLimitInfo, resetAtRaw: safeResetAtRaw },
+      }),
+    };
   });
 }

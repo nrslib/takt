@@ -1,17 +1,20 @@
-import { withExecutionSecrets } from '../../shared/utils/execution-secrets.js';
+import { executionSecretRepresentations, getExecutionSecrets, withExecutionSecrets } from '../../shared/utils/execution-secrets.js';
 import type { ChildProcess } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 import { randomBytes } from 'node:crypto';
 import { getErrorMessage } from '../../shared/utils/error.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
+import { addSensitiveValue, maskSensitiveRanges, sensitiveTextRanges, substringSensitiveRanges } from '../../shared/utils/sensitive-text.js';
 import { crossSpawn } from '../../shared/utils/spawn.js';
 import { buildEnvWithNestedObservabilitySnapshot } from '../../shared/telemetry/index.js';
+import { isMcpCredentialKey } from '../config/runtime-provider/mcp-credential-fields.js';
 import type { OpenCodeRuntime } from './runtime.js';
 import type { ManagedOpenCodeTransport } from './transport.js';
 import { createV2Transport } from './v2-transport.js';
 
 const OPENCODE_SERVER_HOSTNAME = '127.0.0.1';
 const CHILD_TERMINATION_GRACE_MS = 500;
+const OUTPUT_TAIL_MAX_CHARS = 2000;
 
 export interface OpenCodeServerStartOptions {
   runtime: OpenCodeRuntime;
@@ -122,9 +125,22 @@ function stopChild(child: ChildProcess): Promise<void> {
   });
 }
 
-function formatServerExitError(output: string, code: number | null, signal: NodeJS.Signals | null): Error {
+function formatServerExitError(
+  output: string,
+  secretRepresentations: readonly string[],
+  cookieRepresentations: ReadonlySet<string>,
+  code: number | null,
+  signal: NodeJS.Signals | null,
+): Error {
   const cause = code === null ? String(signal) : String(code);
-  const detail = output.trim() === '' ? '' : `\nServer output: ${sanitizeSensitiveText(output)}`;
+  const tailStart = Math.max(0, output.length - OUTPUT_TAIL_MAX_CHARS);
+  const ranges = [
+    ...sensitiveTextRanges(output, cookieRepresentations),
+    ...substringSensitiveRanges(output, secretRepresentations),
+  ].filter(({ end }) => end > tailStart)
+    .map(({ start, end }) => ({ start: Math.max(0, start - tailStart), end: end - tailStart }));
+  const tail = maskSensitiveRanges(output.slice(tailStart), ranges).slice(-OUTPUT_TAIL_MAX_CHARS);
+  const detail = tail.trim() === '' ? '' : `\nServer output: ${tail}`;
   return new Error(`OpenCode server exited with code ${cause}${detail}`);
 }
 
@@ -136,8 +152,42 @@ export function startOpenCodeServer(options: OpenCodeServerStartOptions): Promis
   return withExecutionSecrets(Object.values(options.mcpEnvironment ?? {}), () => spawnOpenCodeServer(options));
 }
 
+function collectMcpHeaderSecrets(
+  config: OpenCodeServerStartOptions['config'],
+  secrets: Set<string>,
+  headerValuesAndCookieComponents: Set<string>,
+): void {
+  const mcp = config.mcp;
+  if (typeof mcp !== 'object' || mcp === null || !('servers' in mcp)) return;
+  const { servers } = mcp;
+  if (typeof servers !== 'object' || servers === null) return;
+
+  const entries: unknown[] = Object.values(servers);
+  for (const server of entries) {
+    if (typeof server !== 'object' || server === null || !('type' in server) || server.type !== 'remote' || !('headers' in server)) continue;
+    const { headers } = server;
+    if (typeof headers !== 'object' || headers === null) continue;
+    for (const [name, value] of Object.entries(headers)) {
+      if (typeof value === 'string' && isMcpCredentialKey(name)) {
+        addSensitiveValue(secrets, value);
+        addSensitiveValue(headerValuesAndCookieComponents, value, name);
+      }
+    }
+  }
+}
+
 async function spawnOpenCodeServer(options: OpenCodeServerStartOptions): Promise<OpenCodeServerProcess> {
   const password = randomBytes(32).toString('base64url');
+  const secrets = new Set([...getExecutionSecrets(), password]);
+  const headerValuesAndCookieComponents = new Set<string>();
+  collectMcpHeaderSecrets(options.config, secrets, headerValuesAndCookieComponents);
+  const secretRepresentations = executionSecretRepresentations([...secrets]);
+  const cookieComponents = [...headerValuesAndCookieComponents].filter((value) => !secrets.has(value));
+  const cookieRepresentations = executionSecretRepresentations(cookieComponents);
+  const cookieSensitiveValues = new Set(cookieRepresentations);
+  // A value that straddles the display boundary must still be present in full for matching.
+  const longestRepresentation = Math.max(secretRepresentations[0]!.length, cookieRepresentations[0]?.length ?? 0);
+  const outputCaptureLength = OUTPUT_TAIL_MAX_CHARS + longestRepresentation - 1;
   const child = crossSpawn(
     options.runtime.command,
     ['serve', `--hostname=${OPENCODE_SERVER_HOSTNAME}`, `--port=${options.port}`],
@@ -152,13 +202,12 @@ async function spawnOpenCodeServer(options: OpenCodeServerStartOptions): Promise
   );
 
   let output = '';
-  const OUTPUT_TAIL_MAX_CHARS = 2000;
   const stdoutDecoder = new StringDecoder('utf8');
   const stderrDecoder = new StringDecoder('utf8');
   let stdoutDecoderEnded = false;
   let stderrDecoderEnded = false;
   const appendOutput = (text: string): void => {
-    output = (output + text).slice(-OUTPUT_TAIL_MAX_CHARS);
+    output = (output + text).slice(-outputCaptureLength);
   };
   const finishStdoutOutput = (): void => {
     if (stdoutDecoderEnded) return;
@@ -267,7 +316,7 @@ async function spawnOpenCodeServer(options: OpenCodeServerStartOptions): Promise
     const onChildExit = (code: number | null, signal: NodeJS.Signals | null): void => {
       if (started) {
         if (!closing) {
-          notifyRuntimeError(formatServerExitError(output, code, signal));
+          notifyRuntimeError(formatServerExitError(output, secretRepresentations, cookieSensitiveValues, code, signal));
           closing = true;
         }
         // `exit` is not stdio EOF; keep the data/end listeners so bytes that
@@ -275,7 +324,7 @@ async function spawnOpenCodeServer(options: OpenCodeServerStartOptions): Promise
         removeProcessEventHandlers();
         return;
       }
-      fail(formatServerExitError(output, code, signal));
+      fail(formatServerExitError(output, secretRepresentations, cookieSensitiveValues, code, signal));
     };
     const onChildClose = (): void => {
       finishOutput();

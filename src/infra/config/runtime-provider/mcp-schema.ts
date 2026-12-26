@@ -1,4 +1,4 @@
-import { isMcpCredentialKey, mcpCredentialArguments, mcpUrlCredentials } from './mcp-credential-fields.js';
+import { isMcpCredentialArgument, isMcpCredentialKey, mcpCredentialArguments, mcpUrlCredentials } from './mcp-credential-fields.js';
 import { recordMcpExecutionCredentials } from './mcp-credentials.js';
 /**
  * Zod schema for the runtime.yaml `mcp` section (issue #1137).
@@ -265,11 +265,12 @@ function redactMcpArgs(args: string[] | undefined): string[] | undefined {
       redactNext = false;
       continue;
     }
-    if (redactNext) {
+    if (redactNext && !isMcpCredentialArgument(arg)) {
       result.push(REDACTED);
       redactNext = false;
       continue;
     }
+    redactNext = false;
     const delimiter = arg.search(/[=:]/);
     const argumentName = delimiter >= 0 ? arg.slice(0, delimiter) : arg;
     if (!SECRET_ARGUMENT_NAME.test(argumentName)) {

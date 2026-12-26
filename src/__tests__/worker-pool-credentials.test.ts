@@ -192,3 +192,21 @@ it('redacts provider diagnostics without altering response content or streamed t
     { type: 'error', data: { message: 'Authentication error: [REDACTED]' } },
   ]);
 });
+
+it.each([undefined, 'usage limit reached'])('redacts a reset time independently of the error message (%s)', async (error) => {
+  const secret = 'fixture-reset-time-credential';
+  const rateLimitInfo = { provider: 'claude-headless', source: 'sdk_error', detectedAt: new Date() } as const;
+
+  const response = await withProviderCredentialRedaction([secret], {}, async () => ({
+    persona: 'fixture',
+    status: 'rate_limited',
+    content: '',
+    timestamp: rateLimitInfo.detectedAt,
+    error,
+    rateLimitInfo: { ...rateLimitInfo, resetAtRaw: `2:30pm ${secret}` },
+  }));
+
+  expect(response.status).toBe('rate_limited');
+  expect(response.error).toBe(error);
+  expect(response.rateLimitInfo).toEqual({ ...rateLimitInfo, resetAtRaw: '2:30pm [REDACTED]' });
+});
