@@ -34,6 +34,8 @@
     "eval:prompts:merge-ci-recovery": "npm run eval:prompts:merge-ci-recovery:contracts && node eval/scripts/run-evals.mjs merge-ci-investigation merge-ci-review --prepare --no-cache --repeat 3",
     "eval:prompts:frontend-mediator-review": "node eval/scripts/run-evals.mjs --prepare frontend-mediator-review --no-cache",
     "eval:prompts:frontend-mediator-coder": "node eval/scripts/run-evals.mjs --prepare frontend-mediator-coder --no-cache",
+    "eval:prompts:ui-design-implement:contracts": "node --test eval/asserts/ui-design-implement.test.mjs eval/asserts/ui-design-fixture-contracts.test.mjs eval/providers/ui-design-coder.test.mjs eval/scripts/compare-facets.test.mjs eval/suite-registry.test.mjs",
+    "eval:prompts:ui-design-implement": "npm run eval:prompts:ui-design-implement:contracts && node eval/scripts/run-evals.mjs --prepare ui-design-implement --no-cache",
     "eval:prompts:interactive-topic-boundary": "node --import tsx --test eval/asserts/interactive-topic-boundary.test.mjs eval/suite-registry.test.mjs && node eval/scripts/run-evals.mjs interactive-topic-boundary --no-cache --repeat 3",
     "eval:prompts:db-pagination:contracts": "node --test eval/asserts/db-pagination-fixture.test.mjs eval/asserts/db-pagination-implement.test.mjs eval/providers/pagination-skill-isolation.test.mjs eval/suite-registry.test.mjs",
     "eval:prompts:db-pagination": "npm run eval:prompts:db-pagination:contracts && node eval/scripts/run-evals.mjs --prepare db-pagination db-pagination-adjudication db-pagination-implement --no-cache",
