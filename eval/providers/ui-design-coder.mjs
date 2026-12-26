@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Codex } from '@openai/codex-sdk';
 import { resolveCodexSdkCli } from '../../dist/infra/codex/cli-runtime.js';
@@ -136,10 +136,15 @@ function createCommandSandbox() {
     for (const path of [home, codexHome]) mkdirSync(path);
     const npmRuntime = join(temporaryDirectory, 'npm-runtime');
     cpSync(npmPackageRoot, npmRuntime, { recursive: true });
+    const nodeRuntime = join(temporaryDirectory, 'node-runtime');
+    mkdirSync(nodeRuntime);
+    const nodeExecutablePath = join(nodeRuntime, basename(process.execPath));
+    // Node can crash setting npm's process title when its executable remains inside a denied home.
+    cpSync(process.execPath, nodeExecutablePath);
     const runtime = resolveCodexSdkCli(undefined, evalDirectory);
     const env = buildCommandEnv(process.env);
     const accessible = accessiblePath(env);
-    env[accessible.pathKey] = [...runtime.pathDirs, ...accessible.entries].join(delimiter);
+    env[accessible.pathKey] = [nodeRuntime, ...runtime.pathDirs, ...accessible.entries].join(delimiter);
     env.HOME = home;
     env.USERPROFILE = home;
     env.CODEX_HOME = codexHome;
@@ -149,6 +154,7 @@ function createCommandSandbox() {
     env.npm_config_update_notifier = 'false';
     return {
       executablePath: runtime.executablePath,
+      nodeExecutablePath,
       npmCliPath: join(npmRuntime, 'bin', 'npm-cli.js'),
       env,
       cleanup: () => rmSync(root, { recursive: true, force: true }),
@@ -163,17 +169,17 @@ async function measure(command, args, cwd, abortSignal) {
   const sandbox = createCommandSandbox();
   const sandboxConfigOverrides = serializeCodexConfig({
     permissions: createPermissions({
+      nodeExecutablePath: sandbox.nodeExecutablePath,
       additionalDenyPaths: [sandbox.env.CODEX_HOME],
       verificationDirectory: cwd,
     }),
   });
+  const executable = command === 'npm' || command === process.execPath ? sandbox.nodeExecutablePath : command;
+  const executableArgs = command === 'npm' ? [sandbox.npmCliPath, ...args] : args;
   const sandboxArgs = [
     'sandbox', '-P', permissionProfileName,
     ...sandboxConfigOverrides.flatMap(value => ['-c', value]),
-    '-C', cwd, '--',
-    ...(command === 'npm'
-      ? [process.execPath, sandbox.npmCliPath, ...args]
-      : [command, ...args]),
+    '-C', cwd, '--', executable, ...executableArgs,
   ];
   const displayCommand = [sandbox.executablePath, ...sandboxArgs].join(' ');
   try {

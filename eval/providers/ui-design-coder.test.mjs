@@ -262,6 +262,29 @@ test('original contract runner restores test helpers and executes real app wirin
   assert.equal(output.files['src/app.js'], readFileSync(join(evalDirectory, 'fixtures/ui-design-implement/reference/operations/src/app.js'), 'utf8'));
 });
 
+test('real npm commands run while the original runner HOME is denied', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const { directory, source } = fixture(t);
+  delete process.env.HOME;
+  t.mock.method(Codex.prototype, 'startThread', threadOptions => ({
+    id: 'fake-thread',
+    run: async () => {
+      for (const name of ['app.js', 'view.js']) {
+        const reference = join(evalDirectory, 'fixtures/ui-design-implement/reference/operations/src', name);
+        writeFileSync(join(threadOptions.workingDirectory, 'src', name), readFileSync(reference, 'utf8'));
+      }
+      return { finalResponse: 'reference implementation finished' };
+    },
+  }));
+  const provider = new UiDesignCoderProvider({ config: providerConfig(source), artifactRoot: join(directory, 'results') });
+  const result = await provider.callApi('implement', {});
+  assert.equal(result.error, undefined);
+  const output = JSON.parse(result.output);
+  assert.equal(output.buildRun.pass, true, output.buildRun.output);
+  assert.equal(output.testRun.pass, true, output.testRun.output);
+});
+
 test('build scripts cannot modify verified source but can write dist output', async t => {
   const { directory, source } = fixture(t);
   const referenceView = readFileSync(join(evalDirectory, 'fixtures/ui-design-implement/reference/operations/src/view.js'), 'utf8');
