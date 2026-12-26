@@ -157,6 +157,17 @@ test('generation sandbox setup failures clean up the isolated authentication hom
   assert.equal(existsSync(isolatedHome), false);
 });
 
+test('an unavailable artifact directory leaves no isolated working copy', async t => {
+  const { directory, source } = fixture(t);
+  const artifactRoot = join(directory, 'blocked');
+  writeFileSync(artifactRoot, 'not a directory');
+  const provider = new UiDesignCoderProvider({ config: providerConfig(source), artifactRoot });
+  const copies = () => readdirSync(tmpdir()).filter(name => name.startsWith('takt-prompt-eval-fixture-'));
+  const before = new Set(copies());
+  await assert.rejects(provider.callApi('implement', {}), error => error.path?.startsWith(artifactRoot));
+  assert.deepEqual(copies().filter(name => !before.has(name)), []);
+});
+
 test('implementation runs isolated from repository and user customizations and saves actual test evidence', async t => {
   const { directory, source, skill } = fixture(t);
   const observed = [];

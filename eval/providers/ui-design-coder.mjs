@@ -244,9 +244,9 @@ export default class UiDesignCoderProvider {
     const config = mergeCliReviewConfig(this.config, context);
     const timeoutMs = resolveTimeoutMs(config);
     if (timeoutMs === 0) throw new Error('UI design Codex requires a positive timeout_ms');
-    const workingDirectory = prepareWorkingDirectory({ ...config, isolate_working_dir: true });
     const artifactDirectory = join(this.artifactRoot, randomUUID());
     mkdirSync(artifactDirectory, { recursive: true });
+    const workingDirectory = prepareWorkingDirectory({ ...config, isolate_working_dir: true });
     try {
       const before = readFiles(workingDirectory.cwd);
       const renderedPrompt = rewriteWorkingDirectoryPaths(prompt, workingDirectory);
