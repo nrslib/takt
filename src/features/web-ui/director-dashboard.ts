@@ -13,7 +13,7 @@ import { StandaloneInquiryStore } from '../../infra/goals/standalone-inquiries.j
 import { isGoalFinished } from '../../infra/goals/activity.js';
 import { GoalAnswerInputSchema, type GoalAnswerInput, type GoalQuestion } from '../../infra/goals/schema.js';
 import { goalDeletionVersion } from '../director/deleteGoal.js';
-import { makeDirectorGoalRequest, parseDirectorGoalRequest } from '../manager/goalProposalRequest.js';
+import { makeGoalRequest, parseGoalProposalRequest } from '../manager/goalProposalRequest.js';
 import type { GoalProposalRequest } from '../../shared/types/goal-proposal-request.js';
 import { globalDaemonConfiguration } from '../daemon/configuration.js';
 import { DaemonRouting, routeAssignment } from '../daemon/routing.js';
@@ -161,7 +161,8 @@ export class DirectorDashboard {
   }
 
   private async sendCommand(input: z.output<typeof directorCommand>, images?: readonly PastedImage[]) {
-    const requestedTarget = input.kind === 'create-proposal' || input.kind === 'delete-goal' ? DIRECTOR_ID : 'target' in input ? input.target : undefined;
+    const requestedTarget = input.kind === 'delete-goal' ? DIRECTOR_ID : input.kind === 'create-proposal'
+      ? input.target ?? DIRECTOR_ID : 'target' in input ? input.target : undefined;
     let webOperation: WebOperation | undefined;
     if ('clientOperationId' in input && input.clientOperationId !== undefined) {
       const { clientOperationId: id, ...command } = input;
@@ -189,13 +190,14 @@ export class DirectorDashboard {
     images?: readonly PastedImage[]): Promise<CommandReceipt> {
     if (input.kind === 'create-proposal') {
       const { mode, comment } = input;
-      return this.submitGoalProposal({ mode, ...(comment === undefined ? {} : { comment }) }, webOperation);
+      return this.submitGoalProposal(input.target ?? DIRECTOR_ID, { mode, ...(comment === undefined ? {} : { comment }) }, webOperation);
+    }
+    if (input.kind === 'message' && input.goal === undefined && input.preparedNotice === undefined && input.proposalReference === undefined) {
+      const request = parseGoalProposalRequest(input.text, 'web');
+      if (request !== undefined) return this.submitGoalProposal(input.target, request, webOperation,
+        input.target === DIRECTOR_ID ? input.text : undefined, images);
     }
     if (input.kind === 'message' && input.target === DIRECTOR_ID && input.goal === undefined) {
-      if (input.preparedNotice === undefined && input.proposalReference === undefined) {
-        const request = parseDirectorGoalRequest(input.text, 'web');
-        if (request !== undefined) return this.submitGoalProposal(request, webOperation, input.text, images);
-      }
       return this.accept(director, {
         kind: 'message', text: input.preparedNotice !== undefined
           ? await this.noticeMessage(input.preparedNotice, input.text)
@@ -316,11 +318,15 @@ export class DirectorDashboard {
     });
   }
 
-  private async submitGoalProposal(request: GoalProposalRequest, webOperation: WebOperation | undefined, sourceText?: string,
+  private async submitGoalProposal(target: string, request: GoalProposalRequest, webOperation: WebOperation | undefined, sourceText?: string,
     images?: readonly PastedImage[]) {
     const directory = await resolveDaemonConfigDirectory(this.configDirectory);
     const { language = 'en' } = await globalDaemonConfiguration(directory);
-    return this.accept(director, makeDirectorGoalRequest(language, request, sourceText), webOperation, images);
+    const assignment = target === DIRECTOR_ID ? director
+      : this.assignment(directorInventory(await this.conversations.read(director)), target);
+    await this.verifyAssignment(assignment);
+    return this.accept(assignment, makeGoalRequest(language, assignment.kind === 'daemon' ? 'director' : 'manager', request, sourceText),
+      webOperation, images);
   }
 
   async acceptance(params: URLSearchParams): Promise<AcceptanceResult> {

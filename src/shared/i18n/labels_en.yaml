@@ -545,6 +545,7 @@ director:
   managerInterrupted: "Manager {managerId} message was interrupted (operation ID: {operationId}): {message}"
 manager:
   verifyRepositoryRequired: "Which repository should be verified? Specify the repository, create a proposal with /make-goal, and run /verify again."
+  verifyProposalSelectionRequired: "Open the Manager for this workspace in the TUI, use Ctrl+P to display the proposal you want to verify, then run /verify again."
   verifyProposalRevision: "Verification for proposal revision {revision}"
   verifyProposalQuintGenerationFailed: "Could not generate a Quint specification for this proposal."
   verifyProposalQuintOutcome:
@@ -608,7 +609,7 @@ manager:
   assignmentHeading: "Assignment: {name}"
   assignmentHeadingMultiple: "Assignment: {name} + {count} more"
   counts: "Ongoing {goals} / Awaiting merge {awaiting} / Pending {questions}"
-  inputHint: "Enter Send  Shift+Enter Newline  Esc Interrupt  ^R Inquiries  ^G Goals  ^T Epics  ^C Exit"
+  inputHint: "Enter Send  Shift+Enter Newline  Esc Interrupt  ^P Proposals  ^R Inquiries  ^G Goals  ^T Epics  ^C Exit"
   epics:
     listTitle: "Epics"
     detailTitle: "Epic details"
@@ -648,7 +649,10 @@ manager:
       failed: "Failed"
       superseded: "Superseded"
       stale: "Stale"
-  makeGoalDescription: "Create or regenerate a goal proposal"
+  makeGoalDescription: "Create one goal proposal (optional comment)"
+  makeGoalsDescription: "Create a batch of new goal proposals (optional comment)"
+  summaryNextHint: "^P Next proposal"
+  goBatchSummaryRequest: "Create a batch of new goal proposals for the agreed items."
   clearDescription: "Clear the conversation and start fresh"
   slackGoalApprove: "Register goal"
   trackingIssue: "Tracking issue {url}"
@@ -680,8 +684,8 @@ manager:
     issueHint: "↑↓ Select  Enter Confirm  Esc Return to proposal"
     issueCancel: "Return to proposal"
     issueCancelled: "Continue from the goal proposal."
-    continue: "Return to conversation without registering"
-    dismissHint: "Choosing “Return to conversation without registering” or typing changes dismisses the proposal."
+    continue: "Dismiss this proposal"
+    dismissHint: "Esc or typing keeps the proposal. Ctrl+P shows it again."
   inputUnavailableDuringAbort: "Cannot enter input during abort confirmation. Finish the confirmation before typing."
   inputUnavailableDuringDelete: "Cannot enter input during delete confirmation. Finish the confirmation before typing."
   conversationFailureNotification: |-

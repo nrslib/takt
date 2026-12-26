@@ -171,8 +171,9 @@ export function createDaemonConversationInput(options: {
             return { kind: 'accepted', operationId: command.operationId };
           } finally { snapshot.cancel(); }
         }
-        if (command.kind === 'message' && (command.requestProposalBatch === true || command.goalProposalRequest !== undefined)
-          && (attachment.input.assignment.kind !== 'daemon' || attachment.input.speaker.namespace === 'agent')) {
+        if (command.kind === 'message' && command.requestProposal === true
+          && (attachment.input.speaker.namespace === 'agent' || attachment.input.assignment.kind !== 'daemon'
+            && command.requestProposalBatch === true && command.goalProposalRequest === undefined)) {
           throw new ConversationError('invalid_input');
         }
         if (command.kind === 'delete_director_goal') {
@@ -200,11 +201,13 @@ export function createDaemonConversationInput(options: {
             }
           } finally { snapshot.cancel(); }
         }
-        const accept = (): Promise<Admission> => {
+        const accept = (imageReferences?: string[]): Promise<Admission> => {
           if (!accepting) return Promise.resolve({ kind: 'rejected', reason: 'stopping' });
+          const proposalImages = command.kind === 'message' && command.goalProposalRequest !== undefined ? imageReferences : undefined;
           return options.ingress.accept({ eventId: webOperationEventIdFromRequest(request.requestId) ?? randomUUID(),
             requestId: request.requestId, conversationId: id,
             source: attachment.input.binding.port === 'tui' ? 'tui' : 'slack', occurredAt: new Date().toISOString(),
+            ...(proposalImages === undefined ? {} : { proposalImages }),
             event: command.kind === 'answer_question' ? { kind: 'inquiry_answer', command }
               : { kind: 'human_command', command, speaker: attachment.input.speaker,
                 ...(attachment.input.agentOverrides === undefined ? {} : { agentOverrides: attachment.input.agentOverrides }) } });

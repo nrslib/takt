@@ -366,8 +366,7 @@ export async function callAIWithRetry(
           : [...new Set([...(allowedTools ?? []), ...conversationAllowedTools])];
     // Per-call permissionMode is used for operations with a dedicated constraint; a session-level
     // mode is resolved user configuration and must still reach the provider for explicit-constraint errors.
-    const permissionModeForProvider = ctx.providerType !== 'deepseek-harness'
-      && providerSupportsPermissionControls(ctx.providerType) === false
+    const permissionModeForProvider = providerSupportsPermissionControls(ctx.providerType) === false
       ? ctx.permissionMode
       : options.permissionMode ?? ctx.permissionMode;
     // Only the terminal caller owns stdout; a silent caller (the Ink TUI) renders

@@ -51,7 +51,7 @@ export type SnapshotValue =
   | EpicSnapshot
   | { kind: 'state'; state: ConversationState }
   | { kind: 'tool_history'; history: ToolActivityTurnState; acceptedSequence?: number }
-  | { kind: 'user_message'; operationId: string; message: string; acceptedSequence: number; pending: boolean; goalProposalRequest?: GoalProposalRequest }
+  | { kind: 'user_message'; operationId: string; message: string; acceptedSequence: number; pending: boolean; goalProposalRequest?: GoalProposalRequest; proposalImages?: readonly string[] }
   | { kind: 'turn_result'; operationId: string; acceptedSequence: number; result: OperationResult }
   | { kind: 'assignment'; assignment: ConversationDisplayAssignment }
   | { kind: 'goal'; goal: ConversationDisplayGoal }
@@ -88,12 +88,12 @@ export type PortOutput =
   | { kind: 'tool_output'; key: string; text: string; tail?: string }
   | { kind: 'activity'; operationId: string; generation: number; activity: ConversationActivity }
   | (ConversationText & { operationId: string; generation: number })
-  | { kind: 'user_message'; operationId: string; message: string; goalProposalRequest?: GoalProposalRequest }
+  | { kind: 'user_message'; operationId: string; message: string; goalProposalRequest?: GoalProposalRequest; proposalImages?: readonly string[] }
   | { kind: 'reply' | 'progress'; operationId: string; message: string }
   | { kind: 'pending' | 'running'; state: ConversationState }
   | { kind: 'notice'; id: string; message: string; directorNotice?: DirectorNoticeAttribution }
   | { kind: 'inquiry'; target: QuestionTarget; question: GoalQuestion }
-  | { kind: 'result'; operationId: string; result: OperationResult };
+  | { kind: 'result'; operationId: string; result: OperationResult; reopenProposal?: { proposalId: string; revision: number } };
 export interface ConversationDelivery {
   deliver(conversationId: string, output: PortOutput, version: OutputVersion, signal?: AbortSignal): Promise<
     { kind: 'delivered' } | { kind: 'unavailable'; reason: string }>;

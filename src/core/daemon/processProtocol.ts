@@ -13,6 +13,7 @@ import { TrackingIssueAttemptSchema } from '../../infra/goals/registration-issue
 import { DirectorNotificationSubjectSchema } from '../../infra/daemon/notifications.js';
 import { DirectorInquiryReminderEventSchema, DirectorStateObservationSchema, type AcceptedEvent, type WatchObservation, type HumanCommand, type TurnEvent } from './events.js';
 import type { ConversationChange, ConversationTurnState, TurnIdentity, TurnOutcome, TurnStart } from './messages.js';
+import { ProposalImagesSchema } from '../../shared/types/image-attachments.js';
 
 export const TURN_PROTOCOL_VERSION = 1;
 /**
@@ -80,7 +81,7 @@ const event = z.discriminatedUnion('kind', [
   PatrolEventSchema,
 ]);
 const acceptedEvent = z.object({ eventId: id, requestId: id, conversationId: id,
-  source: z.enum(['tui', 'slack', 'run', 'director', 'watcher', 'daemon']), occurredAt: z.iso.datetime(), event,
+  source: z.enum(['tui', 'slack', 'run', 'director', 'watcher', 'daemon']), occurredAt: z.iso.datetime(), proposalImages: ProposalImagesSchema.optional(), event,
   operationId: id, acceptedSequence: version.refine((v) => v > 0), lane: z.enum(['human', 'other']),
 }).strict().refine((value) => (value.lane === 'human') === ['human_command', 'inquiry_answer'].includes(value.event.kind)) satisfies z.ZodType<AcceptedEvent>;
 const operationResult = z.discriminatedUnion('kind', [
@@ -95,7 +96,7 @@ const operationResult = z.discriminatedUnion('kind', [
 const outcome = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('deferred') }).strict(),
   z.object({ kind: z.literal('completed'), result: operationResult, change: change.optional(),
-    proposalEvent: z.object({ proposals: z.array(PendingSummarySchema), message: text.min(1) }).strict().optional() }).strict(),
+    proposalEvent: z.object({ proposals: z.array(PendingSummarySchema), message: text.min(1), redisplay: z.literal(true).optional() }).strict().optional() }).strict(),
   z.object({ kind: z.literal('failed'), message: text, change: change.optional() }).strict(),
   z.object({ kind: z.literal('interrupted'), message: text.optional(), change: change.optional() }).strict(),
 ]) satisfies z.ZodType<TurnOutcome>;

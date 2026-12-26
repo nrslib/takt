@@ -161,7 +161,8 @@ export class ManagerImageAttachments {
     await store.save(remaining);
   }
 
-  async accept<T>(cwd: string, conversationId: string, owner: string, text: string, ids: readonly string[], accept: () => Promise<T>): Promise<T> {
+  async accept<T>(cwd: string, conversationId: string, owner: string, text: string, ids: readonly string[],
+    accept: (placeholders: string[]) => Promise<T>): Promise<T> {
     const store = new ConversationImageStore(cwd, conversationId);
     return store.exclusive(async () => {
       const metadata = await store.read();
@@ -173,7 +174,7 @@ export class ManagerImageAttachments {
       const referenced = selectReferencedImageAttachments(text, images.map((image) => ({ placeholder: image.placeholder,
         tempPath: image.path, fileName: basename(image.path) })));
       if (referenced.length !== images.length) throw new ConversationError('invalid_input');
-      return accept();
+      return accept(images.map(({ placeholder }) => placeholder));
     });
   }
 

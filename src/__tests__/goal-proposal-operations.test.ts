@@ -6,6 +6,7 @@ import {
   listTaktGoalProposals,
   rejectTaktGoalProposal,
 } from '../features/mcp/goalProposalOperations.js';
+import { getGoalProposalInputSchema } from '../features/mcp/schemas.js';
 import type { ConversationCommand, PortOutput } from '../features/manager/conversationPort.js';
 import { conversationId } from '../infra/conversations/identity.js';
 import { ConversationRecordSchema } from '../infra/conversations/schema.js';
@@ -74,6 +75,16 @@ function recordFixture(
   });
 }
 
+function pendingProposalBatch() {
+  const record = recordFixture(repositoryAssignment, { revision, repositoryDirectory: cwd, summary });
+  const [first] = record.proposals;
+  if (first === undefined) throw new Error('Missing first proposal in fixture');
+  const second = { ...first, proposalId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', revision: first.revision + 1,
+    summary: { ...summary, objective: 'Search archived reports' } };
+  doubles.read.mockResolvedValue({ record: { ...record, revision: second.revision, proposals: [first, second] } });
+  return { first, second };
+}
+
 let emit: ((output: PortOutput) => void) | undefined;
 
 beforeEach(() => {
@@ -124,6 +135,18 @@ it('lists the pending goal proposal of the current repository conversation', asy
   for (const text of [summary.objective, ...summary.outOfScope, ...summary.acceptanceCriteria]) {
     expect(firstTextContent(result.content)).not.toContain(text);
   }
+});
+
+it('lists both pending revisions so the Manager MCP client can select a proposal', async () => {
+  const { first, second } = pendingProposalBatch();
+
+  const result = await listTaktGoalProposals({ cwd }, {});
+
+  expect(result.isError, firstTextContent(result.content)).toBeUndefined();
+  const { proposals } = JSON.parse(firstTextContent(result.content));
+  expect(proposals).toHaveLength(2);
+  expect(proposals).toEqual(expect.arrayContaining([first, second].map((proposal) =>
+    expect.objectContaining({ revision: proposal.revision, conversationId: ownerConversationId, repositoryDirectory: cwd }))));
 });
 
 it('reads the repository conversation from the normalized git root when the cwd is a subdirectory', async () => {
@@ -383,6 +406,18 @@ describe('takt_get_goal_proposal', () => {
 
     expect(await read({ path: 'summary.acceptanceCriteria', offset: 1, limit: 1 })).toMatchObject({
       revision, path: 'summary.acceptanceCriteria', items: ['二'], totalCount: 3, offset: 1, nextOffset: 2,
+    });
+  });
+
+  it('reads the second pending proposal by its listed revision', async () => {
+    const { second } = pendingProposalBatch();
+    const selection = getGoalProposalInputSchema.parse({ ...owned, revision: second.revision, path: 'summary.objective' });
+
+    const result = await getTaktGoalProposal(selection, {});
+
+    expect(result.isError, firstTextContent(result.content)).toBeUndefined();
+    expect(JSON.parse(firstTextContent(result.content))).toMatchObject({
+      revision: second.revision, conversationId: ownerConversationId, content: second.summary.objective,
     });
   });
 

@@ -34,7 +34,7 @@ export const directorImageCommand = messageCommand.extend({ text: z.string().tri
 
 export const directorCommand = z.discriminatedUnion('kind', [
   messageCommand.refine(validMessageReference),
-  z.object({ kind: z.literal('create-proposal'), mode: GoalProposalModeSchema, comment: text.optional(), clientOperationId }).strict(),
+  z.object({ kind: z.literal('create-proposal'), target: destination.optional(), mode: GoalProposalModeSchema, comment: text.optional(), clientOperationId }).strict(),
   z.object({ kind: z.literal('inquiry'), inquiry: opaqueId, text: text.optional(), report: z.enum(['completed', 'unable']).optional(), clientOperationId }).strict(),
   z.object({ kind: z.literal('goal-execution'), goal: opaqueId, action: z.enum(['pause', 'resume']), clientOperationId }).strict(),
   z.object({ kind: z.literal('delete-goal'), goal: opaqueId, confirmation: opaqueId, clientOperationId }).strict(),
@@ -106,7 +106,7 @@ export type Inventory = {
 };
 
 export type HistoryEntry = { id: string; sequence: number; role: 'user' | 'assistant'; text: string; speech?: true;
-  operationNotice?: true; attachment?: MessageAttachment; goalProposalRequest?: GoalProposalRequest };
+  operationNotice?: true; attachment?: MessageAttachment; goalProposalRequest?: GoalProposalRequest; proposalImages?: readonly string[] };
 export type HistoryCursor = { sequence: number; reply: boolean };
 export type Proposal = {
   proposalId: string;

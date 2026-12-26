@@ -545,6 +545,7 @@ director:
   managerInterrupted: "manager {managerId} の伝言処理が中断されました（操作ID: {operationId}）: {message}"
 manager:
   verifyRepositoryRequired: "どのリポジトリの仕様を検証しますか？対象を伝えて /make-goal で登録案を作成し、もう一度 /verify を実行してください。"
+  verifyProposalSelectionRequired: "同じワークスペースの Manager を TUI で開き、Ctrl+P で検証したい登録案を表示してから、もう一度 /verify を実行してください。"
   verifyProposalRevision: "登録案の版 {revision} の検証結果"
   verifyProposalQuintGenerationFailed: "登録案から Quint の仕様を生成できませんでした。"
   verifyProposalQuintOutcome:
@@ -608,7 +609,7 @@ manager:
   assignmentHeading: "担当: {name}"
   assignmentHeadingMultiple: "担当: {name} ほか {count} 件"
   counts: "進行中 {goals} ／ マージ待ち {awaiting} ／ 未回答 {questions}"
-  inputHint: "Enter 送信  Shift+Enter 改行  Esc 中断  ^R 問い合わせ  ^G ゴール  ^T Epic  ^C 終了"
+  inputHint: "Enter 送信  Shift+Enter 改行  Esc 中断  ^P ゴール案  ^R 問い合わせ  ^G ゴール  ^T Epic  ^C 終了"
   epics:
     listTitle: "Epic 一覧"
     detailTitle: "Epic 詳細"
@@ -648,7 +649,10 @@ manager:
       failed: "失敗"
       superseded: "変更により失効"
       stale: "古い結果"
-  makeGoalDescription: "ゴールの登録案を作る・作り直す"
+  makeGoalDescription: "ゴール案を1件作成する（補足は任意）"
+  makeGoalsDescription: "ゴール案をまとめて新規作成する（補足は任意）"
+  summaryNextHint: "^P 次の案"
+  goBatchSummaryRequest: "会話で合意したゴール案をまとめて新規作成してください。"
   clearDescription: "会話をクリアして新しく始める"
   slackGoalApprove: "登録する"
   trackingIssue: "追跡用 Issue {url}"
@@ -680,8 +684,8 @@ manager:
     issueHint: "↑↓ 選択  Enter 決定  Esc 登録案に戻る"
     issueCancel: "登録案に戻る"
     issueCancelled: "登録案から操作を続けられます。"
-    continue: "登録せずに会話に戻る"
-    dismissHint: "「登録せずに会話に戻る」を選ぶか修正内容を直接入力すると、登録案を取り下げます。"
+    continue: "登録案を取り下げる"
+    dismissHint: "Esc や通常入力では案を保持します。Ctrl+P で再表示できます。"
   inputUnavailableDuringAbort: "中止の確認中は文字を入力できません。確認を終えてから入力してください。"
   inputUnavailableDuringDelete: "削除の確認中は文字を入力できません。確認を終えてから入力してください。"
   conversationFailureNotification: |-
