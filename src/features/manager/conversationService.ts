@@ -36,7 +36,7 @@ import { hasGoalRegistrationArtifacts, registerReservedGoal } from '../../infra/
 import { validateGoalBranchReferences } from '../../infra/goals/git.js';
 import { setGoalExecutionStatus } from '../../infra/goals/execution.js';
 import { deleteFinishedGoal } from '../../infra/goals/deletion.js';
-import { deleteDirectorGoal, GoalDeletionConfirmationError } from '../director/deleteGoal.js';
+import { deleteDirectorGoal, deleteManagerGoal, GoalDeletionConfirmationError } from '../director/deleteGoal.js';
 import { TaskRunner } from '../../infra/task/runner.js';
 import { ensureManagerRun } from './autoRun.js';
 import { resolveConfigValue } from '../../infra/config/resolveConfigValue.js';
@@ -621,7 +621,7 @@ export function createConversationTurnService(configDirectory: string, runtime: 
               }
               const repository = await findAssignedGoalRepository(command.goalId, assignment);
               if (repository !== command.repositoryDirectory) throw new ConversationError('invalid_assignment');
-              await deleteDirectorGoal(configDirectory, { managerId: input.turn.conversationId,
+              await deleteManagerGoal(configDirectory, { managerId: input.turn.conversationId,
                 repositoryDirectory: command.repositoryDirectory, goalId: command.goalId }, io.signal);
             } else {
               await deleteFinishedGoal(await findAssignedGoalRepository(command.goalId, assignment), command.goalId, configDirectory,
