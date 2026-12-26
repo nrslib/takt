@@ -18,7 +18,7 @@ import {
 
 const evalDirectory = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const ignoredDirectories = new Set(['.git', '.takt', 'node_modules', 'dist', 'coverage']);
-const rubricSourcePattern = /\.(?:[cm]?[jt]sx?|css|scss|sass|less|json|svg|html)$/;
+const rubricSourcePattern = /\.(?:[cm]?[jt]sx?|css|scss|sass|less|json|svg|html)$/i;
 const testFilePattern = /(?:^|\/)(?:__tests__|tests?|test-setup)(?:\/|\.)|\.(?:test|spec)\.[cm]?[jt]sx?$/i;
 const permissionProfileName = 'takt-ui-design-eval';
 const maxCommandOutputBytes = 16 * 1024 * 1024;
@@ -56,8 +56,8 @@ export function createPermissions({
 
 function rubricFiles(files) {
   return Object.fromEntries(Object.entries(files).filter(([path]) =>
-    (path.startsWith('src/') && rubricSourcePattern.test(path) && !testFilePattern.test(path))
-    || path === 'index.html' || path === 'package.json'));
+    rubricSourcePattern.test(path) && !testFilePattern.test(path)
+    && !path.split('/').some(part => part.startsWith('.') || part === 'package-lock.json')));
 }
 
 function readFiles(directory, prefix = '') {

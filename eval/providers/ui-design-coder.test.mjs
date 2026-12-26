@@ -238,6 +238,7 @@ test('implementation runs isolated from repository and user customizations and s
 
 test('original contract runner restores test helpers and executes real app wiring', async t => {
   const { directory, source } = fixture(t);
+  const theme = 'body { background: rebeccapurple; }';
   t.mock.method(Codex.prototype, 'startThread', threadOptions => ({
     id: 'fake-thread',
     run: async () => {
@@ -245,6 +246,12 @@ test('original contract runner restores test helpers and executes real app wirin
         const reference = join(evalDirectory, 'fixtures/ui-design-implement/reference/operations/src', name);
         writeFileSync(join(threadOptions.workingDirectory, 'src', name), readFileSync(reference, 'utf8'));
       }
+      const cwd = threadOptions.workingDirectory;
+      mkdirSync(join(cwd, 'styles'));
+      writeFileSync(join(cwd, 'styles/theme.css'), theme);
+      writeFileSync(join(cwd, 'src/styles.css'), '@import "../styles/theme.css";');
+      writeFileSync(join(cwd, 'tests/theme.css'), '/* test fixture */');
+      writeFileSync(join(cwd, '.agents/internal.json'), '{}');
       return { finalResponse: 'reference implementation finished' };
     },
   }));
@@ -258,6 +265,9 @@ test('original contract runner restores test helpers and executes real app wirin
   assert.match(output.contractTestRun.command, /tests\/screen\.test\.mjs/);
   assert.doesNotMatch(output.contractTestRun.command, /helpers\.mjs/);
   assert.match(output.contractTestRun.output, /app executes filtering, row actions, and asynchronous reload/);
+  assert.equal(output.files['styles/theme.css'], theme);
+  assert.equal(output.files['tests/theme.css'], undefined);
+  assert.equal(output.files['.agents/internal.json'], undefined);
   assert.equal(output.files['src/view.js'], readFileSync(join(evalDirectory, 'fixtures/ui-design-implement/reference/operations/src/view.js'), 'utf8'));
   assert.equal(output.files['src/app.js'], readFileSync(join(evalDirectory, 'fixtures/ui-design-implement/reference/operations/src/app.js'), 'utf8'));
 });
