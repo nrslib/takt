@@ -29,11 +29,13 @@ import { connectOrStartIndependentDaemon } from '../daemon/lifecycle.js';
 import { ConversationIpcClient } from '../manager/conversationIpcClient.js';
 import { settingsSchema } from './settings-fields.js';
 import { protectSettingsYaml, ProtectedSettingsError, redactSettingsText, restoreSettingsYaml } from './settings-privacy.js';
+import { readSettingsScope } from './settings-scope.js';
+import type { SettingsDraftAliases } from './settings-draft-aliases.js';
 
 export const SETTINGS_YAML_REQUEST_BYTE_LIMIT = 6 * MAX_SETTINGS_YAML_BYTES + 512;
 export const settingsYamlEditSchema = z.object({
   content: z.string(),
-  revision: z.string().regex(/^(?:missing|[a-f0-9]{64})$/u),
+  revision: z.string().regex(/^[a-f0-9]{64}$/u),
 }).strict();
 
 const concurrencySchema = z.object({ concurrency: ProjectConcurrencySchema }).strict();
@@ -65,15 +67,19 @@ export async function saveDashboardSettings(directory: string, projectDirectory:
   catch (cause) { throw new DashboardSettingsError(422, '.takt/config.yaml に並行実行数を保存できませんでした。', { cause }); }
 }
 
-export async function readDashboardSettingsYaml(target: SettingsYamlTarget) {
+export async function readDashboardSettingsYaml(directory: string, target: SettingsYamlTarget) {
   try {
     const snapshot = await readSettingsYaml(target);
-    return { ...snapshot, content: protectSettingsYaml(snapshot.content, target.file).content };
+    const { secretValues, runtimeNames, revision } = await readSettingsScope(directory, target, snapshot);
+    const content = protectSettingsYaml(snapshot.content, target.file, secretValues, undefined,
+      target.file === 'runtime.yaml' ? runtimeNames : undefined).content;
+    return { content, revision };
   }
   catch (cause) { throw new DashboardSettingsError(422, `${target.file} を開けませんでした。`, { cause }, { key: 'settings.loadFailed' }); }
 }
 
-export function validateDashboardSettingsYaml(target: SettingsYamlTarget, content: string): RuntimeProviderFile | undefined {
+export function validateDashboardSettingsYaml(target: SettingsYamlTarget, content: string,
+  secrets: ReadonlySet<string>): RuntimeProviderFile | undefined {
   let value: Record<string, unknown> | null;
   try { value = parseSettingsYaml(content).toJS(); }
   catch (cause) {
@@ -83,7 +89,7 @@ export function validateDashboardSettingsYaml(target: SettingsYamlTarget, conten
   if (target.file === 'runtime.yaml') {
     if (value == null) return;
     const result = settingsSchema('runtime.yaml', target.scope).safeParse(value);
-    if (!result.success) throwSettingsYamlIssue(result.error.issues[0]?.path);
+    if (!result.success) throwSettingsYamlIssue(result.error.issues[0]?.path, secrets);
     if (result.data.mcp !== undefined) {
       try { validateMcpSectionReferences(result.data.mcp); }
       catch (cause) {
@@ -95,18 +101,19 @@ export function validateDashboardSettingsYaml(target: SettingsYamlTarget, conten
   }
   const schema = settingsSchema('config.yaml', target.scope);
   const result = schema.safeParse(omitDeprecatedAssistantGherkin(value ?? {}).config);
-  if (!result.success) throwSettingsYamlIssue(result.error.issues[0]?.path);
+  if (!result.success) throwSettingsYamlIssue(result.error.issues[0]?.path, secrets);
   return undefined;
 }
 
-function throwSettingsYamlIssue(path: readonly PropertyKey[] | undefined): never {
+function throwSettingsYamlIssue(path: readonly PropertyKey[] | undefined, secrets: ReadonlySet<string>): never {
   const first = path?.[0];
-  const field = typeof first === 'string' && /^[a-z_]+$/u.test(first) ? first : undefined;
+  const field = typeof first === 'string' && /^[a-z_]+$/u.test(first) && redactSettingsText(first, secrets, false) === first
+    ? first : undefined;
   throw new DashboardSettingsError(422, field ? `YAML の ${field} の値を確認してください。` : 'YAML の設定項目を確認してください。', undefined,
     field === undefined ? { key: 'settings.invalidSettings' } : { key: 'settings.invalidSetting', variables: { name: field } });
 }
 
-export async function saveDashboardSettingsYaml(directory: string, target: SettingsYamlTarget, input: unknown) {
+export async function saveDashboardSettingsYaml(directory: string, target: SettingsYamlTarget, input: unknown, aliases: SettingsDraftAliases) {
   const edit = settingsYamlEditSchema.safeParse(input);
   if (!edit.success) throw new DashboardSettingsError(400, 'YAML と読み込み時のリビジョンが必要です。', undefined,
     { key: 'settings.invalidSaveInput' });
@@ -115,16 +122,28 @@ export async function saveDashboardSettingsYaml(directory: string, target: Setti
     throw new DashboardSettingsError(413, 'YAML は 256 KiB まで保存できます。', undefined, { key: 'settings.saveLimit' });
   }
   try {
+    let response: { content: string; revisionFor: (revision: string) => string } | undefined;
     const saved = await updateSettingsYaml(target, join(directory, 'web-ui'), AbortSignal.timeout(5_000), async (current) => {
-      if (current.revision !== revision) throw new SettingsYamlConflict('Settings file changed');
+      const scope = await readSettingsScope(directory, target, current);
+      if (scope.revision !== revision) throw new SettingsYamlConflict('Settings scope changed');
       try { parseSettingsYaml(content); }
       catch { throw new DashboardSettingsError(422, 'YAML の構文を確認してください。', undefined, { key: 'settings.invalidYaml' }); }
-      const restored = restoreSettingsYaml(current.content, content, target.file);
-      const candidate = validateDashboardSettingsYaml(target, restored);
+      const runtimeNames = target.file === 'runtime.yaml' ? scope.runtimeNames : undefined;
+      const restored = restoreSettingsYaml(current.content, content, target.file, scope.secretValues, aliases.get(target, revision), runtimeNames);
+      const next = scope.maskingFor(restored);
+      const candidate = validateDashboardSettingsYaml(target, restored, next.secretValues);
       await validateSettingsCombination(directory, target, candidate, restored);
+      if ((await readSettingsScope(directory, target, current)).revision !== revision) throw new SettingsYamlConflict('Settings scope changed');
+      const protectedCandidate = protectSettingsYaml(restored, target.file, next.secretValues, undefined,
+        target.file === 'runtime.yaml' ? next.runtimeNames : undefined);
+      // Finish constructing the public response before the edit can be committed.
+      response = { content: protectedCandidate.content, revisionFor: scope.revisionFor };
       return restored;
     });
-    return { ...saved, content: protectSettingsYaml(saved.content, target.file).content };
+    if (response === undefined) throw new Error('Missing protected settings response');
+    const nextRevision = response.revisionFor(saved.revision);
+    if (nextRevision !== revision) aliases.forget(target, revision);
+    return { revision: nextRevision, content: response.content };
   } catch (cause) {
     if (cause instanceof DashboardSettingsError) throw cause;
     if (cause instanceof SettingsYamlConflict) {
