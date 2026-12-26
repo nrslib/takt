@@ -35,6 +35,41 @@ const interruptedEvents: TurnEvent[] = [
 ];
 
 describe('event driven daemon dispatcher', () => {
+  it.each([
+    { kind: 'manager', state: 'queued' }, { kind: 'manager', state: 'running' },
+    { kind: 'director', state: 'queued' }, { kind: 'director', state: 'running' },
+  ] as const)('restores a $kind deletion saved as $state without executing a started deletion twice', async ({ kind, state }) => {
+    const h = await harness();
+    const directory = getGlobalConfigDir();
+    const store = new FileEventStore(directory);
+    const managerId = conversationId({ kind: 'repository', repositoryDirectory: '/project' });
+    const id = kind === 'manager' ? managerId : conversationId({ kind: 'daemon' });
+    const command = kind === 'manager' ? { kind: 'delete_goal' as const, ...repositoryGoal }
+      : { kind: 'delete_director_goal' as const, target: { ...repositoryGoal, managerId } };
+    const event: AcceptedEvent = { ...input('deletion', id), operationId: 'deletion-operation', acceptedSequence: 1,
+      lane: 'human', event: { kind: 'human_command', command, speaker: { namespace: 'local', id: 'operator' } } };
+    await store.accept(event);
+    if (state === 'running') await store.markStarted(event.eventId, { conversationId: id, operationId: event.operationId, generation: 1 });
+    const restarted = await storedDispatcher(h, new FileEventStore(directory));
+    try {
+      if (state === 'queued') {
+        const call = await restarted.runner.started(1);
+        expect(call.input.event).toEqual(event);
+        await restarted.runner.finish(call);
+      }
+      await restarted.dispatcher.drain();
+      expect(restarted.runner.calls).toHaveLength(state === 'queued' ? 1 : 0);
+      if (state === 'running') expect(h.applied.get(event.operationId)?.outcome.kind).toBe('interrupted');
+    } finally { await restarted.dispatcher.control({ kind: 'stop' }); }
+    const again = await storedDispatcher(h, new FileEventStore(directory));
+    try {
+      expect(await again.dispatcher.accept(event)).toMatchObject({ kind: 'accepted', operationId: event.operationId });
+      await again.dispatcher.drain();
+      expect(again.runner.calls).toHaveLength(0);
+      expect(h.failures).not.toHaveBeenCalled();
+    } finally { await again.dispatcher.control({ kind: 'stop' }); await h.dispatcher.control({ kind: 'stop' }); }
+  });
+
   it.each(['queued', 'running'] as const)('restores an approved proposal saved as %s without replaying started registration', async (state) => {
     const h = await harness();
     const directory = getGlobalConfigDir();

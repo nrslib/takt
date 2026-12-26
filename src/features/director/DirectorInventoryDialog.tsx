@@ -9,6 +9,7 @@ import { snapshotItemKey, type SnapshotDisplayItem } from '../manager/snapshotCh
 import { goalObjectiveHeading, normalizeGoalObjectiveForDisplay } from '../manager/summaryDisplay.js';
 import { layoutQuestionBody } from '../manager/questionBodyLayout.js';
 import { toDisplayText, toSingleLineText } from '../tui/displayText.js';
+import { goalDeletionTargetKey } from '../manager/useGoalDeletionBatch.js';
 
 type ManagerItem = Extract<SnapshotDisplayItem, { kind: 'director_manager' }>;
 type GoalItem = Extract<SnapshotDisplayItem, { kind: 'director_goal' }>;
@@ -36,6 +37,8 @@ function goalStatus({ goal, preparedPr }: GoalItem, lang: Language): string {
 export function useDirectorInventory(items: readonly SnapshotDisplayItem[], rows: number, width: number, lang: Language) {
   const [navigation, setNavigation] = useState<Navigation | null>(null);
   const current = useRef<Navigation | null>(null);
+  const [marked, setMarked] = useState<ReadonlySet<string>>(() => new Set());
+  const markedRef = useRef<ReadonlySet<string>>(marked);
   const update = (next: Navigation | null): void => { current.current = next; setNavigation(next); };
   const managers = new Map(items.flatMap((item) => item.kind === 'director_manager' ? [[conversationId(item.manager), item]] : []));
   const candidates = navigation === null ? [] : items.filter((item): item is ManagerItem | GoalItem => item.kind === navigation.kind);
@@ -50,6 +53,17 @@ export function useDirectorInventory(items: readonly SnapshotDisplayItem[], rows
     const target = current.current;
     if (target?.kind !== 'director_goal' || target.detailOffset !== null) return undefined;
     return items.find((item): item is GoalItem => item.kind === 'director_goal' && snapshotItemKey(item) === target.key);
+  };
+  const readMarkedGoals = (): GoalItem[] => items.filter((item): item is GoalItem => item.kind === 'director_goal'
+    && markedRef.current.has(goalDeletionTargetKey(item)));
+  const toggleGoal = (): void => {
+    const item = readSelectedGoal();
+    if (item === undefined) return;
+    const key = goalDeletionTargetKey(item);
+    const next = new Set(markedRef.current);
+    if (next.has(key)) next.delete(key); else next.add(key);
+    markedRef.current = next;
+    setMarked(next);
   };
   const pageRows = Math.max(2, Math.min(12, rows - 9));
   const pageSize = Math.floor(pageRows / 2);
@@ -107,11 +121,12 @@ export function useDirectorInventory(items: readonly SnapshotDisplayItem[], rows
     }
     const title = goalObjectiveHeading(item.goal.objective, item.goal.title);
     const description = `${displayText(basename(item.goal.repositoryDirectory))} · ${goalStatus(item, lang)} · ${item.goal.id.slice(0, 8)} · ${managerLabel(item.managerId)}`;
-    return { key, selected, title, description };
+    return { key, selected, title: `${marked.has(goalDeletionTargetKey(item)) ? '[x] ' : ''}${title}`, description };
   });
   const offset = Math.min(navigation?.detailOffset ?? 0, lastOffset);
   return { navigation, entries, detail: detail.slice(offset, offset + pageRows), count: candidates.length,
-    open, handleInput, selectedGoal, readSelectedGoal, isOpen: () => current.current !== null };
+    open, handleInput, selectedGoal, readSelectedGoal, readMarkedGoals, toggleGoal,
+    isOpen: () => current.current !== null };
 }
 
 export function DirectorInventoryDialog({ inventory, lang, readStatus, canDeleteGoal }: {
@@ -134,5 +149,6 @@ export function DirectorInventoryDialog({ inventory, lang, readStatus, canDelete
           <Text dimColor wrap="truncate-end">{item.description}</Text>
         </Box>)}
     <Text dimColor>{label(detail ? 'detailHint' : 'listHint')}{canDeleteGoal && ` / ${label('deleteHint')}`}</Text>
+    {goals && !detail && inventory.count > 0 && <Text dimColor>{getLabel('manager.goalBatchSelectHint', lang, { count: String(inventory.readMarkedGoals().length) })}</Text>}
   </Box>;
 }

@@ -696,6 +696,8 @@ manager:
     abort: "中止"
     delete: "削除"
   selectionHint: "↑↓ 選択 / Enter 決定 / Esc 閉じる"
+  goalBatchSelectHint: "Space 選択・解除 / D 選んだゴールを削除（{count}件）"
+  goalBatchConfirmHint: "↑ 取り消し / ↓ 削除 / Enter 決定 / Esc 戻る / PgUp PgDn 対象一覧"
   selectionEmpty:
     repository: "担当のリポジトリはありません。"
     answer: "未回答の問い合わせはありません。"

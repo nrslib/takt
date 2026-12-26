@@ -133,6 +133,10 @@ Director uses `takt_set_goal_question_route` only in response to a current human
 
 Press `Ctrl+G`, select a completed or aborted goal and press `D`. Check the goal ID and repository path, then select Delete and press `Enter`. Cancel is selected by default.
 
+To delete several goals, mark or unmark goals, including unfinished goals, with `Space` in the same list, then press `D`. The confirmation lists each goal, repository, goal ID and Manager. Use `PageUp`/`PageDown` to read a long list. Cancel or `Esc` sends no deletion requests. After confirmation, goals are processed one at a time using the existing deletion rules. Goals that do not meet those rules, including unfinished goals, are kept with their rejection reasons displayed, and later targets continue. Unselected goals and goals with the same ID in other repositories are kept.
+
+In Web, select goals, including unfinished goals, using the checkboxes in Goals or Board, then choose the bulk delete button. Check the target list and confirm; Cancel is initially focused. Goals that do not meet the deletion rules are kept with their rejection reasons displayed. Successful deletions update both Goals and Board. If acceptance or a result cannot be confirmed, use the existing result check or same-operation retry controls; a new deletion is not sent automatically.
+
 Deletion uses the same rules as the Manager goal menu. It removes the goal record, its task records and its saved Manager events. A pending or running task or a reference from an Epic prevents deletion. The Director TUI reports the result and updates the list after deletion succeeds.
 
 ## Remove a manager (fire)
