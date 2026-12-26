@@ -44,6 +44,11 @@ const CLASSIFICATIONS = [
   },
   {
     tier: 'active',
+    reason: 'デザイン参照なしのUI実装で機能を保ち、意味のない装飾を避け、意味のある状態色を保持するか測る',
+    suites: ['ui-design-implement'],
+  },
+  {
+    tier: 'active',
     reason: '入力の主体・並行処理・量の根拠と過去の工程逸脱を、発火する例としない例で測る',
     suites: ['finding-realistic-premise'],
   },
@@ -361,6 +366,12 @@ const EXECUTION_OVERRIDES = {
     credentials: ['codex', 'claude'],
     cost: 'high',
     reason: '隔離した React アプリで Codex low と Claude Opus の実装を生成し、artifact と LLM rubric で構造を評価する',
+  },
+  'ui-design-implement': {
+    defaultEligible: false,
+    credentials: ['codex'],
+    cost: 'high',
+    reason: '隔離した5つのUIプロジェクトを Codex Sol low で実装し、機能テストと2軸の llm-rubric で視覚的な節度と意味のある強調を評価する',
   },
   'resource-flow-review': {
     defaultEligible: false,
@@ -816,6 +827,8 @@ const PREPARE_TARGET_OVERRIDES = {
   'frontend-coder': ['frontend-implement'],
   'frontend-mediator-review': ['good', 'bad', 'bad2', 'good-hook'].map(variant => `frontend-mediator-review-${variant}`),
   'frontend-mediator-coder': ['frontend-mediator-implement'],
+  'ui-design-implement': ['operations', 'settings', 'booking', 'loading', 'semantic-regression']
+    .map((caseId) => `ui-design-implement-${caseId}`),
   'cqrs-coder': ['cqrs-implement'],
   'fix-loop-convergence': [],
   'final-readiness-preservation': ['final-readiness-supervision-phase2'],

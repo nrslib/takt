@@ -405,3 +405,18 @@ test('compares inherited workflow rules as well as facets in the same frozen wor
   }
   assert.equal(readFileSync(join(fixture.directory, rule), 'utf8'), ruleCandidate);
 });
+
+test('restores a compared facet pool in red and preserves the candidate pool in green', (t) => {
+  const fixture = setup(t);
+  const pool = 'builtins/ja/facet-pools/coding-facets.yaml';
+  const poolCandidate = 'candidates:\n  - id: frontend\n    description: candidate\n    knowledge: ui-design\n';
+  mkdirSync(join(fixture.directory, dirname(pool)), { recursive: true });
+  writeFileSync(join(fixture.directory, pool), poolCandidate);
+  const result = fixture.run(['--facet', pool]);
+  assert.equal(result.status, 0, result.stderr);
+  const poolBaseline = execFileSync('git', ['show', `${revision}:${pool}`], { cwd: repo, encoding: 'utf8' });
+  for (const run of fixture.manifest().runs) {
+    assert.equal(readFileSync(join(run.workspace, pool), 'utf8'), run.phase === 'red' ? poolBaseline : poolCandidate);
+  }
+  assert.equal(readFileSync(join(fixture.directory, pool), 'utf8'), poolCandidate);
+});
