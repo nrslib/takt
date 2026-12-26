@@ -51,7 +51,7 @@ export async function listTaktGoalProposals(
     const proposals = allowed.slice(offset, offset + limit)
       .map((proposal) => ({ ...proposalIdentity(owner, proposal), fields: proposalFields(proposal.summary) }));
     return pagedResult('proposals', proposals, allowed.length, offset, undefined, {
-      retrieval: 'Continue with offset set to nextOffset. Read proposal text with takt_get_goal_proposal, conversationId, revision and a fields path, using textOffset/maxBytes for strings and offset/limit for lists.',
+      retrieval: 'Continue with offset set to nextOffset unless a proposal is approved or rejected, in which case restart listing at offset 0 before continuing because pending entries shift. Read proposal text with takt_get_goal_proposal, conversationId, revision and a fields path, using textOffset/maxBytes for strings and offset/limit for lists.',
     });
   } catch (error) { return errorResult('Goal proposal list failed', error); }
 }

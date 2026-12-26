@@ -155,7 +155,7 @@ const goalProposalIdentityInputSchema = z.object({
 }).strict();
 export const listGoalProposalsInputSchema = goalProposalIdentityInputSchema.extend({
   limit: goalReadLimitSchema.describe('Maximum proposals to return, from 1 to 50.'),
-  offset: readOffsetSchema.describe('Proposal index at which to continue listing. Use nextOffset from the previous response.'),
+  offset: readOffsetSchema.describe('Proposal index at which to continue listing. Use nextOffset from the previous response unless a proposal was approved or rejected, then restart at 0.'),
 });
 const goalProposalRevisionSchema = z.number().int().safe().positive()
   .describe('Revision of the pending goal proposal returned by takt_list_goal_proposals.');
