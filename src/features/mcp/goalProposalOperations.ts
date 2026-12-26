@@ -46,9 +46,12 @@ export async function listTaktGoalProposals(
     const pending = await readPendingProposals(owner);
     const allowed = pending.filter(({ repositoryDirectory }) => isPathAllowedByMcpRoot(repositoryDirectory, deps.allowedProjectRoot));
     if (allowed.length === 0 && pending.length > 0) requireAllowedProposal(pending[0], deps.allowedProjectRoot);
-    return jsonResult({
-      proposals: allowed.map((proposal) => ({ ...proposalIdentity(owner, proposal), fields: proposalFields(proposal.summary) })),
-      retrieval: 'Read proposal text with takt_get_goal_proposal, conversationId, revision and a fields path, using textOffset/maxBytes for strings and offset/limit for lists.',
+    const offset = input.offset ?? 0;
+    const limit = input.limit ?? 50;
+    const proposals = allowed.slice(offset, offset + limit)
+      .map((proposal) => ({ ...proposalIdentity(owner, proposal), fields: proposalFields(proposal.summary) }));
+    return pagedResult('proposals', proposals, allowed.length, offset, undefined, {
+      retrieval: 'Continue with offset set to nextOffset. Read proposal text with takt_get_goal_proposal, conversationId, revision and a fields path, using textOffset/maxBytes for strings and offset/limit for lists.',
     });
   } catch (error) { return errorResult('Goal proposal list failed', error); }
 }

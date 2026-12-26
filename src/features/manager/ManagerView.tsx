@@ -428,7 +428,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     const discussing = finishDiscussion();
     const inputRequest = discussing === null ? parseGoalProposalRequest(text, 'manager-tui') : undefined;
     const attachment = discussing === null && !['/verify', CLEAR_COMMAND].includes(text.trim()) ? proposalDiscussion.getTarget() : null;
-    const verificationReference = discussing === null && text.trim() === '/verify' && proposalMenuOpen && pending !== null
+    const verificationReference = discussing === null && text.trim() === '/verify' && pending !== null
       ? { proposalId: pending.proposalId, revision: pending.revision } : undefined;
     if (inputRequest !== undefined) setSummarizing(true);
     resetChoice();

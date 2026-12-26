@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   approveTaktGoalProposal,
@@ -6,7 +7,7 @@ import {
   listTaktGoalProposals,
   rejectTaktGoalProposal,
 } from '../features/mcp/goalProposalOperations.js';
-import { getGoalProposalInputSchema } from '../features/mcp/schemas.js';
+import { getGoalProposalInputSchema, listGoalProposalsInputSchema } from '../features/mcp/schemas.js';
 import type { ConversationCommand, PortOutput } from '../features/manager/conversationPort.js';
 import { conversationId } from '../infra/conversations/identity.js';
 import { ConversationRecordSchema } from '../infra/conversations/schema.js';
@@ -147,6 +148,31 @@ it('lists both pending revisions so the Manager MCP client can select a proposal
   expect(proposals).toHaveLength(2);
   expect(proposals).toEqual(expect.arrayContaining([first, second].map((proposal) =>
     expect.objectContaining({ revision: proposal.revision, conversationId: ownerConversationId, repositoryDirectory: cwd }))));
+});
+
+it('pages through every pending goal proposal', async () => {
+  const record = recordFixture(repositoryAssignment, { revision, repositoryDirectory: cwd, summary });
+  const first = record.proposals[0]!;
+  const proposals = Array.from({ length: 55 }, (_, index) => ({ ...first, proposalId: randomUUID(), revision: index + 1,
+    summary: { ...summary, objective: `Proposal ${index + 1}` } }));
+  doubles.read.mockResolvedValue({ record: { ...record, revision: proposals.length, proposals } });
+  const firstPageInput = listGoalProposalsInputSchema.parse({ cwd, limit: 50 });
+
+  const firstPageResult = await listTaktGoalProposals(firstPageInput, {});
+  expect(firstPageResult.isError, firstTextContent(firstPageResult.content)).toBeUndefined();
+  const firstPage = JSON.parse(firstTextContent(firstPageResult.content));
+  expect(firstPage).toMatchObject({ totalCount: 55, returnedCount: 50, offset: 0, nextOffset: 50, truncated: true });
+  expect(firstPage.proposals.map(({ revision: itemRevision }: { revision: number }) => itemRevision))
+    .toEqual(proposals.slice(0, 50).map(({ revision: itemRevision }) => itemRevision));
+
+  const nextPageInput = listGoalProposalsInputSchema.parse({ cwd, offset: firstPage.nextOffset, limit: 10 });
+  const result = await listTaktGoalProposals(nextPageInput, {});
+
+  expect(result.isError, firstTextContent(result.content)).toBeUndefined();
+  expect(JSON.parse(firstTextContent(result.content))).toMatchObject({
+    proposals: proposals.slice(50).map((proposal) => expect.objectContaining({ revision: proposal.revision })),
+    collection: 'proposals', totalCount: 55, returnedCount: 5, omittedCount: 50, offset: 50, nextOffset: null, truncated: true,
+  });
 });
 
 it('reads the repository conversation from the normalized git root when the cwd is a subdirectory', async () => {

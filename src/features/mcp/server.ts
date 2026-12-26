@@ -548,7 +548,7 @@ export function createTaktMcpServer(
     TAKT_MCP_READ_ONLY_TOOL_NAMES[4],
     {
       title: 'List goal proposals',
-      description: 'List the goal proposals currently pending registration approval in the manager conversation of this project, the same state as the TUI registration dialog. Returns proposal summaries with its revision, conversationId, repositoryDirectory and fields (path, totalBytes and, for lists, totalCount), or an empty list when nothing is pending. Proposal text is not included; read it with takt_get_goal_proposal before approving. Responses fit 64 KiB, with explicit truncation.',
+      description: 'List the goal proposals currently pending registration approval in the manager conversation of this project, the same state as the TUI registration dialog. Returns proposal summaries with its revision, conversationId, repositoryDirectory and fields (path, totalBytes and, for lists, totalCount), or an empty list when nothing is pending. Use offset and limit (1-50) to page through proposals and follow nextOffset. Proposal text is not included; read it with takt_get_goal_proposal before approving. Responses fit 64 KiB, with explicit truncation.',
       inputSchema: listGoalProposalsInputSchema,
     },
     (input) => operation(input.cwd, 'Goal proposal list failed', (deps) => listTaktGoalProposals(projectInput(input, deps), deps), false),

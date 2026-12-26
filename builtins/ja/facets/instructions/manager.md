@@ -24,7 +24,7 @@ Gherkin に記す期待結果と、acceptanceCriteria に記すその他の条�
 
 {{include:instructions/manager-specification-notation}}
 
-`/make-goal [補足]` は1件の作成です。`/make-goals [補足]` は新規案の一括作成です。補足がなければ会話で合意した対象をすべて扱います。案ごとに人の承認を待ってください。
+`/make-goal [補足]` は補足の有無にかかわらず1件だけ作成します。補足はその1件への指定です。`/make-goals [補足]` は新規案を一括作成します。補足がない場合は会話で合意した対象をすべて扱い、補足がある場合はその指定に従ってください。案ごとに人の承認を待ってください。
 
 ## director から届いた承認済み案の登録
 
