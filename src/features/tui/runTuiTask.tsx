@@ -21,6 +21,7 @@ import {
   buildInteractiveResultWithAttachments,
   cleanupImageAttachmentStore,
   cleanupImageAttachmentStoreOnProcessExit,
+  createSentImageAttachments,
   createSessionImageAttachmentStore,
 } from '../interactive/imageAttachments.js';
 import type { InteractiveModeResult } from '../interactive/interactive.js';
@@ -28,7 +29,12 @@ import { handOverAttachments } from './attachmentHandover.js';
 import { runTuiConversation, type TuiHandoffOutcome } from './conversationRunner.js';
 import { InteractiveSessionRecords } from '../interactive/interactiveSessionRecords.js';
 import { interactiveSessionExists } from '../interactive/interactiveSessionExistence.js';
-import { createTuiConversation, type InteractiveResultSource, type TuiHandoffId } from './tuiConversation.js';
+import {
+  createTuiConversation,
+  type InteractiveResultSource,
+  type TuiConversationWithSourceContext,
+  type TuiHandoffId,
+} from './tuiConversation.js';
 import { describeSessionModel } from './tuiSetup.js';
 
 export interface RunTuiTaskConversationOptions {
@@ -42,6 +48,7 @@ export interface RunTuiTaskConversationOptions {
   readonly onHandoff?: (
     id: TuiHandoffId,
     text: string,
+    images?: readonly string[],
   ) => Promise<TuiHandoffOutcome>;
   readonly dispatch?: (result: InteractiveModeResult) => Promise<string | null>;
 }
@@ -59,6 +66,7 @@ export async function runTuiTaskConversation(
     undefined,
     strategy.initialImageAttachmentIndex,
   );
+  const sentImageAttachments = createSentImageAttachments(attachmentStore);
   // The selectors this run opens end the process themselves when interrupted,
   // so the temp files get a net that does not depend on this call finishing.
   const releaseExitCleanup = cleanupImageAttachmentStoreOnProcessExit(attachmentStore);
@@ -76,7 +84,10 @@ export async function runTuiTaskConversation(
     origin?: InteractiveResultSource,
   ): Promise<{ action: PostSummaryAction; task: string } | null> => {
     const normalized = origin === 'go' && strategy.normalizeSummaryTask
-      ? strategy.normalizeSummaryTask(task, attachmentStore.listAttachments()).task
+      ? strategy.normalizeSummaryTask(
+          task,
+          sentImageAttachments.list(),
+        ).task
       : task;
     const selector = (origin === 'go' ? strategy.selectGoAction : undefined)
       ?? (origin === 'retry' ? strategy.selectRetryAction : undefined)
@@ -89,18 +100,87 @@ export async function runTuiTaskConversation(
 
   try {
     await records.clean((provider, sessionId) => interactiveSessionExists(options.cwd, provider, sessionId));
+    const baseConversation = createTuiConversation({
+      cwd: options.cwd,
+      interactiveSessionRecords: records,
+      plan: options.plan,
+      ...(options.workflowContext ? { workflowContext: options.workflowContext } : {}),
+      attachmentStore,
+      sentImageAttachments,
+    });
+    const conversation: TuiConversationWithSourceContext = {
+      get lang() {
+        return baseConversation.lang;
+      },
+      get commandAvailability() {
+        return baseConversation.commandAvailability;
+      },
+      get tracksResultSource() {
+        return baseConversation.tracksResultSource;
+      },
+      isCommandLine(text) {
+        return baseConversation.isCommandLine(text);
+      },
+      resolveLocalCommand(text) {
+        return baseConversation.resolveLocalCommand(text);
+      },
+      selectImages(text) {
+        return baseConversation.selectImages(text);
+      },
+      withdrawImages(text, queued) {
+        baseConversation.withdrawImages(text, queued);
+      },
+      async submit(input) {
+        sentImageAttachments.record(input.images ?? []);
+        return baseConversation.submit(input);
+      },
+      async createInstruction(input) {
+        sentImageAttachments.record(input.images ?? []);
+        return baseConversation.createInstruction(input);
+      },
+      async resumeSession(sessionId) {
+        return baseConversation.resumeSession(sessionId);
+      },
+      getSessionId() {
+        return baseConversation.getSessionId();
+      },
+      recordRejectedDraft(task) {
+        baseConversation.recordRejectedDraft?.(task);
+      },
+      recordOperationResult(notice) {
+        baseConversation.recordOperationResult(notice);
+      },
+      snapshotHistory() {
+        return baseConversation.snapshotHistory?.() ?? [];
+      },
+      getReferenceRunSlug() {
+        return baseConversation.getReferenceRunSlug?.();
+      },
+      setEffort(effort) {
+        baseConversation.setEffort?.(effort);
+      },
+      setSourceContext(sourceContext) {
+        baseConversation.setSourceContext(sourceContext);
+      },
+      getSourceContext() {
+        return baseConversation.getSourceContext();
+      },
+      pasteClipboardImage(abortSignal) {
+        return baseConversation.pasteClipboardImage(abortSignal);
+      },
+      sealImages() {
+        baseConversation.sealImages();
+      },
+      saveInlineImage(image) {
+        return baseConversation.saveInlineImage(image);
+      },
+    };
     const result = await runTuiConversation({
       cwd: options.cwd,
       lang: ctx.lang,
       interactiveSessionRecords: records,
       getProvider: () => ctx.providerType,
-      conversation: createTuiConversation({
-        cwd: options.cwd,
-        interactiveSessionRecords: records,
-        plan: options.plan,
-        ...(options.workflowContext ? { workflowContext: options.workflowContext } : {}),
-        attachmentStore,
-      }),
+      conversation,
       // The intro the readline mode prints before its loop, kept as the line the
       // conversation opens with.
       initialEntries: [{ role: 'system', content: strategy.introMessage }],
@@ -115,7 +195,11 @@ export async function runTuiTaskConversation(
       dispatch: options.dispatch,
     });
     const handedOverResult = handOverAttachments(
-      buildInteractiveResultWithAttachments(result, attachmentStore),
+      buildInteractiveResultWithAttachments(
+        result,
+        attachmentStore,
+        sentImageAttachments.list(),
+      ),
       releaseExitCleanup,
     );
     handedOver = true;

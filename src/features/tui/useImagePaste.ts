@@ -8,14 +8,18 @@
  * every one of them joins the view's pending work.
  */
 
-import type { Key } from 'ink';
-import { useCallback, useRef } from 'react';
+import { useStdin, type Key } from 'ink';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { getLabel } from '../../shared/i18n/index.js';
 import type { PastedImage } from '../interactive/inlineImagePaste.js';
 import { toSingleLineText } from './displayText.js';
 import {
+  carryImagePasteInput,
   consumeImagePasteInput,
   createImagePasteBuffer,
+  discardImagePasteInput,
+  resumeImagePasteInput,
+  resumeImagePasteInputForView,
   type ImagePasteBuffer,
 } from './imagePasteInput.js';
 
@@ -81,6 +85,8 @@ export interface ImagePasteInput {
   readonly track: (work: PendingWork) => void;
   /** True once the view stopped accepting state changes. */
   readonly isStopped: () => boolean;
+  /** Told the placeholder of an image whose save finished after its draft was cleared. */
+  readonly onClearedImageSaved?: (placeholder: string) => void;
 }
 
 export interface ImagePasteHandlers {
@@ -90,6 +96,63 @@ export interface ImagePasteHandlers {
   readonly flushPending: () => void;
   /** Ctrl+V: read the clipboard image and insert its placeholder. */
   readonly captureClipboard: () => void;
+  /** Drop delayed insertions and discard an interrupted image payload until it ends. */
+  readonly discardPendingInserts: (unread?: readonly string[]) => void;
+  /** `readClearedImageRest` for the times this view takes no images. */
+  readonly discardClearedRest: (input: string, key: Key) => string | null;
+}
+
+/**
+ * The images a terminal is still sending, by its input stream. A view can close
+ * while the rest of an image it cleared is on its way, so the state belongs to
+ * the terminal and every view that reads it shares it.
+ */
+const imagePasteBuffers = new WeakMap<object, { current: ImagePasteBuffer }>();
+
+function useImagePasteBuffer(): { current: ImagePasteBuffer } {
+  const { stdin } = useStdin();
+  const known = imagePasteBuffers.get(stdin);
+  const buffer = known ?? { current: createImagePasteBuffer() };
+  if (known === undefined) imagePasteBuffers.set(stdin, buffer);
+  useEffect(() => () => {
+    buffer.current = carryImagePasteInput(buffer.current);
+  }, [buffer]);
+  return buffer;
+}
+
+/**
+ * For input that takes no images: drops the rest of a cleared image and returns
+ * the text after it, or null for any other event.
+ */
+function readClearedImageRest(bufferRef: { current: ImagePasteBuffer }, input: string, key: Key): string | null {
+  const buffer = resumeImagePasteInputForView(bufferRef.current);
+  // A lone opener starts no image here.
+  if (buffer.resumed !== true) return null;
+  if (input === ']' || (key.ctrl && input === 'g')) {
+    bufferRef.current = resumeImagePasteInput(buffer);
+    return null;
+  }
+  if (key.ctrl || key.meta || input === '') return null;
+  const read = consumeImagePasteInput(buffer, input);
+  bufferRef.current = read.buffer;
+  if (read.outcome.kind === 'none') return null;
+  return read.outcome.kind === 'passthrough' ? read.outcome.text : '';
+}
+
+/** `readClearedImageRest` for a screen that takes no images at all. */
+export interface ClearedImageRest {
+  readonly read: (input: string, key: Key) => string | null;
+  /** Input that bypassed `read`, such as a paste: the last event is no longer image data. */
+  readonly recordTypedInput: () => void;
+}
+
+export function useClearedImageRest(): ClearedImageRest {
+  const bufferRef = useImagePasteBuffer();
+  const read = useCallback((input: string, key: Key) => readClearedImageRest(bufferRef, input, key), [bufferRef]);
+  const recordTypedInput = useCallback(() => {
+    bufferRef.current = resumeImagePasteInput(bufferRef.current);
+  }, [bufferRef]);
+  return useMemo(() => ({ read, recordTypedInput }), [read, recordTypedInput]);
 }
 
 export function useImagePaste({
@@ -99,9 +162,15 @@ export function useImagePaste({
   setNotice,
   track,
   isStopped,
+  onClearedImageSaved,
   rejectInvalidImages = false,
 }: ImagePasteInput): ImagePasteHandlers {
-  const bufferRef = useRef<ImagePasteBuffer>(createImagePasteBuffer());
+  const bufferRef = useImagePasteBuffer();
+  const discardClearedRest = useCallback(
+    (input: string, key: Key) => readClearedImageRest(bufferRef, input, key),
+    [bufferRef],
+  );
+  const insertGenerationRef = useRef(0);
 
   const reportFailure = useCallback((error: unknown): void => {
     const cause = error instanceof Error ? error.message : String(error);
@@ -114,9 +183,14 @@ export function useImagePaste({
     trailing: string,
   ): void => {
     const controller = new AbortController();
+    const generation = insertGenerationRef.current;
     const completion = (async (): Promise<void> => {
       try {
         const placeholder = await save(controller.signal);
+        if (insertGenerationRef.current !== generation) {
+          onClearedImageSaved?.(placeholder);
+          return;
+        }
         if (isStopped()) {
           return;
         }
@@ -126,7 +200,7 @@ export function useImagePaste({
         // The run aborts its own captures on the way out, and the view can still
         // be taking state changes at that moment: a capture the user themselves
         // ended must not come back as a red failure line.
-        if (isStopped() || controller.signal.aborted) {
+        if (isStopped() || controller.signal.aborted || insertGenerationRef.current !== generation) {
           return;
         }
         if (rejectInvalidImages && trailing !== '') insertAtCaret(trailing);
@@ -134,11 +208,19 @@ export function useImagePaste({
       }
     })();
     track({ controller, completion });
-  }, [insertAtCaret, isStopped, reportFailure, setNotice, track, rejectInvalidImages]);
+  }, [insertAtCaret, isStopped, onClearedImageSaved, reportFailure, setNotice, track, rejectInvalidImages]);
 
   const captureClipboard = useCallback((): void => {
     savePlaceholder((abortSignal) => sink.pasteClipboardImage(abortSignal), '');
   }, [savePlaceholder, sink]);
+
+  const discardPendingInserts = useCallback((unread: readonly string[] = []): void => {
+    insertGenerationRef.current += 1;
+    for (const text of unread) {
+      bufferRef.current = consumeImagePasteInput(bufferRef.current, text, rejectInvalidImages).buffer;
+    }
+    bufferRef.current = discardImagePasteInput(bufferRef.current);
+  }, [rejectInvalidImages]);
 
   const flushPending = useCallback((): void => {
     const read = consumeImagePasteInput(bufferRef.current, '', rejectInvalidImages);
@@ -146,6 +228,7 @@ export function useImagePaste({
     if (read.outcome.kind === 'passthrough') {
       insertAtCaret(read.outcome.text);
     }
+    bufferRef.current = resumeImagePasteInput(bufferRef.current);
   }, [insertAtCaret, rejectInvalidImages]);
 
   const routeInput = useCallback((input: string, key: Key): boolean => {
@@ -153,7 +236,9 @@ export function useImagePaste({
     // buffer is fed nothing and releases whatever it holds before the chord runs.
     const text = key.ctrl || key.meta ? '' : input;
     const read = consumeImagePasteInput(bufferRef.current, text, rejectInvalidImages);
-    bufferRef.current = read.buffer;
+    // Ctrl+G and a terminating BEL on its own are the same event. Either way what
+    // comes next is read as typed input, while a rest that still arrives is dropped.
+    bufferRef.current = key.ctrl && input === 'g' ? resumeImagePasteInput(read.buffer) : read.buffer;
 
     switch (read.outcome.kind) {
       case 'none':
@@ -176,5 +261,5 @@ export function useImagePaste({
     }
   }, [insertAtCaret, savePlaceholder, sink, rejectInvalidImages, reportFailure]);
 
-  return { routeInput, flushPending, captureClipboard };
+  return { routeInput, flushPending, captureClipboard, discardPendingInserts, discardClearedRest };
 }

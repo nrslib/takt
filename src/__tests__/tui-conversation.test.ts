@@ -5,11 +5,15 @@ import { getLabel } from '../shared/i18n/index.js';
  * command lands on the right outcome — locally or through the session.
  */
 
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AssistantInteractiveMode, PermissionMode } from '../core/models/index.js';
 import { SlashCommand } from '../shared/constants.js';
 import { filterSlashCommands } from '../features/interactive/slashCommandRegistry.js';
 import type { StreamCallback, StreamEvent } from '../shared/types/provider.js';
+import type { ImageAttachmentReference } from '../shared/types/image-attachments.js';
 import type { WorkflowContext } from '../features/interactive/interactive-summary-types.js';
 
 const {
@@ -60,7 +64,10 @@ import {
   type ConversationPlan,
 } from '../features/interactive/conversationPlan.js';
 import { createInstructConversationPlan } from '../features/interactive/taskActionConversationPlan.js';
-import { createSessionImageAttachmentStore } from '../features/interactive/imageAttachments.js';
+import {
+  createImageAttachmentStore,
+  createSessionImageAttachmentStore,
+} from '../features/interactive/imageAttachments.js';
 import { InteractiveSessionRecords } from '../features/interactive/interactiveSessionRecords.js';
 import {
   createTuiConversation,
@@ -74,6 +81,7 @@ interface CallAIOptions {
   onStream?: StreamCallback;
   persistSession?: boolean;
   permissionMode?: PermissionMode;
+  imageAttachments?: ImageAttachmentReference[];
 }
 
 const WORKFLOW_CONTEXT: WorkflowContext = {
@@ -475,6 +483,125 @@ describe('TUI conversation layer', () => {
     expect(vars.conversation).toContain('ship the login page');
     expect(vars.conversation).not.toContain('keep it small');
     expect(Object.entries(vars).filter(([key]) => key !== 'conversation').some(([, value]) => typeof value === 'string' && value.includes('keep it small'))).toBe(true);
+  });
+
+  it('should send only user-sent images to the instruction call when the response mentions an unsent one', async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'takt-tui-sent-images-'));
+    try {
+      const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      const store = createImageAttachmentStore({ tmpRoot, sessionId: 'session-1' });
+      const sent = await store.saveImage(png, 'image/png');
+      const unsent = await store.saveImage(png, 'image/png');
+      const sentImageAttachments = {
+        record: () => undefined,
+        list: () => [sent],
+        select: () => [],
+        withdraw: () => undefined,
+      };
+      const conversationOptions = {
+        cwd: '/repo',
+        plan: createPlan(),
+        workflowContext: WORKFLOW_CONTEXT,
+        attachmentStore: store,
+        enableSettingsCommands: true,
+        sentImageAttachments,
+      };
+      const conversation = createTuiConversation(conversationOptions);
+      mockCallAIWithRetry
+        .mockResolvedValueOnce({
+          result: {
+            content: `The response mentions ${unsent.placeholder}.`,
+            sessionId: 'session-1',
+            success: true,
+          },
+          sessionId: 'session-1',
+        })
+        .mockResolvedValueOnce({
+          result: { content: 'Task instruction', sessionId: 'session-2', success: true },
+          sessionId: 'session-2',
+        });
+      const chunks: string[] = [];
+
+      await send(conversation, `look at ${sent.placeholder}`, chunks);
+      expect(lastCallOptions().imageAttachments).toEqual([
+        { placeholder: sent.placeholder, path: sent.tempPath },
+      ]);
+
+      const originalLoadTemplate = mockLoadTemplate.getMockImplementation();
+      mockLoadTemplate.mockImplementation((name: string, _lang: string, vars?: Record<string, unknown>) => {
+        if (name === 'score_summary_system_prompt') {
+          return String(vars?.conversation ?? '');
+        }
+        if (name === 'parts/inline_utterance') {
+          return String(vars?.utterance ?? '');
+        }
+        return 'rendered template';
+      });
+      try {
+        const outcome = await conversation.createInstruction({
+          text: 'make the task',
+          abortSignal: new AbortController().signal,
+          onAssistantChunk: vi.fn(),
+        });
+
+        expect(outcome).toMatchObject({ kind: 'task_instruction', task: 'Task instruction' });
+        const summaryPrompt = String(mockCallAIWithRetry.mock.calls[1]?.[0]);
+        expect(summaryPrompt).toContain(unsent.placeholder);
+        expect(lastCallOptions().imageAttachments).toEqual([
+          { placeholder: sent.placeholder, path: sent.tempPath },
+        ]);
+      } finally {
+        if (originalLoadTemplate !== undefined) {
+          mockLoadTemplate.mockImplementation(originalLoadTemplate);
+        }
+      }
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('should select images from the conversation attachment store', async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'takt-tui-select-images-'));
+    try {
+      const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      const store = createImageAttachmentStore({ tmpRoot, sessionId: 'select-images' });
+      const image = await store.saveImage(png, 'image/png');
+      const conversation = createTuiConversation({
+        cwd: '/repo',
+        plan: createPlan(),
+        workflowContext: WORKFLOW_CONTEXT,
+        attachmentStore: store,
+        enableSettingsCommands: true,
+      });
+
+      expect(conversation.selectImages(`see ${image.tempPath}.`)).toEqual([image.placeholder]);
+      expect(conversation.selectImages('plain message')).toEqual([]);
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('should not select images a cleared draft withdrew', async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'takt-tui-withdraw-images-'));
+    try {
+      const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      const store = createImageAttachmentStore({ tmpRoot, sessionId: 'withdraw-images' });
+      const image = await store.saveImage(png, 'image/png');
+      const conversation = createTuiConversation({
+        cwd: '/repo',
+        plan: createPlan(),
+        workflowContext: WORKFLOW_CONTEXT,
+        attachmentStore: store,
+        enableSettingsCommands: true,
+      });
+
+      conversation.withdrawImages(`use ${image.placeholder}`, []);
+
+      expect(conversation.selectImages(`use ${image.placeholder}`)).toEqual([]);
+      expect(conversation.selectImages(`see ${image.tempPath}`)).toEqual([]);
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
   });
 
   it('should localize a fixed session failure', async () => {

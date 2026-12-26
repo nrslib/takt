@@ -4,11 +4,13 @@ import { toDisplayText } from './displayText.js';
 import { resolveEditorKey } from './editorKeys.js';
 import {
   applyEditorKey,
+  clearEditorInput,
   createEditorState,
   type EditorState,
 } from './editorState.js';
 import { PromptInput } from './PromptInput.js';
 import { resolvePromptContentWidth } from './promptLayout.js';
+import { useClearedImageRest } from './useImagePaste.js';
 
 /**
  * One line of text, asked for on its own screen.
@@ -42,6 +44,7 @@ export function PromptScreen({
   const editorRef = useRef<EditorState>(createEditorState(toDisplayText(initialText)));
   const [editor, setEditorView] = useState<EditorState>(editorRef.current);
   const doneRef = useRef(false);
+  const clearedImageRest = useClearedImageRest();
   const { stdout } = useStdout();
   const contentWidth = resolvePromptContentWidth(stdout?.columns);
 
@@ -62,6 +65,7 @@ export function PromptScreen({
     if (doneRef.current) {
       return;
     }
+    clearedImageRest.recordTypedInput();
     edit(applyEditorKey(editorRef.current, { kind: 'paste', text }));
   });
 
@@ -69,9 +73,22 @@ export function PromptScreen({
     if (doneRef.current) {
       return;
     }
-    // Backing out is Esc or either interrupt, exactly as the readline editor
-    // treats them.
-    if (key.escape || (key.ctrl && (input === 'c' || input === 'd'))) {
+    // The rest of an image cleared in the conversation can arrive here.
+    const trailing = clearedImageRest.read(input, key);
+    if (trailing !== null) {
+      edit(applyEditorKey(editorRef.current, { kind: 'insert', text: trailing }));
+      return;
+    }
+    // Backing out is Esc or Ctrl+D; Ctrl+C clears a draft first.
+    if (key.escape || (key.ctrl && input === 'd')) {
+      finish(null);
+      return;
+    }
+    if (key.ctrl && input === 'c') {
+      if (editorRef.current.text !== '') {
+        edit(clearEditorInput(editorRef.current));
+        return;
+      }
       finish(null);
       return;
     }

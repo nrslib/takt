@@ -250,6 +250,9 @@ it('delivers a queued workspace image from the same private path after removing 
     const unused = (await images.read()).images[1]!;
     const updated = await removeManagerRepository({ ...assignment, name: workspace.name, repositoryDirectories: workspace.repositoryDirectories }, fixture.repository, fixture.directory);
     expect(updated.repositoryDirectories).toEqual([secondRepository]);
+    first.key('\x03');
+    await vi.waitFor(async () => expect(await first.frame()).not.toContain('[Image #2]'), { timeout: 30000 });
+    expect(first.child.exitCode).toBeNull();
     await first.exit();
     await vi.waitFor(() => expect(() => readFileSync(images.path(unused.fileName))).toThrow(), { timeout: 10000 });
     expect((await images.read()).images).toEqual(saved);

@@ -245,7 +245,7 @@ describe('managed provider preparation around TUI mounts', () => {
     const options = runOptions();
     const sealImages = vi.spyOn(options.conversation, 'sealImages');
     const carried = {
-      history: ['earlier question'], queue: ['queued question'],
+      history: ['earlier question'], queue: [{ text: 'queued question', images: [] }],
       draft: { text: 'unfinished draft', cursor: 4 },
     };
     let provider = 'claude-sdk';
@@ -326,8 +326,10 @@ describe('managed provider preparation around TUI mounts', () => {
   it.each(['submit', 'createInstruction', 'exec'] as const)(
     'never prompts during %s turns even if the SDK becomes stale or missing after mounting', async (method) => {
       const { conversation, ctx, call } = createConversation();
+      const execStore = attachmentStore();
       const active = method === 'exec' ? createExecTuiConversation({
-        cwd: '/repo', attachmentStore: attachmentStore(),
+        cwd: '/repo', attachmentStore: execStore,
+        sentImageAttachments: { record: vi.fn(), list: () => [], select: () => [], withdraw: vi.fn() },
         session: () => ({ ...ctx, facetLookupConfig: { enableBuiltinWorkflows: true, language: 'en' },
           codexSkillInheritance: { repo: false, user: false } }),
         systemPrompt: () => 'system', onTurn: vi.fn(), onInterruptedMessage: vi.fn(),

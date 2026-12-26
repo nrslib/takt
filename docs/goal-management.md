@@ -40,9 +40,11 @@ In the TUI, even when a proposal is already displayed, `/make-goal` updates the 
 The bottom status line shows the assignment name, counts of ongoing goals (active and paused), human merge waits and unanswered inquiries. Goals with pending or running finishing work, or whose last finishing task failed, count as ongoing. Long assignment headings are truncated in the middle to preserve the counts; narrow terminals show the assignment and counts on two lines. The status line does not list completed or aborted goals or inquiry bodies. Typing `/` in the input box offers `/make-goal`, `/verify` and `/clear` as completion candidates; use `↑↓` to choose one and `Tab` to accept it. `/clear` starts the conversation over: manager's AI begins a new session and earlier messages are no longer shown, while goals, proposals and saved records stay as they are. Input starting with `/` other than `/make-goal`, `/verify` and `/clear` is sent to manager as a regular message.
 
 Below the input box, key hints are followed by the status line (example below). The `/make-goal`, `/verify` and `/clear` explanations appear in slash completion rather than as permanent hints.
+When the input box accepts input, `Ctrl+C` clears text if present, and with an empty input box it closes only the manager screen while the daemon continues processing.
+While input is not accepted, such as while an answer is being saved, `Ctrl+C` closes only the manager screen even if text remains, while the daemon continues processing.
 
 ```text
-Enter Send  Shift+Enter Newline  Esc Interrupt  ^P Proposals  ^R Inquiries  ^G Goals  ^T Epics  ^C Exit
+Enter Send  Shift+Enter Newline  Esc Interrupt  ^P Proposals  ^R Inquiries  ^G Goals  ^T Epics  ^C Clear/Exit
 Assignment: takt | Ongoing 1 / Pending 0
 ```
 

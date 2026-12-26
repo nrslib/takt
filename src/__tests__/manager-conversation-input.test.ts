@@ -11,8 +11,9 @@ const key: Key = { upArrow: false, downArrow: false, leftArrow: false, rightArro
 function fixture() {
   hooks.input.mockClear(); hooks.paste.mockClear();
   const options: Parameters<typeof useManagerInput>[0] = {
-    images: { paste: { routeInput: vi.fn(() => false), flushPending: vi.fn(), captureClipboard: vi.fn() },
-      hasPending: () => false, defer: (action) => action(), resolve: async (text) => ({ text, ids: [] }), stop: async () => {} },
+    images: { paste: { routeInput: vi.fn(() => false), flushPending: vi.fn(), captureClipboard: vi.fn(), discardPendingInserts: vi.fn(), discardClearedRest: vi.fn(() => null) },
+      hasPending: () => false, defer: (action) => action(), select: (text) => ({ resolve: async () => ({ text, ids: [] }), accept: vi.fn(), release: vi.fn() }), stop: async () => {},
+      clearDraft: vi.fn() },
     currentHandlers: { current: null },
     exiting: { current: false }, active: { current: true }, isRegistering: () => false, savingAnswer: { current: null }, editorRef: { current: createEditorState('answer') },
     edit: vi.fn(), submit: vi.fn(), abortTurn: vi.fn(), onExit: vi.fn(), browseTools: vi.fn(), contentWidth: 80, canApprove: () => true,
@@ -210,5 +211,73 @@ it('routes Ctrl+T to Epics before turn interruption and blocks pasted conversati
   input('t', { ...key, ctrl: true });
   expect(f.options.openEpics).toHaveBeenCalledOnce();
   expect(f.options.browseTools).not.toHaveBeenCalled();
+  expect(f.options.submit).not.toHaveBeenCalled();
+});
+
+it('exits immediately on Ctrl+C with an empty manager draft even while image work is pending', () => {
+  const f = fixture();
+  f.options.editorRef.current = createEditorState('');
+  f.options.images.hasPending = () => true;
+  const defer = vi.fn();
+  f.options.images.defer = defer;
+  const input = f.bind();
+  input('c', { ...key, ctrl: true });
+  expect(f.options.onExit).toHaveBeenCalledOnce();
+  expect(defer).not.toHaveBeenCalled();
+  expect(f.options.edit).not.toHaveBeenCalled();
+});
+
+it('leaves a non-editable manager screen on Ctrl+C even when the hidden draft has text', () => {
+  const f = fixture();
+  vi.mocked(f.options.isEpicsOpen).mockReturnValue(true);
+  const input = f.bind();
+  input('c', { ...key, ctrl: true });
+  expect(f.options.onExit).toHaveBeenCalledOnce();
+  expect(f.options.edit).not.toHaveBeenCalled();
+  expect(f.options.submit).not.toHaveBeenCalled();
+});
+
+it('leaves the manager screen on Ctrl+C while an answer is being saved', () => {
+  const f = fixture();
+  f.options.savingAnswer.current = { operationId: null };
+  const input = f.bind();
+  input('c', { ...key, ctrl: true });
+  expect(f.options.onExit).toHaveBeenCalledOnce();
+  expect(f.options.edit).not.toHaveBeenCalled();
+  expect(f.options.submit).not.toHaveBeenCalled();
+});
+
+it.each([false, true])('closes the manager screen on Ctrl+C during Issue confirmation with a hidden draft (createIssue=%s)', (createIssue) => {
+  const f = fixture();
+  f.options.editorRef.current = createEditorState('hidden draft');
+  f.options.isSummaryVisible = () => true;
+  f.options.proposalMenuOpen = true;
+  f.options.summaryApproval.pending = { proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4,
+    repositoryDirectory: '/repo', summary: { objective: 'Export', outOfScope: [], acceptanceCriteria: ['Check specifications'],
+      constraints: [], specifications: { gherkin: 'Feature: Export' } } };
+  f.options.summaryApproval.isChoosingIssue = () => true;
+  f.options.summaryApproval.issueChoice = createIssue;
+  const input = f.bind();
+  input('c', { ...key, ctrl: true });
+  expect(f.options.onExit).toHaveBeenCalledOnce();
+  expect(f.options.edit).not.toHaveBeenCalled();
+  expect(f.options.summaryApproval.reset).not.toHaveBeenCalled();
+  expect(f.options.images.clearDraft).not.toHaveBeenCalled();
+  expect(f.options.submit).not.toHaveBeenCalled();
+});
+
+it('clears only the visible draft on Ctrl+C when an Issue choice is set outside the confirmation', () => {
+  const f = fixture();
+  f.options.editorRef.current = createEditorState('visible draft');
+  f.options.isSummaryVisible = () => false;
+  f.options.proposalMenuOpen = true;
+  f.options.summaryApproval.isChoosingIssue = () => true;
+  f.options.summaryApproval.issueChoice = false;
+  const input = f.bind();
+  input('c', { ...key, ctrl: true });
+  expect(f.options.onExit).not.toHaveBeenCalled();
+  expect(f.options.edit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: '' }));
+  expect(f.options.summaryApproval.reset).toHaveBeenCalledOnce();
+  expect(f.options.images.clearDraft).toHaveBeenCalledExactlyOnceWith('visible draft');
   expect(f.options.submit).not.toHaveBeenCalled();
 });

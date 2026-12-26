@@ -34,7 +34,7 @@ import { prepareSkillSubmission } from '../tui/skillSubmission.js';
 import { TranscriptView, type TranscriptEntry } from '../tui/TranscriptEntryView.js';
 import { StatusLine } from '../tui/StatusLine.js';
 import { layoutShortcutHints, ShortcutHints } from '../tui/ShortcutHints.js';
-import { applyEditorKey, createEditorState, rememberEditorText, type EditorState } from '../tui/editorState.js';
+import { applyEditorKey, createEditorState, draftTexts, rememberEditorText, type EditorState } from '../tui/editorState.js';
 import { FALLBACK_USER_MESSAGE_COLORS } from '../tui/terminalColors.js';
 import { toDisplayText, toSingleLineText } from '../tui/displayText.js';
 import { getErrorMessage } from '../../shared/utils/index.js';
@@ -428,23 +428,26 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     const attachment = discussing === null && !['/verify', CLEAR_COMMAND].includes(text.trim()) ? proposalDiscussion.getTarget() : null;
     if (summaryRequest) setSummarizing(true);
     resetChoice();
+    const named = images.select(text);
     const sending = messageQueue.current.then(async () => {
       if (!mounted.current || exiting.current) return;
-      const resolved = await images.resolve(text);
+      const resolved = await named.resolve();
       const prepared = await prepareSkillSubmission(resolved.text, lang);
       if (!mounted.current || exiting.current) return;
-      if (prepared.kind === 'error') { append(prepared.message); return; }
+      if (prepared.kind === 'error') { named.release(); append(prepared.message); return; }
       const command = summaryRequest ? makeGoalRequest(lang) : { kind: 'message' as const,
         text: discussing === null ? prepared.text : questionDiscussionMessage(discussing, prepared.text, lang) };
       const proposalReference = proposalDiscussion.take(attachment);
       void send({ ...command, ...(proposalReference === undefined ? {} : { proposalReference }),
         ...(resolved.ids.length === 0 ? {} : { imageAttachmentIds: resolved.ids }) },
       (accepted) => {
+        named.accept();
         if (summaryRequest) summaryOperation.current = accepted;
         if (discussing === null && text.trim() === CLEAR_COMMAND) clearOperation.current = accepted;
-      }).then((id) => { if (id === null && summaryRequest) setSummarizing(false); });
+      }).then((id) => { named.release(); if (id === null && summaryRequest) setSummarizing(false); });
     });
     messageQueue.current = sending.catch((error: unknown) => {
+      named.release();
       append(getErrorMessage(error));
       if (summaryRequest) setSummarizing(false);
     });
@@ -511,6 +514,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   useEffect(() => { resetCompletion(); }, [discussion, resetCompletion]);
   const [imageNotice, setImageNotice] = useState<string | null>(null);
   const images = useManagerImages({ lang, client, connection: snapshot.connection, enabled: conversationInput && !exiting.current,
+    keptDraft: questionInput ? draftTexts(editorRef.current) : '',
     insert: (text) => {
       if (discussion === null) edit(applyEditorKey(editorRef.current, { kind: 'insert', text }));
       else editDiscussion(applyEditorKey(discussionEditorRef.current, { kind: 'insert', text }));

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   applyEditorKey,
+  clearEditorInput,
   commitEditorInput,
   createEditorState,
   rememberEditorText,
@@ -460,6 +461,41 @@ describe('TUI editor state', () => {
       const before = structuredClone(state);
       commitEditorInput(state, 'b');
       expect(state).toEqual(before);
+    });
+  });
+
+  describe('clearEditorInput', () => {
+    it('should clear the buffer and browsing position while keeping the history', () => {
+      const browsing = press(editorWithHistory(['first', 'second']), { kind: 'up', contentWidth: WIDE });
+      const before = structuredClone(browsing);
+
+      const cleared = clearEditorInput(browsing);
+
+      expect(cleared).toEqual({
+        text: '',
+        cursor: 0,
+        history: ['first', 'second'],
+        historyIndex: null,
+        draftBeforeHistory: null,
+      });
+      expect(browsing).toEqual(before);
+      const recalled = press(cleared, { kind: 'up', contentWidth: WIDE });
+      expect(recalled.text).toBe('second');
+      expect(recalled.historyIndex).toBe(1);
+    });
+
+    it('should clear a multi-line draft without adding it to history', () => {
+      const state = { ...editorWithHistory(['old']), text: 'line one\nline two', cursor: 6 };
+
+      const cleared = clearEditorInput(state);
+
+      expect(cleared).toEqual({
+        text: '',
+        cursor: 0,
+        history: ['old'],
+        historyIndex: null,
+        draftBeforeHistory: null,
+      });
     });
   });
 

@@ -283,8 +283,8 @@ describe('manager summary transcript and terminal height', () => {
   });
 
   it('reflows guidance and reserves one fewer history row across the guidance wrap boundary', async () => {
-    const boundary = stringWidth(getLabel('manager.inputHint', 'en'));
-    const context = mountTerminal('en', null, boundary, historyClient());
+    const hintWidth = stringWidth(getLabel('manager.inputHint', 'en'));
+    const context = mountTerminal('en', null, hintWidth, historyClient());
     const inspect = async (hintRows: number) => {
       const rows = (await context.viewport()).split('\n');
       const promptEnd = rows.map((row) => row.startsWith('╰')).lastIndexOf(true);
@@ -302,9 +302,9 @@ describe('manager summary transcript and terminal height', () => {
       context.stdin.write('\x0f');
       await waitFor(async () => { await inspect(1); });
       const wideRows = await inspect(1);
-      context.resize(24, boundary - 1);
+      context.resize(24, hintWidth - 1);
       await waitFor(async () => expect(await inspect(2)).toBe(wideRows - 1));
-      context.resize(24, boundary);
+      context.resize(24, hintWidth);
       await waitFor(async () => expect(await inspect(1)).toBe(wideRows));
     } finally { context.dispose(); }
   });
@@ -317,8 +317,8 @@ describe('manager summary transcript and terminal height', () => {
     const client = new ManagerClientDouble({ items: [{ kind: 'assignment', assignment },
       ...Array.from({ length: 12 }, (_, index) => EpicSnapshotSchema.parse({ kind: 'epic',
         epic: epicView({ ...epic, id: randomUUID(), objective: `Boundary epic ${index}` }), memberProgress: [], recovery: [] }))] });
-    const boundary = stringWidth(getLabel('manager.inputHint', 'en'));
-    const context = mountTerminal('en', null, boundary, client);
+    const hintWidth = stringWidth(getLabel('manager.inputHint', 'en'));
+    const context = mountTerminal('en', null, hintWidth, client);
     const inspect = async (hintRows: number) => {
       const viewport = await context.viewport();
       const rows = viewport.split('\n');
@@ -339,9 +339,9 @@ describe('manager summary transcript and terminal height', () => {
       if (view === 'detail') context.stdin.write(ENTER);
       await waitFor(async () => { await inspect(1); });
       const wideRows = await inspect(1);
-      context.resize(24, boundary - 1);
+      context.resize(24, hintWidth - 1);
       await waitFor(async () => expect(await inspect(2)).toBe(wideRows - (view === 'list' ? 2 : 1)));
-      context.resize(24, boundary);
+      context.resize(24, hintWidth);
       await waitFor(async () => expect(await inspect(1)).toBe(wideRows));
     } finally { context.dispose(); }
   });
@@ -995,7 +995,7 @@ describe('manager polling and answer cancellation', () => {
       await mount('ja', undefined, []);
       vi.spyOn(app!.stdout, 'columns', 'get').mockReturnValue(columns);
       app!.stdout.emit('resize');
-      const expected = 'Enter 送信  Shift+Enter 改行  Esc 中断  ^P ゴール案  ^R 問い合わせ  ^G ゴール  ^T Epic  ^C 終了';
+      const expected = getLabel('manager.inputHint', 'ja');
       await waitFor(() => {
         const frame = app!.lastFrame()!;
         const rows = frame.split('\n');
@@ -1013,6 +1013,19 @@ describe('manager polling and answer cancellation', () => {
         expect(beforeInput).not.toMatch(/担当:|進行中/u);
       });
     });
+  });
+
+  it.each(['ja', 'en'] as const)('explains clearing a draft and exiting when empty on every Ctrl+C hint (%s)', (lang) => {
+    const keys = ['tui.ui.hint', 'director.inputHint', 'director.compactInputHint', 'manager.inputHint'] as const;
+    for (const key of keys) {
+      const label = getLabel(key, lang, { count: '' });
+      expect(label, `${key} (${lang})`).toMatch(lang === 'ja' ? /消|クリア/u : /clear/iu);
+      expect(label, `${key} (${lang})`).toMatch(lang === 'ja' ? /終了|退出|抜/u : /exit|leave|quit/iu);
+    }
+  });
+
+  it('shows the full English Ctrl+C hint within 80 columns', () => {
+    expect(stringWidth(getLabel('tui.ui.hint', 'en'))).toBeLessThanOrEqual(80);
   });
 
   it('shows an English assignment heading and all key guidance below the input at width 80', async () => {

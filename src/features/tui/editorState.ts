@@ -132,6 +132,16 @@ export function replaceEditorText(state: EditorState, text: string): EditorState
   return { ...state, text, cursor: text.length };
 }
 
+/** Every draft `clearEditorInput` drops: the shown text and the one stashed behind history browsing. */
+export function draftTexts(state: EditorState): string {
+  return state.draftBeforeHistory === null ? state.text : `${state.text}\n${state.draftBeforeHistory}`;
+}
+
+/** Empty the draft without losing sent history or recording the cleared text. */
+export function clearEditorInput(state: EditorState): EditorState {
+  return { ...state, text: '', cursor: 0, historyIndex: null, draftBeforeHistory: null };
+}
+
 /**
  * Text arrives straight from the terminal, so it is sanitized before it reaches
  * the buffer. Paste line endings are normalized first; ordinary inserted text

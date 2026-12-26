@@ -101,19 +101,74 @@ export function cleanupInteractiveResultAttachments(result: ImageAttachmentClean
   }
 }
 
+export interface SentImageAttachments {
+  /** Placeholders of the images a line entered now names, leaving out the withdrawn ones that were never sent. */
+  select(text: string): readonly string[];
+  /** Withdraws the images a cleared draft names, except those a queued line still holds. */
+  withdraw(text: string, queued: readonly string[]): void;
+  record(placeholders: readonly string[]): void;
+  list(): InteractiveImageAttachment[];
+}
+
+export function createSentImageAttachments(store: ImageAttachmentStore): SentImageAttachments {
+  const sent = new Set<string>();
+  const withdrawn = new Set<string>();
+  return {
+    select(text) {
+      return selectNamedImages(store, text)
+        .filter((placeholder) => sent.has(placeholder) || !withdrawn.has(placeholder));
+    },
+    withdraw(text, queued) {
+      for (const placeholder of selectNamedImages(store, text)) {
+        if (!queued.includes(placeholder)) withdrawn.add(placeholder);
+      }
+    },
+    record(placeholders) {
+      for (const placeholder of placeholders) {
+        sent.add(placeholder);
+      }
+    },
+    list: () => store.listAttachments().filter(({ placeholder }) => sent.has(placeholder)),
+  };
+}
+
+function containsPathToken(text: string, filePath: string): boolean {
+  const escaped = filePath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?<![\\w.~-])${escaped}(?![\\w/\\\\-]|\\.[\\p{L}\\p{N}])`, 'u').test(text);
+}
+
+/** Placeholders of the stored images a line names, by number or by temp path. */
+export function selectNamedImages(store: ImageAttachmentStore, text: string): readonly string[] {
+  const selected: string[] = [];
+  const seen = new Set<string>();
+  for (const { placeholder, tempPath } of store.listAttachments()) {
+    if (seen.has(placeholder)) continue;
+    if (
+      text.includes(placeholder)
+      || containsPathToken(text, tempPath)
+      || containsPathToken(text, tempPath.replace(/\\/g, '/'))
+    ) {
+      selected.push(placeholder);
+      seen.add(placeholder);
+    }
+  }
+  return selected;
+}
+
 export function buildInteractiveResultWithAttachments(
   result: InteractiveModeResult,
   attachmentStore: ImageAttachmentStore,
   attachmentsOverride?: readonly InteractiveImageAttachment[],
 ): InteractiveModeResult {
+  const storedAttachments = attachmentStore.listAttachments();
   const attachments = attachmentsOverride
     ? [...attachmentsOverride]
-    : attachmentStore.listAttachments();
+    : storedAttachments;
   const resultWithAttachments = {
     ...result,
     ...(attachments.length > 0 ? { attachments } : {}),
   };
-  return attachments.length > 0
+  return storedAttachments.length > 0
     ? attachImageAttachmentCleanup(resultWithAttachments, createImageAttachmentResultCleanup(attachmentStore))
     : resultWithAttachments;
 }

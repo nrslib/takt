@@ -454,6 +454,213 @@ describe('exec command setup', () => {
     }
   });
 
+  it('should not pass an image saved after a TUI message to /go summary or the generated workflow', async () => {
+    Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: true });
+    const tree = scriptExecRender();
+    mockCallAIWithRetry
+      .mockResolvedValueOnce({ result: { success: true, content: 'Assistant answer' }, sessionId: 'session-1' })
+      .mockResolvedValueOnce({ result: { success: true, content: 'Executable task' }, sessionId: 'session-1' })
+      .mockResolvedValueOnce({ result: { success: true, content: 'Execution completed' }, sessionId: 'session-1' });
+    const run = runExecCommand(projectDir, { preset: 'backend' });
+    let exited = false;
+    try {
+      await waitForExecMount(tree, 1);
+      const props = tree.conversationProps();
+      const enteredImages = props.conversation.selectImages('use [Image #1]');
+      expect(enteredImages).toEqual([]);
+      const first = await props.conversation.submit({
+        text: 'use [Image #1]',
+        images: enteredImages,
+        abortSignal: new AbortController().signal,
+        onAssistantChunk: vi.fn(),
+      });
+      first.commit?.();
+      const store = requireExecAttachmentStore();
+      const saved = await store.saveImage(Buffer.from('late-tui-image'), 'image/png');
+      trackAttachmentTempDir(saved);
+      expect(props.conversation.selectImages('/go')).toEqual([]);
+
+      props.onExit(
+        { kind: 'handoff', id: 'exec-go', text: '' },
+        { history: ['use [Image #1]', '/go'], queue: [] },
+      );
+      await waitForExecMount(tree, 2);
+
+      expect(mockCallAIWithRetry.mock.calls[0]?.[5]?.imageAttachments).toEqual([]);
+      expect(mockCallAIWithRetry.mock.calls[1]?.[5]).toEqual({ imageAttachments: [] });
+      expect(mockCallAIWithRetry.mock.calls[2]?.[5]).toEqual({
+        permissionMode: 'readonly',
+        imageAttachments: [],
+      });
+      expect(mockSelectAndExecuteTask).toHaveBeenCalledOnce();
+      const taskOptions = mockSelectAndExecuteTask.mock.calls[0]?.[2] as { attachments?: unknown };
+      expect(taskOptions.attachments).toBeUndefined();
+
+      tree.conversationProps().onExit(
+        { kind: 'result', result: { action: 'cancel', task: '' } },
+        { history: [], queue: [] },
+      );
+      exited = true;
+      await run;
+    } finally {
+      if (!exited) {
+        tree.conversationProps().onExit(
+          { kind: 'result', result: { action: 'cancel', task: '' } },
+          { history: [], queue: [] },
+        );
+        await run.catch(() => undefined);
+      }
+    }
+  });
+
+  it('should pass TUI /go images selected at Enter to summary and the generated workflow', async () => {
+    Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: true });
+    const tree = scriptExecRender();
+    mockCallAIWithRetry
+      .mockResolvedValueOnce({ result: { success: true, content: 'Executable task' }, sessionId: 'session-1' })
+      .mockResolvedValueOnce({ result: { success: true, content: 'Execution completed' }, sessionId: 'session-1' });
+    const run = runExecCommand(projectDir, { preset: 'backend' });
+    let exited = false;
+    try {
+      await waitForExecMount(tree, 1);
+      const props = tree.conversationProps();
+      const store = requireExecAttachmentStore();
+      const saved = await store.saveImage(Buffer.from('tui-go-image'), 'image/png');
+      trackAttachmentTempDir(saved);
+      const images = props.conversation.selectImages('/go Use [Image #1]');
+      expect(images).toEqual(['[Image #1]']);
+
+      props.onExit(
+        { kind: 'handoff', id: 'exec-go', text: 'Use [Image #1]', images },
+        { history: ['/go Use [Image #1]'], queue: [] },
+      );
+      await waitForExecMount(tree, 2);
+
+      expect(mockCallAIWithRetry.mock.calls[0]?.[5]).toEqual({
+        imageAttachments: [{ placeholder: '[Image #1]', path: saved.tempPath }],
+      });
+      expect(mockCallAIWithRetry.mock.calls[1]?.[5]).toEqual({
+        permissionMode: 'readonly',
+        imageAttachments: [],
+      });
+      expect(mockSelectAndExecuteTask).toHaveBeenCalledOnce();
+      const taskOptions = mockSelectAndExecuteTask.mock.calls[0]?.[2] as { attachments?: unknown };
+      expect(taskOptions.attachments).toEqual([saved]);
+
+      tree.conversationProps().onExit(
+        { kind: 'result', result: { action: 'cancel', task: '' } },
+        { history: [], queue: [] },
+      );
+      exited = true;
+      await run;
+    } finally {
+      if (!exited) {
+        tree.conversationProps().onExit(
+          { kind: 'result', result: { action: 'cancel', task: '' } },
+          { history: [], queue: [] },
+        );
+        await run.catch(() => undefined);
+      }
+    }
+  });
+
+  it('should pass the images selected for a TUI message to the assistant', async () => {
+    Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: true });
+    const tree = scriptExecRender();
+    mockCallAIWithRetry.mockResolvedValueOnce({
+      result: { success: true, content: 'Assistant answer' }, sessionId: 'session-1',
+    });
+    const run = runExecCommand(projectDir, { preset: 'backend' });
+    let exited = false;
+    try {
+      await waitForExecMount(tree, 1);
+      const props = tree.conversationProps();
+      const store = requireExecAttachmentStore();
+      const saved = await store.saveImage(Buffer.from('tui-message-image'), 'image/png');
+      trackAttachmentTempDir(saved);
+      const images = props.conversation.selectImages('use [Image #1]');
+      expect(images).toEqual(['[Image #1]']);
+      await props.conversation.submit({
+        text: 'use [Image #1]',
+        images,
+        abortSignal: new AbortController().signal,
+        onAssistantChunk: vi.fn(),
+      });
+
+      expect(mockCallAIWithRetry).toHaveBeenCalledOnce();
+      expect(mockCallAIWithRetry.mock.calls[0]?.[5]).toMatchObject({
+        imageAttachments: [{ placeholder: '[Image #1]', path: saved.tempPath }],
+      });
+
+      props.onExit(
+        { kind: 'result', result: { action: 'cancel', task: '' } },
+        { history: [], queue: [] },
+      );
+      exited = true;
+      await run;
+    } finally {
+      if (!exited) {
+        tree.conversationProps().onExit(
+          { kind: 'result', result: { action: 'cancel', task: '' } },
+          { history: [], queue: [] },
+        );
+        await run.catch(() => undefined);
+      }
+    }
+  });
+
+  it('should keep a failed TUI message images recorded for a later message that names them', async () => {
+    Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: true });
+    const tree = scriptExecRender();
+    mockCallAIWithRetry
+      .mockRejectedValueOnce(new Error('provider unavailable'))
+      .mockResolvedValueOnce({
+        result: { success: true, content: 'Assistant answer' }, sessionId: 'session-1',
+      });
+    const run = runExecCommand(projectDir, { preset: 'backend' });
+    let exited = false;
+    try {
+      await waitForExecMount(tree, 1);
+      const props = tree.conversationProps();
+      const store = requireExecAttachmentStore();
+      const saved = await store.saveImage(Buffer.from('failed-message-image'), 'image/png');
+      trackAttachmentTempDir(saved);
+
+      const failed = await props.conversation.submit({
+        text: 'first message',
+        images: ['[Image #1]'],
+        abortSignal: new AbortController().signal,
+        onAssistantChunk: vi.fn(),
+      });
+      expect(failed).toMatchObject({ kind: 'error', message: 'provider unavailable' });
+
+      await props.conversation.submit({
+        text: 'use [Image #1]',
+        images: [],
+        abortSignal: new AbortController().signal,
+        onAssistantChunk: vi.fn(),
+      });
+      expect(mockCallAIWithRetry.mock.calls[1]?.[5]).toMatchObject({
+        imageAttachments: [{ placeholder: '[Image #1]', path: saved.tempPath }],
+      });
+
+      props.onExit(
+        { kind: 'result', result: { action: 'cancel', task: '' } },
+        { history: [], queue: [] },
+      );
+      exited = true;
+      await run;
+    } finally {
+      if (!exited) {
+        tree.conversationProps().onExit(
+          { kind: 'result', result: { action: 'cancel', task: '' } },
+          { history: [], queue: [] },
+        );
+        await run.catch(() => undefined);
+      }
+    }
+  });
+
   afterEach(() => {
     if (originalTaktConfigDir === undefined) {
       delete process.env.TAKT_CONFIG_DIR;
@@ -955,6 +1162,36 @@ describe('exec command setup', () => {
       permissionMode: 'readonly',
       imageAttachments: [],
     });
+  });
+
+  it('should not pass an image saved after its piped message to /go summary or the generated workflow', async () => {
+    let savedAttachment: InteractiveImageAttachment | undefined;
+    mockReadMultilineInput
+      .mockResolvedValueOnce('use [Image #1]')
+      .mockImplementationOnce(async () => {
+        const store = requireExecAttachmentStore();
+        savedAttachment = await store.saveImage(Buffer.from('late-piped-image'), 'image/png');
+        trackAttachmentTempDir(savedAttachment);
+        return '/go';
+      })
+      .mockResolvedValueOnce('/cancel');
+    mockCallAIWithRetry
+      .mockResolvedValueOnce({ result: { success: true, content: 'Assistant answer' }, sessionId: 'session-1' })
+      .mockResolvedValueOnce({ result: { success: true, content: 'Executable task' }, sessionId: 'session-1' })
+      .mockResolvedValueOnce({ result: { success: true, content: 'Execution completed' }, sessionId: 'session-1' });
+
+    await expect(runExecCommand(projectDir, { preset: 'backend' })).resolves.toBeUndefined();
+
+    expect(savedAttachment?.placeholder).toBe('[Image #1]');
+    expect(mockCallAIWithRetry.mock.calls[0]?.[5]?.imageAttachments).toEqual([]);
+    expect(mockCallAIWithRetry.mock.calls[1]?.[5]).toEqual({ imageAttachments: [] });
+    expect(mockCallAIWithRetry.mock.calls[2]?.[5]).toEqual({
+      permissionMode: 'readonly',
+      imageAttachments: [],
+    });
+    expect(mockSelectAndExecuteTask).toHaveBeenCalledOnce();
+    const taskOptions = mockSelectAndExecuteTask.mock.calls[0]?.[2] as { attachments?: unknown };
+    expect(taskOptions.attachments).toBeUndefined();
   });
 
   it('should report unreadable /go pasted images without calling providers and keep the exec prompt open', async () => {

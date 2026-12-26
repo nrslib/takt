@@ -32,8 +32,10 @@ import type { ConversationMessage } from '../interactive/interactiveApplication.
 import {
   createClipboardImagePasteHandler,
   createImagePasteHandler,
+  createSentImageAttachments,
   type ImageAttachmentStore,
   resolvePromptImageAttachments,
+  type SentImageAttachments,
 } from '../interactive/imageAttachments.js';
 import type { PastedImage } from '../interactive/inlineImagePaste.js';
 import type { UndeliveredMessages } from '../interactive/undeliveredMessages.js';
@@ -53,6 +55,8 @@ export interface TuiConversationOptions {
   workflowContext?: WorkflowContext;
   /** Images pasted during this run; referenced from prompts by placeholder. */
   attachmentStore: ImageAttachmentStore;
+  /** Images the user sent in this run; only these reach provider calls. */
+  sentImageAttachments?: SentImageAttachments;
   /** Task text supplied on the command line; seeds the conversation history. */
   userMessage?: string;
   /** Previous session transcript included once as reference on the first provider call. */
@@ -145,6 +149,8 @@ function createCommandAvailability(
 
 export interface TuiSubmitInput {
   text: string;
+  /** Images selected when Enter was pressed; omitted means none. */
+  images?: readonly string[];
   abortSignal: AbortSignal;
   onAssistantChunk: (chunk: string) => void;
   onStreamEvent?: StreamCallback;
@@ -206,6 +212,10 @@ export interface TuiConversation {
    * so a local command never raises the thinking indicator.
    */
   resolveLocalCommand(text: string): TuiLocalCommand | null;
+  /** Placeholders of stored images named by the text at the moment it was entered. */
+  selectImages(text: string): readonly string[];
+  /** Ctrl+C cleared this draft: a later line can no longer name its images, except those already sent or in `queued`. */
+  withdrawImages(text: string, queued: readonly string[]): void;
   submit(input: TuiSubmitInput): Promise<TuiSubmission>;
   /** Summarize straight into a task instruction, skipping the chat turn. */
   createInstruction(input: TuiSubmitInput): Promise<TuiSubmission>;
@@ -244,6 +254,7 @@ export interface TuiConversationWithSourceContext extends TuiConversation {
 
 export function createTuiConversation(options: TuiConversationOptions): TuiConversationWithSourceContext {
   const { ctx, strategy } = options.plan;
+  const sentImages = options.sentImageAttachments ?? createSentImageAttachments(options.attachmentStore);
 
   const session = createConversationSession({
     cwd: options.cwd,
@@ -266,7 +277,7 @@ export function createTuiConversation(options: TuiConversationOptions): TuiConve
     ...(options.persistSession === false ? { persistSession: false } : {}),
     ...(options.sourceContext ? { sourceContext: options.sourceContext } : {}),
     resolveImageAttachments: (prompt) =>
-      resolvePromptImageAttachments(prompt, options.attachmentStore.listAttachments()),
+      resolvePromptImageAttachments(prompt, sentImages.list()),
   });
 
   const previousOrder = resolvePreviousOrder(strategy.previousOrderContent);
@@ -320,6 +331,14 @@ export function createTuiConversation(options: TuiConversationOptions): TuiConve
 
     getSourceContext(): string | undefined {
       return session.getSourceContext();
+    },
+
+    selectImages(text: string): readonly string[] {
+      return sentImages.select(text);
+    },
+
+    withdrawImages(text: string, queued: readonly string[]): void {
+      sentImages.withdraw(text, queued);
     },
 
     resolveLocalCommand(text: string): TuiLocalCommand | null {

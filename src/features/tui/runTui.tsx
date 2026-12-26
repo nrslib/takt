@@ -24,6 +24,7 @@ import {
   buildInteractiveResultWithAttachments,
   cleanupImageAttachmentStore,
   cleanupImageAttachmentStoreOnProcessExit,
+  createSentImageAttachments,
   createSessionImageAttachmentStore,
 } from '../interactive/imageAttachments.js';
 import {
@@ -93,6 +94,9 @@ export type TuiRunResult =
 export async function runTui(options: RunTuiOptions): Promise<TuiRunResult> {
   const records = new InteractiveSessionRecords(options.cwd);
   const attachmentStore = createSessionImageAttachmentStore(options.cwd);
+  // Kept for the whole run so a rebuilt conversation still knows which images
+  // the user sent earlier.
+  const sentImageAttachments = createSentImageAttachments(attachmentStore);
   const releaseExitCleanup = cleanupImageAttachmentStoreOnProcessExit(attachmentStore);
   let handedOver = false;
   const summaryUi = getLabelObject<InteractiveUIText>('interactive.ui', options.lang);
@@ -293,6 +297,7 @@ export async function runTui(options: RunTuiOptions): Promise<TuiRunResult> {
         plan: nextPlan,
         workflowContext: context,
         attachmentStore,
+        sentImageAttachments,
         enableSettingsCommands: true,
         ...(initial && options.userMessage ? { userMessage: options.userMessage } : {}),
         ...(handoffHistory ? { handoffHistory } : {}),
@@ -370,11 +375,18 @@ export async function runTui(options: RunTuiOptions): Promise<TuiRunResult> {
       resolveLocalCommand(text: string) {
         return currentConversation.resolveLocalCommand(text);
       },
+      selectImages(text: string) {
+        return currentConversation.selectImages(text);
+      },
+      withdrawImages(text: string, queued: readonly string[]) {
+        currentConversation.withdrawImages(text, queued);
+      },
       async submit(input: TuiSubmitInput): Promise<TuiSubmission> {
         const rebuildError = await ensureCurrentConversation();
         if (rebuildError !== undefined) {
           return { kind: 'error', message: rebuildError };
         }
+        sentImageAttachments.record(input.images ?? []);
         return currentConversation.submit(input);
       },
       async createInstruction(input: TuiSubmitInput): Promise<TuiSubmission> {
@@ -382,6 +394,7 @@ export async function runTui(options: RunTuiOptions): Promise<TuiRunResult> {
         if (rebuildError !== undefined) {
           return { kind: 'error', message: rebuildError };
         }
+        sentImageAttachments.record(input.images ?? []);
         return currentConversation.createInstruction(input);
       },
       async resumeSession(sessionId: string): Promise<string | undefined> {
@@ -599,7 +612,7 @@ export async function runTui(options: RunTuiOptions): Promise<TuiRunResult> {
               conversationFacade.recordOperationResult(rebuildError);
               return { kind: 'dispatched', notice: rebuildError } satisfies ConversationDispatchOutcome;
             }
-            const attachments = attachmentStore.listAttachments();
+            const attachments = sentImageAttachments.list();
             const resultWithIssueContext = issueContextReplacement === undefined
               ? result
               : { ...result, issueContextReplacement };
@@ -618,6 +631,7 @@ export async function runTui(options: RunTuiOptions): Promise<TuiRunResult> {
           ? result
           : { ...result, issueContextReplacement },
         attachmentStore,
+        sentImageAttachments.list(),
       ),
       releaseExitCleanup,
     );
