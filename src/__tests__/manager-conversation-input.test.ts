@@ -246,3 +246,38 @@ it('leaves the manager screen on Ctrl+C while an answer is being saved', () => {
   expect(f.options.edit).not.toHaveBeenCalled();
   expect(f.options.submit).not.toHaveBeenCalled();
 });
+
+it.each([false, true])('closes the manager screen on Ctrl+C during Issue confirmation with a hidden draft (createIssue=%s)', (createIssue) => {
+  const f = fixture();
+  f.options.editorRef.current = createEditorState('hidden draft');
+  f.options.isSummaryVisible = () => true;
+  f.options.proposalMenuOpen = true;
+  f.options.summaryApproval.pending = { proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4,
+    repositoryDirectory: '/repo', summary: { objective: 'Export', outOfScope: [], acceptanceCriteria: ['Check specifications'],
+      constraints: [], specifications: { gherkin: 'Feature: Export' } } };
+  f.options.summaryApproval.isChoosingIssue = () => true;
+  f.options.summaryApproval.issueChoice = createIssue;
+  const input = f.bind();
+  input('c', { ...key, ctrl: true });
+  expect(f.options.onExit).toHaveBeenCalledOnce();
+  expect(f.options.edit).not.toHaveBeenCalled();
+  expect(f.options.summaryApproval.reset).not.toHaveBeenCalled();
+  expect(f.options.images.clearDraft).not.toHaveBeenCalled();
+  expect(f.options.submit).not.toHaveBeenCalled();
+});
+
+it('clears only the visible draft on Ctrl+C when an Issue choice is set outside the confirmation', () => {
+  const f = fixture();
+  f.options.editorRef.current = createEditorState('visible draft');
+  f.options.isSummaryVisible = () => false;
+  f.options.proposalMenuOpen = true;
+  f.options.summaryApproval.isChoosingIssue = () => true;
+  f.options.summaryApproval.issueChoice = false;
+  const input = f.bind();
+  input('c', { ...key, ctrl: true });
+  expect(f.options.onExit).not.toHaveBeenCalled();
+  expect(f.options.edit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: '' }));
+  expect(f.options.summaryApproval.reset).toHaveBeenCalledOnce();
+  expect(f.options.images.clearDraft).toHaveBeenCalledExactlyOnceWith('visible draft');
+  expect(f.options.submit).not.toHaveBeenCalled();
+});
