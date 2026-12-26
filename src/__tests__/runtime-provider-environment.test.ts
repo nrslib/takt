@@ -806,7 +806,7 @@ describe('compileRuntimeProviderEnvironment fail-fast on structural inconsistenc
 });
 
 describe('compileRuntimeProviderEnvironment (internal agent seats)', () => {
-  it('compiles the loop-judge seat', () => {
+  it('compiles the loop-judge and manager-final-review seats', () => {
     const env = compileRuntimeProviderEnvironment({
       defaults: { profile: 'weak' },
       profiles: {
@@ -816,6 +816,7 @@ describe('compileRuntimeProviderEnvironment (internal agent seats)', () => {
       targets: {
         internal_agents: {
           'loop-judge': { profile: 'strong' },
+          'manager-final-review': { profile: 'strong' },
         },
       },
     });
@@ -823,6 +824,7 @@ describe('compileRuntimeProviderEnvironment (internal agent seats)', () => {
     const strong = { provider: 'codex', model: 'strong-model' };
     expect(env.internalAgents).toEqual({
       loopJudge: strong,
+      managerFinalReview: strong,
     });
     expect(env.internalAgents).not.toHaveProperty('managerPermissionJudge');
   });
@@ -845,7 +847,7 @@ describe('compileRuntimeProviderEnvironment (internal agent seats)', () => {
 
     expect(compile).toThrow(/internal_agents.*supports only/);
     expect(compile).toThrow(`got "${key}"`);
-    for (const allowed of ['selector', 'assistant', 'loop-judge', 'review-completion-judge']) {
+    for (const allowed of ['selector', 'assistant', 'loop-judge', 'review-completion-judge', 'manager-final-review']) {
       expect(compile).toThrow(`\`${allowed}\``);
     }
   });

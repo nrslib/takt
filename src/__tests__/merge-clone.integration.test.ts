@@ -29,7 +29,9 @@ vi.mock('../infra/github/issue.js', async (importOriginal) => ({
 vi.mock('../features/caccia/index.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../features/caccia/index.js')>()), runCaccia: mocks.caccia,
 }));
-vi.mock('../agents/agent-usecases.js', () => ({ executeAgent: mocks.agent }));
+vi.mock('../agents/agent-usecases.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../agents/agent-usecases.js')>()), executeAgent: mocks.agent,
+}));
 vi.mock('../agents/runner.js', () => ({ runAgent: vi.fn() }));
 vi.mock('../features/tasks/execute/workflowExecutionApi.js', () => ({ runWorkflowExecution: mocks.workflow }));
 vi.mock('../shared/utils/index.js', async (importOriginal) => ({
@@ -49,6 +51,7 @@ import * as threatCheck from '../features/merge/threat-check.js';
 import { createCheckoutFilter } from './helpers/checkout-filter.js';
 import { runAgent } from '../agents/runner.js';
 import { issueTellableRunningTask } from '../features/tasks/liveIntervention.js';
+import { WorkflowResultsStore } from '../core/workflow/run/workflow-results.js';
 import { buildRunPaths } from '../core/workflow/run/run-paths.js';
 import { LiveInterventionFileStore } from '../infra/workflow/live-intervention-store.js';
 import { stageTaskSpecForExecution } from '../features/tasks/execute/taskSpecContext.js';
@@ -1309,9 +1312,10 @@ describe('Merge PR persistent clone ownership', () => {
   });
 
   describe('goal PR merge tasks through the daemon worker pool', () => {
-    async function queuedGoal(until: 'prepare' | 'merge', trailingSlash = false) {
+    async function queuedGoal(until: 'prepare' | 'merge', trailingSlash = false, workflow?: string) {
       mkdirSync(join(project, '.takt'), { recursive: true });
-      writeFileSync(join(project, '.takt', 'config.yaml'), 'provider: mock\nbranch_name_strategy: romaji\nmanager:\n  auto_run: false\n');
+      writeFileSync(join(project, '.takt', 'config.yaml'), 'provider: mock\nbranch_name_strategy: romaji\nmanager:\n  auto_run: false\n'
+        + (workflow ? `  final_review:\n    enabled: true\nmerge:\n  ${until === 'prepare' ? 'prepare_workflow' : 'workflow'}: ${workflow}\n` : ''));
       git(root, 'config', '--file', join(root, 'gitconfig'), '--unset-all', `url.file://${project}.insteadOf`);
       git(root, 'config', '--file', join(root, 'gitconfig'), `url.file://${fork}.insteadOf`, 'git@github.com:org/repo.git');
       git(project, 'remote', 'add', 'origin', 'git@github.com:org/repo.git');
@@ -1401,14 +1405,220 @@ describe('Merge PR persistent clone ownership', () => {
     );
 
     it.each([
+      ['prepare', 'rerun-only'], ['merge', 'rerun-only'],
+      ['prepare', 'late threads'], ['merge', 'late threads'],
+      ['prepare', 'identify before push'], ['prepare', 'optional rerun before push'],
+    ] as const)('resumes %s from saved PR contexts with %s', async (until, scenario) => {
+      const { runner } = await queuedGoal(until);
+      writeFileSync(join(project, '.takt', 'config.yaml'), 'provider: mock\nmanager:\n  final_review:\n    enabled: true\n');
+      invalidateAllResolvedConfigCache();
+      const rerun = { number: 123, headSha: prHead, runs: [{ id: 17, attempt: 1 }] };
+      const status = await mocks.status();
+      const pushed = scenario === 'identify before push' || scenario === 'optional rerun before push';
+      mocks.reviewThreads.mockResolvedValue(scenario === 'late threads');
+      mocks.status.mockImplementation(async (_pr, _cwd, options) =>
+        mocks.merge.mock.calls.length ? { ...status, merged: true }
+          : options?.rerun || pushed ? status : { ...status, ci: { finished: true, passed: false } });
+      vi.mocked(runAgent).mockResolvedValue({ persona: 'manager-final-review', status: 'done', content: '',
+        timestamp: new Date(), structuredOutput: { decision: 'approve', reason: 'Matches requirements' } });
+      mocks.workflow.mockImplementation(async (request: WorkflowExecutionRequest) => {
+        const effect = until === 'prepare' ? { type: 'comment_pr', pr: 123, body: 'Prepared' } as const
+          : { type: 'merge_pr', pr: 123 } as const;
+        const config = normalizeWorkflowConfig({ name: 'publish', initial_step: 'publish', steps: [
+          { name: 'publish', mode: 'system', effects: [effect], rules: [{ condition: 'when(true)', next: 'COMPLETE' }] },
+        ] }, project);
+        const state = createInitialState(config, { provider: 'mock', projectCwd: project });
+        const identify = { type: 'pr_status', source: 'current_pr', as: 'pr' } as const;
+        const step = scenario === 'late threads' ? '1' : until === 'prepare' ? 'wait_ci' : 'verify_retry';
+        const input = { type: 'pr_status', source: 'current_pr', as: 'checks',
+          rerun_from: '{effect:retry.rerun_ci.rerun}',
+          ...(scenario === 'late threads' && { recheck_caccia_from: 'caccia' }) } as const;
+        if (pushed) {
+          const previous = { ...status, headSha: baseHead };
+          if (scenario === 'optional rerun before push') state.systemContexts.set(step, { checks: previous });
+          else state.systemContexts.set('identify', { pr: previous });
+          state.effectResults.set('push', { commit_and_push: { success: true, headSha: prHead } });
+        } else {
+          state.effectResults.set('retry', { rerun_ci: { success: true, rerun } });
+          state.effectResults.set('caccia', { caccia: { headSha: prHead, outcome: 'success' } });
+          if (scenario === 'late threads') state.systemContexts.set('2', { checks: status });
+          state.systemContexts.set(step, { checks: status });
+          state.systemContexts.set('identify', { pr: status });
+        }
+        const options = {
+          cwd: request.cwd, projectCwd: project, task: request.task, prExecutionContext: request.prExecutionContext,
+          finalReview: request.finalReview, isPreparationComment: () => true,
+          workflowSteps: [
+            { name: '2', systemInputs: [{ ...input, recheck_caccia_from: undefined }] },
+            { name: step, systemInputs: [input] }, { name: 'identify', systemInputs: [identify] },
+          ],
+        };
+        const directory = mkdtempSync(join(root, 'saved-pr-'));
+        new WorkflowResultsStore(directory, config, state).startStep('publish', 1);
+        const restored = createInitialState(config, { provider: 'mock', projectCwd: project });
+        new WorkflowResultsStore(directory, config, restored).initialize(directory, true, false, 1);
+        const { type: _type, ...payload } = effect;
+        await createDefaultSystemStepServices(options).executeEffect(effect, payload, restored);
+        return { success: true, ...(until === 'prepare' && { preparedPrHeadSha: prHead }) };
+      });
+      const task = runner.claimNextTasks(1)[0]!;
+      const pending = executePersistedPrMergeTask(task, runner, project, undefined, { outputMode: 'silent' });
+      if (scenario === 'late threads') {
+        await expect(pending).rejects.toThrow('New CodeRabbit review threads');
+        expect(mocks.reviewThreads).toHaveBeenCalledOnce();
+        expect(mocks.comment).not.toHaveBeenCalled();
+        expect(mocks.merge).not.toHaveBeenCalled();
+        return;
+      }
+      const result = await pending;
+      expect(result.success).toBe(true);
+      if (scenario === 'rerun-only') expect(mocks.status.mock.calls.at(-2)?.[2]).toMatchObject({ rerun });
+      if (until === 'prepare') {
+        expect(result.completion?.preparedPrHeadSha).toBe(prHead);
+        if (scenario === 'rerun-only') expect(mocks.status.mock.calls.at(-1)?.[2]).toMatchObject({ rerun });
+        if (pushed) expect(mocks.status.mock.calls.at(-2)?.[2]?.rerun).toBeUndefined();
+        expect(mocks.comment).toHaveBeenCalledOnce();
+      } else {
+        expect(result.outcome).toBe('merged');
+        expect(mocks.merge).toHaveBeenCalledOnce();
+      }
+    });
+
+    it.each(['prepared', 'failed'] as const)('reviews only a child preparation return: %s', async label => {
+      const directory = join(project, '.takt', 'workflows');
+      mkdirSync(directory, { recursive: true });
+      const wrapper = join(directory, 'wrapper.yaml');
+      writeFileSync(wrapper, [
+        'name: wrapper', 'initial_step: prepare', 'steps:', '  - name: prepare',
+        '    kind: workflow_call', '    call: child-prepare', '    rules:',
+        `      - condition: ${label}`, `        next: ${label === 'prepared' ? 'COMPLETE' : 'ABORT'}`,
+        '      - condition: ABORT', '        next: ABORT',
+      ].join('\n'));
+      writeFileSync(join(directory, 'child-prepare.yaml'), [
+        'name: child-prepare', 'subworkflow:', '  callable: true', `  returns: [${label}]`,
+        'initial_step: result', 'steps:', '  - name: result', '    mode: system', '    effects:',
+        '      - type: comment_pr', '        pr: 123', '        body: Result',
+        '    rules:', '      - condition: when(true)', `        return: ${label}`,
+      ].join('\n'));
+      const { runner } = await queuedGoal('prepare', false, wrapper);
+      const actual = await vi.importActual<typeof import('../features/tasks/execute/workflowExecutionApi.js')>(
+        '../features/tasks/execute/workflowExecutionApi.js');
+      mocks.workflow.mockImplementation((request: WorkflowExecutionRequest, context) => actual.runWorkflowExecution({
+        ...request, agentOverrides: { provider: 'mock' }, outputMode: 'silent',
+      }, context));
+      vi.mocked(runAgent).mockResolvedValue({ persona: 'manager-final-review', status: 'done', content: '',
+        timestamp: new Date(), structuredOutput: { decision: 'reject', reason: 'Missing requirement' } });
+      const comment = vi.spyOn(GitHubProvider.prototype, 'commentOnPr').mockReturnValue({ success: true });
+      const task = runner.claimNextTasks(1)[0]!;
+      const result = await executePersistedPrMergeTask(task, runner, project, undefined, { outputMode: 'silent' });
+      expect(result.outcome).toBe('unresolved');
+      expect(runAgent).toHaveBeenCalledTimes(label === 'prepared' ? 1 : 0);
+      expect(comment).toHaveBeenCalledTimes(label === 'prepared' ? 0 : 1);
+    });
+
+    it.each(['reject', 'custom_ci_pending', 'custom_ci_after_comment', 'failure_comment', 'agreement', 'base_branch', 'merge_base', 'ci', 'changes_requested'] as const)(
+      'revalidates the goal PR before a custom workflow publishes its final effect: %s', async scenario => {
+        const preparing = scenario === 'reject' || scenario === 'failure_comment' || scenario.startsWith('custom_ci_');
+        const workflow = join(project, 'publish.yaml');
+        writeFileSync(workflow, [
+          'name: publish', 'initial_step: publish', 'steps:', '  - name: publish', '    mode: system', '    effects:',
+          ...(preparing ? ['      - type: comment_pr', '        pr: 123', '        body: Final result']
+            : ['      - type: merge_pr', '        pr: 123']),
+          '    rules:', '      - condition: when(true)', `        next: ${scenario === 'failure_comment' ? 'ABORT' : 'COMPLETE'}`,
+        ].join('\n'));
+        const { goal, runner } = await queuedGoal(preparing ? 'prepare' : 'merge', false, workflow);
+        const actual = await vi.importActual<typeof import('../features/tasks/execute/workflowExecutionApi.js')>(
+          '../features/tasks/execute/workflowExecutionApi.js');
+        mocks.workflow.mockImplementation((request: WorkflowExecutionRequest, context) => actual.runWorkflowExecution({
+          ...request, agentOverrides: { provider: 'mock' }, outputMode: 'silent',
+        }, context));
+        const comment = vi.spyOn(GitHubProvider.prototype, 'commentOnPr').mockImplementation(() => {
+          if (scenario === 'custom_ci_after_comment') {
+            mocks.status.mockResolvedValue({ number: 123, headSha: prHead, ci: { finished: false, passed: false },
+              merged: false, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', reviewDecision: '' });
+          }
+          return { success: true };
+        });
+        const merge = vi.spyOn(GitHubProvider.prototype, 'mergePr').mockReturnValue({ success: true });
+        vi.mocked(runAgent).mockImplementation(async () => {
+          if (scenario === 'agreement') {
+            await new GoalStore(project).update(goal.id, current => ({
+              ...current, objective: 'Updated objective', acceptanceCriteriaVersion: current.acceptanceCriteriaVersion + 1,
+            }));
+          }
+          if (scenario === 'base_branch') {
+            const details = await mocks.details();
+            mocks.details.mockResolvedValue({ ...details, baseBranch: 'release' });
+          }
+          if (scenario === 'merge_base') git(fork, 'update-ref', 'refs/heads/main', git(fork, 'rev-parse', `${prHead}^`));
+          if (scenario === 'ci' || scenario === 'changes_requested' || scenario === 'custom_ci_pending') {
+            const status = await mocks.status();
+            mocks.status.mockResolvedValue({ ...status, ci: { finished: scenario !== 'custom_ci_pending', passed: scenario === 'changes_requested' },
+              reviewDecision: scenario === 'changes_requested' ? 'CHANGES_REQUESTED' : 'APPROVED' });
+          }
+          return { persona: 'manager-final-review', content: '', timestamp: new Date(), status: 'done',
+            structuredOutput: { decision: scenario === 'reject' ? 'reject' : 'approve', reason: 'Quality assessment' } };
+        });
+        const task = runner.claimNextTasks(1)[0]!;
+        const result = await executePersistedPrMergeTask(task, runner, project, undefined, { outputMode: 'silent' });
+        if (scenario === 'custom_ci_after_comment') {
+          expect(result).toMatchObject({ success: true, outcome: 'prepared' });
+          expect(result.completion?.preparedPrHeadSha).toBeUndefined();
+        } else {
+          expect(result).toMatchObject({ success: false, outcome: 'unresolved' });
+        }
+        expect(runAgent).toHaveBeenCalledTimes(scenario === 'failure_comment' ? 0 : 1);
+        expect(comment).toHaveBeenCalledTimes(scenario === 'failure_comment' || scenario === 'custom_ci_after_comment' ? 1 : 0);
+        expect(merge).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
+      'review_lock_head', 'review_child_threads', 'review_ci_after_comment', 'review_details_after_comment', 'review_base_after_comment', 'review_head_after_comment',
+      'review_prepare_threads', 'review_merge_threads', 'review_approved', 'review_rejected', 'review_changed', 'review_uncertain', 'review_failed', 'review_invalid',
       'unchanged', 'no_ci', 'skip_ci', 'rerunning_ci', 'new_caccia_fix', 'unresolved_caccia', 'unknown_after_caccia_push',
       'behind', 'behind_after_caccia', 'behind_after_caccia_failed_ci', 'blocked', 'blocked_then_resolved',
       'late_threads_block_merge', 'unstable', 'prepare_caccia_rate_limited',
       'head_changed_after_prepare', 'head_changed_in_wait', 'head_changed_at_prepare_completion',
     ] as const)('uses the prepared head only while the current PR supports it: %s', async (scenario) => {
-      const { goal, runner, queued } = await queuedGoal('prepare');
+      let wrapper: string | undefined;
+      if (scenario === 'review_child_threads') {
+        const directory = join(project, '.takt', 'workflows');
+        mkdirSync(directory, { recursive: true });
+        wrapper = join(directory, 'wrapper.yaml');
+        writeFileSync(wrapper, [
+          'name: wrapper', 'initial_step: prepare', 'steps:', '  - name: prepare',
+          '    kind: workflow_call', '    call: child-prepare', '    rules:',
+          '      - condition: COMPLETE', '        next: COMPLETE', '      - condition: ABORT', '        next: ABORT',
+        ].join('\n'));
+        const child = readFileSync(join(process.cwd(), 'builtins/en/workflows/merge-prepare.yaml'), 'utf8');
+        writeFileSync(join(directory, 'child-prepare.yaml'), child.replace('name: merge-prepare',
+          'name: child-prepare\nsubworkflow:\n  callable: true'));
+      }
+      const { goal, runner, queued } = await queuedGoal('prepare', false, wrapper);
+      const review = scenario.startsWith('review_');
+      const reviewAgent = vi.mocked(runAgent);
+      const customReview = scenario === 'review_changed';
+      if (customReview) {
+        for (const kind of ['personas', 'policies', 'knowledge', 'instructions']) {
+          const directory = join(project, '.takt', 'facets', kind);
+          mkdirSync(directory, { recursive: true });
+          writeFileSync(join(directory, 'custom.md'), `Review fixture for ${kind}`);
+        }
+      }
+      if (review) reviewAgent.mockResolvedValue({
+        persona: 'manager-final-review', content: '', timestamp: new Date(),
+        status: scenario === 'review_failed' ? 'error' : 'done',
+        ...(scenario === 'review_failed' ? { error: 'Provider unavailable' } : {}),
+        structuredOutput: scenario === 'review_invalid' ? {} : {
+          decision: scenario === 'review_rejected' ? 'reject' : scenario === 'review_uncertain' ? 'uncertain' : 'approve',
+          reason: 'Requirement check',
+        },
+      });
       writeFileSync(join(project, '.takt', 'config.yaml'),
         'provider: mock\nlanguage: en\nvcs_provider: github\ncaccia:\n  enabled: true\n'
+        + (review ? 'manager:\n  final_review:\n    enabled: true\n' : '')
+        + (customReview ? '    persona: custom\n    policy: [custom]\n    knowledge: [custom]\n    instruction: custom\n' : '')
         + (scenario === 'skip_ci' ? 'merge:\n  ci: skip\n' : ''));
       invalidateAllResolvedConfigCache();
       const webhookUrl = 'https://example.test/notifications';
@@ -1467,6 +1677,8 @@ describe('Merge PR persistent clone ownership', () => {
         }
         if (phase === 'merge' && step === 'wait_prepared_ci' && scenario === 'head_changed_in_wait'
           && changedHead === undefined && pendingHead !== undefined) advancePr();
+        if (scenario === 'review_lock_head' && reviewAgent.mock.calls.length > 0 && !changedHead
+          && existsSync(join(project, '.takt', `goal-agreement-${goal.id}.lock`))) advancePr();
         const head = remoteHead();
         const behindAfterCaccia = phase === 'merge' && baseMovesDuringCaccia && cacciaResolved && head === preparedHead;
         if (behindAfterCaccia && step === 'wait_ci') {
@@ -1490,7 +1702,8 @@ describe('Merge PR persistent clone ownership', () => {
           : scenario === 'blocked' || blockedByThreads ? 'BLOCKED'
           : scenario === 'unstable' ? 'UNSTABLE'
           : behindAfterCaccia || (scenario === 'behind' && head === preparedHead) ? 'BEHIND' : 'CLEAN';
-        const ciPending = pending || (behindAfterCaccia && !advancesBaseWithFailedCi);
+        const ciPending = pending || (behindAfterCaccia && !advancesBaseWithFailedCi)
+          || (scenario === 'review_ci_after_comment' && phase === 'prepare' && comment.mock.calls.length > 0);
         if (pending && scenario === 'late_threads_block_merge') lateThreadsArrived = true;
         statusReads.push({ step, head, pending: ciPending, mergeStateStatus });
         const ci = scenario === 'no_ci' ? { finished: false, passed: false, none: true }
@@ -1502,8 +1715,12 @@ describe('Merge PR persistent clone ownership', () => {
       });
       const hasNewThreads = baseMovesDuringCaccia
         || ['new_caccia_fix', 'unresolved_caccia', 'unknown_after_caccia_push', 'blocked_then_resolved'].includes(scenario);
-      mocks.reviewThreads.mockImplementation(async () => phase === 'merge'
-        ? (hasNewThreads || lateThreadsArrived) && !cacciaResolved : scenario === 'prepare_caccia_rate_limited');
+      mocks.reviewThreads.mockImplementation(async () => {
+        if (scenario === 'review_prepare_threads' || scenario === 'review_child_threads') return reviewAgent.mock.calls.length > 0;
+        if (scenario === 'review_merge_threads') return reviewAgent.mock.calls.length > 1;
+        return phase === 'merge' ? (hasNewThreads || lateThreadsArrived) && !cacciaResolved
+          : scenario === 'prepare_caccia_rate_limited';
+      });
       mocks.caccia.mockImplementation(async (input: Parameters<typeof runCaccia>[0]) => {
         expect(input.entry).toBe('linked');
         if (input.entry !== 'linked') throw new Error('Expected linked Caccia');
@@ -1523,6 +1740,13 @@ describe('Merge PR persistent clone ownership', () => {
       });
       const comment = vi.spyOn(GitHubProvider.prototype, 'commentOnPr').mockImplementation((_pr, body) => {
         if (scenario === 'head_changed_at_prepare_completion' && step === 'prepared') advancePr();
+        if (scenario === 'review_details_after_comment') mocks.details.mockRejectedValue(new Error('Details unavailable'));
+        if (scenario === 'review_base_after_comment' || scenario === 'review_head_after_comment') {
+          mocks.details.mockResolvedValue({ number: 123, headBranch: goal.branch, headRepositoryUrl: fork,
+            headRepositoryPushUrls: [fork], sameRepository: true,
+            headSha: scenario === 'review_head_after_comment' ? baseHead : remoteHead(),
+            baseBranch: scenario === 'review_base_after_comment' ? 'release' : 'main' });
+        }
         return mocks.comment(123, body);
       });
       const merge = vi.spyOn(GitHubProvider.prototype, 'mergePr').mockImplementation((_pr, _cwd, _method, expectedHead) => {
@@ -1551,6 +1775,37 @@ describe('Merge PR persistent clone ownership', () => {
             taskName: queued.taskName, runSlug: expect.any(String), result: expect.objectContaining({ preparedPrHeadSha: preparedHead }) }) }));
         } finally { finishNotification.resolve(); await preparing; }
       }
+      if (scenario.endsWith('_after_comment')) {
+        expect(await preparing).toMatchObject({ fail: 1 });
+        expect(comment).toHaveBeenCalledTimes(2);
+        expect(comment.mock.calls[1]?.[1]).toContain(`head ${preparedHead}. Disregard the earlier preparation notice`);
+        expect(reviewAgent).toHaveBeenCalledOnce();
+        expect(notify).not.toHaveBeenCalled();
+        expect(merge).not.toHaveBeenCalled();
+        const completion = runner.listTaskStateItems().find(task => task.name === queued.taskName)?.completion;
+        expect(completion).toMatchObject({ success: false, mergeOutcome: 'unresolved',
+          failureReason: expect.stringContaining(scenario === 'review_base_after_comment' ? 'identity changed'
+            : scenario === 'review_details_after_comment' ? 'Details unavailable'
+            : scenario === 'review_ci_after_comment' ? 'checks no longer pass' : 'head changed') });
+        expect(completion?.preparedPrHeadSha).toBeUndefined();
+        return;
+      }
+      if (['review_lock_head', 'review_child_threads', 'review_prepare_threads', 'review_rejected',
+        'review_uncertain', 'review_failed', 'review_invalid'].includes(scenario)) {
+        expect(await preparing).toMatchObject({ fail: 1 });
+        expect(notify).not.toHaveBeenCalled();
+        expect(comment).not.toHaveBeenCalled();
+        expect(merge).not.toHaveBeenCalled();
+        const reason = scenario === 'review_lock_head' ? 'PR changed'
+          : scenario === 'review_prepare_threads' || scenario === 'review_child_threads' ? 'CodeRabbit'
+          : scenario === 'review_failed' ? 'Provider unavailable'
+          : scenario === 'review_invalid' ? 'invalid' : 'Requirement check';
+        expect(readManagerEvents(project)[0]?.event).toMatchObject({
+          kind: 'completion', taskName: queued.taskName,
+          result: { success: false, mergeOutcome: 'unresolved', failureReason: expect.stringContaining(reason) },
+        });
+        return;
+      }
       expect(await preparing).toMatchObject({ success: 1, fail: 0, executedTaskNames: [queued.taskName] });
       const completedPreparation = runner.listTaskStateItems().find((task) => task.name === queued.taskName)?.completion;
       const savedPreparation = scenario !== 'head_changed_at_prepare_completion' && scenario !== 'prepare_caccia_rate_limited';
@@ -1564,9 +1819,33 @@ describe('Merge PR persistent clone ownership', () => {
         expect(notify).not.toHaveBeenCalled();
       }
       expect(merge).not.toHaveBeenCalled();
-      expect(mocks.reviewThreads).toHaveBeenCalledTimes(scenario === 'prepare_caccia_rate_limited' ? 1 : 2);
+      expect(mocks.reviewThreads).toHaveBeenCalledTimes(scenario === 'prepare_caccia_rate_limited' ? 1 : review ? 3 : 2);
 
-      if (scenario === 'head_changed_after_prepare') advancePr();
+      if (review) {
+        expect(reviewAgent).toHaveBeenCalledOnce();
+        const [, input, options] = reviewAgent.mock.calls[0]!;
+        expect(JSON.parse(input)).toEqual({
+          requirements: { objective: goal.objective, acceptanceCriteria: goal.acceptanceCriteria,
+            constraints: goal.constraints, outOfScope: goal.outOfScope },
+          diff: git(fork, 'diff', `${baseHead}...${preparedHead}`) + '\n',
+        });
+        expect(options).toMatchObject({
+          internalAgentName: 'manager-final-review', internalAgentIsolation: 'strict-readonly',
+          allowedTools: [], resolvedExecution: { permissionMode: 'readonly' },
+        });
+        expect(options.sessionId).toBeUndefined();
+        if (customReview) {
+          for (const kind of ['personas', 'policies', 'knowledge', 'instructions']) {
+            expect(options.internalSystemPrompt).toContain(`Review fixture for ${kind}`);
+          }
+          reviewAgent.mockResolvedValueOnce({
+            persona: 'manager-final-review', content: '', timestamp: new Date(), status: 'done',
+            structuredOutput: { decision: 'reject', reason: 'Changed implementation' },
+          });
+        }
+      }
+      const changedAfterPreparation = ['head_changed_after_prepare', 'review_changed', 'review_merge_threads'].includes(scenario);
+      if (changedAfterPreparation) advancePr();
       if (scenario === 'behind' || scenario === 'unchanged') advanceBase();
       phase = 'merge';
       statusReads.length = 0;
@@ -1586,10 +1865,17 @@ describe('Merge PR persistent clone ownership', () => {
       const pushes = gitCommands.mock.calls.filter(([, args]) => args[0] === 'push');
       const baseFetches = gitCommands.mock.calls.filter(([, args]) =>
         args[0] === 'fetch' && args.at(-1)?.startsWith('refs/heads/main:'));
-      const requiresSync = !savedPreparation || baseMovesDuringCaccia || scenario === 'behind' || scenario === 'head_changed_after_prepare';
+      const requiresSync = !savedPreparation || baseMovesDuringCaccia || scenario === 'behind' || changedAfterPreparation;
       expect(pushes).toHaveLength(requiresSync ? 1 : 0);
       expect(baseFetches).toHaveLength(requiresSync ? 2 : 1);
-      expect(runAgent).not.toHaveBeenCalled();
+      if (!review) expect(runAgent).not.toHaveBeenCalled();
+      if (scenario === 'review_changed' || scenario === 'review_merge_threads') {
+        expect(reviewAgent).toHaveBeenCalledTimes(2);
+        expect(result).toMatchObject({ success: false, outcome: 'unresolved',
+          completion: { failureReason: expect.stringContaining(scenario === 'review_changed' ? 'Changed implementation' : 'CodeRabbit') } });
+        expect(merge).not.toHaveBeenCalled();
+        return;
+      }
       if (scenario === 'blocked' || scenario === 'head_changed_in_wait' || scenario === 'unresolved_caccia') {
         expect(result).toMatchObject({ success: false, outcome: 'unresolved' });
         expect(merge).not.toHaveBeenCalled();
@@ -1598,6 +1884,7 @@ describe('Merge PR persistent clone ownership', () => {
         return;
       }
       expect(result).toMatchObject({ success: true, outcome: 'merged' });
+      if (review) expect(reviewAgent).toHaveBeenCalledOnce();
       expect(merge).toHaveBeenCalledExactlyOnceWith(123, project, 'squash', remoteHead(), { deleteBranch: false });
       expect(mocks.caccia).toHaveBeenCalledTimes(hasNewThreads || lateThreadsArrived || scenario === 'prepare_caccia_rate_limited' ? 1 : 0);
       if (scenario === 'late_threads_block_merge') {
