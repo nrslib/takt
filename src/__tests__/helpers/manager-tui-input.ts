@@ -247,9 +247,10 @@ it.each([
   ]));
 });
 
-it('withdraws a displayed proposal when /ma is deleted with Backspace like ordinary text', async () => {
+it('keeps the saved proposal when /ma is deleted with Backspace like ordinary text', async () => {
   const context = mount();
   await showProposal(context);
+  const pending = context.client.getSnapshot().state!.proposals;
   context.app.stdin.write('/ma');
   await waitFor(() => expect(promptFrame(context)).toContain('/ma'));
   expect(context.client.commands()).toEqual([]);
@@ -257,10 +258,9 @@ it('withdraws a displayed proposal when /ma is deleted with Backspace like ordin
   context.app.stdin.write(BACKSPACE);
   context.app.stdin.write(BACKSPACE);
   context.app.stdin.write(BACKSPACE);
-  await waitFor(() => expect(context.client.commands()).toEqual([{
-    kind: 'dismiss_summary', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: managerConversationId,
-  }]));
   await waitFor(() => expect(promptFrame(context)).toContain('Discuss your goal'));
+  expect(context.client.commands()).toEqual([]);
+  expect(context.client.getSnapshot().state!.proposals).toEqual(pending);
   expect(context.onExit).not.toHaveBeenCalled();
 });
 

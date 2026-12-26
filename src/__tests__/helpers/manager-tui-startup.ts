@@ -45,7 +45,7 @@ it.each(['ja', 'en'] as const)('shows key guidance followed by one status line a
     expect(rows.slice(0, end + 1).join('\n')).not.toContain('manager-repository');
     expect(rows.join('\n')).not.toContain('/make-goal');
     expect(rows.join('\n')).toContain(lang === 'ja' ? '^T Epic' : '^T Epics');
-    for (const row of rows) expect(row).not.toMatch(/\^[NP]|Ctrl\+[NP]/iu);
+    expect(rows.join('\n')).toContain(lang === 'ja' ? '^P ゴール案' : '^P Proposals');
   });
 });
 
@@ -66,11 +66,11 @@ it.each(['ja', 'en'] as const)('wraps guidance only between whole key items at w
   Object.defineProperty(context.app.stdout, 'columns', { configurable: true, value: 80 });
   context.app.stdout.emit('resize');
   const items = getLabel('manager.inputHint', lang).split(/ {2,}/u);
-  expect(items.slice(0, 6)).toEqual(lang === 'ja'
-    ? ['Enter 送信', 'Shift+Enter 改行', 'Esc 中断', '^R 問い合わせ', '^G ゴール', '^T Epic']
-    : ['Enter Send', 'Shift+Enter Newline', 'Esc Interrupt', '^R Inquiries', '^G Goals', '^T Epics']);
-  expect(items).toHaveLength(7);
-  expect(items[6]).toMatch(/^\^C /u);
+  expect(items.slice(0, 7)).toEqual(lang === 'ja'
+    ? ['Enter 送信', 'Shift+Enter 改行', 'Esc 中断', '^P ゴール案', '^R 問い合わせ', '^G ゴール', '^T Epic']
+    : ['Enter Send', 'Shift+Enter Newline', 'Esc Interrupt', '^P Proposals', '^R Inquiries', '^G Goals', '^T Epics']);
+  expect(items).toHaveLength(8);
+  expect(items[7]).toMatch(/^\^C /u);
   await waitFor(() => {
     const rows = context.app.lastFrame()!.split('\n');
     const end = rows.map((row) => row.startsWith('╰')).lastIndexOf(true);

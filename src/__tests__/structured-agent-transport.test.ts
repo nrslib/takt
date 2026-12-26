@@ -104,7 +104,7 @@ describe('executeStructuredAgent', () => {
     }));
   });
 
-  it('omits synthetic permission and selector-tool controls for DeepSeek Harness', async () => {
+  it('keeps a synthetic permission mode but omits selector-tool controls for DeepSeek Harness', async () => {
     vi.mocked(executeAgent).mockResolvedValue({
       persona: 'selector',
       status: 'done',
@@ -127,7 +127,7 @@ describe('executeStructuredAgent', () => {
     });
 
     const options = vi.mocked(executeAgent).mock.calls[0]?.[2];
-    expect(options?.resolvedExecution?.permissionMode).toBeUndefined();
+    expect(options?.resolvedExecution?.permissionMode).toBe('readonly');
     expect(options).not.toHaveProperty('allowedTools');
   });
 

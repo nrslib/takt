@@ -19,8 +19,8 @@ type PackageLock = {
   }>;
 };
 
-const PI_SDK_VERSION = '1.10.0';
-const DEEPSEEK_PI_AI_VERSION = '1.10.0';
+const PI_SDK_VERSION = '1.11.0';
+const DEEPSEEK_PI_AI_VERSION = '1.11.0';
 const PI_SDK_PACKAGES = [
   '@earendil-works/pi-ai',
   '@earendil-works/pi-coding-agent',
@@ -117,11 +117,11 @@ describe('pi SDK dependency versions', () => {
   );
 
   it.each([
-    ['root', manifest.overrides, lockfile],
-    ['managed Pi', managedManifest.overrides, managedLockfile],
+    ['root', manifest.overrides, manifest.dependencies, lockfile],
+    ['managed Pi', managedManifest.overrides, managedManifest.dependencies, managedLockfile],
   ] as const)(
     'resolves the minimatch required by the %s pi-coding-agent without an older override',
-    (_name, overrides, lock) => {
+    (_name, overrides, dependencies, lock) => {
       const piCodingAgentName = '@earendil-works/pi-coding-agent';
       const piCodingAgentPath = `node_modules/${piCodingAgentName}`;
       const required = lock.packages[piCodingAgentPath]?.dependencies?.minimatch;
@@ -136,6 +136,7 @@ describe('pi SDK dependency versions', () => {
       ].filter((version) => version !== undefined);
       expect(minimatchOverrides.length).toBeGreaterThan(0);
       for (const version of minimatchOverrides) expect(version).toBe(required);
+      if (dependencies.minimatch !== undefined) expect(dependencies.minimatch).toBe(required);
     },
   );
 });

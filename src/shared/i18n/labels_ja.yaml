@@ -601,7 +601,7 @@ manager:
   assignmentHeading: "担当: {name}"
   assignmentHeadingMultiple: "担当: {name} ほか {count} 件"
   counts: "進行中 {goals} ／ マージ待ち {awaiting} ／ 未回答 {questions}"
-  inputHint: "Enter 送信  Shift+Enter 改行  Esc 中断  ^R 問い合わせ  ^G ゴール  ^T Epic  ^C 消去/終了"
+  inputHint: "Enter 送信  Shift+Enter 改行  Esc 中断  ^P ゴール案  ^R 問い合わせ  ^G ゴール  ^T Epic  ^C 消去/終了"
   epics:
     listTitle: "Epic 一覧"
     detailTitle: "Epic 詳細"
@@ -673,8 +673,8 @@ manager:
     issueHint: "↑↓ 選択  Enter 決定  Esc 登録案に戻る"
     issueCancel: "登録案に戻る"
     issueCancelled: "登録案から操作を続けられます。"
-    continue: "登録せずに会話に戻る"
-    dismissHint: "「登録せずに会話に戻る」を選ぶか修正内容を直接入力すると、登録案を取り下げます。"
+    continue: "登録案を取り下げる"
+    dismissHint: "Esc や通常入力では案を保持します。Ctrl+P で再表示できます。"
   inputUnavailableDuringAbort: "中止の確認中は文字を入力できません。確認を終えてから入力してください。"
   inputUnavailableDuringDelete: "削除の確認中は文字を入力できません。確認を終えてから入力してください。"
   conversationFailureNotification: |-

@@ -10,6 +10,7 @@ vi.mock('../infra/config/index.js', () => ({
   resolveCodexCliPath: vi.fn(() => undefined),
 }));
 
+import { loadTemplate } from '../shared/prompts/index.js';
 import { CodexProvider } from '../infra/providers/codex.js';
 
 describe('Codex Phase 1 compaction handoff', () => {
@@ -17,6 +18,21 @@ describe('Codex Phase 1 compaction handoff', () => {
   afterEach(() => {
     vi.clearAllMocks();
     for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
+  });
+
+  it.each([
+    ['gpt-6-luna', 'fix-verifier', 1, 'codex_fix_verification'],
+    ['gpt-6.2-sol', 'review-adjudication', 1, 'codex_review_adjudication'],
+    ['gpt-6.2-sol', 'fix-verifier', 2, undefined],
+    ['gpt-6.2-sol', 'implement', 1, undefined],
+    ['gpt-6', 'fix-verifier', 1, undefined],
+  ] as const)('scopes review guidance to %s / %s / phase %i', async (model, compactionAssignment, executionPhase, template) => {
+    callCodexCustom.mockResolvedValue({ status: 'done', content: 'ok' });
+    const agent = new CodexProvider().setup({ name: 'reviewer', systemPrompt: 'assignment' });
+    await agent.call('task', { cwd: tmpdir(), model, compactionAssignment, executionPhase });
+    const input = JSON.parse(callCodexCustom.mock.calls[0]![1]);
+    expect(input.userInstruction).toBe('task');
+    expect(input.taktCurrentInstructions).toBe(template ? `assignment\n\n${loadTemplate(template, 'en')}` : 'assignment');
   });
 
   it('keeps each call input in a private immutable file and points the developer instructions to it', async () => {

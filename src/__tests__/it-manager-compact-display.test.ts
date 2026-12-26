@@ -404,8 +404,18 @@ describe('manager summary transcript and terminal height', () => {
         expect(viewport.replace(/\s+/gu, '')).toContain(getLabel('manager.conversation.incomplete', lang).replace(/\s+/gu, ''));
       });
       context.stdin.write('\x1b[F');
-      await waitFor(async () => expect((await context.viewport()).replace(/[│\s]/gu, ''))
-        .toContain(epic.changes[0]!.reason.replace(/\s/gu, '')));
+      const reason = epic.changes[0]!.reason.replace(/\s/gu, '');
+      await waitFor(async () => expect(await context.viewport()).not.toContain(epic.objective));
+      const lastPage = await context.viewport();
+      let visibleReason = lastPage.replace(/[│\s]/gu, '');
+      if (!visibleReason.includes(reason)) {
+        const lastRow = contentRows(boxes(lastPage)[0])[1]!;
+        context.stdin.write(UP);
+        await waitFor(async () => expect(contentRows(boxes(await context.viewport())[0])[1]).not.toBe(lastRow));
+        const previousRow = contentRows(boxes(await context.viewport())[0])[1]!;
+        visibleReason = (previousRow + lastRow).replace(/\s/gu, '');
+      }
+      expect(visibleReason).toContain(reason);
       context.stdin.write('\x1b[H');
       await waitFor(async () => expect(await context.viewport()).toContain(epic.objective));
       context.resize(24, 80);
@@ -1028,9 +1038,8 @@ describe('manager polling and answer cancellation', () => {
       expect(rows.at(-1)).toContain(basename(cwd));
       const promptEnd = rows.map((row) => row.startsWith('╰')).lastIndexOf(true);
       const hint = rows.slice(promptEnd + 1).join(' ');
-      expect(hint).toMatch(/Enter\s+Send.*Shift\+Enter\s+Newline.*Esc.*\^R.*\^G.*\^T.*\^C/iu);
+      expect(hint).toMatch(/Enter\s+Send.*Shift\+Enter\s+Newline.*Esc.*\^P.*\^R.*\^G.*\^T.*\^C/iu);
       expect(hint).not.toContain('/make-goal');
-      expect(hint).not.toMatch(/\^[NP]/u);
       for (const row of rows.slice(promptEnd + 1)) expect(row).not.toMatch(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u);
       for (const row of rows.slice(rows.findIndex((row) => row.startsWith('╭')))) expect(stringWidth(row)).toBeLessThanOrEqual(80);
     });

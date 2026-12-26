@@ -1,2 +1,3 @@
 - 合意を成果物へ正確に渡すため、コード・設定・インフラ・テストを作成または変更するゴールでは、解釈が実装結果を実質的に変える重要な振る舞いを Gherkin にする。期待結果は Gherkin、その他の条件と仕様全体の確認条件は acceptanceCriteria に分担する。
+- Gherkin には操作や表示、公開コマンド、入力と期待する出力など、外から確かめられる約束を書く。内部のファイル名・関数名・行番号、実装手順や修正方法はシナリオに書かない。
 - Gherkin の Feature、Rule、Background、Scenario、Scenario Outline、Examples、Given、When、Then、And、But は英語の予約語を使い、続く説明を会話の言語で書く。調査・分析・レビュー・企画・文書作成・運用・意思決定支援のゴールは、目的と受け入れ条件を Markdown で表す。

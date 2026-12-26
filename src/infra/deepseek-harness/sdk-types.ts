@@ -10,6 +10,8 @@ export interface HarnessNotification {
 export interface DeepSeekHarnessRunResult {
   sessionId: string;
   finalResponse: string;
+  finishReason?: string | null;
+  events?: readonly unknown[];
 }
 
 export interface DeepSeekHarnessRunOptions {
@@ -17,8 +19,18 @@ export interface DeepSeekHarnessRunOptions {
   onNotification?: (notification: HarnessNotification) => void;
 }
 
+export interface DeepSeekHarnessSessionRunOptions {
+  onNotification?: (notification: HarnessNotification) => void;
+}
+
+export interface DeepSeekHarnessSession {
+  readonly id: string;
+  run(input: string, options?: DeepSeekHarnessSessionRunOptions): Promise<DeepSeekHarnessRunResult>;
+}
+
 export interface DeepSeekHarness {
   start(): Promise<void>;
+  session(sessionId?: string): DeepSeekHarnessSession;
   run(input: string, options?: DeepSeekHarnessRunOptions): Promise<DeepSeekHarnessRunResult>;
   close(): Promise<void>;
 }
@@ -40,7 +52,21 @@ export interface DeepSeekHarnessOptions {
   model?: string;
   reasoningEffort?: ReasoningEffortId;
   maxTokens?: number;
+  onUserQuestion?: (
+    request: DeepSeekHarnessUserQuestionRequest,
+    context: { signal: AbortSignal },
+  ) => Promise<DeepSeekHarnessUserQuestionResult>;
 }
+
+export interface DeepSeekHarnessUserQuestionRequest {
+  requestId: string;
+  sessionId: string;
+  questions: Array<{ id: string; question: string }>;
+}
+
+export type DeepSeekHarnessUserQuestionResult =
+  | { answers: Array<{ id: string; selected: string[]; custom?: string }> }
+  | { cancelled: true };
 
 export interface JsonRpcResponseError extends Error {
   readonly code: number | undefined;

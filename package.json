@@ -143,7 +143,7 @@
     "test:e2e:codex": "npm run test:e2e:provider:codex",
     "test:e2e:opencode": "npm run test:e2e:provider:opencode",
     "test:e2e:cursor": "npm run test:e2e:provider:cursor",
-    "lint": "eslint src/ web-ui/src/ web-ui/public/markdown-view.js",
+    "lint": "eslint src/ web-ui/src/ web-ui/public/markdown-view.js web-ui/public/speech-input.js",
     "check:release": "node scripts/run-release-check.mjs",
     "prepublishOnly": "npm run lint && npm run build",
     "probe:codex-permission-resume": "tsx tools/codex-probe/permission-resume.ts",
@@ -243,7 +243,7 @@
     "commander": "^12.1.0",
     "cross-spawn": "7.1.2",
     "ink": "7.1.1",
-    "minimatch": "11.0.9",
+    "minimatch": "11.0.13",
     "react": "19.2.8",
     "semver": "^7.8.5",
     "smol-toml": "1.9.1",
@@ -281,8 +281,8 @@
     "@anthropic-ai/claude-agent-sdk": "0.3.300",
     "@openai/codex-sdk": "0.172.0",
     "@opencode/client": "2.2.5",
-    "@earendil-works/pi-ai": "1.10.0",
-    "@earendil-works/pi-coding-agent": "1.10.0",
+    "@earendil-works/pi-ai": "1.11.0",
+    "@earendil-works/pi-coding-agent": "1.11.0",
     "marked": "18.0.11"
   },
   "bundleDependencies": [
@@ -296,11 +296,11 @@
     "@informalsystems/quint": {
       "tar": "8.1.2"
     },
-    "@earendil-works/pi-agent-core": "1.10.0",
-    "@earendil-works/pi-codemode": "1.10.0",
-    "@earendil-works/pi-mcp": "1.10.0",
-    "@earendil-works/pi-telemetry": "1.10.0",
-    "@earendil-works/pi-tui": "1.10.0",
+    "@earendil-works/pi-agent-core": "1.11.0",
+    "@earendil-works/pi-codemode": "1.11.0",
+    "@earendil-works/pi-mcp": "1.11.0",
+    "@earendil-works/pi-telemetry": "1.11.0",
+    "@earendil-works/pi-tui": "1.11.0",
     "@earendil-works/pi-coding-agent": {
       "undici": "8.12.4"
     },
@@ -311,7 +311,7 @@
     "vite": "6.4.5",
     "esbuild": "0.28.1",
     "adm-zip": "^0.6.1",
-    "minimatch": "11.0.9",
+    "minimatch": "11.0.13",
     "glob": "14.0.3",
     "zod": "4.6.7",
     "get-uri": {

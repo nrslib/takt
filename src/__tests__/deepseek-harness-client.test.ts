@@ -658,6 +658,289 @@ describe('DeepSeek Harness TypeScript SDK client', () => {
     expect(events.filter((event) => event.type === 'text').map((event) => event.data.text).join('')).toBe('s3cr3t\n');
   });
 
+  it('does not continue a process created for another execution phase', async () => {
+    vi.spyOn(DeepSeekHarness.prototype, 'start').mockResolvedValue(undefined);
+    vi.spyOn(DeepSeekHarness.prototype, 'close').mockResolvedValue(undefined);
+    const run = vi.spyOn(DeepSeekHarness.prototype, 'run').mockImplementation(async (_input, options) => {
+      const sessionId = options?.sessionId ?? 'phase-identity-session';
+      options?.onNotification?.({ method: 'session.event', params: { sessionId,
+        event: { type: 'turn/end', data: { reason: { kind: 'completed' } } } } });
+      return { sessionId, finalResponse: 'ok', events: [], notifications: [] };
+    });
+
+    const report = await callDeepSeekHarness('worker', 'report', {
+      cwd: temporaryRoot,
+      executionPhase: 2,
+    });
+    expect(report.status).toBe('done');
+    const phase1 = await callDeepSeekHarness('worker', 'continue phase 1', {
+      cwd: temporaryRoot,
+      sessionId: report.sessionId,
+      executionPhase: 1,
+    });
+
+    expect(phase1.status).toBe('error');
+    expect(phase1.content).toContain('cannot continue this session after runtime replacement or teardown');
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts a new isolated session when the permission preset changes for the same TAKT session', async () => {
+    vi.spyOn(DeepSeekHarness.prototype, 'start').mockResolvedValue(undefined);
+    vi.spyOn(DeepSeekHarness.prototype, 'close').mockResolvedValue(undefined);
+    const commands: Array<{ sessionId: string; input: string }> = [];
+    vi.spyOn(managedTestModules.sdk.HarnessSession.prototype, 'run').mockImplementation(async function (
+      this: { id: string },
+      input: string,
+    ) {
+      commands.push({ sessionId: this.id, input });
+      return {
+        sessionId: this.id,
+        finalResponse: '',
+        finishReason: 'completed',
+        events: [{ type: 'permission/preset', data: { preset: input.replace('/permission ', '') } }],
+        notifications: [],
+      };
+    });
+    let nextSession = 0;
+    const run = vi.spyOn(DeepSeekHarness.prototype, 'run').mockImplementation(async (_input, options) => {
+      const sessionId = options?.sessionId ?? `permission-separation-session-${++nextSession}`;
+      options?.onNotification?.({ method: 'session.event', params: { sessionId,
+        event: { type: 'turn/end', data: { reason: { kind: 'completed' } } } } });
+      return { sessionId, finalResponse: 'done', events: [], notifications: [] };
+    });
+
+    const first = await callDeepSeekHarness('worker', 'first', {
+      cwd: temporaryRoot,
+      permissionMode: 'workspace-write',
+    });
+    expect(first.status).toBe('done');
+    const second = await callDeepSeekHarness('worker', 'second', {
+      cwd: temporaryRoot,
+      sessionId: first.sessionId,
+      permissionMode: 'read-only',
+    });
+
+    expect(second.status).toBe('done');
+    expect(second.sessionId).toBeDefined();
+    expect(second.sessionId).not.toBe(first.sessionId);
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(commands.map((command) => command.input)).toEqual(['/permission workspace-write', '/permission read-only']);
+    expect(commands[0]?.sessionId).not.toBe(commands[1]?.sessionId);
+    expect(sdkConstructorOptions).toHaveLength(2);
+  });
+
+  it('starts a new session when only the system prompt changes for the same TAKT session', async () => {
+    vi.spyOn(DeepSeekHarness.prototype, 'start').mockResolvedValue(undefined);
+    vi.spyOn(DeepSeekHarness.prototype, 'close').mockResolvedValue(undefined);
+    let nextSession = 0;
+    const run = vi.spyOn(DeepSeekHarness.prototype, 'run').mockImplementation(async (_input, options) => {
+      const sessionId = options?.sessionId ?? `prompt-change-session-${++nextSession}`;
+      options?.onNotification?.({ method: 'session.event', params: { sessionId,
+        event: { type: 'turn/end', data: { reason: { kind: 'completed' } } } } });
+      return { sessionId, finalResponse: 'done', events: [], notifications: [] };
+    });
+
+    const first = await callDeepSeekHarness('worker', 'first', {
+      cwd: temporaryRoot,
+      systemPrompt: 'STEP-ONE-PROMPT',
+    });
+    expect(first.status).toBe('done');
+    const second = await callDeepSeekHarness('worker', 'second', {
+      cwd: temporaryRoot,
+      sessionId: first.sessionId,
+      systemPrompt: 'STEP-TWO-PROMPT',
+    });
+
+    expect(second.status).toBe('done');
+    expect(second.sessionId).toBeDefined();
+    expect(second.sessionId).not.toBe(first.sessionId);
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(sdkConstructorOptions).toHaveLength(2);
+  });
+
+  it.each([2, 3] as const)('closes read-only phase %s runtimes after a successful turn', async (executionPhase) => {
+    vi.spyOn(DeepSeekHarness.prototype, 'start').mockResolvedValue(undefined);
+    const close = vi.spyOn(DeepSeekHarness.prototype, 'close').mockResolvedValue(undefined);
+    const run = vi.spyOn(DeepSeekHarness.prototype, 'run').mockImplementation(async (_input, options) => {
+      const sessionId = options?.sessionId ?? `phase-${executionPhase}-session`;
+      options?.onNotification?.({ method: 'session.event', params: { sessionId,
+        event: { type: 'turn/end', data: { reason: { kind: 'completed' } } } } });
+      return { sessionId, finalResponse: 'ok', events: [], notifications: [] };
+    });
+
+    const response = await callDeepSeekHarness('worker', 'report', {
+      cwd: temporaryRoot,
+      executionPhase,
+    });
+
+    expect(response.status).toBe('done');
+    expect(close).toHaveBeenCalledOnce();
+    const continued = await callDeepSeekHarness('worker', 'continue', {
+      cwd: temporaryRoot,
+      sessionId: response.sessionId,
+      executionPhase: 1,
+    });
+    expect(continued.status).toBe('error');
+    expect(continued.content).toContain('cannot continue this session after runtime replacement or teardown');
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses continuation when the deny ask-user handler presence changes identity', async () => {
+    vi.spyOn(DeepSeekHarness.prototype, 'start').mockResolvedValue(undefined);
+    vi.spyOn(DeepSeekHarness.prototype, 'close').mockResolvedValue(undefined);
+    const run = vi.spyOn(DeepSeekHarness.prototype, 'run').mockImplementation(async (_input, options) => {
+      const sessionId = options?.sessionId ?? 'handler-identity-session';
+      options?.onNotification?.({ method: 'session.event', params: { sessionId,
+        event: { type: 'turn/end', data: { reason: { kind: 'completed' } } } } });
+      return { sessionId, finalResponse: 'done', events: [], notifications: [] };
+    });
+
+    const first = await callDeepSeekHarness('worker', 'first', { cwd: temporaryRoot });
+    expect(first.status).toBe('done');
+    const changed = await callDeepSeekHarness('worker', 'second', {
+      cwd: temporaryRoot,
+      sessionId: first.sessionId,
+      denyUserQuestions: true,
+    });
+
+    expect(changed.status).toBe('error');
+    expect(changed.content).toContain('cannot continue this session after runtime replacement or teardown');
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it('applies the permission preset through the session command before the prompt', async () => {
+    vi.spyOn(DeepSeekHarness.prototype, 'start').mockResolvedValue(undefined);
+    vi.spyOn(DeepSeekHarness.prototype, 'close').mockResolvedValue(undefined);
+    const commandInputs: string[] = [];
+    let commandSessionId: string | undefined;
+    vi.spyOn(managedTestModules.sdk.HarnessSession.prototype, 'run').mockImplementation(async function (
+      this: { id: string },
+      input: string,
+    ) {
+      commandInputs.push(input);
+      commandSessionId = this.id;
+      return {
+        sessionId: this.id,
+        finalResponse: '',
+        finishReason: 'completed',
+        events: [{ type: 'permission/preset', data: { preset: 'read-only' } }],
+        notifications: [],
+      };
+    });
+    const promptRun = vi.spyOn(DeepSeekHarness.prototype, 'run').mockImplementation(async (_input, options) => {
+      const sessionId = options?.sessionId ?? 'permission-preset-session';
+      options?.onNotification?.({ method: 'session.event', params: { sessionId,
+        event: { type: 'turn/end', data: { reason: { kind: 'completed' } } } } });
+      return { sessionId, finalResponse: 'ok', events: [], notifications: [] };
+    });
+
+    const response = await callDeepSeekHarness('worker', 'inspect', {
+      cwd: temporaryRoot,
+      permissionMode: 'read-only',
+    });
+
+    expect(response.status).toBe('done');
+    expect(commandInputs).toEqual(['/permission read-only']);
+    expect(promptRun).toHaveBeenCalledOnce();
+    expect(promptRun.mock.calls[0]?.[1]?.sessionId).toBe(commandSessionId);
+  });
+
+  it('fails actionably when the permission preset command fails', async () => {    vi.spyOn(DeepSeekHarness.prototype, 'start').mockResolvedValue(undefined);
+    vi.spyOn(DeepSeekHarness.prototype, 'close').mockResolvedValue(undefined);
+    vi.spyOn(managedTestModules.sdk.HarnessSession.prototype, 'run').mockImplementation(async function (
+      this: { id: string },
+    ) {
+      return { sessionId: this.id, finalResponse: 'unknown preset', finishReason: 'error', events: [], notifications: [] };
+    });
+    const promptRun = vi.spyOn(DeepSeekHarness.prototype, 'run');
+
+    const response = await callDeepSeekHarness('worker', 'inspect', {
+      cwd: temporaryRoot,
+      permissionMode: 'read-only',
+    });
+
+    expect(response.status).toBe('error');
+    expect(response.content).toContain('permission preset');
+    expect(response.content).toContain('dsh-permission-presets');
+    expect(promptRun).not.toHaveBeenCalled();
+  });
+
+  it('installs a deny answer for user questions without asking the host', async () => {
+    vi.spyOn(DeepSeekHarness.prototype, 'start').mockResolvedValue(undefined);
+    vi.spyOn(DeepSeekHarness.prototype, 'close').mockResolvedValue(undefined);
+    vi.spyOn(DeepSeekHarness.prototype, 'run').mockImplementation(async (_input, options) => {
+      const sessionId = options?.sessionId ?? 'ask-user-session';
+      options?.onNotification?.({ method: 'session.event', params: { sessionId,
+        event: { type: 'turn/end', data: { reason: { kind: 'completed' } } } } });
+      return { sessionId, finalResponse: 'ok', events: [], notifications: [] };
+    });
+
+    const response = await callDeepSeekHarness('worker', 'inspect', {
+      cwd: temporaryRoot,
+      denyUserQuestions: true,
+    });
+
+    expect(response.status).toBe('done');
+    const recorded = sdkConstructorOptions.at(-1);
+    expect(recorded?.onUserQuestion).toBeTypeOf('function');
+    await expect(recorded!.onUserQuestion!(
+      { requestId: 'request-1', sessionId: 'session-1', questions: [] },
+      { signal: new AbortController().signal },
+    )).resolves.toEqual({ cancelled: true });
+  });
+
+  it('installs the phase system prompt in the runtime it creates', async () => {
+    vi.spyOn(DeepSeekHarness.prototype, 'start').mockResolvedValue(undefined);
+    vi.spyOn(DeepSeekHarness.prototype, 'close').mockResolvedValue(undefined);
+    let installedPatch: string | undefined;
+    vi.spyOn(DeepSeekHarness.prototype, 'run').mockImplementation(async (_input, options) => {
+      const patchPath = sdkConstructorOptions.at(-1)?.patches?.[0];
+      installedPatch = patchPath === undefined ? undefined : await readFile(patchPath, 'utf8');
+      const sessionId = options?.sessionId ?? 'phase-prompt-session';
+      options?.onNotification?.({ method: 'session.event', params: { sessionId,
+        event: { type: 'turn/end', data: { reason: { kind: 'completed' } } } } });
+      return { sessionId, finalResponse: 'ok', events: [], notifications: [] };
+    });
+
+    const response = await callDeepSeekHarness('worker', 'report', {
+      cwd: temporaryRoot,
+      systemPrompt: 'REPORT-PHASE-PROMPT-SENTINEL',
+    });
+
+    expect(response.status).toBe('done');
+    expect(installedPatch).toContain('REPORT-PHASE-PROMPT-SENTINEL');
+  });
+
+  it('accepts a successful permission command without a preset event', async () => {
+    // The public SDK exposes no reader for the session's folded permission state
+    // (HarnessSession has only working-directory and run methods), so the
+    // already-effective case is accepted on command success.
+    vi.spyOn(DeepSeekHarness.prototype, 'start').mockResolvedValue(undefined);
+    vi.spyOn(DeepSeekHarness.prototype, 'close').mockResolvedValue(undefined);
+    let commandSessionId: string | undefined;
+    vi.spyOn(managedTestModules.sdk.HarnessSession.prototype, 'run').mockImplementation(async function (
+      this: { id: string },
+    ) {
+      commandSessionId = this.id;
+      return { sessionId: this.id, finalResponse: '', finishReason: 'completed', events: [], notifications: [] };
+    });
+    const promptRun = vi.spyOn(DeepSeekHarness.prototype, 'run').mockImplementation(async (_input, options) => {
+      const sessionId = options?.sessionId ?? 'permission-no-event-session';
+      options?.onNotification?.({ method: 'session.event', params: { sessionId,
+        event: { type: 'turn/end', data: { reason: { kind: 'completed' } } } } });
+      return { sessionId, finalResponse: 'ok', events: [], notifications: [] };
+    });
+
+    const response = await callDeepSeekHarness('worker', 'inspect', {
+      cwd: temporaryRoot,
+      permissionMode: 'read-only',
+    });
+
+    expect(response.status).toBe('done');
+    expect(promptRun).toHaveBeenCalledOnce();
+    expect(promptRun.mock.calls[0]?.[1]?.sessionId).toBe(commandSessionId);
+  });
+
   it('rejects a requested session ID containing an embedded short credential before SDK use', async () => {
     process.env.DEEPSEEK_API_KEY = 'abc';
     const run = vi.spyOn(DeepSeekHarness.prototype, 'run');
@@ -952,7 +1235,7 @@ describe('DeepSeek Harness TypeScript SDK client', () => {
         'pi-ai',
         'package.json',
       )),
-      piAiVersion: '1.10.0',
+      piAiVersion: '1.11.0',
     });
     expect(api.requests).toHaveLength(1);
     expect(initial).toMatchObject({ status: 'done', content: 'mock client response 1' });

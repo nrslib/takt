@@ -4,6 +4,8 @@
 
 Director assigns requests to a manager, checks goal progress, and answers questions within the agreed scope. Manager carries out work in its assigned repository. Each request is assigned to one manager.
 
+Manager TUI and Web conversations use the same proposal persistence and approval mechanism. The current Manager owns the proposal and can target only assigned repositories. Use **ゴール案を作成** in the Web UI or `/make-goal` in the TUI, then open **Goals** or press `Ctrl+P` to review, edit, explicitly dismiss or approve it. Ordinary discussion and closing the display keep the proposal; only human approval registers it. See [Managing goals](./goal-management.md#discussion-and-registration).
+
 ## Revise a registered goal
 
 Discuss the changed objective, exclusions, acceptance criteria, constraints and specifications with Director, identifying the manager, repository and goal. Once settled, use `/make-goal` in TUI, `make-goal` in Slack, or the proposal creation button (「ゴール案を作成」) in the Web UI. The revision proposal appears alongside existing registration proposals.
@@ -30,6 +32,10 @@ When the conversation, answer, or consultation input field accepts input, `Ctrl+
 While input is not accepted, such as while an answer is being saved, `Ctrl+C` closes the screen even if text remains, and the daemon continues the conversation.
 
 Human and event turns incur provider costs.
+
+## Voice input in the Web UI
+
+In supported browsers, `takt ui` offers voice input in Director and Manager conversations, Settings and Workflow editing chats, and the legacy Viewer chat. Press the voice input button to start; press it again or finish speaking to stop. Recognition uses the UI language and appends text to the existing draft. Review the text and send it manually; voice input never sends automatically. Microphone denial or recognition failure preserves the draft and displays a message. Unsupported browsers hide the button and retain normal typing and sending. TUI and Slack voice input are outside this feature.
 
 ## Discuss pasted images
 

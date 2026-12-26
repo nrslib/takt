@@ -957,7 +957,7 @@ it('reads human answered history through director tools with question paging and
   expect(readFileSync(file, 'utf8')).toBe(saved);
 });
 
-it.each(['ja', 'en'] as const)('assembles the current %s director instructions and policy into the system prompt', (language) => {
+it.each(['ja', 'en'] as const)('assembles the %s director instructions, policy, and shared Gherkin guidance into the system prompt', (language) => {
   writeFileSync(join(directory, 'config.yaml'), `provider: mock\nlanguage: ${language}\n`);
   invalidateGlobalConfigCache(); invalidateAllResolvedConfigCache();
   const plan = createDirectorConversationPlan(directory, {});
@@ -971,6 +971,81 @@ it.each(['ja', 'en'] as const)('assembles the current %s director instructions a
   expect(plan.systemPrompt).toContain(instructions!.trim());
   expect(plan.systemPrompt).toContain(policy!.trim());
   expect(plan.ctx.lang).toBe(language);
+
+  const gherkin = readFileSync(join(process.cwd(), 'builtins', language, 'facets', 'partials', 'instructions', 'goal-proposal-gherkin.md'), 'utf8');
+  expect(plan.systemPrompt).toContain(gherkin.trim());
+  expect.soft(gherkin, 'externally observable outcomes belong in Gherkin').toMatch(language === 'ja'
+    ? /外(?:部)?から(?:確かめ|確認でき|観測でき)/u : /(?:externally (?:observable|verifiable)|(?:check|verify|observe)[^\n.]*from the outside)/iu);
+  expect.soft(gherkin, 'internal implementation details are excluded').toMatch(language === 'ja'
+    ? /内部[^\n。]*(?:関数|行番号)[^\n。]*(?:書かない|含めない|書きません|含めません)/u
+    : /(?:do not|omit|leave out|exclude)[^\n.]*internal[^\n.]*(?:functions|line numbers)|keep internal[^\n.]*(?:functions|line numbers)[^\n.]*out of/iu);
+});
+
+it.each(['ja', 'en'] as const)('gives the Director %s guidance for turning an agreement into a proposal', (language) => {
+  writeFileSync(join(directory, 'config.yaml'), `provider: mock\nlanguage: ${language}\n`);
+  invalidateGlobalConfigCache(); invalidateAllResolvedConfigCache();
+  const { systemPrompt } = createDirectorConversationPlan(directory, {});
+
+  expect.soft(systemPrompt, 'the proposal records the agreed outcome and scope').toMatch(language === 'ja'
+    ? /(?:何を達成|何を)[^\n。]*どこまで[^\n。]*(?:合意|記録)/u
+    : /(?:agreed|agreement)[^\n.]*(?:what to achieve|outcome)[^\n.]*(?:how far|scope)|(?:what to achieve|outcome)[^\n.]*(?:how far|scope)[^\n.]*(?:agreed|agreement)/iu);
+  expect.soft(systemPrompt, 'the assigned Manager decides how to carry it out at registration').toMatch(language === 'ja'
+    ? /(?=[^\n。]*進め方)(?=[^\n。]*登録)(?=[^\n。]*manager[^\n。]*決め)[^\n。]+/iu
+    : /(?=[^\n.]*(?:how|approach))(?=[^\n.]*(?:registration|registering))(?=[^\n.]*manager[^\n.]*(?:decides?|chooses?))[^\n.]+/iu);
+  expect.soft(systemPrompt, 'one outcome across repositories under one Manager stays one proposal').toMatch(language === 'ja'
+    ? /(?=[^\n。]*manager)(?=[^\n。]*(?:一|1)つの成果)(?=[^\n。]*リポジトリ[^\n。]*また)(?=[^\n。]*(?:一|1)つの案)[^\n。]+/iu
+    : /(?=[^\n.]*manager)(?=[^\n.]*(?:one|single) outcome)(?=[^\n.]*(?:across|span|multiple)[^\n.]*repositor)(?=[^\n.]*(?:one|single) proposal)[^\n.]+/iu);
+  expect.soft(systemPrompt, 'different Managers require separate proposals').toMatch(language === 'ja'
+    ? /担当[^\n。]*(?:違|異)[^\n。]*(?:別[^\n。]*案|案[^\n。]*分け)/u
+    : /different managers[^\n.]*separate proposals|separate proposals[^\n.]*different managers/iu);
+  expect.soft(systemPrompt, 'different objectives under the same Manager require separate proposals').toMatch(language === 'ja'
+    ? /目的[^\n。]*(?:違|異|別々)[^\n。]*(?:別[^\n。]*案|案[^\n。]*分け)/u
+    : /(?:different|separate) objectives?[^\n.]*separate proposals|separate proposals[^\n.]*(?:different|separate) objectives?/iu);
+  expect.soft(systemPrompt, 'select a single path from the Manager assignment').toMatch(language === 'ja'
+    ? /repositoryDirectory[^\n。]*(?:担当[^\n。]*(?:一つ|1つ|どれか)|(?:一つ|1つ)[^\n。]*担当)/u
+    : /repositoryDirectory[^\n.]*(?:one|single)[^\n.]*repositor[^\n.]*assign|repositoryDirectory[^\n.]*assign[^\n.]*(?:one|single)/iu);
+  expect.soft(systemPrompt, 'Issues may be grouped by outcome').toMatch(language === 'ja'
+    ? /(?:同じ|一つの|1つの)成果[^\n。]*Issue[^\n。]*(?:一つ|1つ)の案|Issue[^\n。]*(?:同じ|一つの|1つの)成果[^\n。]*(?:一つ|1つ)の案/u
+    : /(?:same|one) outcome[^\n.]*issues[^\n.]*(?:one|single) proposal|issues[^\n.]*(?:same|one) outcome[^\n.]*(?:one|single) proposal/iu);
+  const paragraphs = systemPrompt.split('\n\n');
+  const batchInstructions = paragraphs.find((paragraph) => paragraph.includes('"create_batch"'));
+  expect.soft(batchInstructions, 'keep the verified Issue reference when the explicit grouping is compatible')
+    .toMatch(language === 'ja'
+      ? /1\s*Issue\s*につき\s*1\s*案[^。]*両立[^。]*確認済みの\s*Issue\s*番号とリンク/u
+      : /one proposal per issue[^.]*compatible[^.]*verified number and link/iu);
+  const conflictInstructions = paragraphs.find((paragraph) => (language === 'ja'
+    ? /1\s*Issue\s*につき\s*1\s*案[^。]*異なる\s*Manager/u
+    : /one proposal per issue[^.]*conflicts[^.]*\.\s*[^.]*one issue[^.]*different managers/iu).test(paragraph));
+  expect.soft(conflictInstructions, 'explain the split in the reply and ask the person before creating proposals')
+    .toMatch(language === 'ja'
+      ? /分ける[^。]*理由[^。]*`message`[^。]*説明[^。]*人に確認/u
+      : /explain in `message` why[^.]*split[^.]*ask the person/iu);
+  expect(conflictInstructions, 'hold the whole batch and return no proposal action or summary on the conflicting turn')
+    .toMatch(language === 'ja'
+      ? /案を一件も作らず[^。]*`summary`[^。]*`proposalAction`[^。]*null/u
+      : /create no proposals[^.]*return null for both `summary` and `proposalAction`/iu);
+});
+
+it.each(['ja', 'en'] as const)('gives the Director %s guidance on proposal content and pending investigation results', (language) => {
+  writeFileSync(join(directory, 'config.yaml'), `provider: mock\nlanguage: ${language}\n`);
+  invalidateGlobalConfigCache(); invalidateAllResolvedConfigCache();
+  const { systemPrompt } = createDirectorConversationPlan(directory, {});
+
+  expect.soft(systemPrompt, 'record observable promises in acceptance criteria and Gherkin').toMatch(language === 'ja'
+    ? /(?:受け入れ条件|acceptanceCriteria)[^\n。]*Gherkin[^\n。]*外から(?:確かめ|確認でき|観測でき)/u
+    : /(?:acceptance criteria|acceptanceCriteria)[^\n.]*(?:Gherkin)[^\n.]*(?:observable|outside)|(?:observable|outside)[^\n.]*(?:acceptance criteria|acceptanceCriteria)[^\n.]*Gherkin/iu);
+  expect.soft(systemPrompt, 'record tentative implementation details only as sourced background').toMatch(language === 'ja'
+    ? /(?=[^\n。]*背景)(?=[^\n。]*見立て)(?=[^\n。]*出所)[^\n。]+/u
+    : /(?=[^\n.]*background)(?=[^\n.]*(?:tentative|assumption|finding|assessment))(?=[^\n.]*(?:source|provenance))[^\n.]+/iu);
+  expect.soft(systemPrompt, 'keep prescribed commands and steps as constraints').toMatch(language === 'ja'
+    ? /人が指定[^\n。]*(?:手順|順序)[^\n。]*コマンド[^\n。]*(?:制約|constraints)/u
+    : /(?:human|person)[^\n.]*(?:specified|requires?)[^\n.]*commands?[^\n.]*constraints|constraints[^\n.]*(?:human|person)[^\n.]*(?:specified|requires?)[^\n.]*commands?/iu);
+  expect.soft(systemPrompt, 'describe cross-repository checks as whole-outcome criteria').toMatch(language === 'ja'
+    ? /リポジトリ[^\n。]*(?:また|通し)[^\n。]*(?:全体)[^\n。]*条件/u
+    : /(?:across|multiple)[^\n.]*repositories[^\n.]*(?:whole|overall|entire)[^\n.]*outcome/iu);
+  expect.soft(systemPrompt, 'wait for the Manager result before creating a proposal on a later human turn').toMatch(language === 'ja'
+    ? /(?:結果が届|結果を受け取)[^\n。]*(?:次|その後)[^\n。]*(?:ターン|依頼)[^\n。]*案/u
+    : /(?:after|once)[^\n.]*(?:result|repl(?:y|ies)|responds)[^\n.]*(?:later|next|subsequent)[^\n.]*(?:human|person)[^\n.]*(?:turn|request)/iu);
 });
 
 it('uses global assistant settings and runtime profiles and rejects providers without strict tool support', () => {
