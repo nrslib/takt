@@ -10,9 +10,12 @@ import { MAX_SETTINGS_YAML_BYTES, parseSettingsYaml, readSettingsYaml, type Sett
 import { withoutDiagnosticLogging } from '../../shared/utils/diagnostic-context.js';
 import { DashboardSettingsError, settingsYamlEditSchema, validateDashboardSettingsYaml } from './dashboard-settings.js';
 import { resolveEditorChatProvider } from './editor-chat-provider.js';
-import { readSavedSettings } from './settings-chat-context.js';
+import { savedSettingsContext } from './settings-chat-context.js';
+import { newSettingsDraftAlias, newSettingsDraftValueAlias, type SettingsDraftAliases } from './settings-draft-aliases.js';
 import { settingsFields } from './settings-fields.js';
-import { protectSettingsYaml, ProtectedSettingsError, redactSettingsText, restoreSettingsYaml, settingsModelValues } from './settings-privacy.js';
+import { protectSettingsYaml, ProtectedSettingsError, redactSettingsData, redactSettingsText, restoreSettingsDraft,
+  restoreSettingsYaml, settingsModelValues, settingsSecretValues, type SettingsDraftBindings } from './settings-privacy.js';
+import { readSettingsScope } from './settings-scope.js';
 import { applySettingsYamlPatch, SettingsPatchError } from './settings-yaml-patch.js';
 
 const MAX_CHAT_TEXT = 4_000;
@@ -69,12 +72,12 @@ For loop_analysis inheritance, remove the whole project section. For companion, 
 Never request or propose credentials. Direct credential changes to credentials.yaml or environment variables. Keep hidden settings and local paths intact. Only use local paths specifically shared for this message.`;
 
 export async function consultDashboardSettings(directory: string, target: SettingsYamlTarget, body: unknown,
-  signal: AbortSignal): Promise<SettingsChatReply> {
-  return withoutDiagnosticLogging(() => consultSettings(directory, target, body, signal));
+  signal: AbortSignal, aliases: SettingsDraftAliases): Promise<SettingsChatReply> {
+  return withoutDiagnosticLogging(() => consultSettings(directory, target, body, signal, aliases));
 }
 
 async function consultSettings(directory: string, target: SettingsYamlTarget, body: unknown,
-  signal: AbortSignal): Promise<SettingsChatReply> {
+  signal: AbortSignal, aliases: SettingsDraftAliases): Promise<SettingsChatReply> {
   const input = requestSchema.safeParse(body);
   if (!input.success || Buffer.byteLength(input.data.content, 'utf8') > MAX_SETTINGS_YAML_BYTES) {
     throw new DashboardSettingsError(400, '設定の下書きと相談内容を確認してください。', undefined,
@@ -83,14 +86,29 @@ async function consultSettings(directory: string, target: SettingsYamlTarget, bo
   const { content, revision, message, history, locale } = input.data;
   const sharedPaths = new Set(input.data.sharedPaths);
   signal.throwIfAborted();
-  const snapshot = await readCheckedSettings(target, revision);
-
+  const snapshot = await readSettingsYaml(target);
+  const scope = await readConsultationScope(directory, target, snapshot, revision, signal);
+  const runtimeNames = target.file === 'runtime.yaml' ? scope.runtimeNames : undefined;
+  const saved = protectSettingsYaml(snapshot.content, target.file, scope.secretValues, undefined, runtimeNames);
+  const previousAliases = aliases.get(target, revision);
   let draft: ReturnType<typeof protectSettingsYaml>;
-  try { draft = protectSettingsYaml(content, target.file); }
-  catch { throw new DashboardSettingsError(422, '相談の前に下書きの YAML の構文を確認してください。', undefined, { key: 'settings.invalidYaml' }); }
-
-  const { savedSettings, secretValues, localPaths } = await readSavedSettings(directory, target, sharedPaths);
-  for (const value of draft.values) secretValues.add(value);
+  let secretValues: ReadonlySet<string>;
+  try {
+    const normalized = restoreSettingsDraft(content, target.file, saved.keyNames, previousAliases);
+    const existing = new Map(Array.from(previousAliases?.names ?? [], ([alias, name]) => [name, alias] as const));
+    for (const [name, alias] of saved.keyNames) existing.set(name, alias);
+    secretValues = new Set([...scope.secretValues, ...settingsSecretValues(normalized, target.file)]);
+    draft = protectSettingsYaml(normalized, target.file, secretValues, {
+      existing, allocate: newSettingsDraftAlias, savedPaths: saved.protectedPaths,
+      previousValues: previousAliases?.values ?? new Map(), allocateValue: newSettingsDraftValueAlias,
+    }, runtimeNames);
+  } catch (error) {
+    if (error instanceof ProtectedSettingsError) {
+      throw settingsChatConflict();
+    }
+    throw new DashboardSettingsError(422, '相談の前に下書きの YAML の構文を確認してください。', undefined, { key: 'settings.invalidYaml' });
+  }
+  const { savedSettings, localPaths } = savedSettingsContext(directory, target, scope, sharedPaths, secretValues);
   const privateText = new Set(secretValues);
   for (const path of [...localPaths, ...draft.localPaths]) {
     if (!sharedPaths.has(path)) privateText.add(path);
@@ -106,12 +124,12 @@ async function consultSettings(directory: string, target: SettingsYamlTarget, bo
   if (requestsCredentialWrite(message)) {
     return credentialReply();
   }
-  await readCheckedSettings(target, revision);
-  const prompt = JSON.stringify({
+  await checkConsultedFile(target, snapshot.revision);
+  const prompt = JSON.stringify(redactSettingsData({
     file: target.file, scope: target.scope, guide: settingsFields(target.file, target.scope),
-    draft: settingsModelValues(draft.content, target.file, sharedPaths), savedSettings,
+    draft: settingsModelValues(draft.valuesOnlyContent, target.file, sharedPaths, draft.keyNames), savedSettings,
     message: userMessage, history: history.map((turn) => ({ role: turn.role, text: redact(turn.text) })),
-  }, (_key, value: unknown) => typeof value === 'string' ? redactSettingsText(value, privateText, false) : value);
+  }, privateText));
   let resolution: ReturnType<typeof resolveEditorChatProvider>['resolution'];
   try {
     ({ resolution } = resolveEditorChatProvider(directory, target.directory));
@@ -136,10 +154,17 @@ async function consultSettings(directory: string, target: SettingsYamlTarget, bo
       throw new DashboardSettingsError(502, 'AI の応答を取得できませんでした。プロバイダーの設定や認証を確認してください。',
         undefined, { key: 'settings.chatFailed' });
     }
-    await readCheckedSettings(target, revision);
+    const verified = await checkConsultedFile(target, snapshot.revision);
+    if (reply.data.changes.length > 0) await readConsultationScope(directory, target, verified, revision, signal);
     signal.throwIfAborted();
     try {
-      const proposal = buildProposal(draft.content, snapshot.content, target, reply.data.changes, secretValues);
+      const names = new Map<string, string>();
+      for (const [name, alias] of draft.keyNames) {
+        if (saved.keyNames.get(name) !== alias) names.set(alias, name);
+      }
+      const bindings = { names, values: draft.valueAliases };
+      const proposal = buildProposal(draft.content, snapshot.content, target, reply.data.changes, secretValues, scope, bindings);
+      if (proposal !== null && (names.size > 0 || bindings.values.size > 0)) aliases.remember(target, revision, bindings);
       return { message: redact(reply.data.message), userMessage, proposal };
     } catch (error) {
       if (error instanceof ProtectedSettingsError) return credentialReply(userMessage);
@@ -148,17 +173,31 @@ async function consultSettings(directory: string, target: SettingsYamlTarget, bo
   } finally { await rm(cwd, { recursive: true, force: true }); }
 }
 
-async function readCheckedSettings(target: SettingsYamlTarget, revision: string) {
+function settingsChatConflict() {
+  return new DashboardSettingsError(409, '開いたあとにファイルが変更されました。読み直してから相談してください。', undefined,
+    { key: 'settings.revisionConflict' });
+}
+
+async function checkConsultedFile(target: SettingsYamlTarget, revision: string) {
   const snapshot = await readSettingsYaml(target);
-  if (snapshot.revision !== revision) {
-    throw new DashboardSettingsError(409, '開いたあとにファイルが変更されました。読み直してから相談してください。',
-      undefined, { key: 'settings.revisionConflict' });
-  }
+  if (snapshot.revision !== revision) throw settingsChatConflict();
   return snapshot;
 }
 
+async function readConsultationScope(directory: string, target: SettingsYamlTarget, snapshot: Awaited<ReturnType<typeof readSettingsYaml>>,
+  revision: string, signal: AbortSignal) {
+  const scope = await readSettingsScope(directory, target, snapshot).catch(() => {
+    signal.throwIfAborted();
+    throw new DashboardSettingsError(422, '設定を読み込めませんでした。設定ファイルを確認してください。', undefined,
+      { key: 'settings.chatProviderConfigFailed' });
+  });
+  if (scope.revision !== revision) throw settingsChatConflict();
+  return scope;
+}
+
 function buildProposal(draft: string, original: string, target: SettingsYamlTarget,
-  patches: z.infer<typeof replySchema>['changes'], secrets: ReadonlySet<string>): SettingsChatProposal | null {
+  patches: z.infer<typeof replySchema>['changes'], secrets: ReadonlySet<string>, scope: Awaited<ReturnType<typeof readSettingsScope>>,
+  bindings: SettingsDraftBindings): SettingsChatProposal | null {
   if (patches.length === 0) return null;
   const changes: SettingsChange[] = [];
   const knownPaths = new Set<string>();
@@ -190,11 +229,13 @@ function buildProposal(draft: string, original: string, target: SettingsYamlTarg
     if (Buffer.byteLength(content, 'utf8') > MAX_SETTINGS_YAML_BYTES) {
       throw new DashboardSettingsError(413, '変更案を反映すると YAML が 256 KiB を超えます。', undefined, { key: 'settings.yamlLimit' });
     }
-    const serialized = JSON.stringify(changes);
-    if (redactSettingsText(serialized, secrets, false) !== serialized) throw new ProtectedSettingsError();
+    if (JSON.stringify(redactSettingsData(changes, secrets)) !== JSON.stringify(changes)
+      || protectSettingsYaml(content, target.file, secrets).content !== content) throw new ProtectedSettingsError();
     // Validate the candidate with real credential values restored in memory. The
     // returned proposal remains the masked draft and can only be written by Save.
-    validateDashboardSettingsYaml(target, restoreSettingsYaml(original, content, target.file));
+    const runtimeNames = target.file === 'runtime.yaml' ? scope.runtimeNames : undefined;
+    const restored = restoreSettingsYaml(original, content, target.file, scope.secretValues, bindings, runtimeNames);
+    validateDashboardSettingsYaml(target, restored, secrets);
     return { content, changes };
   } catch (error) {
     if (error instanceof DashboardSettingsError || error instanceof ProtectedSettingsError) throw error;

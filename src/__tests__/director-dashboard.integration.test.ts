@@ -56,6 +56,7 @@ import { readDaemonOwner, writeDaemonOwner, type DaemonOwner } from '../infra/da
 import { readProcessOwner } from '../infra/daemon/process.js';
 import { DaemonNotifications, managerResultNotificationId } from '../infra/daemon/notifications.js';
 import { DirectorManagerStateStore } from '../infra/director/managerState.js';
+import { MockProvider } from '../infra/providers/mock.js';
 import { conversationDaemon } from './helpers/conversation-daemon.js';
 import { deferred, humanTurnText } from './helpers/daemon-turn.js';
 import { saveCloneMeta } from '../infra/task/clone-meta.js';
@@ -292,9 +293,10 @@ it('edits project YAML verbatim and rejects stale revisions, invalid config and 
     method: 'POST', headers, body: JSON.stringify(edit),
   });
   expect((await fetch(url)).status).toBe(403);
-  await expect(read()).resolves.toEqual({ content: '', revision: 'missing' });
+  const missing = await read();
+  expect(missing.content).toBe('');
   const initial = '# Local config\nprovider: mock\nconcurrency: 2\n';
-  expect((await save({ content: initial, revision: 'missing' })).status).toBe(200);
+  expect((await save({ ...missing, content: initial })).status).toBe(200);
   expect(await readFile(path, 'utf8')).toBe(initial);
   const current = await read();
   expect(current.content).toBe(initial);
@@ -716,9 +718,10 @@ it('resolves saved Settings from the checked snapshots and keeps them distinct f
   const checkedPath = await realpath(globalPath);
   const readPrivateFile = privateFiles.readPrivateFile;
   let replacedGlobal = false;
+  let consulting = false;
   const reader = vi.spyOn(privateFiles, 'readPrivateFile').mockImplementation(async (file, ...args) => {
     const bytes = await readPrivateFile(file, ...args);
-    if (file === checkedPath && !replacedGlobal) {
+    if (consulting && file === checkedPath && !replacedGlobal) {
       replacedGlobal = true;
       await writeFile(globalPath, updatedGlobal);
     }
@@ -731,12 +734,15 @@ it('resolves saved Settings from the checked snapshots and keeps them distinct f
   const consult = async () => {
     const snapshot = z.object({ content: z.string(), revision: z.string() })
       .parse(await (await fetch(`${origin}/api/settings/yaml?${query}`, { headers })).json());
-    const response = await fetch(`${origin}/api/settings/chat?${query}`, { method: 'POST', headers,
-      body: JSON.stringify({ ...snapshot, content: 'concurrency: 9\n',
-        message: '並列実行数とプレビュー数はなぜ今の値ですか？\nopenai_api_key: typed-project-message',
-        history: [{ role: 'user', text: 'token: typed-project-history' }] }) });
-    expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toMatchObject({ proposal: null });
+    consulting = true;
+    try {
+      const response = await fetch(`${origin}/api/settings/chat?${query}`, { method: 'POST', headers,
+        body: JSON.stringify({ ...snapshot, content: 'concurrency: 9\n',
+          message: '並列実行数とプレビュー数はなぜ今の値ですか？\nopenai_api_key: typed-project-message',
+          history: [{ role: 'user', text: 'token: typed-project-history' }] }) });
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toMatchObject({ proposal: null });
+    } finally { consulting = false; }
   };
   const expectedSavedSettings = (concurrency: number, pollInterval: number) => ({
     evaluation: 'selected_project',
@@ -814,8 +820,9 @@ it('previews a missing project runtime file and rejects a revision changed durin
   const path = join(projectDirectory, '.takt', 'runtime.yaml');
   const headers = { 'Content-Type': 'application/json', 'X-TAKT-Web-Token': token };
   const query = new URLSearchParams({ scope: 'project', file: 'runtime.yaml', project: project.id });
+  const { revision } = await settingsClient('runtime.yaml', project.id).read();
   const send = (content = '---\n# Runtime note\n... # End note\n') => fetch(`${origin}/api/settings/chat?${query}`, { method: 'POST', headers, body: JSON.stringify({
-    content, revision: 'missing', message: '反復ループの分析を有効にして', history: [],
+    content, revision, message: '反復ループの分析を有効にして', history: [],
   }) });
   const answer = { persona: 'settings-editor', content: '', status: 'done' as const, timestamp: new Date(),
     structuredOutput: { message: '反復ループの分析を有効にします。',
@@ -1848,6 +1855,386 @@ it('keeps saved block and flow credentials out of the model input and the settin
     }
     expect(prompt.includes('visible-settings-model')).toBe(true);
   } finally { agent.mockRestore(); log.mockRestore(); }
+});
+
+it.each([
+  ['draft', 'plain'], ['saved', 'plain'], ['draft', 'block'], ['saved', 'block'],
+  ['draft', 'credential-anchor'], ['saved', 'credential-anchor'], ['draft', 'reference-anchor'], ['saved', 'reference-anchor'],
+] as const)('protects YAML mapping names in %s settings with a %s reference during consultation', async (source, syntax) => {
+  const privateNames = ['fixture-private-server-alpha', 'fixture-private-server-beta'] as const;
+  const privateServers = privateNames.map((name, index) => ({
+    type: 'http', url: `https://example.invalid/private-${index}`, headers: { Authorization: name },
+  }));
+  const standard = { type: 'http', url: 'https://example.invalid/standard' };
+  const [first, second] = privateNames;
+  const originalSettings = {
+    version: 1,
+    loop_analysis: { enabled: true },
+    mcp: {
+      servers: { ...Object.fromEntries(privateNames.map((name, index) => [name, privateServers[index]])), standard },
+      defaults: { servers: [first, second] },
+      targets: {
+        personas: { coding: { servers: [first], exclude: [second] } },
+        tags: { review: { servers: [second], exclude: [first] } },
+        steps: { implement: { servers: [first, second], exclude: [second] } },
+        internal_agents: { selector: { exclude: [second] } },
+      },
+    },
+  };
+  let fixtureYaml = stringify(originalSettings);
+  if (syntax === 'block') {
+    fixtureYaml = fixtureYaml.replace(`      - ${first}\n`, `      - |-\n        ${first}\n`);
+  } else if (syntax === 'credential-anchor') {
+    fixtureYaml = fixtureYaml.replace(`Authorization: ${second}`, `Authorization: &server-name ${second}`)
+      .replace(`      - ${second}\n`, '      - *server-name\n');
+  } else if (syntax === 'reference-anchor') {
+    const { defaults, ...mcp } = originalSettings.mcp;
+    fixtureYaml = stringify({ ...originalSettings, mcp: { defaults, ...mcp } })
+      .replace(`      - ${second}\n`, `      - &server-name ${second}\n`)
+      .replace(`Authorization: ${second}`, 'Authorization: *server-name');
+  }
+  expect(parseDocument(fixtureYaml).toJS()).toEqual(originalSettings);
+  const original = source === 'saved' ? fixtureYaml : 'version: 1\n';
+  const runtimePath = join(directory, 'runtime.yaml');
+  await writeFile(join(directory, 'config.yaml'), 'provider: mock\n');
+  await writeFile(runtimePath, original);
+  const settings = settingsClient('runtime.yaml');
+  const patch = { scope: 'global', file: 'runtime.yaml', op: 'replace', path: ['loop_analysis', 'enabled'], value: false };
+  const call = vi.fn<ReturnType<MockProvider['setupIsolatedStructured']>['call']>().mockResolvedValue(
+    settingsReply('Describe the configured servers.', source === 'saved' ? [patch] : []),
+  );
+  const provider = vi.spyOn(MockProvider.prototype, 'setupIsolatedStructured').mockReturnValue({ call });
+  const log = vi.spyOn(DebugLogger.getInstance(), 'writeLog');
+  try {
+    const snapshot = await settings.read();
+    const response = await settings.consult({
+      ...snapshot, content: source === 'draft' ? fixtureYaml : snapshot.content, message: 'Review my MCP settings.',
+    });
+    expect(response.status).toBe(200);
+    expect(call).toHaveBeenCalledOnce();
+    const [prompt, options] = call.mock.calls[0]!;
+    const body = await response.json();
+    const containsPrivateName = (value: string) => privateNames.some((name) => value.includes(name));
+    expect(containsPrivateName(prompt)).toBe(false);
+    expect(containsPrivateName(JSON.stringify(provider.mock.calls))).toBe(false);
+    expect(containsPrivateName(JSON.stringify(options))).toBe(false);
+    expect(containsPrivateName(snapshot.content)).toBe(false);
+    expect(containsPrivateName(JSON.stringify(body))).toBe(false);
+    expect(containsPrivateName(JSON.stringify(log.mock.calls))).toBe(false);
+
+    const input = JSON.parse(prompt);
+    const mcp = source === 'draft' ? input.draft.mcp : input.savedSettings['runtime.yaml'].fields.mcp.global;
+    const { servers } = mcp;
+    expect(servers.standard).toEqual(standard);
+    expect(Object.keys(servers)).toHaveLength(3);
+    expect(Object.values(servers)).toEqual(expect.arrayContaining(privateServers.map((server) => ({
+      ...server, headers: { Authorization: '[REDACTED]' },
+    }))));
+    const [firstAlias, secondAlias] = privateServers.map(({ url }) =>
+      Object.keys(servers).find((name) => servers[name].url === url));
+    if (firstAlias === undefined || secondAlias === undefined) throw new Error('Missing masked MCP server names');
+    expect(firstAlias).not.toBe(secondAlias);
+    expect(mcp.defaults).toEqual({ servers: [firstAlias, secondAlias] });
+    if (source === 'saved') {
+      const loaded = parseDocument(snapshot.content);
+      expect(loaded.errors).toEqual([]);
+      expect(loaded.toJS().mcp.defaults.servers).toEqual([firstAlias, secondAlias]);
+      expect(loaded.toJS().mcp.servers[secondAlias].headers.Authorization).toBe('[REDACTED]');
+    }
+    expect(mcp.targets).toEqual({
+      personas: { coding: { servers: [firstAlias], exclude: [secondAlias] } },
+      tags: { review: { servers: [secondAlias], exclude: [firstAlias] } },
+      steps: { implement: { servers: [firstAlias, secondAlias], exclude: [secondAlias] } },
+      internal_agents: { selector: { exclude: [secondAlias] } },
+    });
+    await expect(readFile(runtimePath, 'utf8')).resolves.toBe(original);
+    if (source === 'draft') {
+      expect(body).toMatchObject({ proposal: null });
+      return;
+    }
+
+    const { proposal } = settingsProposalSchema.parse(body);
+    expect(proposal.changes).toEqual([{ op: 'replace', path: patch.path, before: true, after: false }]);
+    const saved = await settings.save({ ...snapshot, content: proposal.content });
+    expect(saved.status).toBe(200);
+    expect(containsPrivateName(await saved.text())).toBe(false);
+    const persisted = await readFile(runtimePath, 'utf8');
+    expect(persisted === original.replace('enabled: true', 'enabled: false')).toBe(true);
+
+    const reloaded = await settings.read();
+    const edited = parseDocument(reloaded.content);
+    edited.setIn(['mcp', 'defaults', 'servers', 0], 'undefined-server');
+    const rejected = await settings.save({ ...reloaded, content: edited.toString() });
+    expect(rejected.status).toBe(422);
+    await expect(rejected.json()).resolves.toMatchObject({ detail: { key: 'settings.invalidMcpReferences' } });
+    expect(await readFile(runtimePath, 'utf8')).toBe(persisted);
+
+    call.mockResolvedValueOnce(settingsReply('Use the second server.', [{
+      ...patch, path: ['mcp', 'defaults', 'servers', 0], value: secondAlias,
+    }]));
+    const consultation = await settings.consult({ ...reloaded, message: 'Use the second server for the first entry.' });
+    const next = settingsProposalSchema.parse(await consultation.json()).proposal;
+    expect(containsPrivateName(next.content)).toBe(false);
+    expect(await readFile(runtimePath, 'utf8')).toBe(persisted);
+    const updated = await settings.save({ ...reloaded, content: next.content });
+    expect(updated.status).toBe(200);
+    expect(containsPrivateName(await updated.text())).toBe(false);
+    expect(parseDocument(await readFile(runtimePath, 'utf8')).toJS().mcp.defaults.servers).toEqual([second, second]);
+    expect(parseDocument(await readFile(runtimePath, 'utf8')).toJS().mcp.servers[second].headers.Authorization).toBe(second);
+    if (syntax !== 'reference-anchor' && syntax !== 'credential-anchor') return;
+
+    const sharedSnapshot = await settings.read();
+    const sharedOriginal = await readFile(runtimePath, 'utf8');
+    const credentialEdit = parseDocument(sharedSnapshot.content);
+    credentialEdit.setIn(['mcp', 'servers', secondAlias, 'headers', 'Authorization'], 'replacement');
+    const blocked = await settings.save({ ...sharedSnapshot, content: credentialEdit.toString() });
+    expect(blocked.status).toBe(422);
+    await expect(blocked.json()).resolves.toMatchObject({ detail: { key: 'settings.credentialGuidance' } });
+    expect(await readFile(runtimePath, 'utf8')).toBe(sharedOriginal);
+
+    call.mockResolvedValueOnce(settingsReply('Change the shared reference.', [{
+      ...patch, path: ['mcp', 'defaults', 'servers', 1], value: firstAlias,
+    }]));
+    const sharedConsultation = await settings.consult({ ...sharedSnapshot, message: 'Use the first server for the second entry.' });
+    expect(sharedConsultation.status).toBe(200);
+    const shared = settingsProposalSchema.parse(await sharedConsultation.json()).proposal;
+    expect(shared.changes).toEqual([{
+      op: 'replace', path: ['mcp', 'defaults', 'servers', 1], before: secondAlias, after: firstAlias,
+    }]);
+    expect(containsPrivateName(shared.content)).toBe(false);
+    expect(await readFile(runtimePath, 'utf8')).toBe(sharedOriginal);
+    const savedShared = await settings.save({ ...sharedSnapshot, content: shared.content });
+    expect(savedShared.status).toBe(200);
+    expect(containsPrivateName(await savedShared.text())).toBe(false);
+    expect(parseDocument(await readFile(runtimePath, 'utf8')).toJS()).toEqual({
+      ...originalSettings, loop_analysis: { enabled: false }, mcp: {
+        ...originalSettings.mcp, defaults: { servers: [second, first] },
+      },
+    });
+  } finally { provider.mockRestore(); log.mockRestore(); }
+});
+
+it.each([
+  { scope: 'global', source: 'saved' }, { scope: 'global', source: 'draft only' },
+  { scope: 'project', source: 'saved' }, { scope: 'project', source: 'draft only' },
+] as const)('saves an independent $scope settings proposal with a $source protected server name', async ({ scope, source }) => {
+  const privateName = 'fixture-config-credential';
+  const project = scope === 'project' ? await registerProject({ globalConfigDirectory: directory, projectDirectory: repository, command: 'ui' }) : undefined;
+  const root = project === undefined ? directory : join(repository, '.takt');
+  await mkdir(root, { recursive: true });
+  const runtimePath = join(root, 'runtime.yaml');
+  const runtime = {
+    version: 1,
+    loop_analysis: { enabled: true },
+    mcp: { servers: { [privateName]: { type: 'http', url: 'https://example.invalid/mcp' } } },
+  };
+  const draft = stringify(runtime);
+  const original = source === 'saved' ? draft : stringify({ version: 1, loop_analysis: runtime.loop_analysis });
+  await writeFile(join(directory, 'config.yaml'), stringify({ provider: 'mock', openai_api_key: privateName }));
+  await writeFile(runtimePath, original);
+  const settings = settingsClient('runtime.yaml', project?.id);
+  const patch = { scope, file: 'runtime.yaml', op: 'replace', path: ['loop_analysis', 'enabled'], value: false };
+  const call = vi.fn<ReturnType<MockProvider['setupIsolatedStructured']>['call']>().mockResolvedValue(settingsReply('Disable loop analysis.', [patch]));
+  const provider = vi.spyOn(MockProvider.prototype, 'setupIsolatedStructured').mockReturnValue({ call });
+  try {
+    const snapshot = await settings.read();
+    const response = await settings.consult({ ...snapshot, content: source === 'saved' ? snapshot.content : draft,
+      message: 'Disable loop analysis.' });
+    expect(response.status).toBe(200);
+    const { proposal } = settingsProposalSchema.parse(await response.json());
+    expect(proposal.changes).toEqual([{ op: 'replace', path: patch.path, before: true, after: false }]);
+    expect(call).toHaveBeenCalledOnce();
+    expect(call.mock.calls[0]![0].includes(privateName)).toBe(false);
+    expect(proposal.content.includes(privateName)).toBe(false);
+    expect(snapshot.content.includes(privateName)).toBe(false);
+    expect(await readFile(runtimePath, 'utf8')).toBe(original);
+
+    if (source === 'draft only') {
+      call.mockResolvedValueOnce(settingsReply('The draft disables loop analysis.'));
+      const consulted = await settings.consult({ ...snapshot, content: proposal.content, message: 'Explain this draft.' });
+      expect(consulted.status).toBe(200);
+      await expect(consulted.json()).resolves.toMatchObject({ proposal: null });
+      const nextPrompt = call.mock.calls[1]![0];
+      expect(nextPrompt.includes(privateName)).toBe(false);
+      expect(JSON.parse(nextPrompt).draft.mcp.servers).toEqual(parseDocument(proposal.content).toJS().mcp.servers);
+    }
+
+    const saved = await settings.save({ ...snapshot, content: proposal.content });
+    expect(saved.status).toBe(200);
+    expect((await saved.text()).includes(privateName)).toBe(false);
+    expect(parseDocument(await readFile(runtimePath, 'utf8')).toJS()).toEqual({ ...runtime, loop_analysis: { enabled: false } });
+  } finally { provider.mockRestore(); }
+});
+
+it('rejects a Settings proposal and save when another file changes the masking revision', async () => {
+  const privateName = 'fixture-scope-revision-name';
+  const configPath = join(directory, 'config.yaml');
+  const runtimePath = join(directory, 'runtime.yaml');
+  const runtime = { version: 1, loop_analysis: { enabled: true }, mcp: {
+    servers: { [privateName]: { type: 'http', url: 'https://example.invalid/mcp' } }, defaults: { servers: [privateName] },
+  } };
+  const original = stringify(runtime);
+  await writeFile(configPath, stringify({ provider: 'mock', openai_api_key: privateName }));
+  await writeFile(runtimePath, original);
+  const settings = settingsClient('runtime.yaml');
+  const opened = await settings.read();
+  expect(opened.content).not.toContain(privateName);
+  const agent = vi.spyOn(agentUsecases, 'executeIsolatedStructuredInternalAgent').mockImplementationOnce(async () => {
+    await writeFile(configPath, stringify({ provider: 'mock', openai_api_key: 'fixture-scope-revision-updated' }));
+    return settingsReply('Disable loop analysis.', [{
+      scope: 'global', file: 'runtime.yaml', op: 'replace', path: ['loop_analysis', 'enabled'], value: false,
+    }]);
+  });
+  try {
+    const request = { ...opened, message: 'Disable loop analysis.' };
+    expect((await settings.consult(request)).status).toBe(409);
+    expect((await settings.consult(request)).status).toBe(409);
+    expect(agent).toHaveBeenCalledOnce();
+    expect((await settings.save({ ...opened, content: opened.content.replace('enabled: true', 'enabled: false') })).status).toBe(409);
+    expect(await readFile(runtimePath, 'utf8')).toBe(original);
+    const current = await settings.read();
+    expect(current.revision).not.toBe(opened.revision);
+    const saved = await settings.save({ ...current, content: current.content.replace('enabled: true', 'enabled: false') });
+    expect(saved.status).toBe(200);
+    expect(await saved.json()).toEqual(await settings.read());
+    expect(parseDocument(await readFile(runtimePath, 'utf8')).toJS()).toEqual({ ...runtime, loop_analysis: { enabled: false } });
+  } finally { agent.mockRestore(); }
+});
+
+it('restores a masked draft URL only at its original position and revision', async () => {
+  const privateValue = 'fixture-draft-url-value';
+  const url = `https://example.invalid/mcp/${privateValue}`;
+  const configPath = join(directory, 'config.yaml');
+  const runtimePath = join(directory, 'runtime.yaml');
+  const writeConfig = (options: { minimal_output?: boolean }) =>
+    writeFile(configPath, stringify({ provider: 'mock', openai_api_key: privateValue, ...options }));
+  const original = 'version: 1\nloop_analysis: { enabled: true }\n';
+  await writeConfig({});
+  await writeFile(runtimePath, original);
+  const settings = settingsClient('runtime.yaml');
+  const initial = await settings.read();
+  const mcp = { servers: { example: { type: 'http', url } } };
+  const rawDraft = initial.content + stringify({ mcp });
+  const patch = { scope: 'global', file: 'runtime.yaml', op: 'replace', path: ['loop_analysis', 'enabled'], value: false };
+  const agent = vi.spyOn(agentUsecases, 'executeIsolatedStructuredInternalAgent')
+    .mockResolvedValueOnce(settingsReply('Disable loop analysis.', [patch])).mockResolvedValueOnce(settingsReply('The draft is ready.'));
+  try {
+    const first = await settings.consult({ ...initial, content: rawDraft, message: 'Disable loop analysis.' });
+    const body = await first.json();
+    const { proposal } = settingsProposalSchema.parse(body);
+    const masked = parseDocument(proposal.content).toJS().mcp.servers.example.url;
+    expect(masked).not.toBe(url);
+    expect(JSON.parse(agent.mock.calls[0]![1]).draft.mcp.servers.example.url).toBe(masked);
+    expect(JSON.stringify(body)).not.toContain(privateValue);
+    expect(await readFile(runtimePath, 'utf8')).toBe(original);
+
+    const second = await settings.consult({ ...initial, content: proposal.content, message: 'Review the draft again.' });
+    expect(second.status).toBe(200);
+    expect(JSON.parse(agent.mock.calls[1]![1]).draft.mcp.servers.example.url).toBe(masked);
+    const moved = parseDocument(proposal.content);
+    moved.setIn(['mcp', 'servers', 'different'], { type: 'http', url: masked });
+    moved.deleteIn(['mcp', 'servers', 'example']);
+    expect((await settings.save({ ...initial, content: moved.toString() })).status).toBe(422);
+    expect(await readFile(runtimePath, 'utf8')).toBe(original);
+
+    await writeConfig({ minimal_output: true });
+    const newer = await settings.read();
+    expect((await settings.save({ ...newer, content: proposal.content })).status).toBe(422);
+    expect(await readFile(runtimePath, 'utf8')).toBe(original);
+
+    await writeConfig({});
+    const saved = await settings.save({ ...initial, content: proposal.content });
+    expect(saved.status).toBe(200);
+    expect(await saved.text()).not.toContain(privateValue);
+    expect(parseDocument(await readFile(runtimePath, 'utf8')).toJS()).toEqual({ version: 1, loop_analysis: { enabled: false }, mcp });
+  } finally { agent.mockRestore(); }
+});
+
+it('proposes and saves assignments to masked global profiles from a project runtime', async () => {
+  const first = 'fixture-private-profile-first';
+  const second = 'fixture-private-profile-second';
+  const project = await registerProject({ globalConfigDirectory: directory, projectDirectory: repository, command: 'ui' });
+  const path = join(repository, '.takt', 'runtime.yaml');
+  await mkdir(join(repository, '.takt'), { recursive: true });
+  await writeFile(join(directory, 'config.yaml'), stringify({ openai_api_key: first, anthropic_api_key: second }));
+  const profiles = { [first]: { provider: 'mock', model: 'first-model' }, [second]: { extends: first, model: 'second-model' } };
+  await writeFile(join(directory, 'runtime.yaml'), stringify({ version: 1, provider: { defaults: { profile: first }, profiles } }));
+  const runtime = { version: 1, provider: {
+    defaults: { profile: first },
+    targets: { tags: { coding: { profile: first }, review: { profile: second } } },
+  } };
+  const original = stringify(runtime);
+  await writeFile(path, original);
+  const settings = settingsClient('runtime.yaml', project.id);
+  const initial = await settings.read();
+  const patch = { scope: 'project', file: 'runtime.yaml', op: 'replace', path: ['provider', 'targets', 'tags', 'coding', 'profile'] };
+  const agent = vi.spyOn(agentUsecases, 'executeIsolatedStructuredInternalAgent').mockImplementationOnce(async (_system, prompt) => {
+    const field = JSON.parse(prompt).savedSettings['runtime.yaml'].fields.provider;
+    return settingsReply('Assign coding to the second profile.', [{ ...patch, value: Object.keys(field.global.profiles)[1] }]);
+  });
+  try {
+    const response = await settings.consult({ ...initial, message: 'Assign coding to the second profile.' });
+    const body = await response.json();
+    expect(response.status).toBe(200);
+    const prompt = agent.mock.calls[0]![1];
+    const input = JSON.parse(prompt);
+    const field = input.savedSettings['runtime.yaml'].fields.provider;
+    const aliases = Object.keys(field.global.profiles);
+    const [primary, secondary] = aliases;
+    expect(aliases).toHaveLength(2);
+    if (primary === undefined || secondary === undefined) throw new Error('Missing masked profiles');
+    expect(primary).not.toBe(secondary);
+    expect(field.global.profiles[secondary].extends).toBe(primary);
+    const tags = { coding: { profile: primary }, review: { profile: secondary } };
+    expect(input.draft.provider.targets.tags).toEqual(tags);
+    expect(field.project.targets.tags).toEqual(tags);
+    expect(prompt).not.toContain(first);
+    expect(prompt).not.toContain(second);
+    const { proposal } = settingsProposalSchema.parse(body);
+    expect(proposal.content).not.toContain(second);
+    expect(await readFile(path, 'utf8')).toBe(original);
+    const unknown = parseDocument(proposal.content);
+    unknown.setIn(patch.path, 'undefined-profile');
+    const rejected = await settings.save({ ...initial, content: unknown.toString() });
+    expect(rejected.status).toBe(422);
+    await expect(rejected.json()).resolves.toMatchObject({ detail: { key: 'settings.unknownProfile' } });
+    expect(await readFile(path, 'utf8')).toBe(original);
+    expect((await settings.save({ ...initial, content: proposal.content })).status).toBe(200);
+    expect(parseDocument(await readFile(path, 'utf8')).toJS().provider.targets.tags).toEqual({
+      coding: { profile: second }, review: { profile: second },
+    });
+  } finally { agent.mockRestore(); }
+});
+
+it.each(['unassigned', 'credential', 'referenced'] as const)('checks deletion of a masked MCP server when it is %s', async (condition) => {
+  const privateName = 'fixture-other-server-credential';
+  const path = join(directory, 'runtime.yaml');
+  const transport = { type: 'http', url: 'https://example.invalid/mcp' };
+  const keeper = { ...transport, headers: { Authorization: privateName } };
+  const removed = { ...transport, ...(condition === 'credential' ? { headers: { Authorization: 'fixture-delete-credential' } } : {}) };
+  const mcp = { servers: { keeper, [privateName]: removed }, ...(condition === 'referenced' ? { defaults: { servers: [privateName] } } : {}) };
+  const original = stringify({ version: 1, mcp });
+  await writeFile(path, original);
+  const settings = settingsClient('runtime.yaml');
+  const snapshot = await settings.read();
+  const document = parseDocument(snapshot.content);
+  const servers = document.getIn(['mcp', 'servers'], true);
+  if (!isMap(servers)) throw new Error('Missing MCP servers');
+  const alias = Object.keys(servers.toJSON()).find((name) => name !== 'keeper');
+  if (alias === undefined) throw new Error('Missing protected server name');
+  expect(alias.includes(privateName)).toBe(false);
+  document.deleteIn(['mcp', 'servers', alias]);
+  const saved = await settings.save({ ...snapshot, content: document.toString() });
+  if (condition === 'unassigned') {
+    expect(saved.status).toBe(200);
+    expect((await saved.text()).includes(privateName)).toBe(false);
+    expect(parseDocument(await readFile(path, 'utf8')).toJS()).toEqual({ version: 1, mcp: { servers: { keeper } } });
+    return;
+  }
+  expect(saved.status).toBe(422);
+  const key = condition === 'credential' ? 'settings.credentialGuidance' : 'settings.invalidMcpReferences';
+  await expect(saved.json()).resolves.toMatchObject({ detail: { key } });
+  expect(await readFile(path, 'utf8')).toBe(original);
 });
 
 it.each(['global', 'project'] as const)('returns a safe settings chat error when the %s runtime cannot be loaded', async (scope) => {

@@ -13,10 +13,11 @@ import { getProjectConfigPath } from '../../infra/config/project/projectConfigPa
 import { projectConfigDefault, resolveConfigValueWithSource, type ConfigParameterKey } from '../../infra/config/resolveConfigValue.js';
 import { mergeRuntimeProviderPolicies, parseRuntimeProviderFile } from '../../infra/config/runtime-provider/loader.js';
 import { RuntimeProviderFileSchema, type RuntimeProviderFile } from '../../infra/config/runtime-provider/schema.js';
-import { readSettingsYaml, type SettingsYamlTarget } from '../../infra/config/settingsYaml.js';
+import type { SettingsYamlTarget } from '../../infra/config/settingsYaml.js';
 import type { ConfigTrace } from '../../infra/config/traced/tracedConfigLoader.js';
 
 import { protectSettingsYaml, settingsModelValues } from './settings-privacy.js';
+import type { readSettingsScope } from './settings-scope.js';
 
 type SettingsScalar = string | number | boolean;
 
@@ -82,38 +83,32 @@ interface SettingFact {
 type FileFacts = { readonly status: 'resolved'; readonly fields: Readonly<Record<string, SettingFact>> }
   | { readonly status: 'unavailable' };
 
-export async function readSavedSettings(directory: string, target: SettingsYamlTarget, sharedPaths: ReadonlySet<string>) {
+export function savedSettingsContext(directory: string, target: SettingsYamlTarget, scope: Awaited<ReturnType<typeof readSettingsScope>>,
+  sharedPaths: ReadonlySet<string>, secretValues: ReadonlySet<string>) {
   const project = target.scope === 'project' ? target.directory : undefined;
-  const [config, runtime] = await Promise.all([
-    readFileFacts(directory, project, 'config.yaml', sharedPaths),
-    readFileFacts(directory, project, 'runtime.yaml', sharedPaths),
-  ]);
+  const config = readFileFacts(directory, project, 'config.yaml', sharedPaths, secretValues, scope.globalConfig.content, scope.projectConfig?.content);
+  const runtime = readFileFacts(directory, project, 'runtime.yaml', sharedPaths, secretValues, scope.globalRuntime.content,
+    scope.projectRuntime?.content, scope.runtimeNames);
   return {
     savedSettings: { evaluation: project === undefined ? 'global_baseline_without_project' : 'selected_project',
       'config.yaml': config.settings, 'runtime.yaml': runtime.settings },
-    secretValues: new Set([...config.values, ...runtime.values]),
     localPaths: new Set([...config.localPaths, ...runtime.localPaths]),
   };
 }
 
-async function readFileFacts(directory: string, project: string | undefined, file: SettingsYamlFile, sharedPaths: ReadonlySet<string>) {
-  const values = new Set<string>();
+function readFileFacts(directory: string, project: string | undefined, file: SettingsYamlFile, sharedPaths: ReadonlySet<string>,
+  secrets: ReadonlySet<string>, global: string, local: string | undefined,
+  runtimeNames?: Awaited<ReturnType<typeof readSettingsScope>>['runtimeNames']) {
   const localPaths = new Set<string>();
   try {
-    const [global, local] = await Promise.all([
-      readSettingsYaml({ directory, scope: 'global', file }),
-      project === undefined ? undefined : readSettingsYaml({ directory: project, scope: 'project', file })
-        .then(({ content }) => ({ directory: project, content })),
-    ]);
-    const globalContent = protectSettingsYaml(global.content, file);
-    for (const value of globalContent.values) values.add(value);
-    const localContent = local === undefined ? undefined : protectSettingsYaml(local.content, file);
-    if (localContent !== undefined) for (const value of localContent.values) values.add(value);
-
+    const globalContent = protectSettingsYaml(global, file, secrets, undefined, runtimeNames);
+    const localContent = local === undefined ? undefined : protectSettingsYaml(local, file, secrets, undefined, runtimeNames);
     for (const path of globalContent.localPaths) localPaths.add(path);
     if (localContent !== undefined) for (const path of localContent.localPaths) localPaths.add(path);
-    const globalLayer = settingsModelValues(globalContent.content, file, sharedPaths);
-    const projectLayer = localContent === undefined ? undefined : settingsModelValues(localContent.content, file, sharedPaths);
+    // Each MCP section has its own names. Only the root field names are used to align layers.
+    const globalLayer = settingsModelValues(globalContent.valuesOnlyContent, file, sharedPaths, globalContent.keyNames, true);
+    const projectLayer = localContent === undefined ? undefined
+      : settingsModelValues(localContent.valuesOnlyContent, file, sharedPaths, localContent.keyNames, true);
     const globalValues = asSettingsRecord(globalLayer);
     const projectValues = asSettingsRecord(projectLayer);
     const fields = Object.fromEntries([...new Set([...Object.keys(globalValues), ...Object.keys(projectValues)])].map((key) => [
@@ -122,12 +117,12 @@ async function readFileFacts(directory: string, project: string | undefined, fil
         ...(local === undefined ? {} : { project: Object.hasOwn(projectValues, key) ? projectValues[key] : null }),
       },
     ]));
-    const facts = file === 'runtime.yaml' ? resolveRuntimeFacts(global.content, local?.content)
-      : resolveConfigFacts(join(directory, file), global.content, local);
-    return { settings: { status: facts.status, fields: { ...fields, ...(facts.status === 'resolved' ? facts.fields : {}) } }, values, localPaths };
+    const facts = file === 'runtime.yaml' ? resolveRuntimeFacts(global, local)
+      : resolveConfigFacts(join(directory, file), global, project !== undefined && local !== undefined ? { directory: project, content: local } : undefined);
+    return { settings: { status: facts.status, fields: { ...fields, ...(facts.status === 'resolved' ? facts.fields : {}) } }, localPaths };
   } catch {
     // A broken or inaccessible saved file may be the reason the user is editing a draft.
-    return { settings: { status: 'unavailable' }, values, localPaths };
+    return { settings: { status: 'unavailable' }, localPaths };
   }
 }
 

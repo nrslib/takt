@@ -1,8 +1,15 @@
 import { parse } from 'yaml';
 import { describe, expect, it } from 'vitest';
-import { listSettingsLocalPaths } from '../core/models/settings-yaml.js';
-import { protectSettingsYaml, ProtectedSettingsError, restoreSettingsYaml, settingsModelValues } from '../features/web-ui/settings-privacy.js';
+import { z } from 'zod';
+import { listSettingsLocalPaths, type SettingsYamlFile } from '../core/models/settings-yaml.js';
+import { protectSettingsYaml, ProtectedSettingsError, redactSettingsData, restoreSettingsYaml,
+  settingsModelValues as projectModelValues } from '../features/web-ui/settings-privacy.js';
 import { applySettingsYamlPatch, SettingsPatchError } from '../features/web-ui/settings-yaml-patch.js';
+
+function settingsModelValues(source: string, file: SettingsYamlFile, sharedPaths: ReadonlySet<string>): unknown {
+  const { valuesOnlyContent, values, keyNames } = protectSettingsYaml(source, file);
+  return redactSettingsData(projectModelValues(valuesOnlyContent, file, sharedPaths, keyNames), values);
+}
 
 describe('settings YAML operations', () => {
   it('adds and removes a flow entry while preserving its neighbors and comment', () => {
@@ -187,6 +194,89 @@ describe('settings privacy', () => {
       openai_api_key: '[REDACTED]', '[REDACTED]': 'ordinary',
     });
     expect(JSON.stringify(projected)).not.toContain('fixture-map-key-secret');
+  });
+
+  it('preserves sibling workflow categories when multiple names are redacted', () => {
+    const firstName = 'fixture-private-category-one';
+    const secondName = 'fixture-private-category-two';
+    const source = [
+      `openai_api_key: ${firstName}`,
+      `cursor_api_key: ${secondName}`,
+      'workflow_categories:',
+      `  ${firstName}: {workflows: [development]}`,
+      `  ${secondName}: {workflows: [review]}`,
+      '  standard: {workflows: [plan]}',
+      '',
+    ].join('\n');
+
+    const projected = settingsModelValues(source, 'config.yaml', new Set());
+    const { workflow_categories: categories } = z.object({
+      workflow_categories: z.record(z.string(), z.unknown()),
+    }).parse(projected);
+
+    const originalNames = [firstName, secondName];
+    const hasUnmaskedName = Object.keys(categories).some((key) => originalNames.some((name) => key.includes(name)));
+    expect(hasUnmaskedName).toBe(false);
+    expect(categories.standard).toEqual({ workflows: ['plan'] });
+    expect(Object.values(categories)).toEqual(expect.arrayContaining([
+      { workflows: ['development'] },
+      { workflows: ['review'] },
+    ]));
+  });
+
+  it('restores a masked category name after a proposed edit to its contents', () => {
+    const category = 'fixture-category-name';
+    const source = [
+      `openai_api_key: ${category}`,
+      'workflow_categories:',
+      `  ${category}: {workflows: [development]}`,
+      '  standard: {workflows: [plan]}',
+      '',
+    ].join('\n');
+    const { content } = protectSettingsYaml(source, 'config.yaml');
+    const { workflow_categories: categories } = z.object({
+      workflow_categories: z.record(z.string(), z.unknown()),
+    }).parse(parse(content));
+    const protectedName = Object.keys(categories).find((name) => name !== 'standard');
+    if (protectedName === undefined) throw new Error('The protected category is missing');
+    expect(protectedName.includes(category)).toBe(false);
+
+    const path = ['workflow_categories', protectedName];
+    const proposal = applySettingsYamlPatch(content, { op: 'replace', path: [...path, 'workflows', 0], value: 'review' });
+    expect(parse(restoreSettingsYaml(source, proposal.content, 'config.yaml')))
+      .toEqual(parse(source.replace('development', 'review')));
+
+    const removal = applySettingsYamlPatch(content, { op: 'remove', path });
+    expect(parse(restoreSettingsYaml(source, removal.content, 'config.yaml'))).toEqual({
+      openai_api_key: category,
+      workflow_categories: { standard: { workflows: ['plan'] } },
+    });
+  });
+
+  it('keeps distinct map keys when a numbered replacement would contain a protected value', () => {
+    const original = { 'fixture-first-shared-tail': 'first', 'fixture-second-shared-tail': 'second' };
+    const values = ['fixture-first', 'fixture-second', 'shared-tail-'];
+    const projected = z.record(z.string(), z.string()).parse(redactSettingsData(original, new Set(values)));
+
+    expect(Object.values(projected)).toEqual(Object.values(original));
+    expect(Object.keys(projected).some((key) => values.some((value) => key.includes(value)))).toBe(false);
+  });
+
+  it('keeps global and project values together when redacting assembled settings fields', () => {
+    const firstName = 'fixture-private-field-one';
+    const secondName = 'fixture-private-field-two';
+    const settings = { fields: {
+      [firstName]: { global: 'global-value', project: 'project-value' },
+      [secondName]: { global: 'other-value', project: null },
+      standard: { global: 'keep', project: 'keep' },
+    } };
+    const projected = redactSettingsData(settings, new Set([firstName, secondName]));
+    const { fields } = z.object({ fields: z.record(z.string(), z.unknown()) }).parse(projected);
+
+    const hasUnmaskedName = Object.keys(fields).some((name) => name.includes(firstName) || name.includes(secondName));
+    expect(hasUnmaskedName).toBe(false);
+    expect(fields.standard).toEqual(settings.fields.standard);
+    expect(Object.values(fields)).toEqual(expect.arrayContaining([settings.fields[firstName], settings.fields[secondName]]));
   });
 
   it('collects embedded credentials from shadowed YAML merge nodes before projecting settings', () => {
