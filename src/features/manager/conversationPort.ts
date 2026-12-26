@@ -91,7 +91,7 @@ export type PortOutput =
   | { kind: 'pending' | 'running'; state: ConversationState }
   | { kind: 'notice'; id: string; message: string; directorNotice?: DirectorNoticeAttribution }
   | { kind: 'inquiry'; target: QuestionTarget; question: GoalQuestion }
-  | { kind: 'result'; operationId: string; result: OperationResult };
+  | { kind: 'result'; operationId: string; result: OperationResult; reopenProposal?: { proposalId: string; revision: number } };
 export interface ConversationDelivery {
   deliver(conversationId: string, output: PortOutput, version: OutputVersion, signal?: AbortSignal): Promise<
     { kind: 'delivered' } | { kind: 'unavailable'; reason: string }>;

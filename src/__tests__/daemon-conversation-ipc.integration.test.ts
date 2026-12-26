@@ -524,7 +524,7 @@ it('closes an unauthenticated submit without side effects and preserves the auth
   expect(service.attachmentCount).toBe(1);
   expect(authorized.socket.destroyed).toBe(false);
   expect((await new ConversationStateStore(directory).read(selected.conversationId))?.record).toMatchObject({
-    revision: 5, proposals: [], running: null, sessionId: 'session', lastSpeaker: selected.speaker,
+    revision: 4, proposals: conversationRecord(repository).proposals, running: null, sessionId: 'session', lastSpeaker: selected.speaker,
   });
 });
 
@@ -616,7 +616,9 @@ it('queues a simultaneous message and completes both operations after both clien
   expect(fixture.activeOperationCount).toBe(0);
   expect(execute.mock.calls.map(([input]) => humanTurnText(input.prompt))).toEqual(['accepted', 'queued']);
   const third = await authenticated(); const reopened = await opened(third);
-  expect((await third.items(reopened.read.transferId))[0]).toMatchObject({ kind: 'state', state: { revision: 6, proposals: [], running: null } });
+  expect((await third.items(reopened.read.transferId))[0]).toMatchObject({ kind: 'state', state: {
+    revision: 4, proposals: conversationRecord(repository).proposals, running: null,
+  } });
   const saved = (await new ConversationStateStore(directory).read(selected.conversationId))?.record;
   expect(saved!.sessionId).toBe('session');
 });

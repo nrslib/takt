@@ -118,7 +118,7 @@ async function mountGoalControls(lang: 'ja' | 'en', goal: Goal, assignment: Mana
   await store.create(goal);
   const call = vi.fn<ProviderAgent['call']>().mockResolvedValue({
     persona: 'manager', status: 'done', timestamp: new Date(),
-    content: '', structuredOutput: { message: 'Conversation received', summary: null },
+    content: '', structuredOutput: { message: 'Conversation received', summary: null, proposalAction: null },
   });
   const provider = new MockProvider();
   vi.spyOn(provider, 'setup').mockReturnValue({ call });
@@ -184,7 +184,7 @@ function expectConversationInput(prompt: string, text: string, goal: Goal, lang:
   const [conversation, context] = prompt.split('\n\nBusiness context (not approval): ');
   const { preamble, body } = readTurnInput(conversation!);
   expect(preamble).toMatch(humanMessageClassification[lang]);
-  expect(body).toEqual({ speaker: { namespace: 'local', id: 'operator' }, text });
+  expect(body).toEqual({ speaker: { namespace: 'local', id: 'operator' }, text, proposals: [] });
   expectGoalMemory(JSON.stringify(JSON.parse(context!).goals), goal);
 }
 
@@ -449,7 +449,7 @@ it.each(['enter', 'escape'] as const)('blocks inquiry entry during registration 
   const beforeAnswer = await store.get(goal.id);
   const summary = { objective: 'Export data', outOfScope: [], acceptanceCriteria: ['Output saved'], constraints: [] };
   call.mockResolvedValueOnce({ persona: 'manager', status: 'done', timestamp: new Date(), content: '',
-    structuredOutput: { message: 'Summary ready', summary } });
+    structuredOutput: { message: 'Summary ready', summary, proposalAction: { kind: 'create' } } });
   await send('/make-goal');
   await vi.waitFor(() => expect(app!.lastFrame()).toContain('Proposed goal'), { timeout: 10_000 });
   let finish!: () => void;
@@ -876,6 +876,7 @@ it.each([
   const submission = await submit.mock.results[0]!.value;
   if (submission.kind !== 'accepted') throw new Error('Expected an accepted conversation turn');
   expectConversationInput(call.mock.calls[0]![0], text, saved, lang);
+  await waitFor(() => expect(session!.results.at(-1)).toEqual({ kind: 'reply', message: 'Conversation received' }));
   expect(await store.get(saved.id)).toEqual(saved);
   expect(app!.lastFrame()!.replace(/\s+/gu, ' ')).not.toMatch(irreversibleWarning);
 });
@@ -1116,6 +1117,7 @@ it.each([
   const submission = await submit.mock.results[0]!.value;
   if (submission.kind !== 'accepted') throw new Error('Expected an accepted conversation turn');
   expectConversationInput(call.mock.calls[0]![0], text, saved, lang);
+  await waitFor(() => expect(session!.results.at(-1)).toEqual({ kind: 'reply', message: 'Conversation received' }));
   expect(await store.get(goalId)).toEqual(saved);
 });
 
