@@ -10,13 +10,18 @@ import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { URL } from 'node:url';
 import {
+  classifyWindowsProcessWithoutCreationTime,
   cleanupDeepSeekRuntimeResources,
   assertDeepSeekRuntimeCreationAllowedLocked,
   planWindowsProcessTreeTermination,
   isWindowsProcessTreeAlive,
   listWindowsProcesses,
   markDeepSeekCleanupBarrierLocked,
+  publishDeepSeekStartupBarrierLocked,
+  releaseDeepSeekStartupBarrierLocked,
+  resolveWindowsProcessCreatedAt,
   validateDeepSeekRuntimeCleanup,
+  waitForDeepSeekRuntimeTreeExit,
   withDeepSeekRuntimeStateFileLock,
 } from './runtime-state-lock.mjs';
 
@@ -27,6 +32,9 @@ const parentPid = Number(process.env.TAKT_DSH_PARENT_PID);
 if (!ownerDirectory || !stateDirectory || !managedPackageDirectory || !Number.isSafeInteger(parentPid) || parentPid <= 0) {
   process.exit(70);
 }
+
+// The parent force-kills the supervisor 15 s after stdin EOF; leave margin for the stderr drain and writes.
+const TEARDOWN_BUDGET_MS = 13_000;
 
 const cleanupConfirmationPath = process.env.TAKT_DSH_CLEANUP_CONFIRMATION;
 const cleanupRoot = process.env.TAKT_DSH_CLEANUP_ROOT;
@@ -106,7 +114,7 @@ function inspectRuntimeDiagnosticLine(line) {
       // The marker channel must not change startup behavior; the stderr marker remains a fallback.
     }
   }
-  if (runtime?.pid !== undefined) signalProcessGroup(runtime.pid, 'SIGTERM');
+  if (runtime?.pid !== undefined) signalProcessGroup(runtime.pid, 'SIGTERM', Date.now() + TEARDOWN_BUDGET_MS);
 }
 
 /** Consume private observer events while bounding the pending line. */
@@ -142,10 +150,10 @@ async function drainRuntimeStderr() {
 }
 
 /** Atomically publish the supervised runtime PID and optional failed-cleanup marker. */
-async function writeOwner(cleanupFailure = false) {
+async function writeOwner(cleanupFailure = false, processTimeoutMs) {
   if (runtime?.pid === undefined) return;
   if (process.platform === 'win32' && runtimeCreatedAt === undefined) {
-    runtimeCreatedAt = listWindowsProcesses()?.find((item) => item.pid === runtime.pid)?.createdAt;
+    runtimeCreatedAt = await resolveWindowsProcessCreatedAt(runtime.pid, processTimeoutMs);
   }
   const tempPath = `${ownerPath}.${process.pid}.tmp`;
   const record = {
@@ -171,9 +179,17 @@ async function writeOwner(cleanupFailure = false) {
 }
 
 /** Probe the whole runtime group, preserving uncertainty as distinct from exit. */
-function processGroupState(pid) {
+function processGroupState(pid, timeoutMs) {
   if (process.platform === 'win32') {
-    return isWindowsProcessTreeAlive(listWindowsProcesses(), pid, runtimeCreatedAt);
+    // The supervisor owns this ChildProcess; an open handle proves the leader is alive
+    // without a slow process-list lookup.
+    if (runtime !== null && runtime !== undefined && runtime.exitCode === null && runtime.signalCode === null) {
+      return true;
+    }
+    if (Number.isFinite(runtimeCreatedAt)) {
+      return isWindowsProcessTreeAlive(listWindowsProcesses(timeoutMs), pid, runtimeCreatedAt);
+    }
+    return classifyWindowsProcessWithoutCreationTime(listWindowsProcesses(timeoutMs), pid);
   }
   try {
     process.kill(-pid, 0);
@@ -187,17 +203,21 @@ function processGroupState(pid) {
 
 /** Wait a bounded interval for every tool/runtime process in the group to exit. */
 async function waitForProcessGroupExit(pid, timeoutMs) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() <= deadline) {
-    if (processGroupState(pid) === false) return true;
-    await new Promise((resolve) => setTimeout(resolve, 25));
-  }
-  return processGroupState(pid) === false;
+  return waitForDeepSeekRuntimeTreeExit({
+    probe: (remainingMs) => processGroupState(pid, remainingMs),
+    timeoutMs,
+    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  });
+}
+
+/** Remaining time in the shared teardown budget, never negative. */
+function remainingTeardownMs(deadline) {
+  return Math.max(deadline - Date.now(), 0);
 }
 
 /** Signal the entire supervised group without surfacing raw OS diagnostic text. */
-function signalProcessGroup(pid, signal) {
-  if (process.platform === 'win32') return terminateWindowsProcessTree(pid);
+function signalProcessGroup(pid, signal, deadline) {
+  if (process.platform === 'win32') return terminateWindowsProcessTree(pid, deadline);
   try {
     process.kill(-pid, signal);
     return true;
@@ -208,33 +228,38 @@ function signalProcessGroup(pid, signal) {
 }
 
 /** End a Windows runtime tree; taskkill /T is the OS-provided descendant termination. */
-function terminateWindowsProcessTree(pid) {
+function terminateWindowsProcessTree(pid, deadline) {
+  if (remainingTeardownMs(deadline) === 0) return false;
   const systemRoot = process.env.SystemRoot ?? process.env.windir;
   const taskkill = systemRoot === undefined ? 'taskkill' : join(systemRoot, 'System32', 'taskkill.exe');
-  const processes = listWindowsProcesses();
-  const plan = planWindowsProcessTreeTermination(pid, runtime, runtimeCreatedAt, processes);
+  // The live ChildProcess handle already proves the leader exists; enumerate only when it has exited.
+  let plan = planWindowsProcessTreeTermination(pid, runtime, runtimeCreatedAt, undefined);
+  if (plan === null) {
+    plan = planWindowsProcessTreeTermination(
+      pid, runtime, runtimeCreatedAt, listWindowsProcesses(remainingTeardownMs(deadline)),
+    );
+  }
   if (plan === null) return false;
   if (plan.alreadyDone) return true;
-  const targets = plan.targets;
-  if (targets.length === 0) return true;
-  const args = targets.flatMap((targetPid) => ['/PID', String(targetPid), '/T', '/F']);
-  const result = spawnSync(taskkill, args.length > 0 ? args : ['/PID', String(pid), '/T', '/F'], {
+  const args = plan.targets.flatMap((targetPid) => ['/PID', String(targetPid), '/T', '/F']);
+  const taskkillTimeoutMs = remainingTeardownMs(deadline);
+  if (taskkillTimeoutMs === 0) return false;
+  const result = spawnSync(taskkill, args, {
     stdio: 'ignore',
     windowsHide: true,
-    timeout: 10_000,
+    timeout: taskkillTimeoutMs,
   });
-  if (!Number.isFinite(runtimeCreatedAt)) return false;
-  if (result.error?.code === 'ENOENT') return isWindowsProcessTreeAlive(listWindowsProcesses(), pid, runtimeCreatedAt) === false;
-  return isWindowsProcessTreeAlive(listWindowsProcesses(), pid, runtimeCreatedAt) === false;
+  // Exit is confirmed by the bounded wait that follows, not by the termination command's status alone.
+  return result.status === 0;
 }
 
 /** Persist failed cleanup, including unpublished runtime PIDs, or retain the state lock. */
-async function recordUnconfirmedCleanup(lock) {
+async function recordUnconfirmedCleanup(lock, deadline) {
   try {
-    await writeOwner(true);
+    await writeOwner(true, remainingTeardownMs(deadline));
   } catch {
     try {
-      await markDeepSeekCleanupBarrierLocked(stateDirectory, ownerDirectory, runtime?.pid);
+      await markDeepSeekCleanupBarrierLocked(stateDirectory, ownerDirectory, runtime?.pid, runtimeCreatedAt);
     } catch {
       lock.retain();
     }
@@ -242,46 +267,54 @@ async function recordUnconfirmedCleanup(lock) {
 }
 
 /** Escalate TERM to KILL under the state lock; remove owners only after proven exit. */
-async function cleanRuntimeGroupLocked(lock) {
+async function cleanRuntimeGroupLocked(lock, deadline) {
   if (runtime?.pid === undefined) {
     try {
       await cleanupDeepSeekRuntimeResources(stateDirectory, cleanupPaths, cleanupConfirmationPath, cleanupRoot);
       if (cleanupConfirmationPath === undefined) await rm(ownerPath, { force: true });
       return true;
     } catch {
-      await recordUnconfirmedCleanup(lock);
+      await recordUnconfirmedCleanup(lock, deadline);
       return false;
     }
   }
-  signalProcessGroup(runtime.pid, 'SIGTERM');
-  if (await waitForProcessGroupExit(runtime.pid, 1_000)) {
+  signalProcessGroup(runtime.pid, 'SIGTERM', deadline);
+  // Both waits are capped by the shared teardown deadline, as are the probes and taskkill they run.
+  const termGraceMs = Math.min(1_000, remainingTeardownMs(deadline));
+  if (await waitForProcessGroupExit(runtime.pid, termGraceMs)) {
     try {
       await cleanupDeepSeekRuntimeResources(stateDirectory, cleanupPaths, cleanupConfirmationPath, cleanupRoot);
       if (cleanupConfirmationPath === undefined) await rm(ownerPath, { force: true });
       return true;
     } catch {
-      await recordUnconfirmedCleanup(lock);
+      await recordUnconfirmedCleanup(lock, deadline);
       return false;
     }
   }
-  signalProcessGroup(runtime.pid, 'SIGKILL');
-  if (await waitForProcessGroupExit(runtime.pid, 2_000)) {
+  signalProcessGroup(runtime.pid, 'SIGKILL', deadline);
+  const killGraceMs = Math.min(2_000, remainingTeardownMs(deadline));
+  if (await waitForProcessGroupExit(runtime.pid, killGraceMs)) {
     try {
       await cleanupDeepSeekRuntimeResources(stateDirectory, cleanupPaths, cleanupConfirmationPath, cleanupRoot);
       if (cleanupConfirmationPath === undefined) await rm(ownerPath, { force: true });
       return true;
     } catch {
-      await recordUnconfirmedCleanup(lock);
+      await recordUnconfirmedCleanup(lock, deadline);
       return false;
     }
   }
-  await recordUnconfirmedCleanup(lock);
+  await recordUnconfirmedCleanup(lock, deadline);
   return false;
 }
 
 /** Acquire the shared state lock before group termination and owner removal. */
 async function cleanRuntimeGroup() {
-  return withDeepSeekRuntimeStateFileLock(stateDirectory, (lock) => cleanRuntimeGroupLocked(lock));
+  const deadline = Date.now() + TEARDOWN_BUDGET_MS;
+  return withDeepSeekRuntimeStateFileLock(
+    stateDirectory,
+    (lock) => cleanRuntimeGroupLocked(lock, deadline),
+    { deadline },
+  );
 }
 
 /** Share one termination promise between exit, cancellation and parent-loss handlers. */
@@ -297,6 +330,11 @@ try {
   await withDeepSeekRuntimeStateFileLock(stateDirectory, async (lock) => {
     await assertDeepSeekRuntimeCreationAllowedLocked(stateDirectory, ownerDirectory, parentPid, lock);
     try {
+      // Cover the spawn-to-owner-publication window: if this supervisor dies
+      // before publishing its owner, the provisional barrier fails closed.
+      // It stays inside this try so a partial publication failure is released
+      // (or the lock is retained when even that cleanup fails).
+      await publishDeepSeekStartupBarrierLocked(stateDirectory);
       const runtimeEnv = {
         ...process.env,
         TAKT_DSH_RUNTIME_BOOT_MODULE: runtimeBootModule,
@@ -348,15 +386,31 @@ try {
         runtime.once('error', reject);
       });
       await writeOwner();
+      await releaseDeepSeekStartupBarrierLocked(stateDirectory);
     } catch (error) {
       // Until publication succeeds, the shared registry cannot account for this group.
       // Reap it under the same lock; otherwise a peer may spawn across this gap.
-      if (runtime?.pid !== undefined) {
+      if (runtime?.pid === undefined) {
+        // No runtime child exists, so the provisional barrier can be removed.
+        try {
+          await releaseDeepSeekStartupBarrierLocked(stateDirectory);
+        } catch {
+          lock.retain();
+        }
+      } else {
         let cleanupConfirmed = false;
         try {
-          cleanupConfirmed = await cleanRuntimeGroupLocked(lock);
+          cleanupConfirmed = await cleanRuntimeGroupLocked(lock, Date.now() + TEARDOWN_BUDGET_MS);
         } finally {
-          if (!cleanupConfirmed) lock.retain();
+          if (cleanupConfirmed) {
+            try {
+              await releaseDeepSeekStartupBarrierLocked(stateDirectory);
+            } catch {
+              lock.retain();
+            }
+          } else {
+            lock.retain();
+          }
         }
       }
       throw error;

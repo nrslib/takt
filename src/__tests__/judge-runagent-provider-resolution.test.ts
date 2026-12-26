@@ -230,5 +230,63 @@ describe('judge runAgent provider/model resolution (#556)', () => {
         expectPhase3Isolation(call[2]);
       }
     });
+
+    it('forwards the DeepSeek Harness permission and allowlist source through every judge stage', async () => {
+      vi.mocked(runAgent).mockResolvedValueOnce(doneResponse('not a structured judgment'));
+      vi.mocked(runAgent).mockResolvedValueOnce(doneResponse('no tag'));
+      vi.mocked(runAgent).mockResolvedValueOnce(doneResponse('ignored', { matched_index: 2, reason: 'second condition' }));
+
+      const result = await judgeStatus('structured', 'tag', [
+        { label: 'a' },
+        { label: 'b' },
+      ], {
+        judgmentInput: 'work result',
+        cwd: '/repo',
+        stepName: 'review',
+        resolvedProvider: 'deepseek-harness',
+        resolvedModel: 'deepseek-v4-flash',
+        permissionMode: 'readonly',
+        allowedToolsSource: 'synthetic',
+      });
+
+      expect(result).toEqual({ candidateIndex: 1, method: 'ai_judge' });
+      expect(runAgent).toHaveBeenCalledTimes(3);
+      for (const call of vi.mocked(runAgent).mock.calls) {
+        expect(call[2]).toMatchObject({
+          resolvedExecution: expect.objectContaining({
+            provider: 'deepseek-harness',
+            model: 'deepseek-v4-flash',
+            permissionMode: 'readonly',
+          }),
+        });
+        expect(call[2]).not.toHaveProperty('allowedTools');
+      }
+    });
+
+    it('keeps the explicit empty tool allowlist for Claude status judgment', async () => {
+      vi.mocked(runAgent).mockResolvedValueOnce(doneResponse('not a structured judgment'));
+      vi.mocked(runAgent).mockResolvedValueOnce(doneResponse('{"content":"[REVIEW:1]"}'));
+
+      await judgeStatus('structured', 'tag', [
+        { label: 'a' },
+        { label: 'b' },
+      ], {
+        judgmentInput: 'work result',
+        cwd: '/repo',
+        stepName: 'review',
+        resolvedProvider: 'claude',
+        resolvedModel: 'claude-sonnet',
+        permissionMode: 'edit',
+        allowedToolsSource: 'explicit',
+      });
+
+      expect(runAgent).toHaveBeenCalledTimes(2);
+      for (const call of vi.mocked(runAgent).mock.calls) {
+        expect(call[2]).toHaveProperty('allowedTools', []);
+        expect(call[2]).toMatchObject({
+          resolvedExecution: expect.objectContaining({ permissionMode: 'edit' }),
+        });
+      }
+    });
   });
 });

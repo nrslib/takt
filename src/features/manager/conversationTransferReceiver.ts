@@ -121,7 +121,8 @@ const outputItemFor = (state: z.ZodType<ConversationState>) => z.discriminatedUn
   ...(['reply', 'progress'] as const).map((kind) => z.object({ kind: z.literal(kind), operationId: z.uuid(), message: z.string() }).strict()),
   ...(['pending', 'running'] as const).map((kind) => z.object({ kind: z.literal(kind), state }).strict()),
   z.object({ kind: z.literal('inquiry'), target: targetSchema, question: inquirySchema.shape.question }).strict(),
-  z.object({ kind: z.literal('result'), operationId: z.uuid(), result: operationResultSchema }).strict(),
+  z.object({ kind: z.literal('result'), operationId: z.uuid(), result: operationResultSchema,
+    reopenProposal: PendingSummarySchema.pick({ proposalId: true, revision: true }).optional() }).strict(),
 ]);
 const snapshotItemSchema = snapshotItemFor(stateSchema);
 const dashboardSnapshotItemSchema = snapshotItemFor(dashboardStateSchema);

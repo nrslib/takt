@@ -178,8 +178,7 @@ it.each((['Manager', 'Director'] as const).flatMap((view) => [
     await finish.promise;
     options.onStream!({ type: 'text', data: { text: draft } });
     options.onStream!({ type: 'tool_use', data: { id: 'final', tool: 'StructuredOutput', input: {} } });
-    const reply = toolReply('確定C');
-    return view === 'Director' ? { ...reply, structuredOutput: { ...reply.structuredOutput, proposalAction: null } } : reply;
+    return toolReply('確定C');
   });
   const ctx = { providerType: 'mock' as const, lang: 'en' as const, model: undefined,
     provider: makeProvider({ setup: () => ({ call }), nativeStructuredOutputToolName: PROVIDER_NATIVE_STRUCTURED_OUTPUT_TOOL_NAME }) };
@@ -718,9 +717,9 @@ it('approves a Quint proposal after a later /clear completes during disconnectio
   } finally { finish.resolve(); reconnect.resolve(); await fixture.settled(); }
 });
 
-function toolReply(message = 'Tool turn finished') {
+function toolReply(message = 'Tool turn finished', proposalActions = true) {
   return { persona: 'manager', status: 'done' as const, content: '', timestamp: new Date(),
-    structuredOutput: { message, summary: null } };
+    structuredOutput: { message, summary: null, ...(proposalActions ? { proposalAction: null } : {}) } };
 }
 
 function currentToolPage() {
@@ -867,6 +866,7 @@ it.each(['before publication', 'after publication'])(
     await waitFor(() => expect(toolRows()).toContain('previous'));
     firstDone.resolve(); await fixture.settled(); await refreshSnapshot(client, connections[0]!);
     await client.submit({ kind: 'message', text: 'Current turn' }); await fixture.executing(2);
+    await waitFor(() => expect(client.getSnapshot().state?.running).toMatchObject({ operationId: expect.any(String) }));
     const operationId = client.getSnapshot().state!.running!.operationId;
     vi.spyOn(daemonFiles, 'appendPrivateFile').mockImplementation(async (path, content) => {
       if (path.endsWith(join('conversation-tool-history', `${client.getSnapshot().state!.conversationId}.jsonl`))
@@ -927,7 +927,7 @@ it('restores a tool-free human turn before later background tools on attachment 
       options.onStream!({ type: 'tool_use', data: { id: 'background', tool: 'Read', input: { file_path: 'background.ts' } } });
       options.onStream!({ type: 'tool_result', data: { id: 'background', content: 'background-tool-result', isError: false } });
     }
-    return toolReply();
+    return toolReply('Tool turn finished', invocation === 1);
   }));
   await client.connect(); await complete();
   await client.submit({ kind: 'message', text: 'Earlier tool-free question' }); await fixture.settled();
@@ -1019,7 +1019,7 @@ it.each(['human', 'background'] as const)('keeps a queued accepted message in sn
       options.onStream!({ type: 'tool_use', data: { id: 'first', tool: 'Read', input: { file_path: 'first.ts' } } });
       options.onStream!({ type: 'tool_result', data: { id: 'first', content: 'first tool result', isError: false } });
     }
-    return toolReply(current === 1 ? 'first reply' : 'second reply');
+    return toolReply(current === 1 ? 'first reply' : 'second reply', kind === 'human' || current > 1);
   }));
   await client.connect(); await complete(); await snapshotView();
   const log = () => vi.mocked(transcriptView.TranscriptView).mock.lastCall![0].entries.flatMap((entry) =>
@@ -1751,7 +1751,7 @@ it.each([false, true])('delivers Bash descriptions and ordered text through IPC 
     options.onStream!({ type: 'tool_result', data: { id: 'activity-tool', content: 'private-result-marker', isError: false } });
     options.onStream!({ type: 'text', data: { text: '調べがつきました。' } });
     await finish.promise;
-    const structuredOutput = { message: 'Final activity reply', summary: null };
+    const structuredOutput = { message: 'Final activity reply', summary: null, proposalAction: null };
     if (streamFinal) options.onStream!({ type: 'text', data: { text: JSON.stringify(structuredOutput) } });
     return { persona: 'manager', status: 'done',
       content: `${prose}\n調べがつきました。\n${JSON.stringify(structuredOutput)}`,
@@ -2362,9 +2362,10 @@ it('connects to the current daemon when the previous daemon stops during assignm
   }
 });
 
-it('continues ordinary TUI consultation without saving or displaying an unsolicited summary', async () => {
+it('rejects an unsolicited summary and preserves the pending proposal during ordinary TUI consultation', async () => {
   const summary = { objective: 'Unsolicited proposal', outOfScope: [], acceptanceCriteria: ['done'], constraints: [] };
-  const generate = vi.fn(async (_input: ManagerTurnInput) => ({ message: 'Use /make-goal', summary, sessionId: 'session', assignment }));
+  const generate = vi.fn(async (_input: ManagerTurnInput) => ({ message: 'Use /make-goal', summary,
+    proposalAction: { kind: 'create' as const }, sessionId: 'session', assignment }));
   doubles.resolve.mockResolvedValue({ provider: 'mock', model: null, language: 'en', contextKey: 'test', executor: { execute: generate } });
   const registration = vi.spyOn(goalService, 'registerReservedGoal');
   await client.connect(); await complete();
@@ -2379,12 +2380,11 @@ it('continues ordinary TUI consultation without saving or displaying an unsolici
   await submissions.mock.results.at(-1)!.value;
   await fixture.settled();
 
-  await waitFor(() => expect(app.lastFrame()).toContain('Use /make-goal'));
+  await waitFor(() => expect(app.lastFrame()).toContain(getLabel('manager.conversation.invalid_input', 'en')));
   expect(app.lastFrame()).not.toContain(summary.objective);
-  const dismissed = { proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, state: 'dismissed' };
-  expect(client.getSnapshot().state).toMatchObject({ proposals: [], approvals: [dismissed], running: null });
   const record = conversationRecord(repository);
-  expect((await new ConversationStateStore(directory).read(record.id))?.record).toMatchObject({ proposals: [], approvals: [dismissed] });
+  expect(client.getSnapshot().state).toMatchObject({ proposals: record.proposals, approvals: [], running: null });
+  expect((await new ConversationStateStore(directory).read(record.id))?.record).toMatchObject({ proposals: record.proposals, approvals: [] });
   expect((await new GoalStore(repository).list()).goals).toEqual([]);
   expect(registration).not.toHaveBeenCalled();
 });
@@ -2395,10 +2395,12 @@ function confirmApprovalWithoutIssue(app: ReturnType<typeof render>): void {
   app.stdin.write('\r');
 }
 
-it('regenerates with /make-goal and registers only the new proposal after confirming the Issue choice on the same screen', async () => {
+it('revises with /make-goal and registers only the updated proposal after confirming the Issue choice on the same screen', async () => {
   const outputs: unknown[] = []; client.onOutput((output) => outputs.push(output));
   const summary = { objective: 'Replacement JSON export', outOfScope: ['CSV'], acceptanceCriteria: ['JSON exists'], constraints: [] };
-  const generate = vi.fn(async (_input: ManagerTurnInput) => ({ message: 'Replacement ready', summary, sessionId: 'session', assignment }));
+  const original = conversationRecord(repository).proposals[0]!;
+  const generate = vi.fn(async (_input: ManagerTurnInput) => ({ message: 'Replacement ready', summary,
+    proposalAction: { kind: 'revise' as const, proposalId: original.proposalId, revision: original.revision }, sessionId: 'session', assignment }));
   doubles.resolve.mockResolvedValue({ provider: 'mock', model: null, language: 'en', contextKey: 'test', executor: { execute: generate } });
   const registration = vi.spyOn(goalService, 'registerReservedGoal');
   await client.connect(); await complete();
@@ -2432,7 +2434,7 @@ it('regenerates with /make-goal and registers only the new proposal after confir
     proposals: [{ revision: 5, summary }], approvals: [], running: null,
   });
   const proposalId = client.getSnapshot().state!.proposals[0]!.proposalId;
-  expect(proposalId).not.toBe(record.proposals[0]!.proposalId);
+  expect(proposalId).toBe(record.proposals[0]!.proposalId);
   expect((await new ConversationStateStore(directory).read(record.id))!.record.proposals[0]!.proposalId).toBe(proposalId);
   expect(humanTurnText(generate.mock.calls[0]![0].prompt)).toBe(getLabel('manager.goSummaryRequest', 'en'));
   expect(registration).not.toHaveBeenCalled();
@@ -2603,7 +2605,8 @@ it.each([
   let pending: PendingSummary = { ...conversationRecord(repository).proposals[0]!, revision: 5,
     summary: { objective: 'Latest proposal five', outOfScope: [], acceptanceCriteria: ['Latest accepted'], constraints: [] } };
   doubles.resolve.mockResolvedValue({ provider: 'mock', model: null, language: 'en', contextKey: 'test', executor: {
-    execute: async () => ({ message: 'updated', summary: pending.summary, sessionId: 'session', assignment }),
+    execute: async () => ({ message: 'updated', summary: pending.summary,
+      proposalAction: { kind: 'revise' as const, proposalId: pending.proposalId, revision: pending.revision - 1 }, sessionId: 'session', assignment }),
   } });
   const registration = vi.spyOn(goalService, 'registerReservedGoal').mockImplementation(async ({ id }) => {
     const goal = { ...goalRecord(), ...pending.summary, id }; saveGoal(goal); return goal;
@@ -2643,7 +2646,7 @@ it.each([
     await waitFor(async () => expect((await fixture.store.read(selected.conversationId))?.record).toMatchObject({
       proposals: [{ revision: pending.revision, summary: pending.summary }], running: null }));
     pending = (await fixture.store.read(selected.conversationId))!.record.proposals[0]!;
-    expect(pending.proposalId).not.toBe(conversationRecord(repository).proposals[0]!.proposalId);
+    expect(pending.proposalId).toBe(conversationRecord(repository).proposals[0]!.proposalId);
     expect((client.getSnapshot().state?.proposals[0] ?? null)?.revision).toBe(4);
     vi.spyOn(service, 'snapshot').mockImplementation(async (id, request) => {
       const read = await snapshot(id); const wait = gate(); reads.push({ read, release: wait.release });
@@ -2655,7 +2658,7 @@ it.each([
     const choice = kind === 'approve_summary' ? { createIssue: false } : {};
     if (concurrent) socket.cork();
     if (kind === 'approve_summary') confirmApprovalWithoutIssue(app);
-    else app.stdin.write('\x1b[27u');
+    else app.stdin.write('\r');
     await waitFor(() => expect(submissions).toHaveBeenCalledOnce());
     let refreshed: Promise<void> | undefined;
     if (concurrent) { refreshed = client.refresh(); socket.uncork(); }
@@ -2682,7 +2685,7 @@ it.each([
     expect(registration).not.toHaveBeenCalled();
     expect((await new GoalStore(repository).list()).goals).toEqual([]);
     if (kind === 'approve_summary') confirmApprovalWithoutIssue(app);
-    else app.stdin.write('\x1b[27u');
+    else app.stdin.write('\r');
     await waitFor(() => expect(submissions).toHaveBeenCalledTimes(2));
     expect(submissions.mock.calls[1]![0]).toEqual({ kind, ...choice, proposalId: pending.proposalId, revision: 5, conversationId: selected.conversationId });
     expect(await submissions.mock.results[1]!.value).toMatchObject({ kind: 'accepted' });
@@ -2695,7 +2698,8 @@ it.each([
       expect(registration).toHaveBeenCalledOnce();
     } else {
       expect((await fixture.store.read(selected.conversationId))?.record.approvals).toEqual([
-        { proposalId: pending.proposalId, revision: pending.revision, repositoryDirectory: pending.repositoryDirectory, state: 'dismissed' },
+        { proposalId: pending.proposalId, revision: pending.revision, repositoryDirectory: pending.repositoryDirectory,
+          managerId: selected.conversationId, state: 'dismissed' },
       ]);
       expect((await new GoalStore(repository).list()).goals).toEqual([]);
       expect(registration).not.toHaveBeenCalled();
@@ -2835,7 +2839,7 @@ it('forwards attachment overrides into the daemon runtime and delivers the compl
   await waitFor(() => expect(output).toHaveBeenCalledWith(expect.objectContaining({ kind: 'result', result: { kind: 'reply', message: 'finished' } })));
   expect(doubles.resolve).toHaveBeenCalledWith(assignment, expect.any(AbortSignal), { provider: 'mock', model: 'chosen-model' });
   expect(execute.mock.calls.map(([input]) => humanTurnText(input.prompt))).toContain('continue');
-  expect(client.getSnapshot().state).toMatchObject({ running: null, revision: 5 });
+  expect(client.getSnapshot().state).toMatchObject({ running: null, revision: 4, proposals: conversationRecord(repository).proposals });
 });
 
 it('uses the explicit provider when opening even if the default provider plan is unavailable', async () => {

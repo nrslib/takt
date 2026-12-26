@@ -282,8 +282,9 @@ describe('manager summary transcript and terminal height', () => {
     } finally { context.dispose(); }
   });
 
-  it('reflows guidance and reserves one fewer history row when resized from 89 to 88 columns', async () => {
-    const context = mountTerminal('en', null, 89, historyClient());
+  it('reflows guidance and reserves one fewer history row across the guidance wrap boundary', async () => {
+    const boundary = stringWidth(getLabel('manager.inputHint', 'en'));
+    const context = mountTerminal('en', null, boundary, historyClient());
     const inspect = async (hintRows: number) => {
       const rows = (await context.viewport()).split('\n');
       const promptEnd = rows.map((row) => row.startsWith('╰')).lastIndexOf(true);
@@ -301,9 +302,9 @@ describe('manager summary transcript and terminal height', () => {
       context.stdin.write('\x0f');
       await waitFor(async () => { await inspect(1); });
       const wideRows = await inspect(1);
-      context.resize(24, 88);
+      context.resize(24, boundary - 1);
       await waitFor(async () => expect(await inspect(2)).toBe(wideRows - 1));
-      context.resize(24, 89);
+      context.resize(24, boundary);
       await waitFor(async () => expect(await inspect(1)).toBe(wideRows));
     } finally { context.dispose(); }
   });
@@ -316,7 +317,8 @@ describe('manager summary transcript and terminal height', () => {
     const client = new ManagerClientDouble({ items: [{ kind: 'assignment', assignment },
       ...Array.from({ length: 12 }, (_, index) => EpicSnapshotSchema.parse({ kind: 'epic',
         epic: epicView({ ...epic, id: randomUUID(), objective: `Boundary epic ${index}` }), memberProgress: [], recovery: [] }))] });
-    const context = mountTerminal('en', null, 89, client);
+    const boundary = stringWidth(getLabel('manager.inputHint', 'en'));
+    const context = mountTerminal('en', null, boundary, client);
     const inspect = async (hintRows: number) => {
       const viewport = await context.viewport();
       const rows = viewport.split('\n');
@@ -337,9 +339,9 @@ describe('manager summary transcript and terminal height', () => {
       if (view === 'detail') context.stdin.write(ENTER);
       await waitFor(async () => { await inspect(1); });
       const wideRows = await inspect(1);
-      context.resize(24, 88);
+      context.resize(24, boundary - 1);
       await waitFor(async () => expect(await inspect(2)).toBe(wideRows - (view === 'list' ? 2 : 1)));
-      context.resize(24, 89);
+      context.resize(24, boundary);
       await waitFor(async () => expect(await inspect(1)).toBe(wideRows));
     } finally { context.dispose(); }
   });
@@ -402,8 +404,18 @@ describe('manager summary transcript and terminal height', () => {
         expect(viewport.replace(/\s+/gu, '')).toContain(getLabel('manager.conversation.incomplete', lang).replace(/\s+/gu, ''));
       });
       context.stdin.write('\x1b[F');
-      await waitFor(async () => expect((await context.viewport()).replace(/[│\s]/gu, ''))
-        .toContain(epic.changes[0]!.reason.replace(/\s/gu, '')));
+      const reason = epic.changes[0]!.reason.replace(/\s/gu, '');
+      await waitFor(async () => expect(await context.viewport()).not.toContain(epic.objective));
+      const lastPage = await context.viewport();
+      let visibleReason = lastPage.replace(/[│\s]/gu, '');
+      if (!visibleReason.includes(reason)) {
+        const lastRow = contentRows(boxes(lastPage)[0])[1]!;
+        context.stdin.write(UP);
+        await waitFor(async () => expect(contentRows(boxes(await context.viewport())[0])[1]).not.toBe(lastRow));
+        const previousRow = contentRows(boxes(await context.viewport())[0])[1]!;
+        visibleReason = (previousRow + lastRow).replace(/\s/gu, '');
+      }
+      expect(visibleReason).toContain(reason);
       context.stdin.write('\x1b[H');
       await waitFor(async () => expect(await context.viewport()).toContain(epic.objective));
       context.resize(24, 80);
@@ -981,7 +993,7 @@ describe('manager polling and answer cancellation', () => {
       await mount('ja', undefined, []);
       vi.spyOn(app!.stdout, 'columns', 'get').mockReturnValue(columns);
       app!.stdout.emit('resize');
-      const expected = 'Enter 送信  Shift+Enter 改行  Esc 中断  ^R 問い合わせ  ^G ゴール  ^T Epic  ^C 終了';
+      const expected = 'Enter 送信  Shift+Enter 改行  Esc 中断  ^P ゴール案  ^R 問い合わせ  ^G ゴール  ^T Epic  ^C 終了';
       await waitFor(() => {
         const frame = app!.lastFrame()!;
         const rows = frame.split('\n');
@@ -1011,9 +1023,8 @@ describe('manager polling and answer cancellation', () => {
       expect(rows.at(-1)).toContain(basename(cwd));
       const promptEnd = rows.map((row) => row.startsWith('╰')).lastIndexOf(true);
       const hint = rows.slice(promptEnd + 1).join(' ');
-      expect(hint).toMatch(/Enter\s+Send.*Shift\+Enter\s+Newline.*Esc.*\^R.*\^G.*\^T.*\^C/iu);
+      expect(hint).toMatch(/Enter\s+Send.*Shift\+Enter\s+Newline.*Esc.*\^P.*\^R.*\^G.*\^T.*\^C/iu);
       expect(hint).not.toContain('/make-goal');
-      expect(hint).not.toMatch(/\^[NP]/u);
       for (const row of rows.slice(promptEnd + 1)) expect(row).not.toMatch(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u);
       for (const row of rows.slice(rows.findIndex((row) => row.startsWith('╭')))) expect(stringWidth(row)).toBeLessThanOrEqual(80);
     });

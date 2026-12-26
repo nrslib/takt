@@ -57,7 +57,7 @@ export interface TurnStart {
 export type TurnOutcome =
   | { kind: 'deferred'; change?: never }
   | { kind: 'completed'; result: OperationResult; change?: ConversationChange;
-      proposalEvent?: { proposals: ConversationRecord['proposals']; message: string } }
+      proposalEvent?: { proposals: ConversationRecord['proposals']; message: string; redisplay?: true } }
   | { kind: 'failed'; message: string; change?: ConversationChange }
   // 現ターンの中断処理で確定した session 更新・承認予約の解除等。中断後も反映する。
   // 中断済みターンの completed/failed の change と、別ターン・世代の通知は反映しない。
