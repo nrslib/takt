@@ -4,7 +4,7 @@ import { AsyncCommand } from '../infra/daemon/command.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { appendFile, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FileEventStore } from '../infra/daemon/eventStore.js';
 import { ConversationStateStore } from '../infra/daemon/conversationStateStore.js';
@@ -14,22 +14,34 @@ import * as privateFiles from '../infra/daemon/privateFile.js';
 import * as sensitiveText from '../shared/utils/sensitiveText.js';
 import { RETAINED_TOOL_OUTPUT_BYTES } from '../shared/tool-activity/outputLimit.js';
 import { DaemonConversations } from '../features/daemon/conversationState.js';
+import { createDirectorSlackConversationPort } from '../features/director/slackConversationPort.js';
+import { publishGoalRevisions } from '../features/director/goalRevision.js';
+import { publishPendingGoalAnswers } from '../features/daemon/pendingInquiryAnswers.js';
+import { createSlackInquiryDelivery } from '../features/manager/slackInquiryDelivery.js';
+import { ManagerImageAttachments } from '../features/manager/imageAttachments.js';
+import { createSessionImageAttachmentStore } from '../features/interactive/imageAttachments.js';
 import { DaemonRouting } from '../features/daemon/routing.js';
-import type { OutputVersion, PortOutput, SnapshotItem } from '../features/manager/conversationPort.js';
+import type { ConversationInput, OutputVersion, PortOutput, SnapshotItem } from '../features/manager/conversationPort.js';
 import { orderSnapshotItems, snapshotItemKey } from '../features/manager/snapshotChanges.js';
 import type { ConversationToolEvent } from '../shared/types/conversation-activity.js';
 import { readDaemonOwner, registerDaemonOwner, removeDaemonOwner, writeDaemonOwner } from '../infra/daemon/owner.js';
 import { conversationIpcEndpoint, readDaemonIpcState, resolveDaemonConfigDirectory, writeDaemonIpcState } from '../infra/daemon/ipcEndpoint.js';
 import { DaemonLogger } from '../infra/daemon/logger.js';
+import { installDaemonErrorLog } from '../infra/daemon/diagnostics.js';
 import { DaemonPersistedFiles } from '../infra/daemon/persistedFiles.js';
 import { DaemonNotifications, managerResultNotificationId } from '../infra/daemon/notifications.js';
 import { ProposalDeliveries } from '../infra/daemon/proposalDeliveries.js';
+import { readManagerGithubAccounts, saveManagerGithubAccount } from '../infra/config/global/managerGithubAccounts.js';
+import { ConversationImageStore } from '../infra/conversations/imageAttachments.js';
+import { goalAgreement } from '../infra/goals/revision.js';
+import { GoalSchema } from '../infra/goals/schema.js';
 import { answerInquiry, createInquiry } from '../infra/goals/inquiry.js';
 import { SlackInquiryBindings } from '../infra/slack/inquiryBindings.js';
+import type { SlackClient } from '../infra/slack/client.js';
 import { conversationId } from '../infra/conversations/identity.js';
 import { ConversationRecordSchema } from '../infra/conversations/schema.js';
 import { webOperationEventId, webOperationRequestId } from '../core/daemon/webOperation.js';
-import type { AcceptedEvent } from '../core/daemon/events.js';
+import type { AcceptedEvent, Admission } from '../core/daemon/events.js';
 import { type TurnIdentity, type TurnResult } from '../core/daemon/messages.js';
 import type { IoOptions } from '../core/daemon/io.js';
 import { deferred } from './helpers/controlledDaemon.js';
@@ -37,11 +49,15 @@ import { goalId, goalRecord } from './helpers/goal-fixtures.js';
 import { scenarioText, secretFragmentsIn, splitSecretScenarios } from './helpers/split-secret-scenarios.js';
 
 const injection = vi.hoisted(() => ({
-  beforeSync: undefined as (() => Promise<void>) | undefined,
-  afterRename: undefined as (() => void) | undefined,
+  beforeSync: undefined as ((path: string) => Promise<void>) | undefined,
+  afterRename: undefined as ((path: string, temporary: string) => void) | undefined,
+  afterDirectorySync: undefined as ((path: string) => void) | undefined,
+  beforeTemporaryUnlink: undefined as ((path: string) => void) | undefined,
+  afterTemporaryUnlink: undefined as ((path: string) => void) | undefined,
   renameFailure: false,
   afterRenameFailure: false,
   eventDirectorySyncFailure: false,
+  directorySyncFailure: undefined as string | undefined,
   eventUnlinkFailure: undefined as string | undefined,
   temporaryUnlinkFailure: false,
   lockReleaseFailures: 0,
@@ -53,6 +69,7 @@ vi.mock('node:fs/promises', async (original) => {
   const fs = await original<typeof import('node:fs/promises')>();
   return { ...fs,
     unlink: async (...args: Parameters<typeof fs.unlink>) => {
+      if (String(args[0]).endsWith('.tmp')) injection.beforeTemporaryUnlink?.(String(args[0]));
       if (injection.temporaryUnlinkFailure && String(args[0]).endsWith('.tmp')) {
         injection.temporaryUnlinkFailure = false;
         throw Object.assign(new Error('temporary cleanup failed'), { code: 'EIO' });
@@ -66,6 +83,7 @@ vi.mock('node:fs/promises', async (original) => {
         throw Object.assign(new Error('lock release failed'), { code: 'EIO' });
       }
       await fs.unlink(...args);
+      if (String(args[0]).endsWith('.tmp')) injection.afterTemporaryUnlink?.(String(args[0]));
     },
     open: async (...args: Parameters<typeof fs.open>) => {
       if (injection.unlinkBeforeOpen !== undefined && String(args[0]).endsWith(injection.unlinkBeforeOpen)) {
@@ -75,8 +93,9 @@ vi.mock('node:fs/promises', async (original) => {
       const file = await fs.open(...args);
       const temporary = String(args[0]).endsWith('.tmp');
       const eventDirectory = args[1] === 'r' && basename(String(args[0])) === 'daemon-events';
+      const observeDirectorySync = args[1] === 'r' && injection.afterDirectorySync !== undefined;
       const toolHistory = String(args[0]).endsWith('.jsonl');
-      if (!temporary && !eventDirectory && !toolHistory) return file;
+      if (!temporary && !eventDirectory && !observeDirectorySync && !toolHistory) return file;
       return new Proxy(file, { get(target, property) {
         const value: unknown = Reflect.get(target, property);
         if (toolHistory && (property === 'read' || property === 'readFile') && typeof value === 'function') {
@@ -92,12 +111,17 @@ vi.mock('node:fs/promises', async (original) => {
           };
         }
         if (property === 'sync') return async () => {
+          if (observeDirectorySync && args[0] === injection.directorySyncFailure) {
+            injection.directorySyncFailure = undefined;
+            throw Object.assign(new Error('directory sync failed'), { code: 'EIO' });
+          }
           if (eventDirectory && injection.eventDirectorySyncFailure) {
             injection.eventDirectorySyncFailure = false;
             throw Object.assign(new Error('event directory sync failed'), { code: 'EIO' });
           }
           await target.sync();
-          if (temporary) await injection.beforeSync?.();
+          if (temporary) await injection.beforeSync?.(String(args[0]));
+          if (observeDirectorySync) injection.afterDirectorySync?.(String(args[0]));
         };
         return typeof value === 'function' ? value.bind(target) : value;
       } });
@@ -105,7 +129,7 @@ vi.mock('node:fs/promises', async (original) => {
     rename: async (...args: Parameters<typeof fs.rename>) => {
       if (injection.renameFailure) { injection.renameFailure = false; throw Object.assign(new Error('rename failed'), { code: 'EIO' }); }
       await fs.rename(...args);
-      injection.afterRename?.();
+      injection.afterRename?.(String(args[1]), String(args[0]));
       if (injection.afterRenameFailure) { injection.afterRenameFailure = false; throw Object.assign(new Error('commit acknowledgement failed'), { code: 'EIO' }); }
     },
   };
@@ -155,12 +179,301 @@ function record() {
     counterpart: { namespace: 'test', id: 'human' }, lastSpeaker: null, provider: 'codex', model: null, sessionId: null,
     bindings: [], revision: 0, proposals: [], approvals: [], running: null });
 }
+
+function failTemporaryCleanupOf(target: string, { publication = 1, failSync = false } = {}) {
+  let temporary: string | undefined;
+  let synchronized = process.platform === 'win32';
+  const publish = vi.fn();
+  const fail = vi.fn((_synchronized: boolean) => {
+    throw Object.assign(new Error('temporary cleanup failed'), { code: 'EIO' });
+  });
+  injection.afterRename = (path, source) => {
+    if (path !== target) return;
+    publish();
+    if (publish.mock.calls.length === publication) {
+      temporary = source;
+      if (failSync) injection.directorySyncFailure = dirname(target);
+    }
+  };
+  injection.afterDirectorySync = (path) => {
+    if (temporary !== undefined && path === dirname(target)) synchronized = true;
+  };
+  injection.beforeTemporaryUnlink = (path) => {
+    if (path === temporary && fail.mock.calls.length === 0) fail(synchronized);
+  };
+  return { publish, fail };
+}
+
+function createProposalPort(directory: string) {
+  const input: ConversationInput = { open: vi.fn(), submit: vi.fn(), snapshot: vi.fn(), detach: vi.fn(), prepareImage: vi.fn() };
+  const client: SlackClient = { start: vi.fn(), stopAccepting: vi.fn(), close: vi.fn(),
+    postMessage: vi.fn(), postThreadMessage: vi.fn(), updateMessage: vi.fn() };
+  const post = vi.mocked(client.postMessage).mockResolvedValue({ kind: 'delivered', parentTs: 'posted' });
+  const port = createDirectorSlackConversationPort({ configDirectory: directory, channelId: 'C0DIR', input, client, language: 'en' });
+  return { port, post };
+}
+
+function proposalPath(directory: string, key: string, folder = 'proposal-deliveries'): string {
+  return join(directory, folder, `${createHash('sha256').update(key).digest('hex')}.json`);
+}
+
+it('posts a Director proposal after a one-time EIO cleaning up its synchronized sending record', async () => {
+  const directory = await root();
+  const notice = { id: 'proposal-event', message: 'Review this proposal', proposalEvent: { proposals: [] } };
+  const key = JSON.stringify([notice.id, 0]);
+  const path = proposalPath(directory, key);
+  const { fail, publish } = failTemporaryCleanupOf(path);
+  const { port, post } = createProposalPort(directory);
+  const log = vi.fn();
+  const restoreLog = installDaemonErrorLog(log);
+  try {
+    const delivered = await port.notifications.deliver([notice]).then(() => 'delivered', (error: unknown) => error);
+    expect(fail.mock.calls).toEqual([[true]]);
+    expect({ delivered, posts: post.mock.calls, record: JSON.parse(await readFile(path, 'utf8')) }).toEqual({
+      delivered: 'delivered', posts: [['C0DIR', notice.message, []]],
+      record: expect.objectContaining({ key, state: 'completed', timestamp: 'posted' }),
+    });
+    await port.notifications.deliver([{ ...notice, message: 'Different on replay' }]);
+    expect(post).toHaveBeenCalledOnce();
+    expect(publish).toHaveBeenCalledTimes(2);
+    expect(log.mock.calls.flat()).toEqual(['temporary cleanup failed']);
+  } finally {
+    await port.close();
+    restoreLog();
+  }
+});
+
+it('starts proposal delivery after synchronized batch cleanup fails', async () => {
+  const directory = await root();
+  const notice = { id: 'proposal-event', message: 'Saved proposal', proposalEvent: { proposals: [] } };
+  const { fail, publish } = failTemporaryCleanupOf(proposalPath(directory, notice.id, 'proposal-delivery-batches'));
+  const { port, post } = createProposalPort(directory);
+  try {
+    await port.notifications.deliver([notice]);
+    await port.notifications.deliver([{ ...notice, message: 'Changed text' }]);
+    expect(fail.mock.calls).toEqual([[true]]);
+    expect(publish).toHaveBeenCalledOnce();
+    expect(post.mock.calls).toEqual([['C0DIR', notice.message, []]]);
+  } finally { await port.close(); }
+});
+
+it('delivers the next fragment despite synchronized proposal completion cleanup failure', async () => {
+  const directory = await root();
+  const eventId = 'proposal-event';
+  const firstPath = proposalPath(directory, JSON.stringify([eventId, 0]));
+  const messages = ['First fragment', 'Second fragment'];
+  const groups = [messages.map((text) => JSON.stringify({ text, blocks: [] }))];
+  const store = new ProposalDeliveries(directory);
+  await store.prepareEvent(eventId, 'C_SAVED', groups);
+  const fault = failTemporaryCleanupOf(firstPath, { publication: 2 });
+  const { port, post } = createProposalPort(directory);
+  try {
+    const notice = { id: eventId, message: 'Changed text', proposalEvent: { proposals: [] } };
+    await port.notifications.deliver([notice]);
+    await port.notifications.deliver([notice]);
+    expect(fault.fail.mock.calls).toEqual([[true]]);
+    expect(fault.publish).toHaveBeenCalledTimes(2);
+    expect(post.mock.calls).toEqual(messages.map((text) => ['C_SAVED', text, []]));
+    for (const index of messages.keys()) {
+      expect(JSON.parse(await readFile(proposalPath(directory, JSON.stringify([eventId, index])), 'utf8')))
+        .toMatchObject({ state: 'completed', timestamp: 'posted' });
+    }
+  } finally { await port.close(); }
+});
+
+it.each(['current', 'legacy'] as const)('resumes a rejected %s proposal after synchronized sending cleanup fails', async (format) => {
+  const directory = await root();
+  const eventId = 'proposal-event';
+  const notice = { id: eventId, message: 'Changed text', proposalEvent: { proposals: [] } };
+  const key = JSON.stringify(format === 'current' ? [eventId, 0] : [eventId, 'C_SAVED', 0]);
+  const content = JSON.stringify({ text: 'Saved text', blocks: [] });
+  const store = new ProposalDeliveries(directory);
+  await store.begin(key, content, 'C_SAVED');
+  await store.reject(key, { retryAt: Date.now() - 1 });
+  const path = proposalPath(directory, key);
+  const { fail, publish } = failTemporaryCleanupOf(path);
+  const { port, post } = createProposalPort(directory);
+  try {
+    await port.notifications.deliver([notice]);
+    await port.notifications.deliver([notice]);
+    expect(fail.mock.calls).toEqual([[true]]);
+    expect(publish).toHaveBeenCalledTimes(2);
+    expect(post.mock.calls).toEqual([['C_SAVED', 'Saved text', []]]);
+    expect(JSON.parse(await readFile(path, 'utf8'))).toMatchObject({ state: 'completed', timestamp: 'posted' });
+  } finally { await port.close(); }
+});
+
+it('schedules retry after synchronized proposal rejection cleanup fails', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  const directory = await root();
+  const notice = { id: 'proposal-event', message: 'Review this proposal', proposalEvent: { proposals: [] } };
+  const path = proposalPath(directory, JSON.stringify([notice.id, 0]));
+  const { fail } = failTemporaryCleanupOf(path, { publication: 2 });
+  const { port, post } = createProposalPort(directory);
+  const retryAt = Date.now() + 1000;
+  post.mockResolvedValueOnce({ kind: 'unavailable', reason: 'rate limited', rejection: { retryAt } });
+  const retried = deferred<void>();
+  post.mockImplementationOnce(async () => { retried.resolve(); return { kind: 'delivered', parentTs: 'retried' }; });
+  try {
+    await port.notifications.deliver([notice]);
+    expect(fail.mock.calls).toEqual([[true]]);
+    expect(JSON.parse(await readFile(path, 'utf8'))).toMatchObject({ state: 'rejected', retryAt });
+    await vi.advanceTimersByTimeAsync(999);
+    expect(post).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
+    await retried.promise;
+    await port.close();
+    expect(post.mock.calls).toEqual(Array.from({ length: 2 }, () => ['C0DIR', notice.message, []]));
+    expect(JSON.parse(await readFile(path, 'utf8'))).toMatchObject({ state: 'completed', timestamp: 'retried' });
+  } finally { await port.close(); }
+});
+
+it.skipIf(process.platform === 'win32')('does not post a proposal when sending sync and cleanup both fail', async () => {
+  const directory = await root();
+  const notice = { id: 'proposal-event', message: 'Review this proposal', proposalEvent: { proposals: [] } };
+  const { fail, publish } = failTemporaryCleanupOf(proposalPath(directory, JSON.stringify([notice.id, 0])), { failSync: true });
+  const { port, post } = createProposalPort(directory);
+  try {
+    await expect(port.notifications.deliver([notice])).rejects.toMatchObject({
+      errors: [expect.objectContaining({ message: 'directory sync failed' }), expect.objectContaining({ message: 'temporary cleanup failed' })],
+    });
+    expect(fail.mock.calls).toEqual([[false]]);
+    expect(publish).toHaveBeenCalledOnce();
+    expect(post).not.toHaveBeenCalled();
+  } finally { await port.close(); }
+});
+
+it('updates the existing Slack inquiry after synchronized binding cleanup fails', async () => {
+  const directory = await root();
+  const repositoryDirectory = '/repo';
+  const bindings = new SlackInquiryBindings(directory, repositoryDirectory);
+  const path = proposalPath(directory, repositoryDirectory, 'slack-inquiries');
+  const { fail, publish } = failTemporaryCleanupOf(path);
+  const postMessage = vi.fn<SlackClient['postMessage']>().mockResolvedValue({ kind: 'delivered', parentTs: 'posted' });
+  const updateMessage = vi.fn<SlackClient['updateMessage']>().mockResolvedValue({ kind: 'delivered' });
+  const client: SlackClient = { start: vi.fn(), stopAccepting: vi.fn(), close: vi.fn(), postMessage, updateMessage, postThreadMessage: vi.fn() };
+  const delivery = createSlackInquiryDelivery({ client, bindings, channelId: 'C0DIR', language: 'en', source: 'Director' });
+  const target = { goalId, repositoryDirectory };
+  const question = createInquiry({ body: 'Review the agreement' });
+  try {
+    await expect(delivery.deliver(target, question, () => true)).resolves.toEqual({ kind: 'delivered', parentTs: 'posted' });
+    await expect(delivery.deliver(target, question, () => true)).resolves.toEqual({ kind: 'delivered' });
+    expect(fail.mock.calls).toEqual([[true]]);
+    expect(publish).toHaveBeenCalledOnce();
+    expect(postMessage).toHaveBeenCalledOnce();
+    expect(updateMessage).toHaveBeenCalledExactlyOnceWith({ channelId: 'C0DIR', parentTs: 'posted' }, expect.any(String), expect.any(Array));
+    const binding = { channelId: 'C0DIR', parentTs: 'posted', target, questionId: question.id };
+    await expect(new SlackInquiryBindings(directory, repositoryDirectory).find('C0DIR', 'posted')).resolves.toEqual(binding);
+    await expect(bindings.save(binding)).rejects.toThrow('Slack inquiry is already bound');
+  } finally { await delivery.close(); }
+});
+
+it('publishes a goal revision after synchronized cleanup fails on the revision and its publication marker', async () => {
+  const directory = await root();
+  const repositoryDirectory = join(directory, 'repo');
+  const path = join(repositoryDirectory, '.takt', 'goals', goalId, 'goal.json');
+  const goal = GoalSchema.parse(goalRecord());
+  await writePrivateFile(path, JSON.stringify(goal));
+  const files = new DaemonPersistedFiles(directory);
+  const assignment = { kind: 'repository' as const, repositoryDirectory };
+  vi.spyOn(DaemonRouting.prototype, 'resolve').mockResolvedValue(assignment);
+  const accept = vi.fn<() => Promise<Admission>>().mockResolvedValue({ kind: 'accepted', eventId: 'revision', operationId: 'revision', acceptedSequence: 1 });
+  const revision = failTemporaryCleanupOf(path);
+  const saved = await files.reviseGoal(repositoryDirectory, {
+    proposalId: randomUUID(), proposalRevision: 1, directorConversationId: conversationId({ kind: 'daemon' }),
+    managerId: conversationId(assignment), approvedAt: '2026-12-09T00:00:00.000Z',
+    goalRevision: { goalId, baseVersion: 1, previous: goalAgreement(goal), reason: 'New agreement' },
+    agreement: { ...goalAgreement(goal), objective: 'Revised agreement' },
+  }, signal());
+  expect(revision.fail.mock.calls).toEqual([[true]]);
+  expect(revision.publish).toHaveBeenCalledOnce();
+  expect(saved).toMatchObject({ acceptanceCriteriaVersion: 2, definitionHistory: [{ notificationPending: true }] });
+  const publication = failTemporaryCleanupOf(path);
+  const published = await publishGoalRevisions(directory, repositoryDirectory, saved, { accept });
+  await publishGoalRevisions(directory, repositoryDirectory, published, { accept });
+  expect(accept).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ event: expect.objectContaining({ kind: 'goal_revised', goalId, version: 2 }) }));
+  expect(publication.fail.mock.calls).toEqual([[true]]);
+  expect(publication.publish).toHaveBeenCalledOnce();
+  expect(published.definitionHistory?.[0]?.notificationPending).toBeUndefined();
+  await expect(files.readGoal(repositoryDirectory, goalId)).resolves.toEqual(published);
+});
+
+it('finishes goal answer publication and saves one failure notice despite synchronized cleanup failures', async () => {
+  const directory = await root();
+  const repositoryDirectory = join(directory, 'repo');
+  const path = join(repositoryDirectory, '.takt', 'goals', goalId, 'goal.json');
+  const question = { ...answerInquiry(createInquiry({ body: 'Accept the proposal?' }), { text: 'Yes' }, 'tui', 'human'),
+    answerPublicationPending: true as const };
+  await writePrivateFile(path, JSON.stringify({ ...goalRecord(), questions: [question] }));
+  const answer = failTemporaryCleanupOf(path);
+  const onError = vi.fn();
+  await publishPendingGoalAnswers(directory, [{ repositoryDirectory, goalId, question }], onError);
+  expect(answer.fail.mock.calls).toEqual([[true]]);
+  expect(answer.publish).toHaveBeenCalledOnce();
+  expect(onError).not.toHaveBeenCalled();
+  const files = new DaemonPersistedFiles(directory);
+  expect((await files.readGoal(repositoryDirectory, goalId))?.questions?.[0]?.answerPublicationPending).toBeUndefined();
+  expect(await readdir(await files.inboxDirectory(repositoryDirectory))).toHaveLength(1);
+  const failure = failTemporaryCleanupOf(path);
+  const operationId = randomUUID();
+  await files.saveTurnFailure(repositoryDirectory, goalId, operationId, 'Failure detail', 'en');
+  await files.saveTurnFailure(repositoryDirectory, goalId, operationId, 'Failure detail', 'en');
+  expect(failure.fail.mock.calls).toEqual([[true]]);
+  expect(failure.publish).toHaveBeenCalledOnce();
+  expect((await files.readGoal(repositoryDirectory, goalId))?.notifications)
+    .toEqual([expect.objectContaining({ id: operationId })]);
+});
+
+it('returns successful daemon ownership registration after synchronized cleanup fails', async () => {
+  const directory = await root();
+  const owner = { pid: process.pid, identity: { startTime: 'test' }, version: 'test', cliPath: '/cli' };
+  const { fail, publish } = failTemporaryCleanupOf(join(directory, 'daemon.json'));
+  await expect(registerDaemonOwner(directory, owner, io())).resolves.toBe(true);
+  await expect(readDaemonOwner(directory)).resolves.toEqual(owner);
+  await expect(registerDaemonOwner(directory, owner, io())).resolves.toBe(false);
+  expect(fail.mock.calls).toEqual([[true]]);
+  expect(publish).toHaveBeenCalledOnce();
+});
+
+it('completes a Manager GitHub account save after synchronized cleanup fails', async () => {
+  const directory = await root();
+  const { fail, publish } = failTemporaryCleanupOf(join(directory, 'config.yaml'));
+  const managerId = `manager-${'a'.repeat(64)}`;
+  const measured = vi.fn();
+  await saveManagerGithubAccount(directory, managerId, 'test-account', signal(), (write) => { measured(); return write(); });
+  await expect(readManagerGithubAccounts(directory)).resolves.toEqual({ [managerId]: 'test-account' });
+  expect(fail.mock.calls).toEqual([[true]]);
+  expect(publish).toHaveBeenCalledOnce();
+  expect(measured).toHaveBeenCalledOnce();
+});
+
+it.each(['.gitignore', 'images.json'] as const)('prepares and releases an image despite synchronized %s cleanup failures', async (name) => {
+  const directory = await root();
+  const owner = randomUUID();
+  const source = await createSessionImageAttachmentStore(directory).saveImage(
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), 'image/png');
+  const store = new ConversationImageStore(directory, id);
+  const prepare = failTemporaryCleanupOf(join(store.directory, name), { publication: name === 'images.json' ? 2 : 1 });
+  const images = new ManagerImageAttachments({ hasImageReference: async () => false });
+  const reference = await images.prepare(directory, id, owner, source.tempPath);
+  expect(prepare.fail.mock.calls).toEqual([[true]]);
+  expect((await store.read()).images).toEqual([expect.objectContaining({ id: reference.id, owner })]);
+  expect(await readFile(reference.path)).toHaveLength(8);
+  const release = failTemporaryCleanupOf(join(store.directory, 'images.json'));
+  await images.release(directory, id, owner);
+  expect(release.fail.mock.calls).toEqual([[true]]);
+  expect(await store.read()).toEqual({ images: [], lastIndex: 1 });
+  await expect(stat(reference.path)).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
 afterEach(async () => {
   vi.restoreAllMocks();
   vi.useRealTimers();
   injection.beforeSync = undefined; injection.afterRename = undefined; injection.renameFailure = false; injection.afterRenameFailure = false; injection.lockReleaseFailures = 0; injection.unlinkBeforeOpen = undefined;
   injection.eventDirectorySyncFailure = false; injection.eventUnlinkFailure = undefined;
-  injection.temporaryUnlinkFailure = false;
+  injection.directorySyncFailure = undefined;
+  injection.afterDirectorySync = undefined; injection.beforeTemporaryUnlink = undefined;
+  injection.temporaryUnlinkFailure = false; injection.afterTemporaryUnlink = undefined;
   injection.toolReadBytes = 0; injection.failToolRead = false;
   for (const path of roots.splice(0)) await rm(path, { recursive: true, force: true });
 });
@@ -174,6 +487,37 @@ it('keeps a new-file conflict separate from a temporary cleanup failure', async 
     directoryExists: true, overwrite: false, reportPublication: true,
   })).rejects.toMatchObject({ published: false, cause: { code: 'EEXIST' }, cleanupError: { code: 'EIO' } });
   expect(await readFile(target, 'utf8')).toBe('existing');
+});
+
+it('preserves the cleanup failure for a direct private-file write', async () => {
+  const directory = await root();
+  const target = join(directory, 'direct.yaml');
+  const { fail } = failTemporaryCleanupOf(target);
+  await expect(writePrivateFile(target, 'saved')).rejects.toMatchObject({ code: 'EIO' });
+  expect(fail.mock.calls).toEqual([[true]]);
+  expect(await readFile(target, 'utf8')).toBe('saved');
+});
+
+it('returns the saved version after committed cleanup failures in conversation creation and save', async () => {
+  const directory = await root();
+  const store = new ConversationStateStore(directory);
+  const path = join(directory, 'conversations', `${id}.json`);
+  const createCleanup = failTemporaryCleanupOf(path);
+  const created = await store.create(record());
+  expect(createCleanup.fail.mock.calls).toEqual([[true]]);
+  expect(created.version).toBe(0);
+  expect((await store.read(id))?.state.version).toBe(0);
+
+  const saveCleanup = failTemporaryCleanupOf(path);
+  const change = { operationId: 'save-session', expectedVersion: 0, session: { provider: 'codex', model: 'new', sessionId: 'session' } };
+  await expect(store.save(turn, change, signal())).resolves.toEqual({ kind: 'state_saved', version: 1, duplicate: false });
+  expect(saveCleanup.fail.mock.calls).toEqual([[true]]);
+  expect(saveCleanup.publish).toHaveBeenCalledOnce();
+  const reader = new ConversationStateStore(directory);
+  expect((await reader.read(id))?.state).toMatchObject({ version: 1, session: change.session });
+  await expect(reader.save(turn, change, signal())).resolves.toEqual({ kind: 'state_saved', version: 1, duplicate: true });
+  await expect(reader.save(turn, { ...change, operationId: 'stale-save' }, signal())).resolves.toMatchObject({ kind: 'error', code: 'version_conflict' });
+  expect((await reader.read(id))?.state).toMatchObject({ version: 1, session: change.session });
 });
 
 it('cancels conversation creation before publication and permits a later retry', async () => {
@@ -249,6 +593,22 @@ it('reads back a saved director notification larger than 1 MiB and recognizes it
   expect(await new DaemonNotifications(directory).save(notification, signal())).toBe(false);
 });
 
+it('reports a newly saved notification after its rename acknowledgement is lost', async () => {
+  const directory = await root();
+  const notifications = new DaemonNotifications(directory);
+  const notification = { id: 'published-notification', message: 'Result ready' };
+  const published = vi.fn();
+  injection.afterRename = published;
+  injection.afterRenameFailure = true;
+
+  expect(await notifications.save(notification, signal())).toBe(true);
+  const saved = [];
+  for await (const value of new DaemonNotifications(directory).iterate()) saved.push(value);
+  expect(saved).toEqual([notification]);
+  expect(await notifications.save(notification, signal())).toBe(false);
+  expect(published).toHaveBeenCalledOnce();
+});
+
 it('keeps state-only snapshots available when display message history is unreadable', async () => {
   const directory = await root(); const f = toolOwner(directory); await f.store.create(record());
   await writePrivateFile(join(directory, 'daemon-events', 'invalid.json'), '{');
@@ -294,6 +654,257 @@ describe('durable manager patrol timestamps', () => {
     const records = await patrolRecords(directory);
     await expect(records.read('/workspace/a/service')).rejects.toThrow();
   });
+});
+
+describe('daemon event storage deadlines', () => {
+  function holdEventLock(directory: string) {
+    return new FileAsyncLock().acquire(join(directory, 'daemon-events', '.lock'), io());
+  }
+
+  async function savedEvents(directory: string) {
+    const records = [];
+    for await (const value of (await new FileEventStore(directory).restore()).pending) records.push(value.event);
+    return records;
+  }
+
+  it('saves after a ten-second lock wait and logs wait and write times without event content', async () => {
+    vi.useFakeTimers();
+    const directory = await root();
+    const eventDirectory = join(directory, 'daemon-events');
+    const unlock = await holdEventLock(directory);
+    const logger = new DaemonLogger(directory);
+    const restoreLog = installDaemonErrorLog((message) => logger.write('error', message), (message) => logger.write('info', message));
+    const privateWords = ['fixture-private-payload', 'fixture-private-detail'];
+    const input = event('slow-save', 1, privateWords.join(' '));
+    injection.beforeSync = async (path) => {
+      if (dirname(path) === eventDirectory) vi.advanceTimersByTime(125);
+    };
+
+    try {
+      const save = new FileEventStore(directory).accept(input);
+      void save.catch(() => undefined);
+      try { await vi.advanceTimersByTimeAsync(10_000); }
+      finally { await unlock(); }
+      await expect(save).resolves.toEqual({ kind: 'stored' });
+      expect(await savedEvents(directory)).toEqual([input]);
+    } finally {
+      restoreLog();
+      await logger.close();
+    }
+
+    const logDirectory = join(directory, 'daemon-logs');
+    const messages = await Promise.all((await readdir(logDirectory)).map(async (file) => {
+      const entry = JSON.parse(await readFile(join(logDirectory, file), 'utf8')) as { message: string };
+      return entry.message;
+    }));
+    expect(messages.some((message) => /\b(?:lockWaitMs|waitMs)"?\s*[:=]\s*10000\b/i.test(message)
+      && /\bwriteMs"?\s*[:=]\s*125\b/i.test(message))).toBe(true);
+    for (const message of messages) {
+      for (const word of privateWords) expect(message.toLowerCase()).not.toContain(word);
+    }
+  });
+
+  it.each([
+    { heldFor: 30_000, backoff: 1_000 },
+    { heldFor: 61_000, backoff: 3_000 },
+  ])('stores the event once after releasing the lock at $heldFor ms and retrying after $backoff ms', async ({ heldFor, backoff }) => {
+    vi.useFakeTimers();
+    const directory = await root();
+    const unlock = await holdEventLock(directory);
+    const hadBeenPublished = vi.fn();
+    const log = vi.fn(async (_message: string) => {});
+    const restoreLog = installDaemonErrorLog(log, log);
+    const started = Date.now();
+    const input = event('retried-save', 1);
+    injection.afterRename = () => hadBeenPublished(Date.now() - started);
+
+    try {
+      const save = new FileEventStore(directory).accept(input);
+      void save.catch(() => undefined);
+      try { await vi.advanceTimersByTimeAsync(heldFor); }
+      finally { await unlock(); }
+      await vi.advanceTimersByTimeAsync(backoff - 1);
+      expect(hadBeenPublished).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(save).resolves.toEqual({ kind: 'stored' });
+      expect(hadBeenPublished.mock.calls).toEqual([[heldFor + backoff]]);
+      expect(await savedEvents(directory)).toEqual([input]);
+      expect(log.mock.calls.some(([message]) => /\b(?:lockWaitMs|waitMs)"?\s*[:=]\s*30000\b/i.test(message)
+        && /\bwriteMs"?\s*[:=]\s*0\b/i.test(message))).toBe(true);
+    } finally { restoreLog(); }
+  }, 10_000);
+
+  it('returns the deadline error after three attempts without publishing an event', async () => {
+    vi.useFakeTimers();
+    const directory = await root();
+    const unlock = await holdEventLock(directory);
+    const finished = vi.fn();
+    const save = new FileEventStore(directory).accept(event('exhausted-save', 1));
+    void save.then(finished, finished);
+    try {
+      await vi.advanceTimersByTimeAsync(93_999);
+      expect(finished).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(finished).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        name: 'TimeoutError', message: 'I/O deadline exceeded',
+      }));
+      expect(await readdir(join(directory, 'daemon-events'))).toEqual(['.lock']);
+    } finally { await unlock(); }
+    expect(await savedEvents(directory)).toEqual([]);
+  });
+
+  it('keeps later events from publishing ahead of an event waiting to retry', async () => {
+    vi.useFakeTimers();
+    const directory = await root();
+    const unlock = await holdEventLock(directory);
+    const store = new FileEventStore(directory);
+    const earlier = event('earlier-save', 1);
+    const later = event('later-save', 2);
+    const published: string[] = [];
+    injection.afterRename = (path) => {
+      if (dirname(path) === join(directory, 'daemon-events')) published.push(basename(path));
+    };
+
+    const first = store.accept(earlier);
+    void first.catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(29_999);
+    const second = store.accept(later);
+    const receipts = Promise.allSettled([first, second]);
+    try { await vi.advanceTimersByTimeAsync(1); }
+    finally { await unlock(); }
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await receipts).toEqual([
+      { status: 'fulfilled', value: { kind: 'stored' } },
+      { status: 'fulfilled', value: { kind: 'stored' } },
+    ]);
+    expect(published).toEqual([earlier, later].map((input) => `${createHash('sha256').update(input.eventId).digest('hex')}.json`));
+    const history = await new FileEventStore(directory).readTurns(earlier.conversationId);
+    expect(history.map((entry) => entry.operationId)).toEqual([earlier.operationId, later.operationId]);
+  }, 10_000);
+
+  it('keeps a delegated result ahead of later events when its first write fails with EIO', async () => {
+    const directory = await root();
+    const eventDirectory = join(directory, 'daemon-events');
+    const store = new FileEventStore(directory);
+    const directorId = conversationId({ kind: 'daemon' });
+    const delegated: AcceptedEvent = { ...event('delegated-result', 1), conversationId: directorId, source: 'daemon', lane: 'other',
+      event: { kind: 'manager_result', managerId: id, operationId: 'delegated-turn', outcome: 'completed' } };
+    const later = { ...event('later-message', 2), conversationId: directorId };
+    const failed = deferred<void>();
+    const published: string[] = [];
+    const failWrite = vi.fn(async () => {
+      failed.resolve();
+      throw Object.assign(new Error('Delegated result sync failed'), { code: 'EIO' });
+    });
+    injection.beforeSync = async (path) => {
+      if (dirname(path) !== eventDirectory) return;
+      injection.beforeSync = undefined;
+      await failWrite();
+    };
+    injection.afterRename = (path) => { if (dirname(path) === eventDirectory) published.push(basename(path)); };
+
+    const first = store.accept(delegated);
+    void first.then(() => failed.resolve(), failed.reject);
+    await failed.promise;
+    await expect(Promise.all([first, store.accept(later)])).resolves.toEqual([{ kind: 'stored' }, { kind: 'stored' }]);
+    expect(failWrite).toHaveBeenCalledOnce();
+    expect(published).toEqual([delegated, later].map(({ eventId }) => `${createHash('sha256').update(eventId).digest('hex')}.json`));
+    expect((await savedEvents(directory)).sort((left, right) => left.acceptedSequence - right.acceptedSequence)).toEqual([delegated, later]);
+  }, 10_000);
+
+  it('keeps a settled result when releasing its lock fails once with EIO', async () => {
+    const directory = await root();
+    const store = new FileEventStore(directory);
+    const input = event('release-after-settlement', 1);
+    const saved = result(input);
+    await store.accept(input);
+    await store.markStarted(input.eventId, saved);
+    await store.saveResult(input.eventId, saved);
+    const published = vi.fn();
+    injection.afterRename = published;
+    injection.lockReleaseFailures = 1;
+
+    await store.markSettled(input.eventId, saved);
+    expect(injection.lockReleaseFailures).toBe(0);
+    expect(published).toHaveBeenCalledOnce();
+    expect(await new FileEventStore(directory).readTurns(input.conversationId))
+      .toMatchObject([{ operationId: input.operationId, outcome: saved.outcome }]);
+  });
+
+  it('retries an expired event write after cleaning up its unpublished file', async () => {
+    vi.useFakeTimers();
+    const directory = await root();
+    const eventDirectory = join(directory, 'daemon-events');
+    const input = event('expired-before-publication', 1);
+    const firstWrite = deferred<'cleaned' | 'published'>();
+    const published = vi.fn();
+    let synced = 0;
+    injection.beforeSync = async (path) => {
+      if (dirname(path) === eventDirectory && ++synced === 1) vi.advanceTimersByTime(30_000);
+    };
+    injection.afterTemporaryUnlink = (path) => {
+      if (dirname(path) === eventDirectory) firstWrite.resolve('cleaned');
+    };
+    injection.afterRename = (path) => {
+      if (dirname(path) !== eventDirectory) return;
+      published();
+      firstWrite.resolve('published');
+    };
+
+    const save = new FileEventStore(directory).accept(input);
+    void save.catch(firstWrite.reject);
+    const firstOutcome = await firstWrite.promise;
+    await vi.advanceTimersByTimeAsync(1_000);
+    const outcome = await save.then((value) => ({ value }), (error: unknown) => ({ error }));
+    expect(firstOutcome).toBe('cleaned');
+    expect(outcome).toEqual({ value: { kind: 'stored' } });
+    expect(published).toHaveBeenCalledTimes(1);
+    expect(await savedEvents(directory)).toEqual([input]);
+  }, 10_000);
+
+  it('returns the original success when an event crosses its deadline after publication', async () => {
+    vi.useFakeTimers();
+    const directory = await root();
+    const input = event('already-published', 1);
+    const published = vi.fn();
+    injection.afterRename = (path) => {
+      if (dirname(path) !== join(directory, 'daemon-events')) return;
+      published();
+      vi.advanceTimersByTime(30_001);
+    };
+
+    await expect(new FileEventStore(directory).accept(input)).resolves.toEqual({ kind: 'stored' });
+    expect(published).toHaveBeenCalledTimes(1);
+    expect(await savedEvents(directory)).toEqual([input]);
+  }, 10_000);
+
+  it('runs Director registration only once after retrying lock acquisition', async () => {
+    vi.useFakeTimers();
+    const store = new FileEventStore(await root());
+    const operationId = 'registration-retry';
+    const entered = deferred<void>();
+    const release = deferred<void>();
+    const holder = store.withDirectorRegistrationLock(operationId, signal(), async () => {
+      entered.resolve();
+      await release.promise;
+    });
+    void holder.catch(entered.reject);
+    await entered.promise;
+    const register = vi.fn(async () => {
+      vi.advanceTimersByTime(30_001);
+      return { goalId };
+    });
+    const registration = store.withDirectorRegistrationLock(operationId, signal(), register);
+    void registration.catch(() => undefined);
+
+    try { await vi.advanceTimersByTimeAsync(30_000); }
+    finally { release.resolve(); await holder; }
+    await vi.advanceTimersByTimeAsync(999);
+    expect(register).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(registration).resolves.toEqual({ goalId });
+    expect(register).toHaveBeenCalledTimes(1);
+  }, 10_000);
 });
 
 describe('durable daemon event storage', () => {
@@ -776,6 +1387,33 @@ describe('durable daemon event storage', () => {
     await store.markSettled('a', outcome);
   });
 
+  it('reuses a start failure result only for the original event and generation', async () => {
+    const directory = await root();
+    const store = new FileEventStore(directory);
+    const accepted = event('start-failure', 1);
+    const failure: TurnResult = { ...result(accepted), outcome: { kind: 'failed', message: 'Start save failed' } };
+    await store.accept(accepted);
+    await expect(store.saveResultIfStarted(accepted.eventId, failure)).resolves.toBe(false);
+    await expect(store.saveResultAfterStartFailure(accepted.eventId, {
+      ...failure, outcome: { kind: 'completed', result: { kind: 'reply', message: 'No turn ran' } },
+    })).rejects.toThrow();
+    await store.markStarted(accepted.eventId, failure);
+
+    await expect(store.saveResultAfterStartFailure(accepted.eventId, { ...failure, operationId: 'other' })).rejects.toThrow();
+    await expect(store.saveResultAfterStartFailure(accepted.eventId, { ...failure, generation: failure.generation + 1 })).rejects.toThrow();
+    await store.saveResultAfterStartFailure(accepted.eventId, failure);
+    await store.markSettled(accepted.eventId, failure);
+
+    const reopened = new FileEventStore(directory);
+    await reopened.saveResultAfterStartFailure(accepted.eventId, failure);
+    await expect(reopened.saveResultAfterStartFailure(accepted.eventId, {
+      ...failure, outcome: { kind: 'failed', message: 'Different failure' },
+    })).rejects.toThrow();
+    expect(await reopened.readTurns(accepted.conversationId)).toEqual([
+      expect.objectContaining({ operationId: accepted.operationId, pending: false, outcome: failure.outcome }),
+    ]);
+  });
+
   it('persists a legacy interrupted message above one MiB through event and conversation stores', async () => {
     const directory = await root();
     const store = new FileEventStore(directory);
@@ -839,21 +1477,79 @@ describe('durable daemon event storage', () => {
     expect(pending).toEqual([]);
   });
 
-  it.each(['rename', 'after-rename', 'lock-release'] as const)('discards a failed acceptance across restart (%s)', async (phase) => {
+  it.each(['rename', 'after-rename'] as const)('discards a failed acceptance across restart (%s)', async (phase) => {
     const directory = await root();
     const store = new FileEventStore(directory);
     const input = event('rejected', 1);
     if (phase === 'rename') injection.renameFailure = true;
-    else if (phase === 'after-rename') injection.afterRenameFailure = true;
-    else injection.lockReleaseFailures = 1;
+    else injection.afterRenameFailure = true;
     await expect(store.accept(input)).rejects.toThrow();
-    if (phase === 'lock-release') await rm(join(directory, 'daemon-events', '.lock'));
     const restored = await new FileEventStore(directory).restore();
     const pending = [];
     for await (const value of restored.pending) pending.push(value);
     expect(pending).toEqual([]);
     expect(await store.accept(event('resent', 2))).toEqual({ kind: 'stored' });
     expect(await store.accept(input)).toEqual({ kind: 'stored' });
+  });
+
+  it.each(['ordinary', 'web', 'delegated'] as const)('keeps a synchronized %s acceptance when temporary cleanup fails', async (kind) => {
+    const directory = await root();
+    const store = new FileEventStore(directory);
+    const operationId = randomUUID();
+    const input: AcceptedEvent = kind === 'web'
+      ? { ...event(webOperationEventId(operationId), 1), requestId: webOperationRequestId({ id: operationId, fingerprint: 'a'.repeat(64) }) }
+      : kind === 'delegated'
+        ? { ...event('delegated', 1), conversationId: conversationId({ kind: 'daemon' }), source: 'daemon', lane: 'other',
+          event: { kind: 'manager_result', managerId: id, operationId, outcome: 'completed' } }
+        : event('ordinary', 1);
+    const path = join(directory, 'daemon-events', `${createHash('sha256').update(input.eventId).digest('hex')}.json`);
+    const { fail, publish } = failTemporaryCleanupOf(path);
+    const log = vi.fn(async (_message: string) => {});
+    const restoreLog = installDaemonErrorLog(log);
+    try {
+      const acceptance = await store.accept(input).then((value) => ({ value }), (error: unknown) => ({ error }));
+      expect(fail.mock.calls).toEqual([[true]]);
+      expect(acceptance).toEqual({ value: { kind: 'stored' } });
+      expect(log.mock.calls.flat()).toEqual(['temporary cleanup failed']);
+    } finally { restoreLog(); }
+    const reader = new FileEventStore(directory);
+    const pending = [];
+    for await (const record of (await reader.restore()).pending) pending.push(record);
+    expect(pending).toEqual([{ state: 'queued', event: input }]);
+    await expect(reader.accept(input)).resolves.toEqual({ kind: 'duplicate', state: 'queued', event: input });
+    expect(publish).toHaveBeenCalledOnce();
+    if (kind === 'web') {
+      await expect(reader.readQueuedWebOperation(operationId)).resolves.toEqual(input);
+      await expect(reader.readWebAcceptance(operationId)).resolves.toBeUndefined();
+      await reader.markStarted(input.eventId, result(input));
+      await expect(reader.readWebAcceptance(operationId)).resolves.toEqual(input);
+    }
+  });
+
+  it.skipIf(process.platform === 'win32').each(['ordinary', 'web'] as const)('discards a %s acceptance when directory sync and cleanup both fail', async (kind) => {
+    const directory = await root();
+    const store = new FileEventStore(directory);
+    const operationId = randomUUID();
+    const input = kind === 'web'
+      ? { ...event(webOperationEventId(operationId), 1), requestId: webOperationRequestId({ id: operationId, fingerprint: 'a'.repeat(64) }) }
+      : event('ordinary', 1);
+    const path = join(directory, 'daemon-events', `${createHash('sha256').update(input.eventId).digest('hex')}.json`);
+    const { fail, publish } = failTemporaryCleanupOf(path);
+    injection.eventDirectorySyncFailure = true;
+    await expect(store.accept(input)).rejects.toMatchObject({
+      errors: [expect.objectContaining({ message: 'event directory sync failed' }),
+        expect.objectContaining({ message: 'temporary cleanup failed' })],
+    });
+    expect(fail.mock.calls).toEqual([[false]]);
+    expect(publish).toHaveBeenCalledOnce();
+    const reader = new FileEventStore(directory);
+    await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' });
+    if (kind === 'web') {
+      await expect(reader.readQueuedWebOperation(operationId)).resolves.toBeUndefined();
+      await expect(reader.readWebAcceptance(operationId)).resolves.toBeUndefined();
+    }
+    const { pending } = await reader.restore();
+    await expect(pending[Symbol.asyncIterator]().next()).resolves.toMatchObject({ done: true });
   });
 
   it.each([1, 2])('recovers a committed Web receipt and starts its turn after %s transient lock release failures', async (failedReleases) => {
@@ -985,16 +1681,21 @@ describe('durable daemon event storage', () => {
     expect(settled).toEqual([]);
   });
 
-  it('retains queued data after a failed start write and allows a retry', async () => {
+  it('retains queued data when permission blocks a start write and allows retry after access returns', async () => {
     const directory = await root();
     const store = new FileEventStore(directory);
     const input = event('a', 1);
     await store.accept(input);
-    injection.renameFailure = true;
-    await expect(store.markStarted('a', result(input))).rejects.toThrow();
+    injection.beforeSync = async () => { throw Object.assign(new Error('Start write denied'), { code: 'EACCES' }); };
+    try { await expect(store.markStarted('a', result(input))).rejects.toThrow('Start write denied'); }
+    finally { injection.beforeSync = undefined; }
     const restored = await new FileEventStore(directory).restore();
-    for await (const value of restored.pending) expect(value.state).toBe('queued');
+    const pending = [];
+    for await (const value of restored.pending) pending.push(value);
+    expect(pending).toEqual([{ state: 'queued', event: input }]);
     await store.markStarted('a', result(input));
+    expect(await new FileEventStore(directory).readTurns(input.conversationId))
+      .toMatchObject([{ operationId: input.operationId, pending: false }]);
     expect((await readdir(join(directory, 'daemon-events'))).some((name) => name.endsWith('.tmp'))).toBe(false);
   });
 });
@@ -1270,6 +1971,36 @@ describe('conditional conversation state persistence', () => {
     expect(await restarted.save(turn, { ...change, operationId: 'other' }, signal())).toMatchObject({ kind: 'error', code: 'version_conflict' });
   });
 
+  it('returns a committed duplicate receipt when cancellation arrives during its lookup', async () => {
+    const directory = await root();
+    const store = new ConversationStateStore(directory);
+    await store.create(record());
+    const change = { operationId: 'cancelled-duplicate-lookup', expectedVersion: 0,
+      session: { provider: 'codex', model: null, sessionId: 'saved' } };
+    await store.save(turn, change, signal());
+
+    const entered = deferred<void>();
+    const release = deferred<void>();
+    const internalStore = store as unknown as { load: (conversationId: string) => Promise<unknown> };
+    const load = internalStore.load.bind(store);
+    const loadSpy = vi.spyOn(internalStore, 'load').mockImplementation(async (conversationId) => {
+      entered.resolve();
+      await release.promise;
+      return load(conversationId);
+    });
+    const abort = new AbortController();
+    const retry = store.save(turn, change, abort.signal);
+    try {
+      await entered.promise;
+      abort.abort();
+      release.resolve();
+      await expect(retry).resolves.toEqual({ kind: 'state_saved', version: 1, duplicate: true });
+    } finally {
+      release.resolve();
+      loadSpy.mockRestore();
+    }
+  });
+
   it('reconciles a committed conversation save and rejects operation reuse by another turn', async () => {
     const directory = await root();
     const store = new ConversationStateStore(directory);
@@ -1280,6 +2011,26 @@ describe('conditional conversation state persistence', () => {
     expect(await new ConversationStateStore(directory).save(turn, change, signal())).toEqual({ kind: 'state_saved', version: 1, duplicate: true });
     expect(await store.save({ ...turn, generation: 2 }, change, signal())).toMatchObject({ kind: 'error', code: 'forbidden' });
     expect((await store.read(id))?.state.version).toBe(1);
+  });
+
+  it('applies a turn result once after its conversation write loses the rename acknowledgement', async () => {
+    const directory = await root();
+    const store = new ConversationStateStore(directory);
+    await store.create(record());
+    const input = { ...event('apply-result', 1), conversationId: id };
+    const change = { operationId: 'apply-result-change', expectedVersion: 0,
+      session: { provider: 'codex', model: null, sessionId: 'result-session' } };
+    const saved = { ...result(input), outcome: { kind: 'completed', result: { kind: 'reply', message: 'Done' }, change } } satisfies TurnResult;
+    const published = vi.fn();
+    injection.afterRename = published;
+    injection.afterRenameFailure = true;
+
+    await store.apply(saved);
+    const reader = new ConversationStateStore(directory);
+    expect((await reader.read(id))?.state).toMatchObject({ version: 1, session: change.session });
+    await reader.apply(saved);
+    expect((await reader.read(id))?.state.version).toBe(1);
+    expect(published).toHaveBeenCalledOnce();
   });
 
   it('bounds receipt history while preserving recent retries and rejecting old versions', async () => {
@@ -1330,6 +2081,26 @@ describe('conditional conversation state persistence', () => {
     expect((await store.read(id))?.state.session.sessionId).toBe('kept');
     expect((await readdir(join(directory, 'conversations'))).sort()).toEqual([`${id}.json`]);
   });
+
+  it('acknowledges the original conversation version when the deadline passes after publication', async () => {
+    vi.useFakeTimers();
+    const directory = await root();
+    const store = new ConversationStateStore(directory);
+    await store.create(record());
+    const published = vi.fn();
+    injection.afterRename = (path) => {
+      if (path !== join(directory, 'conversations', `${id}.json`)) return;
+      published();
+      vi.advanceTimersByTime(30_001);
+    };
+
+    const change = { operationId: 'published-after-deadline', expectedVersion: 0,
+      session: { provider: 'codex' as const, model: null, sessionId: 'kept' } };
+    await expect(store.save(turn, change, signal())).resolves.toEqual({ kind: 'state_saved', version: 1, duplicate: false });
+    expect(published).toHaveBeenCalledTimes(1);
+    const restored = await new ConversationStateStore(directory).read(id);
+    expect(restored?.state).toMatchObject({ version: 1, session: { sessionId: 'kept' } });
+  }, 10_000);
 
   it('waits for cancellation cleanup before replying, without publishing a version', async () => {
     const directory = await root();
@@ -1432,13 +2203,13 @@ describe('private asynchronous I/O and existing files', () => {
     expect(await registerDaemonOwner(directory, owner, io())).toBe(true);
     expect(await registerDaemonOwner(directory, owner, io())).toBe(false);
     expect(await readDaemonOwner(directory)).toEqual(owner);
-    await removeDaemonOwner(directory, { ...owner, pid: 123 }, io());
+    await removeDaemonOwner(directory, { ...owner, pid: 123 }, signal());
     expect(await readDaemonOwner(directory)).toEqual(owner);
     const state = { protocolVersion: 1 as const, endpoint: conversationIpcEndpoint(directory, process.platform, 501), capability: 'a'.repeat(64), owner };
     await writeDaemonIpcState(directory, state);
     expect(await readDaemonIpcState(directory)).toEqual(state);
     await writeDaemonOwner(directory, owner);
-    await removeDaemonOwner(directory, owner, io());
+    await removeDaemonOwner(directory, owner, signal());
     expect(await readDaemonOwner(directory)).toBeUndefined();
   });
 
@@ -1497,6 +2268,24 @@ describe('private asynchronous I/O and existing files', () => {
     expect(await store.find('C', '2')).toBeDefined();
     expect(await store.find('C', '3')).toBeDefined();
   });
+
+  it('saves a Slack inquiry binding once after waiting to retry its storage lock', async () => {
+    vi.useFakeTimers();
+    const directory = await root();
+    const repositoryDirectory = '/repo';
+    const binding = { channelId: 'C', parentTs: '1', questionId: '650e8400-e29b-41d4-a716-446655440001',
+      target: { goalId, repositoryDirectory } };
+    const name = `${createHash('sha256').update(repositoryDirectory).digest('hex')}.json`;
+    const path = join(directory, 'slack-inquiries', name);
+    const unlock = await new FileAsyncLock().acquire(`${path}.lock`, io());
+    const save = new SlackInquiryBindings(directory, repositoryDirectory).save(binding);
+    void save.catch(() => undefined);
+    try { await vi.advanceTimersByTimeAsync(30_000); }
+    finally { await unlock(); }
+    await vi.advanceTimersByTimeAsync(1_000);
+    await save;
+    expect(JSON.parse(await readFile(path, 'utf8'))).toEqual([binding]);
+  }, 10_000);
 });
 
 

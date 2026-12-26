@@ -35,6 +35,7 @@ const sameTurn = (a: TurnIdentity, b: TurnIdentity): boolean => a.conversationId
 export function createTurnProcessRuntime(input: {
   transport: TurnTransport;
   createBusiness(configDirectory: string, assignment: ConversationAssignment): TurnBusiness | Promise<TurnBusiness>;
+  closeDiagnostics?(): Promise<void>;
   onFatal(error: unknown): void;
 }) {
   let initialized: { launchId: string; conversationId: string; assignment: ConversationAssignment } | undefined;
@@ -98,10 +99,14 @@ export function createTurnProcessRuntime(input: {
       if (pending.signal === undefined) removeRequest(requestId)?.reject(new Error('Turn process is shutting down'));
       else cancelRequest(requestId, pending);
     }
-    await initialization;
-    const results = await Promise.allSettled([active?.completion, business?.close()]);
-    const errors = results.flatMap((result) => result.status === 'rejected' ? [result.reason as unknown] : []);
-    if (errors.length > 0) throw new AggregateError(errors, 'Turn shutdown failed');
+    try {
+      await initialization;
+      const results = await Promise.allSettled([active?.completion, business?.close()]);
+      const errors = results.flatMap((result) => result.status === 'rejected' ? [result.reason as unknown] : []);
+      if (errors.length > 0) throw new AggregateError(errors, 'Turn shutdown failed');
+    } finally {
+      await input.closeDiagnostics?.();
+    }
     if (initialized !== undefined) await send({ ...envelope(), kind: 'shutdown_complete' });
   })();
   return {

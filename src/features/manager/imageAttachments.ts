@@ -4,6 +4,8 @@ import { basename, join, relative, resolve, sep } from 'node:path';
 import type { ManagerImageAttachmentReference } from '../../shared/types/image-attachments.js';
 import { ConversationImageStore, ensureImageDirectory } from '../../infra/conversations/imageAttachments.js';
 import { readPrivateFile, writeNewPrivateFile, writePrivateFile } from '../../infra/daemon/privateFile.js';
+import { reportDaemonError } from '../../infra/daemon/diagnostics.js';
+import type { DaemonSaveAttempt, MeasureSaveWrite } from '../../infra/daemon/lock.js';
 import { createImageAttachmentCollection } from '../../shared/utils/imageAttachmentStore.js';
 import { MAX_INLINE_IMAGE_BYTES, validatePastedImage } from '../interactive/inlineImagePaste.js';
 import { selectReferencedImageAttachments } from '../../shared/utils/imageAttachmentSelection.js';
@@ -70,30 +72,34 @@ export class ManagerImageAttachments {
 
   async prepare(cwd: string, conversationId: string, owner: string, sourcePath: string): Promise<ManagerImageAttachmentReference> {
     const store = new ConversationImageStore(cwd, conversationId);
-    return store.exclusive(async () => {
+    return store.exclusiveForSave(async (attempt) => {
       const data = await readImage(cwd, sourcePath, true);
       const image = validatePastedImage(data, basename(sourcePath));
-      return this.storeImage(store, owner, image.data, image.mimeType);
+      return this.storeImage(store, owner, image.data, image.mimeType, attempt.measureWrite, attempt);
     });
   }
 
-  private async storeImage(store: ConversationImageStore, owner: string, data: Buffer, mimeType: string): Promise<ManagerImageAttachmentReference> {
+  private async storeImage(store: ConversationImageStore, owner: string, data: Buffer, mimeType: string,
+    measureWrite: MeasureSaveWrite, attempt?: DaemonSaveAttempt): Promise<ManagerImageAttachmentReference> {
     const metadata = await store.read();
     const id = randomUUID();
     if (metadata.images.some((image) => image.id === id)) throw new ConversationError('invalid_input');
+    attempt?.signal.throwIfAborted();
     await ensureImageDirectory(store.cwd, ['.takt', 'manager-images', store.conversationId, 'attachments']);
-    await writePrivateFile(join(store.directory, '.gitignore'), '*\n');
+    const writeFirstFile: (write: (signal?: AbortSignal) => Promise<void>) => Promise<void> = attempt?.write ?? measureWrite;
+    await writeFirstFile((signal) => writePrivateFile(join(store.directory, '.gitignore'), '*\n', signal,
+      { reportCommittedCleanupFailure: reportDaemonError }));
     const attachments = createImageAttachmentCollection({ tmpRoot: store.root, sessionId: store.conversationId,
       initialAttachments: metadata.images.map((image) => ({ ...image, tempPath: store.path(image.fileName) })),
       initialAttachmentIndex: metadata.lastIndex }, async (attachment, data) => {
       const index = Number(attachment.placeholder.match(/\d+/u)![0]);
-      await store.save({ ...metadata, lastIndex: index });
-      await writeNewPrivateFile(attachment.tempPath, data);
+      await store.save({ ...metadata, lastIndex: index }, measureWrite);
+      await measureWrite(() => writeNewPrivateFile(attachment.tempPath, data));
     });
     const saved = await attachments.saveImage(data, mimeType);
     try {
       await store.save({ ...metadata, images: [...metadata.images, { id, owner, placeholder: saved.placeholder, fileName: saved.fileName }],
-        lastIndex: Number(saved.placeholder.match(/\d+/u)![0]) });
+        lastIndex: Number(saved.placeholder.match(/\d+/u)![0]) }, measureWrite);
     } catch (error) {
       await unlink(saved.tempPath);
       throw error;
@@ -117,7 +123,7 @@ export class ManagerImageAttachments {
         }
         selected.push(image);
       }
-      return targetStore.exclusiveWithAcquisitionTimeout(async () => {
+      return targetStore.exclusiveWithAcquisitionTimeout(async (measureWrite) => {
         const owner = randomUUID();
         const copies: ManagerImageAttachmentReference[] = [];
         const placeholders = new Map<string, string>();
@@ -126,7 +132,7 @@ export class ManagerImageAttachments {
             signal.throwIfAborted();
             const bytes = await readManagerImage(source.cwd, sourceStore.path(image.fileName));
             const validated = validatePastedImage(bytes, image.fileName);
-            const copy = await this.storeImage(targetStore, owner, validated.data, validated.mimeType);
+            const copy = await this.storeImage(targetStore, owner, validated.data, validated.mimeType, measureWrite);
             copies.push(copy);
             placeholders.set(image.placeholder, copy.placeholder);
           }
@@ -139,13 +145,13 @@ export class ManagerImageAttachments {
           return await accept(transferredText, copies.map((image) => image.id));
         } finally {
           // Admission can persist before its response fails; keep copies referenced by the durable event.
-          await this.discardUnreferencedTransfer(targetStore, owner);
+          await this.discardUnreferencedTransfer(targetStore, owner, measureWrite);
         }
-      });
-    });
+      }, signal);
+    }, signal);
   }
 
-  private async discardUnreferencedTransfer(store: ConversationImageStore, owner: string): Promise<void> {
+  private async discardUnreferencedTransfer(store: ConversationImageStore, owner: string, measureWrite: MeasureSaveWrite): Promise<void> {
     const metadata = await store.read();
     const unused = [];
     for (const image of metadata.images) {
@@ -155,15 +161,15 @@ export class ManagerImageAttachments {
     const ids = new Set(unused.map((image) => image.id));
     const deleting = [...metadata.deleting ?? [], ...unused];
     const remaining = { ...metadata, images: metadata.images.filter((image) => !ids.has(image.id)) };
-    await store.save({ ...remaining, deleting });
+    await store.save({ ...remaining, deleting }, measureWrite);
     for (const image of deleting) await removePrivateImageCopy(store.cwd, store.path(image.fileName));
     delete remaining.deleting;
-    await store.save(remaining);
+    await store.save(remaining, measureWrite);
   }
 
   async accept<T>(cwd: string, conversationId: string, owner: string, text: string, ids: readonly string[], accept: () => Promise<T>): Promise<T> {
     const store = new ConversationImageStore(cwd, conversationId);
-    return store.exclusive(async () => {
+    return store.exclusiveForSave(async (attempt) => {
       const metadata = await store.read();
       for (const id of ids) {
         const image = metadata.images.find((image) => image.id === id);
@@ -173,13 +179,14 @@ export class ManagerImageAttachments {
       const referenced = selectReferencedImageAttachments(text, images.map((image) => ({ placeholder: image.placeholder,
         tempPath: image.path, fileName: basename(image.path) })));
       if (referenced.length !== images.length) throw new ConversationError('invalid_input');
+      attempt.handOff();
       return accept();
     });
   }
 
   async release(cwd: string, conversationId: string, owner: string, isConnected: () => boolean = () => false): Promise<void> {
     const store = new ConversationImageStore(cwd, conversationId);
-    await store.exclusive(async () => {
+    await store.exclusiveForSave(async (attempt) => {
       if (isConnected()) return;
       let metadata = await store.read();
       const workflows = [];
@@ -197,7 +204,10 @@ export class ManagerImageAttachments {
           const parts = suffix.split(sep);
           if (parts.includes('..') || (index === 0 ? !suffix.startsWith(join('.takt', 'tasks') + sep)
             : suffix !== join('context', 'task'))) throw new Error('Invalid manager image copy directory');
-          for (const fileName of fileNames) await removePrivateImageCopy(copy.root, join(copy.taskDirectory, 'attachments', fileName));
+          for (const fileName of fileNames) {
+            await removePrivateImageCopy(copy.root, join(copy.taskDirectory, 'attachments', fileName), (path) =>
+              attempt.write(() => unlink(path)));
+          }
         }
       }
       if (metadata.workflows !== undefined) metadata = { ...metadata, workflows };
@@ -211,12 +221,12 @@ export class ManagerImageAttachments {
       // Persist removal from the published set before unlink, retaining failed deletions for recovery.
       metadata = { ...metadata, images: metadata.images.filter((image) => !removed.has(image.id)),
         ...(deleting.length === 0 ? {} : { deleting }) };
-      await store.save(metadata);
+      await store.save(metadata, attempt.write);
       for (const image of deleting) await removePrivateImageCopy(cwd, store.path(image.fileName));
       if (metadata.deleting !== undefined) {
         const completed = { ...metadata };
         delete completed.deleting;
-        await store.save(completed);
+        await store.save(completed, attempt.measureWrite);
       }
     });
   }

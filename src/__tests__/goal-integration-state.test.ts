@@ -114,7 +114,8 @@ function syncGitResult(args: string[], target: string, included: boolean) {
 }
 beforeEach(() => {
   vi.resetAllMocks(); goal = goalRecord();
-  agreement.lock.mockImplementation(async (_cwd: string, _id: string, _signal: AbortSignal | undefined, action: () => Promise<unknown>) => action());
+  agreement.lock.mockImplementation(async (_cwd: string, _id: string, _signal: AbortSignal | undefined,
+    action: (measureWrite: import('../infra/daemon/lock.js').MeasureSaveWrite) => Promise<unknown>) => action((write) => write()));
   goalOrigin.has.mockResolvedValue(false);
   doubles.hasMergeBase.mockResolvedValue(true);
   clones.load.mockReturnValue({ clonePath: '/takt-worktrees/task-clone' });
@@ -1382,7 +1383,7 @@ it.each(['read', 'update'] as const)('retains the PR and records every body %s f
     expect(goal.notifications).toEqual(blocked
       ? [...previous.notifications!, expect.objectContaining({ kind: 'blocked', severity: 'error', body: expect.stringContaining(failure) })]
       : previous.notifications);
-    expect(saveManagerEvent).toHaveBeenLastCalledWith('/project', { kind: 'pr_failed', goalId: goal.id, expectedSha: sourceSha, reason: failure });
+    expect(saveManagerEvent).toHaveBeenLastCalledWith('/project', { kind: 'pr_failed', goalId: goal.id, expectedSha: sourceSha, reason: failure }, expect.any(Function));
   }
   expect(saveManagerEvent).toHaveBeenCalledTimes(2);
 });
@@ -1407,7 +1408,7 @@ it.each([
   expect(prepareGoalPullRequest).toHaveBeenCalledTimes(2);
   expect(goal.workLog).toHaveLength(2);
   expect(saveManagerEvent).toHaveBeenCalledTimes(2);
-  expect(saveManagerEvent).toHaveBeenLastCalledWith('/project', { kind: 'pr_failed', goalId: goal.id, expectedSha: sourceSha, reason: failure });
+  expect(saveManagerEvent).toHaveBeenLastCalledWith('/project', { kind: 'pr_failed', goalId: goal.id, expectedSha: sourceSha, reason: failure }, expect.any(Function));
 });
 
 it.each([false, true])('respects disabled blocked notifications while retaining PR failure evidence (saved PR: %s)', async (withPr) => {
@@ -1416,7 +1417,7 @@ it.each([false, true])('respects disabled blocked notifications while retaining 
   await completeGoal('/project', goal.id, sourceSha, 'evidence', 'approve', undefined, { ...policy, blocked: false }, 'Check', 'ja');
   expect(goal.pullRequest).toBeUndefined();
   expect(goal.notifications?.map((notification) => notification.kind)).toEqual(['awaiting_merge']);
-  expect(vi.mocked(saveManagerEvent)).toHaveBeenLastCalledWith('/project', expect.objectContaining({ kind: 'pr_failed', expectedSha: sourceSha, reason: expect.stringContaining('commit_refs') }));
+  expect(vi.mocked(saveManagerEvent)).toHaveBeenLastCalledWith('/project', expect.objectContaining({ kind: 'pr_failed', expectedSha: sourceSha, reason: expect.stringContaining('commit_refs') }), expect.any(Function));
   expect(goal.workLog.at(-1)?.summary).toContain('commit_refs');
 });
 
@@ -1504,7 +1505,7 @@ it('records failed pushes of a newly reviewed SHA and restores the existing PR o
   expect(result).toMatchObject({ status: 'awaiting_merge', goal: { pullRequest: undefined, completion: { goalSha: nextSha } } });
   expect(goal.pullRequest).toBeUndefined();
   expect(goal.status).toBe('awaiting_merge');
-  expect(vi.mocked(saveManagerEvent)).toHaveBeenLastCalledWith('/project', expect.objectContaining({ kind: 'pr_failed', expectedSha: nextSha, reason: expect.stringContaining('commit_refs') }));
+  expect(vi.mocked(saveManagerEvent)).toHaveBeenLastCalledWith('/project', expect.objectContaining({ kind: 'pr_failed', expectedSha: nextSha, reason: expect.stringContaining('commit_refs') }), expect.any(Function));
   expect(goal.workLog.at(-1)?.summary).toContain('commit_refs');
   expect(goal.notifications?.filter((notice) => notice.kind === 'blocked')).toEqual([
     expect.objectContaining({ id: goal.workLog.at(-1)!.id, severity: 'error' }),
@@ -1836,9 +1837,10 @@ describe('branch and local completion guards', () => {
   it('holds the goal agreement lock while integrating a task', async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
-    agreement.lock.mockImplementation(async (_cwd: string, _id: string, _signal: AbortSignal | undefined, action: () => Promise<unknown>) => {
+    agreement.lock.mockImplementation(async (_cwd: string, _id: string, _signal: AbortSignal | undefined,
+      action: (measureWrite: import('../infra/daemon/lock.js').MeasureSaveWrite) => Promise<unknown>) => {
       await gate;
-      return action();
+      return action((write) => write());
     });
 
     const pending = integrateGoalTask('/project', goal.id, 'task', sourceSha, undefined, policy, 'ja', false);

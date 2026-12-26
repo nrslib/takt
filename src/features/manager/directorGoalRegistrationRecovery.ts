@@ -74,13 +74,13 @@ export async function reconcileRegistration(configDirectory: string, context: St
 export async function recoverDirectorRegistration(configDirectory: string, context: StoredRegistrationContext,
   reason: string, signal: AbortSignal): Promise<DirectorRegistrationProgress> {
   const events = new FileEventStore(configDirectory);
-  return events.withDirectorRegistrationLock(context.operationId, signal, async () => {
+  return events.withDirectorRegistrationLock(context.operationId, signal, async (measureWrite) => {
     await requireProposal(events, context, signal);
     const previous = await events.readDirectorRegistration(context.operationId, signal);
     if (previous !== undefined && previous.state !== 'running') return previous;
     const progress = await reconcileRegistration(configDirectory, context,
       { ...(previous ?? { goals: [], createdGoalIds: [] }), state: 'failed', error: sanitizeSensitiveText(reason) });
-    await events.saveDirectorRegistration(context.operationId, progress);
+    await events.saveDirectorRegistration(context.operationId, progress, measureWrite);
     return progress;
   });
 }

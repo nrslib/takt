@@ -11,6 +11,9 @@ import { ControlledTurnRunner, deferred, input } from './helpers/controlledDaemo
 import * as assignmentLocks from '../infra/conversations/assignmentLock.js';
 import { withManagerLifecycleLock } from '../infra/conversations/managerLifecycleLock.js';
 import { FileAsyncLock } from '../infra/daemon/lock.js';
+import { installDaemonErrorLog } from '../infra/daemon/diagnostics.js';
+import * as privateSyncFiles from '../shared/utils/private-file.js';
+import * as atomicFiles from '../shared/utils/atomic-file.js';
 import { DirectorManagerStateStore } from '../infra/director/managerState.js';
 import type { EventInput } from '../core/daemon/events.js';
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -308,6 +311,56 @@ it('rejects autonomous recovery and an unverified human claim before withdrawing
   }, time);
   expect(await inquiries.get(question.id)).toEqual({ ...question, status: 'withdrawn', withdrawnAt: expect.any(String),
     withdrawalReason: expect.stringContaining(operationId) });
+});
+
+it.each(['goal', 'standalone', 'answered'] as const)('accounts for the actual write during %s inquiry withdrawal', async (kind) => {
+  const cwd = await seedManager(`withdraw-diagnostics-${kind}`);
+  const assignment = { kind: 'repository' as const, repositoryDirectory: cwd };
+  const inquiries = new StandaloneInquiryStore(directory, assignment);
+  const goal = goalRecord();
+  const goals = new GoalStore(cwd);
+  const question = kind === 'goal' ? createInquiry({ body: 'May I publish this?' })
+    : await inquiries.create({ body: 'May I publish this?' });
+  if (kind === 'goal') await goals.create({ ...goal, questions: [question] });
+  const f = await withdrawalFixture(assignment);
+  const target = kind === 'goal' ? { cwd, goalId: goal.id, questionId: question.id } : { inquiryId: question.id };
+
+  await f.run('publish-this', async () => {
+    const operationId = await f.relay('Publish this', cwd);
+    if (kind === 'answered') await inquiries.answerForPublication(question.id, { text: 'Please wait' }, 'slack');
+    let now = 0;
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+    const acquire = FileAsyncLock.prototype.acquire;
+    const locks = vi.spyOn(FileAsyncLock.prototype, 'acquire').mockImplementation(async function (this: FileAsyncLock, path, options) {
+      const release = await acquire.call(this, path, options);
+      if (path.endsWith(`/manager-locks/${f.managerId}.lock`) || path.endsWith(`/assignment-locks/${f.managerId}.lock`)) now += 4_000;
+      return release;
+    });
+    const originalGoalWrite = privateSyncFiles.writePrivateFile;
+    const goalWrites = vi.spyOn(privateSyncFiles, 'writePrivateFile').mockImplementation((path, ...args) => {
+      if (path.endsWith(`/${goal.id}/goal.json`)) now += 2_000;
+      originalGoalWrite(path, ...args);
+    });
+    const originalInquiryWrite = atomicFiles.writeFileAtomic;
+    const inquiryWrites = vi.spyOn(atomicFiles, 'writeFileAtomic').mockImplementation((path, ...args) => {
+      if (path.endsWith(`/inquiries/${question.id}.json`)) now += 2_000;
+      originalInquiryWrite(path, ...args);
+    });
+    const messages: string[] = [];
+    const restore = installDaemonErrorLog(async () => {}, async (message) => { messages.push(message); });
+    try {
+      const status = kind === 'answered' ? 'answered' : 'withdrawn';
+      expect(decoded(await f.withdraw(operationId, target))).toMatchObject({ status });
+      const saved = kind === 'goal' ? (await goals.get(goal.id)).questions?.[0] : await inquiries.get(question.id);
+      expect(saved).toMatchObject({ id: question.id, status });
+      expect(goalWrites.mock.calls.filter(([path]) => path.endsWith('/goal.json'))).toHaveLength(kind === 'goal' ? 1 : 0);
+      expect(inquiryWrites.mock.calls.filter(([path]) => path.endsWith(`/inquiries/${question.id}.json`))).toHaveLength(kind === 'standalone' ? 1 : 0);
+      expect(messages).toEqual(kind === 'answered' ? [] : Array(2).fill(
+        'Daemon storage file-locks attempt=1 outcome=saved lockWaitMs=4000 writeMs=2000'));
+    } finally {
+      restore(); clock.mockRestore(); locks.mockRestore(); goalWrites.mockRestore(); inquiryWrites.mockRestore();
+    }
+  }, { occurredAt: new Date(Date.parse(question.createdAt!) + 1).toISOString() });
 });
 
 it('preserves the human answer saved after relay acceptance and before withdrawal', async () => {

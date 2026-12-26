@@ -1,4 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, watch, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -30,9 +31,69 @@ import { createTaskRunForceFailStorage } from '../features/tasks/list/taskRunFor
 import { ControlledTurnRunner } from './helpers/controlledDaemon.js';
 import { goalRecord } from './helpers/goal-fixtures.js';
 import { firstTextContent } from './helpers/mcp-content.js';
+import { createSessionImageAttachmentStore } from '../features/interactive/imageAttachments.js';
+import { ManagerImageAttachments } from '../features/manager/imageAttachments.js';
+import { withManagerImageTask } from '../features/tasks/managerImageAttachments.js';
+import { ConversationImageStore } from '../infra/conversations/imageAttachments.js';
+import { conversationId } from '../infra/conversations/identity.js';
+import { saveEnqueuedTaskFile } from '../infra/task/enqueuedTaskFile.js';
+import { readImageSaveDiagnostics, writeImageSaveProbe } from './helpers/image-save-diagnostics.js';
 
 const inspectBuiltinProject = BuiltinProjectHost.prototype.inspect;
 const startBuiltinProject = BuiltinProjectHost.prototype.start;
+
+it.each(['quiet', 'metadata'] as const)('reports image reference updates from the real built-in worker (%s)', async (probe) => {
+  const directory = getGlobalConfigDir();
+  const project = mkdtempSync(join(directory, 'pool-image-'));
+  const id = conversationId({ kind: 'repository', repositoryDirectory: project });
+  const temporary = createSessionImageAttachmentStore(project);
+  let host: BuiltinProjectHost | undefined;
+  const originalNodeOptions = process.env.NODE_OPTIONS;
+  try {
+    execFileSync('git', ['init', '--initial-branch=main'], { cwd: project, env: createGitEnvironment(false), stdio: 'ignore' });
+    writeFileSync(join(directory, 'config.yaml'), 'provider: mock\nlanguage: en\n');
+    invalidateGlobalConfigCache();
+    mkdirSync(join(project, '.takt', 'workflows'), { recursive: true });
+    writeFileSync(join(project, '.takt', 'config.yaml'),
+      'provider: mock\nlanguage: en\nbranch_name_strategy: romaji\nmanager:\n  auto_run: true\n');
+    writeFileSync(join(project, '.takt', 'workflows', 'image-worker.yaml'),
+      'name: image-worker\ninitial_step: work\nsteps:\n  - name: work\n    persona: coder\n    instruction: "{task}"\n    rules:\n      - condition: "when(true)"\n        next: COMPLETE\n');
+    const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('worker fixture image')]);
+    const source = await temporary.saveImage(png, 'image/png');
+    const images = new ManagerImageAttachments({ async hasImageReference() { return false; } });
+    const image = await images.prepare(project, id, randomUUID(), source.tempPath);
+    const goal = await new GoalStore(project).create(goalRecord());
+    const enqueued = await withManagerImageTask({
+      imageRoot: project, conversationId: id, repositoryDirectory: project,
+      task: `Inspect \`${image.path}\``, saveTaskFile: saveEnqueuedTaskFile,
+    }, (task, save) => save(project, task, { workflow: 'image-worker', worktree: false, goalId: goal.id }));
+    const preload = writeImageSaveProbe(directory, 'worker-pool-project', probe, image.path);
+    process.env.NODE_OPTIONS = `--import ${JSON.stringify(preload)}`;
+    const moduleUrl = pathToFileURL(join(process.cwd(), 'dist', 'infra', 'worker-pool', 'projectHost.js')).href;
+    const packaged = await import(moduleUrl) as typeof import('../infra/worker-pool/projectHost.js');
+    const finished: (string | undefined)[] = [];
+    host = new packaged.BuiltinProjectHost(project, directory, (taskName) => { finished.push(taskName); });
+    expect(await host.start(enqueued.taskName, 'builtin')).toEqual({ kind: 'started' });
+    await vi.waitFor(() => expect(finished).toEqual([enqueued.taskName]), { timeout: 30_000 });
+    await host.close();
+    host = undefined;
+    const record = new TaskStore(project).read().tasks.find((task) => task.name === enqueued.taskName);
+    expect(record?.status).toBe('completed');
+    if (!record?.run_slug) throw new Error('Expected the completed image task to have a run');
+    const run = buildRunPaths(project, record.run_slug);
+    const [workflow] = (await new ConversationImageStore(project, id).read()).workflows ?? [];
+    expect(workflow?.copies).toEqual([{ root: run.runRootAbs, taskDirectory: run.contextTaskAbs }]);
+    expect(readFileSync(join(run.contextTaskAbs, 'attachments', 'image-1.png'))).toEqual(png);
+    expect(readImageSaveDiagnostics(directory)).toEqual(probe === 'quiet' ? [] : [
+      expect.stringMatching(/^Daemon storage image-attachments attempt=1 outcome=saved lockWaitMs=0 writeMs=6000$/u),
+    ]);
+  } finally {
+    if (originalNodeOptions === undefined) delete process.env.NODE_OPTIONS;
+    else process.env.NODE_OPTIONS = originalNodeOptions;
+    try { await host?.close(); }
+    finally { temporary.cleanup(); }
+  }
+}, 60_000);
 
 function waitForDirectoryEvent(directory: string, name: string, requireExists = false): Promise<void> {
   return new Promise((resolve, reject) => {

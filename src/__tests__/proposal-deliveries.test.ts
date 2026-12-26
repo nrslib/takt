@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Dir, Dirent } from 'node:fs';
 import { opendir } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
+import type { DaemonSaveAttempt } from '../infra/daemon/lock.js';
 import { ProposalDeliveries } from '../infra/daemon/proposalDeliveries.js';
 import { readEntirePrivateFile, writePrivateFile } from '../infra/daemon/privateFile.js';
 
@@ -14,7 +15,13 @@ vi.mock('node:fs/promises', async (importOriginal) => ({
 }));
 vi.mock('../infra/daemon/lock.js', () => ({
   FileAsyncLock: class {
-    async exclusive<T>(_path: string, operation: () => Promise<T>): Promise<T> { return operation(); }
+    async save<T>(_paths: readonly string[], { signal }: { signal: AbortSignal }, operation: (attempt: DaemonSaveAttempt) => Promise<T>): Promise<T> {
+      return operation({ signal, measureWrite: (write) => write(), write: (action) => action(signal),
+        writeFile: async (path, content, measureWrite = (write) => write()) => {
+          signal.throwIfAborted();
+          await measureWrite(() => writePrivateFile(path, content, signal));
+        }, markCommitted() {}, handOff: () => signal.throwIfAborted() });
+    }
   },
 }));
 

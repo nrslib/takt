@@ -69,7 +69,7 @@ async function stopDaemonInDirectory(directory: string): Promise<void> {
       await delay(PROCESS_POLL_MS);
     }
   }
-  await removeDaemonOwner(directory, owner, io());
+  await removeDaemonOwner(directory, owner, new AbortController().signal);
   log.info('Daemon exit confirmed', { pid: owner.pid });
 }
 
@@ -87,7 +87,7 @@ export async function ensureDaemon(options?: { retainConnection: true; configDir
     if (await isCurrentInstallation(owner, cliPath)) {
       const ready = await waitForDaemonConnection(directory, owner);
       if (typeof ready !== 'string') return handoff(ready);
-      if (ready === 'exited') await removeDaemonOwner(directory, owner, io());
+      if (ready === 'exited') await removeDaemonOwner(directory, owner, new AbortController().signal);
       if (await isDaemonOwnerRunning(owner, io())) throw new Error('Daemon IPC readiness was not confirmed');
     } else {
       if (owner.resident === true) {
@@ -163,6 +163,7 @@ async function startDaemon(directory: string, cliPath: string, mode: 'managed' |
     }
     await delay(PROCESS_POLL_MS);
   }
+  if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
   throw new Error('Daemon startup was not confirmed; see the global logs directory');
 }
 

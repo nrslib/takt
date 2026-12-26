@@ -28,6 +28,10 @@ export interface EventStore {
   markStarted(eventId: string, turn: TurnIdentity): Promise<void>;
   // apply の前に結果を durable にし、再起動時も provider を呼び直さない。
   saveResult(eventId: string, result: TurnResult): Promise<void>;
+  // 開始保存に失敗したときは、同じ世代の開始記録が公開済みの場合だけ結果を保存する。
+  saveResultIfStarted(eventId: string, result: TurnResult): Promise<boolean>;
+  // 開始保存の期限が尽きたターンの失敗結果を、ストレージ復旧後に queued または running から保存する。
+  saveResultAfterStartFailure(eventId: string, result: TurnResult): Promise<void>;
   // deferred はターンだけを終え、元イベントを queued に戻す。
   markSettled(eventId: string, result: TurnResult): Promise<void>;
   restore(): Promise<{ lastAcceptedSequence: number; pending: AsyncIterable<StoredEvent> }>;
@@ -92,7 +96,7 @@ export interface DaemonResources {
   close(): Promise<void>;
 }
 
-/** A が保存失敗を作り、組立側がログと保存回復後の retryStorage 呼出しに使う。 */
+/** A が保存失敗を作り、組立側がログに記録する。 */
 export interface DispatchFailure {
   phase: 'accept' | 'start' | 'settle' | 'progress';
   event: AcceptedEvent;

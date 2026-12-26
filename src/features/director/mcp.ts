@@ -83,7 +83,7 @@ export function createDirectorMcpServer(configDirectory: string, actions: Direct
     }
     const directories = [...prepared.values()].flatMap((value) => 'directories' in value ? value.directories : []);
     if (directories.length === 0) return;
-    try { await retain('director-assignment-locks', () => acquireRepositoryAssignmentLocks(configDirectory, directories, active)); }
+    try { await retain('director-assignment-locks', () => acquireRepositoryAssignmentLocks(configDirectory, directories, active, { daemonSave: true })); }
     catch (error) {
       for (const [id, value] of prepared) if ('directories' in value) recordPreparation(id, { error });
       return;

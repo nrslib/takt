@@ -29,6 +29,7 @@ import { synchronizeGoalBranch } from './branch-sync.js';
 import { getLabel } from '../../shared/i18n/index.js';
 import { readGoalPullRequestStatus } from './pull-request-status.js';
 import { withGoalAgreementLock } from './agreement-lock.js';
+import type { MeasureSaveWrite } from '../daemon/lock.js';
 
 export async function getGoalTaskSource(cwd: string, goal: Goal, taskName: string): Promise<string> {
   const task = new TaskRunner(cwd).listTaskStateItems().find((item) => item.name === taskName);
@@ -73,7 +74,7 @@ export async function integrateGoalTask(
   cwd: string, goalId: string, taskName: string, expectedSha: string, signal: AbortSignal | undefined,
   notifications: GoalNotificationPolicy, language: Language, preserveWorktree: boolean,
 ): Promise<Record<string, unknown>> {
-  return withGoalAgreementLock(cwd, goalId, signal, async () => {
+  return withGoalAgreementLock(cwd, goalId, signal, async (measureWrite) => {
     signal?.throwIfAborted();
     const store = new GoalStore(cwd);
     const goal = await store.get(goalId);
@@ -98,7 +99,7 @@ export async function integrateGoalTask(
     if (result.status === 'merged') {
       saved = await store.update(goalId, (current) => appendGoalNotification(appendGoalWorkLog(current, {
         summary: `Integrated ${taskName} (${expectedSha}) into ${goal.branch}: ${purpose}`,
-      }), { kind: 'progress', body: formatIntegratedWorkNotification(purpose, language) }, notifications));
+      }), { kind: 'progress', body: formatIntegratedWorkNotification(purpose, language) }, notifications), undefined, measureWrite);
     }
     return { ...result, sourceBranch, expectedSha, targetBranch: goal.branch, goal: saved,
       ...(result.status === 'merged' ? cleanupIntegratedTaskClone(cwd, taskName, sourceBranch, preserveWorktree) : {}) };
@@ -263,7 +264,7 @@ function assertApprovedLocalTarget(cwd: string, store: GoalStore, goal: Goal): v
 async function completeGoalWithoutPullRequest(
   cwd: string, goal: Goal, expectedSha: string, summary: string, mode: 'branch' | 'local',
   signal: AbortSignal | undefined, notifications: GoalNotificationPolicy, humanChecks: string | undefined,
-  language: Language,
+  language: Language, measureWrite: MeasureSaveWrite,
 ): Promise<Record<string, unknown>> {
   const store = new GoalStore(cwd);
   const targetBranch = goal.integrationBranch;
@@ -298,7 +299,7 @@ async function completeGoalWithoutPullRequest(
       // GoalStore holds the goal and execution locks through both the ref update and the completed record write.
       updateTarget?.();
       return completed;
-    }, onSaved);
+    }, onSaved, measureWrite);
   };
   if (localTargetSha === undefined) {
     if (await hasGoalOrigin(cwd, signal)) {
@@ -313,7 +314,7 @@ async function completeGoalWithoutPullRequest(
           assertCompletionCanRecord(current, goal);
           const logged = appendGoalWorkLog(current, { summary: detail });
           return appendGoalNotification(logged, { kind: 'blocked', severity: 'error', body: detail }, notifications, logged.workLog.at(-1)!.id);
-        });
+        }, undefined, measureWrite);
         return { status: 'blocked', reason: detail, goal: saved };
       }
     }
@@ -339,14 +340,14 @@ export async function completeGoal(
   const store = new GoalStore(cwd);
   const goal = await store.get(goalId);
   if (mainMerge === 'branch' || mainMerge === 'local') {
-    return withGoalAgreementLock(cwd, goalId, signal, async () => {
+    return withGoalAgreementLock(cwd, goalId, signal, async (measureWrite) => {
       signal?.throwIfAborted();
       const current = await store.get(goalId);
       assertCompletionAllowed(current, goal);
       if (current.status !== 'completed') assertNoActiveGoalPrMergeTask(cwd, goalId);
       await assertReviewedGoalSha(cwd, current.branch, expectedSha, signal);
       if (current.status === 'completed') return { goal: current };
-      return completeGoalWithoutPullRequest(cwd, current, expectedSha, summary, mainMerge, signal, notifications, humanChecks, language);
+      return completeGoalWithoutPullRequest(cwd, current, expectedSha, summary, mainMerge, signal, notifications, humanChecks, language, measureWrite);
     });
   }
   if (!isGoalCompletedWithoutPullRequest(goal)) {
@@ -362,7 +363,7 @@ export async function completeGoal(
   const targetBranch = goal.integrationBranch;
   const { sha: targetSha } = await resolveCompletionTarget(cwd, goal, signal);
   const included = await isGoalContentIncluded(cwd, expectedSha, targetSha, signal);
-  return withGoalAgreementLock(cwd, goalId, signal, async () => {
+  return withGoalAgreementLock(cwd, goalId, signal, async (measureWrite) => {
     signal?.throwIfAborted();
     assertCompletionAllowed(await store.get(goalId), goal);
     if (goal.status === 'awaiting_merge' && goal.completion?.goalSha === expectedSha && !included) {
@@ -391,9 +392,9 @@ export async function completeGoal(
           return failure === undefined && pullRequest !== undefined && current.pullRequest === undefined
             ? appendGoalNotification(saved, { kind: 'awaiting_merge', source: 'goal_pr_published', body: completion.summary }, notifications)
             : saved;
-        });
+        }, undefined, measureWrite);
         if (failure !== undefined) {
-          saveManagerEvent(cwd, { kind: 'pr_failed', goalId, expectedSha, reason: safeExternalErrorMessage(failure) });
+          saveManagerEvent(cwd, { kind: 'pr_failed', goalId, expectedSha, reason: safeExternalErrorMessage(failure) }, measureWrite);
         }
         const current = store.getSync(goalId);
         assertCompletionUnchanged(current, goal);
@@ -411,7 +412,7 @@ export async function completeGoal(
         return appendGoalNotification(withdrawPendingGoalQuestions({
           ...current, status: 'completed', completion: { ...completion, targetSha: result.sha },
         }, 'Goal was completed', new Date().toISOString()), { kind: 'completed', body: summary }, notifications);
-      });
+      }, undefined, measureWrite);
       return { ...result, completion: saved.completion, goal: saved };
     }
     const worktrees = await targetWorktrees(cwd, targetBranch, signal);
@@ -434,9 +435,9 @@ export async function completeGoal(
           kind: 'awaiting_merge', body: summary,
           ...(changedPublication ? { source: 'goal_pr_published' as const } : {}),
         }, notifications);
-    });
+    }, undefined, measureWrite);
     if (failure !== undefined) {
-      saveManagerEvent(cwd, { kind: 'pr_failed', goalId, expectedSha, reason: safeExternalErrorMessage(failure) });
+      saveManagerEvent(cwd, { kind: 'pr_failed', goalId, expectedSha, reason: safeExternalErrorMessage(failure) }, measureWrite);
     }
     return { status: 'awaiting_merge', completion: waiting, goal: saved,
       ...(bodyFailure === undefined ? {} : { pullRequestBodyError: bodyFailure }) };

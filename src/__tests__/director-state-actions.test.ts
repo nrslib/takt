@@ -26,7 +26,9 @@ vi.mock('../features/director/managers.js', () => ({ resolveDirectorManager: dou
 vi.mock('../infra/task/gitRepositoryDirectory.js', () => ({ resolveGitRepositoryDirectory: doubles.git }));
 vi.mock('../infra/conversations/assignmentLock.js', () => ({ acquireRepositoryAssignmentLocks: doubles.acquire }));
 beforeEach(() => { vi.resetAllMocks(); doubles.handlers.clear(); doubles.schemas.clear(); doubles.requests.clear();
-  doubles.git.mockImplementation(async (path: string) => path); doubles.acquire.mockResolvedValue(vi.fn(async () => {})); });
+  doubles.git.mockImplementation(async (path: string) => path);
+  doubles.acquire.mockResolvedValue(vi.fn(async () => {}));
+});
 function fixture() {
   const actions = { setQuestionRoute: vi.fn(async () => ({})), authorizeAddManager: vi.fn<() => void>(), tellManager: vi.fn(async () => ({ kind: 'accepted', operationId: 'operation', managerId: 'manager' })),
     addManager: vi.fn(async (_repositoryDirectories: readonly string[]) => ({ managerId: `manager-${'a'.repeat(64)}` })),
@@ -100,7 +102,9 @@ it('delegates the supplied repository to the daemon action and returns its manag
   expect(result.isError).toBeUndefined();
   expect(JSON.parse(firstTextContent(result.content))).toEqual({ managerId: `manager-${'a'.repeat(64)}` });
   const release = await doubles.acquire.mock.results[0]!.value;
-  expect(f.retained).toContain(release); expect(release).not.toHaveBeenCalled();
+  expect(release).not.toHaveBeenCalled();
+  for (const cleanup of [...f.retained].reverse()) await cleanup();
+  expect(release).toHaveBeenCalledOnce();
 });
 
 it('delegates fire for the selected manager identity', async () => {
@@ -165,7 +169,7 @@ it('passes the canonical lock path to the daemon', async () => {
   doubles.git.mockResolvedValueOnce('/canonical/blog');
   expect((await doubles.handlers.get('takt_add_manager')!({ repositoryDirectory: '/work/blog' })).isError).not.toBe(true);
   expect(f.actions.authorizeAddManager).toHaveBeenCalledExactlyOnceWith();
-  expect(doubles.acquire).toHaveBeenCalledWith('/config', ['/canonical/blog'], f.controller.signal);
+  expect(doubles.acquire).toHaveBeenCalledWith('/config', ['/canonical/blog'], f.controller.signal, { daemonSave: true });
   expect(f.actions.addManager).toHaveBeenCalledWith(['/canonical/blog'], f.controller.signal);
 });
 
@@ -184,11 +188,12 @@ it('prepares all supplied repositories under their canonical assignment locks', 
   const result = await doubles.handlers.get('takt_add_manager')!({ repositoryDirectories });
   expect(result.isError).toBeUndefined();
   expect(f.actions.authorizeAddManager).toHaveBeenCalledExactlyOnceWith();
-  expect(doubles.acquire).toHaveBeenCalledExactlyOnceWith('/config', ['/canonical/blog', '/canonical/infra'], f.controller.signal);
+  expect(doubles.acquire).toHaveBeenCalledExactlyOnceWith('/config', ['/canonical/blog', '/canonical/infra'], f.controller.signal, { daemonSave: true });
   expect(f.actions.addManager).toHaveBeenCalledExactlyOnceWith(['/canonical/blog', '/canonical/infra'], f.controller.signal);
   const release = await doubles.acquire.mock.results[0]!.value;
-  expect(f.retained).toContain(release);
   expect(release).not.toHaveBeenCalled();
+  for (const cleanup of [...f.retained].reverse()) await cleanup();
+  expect(release).toHaveBeenCalledOnce();
 });
 
 it('reports each rejected input path while sanitizing internal error details', async () => {

@@ -1,7 +1,7 @@
 import { lstat, realpath, stat } from 'node:fs/promises';
 import { join, parse, relative, resolve, sep } from 'node:path';
 import { ensurePrivateDirectory, hasCode } from '../daemon/privateFile.js';
-import { FileAsyncLock } from '../daemon/lock.js';
+import { FileAsyncLock, type MeasureSaveWrite } from '../daemon/lock.js';
 import { EpicIdSchema } from './schema.js';
 
 async function lstatOrUndefined(path: string) {
@@ -42,7 +42,8 @@ async function assertSafeWorkspaceDirectory(path: string): Promise<void> {
   }
 }
 
-export async function withWorkspaceEpicLock<T>(configDirectory: string, workspaceId: string, action: () => Promise<T>): Promise<T> {
+export async function withWorkspaceEpicLock<T>(configDirectory: string, workspaceId: string,
+  action: (measureWrite: MeasureSaveWrite) => Promise<T>): Promise<T> {
   const path = join(configDirectory, 'workspaces', EpicIdSchema.parse(workspaceId));
   await assertSafeWorkspaceDirectory(path);
   await ensurePrivateDirectory(path);

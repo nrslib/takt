@@ -12,6 +12,7 @@ import {
   readPrivateFileState,
   writePrivateFileWithMode,
 } from '../../shared/utils/private-file.js';
+import type { MeasureSaveWrite } from '../daemon/lock.js';
 
 const log = createLogger('task-store');
 const TASKS_FILE_NAME = 'tasks.yaml';
@@ -40,7 +41,7 @@ export class TaskStore {
 
   update(
     mutator: (current: TasksFileData) => TasksFileData | undefined,
-    options?: { deletionId?: string; onAcquisitionError?: FileLockAcquisitionErrorHandler },
+    options?: { deletionId?: string; onAcquisitionError?: FileLockAcquisitionErrorHandler; measureWrite?: MeasureSaveWrite },
   ): TasksFileData {
     return this.withLock((tasksFile) => {
       const current = this.clearStaleDeletions(this.readUnsafe(tasksFile));
@@ -48,7 +49,7 @@ export class TaskStore {
       if (mutation === undefined) return current;
       const updated = TasksFileSchema.parse(mutation);
       this.assertDeletionsUnchanged(current, updated, options?.deletionId);
-      this.writeUnsafe(tasksFile, updated);
+      this.writeUnsafe(tasksFile, updated, options?.measureWrite);
       return updated;
     }, options?.onAcquisitionError);
   }
@@ -118,9 +119,9 @@ export class TaskStore {
     }
   }
 
-  private writeUnsafe(tasksFile: string, state: TasksFileData): void {
+  private writeUnsafe(tasksFile: string, state: TasksFileData, measureWrite: MeasureSaveWrite = (write) => write()): void {
     const yaml = stringifyYaml(serializeTasksFileData(state));
-    writePrivateFileWithMode(tasksFile, yaml, 0o600);
+    measureWrite(() => writePrivateFileWithMode(tasksFile, yaml, 0o600));
   }
 
   private withLock<T>(fn: (tasksFile: string) => T, onAcquisitionError?: FileLockAcquisitionErrorHandler): T {

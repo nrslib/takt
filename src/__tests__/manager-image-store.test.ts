@@ -4,8 +4,10 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ConversationImageStore, ensureImageDirectory } from '../infra/conversations/imageAttachments.js';
 import * as privateFiles from '../infra/daemon/privateFile.js';
 import { conversationId } from '../infra/conversations/identity.js';
+import type { DaemonSaveAttempt, MeasureSaveWrite } from '../infra/daemon/lock.js';
 
-const locks = vi.hoisted(() => ({ exclusive: vi.fn(), acquisition: vi.fn() }));
+const saveLock = vi.hoisted(() => vi.fn());
+const measureWrite: MeasureSaveWrite = (write) => write();
 const io = vi.hoisted(() => ({ mkdir: vi.fn(), chmod: vi.fn(), lstat: vi.fn(), open: vi.fn(), rename: vi.fn(), unlink: vi.fn() }));
 vi.mock('node:fs', async (original) => {
   const { constants } = await original<typeof import('node:fs')>();
@@ -13,8 +15,7 @@ vi.mock('node:fs', async (original) => {
 });
 vi.mock('node:fs/promises', () => io);
 vi.mock('../infra/daemon/lock.js', () => ({ FileAsyncLock: class {
-  exclusive = locks.exclusive;
-  exclusiveWithAcquisitionTimeout = locks.acquisition;
+  save = saveLock;
 } }));
 const cwd = resolve('/managed/repository');
 const cid = conversationId({ kind: 'repository', repositoryDirectory: cwd });
@@ -23,22 +24,23 @@ const image = { id, owner: '22222222-2222-4222-8222-222222222222', placeholder: 
 const directory = () => ({ isDirectory: () => true, isSymbolicLink: () => false });
 beforeEach(() => {
   vi.restoreAllMocks();
-  for (const lock of Object.values(locks)) lock.mockReset().mockImplementation((_path: string, action: () => Promise<unknown>) => action());
+  saveLock.mockReset().mockImplementation((_paths: string[], { signal }: { signal: AbortSignal }, action: (attempt: DaemonSaveAttempt) => Promise<unknown>) =>
+    action({ signal, measureWrite, write: (write) => write(signal),
+      writeFile: (path, content, measure = measureWrite) => measure(() => privateFiles.writePrivateFile(path, content, signal)),
+      markCommitted() {}, handOff: () => signal.throwIfAborted() }));
   for (const mock of Object.values(io)) mock.mockReset();
   io.mkdir.mockResolvedValue(undefined); io.chmod.mockResolvedValue(undefined);
   io.lstat.mockResolvedValue(directory()); io.unlink.mockResolvedValue(undefined);
 });
 afterEach(() => vi.restoreAllMocks());
 
-it.each(['ordinary', 'publication'] as const)('uses the same private lock with the correct %s deadline boundary', async (kind) => {
+it('uses the existing private image lock and retries only its acquisition', async () => {
   const images = new ConversationImageStore(cwd, cid);
   const action = vi.fn(async () => 42);
-  expect(await (kind === 'ordinary' ? images.exclusive(action) : images.exclusiveWithAcquisitionTimeout(action))).toBe(42);
-  const chosen = kind === 'ordinary' ? locks.exclusive : locks.acquisition;
-  const other = kind === 'ordinary' ? locks.acquisition : locks.exclusive;
-  expect(chosen).toHaveBeenCalledExactlyOnceWith(join(cwd, '.takt', 'manager-images', cid, '.lock'), action,
-    { signal: expect.any(AbortSignal), timeoutMs: 5000 });
-  expect(other).not.toHaveBeenCalled();
+  expect(await images.exclusiveWithAcquisitionTimeout(action)).toBe(42);
+  expect(saveLock).toHaveBeenCalledExactlyOnceWith([join(cwd, '.takt', 'manager-images', cid, '.lock')],
+    { signal: expect.any(AbortSignal), operation: 'image-attachments', acquisitionOnly: true }, expect.any(Function));
+  expect(action).toHaveBeenCalledExactlyOnceWith(measureWrite);
   if (process.platform !== 'win32') expect(io.chmod).toHaveBeenCalledWith(join(cwd, '.takt', 'manager-images', cid), 0o700);
 });
 
@@ -73,15 +75,29 @@ it('publishes validated metadata inside the private conversation directory', asy
   const write = vi.spyOn(privateFiles, 'writePrivateFile').mockResolvedValue(undefined);
   const images = new ConversationImageStore(cwd, cid);
   const metadata = { images: [image], lastIndex: 1 };
-  await images.exclusive(() => images.save(metadata));
-  expect(write).toHaveBeenCalledExactlyOnceWith(join(cwd, '.takt', 'manager-images', cid, 'images.json'), JSON.stringify(metadata));
+  await images.exclusiveWithAcquisitionTimeout((measure) => images.save(metadata, measure));
+  expect(write).toHaveBeenCalledExactlyOnceWith(join(cwd, '.takt', 'manager-images', cid, 'images.json'), JSON.stringify(metadata), undefined,
+    { reportCommittedCleanupFailure: expect.any(Function) });
   if (process.platform !== 'win32') expect(io.chmod).toHaveBeenCalledWith(join(cwd, '.takt', 'manager-images', cid), 0o700);
+});
+
+it('passes the operation deadline to the metadata writer under the existing lock', async () => {
+  const write = vi.spyOn(privateFiles, 'writePrivateFile').mockResolvedValue(undefined);
+  const images = new ConversationImageStore(cwd, cid);
+  const metadata = { images: [image], lastIndex: 1 };
+  await images.exclusiveForSave((attempt) => images.save(metadata, attempt.write));
+  const signal = saveLock.mock.calls[0]?.[1].signal;
+  expect(saveLock).toHaveBeenCalledExactlyOnceWith([join(images.directory, '.lock')],
+    expect.objectContaining({ signal, operation: 'image-attachments' }), expect.any(Function));
+  expect(saveLock.mock.calls[0]?.[1]).not.toHaveProperty('acquisitionOnly');
+  expect(write).toHaveBeenCalledExactlyOnceWith(join(images.directory, 'images.json'), JSON.stringify(metadata), signal,
+    { reportCommittedCleanupFailure: expect.any(Function) });
 });
 
 it.each(['id', 'placeholder', 'fileName'] as const)('rejects duplicate metadata %s values before publication', async (field) => {
   const write = vi.spyOn(privateFiles, 'writePrivateFile').mockResolvedValue(undefined);
   const second = { ...image, id: '33333333-3333-4333-8333-333333333333', placeholder: '[Image #2]', fileName: 'image-2.png', [field]: image[field] };
-  await expect(new ConversationImageStore(cwd, cid).save({ images: [image, second], lastIndex: 2 })).rejects.toThrow();
+  await expect(new ConversationImageStore(cwd, cid).save({ images: [image, second], lastIndex: 2 }, measureWrite)).rejects.toThrow();
   expect(write).not.toHaveBeenCalled();
 });
 

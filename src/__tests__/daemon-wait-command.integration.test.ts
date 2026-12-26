@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import * as childProcesses from 'node:child_process';
-import { mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
@@ -36,6 +36,7 @@ import * as executablePaths from '../shared/utils/executable-path-async.js';
 import { startWindowsWaitCommand } from '../features/daemon/windowsWaitCommand.js';
 import { DaemonLogger } from '../infra/daemon/logger.js';
 import { readDaemonOwner } from '../infra/daemon/owner.js';
+import * as daemonPrivateFiles from '../infra/daemon/privateFile.js';
 import * as turnProcessHost from '../features/daemon/turnProcessHost.js';
 import * as daemonWatchers from '../features/daemon/watchers/index.js';
 import { withExecutionEnvironment } from '../shared/utils/execution-env.js';
@@ -1724,6 +1725,34 @@ it.each(['success', 'failure', 'startup-stop'] as const)('reports daemon cleanup
     expect(await readDaemonOwner(directory)).toBeUndefined();
   }
   expect(runner.closed).toBe(true);
+});
+
+it('records slow owner registration in the daemon log before startup', async () => {
+  const directory = getGlobalConfigDir();
+  const ownerPath = join(directory, 'daemon.json');
+  const writePrivateFile = daemonPrivateFiles.writePrivateFile;
+  vi.spyOn(daemonPrivateFiles, 'writePrivateFile').mockImplementation(async (path, ...args) => {
+    await writePrivateFile(path, ...args);
+    if (path === ownerPath) vi.advanceTimersByTime(6_000);
+  });
+  const runner = new ControlledTurnRunner();
+  vi.spyOn(turnProcessHost, 'createTurnProcessHost').mockImplementation(({ bus }) => { runner.bus = bus; return runner; });
+  const writeLog = DaemonLogger.prototype.write;
+  vi.spyOn(DaemonLogger.prototype, 'write').mockImplementation(async function (this: DaemonLogger, level, message) {
+    await writeLog.call(this, level, message);
+    if (level === 'info' && message.startsWith('Daemon started')) process.emit('SIGTERM');
+  });
+
+  vi.useFakeTimers({ toFake: ['performance'] });
+  try { await runDaemon(); }
+  finally { vi.useRealTimers(); }
+
+  const logDirectory = join(directory, 'daemon-logs');
+  const entries = await Promise.all((await readdir(logDirectory)).map(async (name) =>
+    JSON.parse(await readFile(join(logDirectory, name), 'utf8')) as unknown));
+  expect(entries).toContainEqual(expect.objectContaining({ level: 'info',
+    message: 'Daemon storage owner-register attempt=1 outcome=saved lockWaitMs=0 writeMs=6000',
+  }));
 });
 
 it('observes a saved goal abort after the registering turn ends and delivers cancellation through the daemon', async () => {

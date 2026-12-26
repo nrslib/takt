@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { z } from 'zod/v4';
 import { getGlobalConfigDir } from '../config/paths.js';
 import { hasCode } from '../daemon/privateFile.js';
+import type { MeasureSaveWrite } from '../daemon/lock.js';
 import { GoalStore } from './store.js';
 import { GoalAnswerSchema, GoalExecutionOriginSchema, GoalIdSchema, GoalTaskResultSchema } from './schema.js';
 
@@ -28,15 +29,18 @@ function inboxDirectory(cwd: string): string {
   return join(getGlobalConfigDir(), 'manager-inbox', project);
 }
 
-export function saveManagerEvent(cwd: string, input: ManagerEventInput): void {
+export function saveManagerEvent(cwd: string, input: ManagerEventInput, measureWrite: MeasureSaveWrite = (write) => write()): void {
   if (input.goalId !== null && new GoalStore(cwd).getSync(input.goalId).executionStatus === 'aborted') return;
   const event = ManagerEventSchema.parse({ ...input, createdAt: new Date().toISOString() });
   const directory = inboxDirectory(cwd);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const filePath = join(directory, `${event.createdAt.replaceAll(':', '-')}-${process.hrtime.bigint().toString().padStart(20, '0')}-${randomUUID()}.json`);
   const temporary = `${filePath}.tmp`;
-  writeFileSync(temporary, JSON.stringify(event), { flag: 'wx', mode: 0o600 });
-  renameSync(temporary, filePath);
+  const contents = JSON.stringify(event);
+  measureWrite(() => {
+    writeFileSync(temporary, contents, { flag: 'wx', mode: 0o600 });
+    renameSync(temporary, filePath);
+  });
 }
 
 export function readManagerEvents(cwd: string): SavedManagerEvent[] {
