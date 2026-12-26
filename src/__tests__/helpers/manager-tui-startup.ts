@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { conversationId } from '../../infra/conversations/identity.js';
 import { expect, it } from 'vitest';
 import stringWidth from 'string-width';
-import { ManagerClientDouble, mount, showProposal, waitFor, summaryA, managerConversationId, approveSummary, promptFrame, ENTER, UP } from './manager-tui-fixtures.js';
+import { ManagerClientDouble, mount, showProposal, waitFor, summaryA, managerConversationId, approveSummary, promptFrame, ENTER, UP, DOWN } from './manager-tui-fixtures.js';
 import { getLabel } from '../../shared/i18n/index.js';
 
 it.each(['ja', 'en'] as const)('shows the status line and assignment without sending a provider request in %s', async (lang) => {
@@ -81,7 +81,7 @@ it.each(['ja', 'en'] as const)('wraps guidance only between whole key items at w
 
 const completionRows = (frame: string): string[] => frame.split('\n').filter((row) => /^(?:❯| ) \/\S+/u.test(row));
 
-it.each(['ja', 'en'] as const)('offers /make-goal, /verify and /clear with their descriptions below the input at width 80 in %s', async (lang) => {
+it.each(['ja', 'en'] as const)('explains single and batch Manager proposal creation below the input at width 80 in %s', async (lang) => {
   const context = mount(lang);
   Object.defineProperty(context.app.stdout, 'columns', { configurable: true, value: 80 });
   context.app.stdout.emit('resize');
@@ -89,37 +89,42 @@ it.each(['ja', 'en'] as const)('offers /make-goal, /verify and /clear with their
   await waitFor(() => {
     const frame = context.app.lastFrame()!;
     const candidates = completionRows(frame);
-    expect(candidates).toEqual([
-      `❯ /make-goal  ${getLabel('manager.makeGoalDescription', lang)}`,
-      `  /verify  ${getLabel('interactive.commands.verify', lang)}`,
-      `  /clear  ${getLabel('manager.clearDescription', lang)}`,
-    ]);
+    expect(candidates.map((row) => row.match(/\/\S+/u)?.[0])).toEqual(['/make-goal', '/make-goals', '/verify', '/clear']);
+    expect(candidates[0]).toMatch(lang === 'ja' ? /[1１]\s*件/u : /\b(one|single)\b/iu);
+    expect(candidates[1]).toMatch(lang === 'ja' ? /まとめて.*新規|新規.*まとめて/u : /batch.*new|new.*batch/iu);
+    expect(candidates[2]).toContain(getLabel('interactive.commands.verify', lang));
+    expect(candidates[3]).toContain(getLabel('manager.clearDescription', lang));
     const rows = frame.split('\n');
     const promptEnd = rows.map((row) => row.startsWith('╰')).lastIndexOf(true);
     const candidate = rows.indexOf(candidates[0]!);
     expect(candidate).toBe(promptEnd + 1);
-    expect(rows[candidate + 1]).toBe(candidates[1]);
-    expect(rows[candidate + 2]).toBe(candidates[2]);
-    expect(rows[candidate + 3]).toContain('Enter');
+    expect(rows.slice(candidate, candidate + candidates.length)).toEqual(candidates);
+    expect(rows[candidate + candidates.length]).toContain('Enter');
     for (const row of promptFrame(context).split('\n')) expect(stringWidth(row)).toBeLessThanOrEqual(80);
   });
   expect(context.client.submit).not.toHaveBeenCalled();
 });
 
-it('accepts /ma with Tab without sending, then executes /make-goal on Enter', async () => {
-  const context = mount();
-  context.app.stdin.write('/ma');
-  await waitFor(() => expect(completionRows(context.app.lastFrame()!)).toHaveLength(1));
-  context.app.stdin.write('\t');
-  await waitFor(() => {
-    const rows = context.app.lastFrame()!.split('\n');
-    expect(rows.some((row) => /│\s*❯ \/make-goal\s*│/u.test(row))).toBe(true);
-    expect(completionRows(context.app.lastFrame()!)).toEqual([]);
+it.each([{ text: '/make-goal', mode: 'single' }, { text: '/make-goals', mode: 'batch' }] as const)(
+  'completes $text with Tab and submits the $mode mode on Enter', async ({ text, mode }) => {
+    const context = mount();
+    context.app.stdin.write('/ma');
+    await waitFor(() => expect(completionRows(context.app.lastFrame()!).map((row) => row.match(/\/\S+/u)?.[0]))
+      .toEqual(['/make-goal', '/make-goals']));
+    if (mode === 'batch') context.app.stdin.write(DOWN);
+    await waitFor(() => expect(completionRows(context.app.lastFrame()!).find((row) => row.startsWith('❯'))).toContain(`❯ ${text}  `));
+    context.app.stdin.write('\t');
+    await waitFor(() => {
+      const rows = context.app.lastFrame()!.split('\n');
+      expect(rows.some((row) => row.replace(/│/gu, '').trim() === `❯ ${text}`)).toBe(true);
+      expect(completionRows(context.app.lastFrame()!)).toEqual([]);
+    });
+    expect(context.client.submit).not.toHaveBeenCalled();
+    context.app.stdin.write('\r');
+    await waitFor(() => expect(context.client.commands()).toEqual([
+      expect.objectContaining({ kind: 'message', requestProposal: true, goalProposalRequest: { mode } }),
+    ]));
   });
-  expect(context.client.submit).not.toHaveBeenCalled();
-  context.app.stdin.write('\r');
-  await waitFor(() => expect(context.client.commands()).toEqual([{ kind: 'message', text: getLabel('manager.goSummaryRequest', 'en'), display: false, requestProposal: true }]));
-});
 
 it.each(['/xyz', 'こんにちは', '説明 /ma', '> /ma', '`/ma`', '~~~\n/ma\n~~~'])('keeps %j as a draft without slash candidates', async (text) => {
   const context = mount();
@@ -129,17 +134,16 @@ it.each(['/xyz', 'こんにちは', '説明 /ma', '> /ma', '`/ma`', '~~~\n/ma\n~
   expect(context.client.submit).not.toHaveBeenCalled();
 });
 
-it('hides /make-goal, /verify and /clear with Escape and restores /make-goal after narrowing the same draft', async () => {
+it('hides Manager proposal commands with Escape and restores them after narrowing the same draft', async () => {
   const context = mount();
   context.app.stdin.write('/');
   await waitFor(() => expect(completionRows(context.app.lastFrame()!).map((row) => row.match(/\/\S+/u)?.[0]))
-    .toEqual(['/make-goal', '/verify', '/clear']));
+    .toEqual(['/make-goal', '/make-goals', '/verify', '/clear']));
   context.app.stdin.write('\x1b[27u');
   await waitFor(() => expect(completionRows(context.app.lastFrame()!)).toEqual([]));
   context.app.stdin.write('m');
-  await waitFor(() => expect(completionRows(context.app.lastFrame()!)).toEqual([
-    `❯ /make-goal  ${getLabel('manager.makeGoalDescription', 'en')}`,
-  ]));
+  await waitFor(() => expect(completionRows(context.app.lastFrame()!).map((row) => row.match(/\/\S+/u)?.[0]))
+    .toEqual(['/make-goal', '/make-goals']));
   expect(context.client.submit).not.toHaveBeenCalled();
 });
 

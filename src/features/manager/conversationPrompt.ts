@@ -53,6 +53,7 @@ export function buildManagerTurnPrompt(input: {
   const { lang, event } = input;
   let kind: string = event.kind;
   let body: string;
+  const batch = event.kind === 'human_command' && event.command.kind === 'message' && event.command.requestProposalBatch === true;
   switch (event.kind) {
     case 'goal_revised':
       body = JSON.stringify(event);
@@ -67,6 +68,7 @@ export function buildManagerTurnPrompt(input: {
         ...(input.managerResultLookupFailed ? { managerResultLookupFailed: true } : {}),
         ...(event.command.requestProposal === true ? { requestProposal: true } : {}),
         ...(event.command.requestProposalBatch === true ? { requestProposalBatch: true } : {}),
+        ...(event.command.goalProposalRequest === undefined ? {} : { goalProposalRequest: event.command.goalProposalRequest }),
       });
       break;
     case 'director_message':
@@ -98,8 +100,9 @@ export function buildManagerTurnPrompt(input: {
   return [
     ...(input.interruptedMessage == null ? [] : [renderTemplate(loadTemplate('manager_turn_interrupted', lang).trim(), { body: input.interruptedMessage })]),
     loadTemplate('manager_turn', lang, { [kind]: true, body, proposalDiscussion: input.attachedProposal !== undefined,
-      managerProposalActions: input.managerProposals !== undefined,
-      directorProposalBatch: event.kind === 'human_command' && event.command.kind === 'message' && event.command.requestProposalBatch === true }).trim(),
+      managerProposalActions: input.managerProposals !== undefined && !batch,
+      managerProposalBatch: input.managerProposals !== undefined && batch,
+      directorProposalBatch: input.managerProposals === undefined && batch }).trim(),
     ...(input.imageAttachments?.length ? [`Image attachments: ${JSON.stringify(input.imageAttachments)}`] : []),
   ].join('\n\n');
 }

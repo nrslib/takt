@@ -9,13 +9,14 @@ import type { SaveManagerAnswer, useManagerQuestionAnswer } from './useManagerQu
 import type { useManagerSummaryApproval } from './useManagerSummaryApproval.js';
 import type { PendingSummary } from '../../infra/conversations/schema.js';
 import type { ManagerSelectedTarget, ManagerSelectionCommand, useManagerSelection } from './useManagerSelection.js';
-import { CLEAR_COMMAND, MAKE_GOAL_COMMAND } from './conversationCommands.js';
+import { CLEAR_COMMAND, MAKE_GOAL_COMMAND, MAKE_GOALS_COMMAND } from './conversationCommands.js';
+import { parseGoalProposalRequest } from './goalProposalRequest.js';
 
-const PROPOSAL_COMMAND_PREFIXES = [MAKE_GOAL_COMMAND, '/verify', CLEAR_COMMAND];
+const PROPOSAL_COMMAND_PREFIXES = [MAKE_GOAL_COMMAND, MAKE_GOALS_COMMAND, '/verify', CLEAR_COMMAND];
 
 function isProposalCommandDraft(text: string): boolean {
   const trimmed = text.trim();
-  return trimmed !== '' && PROPOSAL_COMMAND_PREFIXES.some((command) => command.startsWith(trimmed));
+  return trimmed !== '' && (PROPOSAL_COMMAND_PREFIXES.some((command) => command.startsWith(trimmed)) || parseGoalProposalRequest(text, 'manager-tui') !== undefined);
 }
 
 export function useManagerInput({

@@ -450,6 +450,14 @@ tui:
     exceededStart: "保存済みの停止位置: {start}（iteration {iteration}）"
 
 director:
+  goalProposalBatchRequest: "合意した内容に沿ってゴール案をまとめて新規作成してください。"
+  makeGoalDescription: "ゴール案を1件作成する（補足は任意）"
+  makeGoalsDescription: "ゴール案をまとめて新規作成する（補足は任意）"
+  goalProposalCommandHelp: |-
+    /make-goal [補足] はゴール案を1件作成します。
+    /make-goals [補足] はゴール案をまとめて新規作成します。
+    以前は /make-goal に補足を付けると一括作成になりました。
+  unsupportedGoalProposalRequest: "接続中の daemon はこのゴール案の作成依頼に対応していません。同じ TAKT_CONFIG_DIR で `takt daemon stop` を実行し、更新版の `takt daemon --resident` で起動し直してから再試行してください。"
   goalProposalRequest: "現在の会話で合意した内容に沿ってゴール案を作成してください。新規登録、保存済みの案の編集、登録済みゴールの書き直しから対象に合う操作を選んでください。対象や内容が未確定なら必要な点を質問し、案は作成しないでください。"
   goalRevised: "ゴールの合意を更新しました。"
   goalRevisionPending: "ゴールの合意は更新済みです。Managerへの通知は再送待ちです。"
@@ -463,7 +471,6 @@ director:
   registrationCompleted: "manager の登録結果（{kind}）: {ids}"
   registrationFailed: "manager の登録に失敗しました。自動再試行は行いません。{reason}\n保存済み ID: {ids}"
   dismissProposal: "登録案を取り下げる"
-  requestGoalProposal: "ゴール案を作成してください。"
   proposalCreated: "ゴール案を作りました: {id} (v{revision}): {objective}"
   proposalUpdated: "ゴール案を更新しました: {id} (v{revision}): {objective}"
   slackStatuses:
@@ -472,7 +479,7 @@ director:
     error: "Director｜処理失敗"
     notice: "Director｜お知らせ"
   slackAcceptance: "現在　受付済み・処理待ち\n操作 ID {id}"
-  slackProposalHint: "内容が固まったら、make-goal だけを送ってゴール案を作成できます。"
+  slackProposalHint: "ゴール案を1件作るには make-goal、まとめて新規作成するには make-goals を送ってください。どちらも同じ行に補足を付けられます。"
   slackReadDetails: "返信の全文は Director の TUI で確認できます。"
   slackReadNoticeDetails: "通知の全文は Director の TUI で通知 ID {id} を指定して確認してください。"
   patrolFailed: "director の見回りに失敗しました"
@@ -538,6 +545,7 @@ director:
   managerInterrupted: "manager {managerId} の伝言処理が中断されました（操作ID: {operationId}）: {message}"
 manager:
   verifyRepositoryRequired: "どのリポジトリの仕様を検証しますか？対象を伝えて /make-goal で登録案を作成し、もう一度 /verify を実行してください。"
+  verifyProposalSelectionRequired: "同じワークスペースの Manager を TUI で開き、Ctrl+P で検証したい登録案を表示してから、もう一度 /verify を実行してください。"
   verifyProposalRevision: "登録案の版 {revision} の検証結果"
   verifyProposalQuintGenerationFailed: "登録案から Quint の仕様を生成できませんでした。"
   verifyProposalQuintOutcome:
@@ -641,7 +649,10 @@ manager:
       failed: "失敗"
       superseded: "変更により失効"
       stale: "古い結果"
-  makeGoalDescription: "ゴールの登録案を作る・作り直す"
+  makeGoalDescription: "ゴール案を1件作成する（補足は任意）"
+  makeGoalsDescription: "ゴール案をまとめて新規作成する（補足は任意）"
+  summaryNextHint: "^P 次の案"
+  goBatchSummaryRequest: "会話で合意したゴール案をまとめて新規作成してください。"
   clearDescription: "会話をクリアして新しく始める"
   slackGoalApprove: "登録する"
   trackingIssue: "追跡用 Issue {url}"

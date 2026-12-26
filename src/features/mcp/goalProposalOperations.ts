@@ -43,10 +43,15 @@ export async function listTaktGoalProposals(
   try {
     assertCwdAllowedByMcpRoot(input.cwd, deps.allowedProjectRoot);
     const owner = await resolveProposalOwner(input.cwd);
-    const pending = await readAllowedPendingProposal(owner, deps.allowedProjectRoot);
-    return jsonResult({
-      proposals: pending === null ? [] : [{ ...proposalIdentity(owner, pending), fields: proposalFields(pending.summary) }],
-      retrieval: 'Read proposal text with takt_get_goal_proposal, conversationId and a fields path, using textOffset/maxBytes for strings and offset/limit for lists.',
+    const pending = await readPendingProposals(owner);
+    const allowed = pending.filter(({ repositoryDirectory }) => isPathAllowedByMcpRoot(repositoryDirectory, deps.allowedProjectRoot));
+    if (allowed.length === 0 && pending.length > 0) requireAllowedProposal(pending[0], deps.allowedProjectRoot);
+    const offset = input.offset ?? 0;
+    const limit = input.limit ?? 50;
+    const proposals = allowed.slice(offset, offset + limit)
+      .map((proposal) => ({ ...proposalIdentity(owner, proposal), fields: proposalFields(proposal.summary) }));
+    return pagedResult('proposals', proposals, allowed.length, offset, undefined, {
+      retrieval: 'Continue with offset set to nextOffset unless a proposal is approved or rejected, in which case restart listing at offset 0 before continuing because pending entries shift. Read proposal text with takt_get_goal_proposal, conversationId, revision and a fields path, using textOffset/maxBytes for strings and offset/limit for lists.',
     });
   } catch (error) { return errorResult('Goal proposal list failed', error); }
 }
@@ -56,7 +61,7 @@ export async function getTaktGoalProposal(
 ): Promise<CallToolResult> {
   try {
     const owner = await resolveOwnedProposal(input, deps);
-    const pending = await readAllowedPendingProposal(owner, deps.allowedProjectRoot);
+    const pending = await readAllowedPendingProposal(owner, deps.allowedProjectRoot, input.revision);
     if (pending === null) throw new Error(`No goal proposal is pending for ${input.cwd}`);
     const identity = proposalIdentity(owner, pending);
     if (input.path === undefined) return jsonResult({ proposal: { ...identity, summary: pending.summary } });
@@ -95,13 +100,23 @@ function proposalFields(summary: ManagerGoalSummary) {
 }
 
 // ワークスペースの会話は許可ルート外のリポジトリを含みうるため、cwd とは別に登録先を検証する。
-async function readAllowedPendingProposal(owner: ProposalOwner, allowedProjectRoot: string | undefined) {
+async function readPendingProposals(owner: ProposalOwner): Promise<PendingSummary[]> {
   const store = new ConversationStateStore(await resolveDaemonConfigDirectory(getGlobalConfigDir()));
-  const pending = (await store.read(owner.conversationId))?.record.proposals[0] ?? null;
-  if (pending !== null && !isPathAllowedByMcpRoot(pending.repositoryDirectory, allowedProjectRoot)) {
-    throw new Error(`The pending goal proposal targets a repository outside the allowed project root: ${pending.repositoryDirectory}`);
+  return (await store.read(owner.conversationId))?.record.proposals ?? [];
+}
+
+function requireAllowedProposal(proposal: PendingSummary | undefined, allowedProjectRoot: string | undefined): PendingSummary | null {
+  if (proposal === undefined) return null;
+  if (!isPathAllowedByMcpRoot(proposal.repositoryDirectory, allowedProjectRoot)) {
+    throw new Error(`The pending goal proposal targets a repository outside the allowed project root: ${proposal.repositoryDirectory}`);
   }
-  return pending;
+  return proposal;
+}
+
+async function readAllowedPendingProposal(owner: ProposalOwner, allowedProjectRoot: string | undefined, revision: number | undefined) {
+  const pending = await readPendingProposals(owner);
+  const selected = revision === undefined ? pending[0] : pending.find((proposal) => proposal.revision === revision);
+  return requireAllowedProposal(selected, allowedProjectRoot);
 }
 
 async function resolveOwnedProposal(
@@ -157,8 +172,8 @@ async function submitOwnedProposalCommand(
   buildCommand: (owner: ProposalOwner, proposalId: string) => Extract<ConversationCommand, { kind: 'approve_summary' | 'dismiss_summary' }>,
 ): Promise<OperationResult> {
   const owner = await resolveOwnedProposal(input, deps);
-  const pending = await readAllowedPendingProposal(owner, deps.allowedProjectRoot);
-  if (pending === null || pending.revision !== input.revision) return { kind: 'error', code: 'stale_summary', message: 'The displayed proposal has changed' };
+  const pending = await readAllowedPendingProposal(owner, deps.allowedProjectRoot, input.revision);
+  if (pending === null) return { kind: 'error', code: 'stale_summary', message: 'The displayed proposal has changed' };
   return submitProposalCommand(buildCommand(owner, pending.proposalId), owner.identity, signal);
 }
 

@@ -125,8 +125,9 @@ export const ConversationRecordSchema = z.object({
     if (ids.has(message.operationId)) issue('directorMessages', 'Duplicate director operation ID');
     ids.add(message.operationId);
   }
-  if (record.agent === 'manager' && (record.proposals.length > 1
-    || record.proposals.some((value) => value.revision !== record.revision))) issue('proposals', 'Manager requires at most one current proposal');
+  if (record.agent === 'manager' && !hasCurrentManagerProposalRevisions(record.proposals, record.revision)) {
+    issue('proposals', 'Manager proposal revisions must be unique and cannot exceed the conversation revision');
+  }
   if (record.assignment.kind === 'repository') {
     const directory = record.assignment.repositoryDirectory;
     if ([...record.proposals, ...record.approvals].some((value) => value.repositoryDirectory !== directory)) issue('proposals', 'Repository does not match assignment');
@@ -154,6 +155,11 @@ export type ConversationActor = z.infer<typeof ConversationActorSchema>;
 export type PortBinding = z.infer<typeof PortBindingSchema>;
 export type PendingSummary = z.infer<typeof PendingSummarySchema>;
 export type ConversationRecord = z.infer<typeof ConversationRecordSchema>;
+
+export function hasCurrentManagerProposalRevisions(proposals: readonly PendingSummary[], revision: number): boolean {
+  return proposals.every((proposal) => proposal.revision <= revision)
+    && new Set(proposals.map((proposal) => proposal.revision)).size === proposals.length;
+}
 
 const legacyConversation = z.object(ConversationRecordSchema.shape).omit({ proposals: true, approvals: true, registrationRecovery: true }).extend({ schemaVersion: z.literal(1),
   pending: PendingSummarySchema.omit({ proposalId: true }).nullable(),

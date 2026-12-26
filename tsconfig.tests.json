@@ -240,6 +240,7 @@
     "src/__tests__/director-evaluation-exchange.integration.test.ts",
     "src/__tests__/director-foundation.integration.test.ts",
     "src/__tests__/director-goal-deletion-view.test.tsx",
+    "src/__tests__/director-goal-proposal-request.test.ts",
     "src/__tests__/director-goal-questions.test.ts",
     "src/__tests__/director-goal-registration-storage.integration.test.ts",
     "src/__tests__/director-goal-registration.test.ts",

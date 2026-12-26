@@ -265,8 +265,12 @@ export function conversationLog(snapshot: ConversationClientSnapshot): AgentLog 
       continue;
     }
     if (activities.length === AGENT_LOG_LIMIT) continue;
-    if (item.kind === 'user_message') addMessage('あなた', displayedConversationMessage(item.message).text);
-    else if (item.kind === 'turn_result') addMessage(item.result.kind === 'reply' ? '応答' : '処理結果', resultText(item));
+    if (item.kind === 'user_message') {
+      if (item.goalProposalRequest === undefined) addMessage('あなた', displayedConversationMessage(item.message).text);
+      else activities.push({ type: '操作',
+        message: [item.goalProposalRequest.comment, ...(item.proposalImages ?? [])].filter(Boolean).join(' '),
+        goalProposalMode: item.goalProposalRequest.mode });
+    } else if (item.kind === 'turn_result') addMessage(item.result.kind === 'reply' ? '応答' : '処理結果', resultText(item));
     else if (item.kind === 'tool_history') {
       const entries = item.history.history.entries;
       for (let toolIndex = entries.length - 1; toolIndex >= 0 && activities.length < AGENT_LOG_LIMIT; toolIndex--) {
@@ -366,6 +370,13 @@ export function conversationPage(snapshot: ConversationClientSnapshot, before: H
   }
   const entries = snapshot.items.flatMap((item): HistoryEntry[] => {
     if (item.kind === 'user_message') {
+      if (item.goalProposalRequest !== undefined) {
+        const { mode, comment } = item.goalProposalRequest;
+        const { proposalImages } = item;
+        return [{ id: item.operationId, sequence: item.acceptedSequence, role: 'user', text: '',
+          goalProposalRequest: { mode, ...(comment === undefined ? {} : { comment: sanitizeSensitiveText(comment) }) },
+          ...(proposalImages === undefined ? {} : { proposalImages }) }];
+      }
       return [{ id: item.operationId, sequence: item.acceptedSequence, role: 'user', text: item.message }];
     }
     if (item.kind !== 'turn_result') return [];
@@ -383,7 +394,7 @@ export function conversationPage(snapshot: ConversationClientSnapshot, before: H
       || item.sequence === before.sequence && before.reply && item.role === 'user'))
     .sort((a, b) => a.sequence - b.sequence || Number(a.role === 'assistant') - Number(b.role === 'assistant'));
   const messages = entries.slice(-HISTORY_PAGE_SIZE).map((entry): HistoryEntry =>
-    entry.role === 'user' ? { ...entry, ...historyMessage(entry.text, goals) }
+    entry.goalProposalRequest !== undefined ? entry : entry.role === 'user' ? { ...entry, ...historyMessage(entry.text, goals) }
       : { ...entry, text: sanitizeSensitiveText(entry.text) });
   const oldest = messages[0];
   const next = entries.length > HISTORY_PAGE_SIZE && oldest !== undefined

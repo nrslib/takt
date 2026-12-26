@@ -853,8 +853,29 @@ it.each(['live', 'snapshot'] as const)('clears the earlier log when the /clear n
   expect(app.lastFrame()).not.toContain('earlier');
 });
 
+describe.each([
+  { label: 'four leading spaces', prefix: '    ' },
+  { label: 'a leading tab', prefix: '\t' },
+])('Manager proposal commands with $label', ({ prefix }) => {
+  it.each([
+    { text: '/make-goal', mode: 'single' },
+    { text: '/make-goal export only', mode: 'single', comment: 'export only' },
+    { text: '/make-goals', mode: 'batch' },
+    { text: '/make-goals one per issue', mode: 'batch', comment: 'one per issue' },
+  ] as const)('sends $text as a $mode request', async ({ text, ...goalProposalRequest }) => {
+    const context = mount('en');
+    await typeAndSubmit(context, prefix + text);
+    await waitFor(() => expect(context.client.commands()).toEqual([
+      expect.objectContaining({ kind: 'message', requestProposal: true, goalProposalRequest }),
+    ]));
+    const [command] = context.client.commands();
+    expect(command?.kind === 'message' && command.requestProposalBatch)
+      .toBe(goalProposalRequest.mode === 'batch' ? true : undefined);
+  });
+});
+
 it.each([
-  '> /make-goal', '`/make-goal`', '    /make-goal を説明して',
+  '> /make-goal', '`/make-goal`', '    > /make-goal を説明して',
   '```text\n/make-goal\n```', '~~~\n/make-goal\n~~~', '> > /make-goal', '```\n/make-goal',
 ])('sends quoted or fenced goal commands as ordinary Manager messages: %j', async (text) => {
   const context = mount('en');
@@ -926,15 +947,29 @@ it('hides completion choices while the proposal menu handles arrow navigation', 
   expect(promptFrame(context)).not.toContain(`/verify  ${getLabel('interactive.commands.verify', 'en')}`);
 });
 
-it('submits a slash command from an open proposal menu without dismissing the proposal after earlier navigation', async () => {
+it('submits /verify with the selected proposal without dismissing it after earlier navigation', async () => {
   const context = mount('en');
   await showProposal(context);
   const pending = context.client.getSnapshot().state!.proposals[0]!;
   context.app.stdin.write('\x10');
   context.app.stdin.write(UP);
   await typeAndSubmit(context, '/verify');
-  await waitFor(() => expect(context.client.commands()).toEqual([{ kind: 'message', text: '/verify' }]));
+  await waitFor(() => expect(context.client.commands()).toEqual([{
+    kind: 'message', text: '/verify', proposalReference: { proposalId: pending.proposalId, revision: pending.revision },
+  }]));
   expect(context.client.getSnapshot().state!.proposals).toEqual([pending]);
+});
+
+it('passes the automatically displayed proposal to /verify', async () => {
+  const context = mount('en');
+  await showProposal(context);
+  const pending = context.client.getSnapshot().state!.proposals[0]!;
+
+  await typeAndSubmit(context, '/verify');
+
+  await waitFor(() => expect(context.client.commands()).toEqual([{
+    kind: 'message', text: '/verify', proposalReference: { proposalId: pending.proposalId, revision: pending.revision },
+  }]));
 });
 
 it('completes a slash command while a proposal menu is open', async () => {
@@ -1007,6 +1042,27 @@ it('updates the displayed Manager proposal on the same screen and approves the d
   }]));
 });
 
+it('starts a new batch when a saved proposal is attached to the Manager input', async () => {
+  const context = mount('en');
+  await showProposal(context);
+  for (let index = 0; index < 3; index++) context.app.stdin.write(UP);
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(context.app.lastFrame()).toContain('aaaaaaaa v4'));
+  const pending = context.client.getSnapshot().state!.proposals[0]!;
+
+  await typeAndSubmit(context, '/make-goals next two reports');
+
+  await waitFor(() => expect(context.client.commands()).toEqual([{
+    kind: 'message',
+    text: `${getLabel('manager.goBatchSummaryRequest', 'en')}\nnext two reports`,
+    display: false,
+    requestProposal: true,
+    requestProposalBatch: true,
+    goalProposalRequest: { mode: 'batch', comment: 'next two reports' },
+  }]));
+  expect(context.client.getSnapshot().state!.proposals).toEqual([pending]);
+});
+
 it('creates, discusses and edits a proposal, then handles a stale approval and explicit dismissal on the same screen', async () => {
   const context = mount('en');
   const { client, app } = context;
@@ -1046,6 +1102,7 @@ it('ends the goal proposal request when its live result arrives after the snapsh
   await typeAndSubmit(context, '/make-goal');
   await waitFor(() => expect(client.commands()).toEqual([{
     kind: 'message', text: getLabel('manager.goSummaryRequest', 'en'), display: false, requestProposal: true,
+    goalProposalRequest: { mode: 'single' },
   }]));
   const operationId = await client.operation();
   const state = client.getSnapshot().state!;

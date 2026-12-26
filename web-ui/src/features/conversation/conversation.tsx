@@ -4,6 +4,7 @@ import { RELEASE_UNCONFIRMED_LABEL } from '../../shared/acceptance.js';
 import { Component, createRef, useRef, useState, type ReactNode, type Ref, type RefObject } from 'react';
 import type { ConversationPage, Goal, RunningResponse } from '../../../../src/features/web-ui/director-api.js';
 import { sendDirectorCommand } from '../../../public/api.js';
+import { t } from '../../../public/i18n.js';
 import type { useComposer } from './use-composer.js';
 import type { useConversationHistory } from './use-conversation-history.js';
 import { ConversationFeed, type FeedPosition } from './conversation-feed.js';
@@ -242,7 +243,7 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
               {proposal !== undefined && <button type="button" aria-haspopup="dialog" disabled={!proposal.canOpen} onClick={(event) => {
                 event.currentTarget.focus();
                 proposal.onOpen();
-              }}>ゴール案を作成</button>}
+              }}>{t('director.proposal.open')}</button>}
               <button type="submit" className="primary" id="send" disabled={!composer.canSend}>送信</button>
             </div>
           </div>

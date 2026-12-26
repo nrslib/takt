@@ -1583,7 +1583,9 @@ it('keeps the selected slash completion and running turn while toggling and pagi
     await client.submit({ kind: 'message', text: 'Show history beside completions' });
     await waitFor(() => expect(toolRows()).toContain('completion-result'));
     app.stdin.write('/');
-    await waitFor(() => expect(app.lastFrame()).toContain('❯ /make-goal'));
+    await waitFor(() => expect(app.lastFrame()).toContain('❯ /make-goal '));
+    app.stdin.write('\x1b[B');
+    await waitFor(() => expect(app.lastFrame()).toContain('❯ /make-goals '));
     app.stdin.write('\x1b[B');
     await waitFor(() => expect(app.lastFrame()).toContain('❯ /verify'));
     const running = client.getSnapshot().state!.running;
@@ -2414,7 +2416,7 @@ it('revises with /make-goal and registers only the updated proposal after confir
   }
   app.stdin.write('\r');
   await waitFor(() => expect(submissions.mock.calls.map(([command]) => command)).toEqual([
-    { kind: 'message', text: getLabel('manager.goSummaryRequest', 'en'), display: false, requestProposal: true },
+    { kind: 'message', text: getLabel('manager.goSummaryRequest', 'en'), display: false, requestProposal: true, goalProposalRequest: { mode: 'single' } },
   ]));
   await expect(submissions.mock.results[0]!.value).resolves.toMatchObject({ kind: 'accepted' });
   await fixture.settled();

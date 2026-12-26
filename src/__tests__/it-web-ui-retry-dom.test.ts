@@ -8,7 +8,9 @@ import { stringify as stringifyYaml } from 'yaml';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { chromium, type Browser, type Locator, type Page } from 'playwright';
 import type { WebChatService, WebChatSessionDescription } from '../features/web-ui/chat.js';
-import type { BoardProposal, DashboardState, Goal, HistoryEntry, Inquiry, PreparedNotice, Proposal, Worker } from '../features/web-ui/director-api.js';
+import type { BoardProposal, DashboardState, DirectorCommand, Goal, HistoryEntry, Inquiry, PreparedNotice, Proposal, Worker } from '../features/web-ui/director-api.js';
+import { directorCommand } from '../features/web-ui/director-api.js';
+import { getLabel } from '../shared/i18n/index.js';
 import { registerProject } from '../infra/config/global/projectRegistry.js';
 import { CentralTaskRepository } from '../infra/task/centralStateRepository.js';
 import { createWebUiServer, listenWebUiServer } from '../features/web-ui/server.js';
@@ -5607,6 +5609,7 @@ steps:
       const create = page.locator('#composer').getByRole('button', { name: 'ゴール案を作成', exact: true });
       await create.click();
       const dialog = page.getByRole('dialog', { name: 'ゴール案を作成', exact: true });
+      await dialog.getByRole('radio', { name: '1件作る', exact: true }).check();
       const comment = dialog.getByRole('textbox', { name: '補足コメント', exact: true });
       const placeholder = await comment.getAttribute('placeholder');
       if (placeholder !== null) expect(placeholder).not.toContain('Issue ごと');
@@ -5624,7 +5627,7 @@ steps:
       expect(await comment.inputValue()).toBe('Only the CSV columns agreed in this conversation');
       await dialog.getByRole('button', { name: '作成を依頼', exact: true }).click();
       await vi.waitFor(() => expect(commands).toEqual([{
-        kind: 'create-proposal', target: first.id, comment: 'Only the CSV columns agreed in this conversation',
+        kind: 'create-proposal', target: first.id, mode: 'single', comment: 'Only the CSV columns agreed in this conversation',
         clientOperationId: expect.any(String),
       }]));
       await dialog.getByRole('button', { name: '同じ作成依頼を再試行', exact: true }).waitFor();
@@ -5675,7 +5678,7 @@ steps:
     }
   });
 
-  browserRegressionTest('shows the unconfirmed Director proposal and retries it without replacing the edited comment', async () => {
+  browserRegressionTest('retries a single Director proposal with its original mode and comment and displays the saved operation', async () => {
     const globalConfigDirectory = mkdtempSync(join(tmpdir(), 'takt-browser-unconfirmed-'));
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
     let openedPage: Page | undefined;
@@ -5702,8 +5705,11 @@ steps:
       let createId: string | undefined;
       let creationAttempts = 0;
       const creationOperationId = randomUUID();
-      const comment = 'Recommend one proposal per issue';
-      const requestText = '/make-goal ' + comment;
+      const comment = '音声入力の件';
+      const operationLabel = 'ゴール案の作成（1件）';
+      const creationEntry = { id: creationOperationId, role: 'user' as const, sequence: 40, text: comment,
+        goalProposalRequest: { mode: 'single' as const, comment } };
+      const ordinaryEntry = { id: randomUUID(), role: 'user' as const, sequence: 41, text: operationLabel };
       let answerId: string | undefined;
       let messageId: string | undefined;
       let messageAttempts = 0;
@@ -5727,7 +5733,7 @@ steps:
             messages: older ? [{ id: 'older', role: 'assistant', sequence: 20, text: 'Older message' }]
               : [...Array.from({ length: 10 }, (_, index) => ({ id: `latest-${index}`, role: 'assistant' as const,
                 sequence: 30 + index, text: `Recent message ${index}` })),
-                ...(proposalCreated ? [{ id: creationOperationId, role: 'user' as const, sequence: 40, text: requestText }] : [])],
+                ...(proposalCreated ? [creationEntry, ordinaryEntry] : [])],
             next: older ? null : { sequence: 30, reply: true }, running: false, incomplete: false,
             proposals: proposalCreated ? [proposal] : [], proposalDecisionsUnavailable: legacy ? true : undefined,
           },
@@ -5745,7 +5751,7 @@ steps:
         expect(command.clientOperationId).toMatch(/^[a-f0-9-]{36}$/u);
         if (command.kind === 'create-proposal') {
           createId ??= command.clientOperationId;
-          expect(command).toEqual({ kind: 'create-proposal', comment, clientOperationId: createId });
+          expect(command).toEqual({ kind: 'create-proposal', mode: 'single', comment, clientOperationId: createId });
           if (++creationAttempts === 2) return route.abort('connectionreset');
           // Leave the response open until the browser's own deadline has passed.
           await waitingCreation;
@@ -5873,10 +5879,13 @@ steps:
       await page.clock.runFor(4000);
       await create.click();
       expect(await commentInput.inputValue()).toBe(comment);
-      const creationRequest = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/api/director/commands'));
       const request = proposalDialog.getByRole('button', { name: '作成を依頼', exact: true });
+      await proposalDialog.getByText('1件作る', { exact: true }).click();
+      await commentInput.fill('');
+      await commentInput.fill(comment);
+      const creationRequest = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/api/director/commands'));
       await request.click();
-      await creationRequest;
+      expect((await creationRequest).postDataJSON()).toMatchObject({ kind: 'create-proposal', mode: 'single', comment });
       const creating = proposalDialog.getByRole('status').filter({ hasText: '送信中' });
       await creating.waitFor();
       await page.clock.fastForward(59_999);
@@ -5900,7 +5909,7 @@ steps:
       const retried = page.waitForRequest((request) => request.method() === 'POST' && request.postDataJSON().kind === 'create-proposal');
       await retryCreation.click();
       const retriedRequest = await retried;
-      expect(retriedRequest.postDataJSON()).toEqual({ kind: 'create-proposal', comment, clientOperationId: createId });
+      expect(retriedRequest.postDataJSON()).toEqual({ kind: 'create-proposal', mode: 'single', comment, clientOperationId: createId });
       await check.waitFor();
       await pendingProposal.waitFor();
       expect(await commentInput.inputValue()).toBe(editedComment);
@@ -5909,13 +5918,27 @@ steps:
       await pendingProposal.waitFor({ state: 'hidden' });
       expect(await commentInput.inputValue()).toBe(editedComment);
       await commentInput.press('Escape');
-      await log.getByText(requestText, { exact: true }).waitFor();
+      const operationEntry = log.locator(`article[data-message-key="${creationEntry.id}:user"]`);
+      const normalEntry = log.locator(`article[data-message-key="${ordinaryEntry.id}:user"]`);
+      await operationEntry.getByText(operationLabel, { exact: true }).waitFor();
+      await operationEntry.getByText(comment, { exact: true }).waitFor();
+      expect(await operationEntry.innerText()).not.toMatch(/\/?make-goals?\b/u);
+      expect(await operationEntry.getByText('あなた', { exact: true }).count()).toBe(0);
+      await normalEntry.getByText('あなた', { exact: true }).waitFor();
+      const appearance = (entry: Locator) => entry.evaluate((element) => {
+        const browser = globalThis as unknown as {
+          getComputedStyle(node: unknown): Record<'backgroundColor' | 'borderRadius' | 'borderColor' | 'justifySelf', string>;
+        };
+        const style = browser.getComputedStyle(element);
+        return [style.backgroundColor, style.borderRadius, style.borderColor, style.justifySelf];
+      });
+      expect(await appearance(operationEntry)).not.toEqual(await appearance(normalEntry));
       expect(await sidebarGoals.isVisible()).toBe(false);
       await goalsList.click();
       await sidebarGoals.getByRole('button', { name: /Created from the button/u }).waitFor();
       await page.keyboard.press('Escape');
       await goalsList.and(page.locator(':focus')).waitFor();
-      expect(await log.getByText(requestText, { exact: true }).isVisible()).toBe(true);
+      expect(await operationEntry.getByText(operationLabel, { exact: true }).isVisible()).toBe(true);
       expect(await composer.inputValue()).toBe('Unsent Director draft');
 
       await page.getByRole('button', { name: '送信', exact: true }).click();
@@ -5983,6 +6006,331 @@ steps:
       rmSync(globalConfigDirectory, { recursive: true, force: true });
     }
   });
+
+  for (const { name, text, operation, goalProposalRequest } of [
+    { name: 'single proposal', text: '/make-goal 音声入力の件', operation: 'ゴール案の作成（1件）', goalProposalRequest: { mode: 'single', comment: '音声入力の件' } },
+    { name: 'batch proposal', text: '/make-goals 1 Issue に1案', operation: 'ゴール案の作成（まとめて）', goalProposalRequest: { mode: 'batch', comment: '1 Issue に1案' } },
+    { name: 'quoted message', text: '> /make-goal 音声入力の件' },
+    { name: 'multiline message', text: '/make-goals\n1 Issue に1案' },
+  ] as const) {
+    browserRegressionTest(`shows an image-backed ${name} before and after reloading Director`, async () => {
+      const directory = mkdtempSync(join(tmpdir(), 'takt-browser-proposal-image-'));
+      const earlier = goalProposalRequest?.mode === 'batch'
+        ? [{ id: randomUUID(), sequence: 1, role: 'user' as const, text: 'Earlier attachment\n\n[Image #1]' }] : [];
+      const image = earlier.length === 0 ? '[Image #1]' : '[Image #2]';
+      let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+      let openedPage: Page | undefined;
+      try {
+        server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+        const origin = await listenWebUiServer(server, 0);
+        const page = await openBrowserPage();
+        openedPage = page;
+        page.setDefaultTimeout(10_000);
+        const operationId = randomUUID();
+        const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a2ioAAAAASUVORK5CYII=';
+        let entry: HistoryEntry | undefined;
+        await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
+          const state: DashboardState = { webOperationIds: true,
+            inventory: { managers: [], goals: [], inquiries: [], running: false, incomplete: false },
+            conversation: { messages: entry === undefined ? earlier : [...earlier, entry], proposals: [], next: null, running: false, incomplete: false } };
+          return route.fulfill({ json: state });
+        });
+        await page.route('**/api/director/image-message', (route) => {
+          expect(route.request().postDataJSON()).toEqual({
+            command: { kind: 'message', target: 'director', text, clientOperationId: expect.any(String) }, images: [png],
+          });
+          entry = { id: operationId, sequence: earlier.length + 1, role: 'user', text: operation === undefined ? text + '\n\n' + image : '',
+            ...(goalProposalRequest === undefined ? {} : { goalProposalRequest, proposalImages: [image] }) };
+          return route.fulfill({ status: 202, json: { operationId } });
+        });
+
+        await page.goto(origin);
+        await page.getByRole('textbox', { name: 'メッセージ' }).fill(text);
+        await page.evaluate(`(() => {
+          const data = new DataTransfer();
+          const bytes = Uint8Array.from(atob(${JSON.stringify(png)}), (value) => value.charCodeAt(0));
+          data.items.add(new File([bytes], 'pasted.png', { type: 'image/png' }));
+          document.querySelector('#message').dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+        })()`);
+        await page.getByRole('img', { name: '貼り付けた画像 1', exact: true }).waitFor();
+        await page.getByRole('button', { name: '送信', exact: true }).click();
+        const row = page.getByRole('log').locator(`article[data-message-key="${operationId}:user"]`);
+        async function expectHistoryEntry() {
+          await row.waitFor();
+          if (operation !== undefined) {
+            expect(await row.getAttribute('data-goal-proposal')).toBe('');
+            expect((await row.innerText()).split('\n').filter(Boolean)).toEqual([operation, goalProposalRequest?.comment, image]);
+          } else {
+            expect(await row.getAttribute('data-user')).toBe('');
+            expect(await row.getAttribute('data-goal-proposal')).toBeNull();
+            expect(await row.innerText()).toMatch(/\/make-goals?/u);
+            expect(await row.innerText()).toContain('[Image #1]');
+          }
+        }
+        await expectHistoryEntry();
+        await page.reload();
+        await expectHistoryEntry();
+      } finally {
+        await closeBrowserFixture(openedPage, server);
+        rmSync(directory, { recursive: true, force: true });
+      }
+    });
+  }
+
+  browserRegressionTest('creates a batch with an empty comment and shows the same operation after reloading', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-batch-proposal-'));
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let openedPage: Page | undefined;
+    try {
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      const page = await openBrowserPage();
+      openedPage = page;
+      page.setDefaultTimeout(10_000);
+      const operation = { id: randomUUID(), role: 'user' as const, sequence: 1, text: '',
+        goalProposalRequest: { mode: 'batch' as const } };
+      let created = false;
+      await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
+        const state: DashboardState = { webOperationIds: true,
+          inventory: { managers: [], goals: [], inquiries: [], running: false, incomplete: false },
+          conversation: { messages: created ? [operation] : [], proposals: [], next: null, running: false, incomplete: false } };
+        return route.fulfill({ json: state });
+      });
+      await page.route('**/api/director/commands', (route) => {
+        const result = directorCommand.safeParse(route.request().postDataJSON());
+        if (!result.success || result.data.kind !== 'create-proposal' || result.data.mode !== 'batch') {
+          return route.fulfill({ status: 400, json: { error: 'Invalid batch proposal request' } });
+        }
+        created = true;
+        return route.fulfill({ status: 202, json: { operationId: operation.id } });
+      });
+
+      await page.goto(origin);
+      const invalidStatus = await page.evaluate(async () => {
+        const response = await fetch('/api/director/commands', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ kind: 'create-proposal', mode: 'batch', comment: '' }),
+        });
+        return response.status;
+      });
+      expect(invalidStatus).toBe(400);
+      expect(created).toBe(false);
+      await page.locator('#composer').getByRole('button', { name: 'ゴール案を作成', exact: true }).click();
+      const dialog = page.getByRole('dialog', { name: 'ゴール案を作成', exact: true });
+      const submit = dialog.getByRole('button', { name: '作成を依頼', exact: true });
+      expect(await submit.isDisabled()).toBe(true);
+      await dialog.getByText('まとめて新規作成', { exact: true }).click();
+      const comment = dialog.getByRole('textbox', { name: '補足コメント', exact: true });
+      await comment.fill('消去する補足');
+      await comment.fill('');
+      const request = page.waitForRequest((input) => input.method() === 'POST' && input.url().endsWith('/api/director/commands'));
+      await submit.click();
+      const command = (await request).postDataJSON();
+      expect(command).toMatchObject({ kind: 'create-proposal', mode: 'batch' });
+      expect(command).not.toHaveProperty('comment');
+
+      const entry = page.getByRole('log').locator(`article[data-message-key="${operation.id}:user"]`);
+      const label = entry.getByText('ゴール案の作成（まとめて）', { exact: true });
+      await label.waitFor();
+      const firstText = await entry.innerText();
+      expect(firstText).not.toMatch(/\/?make-goals?\b|消去する補足/u);
+      await page.reload();
+      await label.waitFor();
+      expect(await entry.innerText()).toBe(firstText);
+
+      await page.evaluate(() => localStorage.setItem('takt.ui.locale', 'en'));
+      await page.reload();
+      await entry.getByText(/(?:goal proposals?.*(?:batch|multiple)|(?:batch|multiple).*goal proposals?)/iu).waitFor();
+      expect(await label.count()).toBe(0);
+    } finally {
+      await closeBrowserFixture(openedPage, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  for (const { mode, choice, comment, label, english } of [
+    { mode: 'single', choice: '1件作る', comment: '音声入力の件', label: 'ゴール案の作成（1件）', english: 'Goal proposal creation (one)' },
+    { mode: 'batch', choice: 'まとめて新規作成', label: 'ゴール案の作成（まとめて）', english: 'Goal proposal creation (batch)' },
+  ] as const) {
+    browserRegressionTest(`requests ${mode} creation from the Manager chat and renders the saved operation`, async () => {
+      const directory = mkdtempSync(join(tmpdir(), 'takt-browser-manager-proposal-'));
+      let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+      let openedPage: Page | undefined;
+      try {
+        server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+        const origin = await listenWebUiServer(server, 0);
+        const page = await openBrowserPage();
+        openedPage = page;
+        page.setDefaultTimeout(10_000);
+        await page.addInitScript(() => { if (localStorage.getItem('takt.ui.locale') === null) localStorage.setItem('takt.ui.locale', 'ja'); });
+        const manager = { id: `manager-${'a'.repeat(64)}`, name: 'Reports', repositories: [{ id: 'repo', name: 'Reports' }] };
+        const goalProposalRequest = { mode, ...(comment === undefined ? {} : { comment }) };
+        const ordinary: HistoryEntry = { id: randomUUID(), role: 'user', sequence: 1, text: 'First we agreed on the scope' };
+        const operation: HistoryEntry = { id: randomUUID(), role: 'user', sequence: 2, text: '', goalProposalRequest };
+        let accepted = false;
+        await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
+          const managerChat = new URL(route.request().url()).searchParams.get('target') === manager.id;
+          const messages = managerChat ? [ordinary, ...(accepted ? [operation] : [])] : [];
+          const state: DashboardState = { webOperationIds: true,
+            inventory: { managers: [manager], goals: [], inquiries: [], running: false, incomplete: false },
+            conversation: { messages, proposals: [], next: null, running: false, incomplete: false } };
+          return route.fulfill({ json: state });
+        });
+        await page.route('**/api/director/commands', (route) => {
+          accepted = true;
+          return route.fulfill({ status: 202, json: { operationId: operation.id } });
+        });
+
+        await page.goto(origin);
+        const openManager = () => page.getByRole('button', { name: 'Manager | Reports', exact: true }).click();
+        await openManager();
+        const log = page.getByRole('log');
+        await log.getByText(ordinary.text, { exact: true }).waitFor();
+        await page.locator('#composer').getByRole('button', { name: 'ゴール案を作成', exact: true }).click();
+        const dialog = page.getByRole('dialog', { name: 'ゴール案を作成', exact: true });
+        await dialog.getByRole('radio', { name: choice, exact: true }).check();
+        if (comment !== undefined) await dialog.getByRole('textbox', { name: '補足コメント', exact: true }).fill(comment);
+        const request = page.waitForRequest((input) => input.method() === 'POST' && input.url().endsWith('/api/director/commands'));
+        await dialog.getByRole('button', { name: '作成を依頼', exact: true }).click();
+        expect((await request).postDataJSON()).toEqual({
+          kind: 'create-proposal', target: manager.id, ...goalProposalRequest, clientOperationId: expect.any(String),
+        });
+
+        const row = log.locator(`article[data-message-key="${operation.id}:user"]`);
+        const chat = log.locator(`article[data-message-key="${ordinary.id}:user"]`);
+        async function expectOperation(heading: string) {
+          await row.getByText(heading, { exact: true }).waitFor();
+          expect(await row.getAttribute('data-goal-proposal')).toBe('');
+          expect(await row.getAttribute('data-user')).toBeNull();
+          expect(await chat.getAttribute('data-user')).toBe('');
+          expect((await row.innerText()).split('\n').filter(Boolean))
+            .toEqual(comment === undefined ? [heading] : [heading, comment]);
+        }
+        await expectOperation(label);
+        await page.evaluate(() => localStorage.setItem('takt.ui.locale', 'en'));
+        await page.reload();
+        await openManager();
+        await expectOperation(english);
+      } finally {
+        await closeBrowserFixture(openedPage, server);
+        rmSync(directory, { recursive: true, force: true });
+      }
+    });
+  }
+
+  for (const locale of ['ja', 'en'] as const) {
+    browserRegressionTest(`uses the Web locale for unsupported proposal sends and unresolved retries (${locale})`, async () => {
+      const directory = mkdtempSync(join(tmpdir(), 'takt-browser-unsupported-proposal-'));
+      let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+      let openedPage: Page | undefined;
+      try {
+        server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+        const origin = await listenWebUiServer(server, 0);
+        const page = await openBrowserPage();
+        openedPage = page;
+        page.setDefaultTimeout(10_000);
+        await page.addInitScript((language) => localStorage.setItem('takt.ui.locale', language), locale);
+        await pauseBrowserClock(page);
+        const english = locale === 'en';
+        const daemonMessage = getLabel('director.unsupportedGoalProposalRequest', english ? 'ja' : 'en');
+        const code = 'unsupported_goal_proposal_request';
+        const guidance = english ? /^The connected daemon does not support this goal proposal request\./u
+          : /^接続中の daemon はこのゴール案の作成依頼に対応していません。/u;
+        const posts: Array<Extract<DirectorCommand, { kind: 'message' | 'create-proposal' }>> = [];
+        const checks: string[] = [];
+        let textOnly = false;
+        let holdNext = false;
+        await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
+          const state: DashboardState = { webOperationIds: true,
+            inventory: { managers: [], goals: [], inquiries: [], running: false, incomplete: false },
+            conversation: { messages: [{ id: 'ready', sequence: 1, role: 'assistant', text: 'Director ready' }],
+              proposals: [], next: null, running: false, incomplete: false } };
+          return route.fulfill({ json: state });
+        });
+        await page.route('**/api/director/commands', (route) => {
+          const command = directorCommand.parse(route.request().postDataJSON());
+          if (command.kind !== 'message' && command.kind !== 'create-proposal') throw new Error('Unexpected command');
+          posts.push(command);
+          // Leaving the response pending exercises the browser's actual request deadline.
+          if (holdNext) { holdNext = false; return; }
+          return route.fulfill({ status: 409, json: textOnly ? { error: code } : { error: daemonMessage, code } });
+        });
+        await page.route(/\/api\/director\/acceptance\?/u, (route) => {
+          checks.push(new URL(route.request().url()).searchParams.get('id') ?? '');
+          return route.fulfill({ json: { status: 'unconfirmed' } });
+        });
+
+        await page.goto(origin);
+        await page.getByText('Director ready', { exact: true }).waitFor();
+        const dialogName = english ? 'Create goal proposals' : 'ゴール案を作成';
+        await page.getByRole('button', { name: dialogName, exact: true }).click();
+        const dialog = page.getByRole('dialog', { name: dialogName, exact: true });
+        await dialog.getByRole('radio', { name: english ? 'Create one proposal' : '1件作る', exact: true }).check();
+        const comment = dialog.locator('textarea');
+        await comment.fill('音声入力の件');
+        const proposalSubmit = dialog.getByRole('button', { name: english ? 'Request proposals' : '作成を依頼', exact: true });
+        const proposalStatus = dialog.getByRole('status');
+        if (english) {
+          textOnly = true;
+          await proposalSubmit.click();
+          await proposalStatus.filter({ hasText: /^unsupported_goal_proposal_request$/u }).waitFor();
+          textOnly = false;
+        }
+
+        const composer = page.locator('#message');
+        const commandText = english ? '/make-goal 音声入力の件' : '/make-goals 1 Issue に1案';
+        for (const entry of ['dialog', 'conversation'] as const) {
+          const inDialog = entry === 'dialog';
+          const scope = inDialog ? dialog : page.locator('#conversation');
+          if (!inDialog) await composer.fill(commandText);
+          const field = inDialog ? comment : composer;
+          const input = await field.inputValue();
+          const submit = inDialog ? proposalSubmit : page.locator('#send');
+          const status = inDialog ? proposalStatus : page.locator('#send-status');
+          const retry = scope.getByRole('button', { name: inDialog
+            ? english ? 'Retry the same request' : '同じ作成依頼を再試行' : '同じ送信を再試行', exact: true });
+          const recheck = scope.getByRole('button', { name: inDialog
+            ? english ? 'Check whether the request was accepted' : '作成依頼の受付を確認' : '送信の受付を確認', exact: true });
+          const notice = status.filter({ hasText: guidance });
+
+          await submit.click();
+          await notice.waitFor();
+          const message = await notice.innerText();
+          expect(message).toContain('TAKT_CONFIG_DIR');
+          expect(message).toContain('takt daemon stop');
+          expect(message).toContain('takt daemon --resident');
+          expect(message).not.toBe(daemonMessage);
+
+          holdNext = true;
+          const firstRequest = page.waitForRequest('**/api/director/commands');
+          await submit.click();
+          const first = directorCommand.parse((await firstRequest).postDataJSON());
+          expect(first).toMatchObject(inDialog
+            ? { kind: 'create-proposal', mode: 'single', comment: input, clientOperationId: expect.any(String) }
+            : { kind: 'message', target: 'director', text: input, clientOperationId: expect.any(String) });
+          await page.clock.fastForward(60_000);
+          await retry.waitFor();
+          await recheck.click();
+          await retry.click();
+          await notice.waitFor();
+          expect(posts.at(-1)).toEqual(first);
+          expect(await field.inputValue()).toBe(input);
+          expect(await submit.isDisabled()).toBe(true);
+          await recheck.click();
+          await recheck.waitFor();
+          await notice.waitFor();
+          if (first.kind !== 'message' && first.kind !== 'create-proposal') throw new Error('Unexpected command');
+          await vi.waitFor(() => expect(checks.slice(-2)).toEqual([first.clientOperationId, first.clientOperationId]));
+          expect(await retry.isVisible()).toBe(true);
+          expect(await page.getByRole('log').locator('[data-goal-proposal]').count()).toBe(0);
+          if (inDialog) await dialog.getByRole('button', { name: english ? 'Close' : '閉じる', exact: true }).click();
+        }
+      } finally {
+        await closeBrowserFixture(openedPage, server);
+        rmSync(directory, { recursive: true, force: true });
+      }
+    });
+  }
 
   browserRegressionTest('allows editing definite rejections and releasing an unresolved retry while retaining the goal label', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-receipt-recovery-'));

@@ -59,8 +59,24 @@ const codexResponseSchema = responseSchema.extend({
   }, inputSummarySchema.nullable()),
 });
 
-export function getManagerOutputSchema(providerType: ProviderType, proposalActions?: true): Record<string, unknown> {
+const batchAction = z.object({ kind: z.literal('create_batch') }).strict();
+const batchEnvelope = z.object({ message: z.string().min(1), summary: z.array(z.unknown()).nonempty().nullable(),
+  proposalAction: batchAction.nullable() }).strict()
+  .refine(({ summary, proposalAction }) => (summary === null) === (proposalAction === null));
+
+export function getManagerOutputSchema(providerType: ProviderType, proposalActions?: true, proposalBatch?: true): Record<string, unknown> {
   const schema = providerType === 'codex' ? codexOutputSchema : managerOutputSchema;
+  if (proposalBatch) {
+    const result = structuredClone(schema) as {
+      properties: { summary: { anyOf: Array<{ type: string; items?: unknown }> }; proposalAction?: unknown }; required: string[];
+    };
+    const summary = result.properties.summary.anyOf.find((option) => option.type === 'object');
+    if (summary === undefined) throw new Error('Missing Manager proposal output schema');
+    result.properties.summary.anyOf = [{ type: 'array', items: summary }, { type: 'null' }];
+    result.properties.proposalAction = toManagerOutputSchema(batchAction.nullable());
+    result.required.push('proposalAction');
+    return result;
+  }
   if (!proposalActions) return schema;
   const result = structuredClone(schema) as { properties: Record<string, unknown>; required: string[] };
   const actions = ProposalActionSchema.options.map((action) => providerType === 'codex' && action.shape.kind.value === 'revise'
@@ -77,9 +93,19 @@ function normalizeResponseContent(content: string, proposalActions: true | undef
   return { message: content, summary: null, ...(proposalActions ? { proposalAction: null } : {}) };
 }
 
-export function parseManagerResponse(response: AgentResponse, provider: ProviderType, proposalActions?: true) {
-  const raw: unknown = response.structuredOutput ?? normalizeResponseContent(response.content, proposalActions);
+export function parseManagerResponse(response: AgentResponse, provider: ProviderType, proposalActions?: true, proposalBatch?: true) {
+  const raw: unknown = response.structuredOutput ?? normalizeResponseContent(response.content, proposalActions || proposalBatch);
   const schema = provider === 'codex' ? codexResponseSchema : responseSchema;
+  if (proposalBatch) {
+    const { message, summary } = batchEnvelope.parse(raw);
+    const summaries = summary?.map((value) => {
+      const proposal = schema.shape.summary.parse(value);
+      if (proposal === null) throw new Error('Missing Manager proposal in batch');
+      return proposal;
+    });
+    return { message, summary: null, proposalAction: summaries === undefined ? null
+      : { kind: 'create_batch' as const, summaries } };
+  }
   if (!proposalActions) return schema.parse(raw);
   return schema.extend({ proposalAction: ProposalActionSchema.nullable() }).refine((value) =>
     (value.summary !== null) === (value.proposalAction?.kind === 'create' || value.proposalAction?.kind === 'revise')).parse(raw);

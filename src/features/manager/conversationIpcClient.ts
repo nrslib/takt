@@ -10,6 +10,9 @@ import { resolveDaemonConfigDirectory } from '../../infra/daemon/ipcEndpoint.js'
 import type { ConversationAssignment } from '../../infra/conversations/schema.js';
 import { ConversationFrameDecoder, encodeConversationFrame, MAX_CONVERSATION_FRAME_BYTES } from '../daemon/conversationFrames.js';
 import { conversationFeatures } from '../daemon/conversationReadiness.js';
+import { globalDaemonConfiguration } from '../daemon/configuration.js';
+import { getLabel } from '../../shared/i18n/index.js';
+import { UNSUPPORTED_GOAL_PROPOSAL_REQUEST } from '../../shared/conversations/goal-proposal-error.js';
 import { ensureDaemon } from '../daemon/lifecycle.js';
 import { createTuiConversationPort } from './tuiConversationPort.js';
 import type { ConversationCommand, ConversationOpen, ConversationPort, ConversationState, PortOutput, Submission } from './conversationPort.js';
@@ -114,6 +117,8 @@ export class ConversationIpcClient {
     if (this.view.connection !== 'connected' || this.attachmentId === undefined || this.resolved === undefined) {
       return { kind: 'error', code: 'unavailable_attachment', message: 'Conversation is disconnected' };
     }
+    const unsupported = this.unsupportedGoalProposal(command);
+    if (unsupported !== undefined) return unsupported;
     const result = await this.request('submit', { attachmentId: this.attachmentId, speaker: this.resolved.speaker, command, ...(webOperation === undefined ? {} : { webOperation }) }, (value) => {
       const submission = submissionSchema.parse(value);
       // 後続の result が同じ socket chunk に入っていても、先に要求と対応付ける。
@@ -126,6 +131,14 @@ export class ConversationIpcClient {
     }
     if (result.kind === 'error' && result.code === 'invalid_assignment') await this.reopen();
     return result;
+  }
+
+  unsupportedGoalProposal(command: ConversationCommand): Promise<Extract<Submission, { kind: 'error' }>> | undefined {
+    if (command.kind !== 'message' || command.goalProposalRequest === undefined || this.features?.goalProposalRequest === true
+      || this.configDirectory === undefined) return undefined;
+    return globalDaemonConfiguration(this.configDirectory).then(({ language = 'en' }) => ({
+      kind: 'error', code: UNSUPPORTED_GOAL_PROPOSAL_REQUEST, message: getLabel('director.unsupportedGoalProposalRequest', language),
+    }));
   }
 
   async inspectWorkers(): Promise<WorkerPoolInspection> {

@@ -1,13 +1,19 @@
 import { tmpdir } from 'node:os';
 import { spawn, execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { getLabel } from '../shared/i18n/index.js';
 import { expect, it, vi } from 'vitest';
+import type { KnownBlock } from '@slack/types';
 import { registerProject } from '../infra/config/global/projectRegistry.js';
 import { readDaemonOwner } from '../infra/daemon/owner.js';
 import { isConversationIpcReady } from '../features/daemon/conversationReadiness.js';
+import { parseSlackGoalProposal, SLACK_GOAL_APPROVE } from '../features/manager/slackGoalProposal.js';
+import { ConversationStateStore } from '../infra/daemon/conversationStateStore.js';
+import { GoalStore } from '../infra/goals/store.js';
+import type { SlackThread } from '../infra/slack/client.js';
+import { conversationRecord } from './helpers/conversation-fixtures.js';
 import { captureOwnedChild, terminateOwnedProcess } from './helpers/owned-process.js';
 
 it.each((['director', 'manager'] as const).flatMap((agent) =>
@@ -204,6 +210,107 @@ it.each(['manager', 'director'] as const)('keeps Slack credentials out of %s pro
   } finally {
     try { if (owner !== undefined) await terminateOwnedProcess(owner, () => child.exitCode !== null || child.signalCode !== null); }
     finally { rmSync(preloadDirectory, { recursive: true, force: true }); }
+  }
+});
+
+it('saves a Manager batch from a Slack thread and posts approvals for the new proposals', async () => {
+  const directory = process.env.TAKT_CONFIG_DIR!;
+  const repositoryPath = join(directory, 'manager-repository');
+  mkdirSync(join(repositoryPath, '.takt'), { recursive: true });
+  const repository = realpathSync(repositoryPath);
+  execFileSync('git', ['init', '-b', 'main'], { cwd: repository, stdio: 'pipe' });
+  const thread = { channelId: 'C0123', parentTs: '1700000000.000001' };
+  writeFileSync(join(repository, '.takt', 'config.yaml'), `provider: mock\nlanguage: en\nmanager:\n  slack:\n    channel_id: ${thread.channelId}\n`);
+  writeFileSync(join(directory, 'config.yaml'), 'provider: mock\nlanguage: en\nmanager:\n  auto_run: false\n  slack:\n    allowed_user_ids: [U0AAA]\n');
+  await registerProject({ globalConfigDirectory: directory, projectDirectory: repository, command: 'manager', managerUsed: true });
+
+  const existing = conversationRecord(repository);
+  const store = new ConversationStateStore(directory);
+  await store.create(existing);
+  const summaries = ['Export scheduled reports', 'Search archived reports'].map((objective) => ({
+    objective, acceptanceCriteria: ['The report is available'], outOfScope: [], constraints: [],
+  }));
+  const scenario = join(directory, 'batch-scenario.json');
+  writeFileSync(scenario, JSON.stringify([{ persona: 'manager', content: '', structured_output: {
+    message: 'Two proposals are ready.', summary: summaries, proposalAction: { kind: 'create_batch' },
+  } }]));
+  const requests = join(directory, 'batch-requests.jsonl');
+  const posts = join(directory, 'batch-posts.jsonl');
+  writeFileSync(posts, '');
+  const event = { type: 'events_api', body: { team_id: 'T1', event: {
+    type: 'message', channel: thread.channelId, user: 'U0AAA', text: 'make-goals',
+    ts: '1700000000.000002', thread_ts: thread.parentTs,
+  } } };
+  const fakeClient = `import { appendFileSync } from 'node:fs';
+    export function createSlackClient() { return {
+      async start(receive) { await receive(${JSON.stringify(event)}); },
+      async postThreadMessage({ channelId, parentTs }, _text, blocks) {
+        appendFileSync(${JSON.stringify(posts)}, JSON.stringify({ thread: { channelId, parentTs }, blocks }) + '\\n');
+        return { kind: 'delivered' };
+      },
+      stopAccepting() {}, async close() {},
+    }; }`;
+  const slackUrl = pathToFileURL(join(process.cwd(), 'dist/infra/slack/client.js')).href;
+  const mockProviderUrl = pathToFileURL(join(process.cwd(), 'dist/infra/providers/mock.js')).href;
+  const daemonUrl = pathToFileURL(join(process.cwd(), 'dist/features/daemon/runDaemon.js')).href;
+  const preload = join(directory, 'batch-test-hooks.mjs');
+  // daemon が起動するターン実行プロセスでも、モデル入力の作成モードだけを観測する。
+  writeFileSync(preload, `import { registerHooks } from 'node:module';
+    import { appendFileSync } from 'node:fs';
+    import { MockProvider } from ${JSON.stringify(mockProviderUrl)};
+    const setup = MockProvider.prototype.setup;
+    MockProvider.prototype.setup = function(config) {
+      const agent = setup.call(this, config);
+      if (config.name !== 'manager') return agent;
+      return { ...agent, call(prompt, options) {
+        const line = prompt.split('\\n').findLast((value) => value.startsWith('{"speaker":'));
+        const { requestProposal, requestProposalBatch, goalProposalRequest } = JSON.parse(line);
+        appendFileSync(${JSON.stringify(requests)}, JSON.stringify({ requestProposal, requestProposalBatch, goalProposalRequest }) + '\\n');
+        return agent.call(prompt, options);
+      } };
+    };
+    registerHooks({ load(url, context, next) {
+      if (url === ${JSON.stringify(slackUrl)}) return { format: 'module', shortCircuit: true, source: ${JSON.stringify(fakeClient)} };
+      return next(url, context);
+    } });
+  `, { mode: 0o600 });
+  const script = `const { runDaemon } = await import(${JSON.stringify(daemonUrl)}); await runDaemon();`;
+  const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
+    cwd: repository, env: { ...process.env, TAKT_SLACK_APP_TOKEN: 'xapp-test-1', TAKT_SLACK_BOT_TOKEN: 'xoxb-test-2',
+      TAKT_MOCK_SCENARIO: scenario, NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  child.stdout.resume();
+  let stderr = '';
+  child.stderr.on('data', (chunk) => { stderr += String(chunk); });
+  const owner = await captureOwnedChild(child);
+  try {
+    await vi.waitFor(async () => {
+      expect(child.exitCode, stderr).toBeNull();
+      const saved = (await store.read(existing.id))?.record;
+      expect(saved).toMatchObject({ assignment: existing.assignment, approvals: [], running: null });
+      expect(saved?.proposals, stderr).toEqual([
+        ...existing.proposals,
+        ...summaries.map((summary) => expect.objectContaining({ repositoryDirectory: repository, summary })),
+      ]);
+      expect(new Set(saved?.proposals.map(({ proposalId }) => proposalId)).size).toBe(3);
+      const delivered = readFileSync(posts, 'utf8').trim().split('\n').filter(Boolean)
+        .map((line) => JSON.parse(line) as { thread: SlackThread; blocks?: KnownBlock[] });
+      const approvals = delivered.flatMap(({ thread, blocks }) => (blocks ?? []).flatMap((block) =>
+        block.type === 'actions' ? block.elements.flatMap((element) =>
+          element.type === 'button' && element.action_id === SLACK_GOAL_APPROVE && element.value !== undefined
+            ? [{ thread, reference: parseSlackGoalProposal(element.value) }] : []) : []));
+      expect(approvals).toEqual(saved?.proposals.slice(existing.proposals.length).map(({ proposalId, revision }) => ({
+        thread, reference: { conversationId: existing.id, proposalId, revision },
+      })));
+    }, { timeout: 30000 });
+    expect(readFileSync(requests, 'utf8').trim().split('\n').map((line) => JSON.parse(line)))
+      .toEqual([{ requestProposal: true, requestProposalBatch: true, goalProposalRequest: { mode: 'batch' } }]);
+    expect(await new GoalStore(repository).list()).toEqual({ goals: [], errors: [] });
+    child.kill('SIGTERM');
+    await vi.waitFor(() => expect(child.exitCode, stderr).toBe(0), { timeout: 15000 });
+  } finally {
+    if (owner !== undefined) await terminateOwnedProcess(owner, () => child.exitCode !== null || child.signalCode !== null);
   }
 });
 

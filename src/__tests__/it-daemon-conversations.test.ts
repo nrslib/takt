@@ -708,6 +708,42 @@ it.each(['ja', 'en'] as const)('shows a short summary status without displaying 
   } finally { await fixture.cleanup(); }
 });
 
+it('saves two new Manager proposals from an indented TUI batch request with a comment', async () => {
+  const fixture = managerDaemonFixture('en');
+  const existing = conversationRecord(fixture.repository);
+  const comment = 'Create one proposal for each report action';
+  const summaries = ['Export each report', 'Search archived reports'].map((objective) => ({
+    ...fixture.summary, objective,
+  }));
+  fixture.setResponses([{ message: 'The two proposals are ready.', summary: summaries }]);
+  await new ConversationStateStore(fixture.directory).create(existing);
+  fixture.release();
+
+  try {
+    const tui = await fixture.start(fixture.repository, undefined);
+    await waitForManager(tui, existing.proposals[0]!.summary.objective);
+    await submitManagerText(tui, `    /make-goals ${comment}`);
+    const completedTurns = () => fixture.readObservations().filter(({ event, agent }) => event === 'provider_complete' && agent === 'manager');
+    await vi.waitFor(() => expect(completedTurns()).toHaveLength(1), { timeout: 30000 });
+    expect(completedTurns()).toEqual([
+      expect.objectContaining({ goalProposalRequest: { mode: 'batch', comment }, requestProposalBatch: true }),
+    ]);
+    for (const { objective } of summaries) await waitForManager(tui, objective);
+
+    await vi.waitFor(async () => {
+      const saved = await fixture.state();
+      expect(saved).toMatchObject({ id: existing.id, running: null, approvals: [], turn: null });
+      expect(saved?.proposals).toEqual([
+        ...existing.proposals,
+        ...summaries.map((summary) => expect.objectContaining({ repositoryDirectory: fixture.repository, summary })),
+      ]);
+      expect(new Set(saved?.proposals.map(({ proposalId }) => proposalId)).size).toBe(3);
+    }, { timeout: 30000 });
+    expect(await new GoalStore(fixture.repository).list()).toEqual({ goals: [], errors: [] });
+    await tui.exit();
+  } finally { await fixture.cleanup(); }
+});
+
 it('accepts a busy TUI message and executes it after the active turn completes', async () => {
   const fixture = managerDaemonFixture('en');
   try {

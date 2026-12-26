@@ -29,6 +29,7 @@ const deepSeekHarnessAssetNames = [
 const repositoryRoot = fileURLToPath(new URL('../..', import.meta.url));
 const buildTimeoutMs = 60_000;
 const packTimeoutMs = 30_000;
+const cleanupTimeoutMs = 60_000;
 const isolatedProjectEntries = [
   'LICENSE',
   'README.md',
@@ -83,7 +84,7 @@ describe('build output cleanup', () => {
     for (const root of roots.splice(0)) {
       rmSync(root, { recursive: true, force: true });
     }
-  });
+  }, cleanupTimeoutMs);
 
   it('removes stale generated files without touching project sources', () => {
     const root = mkdtempSync(join(tmpdir(), 'takt-build-output-clean-'));

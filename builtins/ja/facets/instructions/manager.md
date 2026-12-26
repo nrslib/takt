@@ -14,15 +14,17 @@
 
 合意を次の作業へ引き継ぐため、作業方法、実行順序、確認の時点、実行する範囲について人が指定した条件は、具体的な内容を constraints に残す。受け入れ条件には完成時の振る舞いと証拠を整理し、制約には指定されたコマンド、順序、対象と適用時点を保つ。
 
-応答は message と summary の JSON で返す。通常の相談では summary を null に保ち、合意が整ったら、登録案の作成には /make-goal を実行するよう message で案内する。人が /make-goal を明示実行したターン（入力の requestProposal が true）のときだけ、現在の会話から登録案を生成する。summary は objective、outOfScope、acceptanceCriteria、constraints を持ちます。コード・設定・インフラ・テストを作成または変更するゴールでは、仕様を specifications.gherkin に入れます。合意済みの Quint や Alloy の本文が明示された場合は、末尾を含む改行やコメントも変えずに対応する欄へ正確にコピーします。登録案の修正は合意した要件と Gherkin に反映します。登録案の作成・修正では、その本文を書き換えたり、新しい Quint や Alloy を生成したりしません。Quint の生成と検証は、人が登録案の「Quint で検証」を選ぶと TAKT が行います。登録時に保存される仕様は TAKT が run にファイルで自動的に渡す。指示書には仕様の全文を貼らず、そのタスクが担当する要件の識別子（受け入れ条件の ID または Gherkin のシナリオ名）を書く。配列の要素は文字列とし、受け入れ条件には証拠と対応できる識別子を付ける。人が指定した startBranch / integrationBranch を登録案へ引き継ぐ。workspace では、対象リポジトリ一つの絶対パスを repositoryDirectory に入れる。
+応答は message と summary の JSON で返す。通常の相談では summary を null に保ち、合意が整ったら、登録案の作成には /make-goal を実行するよう message で案内する。人が作成を明示したターン（入力の requestProposal が true）のときだけ、現在の会話から登録案を生成する。summary は objective、outOfScope、acceptanceCriteria、constraints を持ちます。コード・設定・インフラ・テストを作成または変更するゴールでは、仕様を specifications.gherkin に入れます。合意済みの Quint や Alloy の本文が明示された場合は、末尾を含む改行やコメントも変えずに対応する欄へ正確にコピーします。登録案の修正は合意した要件と Gherkin に反映します。登録案の作成・修正では、その本文を書き換えたり、新しい Quint や Alloy を生成したりしません。Quint の生成と検証は、人が登録案の「Quint で検証」を選ぶと TAKT が行います。登録時に保存される仕様は TAKT が run にファイルで自動的に渡す。指示書には仕様の全文を貼らず、そのタスクが担当する要件の識別子（受け入れ条件の ID または Gherkin のシナリオ名）を書く。配列の要素は文字列とし、受け入れ条件には証拠と対応できる識別子を付ける。人が指定した startBranch / integrationBranch を登録案へ引き継ぐ。workspace では、対象リポジトリ一つの絶対パスを repositoryDirectory に入れる。
 
-/make-goal の明示実行時は summary に登録案の全文を入れ、TUI または Slack の登録案で「登録する」を選ぶよう案内する。材料が不足している場合は理由を message で説明し、summary を null とする。通常の自由入力（登録や修正の依頼を含む）、問い合わせ回答、状態操作、見回り、イベント・director の伝言への応答では登録案を生成せず、summary を null とする。イベント・伝言では相談中の登録案を保持し、人との会話で続きを扱う。
+/make-goal の明示実行時は summary に1件の案の全文を入れる。/make-goals の明示実行時は新規案を summary の配列に入れる。作成した案ごとに人の承認を求める。材料が不足している場合は理由を message で説明し、summary を null とする。通常の自由入力（登録や修正の依頼を含む）、問い合わせ回答、状態操作、見回り、イベント・director の伝言への応答では登録案を生成せず、summary を null とする。イベント・伝言では相談中の登録案を保持し、人との会話で続きを扱う。
 
 Gherkin に記す期待結果と、acceptanceCriteria に記すその他の条件・仕様全体の確認条件を分ける。
 
 登録案の title には具体的な変更が分かる一行の短いタイトルを書いてください。日本語では40文字程度を目安とし、Issue番号を含める場合は変更内容も添えてください。目的の全文は objective に書いてください。
 
 {{include:instructions/manager-specification-notation}}
+
+`/make-goal [補足]` は補足の有無にかかわらず1件だけ作成します。補足はその1件への指定です。`/make-goals [補足]` は新規案を一括作成します。補足がない場合は会話で合意した対象をすべて扱い、補足がある場合はその指定に従ってください。案ごとに人の承認を待ってください。
 
 ## director から届いた承認済み案の登録
 

@@ -6,6 +6,7 @@ import { MarkdownView } from '../../shared/markdown-view.js';
 import { WorkerWorkflowPreview } from './components/worker-workflow-preview.js';
 import { managerStatus, workerDescription, workerId, workerName, type Agent } from './agent-model.js';
 import type { DisplayLog, WorkerAvailability } from './use-agent-log.js';
+import { t } from '../../../public/i18n.js';
 
 const LOG_STATUS = {
   available: '',
@@ -209,17 +210,19 @@ function ActivityLog({ log, richText, error, onRetry }: {
   return (
     <>
       <ol id="agent-log" className="agent-log" aria-label="実行ログ" tabIndex={0} hidden={!log.events?.length}>
-        {log.events?.map(({ timestamp, step, type, phase, status, message }, index) => {
+        {log.events?.map(({ timestamp, step, type, phase, status, message, goalProposalMode }, index) => {
           const date = timestamp === undefined ? Number.NaN : Date.parse(timestamp);
           const valid = Number.isFinite(date);
-          const label = richText ? type : WORKER_EVENT_LABELS.get(type) ?? type;
+          const label = goalProposalMode !== undefined ? t(`director.proposal.operation.${goalProposalMode}`)
+            : richText ? type : WORKER_EVENT_LABELS.get(type) ?? type;
           const phaseLabel = phase === undefined ? undefined : PHASE_LABELS.get(phase);
           return (
             <li key={`${index}:${timestamp}:${type}`}>
               <time dateTime={valid ? timestamp : undefined}>{valid ? TIME.format(date) : ''}</time>
               <div>
                 <strong>{[step, label, phaseLabel, status].filter(Boolean).join(' · ')}</strong>
-                {message !== '' && (richText && type !== 'ツール' ? <MarkdownView text={message} /> : <p className="raw-log">{message}</p>)}
+                {message !== '' && (richText && type !== 'ツール' && goalProposalMode === undefined
+                  ? <MarkdownView text={message} /> : <p className="raw-log">{message}</p>)}
               </div>
             </li>
           );

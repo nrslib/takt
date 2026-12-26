@@ -136,9 +136,14 @@ export class DaemonConversations implements ConversationOwner {
       const running = runningTurnState(turn, event.event);
       this.running.set(turn.conversationId, { state: running });
       this.interrupted.delete(turn.conversationId);
-      if (event.event.kind === 'human_command' && event.event.command.kind === 'message' && event.event.command.display !== false) {
-        void this.send(turn.conversationId, { kind: 'user_message', operationId: turn.operationId, message: event.event.command.text },
+      if (event.event.kind === 'human_command' && event.event.command.kind === 'message') {
+        const { text, display, goalProposalRequest } = event.event.command;
+        const { proposalImages } = event;
+        if (display !== false || goalProposalRequest !== undefined) {
+          void this.send(turn.conversationId, { kind: 'user_message', operationId: turn.operationId, message: display === false ? '' : text,
+            ...(goalProposalRequest === undefined ? {} : { goalProposalRequest, ...(proposalImages === undefined ? {} : { proposalImages }) }) },
           this.version(turn.conversationId, state.revision, turn.operationId));
+        }
       }
       void this.send(turn.conversationId, { kind: 'running', state: { conversationId: turn.conversationId, assignment: state.assignment,
         revision: state.revision, proposals: state.proposals, approvals: state.approvals, interrupted: false, running } },
@@ -405,7 +410,9 @@ export class DaemonConversations implements ConversationOwner {
         }
         // 切断時に受け取れなかった削除結果は、会話の本文を消した後も操作 ID で復元する。
         if (cleared !== undefined && saved.acceptedSequence < cleared.acceptedSequence && !directorGoalDeletion) continue;
-        if (saved.message !== undefined) items.push({ kind: 'user_message', ...saved, message: saved.message });
+        if (saved.message !== undefined || saved.goalProposalRequest !== undefined) {
+          items.push({ kind: 'user_message', ...saved, message: saved.message ?? '' });
+        }
         if (outcome !== undefined && outcome.kind !== 'deferred') {
           items.push({ kind: 'turn_result', operationId: saved.operationId, acceptedSequence: saved.acceptedSequence, result: transcriptResultOf(outcome) });
         }

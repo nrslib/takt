@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createConversationTurnService } from '../features/manager/conversationService.js';
 import { buildManagerTurnPrompt } from '../features/manager/conversationPrompt.js';
 import * as conversationAnswers from '../features/manager/conversationAnswers.js';
+import * as turnContext from '../features/daemonTurn/turnContext.js';
 import * as goalDeletion from '../infra/goals/deletion.js';
 import { buildManagerEventPrompt } from '../features/daemon/inboxEvent.js';
 
@@ -30,9 +31,11 @@ import type { ProviderAgent } from '../infra/providers/types.js';
 import { makeProvider } from './test-helpers.js';
 import * as fsPromises from 'node:fs/promises';
 import * as lifecycle from '../infra/conversations/managerLifecycleLock.js';
+import * as configValues from '../infra/config/resolveConfigValue.js';
 import { conversationId } from '../infra/conversations/identity.js';
 import type { ManagerAssignment } from '../features/manager/startupResolution.js';
 import { parseDirectorResponse } from '../features/director/turnResponse.js';
+import { validateStructuredOutputAgainstSchema } from '../core/workflow/engine/structured-output-schema-validator.js';
 
 vi.mock('node:crypto', async (original) => {
   const actual = await original<typeof import('node:crypto')>();
@@ -1424,6 +1427,61 @@ it('saves an explicitly requested proposal and registers it only after approval'
   expect(f.state()).toMatchObject({ proposals: [], approvals: [{ state: 'registered', revision: pending.revision }] });
 });
 
+it('passes a batch schema to the Manager provider and preserves each returned draft', async () => {
+  const f = conversationFixture();
+  const summary = { objective: 'Export reports', outOfScope: [], acceptanceCriteria: ['Reports can be downloaded'], constraints: [] };
+  const summaries = [summary, { ...summary, objective: 'Search reports', acceptanceCriteria: ['Reports can be found by name'] }];
+  const structuredOutput = { message: 'Two drafts are ready', summary: summaries, proposalAction: { kind: 'create_batch' } };
+  const call = vi.fn<ProviderAgent['call']>(async (_prompt, options) => {
+    if (options.outputSchema === undefined) throw new Error('Manager provider did not receive an output schema');
+    validateStructuredOutputAgainstSchema(structuredOutput, options.outputSchema);
+    return { persona: 'manager', status: 'done', content: '', timestamp: new Date(), structuredOutput };
+  });
+  f.execute.mockImplementation(createManagerTurnExecutor('/repository', { ctx: {
+    provider: makeProvider({ setup: () => ({ call }) }), providerType: 'mock', model: undefined, lang: 'en',
+  }, strategy: { systemPrompt: 'manager' } }).execute);
+
+  const outcome = await f.run({ kind: 'human_command', speaker: { namespace: 'human', id: 'test' },
+    command: { kind: 'message', text: 'Create the agreed proposals', requestProposal: true, requestProposalBatch: true,
+      goalProposalRequest: { mode: 'batch' } } });
+
+  expect(call).toHaveBeenCalledOnce();
+  expect(outcome).toMatchObject({ kind: 'completed', result: { kind: 'reply', message: structuredOutput.message } });
+  expect(f.state().proposals.map((proposal) => proposal.summary)).toEqual(summaries);
+  expect(doubles.register).not.toHaveBeenCalled();
+});
+
+it('approves the selected Manager proposal while retaining the other pending proposal', async () => {
+  const f = fixture();
+  const summary = { objective: 'Export reports', outOfScope: [], acceptanceCriteria: ['Report downloads work'], constraints: [] };
+  const retained = { proposalId: randomUUID(), revision: 3, repositoryDirectory: '/repository', summary };
+  const selected = { ...retained, proposalId: randomUUID(), revision: 4,
+    summary: { ...summary, objective: 'Search reports', acceptanceCriteria: ['Search finds archived reports'] } };
+  f.input.state.revision = selected.revision;
+  f.input.state.proposals = [retained, selected];
+  const decision = { kind: 'approve_summary' as const, conversationId: turnConversationId,
+    proposalId: selected.proposalId, revision: selected.revision };
+  const speaker = { namespace: 'human' as const, id: 'test' };
+  f.input.event.event = { kind: 'human_command', speaker, command: { ...decision, revision: retained.revision } };
+
+  expect(await f.service.execute(f.input, f.io)).toMatchObject({ result: { kind: 'error', code: 'stale_summary' } });
+  expect(doubles.register).not.toHaveBeenCalled();
+  expect(f.request).not.toHaveBeenCalled();
+
+  f.input.event.event = { kind: 'human_command', speaker, command: decision };
+  const goal = { ...goalRecord(), ...selected.summary };
+  doubles.register.mockResolvedValue(goal);
+  const outcome = await f.service.execute(f.input, f.io);
+  expect(doubles.register).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    ...selected.summary, creationOrigin: 'manager', cwd: selected.repositoryDirectory,
+  }), expect.any(AbortSignal));
+  expect(outcome).toMatchObject({
+    result: { kind: 'goal_registered', goal },
+    change: { approvals: [{ proposalId: selected.proposalId, revision: selected.revision, state: 'registered' }] },
+  });
+  expect(outcome.change?.proposal?.proposals).toEqual([retained]);
+});
+
 it.each(['approve_summary', 'dismiss_summary'] as const)(
   'rejects a %s command whose conversationId is not this conversation and neither registers nor dismisses',
   async (kind) => {
@@ -2083,6 +2141,96 @@ it.each([true, false])('uses the proposed repository settings rather than the wo
   expect(f.input.state.proposals[0]!.repositoryDirectory).toBe('/B');
 });
 
+it.each(['A', 'B', 'stale', 'unassigned'] as const)('uses the explicit /verify proposal and its current assignment (%s)', async (target) => {
+  const f = await workspaceVerificationFixture(target === 'unassigned' ? ['/A'] : ['/A', '/B']);
+  const summary = { objective: 'Export', outOfScope: [], acceptanceCriteria: ['Check specifications'], constraints: [] };
+  const first = { proposalId: randomUUID(), revision: 3, repositoryDirectory: '/A', summary };
+  const second = { proposalId: randomUUID(), revision: 4, repositoryDirectory: '/B', summary: { ...summary, objective: 'Search' } };
+  f.input.state.revision = second.revision;
+  f.input.state.proposals = [first, second];
+  const selected = target === 'A' ? first : second;
+  f.input.event.event = { kind: 'human_command', speaker: { namespace: 'human', id: 'test' },
+    command: { kind: 'message', text: '/verify',
+      proposalReference: { proposalId: selected.proposalId, revision: target === 'stale' ? first.revision : selected.revision } } };
+  doubles.formalSpec.mockImplementation((directory: string) => ({ mode: directory === '/B', comments: false, modelCheckTimeoutSeconds: 42 }));
+  const buildContext = vi.spyOn(turnContext, 'buildTurnBusinessContext');
+
+  const outcome = await f.service.execute(f.input, f.io);
+
+  if (target === 'stale' || target === 'unassigned') {
+    expect(outcome).toMatchObject({ result: { kind: 'error', code: target === 'stale' ? 'stale_summary' : 'invalid_assignment' } });
+    expect(doubles.formalSpec).not.toHaveBeenCalled();
+  } else {
+    expect(outcome).toMatchObject({ result: { kind: 'reply' } });
+    expect(doubles.formalSpec).toHaveBeenCalledExactlyOnceWith(selected.repositoryDirectory);
+  }
+  if (target === 'B') {
+    expect(f.execute).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ verify: {
+      repositoryDirectory: '/B', mode: true, comments: false, modelCheckTimeoutSeconds: 42,
+    } }));
+    expect(buildContext).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: 'workspace' }), second, '/config');
+  } else expect(f.execute).not.toHaveBeenCalled();
+  expect(outcome.change?.proposal).toBeUndefined();
+});
+
+it('deduplicates repositories proposed for /verify without a reference', async () => {
+  const f = await workspaceVerificationFixture(['/A', '/B']);
+  const summary = { objective: 'Export', outOfScope: [], acceptanceCriteria: ['Check specifications'], constraints: [] };
+  f.input.state.revision = 4;
+  f.input.state.proposals = [
+    { proposalId: randomUUID(), revision: 3, repositoryDirectory: '/B', summary },
+    { proposalId: randomUUID(), revision: 4, repositoryDirectory: '/B', summary },
+  ];
+  doubles.formalSpec.mockReturnValue({ mode: true, comments: false, modelCheckTimeoutSeconds: 42 });
+
+  const outcome = await f.service.execute(f.input, f.io);
+
+  expect(doubles.formalSpec).toHaveBeenCalledExactlyOnceWith('/B');
+  expect(f.execute).toHaveBeenCalledWith(expect.objectContaining({ verify: expect.objectContaining({ repositoryDirectory: '/B' }) }));
+  expect(outcome.change?.proposal).toBeUndefined();
+});
+
+it.each([
+  { language: 'ja', workspace: '同じワークスペース' },
+  { language: 'en', workspace: 'this workspace' },
+] as const)('guides /verify to an existing proposal and verifies it on resubmission ($language)', async ({ language, workspace }) => {
+  const f = await workspaceVerificationFixture(['/A', '/B']);
+  const summary = { objective: 'Export', outOfScope: [], acceptanceCriteria: ['Check specifications'], constraints: [] };
+  const first = { proposalId: randomUUID(), revision: 3, repositoryDirectory: '/A', summary };
+  const selected = { proposalId: randomUUID(), revision: 4, repositoryDirectory: '/B', summary: { ...summary, objective: 'Search' } };
+  const proposals = [first, selected];
+  f.input.state.revision = selected.revision;
+  f.input.state.proposals = structuredClone(proposals);
+  vi.spyOn(configValues, 'resolveConfigValue').mockReturnValueOnce(language);
+  doubles.formalSpec.mockImplementation((directory: string) => ({ mode: directory === '/B', comments: false, modelCheckTimeoutSeconds: 42 }));
+  const buildContext = vi.spyOn(turnContext, 'buildTurnBusinessContext');
+
+  const guidance = await f.service.execute(f.input, f.io);
+
+  expect(guidance).toMatchObject({ kind: 'completed', result: { kind: 'reply', message: expect.stringMatching(/TUI.*Ctrl\+P.*\/verify/u) } });
+  expect(guidance).toMatchObject({ result: { message: expect.stringContaining(workspace) } });
+  expect(guidance.change?.proposal).toBeUndefined();
+  expect(f.request).not.toHaveBeenCalled();
+  expect(doubles.formalSpec).not.toHaveBeenCalled();
+  expect(f.resolve).not.toHaveBeenCalled();
+  expect(f.execute).not.toHaveBeenCalled();
+  expect(f.input.state.proposals).toEqual(proposals);
+
+  f.input.event.event = { kind: 'human_command', speaker: { namespace: 'human', id: 'test' }, command: {
+    kind: 'message', text: '/verify', proposalReference: { proposalId: selected.proposalId, revision: selected.revision },
+  } };
+  const outcome = await f.service.execute(f.input, f.io);
+
+  expect(outcome).toMatchObject({ kind: 'completed', result: { kind: 'reply' } });
+  expect(doubles.formalSpec).toHaveBeenCalledExactlyOnceWith('/B');
+  expect(f.execute).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ verify: {
+    repositoryDirectory: '/B', mode: true, comments: false, modelCheckTimeoutSeconds: 42,
+  } }));
+  expect(buildContext).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: 'workspace' }), selected, '/config');
+  expect(outcome.change?.proposal).toBeUndefined();
+  expect(f.input.state.proposals).toEqual(proposals);
+});
+
 it('rejects a role-generated or externally supplied trace before it can be approved', async () => {
   const summary = { objective: 'Export', outOfScope: [], acceptanceCriteria: ['Export CSV'], constraints: [],
     specifications: { quint: 'module Export {}', quintTrace: '{}' } };
@@ -2404,7 +2552,7 @@ it.each([true, false])('asks for the repository without starting verification fo
   doubles.formalSpec.mockImplementation((directory: string) => ({ mode: directory === '/B' ? mode : !mode, comments: true, modelCheckTimeoutSeconds: 42 }));
   f.input.state.interruptedMessage = 'Discuss requirements for /B';
   expect(await f.service.execute(f.input, f.io)).toMatchObject({ kind: 'completed', result: {
-    kind: 'reply', message: getLabel('manager.verifyRepositoryRequired', 'en'),
+    kind: 'reply', message: expect.stringMatching(/\/make-goal.*\/verify/u),
   } });
   expect(f.resolve).not.toHaveBeenCalled(); expect(f.execute).not.toHaveBeenCalled();
   expect(doubles.formalSpec).not.toHaveBeenCalled(); expect(f.request).not.toHaveBeenCalled();

@@ -153,7 +153,10 @@ export type AnswerGoalQuestionInput = z.input<typeof answerGoalQuestionInputSche
 const goalProposalIdentityInputSchema = z.object({
   cwd: absolutePathSchema.describe('Absolute project path within the MCP scope. The current manager conversation holds its pending goal proposal.'),
 }).strict();
-export const listGoalProposalsInputSchema = goalProposalIdentityInputSchema;
+export const listGoalProposalsInputSchema = goalProposalIdentityInputSchema.extend({
+  limit: goalReadLimitSchema.describe('Maximum proposals to return, from 1 to 50.'),
+  offset: readOffsetSchema.describe('Proposal index at which to continue listing. Use nextOffset from the previous response unless a proposal was approved or rejected, then restart at 0.'),
+});
 const goalProposalRevisionSchema = z.number().int().safe().positive()
   .describe('Revision of the pending goal proposal returned by takt_list_goal_proposals.');
 const goalProposalOwnerSchema = {
@@ -161,6 +164,7 @@ const goalProposalOwnerSchema = {
 };
 export const getGoalProposalInputSchema = goalProposalIdentityInputSchema.extend({
   ...goalProposalOwnerSchema,
+  revision: goalProposalRevisionSchema.optional(),
   path: z.string().max(128).regex(/^summary\.(title|objective|startBranch|integrationBranch|(outOfScope|acceptanceCriteria|constraints)(\.\d+)?|specifications\.(gherkin|quint|alloy))$/).optional()
     .describe('Proposal field path from the fields list of takt_list_goal_proposals, for example summary.objective or summary.acceptanceCriteria.0. Array indices refer to saved order.'),
   limit: goalReadLimitSchema, offset: readOffsetSchema, ...textReadShape,

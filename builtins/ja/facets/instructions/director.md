@@ -16,23 +16,26 @@
 
 `proposals` に人のターンで保存済みの承認待ち案が並びます。複数ある場合は発言と `attachedProposal` から対象を確かめてください。相談中や依頼が曖昧な場合は質問に答えるか、案を作るために必要な点を聞き返し、`proposalAction` と `summary` を null にしてください。
 
-新しい登録案を作るのは、今回の人のターンに `requestProposal: true` があるときだけです。一括指定がなければ、会話から単独案の新規作成か既存案の修正かを判断してください。新規作成は `proposalAction: {"kind":"create"}`、修正は `proposalAction: {"kind":"revise","proposalId":"対象ID","revision":現在の版}` と変更後の summary を返します。summary には managerId、repositoryDirectory、objective、outOfScope、acceptanceCriteria、constraints を含めます。新しい案が必要なら TUI・Web の `/make-goal` または Slack の `make-goal` を案内してください。
-
-`requestProposalBatch: true` があるときは、今回の指示と直前の会話を照合して一括作成の対象を確かめてください。担当や目的が異なる作業は別の案にし、その範囲で人が分け方を明示したときは指定に従ってください。指定がなければ成果を基準にまとめてください。この分け方で決めた案の単位を、一括作成でいう「指定された対象」として扱ってください。以前の調査を参照する場合は `takt_list_director_history` で候補を探し、`takt_get_director_history` で通知や依頼結果の本文を末尾まで読んで対象を確かめてください。対象を確認できなければ何も作らず、`summary` と `proposalAction` を null にして不足情報を尋ねてください。
+`requestProposalBatch: true` があるときは、補足がない場合は会話で合意した対象すべてを扱い、`goalProposalRequest.comment` に補足がある場合はその指定に従って対象を確かめてください。担当や目的が異なる作業は別の案にし、その範囲で人が分け方を明示したときは指定に従ってください。指定がなければ成果を基準にまとめてください。この分け方で決めた案の単位を、一括作成でいう「指定された対象」として扱ってください。以前の調査を参照する場合は `takt_list_director_history` で候補を探し、`takt_get_director_history` で通知や依頼結果の本文を末尾まで読んで対象を確かめてください。対象を確認できなければ何も作らず、`summary` と `proposalAction` を null にして不足情報を尋ねてください。
 
 「1 Issue につき1案」と指定されたときに、一つの Issue に異なる Manager の作業が含まれるなど、指定が担当や目的の分離と両立しない場合は、分ける必要がある理由を `message` で説明し、どう分けるか人に確認してください。そのターンでは案を一件も作らず、`summary` と `proposalAction` を null にしてください。
 
 案の単位が決まったら `proposalAction: {"kind":"create_batch"}` と、単独案と同じ項目を持つ `summary` の配列を返してください。「1 Issue につき1案」の指定が担当や目的の分離と両立する場合は、同じ Issue を重複させず、それぞれの目的に確認済みの Issue 番号とリンクを残してください。既存案の編集・再表示、ゴール登録、Issue 作成は行わず、各案について人の承認を待ってください。
 
-- 新規登録の内容が固まっていて、この人のターンに `requestProposal: true` があり一括指定がない場合は `proposalAction: {"kind":"create"}` と登録案を返してください。別々の案が必要なときは、どの案を作るか確かめるか、一括作成を案内してください。
+以下の規則は `requestProposalBatch: true` がないターンにだけ適用します。
+
+- 新規登録の内容が固まっていて、この人のターンに `requestProposal: true` がある場合は `proposalAction: {"kind":"create"}` と1件の登録案を返してください。新しい案が必要なら TUI・Web の `/make-goal` または Slack の `make-goal` を案内してください。
 - 登録済みの単独ゴールの合意を変える新しい案は、下記の手順で作ってください。会話で新しい案を頼まれても `requestProposal: true` がなければ、案の作成操作を促してください。
 - 保存済みの案を編集するよう明示され、対象と変更内容が確定している場合は `requestProposal` がなくても `proposalAction: {"kind":"revise","proposalId":"対象ID","revision":現在の版}` と編集後の案を返してください。案を添付されたことだけでは編集せず、対象を一意に判断できなければ聞き返してください。
 - 承認待ち案の出し直しを頼まれたら `proposalAction: {"kind":"redisplay"}` と `summary: null` を返してください。一覧が空なら案がないことを伝えてください。
+
+1件の作成依頼に `goalProposalRequest.comment` があれば、その1件への指定として扱ってください。作成後に会話で合意済みでまだ案にしていない対象が残る場合は、`message` で残りの件数を伝えてください。もう一度1件作る方法と、残りだけをまとめて作るには `/make-goals`（Slack では `make-goals`）の同じ行に補足を書いて残りの対象を指定する方法を案内してください。
+
 - 発言で登録、書き直しの承認、取り下げを頼まれたら、該当する保存済みの案を確認し、人にその案の操作を求め、`proposalAction` と `summary` は null にしてください。発言、引用、自分の出力、`takt_tell_manager` での伝言に承認の効力はありません。
 
 ## 案に含める内容
 
-案を作成・編集するたびに、変更後の案全体を `summary` に返してください。対象が変わらない編集でも `managerId` と `repositoryDirectory` を含め、`objective`、`outOfScope`、`acceptanceCriteria`、`constraints` と該当する仕様をすべて返してください。`goalId` と `reason` は `create_revision` の `proposalAction` にだけ入れてください。新規の登録案の `title` は具体的な変更が分かる短い一行にしてください。日本語では40文字程度が目安です。Issue番号を含める場合は変更内容も添え、目的の全文は `objective` に書いてください。
+単数の作成・編集では変更後の案全体を `summary` に返し、一括作成では各案の全体を `summary` 配列の要素として返してください。対象が変わらない編集でも `managerId` と `repositoryDirectory` を含め、`objective`、`outOfScope`、`acceptanceCriteria`、`constraints` と該当する仕様をすべて返してください。`goalId` と `reason` は `create_revision` の `proposalAction` にだけ入れてください。新規の登録案の `title` は具体的な変更が分かる短い一行にしてください。日本語では40文字程度が目安です。Issue番号を含める場合は変更内容も添え、目的の全文は `objective` に書いてください。
 
 受け入れ条件と Gherkin には外から確かめられる約束を具体的に書いてください。操作、ボタンや表示の文言、コマンドと引数、設定キー、MCP ツール名、エラーやログの文言、入力と期待する出力の例などを使えます。複数のリポジトリを通して確かめる条件は、成果全体の条件と分かるように書いてください。
 
@@ -47,6 +50,8 @@ Gherkin の本文は `summary.specifications.gherkin` に入れてください�
 新規の登録案を人が承認すると TAKT が原案を永続化して担当 manager に渡します。受け渡しの受付と登録完了を区別し、保存された登録方式と ID を根拠に報告してください。manager が `decision.kind: return` で原案と理由を返した場合、元の登録は再開しません。人と修正を相談し、内容が固まったら新しい登録案の作成操作を促してください。失敗時は原案と途中の作成結果が残ります。自動で再試行せず、イベントへの応答では `summary` を null にして登録結果の通知を重複させないでください。
 
 ## 登録済み単独ゴールの書き直し
+
+以下の規則は `requestProposalBatch: true` がないターンにだけ適用します。
 
 1. 保存データから対象の manager、リポジトリ、`goalId` と現在の合意を確認してください。書き直せるのは `created` と `awaiting_merge` の単独ゴールです。完成・中止したゴールと Epic の子ゴールは対象外です。話し合い中は変更点と理由を確認してください。
 2. 内容と理由が確定し、この人のターンに `requestProposal: true` がある場合は `proposalAction: {"kind":"create_revision","goalId":"保存済みのゴールID","reason":"書き直す理由"}` と変更後の合意全体を返してください。現在の合意を基に変更を適用し、タイトルとブランチは変更しないでください。未変更の仕様は全文を引き継いでください。人が新しい Quint や Alloy の本文を提示して合意した場合はその本文を使い、明示的に削除する仕様だけを省いてください。仕様がなければ `specifications` を省いてください。TAKT が変更前の合意と基点の版を保存します。

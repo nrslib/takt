@@ -11,6 +11,7 @@ import { DirectorInquiryReminderEventSchema, DirectorStateObservationSchema, typ
 import type { ConversationChange, TurnIdentity, TurnResult } from '../../core/daemon/messages.js';
 import { conversationId } from '../conversations/identity.js';
 import { TrackingIssueAttemptSchema } from '../goals/registration-issue-schema.js';
+import { ProposalImagesSchema } from '../../shared/types/image-attachments.js';
 
 const id = z.string().min(1).max(128);
 const sequence = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
@@ -56,7 +57,7 @@ const event = z.discriminatedUnion('kind', [
 ]);
 export const EventInputSchema = z.object({
   eventId: id, requestId: id, conversationId: id, source: z.enum(['tui', 'slack', 'run', 'director', 'watcher', 'daemon']),
-  occurredAt: z.iso.datetime(), event,
+  occurredAt: z.iso.datetime(), proposalImages: ProposalImagesSchema.optional(), event,
 }).strict() satisfies z.ZodType<EventInput>;
 export const AcceptedEventSchema = EventInputSchema.extend({ operationId: id, acceptedSequence: sequence, lane: z.enum(['human', 'other']) })
   .strict().refine((value) => (value.lane === 'human') === ['human_command', 'inquiry_answer'].includes(value.event.kind)) as z.ZodType<AcceptedEvent>;

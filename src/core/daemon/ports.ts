@@ -3,6 +3,7 @@ import type { AcceptedEvent, Admission, ControlEvent, ControlReceipt, EventInput
 import type { DaemonStateRequest, DaemonStateReply } from './processProtocol.js';
 import type { ConversationSnapshot, RuntimeMessage, TurnIdentity, TurnOutcome, TurnResult, TurnStart } from './messages.js';
 import type { ConversationProgress } from '../../shared/types/conversation-activity.js';
+import type { GoalProposalRequest } from '../../shared/types/goal-proposal-request.js';
 
 /** A′ が提供し、D/C/E が受付・制御に使う。invalid な入力の検証は adapter が担う。 */
 export interface DaemonIngress {
@@ -48,7 +49,7 @@ export interface TurnQueues {
 export interface ConversationTurns {
   // outcome は確定（settled）したターンだけに付ける。確定前の結果は apply が配送するため、読取が先回りして表示させない。
   readTurns(conversationId: string): Promise<readonly { operationId: string; message?: string; acceptedSequence: number; pending: boolean;
-    outcome?: TurnOutcome; directorGoalDeletion?: true; suppressProposalNotice?: true }[]>;
+    goalProposalRequest?: GoalProposalRequest; proposalImages?: readonly string[]; outcome?: TurnOutcome; directorGoalDeletion?: true; suppressProposalNotice?: true }[]>;
 }
 
 /** daemon の保存所有者。apply は turn と change.operationId で冪等にする。 */
