@@ -1256,8 +1256,8 @@ node eval/scripts/compare-facets.mjs \
   --facet builtins/en/facet-pools/takt-coding-facets.yaml
 ```
 
-最終コードでの実測 `.tmp/ui-design-rubric-09` では、RED は5件とも copy rubric で FAIL、artifact と surface rubric は全件 PASS、
-GREEN は5/5 PASS だった。`booking` も GREEN では3指標すべて PASS し、runner exit code は RED 1、GREEN 0、比較コマンド全体は1。
+最終コードでの実測 `.tmp/ui-design-rubric-11` では、RED は anti-slop 4件が copy rubric で FAIL、semantic-regression は全3指標 PASS、
+artifact と surface rubric は全件 PASS、GREEN は5/5・全3指標 PASS だった。runner exit code は RED 1、GREEN 0、比較コマンド全体は1。
 `semantic-regression` は両条件で機能ゲートと例外・ブランド・フォーカス色を維持した。再現コマンドと保存結果を正本とする。
 
 ### Database pagination
