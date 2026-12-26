@@ -79,6 +79,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   const [entries, setEntries] = useState<TranscriptEntry[]>(() => initialDiagnostics.map((content) => ({ role: 'system', content: toDisplayText(content) })));
   const [transcriptGeneration, setTranscriptGeneration] = useState(0);
   const [approve, setApprove] = useState(false);
+  const [proposalMenuOpen, setProposalMenuOpen] = useState(false);
   const [sending, setSending] = useState(false);
   const [activity, setActivity] = useState<{ operationId: string; generation: number; value: ConversationActivity } | null>(null);
   const submitting = useRef(0);
@@ -199,6 +200,12 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     discussProposal: proposalDiscussion.select,
   });
   const { pending, setPending } = summaryApproval;
+  const showPendingProposal = (proposal = client.getSnapshot().state?.proposals[0] ?? null): void => {
+    proposalDiscussion.detach();
+    setPending(proposal);
+    setProposalMenuOpen(proposal !== null);
+    summaryApproval.reset();
+  };
   const edit = (next: EditorState): void => { editorRef.current = next; setEditor(next); };
   const editAnswer = (next: EditorState): void => { answerEditorRef.current = next; setAnswerEditor(next); };
   const editDiscussion = (next: EditorState): void => { discussionEditorRef.current = next; setDiscussionEditor(next); };
@@ -242,6 +249,9 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     summaryApproval.reset();
     resetChoice();
   }, [state?.conversationId, state?.revision, state?.proposals[0]?.proposalId]);
+  useEffect(() => {
+    if (pending === null) setProposalMenuOpen(false);
+  }, [pending]);
   useEffect(() => {
     appendSummary(state);
   }, [state?.conversationId, state?.proposals[0], lang]);
@@ -291,8 +301,11 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     const goalOperation = goalOperations.current.get(operationId);
     appendResult(result, operationId, goalOperation?.goal);
     goalOperations.current.delete(operationId);
-    if (goalOperation?.kind === 'abort') setAbortTarget(result.kind === 'error'
-      ? { goal: goalOperation.goal, retry: true, kind: 'abort' } : null);
+    if (goalOperation?.kind === 'abort') {
+      const retry = result.kind === 'error';
+      if (retry) resetChoice();
+      setAbortTarget(retry ? { goal: goalOperation.goal, retry: true, kind: 'abort' } : null);
+    }
     if (summaryOperation.current === operationId) {
       if (result.kind === 'reply' && latest.current.state?.proposals[0] == null) append(getLabel('manager.goSummaryUnavailable', lang));
       summaryOperation.current = null;
@@ -356,6 +369,12 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
         if (tools.liveReady()) appendTool(output.entry);
       } else if (output.kind === 'result') {
         setActivity((current) => current?.operationId === output.operationId ? null : current);
+        const reopenedProposal = output.reopenProposal;
+        if (reopenedProposal !== undefined) {
+          const proposal = client.getSnapshot().state?.proposals.find(({ proposalId, revision }) =>
+            proposalId === reopenedProposal.proposalId && revision === reopenedProposal.revision);
+          if (proposal !== undefined) showPendingProposal(proposal);
+        }
         showResult(output.result, output.operationId);
       } else if (output.kind === 'activity') {
         const current = client.getSnapshot();
@@ -503,7 +522,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     && !isRegistering(current) && pending !== null && !selection.isOpen() && !questionInput && abortTarget === null;
   const summaryVisible = isSummaryVisible(snapshot);
   const proposalAttachment = !questionInput && conversationInput ? proposalDiscussion.target : null;
-  const selectingSummary = summaryVisible && editor.text === '';
+  const selectingSummary = summaryVisible && (editor.text === '' || proposalMenuOpen);
   const repositoryDirectories = currentAssignment.repositoryDirectories;
   const startupRepositoryDirectory = assignment.startupRepositoryDirectory ?? cwd;
   const headingRepository = repositoryDirectories.includes(startupRepositoryDirectory) ? startupRepositoryDirectory : repositoryDirectories[0];
@@ -552,7 +571,8 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   const queueHeading = [getLabel('tui.ui.queuedCount', lang, { count: String(queuedMessages.length) }),
     ...(hiddenQueued > 0 ? [getLabel('tui.ui.queuedMore', lang, { count: String(hiddenQueued) })] : [])].join('  ');
   const promptRows = Math.min(MAX_VISIBLE_ROWS, layoutPromptRows(visibleEditor.text, visibleEditor.cursor, contentWidth).rows.length);
-  const completionRows = conversationInput ? Math.min(3, slashCompletion.completions.length) : 0;
+  const visibleCompletions = conversationInput && !proposalMenuOpen ? slashCompletion.completions : [];
+  const completionRows = Math.min(3, visibleCompletions.length);
   const toolContentHeight = epicsOpen || selection.selection !== null || answerTarget !== null || abortTarget !== null ? 0
     : Math.max(0, (rows ?? 24) - promptRows - 2 - completionRows - 1 - (showShortcuts ? shortcuts.height : 0) - queueRows
       - (splitStatus ? 2 : 1) - (summaryVisible ? summaryDialogRows(statusWidth, lang) : 0) - Number(discussion !== null) - Number(proposalAttachment !== null)
@@ -571,6 +591,8 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     },
     abortConfirmation, questionAnswer, summaryApproval, isSummaryVisible: () => isSummaryVisible(client.getSnapshot()), selection, selectTarget,
     confirmGoalOperation: (target) => changeGoal(target.kind, target.goal, true, target.retry), saveAnswer, openMenu,
+    showProposal: () => showPendingProposal(),
+    proposalMenuOpen,
     register: (proposal, createIssue) => submitProposal({ kind: 'approve_summary', createIssue }, proposal),
     verifyProposal: (proposal) => submitProposal({ kind: 'verify_summary_quint' }, proposal),
     hasProposalAttachment: proposalDiscussion.target !== null,
@@ -621,7 +643,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
         : answerTarget === null ? (ja ? 'ゴールを相談してください' : 'Discuss your goal') : getLabel('manager.answerPrompt', lang)}
       hint={inputHint} showHint={false}
       maxVisibleRows={epicsOpen ? epicPromptRows : undefined}
-      completions={conversationInput ? slashCompletion.completions : []}
+      completions={visibleCompletions}
       completionIndex={slashCompletion.completionIndex}
       maxVisibleCompletions={3}
       disabled={epicsOpen || selection.selection !== null || abortTarget !== null || selectingSummary} />
