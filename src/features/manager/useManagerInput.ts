@@ -63,6 +63,7 @@ export function useManagerInput({
   const { answerTarget, discussion, finishDiscussion } = questionAnswer;
   const pending = hasProposalAttachment ? null : summaryApproval.pending;
   const canShowIssueChoice = (): boolean => (editorRef.current.text === '' || proposalMenuOpen) && isSummaryVisible();
+  const isIssueChoiceVisible = (): boolean => canShowIssueChoice() && summaryApproval.isChoosingIssue();
   const editDraft = (next: EditorState): void => {
     const draftChanged = next.text !== editorRef.current.text;
     const shouldCloseProposal = draftChanged && !isRegistering() && pending !== null
@@ -75,7 +76,7 @@ export function useManagerInput({
   };
   const insertText = (text: string, kind: 'insert' | 'paste' = 'insert'): void => {
     if (exiting.current || savingAnswer.current) return;
-    if (selection.isOpen() || isEpicsOpen() || (canShowIssueChoice() && summaryApproval.isChoosingIssue())) return;
+    if (selection.isOpen() || isEpicsOpen() || isIssueChoiceVisible()) return;
     if (abortTarget !== null) { onInputUnavailable(abortTarget.kind); return; }
     if (answerTarget !== null) questionAnswer.switchToFreeText();
     if (answerTarget?.stage === 'report') return;
@@ -91,7 +92,8 @@ export function useManagerInput({
     if (exiting.current) return;
     if (key.ctrl && input === 'c') {
       const editable = !isEpicsOpen() && !selection.isOpen() && abortTarget === null
-        && answerTarget?.stage !== 'report' && !savingAnswer.current;
+        && answerTarget?.stage !== 'report' && !savingAnswer.current
+        && !isIssueChoiceVisible();
       if (editable && editorRef.current.text !== '') {
         images.clearDraft(draftTexts(editorRef.current));
         // Keep a pending proposal when clearing the draft, and return its selected action to the default.

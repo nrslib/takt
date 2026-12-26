@@ -515,6 +515,77 @@ it('closes on Ctrl+C from an operation request report with a hidden conversation
   expect(context.client.submit).not.toHaveBeenCalled();
 });
 
+it.each([
+  { createIssue: false, action: 'skipping' },
+  { createIssue: true, action: 'creating' },
+])('closes on Ctrl+C from the Issue confirmation with a hidden conversation draft ($action the Issue)', async ({ createIssue }) => {
+  const context = mount();
+  await waitFor(() => expect(promptFrame(context)).toContain('Discuss your goal'));
+  context.app.stdin.write('hidden draft');
+  await waitFor(() => expect(promptFrame(context)).toContain('hidden draft'));
+  context.client.proposal(summaryA, 4);
+  await waitFor(() => expect(context.app.lastFrame()).toContain(summaryA.objective));
+  context.app.stdin.write(CTRL_P);
+  const idleHint = getLabel('manager.summaryInputHint', 'en').replace(/\s+/gu, '');
+  await waitFor(() => expect(context.app.lastFrame()!.replace(/\s+/gu, '')).toContain(idleHint));
+  context.app.stdin.write(UP);
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.summary.issueQuestion', 'en')));
+  if (createIssue) context.app.stdin.write(UP);
+  context.app.stdin.write(CTRL_C);
+  await waitFor(() => expect(context.onExit).toHaveBeenCalledOnce());
+  expect(context.client.commands()).toEqual([]);
+  expect(context.client.submit).not.toHaveBeenCalled();
+});
+
+it('closes on Ctrl+C from the Issue confirmation without a conversation draft', async () => {
+  const context = mount();
+  await showProposal(context);
+  context.app.stdin.write(UP);
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.summary.issueQuestion', 'en')));
+  context.app.stdin.write(CTRL_C);
+  await waitFor(() => expect(context.onExit).toHaveBeenCalledOnce());
+  expect(context.client.commands()).toEqual([]);
+  expect(context.client.submit).not.toHaveBeenCalled();
+});
+
+it('clears only the hidden draft on Ctrl+C after returning from the Issue confirmation with Escape', async () => {
+  const context = mount();
+  await waitFor(() => expect(promptFrame(context)).toContain('Discuss your goal'));
+  context.app.stdin.write('hidden draft');
+  await waitFor(() => expect(promptFrame(context)).toContain('hidden draft'));
+  context.client.proposal(summaryA, 4);
+  await waitFor(() => expect(context.app.lastFrame()).toContain(summaryA.objective));
+  const pending = context.client.getSnapshot().state!.proposals[0]!;
+  context.app.stdin.write(CTRL_P);
+  const idleHint = getLabel('manager.summaryInputHint', 'en').replace(/\s+/gu, '');
+  await waitFor(() => expect(context.app.lastFrame()!.replace(/\s+/gu, '')).toContain(idleHint));
+  context.app.stdin.write(UP);
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.summary.issueQuestion', 'en')));
+  context.app.stdin.write(ESC);
+  await waitFor(() => {
+    expect(context.app.lastFrame()).not.toContain(getLabel('manager.summary.issueQuestion', 'en'));
+    expect(context.app.lastFrame()).toContain(getLabel('manager.summary.confirmation', 'en'));
+  });
+
+  context.app.stdin.write(CTRL_C);
+  await waitFor(() => {
+    expect(promptFrame(context)).not.toContain('hidden draft');
+    expect(context.app.lastFrame()).toContain(getLabel('manager.summary.confirmation', 'en'));
+  });
+  expect(context.onExit).not.toHaveBeenCalled();
+  expect(context.client.commands()).toEqual([]);
+  expect(context.client.submit).not.toHaveBeenCalled();
+  expect(context.client.getSnapshot().state!.proposals).toEqual([pending]);
+
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(context.client.commands()).toEqual([
+    { kind: 'dismiss_summary', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: managerConversationId },
+  ]));
+});
+
 it('does not queue a summary instruction rejected by queue capacity or approve a later arriving summary', async () => {
   const context = mount();
   const operationId = randomUUID();
