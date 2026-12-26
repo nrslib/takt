@@ -2,10 +2,10 @@ import type {
   AcceptanceResult, AgentLog, CommandReceipt, DashboardState, DirectorCommand, DirectorOperationResult, HistoryCursor, LogSubject, OperationReceipt, SavedGoalDetails, WorkerListing, WorkerWorkflow,
 } from '../../src/features/web-ui/director-api.js';
 
-import type { SettingsChatReply, SettingsChatRequest, SettingsField, SettingsYamlFile, SettingsYamlSnapshot } from '../../src/core/models/settings-yaml.js';
+import type { SettingsChatReply, SettingsChatRequest, SettingsFieldCatalogEntry, SettingsYamlFile, SettingsYamlSnapshot } from '../../src/core/models/settings-yaml.js';
 import type { ResolvedWorkflowDraftStep, WorkflowCallPreview, WorkflowCallPreviewRequest } from '../../src/features/web-ui/workflow-draft-step.js';
 
-export type { SettingsYamlFile, SettingsYamlSnapshot };
+export type { SettingsFieldCatalogEntry, SettingsYamlFile, SettingsYamlSnapshot };
 
 export function getSession(signal?: AbortSignal): Promise<unknown>;
 export type WorkflowEditorScope = { scope: 'global' } | { scope: 'project'; project: string } | { scope: 'builtin' };
@@ -27,7 +27,7 @@ export interface SettingsProject {
 }
 export function getDashboardConcurrency(project: string, signal: AbortSignal): Promise<{ concurrency: number | null; inputConcurrency: number }>;
 export function getDashboardSettingsYaml(file: SettingsYamlFile, project: string | null, signal: AbortSignal): Promise<SettingsYamlSnapshot>;
-export function getDashboardSettingsFields(file: SettingsYamlFile, project: string | null, signal: AbortSignal): Promise<readonly SettingsField[]>;
+export function getDashboardSettingsFields(file: SettingsYamlFile, project: string | null, signal: AbortSignal): Promise<readonly SettingsFieldCatalogEntry[]>;
 export function saveDashboardSettingsYaml(file: SettingsYamlFile, project: string | null, edit: SettingsYamlSnapshot): Promise<SettingsYamlSnapshot>;
 export function requestSettingsChat(file: SettingsYamlFile, project: string | null, request: SettingsChatRequest, signal: AbortSignal): Promise<SettingsChatReply>;
 export function restartDashboardDaemon(): Promise<{ restarted: true }>;

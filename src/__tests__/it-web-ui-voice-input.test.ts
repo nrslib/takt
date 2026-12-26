@@ -2,8 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { chromium, type Browser, type Locator, type Page, type Route } from 'playwright';
+import { chromium, type Browser, type BrowserContext, type Locator, type Page, type Route } from 'playwright';
 import { afterAll, describe, expect, it, vi } from 'vitest';
+import type { WebUiLocale } from '../../web-ui/public/i18n.js';
 import type { DashboardState, Goal } from '../features/web-ui/director-api.js';
 import { createWebUiServer, listenWebUiServer } from '../features/web-ui/server.js';
 import type { WebWorkflowCatalog } from '../features/web-ui/workflow-catalog.js';
@@ -28,10 +29,14 @@ describe('Web UI 音声入力', () => {
   let browser: Browser | undefined;
   afterAll(async () => { await browser?.close(); });
 
-  async function withPage(mode: SpeechApiMode, run: (page: Page, origin: string, writes: RecordedRequest[], requests: RecordedRequest[]) => Promise<void>) {
+  async function withPage(
+    mode: SpeechApiMode,
+    run: (page: Page, origin: string, writes: RecordedRequest[], requests: RecordedRequest[]) => Promise<void>,
+    locale: WebUiLocale = 'ja',
+  ) {
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-voice-'));
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
-    let page: Page | undefined;
+    let context: BrowserContext | undefined;
     try {
       writeFileSync(join(directory, 'config.yaml'), 'language: en\nconcurrency: 2\n');
       mkdirSync(join(directory, 'workflows'));
@@ -47,12 +52,13 @@ describe('Web UI 音声入力', () => {
         if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required');
         browser = await chromium.launch({ executablePath, headless: true });
       }
-      page = await browser.newPage({ viewport: { width: 1480, height: 900 }, locale: 'en-US', reducedMotion: 'reduce' });
+      context = await browser.newContext({ viewport: { width: 1480, height: 900 }, locale: 'en-US', reducedMotion: 'reduce' });
+      const page = await context.newPage();
       page.setDefaultTimeout(5_000);
       await page.addInitScript(installSpeechRecognitionMock, mode);
-      await page.addInitScript(() => {
-        (globalThis as unknown as { localStorage: { setItem(key: string, value: string): void } }).localStorage.setItem('takt.ui.locale', 'ja');
-      });
+      await page.addInitScript((storedLocale) => {
+        (globalThis as unknown as { localStorage: { setItem(key: string, value: string): void } }).localStorage.setItem('takt.ui.locale', storedLocale);
+      }, locale);
       const manager = { id: `manager-${'a'.repeat(64)}`, name: 'Voice workspace', repositories: [{ id: 'repo', name: 'Project' }] };
       const goal: Goal = { id: 'a'.repeat(64), goalId: 'voice', title: '音声入力の確認', objective: '音声で相談する',
         managerId: manager.id, lane: 'work', repository: 'Project', repositoryId: 'repo', executionStatus: 'active' };
@@ -80,7 +86,7 @@ describe('Web UI 音声入力', () => {
       await run(page, origin, writes, requests);
     } finally {
       try {
-        await page?.close();
+        await context?.close();
       } finally {
         if (server?.listening === true) {
           server.closeAllConnections();
@@ -91,7 +97,7 @@ describe('Web UI 音声入力', () => {
     }
   }
 
-  async function openSurface(page: Page, origin: string, surface: Surface) {
+  async function openSurface(page: Page, origin: string, surface: Surface, locale: WebUiLocale = 'ja') {
     await page.goto(surface === 'Viewer' ? `${origin}/viewer` : origin);
     expect(await page.evaluate(() => typeof (globalThis as unknown as { __speechMock?: SpeechMock }).__speechMock)).toBe('object');
     if (surface === 'Viewer') {
@@ -105,9 +111,10 @@ describe('Web UI 音声入力', () => {
       await page.waitForFunction('() => document.querySelector("#chat-message").disabled === false');
       return { input, area: page.locator('#chat-form'), send: page.getByRole('button', { name: 'メッセージを送信', exact: true }) };
     }
+    const settingsChatLabel = locale === 'en' ? 'Ask AI' : 'AIに相談';
     if (surface === '設定') {
       await page.getByRole('button', { name: '設定', exact: true }).click();
-      await page.getByRole('button', { name: 'AIに相談', exact: true }).click();
+      await page.getByRole('button', { name: settingsChatLabel, exact: true }).click();
     } else if (surface === 'Workflow') {
       await page.getByRole('button', { name: 'Workflow', exact: true }).click();
       await page.getByRole('button', { name: 'voice.yaml', exact: true }).click();
@@ -117,11 +124,13 @@ describe('Web UI 音声入力', () => {
       await page.locator('#board').getByRole('button').filter({ has: page.locator('.goal-card-title').getByText('音声入力の確認', { exact: true }) }).click();
       await page.getByRole('dialog', { name: 'ゴールの詳細', exact: true }).getByRole('button', { name: 'Managerと会話', exact: true }).click();
     }
-    const area = surface === '設定' ? page.getByRole('complementary', { name: 'AIに相談', exact: true })
+    const area = surface === '設定' ? page.getByRole('complementary', { name: settingsChatLabel, exact: true })
       : surface === 'Workflow' ? page.getByRole('complementary', { name: 'AIと作る', exact: true }) : page.locator('#composer');
-    const input = area.getByRole('textbox', { name: surface === '設定' || surface === 'Workflow' ? 'AI へのメッセージ' : 'メッセージ', exact: true });
+    const messageLabel = surface === '設定' && locale === 'en' ? 'Message for AI'
+      : surface === '設定' || surface === 'Workflow' ? 'AI へのメッセージ' : 'メッセージ';
+    const input = area.getByRole('textbox', { name: messageLabel, exact: true });
     await input.waitFor();
-    return { input, area, send: area.getByRole('button', { name: '送信', exact: true }) };
+    return { input, area, send: area.getByRole('button', { name: surface === '設定' && locale === 'en' ? 'Send' : '送信', exact: true }) };
   }
 
   async function recognize(page: Page, text: string) {
@@ -141,6 +150,79 @@ describe('Web UI 音声入力', () => {
   // 文言自体は仕様で固定されていないため、利用者向けの操作名として実装時に調整できる。
   function startButton(area: Locator) { return area.getByRole('button', { name: '音声入力を開始', exact: true }); }
   function stopButton(area: Locator) { return area.getByRole('button', { name: '音声入力を停止', exact: true }); }
+
+  browserTest.each(['ja', 'en'] as const)('設定チャットの初回認識は保存済みの表示言語 %s を使う', async (locale) => {
+    await withPage('standard', async (page, origin) => {
+      const { area } = await openSurface(page, origin, '設定', locale);
+      await area.locator('.speech-input').getByRole('button').click();
+      expect(await page.evaluate(() => {
+        const { instances } = (globalThis as unknown as { __speechMock: SpeechMock }).__speechMock;
+        return instances.map(({ lang, starts }) => ({ lang, starts }));
+      })).toEqual([{ lang: locale, starts: 1 }]);
+    }, locale);
+  });
+
+  browserTest('英語の設定チャットで音声操作と認識中の通知を表示する', async () => {
+    await withPage('standard', async (page, origin) => {
+      const { area } = await openSurface(page, origin, '設定', 'en');
+      const speech = area.locator('.speech-input');
+      const button = speech.getByRole('button');
+      const status = speech.getByRole('status');
+      expect(await button.innerText()).toBe('Voice input');
+      expect(await button.getAttribute('aria-label')).toBe('Start voice input');
+      expect(await button.getAttribute('title')).toBe('Start voice input');
+      await button.click();
+      const stop = speech.getByRole('button', { name: 'Stop voice input', exact: true });
+      await stop.waitFor();
+      expect(await stop.innerText()).toBe('Stop');
+      expect(await stop.getAttribute('title')).toBe('Stop voice input');
+      expect(await status.innerText()).toBe('Listening');
+      await stop.click();
+      expect(await page.evaluate(() => (globalThis as unknown as { __speechMock: SpeechMock }).__speechMock.instances[0]!.stops)).toBe(1);
+      await recognize(page, 'Voice draft');
+      await speech.getByRole('button', { name: 'Start voice input', exact: true }).waitFor();
+      expect(await status.innerText()).toBe('');
+    }, 'en');
+  });
+
+  browserTest.each([
+    { error: 'not-allowed', message: 'Allow microphone access to use voice input.' },
+    { error: 'network', message: 'Voice input failed. Please try again.' },
+  ])('英語の設定チャットで $error の通知を表示する', async ({ error, message }) => {
+    await withPage('standard', async (page, origin) => {
+      const { area } = await openSurface(page, origin, '設定', 'en');
+      const speech = area.locator('.speech-input');
+      await speech.getByRole('button').click();
+      await page.evaluate((code) => {
+        const session = (globalThis as unknown as { __speechMock: SpeechMock }).__speechMock.instances[0]!;
+        session.error(code);
+        session.end();
+      }, error);
+      const status = speech.getByRole('status');
+      await vi.waitFor(async () => expect(await status.innerText()).toBe(message));
+    }, 'en');
+  });
+
+  browserTest('設定チャットを開いたまま表示を切り替えると音声操作と次の認識言語が追従する', async () => {
+    await withPage('standard', async (page, origin) => {
+      const { input, area } = await openSurface(page, origin, '設定');
+      await input.fill('保持する下書き');
+      expect(await startButton(area).innerText()).toBe('音声入力');
+      const viewer = await page.context().newPage();
+      try {
+        await viewer.goto(`${origin}/viewer`);
+        await viewer.getByRole('button', { name: '表示言語を英語に切り替え', exact: true }).click();
+        const chat = page.getByRole('complementary', { name: 'Ask AI', exact: true });
+        const start = chat.getByRole('button', { name: 'Start voice input', exact: true });
+        expect(await start.innerText()).toBe('Voice input');
+        expect(await chat.getByRole('textbox', { name: 'Message for AI', exact: true }).inputValue()).toBe('保持する下書き');
+        await start.click();
+        expect(await page.evaluate(() => (globalThis as unknown as { __speechMock: SpeechMock }).__speechMock.instances[0]!.lang)).toBe('en');
+      } finally {
+        await viewer.close();
+      }
+    });
+  });
 
   browserTest.each(['Director', 'Manager', '設定', 'Workflow', 'Viewer'] as const)(
     '%s の入口から空欄への音声入力と末尾追記ができ、人が送信するまで通信しない', async (surface) => {

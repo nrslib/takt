@@ -94,6 +94,36 @@ export function resolveRuntimeProviderFileWithOrigins(
   const project = input.runtimeFilePath === undefined
     ? loadRuntimeProviderFileAt(join(input.projectConfigDir, RUNTIME_PROVIDER_FILENAME))
     : loadSelectedRuntimeProviderFileAt(resolve(input.runtimeFilePath));
+  return resolveRuntimeProviderLayers(global, project, input);
+}
+
+/** Compose a candidate against the same layers and assignment selection used by the loader. */
+export function resolveRuntimeProviderLayers(
+  global: RuntimeProviderFile | undefined,
+  project: RuntimeProviderFile | undefined,
+  input: Pick<ResolveRuntimeProviderInput, 'projectConfigDir' | 'runtimeAssignment'>,
+): ResolvedRuntimeProviderFileWithOrigins {
+  const { runtimeFile, profileOrigins } = composeRuntimeProviderLayers(global, project);
+  return { ...selectRuntimeAssignment(runtimeFile, input), profileOrigins };
+}
+
+/** Resolve the normal selection and each named selection, optionally checking the merged file first. */
+export function* resolveRuntimeProviderCandidates(
+  global: RuntimeProviderFile | undefined,
+  project: RuntimeProviderFile | undefined,
+  projectConfigDir: string,
+  validateMergedFile?: (file: RuntimeProviderFile | undefined) => void,
+): Iterable<ResolvedRuntimeProviderFileWithOrigins> {
+  const { runtimeFile, profileOrigins } = composeRuntimeProviderLayers(global, project);
+  validateMergedFile?.(runtimeFile);
+  yield { ...selectRuntimeAssignment(runtimeFile, { projectConfigDir }), profileOrigins };
+  if (!hasActiveProviderSection(runtimeFile)) return;
+  for (const runtimeAssignment of Object.keys(runtimeFile?.provider?.assignments ?? {})) {
+    yield { ...selectRuntimeAssignment(runtimeFile, { projectConfigDir, runtimeAssignment }), profileOrigins };
+  }
+}
+
+function composeRuntimeProviderLayers(global: RuntimeProviderFile | undefined, project: RuntimeProviderFile | undefined) {
   const profileOrigins = new Map<string, RuntimeProviderProfileOrigin>();
   for (const name of Object.keys(global?.provider?.profiles ?? {})) {
     profileOrigins.set(name, 'global');
@@ -103,10 +133,7 @@ export function resolveRuntimeProviderFileWithOrigins(
   }
   const merged = !global ? project : !project ? global : mergeRuntimeProviderFiles(global, project);
   const normalized = merged === undefined ? undefined : normalizeRuntimeProviderDirectories(merged);
-  return {
-    ...selectRuntimeAssignment(normalized, input),
-    profileOrigins,
-  };
+  return { runtimeFile: normalized, profileOrigins };
 }
 
 /** Resolve the effective runtime.yaml from the global and project layers (project wins). */
@@ -264,7 +291,7 @@ export class RuntimeAssignmentSelectionError extends Error {
 
 function selectRuntimeAssignment(
   file: RuntimeProviderFile | undefined,
-  input: ResolveRuntimeProviderInput,
+  input: Pick<ResolveRuntimeProviderInput, 'projectConfigDir' | 'runtimeAssignment'>,
 ): Pick<ResolvedRuntimeProviderFileWithOrigins, 'runtimeFile' | 'assignmentOrigins'> {
   const provider = file?.provider;
   const assignments = provider?.assignments ?? {};

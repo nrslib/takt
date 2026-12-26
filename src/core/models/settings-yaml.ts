@@ -15,16 +15,31 @@ export interface SettingsChatMessage {
 export interface SettingsChatRequest extends SettingsYamlSnapshot {
   readonly message: string;
   readonly history: readonly SettingsChatMessage[];
+  readonly sharedPaths?: readonly string[];
+  readonly locale?: 'ja' | 'en';
 }
+
+export type SettingsPath = readonly (string | number)[];
+export type SettingsPatchValue = SettingsValue | SettingsPatchValue[] | { [key: string]: SettingsPatchValue };
+export type SettingsPatch =
+  | { readonly op: 'add' | 'replace'; readonly path: SettingsPath; readonly value: SettingsPatchValue }
+  | { readonly op: 'remove'; readonly path: SettingsPath };
+
+export type SettingsChange =
+  | { readonly op: 'add'; readonly path: SettingsPath; readonly after: SettingsPatchValue }
+  | { readonly op: 'replace'; readonly path: SettingsPath; readonly before: SettingsPatchValue; readonly after: SettingsPatchValue }
+  | { readonly op: 'remove'; readonly path: SettingsPath; readonly before: SettingsPatchValue };
 
 export interface SettingsChatProposal {
   readonly content: string;
-  readonly changes: readonly { key: string; before: string | number | boolean | null; after: string | number | boolean }[];
+  readonly changes: readonly SettingsChange[];
 }
 
 export interface SettingsChatReply {
   readonly message: string;
   readonly proposal: SettingsChatProposal | null;
+  readonly userMessage?: string;
+  readonly credentialGuidance?: true;
 }
 
 export type SettingsValue = string | number | boolean | null;
@@ -55,10 +70,58 @@ export interface SettingsField {
   readonly nestedKeys: readonly string[];
 }
 
+export interface SettingsFieldCatalogEntry extends SettingsField {
+  readonly english: Pick<SettingsField, 'description' | 'defaultNote'>;
+}
+
 export function settingsYamlMapping(node: ParsedNode | null) {
   if (isMap(node)) return node;
   if (node === null || (isScalar(node) && node.value === null && node.source === '' && node.tag === undefined && node.anchor === undefined)) {
     return null;
   }
   return undefined;
+}
+
+
+export function isSettingsLocalPathValue(key: string, value: unknown): boolean {
+  return key === 'cwd' || /(?:^|_)(?:path|paths|dir|dirs|directories|file)$/u.test(key)
+    || key === 'submodules' && Array.isArray(value)
+    || key === 'command' && typeof value === 'string' && /[/\\]/u.test(value);
+}
+
+/** Classify paths wrapped in a provider-specific value rather than named by a path key. */
+export function settingsLocalPathPart(path: SettingsPath, value: string, file: SettingsYamlFile): string | undefined {
+  if (typeof path.at(-1) !== 'number') return undefined;
+  if (file === 'config.yaml' && path.length === 3 && path[0] === 'assistant' && path[1] === 'init_files') return value;
+  const runtimeOptions = file === 'runtime.yaml' && path[0] === 'provider' && path[1] === 'profiles' && path[3] === 'options';
+  const configOptions = file === 'config.yaml' && path[0] === 'provider_options';
+  if (path.at(-2) === 'extensions' && (runtimeOptions && path.length === 6 || configOptions && path[1] === 'pi' && path.length === 4)) {
+    const source = value.trim();
+    return source.startsWith('npm:') || source.startsWith('git:') ? undefined : source;
+  }
+  if (path.at(-3) === 'permissions' && path.at(-2) === 'deny'
+    && (runtimeOptions && path.length === 7 || configOptions && path[1] === 'claude' && path.length === 5)) {
+    return /^(?:Read|Edit|Write|Glob|Grep)\((.+)\)$/u.exec(value)?.[1];
+  }
+  return undefined;
+}
+
+export function listSettingsLocalPaths(value: unknown, file: SettingsYamlFile): string[] {
+  const paths = new Set<string>();
+  function collect(input: unknown, path: SettingsPath, local: boolean): void {
+    if (typeof input === 'string') {
+      const localPath = local ? input : settingsLocalPathPart(path, input, file);
+      if (localPath) paths.add(localPath);
+    }
+    else if (Array.isArray(input)) input.forEach((item, index) => collect(item, [...path, index], local));
+    else if (input !== null && typeof input === 'object') {
+      const directories = file === 'runtime.yaml' && path.length === 2 && path[0] === 'provider' && path[1] === 'directories';
+      for (const [key, item] of Object.entries(input)) {
+        if (directories) paths.add(key);
+        else collect(item, [...path, key], local || isSettingsLocalPathValue(key, item));
+      }
+    }
+  }
+  collect(value, [], false);
+  return [...paths];
 }

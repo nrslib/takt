@@ -52,8 +52,8 @@ export async function readSettingsYaml(settings: SettingsYamlTarget): Promise<Se
   return (await readSettingsYamlSource(await realpath(settings.directory), settings)).config;
 }
 
-export function parseSettingsYaml(content: string) {
-  const document = parseDocument(content);
+export function parseSettingsYaml(content: string, options?: { keepSourceTokens: boolean }) {
+  const document = parseDocument(content, options);
   const error = document.errors[0];
   if (error !== undefined) {
     const line = error.linePos?.[0]?.line;
@@ -64,13 +64,19 @@ export function parseSettingsYaml(content: string) {
 }
 
 export async function updateSettingsYaml(settings: SettingsYamlTarget, lockDirectory: string, signal: AbortSignal,
-  edit: (snapshot: SettingsYamlSnapshot) => string): Promise<SettingsYamlSnapshot> {
+  edit: (snapshot: SettingsYamlSnapshot) => string | Promise<string>): Promise<SettingsYamlSnapshot> {
   const root = await realpath(settings.directory);
   return withFileLocks([join(lockDirectory, 'settings-yaml.lock')], signal, async () => {
     try {
       const source = await readSettingsYamlSource(root, settings);
-      const content = edit(source.config);
-      if (content === source.config.content) return source.config;
+      const content = await edit(source.config);
+      if (content === source.config.content) {
+        const current = await readSettingsYamlSource(root, settings);
+        if (current.target !== source.target || current.config.revision !== source.config.revision) {
+          throw new SettingsYamlConflict('Settings file changed');
+        }
+        return source.config;
+      }
       if (Buffer.byteLength(content, 'utf8') > MAX_SETTINGS_YAML_BYTES) throw new Error('Settings file exceeds capacity');
       await mkdir(dirname(source.target), { recursive: true });
       await writePrivateFile(source.target, content, signal, {

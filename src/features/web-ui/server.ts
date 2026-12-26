@@ -9,7 +9,8 @@ import { DashboardSettingsError, SETTINGS_YAML_REQUEST_BYTE_LIMIT, readDashboard
   restartDashboardDaemon, saveDashboardSettings, saveDashboardSettingsYaml } from './dashboard-settings.js';
 import { DirectorDashboard, DirectorDashboardError } from './director-dashboard.js';
 import { consultDashboardSettings, SETTINGS_CHAT_REQUEST_BYTES } from './settings-edit-chat.js';
-import { settingsFields } from './settings-fields.js';
+import { SettingsDraftAliases } from './settings-draft-aliases.js';
+import { settingsFieldCatalog } from './settings-fields.js';
 import { getProjectWorkflowsDir } from '../../infra/config/paths.js';
 import { proposeWorkflowEdit, WORKFLOW_CHAT_REQUEST_BYTES } from './workflow-edit-chat.js';
 import { WorkflowEditorError, WORKFLOW_EDITOR_REQUEST_BYTES, listEditableWorkflows, openEditableWorkflow,
@@ -78,6 +79,7 @@ class HttpError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    readonly detail?: DashboardSettingsError['detail'],
   ) {
     super(message);
   }
@@ -797,6 +799,7 @@ export async function createWebUiServer(options: {
   const pickNativeDirectory = options.pickNativeDirectory ?? pickNativeDirectoryOnHost;
   const actionInFlight = new Map<string, Promise<unknown>>();
   const director = new DirectorDashboard(options.globalConfigDirectory);
+  const settingsAliases = new SettingsDraftAliases();
 
   const server = createServer(async (request, response) => {
     try {
@@ -904,17 +907,17 @@ export async function createWebUiServer(options: {
               const timeout = AbortSignal.timeout(180_000);
               response.once('close', stop);
               try {
-                const reply = await consultDashboardSettings(directory, target, body, AbortSignal.any([controller.signal, timeout]));
+                const reply = await consultDashboardSettings(directory, target, body, AbortSignal.any([controller.signal, timeout]), settingsAliases);
                 if (!response.destroyed) sendJson(response, 200, reply);
               } catch (error) {
                 if (controller.signal.aborted) return;
-                if (timeout.aborted) throw new HttpError(504, 'AI の応答が時間内に届きませんでした。');
+                if (timeout.aborted) throw new HttpError(504, 'AI の応答が時間内に届きませんでした。', { key: 'settings.chatTimeout' });
                 throw error;
               } finally { response.removeListener('close', stop); }
             } else {
-              const result = url.pathname === '/api/settings/fields' ? settingsFields(target.file, target.scope)
-                : method === 'GET' ? await readDashboardSettingsYaml(target)
-                : await saveDashboardSettingsYaml(directory, target, await readJsonBody(request, SETTINGS_YAML_REQUEST_BYTE_LIMIT));
+              const result = url.pathname === '/api/settings/fields' ? settingsFieldCatalog(target.file, target.scope)
+                : method === 'GET' ? await readDashboardSettingsYaml(directory, target)
+                : await saveDashboardSettingsYaml(directory, target, await readJsonBody(request, SETTINGS_YAML_REQUEST_BYTE_LIMIT), settingsAliases);
               sendJson(response, 200, result);
             }
           } else if (method === 'POST' && url.pathname === '/api/settings/daemon/restart') {
@@ -924,7 +927,7 @@ export async function createWebUiServer(options: {
             sendJson(response, 404, { error: 'Not found' });
           }
         } catch (error) {
-          if (error instanceof DashboardSettingsError) throw new HttpError(error.status, error.message);
+          if (error instanceof DashboardSettingsError) throw new HttpError(error.status, error.message, error.detail);
           throw error;
         }
         return;
@@ -1331,7 +1334,7 @@ export async function createWebUiServer(options: {
         return;
       }
       const httpError = asHttpError(error);
-      sendJson(response, httpError.status, { error: httpError.message });
+      sendJson(response, httpError.status, { error: httpError.message, detail: httpError.detail });
     }
   });
   server.once('close', () => director.close());
