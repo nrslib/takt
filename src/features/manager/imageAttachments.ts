@@ -4,6 +4,7 @@ import { basename, join, relative, resolve, sep } from 'node:path';
 import type { ManagerImageAttachmentReference } from '../../shared/types/image-attachments.js';
 import { ConversationImageStore, ensureImageDirectory } from '../../infra/conversations/imageAttachments.js';
 import { readPrivateFile, writeNewPrivateFile, writePrivateFile } from '../../infra/daemon/privateFile.js';
+import { reportDaemonError } from '../../infra/daemon/diagnostics.js';
 import type { DaemonSaveAttempt, MeasureSaveWrite } from '../../infra/daemon/lock.js';
 import { createImageAttachmentCollection } from '../../shared/utils/imageAttachmentStore.js';
 import { MAX_INLINE_IMAGE_BYTES, validatePastedImage } from '../interactive/inlineImagePaste.js';
@@ -86,7 +87,8 @@ export class ManagerImageAttachments {
     attempt?.signal.throwIfAborted();
     await ensureImageDirectory(store.cwd, ['.takt', 'manager-images', store.conversationId, 'attachments']);
     const writeFirstFile: (write: (signal?: AbortSignal) => Promise<void>) => Promise<void> = attempt?.write ?? measureWrite;
-    await writeFirstFile((signal) => writePrivateFile(join(store.directory, '.gitignore'), '*\n', signal));
+    await writeFirstFile((signal) => writePrivateFile(join(store.directory, '.gitignore'), '*\n', signal,
+      { reportCommittedCleanupFailure: reportDaemonError }));
     const attachments = createImageAttachmentCollection({ tmpRoot: store.root, sessionId: store.conversationId,
       initialAttachments: metadata.images.map((image) => ({ ...image, tempPath: store.path(image.fileName) })),
       initialAttachmentIndex: metadata.lastIndex }, async (attachment, data) => {

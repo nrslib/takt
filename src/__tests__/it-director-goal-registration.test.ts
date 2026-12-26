@@ -159,13 +159,18 @@ it.each([
     if (!waitedForManager && path.includes('/manager-locks/')) { waitedForManager = true; now += 4_000; }
     return release;
   });
-  const writeEvent = daemonFiles.writePrivateFile;
+  const prepareWrite = daemonFiles.preparePrivateFileWrite;
   const isApprovedEventWrite = (path: string, content: string | Uint8Array) =>
     path.includes('/daemon-events/') && String(content).includes(`"eventId":${JSON.stringify(f.event.eventId)}`);
-  const eventWrites = vi.spyOn(daemonFiles, 'writePrivateFile').mockImplementation(async (path, content, ...args) => {
-    if (boundary === 'progress' && isApprovedEventWrite(path, content)
-      && String(content).includes(`"registration":{"state":"${expectedState}"`)) advanceWrite();
-    await writeEvent(path, content, ...args);
+  const eventWrites = vi.fn<(path: string, content: string) => void>();
+  vi.spyOn(daemonFiles, 'preparePrivateFileWrite').mockImplementation((path, content, reportCommittedCleanupFailure) => {
+    const write = prepareWrite(path, content, reportCommittedCleanupFailure);
+    return async (signal) => {
+      eventWrites(path, content);
+      if (boundary === 'progress' && isApprovedEventWrite(path, content)
+        && content.includes(`"registration":{"state":"${expectedState}"`)) advanceWrite();
+      await write(signal);
+    };
   });
   const replaceFile = privateFiles.writePrivateFile;
   vi.spyOn(privateFiles, 'writePrivateFile').mockImplementation((path, ...args) => {

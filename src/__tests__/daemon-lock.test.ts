@@ -2,13 +2,13 @@ import { open, unlink } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { observeProcess, readProcessOwner } from '../infra/daemon/process.js';
-import { ensurePrivateDirectory, readPrivateFile } from '../infra/daemon/privateFile.js';
+import { ensurePrivateDirectory, preparePrivateFileWrite, readPrivateFile } from '../infra/daemon/privateFile.js';
 import type { IoOptions } from '../core/daemon/io.js';
 import { deferred } from './helpers/controlledDaemon.js';
 
 vi.mock('node:fs/promises', () => ({ open: vi.fn(), stat: vi.fn(), unlink: vi.fn() }));
 vi.mock('../infra/daemon/privateFile.js', () => ({
-  ensurePrivateDirectory: vi.fn(), readPrivateFile: vi.fn(),
+  ensurePrivateDirectory: vi.fn(), preparePrivateFileWrite: vi.fn(), readPrivateFile: vi.fn(),
   hasCode: (error: unknown, code: string) => error instanceof Error && 'code' in error && error.code === code,
 }));
 vi.mock('../infra/daemon/process.js', () => ({ readProcessOwner: vi.fn(), observeProcess: vi.fn() }));
@@ -100,6 +100,39 @@ describe('daemon storage deadlines', () => {
     await rejected;
     expect(write).toHaveBeenCalledTimes(1);
     expect(files.size).toBe(0);
+  });
+
+  it('reports deadline exhaustion after the lock deadline and both write retries fail', async () => {
+    const { DaemonStorageDeadlineError } = await import('../infra/daemon/io.js');
+    const lock = new FileAsyncLock();
+    const unlock = await lock.acquire(path, options());
+    const failure = Object.assign(new Error('Write failed'), { code: 'EIO' });
+    const write = vi.fn(async () => { throw failure; });
+    vi.mocked(preparePrivateFileWrite).mockReturnValue(write);
+    const log = vi.fn(async (_message: string) => {});
+    const saving = lock.save([path], {
+      signal: options().signal, operation: 'mixed-retry', retryIo: true, diagnosticWriter: log,
+    }, (attempt) => attempt.writeFile(`${path}.json`, '{}'));
+    const failureResult = saving.catch((error: unknown) => error);
+    try { await vi.advanceTimersByTimeAsync(30_000); } finally { await unlock(); }
+    await vi.advanceTimersByTimeAsync(999);
+    expect(write).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(write).toHaveBeenCalledOnce();
+    expect(files.has(path)).toBe(true);
+    await vi.advanceTimersByTimeAsync(2_999);
+    expect(write).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(files.has(path)).toBe(false);
+    expect(log.mock.calls.flat()).toEqual([
+      'Daemon storage mixed-retry attempt=1 outcome=retry lockWaitMs=30000 writeMs=0',
+      'Daemon storage mixed-retry attempt=2 outcome=retry lockWaitMs=0 writeMs=0',
+      'Daemon storage mixed-retry attempt=3 outcome=exhausted lockWaitMs=0 writeMs=0',
+    ]);
+    const error = await failureResult;
+    expect(error).toBeInstanceOf(DaemonStorageDeadlineError);
+    expect(error).toMatchObject({ message: 'I/O deadline exceeded' });
   });
 
   it('retains earlier locks during backoff and releases them on caller cancellation', async () => {
@@ -238,6 +271,16 @@ describe('FileAsyncLock acquisition-only deadline', () => {
     }, options())).rejects.toThrow();
     expect(files.get(path)).toEqual(other);
     expect(unlink).not.toHaveBeenCalled();
+  });
+
+  it('propagates a release EIO when admission did not commit a write', async () => {
+    const failure = Object.assign(new Error('unlink failed'), { code: 'EIO' });
+    vi.mocked(unlink).mockRejectedValueOnce(failure);
+    const lock = new FileAsyncLock();
+
+    await expect(lock.save([path], { signal: options().signal, operation: 'events',
+      recoverCommittedReleaseIo: true }, async () => 'duplicate')).rejects.toBe(failure);
+    expect(unlink).toHaveBeenCalledExactlyOnceWith(path);
   });
 
   it('checks ownership again before retrying release after a committed action', async () => {

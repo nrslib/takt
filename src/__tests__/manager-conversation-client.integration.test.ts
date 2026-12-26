@@ -1765,6 +1765,7 @@ it.each([false, true])('delivers Bash descriptions and ordered text through IPC 
   const outputs = vi.fn();
   client.onOutput(outputs);
   const writes = vi.spyOn(daemonFiles, 'writePrivateFile');
+  const recoverableWrites = vi.spyOn(daemonFiles, 'preparePrivateFileWrite');
   const savedResults = vi.spyOn(fixture.events, 'saveResult');
   await client.connect(); await complete();
   const selected = await createTuiConversationPort(directory, { deliver: async () => ({ kind: 'delivered' }) }).resolve(assignment);
@@ -1835,7 +1836,7 @@ it.each([false, true])('delivers Bash descriptions and ordered text through IPC 
     const items = [];
     for await (const item of read.items) items.push(item);
     read.cancel();
-    for (const persisted of [writes.mock.calls, savedResults.mock.calls, items, client.getSnapshot()]) {
+    for (const persisted of [writes.mock.calls, recoverableWrites.mock.calls, savedResults.mock.calls, items, client.getSnapshot()]) {
       const json = JSON.stringify(persisted);
       for (const transient of [prose, '調べがつきました。', 'private-reasoning-marker']) expect(json).not.toContain(transient);
       JSON.parse(json, (key, value: unknown) => {

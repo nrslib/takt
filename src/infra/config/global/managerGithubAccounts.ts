@@ -2,6 +2,7 @@ import { lstat, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { GithubAccountSchema, ManagerIdSchema } from '../../../core/models/daemon-config-schema.js';
 import { withFileLocks } from '../../daemon/fileLocks.js';
+import { reportDaemonError } from '../../daemon/diagnostics.js';
 import { FileAsyncLock, type MeasureSaveWrite } from '../../daemon/lock.js';
 import { hasCode, PrivateFileCapacityError, readPrivateFile, writePrivateFile } from '../../daemon/privateFile.js';
 import { invalidateGlobalConfigCache } from './globalConfigCache.js';
@@ -98,6 +99,6 @@ async function writeAccounts(target: string, document: ReturnType<typeof parseMa
   if (Buffer.byteLength(content, 'utf8') > maxManagerGithubConfigBytes) {
     throw new PrivateFileCapacityError(`Daemon configuration exceeds capacity: ${target}`);
   }
-  await measureWrite(() => writePrivateFile(target, content, signal));
+  await measureWrite(() => writePrivateFile(target, content, signal, { reportCommittedCleanupFailure: reportDaemonError }));
   invalidateGlobalConfigCache();
 }

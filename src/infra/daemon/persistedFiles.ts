@@ -9,6 +9,7 @@ import type { ConversationAssignment } from '../conversations/schema.js';
 import type { Language } from '../../core/models/types.js';
 import { managerTurnFailureNotification } from '../goals/notifications.js';
 import { FileAsyncLock, type MeasureSaveWrite } from './lock.js';
+import { reportDaemonError } from './diagnostics.js';
 import { hasCode, readPrivateFile, readEntirePrivateFile, writePrivateFile } from './privateFile.js';
 import { readInboxJson } from './inboxFiles.js';
 import { reviseGoalDefinition, type GoalRevisionInput } from '../goals/revision.js';
@@ -114,7 +115,7 @@ export class DaemonPersistedFiles {
       const saved = GoalSchema.parse(updated);
       await assertGoalFilePath(repositoryDirectory, goalId);
       const content = JSON.stringify(saved);
-      await attempt.write((writeSignal) => measureWrite(() => writePrivateFile(path, content, writeSignal)));
+      await attempt.writeFile(path, content, measureWrite);
       return saved;
     });
   }
@@ -168,7 +169,9 @@ export class DaemonPersistedFiles {
   private async saveAnswerEvent(repositoryDirectory: string, input: Omit<Extract<z.input<typeof inboxEvent>, { kind: 'answer' }>, 'createdAt'>): Promise<void> {
     const event = inboxEvent.parse({ ...input, createdAt: new Date().toISOString() });
     const name = `${event.createdAt.replaceAll(':', '-')}-${process.hrtime.bigint().toString().padStart(20, '0')}-${randomUUID()}.json`;
-    await writePrivateFile(join(await this.inboxDirectory(repositoryDirectory), name), JSON.stringify(event));
+    await writePrivateFile(join(await this.inboxDirectory(repositoryDirectory), name), JSON.stringify(event), undefined, {
+      reportCommittedCleanupFailure: reportDaemonError,
+    });
   }
 
   async readInboxEvent(repositoryDirectory: string, name: string) {

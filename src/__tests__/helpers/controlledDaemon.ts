@@ -55,16 +55,20 @@ export class MemoryEventStore implements EventStore {
     this.records.set(eventId, { state: 'running', event: record.event, turn });
     await this.afterStart(eventId);
   });
-  readonly saveResult = vi.fn(async (eventId: string, result: TurnResult) => {
+  private async persistResult(eventId: string, result: TurnResult, allowQueued: boolean): Promise<void> {
     await this.beforeResult(eventId);
     const record = this.records.get(eventId)!;
-    if (!isDeepStrictEqual(record.event, result.event)) throw new Error('Result event mismatch');
+    if (record.event.conversationId !== result.conversationId || record.event.operationId !== result.operationId
+      || !isDeepStrictEqual(record.event, result.event)) throw new Error('Result event mismatch');
     if (record.state === 'settling' || record.state === 'settled') {
       if (!isDeepStrictEqual(record.result, result)) throw new Error('Conflicting stored result');
       return;
     }
-    if (record.state !== 'running' || !isDeepStrictEqual(record.turn, { conversationId: result.conversationId, operationId: result.operationId, generation: result.generation })) throw new Error('Result has no matching running turn');
-    this.records.set(eventId, { state: 'settling', event: result.event, result });
+    if (record.state === 'queued' ? !allowQueued : record.turn.generation !== result.generation) throw new Error('Result has no matching running turn');
+    this.records.set(eventId, { state: 'settling', event: record.event, result });
+  }
+  readonly saveResult = vi.fn(async (eventId: string, result: TurnResult) => {
+    await this.persistResult(eventId, result, false);
   });
   readonly saveResultIfStarted = vi.fn(async (eventId: string, result: TurnResult) => {
     const record = this.records.get(eventId)!;
@@ -72,6 +76,10 @@ export class MemoryEventStore implements EventStore {
     if (record.state === 'queued') return false;
     await this.saveResult(eventId, result);
     return true;
+  });
+  readonly saveResultAfterStartFailure = vi.fn(async (eventId: string, result: TurnResult) => {
+    if (result.outcome.kind === 'completed') throw new Error('Completed result requires a successful start');
+    await this.persistResult(eventId, result, true);
   });
   readonly markSettled = vi.fn(async (eventId: string, result: TurnResult) => {
     await this.beforeSettle(eventId);

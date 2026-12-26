@@ -25,7 +25,9 @@ const directory = () => ({ isDirectory: () => true, isSymbolicLink: () => false 
 beforeEach(() => {
   vi.restoreAllMocks();
   saveLock.mockReset().mockImplementation((_paths: string[], { signal }: { signal: AbortSignal }, action: (attempt: DaemonSaveAttempt) => Promise<unknown>) =>
-    action({ signal, measureWrite, write: (write) => write(signal), markCommitted() {}, handOff: () => signal.throwIfAborted() }));
+    action({ signal, measureWrite, write: (write) => write(signal),
+      writeFile: (path, content, measure = measureWrite) => measure(() => privateFiles.writePrivateFile(path, content, signal)),
+      markCommitted() {}, handOff: () => signal.throwIfAborted() }));
   for (const mock of Object.values(io)) mock.mockReset();
   io.mkdir.mockResolvedValue(undefined); io.chmod.mockResolvedValue(undefined);
   io.lstat.mockResolvedValue(directory()); io.unlink.mockResolvedValue(undefined);
@@ -74,7 +76,8 @@ it('publishes validated metadata inside the private conversation directory', asy
   const images = new ConversationImageStore(cwd, cid);
   const metadata = { images: [image], lastIndex: 1 };
   await images.exclusiveWithAcquisitionTimeout((measure) => images.save(metadata, measure));
-  expect(write).toHaveBeenCalledExactlyOnceWith(join(cwd, '.takt', 'manager-images', cid, 'images.json'), JSON.stringify(metadata), undefined);
+  expect(write).toHaveBeenCalledExactlyOnceWith(join(cwd, '.takt', 'manager-images', cid, 'images.json'), JSON.stringify(metadata), undefined,
+    { reportCommittedCleanupFailure: expect.any(Function) });
   if (process.platform !== 'win32') expect(io.chmod).toHaveBeenCalledWith(join(cwd, '.takt', 'manager-images', cid), 0o700);
 });
 
@@ -87,7 +90,8 @@ it('passes the operation deadline to the metadata writer under the existing lock
   expect(saveLock).toHaveBeenCalledExactlyOnceWith([join(images.directory, '.lock')],
     expect.objectContaining({ signal, operation: 'image-attachments' }), expect.any(Function));
   expect(saveLock.mock.calls[0]?.[1]).not.toHaveProperty('acquisitionOnly');
-  expect(write).toHaveBeenCalledExactlyOnceWith(join(images.directory, 'images.json'), JSON.stringify(metadata), signal);
+  expect(write).toHaveBeenCalledExactlyOnceWith(join(images.directory, 'images.json'), JSON.stringify(metadata), signal,
+    { reportCommittedCleanupFailure: expect.any(Function) });
 });
 
 it.each(['id', 'placeholder', 'fileName'] as const)('rejects duplicate metadata %s values before publication', async (field) => {

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { Dir, Dirent } from 'node:fs';
 import { mkdtemp, opendir, readdir, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import * as files from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -100,6 +101,28 @@ describe('DaemonNotifications', () => {
 
     expect(await notifications.save({ id: 'second', message: 'two', subject: { key: 'goal', state: 'done' } }, signal)).toBe(false);
     expect((await readdir(directory)).filter((name) => name.endsWith('.json'))).toEqual([fileName('first')]);
+  });
+
+  it('retries a pre-write metadata EIO and still recognizes the saved duplicate', async () => {
+    const notifications = new DaemonNotifications(root);
+    const notification = { id: 'first', message: 'one' };
+    await expect(notifications.save(notification, signal)).resolves.toBe(true);
+    const path = join(directory, fileName(notification.id));
+    const lstat = files.lstat;
+    let reads = 0;
+    const metadata = vi.spyOn(files, 'lstat').mockImplementation(async (candidate, options) => {
+      if (candidate === path && options?.bigint === true && ++reads === 1) {
+        throw Object.assign(new Error('Cannot check saved notification'), { code: 'EIO' });
+      }
+      return lstat(candidate, options);
+    });
+    try {
+      await expect(notifications.save(notification, signal)).resolves.toBe(false);
+      expect(reads).toBe(2);
+    } finally {
+      metadata.mockRestore();
+    }
+    await expect(collect(notifications)).resolves.toEqual([notification]);
   });
 
   it('recreates the directory when it is removed after earlier reads', async () => {

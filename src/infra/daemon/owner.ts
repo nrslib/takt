@@ -15,6 +15,7 @@ export const DaemonOwnerSchema = z.object({
 }).strict();
 export type DaemonOwner = z.infer<typeof DaemonOwnerSchema>;
 const ownerPath = (directory: string): string => join(directory, 'daemon.json');
+const serializeOwner = (owner: DaemonOwner): string => JSON.stringify(DaemonOwnerSchema.parse(owner));
 
 export async function readDaemonOwner(directory: string): Promise<DaemonOwner | undefined> {
   const content = await readPrivateFile(ownerPath(directory), 16 * 1024);
@@ -22,7 +23,7 @@ export async function readDaemonOwner(directory: string): Promise<DaemonOwner | 
 }
 
 export async function writeDaemonOwner(directory: string, owner: DaemonOwner, signal?: AbortSignal): Promise<void> {
-  await writePrivateFile(ownerPath(directory), JSON.stringify(DaemonOwnerSchema.parse(owner)), signal);
+  await writePrivateFile(ownerPath(directory), serializeOwner(owner), signal);
 }
 
 export async function registerDaemonOwner(directory: string, owner: DaemonOwner, options: IoOptions): Promise<boolean> {
@@ -34,7 +35,7 @@ export async function registerDaemonOwner(directory: string, owner: DaemonOwner,
       if (observed.kind === 'alive') return false;
       if (observed.kind === 'unknown') throw new Error(`Cannot verify daemon owner: ${observed.reason}`);
     }
-    await attempt.write((signal) => writeDaemonOwner(directory, owner, signal));
+    await attempt.writeFile(ownerPath(directory), serializeOwner(owner));
     return true;
   });
 }

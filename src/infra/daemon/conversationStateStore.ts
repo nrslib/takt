@@ -9,7 +9,7 @@ import { ConversationChangeSchema, StoredTurnSchema, normalizeStoredConversation
 import { ApprovalSchema, RegistrationRecoverySchema, ConversationAgentOverridesSchema, ConversationIdSchema, ConversationRecordSchema,
   PendingSummarySchema, parseStoredConversation, type ConversationRecord } from '../conversations/schema.js';
 import { FileAsyncLock, type DaemonSaveAttempt } from './lock.js';
-import { appendPrivateFile, ensurePrivateDirectory, readAppendedPrivateFile, readEntirePrivateFile, writePrivateFile, type PrivateFilePosition } from './privateFile.js';
+import { appendPrivateFile, ensurePrivateDirectory, readAppendedPrivateFile, readEntirePrivateFile, type PrivateFilePosition } from './privateFile.js';
 import { ManagerToolActivityEntrySchema } from '../../shared/tool-activity/schema.js';
 import { limitToolOutput, SAVED_TOOL_OUTPUT_BYTES } from '../../shared/tool-activity/outputLimit.js';
 import type { ToolActivityEntry, ToolActivityTurnState } from '../../shared/tool-activity/types.js';
@@ -254,7 +254,9 @@ export class ConversationStateStore {
   async create(input: ConversationRecord, signal: AbortSignal = new AbortController().signal): Promise<ConversationTurnState> {
     signal.throwIfAborted();
     const record = ConversationRecordSchema.parse(input);
-    return this.lock.save([`${this.path(record.id)}.lock`], { signal, operation: 'conversation-create' }, async (attempt) => {
+    return this.lock.save([`${this.path(record.id)}.lock`], {
+      signal, operation: 'conversation-create', recoverCommittedReleaseIo: true,
+    }, async (attempt) => {
       const existing = await this.load(record.id);
       attempt.signal.throwIfAborted();
       if (existing !== undefined) return this.state(existing);
@@ -266,18 +268,23 @@ export class ConversationStateStore {
 
   private async write(stored: StoredConversation, attempt: DaemonSaveAttempt): Promise<void> {
     const content = JSON.stringify({ ...ConversationRecordSchema.parse(stored.record), daemonState: stored.metadata });
-    await attempt.write((signal) => writePrivateFile(this.path(stored.record.id), content, signal));
+    await attempt.writeFile(this.path(stored.record.id), content);
   }
 
   async save(turn: TurnIdentity, input: ConversationChange, signal: AbortSignal): Promise<DaemonStateReply> {
-    return this.saveChange(turn, input, signal, false);
+    return this.saveChange(turn, input, signal);
   }
 
-  private async saveChange(turn: TurnIdentity, input: ConversationChange, signal: AbortSignal, rebaseInterrupted: boolean,
-    appendInterrupted = false): Promise<DaemonStateReply> {
+  private async saveChange(turn: TurnIdentity, input: ConversationChange, signal: AbortSignal,
+    settlement?: { rebaseInterrupted: boolean; appendInterrupted: boolean }): Promise<DaemonStateReply> {
     const identity = StoredTurnSchema.parse(turn);
     const parsed = ConversationChangeSchema.parse(JSON.parse(JSON.stringify(input)) as unknown);
-    return this.lock.save([`${this.path(identity.conversationId)}.lock`], { signal, operation: 'conversation-save' }, async (attempt) => {
+    const rebaseInterrupted = settlement?.rebaseInterrupted === true;
+    const appendInterrupted = settlement?.appendInterrupted === true;
+    return this.lock.save([`${this.path(identity.conversationId)}.lock`], {
+      signal, operation: 'conversation-save',
+      ...(settlement === undefined ? { recoverCommittedReleaseIo: true } : { retryIo: true }),
+    }, async (attempt) => {
       const change = { ...parsed };
       const stored = await this.load(identity.conversationId);
       if (stored === undefined) return { kind: 'error', code: 'forbidden', message: 'Unknown conversation' };
@@ -327,7 +334,7 @@ export class ConversationStateStore {
       && result.event.event.kind === 'human_command' && result.event.event.command.kind === 'message'
       && result.outcome.change.interruptedMessage === result.event.event.command.text;
     const reply = await this.saveChange({ conversationId: result.conversationId, operationId: result.operationId, generation: result.generation },
-      result.outcome.change, new AbortController().signal, result.outcome.kind === 'interrupted', fallback);
+      result.outcome.change, new AbortController().signal, { rebaseInterrupted: result.outcome.kind === 'interrupted', appendInterrupted: fallback });
     if (reply.kind !== 'state_saved') throw new Error(`Conversation result could not be applied: ${JSON.stringify(reply)}`);
   }
 }
