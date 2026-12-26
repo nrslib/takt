@@ -6,6 +6,7 @@ import type { ConversationPage, DirectorCommand } from '../../../../src/features
 import { DIRECTOR } from '../../shared/director-target.js';
 import { t } from '../../../public/i18n.js';
 import { acceptanceReference, checkAcceptance, confirmReleaseWithoutReceipt, isDefinitiveRejection, prepareSubmission, sendSavedCommand, UNCONFIRMED_ACCEPTANCE } from '../../shared/acceptance.js';
+import { clearAcceptedDeliveries } from './composer-deliveries.js';
 
 type MessageCommand = Extract<DirectorCommand, { kind: 'message' }>;
 type MessageContext = Pick<MessageCommand, 'goal' | 'proposalReference' | 'preparedNotice'>;
@@ -21,7 +22,8 @@ type Delivery = { phase: 'sending'; attempt: Attempt } | { phase: 'accepted'; op
   | ({ phase: 'failed'; message: string } & ProposalRejection)
   | ({ phase: 'unconfirmed' | 'checking'; attempt: Attempt; command: ComposerCommand } & ProposalRejection);
 
-const CREATE_PROPOSAL = 'director-create-proposal';
+type ProposalDraft = { open: boolean; comment: string; mode?: ProposalMode };
+const EMPTY_PROPOSAL_DRAFT: ProposalDraft = { open: false, comment: '' };
 const EMPTY_DRAFT: Draft = { text: '', images: [] };
 const SUPPORTED_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
 
@@ -56,14 +58,16 @@ function statusOf(delivery: Delivery | undefined, proposal = false): string {
 export function useComposer(scope: string | null, target: string | null, context: MessageContext | undefined, label: string | undefined, available: boolean, operationIds: boolean,
   latestPage: ConversationPage | null, allowMakeProposal: boolean, creationAvailable: boolean, onSent: (target: string, scope: string, proposal?: true) => void) {
   const [draftConflict, setDraftConflict] = useState<{ scope: string; reason: 'destination' | 'pending-image' }>();
-  const [proposalDraft, setProposalDraft] = useState<{ open: boolean; comment: string; mode?: ProposalMode }>({ open: false, comment: '' });
+  const [proposalDrafts, setProposalDrafts] = useState<ReadonlyMap<string, ProposalDraft>>(() => new Map());
   const [drafts, setDrafts] = useState<ReadonlyMap<string, Draft>>(() => new Map());
   const [imageError, setImageError] = useState<{ scope: string; message: string }>();
   const [deliveries, setDeliveries] = useState<ReadonlyMap<string, Delivery>>(() => new Map());
   const sending = useRef(new Set<string>());
   const draft = scope === null ? EMPTY_DRAFT : drafts.get(scope) ?? EMPTY_DRAFT;
   const delivery = scope === null ? undefined : deliveries.get(scope);
-  const proposalDelivery = deliveries.get(CREATE_PROPOSAL);
+  const proposalKey = JSON.stringify(['create-proposal', target]);
+  const proposalDraft = proposalDrafts.get(target ?? '') ?? EMPTY_PROPOSAL_DRAFT;
+  const proposalDelivery = deliveries.get(proposalKey);
   const pendingProposal = (proposalDelivery?.phase === 'unconfirmed' || proposalDelivery?.phase === 'checking')
     && proposalDelivery.command.kind === 'create-proposal' ? proposalDelivery.command : undefined;
   const canCompose = available && scope !== null && permitsSend(delivery);
@@ -78,16 +82,8 @@ export function useComposer(scope: string | null, target: string | null, context
 
   useEffect(() => {
     if (latestPage === null) return;
-    if (scope === null) return;
-    setDeliveries((current) => {
-      const entry = current.get(scope);
-      if (entry?.phase !== 'accepted' || latestPage.runningResponse?.operationId !== entry.operationId
-        && !latestPage.messages.some(({ id }) => id === entry.operationId)) return current;
-      const next = new Map(current);
-      next.delete(scope);
-      return next;
-    });
-  }, [latestPage, scope]);
+    setDeliveries((current) => clearAcceptedDeliveries(current, scope === null ? [proposalKey] : [scope, proposalKey], latestPage));
+  }, [deliveries, latestPage, proposalKey, scope]);
 
   function record(key: string, result: Delivery): void {
     setDeliveries((current) => new Map(current).set(key, result));
@@ -96,8 +92,13 @@ export function useComposer(scope: string | null, target: string | null, context
   function accepted(attempt: Attempt, operationId: string) {
     const { key, target, draft, proposal } = attempt;
     if (proposal === true) {
-      setProposalDraft((current) => current.comment === draft.text && current.mode === attempt.mode
-        ? { open: false, comment: '' } : current);
+      setProposalDrafts((current) => {
+        const saved = current.get(target);
+        if (saved?.comment !== draft.text || saved.mode !== attempt.mode) return current;
+        const next = new Map(current);
+        next.delete(target);
+        return next;
+      });
     } else {
       setDrafts((current) => {
         const edited = current.get(key);
@@ -125,7 +126,7 @@ export function useComposer(scope: string | null, target: string | null, context
     sending.current.add(key);
     record(key, { phase: 'sending', attempt });
     const initialCommand: ComposerCommand = attempt.proposal === true
-      ? { kind: 'create-proposal', mode: attempt.mode, ...(draft.text.trim() === '' ? {} : { comment: draft.text.trim() }) }
+      ? { kind: 'create-proposal', mode: attempt.mode, ...(target === DIRECTOR ? {} : { target }), ...(draft.text.trim() === '' ? {} : { comment: draft.text.trim() }) }
       : { kind: 'message', target, ...context, text: draft.text.trim() };
     const command = retry ?? prepareSubmission(initialCommand, operationIds);
     try {
@@ -196,6 +197,10 @@ export function useComposer(scope: string | null, target: string | null, context
     setDrafts((current) => new Map(current).set(scope, change(current.get(scope) ?? EMPTY_DRAFT)));
   }
 
+  function updateProposalDraft(change: ProposalDraft) {
+    if (target !== null) setProposalDrafts((current) => new Map(current).set(target, change));
+  }
+
   return {
     draft: draft.text, images: draft.images, canSend, canCompose, pending, draftConflict: conflictMessage, status: statusOf(delivery),
     imageError: imageError?.scope === scope ? imageError.message : undefined,
@@ -263,14 +268,14 @@ export function useComposer(scope: string | null, target: string | null, context
       status: statusOf(proposalDelivery, true),
       pendingProposal,
       onOpen() {
-        if (canOpenProposal) setProposalDraft((current) => ({ ...current, open: true }));
+        if (canOpenProposal) updateProposalDraft({ ...proposalDraft, open: true });
       },
-      onCancel() { setProposalDraft((current) => ({ ...current, open: false })); },
-      onMode(mode: ProposalMode) { setProposalDraft((current) => ({ ...current, mode })); },
-      onComment(comment: string) { setProposalDraft((current) => ({ ...current, comment })); },
+      onCancel() { updateProposalDraft({ ...proposalDraft, open: false }); },
+      onMode(mode: ProposalMode) { updateProposalDraft({ ...proposalDraft, mode }); },
+      onComment(comment: string) { updateProposalDraft({ ...proposalDraft, comment }); },
       onSend() {
-        if (canCreate && proposalDraft.open && proposalDraft.mode !== undefined) {
-          void send({ key: CREATE_PROPOSAL, target: DIRECTOR, draft: { text: proposalDraft.comment, images: [] }, proposal: true, mode: proposalDraft.mode });
+        if (canCreate && proposalDraft.open && target !== null && proposalDraft.mode !== undefined) {
+          void send({ key: proposalKey, target, draft: { text: proposalDraft.comment, images: [] }, proposal: true, mode: proposalDraft.mode });
         }
       },
       onRecheck: recheckAction(proposalDelivery),

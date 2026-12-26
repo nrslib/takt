@@ -3,7 +3,7 @@ import { expect, it } from 'vitest';
 import { mount, promptFrame, waitFor, typeAndSubmit, showProposal, summaryA, managerConversationId, ENTER, ESC, approveSummary } from './manager-tui-fixtures.js';
 import { getLabel } from '../../shared/i18n/index.js';
 
-it.each(['/help', '/make-goal extra', '説明 /make-goal', '> /make-goal', '`/make-goal`', '~~~\n/make-goal\n~~~', '```\n/make-goal\n```', '```\n/make-goal', '````\n```\n/make-goal\n```\n````', '/go', '  /go  ', '/go extra', '/answer ID', '/pause ID', '/resume ID', '/abort ID', '/goal', '> /go', '説明 /go', '\x60\x60\x60\n/go\n\x60\x60\x60'])(
+it.each(['/help', '/make-goal-extra', '説明 /make-goal', '> /make-goal', '`/make-goal`', '~~~\n/make-goal\n~~~', '```\n/make-goal\n```', '```\n/make-goal', '````\n```\n/make-goal\n```\n````', '/go', '  /go  ', '/go extra', '/answer ID', '/pause ID', '/resume ID', '/abort ID', '/goal', '> /go', '説明 /go', '\x60\x60\x60\n/go\n\x60\x60\x60'])(
   'sends slash and quoted input unchanged as a message: %j', async (text) => {
     const context = mount();
     await typeAndSubmit(context, text);
@@ -122,10 +122,11 @@ it('does not queue a summary instruction rejected by queue capacity or approve a
   await waitFor(() => expect(context.app.lastFrame()?.replace(/\s+/gu, '')).toContain(getLabel('manager.conversation.queue_full', 'en').replace(/\s+/gu, '')));
   await showProposal(context, summaryA, 5);
   await waitFor(() => expect(context.client.refresh).toHaveBeenCalled());
-  expect(context.client.commands()).toEqual([{ kind: 'message', text: getLabel('manager.goSummaryRequest', 'en'), display: false, requestProposal: true }]);
+  const request = expect.objectContaining({ kind: 'message', requestProposal: true, goalProposalRequest: { mode: 'single' } });
+  expect(context.client.commands()).toEqual([request]);
   approveSummary(context);
   await waitFor(() => expect(context.client.commands()).toEqual([
-    { kind: 'message', text: getLabel('manager.goSummaryRequest', 'en'), display: false, requestProposal: true },
+    request,
     { kind: 'approve_summary', createIssue: false, proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 5, conversationId: managerConversationId },
   ]));
 });

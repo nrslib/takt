@@ -138,9 +138,10 @@ export class DaemonConversations implements ConversationOwner {
       this.interrupted.delete(turn.conversationId);
       if (event.event.kind === 'human_command' && event.event.command.kind === 'message') {
         const { text, display, goalProposalRequest } = event.event.command;
+        const { proposalImages } = event;
         if (display !== false || goalProposalRequest !== undefined) {
           void this.send(turn.conversationId, { kind: 'user_message', operationId: turn.operationId, message: display === false ? '' : text,
-            ...(goalProposalRequest === undefined ? {} : { goalProposalRequest }) },
+            ...(goalProposalRequest === undefined ? {} : { goalProposalRequest, ...(proposalImages === undefined ? {} : { proposalImages }) }) },
           this.version(turn.conversationId, state.revision, turn.operationId));
         }
       }
@@ -230,8 +231,12 @@ export class DaemonConversations implements ConversationOwner {
 
   private sendResult(result: TurnResult, revision: number): Promise<void> | undefined {
     if (result.outcome.kind === 'deferred') return undefined;
+    const proposal = result.outcome.kind === 'completed' && result.outcome.proposalEvent?.redisplay === true
+      ? result.outcome.proposalEvent.proposals[0] : undefined;
     return this.send(result.conversationId, { kind: 'result', operationId: result.operationId,
-      result: transcriptResultOf(result.outcome) }, this.version(result.conversationId, revision, result.operationId));
+      result: transcriptResultOf(result.outcome),
+      ...(proposal === undefined ? {} : { reopenProposal: { proposalId: proposal.proposalId, revision: proposal.revision } }),
+    }, this.version(result.conversationId, revision, result.operationId));
   }
 
   async deliverSettledResult(result: TurnResult): Promise<void> {

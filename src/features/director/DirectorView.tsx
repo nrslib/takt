@@ -30,7 +30,7 @@ import { conversationActivityLabel } from '../tui/statusText.js';
 import { measureWidth } from '../../shared/utils/grapheme.js';
 import type { OperationResult, PortOutput } from '../manager/conversationPort.js';
 import { MAKE_GOAL_COMMAND, MAKE_GOALS_COMMAND } from '../manager/conversationCommands.js';
-import { makeDirectorGoalRequest, parseDirectorGoalRequest } from '../manager/goalProposalRequest.js';
+import { makeGoalRequest, parseGoalProposalRequest } from '../manager/goalProposalRequest.js';
 import { DirectorInventoryDialog, useDirectorInventory } from './DirectorInventoryDialog.js';
 import { DirectorGoalDeletionDialog } from './DirectorGoalDeletionDialog.js';
 import { useDirectorGoalDeletion } from './useDirectorGoalDeletion.js';
@@ -290,9 +290,9 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
       if (!mounted.current || exiting.current) return;
       if (prepared.kind === 'error') { append(prepared.message); return; }
       const proposalReference = proposalDiscussion.take(attachment);
-      const request = target === null ? parseDirectorGoalRequest(resolved.textWithoutImages, 'tui') : undefined;
+      const request = target === null ? parseGoalProposalRequest(resolved.textWithoutImages, 'director-tui') : undefined;
       const command = request !== undefined && (request.mode === 'single' || attachment === null)
-        ? makeDirectorGoalRequest(lang, request, trimmed)
+        ? makeGoalRequest(lang, 'director', request, trimmed)
         : { kind: 'message' as const, text: target === null ? prepared.text : questionDiscussionMessage(target, prepared.text, lang) };
       append(command.display === false ? command.text : trimmed, 'user');
       const submissionText = command.display === false && resolved.ids.length > 0 ? `${command.text}\n\n${trimmed}` : command.text;

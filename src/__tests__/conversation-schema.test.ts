@@ -84,7 +84,7 @@ describe('conversation identity and schema', () => {
   it.each([
     { schemaVersion: 3 }, { revision: -1 }, { revision: Number.MAX_SAFE_INTEGER + 1 },
     { id: `manager-${'0'.repeat(64)}` }, { message: 'あいことばキリン' },
-    { proposals: [{ ...(conversationRecord('/work/example').proposals[0] ?? null), revision: 3 }] },
+    { proposals: [{ ...(conversationRecord('/work/example').proposals[0] ?? null), revision: 5 }] },
   ])('rejects invalid persisted metadata %j', (invalid) => {
     expect(ConversationRecordSchema.safeParse({ ...conversationRecord('/work/example'), ...invalid }).success).toBe(false);
   });
@@ -193,8 +193,12 @@ describe('pending proposal collection', () => {
     expect(ConversationRecordSchema.safeParse(record('director', [proposal(a), proposal(a, 2)])).success).toBe(false);
   });
 
-  it('accepts one manager proposal in the shared format and rejects a second', () => {
-    expect(ConversationRecordSchema.safeParse(record('manager', [proposal(a, 9)])).success).toBe(true);
+  it('roundtrips Manager proposals with different revisions below the conversation revision', () => {
+    const value = record('manager', [proposal(a, 7), proposal(b, 8)]);
+    expect(ConversationRecordSchema.parse(JSON.parse(JSON.stringify(value)))).toEqual(value);
+  });
+
+  it('rejects two Manager proposals with the same revision', () => {
     expect(ConversationRecordSchema.safeParse(record('manager', [proposal(a, 9), proposal(b, 9)])).success).toBe(false);
   });
 

@@ -4,8 +4,9 @@ import { z } from 'zod/v4';
 import { ConversationIdSchema } from './schema.js';
 import { FileAsyncLock } from '../daemon/lock.js';
 import { readEntirePrivateFile, ensurePrivateDirectory, writePrivateFile } from '../daemon/privateFile.js';
+import { ImageAttachmentPlaceholderSchema } from '../../shared/types/image-attachments.js';
 
-const image = z.object({ id: z.uuid(), owner: z.uuid(), placeholder: z.string().regex(/^\[Image #[1-9]\d*\]$/),
+const image = z.object({ id: z.uuid(), owner: z.uuid(), placeholder: ImageAttachmentPlaceholderSchema,
   fileName: z.string().regex(/^image-[1-9]\d*\.(png|jpg|gif|webp)$/) }).strict();
 const absolutePath = z.string().refine(isAbsolute);
 const workflow = z.object({ id: z.uuid(), repositoryDirectory: absolutePath, taskDirectory: absolutePath,

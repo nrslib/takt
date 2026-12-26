@@ -513,6 +513,8 @@ export const lightIntegrationTestFiles = Object.freeze([
 ]);
 
 export const heavyParallelIntegrationTestFiles = Object.freeze([
+  // Starts real child processes to observe cross-process lock mutual exclusion.
+  'src/__tests__/deepseek-runtime-state-lock-reclaim.test.ts',
   'src/__tests__/epic-lock.integration.test.ts',
   'src/__tests__/goal-revision-paths.integration.test.ts',
   'src/__tests__/it-simple-remediation-reports.test.ts',

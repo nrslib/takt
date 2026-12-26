@@ -44,6 +44,7 @@ describe('runStatusJudgmentPhase with structuredCaller', () => {
       lastResponse: 'response body',
       iteration: 2,
       resolveStepProviderModel: vi.fn().mockReturnValue({ provider: 'cursor', model: undefined }),
+      resolveStatusPhaseConstraints: (_step, permissionMode) => ({ permissionMode, allowedToolsSource: 'explicit' as const }),
       structuredCaller,
     });
 
@@ -96,6 +97,7 @@ describe('runStatusJudgmentPhase with structuredCaller', () => {
       lastResponse: 'response body',
       iteration: 2,
       resolveStepProviderModel: vi.fn().mockReturnValue({ provider: 'codex', model: 'gpt-5.2-codex' }),
+      resolveStatusPhaseConstraints: (_step, permissionMode) => ({ permissionMode, allowedToolsSource: 'explicit' as const }),
       structuredCaller,
     });
 
@@ -144,6 +146,7 @@ describe('runStatusJudgmentPhase with structuredCaller', () => {
       childProcessEnv,
       failureDir,
       resolveStepProviderModel: vi.fn().mockReturnValue({ provider: 'codex', model: 'gpt-5.2-codex' }),
+      resolveStatusPhaseConstraints: (_step, permissionMode) => ({ permissionMode, allowedToolsSource: 'explicit' as const }),
       structuredCaller,
     });
 
@@ -201,6 +204,7 @@ describe('runStatusJudgmentPhase with structuredCaller', () => {
       lastResponse: 'response body',
       iteration: 2,
       resolveStepProviderModel: vi.fn().mockReturnValue({ provider: 'codex', model: 'gpt-5' }),
+      resolveStatusPhaseConstraints: (_step, permissionMode) => ({ permissionMode, allowedToolsSource: 'explicit' as const }),
       structuredCaller,
       onProviderAttempt,
     });
@@ -254,6 +258,7 @@ describe('runStatusJudgmentPhase with structuredCaller', () => {
       lastResponse: 'response body',
       iteration: 2,
       resolveStepProviderModel: vi.fn().mockReturnValue({ provider: 'cursor', model: undefined }),
+      resolveStatusPhaseConstraints: (_step, permissionMode) => ({ permissionMode, allowedToolsSource: 'explicit' as const }),
       structuredCaller: new ProviderNeutralStructuredCaller(),
       onProviderAttempt,
     })).resolves.toEqual({
@@ -308,6 +313,7 @@ describe('runStatusJudgmentPhase with structuredCaller', () => {
       lastResponse: 'response body',
       iteration: 2,
       resolveStepProviderModel: vi.fn().mockReturnValue({ provider: 'cursor', model: undefined }),
+      resolveStatusPhaseConstraints: (_step, permissionMode) => ({ permissionMode, allowedToolsSource: 'explicit' as const }),
       structuredCaller: new ProviderNeutralStructuredCaller(),
       onProviderAttempt,
     })).rejects.toThrow('ai judge attempt rejected');

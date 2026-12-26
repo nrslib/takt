@@ -161,7 +161,7 @@ it.each(['ja', 'en'] as const)('creates a proposal from a conversation with /mak
   await typeAndSubmit(context, '/make-goal');
   await waitFor(() => expect(context.client.commands()).toEqual([
     { kind: 'message', text: 'Export the current data' },
-    { kind: 'message', text: getLabel('manager.goSummaryRequest', lang), display: false, requestProposal: true },
+    expect.objectContaining({ kind: 'message', requestProposal: true, goalProposalRequest: { mode: 'single' } }),
   ]));
   await showProposal(context, summaryA, 5);
   await finish(context, 'Proposal ready');
@@ -175,6 +175,48 @@ it.each(['ja', 'en'] as const)('creates a proposal from a conversation with /mak
   expect(context.client.commands()).toHaveLength(2);
   context.app.stdin.write(ENTER);
   await waitFor(() => expect(context.client.commands().at(-1)).toEqual({ kind: 'approve_summary', createIssue: false, proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 5, conversationId: managerConversationId }));
+});
+
+it('selects and approves the next pending Manager proposal with Ctrl+P', async () => {
+  const context = mount();
+  await showProposal(context);
+  const initial = context.client.getSnapshot().state!;
+  const next = { ...initial.proposals[0]!, proposalId: randomUUID(), revision: 5, summary: summaryB };
+  context.client.change({ state: { ...initial, revision: next.revision, proposals: [...initial.proposals, next] } });
+  await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.summaryNextHint', 'en')));
+  context.app.stdin.write(ESC);
+  await waitFor(() => expect(context.app.lastFrame()).not.toContain(getLabel('manager.summary.confirmation', 'en')));
+  context.app.stdin.write('\x10');
+  await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.summary.confirmation', 'en')));
+  context.app.stdin.write('\x10');
+  await waitFor(() => expectReplacementProposal(context.app.lastFrame()!));
+
+  approveSummary(context);
+
+  await waitFor(() => expect(context.client.commands()).toEqual([
+    { kind: 'approve_summary', conversationId: managerConversationId, proposalId: next.proposalId, revision: next.revision, createIssue: false },
+  ]));
+});
+
+it('passes the explicitly selected proposal to /verify', async () => {
+  const context = mount();
+  await showProposal(context);
+  const initial = context.client.getSnapshot().state!;
+  const next = { ...initial.proposals[0]!, proposalId: randomUUID(), revision: 5, summary: summaryB };
+  context.client.change({ state: { ...initial, revision: next.revision, proposals: [...initial.proposals, next] } });
+  await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.summaryNextHint', 'en')));
+  context.app.stdin.write(ESC);
+  await waitFor(() => expect(context.app.lastFrame()).not.toContain(getLabel('manager.summary.confirmation', 'en')));
+  context.app.stdin.write('\x10');
+  await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.summary.confirmation', 'en')));
+  context.app.stdin.write('\x10');
+  await waitFor(() => expectReplacementProposal(context.app.lastFrame()!));
+
+  await typeAndSubmit(context, '/verify');
+
+  await waitFor(() => expect(context.client.commands()).toEqual([{
+    kind: 'message', text: '/verify', proposalReference: { proposalId: next.proposalId, revision: next.revision },
+  }]));
 });
 
 it('returns to the same Manager proposal on Escape and explicitly approves tracking issue creation', async () => {
@@ -211,7 +253,7 @@ it.each(['typed', 'Tab completion', 'pasted'] as const)('regenerates a displayed
     context.app.stdin.write(ENTER);
   }
   await waitFor(() => expect(context.client.commands()).toEqual([
-    { kind: 'message', text: getLabel('manager.goSummaryRequest', 'en'), display: false, requestProposal: true },
+    expect.objectContaining({ kind: 'message', requestProposal: true, goalProposalRequest: { mode: 'single' } }),
   ]));
   await showProposal(context, summaryB, 5);
   await finish(context, 'Replacement ready');
@@ -220,10 +262,26 @@ it.each(['typed', 'Tab completion', 'pasted'] as const)('regenerates a displayed
   expect((context.client.getSnapshot().state?.approvals[0] ?? null)).toBeNull();
 });
 
-it.each(['empty', 'draft', 'proposal'].flatMap((state) => [
-  { name: 'Ctrl+N', key: '\x0e' }, { name: 'Ctrl+P', key: '\x10' },
-].map((entry) => ({ state, ...entry }))))(
-  'keeps $state input and the displayed proposal unchanged after retired key $name', async ({ state, key }) => {
+it.each([
+  { text: '/make-goal export only', mode: 'single', comment: 'export only' },
+  { text: '/make-goals', mode: 'batch' },
+  { text: '/make-goals one per issue', mode: 'batch', comment: 'one per issue' },
+] as const)('submits $text as $mode without dismissing the displayed Manager proposal', async ({ text, ...goalProposalRequest }) => {
+  const context = mount();
+  await showProposal(context);
+  for (const character of text) context.app.stdin.write(character);
+  await waitFor(() => expect(promptFrame(context)).toContain(text));
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(context.client.commands()).toEqual([
+    expect.objectContaining({ kind: 'message', requestProposal: true, goalProposalRequest }),
+  ]));
+  const [command] = context.client.commands();
+  expect(command?.kind === 'message' && command.requestProposalBatch)
+    .toBe(goalProposalRequest.mode === 'batch' ? true : undefined);
+});
+
+it.each(['empty', 'draft', 'proposal'] as const)(
+  'keeps %s input and the displayed proposal unchanged after retired key Ctrl+N', async (state) => {
     const client = new ManagerClientDouble();
     const context = mount('en', client);
     if (state === 'proposal') await showProposal(context);
@@ -232,7 +290,7 @@ it.each(['empty', 'draft', 'proposal'].flatMap((state) => [
       await waitFor(() => expect(promptFrame(context)).toContain('unsent draft'));
     } else await waitFor(() => expect(promptFrame(context)).toContain('Discuss your goal'));
     const before = context.app.lastFrame();
-    context.app.stdin.write(key);
+    context.app.stdin.write('\x0e');
     await new Promise<void>((resolve) => { setTimeout(resolve, 50); });
     expect(context.client.commands()).toEqual([]);
     expect(context.app.lastFrame()).toBe(before);
@@ -260,15 +318,17 @@ it.each(['empty', 'draft', 'proposal'] as const)('opens Epic browsing and restor
   expect(client.commands()).toEqual([]);
 });
 
-it('withdraws the displayed proposal when a /make-goal prefix becomes ordinary conversation input', async () => {
+it('keeps the saved proposal when a /make-goal prefix becomes ordinary conversation input', async () => {
   const context = mount();
   await showProposal(context);
+  const pending = context.client.getSnapshot().state!.proposals;
   context.app.stdin.write('/ma');
   await waitFor(() => expect(promptFrame(context)).toContain('/ma'));
   expect(context.client.commands()).toEqual([]);
   context.app.stdin.write('p');
   await waitFor(() => {
-    expect(context.client.commands()).toEqual([{ kind: 'dismiss_summary', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: managerConversationId }]);
+    expect(context.client.commands()).toEqual([]);
+    expect(context.client.getSnapshot().state!.proposals).toEqual(pending);
     expect(promptFrame(context)).toContain('/map');
   });
 });
@@ -284,7 +344,9 @@ it.each(['ja', 'en'] as const)('sends the summary instruction but displays only 
   });
   await typeAndSubmit(context, '/make-goal');
   await waitFor(() => {
-    expect(client.commands()).toEqual([{ kind: 'message', text: getLabel('manager.goSummaryRequest', lang), display: false, requestProposal: true }]);
+    expect(client.commands()).toEqual([
+      expect.objectContaining({ kind: 'message', requestProposal: true, goalProposalRequest: { mode: 'single' } }),
+    ]);
     expect(app.lastFrame()).toContain(getLabel('manager.summaryWorking', lang));
     expect(app.lastFrame()).not.toContain(getLabel('manager.goSummaryRequest', lang));
   });
@@ -329,19 +391,21 @@ it.each(['ja', 'en'] as const)('returns to conversation input without registrati
   ]));
 });
 
-it.each([ENTER, ESC, '修正', '/g', '\x1b[13;2u', '\x1b[13;3u'])('immediately withdraws revision four on editing or continuing with %j', async (input) => {
+it.each([ESC, '修正', '/g', '\x1b[13;2u', '\x1b[13;3u'])('keeps revision four on closing or editing with %j', async (input) => {
   const context = mount();
   await showProposal(context);
+  const pending = context.client.getSnapshot().state!.proposals;
   context.app.stdin.write(input);
-  await waitFor(() => expect(context.client.commands()[0]).toEqual({ kind: 'dismiss_summary', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: managerConversationId }));
-  expect(context.client.commands().some((command) => command.kind === 'approve_summary')).toBe(false);
+  await waitFor(() => expect(context.app.lastFrame()).not.toContain(getLabel('manager.summary.confirmation', 'en')));
+  expect(context.client.commands()).toEqual([]);
+  expect(context.client.getSnapshot().state!.proposals).toEqual(pending);
 });
 
-it('restores the authoritative proposal when immediate withdrawal is refused', async () => {
+it('restores the authoritative proposal when explicit withdrawal is refused', async () => {
   const context = mount();
   await showProposal(context);
   context.client.submit.mockResolvedValueOnce({ kind: 'error', code: 'queue_full', message: getLabel('manager.conversation.queue_full', 'en') });
-  context.app.stdin.write(ESC);
+  context.app.stdin.write(ENTER);
   await waitFor(() => {
     expect(context.client.commands()).toEqual([{ kind: 'dismiss_summary', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: managerConversationId }]);
     expect(context.app.lastFrame()).toContain(summaryA.objective);

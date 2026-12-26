@@ -5547,6 +5547,137 @@ steps:
     }
   });
 
+  browserRegressionTest('creates a proposal in the selected Manager conversation and preserves its comment across conversation switches', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-manager-proposal-'));
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let openedPage: Page | undefined;
+    try {
+      server = await createWebUiServer({ globalConfigDirectory: directory,
+        launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      const page = await openBrowserPage({ viewport: { width: 1280, height: 800 } });
+      openedPage = page;
+      page.setDefaultTimeout(10_000);
+      const first = { id: `manager-${'a'.repeat(64)}`, name: 'CSV team', repositories: [{ id: 'csv', name: 'CSV' }] };
+      const second = { id: `manager-${'b'.repeat(64)}`, name: 'Other team', repositories: [{ id: 'other', name: 'Other' }] };
+      let proposal: Proposal = { proposalId: randomUUID(), revision: 1, repository: 'CSV', title: 'Agreed CSV export',
+        objective: 'Export only the columns discussed with CSV team', acceptanceCriteria: ['Download CSV'], outOfScope: [], constraints: [] };
+      let created = false;
+      const commands: Array<Record<string, unknown>> = [];
+      await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
+        const { searchParams } = new URL(route.request().url());
+        const target = searchParams.get('target');
+        const state: DashboardState = {
+          webOperationIds: true,
+          inventory: { managers: [first, second], goals: [], inquiries: [], running: false, incomplete: false },
+          ...(searchParams.get('goals') === '1' ? {
+            managerProposals: {
+              incomplete: false,
+              proposals: created ? [{
+                target: first.id, proposalId: proposal.proposalId, revision: proposal.revision,
+                repository: proposal.repository, title: proposal.title,
+              }] : [],
+            },
+          } : {}),
+          conversation: target === null ? undefined : { messages: [], next: null, running: false, incomplete: false,
+            proposalDiscussion: true, quintProposalVerification: true, proposals: created && target === first.id ? [proposal] : [] },
+        };
+        return route.fulfill({ json: state });
+      });
+      await page.route('**/api/director/workers', (route) => route.fulfill({ json: { workers: [] } }));
+      await page.route('**/api/director/commands', (route) => {
+        const command: Record<string, unknown> = route.request().postDataJSON();
+        commands.push(command);
+        if (commands.length === 1) return route.abort('connectionreset');
+        if (command.kind === 'message') {
+          proposal = { ...proposal, revision: 2, objective: 'Export only selected CSV columns' };
+        } else if (command.kind === 'proposal') {
+          if (command.approve === true) {
+            proposal = { ...proposal, revision: 3 };
+            return route.fulfill({ status: 409, json: { error: '登録案が変更されました。' } });
+          }
+          created = false;
+          return route.fulfill({ status: 202, json: { target: first.id, operationId: randomUUID(), eventId: randomUUID(), status: 'pending' } });
+        }
+        created = true;
+        return route.fulfill({ status: 202, json: { operationId: randomUUID() } });
+      });
+      await page.route(/\/api\/director\/operation\?/u, (route) => route.fulfill({ json: { status: 'completed' } }));
+      await page.goto(origin);
+      await page.getByRole('button', { name: 'Manager | CSV team', exact: true }).click();
+      await page.getByRole('heading', { name: 'Manager | CSV team', exact: true }).waitFor();
+      const create = page.locator('#composer').getByRole('button', { name: 'ゴール案を作成', exact: true });
+      await create.click();
+      const dialog = page.getByRole('dialog', { name: 'ゴール案を作成', exact: true });
+      await dialog.getByRole('radio', { name: '1件作る', exact: true }).check();
+      const comment = dialog.getByRole('textbox', { name: '補足コメント', exact: true });
+      const placeholder = await comment.getAttribute('placeholder');
+      if (placeholder !== null) expect(placeholder).not.toContain('Issue ごと');
+      await comment.fill('Only the CSV columns agreed in this conversation');
+      await dialog.getByRole('button', { name: 'キャンセル', exact: true }).click();
+      expect(commands).toEqual([]);
+      await page.getByRole('button', { name: 'Manager | Other team', exact: true }).click();
+      await page.getByRole('heading', { name: 'Manager | Other team', exact: true }).waitFor();
+      await create.click();
+      expect(await comment.inputValue()).toBe('');
+      await dialog.getByRole('button', { name: 'キャンセル', exact: true }).click();
+      await page.getByRole('button', { name: 'Manager | CSV team', exact: true }).click();
+      await page.getByRole('heading', { name: 'Manager | CSV team', exact: true }).waitFor();
+      await create.click();
+      expect(await comment.inputValue()).toBe('Only the CSV columns agreed in this conversation');
+      await dialog.getByRole('button', { name: '作成を依頼', exact: true }).click();
+      await vi.waitFor(() => expect(commands).toEqual([{
+        kind: 'create-proposal', target: first.id, mode: 'single', comment: 'Only the CSV columns agreed in this conversation',
+        clientOperationId: expect.any(String),
+      }]));
+      await dialog.getByRole('button', { name: '同じ作成依頼を再試行', exact: true }).waitFor();
+      await comment.fill('Keep this edited comment after retry');
+      await dialog.getByRole('button', { name: '閉じる', exact: true }).click();
+      await page.getByRole('button', { name: 'Manager | Other team', exact: true }).click();
+      await page.getByRole('heading', { name: 'Manager | Other team', exact: true }).waitFor();
+      await create.click();
+      expect(await comment.inputValue()).toBe('');
+      expect(await dialog.getByRole('button', { name: '同じ作成依頼を再試行', exact: true }).count()).toBe(0);
+      await dialog.getByRole('button', { name: 'キャンセル', exact: true }).click();
+      await page.getByRole('button', { name: 'Manager | CSV team', exact: true }).click();
+      await page.getByRole('heading', { name: 'Manager | CSV team', exact: true }).waitFor();
+      await create.click();
+      expect(await comment.inputValue()).toBe('Keep this edited comment after retry');
+      await dialog.getByRole('button', { name: '同じ作成依頼を再試行', exact: true }).click();
+      await vi.waitFor(() => expect(commands).toEqual([commands[0], commands[0]]));
+      await vi.waitFor(async () => expect(await dialog.getByRole('button', { name: '作成を依頼', exact: true }).isEnabled()).toBe(true));
+      expect(await comment.inputValue()).toBe('Keep this edited comment after retry');
+      await dialog.getByRole('button', { name: 'キャンセル', exact: true }).click();
+      await dialog.waitFor({ state: 'hidden' });
+      await page.locator('html').dispatchEvent('visibilitychange', { bubbles: true });
+      await page.getByRole('button', { name: 'Goals', exact: true }).click();
+      const choice = page.locator('#sidebar-goals').getByTitle(proposal.title!, { exact: true });
+      await choice.click();
+      const detail = page.getByRole('dialog', { name: '登録案の詳細', exact: true });
+      await detail.getByText(proposal.objective, { exact: true }).waitFor();
+      expect(commands).toHaveLength(2);
+      await detail.getByRole('button', { name: 'Managerと相談', exact: true }).click();
+      await page.getByRole('textbox', { name: 'メッセージ', exact: true }).fill('Limit the proposal to selected columns');
+      await page.getByRole('button', { name: '送信', exact: true }).click();
+      await vi.waitFor(() => expect(commands).toHaveLength(3));
+      expect(commands[2]).toMatchObject({ target: first.id, proposalReference: { proposalId: proposal.proposalId, revision: 1 } });
+      await page.getByRole('button', { name: '最新の版を添付', exact: true }).waitFor();
+      await choice.click();
+      await detail.getByText('Export only selected CSV columns', { exact: true }).waitFor();
+      await detail.getByRole('button', { name: '承認', exact: true }).click();
+      await detail.getByRole('status').filter({ hasText: '登録案が変更されました。' }).waitFor();
+      expect(commands[3]).toMatchObject({ kind: 'proposal', target: first.id, proposalId: proposal.proposalId, revision: 2, approve: true });
+      await detail.getByText('3', { exact: true }).waitFor();
+      await detail.getByRole('button', { name: '見送る', exact: true }).click();
+      await vi.waitFor(() => expect(commands).toHaveLength(5));
+      expect(commands[4]).toMatchObject({ target: first.id, proposalId: proposal.proposalId, revision: 3, approve: false });
+      await choice.waitFor({ state: 'detached' });
+    } finally {
+      await closeBrowserFixture(openedPage, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   browserRegressionTest('retries a single Director proposal with its original mode and comment and displays the saved operation', async () => {
     const globalConfigDirectory = mkdtempSync(join(tmpdir(), 'takt-browser-unconfirmed-'));
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
@@ -5884,6 +6015,9 @@ steps:
   ] as const) {
     browserRegressionTest(`shows an image-backed ${name} before and after reloading Director`, async () => {
       const directory = mkdtempSync(join(tmpdir(), 'takt-browser-proposal-image-'));
+      const earlier = goalProposalRequest?.mode === 'batch'
+        ? [{ id: randomUUID(), sequence: 1, role: 'user' as const, text: 'Earlier attachment\n\n[Image #1]' }] : [];
+      const image = earlier.length === 0 ? '[Image #1]' : '[Image #2]';
       let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
       let openedPage: Page | undefined;
       try {
@@ -5898,15 +6032,15 @@ steps:
         await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
           const state: DashboardState = { webOperationIds: true,
             inventory: { managers: [], goals: [], inquiries: [], running: false, incomplete: false },
-            conversation: { messages: entry === undefined ? [] : [entry], proposals: [], next: null, running: false, incomplete: false } };
+            conversation: { messages: entry === undefined ? earlier : [...earlier, entry], proposals: [], next: null, running: false, incomplete: false } };
           return route.fulfill({ json: state });
         });
         await page.route('**/api/director/image-message', (route) => {
           expect(route.request().postDataJSON()).toEqual({
             command: { kind: 'message', target: 'director', text, clientOperationId: expect.any(String) }, images: [png],
           });
-          entry = { id: operationId, sequence: 1, role: 'user', text: operation === undefined ? text + '\n\n[Image #1]' : '',
-            ...(goalProposalRequest === undefined ? {} : { goalProposalRequest }) };
+          entry = { id: operationId, sequence: earlier.length + 1, role: 'user', text: operation === undefined ? text + '\n\n' + image : '',
+            ...(goalProposalRequest === undefined ? {} : { goalProposalRequest, proposalImages: [image] }) };
           return route.fulfill({ status: 202, json: { operationId } });
         });
 
@@ -5925,7 +6059,7 @@ steps:
           await row.waitFor();
           if (operation !== undefined) {
             expect(await row.getAttribute('data-goal-proposal')).toBe('');
-            expect((await row.innerText()).split('\n').filter(Boolean)).toEqual([operation, goalProposalRequest?.comment]);
+            expect((await row.innerText()).split('\n').filter(Boolean)).toEqual([operation, goalProposalRequest?.comment, image]);
           } else {
             expect(await row.getAttribute('data-user')).toBe('');
             expect(await row.getAttribute('data-goal-proposal')).toBeNull();
@@ -6013,6 +6147,76 @@ steps:
       rmSync(directory, { recursive: true, force: true });
     }
   });
+
+  for (const { mode, choice, comment, label, english } of [
+    { mode: 'single', choice: '1件作る', comment: '音声入力の件', label: 'ゴール案の作成（1件）', english: 'Goal proposal creation (one)' },
+    { mode: 'batch', choice: 'まとめて新規作成', label: 'ゴール案の作成（まとめて）', english: 'Goal proposal creation (batch)' },
+  ] as const) {
+    browserRegressionTest(`requests ${mode} creation from the Manager chat and renders the saved operation`, async () => {
+      const directory = mkdtempSync(join(tmpdir(), 'takt-browser-manager-proposal-'));
+      let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+      let openedPage: Page | undefined;
+      try {
+        server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+        const origin = await listenWebUiServer(server, 0);
+        const page = await openBrowserPage();
+        openedPage = page;
+        page.setDefaultTimeout(10_000);
+        await page.addInitScript(() => { if (localStorage.getItem('takt.ui.locale') === null) localStorage.setItem('takt.ui.locale', 'ja'); });
+        const manager = { id: `manager-${'a'.repeat(64)}`, name: 'Reports', repositories: [{ id: 'repo', name: 'Reports' }] };
+        const goalProposalRequest = { mode, ...(comment === undefined ? {} : { comment }) };
+        const ordinary: HistoryEntry = { id: randomUUID(), role: 'user', sequence: 1, text: 'First we agreed on the scope' };
+        const operation: HistoryEntry = { id: randomUUID(), role: 'user', sequence: 2, text: '', goalProposalRequest };
+        let accepted = false;
+        await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
+          const managerChat = new URL(route.request().url()).searchParams.get('target') === manager.id;
+          const messages = managerChat ? [ordinary, ...(accepted ? [operation] : [])] : [];
+          const state: DashboardState = { webOperationIds: true,
+            inventory: { managers: [manager], goals: [], inquiries: [], running: false, incomplete: false },
+            conversation: { messages, proposals: [], next: null, running: false, incomplete: false } };
+          return route.fulfill({ json: state });
+        });
+        await page.route('**/api/director/commands', (route) => {
+          accepted = true;
+          return route.fulfill({ status: 202, json: { operationId: operation.id } });
+        });
+
+        await page.goto(origin);
+        const openManager = () => page.getByRole('button', { name: 'Manager | Reports', exact: true }).click();
+        await openManager();
+        const log = page.getByRole('log');
+        await log.getByText(ordinary.text, { exact: true }).waitFor();
+        await page.locator('#composer').getByRole('button', { name: 'ゴール案を作成', exact: true }).click();
+        const dialog = page.getByRole('dialog', { name: 'ゴール案を作成', exact: true });
+        await dialog.getByRole('radio', { name: choice, exact: true }).check();
+        if (comment !== undefined) await dialog.getByRole('textbox', { name: '補足コメント', exact: true }).fill(comment);
+        const request = page.waitForRequest((input) => input.method() === 'POST' && input.url().endsWith('/api/director/commands'));
+        await dialog.getByRole('button', { name: '作成を依頼', exact: true }).click();
+        expect((await request).postDataJSON()).toEqual({
+          kind: 'create-proposal', target: manager.id, ...goalProposalRequest, clientOperationId: expect.any(String),
+        });
+
+        const row = log.locator(`article[data-message-key="${operation.id}:user"]`);
+        const chat = log.locator(`article[data-message-key="${ordinary.id}:user"]`);
+        async function expectOperation(heading: string) {
+          await row.getByText(heading, { exact: true }).waitFor();
+          expect(await row.getAttribute('data-goal-proposal')).toBe('');
+          expect(await row.getAttribute('data-user')).toBeNull();
+          expect(await chat.getAttribute('data-user')).toBe('');
+          expect((await row.innerText()).split('\n').filter(Boolean))
+            .toEqual(comment === undefined ? [heading] : [heading, comment]);
+        }
+        await expectOperation(label);
+        await page.evaluate(() => localStorage.setItem('takt.ui.locale', 'en'));
+        await page.reload();
+        await openManager();
+        await expectOperation(english);
+      } finally {
+        await closeBrowserFixture(openedPage, server);
+        rmSync(directory, { recursive: true, force: true });
+      }
+    });
+  }
 
   for (const locale of ['ja', 'en'] as const) {
     browserRegressionTest(`uses the Web locale for unsupported proposal sends and unresolved retries (${locale})`, async () => {

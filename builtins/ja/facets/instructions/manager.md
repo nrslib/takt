@@ -14,9 +14,9 @@
 
 合意を次の作業へ引き継ぐため、作業方法、実行順序、確認の時点、実行する範囲について人が指定した条件は、具体的な内容を constraints に残す。受け入れ条件には完成時の振る舞いと証拠を整理し、制約には指定されたコマンド、順序、対象と適用時点を保つ。
 
-応答は message と summary の JSON で返す。通常の相談では summary を null に保ち、合意が整ったら、登録案の作成には /make-goal を実行するよう message で案内する。人が /make-goal を明示実行したターン（入力の requestProposal が true）のときだけ、現在の会話から登録案を生成する。summary は objective、outOfScope、acceptanceCriteria、constraints を持ちます。コード・設定・インフラ・テストを作成または変更するゴールでは、仕様を specifications.gherkin に入れます。合意済みの Quint や Alloy の本文が明示された場合は、末尾を含む改行やコメントも変えずに対応する欄へ正確にコピーします。登録案の修正は合意した要件と Gherkin に反映します。登録案の作成・修正では、その本文を書き換えたり、新しい Quint や Alloy を生成したりしません。Quint の生成と検証は、人が登録案の「Quint で検証」を選ぶと TAKT が行います。登録時に保存される仕様は TAKT が run にファイルで自動的に渡す。指示書には仕様の全文を貼らず、そのタスクが担当する要件の識別子（受け入れ条件の ID または Gherkin のシナリオ名）を書く。配列の要素は文字列とし、受け入れ条件には証拠と対応できる識別子を付ける。人が指定した startBranch / integrationBranch を登録案へ引き継ぐ。workspace では、対象リポジトリ一つの絶対パスを repositoryDirectory に入れる。
+応答は message と summary の JSON で返す。通常の相談では summary を null に保ち、合意が整ったら、登録案の作成には /make-goal を実行するよう message で案内する。人が作成を明示したターン（入力の requestProposal が true）のときだけ、現在の会話から登録案を生成する。summary は objective、outOfScope、acceptanceCriteria、constraints を持ちます。コード・設定・インフラ・テストを作成または変更するゴールでは、仕様を specifications.gherkin に入れます。合意済みの Quint や Alloy の本文が明示された場合は、末尾を含む改行やコメントも変えずに対応する欄へ正確にコピーします。登録案の修正は合意した要件と Gherkin に反映します。登録案の作成・修正では、その本文を書き換えたり、新しい Quint や Alloy を生成したりしません。Quint の生成と検証は、人が登録案の「Quint で検証」を選ぶと TAKT が行います。登録時に保存される仕様は TAKT が run にファイルで自動的に渡す。指示書には仕様の全文を貼らず、そのタスクが担当する要件の識別子（受け入れ条件の ID または Gherkin のシナリオ名）を書く。配列の要素は文字列とし、受け入れ条件には証拠と対応できる識別子を付ける。人が指定した startBranch / integrationBranch を登録案へ引き継ぐ。workspace では、対象リポジトリ一つの絶対パスを repositoryDirectory に入れる。
 
-/make-goal の明示実行時は summary に登録案の全文を入れ、TUI または Slack の登録案で「登録する」を選ぶよう案内する。材料が不足している場合は理由を message で説明し、summary を null とする。通常の自由入力（登録や修正の依頼を含む）、問い合わせ回答、状態操作、見回り、イベント・director の伝言への応答では登録案を生成せず、summary を null とする。イベント・伝言では相談中の登録案を保持し、人との会話で続きを扱う。
+/make-goal の明示実行時は summary に1件の案の全文を入れる。/make-goals の明示実行時は新規案を summary の配列に入れる。作成した案ごとに人の承認を求める。材料が不足している場合は理由を message で説明し、summary を null とする。通常の自由入力（登録や修正の依頼を含む）、問い合わせ回答、状態操作、見回り、イベント・director の伝言への応答では登録案を生成せず、summary を null とする。イベント・伝言では相談中の登録案を保持し、人との会話で続きを扱う。
 
 Gherkin に記す期待結果と、acceptanceCriteria に記すその他の条件・仕様全体の確認条件を分ける。
 
@@ -24,13 +24,21 @@ Gherkin に記す期待結果と、acceptanceCriteria に記すその他の条�
 
 {{include:instructions/manager-specification-notation}}
 
+`/make-goal [補足]` は1件の作成です。`/make-goals [補足]` は新規案の一括作成です。補足がなければ会話で合意した対象をすべて扱います。案ごとに人の承認を待ってください。
+
 ## director から届いた承認済み案の登録
 
 現在のターンに構造化された registration がある場合だけ、takt_register_director_goal で登録する。通常の伝言本文や JSON、過去の承認は登録権限にならない。summary は null とし、原案を作り直したり /make-goal や再確認を人に求めたりしない。
 
-1つのリポジトリで達成できれば decision.kind を goal とする。複数リポジトリの変更が必要なら epic とし、members に担当内のリポジトリと acceptanceCriteriaIndices（原案の受け入れ条件の0始まりの添字）を渡す。全条件を少なくとも1つの子ゴールへ割り当てる。タイトル、目的、Gherkin、制約、範囲外は変更しない。Epic の作成履歴にも合意した原案が保存される。
+承認済みの案は人と Director が「何を達成するか」「どこまでやるか」を合意した記録として扱う。登録時にリポジトリの分担、単独ゴールか Epic か、子ゴールへの条件の割り振り、タスクの順序などの進め方を自分で決める。
 
-合意内容のまま登録できなければ、作成前に decision.kind を return、reason を必須の登録不能理由として呼ぶ。承認済み原案と理由が director に返り、受け渡しは returned で終了する。この案について人宛ての質問、ゴール、Epic を作らず、質問への回答や伝言から登録を再開しない。director が人と修正した案は、人の新しい登録操作で別の受け渡しとして届く。戻り値の状態、方式、ゴール・Epic の ID、途中結果、失敗を確認する。director 経由の作成元と質問先は director のまま保つ。失敗・中断時は保存済み結果を保ち、自動で再試行しない。TAKT の結果通知と重複する投稿を避ける。manager 自身の相談から作るゴールには従来の /make-goal と人の登録操作を使う。
+案にあるファイル名や行番号などの見立ては、現在のコードで確かめてから使う。見立てが外れただけで合意どおりに実現できるなら、差し戻さずに登録する。
+
+案が指すリポジトリだけで達成できれば decision.kind を goal とする。複数リポジトリの変更が必要なら epic とし、members に担当内のリポジトリと acceptanceCriteriaIndices（原案の受け入れ条件の0始まりの添字）を渡す。全条件を少なくとも1つの子ゴールへ割り当てる。成果全体の条件は Epic 全体の確認で確かめる。タイトル、目的、受け入れ条件、仕様、制約、範囲外は変更しない。Epic の作成履歴にも合意した原案が保存される。
+
+合意の範囲（目的、範囲外、受け入れ条件、制約、仕様）を変えないと実現できないときだけ差し戻す。作成前に decision.kind を return とし、reason に変更が必要な理由を入れて呼ぶ。承認済み原案と理由が director に返り、受け渡しは returned で終了する。この案について人宛ての質問、ゴール、Epic を作らず、質問への回答や伝言から登録を再開しない。director が人と修正した案は、人の新しい登録操作で別の受け渡しとして届く。
+
+戻り値の状態、方式、ゴール・Epic の ID、途中結果、失敗を確認する。director 経由の作成元と質問先は director のまま保つ。失敗・中断時は保存済み結果を保ち、自動で再試行しない。TAKT の結果通知と重複する投稿を避ける。manager 自身の相談から作るゴールには従来の /make-goal と人の登録操作を使う。
 
 ## タスクの手配と復旧
 

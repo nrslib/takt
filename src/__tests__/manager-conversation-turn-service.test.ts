@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createConversationTurnService } from '../features/manager/conversationService.js';
 import { buildManagerTurnPrompt } from '../features/manager/conversationPrompt.js';
 import * as conversationAnswers from '../features/manager/conversationAnswers.js';
+import * as turnContext from '../features/daemonTurn/turnContext.js';
+import * as goalDeletion from '../infra/goals/deletion.js';
 import { buildManagerEventPrompt } from '../features/daemon/inboxEvent.js';
 
 const turnData = (prompt: string) => JSON.parse(prompt.slice(prompt.lastIndexOf('\n\n') + 2));
@@ -29,9 +31,11 @@ import type { ProviderAgent } from '../infra/providers/types.js';
 import { makeProvider } from './test-helpers.js';
 import * as fsPromises from 'node:fs/promises';
 import * as lifecycle from '../infra/conversations/managerLifecycleLock.js';
+import * as configValues from '../infra/config/resolveConfigValue.js';
 import { conversationId } from '../infra/conversations/identity.js';
 import type { ManagerAssignment } from '../features/manager/startupResolution.js';
 import { parseDirectorResponse } from '../features/director/turnResponse.js';
+import { validateStructuredOutputAgainstSchema } from '../core/workflow/engine/structured-output-schema-validator.js';
 
 vi.mock('node:crypto', async (original) => {
   const actual = await original<typeof import('node:crypto')>();
@@ -727,7 +731,7 @@ it.each([true, false])('retains undelivered interrupted context through /verify 
   expect(runFormalSpecVerification).toHaveBeenCalledTimes(mode ? 1 : 0);
   for (const [prompt] of call.mock.calls) expect(prompt).not.toContain('undelivered requirements');
   f.restore();
-  call.mockResolvedValue({ ...success, content: '', structuredOutput: { message: 'continued', summary: null } });
+  call.mockResolvedValue({ ...success, content: '', structuredOutput: { message: 'continued', summary: null, proposalAction: null } });
   await f.run(humanMessage('continue'));
   expect(call.mock.calls.at(-1)![0]).toContain('undelivered requirements');
   expect(f.state().interruptedMessage).toBeNull();
@@ -831,7 +835,7 @@ it('does not save an interrupted event as a human message', async () => {
   await f.run(humanMessage('next human request'));
   expect(f.execute.mock.calls[1]![0]).toMatchObject({ sessionId: 'shared-session' });
   expect(turnData(f.execute.mock.calls[1]![0].prompt)).toEqual({
-    speaker: { namespace: 'human', id: 'test' }, text: 'next human request',
+    speaker: { namespace: 'human', id: 'test' }, text: 'next human request', proposals: [],
   });
 });
 
@@ -1130,29 +1134,289 @@ it.each([
   { text: getLabel('manager.goSummaryRequest', 'en') },
   { text: '/make-goal' },
   { text: 'Prepare a proposal', requestProposal: false },
-])('ignores unsolicited summaries for ordinary input $text', async ({ text, requestProposal }) => {
+])('rejects unsolicited summaries without a proposal action for ordinary input $text', async ({ text, requestProposal }) => {
   const f = conversationFixture();
   f.execute.mockResolvedValueOnce({ message: 'Use /make-goal', sessionId: 'next', assignment: undefined,
     summary: { objective: 'unexpected', outOfScope: [], acceptanceCriteria: ['done'], constraints: [] } });
 
-  expect(await f.run(humanMessage(text, requestProposal))).toMatchObject({ kind: 'completed', result: { kind: 'reply', message: 'Use /make-goal' } });
+  expect(await f.run(humanMessage(text, requestProposal))).toMatchObject({ kind: 'completed', result: { kind: 'error', code: 'invalid_input' } });
 
-  expect(f.state()).toMatchObject({ proposals: [], approvals: [], session: { sessionId: 'next' } });
+  expect(f.state()).toMatchObject({ proposals: [], approvals: [] });
   expect(turnData(f.execute.mock.calls[0]![0].prompt)).not.toHaveProperty('requestProposal');
   expect(doubles.validateBranches).not.toHaveBeenCalled();
   expect(doubles.register).not.toHaveBeenCalled();
 });
 
+describe('Manager TUI pending proposal actions', () => {
+  const summary = { objective: 'Export the agreed CSV', outOfScope: ['JSON export'],
+    acceptanceCriteria: ['CSV follows the agreed columns'], constraints: [],
+    specifications: { gherkin: 'Feature: CSV export\n  Scenario: Export agreed columns' } };
+  const createOutput = () => ({ message: 'Proposal ready', summary, proposalAction: { kind: 'create' as const },
+    sessionId: 'manager-session', assignment: undefined });
+
+  async function createPending(f: ReturnType<typeof conversationFixture>) {
+    f.execute.mockResolvedValueOnce(createOutput());
+    expect(await f.run(humanMessage('/make-goal', true))).toMatchObject({ result: { kind: 'reply' } });
+    const pending = f.state().proposals[0];
+    if (pending === undefined) throw new Error('Expected a saved Manager proposal');
+    return pending;
+  }
+
+  it('marks a Manager redisplay so the TUI can reopen the saved proposal', async () => {
+    const f = conversationFixture();
+    const pending = await createPending(f);
+    f.execute.mockResolvedValueOnce({ ...createOutput(), message: 'Proposal redisplayed', summary: null,
+      proposalAction: { kind: 'redisplay' } });
+
+    const outcome = await f.run(humanMessage('Show the saved proposal'));
+
+    expect(outcome).toMatchObject({ kind: 'completed', result: { kind: 'reply', message: 'Proposal redisplayed' },
+      proposalEvent: { proposals: [pending], redisplay: true } });
+    expect(f.state().proposals).toEqual([pending]);
+    expect(outcome.change?.proposal).toBeUndefined();
+  });
+
+  it('passes proposal actions through the real Manager executor and parser for creation and editing', async () => {
+    const f = conversationFixture();
+    const response = { persona: 'manager', status: 'done' as const, timestamp: new Date(), content: '', sessionId: 'manager-session' };
+    const call = vi.fn<ProviderAgent['call']>().mockResolvedValueOnce({ ...response,
+      structuredOutput: { message: 'Proposal ready', summary, proposalAction: { kind: 'create' } } });
+    f.execute.mockImplementation(createManagerTurnExecutor('/repository', { ctx: {
+      provider: makeProvider({ setup: () => ({ call }) }), providerType: 'mock', model: undefined, lang: 'en',
+    }, strategy: { systemPrompt: 'manager' } }).execute);
+    expect(await f.run(humanMessage('/make-goal', true))).toMatchObject({ result: { kind: 'reply' } });
+    const pending = f.state().proposals[0]!;
+    expect(pending).toMatchObject({ managerId: turnConversationId, summary });
+    expect(call.mock.calls[0]![1]?.outputSchema).toHaveProperty('properties.proposalAction');
+    const edited = { ...summary, objective: 'Export only selected CSV columns' };
+    call.mockResolvedValueOnce({ ...response, structuredOutput: { message: 'Scope updated', summary: edited,
+      proposalAction: { kind: 'revise', proposalId: pending.proposalId, revision: pending.revision } } });
+    expect(await f.run({ kind: 'human_command', speaker: { namespace: 'human', id: 'test' }, command: {
+      kind: 'message', text: 'Only selected columns', proposalReference: { proposalId: pending.proposalId, revision: pending.revision },
+    } })).toMatchObject({ result: { kind: 'reply' } });
+    expect(f.state().proposals).toEqual([{ ...pending, revision: pending.revision + 1, summary: edited }]);
+    expect(doubles.register).not.toHaveBeenCalled();
+  });
+
+  it('fixes the proposal owner to the current Manager and does not register during creation', async () => {
+    const f = conversationFixture();
+    const pending = await createPending(f);
+    expect(pending).toMatchObject({ managerId: turnConversationId, repositoryDirectory: '/repository', summary });
+    expect(doubles.register).not.toHaveBeenCalled();
+    expect(f.state().approvals).toEqual([]);
+  });
+
+  it('keeps the pending proposal through ordinary discussion and restores it for a later turn', async () => {
+    const f = conversationFixture();
+    const pending = await createPending(f);
+    await f.run(humanMessage('Do not register yet; explain the acceptance criteria'));
+    expect(f.state().proposals).toEqual([pending]);
+    f.restore();
+    await f.run(humanMessage('Show the saved proposal'));
+    expect(f.state().proposals).toEqual([pending]);
+    expect(f.execute.mock.lastCall![0].prompt).toContain(pending.proposalId);
+    expect(doubles.register).not.toHaveBeenCalled();
+  });
+
+  it.each(['pause_goal', 'resume_goal', 'abort_goal', 'delete_goal'] as const)(
+    'keeps the complete pending proposal after %s without invoking AI', async (kind) => {
+      const f = conversationFixture('repository', 2);
+      const pending = await createPending(f);
+      const before = f.state();
+      const goalId = goalRecord().id;
+      const autoRunsBefore = doubles.autoRun.mock.calls.length;
+      const remove = vi.spyOn(goalDeletion, 'deleteFinishedGoal').mockResolvedValue(undefined);
+
+      expect(await f.run({ kind: 'human_command', speaker: { namespace: 'human', id: 'test' },
+        command: { kind, goalId } })).toMatchObject({ kind: 'completed', result: { kind: 'notice' } });
+
+      const after = f.state();
+      expect(after.proposals).toEqual([pending]);
+      expect(after.revision).toBe(before.revision);
+      expect(after.approvals).toEqual(before.approvals);
+      if (kind === 'delete_goal') {
+        expect(remove).toHaveBeenCalledExactlyOnceWith('/repository', goalId, '/config', undefined);
+        expect(doubles.setStatus).not.toHaveBeenCalled();
+      } else {
+        const status = kind === 'pause_goal' ? 'paused' : kind === 'resume_goal' ? 'active' : 'aborted';
+        expect(doubles.setStatus).toHaveBeenCalledExactlyOnceWith('/repository', goalId, status, expect.any(AbortSignal), 'human');
+        expect(remove).not.toHaveBeenCalled();
+      }
+      expect(doubles.autoRun).toHaveBeenCalledTimes(autoRunsBefore + (kind === 'resume_goal' ? 1 : 0));
+      expect(doubles.invalidate).toHaveBeenCalledTimes(kind === 'abort_goal' ? 1 : 0);
+      expect(f.execute).toHaveBeenCalledOnce();
+      expect(doubles.register).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['pause_goal', 'resume_goal', 'abort_goal', 'delete_goal'] as const)(
+    'keeps the complete pending proposal when %s fails', async (kind) => {
+      const f = conversationFixture('repository', 2);
+      const pending = await createPending(f);
+      const before = f.state();
+      const failure = new Error('Goal operation failed');
+      const autoRunsBefore = doubles.autoRun.mock.calls.length;
+      if (kind === 'delete_goal') vi.spyOn(goalDeletion, 'deleteFinishedGoal').mockRejectedValueOnce(failure);
+      else doubles.setStatus.mockRejectedValueOnce(failure);
+
+      expect(await f.run({ kind: 'human_command', speaker: { namespace: 'human', id: 'test' },
+        command: { kind, goalId: goalRecord().id } })).toMatchObject({
+        kind: 'completed', result: { kind: 'error', code: 'operation_failed' },
+      });
+
+      const after = f.state();
+      expect(after.proposals).toEqual([pending]);
+      expect(after.revision).toBe(before.revision);
+      expect(after.approvals).toEqual(before.approvals);
+      expect(doubles.autoRun).toHaveBeenCalledTimes(autoRunsBefore);
+      expect(doubles.invalidate).not.toHaveBeenCalled();
+      expect(f.execute).toHaveBeenCalledOnce();
+      expect(doubles.register).not.toHaveBeenCalled();
+    },
+  );
+
+  it('revises the same proposal during discussion and rejects approval of the old revision', async () => {
+    const f = conversationFixture();
+    const pending = await createPending(f);
+    const revisedSummary = { ...summary, objective: 'Export only selected CSV columns' };
+    f.execute.mockResolvedValueOnce({ ...createOutput(), summary: revisedSummary,
+      proposalAction: { kind: 'revise', proposalId: pending.proposalId, revision: pending.revision } });
+    expect(await f.run({ kind: 'human_command', speaker: { namespace: 'human', id: 'test' }, command: {
+      kind: 'message', text: 'Limit the scope to selected columns',
+      proposalReference: { proposalId: pending.proposalId, revision: pending.revision },
+    } })).toMatchObject({ result: { kind: 'reply' } });
+    const revised = { ...pending, revision: pending.revision + 1, summary: revisedSummary };
+    expect(f.state().proposals).toEqual([revised]);
+    expect(await f.run({ kind: 'human_command', speaker: { namespace: 'human', id: 'test' }, command: {
+      kind: 'approve_summary', conversationId: turnConversationId, proposalId: pending.proposalId, revision: pending.revision,
+    } })).toMatchObject({ result: { kind: 'error', code: 'stale_summary' } });
+    expect(f.state().proposals).toEqual([revised]);
+    expect(doubles.register).not.toHaveBeenCalled();
+  });
+
+  it('revises a pending proposal on another explicit creation request without replacing its identity', async () => {
+    const f = conversationFixture();
+    const pending = await createPending(f);
+    f.execute.mockResolvedValueOnce({ ...createOutput(), summary: { ...summary, objective: 'Refined CSV export' },
+      proposalAction: { kind: 'revise', proposalId: pending.proposalId, revision: pending.revision } });
+    expect(await f.run(humanMessage('/make-goal', true))).toMatchObject({ result: { kind: 'reply' } });
+    expect(f.state().proposals).toEqual([expect.objectContaining({ proposalId: pending.proposalId,
+      revision: pending.revision + 1, summary: expect.objectContaining({ objective: 'Refined CSV export' }) })]);
+    expect(doubles.register).not.toHaveBeenCalled();
+  });
+
+  it('dismisses only on an explicit human decision and records it without registering', async () => {
+    const f = conversationFixture();
+    const pending = await createPending(f);
+    const before = f.state();
+    expect(await f.run({ kind: 'human_command', speaker: { namespace: 'human', id: 'test' }, command: {
+      kind: 'dismiss_summary', conversationId: turnConversationId, proposalId: pending.proposalId, revision: pending.revision - 1,
+    } })).toMatchObject({ result: { kind: 'error', code: 'stale_summary' } });
+    expect(f.state().proposals).toEqual([pending]);
+    expect(f.state().revision).toBe(before.revision);
+    expect(f.state().approvals).toEqual(before.approvals);
+    expect(await f.run({ kind: 'human_command', speaker: { namespace: 'human', id: 'test' }, command: {
+      kind: 'dismiss_summary', conversationId: turnConversationId, proposalId: pending.proposalId, revision: pending.revision,
+    } })).toMatchObject({ result: { kind: 'notice' } });
+    expect(f.state().proposals).toEqual([]);
+    expect(f.state().approvals).toContainEqual(expect.objectContaining({ state: 'dismissed', proposalId: pending.proposalId,
+      revision: pending.revision, repositoryDirectory: pending.repositoryDirectory, managerId: pending.managerId }));
+    expect(doubles.register).not.toHaveBeenCalled();
+  });
+
+  it('keeps ownership through discussion, editing, stale approval and explicit dismissal in one conversation', async () => {
+    const f = conversationFixture();
+    const pending = await createPending(f);
+    await f.run(humanMessage('Explain the pending scope'));
+    expect(f.state().proposals).toEqual([pending]);
+    f.execute.mockResolvedValueOnce({ ...createOutput(), summary: { ...summary, objective: 'Reduced scope' },
+      proposalAction: { kind: 'revise', proposalId: pending.proposalId, revision: pending.revision } });
+    await f.run(humanMessage('Reduce the scope'));
+    const updated = f.state().proposals[0]!;
+    expect(updated).toMatchObject({ proposalId: pending.proposalId, revision: pending.revision + 1, managerId: turnConversationId });
+    expect(await f.run({ kind: 'human_command', speaker: { namespace: 'human', id: 'test' }, command: {
+      kind: 'approve_summary', conversationId: turnConversationId, proposalId: pending.proposalId, revision: pending.revision,
+    } })).toMatchObject({ result: { kind: 'error', code: 'stale_summary' } });
+    expect(await f.run({ kind: 'human_command', speaker: { namespace: 'human', id: 'test' }, command: {
+      kind: 'dismiss_summary', conversationId: turnConversationId, proposalId: updated.proposalId, revision: updated.revision,
+    } })).toMatchObject({ result: { kind: 'notice' } });
+    expect(f.state()).toMatchObject({ proposals: [], approvals: [expect.objectContaining({ state: 'dismissed', revision: updated.revision })] });
+    expect(doubles.register).not.toHaveBeenCalled();
+  });
+
+  it.each(['create_batch', 'create_revision'] as const)('rejects the Director-only %s action without changing the saved proposal', async (kind) => {
+    const f = conversationFixture();
+    const pending = await createPending(f);
+    const proposalAction = kind === 'create_batch' ? { kind, summaries: [{ ...summary, managerId: turnConversationId, repositoryDirectory: '/repository' }] }
+      : { kind, goalId: randomUUID(), reason: 'Rewrite' };
+    f.execute.mockResolvedValueOnce({ ...createOutput(), summary: kind === 'create_batch' ? null : summary, proposalAction });
+    expect(await f.run(humanMessage('/make-goal', true))).toMatchObject({ result: { kind: 'error', code: 'invalid_input' } });
+    expect(f.state().proposals).toEqual([pending]);
+    expect(doubles.register).not.toHaveBeenCalled();
+  });
+
+  it('rejects a second create action without replacing the saved proposal', async () => {
+    const f = conversationFixture();
+    const pending = await createPending(f);
+    f.execute.mockResolvedValueOnce(createOutput());
+    expect(await f.run(humanMessage('/make-goal', true))).toMatchObject({ result: { kind: 'error', code: 'proposal_pending' } });
+    expect(f.state().proposals).toEqual([pending]);
+  });
+
+  it('rejects approval of a proposal owned by a different Manager', async () => {
+    const f = fixture();
+    const proposal = { proposalId: randomUUID(), revision: f.input.state.revision, repositoryDirectory: '/repository',
+      managerId: conversationId({ kind: 'repository', repositoryDirectory: '/other' }), summary };
+    f.input.state.proposals = [proposal];
+    f.input.event.event = { kind: 'human_command', speaker: { namespace: 'human', id: 'test' }, command: {
+      kind: 'approve_summary', conversationId: turnConversationId, proposalId: proposal.proposalId, revision: proposal.revision,
+    } };
+    expect(await f.service.execute(f.input, f.io)).toMatchObject({ result: { kind: 'error', code: 'invalid_assignment' } });
+    expect(f.request).not.toHaveBeenCalled();
+    expect(doubles.register).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('preserves the processed proposal record when a generated ID collides=%s', async (collides) => {
+    const f = fixture();
+    const processedId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const unusedId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const processed = { state: 'dismissed' as const, proposalId: processedId, revision: 1, repositoryDirectory: '/repository' };
+    f.input.state.revision = 2;
+    f.input.state.approvals = [processed];
+    f.input.event.event = humanMessage('/make-goal', true);
+    f.execute.mockImplementationOnce(async () => {
+      vi.mocked(randomUUID).mockReturnValue(collides ? processedId : unusedId);
+      return createOutput();
+    });
+    const outcome = await f.service.execute(f.input, f.io);
+    if (collides) {
+      expect(outcome).toMatchObject({ result: { kind: 'error', code: 'operation_failed' } });
+      expect(outcome.change?.proposal?.proposals ?? []).toEqual([]);
+    } else {
+      expect(outcome).toMatchObject({ result: { kind: 'reply' }, change: { proposal: {
+        proposals: [expect.objectContaining({ proposalId: unusedId })],
+      } } });
+    }
+    for (const [request] of f.request.mock.calls) {
+      if (request.kind === 'save_conversation' && request.change.approvals !== undefined) {
+        expect(request.change.approvals).toEqual([processed]);
+      }
+    }
+    expect(outcome.change?.approvals ?? f.input.state.approvals).toEqual([processed]);
+    expect(doubles.register).not.toHaveBeenCalled();
+  });
+});
+
 it('saves an explicitly requested proposal and registers it only after approval', async () => {
   const f = conversationFixture();
   const summary = { objective: 'requested goal', outOfScope: [], acceptanceCriteria: ['done'], constraints: [] };
-  f.execute.mockResolvedValueOnce({ message: 'proposal ready', sessionId: 'next', assignment: undefined, summary });
+  f.execute.mockResolvedValueOnce({ message: 'proposal ready', sessionId: 'next', assignment: undefined, summary, proposalAction: { kind: 'create' } });
 
   expect(await f.run(humanMessage('localized instruction can change', true))).toMatchObject({ kind: 'completed', result: { kind: 'reply' } });
 
   expect(turnData(f.execute.mock.calls[0]![0].prompt)).toMatchObject({ requestProposal: true });
   const pending = (f.state().proposals[0] ?? null)!;
-  expect(pending).toEqual({ proposalId: expect.any(String), revision: f.state().revision, repositoryDirectory: '/repository', summary });
+  expect(pending).toEqual({ proposalId: expect.any(String), revision: f.state().revision, managerId: turnConversationId, repositoryDirectory: '/repository', summary });
   expect(doubles.register).not.toHaveBeenCalled();
   doubles.register.mockResolvedValue({ ...goalRecord(), ...summary });
   expect(await f.run({ kind: 'human_command', speaker: { namespace: 'human', id: 'test' },
@@ -1161,6 +1425,61 @@ it('saves an explicitly requested proposal and registers it only after approval'
     ...summary, creationOrigin: 'manager',
   }), expect.any(AbortSignal));
   expect(f.state()).toMatchObject({ proposals: [], approvals: [{ state: 'registered', revision: pending.revision }] });
+});
+
+it('passes a batch schema to the Manager provider and preserves each returned draft', async () => {
+  const f = conversationFixture();
+  const summary = { objective: 'Export reports', outOfScope: [], acceptanceCriteria: ['Reports can be downloaded'], constraints: [] };
+  const summaries = [summary, { ...summary, objective: 'Search reports', acceptanceCriteria: ['Reports can be found by name'] }];
+  const structuredOutput = { message: 'Two drafts are ready', summary: summaries, proposalAction: { kind: 'create_batch' } };
+  const call = vi.fn<ProviderAgent['call']>(async (_prompt, options) => {
+    if (options.outputSchema === undefined) throw new Error('Manager provider did not receive an output schema');
+    validateStructuredOutputAgainstSchema(structuredOutput, options.outputSchema);
+    return { persona: 'manager', status: 'done', content: '', timestamp: new Date(), structuredOutput };
+  });
+  f.execute.mockImplementation(createManagerTurnExecutor('/repository', { ctx: {
+    provider: makeProvider({ setup: () => ({ call }) }), providerType: 'mock', model: undefined, lang: 'en',
+  }, strategy: { systemPrompt: 'manager' } }).execute);
+
+  const outcome = await f.run({ kind: 'human_command', speaker: { namespace: 'human', id: 'test' },
+    command: { kind: 'message', text: 'Create the agreed proposals', requestProposal: true, requestProposalBatch: true,
+      goalProposalRequest: { mode: 'batch' } } });
+
+  expect(call).toHaveBeenCalledOnce();
+  expect(outcome).toMatchObject({ kind: 'completed', result: { kind: 'reply', message: structuredOutput.message } });
+  expect(f.state().proposals.map((proposal) => proposal.summary)).toEqual(summaries);
+  expect(doubles.register).not.toHaveBeenCalled();
+});
+
+it('approves the selected Manager proposal while retaining the other pending proposal', async () => {
+  const f = fixture();
+  const summary = { objective: 'Export reports', outOfScope: [], acceptanceCriteria: ['Report downloads work'], constraints: [] };
+  const retained = { proposalId: randomUUID(), revision: 3, repositoryDirectory: '/repository', summary };
+  const selected = { ...retained, proposalId: randomUUID(), revision: 4,
+    summary: { ...summary, objective: 'Search reports', acceptanceCriteria: ['Search finds archived reports'] } };
+  f.input.state.revision = selected.revision;
+  f.input.state.proposals = [retained, selected];
+  const decision = { kind: 'approve_summary' as const, conversationId: turnConversationId,
+    proposalId: selected.proposalId, revision: selected.revision };
+  const speaker = { namespace: 'human' as const, id: 'test' };
+  f.input.event.event = { kind: 'human_command', speaker, command: { ...decision, revision: retained.revision } };
+
+  expect(await f.service.execute(f.input, f.io)).toMatchObject({ result: { kind: 'error', code: 'stale_summary' } });
+  expect(doubles.register).not.toHaveBeenCalled();
+  expect(f.request).not.toHaveBeenCalled();
+
+  f.input.event.event = { kind: 'human_command', speaker, command: decision };
+  const goal = { ...goalRecord(), ...selected.summary };
+  doubles.register.mockResolvedValue(goal);
+  const outcome = await f.service.execute(f.input, f.io);
+  expect(doubles.register).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    ...selected.summary, creationOrigin: 'manager', cwd: selected.repositoryDirectory,
+  }), expect.any(AbortSignal));
+  expect(outcome).toMatchObject({
+    result: { kind: 'goal_registered', goal },
+    change: { approvals: [{ proposalId: selected.proposalId, revision: selected.revision, state: 'registered' }] },
+  });
+  expect(outcome.change?.proposal?.proposals).toEqual([retained]);
 });
 
 it.each(['approve_summary', 'dismiss_summary'] as const)(
@@ -1230,7 +1549,7 @@ it('never creates a goal if the reservation is rejected', async () => {
 it('rejects a proposal whose requested start branch cannot resolve locally', async () => {
   const f = fixture();
   const summary = { objective: 'goal', acceptanceCriteria: ['criterion'], constraints: [], outOfScope: [], startBranch: 'origin/main' };
-  f.execute.mockResolvedValue({ message: 'proposal', summary, sessionId: 'session-after', assignment: undefined });
+  f.execute.mockResolvedValue({ message: 'proposal', summary, sessionId: 'session-after', assignment: undefined, proposalAction: { kind: 'create' } });
   f.input.event.event = humanMessage('create proposal', true);
   doubles.validateBranches.mockImplementation((_cwd: string, startBranch: string | undefined) => {
     if (startBranch === 'origin/main') throw new Error('Unable to resolve local branch "origin/main" to a commit');
@@ -1242,8 +1561,7 @@ it('rejects a proposal whose requested start branch cannot resolve locally', asy
   expect(outcome).toMatchObject({ kind: 'completed', result: { kind: 'error', code: 'operation_failed',
     message: expect.stringContaining('origin/main') } });
   expect(outcome.change).toBeUndefined();
-  expect(f.request).toHaveBeenCalledOnce();
-  expect(f.request.mock.calls[0]![0]).toMatchObject({ kind: 'save_conversation', change: { proposal: { proposals: [] } } });
+  expect(f.request).not.toHaveBeenCalled();
 });
 it('releases a persisted reservation after an invalid local branch fails validation with no registration artifacts', async () => {
   const f = fixture(); const goalId = randomUUID();
@@ -1344,7 +1662,7 @@ it('keeps the reservation when registration fails after leaving a goal or branch
 });
 it('keeps the reservation and reports reconciliation failure when registration artifacts cannot be checked', async () => {
   const f = conversationFixture();
-  f.execute.mockResolvedValueOnce({ message: 'proposal', sessionId: 'session-after', assignment: undefined, summary: {
+  f.execute.mockResolvedValueOnce({ message: 'proposal', sessionId: 'session-after', assignment: undefined, proposalAction: { kind: 'create' }, summary: {
     objective: 'goal', acceptanceCriteria: ['criterion'], constraints: [], outOfScope: [],
   } });
   await f.run(humanMessage('prepare a goal', true));
@@ -1379,8 +1697,8 @@ it('invalidates the saved session before retrying and returns interrupted cleanu
     throw new Error('aborted');
   });
   const outcome = await f.run(humanMessage('interrupted after invalidation'), f.controller);
-  expect(f.request).toHaveBeenCalledTimes(2);
-  expect(outcome).toMatchObject({ kind: 'interrupted', change: { expectedVersion: 12, interruptedMessage: 'interrupted after invalidation' } });
+  expect(f.request).toHaveBeenCalledOnce();
+  expect(outcome).toMatchObject({ kind: 'interrupted', change: { expectedVersion: 11, interruptedMessage: 'interrupted after invalidation' } });
   expect(f.state().session.sessionId).toBeNull();
   await f.run(humanMessage('continue'));
   expect(f.execute.mock.calls[1]![0].sessionId).toBeUndefined();
@@ -1823,6 +2141,96 @@ it.each([true, false])('uses the proposed repository settings rather than the wo
   expect(f.input.state.proposals[0]!.repositoryDirectory).toBe('/B');
 });
 
+it.each(['A', 'B', 'stale', 'unassigned'] as const)('uses the explicit /verify proposal and its current assignment (%s)', async (target) => {
+  const f = await workspaceVerificationFixture(target === 'unassigned' ? ['/A'] : ['/A', '/B']);
+  const summary = { objective: 'Export', outOfScope: [], acceptanceCriteria: ['Check specifications'], constraints: [] };
+  const first = { proposalId: randomUUID(), revision: 3, repositoryDirectory: '/A', summary };
+  const second = { proposalId: randomUUID(), revision: 4, repositoryDirectory: '/B', summary: { ...summary, objective: 'Search' } };
+  f.input.state.revision = second.revision;
+  f.input.state.proposals = [first, second];
+  const selected = target === 'A' ? first : second;
+  f.input.event.event = { kind: 'human_command', speaker: { namespace: 'human', id: 'test' },
+    command: { kind: 'message', text: '/verify',
+      proposalReference: { proposalId: selected.proposalId, revision: target === 'stale' ? first.revision : selected.revision } } };
+  doubles.formalSpec.mockImplementation((directory: string) => ({ mode: directory === '/B', comments: false, modelCheckTimeoutSeconds: 42 }));
+  const buildContext = vi.spyOn(turnContext, 'buildTurnBusinessContext');
+
+  const outcome = await f.service.execute(f.input, f.io);
+
+  if (target === 'stale' || target === 'unassigned') {
+    expect(outcome).toMatchObject({ result: { kind: 'error', code: target === 'stale' ? 'stale_summary' : 'invalid_assignment' } });
+    expect(doubles.formalSpec).not.toHaveBeenCalled();
+  } else {
+    expect(outcome).toMatchObject({ result: { kind: 'reply' } });
+    expect(doubles.formalSpec).toHaveBeenCalledExactlyOnceWith(selected.repositoryDirectory);
+  }
+  if (target === 'B') {
+    expect(f.execute).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ verify: {
+      repositoryDirectory: '/B', mode: true, comments: false, modelCheckTimeoutSeconds: 42,
+    } }));
+    expect(buildContext).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: 'workspace' }), second, '/config');
+  } else expect(f.execute).not.toHaveBeenCalled();
+  expect(outcome.change?.proposal).toBeUndefined();
+});
+
+it('deduplicates repositories proposed for /verify without a reference', async () => {
+  const f = await workspaceVerificationFixture(['/A', '/B']);
+  const summary = { objective: 'Export', outOfScope: [], acceptanceCriteria: ['Check specifications'], constraints: [] };
+  f.input.state.revision = 4;
+  f.input.state.proposals = [
+    { proposalId: randomUUID(), revision: 3, repositoryDirectory: '/B', summary },
+    { proposalId: randomUUID(), revision: 4, repositoryDirectory: '/B', summary },
+  ];
+  doubles.formalSpec.mockReturnValue({ mode: true, comments: false, modelCheckTimeoutSeconds: 42 });
+
+  const outcome = await f.service.execute(f.input, f.io);
+
+  expect(doubles.formalSpec).toHaveBeenCalledExactlyOnceWith('/B');
+  expect(f.execute).toHaveBeenCalledWith(expect.objectContaining({ verify: expect.objectContaining({ repositoryDirectory: '/B' }) }));
+  expect(outcome.change?.proposal).toBeUndefined();
+});
+
+it.each([
+  { language: 'ja', workspace: '同じワークスペース' },
+  { language: 'en', workspace: 'this workspace' },
+] as const)('guides /verify to an existing proposal and verifies it on resubmission ($language)', async ({ language, workspace }) => {
+  const f = await workspaceVerificationFixture(['/A', '/B']);
+  const summary = { objective: 'Export', outOfScope: [], acceptanceCriteria: ['Check specifications'], constraints: [] };
+  const first = { proposalId: randomUUID(), revision: 3, repositoryDirectory: '/A', summary };
+  const selected = { proposalId: randomUUID(), revision: 4, repositoryDirectory: '/B', summary: { ...summary, objective: 'Search' } };
+  const proposals = [first, selected];
+  f.input.state.revision = selected.revision;
+  f.input.state.proposals = structuredClone(proposals);
+  vi.spyOn(configValues, 'resolveConfigValue').mockReturnValueOnce(language);
+  doubles.formalSpec.mockImplementation((directory: string) => ({ mode: directory === '/B', comments: false, modelCheckTimeoutSeconds: 42 }));
+  const buildContext = vi.spyOn(turnContext, 'buildTurnBusinessContext');
+
+  const guidance = await f.service.execute(f.input, f.io);
+
+  expect(guidance).toMatchObject({ kind: 'completed', result: { kind: 'reply', message: expect.stringMatching(/TUI.*Ctrl\+P.*\/verify/u) } });
+  expect(guidance).toMatchObject({ result: { message: expect.stringContaining(workspace) } });
+  expect(guidance.change?.proposal).toBeUndefined();
+  expect(f.request).not.toHaveBeenCalled();
+  expect(doubles.formalSpec).not.toHaveBeenCalled();
+  expect(f.resolve).not.toHaveBeenCalled();
+  expect(f.execute).not.toHaveBeenCalled();
+  expect(f.input.state.proposals).toEqual(proposals);
+
+  f.input.event.event = { kind: 'human_command', speaker: { namespace: 'human', id: 'test' }, command: {
+    kind: 'message', text: '/verify', proposalReference: { proposalId: selected.proposalId, revision: selected.revision },
+  } };
+  const outcome = await f.service.execute(f.input, f.io);
+
+  expect(outcome).toMatchObject({ kind: 'completed', result: { kind: 'reply' } });
+  expect(doubles.formalSpec).toHaveBeenCalledExactlyOnceWith('/B');
+  expect(f.execute).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ verify: {
+    repositoryDirectory: '/B', mode: true, comments: false, modelCheckTimeoutSeconds: 42,
+  } }));
+  expect(buildContext).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: 'workspace' }), selected, '/config');
+  expect(outcome.change?.proposal).toBeUndefined();
+  expect(f.input.state.proposals).toEqual(proposals);
+});
+
 it('rejects a role-generated or externally supplied trace before it can be approved', async () => {
   const summary = { objective: 'Export', outOfScope: [], acceptanceCriteria: ['Export CSV'], constraints: [],
     specifications: { quint: 'module Export {}', quintTrace: '{}' } };
@@ -2144,7 +2552,7 @@ it.each([true, false])('asks for the repository without starting verification fo
   doubles.formalSpec.mockImplementation((directory: string) => ({ mode: directory === '/B' ? mode : !mode, comments: true, modelCheckTimeoutSeconds: 42 }));
   f.input.state.interruptedMessage = 'Discuss requirements for /B';
   expect(await f.service.execute(f.input, f.io)).toMatchObject({ kind: 'completed', result: {
-    kind: 'reply', message: getLabel('manager.verifyRepositoryRequired', 'en'),
+    kind: 'reply', message: expect.stringMatching(/\/make-goal.*\/verify/u),
   } });
   expect(f.resolve).not.toHaveBeenCalled(); expect(f.execute).not.toHaveBeenCalled();
   expect(doubles.formalSpec).not.toHaveBeenCalled(); expect(f.request).not.toHaveBeenCalled();

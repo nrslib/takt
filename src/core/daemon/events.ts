@@ -98,6 +98,7 @@ export interface EventInput {
   conversationId: string;
   source: 'tui' | 'slack' | 'run' | 'director' | 'watcher' | 'daemon';
   occurredAt: string;
+  proposalImages?: string[];
   event: TurnEvent;
 }
 

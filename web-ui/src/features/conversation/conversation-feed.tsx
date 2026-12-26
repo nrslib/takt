@@ -131,7 +131,7 @@ export class ConversationFeed extends Component<FeedProps, { following: boolean 
     const log = <div id="messages" className={board ? 'messages' : 'messages conversation-scrollport'} role="log" aria-label="会話ログ" tabIndex={board ? undefined : 0}
       ref={this.log} onScroll={board ? undefined : this.onScroll}>
       {loaded && messages.length === 0 && <p className="small">発言はありません。</p>}
-      {messages.map(({ id, role, text, speech, operationNotice, attachment, goalProposalRequest }) => <article key={`${id}:${role}`} className="message" data-message-key={`${id}:${role}`}
+      {messages.map(({ id, role, text, speech, operationNotice, attachment, goalProposalRequest, proposalImages }) => <article key={`${id}:${role}`} className="message" data-message-key={`${id}:${role}`}
         data-user={role === 'user' && goalProposalRequest === undefined ? '' : undefined}
         data-goal-proposal={goalProposalRequest === undefined ? undefined : ''} data-speech={speech === true ? '' : undefined}
         data-operation-notice={operationNotice === true ? '' : undefined}>
@@ -142,6 +142,7 @@ export class ConversationFeed extends Component<FeedProps, { following: boolean 
         </> : <>
           <header>{t(`director.proposal.operation.${goalProposalRequest.mode}`)}</header>
           {goalProposalRequest.comment !== undefined && <p className="goal-proposal-comment">{goalProposalRequest.comment}</p>}
+          {proposalImages !== undefined && <p className="goal-proposal-comment">{proposalImages.join(' ')}</p>}
         </>}
       </article>)}
     </div>;

@@ -34,7 +34,7 @@ function toConversationTurn(record: EventRecord): ConversationTurn {
   const message = command?.display === false ? undefined : command?.text;
   const goalProposalRequest = command?.goalProposalRequest;
   return { operationId: event.operationId, ...(message === undefined ? {} : { message }),
-    ...(goalProposalRequest === undefined ? {} : { goalProposalRequest }),
+    ...(goalProposalRequest === undefined ? {} : { goalProposalRequest, ...(event.proposalImages === undefined ? {} : { proposalImages: event.proposalImages }) }),
     acceptedSequence: event.acceptedSequence, pending: record.state === 'queued',
     ...(event.event.kind === 'human_command' && event.event.command.kind === 'delete_director_goal'
       ? { directorGoalDeletion: true } : {}),

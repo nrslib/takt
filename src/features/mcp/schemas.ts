@@ -161,6 +161,7 @@ const goalProposalOwnerSchema = {
 };
 export const getGoalProposalInputSchema = goalProposalIdentityInputSchema.extend({
   ...goalProposalOwnerSchema,
+  revision: goalProposalRevisionSchema.optional(),
   path: z.string().max(128).regex(/^summary\.(title|objective|startBranch|integrationBranch|(outOfScope|acceptanceCriteria|constraints)(\.\d+)?|specifications\.(gherkin|quint|alloy))$/).optional()
     .describe('Proposal field path from the fields list of takt_list_goal_proposals, for example summary.objective or summary.acceptanceCriteria.0. Array indices refer to saved order.'),
   limit: goalReadLimitSchema, offset: readOffsetSchema, ...textReadShape,

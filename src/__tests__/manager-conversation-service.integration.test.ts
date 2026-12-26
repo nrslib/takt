@@ -217,7 +217,7 @@ it.each([
 ])('handles interrupted images on the next turn (clear: $clear, new image: $newImage)', async ({ clear, newImage }) => {
   const entered = deferred<void>();
   const call = vi.fn<ProviderAgent['call']>().mockResolvedValue({ persona: 'manager', status: 'done', content: '',
-    timestamp: new Date(), sessionId: 'next-session', structuredOutput: { message: 'done', summary: null } });
+    timestamp: new Date(), sessionId: 'next-session', structuredOutput: { message: 'done', summary: null, proposalAction: null } });
   call.mockImplementationOnce(async (_prompt, options) => {
     entered.resolve();
     await new Promise<void>((resolve) => options.abortSignal!.addEventListener('abort', () => resolve(), { once: true }));
@@ -328,12 +328,14 @@ it('retains newly delivered images when a continuing provider session fails befo
   temporary.cleanup();
 });
 
-it('persists the session and applies the human response to the current proposal', async () => {
+it('persists the session while keeping the current proposal during ordinary discussion', async () => {
   const port = await open();
   expect(await port.submit('continue the existing goal')).toMatchObject({ kind: 'accepted', acceptedSequence: 1 });
   expect((await port.completed.promise).result).toMatchObject({ kind: 'reply' });
   await fixture.dispatcher.drain();
-  expect((await fixture.store.read(id))!.state).toMatchObject({ revision: 5, proposals: [], session: { sessionId: 'persisted-session' } });
+  expect((await fixture.store.read(id))!.state).toMatchObject({ revision: 4,
+    proposals: [expect.objectContaining({ revision: 4, summary: expect.objectContaining({ objective: 'CSV出力' }) })],
+    session: { sessionId: 'persisted-session' } });
   expect(execute.mock.calls[0]![0].sessionId).toBe('provider-session');
   expect((await fixture.store.read(id))!.state.session.contextKey).toBe('test');
 });
@@ -360,7 +362,7 @@ it.each(['result', 'delivery'] as const)('preserves the acquired change without 
     options.onStream!({ type: 'tool_use', data: { id: 'tool', tool: 'Read', input: { file_path: 'a.ts' } } });
     options.onStream!({ type: 'tool_result', data: { id: 'tool', content: 'ready', isError: false } });
     return { persona: 'manager', status: 'done', content: '', timestamp: new Date(), sessionId: 'acquired-session',
-      structuredOutput: { message: 'done', summary: null } };
+      structuredOutput: { message: 'done', summary: null, proposalAction: null } };
   });
   const executor = createManagerTurnExecutor(repository, { ctx: { providerType: 'mock', lang: 'en', model: undefined,
     provider: makeProvider({ setup: () => ({ call }) }) }, strategy: { systemPrompt: 'manager' } });
@@ -409,7 +411,7 @@ it.each([1, 2])('replaces persisted history after the daemon restarts its genera
     options.onStream!({ type: 'tool_use', data: { id: 'reused-tool', tool: 'Read', input: { file_path: `turn-${index}.ts` } } });
     options.onStream!({ type: 'tool_result', data: { id: 'reused-tool', content: `result-${index}`, isError: false } });
     return { persona: 'manager', status: 'done', content: '', timestamp: new Date(), sessionId: 'restored-session',
-      structuredOutput: { message: 'done', summary: null } };
+      structuredOutput: { message: 'done', summary: null, proposalAction: null } };
   });
   const executor = createManagerTurnExecutor(repository, { ctx: { providerType: 'mock', lang: 'en', model: undefined,
     provider: makeProvider({ setup: () => ({ call }) }) }, strategy: { systemPrompt: 'manager' } });
@@ -460,7 +462,7 @@ it.each((['GH_TOKEN', 'GITHUB_TOKEN'] as const).flatMap((key) =>
       }
       options.onStream!({ type: 'tool_result', data: { id: 'credential-tool', content: mode === 'result' ? `ordinary ${value}\n` : '', isError: failed } });
       return { persona: 'manager', status: 'done', content: '', timestamp: new Date(), sessionId: 'credential-session',
-        structuredOutput: { message: 'done', summary: null } };
+        structuredOutput: { message: 'done', summary: null, proposalAction: null } };
     });
     const plan: ManagerConversationPlan = { ctx: { provider: makeProvider({ setup: () => ({ call }) }),
       providerType: 'mock', model: undefined, lang: 'en' }, strategy: { systemPrompt: 'manager' } };
@@ -516,7 +518,7 @@ it.each([false, true])('compares the saved system prompt fingerprint on the firs
   const directory = getGlobalConfigDir();
   const call = vi.fn<ProviderAgent['call']>().mockImplementation(async () => ({
     persona: 'manager', status: 'done', content: '', timestamp: new Date(),
-    structuredOutput: { message: 'done', summary: null }, sessionId: `session-${call.mock.calls.length}`,
+    structuredOutput: { message: 'done', summary: null, proposalAction: null }, sessionId: `session-${call.mock.calls.length}`,
   }));
   const plan: ManagerConversationPlan = { ctx: { provider: makeProvider({ setup: () => ({ call }) }),
     providerType: 'mock', model: undefined, lang: 'en' }, strategy: { systemPrompt: 'original system prompt' } };
@@ -748,9 +750,11 @@ it('uses the same session for a director message and preserves the human proposa
 it('starts each patrol with business context in a disposable session and then resumes the human conversation', async () => {
   const goal = await new GoalStore(repository).create(goalRecord());
   const before = (await fixture.store.read(id))!.state;
-  const call = vi.fn<ProviderAgent['call']>().mockImplementation(async () => ({
+  const call = vi.fn<ProviderAgent['call']>().mockImplementation(async (_prompt, options) => ({
     persona: 'manager', status: 'done', content: '', timestamp: new Date(),
-    structuredOutput: { message: 'Patrol complete', summary: null }, sessionId: `session-${call.mock.calls.length}`,
+    structuredOutput: { message: 'Patrol complete', summary: null,
+      ...(Array.isArray(options.outputSchema?.required) && options.outputSchema.required.includes('proposalAction') ? { proposalAction: null } : {}) },
+    sessionId: `session-${call.mock.calls.length}`,
   }));
   const executor = createManagerTurnExecutor(repository, { ctx: {
     provider: makeProvider({ setup: () => ({ call }) }), providerType: 'mock', model: undefined, lang: 'en',
@@ -832,7 +836,8 @@ it('saves the invalidated generation session before retrying with business conte
     expect(prompt).toContain((before.proposals[0] ?? null)!.summary.objective);
     return { ...success, content: '```quint\nmodule csv {}\n```', sessionId: 'recovered' };
   });
-  call.mockResolvedValue({ ...success, content: '', structuredOutput: { message: 'verified', summary: null }, sessionId: 'recovered' });
+  call.mockImplementation(async (_prompt, options) => ({ ...success, content: '', structuredOutput: { message: 'verified', summary: null,
+    ...(Array.isArray(options.outputSchema?.required) && options.outputSchema.required.includes('proposalAction') ? { proposalAction: null } : {}) }, sessionId: 'recovered' }));
   const executor = createManagerTurnExecutor(repository, { ctx: {
     provider: makeProvider({ setup: () => ({ call }) }), providerType: 'mock', model: undefined, lang: 'en',
   }, strategy: { systemPrompt: 'manager' } });
