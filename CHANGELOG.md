@@ -15,7 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Dictate chat messages in the UI on supported browsers. Review and edit the transcript before sending (#2311).
 - Create goal proposals in Manager conversations. Review proposals from Director and each Manager in Goals, approve them, or discuss them with the proposer (#2308, #2312).
 - Enable an independent review of the entire goal PR against the goal requirements with `manager.final_review.enabled: true`. This holds the ready notification and merge until the reviewer approves (#2329).
-- Store credentials in a project’s `.takt/credentials.yaml` or the global `~/.takt/credentials.yaml`. Environment variables take precedence (#2326).
+- Store TAKT-managed credentials in a project’s `.takt/credentials.yaml` or the global `~/.takt/credentials.yaml`. Environment variables take precedence (#2326).
 - Add `ui-design` facets for visual hierarchy, typography, and loading and error states (#2330).
 - Record stop requests, termination signals, and uncaught errors in the UI server’s exit log (#2334).
 
