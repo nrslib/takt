@@ -62,6 +62,8 @@ TAKT runs all of this as a reusable agent process built from roles, phases, judg
 
 ## Director Web UI
 
+On supported browsers, use voice input to dictate a message and edit it before sending. You can create a goal proposal in a Manager conversation and review proposals from Director and all Managers in **Goals**.
+
 TAKT includes a web UI for asking AI agents to work on a change and following their progress. Director coordinates work across projects.
 
 In Chat, describe the outcome you want. For example, “Add JSON output to our CLI’s `list` command.” This is the goal. When the scope and acceptance criteria are clear, open the goal proposal dialog (「ゴール案を作成」) and request a proposal (「作成を依頼」). Review the proposal in Goals and approve it (「承認」) to hand it to the assigned Manager.
@@ -396,6 +398,8 @@ The ordinary `takt` assistant conversation has the same read-only task-state vie
 
 ### Manager judgment and work
 
+Set `manager.final_review.enabled` to `true` for an independent check of each goal PR against its requirements before the ready notification or merge. This review is off by default.
+
 Manager investigates, implements, verifies, performs Git operations, and delegates work as needed to complete assigned goals. It uses normal provider tools and assigned MCP servers, preserving configured provider options. Permissions default to `auto`. See the [configuration guide](./docs/configuration.md#manager-task-workflows) for permissions and task workflow selection.
 
 Use `manager.main_merge` to select how goals are completed. The `branch` mode keeps the finished goal on its branch and pushes that branch when `origin` exists. The `local` mode merges the goal into the local integration branch. Both modes complete goals without creating a PR. Set the mode globally or per project, with project settings taking precedence.
@@ -437,6 +441,8 @@ Set `director.slack.channel_id` and `director.slack.allowed_user_ids` in global 
 If you previously set `manager.slack.allowed_user_ids` per repository, move the list to `~/.takt/config.yaml`. It applies to all Managers in the daemon. Keep `manager.slack.channel_id` in each repository.
 
 ## Configuration
+
+Store API keys and tokens in environment variables, project `.takt/credentials.yaml`, or global `~/.takt/credentials.yaml`, in that order of precedence. Keep the populated files out of Git. Plaintext credentials in `config.yaml` and `runtime.yaml` trigger migration warnings in v0.83.0 and will cause errors in the next release.
 
 Minimal `~/.takt/config.yaml`:
 
