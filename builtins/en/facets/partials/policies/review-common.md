@@ -133,6 +133,7 @@ If any fact is absent, do not reject or require another test.
 - Operation-specific error types, statuses, return values, or idempotency of an external service, SDK, or generated artifact are not verified, and another operation's contract or mock success is used instead
 - Missing, duplicated, or incorrectly ordered effects in side-effect or state-change paths
 - Sensitive data exposed in logs, error responses, or test output
+- Output prohibited by an applicable policy. For example, when a concrete data path can put sensitive fields into an unredacted log of a whole request or DTO, apply the `coding` policy's prohibition even if the log audience is unknown
 - Review prose recognizes a contract mismatch, side effect, boundary value, or unverified risk but does not turn it into a finding and does not classify it as a non-finding with evidence
 
 A DRY finding is not complete unless the proposed consolidation target is also sound. A consolidation proposal is invalid unless all of the following hold.
