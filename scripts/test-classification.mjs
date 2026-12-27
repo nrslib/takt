@@ -383,6 +383,7 @@ export const fileSystemIntegrationTestFiles = Object.freeze([
   'src/__tests__/web-ui-directory-browser.test.ts',
   'src/__tests__/web-ui-launcher.test.ts',
   'src/__tests__/web-ui-project-registry.test.ts',
+  'src/__tests__/worker-pool-remote-runtime.test.ts',
   'src/__tests__/workflow-init.test.ts',
   'src/__tests__/workflow-inspect.test.ts',
   'src/__tests__/workflowExecution-ask-user-question.test.ts',

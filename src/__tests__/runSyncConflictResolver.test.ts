@@ -82,6 +82,7 @@ describe('runSyncConflictResolver', () => {
     expect(mockGetProvider).toHaveBeenCalledWith('codex');
     expect(mockAgentCall).toHaveBeenCalledWith('message:Resolve conflicts', {
       cwd: '/repo/worktree',
+      projectCwd: '/repo',
       model: 'gpt-5.4',
       permissionMode: 'edit',
       providerOptions: { codex: { skills: { repo: true, user: false } } },

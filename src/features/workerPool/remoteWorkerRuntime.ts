@@ -1,9 +1,10 @@
+import { getProjectConfigDir } from '../../infra/config/project/projectConfigPaths.js';
 import type { InspectedWorker } from '../../core/worker-pool/inspection.js';
 import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod/v4';
 import { WORKER_FRAME_MAX_BYTES, WORKER_LEASE_MS, WORKER_PROTOCOL_VERSION, RemoteAssignmentSchema, WorkerRejectedError,
-  executionIdentity, sameExecution, type RemoteAssignment, type RemoteTaskRecord,
+  executionIdentity, sameExecution, type RemoteAssignment, type RemoteExecutionIdentity, type RemoteTaskRecord,
   type WorkerConnectionSink, type WorkerRegistration, type WorkerRequest,
   type RemoteProjectRequest, type RemoteProjectReply } from '../../core/worker-pool/remoteProtocol.js';
 import { WorkerRegistry, WORKER_PULL_RESPONSES_DIRECTORY } from '../../infra/worker-pool/workerRegistry.js';
@@ -83,6 +84,17 @@ export class RemoteWorkerRuntime {
   private isProjectUnavailable(projectId: string): boolean {
     return this.observedProjects.has(projectId) && this.input.dispatcher.isProjectQuarantined(projectId)
       && !this.input.dispatcher.hasProjectSnapshot(projectId);
+  }
+
+  private requireCredentialAssignment(assignment: RemoteExecutionIdentity, sink: WorkerConnectionSink): RemoteTaskRecord {
+    if (this.closed || this.connections.get(assignment.workerId)?.sink !== sink) {
+      throw new WorkerRejectedError('Worker connection is no longer current');
+    }
+    const record = this.records.find((record) => record.status === 'running' && sameExecution(record.assignment, assignment)
+      && this.input.dispatcher.hasProjectSnapshot(record.assignment.projectId)
+      && record.assignment.leaseExpiresAt > this.input.now());
+    if (record === undefined) throw new WorkerRejectedError('Remote credential assignment is no longer valid');
+    return record;
   }
 
   private observeProjects(): RemoteTaskRecord[] {
@@ -256,19 +268,22 @@ export class RemoteWorkerRuntime {
             return;
           }
           if (request.command.kind === 'credentials') {
-            const record = this.records.find((record) => record.status === 'running' && sameExecution(record.assignment, request.assignment)
-              && this.input.dispatcher.hasProjectSnapshot(record.assignment.projectId)
-              && record.assignment.leaseExpiresAt > this.input.now());
-            if (record === undefined) throw new WorkerRejectedError('Remote credential assignment is no longer valid');
+            const record = this.requireCredentialAssignment(request.assignment, sink);
+            let environment: Record<string, string> = {};
+            let resolutionError: string | undefined;
             try {
-              const environment = resolveRemoteCredentials(this.input.credentials, process.env);
-              if (Object.values(environment).some((value) => value.includes(token))) throw new Error('Worker connection token cannot be used as a task credential');
-              sink.send({ ...envelope, kind: 'execution', response: { kind: 'credentials',
-                environment } });
+              const resolved = await resolveRemoteCredentials(this.input.credentials, process.env, {
+                global: this.input.directory,
+                project: getProjectConfigDir(record.assignment.projectId),
+              });
+              if (Object.values(resolved).some((value) => value.includes(token))) throw new Error('Worker connection token cannot be used as a task credential');
+              environment = resolved;
             } catch (error) {
-              sink.send({ ...envelope, kind: 'execution', response: { kind: 'credentials', environment: {},
-                error: error instanceof Error ? error.message : 'Remote credential resolution failed' } });
+              resolutionError = error instanceof Error ? error.message : 'Remote credential resolution failed';
             }
+            this.requireCredentialAssignment(request.assignment, sink);
+            sink.send({ ...envelope, kind: 'execution', response: { kind: 'credentials', environment,
+              ...(resolutionError === undefined ? {} : { error: resolutionError }) } });
             return;
           }
           const result = await this.project(request.assignment.projectId, { kind: 'execution', assignment: request.assignment,

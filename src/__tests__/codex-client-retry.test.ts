@@ -8,12 +8,16 @@ import type { ChildProcess } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { inspect } from 'node:util';
 import { interpolateMcpEnv, McpSectionSchema } from '../infra/config/runtime-provider/mcp-schema.js';
 import { resolveMcpAssignment } from '../infra/config/runtime-provider/mcp-assignment.js';
 import { createCodexMcpAdapter } from '../infra/providers/mcp/codex.js';
 import { CODEX_SPAWN_OPTIONS, type CodexSpawnEnvironment } from '../infra/codex/types.js';
 import { withToolActivityCall } from '../shared/tool-activity/stream.js';
 import { captureCodexSdkExec } from '../infra/codex/codex-spawn-guard.js';
+import { runAgent } from '../agents/runner.js';
+import { enableRoutingTelemetry, invalidateGlobalConfigCache, loadGlobalConfig } from '../infra/config/global/globalConfig.js';
+import { getGlobalConfigDir, getGlobalConfigPath } from '../infra/config/paths.js';
 
 type MockEvent = Record<string, unknown>;
 type RunPlan =
@@ -178,6 +182,173 @@ describe('CodexClient retry', () => {
       fs.rmSync(root, { recursive: true, force: true });
     }
     tempRoots.clear();
+  });
+
+  describe('configuration credentials used by Codex', () => {
+    const globalKey = 'fixture-global-codex-credential';
+    const projectKey = 'fixture-project-codex-credential';
+    const worktreeKey = 'fixture-worktree-codex-credential';
+    const envKey = 'fixture-environment-codex-credential';
+    const legacyKey = 'fixture-legacy-codex-credential';
+    const filename = 'credentials.yaml';
+    let worktree: string;
+    let warnings: () => string[];
+
+    function writeProjectCredentials(project: string, yaml: string): void {
+      const directory = path.join(project, '.takt');
+      fs.mkdirSync(directory, { recursive: true });
+      fs.writeFileSync(path.join(directory, filename), yaml);
+    }
+
+    async function runCodex() {
+      return runAgent(undefined, 'Check project configuration', {
+        cwd: worktree, projectCwd: projectDirectory, provider: 'codex',
+      });
+    }
+
+    function expectMigrationWarning(secret: string): void {
+      const messages = warnings();
+      expect(messages.some((message) => message.includes('config.yaml')
+        && message.includes('openai_api_key')
+        && message.includes(filename)
+        && /next (?:release|version)/iu.test(message)
+        && /error|reject/iu.test(message))).toBe(true);
+      expect(messages.some((message) => message.includes(secret))).toBe(false);
+    }
+
+    beforeEach(() => {
+      invalidateGlobalConfigCache();
+      vi.stubEnv('TAKT_OPENAI_API_KEY', undefined);
+      vi.stubEnv('OPENAI_API_KEY', undefined);
+      vi.stubEnv('CODEX_API_KEY', undefined);
+      vi.stubEnv('CODEX_HOME', path.join(getGlobalConfigDir(), 'codex-home'));
+      worktree = fs.mkdtempSync(path.join(os.tmpdir(), 'takt-codex-credentials-worktree-'));
+      tempRoots.add(worktree);
+      const nodeWarning = vi.spyOn(process, 'emitWarning').mockImplementation(() => undefined);
+      const consoleWarning = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      warnings = () => [...nodeWarning.mock.calls, ...consoleWarning.mock.calls]
+        .map((args) => args.map(String).join(' '));
+      runPlans = [{ type: 'events', events: [{ type: 'thread.started', thread_id: 'thread-1' }, { type: 'turn.completed' }] }];
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+      invalidateGlobalConfigCache();
+    });
+
+    it('authenticates with the global credentials file without a migration warning', async () => {
+      fs.writeFileSync(getGlobalConfigPath(), 'language: en\n');
+      fs.writeFileSync(path.join(getGlobalConfigDir(), 'runtime.yaml'), 'version: 1\n');
+      fs.writeFileSync(path.join(getGlobalConfigDir(), filename), `openai_api_key: ${globalKey}\n`);
+
+      expect((await runCodex()).status).toBe('done');
+      expect(codexConstructorCalls[0]?.apiKey === globalKey).toBe(true);
+      expect(warnings()).toHaveLength(0);
+    });
+
+    it('authenticates with a quoted project key instead of the execution worktree key', async () => {
+      writeProjectCredentials(projectDirectory, `{"openai_api_key": "${projectKey}"}\n`);
+      writeProjectCredentials(worktree, `openai_api_key: ${worktreeKey}\n`);
+
+      expect((await runCodex()).status).toBe('done');
+      expect(codexConstructorCalls[0]?.apiKey === projectKey).toBe(true);
+    });
+
+    it.each([
+      { source: 'environment', environment: envKey, project: projectKey, expected: envKey },
+      { source: 'project', environment: undefined, project: projectKey, expected: projectKey },
+      { source: 'global', environment: undefined, project: '', expected: globalKey },
+    ])('uses the $source credential when it is the highest-priority candidate', async ({ environment, project, expected }) => {
+      vi.stubEnv('TAKT_OPENAI_API_KEY', environment);
+      fs.writeFileSync(path.join(getGlobalConfigDir(), filename), `openai_api_key: ${globalKey}\n`);
+      writeProjectCredentials(projectDirectory, `anthropic_api_key: fixture-project-anthropic\nopenai_api_key: ${project}\n`);
+
+      expect((await runCodex()).status).toBe('done');
+      expect(codexConstructorCalls[0]?.apiKey === expected).toBe(true);
+    });
+
+    it.each(['global', 'project'] as const)('ignores the key text outside the top-level credential mapping in the %s file', async (scope) => {
+      if (scope === 'global') {
+        fs.writeFileSync(path.join(getGlobalConfigDir(), filename), `unused: {openai_api_key: ${globalKey}}\n`);
+      } else {
+        writeProjectCredentials(projectDirectory, `note: "openai_api_key: ${projectKey}"\n`);
+      }
+
+      expect((await runCodex()).status).toBe('done');
+      expect(codexConstructorCalls[0]?.apiKey === undefined).toBe(true);
+    });
+
+    it.each([
+      { source: 'legacy config', environment: undefined, expected: legacyKey },
+      { source: 'environment override', environment: envKey, expected: envKey },
+    ])('uses the $source and warns about the existing config key without exposing its value', async ({ environment, expected }) => {
+      vi.stubEnv('TAKT_OPENAI_API_KEY', environment);
+      fs.writeFileSync(getGlobalConfigPath(), `language: en\nopenai_api_key: ${legacyKey}\n`);
+
+      expect((await runCodex()).status).toBe('done');
+      expect(codexConstructorCalls[0]?.apiKey === expected).toBe(true);
+      expectMigrationWarning(legacyKey);
+    });
+
+    it('does not warn when the legacy config key exists only in a YAML comment', async () => {
+      fs.writeFileSync(getGlobalConfigPath(), `language: en\n# openai_api_key: ${legacyKey}\n`);
+
+      expect((await runCodex()).status).toBe('done');
+      expect(codexConstructorCalls[0]?.apiKey === undefined).toBe(true);
+      expect(warnings().some((message) => message.includes('openai_api_key'))).toBe(false);
+    });
+
+    it('reports malformed legacy configuration without echoing the included key value', () => {
+      const configPath = getGlobalConfigPath();
+      fs.writeFileSync(configPath, `language: en\nopenai_api_key: "${legacyKey}\n`);
+
+      let failure: unknown;
+      try {
+        loadGlobalConfig();
+      } catch (error) {
+        failure = error;
+      }
+
+      expect(failure instanceof Error && failure.message.includes('config.yaml')).toBe(true);
+      expect(inspect(failure).includes(legacyKey)).toBe(false);
+      expect(warnings().some((message) => message.includes(legacyKey))).toBe(false);
+    });
+
+    it('reports the credentials file and YAML position without echoing the malformed entry', async () => {
+      const credentialsPath = path.join(getGlobalConfigDir(), filename);
+      const malformed = `openai_api_key: "${globalKey}`;
+      fs.writeFileSync(credentialsPath, `${malformed}\n`);
+
+      let failure: unknown;
+      try {
+        await runCodex();
+      } catch (error) {
+        failure = error;
+      }
+
+      expect(failure instanceof Error && failure.message.includes(credentialsPath)
+        && /line \d+, column \d+.*MISSING_CHAR/u.test(failure.message)).toBe(true);
+      expect([inspect(failure), ...warnings()].some((output) =>
+        output.includes(globalKey) || output.includes(malformed))).toBe(false);
+      expect(codexConstructorCalls).toHaveLength(0);
+    });
+
+    it.each([false, true])('saves telemetry without persisting the effective key (legacy key present: %s)', (hasLegacyKey) => {
+      const credentialsPath = path.join(getGlobalConfigDir(), filename);
+      const credentials = `openai_api_key: ${globalKey}\n`;
+      fs.writeFileSync(credentialsPath, credentials);
+      fs.writeFileSync(getGlobalConfigPath(), hasLegacyKey ? `openai_api_key: ${legacyKey}\n` : 'language: en\n');
+      vi.stubEnv('TAKT_OPENAI_API_KEY', envKey);
+
+      expect(enableRoutingTelemetry().localRecordingEnabled).toBe(true);
+
+      const saved = fs.readFileSync(getGlobalConfigPath(), 'utf-8');
+      expect(saved.includes('routing_decisions: true')).toBe(true);
+      expect(saved.includes('openai_api_key:')).toBe(hasLegacyKey);
+      expect(saved.includes(legacyKey)).toBe(hasLegacyKey);
+      expect([globalKey, envKey].some((secret) => saved.includes(secret))).toBe(false);
+      expect(fs.readFileSync(credentialsPath, 'utf-8') === credentials).toBe(true);
+    });
   });
 
   it.each([undefined, false, true].flatMap((aiReviewPermissions) =>

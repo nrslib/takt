@@ -1,4 +1,6 @@
 import { resolveToolActivityDisplayMode } from '../../shared/ui/ToolActivityDisplay.js';
+import { mcpExecutionCredentials } from '../../infra/config/runtime-provider/mcp-credentials.js';
+import { withProviderCredentialRedaction } from '../../infra/provider-credential-redaction.js';
 /**
  * AI call with automatic retry on stale/invalid session.
  *
@@ -455,9 +457,10 @@ export async function callAIWithRetry(
         if (abortController.signal.aborted) {
           throw abortController.signal.reason ?? new DOMException('The AI call was aborted', 'AbortError');
         }
-        const response = await providerAgent.call(
-          promptForProvider,
+        const response = await withProviderCredentialRedaction(
+          mcpExecutionCredentials(resolvedMcpServers?.servers ?? {}).values,
           providerCallOptions(activeSessionId, withToolActivityCall(trackedStream), conversationMcp),
+          (options) => providerAgent.call(promptForProvider, options),
         );
         return {
           response,
