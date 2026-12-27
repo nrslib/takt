@@ -989,6 +989,57 @@ describe('event driven daemon dispatcher', () => {
     expect(h.store.records.get('H2')?.state).toBe('queued');
   });
 
+  it.each([
+    { kind: 'watch_observation', observation: { kind: 'pr_changed', ...repositoryGoal, url: 'https://example.com/pr/1', state: 'MERGED',
+      targetId: 'pr', generation: 'watch-1', observedAt: '2026-11-03T00:00:00Z' } },
+    { kind: 'patrol', repositoryDirectory: repositoryGoal.repositoryDirectory, goalIds: [repositoryGoal.goalId] },
+  ] satisfies TurnEvent[])('starts and settles $kind in another conversation after result storage fails', async (event) => {
+    const h = await harness();
+    const directory = getGlobalConfigDir();
+    const store = new FileEventStore(directory);
+    const { dispatcher, runner } = await storedDispatcher(h, store);
+    const first = input('failed-result', 'conversation-a');
+    const followup = input('waiting-human', first.conversationId);
+    const independent = { ...input('independent-event', 'conversation-b'),
+      source: event.kind === 'patrol' ? 'daemon' as const : 'watcher' as const, event };
+    const storageError = new Error('Result storage failed');
+    const saves = vi.spyOn(store, 'saveResult').mockRejectedValueOnce(storageError);
+
+    try {
+      accepted(await dispatcher.accept(first));
+      await runner.finish(await runner.started(1));
+      await dispatcher.drain();
+      expect(h.failures).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ phase: 'settle', error: storageError }));
+
+      const queued = await dispatcher.accept(followup);
+      accepted(queued);
+      if (event.kind === 'patrol') {
+        accepted(await dispatcher.accept(input('waiting-ordinary-event', first.conversationId, 'other')));
+      }
+      const admitted = await dispatcher.accept(independent);
+      accepted(admitted);
+      await dispatcher.drain();
+
+      expect(runner.calls.map(({ input: { event } }) => event.eventId), 'Only the independent event should start after the failed turn')
+        .toEqual([first.eventId, independent.eventId]);
+      await runner.finish(await runner.started(2));
+      await dispatcher.drain();
+
+      const reader = new FileEventStore(directory);
+      expect(await reader.readTurns(independent.conversationId)).toEqual([{
+        operationId: admitted.operationId, acceptedSequence: admitted.acceptedSequence, pending: false,
+        outcome: { kind: 'completed', result: { kind: 'reply', message: independent.eventId } },
+      }]);
+      expect(await reader.readTurns(first.conversationId)).toContainEqual({
+        operationId: queued.operationId, acceptedSequence: queued.acceptedSequence, pending: true, message: followup.eventId,
+      });
+      expect(saves.mock.calls.map(([eventId]) => eventId)).toEqual([first.eventId, independent.eventId]);
+    } finally {
+      saves.mockRestore();
+      await stopAfterStorageFault(dispatcher);
+    }
+  });
+
   it('accepts and saves both turns after a one-time EIO releasing the first admission lock', async () => {
     const h = await harness();
     const directory = getGlobalConfigDir();

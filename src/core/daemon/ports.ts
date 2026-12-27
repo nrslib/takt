@@ -41,7 +41,7 @@ export interface EventStore {
 export interface TurnQueues {
   add(event: AcceptedEvent): void;
   confirm(eventId: string): void;
-  peekNext(canStart: (conversationId: string) => boolean): AcceptedEvent | undefined;
+  peekNext(conversationState: (conversationId: string) => 'ready' | 'busy' | 'settlement_failed'): AcceptedEvent | undefined;
   markStarted(eventId: string): void;
   defer(eventId: string): void;
   resumeGoal(target: { repositoryDirectory: string; goalId: string } | { conversationId: string; goalId: string }): void;
