@@ -72,12 +72,24 @@ describe('goal activity', () => {
     expect(hasFailedGoalWork(goal, tasks)).toBe(true);
   });
 
+  it('ignores a failed merge task belonging to another goal', () => {
+    expect(hasFailedGoalWork(goal, [
+      { goal_id: 'another-goal', merge_task: true, status: 'failed', completed_at: '2026-01-01T00:02:00.000Z' },
+    ])).toBe(false);
+  });
+
+  it('does not clear a failure when only another goal succeeded', () => {
+    expect(hasFailedGoalWork(goal, [
+      { goal_id: goal.id, merge_task: true, status: 'failed', completed_at: '2026-01-01T00:00:00.000Z' },
+      { goal_id: 'another-goal', merge_task: true, status: 'completed', completed_at: '2026-01-01T00:01:00.000Z' },
+    ])).toBe(true);
+  });
+
   it('keeps the failure indicator for non-merge work after a successful merge task', () => {
     const tasks = [
       { goal_id: goal.id, merge_task: true, status: 'failed', completed_at: '2026-01-01T00:00:00.000Z' },
       { goal_id: goal.id, merge_task: true, status: 'completed', completed_at: '2026-01-01T00:01:00.000Z' },
       { goal_id: goal.id, status: 'failed', completed_at: '2026-01-01T00:00:00.000Z' },
-      { goal_id: 'another-goal', merge_task: true, status: 'failed', completed_at: '2026-01-01T00:02:00.000Z' },
     ] as const;
     expect(isGoalAwaitingHumanMerge(goal, tasks)).toBe(true);
     expect(isGoalPatrolCandidate(goal, tasks)).toBe(false);
