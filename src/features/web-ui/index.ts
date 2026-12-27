@@ -13,6 +13,7 @@ import {
   acquireWebUiInstanceLock,
   stopWebUiInstance,
   WebUiAlreadyRunningError,
+  WebUiStartupInterruptedError,
   type StopWebUiResult,
   type WebUiInstance,
 } from './instance-lock.js';
@@ -50,7 +51,8 @@ export async function startWebUi(options: StartWebUiOptions): Promise<StartedWeb
   const globalConfigDirectory = getGlobalConfigDir();
   const lock = await acquireWebUiInstanceLock(globalConfigDirectory, options.port);
   let server: Server | undefined;
-  let publication: Promise<void> | undefined;
+  let lockRelease: Promise<void> | undefined;
+  const releaseLock = () => (lockRelease ??= lock.release());
   const chat = createWebChatService();
   const recordExit = createWebUiExitLogger(globalConfigDirectory);
   const close = (event: WebUiExitEvent) => {
@@ -120,8 +122,7 @@ export async function startWebUi(options: StartWebUiOptions): Promise<StartedWeb
     });
     server.once('close', () => {
       removeExitListeners();
-      // A successor can publish its origin only after this instance's writes finish.
-      void Promise.resolve(publication).finally(() => lock.release()).catch(() => undefined);
+      void releaseLock().catch(() => undefined);
     });
     const origin = await listenWebUiServer(server, options.port);
     process.once('SIGINT', onSigint);
@@ -129,13 +130,13 @@ export async function startWebUi(options: StartWebUiOptions): Promise<StartedWeb
     process.prependListener('SIGHUP', onSighup);
     process.on('uncaughtExceptionMonitor', onUncaughtException);
 
-    publication = lock.publishOrigin(origin);
-    await publication;
+    await lock.publishOrigin(origin);
+    if (!server.listening) throw new WebUiStartupInterruptedError();
     return { origin, server };
   } catch (error) {
     removeExitListeners();
     await closeWebUiServer(server);
-    await lock.release();
+    await releaseLock();
     throw error;
   }
 }

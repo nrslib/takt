@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
@@ -76,6 +76,19 @@ it('appends a stop request each time the Web UI is stopped', () => {
   if (process.platform !== 'win32') expect(statSync(logPath()).mode & 0o077).toBe(0);
 });
 
+it('starts the next log record on its own line after an incomplete write', () => {
+  const completeLine = '{"timestamp":"2026-01-01T00:00:00.000Z","pid":1,"reason":"stop-request"}';
+  const incompleteLine = '{"timestamp":"2026-01-01T00:01:00.000Z","pid":';
+  mkdirSync(join(configDirectory, 'logs'));
+  writeFileSync(logPath(), `${completeLine}\n${incompleteLine}`);
+
+  const child = runWebUi(stop, 0);
+
+  const lines = readFileSync(logPath(), 'utf8').trimEnd().split('\n');
+  expect(lines).toEqual([completeLine, incompleteLine, expect.any(String)]);
+  expect(JSON.parse(lines[2]!)).toEqual({ timestamp, pid: child.pid, reason: 'stop-request' });
+});
+
 it.skipIf(process.platform === 'win32').each(['SIGINT', 'SIGTERM'])(
   'records %s and preserves graceful shutdown',
   (signal) => {
@@ -144,22 +157,72 @@ it('does not evaluate an exception code getter', () => {
   expect(readExitRecords()).toEqual([{ timestamp, pid: child.pid, reason: 'uncaughtException', exceptionType: 'Error' }]);
 });
 
-it.skipIf(process.platform === 'win32')('records SIGTERM during endpoint publication and tears down monitoring', () => {
+it.skipIf(process.platform === 'win32')('reports interrupted startup and removes monitoring after SIGTERM during publication', () => {
   const child = runWebUi(`
-    if (server.listening) throw new Error('Web UI remained open after SIGTERM');
     setImmediate(() => { throw new Error('${syntheticFailure}'); });
   `, 1, `
+    const { default: assert } = await import('node:assert/strict');
     ${duringEndpointPublication(`
       const { once } = await import('node:events');
       const received = once(process, 'SIGTERM');
       process.kill(process.pid, 'SIGTERM');
       await received;
     `)}
-    const { server } = await startWebUi({ port: 0 });
+    await assert.rejects(startWebUi({ port: 0 }), { name: 'WebUiStartupInterruptedError' });
+    const { access } = await import('node:fs/promises');
+    await assert.rejects(access('web-ui/instance.json'), { code: 'ENOENT' });
   `);
 
   expect(child.stderr).toContain(syntheticFailure);
   expect(readExitRecords()).toEqual([{ timestamp, pid: child.pid, reason: 'signal', signal: 'SIGTERM' }]);
+});
+
+it('lets a successor publish while the stopped instance is still preparing its endpoint', () => {
+  const child = runWebUi('', 0, `
+    const { default: assert } = await import('node:assert/strict');
+    const { once } = await import('node:events');
+    const { createServer } = await import('node:net');
+    const { readFile, readdir } = await import('node:fs/promises');
+    const reservation = createServer().listen(0, '127.0.0.1');
+    await once(reservation, 'listening');
+    const { port } = reservation.address();
+    const closed = once(reservation, 'close');
+    reservation.close();
+    await closed;
+
+    const preparing = Promise.withResolvers();
+    const resume = Promise.withResolvers();
+    let firstPublication = true;
+    ${duringEndpointPublication(`
+      if (firstPublication) {
+        firstPublication = false;
+        await writeFile(path, ...args);
+        preparing.resolve();
+        await resume.promise;
+        return;
+      }
+    `)}
+    const interrupted = assert.rejects(startWebUi({ port }), { name: 'WebUiStartupInterruptedError' });
+    await preparing.promise;
+    let endpoint;
+    try {
+      ${stop}
+      await startWebUi({ port });
+      endpoint = await readFile('web-ui/endpoint.json', 'utf8');
+    } finally {
+      resume.resolve();
+    }
+
+    await interrupted;
+    assert.equal(await readFile('web-ui/endpoint.json', 'utf8'), endpoint);
+    assert.ok(!(await readdir('web-ui')).some((name) => name.startsWith('endpoint.json.')));
+    ${stop}
+  `);
+
+  expect(readExitRecords()).toEqual([
+    { timestamp, pid: child.pid, reason: 'stop-request' },
+    { timestamp, pid: child.pid, reason: 'stop-request' },
+  ]);
 });
 
 it('tears down monitoring when endpoint publication fails', () => {

@@ -1,4 +1,4 @@
-import { closeSync, constants, fstatSync, mkdirSync, openSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, mkdirSync, openSync, readSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { getSystemErrorMap, types } from 'node:util';
 import { getGlobalLogsDir } from '../../infra/config/paths.js';
@@ -36,7 +36,7 @@ function getExceptionDetails(error: unknown) {
 export function createWebUiExitLogger(configDirectory: string): (event: WebUiExitEvent) => void {
   const directory = getGlobalLogsDir(configDirectory);
   const path = join(directory, 'web-ui-exit.jsonl');
-  const flags = constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT
+  const flags = constants.O_RDWR | constants.O_APPEND | constants.O_CREAT
     | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0);
 
   return (event) => {
@@ -45,7 +45,13 @@ export function createWebUiExitLogger(configDirectory: string): (event: WebUiExi
       mkdirSync(directory, { recursive: true, mode: 0o700 });
       const descriptor = openSync(path, flags, 0o600);
       try {
-        if (!fstatSync(descriptor).isFile()) return;
+        const stats = fstatSync(descriptor);
+        if (!stats.isFile()) return;
+        const lastByte = Buffer.alloc(1);
+        // Keep even an interrupted record intact while separating the next one.
+        const needsNewline = stats.size > 0
+          && readSync(descriptor, lastByte, 0, 1, stats.size - 1) === 1
+          && lastByte[0] !== 0x0a;
         const record = {
           timestamp: new Date().toISOString(),
           pid: process.pid,
@@ -53,7 +59,7 @@ export function createWebUiExitLogger(configDirectory: string): (event: WebUiExi
           ...(event.reason === 'signal' ? { signal: event.signal } : {}),
           ...('error' in event ? getExceptionDetails(event.error) : {}),
         };
-        writeFileSync(descriptor, `${JSON.stringify(record)}\n`);
+        writeFileSync(descriptor, `${needsNewline ? '\n' : ''}${JSON.stringify(record)}\n`);
       } finally {
         closeSync(descriptor);
       }
