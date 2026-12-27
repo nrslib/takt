@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isGoalAwaitingHumanMerge, isGoalFinished, isGoalPatrolCandidate } from '../infra/goals/activity.js';
+import { hasFailedGoalWork, isGoalAwaitingHumanMerge, isGoalFinished, isGoalPatrolCandidate } from '../infra/goals/activity.js';
 import type { TaskRecord } from '../infra/task/schema.js';
 import { goalRecord } from './helpers/goal-fixtures.js';
 
@@ -26,26 +26,62 @@ describe('goal activity', () => {
   });
 
   it.each([
-    { statuses: ['failed', 'pending'], awaiting: false },
-    { statuses: ['failed', 'running'], awaiting: false },
-    { statuses: ['failed', 'completed'], awaiting: true },
-    { statuses: ['completed', 'failed'], awaiting: false },
-    { statuses: ['pending', 'completed'], awaiting: false },
-    { statuses: ['running', 'completed'], awaiting: false },
-  ] as const)('classifies merge attempts in tasks.yaml order: $statuses', ({ statuses, awaiting }) => {
-    const tasks = statuses.map((status) => ({ goal_id: goal.id, merge_task: true, status }));
+    { statuses: ['failed', 'pending'], awaiting: false, failed: false },
+    { statuses: ['failed', 'running'], awaiting: false, failed: false },
+    { statuses: ['failed', 'completed'], awaiting: true, failed: false },
+    { statuses: ['exceeded', 'completed'], awaiting: true, failed: false },
+    { statuses: ['pr_failed', 'completed'], awaiting: true, failed: false },
+    { statuses: ['completed', 'failed'], awaiting: false, failed: true },
+    { statuses: ['pending', 'completed'], awaiting: false, failed: false },
+    { statuses: ['running', 'completed'], awaiting: false, failed: false },
+  ] as const)('classifies merge attempts in tasks.yaml order: $statuses', ({ statuses, awaiting, failed }) => {
+    const tasks = statuses.map((status, index) => ({
+      goal_id: goal.id,
+      merge_task: true,
+      status,
+      completed_at: status === 'pending' || status === 'running'
+        ? null
+        : new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString(),
+    }));
     expect(isGoalAwaitingHumanMerge(goal, tasks)).toBe(awaiting);
     expect(isGoalPatrolCandidate(goal, tasks)).toBe(!awaiting);
+    expect(hasFailedGoalWork(goal, tasks)).toBe(failed);
   });
 
-  it('ignores failures after the latest merge task when they are unrelated work', () => {
-    const tasks: Task[] = [
-      { goal_id: goal.id, merge_task: true, status: 'completed' },
-      { goal_id: goal.id, status: 'failed' },
-      { goal_id: 'another-goal', merge_task: true, status: 'failed' },
-    ];
+  it('shows a retry failure recorded at the original task position after a later task succeeded', () => {
+    const tasks = [
+      {
+        goal_id: goal.id,
+        merge_task: true,
+        status: 'failed',
+        created_at: '2026-01-01T00:00:00.000Z',
+        started_at: '2026-01-01T00:03:00.000Z',
+        completed_at: '2026-01-01T00:04:00.000Z',
+      },
+      {
+        goal_id: goal.id,
+        merge_task: true,
+        status: 'completed',
+        created_at: '2026-01-01T00:01:00.000Z',
+        started_at: '2026-01-01T00:01:00.000Z',
+        completed_at: '2026-01-01T00:02:00.000Z',
+      },
+    ] as const;
     expect(isGoalAwaitingHumanMerge(goal, tasks)).toBe(true);
     expect(isGoalPatrolCandidate(goal, tasks)).toBe(false);
+    expect(hasFailedGoalWork(goal, tasks)).toBe(true);
+  });
+
+  it('keeps the failure indicator for non-merge work after a successful merge task', () => {
+    const tasks = [
+      { goal_id: goal.id, merge_task: true, status: 'failed', completed_at: '2026-01-01T00:00:00.000Z' },
+      { goal_id: goal.id, merge_task: true, status: 'completed', completed_at: '2026-01-01T00:01:00.000Z' },
+      { goal_id: goal.id, status: 'failed', completed_at: '2026-01-01T00:00:00.000Z' },
+      { goal_id: 'another-goal', merge_task: true, status: 'failed', completed_at: '2026-01-01T00:02:00.000Z' },
+    ] as const;
+    expect(isGoalAwaitingHumanMerge(goal, tasks)).toBe(true);
+    expect(isGoalPatrolCandidate(goal, tasks)).toBe(false);
+    expect(hasFailedGoalWork(goal, tasks)).toBe(true);
   });
 
   it.each<{ tasks: Task[] }>([
