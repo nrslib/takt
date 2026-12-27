@@ -453,7 +453,11 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
   private schedule(effects: DispatcherEffect[]): void {
     if (this.shutdown !== undefined || this.restoring) return;
     while (true) {
-      const event = this.nextRestoredEvent() ?? this.queues.peekNext((id) => !this.active.has(id));
+      const event = this.nextRestoredEvent() ?? this.queues.peekNext((id) => {
+        const active = this.active.get(id);
+        if (active === undefined) return 'ready';
+        return active.save === 'failed' ? 'settlement_failed' : 'busy';
+      });
       if (event === undefined) return;
       const restored = this.restoredTurns.get(event.eventId);
       if (restored !== undefined) {
