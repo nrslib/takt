@@ -14,13 +14,14 @@ function readProgramBlock(output) {
   let fence;
   let closed = false;
   for (const line of output.split(/\r?\n/)) {
-    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-    const language = marker?.[2].trim().toLowerCase();
+    const marker = /^([ \t]*)(`{3,}|~{3,})(.*)$/.exec(line);
+    const indent = marker?.[1].replace(/^ {0,3}$/, '');
+    const language = marker?.[3].trim().toLowerCase();
     if (fence === undefined) {
       if (!marker) continue;
       if (closed || (language !== '' && language !== 'json')) return undefined;
-      fence = marker[1];
-    } else if (marker?.[1].startsWith(fence) && language === '') {
+      fence = { indent, marker: marker[2] };
+    } else if (marker?.[2].startsWith(fence.marker) && indent === fence.indent && language === '') {
       fence = undefined;
       closed = true;
     } else {

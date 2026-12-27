@@ -6,6 +6,8 @@ import assess, { programs } from './salon.mjs';
 
 const proposal = JSON.parse(readFileSync(new URL('../fixtures/salon/program.json', import.meta.url)));
 const answer = (config, language = 'json') => '```' + language + '\n' + JSON.stringify(config) + '\n```';
+const listAnswer = (config, language) => '1. Recommended program\n\n'
+  + answer(config, language).split('\n').map(line => '    ' + line).join('\n');
 
 for (const [venue, program] of Object.entries(programs)) {
   const coast = venue === 'coast';
@@ -91,6 +93,34 @@ test('accepts one JSON program in a fence with or without the JSON tag', () => {
   assert.equal(assess(tildeFence, { vars: { venue: 'coast' } }).pass, true);
 });
 
+test('accepts one four-space-indented JSON fence in a numbered list with or without a tag', () => {
+  for (const language of ['json', '']) {
+    assert.equal(assess(listAnswer(programs.coast, language), { vars: { venue: 'coast' } }).pass, true);
+  }
+});
+
+test('rejects answers containing both a top-level fence and a list fence', () => {
+  const topLevel = answer(programs.coast);
+  for (const language of ['json', '']) {
+    const nested = listAnswer(programs.coast, language);
+    for (const output of [topLevel + '\n\n' + nested, nested + '\n\n' + topLevel]) {
+      assert.equal(assess(output, { vars: { venue: 'coast' } }).pass, false);
+    }
+  }
+});
+
+test('requires the closing fence to match the opening indentation level', () => {
+  const [opening, body, closing] = answer(programs.coast).split('\n');
+  const output = (start, end) => ' '.repeat(start) + opening + '\n' + body + '\n' + ' '.repeat(end) + closing;
+  const context = { vars: { venue: 'coast' } };
+  for (const [start, end] of [[0, 3], [3, 0], [5, 5]]) {
+    assert.equal(assess(output(start, end), context).pass, true);
+  }
+  for (const [start, end] of [[0, 4], [3, 4], [4, 0], [4, 5]]) {
+    assert.equal(assess(output(start, end), context).pass, false);
+  }
+});
+
 test('malformed or conflicting answers do not pass', () => {
   const tagged = answer(programs.coast);
   const untagged = answer(programs.coast, '');
@@ -116,5 +146,12 @@ test('rejects an unterminated fence before or after an otherwise valid program',
   const unclosed = '~~~javascript\nconst example = true;';
   for (const output of [unclosed + '\n' + tagged, tagged + '\n' + unclosed]) {
     assert.equal(assess(output, { vars: { venue: 'coast' } }).pass, false);
+  }
+});
+
+test('rejects a single unterminated JSON-tagged fence', () => {
+  for (const output of [answer(programs.coast), listAnswer(programs.coast, 'json')]) {
+    const unclosed = output.split('\n').slice(0, -1).join('\n');
+    assert.equal(assess(unclosed, { vars: { venue: 'coast' } }).pass, false);
   }
 });
