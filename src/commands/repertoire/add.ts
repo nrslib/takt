@@ -229,9 +229,9 @@ export async function repertoireAddCommand(spec: string): Promise<void> {
       sources: integritySources,
       externalPools,
       packageRoot,
-      copiedPoolNames,
+      selectedPoolRealPaths: new Set([...selectedPoolFiles].map(({ absolutePath }) => realpathNative(absolutePath))),
       copiedFacetNamesByType,
-      copiedPaths: new Set(targets.map(({ relativePath }) => relativePath)),
+      copiedFacetPaths: targets.filter(({ relativePath }) => relativePath.endsWith('.md')).map(({ absolutePath }) => absolutePath),
       owner,
       repo,
     });

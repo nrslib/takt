@@ -241,10 +241,10 @@ policies:
           sources: [{ content: workflowContent, path: 'workflows/test.yaml' }],
           externalPools: [],
           packageRoot,
-          copiedPoolNames: new Set<string>(),
+          selectedPoolRealPaths: new Set<string>(),
           // "actual-file" is NOT in the copied set → must throw.
           copiedFacetNamesByType: new Map([['policies', new Set<string>()]]),
-          copiedPaths: new Set(),
+          copiedFacetPaths: [],
           owner: 'test',
           repo: 'repo',
         });
@@ -275,9 +275,9 @@ policies:
           sources: [{ content: workflowContent, path: 'workflows/test.yaml' }],
           externalPools: [],
           packageRoot,
-          copiedPoolNames: new Set<string>(),
+          selectedPoolRealPaths: new Set<string>(),
           copiedFacetNamesByType: new Map([['policies', new Set<string>(['actual-file'])]]),
-          copiedPaths: new Set(),
+          copiedFacetPaths: [],
           owner: 'test',
           repo: 'repo',
         });

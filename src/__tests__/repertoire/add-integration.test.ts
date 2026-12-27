@@ -250,6 +250,39 @@ describe('repertoireAddCommand install summary integration', () => {
     expect(mockConfirm).toHaveBeenCalledOnce();
   });
 
+  it('matches the selected pool when the workflow uses another case and only one definition exists', async (context) => {
+    mockPaths.root = mkdirTempRoot();
+    writeFileSync(join(mockPaths.root, 'CaseProbe'), '');
+    if (!existsSync(join(mockPaths.root, 'caseprobe'))) context.skip('Requires a case-insensitive filesystem');
+    externalPoolFixtures = {
+      'facet-pools/Reviewers.yaml': poolDefinition('review'),
+      'facets/policies/review.md': '# Review\n',
+    };
+    mockExecFileSync.mockImplementation(createPackageCommandHandler);
+
+    await repertoireAddCommand('github:owner/repo@main');
+
+    expect(mockConfirm).toHaveBeenCalledOnce();
+  });
+
+  it.for([
+    { kind: 'extends', review: '{extends:base}\n# Review\n', path: 'facets/policies/Base.md' },
+    { kind: 'include', review: '{{include:policies/base}}\n', path: 'facets/partials/policies/Base.md' },
+  ])('matches a copied $kind dependency reached through case-insensitive lookup', async ({ review, path }, context) => {
+    mockPaths.root = mkdirTempRoot();
+    writeFileSync(join(mockPaths.root, 'CaseProbe'), '');
+    if (!existsSync(join(mockPaths.root, 'caseprobe'))) context.skip('Requires a case-insensitive filesystem');
+    externalPoolFixtures = externalPoolFiles({
+      'facets/policies/review.md': review,
+      [path]: '# Base\n',
+    });
+    mockExecFileSync.mockImplementation(createPackageCommandHandler);
+
+    await repertoireAddCommand('github:owner/repo@main');
+
+    expect(mockConfirm).toHaveBeenCalledOnce();
+  });
+
   it('rejects a preferred pool symlink even when its target is copied', async () => {
     mockPaths.root = mkdirTempRoot();
     externalPoolFixtures = {
