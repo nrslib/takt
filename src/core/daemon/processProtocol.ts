@@ -95,7 +95,7 @@ const operationResult = z.discriminatedUnion('kind', [
 const outcome = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('deferred') }).strict(),
   z.object({ kind: z.literal('completed'), result: operationResult, change: change.optional(),
-    proposalEvent: z.object({ proposals: z.array(PendingSummarySchema), message: text.min(1) }).strict().optional() }).strict(),
+    proposalEvent: z.object({ proposals: z.array(PendingSummarySchema), message: text.min(1), redisplay: z.literal(true).optional() }).strict().optional() }).strict(),
   z.object({ kind: z.literal('failed'), message: text, change: change.optional() }).strict(),
   z.object({ kind: z.literal('interrupted'), message: text.optional(), change: change.optional() }).strict(),
 ]) satisfies z.ZodType<TurnOutcome>;

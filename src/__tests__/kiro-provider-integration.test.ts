@@ -15,6 +15,7 @@ vi.mock('node:child_process', () => ({
 
 import { invalidateGlobalConfigCache } from '../infra/config/global/globalConfig.js';
 import { listKiroSessions } from '../infra/kiro/sessionList.js';
+import { kiroSessionExists } from '../infra/kiro/sessionExistence.js';
 import { KiroProvider } from '../infra/providers/kiro.js';
 import { AGENT_FAILURE_CATEGORIES } from '../shared/types/agent-failure.js';
 
@@ -158,6 +159,30 @@ describe('KiroProvider integration', () => {
     expect(await listKiroSessions({ cwd: alias })).toEqual([{ ...session, cwd: target }]);
     expect(mockSpawn).toHaveBeenCalledWith('kiro-cli', ['chat', '--list-sessions', '--format', 'json'],
       expect.objectContaining({ cwd: target }));
+  });
+
+  it('passes the project credential to session listing and falls back to the global file', async () => {
+    const workspace = join(testDir, 'workspace');
+    const projectConfigDir = join(workspace, '.takt');
+    mkdirSync(projectConfigDir, { recursive: true });
+    vi.stubEnv('TAKT_KIRO_TRUSTED_WORKSPACES', JSON.stringify([workspace]));
+    const projectFile = join(projectConfigDir, 'credentials.yaml');
+    const projectKey = 'fixture-project-kiro-credential';
+    const globalKey = 'fixture-global-kiro-credential';
+    writeFileSync(projectFile, `kiro_api_key: ${projectKey}\n`);
+    writeFileSync(join(taktDir, 'credentials.yaml'), `kiro_api_key: ${globalKey}\n`);
+    const sessionId = 'sess_existing';
+    mockSpawnSuccess(JSON.stringify([{ cwd: workspace, sessions: [{ sessionId, source: 'v3' }] }]));
+
+    expect(await kiroSessionExists(workspace, sessionId)).toBe(true);
+    expect(mockSpawn).toHaveBeenCalledExactlyOnceWith('kiro-cli', ['chat', '--list-sessions', '--format', 'json'],
+      expect.objectContaining({ cwd: workspace }));
+    expect(mockSpawn.mock.calls[0]?.[2]?.env?.KIRO_API_KEY === projectKey).toBe(true);
+
+    rmSync(projectFile);
+    expect(await kiroSessionExists(workspace, sessionId)).toBe(true);
+    expect(mockSpawn).toHaveBeenCalledTimes(2);
+    expect(mockSpawn.mock.calls[1]?.[2]?.env?.KIRO_API_KEY === globalKey).toBe(true);
   });
 
   it.each(['another-workspace', undefined])('does not resume a session with workspace %s', async (listedWorkspace) => {

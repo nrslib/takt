@@ -59,6 +59,7 @@ export async function runSyncConflictResolver(
 
   return agent.call(prompt, {
     cwd: options.cwd,
+    projectCwd: options.projectCwd,
     ...(options.abortSignal === undefined ? {} : { abortSignal: options.abortSignal }),
     model: resolvedProviderModel.model,
     permissionMode: resolvedProviderModel.permissionMode ?? 'edit',

@@ -1,3 +1,4 @@
+import { isDenyAskUserQuestionHandler } from '../../core/workflow/ask-user-question-error.js';
 import type { AgentResponse } from '../../core/models/index.js';
 import type {
   AgentSetup,
@@ -5,7 +6,7 @@ import type {
   ProviderAgent,
   ProviderCallOptions,
 } from './types.js';
-import type { DeepSeekHarnessCallOptions } from '../deepseek-harness/types.js';
+import type { DeepSeekHarnessCallOptions, DeepSeekPermissionPreset } from '../deepseek-harness/types.js';
 import type { DeepSeekReasoningEffort } from '../../core/models/workflow-types.js';
 
 const SUPPORTED_REASONING_EFFORTS: readonly DeepSeekReasoningEffort[] = ['off', 'low', 'high', 'max'];
@@ -22,6 +23,18 @@ async function callDeepSeekHarnessLazy(
 ): Promise<AgentResponse> {
   const { callDeepSeekHarness } = await import('../deepseek-harness/index.js');
   return callDeepSeekHarness(agentType, prompt, options);
+}
+
+/** Map a TAKT permission mode to the DSH preset; explicit bypass takes precedence. */
+function mapPermissionModeToDshPreset(
+  permissionMode: ProviderCallOptions['permissionMode'],
+  bypassPermissions: boolean | undefined,
+): DeepSeekPermissionPreset | undefined {
+  if (bypassPermissions === true) return 'danger-full-access';
+  if (permissionMode === 'readonly') return 'read-only';
+  if (permissionMode === 'edit') return 'workspace-write';
+  if (permissionMode === 'full') return 'danger-full-access';
+  return undefined;
 }
 
 /** Fail closed before calling the client when an explicit option cannot be honored. */
@@ -42,9 +55,8 @@ function unsupportedConstraintResponse(
     || options.readonlyFileReadPaths !== undefined
   ) {
     constraint = 'read-only file access';
-  } else if (options.permissionMode !== undefined || options.bypassPermissions === true) {
-    constraint = 'permission controls';
-  } else if (options.onPermissionRequest !== undefined || options.onAskUserQuestion !== undefined) {
+  } else if (options.onPermissionRequest !== undefined
+    || (options.onAskUserQuestion !== undefined && !isDenyAskUserQuestionHandler(options.onAskUserQuestion))) {
     constraint = 'permission callbacks';
   } else if (options.allowedTools !== undefined) {
     constraint = 'allowedTools';
@@ -93,7 +105,7 @@ export class DeepSeekHarnessProvider implements Provider {
   }
 
   supportsPermissionControls(): boolean {
-    return false;
+    return true;
   }
 
   keepsAllowedToolWithoutEdit(_tool: string): boolean {
@@ -119,6 +131,12 @@ export class DeepSeekHarnessProvider implements Provider {
           abortSignal: options.abortSignal,
           sessionId: options.sessionId,
           model: options.model,
+          permissionMode: mapPermissionModeToDshPreset(options.permissionMode, options.bypassPermissions),
+          executionPhase: options.executionPhase,
+          ...(options.onAskUserQuestion !== undefined
+            && isDenyAskUserQuestionHandler(options.onAskUserQuestion)
+            ? { denyUserQuestions: true }
+            : {}),
           providerOptions: effort === undefined
             ? providerOptions
             : { ...providerOptions, reasoningEffort: effort },

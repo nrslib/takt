@@ -1,7 +1,9 @@
+import { withProviderCredentialRedaction } from '../infra/provider-credential-redaction.js';
 import { afterEach, expect, it } from 'vitest';
+import type { StreamEvent } from '../shared/types/provider.js';
 import { RemoteCredentialsConfigSchema, DaemonConfigSchema } from '../core/models/daemon-config-schema.js';
 import { resolveRemoteCredentials, remoteCredentialConfigOverrides } from '../features/workerPool/remoteCredentials.js';
-import { setExecutionSecrets, redactExecutionSecrets, getExecutionSecrets, redactExecutionValue, redactTruncatedExecutionSecrets } from '../shared/utils/execution-secrets.js';
+import { setExecutionSecrets, withExecutionSecrets, redactExecutionSecrets, getExecutionSecrets, redactExecutionValue, redactTruncatedExecutionSecrets } from '../shared/utils/execution-secrets.js';
 import { sanitizeSensitiveText, createSensitiveTextStreamRedactor } from '../shared/utils/sensitiveText.js';
 import { sanitizeTextForStorage, sanitizeTraceParamsForMode } from '../features/tasks/execute/traceReportRedaction.js';
 import { remoteGitCredentialHelper } from '../infra/task/git-credential-helper.js';
@@ -57,17 +59,17 @@ it('serializes credential references without resolving them or losing their daem
   expect(JSON.stringify(serialized)).toContain('${API_AUTH}');
 });
 
-it('resolves only configured references into task environment and leaves the source environment unchanged', () => {
+it('resolves only configured references into task environment and leaves the source environment unchanged', async () => {
   const source = { GIT_AUTH: 'fake-git-value', GH_AUTH: 'fake-gh-value', PROVIDER_AUTH: 'fake-provider-value',
     WORKER_TOKEN: 'connection-value', OPENAI_API_KEY: 'worker-value' };
   const config = RemoteCredentialsConfigSchema.parse({ git: '${GIT_AUTH}', gh: '${GH_AUTH}', providers: { openai: '${PROVIDER_AUTH}' } });
-  const result = resolveRemoteCredentials(config, source);
+  const result = await resolveRemoteCredentials(config, source);
   expect(result).toMatchObject({ TAKT_REMOTE_GIT_TOKEN: 'fake-git-value', GH_TOKEN: 'fake-gh-value',
     GITHUB_TOKEN: 'fake-gh-value', OPENAI_API_KEY: 'fake-provider-value' });
   expect(result).not.toHaveProperty('WORKER_TOKEN');
   expect(source.OPENAI_API_KEY).toBe('worker-value');
-  expect(resolveRemoteCredentials(undefined, source)).toEqual({});
-  expect(() => resolveRemoteCredentials(config, {})).toThrow('GIT_AUTH');
+  await expect(resolveRemoteCredentials(undefined, source)).resolves.toEqual({});
+  await expect(resolveRemoteCredentials(config, {})).rejects.toThrow('GIT_AUTH');
 });
 
 it('overrides worker TAKT authentication only for explicitly delivered provider keys', () => {
@@ -152,4 +154,59 @@ it('builds a static Git helper without embedding the credential value', () => {
   expect(remoteGitCredentialHelper()).toContain('TAKT_REMOTE_GIT_TOKEN');
   expect(remoteGitCredentialHelper()).toContain('TAKT_REMOTE_GIT_ORIGIN');
   expect(remoteGitCredentialHelper()).toContain('fields.host===url.host');
+});
+
+it('keeps credential redaction scoped to overlapping asynchronous calls', async () => {
+  const first = 'fixture-first-scoped-credential';
+  const second = 'fixture-second-scoped-credential';
+  async function observe(own: string, other: string) {
+    return withExecutionSecrets([own], async () => {
+      await Promise.resolve();
+      expect(redactExecutionSecrets(own) === '[REDACTED]').toBe(true);
+      expect(redactExecutionSecrets(other) === other).toBe(true);
+    });
+  }
+  await Promise.all([observe(first, second), observe(second, first)]);
+  expect(getExecutionSecrets().some((value) => value === first || value === second)).toBe(false);
+});
+
+it('redacts provider diagnostics without altering response content or streamed text', async () => {
+  const secret = 'fixture-provider-credential';
+  const timestamp = new Date();
+  const content = `Provider output: ${secret}`;
+  const events: StreamEvent[] = [];
+  const response = await withProviderCredentialRedaction([secret], {
+    onStream: (event) => {
+      expect(getExecutionSecrets()).not.toContain(secret);
+      events.push(event);
+    },
+  }, async (options) => {
+    options.onStream({ type: 'text', data: { text: content } });
+    options.onStream({ type: 'error', data: { message: `Authentication error: ${secret}` } });
+    return { persona: 'fixture', status: 'error', timestamp, content, error: `Authentication error: ${secret}` };
+  });
+
+  expect(response).toMatchObject({ timestamp, status: 'error', content, error: 'Authentication error: [REDACTED]' });
+  expect(events).toEqual([
+    { type: 'text', data: { text: content } },
+    { type: 'error', data: { message: 'Authentication error: [REDACTED]' } },
+  ]);
+});
+
+it.each([undefined, 'usage limit reached'])('redacts a reset time independently of the error message (%s)', async (error) => {
+  const secret = 'fixture-reset-time-credential';
+  const rateLimitInfo = { provider: 'claude-headless', source: 'sdk_error', detectedAt: new Date() } as const;
+
+  const response = await withProviderCredentialRedaction([secret], {}, async () => ({
+    persona: 'fixture',
+    status: 'rate_limited',
+    content: '',
+    timestamp: rateLimitInfo.detectedAt,
+    error,
+    rateLimitInfo: { ...rateLimitInfo, resetAtRaw: `2:30pm ${secret}` },
+  }));
+
+  expect(response.status).toBe('rate_limited');
+  expect(response.error).toBe(error);
+  expect(response.rateLimitInfo).toEqual({ ...rateLimitInfo, resetAtRaw: '2:30pm [REDACTED]' });
 });

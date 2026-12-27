@@ -26,6 +26,7 @@ import {
   resolveAliasedPreviewCount,
 } from '../configKeyAliases.js';
 import { normalizeObservabilityConfig } from '../observabilityConfig.js';
+import { credentialAt, PROVIDER_CREDENTIAL_FIELDS } from '../credentials.js';
 import { getGlobalConfigPath } from '../paths.js';
 import { invalidateAllResolvedConfigCache } from '../resolutionCache.js';
 import { getConfigSnapshot } from '../configSnapshot.js';
@@ -39,7 +40,7 @@ import {
   omitDeprecatedAssistantGherkin,
   warnDeprecatedAssistantGherkin,
 } from '../deprecatedAssistantConfig.js';
-import { readManagerGithubAccountsSync, withManagerGithubAccountsLockSync } from './managerGithubAccountsSync.js';
+import { readGlobalConfigForSave, withManagerGithubAccountsLockSync } from './managerGithubAccountsSync.js';
 import { registerGlobalConfigCacheInvalidator } from './globalConfigCache.js';
 import { writeFileAtomic } from '../../../shared/utils/atomic-file.js';
 import { PrivateFileCapacityError } from '../../daemon/privateFile.js';
@@ -257,7 +258,7 @@ export class GlobalConfigManager {
       },
       manager: parsed.manager === undefined ? undefined : {
         permission: parsed.manager.permission, providerPermissions: parsed.manager.provider_permissions,
-        patrolInterval: parsed.manager.patrol_interval, refreshIntervalMs: parsed.manager.refresh_interval_ms, autoRun: parsed.manager.auto_run, preserveGoalWorktree: parsed.manager.preserve_goal_worktree, workflows: parsed.manager.workflows, runtimeAssignments: parsed.manager.runtime_assignments, mainMerge: parsed.manager.main_merge, notifications: parsed.manager.notifications,
+        patrolInterval: parsed.manager.patrol_interval, refreshIntervalMs: parsed.manager.refresh_interval_ms, autoRun: parsed.manager.auto_run, preserveGoalWorktree: parsed.manager.preserve_goal_worktree, workflows: parsed.manager.workflows, runtimeAssignments: parsed.manager.runtime_assignments, mainMerge: parsed.manager.main_merge, finalReview: parsed.manager.final_review, notifications: parsed.manager.notifications,
         slack: parsed.manager.slack === undefined ? undefined : { allowedUserIds: parsed.manager.slack.allowed_user_ids },
       },
       merge: parsed.merge,
@@ -318,7 +319,12 @@ export class GlobalConfigManager {
     const configPath = getGlobalConfigPath();
     withManagerGithubAccountsLockSync(dirname(configPath), () => {
       const raw = serializeGlobalConfig(config);
-      const accounts = readManagerGithubAccountsSync(dirname(configPath));
+      const previous = readGlobalConfigForSave(dirname(configPath));
+      for (const [key] of Object.values(PROVIDER_CREDENTIAL_FIELDS)) {
+        const stored = credentialAt(previous?.raw, [key]);
+        if (typeof stored === 'string') raw[key] = stored;
+      }
+      const accounts = previous?.daemon.manager_github_accounts ?? {};
       const daemon = getRecord(raw.daemon) ?? {};
       if (Object.keys(accounts).length === 0) delete daemon.manager_github_accounts;
       else daemon.manager_github_accounts = accounts;

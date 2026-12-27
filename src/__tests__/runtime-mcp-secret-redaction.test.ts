@@ -94,6 +94,58 @@ describe('redactMcpServerForLog (MCP-ENV secret redaction)', () => {
     });
   });
 
+  it('redacts legacy credential flags and URL query values', () => {
+    const value = 'fixture-mcp-literal-credential';
+    const stdio = redactMcpServerForLog({ type: 'stdio', command: 'example', args: ['--key', value, '-uuser:' + value] });
+    const http = redactMcpServerForLog({ type: 'http', url: `https://example.invalid/mcp?access_token=${value}&view=compact` });
+
+    expect(stdio.args).toEqual(['--key', '<redacted>', '-u<redacted>']);
+    expect(http.url).toBe('https://example.invalid/mcp?access_token=<redacted>&view=compact');
+  });
+
+  it.each(['x', 'fixture-long-userinfo-value'])('redacts URL userinfo with query-like text (%#) and preserves the actual URL', (value) => {
+    const userinfo = `fixture-user:fixture-private&token=${value}&fixture-tail`;
+    const queryCredential = 'fixture-query-value';
+    const server = {
+      type: 'http',
+      url: `https://${userinfo}@example.invalid/mcp?token=${queryCredential}&view=compact`,
+    } as const;
+    const safeUrl = 'https://<redacted>@example.invalid/mcp?token=<redacted>&view=compact';
+
+    const logged = redactMcpServerForLog(server);
+    const identity = buildMcpServerIdentity('remote', server);
+
+    expect.soft(logged.url).toBe(safeUrl);
+    expect.soft(identity).toContain(safeUrl);
+    expect.soft(identity).not.toContain('tail');
+    expect(identity).not.toContain(queryCredential);
+  });
+
+  it.each(['--key', '--password'])('preserves %s followed by another credential flag in logs and identities', (firstFlag) => {
+    const credential = 'fixture-argument-value';
+    const server = { type: 'stdio', command: 'srv', args: [firstFlag, '--token', credential, '--mode', 'safe'] } satisfies McpServerConfig;
+    const safeArgs = [firstFlag, '--token', '<redacted>', '--mode', 'safe'];
+
+    const logged = redactMcpServerForLog(server);
+    const identity = buildMcpServerIdentity('local', server);
+
+    expect.soft(logged.args).toEqual(safeArgs);
+    expect.soft(identity).toContain(JSON.stringify(safeArgs));
+    expect(identity).not.toContain(credential);
+  });
+
+  it('resolves a file reference in the value of a consecutive credential flag', () => {
+    const credential = 'fixture-file-argument-value';
+    const server = { type: 'stdio', command: 'srv', args: ['--key', '--token', '${MCP_TEST_KEY}', '--mode', 'safe'] } satisfies McpServerConfig;
+
+    const resolved = interpolateMcpEnv(server, {}, {
+      serverName: 'local',
+      resolve: (name) => name === 'MCP_TEST_KEY' ? credential : undefined,
+    });
+
+    expect(resolved).toMatchObject({ args: ['--key', '--token', credential, '--mode', 'safe'] });
+  });
+
   it('Given an sse server with headers, When redacted for log, Then header values are masked', () => {
     const result = redactMcpServerForLog({
       type: 'sse',

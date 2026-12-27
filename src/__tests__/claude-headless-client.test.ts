@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import type { ChildProcess } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -562,6 +562,23 @@ describe('callClaudeHeadless', () => {
     });
     expect(res.rateLimitInfo?.source).toBe('sdk_error');
     expect(res.rateLimitInfo?.resetAtRaw).toBe('Aug 16 at 1am (Asia/Tokyo)');
+  });
+
+  it('redacts a registered credential from the rate limit diagnostic and reset time', async () => {
+    const anthropicApiKey = 'fixture-claude-value-abcdef';
+    const resetTime = 'Aug 16 at 1am (Asia/Tokyo)';
+    stubSpawn({
+      stderrChunks: [`You've hit your weekly limit · resets ${resetTime} ${anthropicApiKey}`],
+      closeCode: 1,
+    });
+
+    const res = await callClaudeHeadless('agent', 'hi', { cwd: '/tmp', anthropicApiKey });
+
+    expect(res).toMatchObject({ status: 'rate_limited', errorKind: 'rate_limit', rateLimitInfo: { source: 'sdk_error' } });
+    expect(res.error).toContain('weekly limit');
+    expect(res.error).not.toContain(anthropicApiKey);
+    expect(res.rateLimitInfo?.resetAtRaw).toContain(resetTime);
+    expect(res.rateLimitInfo?.resetAtRaw).not.toContain(anthropicApiKey);
   });
 
   it('CLI stdout の subscription limit は stderr の通常診断と混在しても本文を保持する', async () => {
@@ -2067,6 +2084,34 @@ describe('callClaudeHeadless', () => {
     });
 
     expect(lastSpawnEnv?.ANTHROPIC_API_KEY).toBe('sk-ant-from-config');
+  });
+
+  it('uses the project credential for a Claude CLI launched in a different working directory', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'takt-claude-project-credential-'));
+    const projectCwd = join(root, 'project');
+    const cwd = join(root, 'worktree');
+    const projectCredential = 'fixture-claude-project-value';
+    vi.stubEnv('TAKT_CONFIG_DIR', join(root, 'global'));
+    vi.stubEnv('TAKT_ANTHROPIC_API_KEY', undefined);
+    vi.stubEnv('ANTHROPIC_API_KEY', undefined);
+    vi.stubEnv('TAKT_CLAUDE_CLI_PATH', undefined);
+    try {
+      for (const [dir, value] of [[projectCwd, projectCredential], [cwd, 'fixture-claude-worktree-value']] as const) {
+        mkdirSync(join(dir, '.takt'), { recursive: true });
+        writeFileSync(join(dir, '.takt', 'credentials.yaml'), `anthropic_api_key: ${value}\n`);
+      }
+      stubSpawn({ stdoutChunks: [`${JSON.stringify({ type: 'result', subtype: 'success', result: 'ok' })}\n`] });
+
+      const agent = new ClaudeHeadlessProvider().setup({ name: 'conflict-resolver' });
+      const result = await agent.call('Resolve conflicts', { cwd, projectCwd });
+
+      expect(result.status).toBe('done');
+      expect(vi.mocked(spawn).mock.calls[0]?.[2]).toMatchObject({ cwd });
+      expect(lastSpawnEnv?.ANTHROPIC_API_KEY).toBe(projectCredential);
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('baseUrl を ANTHROPIC_BASE_URL として subprocess env に注入し childProcessEnv より優先する', async () => {

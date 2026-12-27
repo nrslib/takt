@@ -1,3 +1,5 @@
+import { mcpExecutionCredentials } from '../config/runtime-provider/mcp-credentials.js';
+import { withExecutionSecrets } from '../../shared/utils/execution-secrets.js';
 /**
  * Codex provider implementation
  */
@@ -51,7 +53,7 @@ function toCodexOptions(options: ProviderCallOptions): CodexCallOptions {
     networkAccess: providerCodexOptions?.networkAccess,
     onStream: options.onStream,
     onActivity: options.onActivity,
-    openaiApiKey: options.openaiApiKey ?? resolveOpenaiApiKey(),
+    openaiApiKey: options.openaiApiKey ?? resolveOpenaiApiKey(options.projectCwd ?? options.cwd),
     baseUrl: providerCodexOptions?.baseUrl,
     skills: options.internalAgentIsolation === 'strict-readonly'
       ? { repo: false, user: false }
@@ -107,7 +109,8 @@ export class CodexProvider implements Provider {
     try {
       const codexOptions = toCodexOptions({ ...options, preparedMcp: prepared });
       const { config, env, configOverrides } = buildCodexSessionConfig(codexOptions);
-      await prepareCodexMcpIsolation(codexOptions, config, env, configOverrides);
+      await withExecutionSecrets([codexOptions.openaiApiKey, ...mcpExecutionCredentials(servers).values],
+        () => prepareCodexMcpIsolation(codexOptions, config, env, configOverrides));
     } finally {
       await prepared.dispose();
     }
@@ -136,7 +139,8 @@ export class CodexProvider implements Provider {
         };
       }
       const { input, developerInstructions } = packet;
-      return callCodexCustom(name, input, developerInstructions, codexOptions);
+      return withExecutionSecrets(mcpExecutionCredentials(options.mcpServers ?? {}).values,
+        () => callCodexCustom(name, input, developerInstructions, codexOptions));
     };
     const recoverFromCompaction: NonNullable<ProviderAgent['recoverFromCompaction']> = async (
       prompt,

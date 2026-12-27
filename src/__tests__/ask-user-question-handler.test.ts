@@ -7,6 +7,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
   AskUserQuestionDeniedError,
   createDenyAskUserQuestionHandler,
+  isDenyAskUserQuestionHandler,
 } from '../core/workflow/ask-user-question-error.js';
 import { createAskUserQuestionHandler } from '../infra/claude/ask-user-question-handler.js';
 import { SdkOptionsBuilder, buildSdkOptions } from '../infra/claude/options-builder.js';
@@ -114,6 +115,14 @@ describe('createDenyAskUserQuestionHandler', () => {
   it('should return a function', () => {
     const handler = createDenyAskUserQuestionHandler();
     expect(typeof handler).toBe('function');
+  });
+
+  it('should be recognized without invoking a real async handler', () => {
+    expect(isDenyAskUserQuestionHandler(createDenyAskUserQuestionHandler())).toBe(true);
+
+    const realHandler = vi.fn(async () => ({ answer: 'selected' }));
+    expect(isDenyAskUserQuestionHandler(realHandler)).toBe(false);
+    expect(realHandler).not.toHaveBeenCalled();
   });
 });
 
@@ -342,8 +351,13 @@ describe('SdkOptionsBuilder.createAskUserQuestionHooks — AskUserQuestionDenied
 
     const hookFn = preToolUseHooks![0]!.hooks[0]!;
     const input = {
+      hook_event_name: 'PreToolUse' as const,
+      session_id: 'session-1',
+      transcript_path: 'transcript.jsonl',
+      cwd: '/tmp/project',
       tool_name: 'AskUserQuestion',
       tool_input: { questions: [{ question: 'Test?' }] },
+      tool_use_id: 'tool-1',
     };
     const abortController = new AbortController();
 
@@ -364,8 +378,13 @@ describe('SdkOptionsBuilder.createAskUserQuestionHooks — AskUserQuestionDenied
     const hooks = SdkOptionsBuilder.createAskUserQuestionHooks(failingHandler);
     const hookFn = hooks['PreToolUse']![0]!.hooks[0]!;
     const input = {
+      hook_event_name: 'PreToolUse' as const,
+      session_id: 'session-1',
+      transcript_path: 'transcript.jsonl',
+      cwd: '/tmp/project',
       tool_name: 'AskUserQuestion',
       tool_input: { questions: [{ question: 'Test?' }] },
+      tool_use_id: 'tool-1',
     };
     const abortController = new AbortController();
 
@@ -384,8 +403,13 @@ describe('SdkOptionsBuilder.createAskUserQuestionHooks — AskUserQuestionDenied
     const hooks = SdkOptionsBuilder.createAskUserQuestionHooks(successHandler);
     const hookFn = hooks['PreToolUse']![0]!.hooks[0]!;
     const input = {
+      hook_event_name: 'PreToolUse' as const,
+      session_id: 'session-1',
+      transcript_path: 'transcript.jsonl',
+      cwd: '/tmp/project',
       tool_name: 'AskUserQuestion',
       tool_input: { questions: [{ question: 'Which option?' }] },
+      tool_use_id: 'tool-1',
     };
     const abortController = new AbortController();
 
@@ -454,8 +478,13 @@ describe('buildSdkOptions — AskUserQuestion hooks registration', () => {
 
     const hookFn = sdkOptions.hooks!['PreToolUse']![0]!.hooks[0]!;
     const input = {
+      hook_event_name: 'PreToolUse' as const,
+      session_id: 'session-1',
+      transcript_path: 'transcript.jsonl',
+      cwd: '/tmp/project',
       tool_name: 'AskUserQuestion',
       tool_input: { questions: [{ question: 'Choose?' }] },
+      tool_use_id: 'tool-1',
     };
     const abortController = new AbortController();
 

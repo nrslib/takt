@@ -538,10 +538,7 @@ describe('callAIWithRetry', () => {
     const { provider, capture } = createScenarioProvider([
       { content: 'done', sessionId: 'deepseek-session' },
     ]);
-    const deepseekProvider = provider as SessionContext['provider'] & {
-      supportsPermissionControls: () => boolean;
-    };
-    deepseekProvider.supportsPermissionControls = () => false;
+    const deepseekProvider = provider as SessionContext['provider'];
     mockGetProvider.mockReturnValue(deepseekProvider);
     const ctx: SessionContext = {
       provider: deepseekProvider,
@@ -565,10 +562,7 @@ describe('callAIWithRetry', () => {
     const { provider, capture } = createScenarioProvider([
       { content: 'done', sessionId: 'deepseek-session' },
     ]);
-    const deepseekProvider = provider as SessionContext['provider'] & {
-      supportsPermissionControls: () => boolean;
-    };
-    deepseekProvider.supportsPermissionControls = () => false;
+    const deepseekProvider = provider as SessionContext['provider'];
     mockGetProvider.mockReturnValue(deepseekProvider);
     const ctx: SessionContext = {
       provider: deepseekProvider,

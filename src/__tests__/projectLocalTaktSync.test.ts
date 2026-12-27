@@ -12,13 +12,14 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import {
   ensureWorktreeTaktGitignore,
   ensureWorktreeTaktRuntimeProtection,
   syncProjectLocalTaktForRetry,
 } from '../infra/task/projectLocalTaktSync.js';
 import { autoCommitAndPush } from '../infra/task/autoCommit.js';
+import { initProjectDirs } from '../infra/config/global/initialization.js';
 
 const tempDirs: string[] = [];
 
@@ -61,6 +62,33 @@ afterEach(() => {
   for (const dir of tempDirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+describe('project initialization Git visibility', () => {
+  it.each(['default', 'existing'] as const)('ignores credentials and leaves the sample trackable with %s ignore rules', (setup) => {
+    const project = createTempDir('takt-project-credentials-git-');
+    git(project, ['init', '--quiet']);
+    const credentials = '.takt/credentials.yaml';
+    const sample = '.takt/credentials.sample.yaml';
+    const cache = '.takt/user-cache';
+    if (setup === 'existing') {
+      mkdirSync(join(project, '.takt'));
+      writeFileSync(join(project, '.takt', '.gitignore'), '/user-cache\n');
+      writeFileSync(join(project, cache), 'ignored fixture\n');
+    }
+
+    initProjectDirs(project);
+
+    const ignored = spawnSync('git', ['check-ignore', '--', credentials], { cwd: project, encoding: 'utf-8' });
+    expect(ignored.error).toBeUndefined();
+    expect(ignored.status).toBe(0);
+    expect(ignored.stdout.trim()).toBe(credentials);
+    const untracked = git(project, ['ls-files', '--others', '--exclude-standard', '--', sample, credentials]).trim();
+    expect(untracked).toBe(sample);
+    if (setup === 'existing') {
+      expect(git(project, ['check-ignore', '--', cache]).trim()).toBe(cache);
+    }
+  });
 });
 
 describe('syncProjectLocalTaktForRetry', () => {

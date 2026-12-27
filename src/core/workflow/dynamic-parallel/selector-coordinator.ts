@@ -175,7 +175,9 @@ export class DynamicParallelSelectorCoordinator {
         renderPhaseContext(assignment, 1, this.deps.engineOptions.language ?? 'en'),
         instruction,
       ].join('\n\n');
-      const mcp = resolveInternalAgentMcpServers(this.deps.engineOptions.mcpAssignment);
+      const mcp = resolveInternalAgentMcpServers(
+        this.deps.engineOptions.mcpAssignment, undefined, this.deps.engineOptions.projectCwd ?? this.deps.getCwd(),
+      );
       response = await executeStructuredAgent(
         phaseInstruction,
         selectorContract.providerSchema,

@@ -83,7 +83,6 @@ export function DirectorDashboard() {
   const visibleInventory = listedGoals === inventory.goals ? inventory : { ...inventory, goals: listedGoals };
   const hasNewNotices = preparedNotices.some(({ id }) => !seenNotices.has(id));
   const conversationVisible = target !== null;
-  const directorConversation = view.surface === 'conversation' && target === DIRECTOR;
   const context = view.surface !== 'conversation' || target === null ? null : contexts.get(target) ?? null;
   const scope = context === null ? boardOrTargetScope : contextScope(target, context);
   const selectedGoal = context?.kind === 'goal' ? inventory.goals.find(({ id }) => id === context.id) : undefined;
@@ -167,7 +166,7 @@ export function DirectorDashboard() {
     : context?.kind === 'proposal' ? selectedProposal !== undefined && !proposalChanged && page?.proposalDiscussion === true : true;
   const composer = useComposer(scope, target, contextMessage, context?.kind === 'proposal'
     ? `${context.title} · 第${context.revision}版` : context?.title ?? (boardAttachment ? goalTitle : undefined), conversationAvailable && contextAvailable,
-    webOperationIds, page, directorConversation, conversationAvailable, (sentTarget, sentScope, proposal) => {
+    webOperationIds, page, view.surface === 'conversation' && target !== null, conversationAvailable, (sentTarget, sentScope, proposal) => {
     const displayed = displayedConversation.current;
     if (displayed.target === sentTarget && (proposal === true || displayed.scope === sentScope)) {
       jumpToLatest();
@@ -241,6 +240,7 @@ export function DirectorDashboard() {
     if (nextTarget !== DIRECTOR && (!inventoryAvailable || !inventory.managers.some(({ id }) => id === nextTarget))) return;
     closeOverlayForNavigation();
     if (view.surface !== 'conversation' || view.target !== nextTarget) {
+      setGoalsSelection(null);
       if (drawer === 'notice') setDrawer(null);
       navigate({ surface: 'conversation', target: nextTarget });
     }

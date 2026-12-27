@@ -16,9 +16,11 @@ export function useManagerSummaryApproval({ dismissSummary, discussProposal }: {
   discussProposal: (proposal: PendingSummary) => void;
 }) {
   const selected = useRef<GoalProposalChoice>('dismiss');
+  const choiceNavigated = useRef(false);
   const [choice, setChoice] = useState<GoalProposalChoice>('dismiss');
   const reset = () => {
     selected.current = 'dismiss';
+    choiceNavigated.current = false;
     setChoice(selected.current);
   };
   const [pending, updatePending] = useState<PendingSummary | null>(null);
@@ -38,6 +40,10 @@ export function useManagerSummaryApproval({ dismissSummary, discussProposal }: {
     void dismissSummary(target);
     reset();
   };
+  const close = (): void => {
+    setPending(null);
+    reset();
+  };
   const handleIssueInput = (target: PendingSummary | null, key: Key, canApprove: boolean,
     register: (proposal: PendingSummary, createIssue: boolean) => Promise<void>): boolean => {
     const choice = latestIssueChoice.current;
@@ -53,6 +59,7 @@ export function useManagerSummaryApproval({ dismissSummary, discussProposal }: {
   const handleInput = (target: PendingSummary, key: Key,
     verify: (target: PendingSummary) => Promise<void>): boolean => {
     if (key.upArrow || key.downArrow) {
+      choiceNavigated.current = true;
       selected.current = moveGoalProposalChoice(selected.current, key.upArrow);
       setChoice(selected.current);
       return true;
@@ -70,12 +77,11 @@ export function useManagerSummaryApproval({ dismissSummary, discussProposal }: {
       }
       return true;
     }
-    if (key.escape) { dismiss(target); return true; }
-    // Typing resumes conversation and leaves the summary unavailable to UI approval.
-    dismiss(target);
-    return false;
+    close();
+    return key.escape;
   };
 
-  return { pending, setPending, choice, reset, dismiss, handleInput, issueChoice, handleIssueInput,
-    closeIssueChoice: () => setIssueChoice(null), isChoosingIssue: () => latestIssueChoice.current !== null };
+  return { pending, setPending, choice, reset, close, handleInput, issueChoice, handleIssueInput,
+    closeIssueChoice: () => setIssueChoice(null), isChoosingIssue: () => latestIssueChoice.current !== null,
+    isChoiceNavigated: () => choiceNavigated.current };
 }

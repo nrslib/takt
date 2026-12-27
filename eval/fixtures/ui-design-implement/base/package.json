@@ -1,0 +1,12 @@
+{
+  "name": "ui-design-eval-fixture",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node --check src/app.js && node --check src/view.js && node --check src/service.js",
+    "lint": "node --check src/app.js && node --check src/view.js && node --check src/service.js",
+    "test": "node --test tests/*.test.mjs",
+    "test:it": "npm test"
+  }
+}

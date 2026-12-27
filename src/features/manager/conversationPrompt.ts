@@ -42,6 +42,7 @@ export function buildManagerTurnPrompt(input: {
   lang: 'ja' | 'en';
   event: TurnEvent & { unreadableGoalIds?: readonly string[] };
   directorProposals?: readonly PendingSummary[];
+  managerProposals?: readonly PendingSummary[];
   attachedProposal?: PendingSummary;
   availableManagerResults?: readonly ManagerDelegationRef[];
   managerResultLookupFailed?: true;
@@ -61,6 +62,7 @@ export function buildManagerTurnPrompt(input: {
       body = JSON.stringify({ speaker: event.speaker, text: event.command.text,
         ...(input.attachedProposal === undefined ? {} : { attachedProposal: proposalForPrompt(input.attachedProposal) }),
         ...(input.directorProposals === undefined ? {} : { proposals: input.directorProposals.map(proposalForPrompt) }),
+        ...(input.managerProposals === undefined ? {} : { proposals: input.managerProposals.map(proposalForPrompt) }),
         ...(input.availableManagerResults === undefined || input.availableManagerResults.length === 0 ? {} : { availableManagerResults: input.availableManagerResults }),
         ...(input.managerResultLookupFailed ? { managerResultLookupFailed: true } : {}),
         ...(event.command.requestProposal === true ? { requestProposal: true } : {}),
@@ -96,6 +98,7 @@ export function buildManagerTurnPrompt(input: {
   return [
     ...(input.interruptedMessage == null ? [] : [renderTemplate(loadTemplate('manager_turn_interrupted', lang).trim(), { body: input.interruptedMessage })]),
     loadTemplate('manager_turn', lang, { [kind]: true, body, proposalDiscussion: input.attachedProposal !== undefined,
+      managerProposalActions: input.managerProposals !== undefined,
       directorProposalBatch: event.kind === 'human_command' && event.command.kind === 'message' && event.command.requestProposalBatch === true }).trim(),
     ...(input.imageAttachments?.length ? [`Image attachments: ${JSON.stringify(input.imageAttachments)}`] : []),
   ].join('\n\n');

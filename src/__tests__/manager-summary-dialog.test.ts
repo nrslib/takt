@@ -69,11 +69,11 @@ describe.each(['ja', 'en'] as const)('goal proposal confirmation in %s', (lang) 
     expect(rows.slice(0, 3)).toEqual([summaryA.objective, `${getLabel('manager.summary.repository', lang)}: manager-repository`,
       getLabel('manager.summary.detailsInTranscript', lang)]);
     expect(rows.slice(3)).toEqual(lang === 'ja' ? [
-      'この内容でゴールを登録しますか？', 'このゴールについて話す', 'Quint で検証', '登録する', '登録せずに会話に戻る',
-      '「登録せずに会話に戻る」を選ぶか修正内容を直接入力すると、登録案を取り下げます。',
+      'この内容でゴールを登録しますか？', 'このゴールについて話す', 'Quint で検証', '登録する', '登録案を取り下げる',
+      'Esc や通常入力では案を保持します。Ctrl+P で再表示できます。',
     ] : [
-      'Register this goal?', 'Discuss this goal', 'Verify with Quint', 'Register goal', 'Return to conversation without registering',
-      'Choosing “Return to conversation without registering” or typing changes dismisses the proposal.',
+      'Register this goal?', 'Discuss this goal', 'Verify with Quint', 'Register goal', 'Dismiss this proposal',
+      'Esc or typing keeps the proposal. Ctrl+P shows it again.',
     ]);
   });
 
@@ -145,7 +145,7 @@ describe.each(['ja', 'en'] as const)('goal proposal confirmation in %s', (lang) 
       if (next === 'message') {
         await typeAndSubmit(context, 'Next message');
         await waitFor(() => expect(context.client.commands()).toEqual([
-          firstCommand, { kind: 'dismiss_summary', ...proposal }, { kind: 'message', text: 'Next message' },
+          firstCommand, { kind: 'message', text: 'Next message' },
         ]));
       } else {
         if (next === 'approve_summary') approveSummary(context);
@@ -318,7 +318,7 @@ describe.each(['ja', 'en'] as const)('goal proposal confirmation in %s', (lang) 
     await waitFor(() => expect(context.client.commands()).toEqual([approveCommand, dismissCommand]));
   });
 
-  it.each([ENTER, DOWN + ENTER, ESC])('dismisses the proposal without registration on %j', async (input) => {
+  it.each([ENTER, DOWN + ENTER])('dismisses the proposal without registration on %j', async (input) => {
     const context = mount(lang);
     await showProposal(context);
     if (input === DOWN + ENTER) context.app.stdin.write(DOWN);

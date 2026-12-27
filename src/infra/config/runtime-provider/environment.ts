@@ -370,6 +370,7 @@ function buildInternalAgents(
     selector: 'selector',
     assistant: 'assistant',
     'loop-judge': 'loopJudge',
+    'manager-final-review': 'managerFinalReview',
     'review-completion-judge': 'completionRetryJudge',
   };
   const result: InternalAgentEnvironment = {};

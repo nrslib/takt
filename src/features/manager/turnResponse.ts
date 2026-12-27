@@ -4,6 +4,7 @@ import type { ProviderType } from '../../infra/providers/index.js';
 import { toDisplayText } from '../tui/displayText.js';
 import { toManagerOutputSchema, toStrictManagerOutputSchema } from './outputSchema.js';
 import type { AgentResponse } from '../../core/models/response.js';
+import { ProposalActionSchema } from './proposalAction.js';
 
 const repositoryDirectory = z.string().min(1).optional();
 const storedSummary = GoalSummarySchema.extend({ repositoryDirectory });
@@ -58,18 +59,28 @@ const codexResponseSchema = responseSchema.extend({
   }, inputSummarySchema.nullable()),
 });
 
-export function getManagerOutputSchema(providerType: ProviderType): Record<string, unknown> {
-  return providerType === 'codex' ? codexOutputSchema : managerOutputSchema;
+export function getManagerOutputSchema(providerType: ProviderType, proposalActions?: true): Record<string, unknown> {
+  const schema = providerType === 'codex' ? codexOutputSchema : managerOutputSchema;
+  if (!proposalActions) return schema;
+  const result = structuredClone(schema) as { properties: Record<string, unknown>; required: string[] };
+  const actions = ProposalActionSchema.options.map((action) => providerType === 'codex' && action.shape.kind.value === 'revise'
+    ? action.extend({ proposalId: z.string(), revision: z.number() }) : action);
+  result.properties.proposalAction = toManagerOutputSchema(z.union([...actions, z.null()]));
+  result.required.push('proposalAction');
+  return result;
 }
 
-function normalizeResponseContent(content: string): unknown {
+function normalizeResponseContent(content: string, proposalActions: true | undefined): unknown {
   const trimmed = content.trimStart();
   const looksLikeArray = /^\[\s*(?:\]|\{|\[|"|-|\d|true\b|false\b|null\b|$)/u.test(trimmed);
   if (trimmed.startsWith('{') || looksLikeArray) return JSON.parse(content);
-  return { message: content, summary: null };
+  return { message: content, summary: null, ...(proposalActions ? { proposalAction: null } : {}) };
 }
 
-export function parseManagerResponse(response: AgentResponse, provider: ProviderType) {
-  const raw: unknown = response.structuredOutput ?? normalizeResponseContent(response.content);
-  return (provider === 'codex' ? codexResponseSchema : responseSchema).parse(raw);
+export function parseManagerResponse(response: AgentResponse, provider: ProviderType, proposalActions?: true) {
+  const raw: unknown = response.structuredOutput ?? normalizeResponseContent(response.content, proposalActions);
+  const schema = provider === 'codex' ? codexResponseSchema : responseSchema;
+  if (!proposalActions) return schema.parse(raw);
+  return schema.extend({ proposalAction: ProposalActionSchema.nullable() }).refine((value) =>
+    (value.summary !== null) === (value.proposalAction?.kind === 'create' || value.proposalAction?.kind === 'revise')).parse(raw);
 }

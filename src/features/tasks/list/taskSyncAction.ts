@@ -1,4 +1,6 @@
 import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { success, error as logError, StreamDisplay } from '../../../shared/ui/index.js';
 import { createLogger, getErrorMessage } from '../../../shared/utils/index.js';
 import { runSyncConflictResolver } from '../../../infra/service/runSyncConflictResolver.js';
@@ -57,6 +59,12 @@ export async function syncBranchWithRoot(
     return false;
   }
 
+  const mergeHeadPath = resolve(worktreePath, execFileSync('git', ['rev-parse', '--git-path', 'MERGE_HEAD'], {
+    cwd: worktreePath,
+    encoding: 'utf-8',
+    stdio: 'pipe',
+  }).trim());
+  const hadMergeInProgress = existsSync(mergeHeadPath);
   let mergeConflict = false;
   try {
     execFileSync('git', ['merge', SYNC_REF], {
@@ -100,6 +108,9 @@ export async function syncBranchWithRoot(
       originalInstruction: resolveTargetInstruction(target),
       onStream: display.createHandler(),
     });
+  } catch (err) {
+    if (!hadMergeInProgress && existsSync(mergeHeadPath)) abortMerge(worktreePath);
+    throw err;
   } finally {
     display.flush();
   }
