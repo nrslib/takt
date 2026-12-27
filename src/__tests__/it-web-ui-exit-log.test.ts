@@ -55,6 +55,18 @@ function duringEndpointPublication(action: string): string {
   `;
 }
 
+const failLockRelease = `
+  const link = fs.link;
+  fs.link = async (source, target) => {
+    if (basename(source) === 'instance.json' && target.endsWith('.claim')) {
+      releaseAttempted = true;
+      throw new Error('fixture lock release failure');
+    }
+    return link(source, target);
+  };
+  syncBuiltinESMExports();
+`;
+
 function logPath(): string {
   return join(configDirectory, 'logs', 'web-ui-exit.jsonl');
 }
@@ -76,6 +88,54 @@ it('appends a stop request each time the Web UI is stopped', () => {
   if (process.platform !== 'win32') expect(statSync(logPath()).mode & 0o077).toBe(0);
 });
 
+it('stops while its exit log write is stalled', () => {
+  const serverScript = `
+    import { startWebUi } from ${JSON.stringify(webUiModule)};
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    import { basename } from 'node:path';
+    const open = fs.openSync;
+    fs.openSync = (path, ...args) => {
+      if (typeof path === 'string' && basename(path) === 'web-ui-exit.jsonl') {
+        const deadline = Date.now() + 10_000;
+        const wait = new Int32Array(new SharedArrayBuffer(4));
+        while (!fs.existsSync('resume-log') && Date.now() < deadline) Atomics.wait(wait, 0, 0, 20);
+      }
+      return open(path, ...args);
+    };
+    syncBuiltinESMExports();
+    const { server } = await startWebUi({ port: 0 });
+    process.once('disconnect', () => {
+      if (server.listening) process.emit('SIGTERM');
+    });
+    process.send('listening');
+  `;
+  const child = runWebUi('', 0, `
+    const { spawn } = await import('node:child_process');
+    const { once } = await import('node:events');
+    const { writeFile } = await import('node:fs/promises');
+    const server = spawn(process.execPath, ['--input-type=module', '--eval', ${JSON.stringify(serverScript)}], {
+      stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+    });
+    const exited = once(server, 'exit');
+    try {
+      await Promise.race([
+        once(server, 'message'),
+        exited.then(() => { throw new Error('Web UI exited before listening'); }),
+      ]);
+      ${stop}
+    } finally {
+      await writeFile('resume-log', '');
+      if (server.connected) server.disconnect();
+      const [status, signal] = await exited;
+      if (status !== 0) throw new Error('Web UI exited with ' + (status ?? signal));
+    }
+    process.stdout.write(String(server.pid));
+  `);
+
+  expect(readExitRecords()).toEqual([{ timestamp, pid: Number(child.stdout), reason: 'stop-request' }]);
+});
+
 it('starts the next log record on its own line after an incomplete write', () => {
   const completeLine = '{"timestamp":"2026-01-01T00:00:00.000Z","pid":1,"reason":"stop-request"}';
   const incompleteLine = '{"timestamp":"2026-01-01T00:01:00.000Z","pid":';
@@ -90,10 +150,19 @@ it('starts the next log record on its own line after an incomplete write', () =>
 });
 
 it.skipIf(process.platform === 'win32').each(['SIGINT', 'SIGTERM'])(
-  'records %s and preserves graceful shutdown',
+  'records %s on receipt and preserves graceful shutdown',
   (signal) => {
-    const child = runWebUi(`process.kill(process.pid, ${JSON.stringify(signal)});`, 0);
+    const signalLiteral = JSON.stringify(signal);
+    const child = runWebUi(`process.kill(process.pid, ${signalLiteral});`, 0, `
+      const { existsSync, readFileSync } = await import('node:fs');
+      await startWebUi({ port: 0 });
+      process.once(${signalLiteral}, () => {
+        const path = 'logs/web-ui-exit.jsonl';
+        if (existsSync(path)) process.stdout.write(readFileSync(path, 'utf8'));
+      });
+    `);
 
+    expect(child.stdout).toBe(readFileSync(logPath(), 'utf8'));
     expect(readExitRecords()).toEqual([{ timestamp, pid: child.pid, reason: 'signal', signal }]);
   },
 );
@@ -157,25 +226,32 @@ it('does not evaluate an exception code getter', () => {
   expect(readExitRecords()).toEqual([{ timestamp, pid: child.pid, reason: 'uncaughtException', exceptionType: 'Error' }]);
 });
 
-it.skipIf(process.platform === 'win32')('reports interrupted startup and removes monitoring after SIGTERM during publication', () => {
-  const child = runWebUi(`
-    setImmediate(() => { throw new Error('${syntheticFailure}'); });
-  `, 1, `
-    const { default: assert } = await import('node:assert/strict');
-    ${duringEndpointPublication(`
-      const { once } = await import('node:events');
-      const received = once(process, 'SIGTERM');
-      process.kill(process.pid, 'SIGTERM');
-      await received;
-    `)}
-    await assert.rejects(startWebUi({ port: 0 }), { name: 'WebUiStartupInterruptedError' });
-    const { access } = await import('node:fs/promises');
-    await assert.rejects(access('web-ui/instance.json'), { code: 'ENOENT' });
-  `);
+it.skipIf(process.platform === 'win32').each([false, true])(
+  'records SIGTERM and reports interrupted startup (lock release fails: %s)',
+  (failRelease) => {
+    const child = runWebUi(`
+      setImmediate(() => { throw new Error('${syntheticFailure}'); });
+    `, 1, `
+      const { default: assert } = await import('node:assert/strict');
+      let releaseAttempted = false;
+      ${duringEndpointPublication(`
+        ${failRelease ? failLockRelease : ''}
+        const { once } = await import('node:events');
+        const received = once(process, 'SIGTERM');
+        process.kill(process.pid, 'SIGTERM');
+        await received;
+      `)}
+      await assert.rejects(startWebUi({ port: 0 }), { name: 'WebUiStartupInterruptedError' });
+      ${failRelease ? 'assert.ok(releaseAttempted);' : `
+        const { access } = await import('node:fs/promises');
+        await assert.rejects(access('web-ui/instance.json'), { code: 'ENOENT' });
+      `}
+    `);
 
-  expect(child.stderr).toContain(syntheticFailure);
-  expect(readExitRecords()).toEqual([{ timestamp, pid: child.pid, reason: 'signal', signal: 'SIGTERM' }]);
-});
+    expect(child.stderr).toContain(syntheticFailure);
+    expect(readExitRecords()).toEqual([{ timestamp, pid: child.pid, reason: 'signal', signal: 'SIGTERM' }]);
+  },
+);
 
 it('lets a successor publish while the stopped instance is still preparing its endpoint', () => {
   const child = runWebUi('', 0, `
@@ -225,18 +301,19 @@ it('lets a successor publish while the stopped instance is still preparing its e
   ]);
 });
 
-it('tears down monitoring when endpoint publication fails', () => {
+it('preserves the publication failure when lock release also fails', () => {
   const child = runWebUi(`
     setImmediate(() => { throw new Error('${syntheticFailure}'); });
   `, 1, `
+    const { default: assert } = await import('node:assert/strict');
     const publicationFailure = new Error('fixture publication failure');
-    ${duringEndpointPublication('throw publicationFailure;')}
-    try {
-      await startWebUi({ port: 0 });
-      throw new Error('Web UI startup succeeded despite the publication failure');
-    } catch (error) {
-      if (error !== publicationFailure) throw error;
-    }
+    let releaseAttempted = false;
+    ${duringEndpointPublication(`
+      ${failLockRelease}
+      throw publicationFailure;
+    `)}
+    await assert.rejects(startWebUi({ port: 0 }), (error) => error === publicationFailure);
+    assert.ok(releaseAttempted);
   `);
 
   expect(child.stderr).toContain(syntheticFailure);

@@ -52,11 +52,23 @@ export async function startWebUi(options: StartWebUiOptions): Promise<StartedWeb
   const lock = await acquireWebUiInstanceLock(globalConfigDirectory, options.port);
   let server: Server | undefined;
   let lockRelease: Promise<void> | undefined;
-  const releaseLock = () => (lockRelease ??= lock.release());
+  let stopRequested = false;
   const chat = createWebChatService();
   const recordExit = createWebUiExitLogger(globalConfigDirectory);
+  const releaseLock = () => {
+    lockRelease ??= lock.release().finally(() => {
+      // A stop caller waits for the lock to disappear, even if the log is slow.
+      if (stopRequested) recordExit({ reason: 'stop-request' });
+    });
+    return lockRelease;
+  };
   const close = (event: WebUiExitEvent) => {
-    if (server?.listening) recordExit(event);
+    if (!server?.listening) return;
+    if (event.reason === 'stop-request') {
+      stopRequested = true;
+    } else {
+      recordExit(event);
+    }
     void closeWebUiServer(server).catch(() => undefined);
   };
   const onSigint = () => close({ reason: 'signal', signal: 'SIGINT' });
@@ -135,8 +147,9 @@ export async function startWebUi(options: StartWebUiOptions): Promise<StartedWeb
     return { origin, server };
   } catch (error) {
     removeExitListeners();
-    await closeWebUiServer(server);
-    await releaseLock();
+    // Cleanup failures must not replace the error that prevented startup.
+    await closeWebUiServer(server).catch(() => undefined);
+    await releaseLock().catch(() => undefined);
     throw error;
   }
 }
