@@ -444,6 +444,8 @@ If you previously set `manager.slack.allowed_user_ids` per repository, move the 
 
 Store TAKT-managed API keys and tokens in environment variables, project `.takt/credentials.yaml`, or global `~/.takt/credentials.yaml`, in that order of precedence. Keep the populated files out of Git. Plaintext credentials in `config.yaml` and `runtime.yaml` trigger migration warnings in v0.83.0 and will cause errors in the next release.
 
+For Copilot, `TAKT_COPILOT_GITHUB_TOKEN` and `COPILOT_GITHUB_TOKEN` take precedence over `copilot_github_token` in `credentials.yaml`. The saved token takes precedence over `GH_TOKEN` and `GITHUB_TOKEN`.
+
 DeepSeek Harness reads its API key from an environment variable (default `DEEPSEEK_API_KEY`) or its own credential store (default `~/.dsh/.credentials.yaml`). Pi uses the Pi SDK credential store or provider environment variables. Neither reads TAKT’s `credentials.yaml`.
 
 Minimal `~/.takt/config.yaml`:

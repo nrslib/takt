@@ -439,6 +439,8 @@ director の TUI には画像を貼り付けて送れます。director は会話
 
 TAKT が管理する API キーやトークンは環境変数、プロジェクトの `.takt/credentials.yaml`、グローバルの `~/.takt/credentials.yaml` の順に参照します。値を入れたファイルは Git の管理対象から外してください。`config.yaml` や `runtime.yaml` に認証情報を直接書くと v0.83.0 では警告が出ます。次の版ではエラーになるため、環境変数か `credentials.yaml` に移してください。
 
+Copilot では `TAKT_COPILOT_GITHUB_TOKEN` と `COPILOT_GITHUB_TOKEN` が `credentials.yaml` の `copilot_github_token` より優先されます。`GH_TOKEN` や `GITHUB_TOKEN` を設定しても、ファイルに保存したトークンが優先されます。
+
 DeepSeek Harness は環境変数（既定は `DEEPSEEK_API_KEY`）か専用の認証情報ファイル（既定は `~/.dsh/.credentials.yaml`）を使います。Pi は Pi SDK の認証情報ストアかプロバイダーの環境変数を使います。どちらも TAKT の `credentials.yaml` は読み込みません。
 
 最小限の `~/.takt/config.yaml` は次の通りです。

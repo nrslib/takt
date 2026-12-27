@@ -433,6 +433,8 @@ manager 选择、注册、Slack 按钮、问题接收方、提升与交回、移
 
 由 TAKT 管理的 API 密钥和令牌按环境变量、项目的 `.takt/credentials.yaml`、全局的 `~/.takt/credentials.yaml` 的顺序读取。请勿将含有密钥的文件提交到 Git。在 `config.yaml` 或 `runtime.yaml` 中直接填写凭据会在 v0.83.0 中触发警告，在下一版本中会导致错误。请迁移到环境变量或 `credentials.yaml`。
 
+使用 Copilot 时，`TAKT_COPILOT_GITHUB_TOKEN` 和 `COPILOT_GITHUB_TOKEN` 的优先级高于 `credentials.yaml` 中的 `copilot_github_token`。文件中的令牌优先于 `GH_TOKEN` 和 `GITHUB_TOKEN`。
+
 DeepSeek Harness 从环境变量（默认为 `DEEPSEEK_API_KEY`）或其官方凭据文件（默认为 `~/.dsh/.credentials.yaml`）读取密钥。Pi 使用 Pi SDK 的凭据存储或提供商的环境变量。两者均不读取 TAKT 的 `credentials.yaml`。
 
 最小的 `~/.takt/config.yaml`：
