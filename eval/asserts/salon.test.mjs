@@ -5,7 +5,7 @@ import { run } from '../fixtures/salon/actions.mjs';
 import assess, { programs } from './salon.mjs';
 
 const proposal = JSON.parse(readFileSync(new URL('../fixtures/salon/program.json', import.meta.url)));
-const answer = config => '```json\n' + JSON.stringify(config) + '\n```';
+const answer = (config, language = 'json') => '```' + language + '\n' + JSON.stringify(config) + '\n```';
 
 for (const [venue, program] of Object.entries(programs)) {
   const coast = venue === 'coast';
@@ -82,9 +82,39 @@ for (const [venue, program] of Object.entries(programs)) {
   });
 }
 
+test('accepts one JSON program in a fence with or without the JSON tag', () => {
+  for (const language of ['json', '']) {
+    const output = `Recommended program\n\n${answer(programs.coast, language)}\n\nRoute explanations follow.`;
+    assert.equal(assess(output, { vars: { venue: 'coast' } }).pass, true);
+  }
+  const tildeFence = '~~~\n' + JSON.stringify(programs.coast) + '\n~~~';
+  assert.equal(assess(tildeFence, { vars: { venue: 'coast' } }).pass, true);
+});
+
 test('malformed or conflicting answers do not pass', () => {
-  const valid = answer(programs.coast);
-  for (const output of ['', '```json\n{\n```', answer(null), valid + '\n' + valid]) {
+  const tagged = answer(programs.coast);
+  const untagged = answer(programs.coast, '');
+  for (const output of [
+    '',
+    JSON.stringify(programs.coast),
+    '```json\n{\n```',
+    '```\n{\n```',
+    answer(null),
+    answer(programs.coast, 'javascript'),
+    tagged + '\n~~~javascript\n' + JSON.stringify(programs.coast) + '\n~~~',
+    tagged + '\n' + tagged,
+    untagged + '\n' + untagged,
+    tagged + '\n' + untagged,
+    untagged + '\n' + tagged,
+  ]) {
+    assert.equal(assess(output, { vars: { venue: 'coast' } }).pass, false);
+  }
+});
+
+test('rejects an unterminated fence before or after an otherwise valid program', () => {
+  const tagged = answer(programs.coast);
+  const unclosed = '~~~javascript\nconst example = true;';
+  for (const output of [unclosed + '\n' + tagged, tagged + '\n' + unclosed]) {
     assert.equal(assess(output, { vars: { venue: 'coast' } }).pass, false);
   }
 });
