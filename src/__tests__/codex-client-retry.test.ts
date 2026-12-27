@@ -1,4 +1,8 @@
-vi.mock('../infra/managed-providers/loader.js', () => import('./helpers/managed-sdk.js'));
+vi.mock('../infra/managed-providers/loader.js', async () => {
+  const { loadManagedSdk } = await import('./helpers/managed-sdk.js');
+  // The completion assessor runs real MCP commands against the development SDK.
+  return { loadManagedSdk: async (provider: string) => ({ ...await loadManagedSdk(provider), directory: process.cwd() }) };
+});
 vi.mock('../infra/codex/codex-spawn-guard.js', async (original) => ({
   ...await original<typeof import('../infra/codex/codex-spawn-guard.js')>(),
   captureCodexSdkExec: vi.fn(),
