@@ -3,12 +3,12 @@ import { dirname, join, relative, sep } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { collectStepFragmentUses, getOwnValue, isRecord } from '../../infra/config/loaders/workflowStepFragmentReader.js';
 import { collectPoolLocalFacetPaths } from '../../infra/config/loaders/facetPoolLocalFacet.js';
+import { readFacetPoolDependencies } from '../../infra/config/loaders/facetPoolDependencies.js';
+import { FACET_POOL_EXTENSIONS } from '../../infra/config/loaders/facetPoolLookupDirectories.js';
 import { ExternalFacetPoolFileRawSchema } from '../../infra/config/loaders/facetPoolSchema.js';
-import { isPathInside } from '../../shared/utils/pathBoundary.js';
 import { sanitizeTerminalText } from '../../shared/utils/text.js';
-import { STEP_FRAGMENT_EXTENSIONS } from './file-filter.js';
+import { MAX_FILE_SIZE, STEP_FRAGMENT_EXTENSIONS } from './file-filter.js';
 
-const FACET_POOL_EXTENSIONS = ['.yaml', '.yml'] as const;
 const FACET_TYPES = ['policies', 'knowledge'] as const;
 
 interface FragmentSource {
@@ -176,13 +176,13 @@ export function assertCopiedFacetPoolReferences(options: FacetPoolIntegrityOptio
     const pool = ExternalFacetPoolFileRawSchema.safeParse(parseYaml(source.content));
     if (!pool.success) continue;
     const sourceDir = dirname(join(options.packageRoot, source.path));
-    for (const facetPath of collectPoolLocalFacetPaths(pool.data, sourceDir, options.packageRoot)) {
-      if (!isPathInside(options.packageRoot, facetPath) || !existsSync(facetPath)) continue;
+    const facetPaths = collectPoolLocalFacetPaths(pool.data, sourceDir, options.packageRoot);
+    readFacetPoolDependencies(facetPaths, options.packageRoot, (facetPath, stats) => {
       const localPath = relative(options.packageRoot, facetPath).split(sep).join('/');
-      if (!options.copiedPaths.has(localPath)) {
+      if (!options.copiedPaths.has(localPath) || stats.size > MAX_FILE_SIZE) {
         throw new Error(`Facet "${sanitizeTerminalText(localPath)}" referenced by ${sanitizeTerminalText(source.path)} is excluded from package installation`);
       }
-    }
+    });
   }
 }
 

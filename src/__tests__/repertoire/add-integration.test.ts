@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 
 const {
@@ -35,6 +35,12 @@ vi.mock('node:fs', async (importOriginal) => {
         throw new Error('permission denied');
       }
       return actual.lstatSync(...args);
+    },
+    openSync: (...args: Parameters<typeof actual.openSync>) => {
+      if (mockFsFailure.readFilePathSuffix !== '' && String(args[0]).endsWith(mockFsFailure.readFilePathSuffix)) {
+        throw new Error('permission denied');
+      }
+      return actual.openSync(...args);
     },
     readFileSync: (...args: Parameters<typeof actual.readFileSync>) => {
       if (mockFsFailure.readFilePathSuffix !== '' && String(args[0]).endsWith(mockFsFailure.readFilePathSuffix)) {
@@ -95,7 +101,8 @@ import { MAX_FILE_SIZE } from '../../features/repertoire/file-filter.js';
 let workflowCapabilitySet = 'edit';
 let workflowUsesExcludedFragment = false;
 let stepFragmentFileName = '';
-let workflowUsesExternalPool = false;
+let externalPoolFixtures: Record<string, string> | undefined;
+let externalPoolSymlink: string | undefined;
 
 describe('repertoireAddCommand install summary integration', () => {
   beforeEach(() => {
@@ -104,7 +111,8 @@ describe('repertoireAddCommand install summary integration', () => {
     workflowCapabilitySet = 'edit';
     workflowUsesExcludedFragment = false;
     stepFragmentFileName = '';
-    workflowUsesExternalPool = false;
+    externalPoolFixtures = undefined;
+    externalPoolSymlink = undefined;
     mockFsFailure.lstatPathSuffix = '';
     mockFsFailure.readFilePathSuffix = '';
     mockFsFailure.readdirPathSuffix = '';
@@ -154,11 +162,136 @@ describe('repertoireAddCommand install summary integration', () => {
 
   it('rejects installation when the collector excludes a bare facet required by an external pool', async () => {
     mockPaths.root = mkdirTempRoot();
-    workflowUsesExternalPool = true;
+    externalPoolFixtures = externalPoolFiles({ 'facets/policies/review.md': oversizedFacet() });
     mockExecFileSync.mockImplementation(createPackageCommandHandler);
 
     await expect(repertoireAddCommand('github:owner/repo@main'))
       .rejects.toThrow(/facets\/policies\/review\.md.*facet-pools\/reviewers\.yaml/);
+
+    expect(mockConfirm).not.toHaveBeenCalled();
+  });
+
+  it('rejects installation when the collector excludes an external pool facet parent', async () => {
+    mockPaths.root = mkdirTempRoot();
+    externalPoolFixtures = externalPoolFiles({
+      'facets/policies/review.md': '{extends:parent}\n# Review\n',
+      'facets/policies/parent.md': oversizedFacet(),
+    });
+    mockFsFailure.readFilePathSuffix = '/extract/facets/policies/parent.md';
+    mockExecFileSync.mockImplementation(createPackageCommandHandler);
+
+    await expect(repertoireAddCommand('github:owner/repo@main'))
+      .rejects.toThrow(/facets\/policies\/parent\.md.*facet-pools\/reviewers\.yaml/);
+
+    expect(mockConfirm).not.toHaveBeenCalled();
+  });
+
+  it('rejects an excluded preferred nested partial even when a lower-priority copy is available', async () => {
+    mockPaths.root = mkdirTempRoot();
+    externalPoolFixtures = externalPoolFiles({
+      'facets/policies/review.md': '{{include:policies/first}}\n',
+      'facets/partials/policies/first.md': '{{ include : policies/final }}\n',
+      'facets/partials/policies/final.md': oversizedFacet(),
+      'facet-pools/facets/partials/policies/final.md': '# Lower-priority final\n',
+    });
+    mockFsFailure.readFilePathSuffix = '/extract/facets/partials/policies/final.md';
+    mockExecFileSync.mockImplementation(createPackageCommandHandler);
+
+    await expect(repertoireAddCommand('github:owner/repo@main'))
+      .rejects.toThrow(/facets\/partials\/policies\/final\.md.*facet-pools\/reviewers\.yaml/);
+
+    expect(mockConfirm).not.toHaveBeenCalled();
+  });
+
+  it('offers installation when the selected nested partial is included and a lower-priority copy is excluded', async () => {
+    mockPaths.root = mkdirTempRoot();
+    externalPoolFixtures = externalPoolFiles({
+      'facets/policies/review.md': '{{include:policies/first}}\n',
+      'facets/partials/policies/first.md': '{{include:policies/final}}\n',
+      'facets/partials/policies/final.md': '# Preferred final\n',
+      'facet-pools/facets/partials/policies/final.md': oversizedFacet(),
+    });
+    mockFsFailure.readFilePathSuffix = '/extract/facet-pools/facets/partials/policies/final.md';
+    mockExecFileSync.mockImplementation(createPackageCommandHandler);
+
+    await repertoireAddCommand('github:owner/repo@main');
+
+    expect(mockConfirm).toHaveBeenCalledOnce();
+  });
+
+  it('ignores dependencies of a .yml pool shadowed by its .yaml counterpart', async () => {
+    mockPaths.root = mkdirTempRoot();
+    externalPoolFixtures = externalPoolFiles({
+      'facets/policies/review.md': '# Preferred review\n',
+      'facet-pools/reviewers.yml': poolDefinition('fallback'),
+      'facets/policies/fallback.md': oversizedFacet(),
+    });
+    mockExecFileSync.mockImplementation(createPackageCommandHandler);
+
+    await repertoireAddCommand('github:owner/repo@main');
+
+    expect(mockConfirm).toHaveBeenCalledOnce();
+  });
+
+  it('matches the copied file selected through case-insensitive pool lookup', async (context) => {
+    mockPaths.root = mkdirTempRoot();
+    writeFileSync(join(mockPaths.root, 'CaseProbe'), '');
+    if (!existsSync(join(mockPaths.root, 'caseprobe'))) context.skip('Requires a case-insensitive filesystem');
+    externalPoolFixtures = {
+      'facet-pools/Reviewers.yaml': poolDefinition('review'),
+      'facets/policies/review.md': '# Preferred review\n',
+      'facet-pools/reviewers.yml': poolDefinition('fallback'),
+      'facets/policies/fallback.md': oversizedFacet(),
+    };
+    mockExecFileSync.mockImplementation(createPackageCommandHandler);
+
+    await repertoireAddCommand('github:owner/repo@main');
+
+    expect(mockConfirm).toHaveBeenCalledOnce();
+  });
+
+  it('rejects a preferred pool symlink even when its target is copied', async () => {
+    mockPaths.root = mkdirTempRoot();
+    externalPoolFixtures = {
+      'facet-pools/other.yaml': poolDefinition('review'),
+      'facet-pools/reviewers.yml': poolDefinition('review'),
+      'facets/policies/review.md': '# Review\n',
+    };
+    externalPoolSymlink = 'other.yaml';
+    mockExecFileSync.mockImplementation(createPackageCommandHandler);
+
+    await expect(repertoireAddCommand('github:owner/repo@main'))
+      .rejects.toThrow(/facet-pools\/reviewers\.yaml.*excluded from package installation/);
+
+    expect(mockConfirm).not.toHaveBeenCalled();
+  });
+
+  it('rejects installation when excluding .yaml would expose a shadowed .yml pool', async () => {
+    mockPaths.root = mkdirTempRoot();
+    externalPoolFixtures = externalPoolFiles({
+      'facet-pools/reviewers.yaml': oversizedFacet(),
+      'facet-pools/reviewers.yml': poolDefinition('fallback'),
+      'facets/policies/fallback.md': '# Fallback review\n',
+    });
+    mockFsFailure.readFilePathSuffix = '/extract/facet-pools/reviewers.yaml';
+    mockExecFileSync.mockImplementation(createPackageCommandHandler);
+
+    await expect(repertoireAddCommand('github:owner/repo@main'))
+      .rejects.toThrow(/facet-pools\/reviewers\.yaml.*excluded from package installation/);
+
+    expect(mockConfirm).not.toHaveBeenCalled();
+  });
+
+  it('checks dependencies of the .yml pool when there is no .yaml counterpart', async () => {
+    mockPaths.root = mkdirTempRoot();
+    externalPoolFixtures = {
+      'facet-pools/reviewers.yml': poolDefinition('fallback'),
+      'facets/policies/fallback.md': oversizedFacet(),
+    };
+    mockExecFileSync.mockImplementation(createPackageCommandHandler);
+
+    await expect(repertoireAddCommand('github:owner/repo@main'))
+      .rejects.toThrow(/facets\/policies\/fallback\.md.*facet-pools\/reviewers\.yml/);
 
     expect(mockConfirm).not.toHaveBeenCalled();
   });
@@ -221,6 +354,22 @@ function mkdirTempRoot(): string {
   return mkdtempSync(join(tmpdir(), 'takt-repertoire-add-integration-'));
 }
 
+function oversizedFacet(): string {
+  return 'x'.repeat(MAX_FILE_SIZE + 1);
+}
+
+function poolDefinition(policy: string): string {
+  return `candidates:
+  - id: review
+    description: Review changes
+    policy: ${policy}
+`;
+}
+
+function externalPoolFiles(files: Record<string, string>): Record<string, string> {
+  return { 'facet-pools/reviewers.yaml': poolDefinition('review'), ...files };
+}
+
 function tarListing(): string {
   return [
     'drwxr-xr-x  0 owner/repo 0 2026-06-01 12:00 owner-repo-main/',
@@ -233,10 +382,14 @@ function tarListing(): string {
     ...(stepFragmentFileName === ''
       ? []
       : [`-rw-r--r--  0 owner/repo 0 2026-06-01 12:00 owner-repo-main/steps/${stepFragmentFileName}`]),
-    ...(workflowUsesExternalPool ? [
-      '-rw-r--r--  0 owner/repo 100 2026-06-01 12:00 owner-repo-main/facet-pools/reviewers.yaml',
-      `-rw-r--r--  0 owner/repo ${MAX_FILE_SIZE + 1} 2026-06-01 12:00 owner-repo-main/facets/policies/review.md`,
+    ...(externalPoolFixtures !== undefined ? [
+      ...Object.entries(externalPoolFixtures).map(([path, content]) => (
+        `-rw-r--r--  0 owner/repo ${Buffer.byteLength(content)} 2026-06-01 12:00 owner-repo-main/${path}`
+      )),
     ] : []),
+    ...(externalPoolSymlink === undefined ? [] : [
+      `lrwxr-xr-x  0 owner/repo 0 2026-06-01 12:00 owner-repo-main/facet-pools/reviewers.yaml -> ${externalPoolSymlink}`,
+    ]),
   ].join('\n');
 }
 
@@ -257,15 +410,15 @@ function extractPackage(args: string[]): void {
         `    capabilities: "${workflowCapabilitySet}"`,
         '',
       ].join('\n');
-  if (workflowUsesExternalPool) {
-    mkdirSync(join(targetDir, 'facet-pools'), { recursive: true });
-    mkdirSync(join(targetDir, 'facets', 'policies'), { recursive: true });
-    writeFileSync(join(targetDir, 'facet-pools', 'reviewers.yaml'), `candidates:
-  - id: review
-    description: Review changes
-    policy: review
-`);
-    writeFileSync(join(targetDir, 'facets', 'policies', 'review.md'), 'x'.repeat(MAX_FILE_SIZE + 1));
+  if (externalPoolFixtures !== undefined) {
+    for (const [path, content] of Object.entries(externalPoolFixtures)) {
+      const absolutePath = join(targetDir, path);
+      mkdirSync(dirname(absolutePath), { recursive: true });
+      writeFileSync(absolutePath, content);
+    }
+    if (externalPoolSymlink !== undefined) {
+      symlinkSync(externalPoolSymlink, join(targetDir, 'facet-pools', 'reviewers.yaml'));
+    }
     workflowYaml += 'facet_pools:\n  reviewers:\n    uses: reviewers\n';
   }
   writeFileSync(join(targetDir, 'workflows', 'workflow.yaml'), workflowYaml);

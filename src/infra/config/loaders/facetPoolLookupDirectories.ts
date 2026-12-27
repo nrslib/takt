@@ -14,7 +14,7 @@ import {
   type FacetResolutionContext,
 } from './workflowPackageScope.js';
 
-const FACET_POOL_EXTENSIONS = ['.yaml', '.yml'] as const;
+export const FACET_POOL_EXTENSIONS = Object.freeze(['.yaml', '.yml'] as const);
 
 export interface ResolvedFacetPoolResource {
   path: string;

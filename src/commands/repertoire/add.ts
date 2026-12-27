@@ -6,7 +6,7 @@
  *   takt repertoire add github:{owner}/{repo}          (uses default branch)
  */
 
-import { mkdirSync, mkdtempSync, copyFileSync, existsSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, copyFileSync, existsSync, lstatSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
@@ -46,10 +46,12 @@ import {
 } from '../../features/repertoire/pack-summary.js';
 import { getScopedProviderOptionsCandidateKey } from '../../infra/config/loaders/providerOptionsLookupDirectories.js';
 import { getScopedStepFragmentCandidateKey } from '../../infra/config/loaders/stepFragmentLookupDirectories.js';
+import { FACET_POOL_EXTENSIONS } from '../../infra/config/loaders/facetPoolLookupDirectories.js';
 import { assertCopiedStepFragmentReferences, assertCopiedFacetPoolReferences } from '../../features/repertoire/step-fragment-integrity.js';
 import { confirm } from '../../shared/prompt/index.js';
 import { info, success } from '../../shared/ui/index.js';
 import { sanitizeTerminalText } from '../../shared/utils/text.js';
+import { realpathNative } from '../../shared/utils/pathBoundary.js';
 import { createLogger, ensureCurrentTmpDirExists, getErrorMessage } from '../../shared/utils/index.js';
 
 const require = createRequire(import.meta.url);
@@ -189,14 +191,26 @@ export async function repertoireAddCommand(spec: string): Promise<void> {
       owner,
       repo,
     });
-    const facetPoolFiles = targets.filter(t => t.relativePath.startsWith('facet-pools/'));
+    const facetPoolFiles = targets.filter(({ relativePath }) => /^facet-pools\/[^/]+\.ya?ml$/.test(relativePath));
     const copiedPoolNames = new Set(facetPoolFiles.map((target) => target.relativePath.replace(/^facet-pools\//, '').replace(/\.ya?ml$/, '')));
-    const externalPools = facetPoolFiles
-      .filter(({ relativePath }) => /^facet-pools\/[^/]+\.ya?ml$/.test(relativePath))
-      .map(({ absolutePath, relativePath }) => ({
-        content: readRequiredPackageSource(absolutePath, relativePath),
-        path: relativePath,
-      }));
+    const copiedPoolFilesByPath = new Map(facetPoolFiles.map((target) => [realpathNative(target.absolutePath), target]));
+    const selectedPoolFiles = new Set([...copiedPoolNames].map((name) => {
+      const sourcePath = FACET_POOL_EXTENSIONS
+        .map((extension) => `facet-pools/${name}${extension}`)
+        .find((path) => existsSync(join(packageRoot, path)));
+      const absolutePath = sourcePath === undefined ? undefined : join(packageRoot, sourcePath);
+      const target = absolutePath !== undefined && lstatSync(absolutePath, { throwIfNoEntry: false })?.isFile()
+        ? copiedPoolFilesByPath.get(realpathNative(absolutePath))
+        : undefined;
+      if (target === undefined) {
+        throw new Error(`Facet pool "${sanitizeTerminalText(sourcePath ?? name)}" is excluded from package installation`);
+      }
+      return target;
+    }));
+    const externalPools = [...selectedPoolFiles].map((target) => ({
+      content: readRequiredPackageSource(target.absolutePath, target.relativePath),
+      path: target.relativePath,
+    }));
     const copiedFacetNamesByType = new Map<string, Set<string>>();
     for (const facetFile of facetFiles) {
       const parts = facetFile.relativePath.split('/');

@@ -8,7 +8,6 @@ import {
   mkdtempSync,
   openSync,
   readFileSync,
-  realpathSync,
   rmSync,
   rmdirSync,
   writeFileSync,
@@ -21,11 +20,11 @@ import {
   getRepertoireDir,
 } from '../../infra/config/paths.js';
 import { resolveWorkflowStepFragments } from '../../infra/config/loaders/workflowStepFragmentResolver.js';
-import { collectPoolLocalFacetPaths, expandPoolFacetIncludes, getPoolFacetFilePath } from '../../infra/config/loaders/facetPoolLocalFacet.js';
+import { collectPoolLocalFacetPaths, getPoolFacetFilePath } from '../../infra/config/loaders/facetPoolLocalFacet.js';
+import { readFacetPoolDependencies } from '../../infra/config/loaders/facetPoolDependencies.js';
 import { ExternalFacetPoolFileRawSchema } from '../../infra/config/loaders/facetPoolSchema.js';
-import { parseExtendsDirective } from '../../infra/config/loaders/resource-resolver.js';
 import type { Language } from '../../core/models/index.js';
-import { assertPathSegmentsAreSafe, isPathInside } from '../../shared/utils/pathBoundary.js';
+import { isPathInside } from '../../shared/utils/pathBoundary.js';
 import { ensureCurrentTmpDirExists } from '../../shared/utils/index.js';
 import { warn } from '../../shared/ui/index.js';
 import { sanitizeTerminalText } from '../../shared/utils/text.js';
@@ -356,34 +355,8 @@ export function copyReferencedBuiltinFacetPools(
         }
       }
       const targetLanguageRoot = dirname(targetDir);
-      const facetContents = new Map<string, string>();
-      const includePaths = new Set<string>();
-      for (const sourceFacetPath of facetPaths) {
-        if (!isPathInside(builtinBoundaryDir, sourceFacetPath) || !existsSync(sourceFacetPath)) continue;
-        const stats = assertPathSegmentsAreSafe(
-          builtinBoundaryDir,
-          sourceFacetPath,
-          (_violation, segmentPath) => new Error(`Ejected facet must stay inside the builtin resource root: ${segmentPath}`),
-        );
-        if (!stats?.isFile()) throw new Error(`Ejected facet must be a regular file: ${sourceFacetPath}`);
-
-        const facetContent = readFileSync(sourceFacetPath, 'utf-8');
-        const parent = parseExtendsDirective(facetContent, sourceFacetPath);
-        if (parent !== undefined) facetPaths.add(join(dirname(sourceFacetPath), `${parent.parentName}.md`));
-        facetContents.set(relative(builtinBoundaryDir, sourceFacetPath), facetContent);
-        for (const path of expandPoolFacetIncludes(facetContent, sourceFacetPath, builtinBoundaryDir).sourcePaths) {
-          includePaths.add(path);
-        }
-      }
-      if (includePaths.size > 0) {
-        const realBuiltinRoot = realpathSync(builtinBoundaryDir);
-        for (const path of includePaths) {
-          facetContents.set(relative(realBuiltinRoot, path), readFileSync(path, 'utf-8'));
-        }
-      }
-
-      for (const [path, facetContent] of facetContents) {
-        const targetFacetPath = join(targetLanguageRoot, path);
+      for (const [path, facetContent] of readFacetPoolDependencies(facetPaths, builtinBoundaryDir)) {
+        const targetFacetPath = join(targetLanguageRoot, relative(builtinBoundaryDir, path));
         if (pathExistsForEject(targetFacetPath)) {
           warn(`User facet file already exists: ${sanitizeTerminalText(targetFacetPath)}`);
           warn('Skipping facet copy (user version takes priority).');
