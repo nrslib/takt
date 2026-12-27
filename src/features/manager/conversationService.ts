@@ -276,7 +276,17 @@ export function createConversationTurnService(configDirectory: string, runtime: 
             ? 'manager.goalPaused' : 'manager.goalAborted', language, { goalId: eventGoal.goal.id }) } };
         }
         if (identity.kind === 'daemon' && !['message', 'answer_question', 'approve_summary', 'dismiss_summary', 'verify_summary_quint'].includes(command.kind)) throw new ConversationError('invalid_input');
-        const reserved = state.current.approvals.find((value) => value.state === 'reserved');
+        const recoveryGoal = event.kind === 'goal_registered' || event.kind === 'task_completed' || event.kind === 'task_failed'
+          ? candidate : undefined;
+        const decisionProposalId = assignment.kind !== 'daemon' && (command.kind === 'approve_summary' || command.kind === 'dismiss_summary')
+          ? command.proposalId : undefined;
+        const reserved = state.current.approvals.find((value) => {
+          if (value.state !== 'reserved') return false;
+          if (recoveryGoal !== undefined) {
+            return value.repositoryDirectory === recoveryGoal.repositoryDirectory && value.goalId === recoveryGoal.goalId;
+          }
+          return decisionProposalId === undefined || value.proposalId === decisionProposalId;
+        });
         if (state.current.registrationRecovery !== undefined) {
           if (!human || event.speaker.namespace === 'agent' || command.kind !== 'message') throw new ConversationError('registration_recovery');
           if (!assignment.repositoryDirectories.includes(state.current.registrationRecovery.repositoryDirectory)) throw new ConversationError('invalid_assignment');
