@@ -8,6 +8,7 @@ import {
 } from './launcher.js';
 import { createWebUiServer, listenWebUiServer } from './server.js';
 import { createWebChatService } from './chat.js';
+import { createWebUiExitLogger, type WebUiExitEvent } from './exit-log.js';
 import {
   acquireWebUiInstanceLock,
   stopWebUiInstance,
@@ -49,9 +50,32 @@ export async function startWebUi(options: StartWebUiOptions): Promise<StartedWeb
   const globalConfigDirectory = getGlobalConfigDir();
   const lock = await acquireWebUiInstanceLock(globalConfigDirectory, options.port);
   let server: Server | undefined;
+  let publication: Promise<void> | undefined;
   const chat = createWebChatService();
-  const close = () => {
+  const recordExit = createWebUiExitLogger(globalConfigDirectory);
+  const close = (event: WebUiExitEvent) => {
+    if (server?.listening) recordExit(event);
     void closeWebUiServer(server).catch(() => undefined);
+  };
+  const onSigint = () => close({ reason: 'signal', signal: 'SIGINT' });
+  const onSigterm = () => close({ reason: 'signal', signal: 'SIGTERM' });
+  const onSighup = () => {
+    recordExit({ reason: 'signal', signal: 'SIGHUP' });
+    // Restore the Unix default only when there is no other handler for this signal.
+    if (process.platform !== 'win32' && process.listenerCount('SIGHUP') === 1) {
+      process.off('SIGHUP', onSighup);
+      process.kill(process.pid, 'SIGHUP');
+    }
+  };
+  const onUncaughtException: NodeJS.UncaughtExceptionListener = (error, origin) => {
+    if (process.listenerCount('uncaughtException') > 0 || process.hasUncaughtExceptionCaptureCallback()) return;
+    recordExit({ reason: origin, error });
+  };
+  const removeExitListeners = () => {
+    process.off('SIGINT', onSigint);
+    process.off('SIGTERM', onSigterm);
+    process.off('SIGHUP', onSighup);
+    process.off('uncaughtExceptionMonitor', onUncaughtException);
   };
   try {
     server = await createWebUiServer({
@@ -91,24 +115,25 @@ export async function startWebUi(options: StartWebUiOptions): Promise<StartedWeb
       chat,
       control: {
         token: lock.controlToken,
-        onStopRequested: close,
+        onStopRequested: () => close({ reason: 'stop-request' }),
       },
     });
     server.once('close', () => {
-      void lock.release().catch(() => undefined);
+      removeExitListeners();
+      // A successor can publish its origin only after this instance's writes finish.
+      void Promise.resolve(publication).finally(() => lock.release()).catch(() => undefined);
     });
     const origin = await listenWebUiServer(server, options.port);
-    await lock.publishOrigin(origin);
+    process.once('SIGINT', onSigint);
+    process.once('SIGTERM', onSigterm);
+    process.prependListener('SIGHUP', onSighup);
+    process.on('uncaughtExceptionMonitor', onUncaughtException);
 
-    process.once('SIGINT', close);
-    process.once('SIGTERM', close);
-    server.once('close', () => {
-      process.off('SIGINT', close);
-      process.off('SIGTERM', close);
-    });
-
+    publication = lock.publishOrigin(origin);
+    await publication;
     return { origin, server };
   } catch (error) {
+    removeExitListeners();
     await closeWebUiServer(server);
     await lock.release();
     throw error;
