@@ -52,6 +52,12 @@ export function assertRequiredFacetSnapshots(id, requiredFacetKinds, sourcePaths
 // id doubles as the prompt basename (normal targets use phase1; loop monitors use phase3).
 // mutable targets run in a disposable copy under eval/.work/<id>.
 const TARGETS = [
+  ...['ja', 'en'].flatMap(language => ['implement', 'ai-antipattern-review'].map(step => ({
+    id: `salon-${language}-${step}`,
+    workflow: step === 'implement' ? 'development-implement-dynamic' : 'takt-development-review',
+    step, language, fixture: 'eval/fixtures/salon', projectFromFixture: true, copyFixture: true,
+    requiredFacetKinds: ['policies'],
+  }))),
   ...['carry', 'update'].flatMap((caseId) => ['ja', 'en'].map((language) => ({
     id: `review-adjudication-carry-forward-${caseId}-${language}`,
     workflow: 'peer-review', step: 'review-adjudication',

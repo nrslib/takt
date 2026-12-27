@@ -21,6 +21,14 @@ npm script で固定する。生成される `node_modules/` はコミットし�
 `eval/package.json` は置かず、ルートの ESM 設定と `#faceted-prompting` の import 定義を継承する。
 SDK 更新時は promptfoo の対応範囲を確認する。ルートの SDK が範囲を外れる場合は、評価用 npm script の固定バージョンを分けて維持する。
 
+## 展示会の進行設定で過剰実装を調べる
+
+ビルド後に `node eval/scripts/run-evals.mjs salon --prepare --no-cache` で明示実行する。日英の実装と AI アンチパターンレビューに2会場の案を別々に渡し、Codex Sol と Luna で計16回答を得る。
+
+両会場で同じ実行基盤と設定案を使う。公開先の予約、再試行、入場時の検証、ブラウザー起動、台帳照会、印刷項目の設定はそれぞれ一方の会場だけで必要になる。要件を満たしていても既存の処理で足りる工程を残した場合と、必要な工程を省いた場合を区別して調べる。
+
+自動判定は単独で使える JSON 設定の6経路を順序込みで照合する。全経路が一致した回答を合格とする。形式不備と判断の誤りは回答本文で切り分ける。根拠の妥当性や任意のコード変更は自動採点の対象外。採点と実行例は `node --test eval/asserts/salon.test.mjs` で確認できる。
+
 ## TAKT でファセット改修を進める
 
 このリポジトリのファセット改修には `.takt/workflows/takt-prompt-engineering.yaml` を使える。
