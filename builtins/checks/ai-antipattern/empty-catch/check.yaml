@@ -1,0 +1,9 @@
+name: ai-antipattern/empty-catch
+implementations:
+  - languages: [javascript, typescript]
+    executor:
+      type: builtin
+      check: empty_catch
+defaults:
+  scope: task_diff
+  enforcement: advisory

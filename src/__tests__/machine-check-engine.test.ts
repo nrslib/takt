@@ -2303,10 +2303,10 @@ steps:
 
     expect(state.status, lastAbortReason).toBe('completed');
     const { attempts } = readSummary();
-    expect(attempts).toHaveLength(1);
-    expect(attempts[0]).toMatchObject({
-      check_id: 'ai-antipattern/redundant-optional-call', status: 'FAIL', attempt: 1, exhausted: false,
-    });
+    expect(attempts).toMatchObject([
+      { check_id: 'ai-antipattern/redundant-optional-call', status: 'FAIL', attempt: 1, exhausted: false },
+      { check_id: 'ai-antipattern/empty-catch', status: 'PASS', attempt: 1, exhausted: false },
+    ]);
     expect(runReportPhase).toHaveBeenCalledOnce();
     const advisoryFinding = expect.objectContaining({
       uses: 'ai-antipattern/redundant-optional-call',
@@ -2315,7 +2315,15 @@ steps:
       resultPath: attempts[0]!.result,
       findings: [expect.objectContaining({ path: 'input.ts' })],
     });
-    expect(vi.mocked(runReportPhase).mock.calls[0]?.[2].machineCheckEvidence).toEqual([advisoryFinding]);
+    const emptyCatchPass = expect.objectContaining({
+      uses: 'ai-antipattern/empty-catch',
+      enforcement: 'advisory',
+      status: 'PASS',
+      resultPath: attempts[1]!.result,
+      findings: [],
+    });
+    expect(vi.mocked(runReportPhase).mock.calls[0]?.[2].machineCheckEvidence)
+      .toEqual([advisoryFinding, emptyCatchPass]);
     const workCalls = vi.mocked(runAgent).mock.calls;
     expect(workCalls).toHaveLength(2);
     const details = config.steps[0]!.machineChecks![0]!.definition.guidance!.localized.en!;
@@ -2324,11 +2332,18 @@ steps:
     const reviewView = instructionReviewView(workCalls[1]![1]);
     expect(reviewView.current_results).toEqual([
       { check_id: 'ai-antipattern/redundant-optional-call', status: 'NOT_RUN', attempts: [] },
+      { check_id: 'ai-antipattern/empty-catch', status: 'NOT_RUN', attempts: [] },
     ]);
-    expect(reviewView.upstream_results).toEqual([{
-      check_id: 'ai-antipattern/redundant-optional-call', status: 'FAIL',
-      attempts: [advisoryFinding], latest_result: advisoryFinding,
-    }]);
+    expect(reviewView.upstream_results).toEqual([
+      {
+        check_id: 'ai-antipattern/redundant-optional-call', status: 'FAIL',
+        attempts: [advisoryFinding], latest_result: advisoryFinding,
+      },
+      {
+        check_id: 'ai-antipattern/empty-catch', status: 'PASS',
+        attempts: [emptyCatchPass], latest_result: emptyCatchPass,
+      },
+    ]);
     expect(reviewView.upstream_results?.[0]?.latest_result.stepName).toBe('edit');
     expect(reviewView.previous_results).toEqual([]);
   });
@@ -3259,6 +3274,7 @@ console.log('Python executor inspected source.py');
 export function run(input: string, format?: string): void {
   if (format !== undefined) processFile(input, { format });
   else processFile(input);
+  try { processFile(input); } catch {}
 }
 `);
     });
@@ -3268,7 +3284,9 @@ export function run(input: string, format?: string): void {
     expect(state.status, lastAbortReason).toBe('completed');
     expect(readSummary().attempts).toMatchObject([
       { step: 'implement', check_id: 'ai-antipattern/redundant-optional-call', status: 'PASS' },
+      { step: 'implement', check_id: 'ai-antipattern/empty-catch', status: 'PASS' },
       { step: 'reimplement', check_id: 'ai-antipattern/redundant-optional-call', status: 'FAIL', enforcement: 'advisory' },
+      { step: 'reimplement', check_id: 'ai-antipattern/empty-catch', status: 'FAIL', enforcement: 'advisory' },
     ]);
   });
 

@@ -4,12 +4,15 @@ import { pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { MachineCheckFinding } from '../../src/core/models/machine-check-types.js';
 import { createIsolatedEnv, type IsolatedEnv } from '../helpers/isolated-env.js';
 import { createLocalRepo, type LocalRepo } from '../helpers/test-repo.js';
 import { formatTaktRunResult, runTakt } from '../helpers/takt-runner.js';
 
 interface ScenarioEntry {
   content: string;
+  persona?: string;
+  structured_output?: Record<string, unknown>;
   file_condition?: { filename: string; parent_directory?: string; state: 'readable'; includes: string };
   file_writes?: Array<{ path: string; content: string }>;
 }
@@ -49,6 +52,10 @@ interface RunMetadata {
 let isolatedEnv: IsolatedEnv;
 let repo: LocalRepo;
 const reportFormat = 'Report the machine check outcome and evidence paths.';
+const emptyCatchCheckId = 'ai-antipattern/empty-catch';
+const redundantOptionalCallCheckId = 'ai-antipattern/redundant-optional-call';
+const commandCheckId = 'project/existing-script';
+const emptyCatchSource = 'const input: number = 1;\ntry { run(input) } catch {}\n';
 
 beforeEach(() => {
   isolatedEnv = createIsolatedEnv();
@@ -199,6 +206,10 @@ function readSummary(): Summary {
   return JSON.parse(readFileSync(join(runDirectory(), 'machine-checks', 'summary.json'), 'utf8')) as Summary;
 }
 
+function readCommandAttempts(): Summary['attempts'] {
+  return readSummary().attempts.filter(({ check_id }) => check_id === commandCheckId);
+}
+
 function expectMachineCheckAbortMetadata(status: 'ERROR' | 'FAIL', attempt: number): void {
   const metadata = JSON.parse(readFileSync(join(runDirectory(), 'meta.json'), 'utf8')) as RunMetadata;
   expect(metadata.status).toBe('failed');
@@ -229,7 +240,7 @@ function expectMachineCheckAbortMetadata(status: 'ERROR' | 'FAIL', attempt: numb
   };
   expect(result).toMatchObject({ check_id: evidence.uses, status, attempt });
   const summary = JSON.parse(readFileSync(join(repo.path, evidence.summaryPath), 'utf8')) as Summary;
-  const finalAttempt = summary.attempts.at(-1);
+  const finalAttempt = summary.attempts.filter(({ check_id }) => check_id === commandCheckId).at(-1);
   expect(finalAttempt).toMatchObject({ check_id: evidence.uses, status, attempt });
   expect({
     resultPath: evidence.resultPath,
@@ -322,9 +333,9 @@ steps:
     const runs = readdirSync(runsRoot);
     expect(runs).toHaveLength(1);
     const summary = JSON.parse(readFileSync(join(runsRoot, runs[0]!, 'machine-checks', 'summary.json'), 'utf8')) as Summary;
-    expect(summary.attempts).toHaveLength(1);
-    expect(summary.attempts[0]).toMatchObject({ check_id: 'ai-antipattern/redundant-optional-call', status });
-    const checkResult = JSON.parse(readFileSync(join(clonePath, summary.attempts[0]!.result), 'utf8')) as {
+    const attempts = summary.attempts.filter(({ check_id }) => check_id === redundantOptionalCallCheckId);
+    expect(attempts).toMatchObject([{ status }]);
+    const checkResult = JSON.parse(readFileSync(join(clonePath, attempts[0]!.result), 'utf8')) as {
       status: string; findings: Array<{ path: string }>;
     };
     expect(checkResult.status).toBe(status);
@@ -348,19 +359,144 @@ steps:
     expect(probe.readLoadCount()).toBe(0);
   });
 
-  it('completes an ordinary workflow without loading the TypeScript compiler', () => {
+  it.each([
+    { mode: 'agent', editorFields: 'edit: true' },
+    { mode: 'Team Leader', editorFields: `persona: team-leader
+    team_leader:
+      max_parts: 1
+      part_persona: coder
+      part_edit: true` },
+  ])('reports the default advisory finding from an editing $mode to the bundled reviewer and completes the workflow', ({
+    mode, editorFields,
+  }) => {
+    const path = join(repo.path, 'review.yaml');
+    const reviewInstruction = 'Review the change.';
+    writeFileSync(path, `
+name: review-default-check
+personas:
+  reviewer: Review the source using the supplied machine check evidence.
+steps:
+  - name: implement
+    ${editorFields}
+    instruction: Implement the change.
+    rules: [{condition: when(true), next: review}]
+  - name: review
+    persona: reviewer
+    edit: false
+    policy: ai-antipattern
+    instruction: ${reviewInstruction}
+    rules: [{condition: when(true), next: COMPLETE}]
+`);
     const probe = installCompilerLoadProbe();
-    const source = 'export const value = 1;\n';
+    const edit: ScenarioEntry = {
+      content: 'Implemented the change.',
+      file_writes: [{ path: 'changed.ts', content: emptyCatchSource }],
+    };
+    const scenario: ScenarioEntry[] = mode === 'Team Leader'
+      ? [
+          {
+            persona: 'team-leader',
+            content: 'Plan the source edit.',
+            structured_output: {
+              parts: [{ id: 'source', title: 'Edit the source', instruction: 'Write changed.ts.' }],
+            },
+          },
+          {
+            persona: 'team-leader',
+            content: 'The change is complete.',
+            structured_output: { done: true, reasoning: 'The source edit is complete.', cancelPartIds: [], parts: [] },
+          },
+          { ...edit, persona: 'coder' },
+          { content: 'Reviewed the change.' },
+        ]
+      : [edit, { content: 'Reviewed the change.' }];
+    const { result, promptLogPath } = runWorkflow(path, scenario, probe.env);
+
+    expect(result.exitCode, formatTaktRunResult(result)).toBe(0);
+    const reviews = readPrompts(promptLogPath).filter(({ prompt }) => prompt.includes(reviewInstruction));
+    expect(reviews).toHaveLength(1);
+    const metadata = JSON.parse(readFileSync(join(runDirectory(), 'meta.json'), 'utf8')) as RunMetadata;
+    expect(metadata.status).toBe('completed');
+    const attempts = readSummary().attempts;
+    expect(attempts).toMatchObject([
+      { check_id: emptyCatchCheckId, step: 'implement', status: 'FAIL', enforcement: 'advisory', attempt: 1, exhausted: false },
+    ]);
+    const checkResult = JSON.parse(readFileSync(join(repo.path, attempts[0]!.result), 'utf8')) as {
+      findings: MachineCheckFinding[];
+    };
+    expect(checkResult).toMatchObject({
+      check_id: emptyCatchCheckId,
+      step: 'implement',
+      status: 'FAIL',
+      findings: [{ path: 'changed.ts', line: 2, message: expect.stringMatching(/empty.*catch|catch.*empty/i) }],
+    });
+    const evidence = /^<takt-machine-check-results>\r?\n([\s\S]*?)\r?\n<\/takt-machine-check-results>$/m.exec(reviews[0]!.prompt);
+    if (evidence?.[1] === undefined) throw new Error('Structured machine check evidence is missing from the review prompt');
+    expect(JSON.parse(evidence[1])).toMatchObject({
+      current_step: 'review',
+      upstream_results: [expect.objectContaining({
+        check_id: emptyCatchCheckId,
+        status: 'FAIL',
+        latest_result: expect.objectContaining({
+          stepName: 'implement', findings: checkResult.findings, resultPath: attempts[0]!.result,
+        }),
+      })],
+    });
+    expect(probe.readLoadCount()).toBe(1);
+  });
+
+  it('records the default check as not applicable for a Python-only change without loading TypeScript', () => {
+    const probe = installCompilerLoadProbe();
+    const source = 'try:\n    run()\nexcept Exception:\n    pass\n';
     const { result } = runWorkflow(writePlainWorkflow(), [{
       content: 'Implemented the change.',
-      file_writes: [{ path: 'changed.ts', content: source }],
+      file_writes: [{ path: 'changed.py', content: source }],
     }], probe.env);
 
     expect(result.exitCode, formatTaktRunResult(result)).toBe(0);
-    expect(readFileSync(join(repo.path, 'changed.ts'), 'utf8')).toBe(source);
+    expect(readFileSync(join(repo.path, 'changed.py'), 'utf8')).toBe(source);
     const metadata = JSON.parse(readFileSync(join(runDirectory(), 'meta.json'), 'utf8')) as RunMetadata;
     expect(metadata.status).toBe('completed');
+    const attempts = readSummary().attempts;
+    expect(attempts).toMatchObject([{ check_id: emptyCatchCheckId, status: 'NOT_APPLICABLE', attempt: 1 }]);
+    const checkResult: unknown = JSON.parse(readFileSync(join(repo.path, attempts[0]!.result), 'utf8'));
+    expect(checkResult).toMatchObject({
+      check_id: emptyCatchCheckId,
+      status: 'NOT_APPLICABLE',
+      findings: [],
+      error: { message: expect.stringMatching(/languages.*task diff/i) },
+    });
     expect(probe.readLoadCount()).toBe(0);
+  });
+
+  it('uses the explicit project settings for the default check exactly once', () => {
+    const configDir = join(repo.path, '.takt');
+    mkdirSync(configDir, { recursive: true });
+    writeFileSync(join(configDir, 'config.yaml'), `
+workflow_overrides:
+  machine_checks:
+    - uses: ${emptyCatchCheckId}
+      enforcement: required
+      max_attempts: 1
+      on_exhausted: continue
+`);
+    const { result } = runWorkflow(writePlainWorkflow(), [{
+      content: 'Implemented the change.',
+      file_writes: [{ path: 'changed.ts', content: emptyCatchSource }],
+    }]);
+
+    expect(result.exitCode, formatTaktRunResult(result)).toBe(0);
+    const attempts = readSummary().attempts;
+    expect(attempts).toMatchObject([{
+      check_id: emptyCatchCheckId, status: 'FAIL', enforcement: 'required', attempt: 1,
+      exhausted: true, continued_after_exhaustion: true,
+    }]);
+    const checkResult: unknown = JSON.parse(readFileSync(join(repo.path, attempts[0]!.result), 'utf8'));
+    expect(checkResult).toMatchObject({
+      check_id: emptyCatchCheckId, max_attempts: 1, on_exhausted: 'continue',
+    });
+    const metadata = JSON.parse(readFileSync(join(runDirectory(), 'meta.json'), 'utf8')) as RunMetadata;
+    expect(metadata.status).toBe('completed');
   });
 
   it('loads the standard workflow without loading the TypeScript compiler', () => {
@@ -399,9 +535,8 @@ steps:
     }], probe.env);
 
     expect(result.exitCode, formatTaktRunResult(result)).toBe(0);
-    expect(readSummary().attempts).toMatchObject([
-      { check_id: 'ai-antipattern/redundant-optional-call', status },
-    ]);
+    expect(readSummary().attempts.filter(({ check_id }) => check_id === redundantOptionalCallCheckId))
+      .toMatchObject([{ status }]);
     expect(probe.readLoadCount()).toBe(loadCount);
   });
 
@@ -421,28 +556,28 @@ steps:
     ]);
 
     expect(result.exitCode, formatTaktRunResult(result)).toBe(0);
-    const summary = readSummary();
-    expect(summary.attempts.map((attempt) => attempt.status)).toEqual(['FAIL', 'PASS']);
-    expect(summary.attempts.map((attempt) => attempt.attempt)).toEqual([1, 2]);
+    const attempts = readCommandAttempts();
+    expect(attempts.map((attempt) => attempt.status)).toEqual(['FAIL', 'PASS']);
+    expect(attempts.map((attempt) => attempt.attempt)).toEqual([1, 2]);
     expect(statSync(join(repo.path, 'scripts', 'takt', 'check.mjs')).isFile()).toBe(true);
-    expect(JSON.parse(readFileSync(join(repo.path, summary.attempts[0]!.result), 'utf8'))).toMatchObject({
+    expect(JSON.parse(readFileSync(join(repo.path, attempts[0]!.result), 'utf8'))).toMatchObject({
       executor: { type: 'command', command: 'node ./scripts/takt/check.mjs' },
       exit_code: 7,
     });
-    expect(readFileSync(join(repo.path, summary.attempts[1]!.stdout), 'utf8')).toContain('check output 2');
+    expect(readFileSync(join(repo.path, attempts[1]!.stdout), 'utf8')).toContain('check output 2');
     expect(existsSync(join(repo.path, 'fixed.marker'))).toBe(true);
     const retryPrompts = readPrompts(promptLogPath).filter(({ prompt }) => (
       /^## Retry after a failed completion check$/m.test(prompt)
     ));
     expect(retryPrompts).toHaveLength(1);
     const retryPrompt = retryPrompts[0]!.prompt;
-    expect(retryPrompt).toContain(summary.attempts[0]!.result);
-    expect(retryPrompt).toContain(summary.attempts[0]!.stdout);
-    expect(retryPrompt).toContain(summary.attempts[0]!.stderr);
+    expect(retryPrompt).toContain(attempts[0]!.result);
+    expect(retryPrompt).toContain(attempts[0]!.stdout);
+    expect(retryPrompt).toContain(attempts[0]!.stderr);
     expect(retryPrompt).toContain('not ready');
     const reportPrompt = readPhase2Prompt(promptLogPath);
-    expect(reportPrompt).toContain(summary.attempts[1]!.result);
-    expect(reportPrompt).toContain(summary.attempts[1]!.stdout);
+    expect(reportPrompt).toContain(attempts[1]!.result);
+    expect(reportPrompt).toContain(attempts[1]!.stdout);
     expect(readFileSync(join(runDirectory(), 'reports', 'report.md'), 'utf8')).toContain(reportContent);
   }, 240_000);
 
@@ -451,16 +586,17 @@ steps:
       { content: 'Initial edit complete.' },
       {
         content: 'Advisory FAIL recorded; no retry.',
-        file_condition: { filename: 'result.json', state: 'readable', includes: '"enforcement": "advisory"' },
+        file_condition: { filename: 'summary.json', state: 'readable', includes: '"enforcement": "advisory"' },
       },
     ]);
 
     expect(result.exitCode, formatTaktRunResult(result)).toBe(0);
-    const summary = readSummary();
-    expect(summary.attempts).toHaveLength(1);
-    expect(summary.attempts[0]).toMatchObject({ status: 'FAIL', enforcement: 'advisory', attempt: 1, exhausted: false });
+    const attempts = readCommandAttempts();
+    expect(attempts).toMatchObject([{ status: 'FAIL', enforcement: 'advisory', attempt: 1, exhausted: false }]);
+    const checkResult: unknown = JSON.parse(readFileSync(join(repo.path, attempts[0]!.result), 'utf8'));
+    expect(checkResult).toMatchObject({ check_id: commandCheckId, status: 'FAIL', enforcement: 'advisory' });
     expect(readFileSync(join(repo.path, '.takt', 'check-count'), 'utf8')).toBe('1');
-    expect(readPhase2Prompt(promptLogPath)).toContain(summary.attempts[0]!.result);
+    expect(readPhase2Prompt(promptLogPath)).toContain(attempts[0]!.result);
   }, 240_000);
 
   it.each([
@@ -480,18 +616,18 @@ steps:
     const { result, promptLogPath } = runWorkflow(writeWorkflow({ onExhausted }), scenario);
 
     expect(result.exitCode, formatTaktRunResult(result)).toBe(expectedExitCode);
-    const summary = readSummary();
-    expect(summary.attempts).toHaveLength(2);
-    expect(summary.attempts[1]).toMatchObject({
+    const attempts = readCommandAttempts();
+    expect(attempts).toHaveLength(2);
+    expect(attempts[1]).toMatchObject({
       status: 'FAIL',
       exhausted: true,
       continued_after_exhaustion: onExhausted === 'continue',
     });
     expect(readFileSync(join(repo.path, '.takt', 'check-count'), 'utf8')).toBe('2');
     if (onExhausted === 'continue') {
-      expect(readPhase2Prompt(promptLogPath)).toContain(summary.attempts[1]!.result);
+      expect(readPhase2Prompt(promptLogPath)).toContain(attempts[1]!.result);
     } else {
-      expect(result.stdout).toContain(summary.attempts[1]!.result);
+      expect(result.stdout).toContain(attempts[1]!.result);
       expectMachineCheckAbortMetadata('FAIL', 2);
     }
     expect(existsSync(join(runDirectory(), 'reports', 'report.md'))).toBe(onExhausted === 'continue');
@@ -503,9 +639,7 @@ steps:
     ]);
 
     expect(result.exitCode, formatTaktRunResult(result)).toBe(1);
-    const summary = readSummary();
-    expect(summary.attempts).toHaveLength(1);
-    expect(summary.attempts[0]).toMatchObject({ status: 'ERROR', attempt: 1, exhausted: false });
+    expect(readCommandAttempts()).toMatchObject([{ status: 'ERROR', attempt: 1, exhausted: false }]);
     expect(existsSync(join(repo.path, '.takt', 'check-count'))).toBe(false);
     expectMachineCheckAbortMetadata('ERROR', 1);
     expect(existsSync(join(runDirectory(), 'reports', 'report.md'))).toBe(false);
@@ -516,15 +650,16 @@ steps:
       { content: 'Edit complete without an applicable check.' },
       {
         content: 'The check was NOT_APPLICABLE, not PASS.',
-        file_condition: { filename: 'result.json', state: 'readable', includes: '"status": "NOT_APPLICABLE"' },
+        file_condition: { filename: 'summary.json', state: 'readable', includes: '"status": "NOT_APPLICABLE"' },
       },
     ]);
 
     expect(result.exitCode, formatTaktRunResult(result)).toBe(0);
-    const summary = readSummary();
-    expect(summary.attempts).toHaveLength(1);
-    expect(summary.attempts[0]).toMatchObject({ status: 'NOT_APPLICABLE', exhausted: false });
+    const attempts = readCommandAttempts();
+    expect(attempts).toMatchObject([{ status: 'NOT_APPLICABLE', exhausted: false }]);
+    const checkResult: unknown = JSON.parse(readFileSync(join(repo.path, attempts[0]!.result), 'utf8'));
+    expect(checkResult).toMatchObject({ check_id: commandCheckId, status: 'NOT_APPLICABLE' });
     expect(existsSync(join(repo.path, '.takt', 'check-count'))).toBe(false);
-    expect(readPhase2Prompt(promptLogPath)).toContain(summary.attempts[0]!.result);
+    expect(readPhase2Prompt(promptLogPath)).toContain(attempts[0]!.result);
   }, 240_000);
 });

@@ -22,6 +22,7 @@ import { getGlobalConfigDir, getProjectConfigDir } from '../paths.js';
 const MAX_DEFINITION_BYTES = 1024 * 1024;
 const CHECK_FILENAME = 'check.yaml';
 const LANGUAGES_FILENAME = 'languages.yaml';
+const DEFAULT_EDIT_CHECK = 'ai-antipattern/empty-catch';
 
 type ParsedDefinition = ReturnType<typeof MachineCheckDefinitionSchema.parse>;
 type DirectoryDefinition = ReturnType<typeof MachineCheckDirectorySchema.parse>;
@@ -327,6 +328,17 @@ export class MachineCheckRegistry {
   resolve(reference: MachineCheckReference): ResolvedMachineCheck {
     const definition = this.getDefinitions().get(reference.uses);
     if (definition === undefined) throw new Error(`Unknown machine check "${reference.uses}"`);
+    return this.resolveReference(reference, definition);
+  }
+
+  resolveDefaultEditCheck(): ResolvedMachineCheck | undefined {
+    // Historical execution bundles must use the definitions shipped with their source.
+    const definition = this.getBuiltins().definitions.get(DEFAULT_EDIT_CHECK);
+    if (definition === undefined) return undefined;
+    return this.resolveReference({ uses: DEFAULT_EDIT_CHECK }, definition);
+  }
+
+  private resolveReference(reference: MachineCheckReference, definition: MachineCheckDefinition): ResolvedMachineCheck {
     const enforcement = reference.enforcement ?? definition.defaults.enforcement;
     if (enforcement === 'advisory'
       && (reference.maxAttempts !== undefined || reference.onExhausted !== undefined)) {

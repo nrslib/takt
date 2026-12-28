@@ -1,5 +1,6 @@
 // @ts-check
 import ts from 'typescript';
+import { parseJavaScriptSource } from '../../../../javascript-source.mjs';
 
 /** @typedef {{readonly call: ts.CallExpression, readonly awaited: boolean}} BranchCall */
 /** @typedef {import('../../../../../../src/core/models/machine-check-types.js').MachineCheckFinding} MachineCheckFinding */
@@ -119,12 +120,6 @@ function matchesRedundantOptionalCall(statement, sourceFile, printer) {
 
 /** @param {ts.SourceFile} sourceFile @returns {MachineCheckFinding[]} */
 function inspectSyntaxTree(sourceFile) {
-  const parseDiagnostics = /** @type {ts.SourceFile & {readonly parseDiagnostics?: readonly ts.Diagnostic[]}} */ (
-    sourceFile
-  ).parseDiagnostics;
-  if (parseDiagnostics === undefined || parseDiagnostics.length > 0) {
-    throw new Error(`Could not parse ${sourceFile.fileName}`);
-  }
   const printer = ts.createPrinter();
   /** @type {MachineCheckFinding[]} */
   const findings = [];
@@ -148,20 +143,8 @@ function inspectSyntaxTree(sourceFile) {
  * @param {string} [fileName]
  */
 export function findRedundantOptionalCalls(sourceText, fileName = 'source.ts') {
-  const sourceFile = ts.createSourceFile(fileName, sourceText, ts.ScriptTarget.Latest, true);
-  return inspectSyntaxTree(sourceFile);
-}
-
-/** @param {Buffer} contents */
-function decodeSource(contents) {
-  if (contents[0] === 0xff && contents[1] === 0xfe) return contents.toString('utf16le', 2);
-  if (contents[0] === 0xfe && contents[1] === 0xff) {
-    const end = contents.length - contents.length % 2;
-    return Buffer.from(contents.subarray(2, end)).swap16().toString('utf16le');
-  }
-  const hasUtf8Bom = contents[0] === 0xef && contents[1] === 0xbb && contents[2] === 0xbf;
-  return contents.toString('utf8', hasUtf8Bom ? 3 : 0);
+  return inspectSyntaxTree(parseJavaScriptSource(fileName, sourceText));
 }
 
 /** @type {typeof import('./check.mjs').inspectSource} */
-export const inspectSource = (path, contents) => findRedundantOptionalCalls(decodeSource(contents), path);
+export const inspectSource = (path, contents) => inspectSyntaxTree(parseJavaScriptSource(path, contents));

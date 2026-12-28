@@ -218,6 +218,10 @@ Phase 1 では TAKT が担当する完了確認を AI に案内します。ゲ�
 
 新しい決定論的検査には `machine_checks` を使います。通常 agent step、Team Leader step、parallel agent sub-step で指定できます。parallel 親、arpeggio、system、workflow-call step では拒否されます。
 
+TAKT は対応する `edit: true` のステップで作業フェーズが終わると、個別設定がなくても `ai-antipattern/empty-catch` を実行します。Team Leader で `team_leader.part_edit: true` を指定した場合も対象となり、パートの作業後に親ステップで検査します。タスク差分に含まれる JavaScript（`.js`、`.jsx`、`.mjs`、`.cjs`）と TypeScript（`.ts`、`.tsx`、`.mts`、`.cts`）のファイルから、文もコメントもない `catch` を検出します。対応するファイルに変更がなければ `NOT_APPLICABLE` を記録します。既定は `advisory` なので、検出時は `FAIL` を記録して再試行せずに次へ進みます。
+
+`.takt/runs/<run>/machine-checks/summary.json` で検査 ID を探し、参照先の結果ファイルでパス、行番号、検出理由を確認できます。同梱の AI アンチパターン用 policy はこの情報をレビューに渡します。カスタムの policy ファイルで同じ証跡を参照するには、独立した行に `{{machine_check:ai-antipattern/empty-catch}}` を書いてください。同じ ID の明示指定が適用されるステップではその指定を使います。指定方法は[設定](configuration.ja.md)を参照してください。
+
 ```yaml
 machine_checks:
   - uses: ai-antipattern/redundant-optional-call
@@ -260,12 +264,12 @@ defaults: {scope: task_diff, enforcement: advisory}
 
 ### 単一ファイルの検査を定義する
 
-外部 YAML は strict schema です。
+外部 YAML は strict schema です。`executor.type: builtin` を使う場合は、`executor.check` に `redundant_optional_call` または `empty_catch` を指定します。同梱の空 `catch` 検査をワークフローから参照するときは、`uses: ai-antipattern/empty-catch` を指定します。
 
 ```yaml
 name: project/existing-script
 executor:
-  type: command               # command、または builtin + check: redundant_optional_call
+  type: command
   command: ./.takt/quality-gates/check.sh
   cwd: .                      # 任意。相対パスは実行時の ProjectRoot を基準に解決
   timeout_ms: 300000           # 任意。1..2147483647（Node.js timer 上限）

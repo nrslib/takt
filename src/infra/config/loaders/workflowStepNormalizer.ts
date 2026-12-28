@@ -481,6 +481,7 @@ export function normalizeStepFromRaw(
     workflowChecks: normalizeMachineChecks(step.machine_checks),
     workflowChecksPath: machineChecksPath,
     edit: step.edit,
+    includeDefaultEditCheck: step.edit === true || step.team_leader?.part_edit === true,
     inheritCommonChecks,
     projectOverrides,
     globalOverrides,

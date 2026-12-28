@@ -1,6 +1,7 @@
 import { win32 } from 'node:path';
 import { z } from 'zod/v4';
 import {
+  BUILTIN_MACHINE_CHECK_EXECUTORS,
   DEFAULT_MACHINE_CHECK_MAX_ATTEMPTS,
   DEFAULT_MACHINE_CHECK_ON_EXHAUSTED,
 } from '../../models/machine-check-types.js';
@@ -44,7 +45,7 @@ const ApplicabilitySchema = z.object({
 
 const BuiltinExecutorSchema = z.object({
   type: z.literal('builtin'),
-  check: z.literal('redundant_optional_call'),
+  check: z.enum(BUILTIN_MACHINE_CHECK_EXECUTORS),
 }).strict();
 const bareExecutable = z.string().regex(/^[A-Za-z0-9._-]+$/);
 const definitionPath = z.string().regex(/^[^/\\:]+(?:\/[^/\\:]+)*$/)
