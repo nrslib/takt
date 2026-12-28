@@ -976,6 +976,14 @@ describe('release verification wiring', () => {
     expect(packageJson.scripts.test).toContain('test:types');
   });
 
+  it('locks the adm-zip version required by CI', () => {
+    const packageLock = JSON.parse(
+      readFileSync(new URL('../../package-lock.json', import.meta.url), 'utf-8'),
+    ) as { packages: Record<string, { version?: string }> };
+
+    expect(packageLock.packages['node_modules/adm-zip']?.version).toBe('0.6.2');
+  });
+
   it.each([
     ['path boundary', ['canonical-path-boundary.test.ts', 'pathBoundary.test.ts']],
     ['MCP path scope', ['mcp-path-scope.test.ts']],
