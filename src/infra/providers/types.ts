@@ -27,6 +27,7 @@ export interface OpenCodeWorkspaceAccess {
 }
 
 export interface ProviderCallOptions {
+  projectCwd?: string;
   cwd: string;
   /** Effective native override selected for this call. */
   contextWindow?: number;
@@ -99,6 +100,7 @@ export interface ProviderCallOptions {
 }
 
 export interface ProviderCompactSessionOptions {
+  projectCwd?: string;
   cwd: string;
   sessionId: string;
   /** TAKT-owned external context directories OpenCode may read for this run. */

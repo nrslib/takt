@@ -161,6 +161,8 @@ director は必要な画像だけを `takt_tell_manager` の省略可能な `ima
 
 `takt ui` はローカル Web UI を `http://127.0.0.1:20525` で起動し、`--port` でポートを変更できます。同じ `TAKT_CONFIG_DIR` のインスタンスがすでに動いている場合は二重起動せず、実際の URL と PID を表示します。グレースフルに停止するには `takt ui stop`、停止後に起動し直すには `takt ui restart [--port <number>]` を使用します。
 
+Web UI サーバーの終了理由は `$TAKT_CONFIG_DIR/logs/web-ui-exit.jsonl`（既定は `~/.takt/logs/web-ui-exit.jsonl`）で確認できます。停止要求、サーバーが受け取った `SIGINT`、`SIGTERM`、`SIGHUP`、未捕捉例外、終了につながる未処理の Promise 拒否について時刻と PID を1行ずつ記録します。組み込みの例外型や既知のシステムエラーコードも取得できる場合は記録します。`SIGKILL` などでプロセスが即座に終了した場合やファイルに書き込めない場合は記録が残りません。
+
 Director は同じ `TAKT_CONFIG_DIR` で稼働中の daemon に接続します。daemon がなければ、最初の接続で常駐 daemon を自動で起動します。daemon は Web UI と別に動き、`takt daemon stop` で停止できます。
 
 Web UI の実行記録は `TAKT_CONFIG_DIR` 配下に保存されます。同じプロジェクトを CLI と Web UI から同時に操作することはサポートしていません。実行中は一方から操作してください。

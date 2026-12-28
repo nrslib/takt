@@ -568,7 +568,9 @@ callable workflow をネストする場合、pool を選ぶのは、その pool 
 
 #### external pool
 
-workflow は inline 定義の代わりに `uses` で名前付き外部 pool resource を参照できます。外部 pool は自己完結しており、候補の facet 参照は pool ファイル自身の `policies` / `knowledge` section map のみで解決し、相対 path は pool ファイル基準です。外部 pool は caller workflow の同名 alias を暗黙に capture せず、caller から pool の候補や section map を merge/override できません。
+workflow は inline 定義の代わりに `uses` で名前付き外部 pool を参照できます。候補のファセット参照には pool 自身の `policies` / `knowledge` マッピングを優先します。マッピングや候補に記述した相対パスは pool ファイルのディレクトリを基準に解決します。マッピングのない名前は `facet-pools/` を含むリソースルートの `facets/policies/<name>.md` または `facets/knowledge/<name>.md` を参照します。たとえば `.takt/facet-pools/` 内の pool で policy の名前だけを指定すると `.takt/facets/policies/` を参照します。
+
+該当するファイルが見つからなければ読み込みに失敗します。探索は選択した pool のリソースルート内に限られます。呼び出し元のエイリアスや候補、マッピングは引き継ぎません。ファセットの `{extends:...}` は同じディレクトリの親ファイルを参照します。`{{include:...}}` は同じ pool のリソースルートから部分ファイルを読み込みます。
 
 ```yaml
 facet_pools:
@@ -593,14 +595,6 @@ steps:
 参照先 `facet-pools/implementation-fix.yaml` は1つの pool resource を定義します。
 
 ```yaml
-policies:
-  transaction-correctness: ../facets/policies/transaction-correctness.md
-  backward-compatibility: ../facets/policies/backward-compatibility.md
-
-knowledge:
-  backend-api: ../facets/knowledge/backend-api.md
-  database-transaction: ../facets/knowledge/database-transaction.md
-
 candidates:
   - id: backend
     description: API、repository、server-side 実装を扱う

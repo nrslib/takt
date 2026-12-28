@@ -1,3 +1,4 @@
+import { redactStreamDiagnostic, withProviderCredentialRedaction } from '../provider-credential-redaction.js';
 /**
  * Cursor Agent CLI integration for agent interactions
  */
@@ -10,6 +11,7 @@ import { AGENT_FAILURE_CATEGORIES, type AgentFailureCategory } from '../../share
 import type { StreamEvent } from '../../shared/types/provider.js';
 import type { CursorCallOptions } from './types.js';
 import { formatProcessExitCause } from '../../shared/utils/process-exit.js';
+import { redactExecutionSecrets, withExecutionSecrets } from '../../shared/utils/execution-secrets.js';
 import {
   emitStructuredEvents,
   extractStructuredText,
@@ -124,11 +126,11 @@ function createExecError(
   return error;
 }
 
-function execCursor(args: string[], options: CursorCallOptions): Promise<CursorExecResult> {
+function execCursor(args: string[], options: CursorCallOptions, env: NodeJS.ProcessEnv): Promise<CursorExecResult> {
   return new Promise<CursorExecResult>((resolve, reject) => {
     const child = crossSpawn(options.cursorCliPath ?? CURSOR_COMMAND, args, {
       cwd: options.cwd,
-      env: buildEnv(options),
+      env,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
 
@@ -310,6 +312,10 @@ function trimDetail(value: string | undefined, fallback = ''): string {
     : normalized;
 }
 
+function formatErrorDetail(value: string | undefined, fallback?: string): string {
+  return trimDetail(redactExecutionSecrets(value ?? ''), fallback);
+}
+
 function isAuthenticationError(error: CursorExecError): boolean {
   const message = [
     trimDetail(error.message),
@@ -391,11 +397,11 @@ function classifyExecutionError(error: CursorExecError, options: CursorCallOptio
   }
 
   if (typeof error.code === 'number') {
-    const detail = trimDetail(error.stderr, trimDetail(error.stdout, getErrorMessage(error)));
+    const detail = formatErrorDetail(error.stderr, formatErrorDetail(error.stdout, redactExecutionSecrets(getErrorMessage(error))));
     return `Cursor Agent CLI exited with code ${error.code}: ${detail}`;
   }
 
-  return getErrorMessage(error);
+  return redactExecutionSecrets(getErrorMessage(error));
 }
 
 interface CursorToolCall {
@@ -545,7 +551,7 @@ function parseCursorOutput(
 
   const lines = parseValidJsonLines(stdout);
   if (lines.length === 0) {
-    return { error: `Failed to parse cursor-agent JSON output: ${trimDetail(trimmed, '<empty>')}` };
+    return { error: `Failed to parse cursor-agent JSON output: ${formatErrorDetail(trimmed, '<empty>')}` };
   }
 
   const pendingTools = new Map<string, CursorToolCall>();
@@ -558,7 +564,7 @@ function parseCursorOutput(
     const parsed = parseCursorStreamEvent(line, pendingTools);
     sessionId = parsed.sessionId ?? sessionId;
     if (parsed.event !== undefined) {
-      events.push(parsed.event);
+      events.push(redactStreamDiagnostic(parsed.event));
     }
     // Text before a tool call is working text (progress notes, commentary); the answer follows the last call.
     if (parsed.event?.type === 'tool_use') {
@@ -581,7 +587,7 @@ function parseCursorOutput(
   // continues (empty continuation) instead of a fresh session repeating the tools' side effects.
   if (!content && events.length === 0) {
     return {
-      error: `Failed to extract assistant content from cursor-agent JSON output: ${trimDetail(trimmed, '<empty>')}`,
+      error: `Failed to extract assistant content from cursor-agent JSON output: ${formatErrorDetail(trimmed, '<empty>')}`,
     };
   }
   if (!sawAssistantMessage && content) {
@@ -647,9 +653,12 @@ export class CursorClient {
     try {
       while (true) {
         options.onActivity?.({ kind: 'attempt_started' });
+        let effectiveApiKey: string | undefined;
         try {
-          const { stdout } = await execCursor(args, options);
-          const parsed = parseCursorOutput(stdout);
+          const env = buildEnv(options);
+          effectiveApiKey = env.CURSOR_API_KEY;
+          const { stdout } = await execCursor(args, options, env);
+          const parsed = withExecutionSecrets([effectiveApiKey], () => parseCursorOutput(stdout));
           if ('error' in parsed) {
             emitCursorErrorResult(options, parsed.error);
             return buildCursorErrorResponse(agentType, parsed.error, options);
@@ -692,7 +701,7 @@ export class CursorClient {
             continue;
           }
 
-          const message = classifyExecutionError(error, options);
+          const message = withExecutionSecrets([effectiveApiKey], () => classifyExecutionError(error, options));
           const failureCategory = isCursorCliConfigRenameEnoent(error)
             ? AGENT_FAILURE_CATEGORIES.PROVIDER_ERROR
             : undefined;
@@ -731,7 +740,7 @@ export async function callCursor(
   prompt: string,
   options: CursorCallOptions,
 ): Promise<AgentResponse> {
-  return defaultClient.call(agentType, prompt, options);
+  return withProviderCredentialRedaction([options.cursorApiKey], options, (resolved) => defaultClient.call(agentType, prompt, resolved));
 }
 
 export async function callCursorCustom(
@@ -740,5 +749,5 @@ export async function callCursorCustom(
   systemPrompt: string,
   options: CursorCallOptions,
 ): Promise<AgentResponse> {
-  return defaultClient.callCustom(agentName, prompt, systemPrompt, options);
+  return withProviderCredentialRedaction([options.cursorApiKey], options, (resolved) => defaultClient.callCustom(agentName, prompt, systemPrompt, resolved));
 }

@@ -132,7 +132,7 @@ export function buildCodexSessionConfig(options: CodexCallOptions): {
   const headerFilters = originalHeaderFilters === undefined ? undefined : Object.fromEntries(
     Object.entries(originalHeaderFilters).map(([name, filter]) => [aliases.get(name) ?? name, filter]));
   for (const name of Object.keys(originalHeaderFilters ?? {})) {
-    const value = options.childProcessEnv?.[name] ?? (aliases.has(name) ? process.env[name] : undefined);
+    const value = options.childProcessEnv?.[name] ?? options.preparedMcp?.env?.[name] ?? (aliases.has(name) ? process.env[name] : undefined);
     if (value !== undefined) codexEnvironment[aliases.get(name) ?? name] = value;
   }
   const referencesProfileEnv = hasCodexShellEnvironmentFilter(headerFilters, CODEX_CONFIG_PROFILE_ENV);

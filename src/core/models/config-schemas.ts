@@ -189,6 +189,13 @@ const ProjectConfigObjectBaseSchema = z.object({
     preserve_goal_worktree: z.boolean().optional(),
     workflows: z.union([z.literal('all'), z.array(ManagerWorkflowEntrySchema)]).optional(),
     main_merge: z.enum(MAIN_MERGE_MODES).optional(),
+    final_review: z.object({
+      enabled: z.boolean(),
+      persona: z.string().trim().min(1).optional(),
+      instruction: z.string().trim().min(1).optional(),
+      policy: z.array(z.string().trim().min(1)).optional(),
+      knowledge: z.array(z.string().trim().min(1)).optional(),
+    }).strict().optional(),
     runtime_assignments: z.array(ManagerRuntimeAssignmentEntrySchema).optional(),
     // Deprecated: accepted for existing configuration files and ignored.
     sensitive_paths: z.unknown().optional(),
