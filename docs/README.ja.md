@@ -62,6 +62,8 @@ TAKT は workflow に定義した工程に従ってエージェントの作業�
 
 ## Director Web UI
 
+対応ブラウザーでは音声でチャットに入力し、内容を確認してから送信できます。Manager との会話でも「ゴール案を作成」を使えます。Director と各 Manager の案は Goals の「登録案」で確認できます。
+
 TAKT には開発の依頼や進捗確認をブラウザで行える Web UI があります。複数のプロジェクトを取りまとめるのが Director です。
 
 たとえば「CLI の `list` コマンドの結果を JSON で取得できるようにして」と Director に伝えます。TAKT では実現したい状態を「ゴール」と呼びます。変更範囲と受け入れ条件がまとまったら、入力欄の「ゴール案を作成」を開いて「作成を依頼」を押します。Director がまとめた案を右側の Goals で確認し、「承認」を押すと担当 Manager に案が渡ります。
@@ -392,6 +394,8 @@ MCP の `takt_cleanup_tasks` では、対象一覧を確認してからタスク
 
 ### manager の判断と作業
 
+`manager.final_review.enabled` を `true` にすると、別のエージェントがゴールの要求と PR 全体の差分を照合します。承認されるまで準備完了の通知とマージを保留します。既定では無効です。
+
 manager は担当のゴールを完成まで進めるため、自分で調査・実装・確認・Git 操作を行い、必要に応じて作業を委任します。provider の通常のツールと割り当てた MCP を使い、利用者の provider options を引き継ぎます。権限は既定で `auto` です。権限の変更方法や、タスクに使う workflow の選び方は[設定ガイド](./configuration.ja.md#manager-がタスクに使う-workflow)を参照してください。
 
 `manager.main_merge` でゴールの完成方式を選べます。`branch` ではゴールブランチを残して完成し、`origin` があればそのブランチを push します。`local` では手元の取り込み先ブランチにマージして完成します。どちらも PR を作らずに完成できます。グローバル設定でも指定でき、プロジェクトの設定が優先されます。
@@ -432,6 +436,12 @@ director の TUI には画像を貼り付けて送れます。director は会話
 リポジトリごとに `manager.slack.allowed_user_ids` を設定していた場合は `~/.takt/config.yaml` に移してください。同じ daemon の全 Manager に適用されます。`manager.slack.channel_id` はリポジトリ設定に残します。
 
 ## 設定
+
+TAKT が管理する API キーやトークンは環境変数、プロジェクトの `.takt/credentials.yaml`、グローバルの `~/.takt/credentials.yaml` の順に参照します。値を入れたファイルは Git の管理対象から外してください。`config.yaml` や `runtime.yaml` に認証情報を直接書くと v0.83.0 では警告が出ます。次の版ではエラーになるため、環境変数か `credentials.yaml` に移してください。
+
+Copilot では `TAKT_COPILOT_GITHUB_TOKEN` と `COPILOT_GITHUB_TOKEN` が `credentials.yaml` の `copilot_github_token` より優先されます。`GH_TOKEN` や `GITHUB_TOKEN` を設定しても、ファイルに保存したトークンが優先されます。
+
+DeepSeek Harness は環境変数（既定は `DEEPSEEK_API_KEY`）か専用の認証情報ファイル（既定は `~/.dsh/.credentials.yaml`）を使います。Pi は Pi SDK の認証情報ストアかプロバイダーの環境変数を使います。どちらも TAKT の `credentials.yaml` は読み込みません。
 
 最小限の `~/.takt/config.yaml` は次の通りです。
 
