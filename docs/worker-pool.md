@@ -38,7 +38,9 @@ daemon:
         openai: ${WORKER_OPENAI_KEY}
 ```
 
-Inject the referenced secrets into the daemon service environment using your cloud's secret management facilities, for example. These names are examples, not environment variable names TAKT reads automatically. Remove entries for credentials you do not need. An empty or unset referenced variable causes credential delivery to fail. Separately make Git, gh, and manager credentials available to the daemon's own execution environment: `credentials` configures distribution to remote tasks.
+Keep a `${ENV_NAME}` reference in the daemon configuration for each credential you want to deliver. TAKT first checks the named variable in the daemon service environment. If it is empty or unset, TAKT checks `.takt/credentials.yaml` in the assigned project, then `credentials.yaml` in the daemon's global config directory (defaults to `~/.takt`, or set `TAKT_CONFIG_DIR`). In either file, put the value in the matching `git`, `gh`, or `providers.<provider>` slot under `daemon.remote_worker.credentials`.
+
+Delivery fails if no source supplies a value or if the selected value exceeds 8,192 bytes. Remove entries for credentials you do not need. Configure the daemon's own Git, gh, and manager authentication separately in its execution environment.
 
 Keeping the builtin limit at 1 allows PR merge tasks to run. A value of 0 disables both ordinary and merge tasks on the builtin worker, so merge tasks cannot progress. See [daemon configuration](./configuration.md#daemon-worker-pool) for the difference from an omitted limit, supported provider keys, and credential precedence.
 

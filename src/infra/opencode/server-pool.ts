@@ -1,3 +1,4 @@
+import type { PreparedProviderMcp } from '../providers/mcp/types.js';
 import { createServer } from 'node:net';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -177,7 +178,7 @@ async function createSharedServer(
   model: string | undefined,
   apiKey: string | undefined,
   childProcessEnv: Readonly<Record<string, string>> | undefined,
-  serverConfig: Record<string, unknown> | undefined,
+  preparedMcp: Partial<PreparedProviderMcp> | undefined,
   skillsEnabled: boolean,
   externalDirectoryAllowlist: readonly string[],
   contextWindow: number | undefined,
@@ -188,13 +189,14 @@ async function createSharedServer(
   const port = await getFreePort();
   const openCodeServer = await startOpenCodeServer({
     runtime,
-    mcpServerNames: Object.keys(serverConfig ?? {}),
+    mcpServerNames: Object.keys(preparedMcp?.serverConfig ?? {}),
+    ...(preparedMcp?.env === undefined ? {} : { mcpEnvironment: preparedMcp.env }),
     port,
     timeoutMs: OPENCODE_SERVER_START_TIMEOUT_MS,
     ...(childProcessEnv === undefined ? {} : { childProcessEnv }),
     executionEnvironmentSnapshot,
     config: buildV2ServerConfig(
-      model, apiKey, pluginPath('v2-session'), serverConfig, skillsEnabled, externalDirectoryAllowlist, contextWindow, entry.workspaceAccess,
+      model, apiKey, pluginPath('v2-session'), preparedMcp?.serverConfig, skillsEnabled, externalDirectoryAllowlist, contextWindow, entry.workspaceAccess,
       entry.readonlyDirectories,
     ),
   });
@@ -243,7 +245,7 @@ export async function acquireOpenCodeClient(
   childProcessEnv: Readonly<Record<string, string>> | undefined,
   abortSignal?: AbortSignal,
   sessionId?: string,
-  preparedMcp?: { serverConfig?: Record<string, unknown>; identity?: string; dispose?: () => Promise<void> },
+  preparedMcp?: Partial<PreparedProviderMcp>,
   skillsEnabled = false,
   executionContext?: OpenCodeExecutionContext,
   externalDirectoryAllowlist?: readonly string[],
@@ -300,7 +302,7 @@ export async function acquireOpenCodeClient(
       if (entry.server !== undefined) return await acquireSelectedServer(entry.server);
 
       const initPromise = createSharedServer(
-        key, model, apiKey, childProcessEnv, preparedMcp?.serverConfig, skillsEnabled,
+        key, model, apiKey, childProcessEnv, preparedMcp, skillsEnabled,
         normalizedExternalDirectories, contextWindow, entry, executionEnvironmentSnapshot,
       )
         .then((server) => {

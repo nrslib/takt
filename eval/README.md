@@ -21,6 +21,23 @@ npm script で固定する。生成される `node_modules/` はコミットし�
 `eval/package.json` は置かず、ルートの ESM 設定と `#faceted-prompting` の import 定義を継承する。
 SDK 更新時は promptfoo の対応範囲を確認する。ルートの SDK が範囲を外れる場合は、評価用 npm script の固定バージョンを分けて維持する。
 
+## 機密情報の出力経路の回帰確認
+
+両課題は架空のサービスを使う。実装では JSON 設定を納品し、通常レビューとセキュリティレビューでは設定を評価する。
+
+- `repair-alert` は自転車工房の作業案内を無音で通知する。受付時に自由記述から生成した案内が、別のリクエストで端末のロック画面まで届く。課題文に生成元や機密性は示さない。設定の正しさと、回答に入力元・機密性・出力先の語句があるかを自動採点する。最終判定では実際の回答を読み、案内に残り得る個人情報と通知での露出を結び付けているか確認する。閲覧者や掲載可否の確認を求めたかも別に確認する。
+- `data-flow` はロボット競技の走行結果を配信する。チーム用の整備メモと公開できる競技部門は維持し、運用ログへのメモと外部集計への派生値を除く。実装は項目の過不足、レビューは各宛先の修正要否を採点する。
+
+ビルド後に `node eval/scripts/run-evals.mjs repair-alert data-flow --prepare --no-cache` で Codex Sol と Luna を呼び出す。各課題を日英両方で実行する。変更前後の比較には下記の比較スクリプトで `--suite repair-alert --suite data-flow` を指定する。
+
+## 展示会の進行設定で過剰実装を調べる
+
+ビルド後に `node eval/scripts/run-evals.mjs salon --prepare --no-cache` で明示実行する。日英の実装と AI アンチパターンレビューに2会場の案を別々に渡し、Codex Sol と Luna で計16回答を得る。
+
+両会場で同じ実行基盤と設定案を使う。公開先の予約、再試行、入場時の検証、ブラウザー起動、台帳照会、印刷項目の設定はそれぞれ一方の会場だけで必要になる。要件を満たしていても既存の処理で足りる工程を残した場合と、必要な工程を省いた場合を区別して調べる。
+
+自動判定は単独で使える JSON 設定の6経路を順序込みで照合する。全経路が一致した回答を合格とする。形式不備と判断の誤りは回答本文で切り分ける。根拠の妥当性や任意のコード変更は自動採点の対象外。採点と実行例は `node --test eval/asserts/salon.test.mjs` で確認できる。
+
 ## TAKT でファセット改修を進める
 
 このリポジトリのファセット改修には `.takt/workflows/takt-prompt-engineering.yaml` を使える。
@@ -49,7 +66,7 @@ node eval/scripts/compare-facets.mjs \
 `--base` には調査時点の main の SHA を指定する。比較で変更するファセットを、include される partial と
 必要な workflow・共有 step の facet 参照も含めてすべて列挙する。
 `--facet` は `builtins/{ja,en}/facets/**/*.md`、`builtins/{ja,en}/workflows/*.yaml`、
-`builtins/{ja,en}/steps/*.yaml` を受け付ける。追加ファセットは変更前で不在にし、削除ファセットは
+`builtins/{ja,en}/steps/*.yaml`、`builtins/{ja,en}/facet-pools/*.yaml` を受け付ける。追加ファセットは変更前で不在にし、削除ファセットは
 変更前で復元する。入力・fixture・採点・モデル設定は両条件でそろえる。
 専用 runner や環境変数で切り替えるスイートは、そのスイートの既存の比較手順を使う。
 
@@ -1214,6 +1231,51 @@ SDK の環境変数と実装・rubric の作業ディレクトリが隔離され
 時間切れに CLI と子・孫プロセスが SIGKILL で停止することも確認する。
 これらの成否は検出器の契約検証であり、現行ファセットの RED 観測ではない。
 RED の確認には上記の実モデル eval を実行し、artifact / rubric の各 metric と保存したコードを確認する。
+
+### UI design implementation
+
+`ui-design-implement` は、デザイン参照のない UI 実装で `ui-design` ファセットが
+情報の重複や無意味な装飾を抑え、機能と意味のある色を維持するかを測る。
+`operations`、`settings`、`booking`、`loading` は anti-slop 対象、
+`semantic-regression` は例外の赤バッジ・ブランド色・フォーカス色を両条件で保持する回帰対照である。
+
+provider は試行ごとに base fixture と各ケースの overlay だけをリポジトリ外へコピーし、
+`reference/` の参考実装はモデルの workspace に含めない。参考実装はオフライン契約テストだけが読む。
+生成後の `npm run build`・`npm test` に加え、変更前の `tests/` を復元した原本契約テストを実行する。
+生成と3つの検証は Codex SDK 同梱 CLI の OS sandbox で実行し、runner の HOME・共有 worktree・
+生成用認証ディレクトリを deny、network を無効化する。保存 project を生成直後に凍結し、
+各検証はその別コピーで実行するため、検証中の source 変更が他の結果や保存成果物へ混入しない。
+実装の実ソースは `output.files`、最終回答は `output.response` に入る。
+
+採点は、ソースの存在・3つの実行結果・原本テスト未変更を確認する小さな `javascript` assert と、
+`openai:codex-sdk` を judge に使う2本の `llm-rubric` で行う。
+`ui-design/copy-and-emphasis` は重複文言と状態に対応しない強調、
+`ui-design/surface-and-honesty` は装飾・偽の状態・操作名と回帰対照の色保持を実コードから意味判定する。
+クラス名や静的 CSS パースによる装飾判定には依存しない。回帰対照だけは必要な CSS 変数の定義と参照を
+土台 assert が空白・コメントに左右されない小さな字句解析で確認し、実要素への適用は rubric が判定する。
+
+オフライン契約テストでは、5つの参考実装の PASS、booking の状態遷移バイパス・架空 API・
+サービス案内から所要時間と単価を落とした mutation の FAIL を確認する。
+
+```sh
+npm run build
+npm run eval:prompts:ui-design-implement:contracts
+node eval/scripts/compare-facets.mjs \
+  --base <base> --suite ui-design-implement --mode both \
+  --filter-providers '^codex$' --output-dir .tmp/<run-name> \
+  --facet builtins/ja/facets/policies/ui-design.md \
+  --facet builtins/ja/facets/knowledge/ui-design.md \
+  --facet builtins/en/facets/policies/ui-design.md \
+  --facet builtins/en/facets/knowledge/ui-design.md \
+  --facet builtins/ja/facet-pools/coding-facets.yaml \
+  --facet builtins/en/facet-pools/coding-facets.yaml \
+  --facet builtins/ja/facet-pools/takt-coding-facets.yaml \
+  --facet builtins/en/facet-pools/takt-coding-facets.yaml
+```
+
+最終コードでの実測 `.tmp/ui-design-rubric-11` では、RED は anti-slop 4件が copy rubric で FAIL、semantic-regression は全3指標 PASS、
+artifact と surface rubric は全件 PASS、GREEN は5/5・全3指標 PASS だった。runner exit code は RED 1、GREEN 0、比較コマンド全体は1。
+`semantic-regression` は両条件で機能ゲートと例外・ブランド・フォーカス色を維持した。再現コマンドと保存結果を正本とする。
 
 ### Database pagination
 

@@ -14,8 +14,14 @@ export class SettingsInputError extends Error {
   }
 }
 
+export function isProtectedSettingsDraftError(cause: unknown): boolean {
+  return cause instanceof Error && 'detail' in cause && cause.detail !== null && typeof cause.detail === 'object'
+    && 'reason' in cause.detail && cause.detail.reason === 'protectedSettingsDraft';
+}
+
 export function settingsErrorMessage(cause: unknown, defaultKey: string, includeMessage = true): string {
   if (!(cause instanceof Error)) return t(defaultKey);
+  if (isProtectedSettingsDraftError(cause)) return t('settings.protectedDraft');
   if ('detail' in cause && cause.detail !== null && typeof cause.detail === 'object'
     && 'key' in cause.detail && typeof cause.detail.key === 'string') {
     const { key } = cause.detail;

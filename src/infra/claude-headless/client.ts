@@ -1,3 +1,4 @@
+import { withProviderCredentialRedaction } from '../provider-credential-redaction.js';
 import { randomUUID } from 'node:crypto';
 import type { AgentResponse, PermissionMode } from '../../core/models/index.js';
 import { createLogger, getErrorMessage } from '../../shared/utils/index.js';
@@ -254,7 +255,7 @@ function classifyError(
   };
 }
 
-export async function callClaudeHeadless(
+async function runClaudeHeadless(
   agentName: string,
   prompt: string,
   options: ClaudeHeadlessCallOptions,
@@ -342,4 +343,8 @@ function buildHeadlessErrorResponse(agentName: string, error: ExecError, options
       : { status: 'error' as const, content: classified.message, error: classified.message,
         ...(rejectedResume ? { failureCategory: 'session_continuation_unsupported' as const } : {}) }),
   };
+}
+
+export function callClaudeHeadless(agentName: string, prompt: string, options: ClaudeHeadlessCallOptions): Promise<AgentResponse> {
+  return withProviderCredentialRedaction([options.anthropicApiKey], options, (resolved) => runClaudeHeadless(agentName, prompt, resolved));
 }

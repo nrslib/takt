@@ -157,16 +157,10 @@ language: en        # UI language: en | ja
 #       quality_gates:
 #         - "Code follows conventions"
 
-# Credentials (environment variables take priority)
-# anthropic_api_key: "sk-ant-..." # Claude API key
-# openai_api_key: "sk-..."         # Codex/OpenAI API key
-# gemini_api_key: "..."            # Gemini API key
-# google_api_key: "..."            # Google API key
-# groq_api_key: "..."              # Groq API key
-# openrouter_api_key: "..."        # OpenRouter API key
-# opencode_api_key: "..."          # OpenCode API key
-# cursor_api_key: "..."            # Cursor API key
-# kiro_api_key: "..."              # Kiro API key
+# Credentials (provider API keys and Copilot tokens)
+# Use environment variables, project .takt/credentials.yaml, or
+# global ~/.takt/credentials.yaml, in that order.
+# See .takt/credentials.sample.yaml for the key names.
 
 # CLI paths
 # codex_cli_path: "/absolute/path/to/codex"    # Absolute path to Codex CLI
@@ -175,7 +169,6 @@ language: en        # UI language: en | ja
 # copilot_cli_path: "/absolute/path/to/copilot" # Absolute path to Copilot CLI
 # kiro_cli_path: "/absolute/path/to/kiro-cli"   # Absolute path to Kiro CLI
 # devin_cli_path: "/absolute/path/to/devin"     # Absolute path to Devin CLI
-# copilot_github_token: "ghp_..."              # Copilot GitHub token
 
 # Misc
 # bookmarks_file: ~/.takt/preferences/bookmarks.yaml  # Bookmark file location

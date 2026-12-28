@@ -9,7 +9,6 @@ import { DashboardSettingsError, SETTINGS_YAML_REQUEST_BYTE_LIMIT, readDashboard
   restartDashboardDaemon, saveDashboardSettings, saveDashboardSettingsYaml } from './dashboard-settings.js';
 import { DirectorDashboard, DirectorDashboardError } from './director-dashboard.js';
 import { consultDashboardSettings, SETTINGS_CHAT_REQUEST_BYTES } from './settings-edit-chat.js';
-import { SettingsDraftAliases } from './settings-draft-aliases.js';
 import { settingsFieldCatalog } from './settings-fields.js';
 import { getProjectWorkflowsDir } from '../../infra/config/paths.js';
 import { proposeWorkflowEdit, WORKFLOW_CHAT_REQUEST_BYTES } from './workflow-edit-chat.js';
@@ -799,7 +798,6 @@ export async function createWebUiServer(options: {
   const pickNativeDirectory = options.pickNativeDirectory ?? pickNativeDirectoryOnHost;
   const actionInFlight = new Map<string, Promise<unknown>>();
   const director = new DirectorDashboard(options.globalConfigDirectory);
-  const settingsAliases = new SettingsDraftAliases();
 
   const server = createServer(async (request, response) => {
     try {
@@ -907,7 +905,7 @@ export async function createWebUiServer(options: {
               const timeout = AbortSignal.timeout(180_000);
               response.once('close', stop);
               try {
-                const reply = await consultDashboardSettings(directory, target, body, AbortSignal.any([controller.signal, timeout]), settingsAliases);
+                const reply = await consultDashboardSettings(directory, target, body, AbortSignal.any([controller.signal, timeout]));
                 if (!response.destroyed) sendJson(response, 200, reply);
               } catch (error) {
                 if (controller.signal.aborted) return;
@@ -917,7 +915,7 @@ export async function createWebUiServer(options: {
             } else {
               const result = url.pathname === '/api/settings/fields' ? settingsFieldCatalog(target.file, target.scope)
                 : method === 'GET' ? await readDashboardSettingsYaml(directory, target)
-                : await saveDashboardSettingsYaml(directory, target, await readJsonBody(request, SETTINGS_YAML_REQUEST_BYTE_LIMIT), settingsAliases);
+                : await saveDashboardSettingsYaml(directory, target, await readJsonBody(request, SETTINGS_YAML_REQUEST_BYTE_LIMIT));
               sendJson(response, 200, result);
             }
           } else if (method === 'POST' && url.pathname === '/api/settings/daemon/restart') {

@@ -1,6 +1,5 @@
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { parse as parseYaml } from 'yaml';
 import { z } from 'zod/v4';
 import { resolveNonWorkflowProviderModelFromConfig } from '../../core/config/provider-resolution.js';
 import type { RoutingTier } from '../../core/models/config-types.js';
@@ -32,11 +31,13 @@ import { connectConversationIpc, conversationFeatures } from '../daemon/conversa
 import { connectOrStartIndependentDaemon } from '../daemon/lifecycle.js';
 import { ConversationIpcClient } from '../manager/conversationIpcClient.js';
 import { settingsSchema } from './settings-fields.js';
-import { protectSettingsYaml, ProtectedSettingsError, redactSettingsText, restoreSettingsYaml, settingsSecretValues } from './settings-privacy.js';
+import { LegacySettingsMigrationError, protectSettingsYaml, ProtectedSettingsError, redactSettingsDiagnostic, restoreSettingsYaml,
+  SETTINGS_CREDENTIAL_MASK, UnmaskedSettingsDraftError } from './settings-privacy.js';
 import { readSettingsScope } from './settings-scope.js';
-import type { SettingsDraftAliases } from './settings-draft-aliases.js';
 
-export const SETTINGS_YAML_REQUEST_BYTE_LIMIT = 6 * MAX_SETTINGS_YAML_BYTES + 512;
+// Each replaced YAML value occupies at least one byte in the saved file.
+export const MAX_SETTINGS_DRAFT_BYTES = SETTINGS_CREDENTIAL_MASK.length * MAX_SETTINGS_YAML_BYTES;
+export const SETTINGS_YAML_REQUEST_BYTE_LIMIT = 6 * MAX_SETTINGS_DRAFT_BYTES + 512;
 export const settingsYamlEditSchema = z.object({
   content: z.string(),
   revision: z.string().regex(/^[a-f0-9]{64}$/u),
@@ -46,7 +47,8 @@ const concurrencySchema = z.object({ concurrency: ProjectConcurrencySchema }).st
 
 export class DashboardSettingsError extends Error {
   constructor(readonly status: number, message: string, options?: ErrorOptions,
-    readonly detail?: { readonly key: string; readonly variables?: Readonly<Record<string, string>> }) {
+    readonly detail?: { readonly key: string; readonly variables?: Readonly<Record<string, string>> }
+      | { readonly reason: 'protectedSettingsDraft' }) {
     super(message, options);
   }
 }
@@ -74,16 +76,25 @@ export async function saveDashboardSettings(directory: string, projectDirectory:
 export async function readDashboardSettingsYaml(directory: string, target: SettingsYamlTarget) {
   try {
     const snapshot = await readSettingsYaml(target);
-    const { secretValues, runtimeNames, revision } = await readSettingsScope(directory, target, snapshot);
-    const content = protectSettingsYaml(snapshot.content, target.file, secretValues, undefined,
-      target.file === 'runtime.yaml' ? runtimeNames : undefined).content;
-    return { content, revision };
+    const { revision } = await readSettingsScope(directory, target, snapshot);
+    return { content: protectSettingsYaml(snapshot.content, target.file).content, revision };
+  } catch (cause) {
+    if (cause instanceof LegacySettingsMigrationError) throw settingsMigrationRequired();
+    throw new DashboardSettingsError(422, `${target.file} を開けませんでした。`, { cause }, { key: 'settings.loadFailed' });
   }
-  catch (cause) { throw new DashboardSettingsError(422, `${target.file} を開けませんでした。`, { cause }, { key: 'settings.loadFailed' }); }
 }
 
-export function validateDashboardSettingsYaml(target: SettingsYamlTarget, content: string,
-  secrets: ReadonlySet<string>): RuntimeProviderFile | undefined {
+export function settingsMigrationRequired(): DashboardSettingsError {
+  return new DashboardSettingsError(422, '認証情報を credentials.yaml または環境変数に移してから設定を読み直してください。',
+    undefined, { key: 'settings.credentialMigrationRequired' });
+}
+
+export function settingsDraftReloadRequired(): DashboardSettingsError {
+  return new DashboardSettingsError(409, '下書きが現在の認証情報の保護形式に対応していません。設定を読み直してください。', undefined,
+    { reason: 'protectedSettingsDraft' });
+}
+
+export function validateDashboardSettingsYaml(target: SettingsYamlTarget, content: string): RuntimeProviderFile | undefined {
   let value: Record<string, unknown> | null;
   try { value = parseSettingsYaml(content).toJS(); }
   catch (cause) {
@@ -93,7 +104,7 @@ export function validateDashboardSettingsYaml(target: SettingsYamlTarget, conten
   if (target.file === 'runtime.yaml') {
     if (value == null) return;
     const result = settingsSchema('runtime.yaml', target.scope).safeParse(value);
-    if (!result.success) throwSettingsYamlIssue(result.error.issues[0]?.path, secrets);
+    if (!result.success) throwSettingsYamlIssue(result.error.issues[0]?.path);
     if (result.data.mcp !== undefined) {
       try { validateMcpSectionReferences(result.data.mcp); }
       catch (cause) {
@@ -105,55 +116,57 @@ export function validateDashboardSettingsYaml(target: SettingsYamlTarget, conten
   }
   const schema = settingsSchema('config.yaml', target.scope);
   const result = schema.safeParse(omitDeprecatedAssistantGherkin(value ?? {}).config);
-  if (!result.success) throwSettingsYamlIssue(result.error.issues[0]?.path, secrets);
+  if (!result.success) throwSettingsYamlIssue(result.error.issues[0]?.path);
   return undefined;
 }
 
-function throwSettingsYamlIssue(path: readonly PropertyKey[] | undefined, secrets: ReadonlySet<string>): never {
+function throwSettingsYamlIssue(path: readonly PropertyKey[] | undefined): never {
   const first = path?.[0];
-  const field = typeof first === 'string' && /^[a-z_]+$/u.test(first) && redactSettingsText(first, secrets, false) === first
+  const field = typeof first === 'string' && /^[a-z_]+$/u.test(first)
     ? first : undefined;
   throw new DashboardSettingsError(422, field ? `YAML の ${field} の値を確認してください。` : 'YAML の設定項目を確認してください。', undefined,
     field === undefined ? { key: 'settings.invalidSettings' } : { key: 'settings.invalidSetting', variables: { name: field } });
 }
 
-export async function saveDashboardSettingsYaml(directory: string, target: SettingsYamlTarget, input: unknown, aliases: SettingsDraftAliases) {
+export async function saveDashboardSettingsYaml(directory: string, target: SettingsYamlTarget, input: unknown) {
   const edit = settingsYamlEditSchema.safeParse(input);
   if (!edit.success) throw new DashboardSettingsError(400, 'YAML と読み込み時のリビジョンが必要です。', undefined,
     { key: 'settings.invalidSaveInput' });
   const { content, revision } = edit.data;
-  if (Buffer.byteLength(content, 'utf8') > MAX_SETTINGS_YAML_BYTES) {
-    throw new DashboardSettingsError(413, 'YAML は 256 KiB まで保存できます。', undefined, { key: 'settings.saveLimit' });
+  if (Buffer.byteLength(content, 'utf8') > MAX_SETTINGS_DRAFT_BYTES) {
+    throw new DashboardSettingsError(413, 'YAML の下書きが大きすぎます。', undefined, { key: 'settings.draftLimit' });
   }
   try {
     let response: { content: string; revisionFor: (revision: string) => string } | undefined;
     const saved = await updateSettingsYaml(target, join(directory, 'web-ui'), AbortSignal.timeout(5_000), async (current) => {
       const scope = await readSettingsScope(directory, target, current);
+      if (scope.legacyRevision === revision) throw settingsDraftReloadRequired();
       if (scope.revision !== revision) throw new SettingsYamlConflict('Settings scope changed');
       try { parseSettingsYaml(content); }
       catch { throw new DashboardSettingsError(422, 'YAML の構文を確認してください。', undefined, { key: 'settings.invalidYaml' }); }
-      const runtimeNames = target.file === 'runtime.yaml' ? scope.runtimeNames : undefined;
-      const restored = restoreSettingsYaml(current.content, content, target.file, scope.secretValues, aliases.get(target, revision), runtimeNames);
-      const next = scope.maskingFor(restored);
-      const candidate = validateDashboardSettingsYaml(target, restored, next.secretValues);
+      const restored = restoreSettingsYaml(current.content, content, target.file);
+      if (Buffer.byteLength(restored, 'utf8') > MAX_SETTINGS_YAML_BYTES) {
+        throw new DashboardSettingsError(413, 'YAML は 256 KiB まで保存できます。', undefined, { key: 'settings.saveLimit' });
+      }
+      const candidate = validateDashboardSettingsYaml(target, restored);
       await validateSettingsCombination(directory, target, candidate, restored);
       if ((await readSettingsScope(directory, target, current)).revision !== revision) throw new SettingsYamlConflict('Settings scope changed');
-      const protectedCandidate = protectSettingsYaml(restored, target.file, next.secretValues, undefined,
-        target.file === 'runtime.yaml' ? next.runtimeNames : undefined);
+      const protectedCandidate = protectSettingsYaml(restored, target.file);
       // Finish constructing the public response before the edit can be committed.
       response = { content: protectedCandidate.content, revisionFor: scope.revisionFor };
       return restored;
     });
     if (response === undefined) throw new Error('Missing protected settings response');
     const nextRevision = response.revisionFor(saved.revision);
-    if (nextRevision !== revision) aliases.forget(target, revision);
     return { revision: nextRevision, content: response.content };
   } catch (cause) {
     if (cause instanceof DashboardSettingsError) throw cause;
+    if (cause instanceof UnmaskedSettingsDraftError) throw settingsDraftReloadRequired();
     if (cause instanceof SettingsYamlConflict) {
       throw new DashboardSettingsError(409, '開いたあとにファイルが変更されました。読み直してから保存してください。', { cause },
         { key: 'settings.saveConflict' });
     }
+    if (cause instanceof LegacySettingsMigrationError) throw settingsMigrationRequired();
     if (cause instanceof ProtectedSettingsError) {
       throw new DashboardSettingsError(422, '認証情報は credentials.yaml または環境変数に設定してください。', undefined,
         { key: 'settings.credentialGuidance' });
@@ -178,18 +191,10 @@ async function validateSettingsCombination(directory: string, target: SettingsYa
   const [globalSource, projectSource] = await Promise.all([
     readLayer('global', directory), readLayer('project', projectDirectory),
   ]);
-  const globalSecrets = new Set([
-    ...protectSettingsYaml(globalSource.config, 'config.yaml').values,
-    ...protectSettingsYaml(globalSource.runtime, 'runtime.yaml').values,
-  ]);
-  function collectSecrets(layer: typeof projectSource): ReadonlySet<string> {
-    function savedSecrets(source: string, file: SettingsYamlTarget['file']) {
-      return parseYaml(source) === null ? [] : settingsSecretValues(source, file);
-    }
-    return new Set([
-      ...globalSecrets,
-      ...savedSecrets(layer.config, 'config.yaml'),
-      ...savedSecrets(layer.runtime, 'runtime.yaml'),
+  function diagnosticName(name: string, project: typeof projectSource): string {
+    return redactSettingsDiagnostic(name, [
+      ['config.yaml', globalSource.config], ['runtime.yaml', globalSource.runtime],
+      ['config.yaml', project.config], ['runtime.yaml', project.runtime],
     ]);
   }
   let globalRuntime: RuntimeProviderFile | undefined;
@@ -205,12 +210,13 @@ async function validateSettingsCombination(directory: string, target: SettingsYa
   }
 
   function validateContext(project: RuntimeProviderFile | undefined, projectConfigDir: string,
-    projectContext: ReturnType<typeof readProjectContext>, secrets: ReadonlySet<string>): void {
+    projectContext: ReturnType<typeof readProjectContext>, sources: typeof projectSource): void {
     const finalReview = projectContext.config.manager?.finalReview ?? globalConfig.config.manager?.finalReview;
     const finalReviewEnabled = finalReview?.enabled === true;
     const finalReviewCandidates: (RuntimeProviderSection | undefined)[] = [];
+    const displayName = (name: string) => diagnosticName(name, sources);
     try {
-      const validateMerged = runtimeEdit ? (merged: RuntimeProviderFile | undefined) => validateCompanionProfiles(merged, secrets) : undefined;
+      const validateMerged = runtimeEdit ? (merged: RuntimeProviderFile | undefined) => validateCompanionProfiles(merged, displayName) : undefined;
       const resolutions = runtimeEdit || finalReviewEnabled
         ? resolveRuntimeProviderCandidates(globalRuntime, project, projectConfigDir, validateMerged)
         : [resolveRuntimeProviderLayers(globalRuntime, project, { projectConfigDir })];
@@ -223,7 +229,7 @@ async function validateSettingsCombination(directory: string, target: SettingsYa
         validateRuntimeProviderSection({ ...effective.provider, assignments: undefined }, resolved.assignmentOrigins, (name, profile) => {
           try { normalizeRuntimeProfileOptions(name, profile, resolved.profileOrigins); }
           catch {
-            const profileName = redactSettingsText(name, secrets);
+            const profileName = displayName(name);
             throw new DashboardSettingsError(422, `プロファイル「${profileName}」の options がプロバイダーの設定規則に適合しません。`,
               undefined, { key: 'settings.invalidProfileOptions', variables: { name: profileName } });
           }
@@ -247,7 +253,7 @@ async function validateSettingsCombination(directory: string, target: SettingsYa
       }
       for (const section of finalReviewCandidates) {
         const provider = section !== undefined && hasActiveProviderContent(section)
-          ? resolveManagerFinalReviewRuntimeProvider(section, secrets)
+          ? resolveManagerFinalReviewRuntimeProvider(section, displayName)
           : resolveNonWorkflowProviderModelFromConfig({ project: projectContext.config, global: globalConfig.config }).provider;
         if (provider !== undefined && providerSupportsIsolatedStructuredExecution(provider) !== true) {
           throw new DashboardSettingsError(422, 'Manager の最終レビューには隔離された構造化出力に対応するプロバイダーが必要です。',
@@ -255,11 +261,10 @@ async function validateSettingsCombination(directory: string, target: SettingsYa
         }
       }
     } catch (error) {
-      throwRuntimeSettingsError(error, secrets);
+      throwRuntimeSettingsError(error, displayName);
     }
   }
 
-  const secrets = projectDirectory === undefined ? globalSecrets : collectSecrets(projectSource);
   try {
     globalRuntime = runtimeEdit && target.scope === 'global' ? candidate : parseRuntimeProviderFile('global runtime.yaml', globalSource.runtime);
     const project = runtimeEdit && target.scope === 'project' ? candidate : parseRuntimeProviderFile('project runtime.yaml', projectSource.runtime);
@@ -267,9 +272,9 @@ async function validateSettingsCombination(directory: string, target: SettingsYa
       () => GlobalConfigManager.readSource(join(directory, 'config.yaml'), globalSource.config));
     const projectContext = readProjectContext(projectDirectory ?? directory, projectSource.config);
     const projectConfigDir = projectDirectory === undefined ? directory : getProjectConfigDir(projectDirectory);
-    validateContext(project, projectConfigDir, projectContext, secrets);
+    validateContext(project, projectConfigDir, projectContext, projectSource);
   } catch (error) {
-    throwRuntimeSettingsError(error, secrets);
+    throwRuntimeSettingsError(error, (name) => diagnosticName(name, projectSource));
   }
 
   if (target.scope === 'global') {
@@ -279,41 +284,40 @@ async function validateSettingsCombination(directory: string, target: SettingsYa
       const project = await readLayer('project', canonicalDirectory);
       const runtime = parseRuntimeProviderFile('project runtime.yaml', project.runtime);
       const projectContext = readProjectContext(canonicalDirectory, project.config);
-      validateContext(runtime, getProjectConfigDir(canonicalDirectory), projectContext, collectSecrets(project));
+      validateContext(runtime, getProjectConfigDir(canonicalDirectory), projectContext, project);
     }
   }
 }
 
-function resolveManagerFinalReviewRuntimeProvider(section: RuntimeProviderSection, secrets: ReadonlySet<string>) {
+function resolveManagerFinalReviewRuntimeProvider(section: RuntimeProviderSection, displayName: (name: string) => string) {
   const assignment = section.targets?.internal_agents?.['manager-final-review'] ?? section.defaults;
   const name = initialAssignmentProfile(assignment);
   if (name === undefined) throw new Error('Manager final review requires a fixed profile or ladder');
   const profile = flattenProfiles(section.profiles ?? {}).get(name);
-  if (profile === undefined) throwUnknownRuntimeReference('profile', name, secrets);
+  if (profile === undefined) throwUnknownRuntimeReference('profile', displayName(name));
   if (!isProviderType(profile.provider)) throw new Error('Manager final review profile must define a provider');
   return profile.provider;
 }
 
-function validateCompanionProfiles(runtimeFile: RuntimeProviderFile | undefined, secrets: ReadonlySet<string>): void {
+function validateCompanionProfiles(runtimeFile: RuntimeProviderFile | undefined, displayName: (name: string) => string): void {
   const provider = runtimeFile?.provider;
   if (provider === undefined) return;
   const profiles = provider.profiles ?? {};
   const targets = [provider.targets, ...Object.values(provider.assignments ?? {}).map((assignment) => assignment.targets)];
   for (const targetMap of targets) {
     for (const { profile } of Object.values(targetMap?.companions ?? {})) {
-      if (!Object.hasOwn(profiles, profile)) throwUnknownRuntimeReference('profile', profile, secrets);
+      if (!Object.hasOwn(profiles, profile)) throwUnknownRuntimeReference('profile', displayName(profile));
     }
   }
 }
 
-function throwUnknownRuntimeReference(kind: 'profile' | 'pool', reference: string, secrets: ReadonlySet<string>): never {
-  const name = redactSettingsText(reference, secrets);
+function throwUnknownRuntimeReference(kind: 'profile' | 'pool', name: string): never {
   const pool = kind === 'pool';
   throw new DashboardSettingsError(422, `${pool ? 'プール' : 'プロファイル'}「${name}」が定義されていません。`, undefined,
     { key: pool ? 'settings.unknownPool' : 'settings.unknownProfile', variables: { name } });
 }
 
-function throwRuntimeSettingsError(error: unknown, secrets: ReadonlySet<string>): never {
+function throwRuntimeSettingsError(error: unknown, displayName: (name: string) => string): never {
   if (error instanceof DashboardSettingsError) throw error;
   if (error instanceof RuntimeRoutingRuleError) {
     const messages = {
@@ -329,7 +333,7 @@ function throwRuntimeSettingsError(error: unknown, secrets: ReadonlySet<string>)
   }
   const reference = error instanceof Error ? /^Unknown (profile|pool) "([^"\r\n]*)" referenced by /u.exec(error.message) : null;
   if (reference) {
-    throwUnknownRuntimeReference(reference[1] === 'pool' ? 'pool' : 'profile', reference[2]!, secrets);
+    throwUnknownRuntimeReference(reference[1] === 'pool' ? 'pool' : 'profile', displayName(reference[2]!));
   }
   throw new DashboardSettingsError(422, 'runtime.yaml のプロバイダーと割り当ての参照を確認してください。', undefined,
     { key: 'settings.invalidRuntimeReferences' });

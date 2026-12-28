@@ -102,6 +102,7 @@ import { CodexProvider } from '../infra/providers/codex.js';
 import { OpenCodeProvider } from '../infra/providers/opencode.js';
 import { MockProvider } from '../infra/providers/mock.js';
 import { buildCodexSessionConfig } from '../infra/codex/session-config.js';
+import { resolveAnthropicApiKey, resolveOpenaiApiKey, resolveOpencodeApiKey } from '../infra/config/index.js';
 import type { StepProviderOptions } from '../core/models/workflow-types.js';
 
 const SCHEMA = {
@@ -119,6 +120,24 @@ function doneResponse(persona: string, structuredOutput?: Record<string, unknown
     structuredOutput,
   };
 }
+
+it.each([
+  ['Claude', new ClaudeProvider(), resolveAnthropicApiKey, mockCallClaudeCustom, 'anthropicApiKey'],
+  ['Codex', new CodexProvider(), resolveOpenaiApiKey, mockCallCodex, 'openaiApiKey'],
+  ['OpenCode', new OpenCodeProvider(), resolveOpencodeApiKey, mockCallOpenCodeCustom, 'opencodeApiKey'],
+] as const)('uses the credential project for %s while keeping the execution directory', async (_name, provider, resolve, call, key) => {
+  vi.clearAllMocks();
+  const credential = 'fixture-project-credential';
+  vi.mocked(resolve).mockReturnValueOnce(credential);
+  call.mockResolvedValueOnce(doneResponse('settings-editor', { step: 1 }));
+  const cwd = '/tmp/settings-editor';
+  const credentialProjectCwd = '/projects/selected';
+  const agent = provider.setupIsolatedStructured({ name: 'settings-editor' });
+  await agent.call('prompt', { cwd, projectCwd: cwd, credentialProjectCwd, model: 'fixture/model', outputSchema: SCHEMA });
+
+  expect(resolve).toHaveBeenCalledExactlyOnceWith(credentialProjectCwd);
+  expect(call.mock.calls[0]?.at(-1)).toMatchObject({ cwd, [key]: credential, internalAgentIsolation: 'strict-readonly' });
+});
 
 // ---------- Claude ----------
 

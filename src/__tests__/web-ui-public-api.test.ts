@@ -5,6 +5,7 @@ import {
   getDirectorOperation,
   getSession,
   runTaskAction,
+  saveDashboardSettingsYaml,
   sendChatMessage,
   startTask,
 } from '../../web-ui/public/api.js';
@@ -41,6 +42,20 @@ describe('Web UI public API response handling', () => {
     expect(error).toMatchObject({
       message: 'run already exists',
       status: 409,
+    });
+  });
+
+  it('preserves the settings draft rejection reason and the server reload guidance', async () => {
+    await initializeSession();
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({
+      error: 'Reload the settings.',
+      detail: { reason: 'protectedSettingsDraft' },
+    }), { status: 409 }));
+
+    await expect(saveDashboardSettingsYaml('config.yaml', null, { content: '', revision: 'revision' })).rejects.toMatchObject({
+      message: 'Reload the settings.',
+      status: 409,
+      detail: { reason: 'protectedSettingsDraft' },
     });
   });
 

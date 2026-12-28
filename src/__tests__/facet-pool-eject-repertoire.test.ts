@@ -73,18 +73,21 @@ describe('facet pool eject and repertoire (C-EJECT-POOL, C-REPERTOIRE-POOL)', ()
 
   describe('C-EJECT-POOL: eject copies external pool and its facet dependencies', () => {
     it('should copy a referenced builtin external pool and its facets to the project facet-pools/ directory', () => {
-      // Real builtin layout: builtins/<lang>/facet-pools/ + builtins/<lang>/facets/ (siblings).
-      // Pool file references facets via ../facets/... which resolves to the sibling facets dir.
       const builtinLanguageRoot = join(builtinFixtureDir, 'builtin-lang');
       const builtinSourceDir = join(builtinLanguageRoot, 'facet-pools');
       const builtinFacetsDir = join(builtinLanguageRoot, 'facets');
       mkdirSync(join(builtinSourceDir), { recursive: true });
       mkdirSync(join(builtinFacetsDir, 'policies'), { recursive: true });
       mkdirSync(join(builtinFacetsDir, 'knowledge'), { recursive: true });
-      writeFileSync(join(builtinSourceDir, 'implementation-fix.yaml'), EXTERNAL_POOL_BODY, 'utf-8');
+      const poolContent = EXTERNAL_POOL_BODY.replace(
+        '  backend-api: ../facets/knowledge/backend-api.md\n', '',
+      );
+      writeFileSync(join(builtinSourceDir, 'implementation-fix.yaml'), poolContent, 'utf-8');
       writeFileSync(join(builtinFacetsDir, 'policies', 'transaction-correctness.md'), '# builtin transaction\n', 'utf-8');
       writeFileSync(join(builtinFacetsDir, 'policies', 'backward-compatibility.md'), '# builtin backward\n', 'utf-8');
-      writeFileSync(join(builtinFacetsDir, 'knowledge', 'backend-api.md'), '# builtin backend-api\n', 'utf-8');
+      writeFileSync(join(builtinFacetsDir, 'knowledge', 'backend-api.md'), '{extends:backend-base}\n# builtin backend-api\n', 'utf-8');
+      writeFileSync(join(builtinFacetsDir, 'knowledge', 'backend-base.md'), '# builtin backend-base\n{{include:knowledge/backend-note}}\n', 'utf-8');
+      writeFile(builtinFacetsDir, 'partials/knowledge/backend-note.md', 'Backend partial.');
       writeFileSync(join(builtinFacetsDir, 'knowledge', 'database-transaction.md'), '# builtin database\n', 'utf-8');
 
       // Write the caller workflow into the project.
@@ -120,10 +123,14 @@ ${EXTERNAL_POOL_WORKFLOW}
       // The ejected pool must be loadable from the project.
       const loaded = loadWorkflowFromFile(workflowPath, projectDir);
       expect(loaded.facetPools?.fix?.candidates.map((c) => c.id)).toEqual(['backend', 'transaction', 'backward-compatibility']);
+      expect(loaded.facetPools?.fix?.candidates[0]?.resolvedKnowledgeContents[0]?.content)
+        .toBe('# builtin backend-base\nBackend partial.\n\n# builtin backend-api\n');
 
       // Rollback removes the copied files.
       rollback();
       expect(existsSync(join(ejectTargetDir, 'implementation-fix.yaml'))).toBe(false);
+      expect(existsSync(join(taktRoot, 'facets', 'knowledge', 'backend-base.md'))).toBe(false);
+      expect(existsSync(join(taktRoot, 'facets', 'partials', 'knowledge', 'backend-note.md'))).toBe(false);
     });
 
     it('should keep an existing user pool file and warn instead of overwriting (existing eject contract)', () => {
@@ -232,10 +239,12 @@ policies:
 `;
         assertCopiedFacetPoolReferences({
           sources: [{ content: workflowContent, path: 'workflows/test.yaml' }],
+          externalPools: [],
           packageRoot,
-          copiedPoolNames: new Set<string>(),
+          selectedPoolRealPaths: new Set<string>(),
           // "actual-file" is NOT in the copied set → must throw.
           copiedFacetNamesByType: new Map([['policies', new Set<string>()]]),
+          copiedFacetPaths: [],
           owner: 'test',
           repo: 'repo',
         });
@@ -264,9 +273,11 @@ policies:
 `;
         assertCopiedFacetPoolReferences({
           sources: [{ content: workflowContent, path: 'workflows/test.yaml' }],
+          externalPools: [],
           packageRoot,
-          copiedPoolNames: new Set<string>(),
+          selectedPoolRealPaths: new Set<string>(),
           copiedFacetNamesByType: new Map([['policies', new Set<string>(['actual-file'])]]),
+          copiedFacetPaths: [],
           owner: 'test',
           repo: 'repo',
         });
@@ -275,4 +286,5 @@ policies:
       }
     });
   });
+
 });

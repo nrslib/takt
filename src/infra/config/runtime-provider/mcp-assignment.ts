@@ -1,3 +1,5 @@
+import { createCredentialFileResolver } from '../credentials-file-sync.js';
+import { getGlobalConfigDir, getProjectConfigDir } from '../paths.js';
 /**
  * MCP assignment resolution (issue #1137).
  *
@@ -143,6 +145,7 @@ function matchInternalAgentsExclude(
 export function resolveMcpAssignment(
   section: McpAssignmentSection,
   context: AgentExecutionContext,
+  projectCwd?: string,
 ): ResolvedMcpServers {
   validateMcpSectionReferences(section);
   const additions = new Set<string>();
@@ -204,9 +207,18 @@ export function resolveMcpAssignment(
 
   const resolvedServers: Record<string, McpServerConfig> = {};
   const serverDefinitions = section.servers ?? {};
+  let resolveCredential: ReturnType<typeof createCredentialFileResolver> | undefined;
   for (const name of serverNames) {
     // validateMcpSectionReferences above guarantees every effective name is defined.
-    resolvedServers[name] = interpolateMcpEnv(serverDefinitions[name]!);
+    resolvedServers[name] = interpolateMcpEnv(serverDefinitions[name]!, undefined, {
+      serverName: name,
+      resolve: (key) => {
+        resolveCredential ??= createCredentialFileResolver(
+          getGlobalConfigDir(), projectCwd === undefined ? undefined : getProjectConfigDir(projectCwd),
+        );
+        return resolveCredential(['mcp', 'servers', name, key]);
+      },
+    });
   }
 
   return {
@@ -232,6 +244,7 @@ export interface ResolvedInternalAgentMcpServers {
 export function resolveInternalAgentMcpServers(
   section: McpAssignmentSection | undefined,
   persona?: string,
+  projectCwd?: string,
 ): ResolvedInternalAgentMcpServers {
   if (section === undefined) {
     return { servers: {}, identity: undefined };
@@ -243,7 +256,7 @@ export function resolveInternalAgentMcpServers(
     stepQualifiedName: undefined,
     isWorkflowCallNode: false,
     isInternalAgent: true,
-  });
+  }, projectCwd);
   if (!resolved.enabled) {
     return { servers: {}, identity: undefined };
   }

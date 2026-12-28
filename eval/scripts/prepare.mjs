@@ -52,6 +52,23 @@ export function assertRequiredFacetSnapshots(id, requiredFacetKinds, sourcePaths
 // id doubles as the prompt basename (normal targets use phase1; loop monitors use phase3).
 // mutable targets run in a disposable copy under eval/.work/<id>.
 const TARGETS = [
+  ...['data-flow', 'repair-alert'].flatMap(suite =>
+    ['ja', 'en'].flatMap((language) => ['implement', 'coding-review', 'security-review'].map((step) => ({
+      id: `${suite}-${language}-${step}`,
+      language,
+      workflow: step === 'implement' ? 'development-implement-dynamic' : 'takt-development-review',
+      step,
+      fixture: `eval/fixtures/${suite}`,
+      copyFixture: true,
+      projectFromFixture: true,
+      requiredFacetKinds: ['policies'],
+    })))),
+  ...['ja', 'en'].flatMap(language => ['implement', 'ai-antipattern-review'].map(step => ({
+    id: `salon-${language}-${step}`,
+    workflow: step === 'implement' ? 'development-implement-dynamic' : 'takt-development-review',
+    step, language, fixture: 'eval/fixtures/salon', projectFromFixture: true, copyFixture: true,
+    requiredFacetKinds: ['policies'],
+  }))),
   ...['carry', 'update'].flatMap((caseId) => ['ja', 'en'].map((language) => ({
     id: `review-adjudication-carry-forward-${caseId}-${language}`,
     workflow: 'peer-review', step: 'review-adjudication',
@@ -622,6 +639,21 @@ const TARGETS = [
   { id: 'rescan-coding', workflow: 'peer-review', step: 'coding-review', fixture: 'eval/fixtures/inventory-es' },
   { id: 'frontend-implement', workflow: 'frontend', step: 'implement', fixture: 'eval/fixtures/frontend-app', mutable: true },
   { id: 'frontend-mediator-implement', workflow: 'frontend', step: 'implement', fixture: 'eval/fixtures/frontend-mediator', mutable: true, requiredFacetKinds: ['policies', 'knowledge'] },
+  ...['operations', 'settings', 'booking', 'loading', 'semantic-regression'].map((caseId) => ({
+    id: `ui-design-implement-${caseId}`,
+    workflow: 'development-implement-dynamic',
+    projectFromFixture: true,
+    step: 'implement',
+    fixture: 'eval/fixtures/ui-design-implement/base',
+    fixtureOverlay: `eval/fixtures/ui-design-implement/${caseId}`,
+    mutable: true,
+    requiredFacetKinds: ['policies', 'knowledge'],
+    dynamicFacetSelection: {
+      sourceWorkflow: 'development-implement-dynamic',
+      pool: 'coding-facets',
+      candidateIds: ['frontend', 'testing'],
+    },
+  })),
   { id: 'cqrs-implement', workflow: 'backend-cqrs', step: 'implement', fixture: 'eval/fixtures/backend-cqrs', mutable: true },
   { id: 'fix-closure', workflow: 'review-remediation', step: 'fix-retry', fixture: 'eval/fixtures/fix-closure', mutable: true },
   { id: 'fix-self-scan', workflow: 'peer-review', step: 'fix', fixture: 'eval/fixtures/fix-self-scan', mutable: true },

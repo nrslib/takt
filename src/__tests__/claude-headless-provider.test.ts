@@ -14,12 +14,27 @@ vi.mock('../infra/config/index.js', () => ({
 }));
 
 import { ClaudeHeadlessProvider } from '../infra/providers/claude-headless.js';
+import { resolveAnthropicApiKey } from '../infra/config/index.js';
 import { ProviderRegistry, getProvider } from '../infra/providers/index.js';
 import type { ProviderType } from '../infra/providers/types.js';
 
 describe('ClaudeHeadlessProvider', () => {
   beforeEach(() => {
     callClaudeHeadlessMock.mockReset();
+  });
+
+  it('uses the credential project while keeping the execution directory', async () => {
+    vi.mocked(resolveAnthropicApiKey).mockClear().mockReturnValueOnce('fixture-project-credential');
+    callClaudeHeadlessMock.mockResolvedValueOnce({ persona: 'settings-editor', status: 'done', content: '', timestamp: new Date() });
+    const cwd = '/tmp/settings-editor';
+    const credentialProjectCwd = '/projects/selected';
+    const agent = new ClaudeHeadlessProvider().setupIsolatedStructured({ name: 'settings-editor' });
+    await agent.call('prompt', { cwd, projectCwd: cwd, credentialProjectCwd, outputSchema: { type: 'object' } });
+
+    expect(resolveAnthropicApiKey).toHaveBeenCalledExactlyOnceWith(credentialProjectCwd);
+    expect(callClaudeHeadlessMock).toHaveBeenCalledWith('settings-editor', 'prompt', expect.objectContaining({
+      cwd, anthropicApiKey: 'fixture-project-credential', internalAgentIsolation: 'strict-readonly',
+    }));
   });
 
   it('should mark supportsStructuredOutput as true', () => {

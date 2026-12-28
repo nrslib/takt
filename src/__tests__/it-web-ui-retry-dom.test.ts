@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -6,7 +6,7 @@ import { stripVTControlCharacters } from 'node:util';
 import chalk from 'chalk';
 import { parseDocument, stringify as stringifyYaml } from 'yaml';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { chromium, type Browser, type Locator, type Page } from 'playwright';
+import { chromium, type Browser, type BrowserServer, type Locator, type Page } from 'playwright';
 import * as agentUsecases from '../agents/agent-usecases.js';
 import { compileRuntimeProviderEnvironment } from '../infra/config/runtime-provider/environment.js';
 import { loadRuntimeProviderFileAt } from '../infra/config/runtime-provider/loader.js';
@@ -788,17 +788,26 @@ describe('Web UI Retry 本番 DOM 経路', () => {
     expect(entry.querySelectorAll('ul')).toHaveLength(0);
   });
 
+  // The shared setup clears TAKT_* variables before each test.
+  const executablePath = browserExecutablePath();
   const browserRegressionTest = process.env.CI === undefined
-    ? it.skipIf(browserExecutablePath() === undefined)
+    ? it.skipIf(executablePath === undefined)
     : it;
 
   let browser: Browser | undefined;
+  let browserServer: BrowserServer | undefined;
 
   async function getBrowser(): Promise<Browser> {
     if (browser === undefined) {
-      const executablePath = browserExecutablePath();
       if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
-      browser = await chromium.launch({ executablePath, headless: true });
+      const launched = await chromium.launchServer({ executablePath, headless: true, host: '127.0.0.1' });
+      try {
+        browser = await chromium.connect(launched.wsEndpoint());
+        browserServer = launched;
+      } catch (error) {
+        await launched.kill();
+        throw error;
+      }
     }
     return browser;
   }
@@ -808,7 +817,8 @@ describe('Web UI Retry 本番 DOM 経路', () => {
   }
 
   afterAll(async () => {
-    await browser?.close();
+    // Pages are closed by their fixtures. Reap the test-owned process without waiting for Chromium's graceful shutdown.
+    await browserServer?.kill();
   });
 
   browserRegressionTest('resizes the chat input from its top edge', async () => {
@@ -3314,6 +3324,9 @@ steps:
       writeFileSync(config, source(5));
       await page.getByRole('button', { name: 'Save', exact: true }).click();
       await page.getByRole('alert').getByText(/Reload it before saving/u).waitFor();
+      await yaml.fill(source(8));
+      expect(await page.getByRole('button', { name: 'Save', exact: true }).isDisabled()).toBe(true);
+      expect(readFileSync(config, 'utf8')).toBe(source(5));
       await page.getByRole('button', { name: 'Discard changes and reload', exact: true }).click();
       const dialog = page.getByRole('dialog', { name: 'You have unsaved changes', exact: true });
       await dialog.getByText('Reload config.yaml?', { exact: true }).waitFor();
@@ -3344,6 +3357,168 @@ steps:
         await rawButton.click();
         expect(await yaml.inputValue()).toBe(source(next));
       }
+    } finally {
+      await context?.close();
+      await closeBrowserFixture(undefined, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  browserRegressionTest('reloads an unmasked settings draft and saves the edit on the same page', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-settings-legacy-draft-'));
+    const config = join(directory, 'config.yaml');
+    const secret = 'fixture-legacy-credential';
+    const source = `provider: mock\nconcurrency: 2\nopenai_api_key: ${secret}\n`;
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let openedPage: Page | undefined;
+    try {
+      writeFileSync(config, source);
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      const page = await openBrowserPage();
+      openedPage = page;
+      page.setDefaultTimeout(5_000);
+      await page.route('**/api/settings/yaml?*', async (route) => {
+        const response = await route.fetch();
+        expect(response.status()).toBe(200);
+        const snapshot = await response.json();
+        expect(JSON.stringify(snapshot).includes(secret)).toBe(false);
+        await route.fulfill({ response, json: { ...snapshot, content: source } });
+      }, { times: 1 });
+      await page.goto(origin);
+      await page.getByRole('button', { name: '設定', exact: true }).click();
+      const rawButton = page.getByRole('button', { name: 'YAML を直接編集', exact: true });
+      const yaml = page.getByRole('textbox', { name: '設定 YAML', exact: true });
+      const save = page.getByRole('button', { name: '保存', exact: true });
+      await rawButton.click();
+      expect(await yaml.inputValue() === source).toBe(true);
+      await yaml.focus();
+      await yaml.evaluate((textarea: { value: string; setSelectionRange: (start: number, end: number) => void }) => {
+        const position = textarea.value.indexOf('concurrency: 2') + 'concurrency: '.length;
+        textarea.setSelectionRange(position, position + 1);
+      });
+      await yaml.press('3');
+      const edited = source.replace('concurrency: 2', 'concurrency: 3');
+      expect(await yaml.inputValue() === edited).toBe(true);
+      await save.click();
+      const alert = page.getByRole('alert');
+      await alert.waitFor();
+      expect(readFileSync(config, 'utf8') === source).toBe(true);
+      expect(/現在の認証情報の保護形式/u.test(String(await alert.textContent()))).toBe(true);
+
+      await page.getByRole('button', { name: '変更を破棄して読み直す', exact: true }).click();
+      const dialog = page.getByRole('dialog', { name: '未保存の変更があります', exact: true });
+      await dialog.getByRole('button', { name: '破棄して読み直す', exact: true }).click();
+      await rawButton.click();
+      const reloaded = await yaml.inputValue();
+      expect(reloaded.includes(secret)).toBe(false);
+      expect(reloaded.includes('concurrency: 2')).toBe(true);
+      await yaml.fill(reloaded.replace('concurrency: 2', 'concurrency: 3'));
+      await save.click();
+      await page.getByRole('status').getByText('保存しました。', { exact: true }).waitFor();
+      expect(readFileSync(config, 'utf8') === edited).toBe(true);
+      expect((await yaml.inputValue()).includes(secret)).toBe(false);
+    } finally {
+      await closeBrowserFixture(openedPage, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  browserRegressionTest('reloads a legacy MCP draft and preserves its credential reference on save', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-settings-legacy-mcp-'));
+    const runtime = join(directory, 'runtime.yaml');
+    const config = 'provider: mock\n';
+    const source = 'version: 1\nmcp: {servers: {demo: {type: http, url: "https://old.example.invalid", '
+      + 'headers: {Authorization: "Bearer ${DEMO_TOKEN}"}}}}\n';
+    const marker = '[REDACTED]:value:0123456789abcdef0123456789abcdef';
+    const hash = (value: string) => createHash('sha256').update(value).digest('hex');
+    const revision = hash(JSON.stringify(['global', 'runtime.yaml', hash(config), hash(source), null, null]));
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let openedPage: Page | undefined;
+    try {
+      writeFileSync(join(directory, 'config.yaml'), config);
+      writeFileSync(runtime, source);
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      const page = await openBrowserPage();
+      openedPage = page;
+      page.setDefaultTimeout(5_000);
+      await page.route((url) => url.pathname === '/api/settings/yaml' && url.searchParams.get('file') === 'runtime.yaml',
+        async (route) => {
+          const response = await route.fetch();
+          expect(response.status()).toBe(200);
+          await route.fulfill({ response, json: { revision, content: source.replace('https://old.example.invalid', marker) } });
+        }, { times: 1 });
+      await page.goto(origin);
+      await page.getByRole('button', { name: '設定', exact: true }).click();
+      await page.getByRole('button', { name: 'runtime.yaml', exact: true }).click();
+      const rawButton = page.getByRole('button', { name: 'YAML を直接編集', exact: true });
+      const yaml = page.getByRole('textbox', { name: '設定 YAML', exact: true });
+      const save = page.getByRole('button', { name: '保存', exact: true });
+      await rawButton.click();
+      const draft = await yaml.inputValue();
+      expect(draft).toContain(marker);
+      await yaml.fill(draft + '# update\n');
+      await save.click();
+      const alert = page.getByRole('alert');
+      await alert.waitFor();
+      expect(await alert.textContent()).toMatch(/現在の認証情報の保護形式/u);
+      expect(readFileSync(runtime, 'utf8')).toBe(source);
+
+      await page.getByRole('button', { name: '変更を破棄して読み直す', exact: true }).click();
+      const dialog = page.getByRole('dialog', { name: '未保存の変更があります', exact: true });
+      await dialog.getByRole('button', { name: '破棄して読み直す', exact: true }).click();
+      await rawButton.click();
+      expect(await yaml.inputValue()).toBe(source);
+      const edited = source.replace('https://old.example.invalid', 'https://new.example.invalid');
+      await yaml.fill(edited);
+      await save.click();
+      await page.getByRole('status').getByText('保存しました。', { exact: true }).waitFor();
+      expect(readFileSync(runtime, 'utf8')).toBe(edited);
+      expect(await yaml.inputValue()).toContain('Bearer ${DEMO_TOKEN}');
+    } finally {
+      await closeBrowserFixture(openedPage, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  browserRegressionTest('saves corrected credential masking in the same settings page', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-settings-protection-'));
+    const config = join(directory, 'config.yaml');
+    const secret = 'fixture-settings-credential';
+    const source = `provider: mock\nconcurrency: 2\nopenai_api_key: ${secret}\n`;
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let context: Awaited<ReturnType<Browser['newContext']>> | undefined;
+    try {
+      writeFileSync(config, source);
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      context = await (await getBrowser()).newContext();
+      const localePage = await context.newPage();
+      await localePage.goto(`${origin}/viewer`);
+      await localePage.getByRole('button', { name: '表示言語を英語に切り替え', exact: true }).click();
+      const page = await context.newPage();
+      page.setDefaultTimeout(5_000);
+      await page.goto(origin);
+      await page.getByRole('button', { name: /^(?:Settings|設定)$/u }).click();
+      await page.getByRole('button', { name: 'Edit YAML directly', exact: true }).click();
+      const yaml = page.getByRole('textbox', { name: 'Settings YAML', exact: true });
+      const save = page.getByRole('button', { name: 'Save', exact: true });
+      const original = await yaml.inputValue();
+      expect(original.includes(secret)).toBe(false);
+      const edited = original.replace('concurrency: 2', 'concurrency: 3');
+      await yaml.fill(edited.replace('[REDACTED]', 'fixture-invalid-draft'));
+      await save.click();
+      await page.getByRole('alert').getByText(/current credential protection format/u).waitFor();
+      await page.getByRole('button', { name: 'Discard changes and reload', exact: true }).waitFor();
+      expect(readFileSync(config, 'utf8') === source).toBe(true);
+
+      await yaml.fill(edited);
+      expect(await save.isEnabled()).toBe(true);
+      await save.click();
+      await page.getByRole('status').getByText('Saved.', { exact: true }).waitFor();
+      expect(readFileSync(config, 'utf8') === source.replace('concurrency: 2', 'concurrency: 3')).toBe(true);
+      expect((await yaml.inputValue()).includes(secret)).toBe(false);
     } finally {
       await context?.close();
       await closeBrowserFixture(undefined, server);

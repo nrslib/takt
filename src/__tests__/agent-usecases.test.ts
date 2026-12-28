@@ -162,6 +162,8 @@ describe('agent-usecases', () => {
 
     const internalOptions = {
       cwd: '/tmp',
+      projectCwd: '/tmp',
+      credentialProjectCwd: '/project',
       workflowBundleResourceRoot: '/tmp/workflow-bundle/resources',
       agentName: 'security-reviewer',
       personaPath: '/project/.takt/facets/personas/security-reviewer.md',
@@ -193,6 +195,9 @@ describe('agent-usecases', () => {
       'select reviewers',
       expect.objectContaining({
         executionProfile: 'isolated-structured',
+        cwd: '/tmp',
+        projectCwd: '/tmp',
+        credentialProjectCwd: '/project',
         internalAgentIsolation: 'strict-readonly',
         internalAgentName: 'security-reviewer',
         personaPath: '/project/.takt/facets/personas/security-reviewer.md',

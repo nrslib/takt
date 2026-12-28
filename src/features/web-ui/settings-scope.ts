@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import type { SettingsYamlSnapshot } from '../../core/models/settings-yaml.js';
-import { readSettingsYaml, type SettingsYamlTarget } from '../../infra/config/settingsYaml.js';
-import { settingsRuntimeNames, settingsSecretValues } from './settings-privacy.js';
+import { parseSettingsYaml, readSettingsYaml, type SettingsYamlTarget } from '../../infra/config/settingsYaml.js';
+
+const SETTINGS_DRAFT_FORMAT = 2;
 
 export async function readSettingsScope(directory: string, target: SettingsYamlTarget, selected: SettingsYamlSnapshot) {
   function read(scope: SettingsYamlTarget['scope'], file: SettingsYamlTarget['file']) {
@@ -14,22 +15,20 @@ export async function readSettingsScope(directory: string, target: SettingsYamlT
     target.scope === 'project' ? read('project', 'runtime.yaml') : undefined,
   ]);
   const sources = [globalConfig, globalRuntime, projectConfig, projectRuntime];
-  function revisionFor(selectedRevision: string): string {
+  for (const source of sources) {
+    if (source !== undefined) parseSettingsYaml(source.content).toJS();
+  }
+  function revisionInput(selectedRevision: string) {
     const revisions = sources.map((source) => source === selected ? selectedRevision : source?.revision);
-    return createHash('sha256').update(JSON.stringify([target.scope, target.file, ...revisions])).digest('hex');
+    return [target.scope, target.file, ...revisions];
   }
-  function maskingFor(selectedContent: string) {
-    const content = (source: SettingsYamlSnapshot) => source === selected ? selectedContent : source.content;
-    const runtime = content(globalRuntime);
-    const localRuntime = projectRuntime === undefined ? undefined : content(projectRuntime);
-    const secretValues = new Set([
-      ...settingsSecretValues(content(globalConfig), 'config.yaml'),
-      ...settingsSecretValues(runtime, 'runtime.yaml'),
-      ...(projectConfig === undefined ? [] : settingsSecretValues(content(projectConfig), 'config.yaml')),
-      ...(localRuntime === undefined ? [] : settingsSecretValues(localRuntime, 'runtime.yaml')),
-    ]);
-    return { secretValues, runtimeNames: settingsRuntimeNames(runtime, localRuntime) };
+  function hashRevision(input: readonly (string | number | undefined)[]): string {
+    return createHash('sha256').update(JSON.stringify(input)).digest('hex');
   }
-  return { globalConfig, globalRuntime, projectConfig, projectRuntime, ...maskingFor(selected.content), maskingFor, revisionFor,
-    revision: revisionFor(selected.revision) };
+  function revisionFor(selectedRevision: string): string {
+    return hashRevision([SETTINGS_DRAFT_FORMAT, ...revisionInput(selectedRevision)]);
+  }
+  const legacyRevision = hashRevision(revisionInput(selected.revision));
+  return { globalConfig, globalRuntime, projectConfig, projectRuntime, revisionFor,
+    revision: revisionFor(selected.revision), legacyRevision };
 }

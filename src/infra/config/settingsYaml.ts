@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto';
 import { lstat, mkdir, realpath } from 'node:fs/promises';
-import { dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { parseDocument } from 'yaml';
 import { settingsYamlMapping, type SettingsYamlFile, type SettingsYamlSnapshot } from '../../core/models/settings-yaml.js';
 import { withFileLocks } from '../daemon/fileLocks.js';
 import { hasCode, readPrivateFile, writePrivateFile } from '../daemon/privateFile.js';
+import { CREDENTIALS_FILENAME } from './credentials.js';
 import { invalidateGlobalConfigCache } from './global/globalConfig.js';
 import { getProjectConfigDir } from './project/projectConfigPaths.js';
 import { invalidateResolvedConfigCache } from './resolutionCache.js';
@@ -18,6 +19,7 @@ export interface SettingsYamlTarget {
 export const MAX_SETTINGS_YAML_BYTES = 256 * 1024;
 
 export class SettingsYamlConflict extends Error {}
+export class SettingsYamlInputError extends Error {}
 
 async function optionalRealpath(path: string): Promise<string | undefined> {
   try { return await realpath(path); }
@@ -32,6 +34,7 @@ async function readSettingsYamlSource(root: string, settings: SettingsYamlTarget
   const directory = await optionalRealpath(folder) ?? folder;
   const path = join(directory, settings.file);
   const target = await optionalRealpath(path) ?? path;
+  if (basename(target) === CREDENTIALS_FILENAME) throw new Error('Cannot use a credentials file as settings YAML');
   const subpath = relative(root, target);
   if (isAbsolute(subpath) || subpath === '..' || subpath.startsWith('..' + sep)) {
     throw new Error('Settings file is outside its configuration boundary');
@@ -53,13 +56,15 @@ export async function readSettingsYaml(settings: SettingsYamlTarget): Promise<Se
 }
 
 export function parseSettingsYaml(content: string, options?: { keepSourceTokens: boolean }) {
-  const document = parseDocument(content, options);
+  const document = parseDocument(content, { ...options, logLevel: 'silent' });
   const error = document.errors[0];
   if (error !== undefined) {
     const line = error.linePos?.[0]?.line;
-    throw new Error(line === undefined ? 'YAML の構文を確認してください。' : `YAML の ${line} 行目付近に構文エラーがあります。`);
+    throw new SettingsYamlInputError(line === undefined ? 'YAML の構文を確認してください。' : `YAML の ${line} 行目付近に構文エラーがあります。`);
   }
-  if (settingsYamlMapping(document.contents) === undefined) throw new Error('YAML の最上位には設定項目を並べてください。');
+  if (settingsYamlMapping(document.contents) === undefined) {
+    throw new SettingsYamlInputError('YAML の最上位には設定項目を並べてください。');
+  }
   return document;
 }
 

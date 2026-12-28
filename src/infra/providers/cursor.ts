@@ -29,7 +29,7 @@ function toCursorOptions(options: ProviderCallOptions): CursorCallOptions {
     permissionMode: options.permissionMode,
     onStream: options.onStream,
     onActivity: options.onActivity,
-    cursorApiKey: options.cursorApiKey ?? resolveCursorApiKey(),
+    cursorApiKey: options.cursorApiKey ?? resolveCursorApiKey(options.projectCwd ?? options.cwd),
     cursorCliPath: resolveCursorCliPath(),
     childProcessEnv: options.childProcessEnv,
     preparedMcp: options.preparedMcp,
