@@ -6,6 +6,7 @@ import { managedFailureResponse, managedFailureStream, withUpdateAdvice } from '
 import { createProviderErrorFailure, formatAgentFailure } from '../../shared/types/agent-failure.js';
 import { getErrorMessage } from '../../shared/utils/index.js';
 import { OpenCodeExecutionContext } from './execution-context.js';
+import { getMcpRelayPlans } from './mcp-relay.js';
 import {
   OpenCodeAttemptRunner,
 } from './attempt-runner.js';
@@ -70,12 +71,17 @@ export class OpenCodeClient {
 
 const defaultClient = new OpenCodeClient();
 
+function getOpenCodeCredentials(options: OpenCodeCallOptions): (string | undefined)[] {
+  const relayCredentials = getMcpRelayPlans(options.preparedMcp).flatMap(({ credentialValues }) => credentialValues);
+  return [options.opencodeApiKey, ...relayCredentials];
+}
+
 export function callOpenCode(
   agentType: string,
   prompt: string,
   options: OpenCodeCallOptions,
 ): Promise<AgentResponse> {
-  return withProviderCredentialRedaction([options.opencodeApiKey, ...Object.values(options.preparedMcp?.env ?? {})], options, (resolved) => defaultClient.call(agentType, prompt, resolved));
+  return withProviderCredentialRedaction(getOpenCodeCredentials(options), options, (resolved) => defaultClient.call(agentType, prompt, resolved));
 }
 
 export function callOpenCodeCustom(
@@ -84,7 +90,7 @@ export function callOpenCodeCustom(
   systemPrompt: string,
   options: OpenCodeCallOptions,
 ): Promise<AgentResponse> {
-  return withProviderCredentialRedaction([options.opencodeApiKey, ...Object.values(options.preparedMcp?.env ?? {})], options, (resolved) => defaultClient.callCustom(agentName, prompt, systemPrompt, resolved));
+  return withProviderCredentialRedaction(getOpenCodeCredentials(options), options, (resolved) => defaultClient.callCustom(agentName, prompt, systemPrompt, resolved));
 }
 
 export function compactOpenCodeSession(options: OpenCodeCompactSessionOptions): Promise<void> {

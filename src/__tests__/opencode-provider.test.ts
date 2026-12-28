@@ -290,7 +290,10 @@ describe('OpenCodeProvider tool naming addendum', () => {
     const options = systemPrompt === undefined
       ? openCodeMocks.callOpenCode.mock.calls.at(-1)?.[2]
       : openCodeMocks.callOpenCodeCustom.mock.calls.at(-1)?.[3];
-    expect(options).toMatchObject({ allowedTools: ['Read'], allowedMcpTools: ['takt_mgr_session_takt_get_run'], strictToolAllowlist: strictTools });
+    expect(options).toMatchObject({
+      allowedTools: ['Read'], allowedMcpTools: ['takt_mgr_session_takt_get_run'],
+      allowedMcpToolServers: ['takt_mgr_session'], strictToolAllowlist: strictTools,
+    });
     expect(options).not.toHaveProperty('allowedMcpServers');
   });
 

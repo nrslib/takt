@@ -10,11 +10,15 @@ import { OpenCodeProvider } from '../infra/providers/opencode.js';
 import { resetSharedServerPool } from '../infra/opencode/server-pool.js';
 import { createV2Transport } from '../infra/opencode/v2-transport.js';
 import type { OpenCodeRuntime } from '../infra/opencode/runtime.js';
+import { DebugLogger } from '../shared/utils/debug.js';
+import { loadRuntimeProviderFileAt } from '../infra/config/runtime-provider/loader.js';
+import { resolveMcpAssignment } from '../infra/config/runtime-provider/mcp-assignment.js';
+import { createOpenCodeMcpAdapter } from '../infra/providers/mcp/opencode.js';
 import { deferred } from './helpers/opencode-client-test-helpers.js';
 
 const { api, startServer } = vi.hoisted(() => ({
   api: {
-    session: { create: vi.fn(), get: vi.fn(), update: vi.fn(), switchAgent: vi.fn(), switchModel: vi.fn(), prompt: vi.fn(), interrupt: vi.fn(), wait: vi.fn(), compact: vi.fn() },
+    session: { create: vi.fn(), remove: vi.fn(), get: vi.fn(), update: vi.fn(), switchAgent: vi.fn(), switchModel: vi.fn(), prompt: vi.fn(), interrupt: vi.fn(), wait: vi.fn(), compact: vi.fn() },
     agent: { list: vi.fn() }, model: { default: vi.fn() },
     plugin: { list: vi.fn() }, event: { subscribe: vi.fn() }, message: { list: vi.fn() }, permission: { reply: vi.fn() },
     rpc: { call: vi.fn() }, mcp: { list: vi.fn() },
@@ -59,11 +63,166 @@ describe('assistant MCP servers through the default OpenCode v2 transport', () =
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
     resetSharedServerPool();
     if (projectCwd !== undefined) {
       rmSync(projectCwd, { recursive: true, force: true });
       projectCwd = undefined;
     }
+  });
+
+  it('resolves the default model and resumes a direct MCP session with an unapproved file-backed server assigned', async () => {
+    projectCwd = mkdtempSync(join(process.env.TAKT_CONFIG_DIR!, 'assistant-opencode-v2-'));
+    const configDirectory = join(projectCwd, '.takt');
+    const runtimePath = join(configDirectory, 'runtime.yaml');
+    mkdirSync(configDirectory);
+    vi.stubEnv('OPENCODE_CONFIG_DIR', configDirectory);
+    vi.stubEnv('DIRECT_TOKEN', 'synthetic-direct-token');
+    writeFileSync(join(configDirectory, 'credentials.yaml'), stringify({ mcp: { servers: {
+      protected: { FILE_TOKEN: 'synthetic-file-token' },
+    } } }), { mode: 0o600 });
+    writeFileSync(runtimePath, stringify({ version: 1, mcp: {
+      servers: {
+        direct: { type: 'http', url: 'http://127.0.0.1/direct', headers: { Authorization: 'Bearer ${env:DIRECT_TOKEN}' } },
+        protected: { type: 'http', url: 'http://127.0.0.1/protected', headers: { Authorization: 'Bearer ${env:FILE_TOKEN}' } },
+      },
+      defaults: { servers: ['direct', 'protected'] },
+    } }));
+    const section = loadRuntimeProviderFileAt(runtimePath)?.mcp;
+    if (section === undefined) throw new Error('Missing test MCP assignment');
+    const assignment = resolveMcpAssignment(section, {
+      persona: 'manager', tags: [], stepQualifiedName: 'default/run', isWorkflowCallNode: false, isInternalAgent: false,
+    }, projectCwd);
+    const preparedMcp = await createOpenCodeMcpAdapter().prepare(assignment, { cwd: projectCwd, sourcePath: runtimePath });
+    expect(Object.keys(preparedMcp.serverConfig ?? {})).toEqual(['direct']);
+    api.agent.list.mockResolvedValue({ data: [{ id: 'takt-review' }] });
+    api.model.default.mockResolvedValue({ data: { providerID: 'opencode', id: 'big-pickle' } });
+    api.mcp.list.mockResolvedValue({ data: [{ name: 'direct', status: { status: 'connected' } }] });
+    api.rpc.call.mockResolvedValue({ output: [{ id: 'direct_echo', namespace: 'direct' }] });
+    const agent = new OpenCodeProvider().setup({ name: 'manager' });
+    const sessionId = 'v2-assistant-session';
+    for (const entry of [{ allowDefaultModel: true }, { model: 'opencode/big-pickle', sessionId }]) {
+      const promptSent = deferred();
+      api.session.prompt.mockImplementation(async () => { promptSent.resolve(); });
+      api.event.subscribe.mockImplementation(() => (async function* () {
+        yield { type: 'server.connected' };
+        await promptSent.promise;
+        yield { type: 'session.text.ended', data: { sessionID: sessionId, assistantMessageID: 'message-1', ordinal: 0, text: 'direct reply' } };
+        yield { type: 'session.execution.succeeded', data: { sessionID: sessionId } };
+      })());
+      const result = await agent.call('read direct', {
+        cwd: projectCwd, permissionMode: 'readonly', strictToolAllowlist: ['Read', 'mcp__direct__echo'], preparedMcp, ...entry,
+      });
+      expect(result).toMatchObject({ status: 'done', sessionId });
+    }
+    expect(api.model.default).toHaveBeenCalledOnce();
+    expect(api.session.create).toHaveBeenCalledOnce();
+    expect(api.session.prompt).toHaveBeenCalledTimes(2);
+    expect(startServer).toHaveBeenCalledTimes(2);
+    for (const [options] of startServer.mock.calls) {
+      expect(options.mcpServerNames).toEqual(['direct']);
+      expect(options.protectedMcp).toBeUndefined();
+    }
+  });
+
+  it('returns the connection state for an individually allowed tool using its original server name', async () => {
+    projectCwd = mkdtempSync(join(process.env.TAKT_CONFIG_DIR!, 'assistant-opencode-v2-'));
+    api.rpc.call.mockResolvedValue({ output: [] });
+    api.mcp.list.mockResolvedValue({ data: [{ name: 'probe.example', status: { status: 'needs_auth' } }] });
+    api.event.subscribe.mockImplementation(({ signal }: { signal: AbortSignal }) => (async function* () {
+      yield { type: 'server.connected' };
+      if (!signal.aborted) {
+        await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
+      }
+    })());
+
+    const result = await new OpenCodeProvider().setup({ name: 'manager' }).call('read probe', {
+      cwd: projectCwd, model: 'opencode/big-pickle', permissionMode: 'readonly',
+      strictToolAllowlist: ['Read', 'mcp__probe.example__echo'],
+    });
+
+    expect(result).toMatchObject({ status: 'error', error: expect.stringContaining('MCP server probe.example is needs_auth') });
+    expect(api.session.prompt).not.toHaveBeenCalled();
+    expect(api.session.interrupt).not.toHaveBeenCalled();
+  });
+
+  it('sends the prompt with only the individually allowed tool when a similarly named server needs auth', async () => {
+    projectCwd = mkdtempSync(join(process.env.TAKT_CONFIG_DIR!, 'assistant-opencode-v2-'));
+    api.mcp.list.mockResolvedValue({ data: [
+      { name: 'probe', status: { status: 'needs_auth' } },
+      { name: 'probe_extra', status: { status: 'connected' } },
+    ] });
+    api.rpc.call.mockResolvedValue({ output: [
+      { id: 'probe_extra_echo', namespace: 'probe_extra' },
+      { id: 'probe_extra_write', namespace: 'probe_extra' },
+    ] });
+    const promptSent = deferred();
+    api.session.prompt.mockImplementation(async () => { promptSent.resolve(); });
+    api.event.subscribe.mockImplementation(() => (async function* () {
+      yield { type: 'server.connected' };
+      await promptSent.promise;
+      yield { type: 'session.text.ended', data: { sessionID: 'v2-assistant-session', assistantMessageID: 'message-1', ordinal: 0, text: 'probe reply' } };
+      yield { type: 'session.execution.succeeded', data: { sessionID: 'v2-assistant-session' } };
+    })());
+
+    const result = await new OpenCodeProvider().setup({ name: 'manager' }).call('read probe', {
+      cwd: projectCwd, model: 'opencode/big-pickle', permissionMode: 'readonly',
+      strictToolAllowlist: ['Read', 'mcp__probe_extra__echo'],
+    });
+
+    expect(result.status).toBe('done');
+    expect(api.session.prompt).toHaveBeenCalledOnce();
+    const update = api.session.update.mock.calls[0]![0] as { permissions: Array<{ action: string; effect: string }> };
+    const actions = update.permissions.filter(({ effect }) => effect === 'allow').map(({ action }) => action);
+    expect(actions.filter((action) => action.startsWith('probe'))).toEqual(['probe_extra_echo']);
+  });
+
+  it('reports failed deletion without exposing the session ID or SDK error after canceling protection activation', async () => {
+    projectCwd = mkdtempSync(join(process.env.TAKT_CONFIG_DIR!, 'assistant-opencode-v2-'));
+    const controller = new AbortController();
+    const waitingForActivation = deferred();
+    const onInitializationError = vi.fn();
+    const writeLog = vi.spyOn(DebugLogger.getInstance(), 'writeLog');
+    const sessionId = 'v2-cancelled-session-fixture';
+    const secret = 'synthetic-cleanup-secret';
+    const deletionFailure = 'Failed to remove the cancelled OpenCode session';
+    api.session.create.mockResolvedValueOnce({ id: sessionId });
+    startServer.mockImplementationOnce(async () => ({
+      client: await createV2Transport('http://localhost', 'fixture-password', [], onInitializationError),
+      close: vi.fn(async () => {}),
+      onError: () => () => {},
+    }));
+    api.plugin.list.mockImplementationOnce((_input, { signal }: { signal: AbortSignal }) => new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      waitingForActivation.resolve();
+    }));
+    api.session.remove.mockRejectedValueOnce(new Error(`Server rejected deletion with ${secret}`));
+
+    const outcome = new OpenCodeProvider().setup({ name: 'manager' }).call('read probe', {
+      cwd: projectCwd, model: 'opencode/big-pickle', allowedTools: ['Read'], abortSignal: controller.signal,
+    });
+    await waitingForActivation.promise;
+    controller.abort();
+
+    const result = await outcome;
+    expect(result).toMatchObject({
+      status: 'error', failureCategory: 'external_abort',
+      content: deletionFailure, error: deletionFailure,
+    });
+    expect(result.sessionId).toBeUndefined();
+    const completionLogs = writeLog.mock.calls.filter(([, component, message]) => (
+      component === 'opencode-sdk' && message === 'Stream completed'
+    ));
+    expect(completionLogs).toEqual([[
+      'DEBUG', 'opencode-sdk', 'Stream completed', expect.objectContaining({ reason: 'abort', detail: deletionFailure }),
+    ]]);
+    const resultAndLogs = JSON.stringify({ result, completionLogs });
+    expect(resultAndLogs).not.toContain(sessionId);
+    expect(resultAndLogs).not.toContain(secret);
+    expect(api.session.remove).toHaveBeenCalledExactlyOnceWith({ sessionID: sessionId }, { signal: expect.any(AbortSignal) });
+    expect(api.session.prompt).not.toHaveBeenCalled();
+    expect(onInitializationError).not.toHaveBeenCalled();
   });
 
   it.each([

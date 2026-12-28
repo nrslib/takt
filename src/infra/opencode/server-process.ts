@@ -1,4 +1,4 @@
-import { executionSecretRepresentations, getExecutionSecrets, withExecutionSecrets } from '../../shared/utils/execution-secrets.js';
+import { executionSecretRepresentations, getExecutionSecrets } from '../../shared/utils/execution-secrets.js';
 import type { ChildProcess } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 import { randomBytes } from 'node:crypto';
@@ -11,6 +11,8 @@ import { isMcpCredentialKey } from '../config/runtime-provider/mcp-credential-fi
 import type { OpenCodeRuntime } from './runtime.js';
 import type { ManagedOpenCodeTransport } from './transport.js';
 import { createV2Transport } from './v2-transport.js';
+import type { ProtectedMcpStorage } from './protected-mcp-environment.js';
+import { TAKT_MCP_RELAY_INPUT, type OpenCodeMcpRelayInput } from './v2-contract.js';
 
 const OPENCODE_SERVER_HOSTNAME = '127.0.0.1';
 const CHILD_TERMINATION_GRACE_MS = 500;
@@ -22,9 +24,9 @@ export interface OpenCodeServerStartOptions {
   timeoutMs: number;
   config: Record<string, unknown>;
   mcpServerNames?: readonly string[];
-  mcpEnvironment?: Readonly<Record<string, string>>;
   childProcessEnv?: Readonly<Record<string, string>>;
   executionEnvironmentSnapshot?: NodeJS.ProcessEnv;
+  protectedMcp?: { configHome: string; storage: ProtectedMcpStorage; input: OpenCodeMcpRelayInput };
 }
 
 export interface OpenCodeServerProcess {
@@ -148,10 +150,6 @@ function formatStreamError(stream: string, error: unknown): Error {
   return new Error(`OpenCode server ${stream} stream failed: ${sanitizeSensitiveText(getErrorMessage(error))}`);
 }
 
-export function startOpenCodeServer(options: OpenCodeServerStartOptions): Promise<OpenCodeServerProcess> {
-  return withExecutionSecrets(Object.values(options.mcpEnvironment ?? {}), () => spawnOpenCodeServer(options));
-}
-
 function collectMcpHeaderSecrets(
   config: OpenCodeServerStartOptions['config'],
   secrets: Set<string>,
@@ -176,9 +174,11 @@ function collectMcpHeaderSecrets(
   }
 }
 
-async function spawnOpenCodeServer(options: OpenCodeServerStartOptions): Promise<OpenCodeServerProcess> {
+export async function startOpenCodeServer(options: OpenCodeServerStartOptions): Promise<OpenCodeServerProcess> {
   const password = randomBytes(32).toString('base64url');
   const secrets = new Set([...getExecutionSecrets(), password]);
+  const protection = options.protectedMcp;
+  if (protection !== undefined) secrets.add(protection.input.token);
   const headerValuesAndCookieComponents = new Set<string>();
   collectMcpHeaderSecrets(options.config, secrets, headerValuesAndCookieComponents);
   const secretRepresentations = executionSecretRepresentations([...secrets]);
@@ -194,9 +194,20 @@ async function spawnOpenCodeServer(options: OpenCodeServerStartOptions): Promise
     {
       env: {
         ...buildEnvWithNestedObservabilitySnapshot(process.env, options.childProcessEnv, options.executionEnvironmentSnapshot),
-        ...options.mcpEnvironment,
         OPENCODE_CONFIG_CONTENT: JSON.stringify(options.config),
         OPENCODE_PASSWORD: password,
+        [TAKT_MCP_RELAY_INPUT]: protection === undefined ? undefined : '1',
+        ...(protection === undefined ? {} : {
+          XDG_CONFIG_HOME: protection.configHome,
+          XDG_DATA_HOME: protection.storage.dataHome,
+          OPENCODE_DB: protection.storage.databasePath,
+          OPENCODE_CONFIG: undefined,
+          OPENCODE_CONFIG_DIR: undefined,
+          OPENCODE_CLI_CONFIG_CONTENT: undefined,
+          OPENCODE_CONFIG_PROJECT_DISABLE: '1',
+          OPENCODE_DISABLE_AUTOUPDATE: 'true',
+          OPENCODE_SERVER_PASSWORD: undefined,
+        }),
       },
     },
   );
@@ -364,10 +375,15 @@ async function spawnOpenCodeServer(options: OpenCodeServerStartOptions): Promise
     child.stderr?.on('data', onStderrData);
     child.stdout?.once('end', onStdoutEnd);
     child.stderr?.once('end', onStderrEnd);
+    if (protection !== undefined) {
+      if (child.stdin == null) fail(new Error('OpenCode MCP relay requires a private startup input pipe'));
+      else child.stdin.end(JSON.stringify(protection.input));
+    }
   });
 
   try {
-    const client = await createV2Transport(url, password, options.mcpServerNames);
+    const protectionArgs: [] | [(error: Error) => void] = protection === undefined ? [] : [notifyRuntimeError];
+    const client = await createV2Transport(url, password, options.mcpServerNames, ...protectionArgs);
     let closePromise: Promise<void> | undefined;
     return {
       client,

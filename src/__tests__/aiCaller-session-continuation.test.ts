@@ -7,7 +7,7 @@ import { DeepSeekHarnessProvider } from '../infra/providers/deepseek-harness.js'
 import { callAIWithRetry } from '../features/interactive/aiCaller.js';
 import { createAssistantConversationPlan, createPersonaConversationPlan } from '../features/interactive/conversationPlan.js';
 import { makeProvider, makeSessionContext } from './test-helpers.js';
-import { recordMcpExecutionCredentials } from '../infra/config/runtime-provider/mcp-credentials.js';
+import { interpolateMcpEnv } from '../infra/config/runtime-provider/mcp-schema.js';
 import * as mcpAdapters from '../infra/providers/mcp/index.js';
 import { DebugLogger } from '../shared/utils/debug.js';
 
@@ -22,8 +22,9 @@ const SESSION_CONTINUATION_DIAGNOSTIC = 'DeepSeek Harness cannot continue this s
 describe('interactive session continuation refusal', () => {
   it.each([false, true])('redacts MCP diagnostics from a direct assistant call (retry=%s)', async (retry) => {
     const secret = 'fixture-assistant-mcp-credential';
-    const server = { type: 'http' as const, url: 'https://example.invalid/mcp', headers: { Authorization: secret } };
-    recordMcpExecutionCredentials(server, {}, [secret]);
+    const server = interpolateMcpEnv({
+      type: 'http', url: 'https://example.invalid/mcp', headers: { Authorization: '${MCP_TOKEN}' },
+    }, {}, { serverName: 'context', resolve: () => secret });
     const adapter = vi.spyOn(mcpAdapters, 'createMcpAdapter').mockReturnValue({
       validate: vi.fn(), prepare: async () => ({ dispose: async () => {} }),
       classifyFailure: () => ({ category: 'provider_error' }),
