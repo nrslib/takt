@@ -1,13 +1,18 @@
 import type { PreparedProviderMcp } from '../providers/mcp/types.js';
 import { createServer } from 'node:net';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { getNestedObservabilityEnvFingerprint } from '../../shared/telemetry/index.js';
+import { buildEnvWithNestedObservabilitySnapshot, getNestedObservabilityEnvFingerprint } from '../../shared/telemetry/index.js';
 import { executionEnvironment } from '../../shared/utils/execution-env.js';
+import { withExecutionSecrets } from '../../shared/utils/execution-secrets.js';
 import { createLogger, getErrorMessage } from '../../shared/utils/index.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
 import { cleanupPendingModelSelectionSessions } from './model-selection-session-cleanup.js';
-import { startOpenCodeServer } from './server-process.js';
+import { getMcpRelayPlans, resolveMcpRelays, startMcpRelay } from './mcp-relay.js';
+import { assertProtectedMcpEnvironment, type ProtectedMcpStorage } from './protected-mcp-environment.js';
+import { startOpenCodeServer, type OpenCodeServerStartOptions } from './server-process.js';
 import { openCodeRuntimeSelection, resolveOpenCodeRuntime } from './runtime.js';
 import { buildV2ServerConfig } from './v2-config.js';
 import { normalizeOpenCodeExternalDirectories, normalizeOpenCodeWorkspaceDirectories } from './external-directories.js';
@@ -20,6 +25,11 @@ const OPENCODE_SERVER_START_TIMEOUT_MS = 60_000;
 const log = createLogger('opencode-sdk');
 
 export type OpencodeClient = OpenCodeTransport;
+
+export interface OpenCodeMcpRelayAccess {
+  allowConfigured: boolean;
+  serverNames?: readonly string[];
+}
 
 interface SharedServer {
   entry: SharedServerEntry;
@@ -179,6 +189,7 @@ async function createSharedServer(
   apiKey: string | undefined,
   childProcessEnv: Readonly<Record<string, string>> | undefined,
   preparedMcp: Partial<PreparedProviderMcp> | undefined,
+  protection: { targets: ReturnType<typeof resolveMcpRelays>['targets']; storage: ProtectedMcpStorage } | undefined,
   skillsEnabled: boolean,
   externalDirectoryAllowlist: readonly string[],
   contextWindow: number | undefined,
@@ -186,27 +197,59 @@ async function createSharedServer(
   executionEnvironmentSnapshot: NodeJS.ProcessEnv,
 ): Promise<SharedServer> {
   const runtime = await resolveOpenCodeRuntime();
+  if (protection !== undefined && !/^(?:opencode v)?2\.(?:0\.18|2\.5)$/.test(runtime.version)) {
+    throw new Error('OpenCode file-backed MCP headers require a verified OpenCode version (2.0.18 or 2.2.5)');
+  }
   const port = await getFreePort();
-  const openCodeServer = await startOpenCodeServer({
-    runtime,
-    mcpServerNames: Object.keys(preparedMcp?.serverConfig ?? {}),
-    ...(preparedMcp?.env === undefined ? {} : { mcpEnvironment: preparedMcp.env }),
-    port,
-    timeoutMs: OPENCODE_SERVER_START_TIMEOUT_MS,
-    ...(childProcessEnv === undefined ? {} : { childProcessEnv }),
-    executionEnvironmentSnapshot,
-    config: buildV2ServerConfig(
-      model, apiKey, pluginPath('v2-session'), preparedMcp?.serverConfig, skillsEnabled, externalDirectoryAllowlist, contextWindow, entry.workspaceAccess,
-      entry.readonlyDirectories,
-    ),
-  });
+  let relay: Awaited<ReturnType<typeof startMcpRelay>> | undefined;
+  let configHome: string | undefined;
+  const closeConfigHome = async (): Promise<void> => {
+    if (configHome !== undefined) await rm(configHome, { recursive: true, force: true });
+  };
+  let openCodeServer: Awaited<ReturnType<typeof startOpenCodeServer>>;
+  try {
+    let protectedMcp: OpenCodeServerStartOptions['protectedMcp'];
+    if (protection !== undefined) {
+      configHome = await mkdtemp(join(tmpdir(), 'takt-opencode-mcp-config-'));
+      relay = await startMcpRelay(protection.targets);
+      protectedMcp = { configHome, storage: protection.storage, input: relay.input };
+    }
+    const serverConfig = preparedMcp?.serverConfig;
+    const credentials = getMcpRelayPlans(preparedMcp).flatMap(({ credentialValues }) => credentialValues);
+    openCodeServer = await withExecutionSecrets(credentials, () => startOpenCodeServer({
+      runtime,
+      mcpServerNames: [...Object.keys(serverConfig ?? {}), ...Object.keys(relay?.input.servers ?? {})],
+      port,
+      timeoutMs: OPENCODE_SERVER_START_TIMEOUT_MS,
+      ...(childProcessEnv === undefined ? {} : { childProcessEnv }),
+      executionEnvironmentSnapshot,
+      ...(protectedMcp === undefined ? {} : { protectedMcp }),
+      config: buildV2ServerConfig(
+        model, apiKey, pluginPath('v2-session'), serverConfig, skillsEnabled, externalDirectoryAllowlist, contextWindow, entry.workspaceAccess,
+        entry.readonlyDirectories,
+      ),
+    }));
+  } catch (startupError) {
+    const failures = (await Promise.allSettled([relay?.close(), closeConfigHome()]))
+      .flatMap((result) => result.status === 'rejected' ? [result.reason] : []);
+    if (failures.length > 0) {
+      throw new AggregateError([startupError, ...failures], getErrorMessage(startupError));
+    }
+    throw startupError;
+  }
   let closePromise: Promise<void> | undefined;
   const close = (): Promise<void> => {
     if (closePromise !== undefined) return closePromise;
 
     let stopping: Promise<void>;
     try {
-      stopping = Promise.resolve(openCodeServer.close()).then(
+      stopping = Promise.allSettled([relay?.close(), openCodeServer.close().finally(closeConfigHome)]).then(
+        (results) => {
+          const failures = results.flatMap((result) => result.status === 'rejected' ? [result.reason] : []);
+          if (failures.length === 1) throw failures[0];
+          if (failures.length > 1) throw new AggregateError(failures, 'Failed to close the OpenCode MCP relay and server');
+        },
+      ).then(
         () => {
           ownedSharedServers.delete(sharedServer);
         },
@@ -252,6 +295,7 @@ export async function acquireOpenCodeClient(
   contextWindow?: number,
   workspaceAccess?: OpenCodeWorkspaceAccess,
   readonlyDirectories?: readonly string[],
+  relayAccess?: OpenCodeMcpRelayAccess,
 ): Promise<AcquiredOpenCodeClient> {
   throwIfAborted(abortSignal);
   throwIfForcedShutdownRequested();
@@ -273,8 +317,20 @@ export async function acquireOpenCodeClient(
     throwIfAborted(abortSignal);
     throwIfForcedShutdownRequested();
     const executionEnvironmentSnapshot = executionEnvironment({});
+    const relayPlans = getMcpRelayPlans(preparedMcp);
+    const approvedNames = new Set(relayAccess?.serverNames);
+    const selectedPlans = relayAccess?.allowConfigured === true ? relayPlans : relayPlans.filter((plan) => approvedNames.has(plan.name));
+    let protection: (ReturnType<typeof resolveMcpRelays> & { storage: ProtectedMcpStorage }) | undefined;
+    if (selectedPlans.length > 0) {
+      const env = buildEnvWithNestedObservabilitySnapshot(process.env, childProcessEnv, executionEnvironmentSnapshot);
+      const relays = resolveMcpRelays(selectedPlans, env);
+      const storage = await assertProtectedMcpEnvironment(env, preparedMcp?.serverConfig);
+      protection = { ...relays, storage };
+      throwIfAborted(abortSignal);
+      throwIfForcedShutdownRequested();
+    }
     const key = buildSharedServerKey(
-      model, apiKey, childProcessEnv, preparedMcp?.identity, skillsEnabled,
+      model, apiKey, childProcessEnv, JSON.stringify([preparedMcp?.identity, protection?.identity, protection?.storage]), skillsEnabled,
       normalizedExternalDirectories, contextWindow,
       normalizedWorkspace,
       normalizedReadonlyDirectories,
@@ -302,7 +358,7 @@ export async function acquireOpenCodeClient(
       if (entry.server !== undefined) return await acquireSelectedServer(entry.server);
 
       const initPromise = createSharedServer(
-        key, model, apiKey, childProcessEnv, preparedMcp, skillsEnabled,
+        key, model, apiKey, childProcessEnv, preparedMcp, protection, skillsEnabled,
         normalizedExternalDirectories, contextWindow, entry, executionEnvironmentSnapshot,
       )
         .then((server) => {

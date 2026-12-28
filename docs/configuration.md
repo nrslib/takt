@@ -1552,6 +1552,12 @@ On first launch TAKT generates `~/.takt/runtime.yaml` atomically and never overw
 
 Keep references such as `Bearer ${MCP_TOKEN}` in `runtime.yaml`. Set `MCP_TOKEN` in the environment or under `mcp.servers.<server>.MCP_TOKEN` in a credentials file. The server name matches the entry in `runtime.yaml`.
 
+If any authentication header for an OpenCode remote MCP server resolves from `credentials.yaml`, all headers for that server use the relay. For example, the relay carries both a file-backed `Authorization` header and an environment-backed `X-Provider-Key` header. TAKT keeps the file value and sends authorized MCP requests to the configured HTTP(S) endpoint through a loopback relay. OpenCode receives only the relay credential through its startup plugin. File values stay out of the OpenCode startup configuration and tool shell environment. A shell-only invocation receives no relay. The relay supports Streamable HTTP SSE responses and disables redirects and automatic OAuth.
+
+Protected startup restrictions apply when an invocation authorizes at least one relay destination. Servers that authenticate using environment variables alone can connect directly even when the same assignment includes an unauthorized file-backed server.
+
+This relay supports OpenCode 2.0.18 and 2.2.5 with TAKT-managed configuration. This startup skips the project's `opencode.json` and plugins or other extensions configured there. TAKT rejects configurations with global OpenCode settings or extensions, configuration path overrides, local MCP servers, or saved external integrations before startup and reports the reason. TAKT also rejects startup if it cannot verify the saved data or confirm that legacy credential migration is complete. It also rejects explicit `type: sse`, URLs with user information or a fragment, invalid or duplicate headers, and reserved request headers such as `Content-Length` and `Accept`.
+
 The `mcp` section in `runtime.yaml` defines MCP servers and assigns them to agents. It sits alongside `provider` at the top level and can be active without a `provider` section. In that case, provider/model resolution continues through legacy `config.yaml` while MCP servers are injected.
 
 ### Configuration example
@@ -1674,15 +1680,15 @@ mcp:
 | Provider / execution path | Runtime header references |
 |---|---|
 | Codex, including MCP-only execution (CLI 0.162.1 verified) | Supported: `Authorization: "Bearer ${env:X}"` uses `bearer_token_env_var`; a complete `${env:X}` header value uses `env_http_headers` |
-| OpenCode v2 (CLI 2.0.18 verified) | Supported: converted to `{env:X}` in `OPENCODE_CONFIG_CONTENT`; surrounding text is supported |
+| OpenCode v2 | Servers whose authentication headers resolve only from environment variables connect directly with `{env:X}` in `OPENCODE_CONFIG_CONTENT`. When an authorized server has any file-backed authentication header, all its headers use the relay and protected startup restrictions apply. |
 | Claude SDK / Headless / Terminal | Unverified for TAKT's inline/file/terminal paths; affected servers are excluded |
 | Cursor / Copilot / other providers | Unverified; affected servers are excluded |
 
 Codex cannot represent other surrounding text such as `Token ${env:X}` or multiple references in one header. TAKT warns with the provider, server, and reason, and excludes that entire server for the current execution. The same rule applies to unverified providers. Other servers and subsequent workflow steps continue. TAKT never falls back to plaintext; use `${NAME}` explicitly if that behavior is wanted. Undefined variables fail before exclusion warnings or provider startup, including on unsupported providers. Empty but defined variables are accepted. `${env:NAME}` has no new meaning in URLs or stdio fields, and text produced by `${NAME}` interpolation is not reinterpreted as a provider reference.
 
-Codex automatically excludes referenced variables from its AI tool shell using `shell_environment_policy.filters`, while retaining the usual PATH setting. A referenced PATH is not copied back into the shell configuration. This applies to normal and MCP-only execution. Other providers have no equivalent shell exclusion provided by TAKT: OpenCode shell tools can still inherit these variables.
+Codex automatically excludes referenced variables from its AI tool shell using `shell_environment_policy.filters`, while retaining the usual PATH setting. A referenced PATH is not copied back into the shell configuration. This applies to normal and MCP-only execution. Other providers have no equivalent shell exclusion provided by TAKT: OpenCode shell tools can still inherit variables used by direct, environment-only connections.
 
-With `${NAME}`, current startup exposure is argv for Codex and Claude SDK, temporary files for Claude Headless/Terminal, Cursor and Copilot, and the `OPENCODE_CONFIG_CONTENT` JSON for OpenCode. `${env:NAME}` avoids those copies on the supported paths above; it does not remove the value from the provider's own process environment.
+With `${NAME}`, current startup exposure is argv for Codex and Claude SDK, temporary files for Claude Headless/Terminal, Cursor and Copilot, and the `OPENCODE_CONFIG_CONTENT` JSON for direct, environment-only OpenCode connections. `${env:NAME}` avoids those copies on the supported paths above; it does not remove the value from the provider's own process environment.
 
 ### Provider transport compatibility
 

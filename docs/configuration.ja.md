@@ -1530,6 +1530,12 @@ the following legacy settings:
 
 `runtime.yaml` の認証欄には `Bearer ${MCP_TOKEN}` のような参照を書きます。値は環境変数 `MCP_TOKEN` または秘密ファイルの `mcp.servers.<server>.MCP_TOKEN` に置きます。`<server>` は `runtime.yaml` のサーバー名です。
 
+OpenCode のリモート MCP 認証ヘッダーのうち1つでも `credentials.yaml` に解決される場合、同じサーバーの全ヘッダーが中継を通ります。たとえば `Authorization` が認証ファイル由来で `X-Provider-Key` が環境変数由来なら、両方を中継します。TAKT は認証値を保持し、許可された MCP リクエストをループバック中継で設定済みの HTTP(S) 宛先へ送ります。中継専用の認可情報は起動時にプラグインへ渡し、ファイルの値は OpenCode の起動設定やツールのシェル環境に入りません。シェルだけを許可した呼び出しには中継を割り当てません。Streamable HTTP の SSE 応答を中継できます。リダイレクトと自動 OAuth は無効です。
+
+保護付き起動の制限は、呼び出しで認可された中継先がある場合に適用します。環境変数だけで認証するサーバーは、同じ割り当てに未許可のファイル認証サーバーがあっても直接接続できます。
+
+この中継は OpenCode 2.0.18 と 2.2.5 に対応し、TAKT 管理下の設定で起動します。この起動ではプロジェクトの `opencode.json` を読み込まないため、そこで設定したプラグインなどは使えません。グローバルの OpenCode 設定や拡張、設定パスの上書き、ローカル MCP サーバー、保存済みの外部連携が併存する構成は、起動前に理由付きで拒否します。保存データを検査できない場合や旧認証ファイルからの移行が未確認の場合も拒否します。明示的な `type: sse`、ユーザー情報やフラグメントを含む URL、不正または重複するヘッダー、`Content-Length` や `Accept` など要求側が設定する予約ヘッダーも拒否します。
+
 `runtime.yaml` の `mcp` セクションは MCP server の定義と agent への割り当てを管理します。`provider` と同じトップレベルに置き、`provider` セクションなしでも単独で有効化できます。その場合は従来の `config.yaml` で provider/model を解決し、MCP server を注入します。
 
 ### 設定例
@@ -1653,15 +1659,15 @@ mcp:
 | Provider / 実行経路 | runtime ヘッダ参照への対応 |
 |---|---|
 | Codex（MCP 専用実行を含む。CLI 0.162.1 で確認） | 対応。`Authorization: "Bearer ${env:X}"` は `bearer_token_env_var`、値全体が `${env:X}` のヘッダは `env_http_headers` へ変換 |
-| OpenCode v2（CLI 2.0.18 で確認） | 対応。`OPENCODE_CONFIG_CONTENT` 内の `{env:X}` へ変換。前後の文字列も利用可能 |
+| OpenCode v2 | 認証ヘッダーが環境変数だけから解決されるサーバーは `OPENCODE_CONFIG_CONTENT` 内で `{env:X}` に変換し、直接接続。認可されたサーバーにファイル由来の認証ヘッダーが1つでもあれば、そのサーバーの全ヘッダーを中継し、保護付き起動の制限を適用 |
 | Claude SDK / Headless / Terminal | TAKT のインライン・ファイル・terminal 経路は未確認のため対象サーバを除外 |
 | Cursor / Copilot / その他の provider | 未確認のため対象サーバを除外 |
 
 Codex では `Token ${env:X}` のような別の前置文字列や、1 つのヘッダ内の複数参照を表現できません。TAKT は provider 名・サーバ名・理由を含む警告を出し、その実行ではサーバ全体を除外します。未確認の provider にも同じ規則を適用します。他のサーバと後続の workflow step は継続します。平文へのフォールバックは行いません。従来の展開が必要な場合は利用者が `${NAME}` を明示してください。未定義変数は非対応 provider でも除外警告や provider 起動より前にエラーになります。空文字列でも定義済みなら受理します。URL と stdio のフィールドに `${env:NAME}` の意味は追加しません。`${NAME}` の展開結果も provider 参照として再解釈しません。
 
-Codex では参照変数を AI のツールシェルから `shell_environment_policy.filters` で自動除外し、通常の PATH 設定と合成します。PATH 自身が参照対象ならシェル設定へ値を転記しません。通常実行と MCP 専用実行の両方に適用します。他の provider には TAKT が提供する同等のシェル除外がなく、OpenCode のシェルツールには参照変数が継承されます。
+Codex では参照変数を AI のツールシェルから `shell_environment_policy.filters` で自動除外し、通常の PATH 設定と合成します。PATH 自身が参照対象ならシェル設定へ値を転記しません。通常実行と MCP 専用実行の両方に適用します。他の provider には TAKT が提供する同等のシェル除外がなく、環境変数だけで直接接続する OpenCode では、シェルツールに参照変数が継承される場合があります。
 
-`${NAME}` を使う場合の起動素材への露出先は、Codex と Claude SDK では argv、Claude Headless/Terminal・Cursor・Copilot では一時ファイル、OpenCode では `OPENCODE_CONFIG_CONTENT` の JSON です。`${env:NAME}` は上表の対応経路でこれらへの転記を防ぎますが、provider 自身のプロセス環境から値を削除する機能ではありません。
+`${NAME}` を使う場合の起動素材への露出先は、Codex と Claude SDK では argv、Claude Headless/Terminal・Cursor・Copilot では一時ファイル、環境変数だけで直接接続する OpenCode では `OPENCODE_CONFIG_CONTENT` の JSON です。`${env:NAME}` は上表の対応経路でこれらへの転記を防ぎますが、provider 自身のプロセス環境から値を削除する機能ではありません。
 
 ### provider 別 transport 対応
 

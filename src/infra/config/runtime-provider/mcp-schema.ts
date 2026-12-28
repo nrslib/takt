@@ -191,6 +191,7 @@ export function interpolateMcpEnv(
   const safeSource = existingSafeSource ?? buildMcpServerLogSafeSource(server);
   const nativeEnv: Record<string, string> = {};
   const values: string[] = [];
+  let hasFileHeader = false;
   const fileValue = (name: string): string | undefined => {
     const value = fileCredentials?.resolve(name);
     if (value !== undefined) values.push(value);
@@ -216,7 +217,9 @@ export function interpolateMcpEnv(
     const { headers, refs } = interpolateMcpHeaders(server.headers, env, (header, name, native) => {
       if (!isMcpCredentialKey(header) || fileCredentials === undefined) return undefined;
       const value = fileValue(name);
-      if (value === undefined || !native) return value;
+      if (value === undefined) return undefined;
+      hasFileHeader = true;
+      if (!native) return value;
       const base = `TAKT_MCP_CREDENTIAL_${Buffer.from(fileCredentials.serverName).toString('hex')}_${Buffer.from(name).toString('hex')}`;
       let alias = base;
       for (let suffix = 1; Object.hasOwn(env, alias); suffix++) alias = `${base}_${suffix}`;
@@ -228,7 +231,7 @@ export function interpolateMcpEnv(
   const result = existingSafeSource !== undefined || hasEnvironmentReference(server)
     ? attachMcpServerSafeSource(resolvedServer, safeSource)
     : resolvedServer;
-  recordMcpExecutionCredentials(result, nativeEnv, values);
+  recordMcpExecutionCredentials(result, { nativeEnv, values, hasFileHeader });
   return result;
 }
 

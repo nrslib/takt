@@ -38,6 +38,21 @@ function resolvedServers(): ResolvedMcpServers {
 }
 
 describe('ProviderMcpAdapter interface boundary (MCP-ADAPTER-SPLIT)', () => {
+  it.each<{ headers: Record<string, string>; reason: RegExp }>([
+    { headers: { Authorization: 'Bearer ${TOKEN}', Host: 'fixture.local' }, reason: /reserved/ },
+    { headers: { Authorization: 'Bearer ${TOKEN}', authorization: 'Bearer other' }, reason: /duplicate/ },
+  ])('rejects unsafe file-backed OpenCode headers during validation and preparation', async ({ headers, reason }) => {
+    const server = interpolateMcpEnv({
+      type: 'http', url: 'https://example.test/mcp', headers,
+    }, {}, { serverName: 'fixture', resolve: () => 'synthetic-file-value' });
+    const servers: ResolvedMcpServers = {
+      enabled: true, servers: { fixture: server }, serverNames: ['fixture'], identity: 'fixture',
+    };
+    const adapter = createMcpAdapter('opencode');
+    expect(() => adapter.validate(servers)).toThrow(reason);
+    await expect(adapter.prepare(servers, { cwd: '/tmp/test' })).rejects.toThrow(reason);
+  });
+
   it('keeps a shared runtime definition available to a supported step after another provider excludes it', async () => {
     const output = vi.spyOn(console, 'log').mockImplementation(() => {});
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});

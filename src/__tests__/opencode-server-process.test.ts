@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { withExecutionSecrets } from '../shared/utils/execution-secrets.js';
 
 const { crossSpawnMock, createClientMock } = vi.hoisted(() => ({
   crossSpawnMock: vi.fn(),
@@ -144,27 +145,6 @@ describe('OpenCode server process', () => {
         if (originalGhRepo === undefined) delete process.env.GH_REPO;
         else process.env.GH_REPO = originalGhRepo;
       }
-    }
-  });
-
-  it('passes native MCP credentials only to the OpenCode process environment', async () => {
-    const child = createTestChildProcess();
-    crossSpawnMock.mockReturnValue(child.child);
-    createClientMock.mockReturnValue({});
-    const secret = 'fixture-opencode-native-credential';
-    const key = 'TAKT_MCP_CREDENTIAL_fixture';
-    const startOpenCodeServer = await getStartOpenCodeServer();
-
-    const started = startOpenCodeServer({ ...startOptions(), mcpEnvironment: { [key]: secret } });
-    child.stdout.emit('data', 'server listening on http://127.0.0.1:62000\n');
-    const server = await started;
-    try {
-      const env = crossSpawnMock.mock.calls[0]?.[2]?.env as Record<string, string> | undefined;
-      expect(env?.[key] === secret).toBe(true);
-      expect(env?.OPENCODE_CONFIG_CONTENT?.includes(secret)).toBe(false);
-      expect(Object.hasOwn(process.env, key)).toBe(false);
-    } finally {
-      await server.close();
     }
   });
 
@@ -363,10 +343,7 @@ describe('OpenCode server process', () => {
     const recent = '\nrecent diagnostic\n';
     const tail = `${context}${'.'.repeat(2000 - context.length - recent.length - 12)}${recent}`;
     const startOpenCodeServer = await getStartOpenCodeServer();
-    const startPromise = startOpenCodeServer({
-      ...startOptions(),
-      mcpEnvironment: { TAKT_MCP_CREDENTIAL_fixture: credential },
-    });
+    const startPromise = withExecutionSecrets([credential], () => startOpenCodeServer(startOptions()));
     if (phase === 'runtime') {
       testChild.stdout.emit('data', 'server listening on http://127.0.0.1:62000\n');
     }
