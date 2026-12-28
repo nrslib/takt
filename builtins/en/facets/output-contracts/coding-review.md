@@ -7,6 +7,8 @@
 {Summarize the review result in 1-2 sentences}
 
 ## Contract Entry Check
+For an initial review, first split requirements and acceptance criteria into independently testable claims. For each, identify paths from real entry points to consumers, conditions that should change outcomes and conditions that must not. Derive checks even for claims outside the comparisons below.
+
 Include this section for changes to IDs, names, metadata, configuration, environment variables or external output formats. Record each applicable comparison below separately.
 
 - When conditions must remain equivalent, check both directions from the same initial state. Look for cases where only the original operation allows the action and cases where only the new operation allows it. Each is a counterexample to equivalence. Report each cause as a finding unless the requirements explicitly permit the difference.
@@ -16,6 +18,8 @@ Include this section for changes to IDs, names, metadata, configuration, environ
 - When documentation changes are required, trace restrictions back from the implementation when missing or malformed metadata prevents identifying a target. Compare the scope of restrictions on ordinary items and any exceptions with the guarantees in each language. Even when the restrictions are justified, flag documentation that misleadingly promises normal behavior.
 
 Report any difference between a requirement and the actual outcome in a reachable state unless an explicit exception permits it. Satisfying another requirement, test expectations and implementation convenience do not authorize exceptions.
+
+Before finalizing findings, trace each requirement back to evidence in the table. After finding one discrepancy, investigate any remaining gaps across other conditions. Explain what could not be verified and report all supported findings together by independent cause.
 
 | Entry / Path | Original Requirement | Implementation Evidence | Test Evidence | Judgment | Exception / Unverified Evidence |
 |--------------|----------------------|--------------------------|---------------|----------|---------------------------------|
