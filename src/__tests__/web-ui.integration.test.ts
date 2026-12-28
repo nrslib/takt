@@ -1,14 +1,15 @@
+import { summaryBrowserFixture, verifySummaryWithBrowser } from './helpers/summary-browser.js';
 import { appendFile, lstat, mkdtemp, mkdir, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import * as fsPromises from 'node:fs/promises';
-import { execFileSync } from 'node:child_process';
+import { ChildProcess, execFileSync } from 'node:child_process';
 import { request as httpRequest, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { delimiter, join } from 'node:path';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { stringify as stringifyYaml } from 'yaml';
 import { invalidateAllResolvedConfigCache, invalidateGlobalConfigCache, loadWorkflowByIdentifier } from '../infra/config/index.js';
 import { resetScenario, setMockScenario } from '../infra/mock/index.js';
-import { runCentralTask } from '../features/web-ui/central-worker.js';
+import { runCentralTask, runCentralWorkerFromEnvironment } from '../features/web-ui/central-worker.js';
 import {
   readRunCollection,
   readRunDetail,
@@ -21,7 +22,7 @@ import {
   readRunLogArtifactsForDiagnostics,
 } from '../features/web-ui/run-log-cache.js';
 import { startWebUi, stopWebUi } from '../features/web-ui/index.js';
-import { startCentralTaskActionConversation } from '../features/web-ui/launcher.js';
+import { CENTRAL_OWNER_TOKEN_ENV, executeCentralTaskActionWithNodeSpawn, launchTaktRun, startCentralTaskActionConversation } from '../features/web-ui/launcher.js';
 import { createWebUiServer, listenWebUiServer } from '../features/web-ui/server.js';
 import {
   acquireWebUiInstanceLock,
@@ -55,6 +56,10 @@ import {
   prepareWorkflowExecutionBundle,
   publishWorkflowExecutionBundle,
 } from '../features/tasks/execute/workflowExecutionBundle.js';
+import { summaryKey } from '../infra/pr-summary/store.js';
+import { initGitProvider } from '../infra/git/index.js';
+import { GitHubProvider } from '../infra/github/GitHubProvider.js';
+import * as prCommand from '../infra/github/pr-command.js';
 import { registerProject } from '../infra/config/global/projectRegistry.js';
 import { CentralTaskRepository } from '../infra/task/centralStateRepository.js';
 import { createSharedClone } from '../infra/task/index.js';
@@ -2159,6 +2164,267 @@ describe('Web UI run artifacts', () => {
 });
 
 describe('Web UI HTTP boundary', () => {
+  it.each([
+    { worktree: true, terminal: 'COMPLETE', publication: 'none' },
+    { worktree: false, terminal: 'COMPLETE', publication: 'none' },
+    { worktree: true, terminal: 'ABORT', publication: 'none' },
+    { worktree: false, terminal: 'ABORT', publication: 'none' },
+    { worktree: true, terminal: 'COMPLETE', publication: 'delayed' },
+    { worktree: true, terminal: 'COMPLETE', publication: 'rejected' },
+  ])('saves a central summary on $terminal with worktree=$worktree and publication=$publication', async ({ worktree, terminal, publication }) => {
+    const { projectDirectory, globalConfigDirectory, repository, project } = await createGitProjectFixture();
+    const workflow = join(projectDirectory, '.takt', 'workflows', 'summary-fixture.yaml');
+    const marker = 'central worker tracked change';
+    const evidence = 'Evidence from the central run report';
+    const task = 'Summarize the central worker change';
+    const autoPr = publication !== 'none';
+    const branch = 'central/automatic-pr';
+    const url = 'https://github.com/example/central-summary/pull/3';
+    const remote = join(projectDirectory, '.takt', 'origin.git');
+    const oldHead = runFixtureGit(projectDirectory, ['rev-parse', 'HEAD']).trim();
+    const previousBody = 'Keep this reviewer note.\n\n<!-- takt:pr-summary:start -->\nPrevious summary\n<!-- takt:pr-summary:end -->';
+    let publishedBody = previousBody;
+    let delayed = false;
+    await mkdir(join(projectDirectory, '.takt', 'workflows'), { recursive: true });
+    await writeFile(join(globalConfigDirectory, 'config.yaml'), 'provider: mock\nlanguage: en\n');
+    await writeFile(join(projectDirectory, '.takt', 'config.yaml'), 'vcs_provider: github\nworkflow_system_commands:\n  custom_scripts: true\n');
+    if (autoPr) {
+      runFixtureGit(projectDirectory, ['clone', '--bare', projectDirectory, remote]);
+      runFixtureGit(projectDirectory, ['remote', 'add', 'origin', remote]);
+      runFixtureGit(remote, ['update-ref', `refs/heads/${branch}`, oldHead]);
+      if (publication === 'rejected') {
+        await mkdir(join(remote, 'hooks'), { recursive: true });
+        await writeFile(join(remote, 'hooks', 'pre-receive'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+      }
+      vi.stubEnv('GH_REPO', 'github.com/example/central-summary');
+      invalidateAllResolvedConfigCache();
+      initGitProvider(projectDirectory);
+      const findPr = vi.spyOn(GitHubProvider.prototype, 'findExistingPr').mockReturnValue({ number: 3, url });
+      const comment = vi.spyOn(GitHubProvider.prototype, 'commentOnPr').mockReturnValue({ success: true });
+      const command = vi.spyOn(prCommand, 'runPrCommand').mockImplementation(async (args) => {
+        expect(args[2]).toBe(url);
+        if (args[1] === 'edit') { publishedBody = args[4]!; return ''; }
+        if (args[4] === 'body') return JSON.stringify({ body: publishedBody });
+        const head = runFixtureGit(remote, ['rev-parse', `refs/heads/${branch}`]).trim();
+        const observedHead = head !== oldHead && !delayed ? oldHead : head;
+        delayed ||= head !== oldHead;
+        return JSON.stringify({ url, headRefOid: observedHead, baseRefOid: oldHead, headRefName: branch, baseRefName: 'main' });
+      });
+      onTestFinished(() => { findPr.mockRestore(); comment.mockRestore(); command.mockRestore(); });
+    }
+    await writeFile(workflow, stringifyYaml({
+      name: 'summary-fixture', initial_step: 'change', max_steps: 2,
+      steps: [
+        { name: 'change', mode: 'system', system_inputs: [{
+          type: 'command', as: 'change', command: `printf '%s\\n' '${marker}' >> README.md`, timeout_ms: 5000,
+        }], rules: [{ condition: 'when(true)', next: 'report' }] },
+        { name: 'report', persona: 'coder', instruction: 'Report the change.',
+          output_contracts: { report: [{ name: 'summary.md', format: 'supervisor-summary' }] },
+          rules: [{ condition: 'when(true)', next: terminal }] },
+      ],
+    }));
+
+    const handoffs: Array<{ args: readonly string[]; ownerToken: string }> = [];
+    const server = await createWebUiServer({ globalConfigDirectory, launch: (directory, request, registeredProject) =>
+      launchTaktRun({ projectDirectory: directory, globalConfigDirectory, registeredProject, request,
+        spawnProcess: (_command, args, options) => {
+          const ownerToken = options.env?.[CENTRAL_OWNER_TOKEN_ENV];
+          if (ownerToken === undefined) throw new Error('Worker handoff has no owner token');
+          handoffs.push({ args, ownerToken });
+          const child = Object.assign(new ChildProcess(), { pid: process.pid, unref: () => undefined });
+          queueMicrotask(() => child.emit('spawn'));
+          return child;
+        } }),
+    });
+    servers.push(server);
+    const origin = await listenWebUiServer(server, 0);
+    const token = (await (await fetch(`${origin}/api/session`)).json() as { token: string }).token;
+    const response = await fetch(`${origin}/api/tasks`, { method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-TAKT-Web-Token': token },
+      body: JSON.stringify({ projectId: project.id, prompt: task, workflow, worktree, autoPr,
+        ...(autoPr ? { branch } : {}) }),
+    });
+    expect(response.status, await response.text()).toBe(202);
+    expect(handoffs).toHaveLength(1);
+    const [handoff] = handoffs;
+    if (handoff === undefined) throw new Error('Expected a central worker handoff');
+
+    const report = `## Requirement Fulfillment\n- Show the result — Fulfilled — ${evidence}`;
+    vi.stubEnv('TAKT_CONFIG_DIR', globalConfigDirectory);
+    vi.stubEnv(CENTRAL_OWNER_TOKEN_ENV, handoff.ownerToken);
+    invalidateGlobalConfigCache();
+    invalidateAllResolvedConfigCache();
+    setMockScenario([{ persona: 'coder', status: 'done', content: report }, { status: 'done', content: report }]);
+    try {
+      await runCentralWorkerFromEnvironment(handoff.args);
+      const [record] = await repository.readTasks();
+      if (record?.runId === undefined || record.worktreePath === undefined) throw new Error('Expected the recorded run and execution directory');
+      if (autoPr) {
+        const head = runFixtureGit(remote, ['rev-parse', `refs/heads/${branch}`]).trim();
+        const path = join(projectDirectory, '.takt', 'summaries', `${summaryKey('pr', url)}.html`);
+        if (publication === 'rejected') {
+          expect(record).toMatchObject({ status: 'failed', failure: { code: 'pr_failed' } });
+          expect(head).toBe(oldHead);
+          expect(publishedBody).toBe(previousBody);
+          await expect(readFile(path)).rejects.toMatchObject({ code: 'ENOENT' });
+        } else {
+          expect(record).toMatchObject({ status: 'completed', prUrl: url });
+          expect(head).not.toBe(oldHead);
+          expect(delayed).toBe(true);
+          const html = await readFile(path, 'utf8');
+          for (const expected of [head, marker, evidence]) expect(html).toContain(expected);
+          expect(publishedBody).toContain(evidence);
+          expect(publishedBody).toContain('Keep this reviewer note.');
+          expect(publishedBody).not.toContain('Previous summary');
+        }
+        return;
+      }
+      expect(record.status, record.failure?.message).toBe(terminal === 'COMPLETE' ? 'completed' : 'failed');
+      expect(record.prUrl).toBeUndefined();
+      expect(record.worktreePath === projectDirectory).toBe(!worktree);
+      expect(await readFile(join(record.worktreePath, 'README.md'), 'utf8')).toContain(marker);
+      const htmlPath = join(projectDirectory, '.takt', 'summaries', `${summaryKey('run', record.runId)}.html`);
+      if (terminal === 'ABORT') {
+        await expect(readFile(htmlPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+      } else {
+        if (!worktree) expect(runFixtureGit(projectDirectory, ['diff', '--', 'README.md'])).toContain(`+${marker}`);
+        const savedReport = await readFile(join(repository.paths.runsDirectory, record.runId, 'reports', 'summary.md'), 'utf8');
+        expect(savedReport).toContain(evidence);
+        const html = await readFile(htmlPath, 'utf8');
+        for (const expected of [task, 'README.md', marker, evidence]) expect(html).toContain(expected);
+      }
+    } finally {
+      resetScenario();
+      vi.unstubAllEnvs();
+      invalidateAllResolvedConfigCache();
+      invalidateGlobalConfigCache();
+    }
+  });
+
+  it.each([false, true])('creates a PR from central run evidence even if HTML storage is blocked: %s', async (blocked) => {
+    const fixture = await createCompletedGitTask();
+    const { projectDirectory, globalConfigDirectory, repository, project, task } = fixture;
+    const remote = join(globalConfigDirectory, 'remote.git');
+    runFixtureGit(projectDirectory, ['clone', '--bare', projectDirectory, remote]);
+    runFixtureGit(projectDirectory, ['remote', 'add', 'origin', remote]);
+    const runRoot = await writeRun(repository.paths, task.runId!);
+    await mkdir(join(runRoot, 'context', 'task'), { recursive: true });
+    await writeFile(join(runRoot, 'context', 'task', 'order.md'), 'Central saved instruction');
+    await writeFile(join(runRoot, 'reports', 'summary.md'), [
+      '## Requirement Fulfillment', '- Show the result — Fulfilled — Central report evidence',
+    ].join('\n'));
+    const prUrl = 'https://github.com/example/central-fixture/pull/5';
+    const head = runFixtureGit(fixture.clonePath, ['rev-parse', 'HEAD']).trim();
+    const base = runFixtureGit(projectDirectory, ['rev-parse', 'main']).trim();
+    const key = summaryKey('pr', prUrl);
+    const storage = join(projectDirectory, '.takt', 'summaries');
+    await mkdir(join(projectDirectory, '.takt'), { recursive: true });
+    await writeFile(join(projectDirectory, '.takt', 'config.yaml'), 'provider: mock\nvcs_provider: github\n');
+    if (blocked) await writeFile(storage, 'Summary storage blocked');
+    const bin = join(globalConfigDirectory, 'bin');
+    const bodyPath = join(globalConfigDirectory, 'pr-body');
+    await mkdir(bin);
+    await writeFile(join(bin, 'gh'), [
+      '#!/usr/bin/env node',
+      "const fs = require('node:fs');",
+      'const [area, action, url, flag, value] = process.argv.slice(2);',
+      "if (area === 'auth' || area === '--version') process.exit(0);",
+      `if (action === 'create') { console.log(${JSON.stringify(prUrl)}); process.exit(0); }`,
+      `if (url !== ${JSON.stringify(prUrl)}) process.exit(1);`,
+      `if (action === 'edit') fs.writeFileSync(${JSON.stringify(bodyPath)}, value);`,
+      "else if (action === 'view' && value === 'body') console.log(JSON.stringify({body: 'Original PR body'}));",
+      `else if (action === 'view') console.log(JSON.stringify(${JSON.stringify({
+        url: prUrl, headRefOid: head, baseRefOid: base, headRefName: fixture.branch, baseRefName: 'main',
+      })}));`,
+      'else process.exit(1);',
+    ].join('\n'), { mode: 0o700 });
+    vi.stubEnv('PATH', `${bin}${delimiter}${process.env.PATH ?? ''}`);
+    vi.stubEnv('GH_REPO', 'github.com/example/central-fixture');
+    try {
+      const server = await createWebUiServer({
+        globalConfigDirectory,
+        launch: async () => { throw new Error('Unexpected task launch'); },
+        taskAction: (directory, taskId, action, input, conversationId, registeredProject, taskActionClaim) =>
+          executeCentralTaskActionWithNodeSpawn({ projectDirectory: directory, globalConfigDirectory, registeredProject,
+            taskId, action, input, conversationId, taskActionClaim }),
+      });
+      servers.push(server);
+      const origin = await listenWebUiServer(server, 0);
+      const { token } = await (await fetch(`${origin}/api/session`)).json() as { token: string };
+      const response = await fetch(`${origin}/api/tasks/${task.taskId}/actions/create_pr`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-TAKT-Web-Token': token },
+        body: JSON.stringify({ projectId: project.id }),
+      });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ prUrl, status: 'completed' });
+      expect(await repository.readTask(task.taskId)).toMatchObject({ prUrl });
+      if (blocked) {
+        expect(await readFile(storage, 'utf8')).toBe('Summary storage blocked');
+        await expect(readFile(bodyPath)).rejects.toMatchObject({ code: 'ENOENT' });
+      } else {
+        const html = await readFile(join(storage, `${key}.html`), 'utf8');
+        expect(html).toContain(head);
+        expect(html).toContain('Central saved instruction');
+        expect(html).toContain('Central report evidence');
+        expect(await readFile(bodyPath, 'utf8')).toContain('Central report evidence');
+      }
+    } finally {
+      vi.unstubAllEnvs();
+      invalidateAllResolvedConfigCache();
+    }
+  });
+
+  it('lists and serves private summaries only for the registered project and Web session', async () => {
+    const globalConfigDirectory = await createTemporaryDirectory('takt-web-ui-summary-global-');
+    const projectDirectory = await createProject();
+    const project = await registerProject({ globalConfigDirectory, projectDirectory, command: 'ui' });
+    const other = await registerProject({ globalConfigDirectory, projectDirectory: await createProject(), command: 'ui' });
+    const key = summaryKey('run', 'run-with-summary');
+    const prKey = summaryKey('pr', 'https://github.example.test/team/project/pull/3');
+    const summaries = join(projectDirectory, '.takt', 'summaries');
+    const html = summaryBrowserFixture();
+    await mkdir(summaries, { recursive: true });
+    await writeFile(join(summaries, `${key}.html`), html);
+    await writeFile(join(summaries, `${key}.json`), JSON.stringify({ title: 'Local verification', head: 'a'.repeat(40) }));
+    await writeFile(join(summaries, `${prKey}.html`), html);
+    await writeFile(join(summaries, `${prKey}.json`), JSON.stringify({ title: 'Pending PR result', head: 'b'.repeat(40) }));
+
+    const server = await createWebUiServer({ globalConfigDirectory, launch: async () => {
+      throw new Error('This test does not launch tasks');
+    } });
+    servers.push(server);
+    const origin = await listenWebUiServer(server, 0);
+    const pageUrl = `${origin}/api/summaries?project=${project.id}`;
+    expect((await fetch(`${pageUrl}&key=${key}`)).status).toBe(403);
+
+    const { token } = await (await fetch(`${origin}/api/session`)).json() as { token: string };
+    const options = { headers: { 'X-TAKT-Web-Token': token } };
+    await expect((await fetch(pageUrl, options)).json()).resolves.toEqual({ pages: [{ key, title: 'Local verification' }] });
+    expect((await fetch(`${pageUrl}&key=${prKey}`, options)).status).toBe(404);
+    await writeFile(join(summaries, `${prKey}.json`), JSON.stringify({ title: 'Published PR result', head: 'b'.repeat(40), published: true }));
+    await expect((await fetch(pageUrl, options)).json()).resolves.toEqual({ pages: expect.arrayContaining([
+      { key, title: 'Local verification' }, { key: prKey, title: 'Published PR result' },
+    ]) });
+    expect((await fetch(`${pageUrl}&key=${prKey}`, options)).status).toBe(200);
+    const page = await fetch(`${pageUrl}&key=${key}`, options);
+    expect(page.status).toBe(200);
+    expect(page.headers.get('Cache-Control')).toBe('no-store');
+    expect(page.headers.get('Content-Security-Policy')).toContain("script-src 'self'; style-src 'self'");
+    expect(page.headers.get('Content-Type')).toContain('application/json');
+    await expect(page.json()).resolves.toEqual({ html });
+
+    expect((await fetch(`${origin}/api/summaries?project=${other.id}&key=${key}`, options)).status).toBe(404);
+    expect((await fetch(`${pageUrl}&key=..%2Foutside`, options)).status).toBe(404);
+
+    await verifySummaryWithBrowser(origin, '/viewer', async (page) => {
+      await page.locator('#new-task-button').click();
+      await page.locator('#project').selectOption(project.id);
+      await page.locator('#open-project-summaries').click();
+      await page.getByRole('button', { name: 'Local verification' }).click();
+    }, '#project-summary-page');
+  });
+
   it('serves occurrence-scoped prompts while six SSE connections are active', async () => {
     const globalConfigDirectory = await createTemporaryDirectory('takt-web-ui-occurrence-api-global-');
     const projectDirectory = await createProject();
@@ -3357,7 +3623,7 @@ describe('Web UI HTTP boundary', () => {
     const originalConfig = process.env.TAKT_CONFIG_DIR;
     const originalLog = process.env.TAKT_MOCK_CALL_LOG;
     try {
-      await writeFile(join(fixture.globalConfigDirectory, 'config.yaml'), 'provider: mock\nlanguage: en\n');
+      await writeFile(join(fixture.globalConfigDirectory, 'config.yaml'), 'provider: mock\nlanguage: en\npr_summary:\n  enabled: false\n');
       process.env.TAKT_CONFIG_DIR = fixture.globalConfigDirectory;
       invalidateGlobalConfigCache();
       const workflows = join(fixture.clonePath, '.takt', 'workflows');

@@ -8,6 +8,8 @@ import {
   getTasks,
   getProjects,
   getSession,
+  getSummaryPage,
+  getSummaryPages,
   getWorkflows,
   pickNativeDirectory,
   requeueTask,
@@ -317,6 +319,58 @@ function selectedCategory() {
 function selectedProjectId() {
   return elements.project.value;
 }
+
+const summaryDialog = document.querySelector('#project-summaries');
+const summaryStatus = document.querySelector('#project-summaries-status');
+const summaryList = document.querySelector('#project-summaries-list');
+const summaryFrame = document.querySelector('#project-summary-page');
+let summaryRequest;
+summaryDialog.addEventListener('close', () => {
+  summaryRequest?.abort();
+  summaryList.replaceChildren();
+  summaryFrame.hidden = true;
+  summaryFrame.removeAttribute('srcdoc');
+});
+
+document.querySelector('#open-project-summaries').addEventListener('click', async () => {
+  const project = selectedProjectId();
+  if (project === '') return;
+  summaryRequest = new AbortController();
+  const { signal } = summaryRequest;
+  summaryStatus.textContent = t('app.summaryLoading');
+  summaryDialog.showModal();
+  try {
+    const { pages } = await getSummaryPages(project, signal);
+    if (signal.aborted) return;
+    summaryStatus.textContent = pages.length === 0 ? t('app.summaryEmpty') : '';
+    for (const { key, title } of pages) {
+      const item = document.createElement('li');
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = title;
+      button.addEventListener('click', async () => {
+        summaryRequest.abort();
+        summaryRequest = new AbortController();
+        const { signal } = summaryRequest;
+        summaryFrame.hidden = true;
+        summaryStatus.textContent = t('app.summaryLoading');
+        try {
+          const { html } = await getSummaryPage(project, key, signal);
+          if (signal.aborted) return;
+          summaryFrame.srcdoc = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'">${html}`;
+          summaryFrame.hidden = false;
+          summaryStatus.textContent = '';
+        } catch {
+          if (!signal.aborted) summaryStatus.textContent = t('app.summaryError');
+        }
+      });
+      item.append(button);
+      summaryList.append(item);
+    }
+  } catch {
+    if (!signal.aborted) summaryStatus.textContent = t('app.summaryError');
+  }
+});
 
 function workflowCatalogReady(projectId = selectedProjectId()) {
   return isWorkflowCatalogReady(projectId, workflowCatalogProjectId, workflowCatalog);

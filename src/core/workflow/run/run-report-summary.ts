@@ -403,6 +403,70 @@ function selectFinalReport(reports: readonly RunReportForSummary[]): {
     : undefined;
 }
 
+export function readRunRequirementResults(
+  reports: readonly RunReportForSummary[],
+): readonly { criterion: string; result: string }[] {
+  const selected = selectFinalReport(reports);
+  if (selected === undefined) return [];
+  const { report, contract } = selected;
+  const lines = sectionContent(report.content, REPORT_SECTIONS[contract].requirements);
+  const rows = parseTableRows(lines);
+  const headerIndex = findHeaderIndex(rows, /要件|requirement|subject|対象/i);
+  const header = rows[headerIndex];
+  if (header !== undefined) {
+    const criterionColumn = findColumn(header, /要件|requirement|subject|対象/i);
+    const resultColumn = findColumn(header, /充足|status|状態/i);
+    const evidenceColumn = findColumn(header, /根拠|証拠|evidence/i);
+    if (criterionColumn >= 0 && resultColumn >= 0) {
+      return rows.slice(headerIndex + 1).flatMap((row) => {
+        const criterion = cleanCell(row[criterionColumn]);
+        if (criterion.length === 0) return [];
+        const status = cleanCell(row[resultColumn]);
+        const evidence = cleanCell(row[evidenceColumn]);
+        return [{ criterion, result: [status && evidence ? status : 'Unverified', evidence, report.filename].filter(Boolean).join(' · ') }];
+      });
+    }
+  }
+  return meaningfulLines(lines).filter((line) => /^[-*+]\s+/u.test(line) && !isNoItemsStatement(line)).map((line) => {
+    const item = line.replace(/^[-*+]\s+/u, '');
+    const parts = /^(.+?)(?:\s+[—–-]\s+|[:：]\s*)\**(根拠のある逸脱|逸脱|未充足|充足|判定不能|未確認|unfulfilled|fulfilled|satisfied|failed|grounded deviation|deviation|unverified|undecidable)\**\s*(?:(?:[。—–:：-]\s*)(.*))?$/iu.exec(item);
+    const criterion = cleanCell((parts?.[1] ?? item).replace(/^\*\*(.+)\*\*$/u, '$1'));
+    const evidence = cleanCell(parts?.[3]);
+    const status = evidence === '' ? 'Unverified' : parts?.[2];
+    return { criterion, result: [status, evidence, report.filename].filter(Boolean).join(' · ') };
+  });
+}
+
+const TEST_COMMAND = /\b(?:(?:npm|pnpm|bun)\s+(?:run\s+)?test\b|pytest\b|(?:npx\s+)?vitest\b)/iu;
+const TEST_RESULT = /^(?:成功|失敗|未実行|未実施|pass(?:ed)?|fail(?:ed)?|not run|(?:すべて|いずれも)?\s*終了コード\s*[:：]?\s*-?\d+|exit code\s*[:：]?\s*-?\d+)(?=$|[\s。．.（(、,])/iu;
+const TEST_RESULT_COLUMN = /^(?:結果|状態|result|outcome|status)$/iu;
+const TEST_SECTIONS = ['品質ゲート', 'Quality Gates', 'テスト結果', 'Test Results', '検証結果', 'Verification Results'];
+
+export function readRunTestResults(report: RunReportForSummary): string[] {
+  const lines = sectionContent(report.content, TEST_SECTIONS);
+  const results: string[] = [];
+  let resultColumn = -1;
+  for (const row of parseTableRows(lines)) {
+    const header = findColumn(row, TEST_RESULT_COLUMN);
+    if (header !== -1) {
+      resultColumn = header;
+      continue;
+    }
+    const command = row.find((cell) => TEST_COMMAND.test(cell));
+    const status = resultColumn === -1 ? row.find((cell) => TEST_RESULT.test(cell)) : row[resultColumn];
+    if (command !== undefined && status !== undefined && TEST_RESULT.test(status)) {
+      results.push(`${report.filename}: ${command} — ${status}`);
+    }
+  }
+  for (const line of lines) {
+    const item = /^\s*[-*+]\s+(.+?)\s*[—–:：]\s*(.+)$/u.exec(line);
+    if (item !== null && TEST_COMMAND.test(item[1]!) && TEST_RESULT.test(item[2]!)) {
+      results.push(`${report.filename}: ${item[1]}: ${item[2]}`);
+    }
+  }
+  return results;
+}
+
 export function summarizeRunReports(
   reports: readonly RunReportForSummary[],
 ): RunReportSummary | null {

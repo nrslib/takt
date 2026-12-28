@@ -39,11 +39,11 @@ export async function goalWrite(
       throw new Error('Goal is paused. Resume it before continuing work.');
     }
     const options = resolveManagerNotificationOptions(input.cwd);
-    const result = await action(options);
+    const { pullRequestBodyUpdateDeferred, ...result } = await action(options);
     const current = await store.get(input.goalId);
     const prBodyFailed = tool === 'complete' && typeof result.pullRequestBodyError === 'string';
     const previousPr = previous.pullRequest;
-    const reconciledPr = tool === 'complete' && !prBodyFailed
+    const reconciledPr = tool === 'complete' && !prBodyFailed && pullRequestBodyUpdateDeferred !== true
       && result.status === 'awaiting_merge' && current.status === 'awaiting_merge'
       && previousPr !== undefined && current.pullRequest?.number === previousPr.number
       && current.pullRequest.url === previousPr.url

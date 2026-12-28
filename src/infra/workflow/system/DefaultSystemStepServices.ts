@@ -1,6 +1,6 @@
 import { TaskRunner } from '../../task/index.js';
 import { resolveCommandInput } from './system-command-input.js';
-import { commitAndPushEffect } from './system-pr-code-effects.js';
+import { commitAndPushEffect, type SystemStepServicesWithPrSummary } from './system-pr-code-effects.js';
 import type {
   WorkflowEffect,
   WorkflowState,
@@ -180,7 +180,7 @@ function resolveInput(
 }
 
 async function runEffect(
-  options: SystemStepServicesOptions,
+  options: SystemStepServicesWithPrSummary,
   effect: WorkflowEffect,
   payload: Record<string, unknown>,
   state: WorkflowState,
@@ -216,7 +216,7 @@ async function runEffect(
 }
 
 export class DefaultSystemStepServices implements SystemStepServices {
-  constructor(private readonly options: SystemStepServicesOptions) {}
+  constructor(private readonly options: SystemStepServicesWithPrSummary) {}
 
   resolveSystemInput = (
     input: WorkflowSystemInput,
@@ -238,7 +238,7 @@ export class DefaultSystemStepServices implements SystemStepServices {
 }
 
 export function createDefaultSystemStepServices(
-  options: SystemStepServicesOptions,
+  options: SystemStepServicesWithPrSummary,
 ): SystemStepServices {
   return new DefaultSystemStepServices(options);
 }

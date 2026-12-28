@@ -44,7 +44,7 @@ export async function resolveTaskPrExecutionContext(
   if (saved && saved.headSha !== details.headSha) {
     throw new Error('Pull request head changed since Caccia pushed');
   }
-  const safety = resolveConfigValues(options.projectCwd, ['allowGitHooks', 'allowGitFilters']);
+  const { prSummary, ...safety } = resolveConfigValues(options.projectCwd, ['allowGitHooks', 'allowGitFilters', 'prSummary']);
   const env = await buildSafeGitEnvironment(options.cwd, { ...safety, allowGitFilters: false });
   const git = (args: string[]) => runGitCommandAbortable(options.cwd, args, options.abortSignal, env);
   const branch = (await git(['symbolic-ref', '--short', 'HEAD'])).stdout.trim();
@@ -84,6 +84,7 @@ export async function resolveTaskPrExecutionContext(
   return { prExecutionContext: {
     ci: settings.ci,
     prNumber: context.prNumber, headBranch: details.headBranch, baseBranch: details.baseBranch,
+    ...(details.prUrl === undefined || prSummary?.enabled === false ? {} : { reviewPrUrl: details.prUrl }),
     headSha: details.headSha, headRepositoryUrl: cloneGit.headRepositoryUrl,
     headRepositoryPushUrls: cloneGit.headRepositoryPushUrls,
     threatCheckMaxDiffBytes: settings.threatCheckMaxDiffBytes,

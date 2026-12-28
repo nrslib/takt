@@ -1274,6 +1274,7 @@ describe('Caccia loop', () => {
     }]);
     const detailsSpy = vi.spyOn(githubPr, 'fetchCacciaPullRequestDetails').mockResolvedValue({
       number: 42,
+      prUrl: 'https://github.com/org/repo/pull/42',
       title: 'Review fixes', body: '',
       headBranch: 'feature/review',
       headSha: 'newer-head',

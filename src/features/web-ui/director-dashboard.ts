@@ -1,3 +1,5 @@
+import { hasPublishedSummaryPage, readSummaryPage, summaryKey } from '../../infra/pr-summary/store.js';
+import { summaryPrTarget } from '../../infra/pr-summary/target.js';
 import { createHash } from 'node:crypto';
 import { DIRECTOR_COMMAND_BYTE_LIMIT } from '../../shared/types/director-command-limits.js';
 import { webOperationRequestId, type WebOperation } from '../../core/daemon/webOperation.js';
@@ -416,7 +418,7 @@ export class DirectorDashboard {
     return 'unconfirmed';
   }
 
-  async goalSpecifications(params: URLSearchParams) {
+  private async verifiedGoalDetails(params: URLSearchParams) {
     const { goal: key, acceptanceCriteriaVersion } = parse(goalSpecificationsQuery, {
       goal: params.get('goal'), acceptanceCriteriaVersion: params.get('acceptanceCriteriaVersion') ?? undefined,
     });
@@ -430,7 +432,34 @@ export class DirectorDashboard {
     if (acceptanceCriteriaVersion !== undefined && acceptanceCriteriaVersion !== record.acceptanceCriteriaVersion) {
       throw new DirectorDashboardError(412, 'ゴールの合意が更新されました。');
     }
-    return displaySavedGoalDetails(record);
+    return { record, cwd: item.goal.repositoryDirectory };
+  }
+
+  async goalSpecifications(params: URLSearchParams) {
+    const { record, cwd } = await this.verifiedGoalDetails(params);
+    const details = displaySavedGoalDetails(record);
+    const key = this.goalSummaryKey(details.pullRequest?.url);
+    if (key === undefined) return details;
+    const hasSummary = await hasPublishedSummaryPage(cwd, key).catch(() => false);
+    return hasSummary ? { ...details, hasSummary: true } : details;
+  }
+
+  private goalSummaryKey(url: string | undefined): string | undefined {
+    if (url === undefined) return undefined;
+    try {
+      return summaryKey('pr', summaryPrTarget(url).key);
+    } catch {
+      return undefined;
+    }
+  }
+
+  async goalSummary(params: URLSearchParams) {
+    const { record, cwd } = await this.verifiedGoalDetails(params);
+    const key = this.goalSummaryKey(displaySavedGoalDetails(record).pullRequest?.url);
+    if (key === undefined) throw new DirectorDashboardError(404, '成果のまとめがありません。');
+    const page = await readSummaryPage(cwd, key);
+    if (page === undefined) throw new DirectorDashboardError(404, '成果のまとめがありません。');
+    return { html: page.toString('utf8') };
   }
 
   async workers(): Promise<WorkerListing> {

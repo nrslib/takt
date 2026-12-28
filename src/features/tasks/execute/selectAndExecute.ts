@@ -9,6 +9,7 @@ import { createLogger, getErrorMessage } from '../../../shared/utils/index.js';
 import { generateExecutionReportDir } from '../../../core/workflow/run/run-slug.js';
 import { sanitizeTerminalText } from '../../../shared/utils/text.js';
 import { executeTaskWithResult } from './taskExecution.js';
+import { executeDirectWorkflowWithSummary } from './directRunSummary.js';
 import type { TaskExecutionOptions, WorktreeConfirmationResult, SelectAndExecuteOptions } from './types.js';
 import { selectWorkflow } from '../../workflowSelection/index.js';
 import { buildBooleanTaskResult, persistTaskError, persistTaskResult } from './taskResultHandler.js';
@@ -211,7 +212,7 @@ export async function selectAndExecuteTask(
   statusLine.start('Running...');
   let executionResult: Awaited<ReturnType<typeof executeTaskWithResult>>;
   try {
-    executionResult = await executeTaskWithResult({
+    executionResult = await executeDirectWorkflowWithSummary({
       task: taskSpec?.taskPrompt ?? task,
       ...(taskSpec === undefined ? {} : { taskSpec }),
       cwd: execCwd,
@@ -235,7 +236,7 @@ export async function selectAndExecuteTask(
         worktreePath: options?.traceTaskContext?.worktreePath,
       }),
       ...(options?.prContext ? { prContext: options.prContext } : {}),
-    });
+    }, executeTaskWithResult);
   } catch (err) {
     const completedAt = new Date().toISOString();
     if (taskRecord) {

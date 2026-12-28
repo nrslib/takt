@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,7 +8,7 @@ import { toLocalBranchRef } from '../../shared/utils/gitBranchValidation.js';
 import { parseRemoteRepositoryUrl } from '../git/detect.js';
 import { resolvePublishedPrRepositoryUrl, type GitHubPullRequestTarget } from '../github/pull-request-target.js';
 import { buildSafeGitEnvironment } from '../task/git-environment.js';
-import { runGoalGit } from './git-command.js';
+import { buildGoalGitEnvironment, observeRemoteHeadBeforePush, pinGitRemote, runGoalGit } from './git-command.js';
 
 const SSH_CONFIG_TIMEOUT_MS = 5_000;
 const SSH_AUTH_TIMEOUT_MS = 20_000;
@@ -70,11 +69,42 @@ function shellArgument(value: string): string {
 }
 
 interface RepositoryPush {
+  gitConfigArgs: string[];
   args: string[];
   env: NodeJS.ProcessEnv;
   remote: string;
   githubRepo: string;
   close: () => Promise<void>;
+}
+
+export function observeRepositoryGoalPrHead(
+  cwd: string, push: Pick<RepositoryPush, 'remote' | 'env' | 'gitConfigArgs'>, ref: string, signal: AbortSignal | undefined,
+): Promise<string | undefined> {
+  return observeRemoteHeadBeforePush(cwd, [push.remote], ref,
+    { signal, env: push.env, gitConfigArgs: push.gitConfigArgs, timeoutMs: SSH_CONFIG_TIMEOUT_MS });
+}
+
+export async function observeManagerGoalPrHead(
+  cwd: string, target: GitHubPullRequestTarget, ref: string, signal: AbortSignal | undefined,
+): Promise<string | null | undefined> {
+  const deadline = AbortSignal.timeout(SSH_CONFIG_TIMEOUT_MS);
+  const active = signal === undefined ? deadline : AbortSignal.any([signal, deadline]);
+  try {
+    const env = await buildGoalGitEnvironment(cwd, active, { disableTrace2: true });
+    const result = await runGoalGit(cwd, ['remote', 'get-url', '--push', '--all', 'origin'], 4096, active, [0], env);
+    const url = result.output.toString('utf8').replace(/\r?\n$/, '');
+    if (result.truncated || /[\r\n]/u.test(url)) return;
+    const remote = parseRemoteRepositoryUrl(url);
+    if (remote === undefined) return;
+    if (remote.webScheme !== 'https' || remote.webHost !== new URL(target.url).host
+      || remote.path.toLowerCase() !== `${target.owner}/${target.repo}`.toLowerCase()) return null;
+    const helper = await runGoalGit(cwd, ['config', '--get', 'remote.origin.vcs'], 0, active, [0, 1], env);
+    if (helper.code === 0) return;
+    return observeRemoteHeadBeforePush(cwd, [url], ref, { signal, env, timeoutMs: SSH_CONFIG_TIMEOUT_MS, pinDestination: true });
+  } catch {
+    signal?.throwIfAborted();
+    return undefined;
+  }
 }
 
 export interface GoalPrClonePushIdentity {
@@ -121,6 +151,7 @@ function assertPublishedPushUrl(url: string, githubRepo: string, identity: GoalP
 export async function prepareRepositoryGoalPrPush(
   cwd: string, fetchUrl: string, account: string, env: NodeJS.ProcessEnv,
   signal: AbortSignal | undefined, identity?: GoalPrClonePushIdentity,
+  beforeConnect?: (githubRepo: string) => Promise<void>,
 ): Promise<RepositoryPush> {
   if (process.platform === 'win32') {
     throw new Error('Repository goal PR push with an assigned Manager requires OpenSSH connection sharing on a Unix-like platform.');
@@ -164,6 +195,8 @@ export async function prepareRepositoryGoalPrPush(
     throw new Error('The origin SSH push URL must resolve to github.com:22 or ssh.github.com:443.');
   }
 
+  await beforeConnect?.(githubRepo);
+  signal?.throwIfAborted();
   const directory = await mkdtemp(join(tmpdir(), 'takt-ssh-'));
   const socket = join(directory, 's');
   const controlPath = socket.replaceAll('%', '%%');
@@ -205,12 +238,10 @@ export async function prepareRepositoryGoalPrPush(
       GIT_SSH_VARIANT: 'ssh',
       GIT_SSH_COMMAND: ['ssh', ...muxClientArgs(controlPath)].map(shellArgument).join(' '),
     };
-    // Git applies one rewrite per table. Pin both so local rewrite rules cannot redirect the push.
-    const remote = `takt-goal-pr-${randomUUID()}:`;
-    const args = ['-c', `url.${url}.insteadOf=${remote}`, '-c', `url.${url}.pushInsteadOf=${remote}`,
-      'push', '--no-recurse-submodules', '--no-follow-tags',
+    const pinned = pinGitRemote(url);
+    const args = [...pinned.gitConfigArgs, 'push', '--no-recurse-submodules', '--no-follow-tags',
       '--receive-pack=git-receive-pack'];
-    return { args, env: pushEnv, remote, githubRepo, close };
+    return { ...pinned, args, env: pushEnv, githubRepo, close };
   } catch (error) {
     await close();
     throw error;
@@ -219,6 +250,7 @@ export async function prepareRepositoryGoalPrPush(
 
 export async function pushGoalPrCloneHead(
   options: PrClonePushOptions, identity: GoalPrClonePushIdentity, refspec: string, onPushSucceeded?: () => void,
+  observePreviousHead?: (head: string) => void,
 ): Promise<void> {
   if (refspec !== `HEAD:${toLocalBranchRef(identity.headBranch)}`
     || options.headRepositoryUrl !== identity.headRepositoryUrl
@@ -231,6 +263,10 @@ export async function pushGoalPrCloneHead(
   const fetchUrl = await readRepositoryGoalPrFetchUrl(identity.projectCwd, env, signal);
   const push = await prepareRepositoryGoalPrPush(identity.projectCwd, fetchUrl, identity.account, env, signal, identity);
   try {
+    if (observePreviousHead !== undefined) {
+      const head = await observeRepositoryGoalPrHead(options.cwd, push, toLocalBranchRef(identity.headBranch), signal);
+      if (head !== undefined) observePreviousHead(head);
+    }
     await runGoalGit(options.cwd, [...push.args, '--', push.remote, refspec], 4096, signal, [0], push.env);
     onPushSucceeded?.();
   } finally {

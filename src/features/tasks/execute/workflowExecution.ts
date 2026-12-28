@@ -14,10 +14,12 @@ import { resolveConfigValues } from '../../../infra/config/resolveConfigValue.js
 import { resolveTaskRepositoryIdentityEnv } from '../../../infra/git/repository-env.js';
 import { getLabel } from '../../../shared/i18n/index.js';
 import type { AgentResponse, WorkflowConfig, WorkflowState, WorkflowStep } from '../../../core/models/index.js';
+import { getReportFiles } from '../../../core/workflow/output-contract-files.js';
 import { getWorkflowTrustInfo } from '../../../infra/config/loaders/workflowTrustSource.js';
 import { DEFAULT_PR_PREPARE_WORKFLOW } from '../../merge/settings.js';
 import type { WorkflowExecutionResult, WorkflowExecutionOptions } from './types.js';
 import { createDefaultSystemStepServices } from '../../../infra/workflow/system/DefaultSystemStepServices.js';
+import { createWorkflowPrSummary } from '../../../infra/pr-summary/service.js';
 import { createDefaultStructuredOutputNormalizers } from '../../../infra/workflow/structured-output/followup-task-normalizer.js';
 import { AbortHandler } from './abortHandler.js';
 import { createIterationLimitHandler, createUserInputHandler } from './iterationLimitHandler.js';
@@ -126,6 +128,11 @@ function warnUnconsumedLiveInstructions(
   language: WorkflowExecutionOptions['language'],
 ): void {
   out.warn(getLabel('workflow.unconsumedLiveInstructions', language, { count: String(count) }));
+}
+
+function hasReportOutput(step: WorkflowStep): boolean {
+  return getReportFiles(step.outputContracts).length > 0
+    || (step.parallel !== undefined && getAllParallelSubSteps(step.parallel).some(hasReportOutput));
 }
 
 export type WorkflowRunContext = {
@@ -392,6 +399,14 @@ async function executeWorkflowInternal(
       }
     });
   const phase1ProcessSafetyByStep = resolvePhase1ProcessSafetyByStep(bootstrap.effectiveWorkflowConfig, parentRunPid);
+  // A polling workflow without report outputs can publish for a different PR on each iteration.
+  const trackFinalReports = bootstrap.effectiveWorkflowConfig.maxSteps !== 'infinite'
+    || executionBundle.workflows.some(({ steps }) => steps.some(hasReportOutput));
+  const workflowPrSummary = createWorkflowPrSummary({
+    task: options.taskSpec?.orderContent ?? task,
+    runDirectory: bootstrap.runPaths.runRootAbs,
+    reportDirectory: bootstrap.runPaths.reportsAbs,
+  }, trackFinalReports);
   let engine: WorkflowEngine | null = null;
   let openCodeExternalDirectories: readonly string[] | undefined;
   let eventBridge: WorkflowExecutionEventBridge | undefined;
@@ -581,11 +596,13 @@ async function executeWorkflowInternal(
           return createDefaultSystemStepServices({
             ...serviceOptions,
             runPaths: bootstrap.runPaths,
+            publishPrSummary: workflowPrSummary.publish,
             ...gitSafety,
             ...(options.cacciaExecutionSource === undefined ? {} : { cacciaService: {
               execute: async (prNumber) => {
                 const result = await cacciaEffect({
                   ...serviceOptions, ...gitSafety, prContext,
+                  publishPrSummary: workflowPrSummary.publish,
                   prMergePushRecorder: options.prMergePushRecorder,
                   goalPrClonePush: options.goalPrClonePush,
                   gitProvider: runContext?.gitProvider,
@@ -777,6 +794,9 @@ async function executeWorkflowInternal(
         );
         finalizationIssues.push(...finalization.issues);
         committedPublication = terminalPublication;
+        if (terminalStatus !== 'cancelled') {
+          await workflowPrSummary.finish(runExecutionControl?.signal);
+        }
         scheduleLoopAnalysis(
           options.loopAnalysisScheduler,
           activeRun.runPaths.runRootAbs,

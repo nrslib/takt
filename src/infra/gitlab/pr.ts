@@ -7,6 +7,7 @@
 import { execFileSync } from 'node:child_process';
 import { createLogger, getErrorMessage } from '../../shared/utils/index.js';
 import { isTaktManagedPrBody } from '../git/format.js';
+import { GIT_TRACE2_DISABLED } from '../task/git-environment-settings.js';
 import { checkGlabCli, fetchAllPages, parseJson, ITEMS_PER_PAGE } from './utils.js';
 import type { CreatePrOptions, CreatePrResult, ExistingPr, CommentResult, MergeResult, PrListItem, PrReviewData, PrReviewComment } from '../git/types.js';
 
@@ -17,14 +18,15 @@ const log = createLogger('gitlab-mr');
  * Returns undefined if no MR exists.
  */
 export function findExistingMr(branch: string, cwd: string): ExistingPr | undefined {
-  const glabStatus = checkGlabCli(cwd);
+  const env = { ...process.env, ...GIT_TRACE2_DISABLED };
+  const glabStatus = checkGlabCli(cwd, env);
   if (!glabStatus.available) return undefined;
 
   try {
     const output = execFileSync(
       'glab',
-      ['mr', 'list', '--source-branch', branch, '--state', 'opened', '--output', 'json'],
-      { cwd, encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'] },
+      ['mr', 'list', '--source-branch', branch, '--output', 'json'],
+      { cwd, env, encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'] },
     );
     const mrs = parseJson<Array<{ iid: number; web_url: string }>>(output, 'mr list');
     const first = mrs[0];

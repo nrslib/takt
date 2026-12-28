@@ -7,7 +7,7 @@ import { DaemonConfigSchema } from './daemon-config-schema.js';
 import { DEFAULT_LANGUAGE } from '../../shared/constants.js';
 import { MAX_ASSISTANT_INIT_FILES } from './assistant-config.js';
 import { VCS_PROVIDER_TYPES } from './vcs-types.js';
-import { GOAL_PR_PUSH_AUTH_MODES, MAIN_MERGE_MODES, MAX_FORMAL_SPEC_MODEL_CHECK_TIMEOUT_SECONDS } from './config-types.js';
+import { GOAL_PR_PUSH_AUTH_MODES, MAIN_MERGE_MODES, PR_SUMMARY_PUBLISH_MODES, MAX_FORMAL_SPEC_MODEL_CHECK_TIMEOUT_SECONDS } from './config-types.js';
 import type { CacciaConfig, MergeConfig } from './config-types.js';
 import { PrListWhereRawSchema } from './workflow-system-schemas.js';
 import {
@@ -217,6 +217,10 @@ const ProjectConfigObjectBaseSchema = z.object({
   draft_pr: z.boolean().optional(),
   pipeline: PipelineConfigSchema.optional(),
   caccia: CacciaConfigSchema.optional(),
+  pr_summary: z.strictObject({
+    enabled: z.boolean().optional(),
+    publish: z.enum(PR_SUMMARY_PUBLISH_MODES).optional(),
+  }).optional(),
   merge: MergeConfigSchema.optional(),
   takt_providers: TaktProvidersSchema.optional(),
   assistant: AssistantConfigSchema.optional(),
