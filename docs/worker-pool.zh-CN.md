@@ -38,7 +38,9 @@ daemon:
         openai: ${WORKER_OPENAI_KEY}
 ```
 
-通过云端秘密管理等设施，将引用的秘密值注入 daemon 服务的环境。这些名称只是示例，并不是 TAKT 自动读取的环境变量名。删除不需要分发的认证项。引用的变量为空或未设置时，认证分发会失败。daemon 自身执行 Git、gh 和 manager 所需的认证也要在其执行环境中单独准备；`credentials` 用于向远程任务分发认证。
+为每个需要分发的凭据在 daemon 配置中保留 `${ENV_NAME}` 引用。TAKT 先读取 daemon 服务环境中的同名变量。如果变量为空或未设置，则依次读取分配到的项目中的 `.takt/credentials.yaml`，以及 daemon 全局配置目录中的 `credentials.yaml`（默认目录为 `~/.takt`，可通过 `TAKT_CONFIG_DIR` 更改）。在任一文件中，将值放在 `daemon.remote_worker.credentials` 下对应的 `git`、`gh` 或 `providers.<provider>` 项中。
+
+如果所有来源都没有提供值，或选中的值超过 8,192 字节，凭据分发会失败。删除不需要分发的项目。daemon 自身使用的 Git、gh 和 manager 凭据需要在其执行环境中单独配置。
 
 将内置上限保留为1，可执行 PR 合并任务。设为0后，内置 worker 不执行普通任务和合并任务，因此合并任务无法推进。省略上限时的区别、支持的 provider 键和认证优先级见 [daemon 配置](./configuration.zh-CN.md#daemon-worker-pool)。
 

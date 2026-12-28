@@ -126,6 +126,7 @@ describe('loadAssistantInitContext', () => {
   });
 
   it.each([
+    { path: '.takt/credentials.yaml', content: 'openai_api_key: fixture-only', error: /credentials\.yaml.*sensitive/i },
     { path: '.env.local', content: 'TOKEN=secret', error: /\.env\.local|sensitive/i },
     { path: '.ENV.local', content: 'TOKEN=secret', error: /\.ENV\.local|sensitive/i },
     { path: '.npmrc', content: '//registry.example/:_authToken=secret', error: /\.npmrc|sensitive/i },

@@ -133,3 +133,53 @@ export function parseMcpFlag(argument: string): { readonly name: string; readonl
     : { name, inlineValue: argument.slice(separatorIndex + 1) };
 }
 
+export function isMcpCredentialArgument(argument: string): boolean {
+  const flag = parseMcpFlag(argument);
+  return flag !== undefined && isMcpCredentialFlag(flag.name);
+}
+
+interface McpUrlCredential {
+  readonly start: number;
+  readonly value: string;
+  readonly key: string;
+}
+
+export function mcpUrlCredentials(url: string): McpUrlCredential[] {
+  const credentials: McpUrlCredential[] = [];
+  const authority = /^[^/?#]*:\/\/([^/?#]*)/.exec(url)?.[0];
+  const schemeEnd = url.indexOf('://') + 3;
+  const at = authority?.lastIndexOf('@') ?? -1;
+  if (at >= schemeEnd) {
+    credentials.push({ start: schemeEnd, value: url.slice(schemeEnd, at), key: 'userinfo' });
+  }
+  const authorityEnd = authority?.length ?? 0;
+  for (const match of url.slice(authorityEnd).matchAll(/[?&#]([^=&#?]+)=([^&#?]*)/gu)) {
+    const key = new URLSearchParams(`${match[1]}=`).keys().next().value;
+    const value = match[2]!;
+    if (key !== undefined && isMcpCredentialKey(key)) {
+      credentials.push({ start: authorityEnd + match.index + match[0].length - value.length, value, key });
+    }
+  }
+  return credentials;
+}
+
+interface McpCredentialArgument {
+  readonly value: string;
+  readonly isHeader: boolean;
+}
+
+export function mcpCredentialArguments(args: readonly string[]): Map<number, McpCredentialArgument> {
+  const credentials = new Map<number, McpCredentialArgument>();
+  for (let index = 0; index < args.length; index++) {
+    const flag = parseMcpFlag(args[index]!);
+    if (flag === undefined || !isMcpCredentialFlag(flag.name)) continue;
+    const isHeader = flag.name === '-H' || /(?:^|-)headers?$/u.test(normalizeMcpFlagName(flag.name));
+    if (flag.inlineValue !== undefined) {
+      credentials.set(index, { value: flag.inlineValue, isHeader });
+      continue;
+    }
+    const next = args[index + 1];
+    if (next !== undefined && !isMcpCredentialArgument(next)) credentials.set(++index, { value: next, isHeader });
+  }
+  return credentials;
+}

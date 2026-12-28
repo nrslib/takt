@@ -38,6 +38,7 @@ export interface ResolvedInternalAgentOptions {
   readonly agentName?: string;
   readonly cwd: string;
   readonly projectCwd?: string;
+  readonly credentialProjectCwd?: string;
   readonly persona?: string;
   readonly workflowBundleResourceRoot?: string;
   readonly personaPath?: string;
@@ -77,7 +78,7 @@ export async function executeIsolatedStructuredInternalAgent(
     mcpAssignment,
     ...executionOptions
   } = options;
-  const mcp = resolveInternalAgentMcpServers(mcpAssignment);
+  const mcp = resolveInternalAgentMcpServers(mcpAssignment, undefined, options.projectCwd ?? options.cwd);
   return runAgent(persona, instruction, {
     ...executionOptions,
     executionProfile: 'isolated-structured',

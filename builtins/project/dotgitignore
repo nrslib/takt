@@ -6,6 +6,7 @@
 
 # Project configuration
 !config.yaml
+!credentials.sample.yaml
 
 # Facets and workflows (version-controlled)
 !workflows/
@@ -25,3 +26,5 @@
 !facets/instructions/**
 !facets/output-contracts/
 !facets/output-contracts/**
+
+/credentials.yaml

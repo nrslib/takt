@@ -10,10 +10,14 @@ const LOCK_STALE_MS = 30_000;
 const LOCK_WAIT_MS = 5_000;
 
 export function readManagerGithubAccountsSync(directory: string): Record<string, string> {
+  return readGlobalConfigForSave(directory)?.daemon.manager_github_accounts ?? {};
+}
+
+export function readGlobalConfigForSave(directory: string): ReturnType<typeof parseManagerGithubConfig> | undefined {
   const path = join(directory, managerGithubConfigFilename);
   let entry;
   try { entry = lstatSync(path); }
-  catch (error) { if (hasCode(error, 'ENOENT')) return {}; throw error; }
+  catch (error) { if (hasCode(error, 'ENOENT')) return undefined; throw error; }
   const target = entry.isSymbolicLink() ? realpathSync(path) : path;
   const fd = openSync(target, constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0));
   try {
@@ -27,7 +31,7 @@ export function readManagerGithubAccountsSync(directory: string): Record<string,
       size += count;
     }
     if (size === bytes.length) throw new Error('Daemon configuration exceeds capacity');
-    return parseManagerGithubConfig(bytes.subarray(0, size).toString('utf8')).daemon.manager_github_accounts ?? {};
+    return parseManagerGithubConfig(bytes.subarray(0, size).toString('utf8'));
   } finally { closeSync(fd); }
 }
 

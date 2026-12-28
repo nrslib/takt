@@ -6,8 +6,10 @@
  * and no longer copied to ~/.takt/ on setup.
  */
 
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { CREDENTIALS_FILENAME } from '../credentials.js';
+import { PrivateArtifactPublicationConflictError, writeNewPrivateFileWithMode } from '../../../shared/utils/private-file.js';
 import type { Language } from '../../../core/models/index.js';
 import { DEFAULT_LANGUAGE } from '../../../shared/constants.js';
 import { promptInput, selectOptionWithDefault } from '../../../shared/prompt/index.js';
@@ -215,4 +217,29 @@ export function initProjectDirs(projectDir: string): void {
   const configDir = getProjectConfigDir(projectDir);
   ensureDir(configDir);
   copyProjectResourcesToDir(configDir);
+
+  const ignorePath = join(configDir, '.gitignore');
+  const rules = ['!/credentials.sample.yaml', `/${CREDENTIALS_FILENAME}`];
+  const ignoreFd = openSync(ignorePath, constants.O_RDWR | constants.O_APPEND | constants.O_CREAT
+    | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0), 0o644);
+  try {
+    if (!fstatSync(ignoreFd).isFile()) throw new Error(`Expected a regular Git ignore file: ${ignorePath}`);
+    const ignore = readFileSync(ignoreFd, 'utf8');
+    if (ignore.trimEnd().split(/\r?\n/u).slice(-rules.length).join('\n') !== rules.join('\n')) {
+      const newline = ignore.includes('\r\n') ? '\r\n' : '\n';
+      const prefix = ignore === '' || ignore.endsWith('\n') ? '' : newline;
+      appendFileSync(ignoreFd, `${prefix}${rules.join(newline)}${newline}`);
+    }
+  } finally {
+    closeSync(ignoreFd);
+  }
+
+  const credentialsPath = join(configDir, CREDENTIALS_FILENAME);
+  if (lstatSync(credentialsPath, { throwIfNoEntry: false }) !== undefined) return;
+  try {
+    writeNewPrivateFileWithMode(credentialsPath, '', 0o600);
+  } catch (error) {
+    if (!(error instanceof PrivateArtifactPublicationConflictError)
+        || lstatSync(credentialsPath, { throwIfNoEntry: false }) === undefined) throw error;
+  }
 }

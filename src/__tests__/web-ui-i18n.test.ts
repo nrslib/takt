@@ -6,6 +6,7 @@ import {
   t,
   applyTranslations,
 } from '../../web-ui/public/i18n.js';
+import { isProtectedSettingsDraftError, settingsErrorMessage } from '../../web-ui/src/features/settings/settings-language.js';
 
 class TranslationNode {
   textContent = '';
@@ -48,6 +49,31 @@ describe('Web UI i18n', () => {
     expect(summary).toContain('29');
     expect(summary).not.toMatch(/\{(?:steps|passes)\}/u);
     expect(t('missing.translation.key')).toBe('missing.translation.key');
+  });
+
+  it('distinguishes a protected settings draft from a revision conflict in both languages', () => {
+    const protectedDraft = Object.assign(new Error('Reload.'), {
+      status: 409,
+      detail: { reason: 'protectedSettingsDraft' },
+    });
+    const revisionConflict = Object.assign(new Error('Reload.'), {
+      status: 409,
+      detail: { key: 'settings.saveConflict' },
+    });
+    const migration = Object.assign(new Error('Move credentials.'), {
+      status: 422,
+      detail: { key: 'settings.credentialMigrationRequired' },
+    });
+
+    expect(isProtectedSettingsDraftError(protectedDraft)).toBe(true);
+    expect(isProtectedSettingsDraftError(revisionConflict)).toBe(false);
+    expect(settingsErrorMessage(protectedDraft, 'settings.saveFailed')).toContain('認証情報の保護形式');
+    expect(settingsErrorMessage(revisionConflict, 'settings.saveFailed')).toContain('ファイルが変更されました');
+    expect(settingsErrorMessage(migration, 'settings.loadFailed')).toContain('環境変数に移してから');
+    setLocale('en');
+    expect(settingsErrorMessage(protectedDraft, 'settings.saveFailed')).toContain('credential protection format');
+    expect(settingsErrorMessage(revisionConflict, 'settings.saveFailed')).toContain('The file changed');
+    expect(settingsErrorMessage(migration, 'settings.loadFailed')).toContain('then reload the settings');
   });
 
   it('switches the translated label to English and persists the choice', () => {

@@ -562,7 +562,9 @@ For nested callable workflows, keep pool selection at the owning top-level workf
 
 #### External pool
 
-A workflow can reference a named external pool resource with `uses` instead of defining the pool inline. External pools are self-contained: candidate facet references resolve only against the pool file's own `policies` / `knowledge` section maps, resolved relative to the pool file's directory. An external pool never captures the caller workflow's same-named aliases, and the caller cannot merge or override the pool's candidates or section maps.
+A workflow can reference a named external pool resource with `uses` instead of defining the pool inline. Candidate references first use the pool's own `policies` / `knowledge` mappings. Relative paths in those mappings or in candidates resolve from the pool file's directory. An unmapped bare name resolves to `facets/policies/<name>.md` or `facets/knowledge/<name>.md` under the resource root that contains `facet-pools/`. For example, a pool in `.takt/facet-pools/` resolves a bare policy name under `.takt/facets/policies/`.
+
+If the matching file is missing, loading fails. Lookup stays within the selected pool's resource root, and the caller cannot supply aliases or override the pool's candidates or mappings. A facet's `{extends:...}` parent must be beside that facet file. `{{include:...}}` partials come from the same pool resource root.
 
 ```yaml
 facet_pools:
@@ -587,14 +589,6 @@ steps:
 The referenced `facet-pools/implementation-fix.yaml` defines exactly one pool resource:
 
 ```yaml
-policies:
-  transaction-correctness: ../facets/policies/transaction-correctness.md
-  backward-compatibility: ../facets/policies/backward-compatibility.md
-
-knowledge:
-  backend-api: ../facets/knowledge/backend-api.md
-  database-transaction: ../facets/knowledge/database-transaction.md
-
 candidates:
   - id: backend
     description: Handle API, repository, and server-side implementation

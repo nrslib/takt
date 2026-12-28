@@ -14,6 +14,7 @@ vi.mock('node:os', async (importOriginal) => {
 // New module under test (implemented in the following `implement` step).
 import {
   loadRuntimeProviderFileAt,
+  parseRuntimeProviderFile,
   resolveRuntimeProviderFile,
   resolveRuntimeProviderFileWithOrigins,
 } from '../infra/config/runtime-provider/loader.js';
@@ -69,6 +70,53 @@ describe('runtime-provider loader', () => {
   it('Given a missing file, When loading a single path, Then it returns undefined (C1)', () => {
     mkdirSync(globalDir, { recursive: true });
     expect(loadRuntimeProviderFileAt(join(globalDir, RUNTIME_PROVIDER_FILENAME))).toBeUndefined();
+  });
+
+  it.each([false, true])('warns only about literal credential headers (Authorization present: %s)', (withAuthorization) => {
+    const warning = vi.spyOn(process, 'emitWarning').mockImplementation(() => {});
+    const filePath = join(projectDir, RUNTIME_PROVIDER_FILENAME);
+    const credential = 'fixture-runtime-header-value';
+    const args = ['-H', 'Accept: application/json'];
+    if (withAuthorization) args.push('-H', `Authorization: Bearer ${credential}`);
+    const source = stringifyYaml({ version: 1, mcp: { servers: { local: { command: 'srv', args } } } });
+
+    try {
+      const parsed = parseRuntimeProviderFile(filePath, source);
+
+      expect(parsed?.mcp?.servers?.local).toMatchObject({ args });
+      if (!withAuthorization) {
+        expect(warning).not.toHaveBeenCalled();
+        return;
+      }
+      expect(warning).toHaveBeenCalledOnce();
+      const [message, options] = warning.mock.calls[0]!;
+      expect(options).toEqual(expect.objectContaining({ code: 'TAKT_LEGACY_CREDENTIALS' }));
+      expect(message).toContain(RUNTIME_PROVIDER_FILENAME);
+      expect(message).toContain('credentials.yaml');
+      expect(message).toContain('mcp.servers.local.args[3]');
+      expect(message).not.toContain('mcp.servers.local.args[1]');
+      expect(message).not.toContain(credential);
+    } finally {
+      warning.mockRestore();
+    }
+  });
+
+  it('omits a credential repeated through a YAML alias in a migration warning path', () => {
+    const warning = vi.spyOn(process, 'emitWarning').mockImplementation(() => {});
+    const source = [
+      'version: 1', 'mcp:', '  servers:', '    local:', '      command: srv',
+      '      env: { API_TOKEN: &legacy fixture-secret-name }', '    *legacy :', '      command: srv',
+      '      env: { API_TOKEN: *legacy }', '',
+    ].join('\n');
+    try {
+      const parsed = parseRuntimeProviderFile(RUNTIME_PROVIDER_FILENAME, source);
+      expect(Object.keys(parsed?.mcp?.servers ?? {})).toEqual(['local', 'fixture-secret-name']);
+      expect(warning).toHaveBeenCalledOnce();
+      const [message] = warning.mock.calls[0]!;
+      expect(message).toContain('mcp.servers.local.env.API_TOKEN');
+      expect(message).toContain('mcp.servers.[REDACTED].env.API_TOKEN');
+      expect(message).not.toContain('fixture-secret-name');
+    } finally { warning.mockRestore(); }
   });
 
   it('uses the selected runtime file instead of project runtime.yaml while retaining global settings', () => {

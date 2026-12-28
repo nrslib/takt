@@ -108,24 +108,6 @@ export function serializeGlobalConfig(config: GlobalConfig): Record<string, unkn
   if (config.enableBuiltinWorkflows !== undefined) {
     raw.enable_builtin_workflows = config.enableBuiltinWorkflows;
   }
-  if (config.anthropicApiKey) {
-    raw.anthropic_api_key = config.anthropicApiKey;
-  }
-  if (config.openaiApiKey) {
-    raw.openai_api_key = config.openaiApiKey;
-  }
-  if (config.geminiApiKey) {
-    raw.gemini_api_key = config.geminiApiKey;
-  }
-  if (config.googleApiKey) {
-    raw.google_api_key = config.googleApiKey;
-  }
-  if (config.groqApiKey) {
-    raw.groq_api_key = config.groqApiKey;
-  }
-  if (config.openrouterApiKey) {
-    raw.openrouter_api_key = config.openrouterApiKey;
-  }
   if (config.codexCliPath) {
     raw.codex_cli_path = config.codexCliPath;
   }
@@ -143,18 +125,6 @@ export function serializeGlobalConfig(config: GlobalConfig): Record<string, unkn
   }
   if (config.devinCliPath) {
     raw.devin_cli_path = config.devinCliPath;
-  }
-  if (config.copilotGithubToken) {
-    raw.copilot_github_token = config.copilotGithubToken;
-  }
-  if (config.kiroApiKey) {
-    raw.kiro_api_key = config.kiroApiKey;
-  }
-  if (config.opencodeApiKey) {
-    raw.opencode_api_key = config.opencodeApiKey;
-  }
-  if (config.cursorApiKey) {
-    raw.cursor_api_key = config.cursorApiKey;
   }
   if (config.bookmarksFile) {
     raw.bookmarks_file = config.bookmarksFile;

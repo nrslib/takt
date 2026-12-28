@@ -1,15 +1,42 @@
 import { parse } from 'yaml';
 import { describe, expect, it } from 'vitest';
-import { z } from 'zod';
 import { listSettingsLocalPaths, type SettingsYamlFile } from '../core/models/settings-yaml.js';
-import { protectSettingsYaml, ProtectedSettingsError, redactSettingsData, restoreSettingsYaml,
-  settingsModelValues as projectModelValues } from '../features/web-ui/settings-privacy.js';
+import { savedSettingsContext } from '../features/web-ui/settings-chat-context.js';
+import { LegacySettingsMigrationError, protectSettingsYaml, ProtectedSettingsError, redactSettingsDiagnostic, restoreSettingsYaml,
+  settingsModelValues as projectModelValues, UnmaskedSettingsDraftError } from '../features/web-ui/settings-privacy.js';
 import { applySettingsYamlPatch, SettingsPatchError } from '../features/web-ui/settings-yaml-patch.js';
 
 function settingsModelValues(source: string, file: SettingsYamlFile, sharedPaths: ReadonlySet<string>): unknown {
-  const { valuesOnlyContent, values, keyNames } = protectSettingsYaml(source, file);
-  return redactSettingsData(projectModelValues(valuesOnlyContent, file, sharedPaths, keyNames), values);
+  return projectModelValues(protectSettingsYaml(source, file).content, file, sharedPaths);
 }
+
+describe('saved settings consultation context', () => {
+  it.each(['global', 'project'] as const)('keeps the other config values when the %s snapshot cannot be shared', (migrating) => {
+    const snapshot = (content: string) => ({ content, revision: 'fixture' });
+    const legacy = snapshot('openai_api_key: fixture-hidden-key\nbase_branch: hidden-branch\n# fixture-hidden-comment\n');
+    const normal = snapshot('concurrency: 4\n');
+    const available = migrating === 'global' ? 'project' : 'global';
+    const scope = {
+      globalConfig: migrating === 'global' ? legacy : normal,
+      projectConfig: migrating === 'project' ? legacy : normal,
+      globalRuntime: snapshot('version: 1\n'),
+      projectRuntime: snapshot('version: 1\n'),
+      revisionFor: () => 'fixture-scope',
+      revision: 'fixture-scope',
+      legacyRevision: 'fixture-legacy-scope',
+    };
+
+    const { savedSettings } = savedSettingsContext('/fixture/global', {
+      scope: 'project', file: 'runtime.yaml', directory: '/fixture/project',
+    }, scope, new Set());
+    const config = savedSettings['config.yaml'];
+    expect(config).toMatchObject({ fields: { concurrency: { [available]: 4 } } });
+    expect(config).not.toHaveProperty(['fields', 'concurrency', migrating]);
+    expect(config).not.toHaveProperty(['fields', 'concurrency', 'effective']);
+    expect(config).not.toHaveProperty(['fields', 'base_branch']);
+    expect(JSON.stringify(config)).not.toMatch(/fixture-hidden-(?:key|comment)|hidden-branch/u);
+  });
+});
 
 describe('settings YAML operations', () => {
   it('adds and removes a flow entry while preserving its neighbors and comment', () => {
@@ -150,162 +177,89 @@ describe('settings privacy', () => {
   it('restores a nested credentials mapping from one marker when saving an unrelated field', () => {
     const source = [
       'daemon:', '  remote_worker:', '    host: example.invalid', '    port: 1234', '    credentials:',
-      '      git: "${FIXTURE_GIT_TOKEN}"', '      providers:', '        openai: "${FIXTURE_OPENAI_TOKEN}"',
+      '      git: fixture-git-token', '      providers:', '        openai: fixture-openai-token',
       'concurrency: 2', '',
     ].join('\n');
     const safe = protectSettingsYaml(source, 'config.yaml').content;
-    expect(safe).not.toContain('FIXTURE_GIT_TOKEN');
-    expect(safe).not.toContain('FIXTURE_OPENAI_TOKEN');
+    expect(safe).not.toContain('fixture-git-token');
+    expect(safe).not.toContain('fixture-openai-token');
     expect(restoreSettingsYaml(source, safe.replace('concurrency: 2', 'concurrency: 3'), 'config.yaml'))
       .toBe(source.replace('concurrency: 2', 'concurrency: 3'));
   });
 
-  it('redacts duplicate credentials from comments without changing other keys or the mask', () => {
-    const source = '# copied: REDACTED\nopenai_api_key: REDACTED\nbase_branch: main # REDACTED\ncursor_api_key: x\nexample: keep\n';
+  it('preserves remote worker credential references when editing a comment', () => {
+    const source = '# worker\ndaemon: {remote_worker: {credentials: {git: "${FIXTURE_GIT_TOKEN}"}}}\n';
+    const edited = source.replace('# worker', '# remote worker');
+    expect(protectSettingsYaml(source, 'config.yaml').content).toBe(source);
+    expect(restoreSettingsYaml(source, edited, 'config.yaml')).toBe(edited);
+  });
+
+  it.each([
+    { style: 'quoted', model: 'model: "demo # old note"' },
+    { style: 'literal block', model: 'model: |-\n  # old note' },
+  ])('preserves a $style scalar containing comment text while editing a separate comment', ({ model }) => {
+    const source = `# old note\n# [REDACTED] [REDACTED] # retained note\n${model}\n`;
     const { content } = protectSettingsYaml(source, 'config.yaml');
-    expect(content).toBe('# copied: [REDACTED]\nopenai_api_key: "[REDACTED]"\nbase_branch: main # [REDACTED]\ncursor_api_key: "[REDACTED]"\nexample: keep\n');
-    const candidate = content.replace('example: keep', 'example: "[REDACTED]"');
-    expect(restoreSettingsYaml(source, candidate, 'config.yaml'))
-      .toBe(source.replace('example: keep', 'example: "[REDACTED]"'));
-    expect(parse(restoreSettingsYaml(source, candidate, 'config.yaml')))
-      .toEqual({ ...parse(source), example: '[REDACTED]' });
-    expect(() => restoreSettingsYaml(source, content.replace('# copied: [REDACTED]', '# changed'), 'config.yaml'))
-      .toThrow(ProtectedSettingsError);
+    expect(content).toBe(source);
+    const edited = content.replace(/^# old note\n/u, '# updated note\n');
+    const restored = restoreSettingsYaml(source, edited, 'config.yaml');
+    expect(restored).toBe(edited);
+    expect(parse(restored)).toEqual(parse(source));
   });
 
-  it('collects embedded credentials from ordinary string values before projecting settings', () => {
-    const source = 'endpoint: "https://example.invalid/mcp?token=fixture-url-token"\nmodel: fixture-url-token\n';
-    expect(settingsModelValues(source, 'runtime.yaml', new Set())).toEqual({
-      endpoint: '[REDACTED]', model: '[REDACTED]',
-    });
+  it.each([
+    '# fixture-note\nopenai_api_key: fixture-note\n',
+    'openai_api_key: |- # fixture-note\n  fixture-note\n',
+    'openai_api_key: fixture-note # fixture-note\n',
+    'openai_api_key: fixture-note\n... # fixture-note\n',
+  ])('requires migration before opening credential-bearing YAML with comments (%#)', (source) => {
+    expect(() => protectSettingsYaml(source, 'config.yaml')).toThrow(LegacySettingsMigrationError);
+    expect(() => restoreSettingsYaml(source, 'openai_api_key: "[REDACTED]"\n', 'config.yaml'))
+      .toThrow(LegacySettingsMigrationError);
   });
 
-  it('collects embedded credentials from values under numeric YAML keys before projecting settings', () => {
-    const source = '123: "token=fixture-numeric-key-token"\nmodel: fixture-numeric-key-token\n';
-    expect(settingsModelValues(source, 'runtime.yaml', new Set())).toEqual({
-      123: 'token=[REDACTED]', model: '[REDACTED]',
-    });
-  });
-
-  it('redacts map keys that match known credential values', () => {
-    const source = 'openai_api_key: fixture-map-key-secret\nfixture-map-key-secret: ordinary\n';
-    const projected = settingsModelValues(source, 'config.yaml', new Set());
-    expect(projected).toEqual({
-      openai_api_key: '[REDACTED]', '[REDACTED]': 'ordinary',
-    });
-    expect(JSON.stringify(projected)).not.toContain('fixture-map-key-secret');
-  });
-
-  it('preserves sibling workflow categories when multiple names are redacted', () => {
-    const firstName = 'fixture-private-category-one';
-    const secondName = 'fixture-private-category-two';
-    const source = [
-      `openai_api_key: ${firstName}`,
-      `cursor_api_key: ${secondName}`,
-      'workflow_categories:',
-      `  ${firstName}: {workflows: [development]}`,
-      `  ${secondName}: {workflows: [review]}`,
-      '  standard: {workflows: [plan]}',
-      '',
-    ].join('\n');
-
-    const projected = settingsModelValues(source, 'config.yaml', new Set());
-    const { workflow_categories: categories } = z.object({
-      workflow_categories: z.record(z.string(), z.unknown()),
-    }).parse(projected);
-
-    const originalNames = [firstName, secondName];
-    const hasUnmaskedName = Object.keys(categories).some((key) => originalNames.some((name) => key.includes(name)));
-    expect(hasUnmaskedName).toBe(false);
-    expect(categories.standard).toEqual({ workflows: ['plan'] });
-    expect(Object.values(categories)).toEqual(expect.arrayContaining([
-      { workflows: ['development'] },
-      { workflows: ['review'] },
-    ]));
-  });
-
-  it('restores a masked category name after a proposed edit to its contents', () => {
-    const category = 'fixture-category-name';
-    const source = [
-      `openai_api_key: ${category}`,
-      'workflow_categories:',
-      `  ${category}: {workflows: [development]}`,
-      '  standard: {workflows: [plan]}',
-      '',
-    ].join('\n');
+  it('requires migration before writing a block scalar with a newly added inline comment', () => {
+    const source = 'openai_api_key: |-\n  fixture-block-value\nconcurrency: 2\n';
     const { content } = protectSettingsYaml(source, 'config.yaml');
-    const { workflow_categories: categories } = z.object({
-      workflow_categories: z.record(z.string(), z.unknown()),
-    }).parse(parse(content));
-    const protectedName = Object.keys(categories).find((name) => name !== 'standard');
-    if (protectedName === undefined) throw new Error('The protected category is missing');
-    expect(protectedName.includes(category)).toBe(false);
+    expect(() => restoreSettingsYaml(source, content.replace('"[REDACTED]"', '"[REDACTED]" # note'), 'config.yaml'))
+      .toThrow(LegacySettingsMigrationError);
+  });
 
-    const path = ['workflow_categories', protectedName];
-    const proposal = applySettingsYamlPatch(content, { op: 'replace', path: [...path, 'workflows', 0], value: 'review' });
-    expect(parse(restoreSettingsYaml(source, proposal.content, 'config.yaml')))
-      .toEqual(parse(source.replace('development', 'review')));
+  it('requires reloading when the draft includes an unmasked value at a saved credential position', () => {
+    const secret = 'fixture-credential-value';
+    const source = `openai_api_key: ${secret}\nconcurrency: 2\n`;
+    const edited = source.replace('concurrency: 2', 'concurrency: 3');
+    for (const candidate of [edited, edited.replace(secret, 'fixture-replacement-value')]) {
+      expect(() => restoreSettingsYaml(source, candidate, 'config.yaml')).toThrow(UnmaskedSettingsDraftError);
+    }
+  });
 
-    const removal = applySettingsYamlPatch(content, { op: 'remove', path });
-    expect(parse(restoreSettingsYaml(source, removal.content, 'config.yaml'))).toEqual({
-      openai_api_key: category,
-      workflow_categories: { standard: { workflows: ['plan'] } },
+  it('protects literal MCP URL credentials and keeps unresolved references editable', () => {
+    const source = 'version: 1\nmcp: {servers: {42: {type: http, url: "https://example.invalid/mcp?token=fixture-url-token"}}}\n';
+    const { content } = protectSettingsYaml(source, 'runtime.yaml');
+    expect(parse(content).mcp.servers['42'].url).toBe('[REDACTED]');
+    expect(restoreSettingsYaml(source, content, 'runtime.yaml')).toBe(source);
+
+    const references = source.replace('fixture-url-token', '${DEMO_TOKEN}') + '# operator note\n';
+    expect(protectSettingsYaml(references, 'runtime.yaml').content).toBe(references);
+    expect(() => restoreSettingsYaml(references, source, 'runtime.yaml')).toThrow(ProtectedSettingsError);
+  });
+
+  it('keeps ordinary values and map keys independent of credential names and patterns', () => {
+    const source = 'model: openai_api_key\nopenai_api_key: fixture-private\nother: {token: ordinary}\n';
+    expect(settingsModelValues(source, 'config.yaml', new Set())).toEqual({
+      model: 'openai_api_key', openai_api_key: '[REDACTED]', other: { token: 'ordinary' },
     });
+    const empty = '# use the credential file\nopenai_api_key:\n';
+    expect(protectSettingsYaml(empty, 'config.yaml').content).toBe(empty);
   });
 
-  it('keeps distinct map keys when a numbered replacement would contain a protected value', () => {
-    const original = { 'fixture-first-shared-tail': 'first', 'fixture-second-shared-tail': 'second' };
-    const values = ['fixture-first', 'fixture-second', 'shared-tail-'];
-    const projected = z.record(z.string(), z.string()).parse(redactSettingsData(original, new Set(values)));
-
-    expect(Object.values(projected)).toEqual(Object.values(original));
-    expect(Object.keys(projected).some((key) => values.some((value) => key.includes(value)))).toBe(false);
-  });
-
-  it('keeps global and project values together when redacting assembled settings fields', () => {
-    const firstName = 'fixture-private-field-one';
-    const secondName = 'fixture-private-field-two';
-    const settings = { fields: {
-      [firstName]: { global: 'global-value', project: 'project-value' },
-      [secondName]: { global: 'other-value', project: null },
-      standard: { global: 'keep', project: 'keep' },
-    } };
-    const projected = redactSettingsData(settings, new Set([firstName, secondName]));
-    const { fields } = z.object({ fields: z.record(z.string(), z.unknown()) }).parse(projected);
-
-    const hasUnmaskedName = Object.keys(fields).some((name) => name.includes(firstName) || name.includes(secondName));
-    expect(hasUnmaskedName).toBe(false);
-    expect(fields.standard).toEqual(settings.fields.standard);
-    expect(Object.values(fields)).toEqual(expect.arrayContaining([settings.fields[firstName], settings.fields[secondName]]));
-  });
-
-  it('collects embedded credentials from shadowed YAML merge nodes before projecting settings', () => {
-    const source = [
-      '%YAML 1.1', '---', 'base: &base',
-      '  <<: &source {endpoint: "https://example.invalid/mcp?token=fixture-shadowed-token"}',
-      '  endpoint: "https://example.invalid/override?token=fixture-override-token"',
-      'child:', '  <<: *base', '  endpoint: "https://example.invalid/child?token=fixture-child-token"',
-      'model: fixture-shadowed-token', '',
-    ].join('\n');
-    expect(settingsModelValues(source, 'runtime.yaml', new Set())).toMatchObject({ model: '[REDACTED]' });
-    expect(JSON.stringify(settingsModelValues(source, 'runtime.yaml', new Set())))
-      .not.toContain('fixture-shadowed-token');
-  });
-
-  it('restores comments inside protected slots with their original values and checks outside comments', () => {
-    const source = [
-      'openai_api_key: |- # copied: fixture-secret', '  fixture-secret',
-      'daemon:', '  remote_worker:', '    credentials:',
-      '      git: "${FIXTURE_GIT_TOKEN}" # copied: ${FIXTURE_GIT_TOKEN}',
-      'concurrency: 2', '# copied outside: ${FIXTURE_GIT_TOKEN}', '',
-    ].join('\n');
-    const safe = protectSettingsYaml(source, 'config.yaml').content;
-    const candidate = safe.replace('concurrency: 2', 'concurrency: 3');
-    expect(restoreSettingsYaml(source, candidate, 'config.yaml'))
-      .toBe(source.replace('concurrency: 2', 'concurrency: 3'));
-    expect(() => restoreSettingsYaml(
-      source, candidate.replace('# copied outside: [REDACTED]', '# changed'), 'config.yaml',
-    )).toThrow(ProtectedSettingsError);
+  it('masks a legacy credential from a diagnostic while preserving ordinary terms', () => {
+    const global = 'openai_api_key: fixture-config-value\nmodel: ordinary\n';
+    const runtime = 'mcp: {servers: {demo: {url: "https://example.invalid/mcp?token=fixture-url-value"}}}\n';
+    expect(redactSettingsDiagnostic('unknown: fixture-config-value fixture-url-value token=ordinary', [
+      ['config.yaml', global], ['runtime.yaml', runtime],
+    ])).toBe('unknown: [REDACTED] [REDACTED] token=ordinary');
   });
 
   it('lists local paths and projects only the directory explicitly shared for the current message', () => {

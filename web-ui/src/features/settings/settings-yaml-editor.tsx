@@ -1,5 +1,5 @@
 import { t } from '../../../public/i18n.js';
-import { settingsErrorMessage, useSettingsLocale } from './settings-language.js';
+import { isProtectedSettingsDraftError, settingsErrorMessage, useSettingsLocale } from './settings-language.js';
 import { useEffect, useEffectEvent, useReducer, useRef, useState } from 'react';
 import {
   getDashboardConcurrency, getDashboardSettingsFields, getDashboardSettingsYaml, saveDashboardSettingsYaml,
@@ -141,7 +141,7 @@ export function SettingsYamlEditor({ visible, projects, sessionReady, sessionErr
       setDocument({ snapshot: result, draft: result.content });
       setSaved(true);
     } catch (error) {
-      setConflict(error instanceof Error && 'status' in error && error.status === 409);
+      setConflict(error instanceof Error && 'status' in error && error.status === 409 && !isProtectedSettingsDraftError(error));
       setError({ cause: error, key: 'settings.saveFailed' });
     } finally {
       setSaving(false);
@@ -226,7 +226,7 @@ export function SettingsYamlEditor({ visible, projects, sessionReady, sessionErr
     {!projectUnavailable && (error !== undefined || saved) && <div className="scope">
       {error !== undefined && <p className="settings-feedback" data-error="" role="alert">{settingsErrorMessage(error.cause, error.key)}</p>}
       {saved && <p className="settings-feedback" role="status">{t('settings.saved')}</p>}
-      {(conflict || snapshot === undefined) && <button type="button" disabled={locked}
+      {(conflict || isProtectedSettingsDraftError(error?.cause) || snapshot === undefined) && <button type="button" disabled={locked}
         onClick={(event) => requestChange('reload', event.currentTarget)}>{t(dirty ? 'settings.reloadDiscard' : 'settings.reload')}</button>}
     </div>}
     {pending !== undefined && <SettingsDialog title={t('settings.unsavedChanges')} restoreFocusTo={confirmation?.trigger}

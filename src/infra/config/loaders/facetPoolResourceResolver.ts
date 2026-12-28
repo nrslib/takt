@@ -11,7 +11,6 @@ export interface ResolvedExternalFacetPoolResource {
   readonly path: string;
   readonly sourceDir: string;
   readonly candidateDir: string;
-  readonly candidateDirs: readonly string[];
 }
 
 export function loadExternalFacetPoolFile(
@@ -50,6 +49,5 @@ export function loadExternalFacetPoolFile(
     path: resolved.path,
     sourceDir: dirname(resolved.path),
     candidateDir: resolved.candidateDir,
-    candidateDirs: resolved.candidateDirs,
   };
 }

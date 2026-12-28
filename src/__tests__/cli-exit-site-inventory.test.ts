@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 
@@ -107,9 +107,11 @@ function countSites(sites: readonly ExitSite[]): Map<string, number> {
 }
 
 function sourceFiles(): string[] {
-  return execFileSync('git', ['ls-files', 'src/*.ts', 'src/*.tsx', 'src/*.mjs'], { encoding: 'utf8' })
-    .split('\n')
-    .filter((file) => file !== '' && !file.startsWith('src/__tests__/'));
+  return execFileSync('git', [
+    'ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', 'src/*.ts', 'src/*.tsx', 'src/*.mjs',
+  ], { encoding: 'utf8' })
+    .split('\0')
+    .filter((file) => file !== '' && !file.startsWith('src/__tests__/') && existsSync(file));
 }
 
 describe('explicit non-zero exits', () => {

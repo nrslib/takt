@@ -21,6 +21,8 @@ import { withNoninteractiveChildCliGuidance } from '../../shared/prompts/noninte
 import { getLabel } from '../../shared/i18n/index.js';
 import type { DirectorRegistrationContext } from '../../core/daemon/goalRegistration.js';
 import { redactExecutionValue } from '../../shared/utils/execution-secrets.js';
+import { mcpExecutionCredentials } from '../../infra/config/runtime-provider/mcp-credentials.js';
+import { withProviderCredentialRedaction } from '../../infra/provider-credential-redaction.js';
 
 const managerToolNames = [
   ...TAKT_MCP_MANAGER_TOOL_NAMES, 'takt_pause_goal', 'takt_resume_goal', 'takt_abort_goal',
@@ -91,7 +93,13 @@ export function createManagerTurnExecutor(cwd: string, plan: ManagerConversation
           const prompt = plan.ctx.providerType === 'opencode' && input.openCodeWorkspaceAccess !== undefined
             ? `${basePrompt}\n\n${getLabel('manager.workspaceAccessTiming', plan.ctx.lang)}` : basePrompt;
           if (!native && input.imageAttachments?.length) input.onText?.(`Provider "${plan.ctx.providerType}" does not support native image input; image paths were added to the prompt.`);
-          const response = await callWithManagerSessionRecovery(agent, {
+          const credentials = mcpExecutionCredentials(servers ?? {}).values;
+          const providerAgent: typeof agent = {
+            ...agent,
+            call: (prompt, options) => withProviderCredentialRedaction(credentials, options,
+              (resolved) => agent.call(prompt, resolved)),
+          };
+          const response = await callWithManagerSessionRecovery(providerAgent, {
             resume: prompt,
             fresh: input.recovery === undefined || input.recovery.context.length === 0
               ? prompt : `${prompt}\n\nBusiness context (not approval): ${input.recovery.context}`,
