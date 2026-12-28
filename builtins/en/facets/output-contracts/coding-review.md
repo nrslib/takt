@@ -7,7 +7,14 @@
 {Summarize the review result in 1-2 sentences}
 
 ## Contract Entry Check
-For an initial review, first split requirements and acceptance criteria into independently testable claims. For each, identify paths from real entry points to consumers, conditions that should change outcomes and conditions that must not. Derive checks even for claims outside the comparisons below.
+For an initial review, split requirements and acceptance criteria into independently testable claims. At each changed entry point compare the same action before and after the change through the result observable on the next operation. Record each applicable boundary below separately.
+
+- Input. For each view and mode compare original text, stored history and replay behavior. When a new failure occurs after clearing input, check whether the user can recover it from the display, history or draft. Report newly lost user input as a regression even if clearing predates the change. Check the first key after external dismissal for stale selection state.
+- For every new or changed view, compare displayed key hints with actual actions. After an interruption, check whether data from the interrupted operation leaks into the next event of a different kind.
+- Updates. For each precondition show the check, a competing write and the save, along with the scope of any lock shared by both writers. Trace membership and assignment separately. Even if detaching is forbidden, check whether adding or transferring changes the same value. If notification fails after persistence and ownership changes before retry, trace actual delivery and deduplication.
+- Reuse. Decompose conditions for reusing cached state or continuing incremental reads. Identify the source and type of each identity field. When an external integer passes through floating point, compare adjacent values across the safe integer limit. Check that objects of equal size differing only in identity remain distinguishable.
+- Transformation. Compare processing as a whole with processing in chunks that split a meaningful unit such as a character or control sequence across the boundary.
+- Configuration. Cross-check configurable targets against callers that require special runtime capabilities. For each such use, assign an existing implementation lacking that capability and compare rejection conditions at save time and runtime.
 
 Include this section for changes to IDs, names, metadata, configuration, environment variables or external output formats. Record each applicable comparison below separately.
 
@@ -17,9 +24,7 @@ Include this section for changes to IDs, names, metadata, configuration, environ
 - When multiple items can be acted on individually in one scope, trace how an external operation on A can leave it awaiting recovery with an uncertain outcome. Follow each path that confirms or cancels B to shared early exits before item-specific processing. Show whether lookups for the first pending item and rejection checks are scoped to B's identifier.
 - When documentation changes are required, trace restrictions back from the implementation when missing or malformed metadata prevents identifying a target. Compare the scope of restrictions on ordinary items and any exceptions with the guarantees in each language. Even when the restrictions are justified, flag documentation that misleadingly promises normal behavior.
 
-Report any difference between a requirement and the actual outcome in a reachable state unless an explicit exception permits it. Satisfying another requirement, test expectations and implementation convenience do not authorize exceptions.
-
-Before finalizing findings, trace each requirement back to evidence in the table. After finding one discrepancy, investigate any remaining gaps across other conditions. Explain what could not be verified and report all supported findings together by independent cause.
+Before finalizing, compare requirements with the table and check remaining gaps. Report all counterexamples with a real entry point, cause in the diff, violated guarantee and observable impact unless explicitly permitted by requirements. Other satisfied requirements and test expectations do not establish exceptions. Combine findings with the same cause and fix. Explain verification gaps where conditions or impact lack evidence.
 
 | Entry / Path | Original Requirement | Implementation Evidence | Test Evidence | Judgment | Exception / Unverified Evidence |
 |--------------|----------------------|--------------------------|---------------|----------|---------------------------------|
