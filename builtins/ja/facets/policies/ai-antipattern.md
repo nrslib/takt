@@ -72,6 +72,12 @@ AIは同じパターンを、間違いも含めて繰り返すことが多い。
 
 {{machine_check:ai-antipattern/redundant-optional-call}}
 
+## 空の例外処理
+
+{{machine_check:ai-antipattern/empty-catch}}
+
+`FAIL` は JavaScript・TypeScript で文とコメントの両方がない `catch` を示す。検出箇所で例外を無視する意図を確かめ、処理や理由の記載が必要か判断する。
+
 ## コールバック + 外部変数キャプチャの濫用
 
 AIは戻り値で返せるデータを、コールバック関数と外部変数のキャプチャで実装しがちである。

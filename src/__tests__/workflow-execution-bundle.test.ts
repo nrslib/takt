@@ -30,6 +30,7 @@ import { MachineCheckAttemptTracker } from '../core/workflow/machine-checks/atte
 import { runMachineChecks } from '../core/workflow/machine-checks/runner.js';
 
 const roots: string[] = [];
+const historicalCheckId = 'ai-antipattern/redundant-optional-call';
 
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
@@ -87,6 +88,14 @@ function historicalSequentialRun(sourceKind: 'builtin' | 'project', savedKind: '
   roots.push(project, source);
   const workflowDirectory = sourceKind === 'builtin' ? 'builtins/en/workflows' : '.takt/workflows';
   mkdirSync(join(source, 'builtins', 'en', 'workflows'), { recursive: true });
+  const checksDirectory = join(source, 'builtins', 'checks', 'ai-antipattern');
+  mkdirSync(checksDirectory, { recursive: true });
+  writeFileSync(join(checksDirectory, 'redundant-optional-call.yaml'), `
+name: ${historicalCheckId}
+executor: {type: builtin, check: redundant_optional_call}
+applicability: {}
+defaults: {scope: task_diff, enforcement: advisory}
+`);
   mkdirSync(join(source, workflowDirectory), { recursive: true });
   const rootWorkflow = `${workflowDirectory}/root.yaml`;
   writeFileSync(join(source, rootWorkflow), [
@@ -117,6 +126,7 @@ function historicalSequentialRun(sourceKind: 'builtin' | 'project', savedKind: '
       'steps:',
       '  - name: work',
       `    persona: ${name} prompt`,
+      ...(name === 'implement' ? ['    edit: true', `    machine_checks: [{uses: ${historicalCheckId}}]`] : []),
       '    instruction: "{task}"',
       '    rules:',
       '      - condition: COMPLETE',
@@ -320,6 +330,9 @@ defaults: {scope: task_diff}
       });
       expect(children.map((child) => child?.name)).toEqual(['implement', 'peer-review']);
       expect(getWorkflowReference(children[0]!)).toBe(childRef);
+      const work = children[0]?.steps.find((step) => step.name === 'work');
+      expect(work?.edit).toBe(true);
+      expect(work?.machineChecks?.map(({ uses }) => uses)).toEqual([historicalCheckId]);
       const peerReviewContent = readFileSync(join(source, 'builtins/en/workflows/peer-review.yaml'), 'utf-8');
       expect(getWorkflowReference(children[1]!)).toBe(buildBuiltinWorkflowRef('en/workflows/peer-review.yaml', peerReviewContent));
     }

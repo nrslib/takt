@@ -205,7 +205,7 @@ steps:
     capabilities: readonly
     edit: false
     persona: coding-reviewer
-    policy: merge-ci-recovery
+    policy: [merge-ci-recovery, merge-ci-review-machine-checks]
     instruction: merge-ci-review
     structured_output:
       schema_ref: simple-review-result

@@ -212,6 +212,10 @@ The optional `guidance` must be a non-blank string. TAKT includes it in the init
 
 Use `machine_checks` for new deterministic checks. It is supported on normal agent steps, Team Leader steps, and parallel agent sub-steps; parallel parents, arpeggio, system, and workflow-call steps reject it.
 
+TAKT runs `ai-antipattern/empty-catch` after the work phase of supported `edit: true` steps, including in workflows without machine check configuration. It also applies to Team Leader steps with `team_leader.part_edit: true`. The parent step runs the check after the parts finish. It checks JavaScript (`.js`, `.jsx`, `.mjs`, `.cjs`) and TypeScript (`.ts`, `.tsx`, `.mts`, `.cts`) files in the task diff for `catch` blocks with no statements or comments. A diff without any of these files records `NOT_APPLICABLE`. The default is `advisory`, so a finding records `FAIL` and the workflow continues without a retry.
+
+Look for the check ID in `.takt/runs/<run>/machine-checks/summary.json` and follow the result reference for the file, line, and reason. The bundled AI antipattern policy passes this information to reviewers. In a custom policy file, add `{{machine_check:ai-antipattern/empty-catch}}` on its own line to receive the same evidence. An explicit binding for the same ID takes precedence on each step it applies to. See [Configuration](configuration.md).
+
 ```yaml
 machine_checks:
   - uses: ai-antipattern/redundant-optional-call
@@ -254,12 +258,12 @@ The bundled `ai-antipattern/redundant-optional-call` check uses the JavaScript a
 
 ### Single-file machine checks
 
-Each external YAML definition has a strict schema:
+Each external YAML definition has a strict schema. With `executor.type: builtin`, set `executor.check` to `redundant_optional_call` or `empty_catch`. To reference the bundled empty-catch check from a workflow, use `uses: ai-antipattern/empty-catch`.
 
 ```yaml
 name: project/existing-script
 executor:
-  type: command               # command, or builtin with check: redundant_optional_call
+  type: command
   command: ./.takt/quality-gates/check.sh
   cwd: .                      # Optional. Relative paths resolve from the runtime ProjectRoot.
   timeout_ms: 300000           # Optional; 1..2147483647 (Node.js timer limit)

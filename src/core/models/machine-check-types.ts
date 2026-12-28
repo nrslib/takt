@@ -18,10 +18,12 @@ export interface StagedQuintReplay {
   readonly trace: { readonly path: string; readonly sha256: string };
 }
 
+export const BUILTIN_MACHINE_CHECK_EXECUTORS = ['redundant_optional_call', 'empty_catch'] as const;
+
 export type MachineCheckExecutor =
   | {
     readonly type: 'builtin';
-    readonly check: 'redundant_optional_call';
+    readonly check: (typeof BUILTIN_MACHINE_CHECK_EXECUTORS)[number];
   }
   | {
     readonly type: 'command';

@@ -9,6 +9,10 @@ const builtinSourceChecks = {
     sourceExtensions: JAVASCRIPT_SOURCE_EXTENSIONS,
     load: () => import('../../../../builtins/checks/ai-antipattern/redundant-optional-call/scripts/js/check.mjs'),
   },
+  empty_catch: {
+    sourceExtensions: JAVASCRIPT_SOURCE_EXTENSIONS,
+    load: () => import('../../../../builtins/checks/ai-antipattern/empty-catch/scripts/js/check.mjs'),
+  },
 };
 
 export function builtinMachineCheckExtensions(check: BuiltinCheckId): ReadonlySet<string> {
