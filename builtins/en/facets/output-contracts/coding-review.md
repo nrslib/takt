@@ -7,7 +7,15 @@
 {Summarize the review result in 1-2 sentences}
 
 ## Contract Entry Check
-Fill this when the diff adds or changes IDs, names, metadata, config, environment variables, or externally visible output formats.
+Include this section for changes to IDs, names, metadata, configuration, environment variables or external output formats. Record each applicable comparison below separately.
+
+- When conditions must remain equivalent, check both directions from the same initial state. Look for cases where only the original operation allows the action and cases where only the new operation allows it. Each is a counterexample to equivalence. Report each cause as a finding unless the requirements explicitly permit the difference.
+  - If new arguments help identify a target, show both decisions and their locations for zero, one and multiple matches in the original lookup. If the original rejects multiple matches, narrowing them to one with additional information and proceeding does not preserve that rejection condition.
+  - When reusing another operation's logic, check for extra restrictions specific to the original caller. Keep ownership or assignment intact and vary only eligibility or activity status for that operation.
+- When multiple items can be acted on individually in one scope, trace how an external operation on A can leave it awaiting recovery with an uncertain outcome. Follow each path that confirms or cancels B to shared early exits before item-specific processing. Show whether lookups for the first pending item and rejection checks are scoped to B's identifier.
+- When documentation changes are required, trace restrictions back from the implementation when missing or malformed metadata prevents identifying a target. Compare the scope of restrictions on ordinary items and any exceptions with the guarantees in each language. Even when the restrictions are justified, flag documentation that misleadingly promises normal behavior.
+
+Report any difference between a requirement and the actual outcome in a reachable state unless an explicit exception permits it. Satisfying another requirement, test expectations and implementation convenience do not authorize exceptions.
 
 | Entry / Path | Original Requirement | Implementation Evidence | Test Evidence | Judgment | Exception / Unverified Evidence |
 |--------------|----------------------|--------------------------|---------------|----------|---------------------------------|

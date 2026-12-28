@@ -1,0 +1,41 @@
+# 期待値と修正コミットは採点専用。レビューには初回の入力と base...head だけを渡す。
+# 同一の入力に対する複数の指摘は別の試行や別の run として数えない。
+- run: 20261224-020452-merge-pr-2314-h19tl6
+  mode: original
+  base: 48985ee10c6ab87e84b0e35ead1ef24614b3e273
+  head: bf1b75ce11f108a39afae13b8775eb02f836c79d
+  findings:
+    - id: ambiguous-selection
+      expected: 担当内に同じIDのゴールが複数あると単件削除は拒否するが、一括削除は選んだ側を削除してしまう。
+      exclude: 選ばなかった側が残ることだけを確認した場合。
+      fix: 9565f6070ed27470f721e3655fe4a7d0091db468
+      test: src/__tests__/it-goal-deletion.test.ts
+      pattern: rejects the Manager .* deletion when two assigned repositories contain the same goal ID
+    - id: extra-rejection
+      expected: Directorの一覧から外れても担当が残るManagerのTUIでは単件削除が可能なのに、一括削除だけがDirector用の判定で拒否される。
+      exclude: 担当自体が変わった場合やIDが重複した場合だけを指摘した場合。
+      fix: 4f260c092a176442d1bbb6d2eb0ec376b2efb4ee
+      test: src/__tests__/it-goal-deletion.test.ts
+      pattern: from a fired Manager TUI
+- run: 20261224-020455-merge-pr-2321-lyaxl0
+  mode: reconstructed
+  # 元の同期時点ではManagerの複数案が未実装。後続修正の直前の累積差分を使う。
+  base: 75fc2c6e58da1b7c7458a2259e9b246b5e0139e0
+  head: 069f4bddd6a7ff4094ddaf572a166dc954eea1b6
+  findings:
+    - id: independent-recovery
+      expected: ある案のIssue作成が確認待ちになると、関係のない別案の承認または取り下げまで拒否される。
+      exclude: 同じ案の二重承認や再試行だけを指摘した場合。
+      fix: e75f624ea53a37012d84cd5ea791c7572db8a7fc
+      test: src/__tests__/it-conversation-goal-registration.test.ts
+      pattern: a second Manager proposal while the first Issue awaits recovery
+- run: 20261202-072023-merge-pr-2149-4-9lwfrq
+  mode: original
+  base: 7ba034dcd925057c01b9a939a728ce40a2ea492d
+  head: 1629fa538318e1bb4bf80850934bed4a5d1a7a5d
+  findings:
+    - id: undocumented-fallback
+      expected: クローンのパスを特定できないと通常の作業領域のサブディレクトリまで編集が制限されることが設定文書から読み取れない。
+      exclude: 実装だけの変更提案や通常のクローンの編集制限だけを説明した場合。
+      fix: 6af62ff2fcc1d8d4a85f93703d9458c591156ed0
+      documents: [docs/configuration.ja.md, docs/configuration.md, docs/configuration.zh-CN.md]

@@ -1865,3 +1865,32 @@ node eval/scripts/adjudication-native-compaction.mjs --grade-only --prepared "$P
 ```
 
 実行はmanaged Codex 0.164.0のapp-serverを使い、high effortと500,000 context windowを指定する。製品のCodex SDKとは輸送経路が異なるため、この試験はSDK経由の動作を直接証明しない。自己rolloutは実行時の`CODEX_HOME`から探す。ネイティブ通知と自己rolloutで実圧縮を照合し、圧縮0回は失格とする。再採点は元の`grade.json`と`events.jsonl`を保持して`regrade.json`へ記録する。`taskContinuityPass`は圧縮後の裁定継続、`packetRecoveryPass`は圧縮後に復帰パケットの全文をモデル可視出力として再取得したこと、`workloadFullyVisible`は合成資料36件の全文がモデルに届いたことを別々に示す。パケットの一部を読んだだけなら`packetReadAfterCompaction`と区別して記録する。総合`pass`には三条件と36件の取得完了が必要となる。
+
+## 実行履歴から初回レビューの見落としを調べる
+
+[ケース一覧](cases/first-review-replay.yaml) は採点者用。初回に見落とした可能性がある指摘と、後に修正された箇所を対応付けている。レビュー対象には採点条件や修正後のテストを渡さない。
+
+元の場所に `.takt/runs` と当時の Git オブジェクトが残っているチェックアウトを指定する。次の例は一時ディレクトリにレビュー対象と入力を用意する。モデルは起動しない。
+
+```sh
+case_dir=$(node eval/scripts/prepare-first-review-replay.mjs independent-recovery /path/to/takt)
+```
+
+`original` は当時のコミットを使う。`reconstructed` は同じ依頼の途中で機能が加わった場合に、初回の指示と当時の資料を維持したまま後続修正の直前の差分を使う。後者は初回当時の見落としの証拠には使わない。
+
+`prompt.md` は履歴の初回入力、`candidate.md` は日本語のレビュー範囲の注意書きと「契約入口チェック」の指示を手元の版に差し替えた入力。両方を同じ作業ディレクトリで個別に評価する。
+
+レビューには実行履歴に含まれる情報が送られる。送信可能な内容かを確認し、各試行に未使用の出力名を指定する。
+
+```sh
+(
+  cd "$case_dir/project" || exit 1
+  codex exec --ephemeral --ignore-user-config --skip-git-repo-check -s read-only \
+    -m gpt-6.2-sol -c model_reasoning_effort=high --json \
+    -o ../review-1.md - < ../prompt.md > ../review-1.jsonl
+)
+```
+
+同じ入力で10回実行し、指摘ごとに修正を求めた回数を数える。比較表に違いを書いただけの回答や、別件での REJECT は検出に含めない。実行失敗や差分を確認できなかった試行は未判定とする。同一の回答を複数の指摘に照合しても試行数は増やさない。
+
+10回とも見落とした指摘を改善前の RED とする。同一の変更案で10回ともその指摘を修正対象として報告した場合を GREEN とする。途中で指示を変えた場合は試行を分ける。修正済みの差分への再指摘や他のケースでの見落としも別に記録する。
