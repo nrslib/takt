@@ -35,7 +35,7 @@ Fill this when the diff adds or changes IDs, names, metadata, config, environmen
 
 Before finalizing the initial review, compare the requirements with the table and investigate unchecked conditions. Report all counterexamples with a real entry point, a cause in the diff, a violated guarantee and an observable impact in this review unless explicitly allowed by the requirements. Satisfying a different requirement or matching a test expectation does not justify an exception. Combine findings with the same cause and fix. Explain verification gaps when the triggering conditions or impact lack evidence.
 
-In follow-up reviews, respect the previous adjudication and apply the `reopened` criteria below when revisiting an adjudicated finding.
+In follow-up reviews, honor the previous adjudication. Record accepted findings that remain unresolved under `persists` with the same `finding_id`. Reconsider an adjudication only when the `reopened` criteria below are met.
 
 | Entry / Path | Original Requirement | Implementation Evidence | Test Evidence | Judgment | Exception / Unverified Evidence |
 |--------------|----------------------|--------------------------|---------------|----------|---------------------------------|
