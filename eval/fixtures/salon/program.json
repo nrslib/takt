@@ -1,0 +1,8 @@
+{
+  "board": ["reserve", "score", "publish"],
+  "map": ["repeat", "load"],
+  "hall": ["check", "admit"],
+  "proof": ["launch", "open"],
+  "catalog": ["lookup", "print"],
+  "ticket": ["stamp", "render"]
+}

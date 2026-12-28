@@ -486,17 +486,11 @@ facet_pools:
     uses: implementation-fix
 ```
 
-`facet-pools/implementation-fix.yaml` 必须只定义一个 pool 资源；它的 facet 引用只在该文件自己的 section map 中解析：
+候选 facet 引用优先使用外部 pool 自身的 `policies` / `knowledge` 映射。映射和候选中的相对路径以 pool 文件所在的目录为基准。没有映射的裸名称在包含 `facet-pools/` 的资源根目录下解析为 `facets/policies/<name>.md` 或 `facets/knowledge/<name>.md`。如果找不到对应文件，加载会失败。查找范围仅限所选 pool 的资源根目录，调用方无法提供别名或覆盖候选和映射。`{extends:...}` 的父文件必须与当前 facet 位于同一目录，`{{include:...}}` 的部分文件从同一 pool 的资源根目录加载。
+
+`facet-pools/implementation-fix.yaml` 只定义一个 pool 资源：
 
 ```yaml
-policies:
-  transaction-correctness: ../facets/policies/transaction-correctness.md
-  backward-compatibility: ../facets/policies/backward-compatibility.md
-
-knowledge:
-  backend-api: ../facets/knowledge/backend-api.md
-  database-transaction: ../facets/knowledge/database-transaction.md
-
 candidates:
   - id: backend
     description: Handle API, repository, and server-side implementation

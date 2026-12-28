@@ -337,3 +337,19 @@ it('resolves the manager refresh interval with project before global and a 500ms
   doubles.project.mockReturnValue({ manager: { refreshIntervalMs: 3000 } });
   expect(resolveManagerConfig('/project').refreshIntervalMs).toBe(3000);
 });
+
+it('enables final review only on opt-in and replaces the global review with project settings', () => {
+  expect(resolveManagerConfig('/project').finalReview?.enabled).toBeFalsy();
+  const finalReview = { enabled: true, persona: 'reviewer', instruction: 'check', policy: ['review'], knowledge: ['architecture'] };
+  doubles.global.mockReturnValue({ manager: { finalReview } });
+  expect(resolveManagerConfig('/project').finalReview).toEqual(finalReview);
+  doubles.project.mockReturnValue({ manager: { finalReview: { enabled: false } } });
+  expect(resolveManagerConfig('/project').finalReview).toEqual({ enabled: false });
+});
+
+it.each([{ enabled: 'false' }, { enabled: true, instruction: ' ' }, { enabled: true, policy: [''] },
+  { enabled: true, model: 'wrong-layer' }])('rejects malformed manager final review %j at both scopes', (final_review) => {
+  for (const schema of [ProjectConfigSchema, GlobalConfigSchema]) {
+    expect(schema.safeParse({ manager: { final_review } }).success).toBe(false);
+  }
+});

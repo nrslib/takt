@@ -100,14 +100,7 @@ assistant:
 #   claude-sdk:
 #     default_permission_mode: edit
 
-# API キー設定（省略可）
-# 環境変数 TAKT_ANTHROPIC_API_KEY / TAKT_OPENAI_API_KEY / TAKT_OPENCODE_API_KEY / TAKT_CURSOR_API_KEY / TAKT_COPILOT_GITHUB_TOKEN / TAKT_KIRO_API_KEY で上書き可能。DeepSeek Harness は公式store（$DSH_HOME/.credentials.yaml、既定 ~/.dsh/.credentials.yaml）または DEEPSEEK_API_KEY と任意の DEEPSEEK_BASE_URL を使います（YAML の API キー項目はありません）。
-# anthropic_api_key: sk-ant-...  # Claude（Anthropic）用
-# openai_api_key: sk-...         # Codex（OpenAI）用
-# opencode_api_key: ...          # OpenCode 用
-# cursor_api_key: ...            # Cursor Agent 用（省略時は login セッションにフォールバック）
-# copilot_github_token: ...      # Copilot 用（GitHub トークン）
-# kiro_api_key: ...              # Kiro CLI 用
+# 認証情報はプロジェクトの `.takt/credentials.yaml` またはグローバルの `~/.takt/credentials.yaml` に置きます。空のひな形には `.takt/credentials.sample.yaml` を使います。値を入れたファイルは Git に含めないでください。
 
 # CLI パス上書き（省略可）
 # provider の CLI バイナリを上書き（実行可能ファイルの絶対パスが必要）
@@ -219,6 +212,7 @@ dynamic parallel と `dynamic_facets` の selector は読み取り専用で、`R
 | `sync_project_local_takt_on_retry` | boolean | `true` | 既存 worktree の再試行位置を選ぶ前、または SDK を確認する前にルートの project-local `.takt` を同期します。SDK 導入を断った場合や選択を中止した場合も同期済みのファイルは残ります。`false` では worktree 側のコピーを維持します。 |
 | `worktree_dir` | string | - | 共有クローンのディレクトリ（デフォルトは `../{clone-name}`） |
 | `manager.main_merge` | `"approve"` \| `"auto"` \| `"branch"` \| `"local"` | `"approve"` | manager がゴールを完成させる方式。プロジェクトの値がグローバルより優先されます。[ゴールの完成方式](#ゴールの完成方式)を参照。 |
+| `manager.final_review.enabled` | boolean | `false` | ゴール PR の仕上げ時に[最終レビュー](#ゴール-pr-の最終レビュー)を行います。 |
 | `manager.preserve_goal_worktree` | boolean | `false` | manager がゴールタスクの成果を取り込んだ後も worktree と run 証跡を保持します。[ゴールタスクの worktree 保持](#ゴールタスクの-worktree-保持)を参照。 |
 | `allow_git_hooks` | boolean | `false` | TAKT 管理の auto-commit 時に git hooks を許可 |
 | `allow_git_filters` | boolean | `false` | TAKT 管理の auto-commit 時に git filter を許可 |
@@ -325,7 +319,7 @@ daemon:
 
 `port: 0` の実ポートは `~/.takt/daemon-logs/*.json` にある起動infoの `message` で確認できます。`TAKT_CONFIG_DIR` を指定した場合の保存先は `$TAKT_CONFIG_DIR/daemon-logs/*.json` です。`Daemon started (12345), worker port: 49152` のPIDを現在の daemon のPIDと照合してください。手動起動（`takt daemon --resident`）と自動起動の両方で記録されます。待受ホストと記録されたポートから worker の接続URLを作ります。たとえばホストが `127.0.0.1` で実ポートが `49152` なら `http://127.0.0.1:49152` です。localhost以外への接続にはHTTPSが必要です。リバースプロキシを使う場合は公開HTTPS URLを worker に指定し、daemon内部の待受ホストと実ポートへ転送します。公開ポートとログに記録された内部ポートは異なる場合があります。
 
-認証設定の値は `${ENV_NAME}` 形式の参照だけを受け付け、平文の秘密値は受け付けません。参照先は daemon の環境で解決されます。空・未設定、または8192バイトを超える値では認証配送が失敗します。設定していない環境変数を自動で全配送することはありません。
+配布対象の欄には `${ENV_NAME}` 形式の参照を書きます。daemon の環境変数を先に参照し、未設定なら割り当て先プロジェクトとグローバルの秘密ファイルを順に調べます。環境変数が空の場合も未設定時と同じ順序で秘密ファイルを調べます。秘密ファイルでは `daemon.remote_worker.credentials` 配下の対応する欄に値を書きます。値が未設定か8192バイトを超える場合は配布に失敗します。配布対象は daemon 設定で指定した欄に限ります。
 
 | `providers` のキー | タスク子環境の変数 |
 |--------------------|--------------------|
@@ -647,6 +641,34 @@ manager:
 blocked の応答にも、同じサニタイズ済みの理由を `reason` として返し、blocked 通知を無効にしていても返します。
 
 `until: prepare` は `merge.prepare_workflow`（未設定なら `merge-prepare`）を使います。`until: merge` は `merge.workflow`（未設定なら `merge-review-fix-simple`）を使い、manager はワークフロー名を指定しません。`merge.prepare_workflow` はこの manager の操作だけに適用され、`takt merge` の workflow 選択は変わりません。`merge.auto_start` は通常タスクの PR 公開後の起動を制御し、ゴール PR は manager が明示的にタスクを積みます。
+
+## ゴール PR の最終レビュー
+
+`manager.final_review` をプロジェクトの `.takt/config.yaml` またはグローバルの `~/.takt/config.yaml` に指定します。既定では無効です。プロジェクトに指定するとブロック全体がグローバルの設定に優先します。
+
+```yaml
+manager:
+  final_review:
+    enabled: true
+    # persona: coding-reviewer
+    # instruction: review-merge-quality
+    # policy: [review]
+    # knowledge: [architecture]
+```
+
+`enabled: true` にすると、読み取り専用のサブエージェントが新しいセッションでゴールの要求と PR の累積差分を照合します。CI の合否は従来どおりワークフローが確認します。承認が得られるまで準備完了の通知と `merge_pr` を止めます。否決、判断保留、実行失敗の場合は理由を Manager に返し、結果を `unresolved` とします。同じ PR の同じ head では承認を再利用します。head、差分の起点、要求、レビュー指示、モデル設定のいずれかが変わると再判定します。
+
+独自の `merge.prepare_workflow` でも、最終レビューを有効にすると準備完了コメントの投稿前に PR の状態と CI を確認します。ワークフロー自体に待機処理がなくても、CI が未完了または失敗していれば投稿を止めます。CI 対象なしと判定した場合や `merge.ci: skip` を明示した場合は CI 通過を求めません。
+
+準備完了コメントの投稿前に最終レビューを行うのは `until: prepare` のみです。`until: merge` では `merge_pr` の実行前に最終レビューを行います。マージ成功の報告など `comment_pr` の投稿自体は対象外です。
+
+`until: prepare` で準備完了コメントとみなすのは `comment_pr` が成功したときに `next: COMPLETE` に進むものと、子ワークフローが `return: prepared` を返すものです。単独の `comment_pr` で `when` 規則が否決時に `ABORT` を選ぶ場合は否決理由をそのまま投稿します。複数の効果を持つステップや `when` 以外の条件、対話時専用の規則があるステップでは、準備完了の規則があればすべての `comment_pr` が最終レビューの対象です。否決理由を必ず投稿したい場合は準備完了の規則を持たない別のステップに分けてください。
+
+PR の状態を再確認するときは、実行中のワークフローで `rerun_from` または `recheck_caccia_from` を指定して取得した最後の `pr_status` を再開時も含めて使います。独自の準備ワークフローでは投稿時点の判定を使い、同じ head の CI が投稿後に再実行されても、それだけで準備タスクの成功を取り消しません。準備済み head の保存と Slack への準備完了通知は組み込みの `merge-prepare` に限ります。
+
+投稿後に PR の対象変更などで準備完了を確認できなくなった場合は、同じ PR に訂正の投稿を試みます。処理の中断や投稿失敗で訂正が届かないことがあります。再起動後の自動再送はありません。
+
+既定の指示は `review-merge-quality` です。任意の項目にはファセット名を指定します。`persona` と `instruction` は各1件、`policy` と `knowledge` はリストです。プロジェクト、グローバル、組み込みの順で各ファセットを探します。モデルは `runtime.yaml` の `provider.targets.internal_agents.manager-final-review` にプロファイルを割り当てて選択します。省略時は通常の既定モデルを使います。隔離された構造化出力に対応するプロバイダーが必要です。
 
 ## ゴール PR の push 認証
 
@@ -973,14 +995,16 @@ export TAKT_CURSOR_API_KEY=...
 # GitHub Copilot CLI 用
 export TAKT_COPILOT_GITHUB_TOKEN=ghp_...
 
-# Kiro CLI 用（TAKT_KIRO_API_KEY と kiro_api_key が未設定の場合は KIRO_API_KEY も使用）
+# Kiro CLI 用（Kiro の優先順位は下記を参照）
 export TAKT_KIRO_API_KEY=...
 ```
 
-### 設定ファイル
+### 秘密ファイル
+
+認証情報はプロジェクトの `.takt/credentials.yaml` またはグローバルの `~/.takt/credentials.yaml` に置きます。空のひな形には `.takt/credentials.sample.yaml` を使います。値を入れたファイルは Git に含めないでください。
 
 ```yaml
-# ~/.takt/config.yaml
+# ~/.takt/credentials.yaml
 anthropic_api_key: sk-ant-...  # Claude 用
 openai_api_key: sk-...         # Codex 用
 opencode_api_key: ...          # OpenCode 用
@@ -991,7 +1015,7 @@ kiro_api_key: ...              # Kiro CLI 用
 
 ### 優先順位
 
-環境変数は `config.yaml` の設定よりも優先されます。
+環境変数、プロジェクトの秘密ファイル、グローバルの秘密ファイルの順に読み込みます。この版は `config.yaml` と `runtime.yaml` にある従来の値も読み込み、警告で移行先を示します。次の版では両ファイルの平文の秘密をエラーとして扱います。
 
 | Provider | 環境変数 | 設定キー |
 |----------|---------|---------|
@@ -1002,19 +1026,18 @@ kiro_api_key: ...              # Kiro CLI 用
 | DeepSeek Harness | 公式store `$DSH_HOME/.credentials.yaml`（既定 `~/.dsh/.credentials.yaml`）または `DEEPSEEK_API_KEY`（任意で `DEEPSEEK_BASE_URL`） | - |
 | Cursor Agent | `TAKT_CURSOR_API_KEY` | `cursor_api_key` |
 | GitHub Copilot CLI | `TAKT_COPILOT_GITHUB_TOKEN` | `copilot_github_token` |
-| Kiro CLI | `TAKT_KIRO_API_KEY`（`KIRO_API_KEY` フォールバック） | `kiro_api_key` |
+| Kiro CLI | `TAKT_KIRO_API_KEY`、`KIRO_API_KEY`（下記参照） | `kiro_api_key` |
 | Devin CLI | `devin auth login` のクレデンシャルストア | - |
+
+いずれかの `credentials.yaml` に Kiro のキーがある場合は `TAKT_KIRO_API_KEY`、`KIRO_API_KEY`、プロジェクトの秘密ファイル、グローバルの秘密ファイルの順で選びます。どちらの秘密ファイルにも Kiro のキーがない場合は `TAKT_KIRO_API_KEY`、`config.yaml` の従来の `kiro_api_key`、`KIRO_API_KEY` の順です。
 
 ### セキュリティ
 
-- `config.yaml` に API キーを記載する場合、このファイルを Git にコミットしないよう注意してください。
-- 環境変数の使用を検討してください。
-- 必要に応じて `~/.takt/config.yaml` をグローバル `.gitignore` に追加してください。
 - Cursor provider は `cursor-agent login` が済んでいれば API キーなしでも動作できます。
 - 認証情報を設定すれば、対応する CLI ツール（Claude SDK、Codex、Pi）のインストールは不要です。TAKT が対応する API を直接呼び出します。DeepSeek Harness は固定済み TypeScript SDK/runtime を使い、glibc `>= 2.28` の Linux x64/arm64、macOS arm64 `>= 14.0`、Windows x64 に対応します。
 - DeepSeek credential は公式 runtime に渡します。TAKT は保存済み credential 値を読みません。
 - Copilot provider は `copilot` CLI のインストールが必要です。GitHub トークンは認証に使用されます。
-- Kiro provider は `kiro-cli` CLI のインストールが必要です。`TAKT_KIRO_API_KEY` / `kiro_api_key` は子プロセスの `KIRO_API_KEY` として渡されます。どちらも未設定の場合は公式の `KIRO_API_KEY` 環境変数を使用します。
+- Kiro provider には `kiro-cli` のインストールが必要です。TAKT は選択したキーを子プロセスの `KIRO_API_KEY` として渡します。
 - Devin provider は `devin` CLI のインストールと `devin auth login` による認証が必要です。TAKT は子プロセスにクレデンシャルを渡しませんが、例外として `WINDSURF_API_KEY` が設定されている場合はその値を子プロセスの環境へ引き継ぎます。
 
 ### CLI パス上書き
@@ -1281,6 +1304,8 @@ provider:
         profile: router
       review-completion-judge:
         profile: router
+      manager-final-review:
+        profile: router
 
   auto_routing:
     strategy: balanced
@@ -1457,7 +1482,7 @@ defaults
   < steps
 ```
 
-内部 agent（`selector`、`assistant`、`loop-judge`、`review-completion-judge`）は独立した解決順序を使います。`selector` は動的な作業選択、`assistant` は対話セッション、`loop-judge` は loop monitor の判定、`review-completion-judge` は opt-in した reviewer に再確認が必要かの判定を担当します。各 agent の設定は省略でき、未指定なら通常の既定解決を使います。廃止した `manager-permission-judge` は読み飛ばします。
+内部 agent（`selector`、`assistant`、`loop-judge`、`review-completion-judge`、`manager-final-review`）は独立した解決順序を使います。`selector` は動的な作業選択、`assistant` は対話セッション、`loop-judge` は loop monitor の判定、`review-completion-judge` は opt-in した reviewer に再確認が必要かの判定を担当します。各 agent の設定は省略でき、未指定なら通常の既定解決を使います。廃止した `manager-permission-judge` は読み飛ばします。
 
 ```text
 defaults
@@ -1502,6 +1527,8 @@ the following legacy settings:
 初回起動時、TAKT は `~/.takt/runtime.yaml` を atomic に生成し、既存ファイルは上書きしません。project 側の `.takt/runtime.yaml` は自動生成されません。新規環境では選択された provider/model を `provider.profiles.default` と `provider.defaults.profile: default` として書き込みます。legacy provider 設定が既に存在する環境には inactive な `version: 1` ファイルだけを生成し、移行するまで動作は変わりません。
 
 ## `runtime.yaml` の Runtime MCP 設定
+
+`runtime.yaml` の認証欄には `Bearer ${MCP_TOKEN}` のような参照を書きます。値は環境変数 `MCP_TOKEN` または秘密ファイルの `mcp.servers.<server>.MCP_TOKEN` に置きます。`<server>` は `runtime.yaml` のサーバー名です。
 
 `runtime.yaml` の `mcp` セクションは MCP server の定義と agent への割り当てを管理します。`provider` と同じトップレベルに置き、`provider` セクションなしでも単独で有効化できます。その場合は従来の `config.yaml` で provider/model を解決し、MCP server を注入します。
 
