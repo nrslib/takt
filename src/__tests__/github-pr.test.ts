@@ -106,6 +106,7 @@ function queueCacciaPullRequestDetails(
             number: 7,
             ...metadata,
             headRefName: 'fix/review-thread',
+            baseRefName: 'release',
             headRefOid: 'head-7',
             headRepository: { sshUrl: headRepositorySshUrl },
           },
@@ -2062,9 +2063,11 @@ describe('GitHub PR command boundary', () => {
 
     await expect(fetchCacciaPullRequestDetails(7, '/project', abortController.signal)).resolves.toEqual({
       number: 7,
+      prUrl: 'https://github.com/org/repo/pull/7',
       title: 'Address review findings',
       body: 'Preserve the purpose of this PR.',
       headBranch: 'fix/review-thread',
+      baseBranch: 'release',
       headSha: 'head-7',
       headRepositoryUrl: 'https://github.com/contributor/repo.git',
       headRepositoryPushUrls: ['git@github.com:contributor/repo.git'],

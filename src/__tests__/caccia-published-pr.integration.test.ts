@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -22,24 +22,36 @@ vi.mock('../infra/task/index.js', async (original) => ({
 vi.mock('../infra/task/git.js', async (original) => ({
   ...await original<typeof import('../infra/task/git.js')>(), pushBranch: vi.fn(),
 }));
+vi.mock('../shared/prompt/index.js', async (original) => ({
+  ...await original<typeof import('../shared/prompt/index.js')>(),
+  confirmWithCancel: vi.fn(async () => ({ kind: 'value', value: true })),
+}));
 vi.mock('../features/tasks/execute/workflowExecutionApi.js', () => ({ runWorkflowExecution: vi.fn() }));
 vi.mock('../shared/utils/index.js', async (original) => ({
   ...await original<typeof import('../shared/utils/index.js')>(), getSlackWebhookUrl: () => undefined,
 }));
 
+import { pushBranch, stageAndCommit } from '../infra/task/git.js';
+import { resolveCacciaSettings, runCaccia } from '../features/caccia/index.js';
+import { createPullRequestForTask } from '../features/tasks/list/taskPullRequestActions.js';
 import { executePipeline } from '../features/pipeline/execute.js';
 import { runWorkflow, commitAndPush } from '../features/pipeline/steps.js';
 import { autoCommitAndPush } from '../infra/task/index.js';
 import { postExecutionFlow } from '../features/tasks/execute/postExecution.js';
 import { runWorkflowExecution } from '../features/tasks/execute/workflowExecutionApi.js';
-import { invalidateAllResolvedConfigCache } from '../infra/config/index.js';
+import { invalidateAllResolvedConfigCache, resolveConfigValue } from '../infra/config/index.js';
 import { initGitProvider } from '../infra/git/index.js';
+import { GitHubProvider } from '../infra/github/GitHubProvider.js';
+import * as githubPr from '../infra/github/pr.js';
 import { TaskRunner } from '../infra/task/index.js';
+import * as prCloneGit from '../infra/workflow/system/pr-clone-git.js';
 import { executePersistedPrMergeTask } from '../features/merge/index.js';
 import { setMockScenario, resetScenario } from '../infra/mock/index.js';
 import { WorkflowEngine } from '../core/workflow/engine/WorkflowEngine.js';
 import { getLabel } from '../shared/i18n/index.js';
 import { stripAnsi } from '../shared/utils/text.js';
+import { GoalStore } from '../infra/goals/store.js';
+import { goalRecord } from './helpers/goal-fixtures.js';
 
 const fakeGlab = `#!/usr/bin/env node
 import fs from 'node:fs';
@@ -68,7 +80,16 @@ const send = value => console.log(JSON.stringify(value));
 const save = () => fs.writeFileSync(path, JSON.stringify(state));
 if (args[0] === 'auth' || args[0] === '--version') process.exit(0);
 if (args[0] === 'pr' && args[1] === 'create') {
+  if (state.rejectCreate) process.exit(1);
+  if (state.observeSummary) { state.existing = true; state.body = args[args.indexOf('--body') + 1]; save(); }
   console.log(state.url); process.exit(0);
+}
+if (args[0] === 'pr' && args[1] === 'edit' && state.observeSummary && args[2] === state.url) {
+  if (state.candidateToVerify) {
+    execFileSync('git', ['cat-file', '-e', state.candidateToVerify.sha + '^{commit}'],
+      {cwd:state.candidateToVerify.directory,stdio:'pipe'});
+  }
+  state.body = args[args.indexOf('--body') + 1]; save(); process.exit(0);
 }
 if (args[0] === 'pr' && args[1] === 'list') {
   send(state.existing ? [{number:123,url:state.url}] : []); process.exit(0);
@@ -91,9 +112,31 @@ if (args[0] === 'pr' && args[1] === 'view') {
     state.failStatusOnce = false; save(); process.exit(1);
   }
   if (fields === 'url,headRefOid') { state.headReads = (state.headReads ?? 0)+1; save(); }
+  const afterFix = state.originalHead && state.originalHead !== head;
+  if (fields === 'url,headRefOid' && state.detailLagHead && state.detailLagHead !== head) {
+    const oldHead = state.detailLagHead;
+    state.detailLagHead = undefined; save(); send({url:state.url,headRefOid:oldHead}); process.exit(0);
+  }
+  if (fields === 'url,headRefOid' && afterFix && state.delayOnce) {
+    state.delayOnce = false; save(); send({url:state.url,headRefOid:state.originalHead}); process.exit(0);
+  }
+  if (fields === 'url,headRefOid' && afterFix && state.reportedHeadAfterFix) {
+    send({url:state.url,headRefOid:state.reportedHeadAfterFix}); process.exit(0);
+  }
   const url = state.mismatch || (state.effectMismatch && state.headReads >= 3 && fields === 'url,headRefOid')
     ? state.sourceUrl : (args[2] === state.url ? state.url : state.sourceUrl);
-  if (fields.includes('statusCheckRollup')) send({number:123,url,headRefOid:head,state:state.merged?'MERGED':'OPEN',
+  if (state.observeSummary && fields === 'body') send({body:state.body ?? ''});
+  else if (state.observeSummary && fields.includes('baseRefOid')) {
+    if (state.mirrorHeadForSummary) {
+      execFileSync('git', ['fetch', '--no-write-fetch-head', state.remotes[repo], head], {stdio:'pipe'});
+    }
+    if (state.rejectSummaryAfterPush && state.summaryOriginalHead !== head) process.exit(1);
+    const delayedHead = state.delaySummaryOnce && state.summaryOriginalHead !== head ? state.summaryOriginalHead : undefined;
+    if (delayedHead) { state.delaySummaryOnce = false; save(); }
+    send({url, headRefOid:delayedHead ?? (afterFix && state.delayOnce ? state.originalHead : head), headRefName:'feature/pr',
+      baseRefName:'main', baseRefOid:execFileSync('git', ['--git-dir',state.remotes[repo], 'rev-parse','refs/heads/main'], {encoding:'utf8'}).trim()});
+  }
+  else if (fields.includes('statusCheckRollup')) send({number:123,url,headRefOid:head,state:state.merged?'MERGED':'OPEN',
     mergeable:'MERGEABLE',mergeStateStatus:'CLEAN',reviewDecision:'APPROVED',statusCheckRollup:[
       {__typename:'StatusContext',context:'test',state:'SUCCESS'}]});
   else if (fields.includes('baseRefName') && !fields.includes('title')) send({url,baseRefName:'main',isCrossRepository:false});
@@ -110,8 +153,9 @@ if (args[1]?.startsWith('repos/')) {
   const id = args.find(arg => arg.startsWith('threadId=')).slice(9);
   state.resolved.push(id); save(); send({data:{resolveReviewThread:{thread:{id,isResolved:true}}}});
 } else if (query.includes('headRepository {')) {
-  send({data:{repository:{pullRequest:{number:123,title:'Published PR',body:'Review this PR',headRefName:'feature/pr',headRefOid:head,
-    headRepository:{sshUrl:'git@'+state.hostname+':acme/'+repo+'.git'}}}}});
+  const detailHead = state.detailThirdHead && state.initialDetailHead !== head ? state.detailThirdHead : head;
+  send({data:{repository:{pullRequest:{number:123,title:'Published PR',body:'Review this PR',headRefName:'feature/pr',headRefOid:detailHead,
+    baseRefName:'main',headRepository:{sshUrl:'git@'+state.hostname+':acme/'+repo+'.git'}}}}});
 } else {
   let data;
   if (query.includes('reviews(')) data = {reviews:page(state.rateLimited && !state.requested ? []
@@ -242,6 +286,548 @@ describe('Published PR identity through production Caccia', () => {
     return postExecutionFlow({ projectCwd: project, execCwd: project, task: 'Publish development', branch: 'feature/pr',
       shouldCreatePr: true, draftPr: false, repo, workflowHasCaccia: false, outputMode });
   }
+
+  function summaryFixture(enabled: boolean) {
+    vi.stubEnv('TAKT_PROVIDER', 'mock');
+    const url = configure('github.com', 'github', 'source', false, undefined, enabled);
+    const state = JSON.parse(readFileSync(statePath, 'utf8'));
+    writeFileSync(statePath, JSON.stringify({ ...state, observeSummary: true }));
+    return url;
+  }
+
+  function scopeSummaryRemoteRewriteToCacciaClone() {
+    const globalConfig = join(root, 'gitconfig');
+    const cloneConfig = join(root, 'caccia-gitconfig');
+    const rewrite = `url.file://${remotes.source!}.insteadOf`;
+    git(root, 'config', '--file', globalConfig, '--unset-all', rewrite);
+    git(root, 'config', '--file', cloneConfig, rewrite, 'https://github.com/acme/source.git');
+    git(root, 'config', '--file', globalConfig, 'includeIf.gitdir:**/takt-caccia-123-*/.git.path', cloneConfig);
+  }
+
+  async function advanceBranch(worktree: string, name: string) {
+    writeFileSync(join(worktree, name), `Verification for ${name}\n`);
+    const commit = await stageAndCommit(worktree, name);
+    if (commit === undefined) throw new Error(`Fixture did not commit ${name}`);
+    return git(worktree, 'rev-parse', 'HEAD');
+  }
+
+  function readSummaryArtifact(head: string, files: readonly string[]) {
+    const directory = join(project, '.takt', 'summaries');
+    const pages = readdirSync(directory).filter((file) => file.endsWith('.html'));
+    expect(pages).toHaveLength(1);
+    const html = readFileSync(join(directory, pages[0]!), 'utf8');
+    expect(html).toContain(head);
+    for (const file of files) expect(html).toContain(file);
+    const state = JSON.parse(readFileSync(statePath, 'utf8')) as { body: string };
+    expect(state.body.match(/<!-- takt:pr-summary:start -->/gu)).toHaveLength(1);
+    return { path: pages[0], html, body: state.body };
+  }
+
+  function markPublishedSummaryOutdated() {
+    const state = JSON.parse(readFileSync(statePath, 'utf8')) as { body: string };
+    const start = '<!-- takt:pr-summary:start -->';
+    expect(state.body).toContain(start);
+    state.body = state.body.replace(start, `${start}\nOutdated published result`);
+    writeFileSync(statePath, JSON.stringify(state));
+  }
+
+  it.each(['automatic', 'pipeline'] as const)('publishes the whole diff and reuses one summary through %s PR publication', async (entry) => {
+    const url = summaryFixture(false);
+    await advanceBranch(project, 'earlier-result.txt');
+    const head = await advanceBranch(project, 'latest-result.txt');
+    git(project, 'push', remotes.source!, 'HEAD:refs/heads/feature/pr');
+    async function publishResult() {
+      if (entry === 'pipeline') {
+        expect(await publish('pipeline')).toBe(0);
+        return;
+      }
+      vi.mocked(autoCommitAndPush).mockResolvedValue({ success: true, commitHash: head, publishedHead: head, message: 'Committed' });
+      const result = await postExecutionFlow({ projectCwd: project, execCwd: project, task: 'Publish development',
+        branch: 'feature/pr', baseBranch: 'main', shouldCreatePr: true, draftPr: false, outputMode: 'silent',
+        summaryRun: { task: 'Publish development' } });
+      expect(result).toEqual({ prUrl: url });
+    }
+
+    await publishResult();
+    const first = readSummaryArtifact(head, ['earlier-result.txt', 'latest-result.txt']);
+    expect(first.html).toContain('No test result evidence recorded');
+    if (entry === 'automatic') {
+      await publishResult();
+      expect(readSummaryArtifact(head, ['earlier-result.txt', 'latest-result.txt']).path).toBe(first.path);
+    }
+    expect(requests().filter((args) => args[0] === 'pr' && args[1] === 'create')).toHaveLength(1);
+    expect(requests().filter((args) => args[0] === 'pr' && args[1] === 'edit').every((args) => args[2] === url)).toBe(true);
+  });
+
+  it('creates no summary when pipeline PR creation fails', async () => {
+    summaryFixture(false);
+    const state = JSON.parse(readFileSync(statePath, 'utf8'));
+    writeFileSync(statePath, JSON.stringify({ ...state, rejectCreate: true }));
+
+    expect(await publish('pipeline')).not.toBe(0);
+    expect(requests().filter((args) => args[0] === 'pr' && args[1] === 'create')).toHaveLength(1);
+    expect(existsSync(join(project, '.takt', 'summaries'))).toBe(false);
+    expect(requests().some((args) => args[0] === 'pr' && args[1] === 'edit')).toBe(false);
+  });
+
+  it.each([true, false])('selects the source of a PR review task summary when the saved goal matches=%s', async (matches) => {
+    const url = summaryFixture(false);
+    const remote = remotes.source!;
+    const oldHead = await advanceBranch(project, 'review-original.txt');
+    git(project, 'push', remote, 'HEAD:refs/heads/feature/pr');
+    expect(await publish('pipeline')).toBe(0);
+    const criterion = 'The goal result is visible';
+    const integratedEvidence = 'Verified the integrated goal result';
+    const goal = await new GoalStore(project).create({ ...goalRecord(), acceptanceCriteria: [criterion], branch: 'feature/pr',
+      pullRequest: matches ? { url, number: 123 } : { url: url.replace('/123', '/124'), number: 124 } });
+    const runner = new TaskRunner(project);
+    const queued = runner.addTask('Verify the goal result', { workflow: 'default', worktree: false, goal_id: goal.id,
+      goal_purpose: 'Verify the goal result' });
+    const claimed = runner.claimTask(queued.name, 'builtin');
+    if (claimed.kind !== 'claimed') throw new Error('Expected a claimed goal task');
+    const task = runner.updateRunningTaskExecution(queued.name, { runSlug: 'integrated-review', branch: goal.branch });
+    const time = new Date().toISOString();
+    runner.completeTask({ task, success: true, branch: goal.branch,
+      completion: { success: true, interrupted: false, branch: goal.branch, sha: oldHead },
+      response: '', executionLog: [], startedAt: time, completedAt: time });
+    const writeReport = (runSlug: string, requirement: string, evidence: string) => {
+      const runDirectory = join(project, '.takt', 'runs', runSlug);
+      const reportDirectory = join(runDirectory, 'reports');
+      mkdirSync(reportDirectory, { recursive: true });
+      writeFileSync(join(reportDirectory, 'summary.md'), `## 要件充足\n- ${requirement}：充足。${evidence}\n`);
+      return { runDirectory, reportDirectory, task: requirement };
+    };
+    writeReport('integrated-review', criterion, integratedEvidence);
+    const reviewEvidence = 'Verified the current review task';
+    const summaryRun = writeReport('current-review', 'The review change is verified', reviewEvidence);
+    const head = await advanceBranch(project, 'review-updated.txt');
+    const pushUrl = git(project, 'remote', 'get-url', '--push', 'origin');
+    vi.spyOn(GitHubProvider.prototype, 'fetchPrDetails').mockResolvedValue({ number: 123, prUrl: url, headSha: oldHead,
+      headBranch: 'feature/pr', baseBranch: 'main', sameRepository: true, headRepositoryUrl: pushUrl, headRepositoryPushUrls: [pushUrl] });
+    vi.mocked(autoCommitAndPush).mockResolvedValueOnce({ success: true, publishedHead: head, message: 'Committed' });
+    vi.mocked(pushBranch).mockImplementationOnce(() => { git(project, 'push', remote, 'HEAD:refs/heads/feature/pr'); });
+    const result = await postExecutionFlow({ projectCwd: project, execCwd: project, task: summaryRun.task, branch: 'feature/pr',
+      shouldCreatePr: false, shouldPublishBranchToOrigin: true, draftPr: false, outputMode: 'silent', summaryRun,
+      prContext: { source: 'pr_review', prNumber: 123, headBranch: 'feature/pr', baseBranch: 'main', baseBranchSource: 'pull_request' } });
+
+    expect(result).toEqual({});
+    const artifact = readSummaryArtifact(head, ['review-original.txt', 'review-updated.txt']);
+    for (const output of [artifact.html, artifact.body]) {
+      expect(output).toContain(matches ? integratedEvidence : reviewEvidence);
+      expect(output).not.toContain(matches ? reviewEvidence : integratedEvidence);
+    }
+  });
+
+  it.each(['same PR', 'different PR'] as const)('handles an automatic origin push when it selects the %s', async (scenario) => {
+    const url = summaryFixture(false);
+    const remote = remotes.source!;
+    const oldHead = await advanceBranch(project, 'automatic-original.txt');
+    git(project, 'push', remote, 'HEAD:refs/heads/feature/pr');
+    expect(await publish('pipeline')).toBe(0);
+    const before = readSummaryArtifact(oldHead, ['automatic-original.txt']);
+    markPublishedSummaryOutdated();
+    const head = await advanceBranch(project, 'automatic-update.txt');
+    const state = JSON.parse(readFileSync(statePath, 'utf8'));
+    const otherUrl = url.replace('/123', '/124');
+    writeFileSync(statePath, JSON.stringify({ ...state, summaryOriginalHead: oldHead, delaySummaryOnce: true,
+      ...(scenario === 'different PR' ? { sourceUrl: otherUrl } : {}) }));
+    if (scenario === 'different PR') {
+      vi.spyOn(GitHubProvider.prototype, 'findExistingPr').mockImplementation(() =>
+        git(remote, 'rev-parse', 'refs/heads/feature/pr') === oldHead
+          ? { number: 123, url } : { number: 124, url: otherUrl });
+    }
+    vi.mocked(autoCommitAndPush).mockResolvedValueOnce({ success: true, publishedHead: head, message: 'Committed' });
+    vi.mocked(pushBranch).mockImplementationOnce(() => { git(project, 'push', remote, 'HEAD:refs/heads/feature/pr'); });
+
+    const result = await postExecutionFlow({ projectCwd: project, execCwd: project, task: 'Update an existing PR',
+      branch: 'feature/pr', shouldCreatePr: true, draftPr: false, outputMode: 'silent',
+      summaryRun: { task: 'Update an existing PR' } });
+
+    const selectedUrl = scenario === 'same PR' ? url : otherUrl;
+    expect(result).toEqual({ prUrl: selectedUrl });
+    expect(git(remote, 'rev-parse', 'refs/heads/feature/pr')).toBe(head);
+    expect(requests().filter((args) => args[1] === 'create')).toHaveLength(1);
+    expect(requests().some((args) => args[1] === 'comment' && args[2] === (scenario === 'same PR' ? '123' : '124'))).toBe(true);
+    if (scenario === 'different PR') {
+      const unchanged = readSummaryArtifact(oldHead, ['automatic-original.txt']);
+      expect(unchanged.html).toBe(before.html);
+      expect(unchanged.body).toContain('Outdated published result');
+    } else {
+      const updated = readSummaryArtifact(head, ['automatic-original.txt', 'automatic-update.txt']);
+      expect(updated.path).toBe(before.path);
+      expect(updated.body).not.toContain('Outdated published result');
+    }
+  });
+
+  it.each(['unchanged', 'delayed', 'different PR', 'summary unavailable'] as const)('reuses an existing PR after a manual publication retry with %s', async (scenario) => {
+    const url = summaryFixture(false);
+    const worktree = join(root, 'manual-clone');
+    git(root, 'clone', '--branch', 'feature/pr', remotes.source!, worktree);
+    git(project, 'switch', '--create', 'main', 'origin/main');
+    await advanceBranch(worktree, 'earlier-manual.txt');
+    const originalHead = await advanceBranch(worktree, 'latest-manual.txt');
+    const runner = new TaskRunner(project);
+    const record = runner.addTask('Publish manual changes', { branch: 'feature/pr', base_branch: 'main',
+      worktree_path: worktree, worktree: true });
+    const task = runner.claimTask(record.name, 'builtin');
+    if (task.kind !== 'claimed') throw new Error('Expected the manual publication fixture to be claimed');
+    const now = new Date().toISOString();
+    runner.prFailTask({ task: task.task, success: true, response: '', executionLog: [],
+      worktreePath: worktree, branch: 'feature/pr', startedAt: now, completedAt: now }, 'Fixture publication previously failed');
+    const failed = runner.listAllTaskItems().find(({ name }) => name === record.name)!;
+    expect(failed.kind).toBe('pr_failed');
+
+    vi.spyOn(TaskRunner.prototype, 'completePublishedTask').mockImplementationOnce(() => {
+      throw new Error('Fixture publication state not saved');
+    });
+    expect(await createPullRequestForTask(project, failed)).toBe(false);
+    const first = readSummaryArtifact(originalHead, ['earlier-manual.txt', 'latest-manual.txt']);
+    const retry = runner.listAllTaskItems().find(({ name }) => name === record.name)!;
+    expect(retry.kind).toBe('pr_failed');
+    const advanced = scenario !== 'unchanged';
+    const head = advanced ? await advanceBranch(worktree, 'retry-result.txt') : originalHead;
+    const { source } = remotes;
+    const otherUrl = url.replace('/123', '/124');
+    if (advanced) {
+      markPublishedSummaryOutdated();
+      const state = JSON.parse(readFileSync(statePath, 'utf8'));
+      writeFileSync(statePath, JSON.stringify({ ...state, summaryOriginalHead: originalHead, delaySummaryOnce: true,
+        ...(scenario === 'different PR' ? { sourceUrl: otherUrl } : {}) }));
+    }
+    if (scenario === 'different PR') {
+      vi.spyOn(GitHubProvider.prototype, 'findExistingPr').mockImplementation(() =>
+        git(root, '--git-dir', source!, 'rev-parse', 'refs/heads/feature/pr') === originalHead
+          ? { number: 123, url } : { number: 124, url: otherUrl });
+    }
+    if (scenario === 'summary unavailable') {
+      const state = JSON.parse(readFileSync(statePath, 'utf8'));
+      writeFileSync(statePath, JSON.stringify({ ...state, rejectSummaryAfterPush: true }));
+    }
+    expect(await createPullRequestForTask(project, retry)).toBe(true);
+
+    const selectedUrl = scenario === 'different PR' ? otherUrl : url;
+    expect(runner.listAllTaskItems().find(({ name }) => name === record.name)).toMatchObject({ kind: 'completed', prUrl: selectedUrl });
+    expect(git(root, '--git-dir', source!, 'rev-parse', 'refs/heads/feature/pr')).toBe(head);
+    expect(requests().filter((args) => args[0] === 'pr' && args[1] === 'create')).toHaveLength(1);
+    if (scenario === 'different PR' || scenario === 'summary unavailable') {
+      expect(readSummaryArtifact(originalHead, ['latest-manual.txt']).html).toBe(first.html);
+      expect(requests().filter((args) => args[1] === 'edit')).toHaveLength(1);
+      if (scenario === 'different PR') {
+        expect(requests().filter((args) => args[1] === 'view' && args[2] === otherUrl)).toHaveLength(1);
+      }
+    } else {
+      const files = advanced ? ['earlier-manual.txt', 'latest-manual.txt', 'retry-result.txt'] : ['earlier-manual.txt', 'latest-manual.txt'];
+      const updated = readSummaryArtifact(head, files);
+      expect(updated.path).toBe(first.path);
+      expect(updated.body).toBe(first.body);
+    }
+  });
+
+  it.each(['linked', 'standalone'] as const)('updates the same HTML and PR summary after a delayed %s Caccia push', async (entry) => {
+    const url = summaryFixture(entry === 'linked');
+    const originalHead = await advanceBranch(project, 'published-result.txt');
+    git(project, 'push', remotes.source!, 'HEAD:refs/heads/feature/pr');
+    if (entry === 'standalone') {
+      expect(await publish('pipeline')).toBe(0);
+      scopeSummaryRemoteRewriteToCacciaClone();
+    }
+
+    let release!: () => void;
+    finishFix = new Promise<void>((resolve) => { release = resolve; });
+    const started = new Promise<void>((resolve) => { fixStarted = resolve; });
+    const publishing = entry === 'linked'
+      ? publish('pipeline')
+      : runCaccia({ entry, prNumber: 123, projectCwd: project,
+        settings: resolveCacciaSettings(resolveConfigValue(project, 'caccia')) }).then((result) => result.exitCode);
+    let original: ReturnType<typeof readSummaryArtifact>;
+    try {
+      await Promise.race([started, publishing.then(() => { throw new Error('Publication ended before Caccia'); })]);
+      original = readSummaryArtifact(originalHead, ['published-result.txt']);
+      markPublishedSummaryOutdated();
+      const state = JSON.parse(readFileSync(statePath, 'utf8'));
+      writeFileSync(statePath, JSON.stringify({ ...state, originalHead, delayOnce: true,
+        summaryOriginalHead: originalHead, delaySummaryOnce: true }));
+    } finally {
+      release();
+      await publishing;
+    }
+    expect(await publishing).toBe(0);
+    const fixedHead = git(root, '--git-dir', remotes.source!, 'rev-parse', 'refs/heads/feature/pr');
+    expect(fixedHead).not.toBe(originalHead);
+    const updated = readSummaryArtifact(fixedHead, ['published-result.txt', 'fixed.txt']);
+    expect(updated.path).toBe(original.path);
+    expect(updated.body).toBe(original.body);
+    const state = JSON.parse(readFileSync(statePath, 'utf8'));
+    expect(state.delayOnce).toBe(false);
+    expect(state.delaySummaryOnce).toBe(false);
+    expect(state.resolved).toEqual(['thread-source']);
+    expect(requests().filter((args) => args[0] === 'pr' && args[1] === 'edit').map((args) => args[2])).toEqual([url, url]);
+  });
+
+  it.each(['head in project', 'head only in Caccia', 'non-ancestor', 'candidate in project only', 'missing candidate'] as const)(
+    'publishes goal evidence from the Caccia clone with %s', async (scenario) => {
+      const url = summaryFixture(false);
+      const originalHead = await advanceBranch(project, 'published-result.txt');
+      git(project, 'push', remotes.source!, 'HEAD:refs/heads/feature/pr');
+      expect(await publish('pipeline')).toBe(0);
+      const original = readSummaryArtifact(originalHead, ['published-result.txt']);
+      markPublishedSummaryOutdated();
+      const outdatedBody = (JSON.parse(readFileSync(statePath, 'utf8')) as { body: string }).body;
+      scopeSummaryRemoteRewriteToCacciaClone();
+
+      const criterion = 'The published outcome is visible';
+      const goal = { ...goalRecord(), objective: 'Refresh the goal result', acceptanceCriteria: [criterion],
+        branch: 'feature/pr', pullRequest: { url, number: 123 } };
+      await new GoalStore(project).create(goal);
+      let candidate = originalHead;
+      if (scenario === 'non-ancestor' || scenario === 'candidate in project only') {
+        const base = 'refs/remotes/origin/main';
+        candidate = git(project, 'commit-tree', `${base}^{tree}`, '-p', base, '-m', 'Unmerged task');
+        if (scenario === 'non-ancestor') {
+          git(project, 'update-ref', 'refs/heads/unmerged-task', candidate);
+        }
+      }
+      if (scenario === 'missing candidate') candidate = 'c'.repeat(40);
+      const runner = new TaskRunner(project);
+      const queued = runner.addTask('Record verification', { workflow: 'default', worktree: false,
+        goal_id: goal.id, goal_purpose: 'Verify the result' });
+      const claim = runner.claimTask(queued.name, 'builtin');
+      if (claim.kind !== 'claimed') throw new Error('Expected a claimed verification task');
+      const runSlug = 'goal-evidence';
+      const task = runner.updateRunningTaskExecution(queued.name, { runSlug, branch: goal.branch });
+      const time = new Date().toISOString();
+      runner.completeTask({ task, success: true, branch: goal.branch,
+        completion: { success: true, interrupted: false, branch: goal.branch, sha: candidate },
+        response: '', executionLog: [], startedAt: time, completedAt: time });
+      const reports = join(project, '.takt', 'runs', runSlug, 'reports');
+      mkdirSync(reports, { recursive: true });
+      const evidence = 'Verified the published outcome';
+      writeFileSync(join(reports, 'summary.md'), `## 要件充足\n- ${criterion}：充足。${evidence}\n`);
+
+      let release!: () => void;
+      finishFix = new Promise<void>((resolve) => { release = resolve; });
+      const started = new Promise<void>((resolve) => { fixStarted = resolve; });
+      const running = runCaccia({ entry: 'standalone', prNumber: 123, projectCwd: project,
+        settings: resolveCacciaSettings(resolveConfigValue(project, 'caccia')) });
+      try {
+        await Promise.race([started, running.then(() => { throw new Error('Caccia stopped before the fix'); })]);
+        if (scenario === 'candidate in project only' || scenario === 'missing candidate') {
+          expect(() => git(clonePaths[0]!, 'cat-file', '-e', `${candidate}^{commit}`)).toThrow();
+        } else {
+          expect(git(clonePaths[0]!, 'rev-parse', `${candidate}^{commit}`)).toBe(candidate);
+        }
+        if (scenario === 'head in project' || scenario === 'candidate in project only') {
+          const state = JSON.parse(readFileSync(statePath, 'utf8'));
+          writeFileSync(statePath, JSON.stringify({ ...state, mirrorHeadForSummary: scenario === 'head in project',
+            candidateToVerify: scenario === 'candidate in project only' ? { sha: candidate, directory: clonePaths[0] } : undefined }));
+        }
+      } finally {
+        release();
+        await running;
+      }
+      expect(await running).toMatchObject({ exitCode: 0 });
+      const head = git(root, '--git-dir', remotes.source!, 'rev-parse', 'refs/heads/feature/pr');
+      expect(head).not.toBe(originalHead);
+      if (scenario === 'head in project') {
+        expect(git(project, 'rev-parse', `${head}^{commit}`)).toBe(head);
+      } else {
+        expect(() => git(project, 'cat-file', '-e', `${head}^{commit}`)).toThrow();
+      }
+      if (scenario === 'missing candidate') {
+        const artifact = readSummaryArtifact(originalHead, ['published-result.txt']);
+        expect(artifact).toEqual({ ...original, body: outdatedBody });
+      } else {
+        const artifact = readSummaryArtifact(head, ['published-result.txt', 'fixed.txt']);
+        expect(artifact.path).toBe(original.path);
+        expect(artifact.html).toContain(goal.objective);
+        for (const content of [artifact.html, artifact.body]) {
+          expect(content).toContain(criterion);
+          if (scenario === 'non-ancestor' || scenario === 'candidate in project only') {
+            expect(content).not.toContain(evidence);
+          } else {
+            expect(content).toContain(evidence);
+          }
+        }
+        expect(artifact.body).not.toContain('Outdated published result');
+      }
+      expect(JSON.parse(readFileSync(statePath, 'utf8')).resolved).toEqual(['thread-source']);
+    },
+  );
+
+  it.each(['unexpected head', 'deadline'] as const)('preserves the existing summary when Caccia stops at %s', async (reason) => {
+    const url = summaryFixture(false);
+    const originalHead = await advanceBranch(project, 'published-result.txt');
+    git(project, 'push', remotes.source!, 'HEAD:refs/heads/feature/pr');
+    expect(await publish('pipeline')).toBe(0);
+    const original = readSummaryArtifact(originalHead, ['published-result.txt']);
+
+    const deadline = reason === 'deadline';
+    const reportedHeadAfterFix = deadline ? originalHead : git(project, 'rev-parse', 'HEAD^');
+    const state = JSON.parse(readFileSync(statePath, 'utf8'));
+    writeFileSync(statePath, JSON.stringify({ ...state, originalHead, delayOnce: true, reportedHeadAfterFix }));
+
+    if (deadline) {
+      const fetchHead = githubPr.fetchCacciaPullRequestHeadSha;
+      let pollingReads = 0;
+      vi.spyOn(githubPr, 'fetchCacciaPullRequestHeadSha').mockImplementation(async (...args) => {
+        const head = await fetchHead(...args);
+        const deadlineAt = args[3];
+        if (deadlineAt !== undefined && ++pollingReads === 2) {
+          vi.spyOn(Date, 'now').mockReturnValue(deadlineAt);
+        }
+        return head;
+      });
+    } else {
+      scopeSummaryRemoteRewriteToCacciaClone();
+    }
+    const settings = { ...resolveCacciaSettings(resolveConfigValue(project, 'caccia')), enabled: true };
+    const execution = deadline
+      ? runCaccia({ entry: 'linked', prUrl: url, projectCwd: project, settings, outputMode: 'silent' })
+      : runCaccia({ entry: 'standalone', prNumber: 123, projectCwd: project, settings });
+    await expect(execution).rejects.toThrow(deadline ? /Timed out waiting/u : /head changed/u);
+
+    expect(git(root, '--git-dir', remotes.source!, 'rev-parse', 'refs/heads/feature/pr')).not.toBe(originalHead);
+    expect(readSummaryArtifact(originalHead, ['published-result.txt'])).toEqual(original);
+    expect(JSON.parse(readFileSync(statePath, 'utf8')).resolved).toEqual([]);
+    expect(requests().filter((args) => args[0] === 'pr' && args[1] === 'edit').map((args) => args[2])).toEqual([url]);
+  });
+
+  it.each(['immediate', 'missing report', 'delayed', 'different branch', 'third head', 'deadline', 'disabled', 'summary unavailable',
+    'detail lookup lag', 'detail lookup third head'] as const)('manually publishes a failed finishing task with %s PR details', async (scenario) => {
+    const url = summaryFixture(false);
+    const remote = remotes.source!;
+    const useDetailApi = scenario === 'detail lookup lag' || scenario === 'detail lookup third head';
+    const immediate = scenario === 'immediate' || scenario === 'missing report';
+    const originalHead = await advanceBranch(project, 'original-manual-result.txt');
+    git(project, 'push', remote, 'HEAD:refs/heads/feature/pr');
+    const previousRun = join(project, '.takt', 'runs', 'previous-manual-finish');
+    const previousReports = join(previousRun, 'reports');
+    mkdirSync(previousReports, { recursive: true });
+    writeFileSync(join(previousReports, 'summary.md'), '## 要件充足\n- Older check：未充足。Evidence from the previous run');
+    vi.mocked(runWorkflow).mockResolvedValueOnce({ success: true, workflowHasCaccia: false,
+      runDirectory: previousRun, reportDirectory: previousReports });
+    expect(await publish('pipeline')).toBe(0);
+    const original = readSummaryArtifact(originalHead, ['original-manual-result.txt']);
+    expect(original.body).toContain('Evidence from the previous run');
+    markPublishedSummaryOutdated();
+    const before = readSummaryArtifact(originalHead, ['original-manual-result.txt']);
+
+    const clone = join(root, 'takt-worktrees', 'manual-finish');
+    const identityUrl = useDetailApi ? 'https://github.com/acme/source.git' : `file://${remote}`;
+    mkdirSync(join(root, 'takt-worktrees'));
+    git(root, 'clone', '--branch', 'feature/pr', remote, clone);
+    git(clone, 'remote', 'add', 'base', identityUrl);
+    git(clone, 'remote', 'set-url', 'origin', identityUrl);
+    if (useDetailApi) git(root, 'config', '--file', join(root, 'gitconfig'), '--unset-all', `url.file://${remote}.insteadOf`);
+    const createCloneGit = prCloneGit.createPrCloneGitOperations;
+    const pushes: string[] = [];
+    vi.spyOn(prCloneGit, 'createPrCloneGitOperations').mockImplementation(async (options) => {
+      const gitOperations = await createCloneGit(useDetailApi
+        ? { ...options, headRepositoryPushUrls: [`file://${remote}`] } : options);
+      const push = gitOperations.operations.push;
+      gitOperations.operations.push = async (refspec) => {
+        pushes.push(refspec);
+        await push(refspec);
+      };
+      return gitOperations;
+    });
+    const details = { number: 123, prUrl: url, headBranch: 'feature/pr', baseBranch: 'main', sameRepository: true,
+      headRepositoryUrl: identityUrl, headRepositoryPushUrls: [identityUrl] };
+    let postPushReads = 0;
+    const deadline = new AbortController();
+    if (scenario === 'deadline') {
+      const realTimeout = AbortSignal.timeout.bind(AbortSignal);
+      vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => ms === 90_000 ? deadline.signal : realTimeout(ms));
+    }
+    if (!useDetailApi) vi.spyOn(GitHubProvider.prototype, 'fetchPrDetails').mockImplementation(async () => {
+      const headSha = git(root, '--git-dir', remote, 'rev-parse', 'refs/heads/feature/pr');
+      if (headSha === originalHead) return { ...details, headSha };
+      postPushReads += 1;
+      if (scenario === 'different branch') return { ...details, headBranch: 'other', headSha: originalHead };
+      if (scenario === 'deadline') {
+        if (postPushReads === 2) deadline.abort(new DOMException('Timed out waiting for PR head', 'TimeoutError'));
+        return { ...details, headSha: originalHead };
+      }
+      if (!immediate && postPushReads === 1) return { ...details, headSha: originalHead };
+      return { ...details, headSha: scenario === 'third head' ? 'b'.repeat(40) : headSha };
+    });
+    if (scenario === 'disabled') {
+      const path = join(project, '.takt', 'config.yaml');
+      writeFileSync(path, readFileSync(path, 'utf8') + '\npr_summary:\n  enabled: false\n');
+      invalidateAllResolvedConfigCache();
+    }
+    const runner = new TaskRunner(project);
+    const started = runner.startPrMergeTask({ ...details, prNumber: details.number, headSha: originalHead,
+      workflow: 'development', method: 'squash', worktreePath: clone, threatCheckMaxDiffBytes: 1_000_000 });
+    const runSlug = 'selected-manual-finish';
+    const running = runner.updateRunningTaskExecution(started.name, {
+      runSlug, worktreePath: clone, branch: 'feature/pr', executionId: started.executionId,
+    });
+    const currentRun = join(project, '.takt', 'runs', runSlug);
+    const taskContext = join(currentRun, 'context', 'task');
+    const objective = 'Verify the selected finishing task';
+    const evidence = 'Evidence from the selected finishing run';
+    mkdirSync(taskContext, { recursive: true });
+    writeFileSync(join(taskContext, 'order.md'), objective);
+    if (scenario === 'immediate') {
+      mkdirSync(join(currentRun, 'reports'), { recursive: true });
+      writeFileSync(join(currentRun, 'reports', 'summary.md'), `## 要件充足\n- Check the manual push：充足。${evidence}`);
+    }
+    const now = new Date().toISOString();
+    runner.failTask({ task: running, success: false, response: 'Fixture finishing interrupted', executionLog: [],
+      worktreePath: clone, branch: 'feature/pr', startedAt: now, completedAt: now });
+    const updatedHead = await advanceBranch(clone, 'manual-finishing-result.txt');
+    const failed = runner.listAllTaskItems().find(({ name }) => name === running.name)!;
+    expect(failed.runSlug).toBe(runSlug);
+    if (useDetailApi) {
+      const state = JSON.parse(readFileSync(statePath, 'utf8'));
+      // The CLI reports the old head once while GraphQL already reports the pushed head.
+      writeFileSync(statePath, JSON.stringify({ ...state, detailLagHead: originalHead, initialDetailHead: originalHead,
+        detailThirdHead: scenario === 'detail lookup third head' ? 'b'.repeat(40) : undefined }));
+    }
+    if (scenario === 'delayed') {
+      // The summary API can still return the old head after fetchPrDetails has caught up.
+      const state = JSON.parse(readFileSync(statePath, 'utf8'));
+      writeFileSync(statePath, JSON.stringify({ ...state, summaryOriginalHead: originalHead, delaySummaryOnce: true }));
+    }
+    if (scenario === 'summary unavailable') {
+      const state = JSON.parse(readFileSync(statePath, 'utf8'));
+      writeFileSync(statePath, JSON.stringify({ ...state, summaryOriginalHead: originalHead, rejectSummaryAfterPush: true }));
+    }
+
+    const published = await createPullRequestForTask(project, failed);
+    expect(git(root, '--git-dir', remote, 'rev-parse', 'refs/heads/feature/pr')).toBe(updatedHead);
+    expect(pushes).toEqual([`${updatedHead}:refs/heads/feature/pr`]);
+    const confirmed = immediate || scenario === 'delayed' || scenario === 'disabled'
+      || scenario === 'summary unavailable' || scenario === 'detail lookup lag';
+    expect(published).toBe(confirmed);
+    if (useDetailApi) expect(JSON.parse(readFileSync(statePath, 'utf8')).detailLagHead).toBeUndefined();
+    else expect(postPushReads).toBe(immediate || scenario === 'different branch' ? 1 : 2);
+    if (!confirmed || scenario === 'disabled' || scenario === 'summary unavailable') {
+      expect(readSummaryArtifact(originalHead, ['original-manual-result.txt'])).toEqual(before);
+      expect(requests().filter((args) => args[0] === 'pr' && args[1] === 'edit').map((args) => args[2])).toEqual([url]);
+      return;
+    }
+    if (scenario === 'delayed') {
+      expect(JSON.parse(readFileSync(statePath, 'utf8')).delaySummaryOnce).toBe(false);
+    }
+    const updated = readSummaryArtifact(updatedHead, ['original-manual-result.txt', 'manual-finishing-result.txt']);
+    expect(updated.path).toBe(original.path);
+    expect(updated.html).toContain(objective);
+    if (scenario === 'immediate') {
+      expect(updated.html).toContain(`充足 · ${evidence}`);
+      expect(updated.body).toContain(`充足 · ${evidence}`);
+    } else {
+      expect(updated.body).toContain('No acceptance results recorded.');
+    }
+    expect(updated.html).not.toContain('Evidence from the previous run');
+    expect(updated.body).not.toContain('Evidence from the previous run');
+    if (scenario === 'immediate') {
+      expect(await createPullRequestForTask(project, failed)).toBe(true);
+      expect(readSummaryArtifact(updatedHead, ['original-manual-result.txt', 'manual-finishing-result.txt'])).toEqual(updated);
+    }
+    expect(requests().filter((args) => args[0] === 'pr' && args[1] === 'edit').map((args) => args[2])).toEqual([url, url]);
+  });
 
   function configureMerge(effect: boolean, autoStart = true) {
     const workflow = join(project, '.takt', 'merge.yaml');
@@ -415,7 +1001,8 @@ describe('Published PR identity through production Caccia', () => {
     expect(runWorkflowExecution).not.toHaveBeenCalled();
     expect(JSON.parse(readFileSync(statePath, 'utf8')).resolved).toEqual([]);
     expect(git(root, '--git-dir', remotes.source!, 'rev-parse', 'refs/heads/feature/pr')).toBe(before);
-    expect(requests().filter((args) => args[1] === 'view').map((args) => args[2])).toEqual([url]);
+    const viewedTargets = new Set(requests().filter((args) => args[1] === 'view').map((args) => args[2]));
+    expect(viewedTargets).toEqual(new Set([url]));
   });
 
   it.each(['target', 'source'])('requests the rate-limited review on the published %s PR before fixing its head', async (repo) => {

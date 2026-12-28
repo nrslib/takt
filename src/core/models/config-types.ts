@@ -375,6 +375,14 @@ export interface NotificationSoundEventsConfig {
 /**
  * Project-level configuration stored in .takt/config.yaml.
  */
+export const PR_SUMMARY_PUBLISH_MODES = ['text', 'text_and_diagram', 'text_diagram_and_images', 'none'] as const;
+export type PrSummaryPublishMode = typeof PR_SUMMARY_PUBLISH_MODES[number];
+
+export interface PrSummaryConfig {
+  enabled?: boolean;
+  publish?: PrSummaryPublishMode;
+}
+
 export interface ProjectConfig {
   manager?: { permission?: ManagerPermission; providerPermissions?: Record<string, ManagerPermission>; patrolInterval?: number; refreshIntervalMs?: number; autoRun?: boolean; preserveGoalWorktree?: boolean; workflows?: ManagerWorkflowsConfig; runtimeAssignments?: ManagerRuntimeAssignmentsConfig; mainMerge?: MainMergeMode; goalPrPushAuth?: GoalPrPushAuth; notifications?: ManagerNotifications;
     slack?: { channelId: string } };
@@ -404,6 +412,7 @@ export interface ProjectConfig {
   pipeline?: PipelineConfig;
   /** CodeRabbit review-loop settings */
   caccia?: CacciaConfig;
+  prSummary?: PrSummaryConfig;
   merge?: MergeConfig;
   /** TAKT internal target provider/model overrides */
   taktProviders?: TaktProvidersConfig;

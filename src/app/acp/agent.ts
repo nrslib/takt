@@ -12,6 +12,7 @@ import {
 import {
   runWorkflowExecution,
 } from '../../features/tasks/execute/workflowExecutionApi.js';
+import { executeDirectWorkflowWithSummary } from '../../features/tasks/execute/directRunSummary.js';
 import type {
   WorkflowExecutionResult,
 } from '../../features/tasks/execute/types.js';
@@ -157,7 +158,7 @@ export function createTaktAcpAgent(deps: TaktAcpAgentDependencies = {}): TaktAcp
   ): Promise<PromptResponse> {
     const session = requireAcpSession(sessions, sessionId);
     try {
-      const workflowResult = await executeWorkflowRequest({
+      const workflowResult = await executeDirectWorkflowWithSummary({
         task: result.task,
         cwd: session.cwd,
         projectCwd: session.cwd,
@@ -181,7 +182,7 @@ export function createTaktAcpAgent(deps: TaktAcpAgentDependencies = {}): TaktAcp
             supportsFormElicitation,
           ),
         mcpServers: session.mcpServers,
-      });
+      }, executeWorkflowRequest);
       await sendAgentMessage(sessionId, formatWorkflowResult(workflowResult));
       return {
         stopReason: resolveWorkflowStopReason(workflowResult, abortSignal),

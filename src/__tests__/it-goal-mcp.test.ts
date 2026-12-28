@@ -11,12 +11,15 @@ vi.mock('../infra/goals/events.js', async (original) => {
 });
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { execFileSync } from 'node:child_process';
-import { existsSync,mkdirSync,mkdtempSync,readFileSync,realpathSync,rmSync,symlinkSync,writeFileSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { connect, type AddressInfo, type Socket } from 'node:net';
+import { appendFileSync,existsSync,mkdirSync,mkdtempSync,readdirSync,readFileSync,realpathSync,rmSync,symlinkSync,writeFileSync } from 'node:fs';
 import * as fs from 'node:fs';
 import * as fsPromises from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { stringify as stringifyYaml } from 'yaml';
 import type { ManagerRuntimeAssignmentsConfig } from '../core/models/config-types.js';
@@ -26,6 +29,7 @@ import { createTaktMcpServer,type TaktMcpToolSet } from '../features/mcp/server.
 import { attemptAutoRequeueTask,requeueExistingFailedTasks } from '../features/tasks/execute/parallelExecution.js';
 import { resolveTaskExecution } from '../features/tasks/execute/resolveTask.js';
 import { executeAndCompleteTask } from '../features/tasks/execute/taskExecution.js';
+import { executeRunTaskAndComplete } from '../features/tasks/execute/runTaskExecution.js';
 import { resetScenario,setMockScenario } from '../infra/mock/index.js';
 import { loadWorkflowByIdentifier,resolveWorkflowCallTarget } from '../infra/config/index.js';
 import { invalidateResolvedConfigCache } from '../infra/config/resolveConfigValue.js';
@@ -61,6 +65,11 @@ import { saveProjectConfig, loadProjectConfig } from '../infra/config/project/pr
 import * as managerMcp from '../features/manager/managerMcp.js';
 import * as turnFailureNotification from '../features/manager/turnFailureNotification.js';
 import { MockProvider } from '../infra/providers/mock.js';
+import { listSummaryPages, readSummaryPage, readSummaryReportSnapshot, summaryKey } from '../infra/pr-summary/store.js';
+import { commitAndPushEffect } from '../infra/workflow/system/system-pr-code-effects.js';
+import { createPrCloneGitOperations } from '../infra/workflow/system/pr-clone-git.js';
+import { buildSafeGitEnvironment } from '../infra/task/git-environment.js';
+import { synchronizeRetryPrHead } from '../features/merge/retry-sync.js';
 import { conversationDaemon } from './helpers/conversation-daemon.js';
 import { createConversationRuntime } from '../features/manager/conversationRuntime.js';
 import { receiveInboxChange } from '../features/daemon/inbox.js';
@@ -1105,6 +1114,65 @@ describe('local goal integration and inspection through manager MCP', () => {
     });
   });
 
+  it('replaces the pending goal HTML and retains the integrated report after clone cleanup', async () => {
+    const criterion = 'Result can be inspected';
+    const store = new GoalStore(cwd);
+    await store.update(goalId, (goal) => ({ ...goal, acceptanceCriteria: [criterion] }));
+    const first = await saveResult({ 'first-result.txt': 'First result\n' });
+    const clone = saveTaskClone(first);
+    const reports = join(clone.path, '.takt', 'runs', `run-${first.sha}`, 'reports');
+    mkdirSync(reports, { recursive: true });
+    writeFileSync(join(reports, 'summary.md'), [
+      '## 要件充足', '',
+      `- ${criterion}：充足。Captured first run evidence`,
+      '', '## Test Results', '',
+      '- npm test -- passing.test.ts: passed',
+      '- npm test -- failing.test.ts: failed',
+      '- npm test -- deferred.test.ts: not run',
+    ].join('\n'));
+    const unmerged = await saveResult({ 'unmerged.txt': 'Not integrated\n' });
+    const unmergedReports = join(cwd, '.takt', 'runs', `run-${unmerged.sha}`, 'reports');
+    mkdirSync(unmergedReports, { recursive: true });
+    writeFileSync(join(unmergedReports, 'summary.md'), [
+      '## Requirement Fulfillment', '',
+      '| Requirement | Status | Evidence |', '| --- | --- | --- |',
+      `| ${criterion} | Fulfilled | Evidence from unmerged run |`,
+      '', '- npm test -- unmerged.test.ts: passed',
+    ].join('\n'));
+    const summaries = join(cwd, '.takt', 'summaries');
+
+    await withServer(cwd, 'manager', async (client) => {
+      const result = await call(client, mergeTool, { taskName: first.taskName, expectedSha: first.sha });
+      expect(result.isError, firstTextContent(result.content)).toBeUndefined();
+      expect(existsSync(clone.path)).toBe(false);
+      const htmlFiles = readdirSync(summaries).filter((file) => file.endsWith('.html'));
+      expect(htmlFiles).toHaveLength(1);
+      const summary = join(summaries, htmlFiles[0]!);
+      expect(readFileSync(summary, 'utf8')).toContain('充足 · Captured first run evidence · summary.md');
+
+      const second = await saveResult({ 'second-result.txt': 'Second result\n' });
+      const integrated = await call(client, mergeTool, { taskName: second.taskName, expectedSha: second.sha });
+      expect(integrated.isError, firstTextContent(integrated.content)).toBeUndefined();
+      expect(readdirSync(summaries).filter((file) => file.endsWith('.html'))).toEqual(htmlFiles);
+      const before = readFileSync(summary, 'utf8');
+      expect(before).toContain(git(cwd, ['rev-parse', branch]));
+      expect(before).toContain('first-result.txt');
+      expect(before).toContain('second-result.txt');
+      expect(before).toContain('Captured first run evidence');
+      expect(before).toContain('passing.test.ts: passed');
+      expect(before).toContain('failing.test.ts: failed');
+      expect(before).toContain('deferred.test.ts: not run');
+      expect(before).toContain('Skipped evidence');
+      expect(before).toMatch(/Screenshot and recording collection is not included/u);
+      expect(before).not.toContain('Evidence from unmerged run');
+      expect(before).not.toContain('unmerged.test.ts');
+
+      const repeated = await call(client, mergeTool, { taskName: second.taskName, expectedSha: second.sha });
+      expect(repeated.isError, firstTextContent(repeated.content)).toBeUndefined();
+      expect(readFileSync(summary, 'utf8')).toBe(before);
+    });
+  });
+
   it.each([false, true])('[SCN-TL-CLEAN-P3] preserves the integrated worktree, run artifacts, metadata, and completed task with already included=%s', async (included) => {
     const task = await saveResult({ 'result.txt': 'integrated work\n' });
     const clone = saveTaskClone(task);
@@ -1930,14 +1998,17 @@ describe('goal PR publication and merge through manager MCP', () => {
   const pullRequest = { number: 1950, url: 'https://github.com/example/project/pull/1950' };
   const mergeTool = 'takt_merge_goal_pr';
 
+  const config = [
+    'provider: mock', 'language: ja', 'branch_name_strategy: romaji', 'vcs_provider: github',
+    'manager:', '  main_merge: approve', '  auto_run: false', '',
+  ].join('\n');
+
   beforeEach(async () => {
     cwd = realpathSync(mkdtempSync(join(tmpdir(), 'takt-goal-pr-')));
     initializeRepository(cwd);
     mkdirSync(join(cwd, '.takt'), { recursive: true });
-    writeFileSync(join(cwd, '.takt', 'config.yaml'), [
-      'provider: mock', 'language: ja', 'branch_name_strategy: romaji', 'vcs_provider: github',
-      'manager:', '  main_merge: approve', '  auto_run: false', '',
-    ].join('\n'));
+    // The legacy body tests compare exact text. The nested summary tests use the production default.
+    writeFileSync(getProjectConfigPath(cwd), `${config}pr_summary:\n  enabled: false\n`);
     remote = join(cwd, '.takt', 'origin.git');
     git(cwd, ['init', '--bare', remote]);
     git(cwd, ['remote', 'add', 'origin', remote]);
@@ -1989,7 +2060,7 @@ describe('goal PR publication and merge through manager MCP', () => {
       expect(root).toBe(cwd);
       const pr = prs.find((item) => item.number === number);
       if (pr === undefined || pr.base === undefined) throw new Error('Unknown fake PR');
-      return { number, headBranch: pr.branch, headSha: sha, baseBranch: pr.base, sameRepository: true,
+      return { number, prUrl: pr.url, headBranch: pr.branch, headSha: prHeadSha, baseBranch: pr.base, sameRepository: true,
         headRepositoryUrl: 'https://github.com/example/project.git',
         headRepositoryPushUrls: ['https://github.com/example/project.git'] };
     });
@@ -2004,6 +2075,1277 @@ describe('goal PR publication and merge through manager MCP', () => {
   function complete(client: Client, overrides: Record<string, unknown> = {}) {
     return client.callTool({ name: 'takt_complete_goal', arguments: { cwd, goalId, expectedSha: sha, summary, humanChecks, ...overrides } });
   }
+
+  describe('result summaries', () => {
+    const start = '<!-- takt:pr-summary:start -->';
+    const end = '<!-- takt:pr-summary:end -->';
+    const criterion = '検証結果を確認できる';
+    const proxyPassword = 'fixture-proxy-password';
+    let directory: string;
+
+    beforeEach(() => {
+      writeFileSync(getProjectConfigPath(cwd), config);
+      vi.stubEnv('GH_REPO', 'github.com/example/project');
+      invalidateResolvedConfigCache(cwd);
+      directory = join(cwd, '.takt', 'summaries');
+    });
+
+    afterEach(() => {
+      vi.unstubAllEnvs();
+      invalidateGlobalConfigCache();
+    });
+
+    function summaryPages() {
+      expect(existsSync(directory), 'The goal PR must have a local summary directory').toBe(true);
+      return readdirSync(directory, { recursive: true, encoding: 'utf8' })
+        .filter((file) => file.endsWith('.html')).map((file) => join(directory, file));
+    }
+
+    function savedSummary() {
+      const pages = summaryPages();
+      expect(pages).toHaveLength(1);
+      const path = pages[0]!;
+      return { path, html: readFileSync(path, 'utf8') };
+    }
+
+    function fixtureGoalHttpsObservation(repository: string, ref: string, transportLog: string, options: {
+      rejectsAuthentication: boolean; usernameOnly: boolean; omitsHelperPassword: boolean; useHttpPath: boolean;
+      helperScope: 'matching' | 'other' | 'global';
+      realHttps?: true;
+    }) {
+      const bin = join(cwd, '.takt', 'fixture-https');
+      mkdirSync(bin);
+      const gitExecutable = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+      const username = `fixture-${crypto.randomUUID()}`;
+      const password = `fixture-${crypto.randomUUID()}%+`;
+      const canSuppressPrompt = !options.realHttps || git(cwd, ['help', '--config']).split('\n').includes('credential.interactive');
+      vi.stubEnv('TAKT_TEST_GOAL_REF_USERNAME', username);
+      vi.stubEnv('TAKT_TEST_GOAL_REF_PASSWORD', password);
+      const common = `
+const { spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const git = ${JSON.stringify(gitExecutable)};
+const repository = ${JSON.stringify(repository + '.git')};
+const remote = ${JSON.stringify(remote)};
+const ref = ${JSON.stringify(ref)};
+const username = process.env.TAKT_TEST_GOAL_REF_USERNAME;
+const password = process.env.TAKT_TEST_GOAL_REF_PASSWORD;
+const safePasswords = (s) => ![password, encodeURIComponent(password), ${JSON.stringify(proxyPassword)}].some((value) => s.includes(value));
+const safe = (s) => !s.includes(username) && safePasswords(s);
+const log = (...event) => fs.appendFileSync(${JSON.stringify(transportLog)}, JSON.stringify(event) + '\\n');
+`;
+      if (options.usernameOnly) {
+        const helper = join(bin, 'credential-helper');
+        writeFileSync(helper, `#!${process.execPath}
+${common}
+const fields = new Map(fs.readFileSync(0, 'utf8').trimEnd().split('\\n').map(line => {
+  const i = line.indexOf('='); return [line.slice(0, i), line.slice(i + 1)];
+}));
+if (process.argv[2] === 'get') {
+  const matched = fields.get('protocol') === 'https' && fields.get('host') === 'github.com'
+    && fields.get('path') === (${options.useHttpPath} ? repository : undefined) && fields.get('username') === username;
+  if (matched) {
+    log('configured credential helper', true);
+    if (!${options.omitsHelperPassword}) process.stdout.write('password=' + password + '\\n\\n');
+  }
+}
+`, { mode: 0o755 });
+        git(cwd, ['config', 'credential.useHttpPath', String(options.useHttpPath)]);
+        const helperUsername = options.helperScope === 'other' ? 'fixture-other' : username;
+        const scope = options.helperScope === 'global' ? 'credential' : `credential "https://${helperUsername}@github.com/${repository}.git"`;
+        appendFileSync(join(cwd, '.git', 'config'), `\n[${scope}]\n\thelper = "!\\"${helper}\\""\n`);
+      }
+      writeFileSync(join(bin, 'git'), `#!${process.execPath}
+${common}
+const args = process.argv.slice(2);
+if (args.slice(-5).join(' ') === 'remote get-url --push --all origin') {
+  const url = new URL('https://github.com/' + repository);
+  url.username = encodeURIComponent(username);
+  if (!${options.usernameOnly}) url.password = encodeURIComponent(password);
+  console.log(url.href);
+} else if (args.includes('ls-remote') && args.at(-1) === ref && args.at(-2)?.startsWith('takt-goal-pr-')) {
+  const result = spawnSync(git, args, { encoding: 'utf8' });
+  // Older Git versions can include the proxy username in their private password-prompt diagnostic.
+  const safeDiagnostic = ${canSuppressPrompt} ? safe : safePasswords;
+  log('git observation', args.every(safe), safeDiagnostic(result.stderr || ''), safe(result.stdout || ''));
+  if (safe(result.stderr || '')) process.stderr.write(result.stderr || '');
+  if (safe(result.stdout || '')) process.stdout.write(result.stdout || '');
+  process.exit(result.status ?? 1);
+} else {
+  const push = args.indexOf('push');
+  if (push >= 0 && args[push + 1] === '--' && args[push + 2] === 'origin') {
+    const head = spawnSync(git, ['--git-dir', remote, 'rev-parse', ref], { encoding: 'utf8' }).stdout.trim();
+    log('git-receive-pack', repository, head);
+    args[push + 2] = remote;
+  }
+  process.exit(spawnSync(git, args, { stdio: 'inherit' }).status ?? 1);
+}
+`, { mode: 0o755 });
+      const https = options.realHttps
+        ? `
+const path = new URL(process.argv.at(-1)).pathname;
+log('https via proxy', path, process.argv.every(safe));
+process.exit(spawnSync(${JSON.stringify(join(git(cwd, ['--exec-path']), 'git-remote-https'))},
+  process.argv.slice(2), { stdio: 'inherit' }).status ?? 1);
+`
+        : `
+${common}
+const url = new URL(process.argv.at(-1));
+const path = url.pathname.slice(1);
+const endpoint = url.protocol === 'https:' && url.host === 'github.com' && path === repository;
+const get = (protocol, host, targetPath) => spawnSync(git, ['credential', 'fill'], {
+  input: 'protocol=' + protocol + '\\nhost=' + host + '\\npath=' + targetPath + '\\n\\n', encoding: 'utf8',
+});
+const scoped = 'protocol=https\\nhost=github.com\\npath=' + path + '\\n';
+const accepted = get('https', url.host, path);
+const matches = accepted.status === 0 && accepted.stdout.includes('username=' + username + '\\n')
+  && accepted.stdout.includes('password=' + password + '\\n');
+const rejectsOtherTargets = [['http', url.host, path], ['https', 'other.example', path], ['https', url.host + ':444', path],
+  ['https', url.host, 'example/other.git']]
+  .every((target) => { const denied = get(...target); return denied.status !== 0 && safe(denied.stdout) && safe(denied.stderr); });
+const ignoresWrites = ['approve', 'reject'].every((op) => {
+  const result = spawnSync(git, ['credential', op], {
+    input: scoped + 'username=' + username + '\\npassword=' + password + '\\n\\n', encoding: 'utf8',
+  });
+  return result.status === 0 && result.stdout === '' && safe(result.stderr);
+});
+const head = spawnSync(git, ['--git-dir', remote, 'rev-parse', ref], { encoding: 'utf8' }).stdout.trim();
+log('https observation', path, head, endpoint, process.argv.every(safe), matches, rejectsOtherTargets, ignoresWrites);
+if (!endpoint || !matches || ${options.rejectsAuthentication}) {
+  console.error('fixture HTTPS authentication refused');
+  process.exit(1);
+}
+const lines = require('node:readline').createInterface({ input: process.stdin });
+lines.on('line', (line) => {
+  if (line === 'capabilities') console.log('');
+  else if (line === 'list') console.log(head + ' ' + ref + '\\n');
+  else if (line === '') lines.close();
+});
+`;
+      writeFileSync(join(bin, 'git-remote-https'), `#!${process.execPath}
+${options.realHttps ? common : ''}${https}`, { mode: 0o755 });
+      vi.stubEnv('GIT_EXEC_PATH', bin);
+      vi.stubEnv('PATH', bin + delimiter + process.env.PATH);
+      return (text: string) => ![username, password, encodeURIComponent(password), proxyPassword].some((value) => text.includes(value));
+    }
+
+    async function withGoalRefProxy<T>(omitsProxyPassword: boolean, action: (observations: {
+      proxy: { authenticated: boolean; usedRepositoryPassword: boolean }[];
+      repository: () => { authenticated: boolean }[];
+    }) => Promise<T>): Promise<T> {
+      const root = join(cwd, '.takt', 'proxy');
+      mkdirSync(join(root, 'example'), { recursive: true });
+      symlinkSync(remote, join(root, 'example', 'project.git'));
+      execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+        '-keyout', join(root, 'key.pem'), '-out', join(root, 'cert.pem'), '-days', '1',
+        '-subj', '/CN=github.com', '-addext', 'subjectAltName=DNS:github.com'], { stdio: 'pipe' });
+      vi.stubEnv('GIT_SSL_CAINFO', join(root, 'cert.pem'));
+      vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
+      vi.stubEnv('GIT_CONFIG_GLOBAL', join(root, 'empty.gitconfig'));
+      vi.stubEnv('NO_PROXY', '');
+      vi.stubEnv('no_proxy', '');
+      const username = process.env.TAKT_TEST_GOAL_REF_USERNAME!;
+      const repoPassword = process.env.TAKT_TEST_GOAL_REF_PASSWORD!;
+      const requestLog = join(root, 'requests');
+      const upstream = spawn(process.execPath, [join(process.cwd(), 'src/__tests__/helpers/merge-git-server.mjs')], {
+        env: { ...process.env, GIT_EXEC_PATH: undefined, MERGE_TEST_ROOT: root,
+          MERGE_TEST_ROUTES: JSON.stringify([{ path: 'example/project.git', credential: `${username}:${repoPassword}` }]),
+          MERGE_TEST_REQUEST_LOG: requestLog }, stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      const stopped = once(upstream, 'exit');
+      const proxy: { authenticated: boolean; usedRepositoryPassword: boolean }[] = [];
+      const sockets = new Set<Socket>();
+      const listener = createServer();
+      listener.on('connection', (socket) => {
+        sockets.add(socket);
+        socket.on('close', () => sockets.delete(socket));
+      });
+      try {
+        const [portOutput] = await Promise.race([
+          once(upstream.stdout!, 'data', { signal: AbortSignal.timeout(5000) }),
+          stopped.then(() => { throw new Error('Fixture HTTPS server stopped before listening'); }),
+        ]);
+        const port = Number(String(portOutput).trim());
+        listener.on('connect', (request, socket, buffered) => {
+          const auth = request.headers['proxy-authorization'];
+          const basic = (password: string) => `Basic ${Buffer.from(`${username}:${password}`).toString('base64')}`;
+          const authenticated = auth === basic(proxyPassword);
+          proxy.push({ authenticated, usedRepositoryPassword: auth === basic(repoPassword) });
+          if (!authenticated || request.url !== 'github.com:443') {
+            socket.end('HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="fixture"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
+            return;
+          }
+          const tunnel = connect({ host: '127.0.0.1', port }, () => {
+            socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+            if (buffered.length > 0) tunnel.write(buffered);
+            socket.pipe(tunnel).pipe(socket);
+          });
+          socket.on('error', () => tunnel.destroy());
+          socket.on('close', () => tunnel.destroy());
+          tunnel.on('error', () => socket.destroy());
+          tunnel.on('close', () => socket.destroy());
+        });
+        listener.listen(0, '127.0.0.1');
+        await once(listener, 'listening');
+        const proxyHost = `127.0.0.1:${(listener.address() as AddressInfo).port}`;
+        const proxyUrl = `http://${username}@${proxyHost}`;
+        const helper = join(root, 'proxy-credential');
+        const helperRequest = join(root, 'proxy-credential-request');
+        writeFileSync(helper, `#!${process.execPath}
+const { readFileSync, writeFileSync } = require('node:fs');
+const fields = new Set(readFileSync(0, 'utf8').split('\\n'));
+if (process.argv[2] === 'get' && fields.has('protocol=http') && fields.has('host=${proxyHost}')
+  && fields.has('username=' + process.env.TAKT_TEST_GOAL_REF_USERNAME)) {
+  writeFileSync(${JSON.stringify(helperRequest)}, '');
+  if (!${omitsProxyPassword}) process.stdout.write('password=${proxyPassword}\\n\\n');
+}
+`, { mode: 0o755 });
+        git(cwd, ['config', 'http.proxy', proxyUrl]);
+        git(cwd, ['config', 'http.curloptResolve', 'github.com:443:127.0.0.1']);
+        git(cwd, ['config', `credential.${proxyUrl}.helper`, `!"${helper}"`]);
+        const result = await action({
+          proxy,
+          repository: () => existsSync(requestLog)
+            ? readFileSync(requestLog, 'utf8').trim().split('\n').map((line) => JSON.parse(line))
+            : [],
+        });
+        expect(existsSync(helperRequest)).toBe(true);
+        return result;
+      } finally {
+        for (const socket of sockets) socket.destroy();
+        if (listener.listening) await new Promise<void>((resolve) => listener.close(() => resolve()));
+        upstream.kill();
+        await stopped;
+      }
+    }
+
+    function publishedSummary(): string {
+      expect(prs).toHaveLength(1);
+      const lines = prs[0]!.body.split(/\r?\n/u);
+      const first = lines.indexOf(start);
+      expect(first).toBeGreaterThanOrEqual(0);
+      expect(lines.lastIndexOf(start)).toBe(first);
+      const last = lines.indexOf(end);
+      expect(last).toBeGreaterThan(first);
+      expect(lines.lastIndexOf(end)).toBe(last);
+      return lines.slice(first + 1, last).join('\n');
+    }
+
+    async function createGoalPr(client: Client) {
+      const result = await complete(client);
+      expect(result.isError, firstTextContent(result.content)).toBeUndefined();
+      expect(await new GoalStore(cwd).get(goalId)).toMatchObject({ status: 'awaiting_merge', pullRequest });
+    }
+
+    async function setGherkin(gherkin: string) {
+      await new GoalStore(cwd).update(goalId, (goal) => ({ ...goal, specifications: { gherkin } }));
+    }
+
+    it('creates one HTML for the whole goal PR diff and ignores it outside run reports', async () => {
+      const extraBlob = git(cwd, ['hash-object', '-w', '--stdin'], 'later verification\n');
+      const existingBlob = git(cwd, ['rev-parse', `${sha}:goal-result.txt`]);
+      const tree = git(cwd, ['mktree'], `100644 blob ${existingBlob}\tgoal-result.txt\n100644 blob ${extraBlob}\tlater-verification.txt\n`);
+      sha = git(cwd, ['commit-tree', tree, '-p', sha, '-m', 'Add later verification']);
+      prHeadSha = sha;
+      git(cwd, ['update-ref', `refs/heads/${branch}`, sha]);
+
+      await withServer(cwd, 'manager', createGoalPr);
+
+      const { path, html } = savedSummary();
+      expect(html).toContain(sha);
+      expect(html).toContain('goal-result.txt');
+      expect(html).toContain('later-verification.txt');
+      expect(existsSync(join(directory, '.gitignore'))).toBe(true);
+      expect(git(cwd, ['check-ignore', '--', path])).toBe(path);
+    });
+
+    it.each([false, true].flatMap((preserveWorktree) => (['converges', 'stays at the old head'] as const)
+      .map((publication) => ({ preserveWorktree, publication }))))(
+      'summarizes integrated clone reports after reopening (preserveWorktree=$preserveWorktree, head $publication)',
+      async ({ preserveWorktree, publication }) => {
+        const cloneBase = join(cwd, '.takt', 'takt-worktrees');
+        saveGlobalConfig({ language: 'ja', autoFetch: false, worktreeDir: cloneBase });
+        writeFileSync(getProjectConfigPath(cwd), `${config}  preserve_goal_worktree: ${preserveWorktree}\n`);
+        invalidateResolvedConfigCache(cwd);
+        vi.stubEnv('GIT_AUTHOR_DATE', '2026-10-04T14:44:00Z');
+        vi.stubEnv('GIT_COMMITTER_DATE', '2026-10-04T14:44:00Z');
+        await withServer(cwd, 'manager', async (client) => {
+          await createGoalPr(client);
+          const published = savedSummary();
+          const previousBody = prs[0]!.body;
+          const previousHead = sha;
+          const reopened = await client.callTool({ name: 'takt_reopen_goal', arguments: { cwd, goalId, reason: '追加作業' } });
+          expect(reopened.isError, firstTextContent(reopened.content)).toBeUndefined();
+
+          const file = git(cwd, ['hash-object', '-w', '--stdin'], 'New integrated result\n');
+          const oldFile = git(cwd, ['rev-parse', `${previousHead}:goal-result.txt`]);
+          const tree = git(cwd, ['mktree'], `100644 blob ${oldFile}\tgoal-result.txt\n100644 blob ${file}\tintegrated.txt\n`);
+          const taskHead = git(cwd, ['commit-tree', tree, '-p', previousHead, '-m', 'New integrated result']);
+          const taskBranch = 'takt/reopened-result';
+          git(cwd, ['update-ref', `refs/heads/${taskBranch}`, taskHead]);
+          const runner = new TaskRunner(cwd);
+          const queued = runner.addTask('Add a reopened result', { workflow: 'default', worktree: true, branch: taskBranch,
+            goal_id: goalId, goal_purpose: 'Verify the reopened result' });
+          const claim = runner.claimTask(queued.name, 'builtin');
+          if (claim.kind !== 'claimed') throw new Error('Expected a claimed goal task');
+          const runSlug = 'reopened-result';
+          const worktreePath = join(cloneBase, queued.name);
+          mkdirSync(cloneBase, { recursive: true });
+          git(cwd, ['clone', '--shared', '--no-checkout', '--', cwd, worktreePath]);
+          git(worktreePath, ['checkout', '--detach', taskHead]);
+          saveCloneMeta(cwd, taskBranch, worktreePath);
+          const task = runner.updateRunningTaskExecution(queued.name, { runSlug, branch: taskBranch, worktreePath });
+          const time = new Date().toISOString();
+          runner.completeTask({ task, success: true, branch: taskBranch,
+            completion: { success: true, interrupted: false, branch: taskBranch, sha: taskHead },
+            response: '', executionLog: [], startedAt: time, completedAt: time });
+          const reports = join(worktreePath, '.takt', 'runs', runSlug, 'reports');
+          mkdirSync(reports, { recursive: true });
+          const evidence = 'Observed the result after reopening';
+          const reportPath = join(reports, 'summary.md');
+          const report = `## 要件充足\n- ${criterion}：充足。${evidence}`;
+          writeFileSync(reportPath, report);
+          const criterionResult = `充足 · ${evidence} · summary.md`;
+          const criterionRow = `<tr><th scope="row">${criterion}</th><td>${criterionResult}</td></tr>`;
+          const integrate = () => client.callTool({ name: 'takt_merge_goal_task',
+            arguments: { cwd, goalId, taskName: queued.name, expectedSha: taskHead } });
+          const integrated = await integrate();
+          expect(integrated.isError, firstTextContent(integrated.content)).toBeUndefined();
+          expect(existsSync(join(cwd, '.takt', 'runs', runSlug))).toBe(false);
+          expect(existsSync(worktreePath)).toBe(preserveWorktree);
+          expect(existsSync(getCloneMetaPath(cwd, taskBranch))).toBe(preserveWorktree);
+          if (preserveWorktree) expect(readFileSync(reportPath, 'utf8')).toBe(report);
+          expect(await readSummaryReportSnapshot(cwd, goalId, runSlug))
+            .toEqual(preserveWorktree ? undefined : [{ filename: 'summary.md', content: report }]);
+          sha = git(cwd, ['rev-parse', branch]);
+          expect(sha).not.toBe(previousHead);
+          expect(git(cwd, ['rev-parse', `${sha}^2`])).toBe(taskHead);
+          const pendingKey = summaryKey('goal', goalId);
+          expect((await listSummaryPages(cwd)).map(({ key }) => key)).toContain(pendingKey);
+          const pending = await readSummaryPage(cwd, pendingKey);
+          for (const value of [`<code>${sha}</code>`, 'integrated.txt', criterionRow]) expect(pending?.toString()).toContain(value);
+          expect(readFileSync(published.path, 'utf8')).toBe(published.html);
+          expect(prs[0]!.body).toBe(previousBody);
+          expect(git(remote, ['rev-parse', branch])).toBe(previousHead);
+          expect((await integrate()).isError).toBeUndefined();
+          expect(git(cwd, ['rev-parse', branch])).toBe(sha);
+          expect(await readSummaryPage(cwd, pendingKey)).toEqual(pending);
+
+          const read = vi.mocked(githubPr.fetchPrDetails).getMockImplementation()!;
+          const deadline = new AbortController();
+          const timeout = AbortSignal.timeout.bind(AbortSignal);
+          if (publication === 'stays at the old head') {
+            vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => ms === 90_000 ? deadline.signal : timeout(ms));
+          }
+          vi.mocked(githubPr.fetchPrDetails).mockImplementationOnce(async (...args) => {
+            if (publication === 'converges') prHeadSha = sha;
+            const details = await read(...args);
+            if (publication === 'stays at the old head') void setImmediate().then(() => deadline.abort());
+            return details;
+          });
+          await createGoalPr(client);
+          expect(git(remote, ['rev-parse', branch])).toBe(sha);
+          if (publication === 'converges') {
+            expect(await readSummaryPage(cwd, pendingKey)).toBeUndefined();
+            const updated = savedSummary();
+            expect(updated.path).toBe(published.path);
+            expect(updated.html).toContain(`<code>${sha}</code>`);
+            expect(updated.html).toContain(criterionRow);
+            expect(publishedSummary().split('\n')).toContain(`- ${criterion} — ${criterionResult}`);
+          } else {
+            expect(await readSummaryPage(cwd, pendingKey)).toEqual(pending);
+            expect(readFileSync(published.path, 'utf8')).toBe(published.html);
+            expect(prs[0]!.body).toBe(previousBody);
+          }
+        });
+      },
+    );
+
+    it('keeps separate HTML files for the same PR number in different repositories', async () => {
+      await withServer(cwd, 'manager', async (client) => {
+        await createGoalPr(client);
+        const first = savedSummary();
+
+        const nextGoal = { ...goalRecord(), id: '550e8400-e29b-41d4-a716-446655440001',
+          objective: 'Second repository verification', branch: 'takt/second-repository' };
+        const nextPr = { number: pullRequest.number, url: 'https://github.com/example/second/pull/1950' };
+        vi.stubEnv('GH_REPO', 'github.com/example/second');
+        const nextRemote = join(cwd, '.takt', 'second-origin.git');
+        git(cwd, ['init', '--bare', nextRemote]);
+        git(cwd, ['remote', 'set-url', 'origin', nextRemote]);
+        git(cwd, ['push', 'origin', 'main']);
+        const blob = git(cwd, ['hash-object', '-w', '--stdin'], 'second repository result\n');
+        const tree = git(cwd, ['mktree'], `100644 blob ${blob}\tsecond-result.txt\n`);
+        const nextSha = git(cwd, ['commit-tree', tree, '-p', 'main', '-m', 'Second repository change']);
+        git(cwd, ['update-ref', `refs/heads/${nextGoal.branch}`, nextSha]);
+        await new GoalStore(cwd).create(nextGoal);
+        vi.mocked(githubPr.createPullRequest).mockImplementationOnce((options, root) => {
+          expect(root).toBe(cwd);
+          expect(git(nextRemote, ['rev-parse', `refs/heads/${options.branch}`])).toBe(nextSha);
+          prs.push({ ...options, ...nextPr });
+          return { success: true, url: nextPr.url };
+        });
+        vi.mocked(githubPr.fetchPrDetails).mockResolvedValue({ ...nextPr, sameRepository: true,
+          headSha: nextSha, headBranch: nextGoal.branch, baseBranch: 'main',
+          headRepositoryUrl: 'https://github.com/example/second.git', headRepositoryPushUrls: [nextRemote] });
+        prStatus.command.mockImplementation(async (args: string[]) => {
+          expect(args[2]).toBe(nextPr.url);
+          const pr = prs.find(({ url }) => url === nextPr.url);
+          if (pr === undefined) throw new Error('Unknown fake PR');
+          if (args[1] === 'edit') { pr.body = args[4]!; return ''; }
+          return JSON.stringify({ ...pr, headRefOid: nextSha, headRefName: nextGoal.branch,
+            baseRefName: 'main', baseRefOid: git(nextRemote, ['rev-parse', 'main']), state: 'OPEN' });
+        });
+
+        const result = await complete(client, { goalId: nextGoal.id, expectedSha: nextSha });
+
+        expect(result.isError, firstTextContent(result.content)).toBeUndefined();
+        expect(await new GoalStore(cwd).get(nextGoal.id)).toMatchObject({ pullRequest: nextPr });
+        const pages = summaryPages();
+        expect(pages).toHaveLength(2);
+        expect(pages).toContain(first.path);
+        expect(readFileSync(first.path, 'utf8')).toBe(first.html);
+        const second = pages.find((path) => path !== first.path)!;
+        expect(readFileSync(second, 'utf8')).toContain(nextSha);
+      });
+    });
+    it('honors project YAML disabling the summary despite global enablement', async () => {
+      writeFileSync(getGlobalConfigPath(), 'pr_summary:\n  enabled: true\n');
+      appendFileSync(getProjectConfigPath(cwd), 'pr_summary:\n  enabled: false\n');
+      invalidateGlobalConfigCache();
+      invalidateResolvedConfigCache(cwd);
+      const setupAgent = vi.spyOn(MockProvider.prototype, 'setup');
+      const setupIsolatedAgent = vi.spyOn(MockProvider.prototype, 'setupIsolatedStructured');
+
+      await withServer(cwd, 'manager', createGoalPr);
+
+      expect(existsSync(directory)).toBe(false);
+      expect(prs).toHaveLength(1);
+      expect(prs[0]!.body.split(/\r?\n/u)).not.toContain(start);
+      expect(setupAgent).not.toHaveBeenCalled();
+      expect(setupIsolatedAgent).not.toHaveBeenCalled();
+    });
+
+    it('honors global YAML disabling summaries when the project has no summary setting', async () => {
+      expect(readFileSync(getProjectConfigPath(cwd), 'utf8')).not.toContain('pr_summary');
+      writeFileSync(getGlobalConfigPath(), 'pr_summary:\n  enabled: false\n');
+      invalidateGlobalConfigCache();
+      invalidateResolvedConfigCache(cwd);
+      const setup = vi.spyOn(MockProvider.prototype, 'setupIsolatedStructured');
+
+      await withServer(cwd, 'manager', createGoalPr);
+
+      expect(existsSync(directory)).toBe(false);
+      expect(prs).toHaveLength(1);
+      expect(prs[0]!.body).not.toContain(start);
+      expect(setup).not.toHaveBeenCalled();
+    });
+
+    it('sends the summary privacy instruction to the isolated provider', async () => {
+      const setup = vi.spyOn(MockProvider.prototype, 'setupIsolatedStructured');
+
+      await withServer(cwd, 'manager', createGoalPr);
+
+      expect(setup).toHaveBeenCalledWith(expect.objectContaining({
+        name: 'pr-summary',
+        systemPrompt: expect.stringMatching(/never include secrets, credentials or personal information/iu),
+      }));
+      expect(savedSummary().html).toContain('Review');
+    });
+
+    it('keeps the goal completion and its created PR when summary storage fails', async () => {
+      writeFileSync(directory, 'blocks creation of the summary directory');
+
+      await withServer(cwd, 'manager', createGoalPr);
+
+      expect(prs).toHaveLength(1);
+      expect(readFileSync(directory, 'utf8')).toBe('blocks creation of the summary directory');
+    });
+
+    it.each(['COMPLETE', 'ABORT'] as const)('summarizes tracked unstaged changes of a non-PR run only when it reaches %s', async (next) => {
+      writeFileSync(join(cwd, '.takt', '.gitignore'), '*\n');
+      const workflowDir = join(cwd, '.takt', 'workflows');
+      mkdirSync(workflowDir, { recursive: true });
+      writeFileSync(join(workflowDir, 'local-result.yaml'), stringifyYaml({ name: 'local-result', initial_step: 'finish',
+        steps: [{ name: 'finish', mode: 'system', rules: [{ condition: 'when(true)', next }] }],
+      }));
+      const blob = git(cwd, ['hash-object', '-w', '--stdin'], 'Original tracked result\n');
+      const baseline = git(cwd, ['mktree'], `100644 blob ${blob}\ttracked.txt\n`);
+      const commit = git(cwd, ['commit-tree', baseline, '-p', 'HEAD', '-m', 'Track the result file']);
+      git(cwd, ['update-ref', 'HEAD', commit]);
+      git(cwd, ['read-tree', '-u', '--reset', commit]);
+      writeFileSync(join(cwd, 'tracked.txt'), 'Still present only in the working copy\n');
+      expect(git(cwd, ['status', '--porcelain', '--', 'tracked.txt']).trimEnd()).toMatch(/^\s*M tracked\.txt$/u);
+      expect(git(cwd, ['diff', '--cached', '--name-only', '--', 'tracked.txt'])).toBe('');
+      const runner = new TaskRunner(cwd);
+      const queued = runner.addTask('Record the local verification result', { workflow: 'local-result', worktree: false, auto_pr: false });
+      const claim = runner.claimTask(queued.name, 'builtin');
+      if (claim.kind !== 'claimed') throw new Error('Fixture task was not claimed');
+      const before = git(cwd, ['rev-parse', 'HEAD']);
+
+      const success = await executeRunTaskAndComplete(claim.task, runner, cwd, { provider: 'mock' }, { outputMode: 'silent' });
+
+      expect(success).toBe(next === 'COMPLETE');
+      expect(githubPr.createPullRequest).not.toHaveBeenCalled();
+      expect(git(cwd, ['rev-parse', 'HEAD'])).toBe(before);
+      if (next === 'ABORT') {
+        expect(existsSync(directory)).toBe(false);
+      } else {
+        const { html } = savedSummary();
+        expect(html).toContain(before);
+        expect(html).toContain('tracked.txt');
+        expect(html).toContain('Still present only in the working copy');
+      }
+    });
+
+    it.each([false, true])('isolates summary storage failure from a successful clone run (blocked: %s)', async (blocked) => {
+      appendFileSync(getProjectConfigPath(cwd), 'workflow_system_commands:\n  custom_scripts: true\n');
+      invalidateResolvedConfigCache(cwd);
+      const workflowDir = join(cwd, '.takt', 'workflows');
+      mkdirSync(workflowDir, { recursive: true });
+      writeFileSync(join(workflowDir, 'clone-result.yaml'), stringifyYaml({
+        name: 'clone-result', initial_step: 'finish',
+        steps: [{ name: 'finish', mode: 'system', system_inputs: [
+          { type: 'command', as: 'result', command: 'printf "Result written inside the clone" > clone-result.txt', timeout_ms: 5000 },
+        ], rules: [{ condition: 'when(true)', next: 'COMPLETE' }] }],
+      }));
+      if (blocked) writeFileSync(directory, 'blocks summary storage');
+      const runner = new TaskRunner(cwd);
+      const queued = runner.addTask('Run without a PR in a clone', {
+        workflow: 'clone-result', worktree: join(cwd, '.takt', 'clones'), auto_pr: false, base_branch: 'main',
+      });
+      const claim = runner.claimTask(queued.name, 'builtin');
+      if (claim.kind !== 'claimed') throw new Error('Fixture task was not claimed');
+      const completed = await executeRunTaskAndComplete(claim.task, runner, cwd, { provider: 'mock' }, { outputMode: 'silent' });
+      const task = runner.listTaskStateItems().find(({ name }) => name === queued.name);
+      expect(completed, JSON.stringify(task?.failure)).toBe(true);
+      expect(task?.status).toBe('completed');
+      expect(task?.worktreePath).toBeDefined();
+      expect(githubPr.createPullRequest).not.toHaveBeenCalled();
+      expect(existsSync(join(cwd, 'clone-result.txt'))).toBe(false);
+      expect(readFileSync(join(task!.worktreePath!, 'clone-result.txt'), 'utf8')).toBe('Result written inside the clone');
+      if (blocked) {
+        expect(readFileSync(directory, 'utf8')).toBe('blocks summary storage');
+      } else {
+        const { html } = savedSummary();
+        expect(html).toContain(git(task!.worktreePath!, ['rev-parse', 'HEAD']));
+        expect(html).toContain('clone-result.txt');
+        expect(html).toContain('Result written inside the clone');
+      }
+    });
+
+    it('renders the declared Gherkin steps in an embedded SVG in order', async () => {
+      await setGherkin(['Feature: Publication', '  Rule: Approval', '    Scenario: Publish',
+        '      Given Draft ready', '      When Publish draft', '      Then Result visible'].join('\n'));
+
+      await withServer(cwd, 'manager', createGoalPr);
+
+      const { html } = savedSummary();
+      const svg = html.match(/<svg\b[^>]*>[\s\S]*?<\/svg>/u)?.[0];
+      expect(svg).toMatch(/Draft ready[\s\S]*Publish draft[\s\S]*Result visible/u);
+    });
+
+    it('uses confirmed checklist evidence from integrated runs in both HTML and the PR body', async () => {
+      const unverified = '公開本文を更新できる';
+      const withoutEvidence = '追加結果を確認できる';
+      await new GoalStore(cwd).update(goalId, (goal) => ({ ...goal, acceptanceCriteria: [criterion, unverified, withoutEvidence] }));
+      const runner = new TaskRunner(cwd);
+      const queued = runner.addTask('Record verification', { workflow: 'default', worktree: false, goal_id: goalId, goal_purpose: 'Verify the result' });
+      const claim = runner.claimTask(queued.name, 'builtin');
+      if (claim.kind !== 'claimed') throw new Error('Expected a claimed verification task');
+      const runSlug = 'integrated-requirement-evidence';
+      const task = runner.updateRunningTaskExecution(queued.name, { runSlug, branch });
+      const time = new Date().toISOString();
+      runner.completeTask({ task, success: true, branch, completion: { success: true, interrupted: false, branch, sha },
+        response: '', executionLog: [], startedAt: time, completedAt: time });
+      const reports = join(cwd, '.takt', 'runs', runSlug, 'reports');
+      mkdirSync(reports, { recursive: true });
+      writeFileSync(join(reports, 'summary.md'), [
+        '## 要件充足', `- ${criterion}：充足。HTMLに results.txt を確認`, `- ${withoutEvidence}：充足。`,
+        '## レビュー履歴', `- ${unverified}：充足。確認結果に含めない記録`,
+      ].join('\n'));
+
+      await withServer(cwd, 'manager', createGoalPr);
+
+      const criteriaTable = savedSummary().html.match(/<table>[\s\S]*?<\/table>/u)?.[0];
+      for (const output of [criteriaTable, publishedSummary()]) {
+        expect(output).toContain('充足 · HTMLに results.txt を確認 · summary.md');
+        expect(output).toContain('Not verified by the available reports');
+        expect(output).toContain('Unverified · summary.md');
+        expect(output).not.toContain('確認結果に含めない記録');
+      }
+    });
+
+    it.each(['"""', '```'])('does not render %s Doc Strings or comments as Gherkin steps', async (delimiter) => {
+      await setGherkin(['Feature: Publication', '  Scenario: Publish', '    Given Draft ready',
+        `      ${delimiter}`, '      When Example only', `      ${delimiter}`,
+        '    # When Comment only', '    Then Result visible'].join('\n'));
+
+      await withServer(cwd, 'manager', createGoalPr);
+
+      const svg = savedSummary().html.match(/<svg\b[^>]*>[\s\S]*?<\/svg>/u)?.[0];
+      expect(svg).toMatch(/Draft ready[\s\S]*Result visible/u);
+      expect(svg).not.toMatch(/Example\s+only|Comment\s+only/iu);
+    });
+
+    it('does not present an invalid Gherkin document as a valid flow', async () => {
+      await setGherkin(['Feature: Publication', '  Scenario: Publish', '    Given Draft ready',
+        '    Then Invalid source label', '      """', '      When Example only'].join('\n'));
+
+      await withServer(cwd, 'manager', createGoalPr);
+
+      for (const [svg] of savedSummary().html.matchAll(/<svg\b[^>]*>[\s\S]*?<\/svg>/gu)) {
+        expect(svg).not.toMatch(/Invalid\s+source\s+label|Example\s+only/iu);
+      }
+    });
+
+    it('publishes redacted acceptance results and local viewing instructions without diagrams or images by default', async () => {
+      const fakeSecret = 'example-only-publish-redaction-value';
+      vi.stubEnv('API_KEY', fakeSecret);
+      await new GoalStore(cwd).update(goalId, (goal) => ({
+        ...goal, acceptanceCriteria: [`${criterion} ${fakeSecret}`],
+      }));
+      await setGherkin(['Feature: Publication', '  Scenario: Publish', '    Given Draft ready',
+        '    When Publish draft', '    Then Result visible'].join('\n'));
+
+      await withServer(cwd, 'manager', createGoalPr);
+
+      const { html } = savedSummary();
+      expect(html).toMatch(/<svg\b/u);
+      expect(html).toContain('Draft ready');
+      expect(html).toContain(fakeSecret);
+      const published = publishedSummary();
+      expect(published).toContain(criterion);
+      expect(published).not.toContain(fakeSecret);
+      expect(published).not.toContain('Draft ready');
+      expect(published).toMatch(/\.html\b|Web\s*UI/iu);
+      expect(published).not.toMatch(/<\s*(?:svg|img)\b|!\s*\[[^\]]*\]|(?:`{3,}|~{3,})[ \t]*mermaid\b/iu);
+    });
+
+    it('redacts credentials in the published diagram while keeping its local labels', async () => {
+      const known = 'fixture-runtime-value-for-diagram';
+      const formatted = 'fixture-assignment-value-for-diagram';
+      vi.stubEnv('API_KEY', known);
+      appendFileSync(getProjectConfigPath(cwd), 'pr_summary:\n  publish: text_and_diagram\n');
+      invalidateResolvedConfigCache(cwd);
+      await setGherkin(['Feature: Publication', '  Scenario: Publish',
+        `    Given Draft ready with ${known}`, `    When Publish with api_key=${formatted}`,
+        '    Then Result visible'].join('\n'));
+
+      await withServer(cwd, 'manager', createGoalPr);
+
+      const { html } = savedSummary();
+      expect(html).toContain(known);
+      expect(html).toContain(formatted);
+      const diagram = publishedSummary().match(/(?:`{3,}|~{3,})[ \t]*mermaid\b[^\n]*\n([\s\S]+?)\n[ \t]*(?:`{3,}|~{3,})/iu)?.[1];
+      expect(diagram).toMatch(/Draft ready[\s\S]*Result visible/u);
+      expect(diagram).not.toContain(known);
+      expect(diagram).not.toContain(formatted);
+    });
+
+    it('updates the same HTML and replaces the PR summary after a finishing push', async () => {
+      await withServer(cwd, 'manager', createGoalPr);
+      const before = savedSummary();
+      expect(before.html).toContain(sha);
+      expect(publishedSummary()).toContain(criterion);
+      const note = 'Reviewer note to keep verbatim.  ';
+      const obsolete = 'AC1: 未確認';
+      const staleBlock = [start, obsolete, end].join('\n');
+      const oldBody = prs[0]!.body;
+      const first = oldBody.indexOf(start);
+      const last = oldBody.indexOf(end, first) + end.length;
+      prs[0]!.body = `${oldBody.slice(0, first)}${staleBlock}${oldBody.slice(last)}\n\n${note}`;
+
+      const clone = join(cwd, '.takt', 'finishing-clone');
+      git(cwd, ['clone', '--branch', branch, remote, clone]);
+      git(clone, ['config', 'user.name', 'Goal Test']);
+      git(clone, ['config', 'user.email', 'goal@example.test']);
+      writeFileSync(join(clone, 'finishing-result.txt'), 'New verification evidence\n');
+      const finish = (headSha: string, push: (refspec: string, observe?: (head: string) => void) => Promise<void>) => commitAndPushEffect({
+        cwd: clone, projectCwd: cwd, task: 'Finish the goal PR',
+        prExecutionContext: { prNumber: pullRequest.number, prUrl: pullRequest.url, headBranch: branch,
+          baseBranch: 'main', headSha, headRepositoryUrl: remote, headRepositoryPushUrls: [remote] },
+        prGitOperations: {
+          fetch: async (name, refspec) => { git(clone, ['fetch', name, refspec]); },
+          push,
+        },
+      }, { pr: pullRequest.number });
+      const push = async (refspec: string, observe?: (head: string) => void) => {
+        observe?.(git(remote, ['rev-parse', `refs/heads/${branch}`]));
+        git(clone, ['push', 'origin', refspec]);
+        prHeadSha = git(remote, ['rev-parse', `refs/heads/${branch}`]);
+      };
+
+      const result = await finish(sha, push);
+
+      expect(prHeadSha).not.toBe(sha);
+      expect(result).toMatchObject({ success: true, headSha: prHeadSha });
+      const updated = savedSummary();
+      expect(updated.path).toBe(before.path);
+      expect(updated.html).toContain(prHeadSha);
+      expect(updated.html).toContain('finishing-result.txt');
+      const publication = publishedSummary();
+      expect(publication).toContain(criterion);
+      expect(publication).not.toContain(obsolete);
+      expect(prs[0]!.body).toContain(note);
+
+      const updatedHead = prHeadSha;
+      prStatus.command.mockClear();
+      expect(await finish(updatedHead, push)).toMatchObject({ success: true, headSha: updatedHead });
+      writeFileSync(join(clone, 'finishing-result.txt'), 'Unpublished verification evidence\n');
+      expect(await finish(updatedHead, async () => { throw new Error('Fixture push was rejected'); })).toMatchObject({ success: false });
+      expect(git(remote, ['rev-parse', `refs/heads/${branch}`])).toBe(updatedHead);
+      expect(savedSummary()).toEqual(updated);
+      expect(publishedSummary()).toBe(publication);
+      expect(prStatus.command.mock.calls.filter(([args]) => args[1] === 'edit')).toEqual([]);
+
+      const outdatedPublication = `${publication}\nOld result to replace`;
+      prs[0]!.body = prs[0]!.body.replace(publication, outdatedPublication);
+      failBodyEdit = true;
+      expect(await finish(updatedHead, push)).toMatchObject({ success: true, headSha: prHeadSha });
+      expect(prHeadSha).not.toBe(updatedHead);
+      expect(savedSummary().html).toContain(prHeadSha);
+      expect(publishedSummary()).toBe(outdatedPublication);
+      expect(prStatus.command.mock.calls.filter(([args]) => args[1] === 'edit')).toHaveLength(1);
+    });
+
+    it.each([
+      ['continuous push', false], ['continuous push', true],
+      ['unpublished retry', false], ['unpublished retry', true],
+    ] as const)('uses the actual remote head before a %s (push rejected: %s)', async (scenario, rejected) => {
+      await withServer(cwd, 'manager', createGoalPr);
+      const before = savedSummary();
+      const clone = join(cwd, '.takt', 'finishing-clone');
+      git(cwd, ['clone', '--branch', branch, remote, clone]);
+      git(clone, ['config', 'user.name', 'Goal Test']);
+      git(clone, ['config', 'user.email', 'goal@example.test']);
+      const context = { prNumber: pullRequest.number, prUrl: pullRequest.url, headBranch: branch,
+        baseBranch: 'main', headSha: sha, headRepositoryUrl: remote, headRepositoryPushUrls: [remote] };
+      const { operations } = await createPrCloneGitOperations({ cwd: clone, headRepositoryUrl: remote,
+        headRepositoryPushUrls: [remote], baseRepositoryUrl: remote, allowGitHooks: true });
+      const finish = () => commitAndPushEffect({ cwd: clone, projectCwd: cwd, task: 'Finish the goal PR',
+        prExecutionContext: context, prGitOperations: operations }, { pr: pullRequest.number });
+      const respond = prStatus.command.getMockImplementation()!;
+      let previousHead = sha;
+      let delayed = false;
+      prStatus.command.mockImplementation(async (...args) => {
+        if (args[0][1] === 'view' && args[0][4]?.includes('baseRefOid') && !delayed
+          && git(remote, ['rev-parse', `refs/heads/${branch}`]) !== previousHead) {
+          delayed = true;
+        } else {
+          prHeadSha = git(remote, ['rev-parse', `refs/heads/${branch}`]);
+        }
+        return respond(...args);
+      });
+      writeFileSync(join(clone, 'first-finishing-result.txt'), 'First finishing result\n');
+      if (scenario === 'continuous push') {
+        expect(await finish()).toMatchObject({ success: true });
+        previousHead = git(remote, ['rev-parse', `refs/heads/${branch}`]);
+        expect(savedSummary().html).toContain(previousHead);
+      } else {
+        git(clone, ['add', 'first-finishing-result.txt']);
+        git(clone, ['commit', '-m', 'Retain an unpublished result']);
+        const localHead = git(clone, ['rev-parse', 'HEAD']);
+        expect(git(remote, ['rev-parse', `refs/heads/${branch}`])).toBe(sha);
+        context.headSha = await synchronizeRetryPrHead({ projectCwd: cwd, cwd: clone, headSha: sha,
+          headRef: `refs/heads/${branch}`, knownRemoteHeadSha: sha, isFork: false, operations,
+          environment: await buildSafeGitEnvironment(clone, {}) });
+        expect(context.headSha).toBe(localHead);
+      }
+      delayed = false;
+      const note = 'Reviewer note for the next push.  ';
+      prs[0]!.body = prs[0]!.body.replace(publishedSummary(), 'Outdated summary for the previous push') + `\n\n${note}`;
+      if (scenario === 'continuous push') writeFileSync(join(clone, 'second-finishing-result.txt'), 'Second finishing result\n');
+      const unchangedSummary = savedSummary();
+      const unchangedBody = prs[0]!.body;
+      if (rejected) {
+        mkdirSync(join(remote, 'hooks'), { recursive: true });
+        writeFileSync(join(remote, 'hooks', 'pre-receive'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+      }
+      const result = await finish();
+      const head = git(remote, ['rev-parse', `refs/heads/${branch}`]);
+
+      if (rejected) {
+        expect(result).toMatchObject({ success: false });
+        expect(head).toBe(previousHead);
+        expect(git(clone, ['rev-parse', 'HEAD'])).not.toBe(head);
+        expect(savedSummary()).toEqual(unchangedSummary);
+        expect(prs[0]!.body).toBe(unchangedBody);
+        return;
+      }
+      expect(result).toMatchObject({ success: true, headSha: head });
+      expect(head).not.toBe(previousHead);
+      if (scenario === 'unpublished retry') expect(head).toBe(context.headSha);
+      expect(delayed).toBe(true);
+      expect(savedSummary()).toMatchObject({ path: before.path, html: expect.stringContaining(head) });
+      expect(savedSummary().html).toContain(scenario === 'continuous push' ? 'second-finishing-result.txt' : 'first-finishing-result.txt');
+      expect(publishedSummary()).toContain(criterion);
+      expect(prs[0]!.body).toContain(note);
+    });
+
+    it.each([
+      ['resubmission', 'immediate', 1],
+      ['resubmission', 'delayed', 2],
+      ['preparation retry', 'delayed', 2],
+      ['resubmission', 'old head', 2],
+      ['resubmission', 'PR number', 1],
+      ['resubmission', 'URL', 1],
+      ['resubmission', 'head branch', 1],
+      ['resubmission', 'base branch', 1],
+      ['resubmission', 'old head on another base', 1],
+      ['resubmission', 'third SHA', 1],
+      ['resubmission', 'fork', 1],
+      ['resubmission', 'deadline', 2],
+      ['preparation retry', 'deadline', 2],
+      ['resubmission', 'deadline between reads', 1],
+      ['resubmission', 'deadline during read', 2],
+      ['resubmission', 'deadline before observation', 1],
+      ['resubmission', 'mixed heads until deadline', 2],
+      ['resubmission', 'mixed heads after old head', 2],
+      ['resubmission', 'read error at deadline', 2],
+      ['resubmission', 'interrupted', 1],
+    ] as const)('uses both GitHub detail sources on goal %s with %s', async (scenario, response, reads) => {
+      await withServer(cwd, 'manager', async (client) => {
+        await createGoalPr(client);
+        const checksReconciliation = scenario === 'resubmission' && (response === 'deadline' || response === 'old head');
+        if (checksReconciliation) {
+          failBodyEdit = true;
+          const failed = await complete(client);
+          expect(failed.isError).toBe(true);
+          expect(JSON.parse(firstTextContent(failed.content))).toHaveProperty('pullRequestBodyError');
+          expect((await new GoalStore(cwd).get(goalId)).notifications?.some(({ prFailure }) => prFailure !== undefined)).toBe(true);
+          failBodyEdit = false;
+        }
+        const sent = vi.spyOn(goalNotifications, 'sendSavedGoalNotifications').mockResolvedValue();
+        const before = savedSummary();
+        const previousHead = sha;
+        prs[0]!.body = prs[0]!.body.replace(publishedSummary(), 'Outdated goal summary');
+        const previousBody = prs[0]!.body;
+        const blob = git(cwd, ['hash-object', '-w', '--stdin'], 'New result\n');
+        const tree = git(cwd, ['mktree'], `100644 blob ${blob}\tnew-result.txt\n`);
+        sha = git(cwd, ['commit-tree', tree, '-p', previousHead, '-m', 'Update the goal result']);
+        git(cwd, ['update-ref', `refs/heads/${branch}`, sha]);
+        if (scenario === 'preparation retry') {
+          await new GoalStore(cwd).update(goalId, (goal) => ({
+            ...goal, pullRequest: undefined, completion: { ...goal.completion!, goalSha: sha },
+          }));
+        }
+        const commands = join(cwd, '.takt', 'detail-commands');
+        const detailCommands = (): string[][] => readFileSync(commands, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+        const gitCommands = vi.spyOn(goalGit, 'runGoalGit');
+        const bin = join(cwd, '.takt', 'bin');
+        mkdirSync(bin);
+        const gitExecutable = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+        writeFileSync(join(bin, 'git'), `#!/bin/sh
+if [ "$1" = remote ] && [ "$2" = get-url ]; then
+  printf '%s\\n' 'https://github.com/example/project.git'
+else
+  exec "${gitExecutable}" "$@"
+fi
+`, { mode: 0o755 });
+        const expires = response.includes('deadline') || response === 'mixed heads after old head';
+        const stallOnRead = response === 'deadline during read' || response === 'deadline before observation' ? reads : undefined;
+        const fixture = { ...pullRequest, branch, previousHead, head: sha, response, commands, expires, stallOnRead };
+        writeFileSync(join(bin, 'gh'), `#!/usr/bin/env node
+const fs = require('node:fs');
+const fixture = ${JSON.stringify(fixture)};
+const args = process.argv.slice(2);
+fs.appendFileSync(fixture.commands, JSON.stringify(args) + '\\n');
+const commands = fs.readFileSync(fixture.commands, 'utf8').trim().split('\\n').map(JSON.parse);
+const reads = commands.filter(args => args[4] === 'url,headRefOid').length;
+const lag = fixture.expires || (reads === 1 && ['delayed', 'old head', 'old head on another base',
+  'head branch', 'base branch', 'PR number', 'third SHA', 'interrupted'].includes(fixture.response));
+const mixed = fixture.response === 'mixed heads until deadline' || (fixture.response === 'mixed heads after old head' && reads > 1);
+const oldGraphqlHead = lag && !mixed && (fixture.expires || ['old head', 'old head on another base', 'interrupted'].includes(fixture.response));
+const base = fixture.response === 'old head on another base' ? 'release' : 'main';
+if (args[4] === 'url,headRefOid') {
+  if (reads === fixture.stallOnRead) setInterval(() => {}, 1_000);
+  else console.log(JSON.stringify({ url: fixture.response === 'URL' ? fixture.url.replace('/project/', '/other/') : fixture.url,
+    headRefOid: lag ? fixture.previousHead : fixture.head }));
+} else if (args[1] === 'graphql') {
+  if (fixture.response === 'read error at deadline' && reads === 2) process.exit(1);
+  console.log(JSON.stringify({ data: { repository: { pullRequest: {
+    number: fixture.number + (fixture.response === 'PR number' ? 1 : 0),
+    headRefName: fixture.response === 'head branch' ? 'other-branch' : fixture.branch,
+    baseRefName: fixture.response === 'base branch' ? 'release' : base,
+    headRefOid: fixture.response === 'third SHA' ? 'c'.repeat(40) : oldGraphqlHead ? fixture.previousHead : fixture.head,
+    title: 'Goal verification', body: 'Goal result', headRepository: { sshUrl: 'git@github.com:example/project.git' },
+  } } } }));
+} else if (args[4]?.includes('isCrossRepository')) {
+  console.log(JSON.stringify({ url: fixture.url, baseRefName: base, isCrossRepository: fixture.response === 'fork' }));
+} else process.exit(1);
+`, { mode: 0o755 });
+        vi.stubEnv('PATH', bin + delimiter + process.env.PATH);
+        const actual = await vi.importActual<typeof githubPr>('../infra/github/pr.js');
+        const caller = new AbortController();
+        const deadline = new AbortController();
+        const timeout = AbortSignal.timeout.bind(AbortSignal);
+        if (expires) {
+          vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => ms === 90_000 ? deadline.signal : timeout(ms));
+        }
+        let detailReads = 0;
+        vi.mocked(githubPr.fetchPrDetails).mockImplementation(async (...args) => {
+          detailReads++;
+          expect(git(remote, ['rev-parse', `refs/heads/${branch}`])).toBe(sha);
+          const details = actual.fetchPrDetails(...args);
+          if (detailReads === stallOnRead) {
+            const abortAfterCliStarts = vi.waitFor(() => {
+              expect(detailCommands().filter((command) => command[4] === 'url,headRefOid')).toHaveLength(reads);
+            }, { timeout: 5000 }).finally(() => deadline.abort());
+            const [observed] = await Promise.all([details, abortAfterCliStarts]);
+            return observed;
+          }
+          try {
+            return await details;
+          } finally {
+            if (detailReads === reads) {
+              if (response === 'interrupted') setTimeout(() => caller.abort(), 0);
+              else if (response === 'deadline between reads') setTimeout(() => deadline.abort(), 0);
+              else if (expires) deadline.abort();
+            }
+          }
+        });
+        const respond = prStatus.command.getMockImplementation()!;
+        prStatus.command.mockImplementation(async (...args) => {
+          prHeadSha = git(remote, ['rev-parse', `refs/heads/${branch}`]);
+          return respond(...args);
+        });
+        prStatus.command.mockClear();
+        vi.mocked(saveManagerEvent).mockClear();
+        const result = response === 'interrupted'
+          ? await completeTaktGoal({ cwd, goalId, expectedSha: sha, summary, humanChecks }, {}, caller.signal)
+          : await complete(client);
+        const succeeds = ['immediate', 'delayed', 'old head'].includes(response);
+        const skipsUpdate = ['deadline', 'deadline between reads', 'deadline during read'].includes(response);
+        expect(result.isError, firstTextContent(result.content)).toBe(succeeds || skipsUpdate ? undefined : true);
+        expect(detailReads).toBe(reads);
+        const urls = detailCommands().filter(([tool, action]) => tool === 'pr' && action === 'view').map(([, , url]) => url);
+        expect([...new Set(urls)]).toEqual([pullRequest.url]);
+        expect(gitCommands.mock.calls.map(([, args]) => args).filter(([command]) => command === 'push'))
+          .toEqual([['push', '--', 'origin', `${sha}:refs/heads/${branch}`]]);
+        expect(git(remote, ['rev-parse', `refs/heads/${branch}`])).toBe(sha);
+        expect(githubPr.createPullRequest).toHaveBeenCalledOnce();
+        expect(sent).toHaveBeenCalledTimes(response === 'interrupted' ? 0 : 1);
+        if (checksReconciliation) expect(sent.mock.calls[0]![4]).toBe(response === 'old head' ? true : undefined);
+        if (!succeeds) {
+          expect(prStatus.command.mock.calls.filter(([args]) => args[1] === 'edit')).toEqual([]);
+          expect(savedSummary()).toEqual(before);
+          expect(prs[0]!.body).toBe(previousBody);
+          const saved = await new GoalStore(cwd).get(goalId);
+          expect(saved).toMatchObject({ pullRequest });
+          if (skipsUpdate) {
+            expect(saved).toMatchObject({ status: 'awaiting_merge', completion: { goalSha: sha } });
+            const responseBody = JSON.parse(firstTextContent(result.content));
+            expect(responseBody).toMatchObject({ status: 'awaiting_merge', completion: { goalSha: sha }, goal: { pullRequest } });
+            expect(responseBody).not.toHaveProperty('pullRequestBodyError');
+            expect(responseBody).not.toHaveProperty('pullRequestBodyUpdateDeferred');
+            expect(vi.mocked(saveManagerEvent).mock.calls.some(([, event]) => event.kind === 'pr_failed')).toBe(false);
+            expect(prStatus.command.mock.calls.some(([args]) => args[1] === 'view' && args[4] === 'body')).toBe(false);
+            expect(prStatus.command.mock.calls.filter(([args]) => args[1] === 'view' && args[4]?.includes('baseRefOid'))).toHaveLength(1);
+            if (scenario === 'preparation retry') {
+              expect(saved.notifications?.at(-1)).toMatchObject({ kind: 'awaiting_merge', source: 'goal_pr_published' });
+            }
+          }
+          return;
+        }
+        expect(await new GoalStore(cwd).get(goalId)).toMatchObject({ status: 'awaiting_merge', pullRequest, completion: { goalSha: sha } });
+        expect(savedSummary()).toMatchObject({ path: before.path, html: expect.stringContaining(sha) });
+        expect(savedSummary().html).toContain('new-result.txt');
+        expect(publishedSummary()).toContain(criterion);
+        expect(prs[0]!.body).not.toContain('Outdated goal summary');
+      });
+    });
+
+    it.runIf(process.platform !== 'win32').each([
+      ['resubmission', 'converges'], ['preparation retry', 'converges'],
+      ['preparation retry', 'deadline'], ['preparation retry', 'wrong number'],
+      ['resubmission', 'third SHA'], ['resubmission', 'different repository'],
+      ['resubmission', 'ref unavailable'], ['resubmission', 'ref unavailable with current SHA'],
+      ['preparation retry', 'ref unavailable'], ['preparation retry', 'ref unavailable with current SHA'],
+      ['resubmission', 'ref unavailable with wrong base'],
+      ['resubmission', 'publication deadline'],
+      ['resubmission', 'list:converges'], ['resubmission', 'list:deadline'],
+      ['resubmission', 'list:wrong number'], ['resubmission', 'list:third SHA'],
+      ['resubmission', 'different pre-push PR'],
+      ['resubmission', 'https:converges'], ['preparation retry', 'https:converges'],
+      ['resubmission', 'https:deadline'], ['preparation retry', 'https:ref unavailable'],
+      ['resubmission', 'https:different repository'],
+      ['resubmission', 'username:converges'], ['preparation retry', 'username:converges'],
+      ['resubmission', 'username:ref unavailable'], ['preparation retry', 'username:ref unavailable'],
+      ['resubmission', 'username:ref unavailable with current SHA'], ['preparation retry', 'username:deadline'],
+      ['preparation retry', 'username-global:converges'], ['resubmission', 'username-other:ref unavailable'],
+      ['resubmission', 'proxy:converges'], ['preparation retry', 'proxy:converges'],
+      ['preparation retry', 'proxy:ref unavailable'], ['resubmission', 'proxy:ref unavailable'],
+    ] as const)('handles a Manager goal %s after a failed pre-push PR query (%s)', async (phase, scenario) => {
+      await withServer(cwd, 'manager', async (client) => {
+        await createGoalPr(client);
+        const failsList = scenario.startsWith('list:');
+        const usesProxy = scenario.startsWith('proxy:');
+        const usernameOnly = scenario.startsWith('username') || usesProxy;
+        const usesHttps = usernameOnly || scenario.startsWith('https:');
+        const response = scenario.replace(/^(?:list|https|proxy|username(?:-global|-other)?):/u, '');
+        const helperScope = scenario.startsWith('username-global:') ? 'global'
+          : scenario.startsWith('username-other:') ? 'other' : 'matching';
+        const refUnavailable = response.startsWith('ref unavailable');
+        const mismatchedCandidate = response === 'different pre-push PR';
+        const oldHtml = savedSummary();
+        const oldHead = sha;
+        const oldSummary = 'Previous summary';
+        prs[0]!.body = prs[0]!.body.replace(publishedSummary(), oldSummary);
+        const oldBody = prs[0]!.body;
+        const blob = git(cwd, ['hash-object', '-w', '--stdin'], 'Updated result\n');
+        const tree = git(cwd, ['mktree'], `100644 blob ${blob}\tupdated.txt\n`);
+        sha = git(cwd, ['commit-tree', tree, '-p', oldHead, '-m', 'Update the goal result']);
+        const ref = `refs/heads/${branch}`;
+        git(cwd, ['update-ref', ref, sha]);
+        if (phase === 'preparation retry') {
+          await new GoalStore(cwd).update(goalId, (goal) => ({
+            ...goal, pullRequest: undefined, completion: { ...goal.completion!, goalSha: sha },
+          }));
+        }
+        expect(git(remote, ['rev-parse', ref])).toBe(oldHead);
+        const repository = response === 'different repository' ? 'example/other' : 'example/project';
+        const transportLog = join(cwd, '.takt', 'fixture-transport');
+        const containsNoCredentials = usesHttps
+          ? fixtureGoalHttpsObservation(repository, ref, transportLog, {
+            usernameOnly, helperScope, rejectsAuthentication: !usernameOnly && refUnavailable,
+            omitsHelperPassword: usernameOnly && helperScope !== 'other' && refUnavailable && !usesProxy,
+            useHttpPath: phase === 'resubmission',
+            ...(usesProxy ? { realHttps: true } : {}),
+          })
+          : undefined;
+        if (!usesHttps) {
+          const pushUrl = `git@github.com:${repository}.git`;
+          const ssh = join(cwd, '.takt', 'fixture-ssh');
+          writeFileSync(ssh, `#!/usr/bin/env node
+const { spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const [host, command] = process.argv.slice(2);
+if (host !== 'git@github.com') process.exit(1);
+const [, service, path] = /^(git-(?:upload|receive)-pack) '([^']+)'$/.exec(command || '') || [];
+if (path !== ${JSON.stringify(repository + '.git')}) process.exit(1);
+const remote = ${JSON.stringify(remote)};
+const head = spawnSync('git', ['--git-dir', remote, 'rev-parse', ${JSON.stringify(ref)}], { encoding: 'utf8' }).stdout.trim();
+fs.appendFileSync(${JSON.stringify(transportLog)}, JSON.stringify([service, path, head]) + '\\n');
+if (service === 'git-upload-pack' && ${refUnavailable}) process.exit(1);
+process.exit(spawnSync(service, [remote], { stdio: 'inherit' }).status ?? 1);
+`, { mode: 0o755 });
+          git(cwd, ['config', 'core.sshCommand', `"${ssh}"`]);
+          git(cwd, ['config', 'ssh.variant', 'simple']);
+          git(cwd, ['config', 'remote.origin.pushurl', pushUrl]);
+          expect(git(cwd, ['remote', 'get-url', '--push', '--all', 'origin'])).toBe(pushUrl);
+        }
+
+        const deadline = new AbortController();
+        const timeout = AbortSignal.timeout.bind(AbortSignal);
+        if (response.includes('deadline')) {
+          vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => ms === 90_000 ? deadline.signal : timeout(ms));
+        }
+        const readDetails = vi.mocked(githubPr.fetchPrDetails).getMockImplementation()!;
+        const returnedHeads: string[] = [];
+        vi.mocked(githubPr.fetchPrDetails).mockImplementation(async (...args) => {
+          expect(git(remote, ['rev-parse', ref])).toBe(sha);
+          const details = await readDetails(...args);
+          const headSha = response === 'third SHA' ? 'c'.repeat(40)
+            : response === 'ref unavailable with current SHA' || (returnedHeads.length > 0 && response !== 'deadline')
+              ? sha : oldHead;
+          returnedHeads.push(headSha);
+          if (response === 'deadline' && returnedHeads.length === 2) setTimeout(() => deadline.abort(), 0);
+          return { ...details, headSha, number: response === 'wrong number' ? details.number + 1 : details.number,
+            baseBranch: response === 'ref unavailable with wrong base' ? 'release' : details.baseBranch };
+        });
+        let prePushFailures = 0;
+        let failedLists = 0;
+        if (failsList || mismatchedCandidate) {
+          const find = vi.mocked(githubPr.findExistingPr).getMockImplementation()!;
+          vi.mocked(githubPr.findExistingPr).mockImplementation((...args) => {
+            if (git(remote, ['rev-parse', ref]) === oldHead) {
+              if (mismatchedCandidate) return { number: pullRequest.number + 1, url: pullRequest.url.replace(/\d+$/u, String(pullRequest.number + 1)) };
+              failedLists++;
+              return;
+            }
+            return find(...args);
+          });
+        }
+        let publicationReads = 0;
+        const respond = prStatus.command.getMockImplementation()!;
+        prStatus.command.mockImplementation(async (...args) => {
+          if (args[0][1] === 'view' && args[0][4]?.includes('baseRefOid')) {
+            if (git(remote, ['rev-parse', ref]) === oldHead) {
+              prePushFailures++;
+              throw new Error('fixture pre-push PR details unavailable');
+            }
+            publicationReads++;
+            prHeadSha = publicationReads === 1 || response === 'publication deadline' ? oldHead : sha;
+            if (response === 'ref unavailable with current SHA') prHeadSha = sha;
+            if (response === 'publication deadline' && publicationReads === 2) setTimeout(() => deadline.abort(), 0);
+          }
+          return respond(...args);
+        });
+        prStatus.command.mockClear();
+        const result = usesProxy
+          ? await withGoalRefProxy(refUnavailable, async ({ proxy, repository }) => {
+            const completed = await complete(client);
+            expect(proxy.every((attempt) => !attempt.usedRepositoryPassword)).toBe(true);
+            expect(proxy.some((attempt) => attempt.authenticated)).toBe(!refUnavailable);
+            expect(repository().some((attempt) => attempt.authenticated)).toBe(!refUnavailable);
+            return completed;
+          })
+          : await complete(client);
+        const resultText = firstTextContent(result.content);
+        if (containsNoCredentials !== undefined) expect(containsNoCredentials(resultText)).toBe(true);
+        expect(failedLists).toBe(failsList ? 1 : 0);
+        expect(prePushFailures).toBe(failsList || mismatchedCandidate ? 0 : 1);
+        expect(git(remote, ['rev-parse', ref])).toBe(sha);
+        expect(returnedHeads[0]).toBe(response === 'third SHA' ? 'c'.repeat(40)
+          : response === 'ref unavailable with current SHA' ? sha : oldHead);
+        const defersUnconfirmedHead = response === 'ref unavailable';
+        const associatesPr = ['converges', 'deadline', 'ref unavailable with current SHA', 'publication deadline'].includes(response);
+        const succeeds = associatesPr || defersUnconfirmedHead;
+        expect(result.isError, usesHttps ? undefined : resultText).toBe(succeeds ? undefined : true);
+        const operations = readFileSync(transportLog, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+        const observation = usesProxy
+          ? [['https via proxy', '/' + repository + '.git', true],
+            ...(refUnavailable ? [] : [['configured credential helper', true]]), ['git observation', true, true, true]]
+          : usesHttps
+          ? [...(usernameOnly && helperScope !== 'other' ? [['configured credential helper', true]] : []),
+            ['https observation', repository + '.git', oldHead, true, true, !usernameOnly || !refUnavailable, true, true],
+            ['git observation', true, true, true]]
+          : [['git-upload-pack', repository + '.git', oldHead]];
+        expect(operations).toEqual([
+          ...(response === 'different repository' || mismatchedCandidate ? [] : observation),
+          ['git-receive-pack', repository + '.git', oldHead],
+        ]);
+        expect(returnedHeads).toHaveLength(['converges', 'deadline', 'publication deadline'].includes(response) ? 2 : 1);
+        const saved = await new GoalStore(cwd).get(goalId);
+        const expectedPr = phase === 'resubmission' || associatesPr ? pullRequest : undefined;
+        expect(saved.pullRequest).toEqual(expectedPr);
+        if (succeeds) {
+          expect(saved).toMatchObject({ status: 'awaiting_merge', completion: { goalSha: sha } });
+          const responseBody = JSON.parse(resultText);
+          expect(responseBody).toMatchObject({ status: 'awaiting_merge', completion: { goalSha: sha } });
+          expect(responseBody.goal.pullRequest).toEqual(expectedPr);
+          expect(responseBody).not.toHaveProperty('pullRequestBodyError');
+        }
+        const edits = prStatus.command.mock.calls.filter(([args]) => args[1] === 'edit');
+        if (response === 'converges' || response === 'ref unavailable with current SHA') {
+          expect(edits.map(([args]) => args[2])).toEqual([pullRequest.url, pullRequest.url]);
+          expect(savedSummary().html).toContain(sha);
+          expect(savedSummary().html).toContain('updated.txt');
+          expect(publishedSummary()).toContain(criterion);
+        } else {
+          expect(savedSummary()).toEqual(oldHtml);
+          if (response === 'publication deadline') {
+            expect(edits.map(([args]) => args[2])).toEqual([pullRequest.url]);
+            expect(publishedSummary()).toBe(oldSummary);
+            expect(publicationReads).toBe(2);
+          } else {
+            expect(edits).toHaveLength(0);
+            expect(prs[0]!.body).toBe(oldBody);
+            expect(publicationReads).toBe(0);
+          }
+        }
+      });
+    });
+
+    it.each([
+      ['resubmission', 'delayed'], ['preparation retry', 'delayed'],
+      ['resubmission', 'deadline'], ['preparation retry', 'candidate unavailable'],
+    ] as const)('handles a goal %s with %s PR details', async (scenario, response) => {
+      await withServer(cwd, 'manager', async (client) => {
+        await createGoalPr(client);
+        const before = savedSummary();
+        const oldHead = sha;
+        const note = 'Review notes outside of the summary.  ';
+        prs[0]!.body = prs[0]!.body.replace(publishedSummary(), 'Outdated goal summary') + `\n\n${note}`;
+        const blob = git(cwd, ['hash-object', '-w', '--stdin'], 'Goal resubmission result\n');
+        const tree = git(cwd, ['mktree'], `100644 blob ${blob}\tgoal-update.txt\n`);
+        sha = git(cwd, ['commit-tree', tree, '-p', oldHead, '-m', 'Update the goal verification']);
+        git(cwd, ['update-ref', `refs/heads/${branch}`, sha]);
+        if (scenario === 'preparation retry') {
+          await new GoalStore(cwd).update(goalId, (goal) => ({
+            ...goal, pullRequest: undefined, completion: { ...goal.completion!, goalSha: sha },
+          }));
+        }
+        if (response === 'candidate unavailable') {
+          const find = vi.mocked(githubPr.findExistingPr).getMockImplementation()!;
+          vi.mocked(githubPr.findExistingPr).mockImplementation((...args) => {
+            if (git(remote, ['rev-parse', `refs/heads/${branch}`]) === oldHead) return;
+            return find(...args);
+          });
+        }
+        const deadline = new AbortController();
+        if (response === 'deadline') {
+          const timeout = AbortSignal.timeout.bind(AbortSignal);
+          vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => ms === 90_000 ? deadline.signal : timeout(ms));
+        }
+        let delayedReads = 0;
+        const fetchDetails = vi.mocked(githubPr.fetchPrDetails).getMockImplementation()!;
+        vi.mocked(githubPr.fetchPrDetails).mockImplementation((...args) => {
+          prHeadSha = git(remote, ['rev-parse', `refs/heads/${branch}`]);
+          return fetchDetails(...args);
+        });
+        const respond = prStatus.command.getMockImplementation()!;
+        prStatus.command.mockImplementation(async (...args) => {
+          const pushed = git(remote, ['rev-parse', `refs/heads/${branch}`]) === sha;
+          if (args[0][1] === 'view' && args[0][4]?.includes('baseRefOid') && pushed
+            && (delayedReads === 0 || response === 'deadline')) {
+            delayedReads += 1;
+            prHeadSha = oldHead;
+            if (response === 'deadline' && delayedReads === 2) deadline.abort();
+          } else {
+            prHeadSha = pushed ? sha : oldHead;
+          }
+          return respond(...args);
+        });
+
+        const result = await complete(client);
+        expect(result.isError, firstTextContent(result.content)).toBeUndefined();
+        expect(await new GoalStore(cwd).get(goalId)).toMatchObject({
+          status: 'awaiting_merge', pullRequest, completion: { goalSha: sha },
+        });
+        expect(githubPr.createPullRequest).toHaveBeenCalledOnce();
+        expect(prs[0]!.body).toContain(note);
+        if (response !== 'delayed') {
+          expect(delayedReads).toBe(response === 'deadline' ? 2 : 1);
+          expect(savedSummary()).toEqual(before);
+          expect(publishedSummary()).toContain('Outdated goal summary');
+          return;
+        }
+        expect(delayedReads).toBe(1);
+        expect(savedSummary()).toMatchObject({ path: before.path, html: expect.stringContaining(sha) });
+        expect(savedSummary().html).toContain('goal-update.txt');
+        expect(publishedSummary()).toContain(criterion);
+      });
+    });
+
+    it('preserves PR summary marker examples in quotes and fenced code', async () => {
+      seedPr();
+      const examples = [
+        `\`\`\`\`markdown\n\`\`\`\n${start}\nExample in code\n${end}\n\`\`\`\n\`\`\`\``,
+        `~~~markdown\n${start}\nExample in tilde fence\n${end}\n~~~`,
+        `> ${start}\n> Example in a quote\n> ${end}`,
+      ].join('\n\n');
+      prs[0]!.body = `${markedBody('Old goal review')}\n\n${examples}`;
+
+      await withServer(cwd, 'manager', createGoalPr);
+
+      const body = prs[0]!.body;
+      expect(body).toContain(examples);
+      expect(body.replace(examples, '').split(/\r?\n/u).filter((line) => line === start)).toHaveLength(1);
+    });
+
+    it('does not append a summary inside an unclosed PR body fence', async () => {
+      seedPr();
+      const fence = '~~~markdown\nUnclosed code example';
+      prs[0]!.body = `${markedBody('Old goal review')}\n\n${fence}`;
+
+      await withServer(cwd, 'manager', createGoalPr);
+
+      expect(savedSummary().html).toContain(sha);
+      expect(prs[0]!.body.slice(prs[0]!.body.indexOf(fence))).toBe(fence);
+    });
+  });
 
   function markedBody(body: string) {
     return ['<!-- takt:goal-pr:start -->', body, '<!-- takt:goal-pr:end -->'].join('\n\n');
@@ -2077,6 +3419,9 @@ describe('goal PR publication and merge through manager MCP', () => {
     { localMainIsCurrent: false, remoteAdvancesAfterFork: true },
     { localMainIsCurrent: true, remoteAdvancesAfterFork: false },
   ])('publishes only goal changes with current local main=$localMainIsCurrent and later remote changes=$remoteAdvancesAfterFork', async ({ localMainIsCurrent, remoteAdvancesAfterFork }) => {
+    writeFileSync(getProjectConfigPath(cwd), config);
+    invalidateResolvedConfigCache(cwd);
+    vi.stubEnv('GH_REPO', 'github.com/example/project');
     const oldMain = git(cwd, ['rev-parse', 'refs/heads/main']);
     function commitFiles(parent: string, files: Record<string, string>, message: string): string {
       const entries = Object.entries(files).map(([path, contents]) => {
@@ -2119,7 +3464,16 @@ describe('goal PR publication and merge through manager MCP', () => {
       const changes = prs[0]!.body.split('## 変更\n\n')[1]!.split('\n\n## 確かめたこと')[0];
       expect.soft(changes).toBe('- goal-result.txt');
       expect.soft(git(cwd, ['rev-parse', 'refs/heads/main'])).toBe(localMain);
+      const directory = join(cwd, '.takt', 'summaries');
+      const pages = readdirSync(directory).filter((name) => name.endsWith('.html'));
+      expect(pages).toHaveLength(1);
+      const html = readFileSync(join(directory, pages[0]!), 'utf8');
+      expect(html).toContain('goal-result.txt');
+      expect(html).toContain('+more evidence');
+      expect(html).not.toContain('upstream-only.txt');
+      expect(html).not.toContain('later-main.txt');
     });
+    vi.unstubAllEnvs();
   });
 
   it('observes a remote merge on the same connection while local main stays unchanged', async () => {
@@ -4424,23 +5778,68 @@ describe('goal completion without a pull request through manager MCP', () => {
   });
 });
 
-describe('goal flow without an origin through manager MCP', () => {
+describe('local goal task execution through manager MCP', () => {
   let root: string;
   let cwd: string;
   let mainCommit: string;
+
+  function writeTaskWorkflow(next: 'COMPLETE' | 'ABORT') {
+    writeFileSync(join(cwd, '.takt', 'workflows', 'safe.yaml'), [
+      'name: safe', 'description: fixture safe', 'max_steps: 4', 'initial_step: work',
+      'steps:', '  - name: work', '    persona: coder', '    instruction: Implement input validation',
+      '    output_contracts:', '      report:', '        - name: result.md', '          format: "# Result"',
+      '    rules:', '      - condition: when(true)', `        next: ${next}`, '',
+    ].join('\n'));
+  }
+
+  function configureTaskRun(mode: 'branch' | 'local', disableSummary = false) {
+    writeFileSync(getProjectConfigPath(cwd), [
+      'provider: mock', 'branch_name_strategy: romaji', 'base_branch: main', 'vcs_provider: github',
+      'manager:', '  workflows: all', '  auto_run: false', `  main_merge: ${mode}`,
+      ...(disableSummary ? ['pr_summary:', '  enabled: false'] : []), '',
+    ].join('\n'));
+    invalidateResolvedConfigCache(cwd);
+  }
+
+  function setTaskScenario(changes: boolean) {
+    setMockScenario([{
+      persona: 'coder', status: 'done', content: 'Implemented.',
+      ...(changes ? { fileWrites: [{ path: 'goal-result.txt', content: 'original goal result\ngoal result\n' }] } : {}),
+    }, { status: 'done', content: '# Result\n\n## Test Results\n\n- npm test -- result-fixture.test.ts: passed' }]);
+  }
+
+  async function claimGoalTask(client: Client, publication?: { autoPr: true } | { shouldPublishBranchToOrigin: true }) {
+    const enqueued = await client.callTool({ name: 'takt_enqueue_goal_task', arguments: {
+      cwd, goalId, purpose: '入力検証を追加する', task: 'input-validation', workflow: 'safe', ...publication,
+    } });
+    expect(enqueued.isError, firstTextContent(enqueued.content)).toBeUndefined();
+    const { taskName } = JSON.parse(firstTextContent(enqueued.content)) as { taskName: string };
+    const runner = new TaskRunner(cwd);
+    const claim = runner.claimTask(taskName, 'builtin');
+    if (claim.kind !== 'claimed') throw new Error('Fixture goal task was not claimed');
+    expect(claim.task.data).toMatchObject({ goal_id: goalId, auto_pr: publication !== undefined && 'autoPr' in publication });
+    return { runner, task: claim.task };
+  }
+
+  function summaryFiles(): string[] {
+    const summaries = join(cwd, '.takt', 'summaries');
+    return existsSync(summaries) && fs.statSync(summaries).isDirectory()
+      ? readdirSync(summaries).filter((name) => name.endsWith('.html')) : [];
+  }
 
   beforeEach(() => {
     root = realpathSync(mkdtempSync(join(tmpdir(), 'takt-goal-without-origin-')));
     // タスクのクローンはリポジトリの隣に作られるため、まとめて消せる親の下に置く。
     cwd = join(root, 'project');
     mkdirSync(cwd);
-    mainCommit = initializeRepository(cwd).mainCommit;
+    const { mainCommit: initialCommit } = initializeRepository(cwd);
+    const blob = git(cwd, ['hash-object', '-w', '--stdin'], 'original goal result\n');
+    const tree = git(cwd, ['mktree'], `100644 blob ${blob}\tgoal-result.txt\n`);
+    mainCommit = git(cwd, ['commit-tree', tree, '-p', initialCommit, '-m', 'Track the goal result']);
+    git(cwd, ['update-ref', 'refs/heads/main', mainCommit]);
     mkdirSync(join(cwd, '.takt', 'workflows'), { recursive: true });
-    writeFileSync(join(cwd, '.takt', 'workflows', 'safe.yaml'), [
-      'name: safe', 'description: fixture safe', 'max_steps: 4', 'initial_step: work',
-      'steps:', '  - name: work', '    persona: coder', '    instruction: Implement input validation',
-      '    rules:', '      - condition: when(true)', '        next: COMPLETE', '',
-    ].join('\n'));
+    writeFileSync(join(cwd, '.takt', '.gitignore'), '*\n');
+    writeTaskWorkflow('COMPLETE');
     invalidateGlobalConfigCache();
     resetScenario();
     vi.mocked(saveManagerEvent).mockImplementation(actualManagerEvents.saveManagerEvent!);
@@ -4455,15 +5854,8 @@ describe('goal flow without an origin through manager MCP', () => {
   });
 
   it.each(['branch', 'local'] as const)('runs from registration to completion in %s mode', async (mode) => {
-    writeFileSync(join(cwd, '.takt', 'config.yaml'), [
-      'provider: mock', 'branch_name_strategy: romaji', 'base_branch: main',
-      'manager:', '  workflows: all', '  auto_run: false', `  main_merge: ${mode}`, '',
-    ].join('\n'));
-    invalidateResolvedConfigCache(cwd);
-    setMockScenario([{
-      persona: 'coder', status: 'done', content: 'Implemented.',
-      fileWrites: [{ path: 'goal-result.txt', content: 'goal result\n' }],
-    }]);
+    configureTaskRun(mode);
+    setTaskScenario(true);
     expect(git(cwd, ['remote'])).toBe('');
     expect(git(cwd, ['symbolic-ref', 'HEAD'])).toBe('refs/heads/feature/current');
 
@@ -4477,29 +5869,35 @@ describe('goal flow without an origin through manager MCP', () => {
     const goalBranch = (await new GoalStore(cwd).get(goalId)).branch;
 
     await withServer(cwd, 'manager', async (client) => {
-      const enqueued = await client.callTool({ name: 'takt_enqueue_goal_task', arguments: {
-        cwd, goalId, purpose: '入力検証を追加する', task: 'input-validation', workflow: 'safe',
-      } });
-      expect(enqueued.isError, firstTextContent(enqueued.content)).toBeUndefined();
-      const { taskName } = JSON.parse(firstTextContent(enqueued.content)) as { taskName: string };
-
-      const runner = new TaskRunner(cwd);
-      const claimed = runner.claimNextTasks(1)[0]!;
-      expect(claimed.name).toBe(taskName);
+      const { runner, task: claimed } = await claimGoalTask(client);
+      const taskName = claimed.name;
       expect(await executeAndCompleteTask(claimed, runner, cwd, { provider: 'mock' }, { outputMode: 'silent' }),
         JSON.stringify(runner.listAllTaskItems().map((item) => item.failure))).toBe(true);
       const executed = runner.listTaskStateItems().find((item) => item.name === taskName)!;
       expect(executed.status).toBe('completed');
       const resultSha = git(cwd, ['rev-parse', executed.completion!.branch!]);
-      expect(git(cwd, ['show', `${resultSha}:goal-result.txt`])).toBe('goal result');
+      expect(git(cwd, ['show', `${resultSha}:goal-result.txt`])).toBe('original goal result\ngoal result');
       // 取り込み前のゴールブランチは成果を含まないので、以降の成功は取り込みを通った結果になる。
       expect(git(cwd, ['rev-parse', goalBranch])).toBe(mainCommit);
+      expect(executed.prUrl).toBeUndefined();
+      expect(executed.completion?.sha).toBe(resultSha);
+      const summaries = join(cwd, '.takt', 'summaries');
+      const summaryFile = `${summaryKey('run', executed.runSlug!)}.html`;
+      expect(existsSync(join(summaries, summaryFile)), 'a completed goal task has a summary before integration').toBe(true);
+      expect(summaryFiles()).toEqual([summaryFile]);
+      expect(git(cwd, ['check-ignore', '--', `.takt/summaries/${summaryFile}`])).toBe(`.takt/summaries/${summaryFile}`);
+      expect(existsSync(join(summaries, '.gitignore'))).toBe(true);
+      const html = readFileSync(join(summaries, summaryFile), 'utf8');
+      for (const part of [resultSha, 'input-validation', 'goal-result.txt', '+goal result', 'result-fixture.test.ts']) {
+        expect(html).toContain(part);
+      }
 
       const merged = await client.callTool({ name: 'takt_merge_goal_task', arguments: {
         cwd, goalId, taskName, expectedSha: resultSha,
       } });
       expect(merged.isError, firstTextContent(merged.content)).toBeUndefined();
       expect(JSON.parse(firstTextContent(merged.content))).toMatchObject({ status: 'merged' });
+      expect(readFileSync(join(summaries, summaryFile), 'utf8')).toBe(html);
       const reviewedSha = git(cwd, ['rev-parse', goalBranch]);
       expect(git(cwd, ['rev-list', '--count', `${reviewedSha}..${resultSha}`])).toBe('0');
 
@@ -4517,6 +5915,152 @@ describe('goal flow without an origin through manager MCP', () => {
     } else {
       expect(git(cwd, ['rev-list', '--count', `main..${saved.completion!.goalSha}`])).toBe('0');
     }
+  }, 120_000);
+
+  it.each([
+    { publication: 'PR', outcome: 'no changes' },
+    { publication: 'PR', outcome: 'success' },
+    { publication: 'PR', outcome: 'rejected' },
+    { publication: 'branch', outcome: 'success' },
+    { publication: 'branch', outcome: 'rejected' },
+  ] as const)('saves the expected goal task summary for $publication publication with $outcome', async ({ publication, outcome }) => {
+    configureTaskRun('branch');
+    setTaskScenario(outcome !== 'no changes');
+    const remote = join(root, 'origin.git');
+    git(cwd, ['init', '--bare', remote]);
+    git(cwd, ['remote', 'add', 'origin', remote]);
+    git(cwd, ['push', 'origin', 'main']);
+    const goal = await registerFixtureGoal(cwd);
+
+    if (publication === 'branch' && outcome === 'rejected') {
+      git(cwd, ['remote', 'set-url', '--push', 'origin', join(root, 'missing.git')]);
+    }
+    const prUrl = 'https://github.com/example/project/pull/87';
+    vi.mocked(githubPr.findExistingPr).mockReset().mockReturnValue(undefined);
+    vi.mocked(githubPr.createPullRequest).mockReset().mockReturnValue(outcome === 'rejected'
+      ? { success: false, error: 'fixture rejected PR creation' } : { success: true, url: prUrl });
+
+    await withServer(cwd, 'manager', async (client) => {
+      const { runner, task } = await claimGoalTask(client, publication === 'PR' ? { autoPr: true } : { shouldPublishBranchToOrigin: true });
+      expect(await executeAndCompleteTask(task, runner, cwd, { provider: 'mock' }, { outputMode: 'silent' })).toBe(true);
+      const saved = runner.listTaskStateItems().find(({ name }) => name === task.name)!;
+      const createdPr = publication === 'PR' && outcome === 'success';
+      expect(saved.status).toBe(outcome === 'rejected' ? 'pr_failed' : 'completed');
+      expect(saved.prUrl).toBe(createdPr ? prUrl : undefined);
+      expect(githubPr.createPullRequest).toHaveBeenCalledTimes(publication === 'PR' && outcome !== 'no changes' ? 1 : 0);
+      expect(git(cwd, ['rev-parse', goal.branch])).toBe(mainCommit);
+
+      if (outcome === 'no changes' || (publication === 'branch' && outcome === 'success')) {
+        const summaryFile = `${summaryKey('run', saved.runSlug!)}.html`;
+        expect(summaryFiles()).toEqual([summaryFile]);
+        const html = readFileSync(join(cwd, '.takt', 'summaries', summaryFile), 'utf8');
+        expect(html).toContain(saved.completion!.sha!);
+        if (outcome === 'no changes') {
+          expect(saved.completion!.sha).toBe(mainCommit);
+          expect(html).not.toContain('goal-result.txt');
+        } else {
+          expect(git(remote, ['rev-parse', saved.completion!.branch!])).toBe(saved.completion!.sha);
+          expect(html).toContain('+goal result');
+        }
+      } else {
+        expect(summaryFiles()).toEqual([]);
+      }
+    });
+  }, 120_000);
+
+  it.each(['aborted', 'disabled', 'blocked'] as const)('keeps the goal task result when its summary is %s', async (condition) => {
+    configureTaskRun('branch', condition === 'disabled');
+    setTaskScenario(true);
+    if (condition === 'aborted') writeTaskWorkflow('ABORT');
+    const blockedPath = join(cwd, '.takt', 'summaries');
+    if (condition === 'blocked') writeFileSync(blockedPath, 'fixture blocks summary creation');
+    await registerFixtureGoal(cwd);
+
+    await withServer(cwd, 'manager', async (client) => {
+      const { runner, task } = await claimGoalTask(client);
+      const completed = condition !== 'aborted';
+      expect(await executeAndCompleteTask(task, runner, cwd, { provider: 'mock' }, { outputMode: 'silent' })).toBe(completed);
+      const saved = runner.listTaskStateItems().find(({ name }) => name === task.name)!;
+      expect(saved).toMatchObject({ status: completed ? 'completed' : 'failed', completion: { success: completed } });
+      if (completed) {
+        const sha = git(cwd, ['rev-parse', saved.completion!.branch!]);
+        expect(saved.completion!.sha).toBe(sha);
+        expect(git(cwd, ['show', `${sha}:goal-result.txt`])).toContain('original goal result\ngoal result');
+      }
+      expect(summaryFiles()).toEqual([]);
+      if (condition === 'blocked') expect(readFileSync(blockedPath, 'utf8')).toBe('fixture blocks summary creation');
+    });
+  }, 120_000);
+
+  it('does not save a summary when a goal task is stopped before the summary is written', async () => {
+    configureTaskRun('branch');
+    await registerFixtureGoal(cwd);
+    setMockScenario([
+      { persona: 'coder', status: 'done', content: 'Implemented.' },
+      { status: 'done', content: '# Result' },
+      { persona: 'pr-summary', status: 'done', content: '', waitForAbort: true },
+    ]);
+    const setup = vi.spyOn(MockProvider.prototype, 'setupIsolatedStructured');
+    await withServer(cwd, 'manager', async (client) => {
+      const { runner, task } = await claimGoalTask(client);
+      const controller = new AbortController();
+      const running = executeAndCompleteTask(task, runner, cwd, { provider: 'mock' },
+        { outputMode: 'silent', abortSignal: controller.signal });
+      try {
+        await vi.waitFor(() => expect(setup).toHaveBeenCalledWith(expect.objectContaining({ name: 'pr-summary' })),
+          { timeout: 10_000 });
+        const stopped = await client.callTool({ name: 'takt_stop_goal_task', arguments: {
+          cwd, goalId, taskName: task.name, executionId: task.executionId,
+        } });
+        expect(stopped.isError, firstTextContent(stopped.content)).toBeUndefined();
+        expect(await running).toBe(false);
+        expect(runner.listTaskStateItems().find(({ name }) => name === task.name)).toMatchObject({
+          status: 'failed', completion: { success: false, interrupted: true },
+        });
+        expect(summaryFiles()).toEqual([]);
+      } finally {
+        controller.abort();
+        await running;
+      }
+    });
+  }, 120_000);
+
+  it.each(['before', 'after'] as const)('only publishes when completion wins over a stop requested %s it', async (timing) => {
+    configureTaskRun('branch');
+    setTaskScenario(true);
+    await registerFixtureGoal(cwd);
+    await withServer(cwd, 'manager', async (client) => {
+      const { runner, task } = await claimGoalTask(client);
+      const complete = runner.completeTask.bind(runner);
+      vi.spyOn(runner, 'completeTask').mockImplementationOnce((result) => {
+        if (timing === 'before') {
+          new TaskRunner(cwd).requestTaskStop(goalId, task.name, task.executionId!);
+          return complete(result);
+        }
+        const completed = complete(result);
+        expect(() => new TaskRunner(cwd).requestTaskStop(goalId, task.name, task.executionId!)).toThrow();
+        return completed;
+      });
+      const completed = timing === 'after';
+      expect(await executeAndCompleteTask(task, runner, cwd, { provider: 'mock' }, { outputMode: 'silent' })).toBe(completed);
+      const result = runner.listTaskStateItems().find(({ name }) => name === task.name)!;
+      const key = summaryKey('run', result.runSlug!);
+      const pages = await listSummaryPages(cwd);
+      const page = await readSummaryPage(cwd, key);
+      if (completed) {
+        expect(result).toMatchObject({ status: 'completed', completion: { success: true } });
+        const stopped = await client.callTool({ name: 'takt_stop_goal_task', arguments: {
+          cwd, goalId, taskName: task.name, executionId: task.executionId,
+        } });
+        expect(stopped.isError).toBe(true);
+        expect(pages.map((entry) => entry.key)).toEqual([key]);
+        expect(page?.toString()).toContain('+goal result');
+      } else {
+        expect(result).toMatchObject({ status: 'failed', completion: { success: false, interrupted: true } });
+        expect(pages).toEqual([]);
+        expect(page).toBeUndefined();
+      }
+    });
   }, 120_000);
 });
 

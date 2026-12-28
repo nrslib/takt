@@ -652,6 +652,25 @@ The blocked response also returns that sanitized reason as `reason`, even when b
 
 `until: prepare` uses `merge.prepare_workflow`, defaulting to `merge-prepare`. `until: merge` uses `merge.workflow`, defaulting to `merge-review-fix-simple`; manager does not select a workflow name. `merge.prepare_workflow` applies only to this manager operation and does not change workflow selection for `takt merge`. `merge.auto_start` controls startup after ordinary task PR publication. Manager explicitly enqueues goal PR merge tasks.
 
+## Result summaries
+
+Set `pr_summary` in `~/.takt/config.yaml` or the project's `.takt/config.yaml`. When the project defines the section, its section takes precedence. Omitted fields use the defaults shown here.
+
+```yaml
+pr_summary:
+  enabled: true
+  publish: text
+```
+
+TAKT saves a standalone HTML summary under `.takt/summaries/` for created PRs and successful `takt run` runs without a PR. Open it from the Web UI or directly from that directory. Goal PR summaries are also available from goal details. Set `enabled: false` to stop generating summaries.
+
+| `publish` | PR body |
+|-----------|---------|
+| `text` | Acceptance results and instructions for opening the local summary |
+| `text_and_diagram` | Text plus a Mermaid diagram |
+| `text_diagram_and_images` | Text and diagram in this release. Image collection is planned for a later release. |
+| `none` | Keep the summary local. The next summary update removes any previous TAKT summary section from the PR. |
+
 ## Goal PR push authentication
 
 Set `manager.goal_pr_push_auth` in the project's `.takt/config.yaml`. The default `manager` uses the assigned Manager account's `gh` credentials for GitHub. When no account is assigned, Git uses its existing authentication.

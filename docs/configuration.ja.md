@@ -648,6 +648,25 @@ blocked の応答にも、同じサニタイズ済みの理由を `reason` と�
 
 `until: prepare` は `merge.prepare_workflow`（未設定なら `merge-prepare`）を使います。`until: merge` は `merge.workflow`（未設定なら `merge-review-fix-simple`）を使い、manager はワークフロー名を指定しません。`merge.prepare_workflow` はこの manager の操作だけに適用され、`takt merge` の workflow 選択は変わりません。`merge.auto_start` は通常タスクの PR 公開後の起動を制御し、ゴール PR は manager が明示的にタスクを積みます。
 
+## 成果のまとめ
+
+`~/.takt/config.yaml` またはプロジェクトの `.takt/config.yaml` に `pr_summary` を設定します。プロジェクトにこのブロックがあれば、プロジェクト側が優先されます。省略した項目には以下の既定値を使います。
+
+```yaml
+pr_summary:
+  enabled: true
+  publish: text
+```
+
+TAKT が作成した PR と、PR を作成せず成功した `takt run` のまとめを `.takt/summaries/` に HTML で保存します。Web UI または保存先から開けます。ゴールの PR のまとめはゴール詳細からも開けます。生成を止めるには `enabled: false` を指定します。
+
+| `publish` | PR 本文に載せる内容 |
+|-----------|------------------|
+| `text` | 受け入れ条件ごとの結果と手元のまとめの開き方 |
+| `text_and_diagram` | 文と Mermaid の図 |
+| `text_diagram_and_images` | この版では文と図を公開します。画像の収集は後続の版で対応します。 |
+| `none` | 手元だけに保存します。すでに公開した要点は次回のまとめ更新時に取り除きます。 |
+
 ## ゴール PR の push 認証
 
 `manager.goal_pr_push_auth` はプロジェクトの `.takt/config.yaml` で指定します。既定の `manager` では割り当て済みの Manager アカウントに対応する `gh` の資格情報を使用します。Manager アカウントの割り当てがなければ通常の Git 認証を使用します。

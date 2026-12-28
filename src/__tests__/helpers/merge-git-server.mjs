@@ -9,7 +9,8 @@ function handleGitRequest(request, response) {
   const route = routes.find((candidate) => url.pathname.startsWith(`/${candidate.path}/`));
   const credential = route?.credential;
   if (process.env.MERGE_TEST_REQUEST_LOG) appendFileSync(process.env.MERGE_TEST_REQUEST_LOG, JSON.stringify({
-    path: url.pathname, hasAuthorization: request.headers.authorization !== undefined, authenticated: Boolean(credential)
+    path: url.pathname, hasAuthorization: request.headers.authorization !== undefined,
+    hasFixtureHeader: request.headers['x-fixture'] === 'retained', authenticated: Boolean(credential)
       && request.headers.authorization === `Basic ${Buffer.from(credential).toString('base64')}`,
   }) + '\n');
   if (!credential || request.headers.authorization !== `Basic ${Buffer.from(credential).toString('base64')}`) {

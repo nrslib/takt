@@ -585,6 +585,25 @@ provider 优先使用 `vcs_provider`（项目覆盖全局），否则根据 `ori
 
 除了配置 key 覆盖外，`TAKT_NOTIFY_WEBHOOK` 设置 Slack Incoming Webhook URL。设置后，TAKT 会在 pipeline 完成和 `takt run` 任务批次结束时发送 Slack 通知。
 
+## 结果摘要
+
+可在 `~/.takt/config.yaml` 或项目的 `.takt/config.yaml` 中设置 `pr_summary`。如果项目定义了这一配置块，则优先使用项目配置。省略的字段采用以下默认值。
+
+```yaml
+pr_summary:
+  enabled: true
+  publish: text
+```
+
+TAKT 会为创建的 PR 和成功完成且未创建 PR 的 `takt run` 运行生成 HTML 摘要，保存在 `.takt/summaries/` 中。可通过 Web UI 或直接从该目录打开。目标 PR 的摘要也可从目标详情打开。设置 `enabled: false` 可停止生成。
+
+| `publish` | PR 正文 |
+|-----------|---------|
+| `text` | 验收条件的结果和本地摘要的打开方式 |
+| `text_and_diagram` | 文本和 Mermaid 图 |
+| `text_diagram_and_images` | 当前版本发布文本和图。图片采集将在后续版本提供。 |
+| `none` | 仅保存在本地。下次更新摘要时会删除 PR 正文中已有的 TAKT 摘要。 |
+
 ## Goal PR 推送认证
 
 在项目的 `.takt/config.yaml` 中设置 `manager.goal_pr_push_auth`。默认值 `manager` 使用已分配的 Manager 账号对应的 `gh` 凭据。未分配账号时，Git 使用原有的认证方式。

@@ -64,6 +64,7 @@ export type BoardActivity =
 export type DisplaySpecifications = { gherkin?: string; quint?: string; alloy?: string };
 type GoalReference = { url: string; number: number };
 export type SavedGoalDetails = {
+  hasSummary?: boolean;
   specifications?: DisplaySpecifications;
   pullRequest?: GoalReference;
   trackingIssue?: GoalReference;

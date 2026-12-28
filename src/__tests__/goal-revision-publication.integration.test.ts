@@ -28,7 +28,8 @@ vi.mock('../infra/config/resolveConfigValue.js', () => ({ resolveConfigValue: ()
 vi.mock('../infra/github/pr-command.js', () => ({ runPrCommand: external.command }));
 vi.mock('../infra/github/GitHubProvider.js', () => ({ GitHubProvider: class {
   findExistingPr = external.find;
-  fetchPrDetails = vi.fn(async () => ({ sameRepository: true, headBranch: goalRecord().branch, baseBranch: 'main' }));
+  fetchPrDetails = vi.fn(async () => ({ number: pr.number, prUrl: pr.url, headSha: sha,
+    sameRepository: true, headBranch: goalRecord().branch, baseBranch: 'main' }));
   createPullRequest = external.create;
 } }));
 

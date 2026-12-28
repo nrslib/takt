@@ -29,6 +29,17 @@ const mockCreateLoopAnalysisPublicationCoordinator = vi.fn();
 const mockSettleLoopAnalysisPublication = vi.fn();
 const mockRunCaccia = vi.fn();
 const mockRunLinkedMergeSafely = vi.fn();
+const mockSavePublishedPrSummary = vi.fn();
+const mockReadPublishedPrSummaryHead = vi.fn();
+const mockBeginRunSummary = vi.fn();
+const mockSaveCompletedRunSummary = vi.fn();
+
+vi.mock('../infra/pr-summary/service.js', () => ({
+  beginRunSummary: mockBeginRunSummary,
+  readPublishedPrSummaryHead: mockReadPublishedPrSummaryHead,
+  saveCompletedRunSummary: mockSaveCompletedRunSummary,
+  savePublishedPrSummary: mockSavePublishedPrSummary,
+}));
 
 function createDeferred() {
   let resolve!: () => void;
@@ -78,12 +89,13 @@ vi.mock('../infra/task/git.js', async (importOriginal) => ({
 
 const mockExecuteTask = vi.fn();
 const mockConfirmAndCreateWorktree = vi.fn();
+const mockReadRunDirectories = vi.fn<() => { runDirectory?: string; reportDirectory?: string }>();
 vi.mock('../features/tasks/index.js', () => ({
   confirmAndCreateWorktree: mockConfirmAndCreateWorktree,
 }));
 vi.mock('../features/tasks/execute/taskExecution.js', () => ({
   executeTaskWithResult: async (...args: unknown[]) => ({
-    success: await mockExecuteTask(...args), workflowHasCaccia: false,
+    success: await mockExecuteTask(...args), workflowHasCaccia: false, ...mockReadRunDirectories(),
   }),
 }));
 
@@ -147,6 +159,8 @@ const mockStatus = vi.mocked(status);
 describe('executePipeline', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockBeginRunSummary.mockReset();
+    mockReadPublishedPrSummaryHead.mockReset();
     mockBuildTaktManagedPrOptions.mockImplementation((body: string) => ({
       body: `${body}\n\n<!-- takt:managed -->`,
     }));
@@ -168,6 +182,27 @@ describe('executePipeline', () => {
     mockCreateLoopAnalysisPublicationCoordinator.mockReturnValue(mockPublicationCoordinator);
     mockRunCaccia.mockReset();
     mockRunLinkedMergeSafely.mockReset();
+  });
+
+  it('saves the successful pipeline with its original base and current run evidence', async () => {
+    const base = { kind: 'empty-tree', tree: 'a'.repeat(40) };
+    mockBeginRunSummary.mockResolvedValueOnce(base);
+    mockExecuteTask.mockResolvedValueOnce(true);
+    mockReadRunDirectories.mockReturnValueOnce({ runDirectory: '/tmp/test/.takt/runs/current',
+      reportDirectory: '/tmp/test/.takt/runs/current/reports' });
+
+    const result = await executePipeline({ task: 'Check the diff', workflow: 'default',
+      autoPr: true, skipGit: true, cwd: '/tmp/test' });
+
+    expect(result).toBe(0);
+    expect(mockBeginRunSummary).toHaveBeenCalledWith('/tmp/test', '/tmp/test');
+    expect(mockBeginRunSummary.mock.invocationCallOrder[0]).toBeLessThan(mockExecuteTask.mock.invocationCallOrder[0]!);
+    expect(mockSaveCompletedRunSummary).toHaveBeenCalledExactlyOnceWith({
+      cwd: '/tmp/test', executionDirectory: '/tmp/test', base, runId: 'current',
+      task: 'Check the diff', runDirectory: '/tmp/test/.takt/runs/current',
+      reportDirectory: '/tmp/test/.takt/runs/current/reports',
+    });
+    expect(mockSavePublishedPrSummary).not.toHaveBeenCalled();
   });
 
   it('should return exit code 2 when neither --issue nor --task is specified', async () => {
@@ -440,6 +475,10 @@ describe('executePipeline', () => {
     });
 
     expect(exitCode).toBe(0);
+    expect(mockSavePublishedPrSummary).toHaveBeenCalledWith(expect.objectContaining({
+      cwd: '/tmp/test', url: 'https://github.com/test/pr/1', headBranch: 'fix/my-branch',
+      run: expect.objectContaining({ task: 'Fix the bug' }),
+    }));
     expect(mockSettleLoopAnalysisPublication).toHaveBeenCalledWith(mockPublicationCoordinator);
     expect(mockCreatePullRequest).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -921,8 +960,13 @@ describe('executePipeline', () => {
       expect(mockCreatePullRequest).not.toHaveBeenCalled();
     });
 
-    it('should still return workflow failure exit code when skipGit is true', async () => {
+    it('returns the workflow failure exit code without saving a summary when skipGit is true', async () => {
+      mockBeginRunSummary.mockResolvedValueOnce({ kind: 'empty-tree', tree: 'a'.repeat(40) });
       mockExecuteTask.mockResolvedValueOnce(false);
+      mockReadRunDirectories.mockReturnValueOnce({
+        runDirectory: '/tmp/test/.takt/runs/failed',
+        reportDirectory: '/tmp/test/.takt/runs/failed/reports',
+      });
 
       const exitCode = await executePipeline({
         task: 'Fix the bug',
@@ -933,6 +977,9 @@ describe('executePipeline', () => {
       });
 
       expect(exitCode).toBe(3);
+      expect(mockBeginRunSummary).toHaveBeenCalledExactlyOnceWith('/tmp/test', '/tmp/test');
+      expect(mockBeginRunSummary).toHaveBeenCalledBefore(mockExecuteTask);
+      expect(mockSaveCompletedRunSummary).not.toHaveBeenCalled();
     });
   });
 
@@ -1423,7 +1470,7 @@ describe('executePipeline', () => {
       expect(mockSettleLoopAnalysisPublication).toHaveBeenCalledOnce();
     });
 
-    it('should resolve PR review comments and execute pipeline with PR branch checkout', async () => {
+    it.each([true, false])('updates the existing PR only when its initial head is observed (%s)', async (observedHead) => {
       mockFetchPrReviewComments.mockReturnValueOnce({
         number: 456,
         title: 'Fix auth bug',
@@ -1436,6 +1483,9 @@ describe('executePipeline', () => {
         files: ['src/auth.ts'],
       });
       mockExecuteTask.mockResolvedValueOnce(true);
+      if (observedHead) mockReadPublishedPrSummaryHead.mockResolvedValueOnce('a'.repeat(40));
+      mockReadRunDirectories.mockReturnValueOnce({ runDirectory: '/tmp/test/.takt/runs/current',
+        reportDirectory: '/tmp/test/.takt/runs/current/reports' });
 
       const exitCode = await executePipeline({
         prNumber: 456,
@@ -1445,6 +1495,20 @@ describe('executePipeline', () => {
       });
 
       expect(exitCode).toBe(0);
+      expect(mockBeginRunSummary).not.toHaveBeenCalled();
+      expect(mockSaveCompletedRunSummary).not.toHaveBeenCalled();
+      if (observedHead) {
+        expect(mockSavePublishedPrSummary).toHaveBeenCalledWith(expect.objectContaining({
+          url: 'https://github.com/org/repo/pull/456', previousHead: 'a'.repeat(40), headBranch: 'fix/auth-bug',
+          waitForPreviousHead: true,
+          selection: { number: 456 },
+          run: { task: expect.stringContaining('Fix auth bug'), runDirectory: '/tmp/test/.takt/runs/current',
+            reportDirectory: '/tmp/test/.takt/runs/current/reports' },
+        }));
+        expect(mockPushBranch.mock.invocationCallOrder[0]).toBeLessThan(mockSavePublishedPrSummary.mock.invocationCallOrder[0]!);
+      } else {
+        expect(mockSavePublishedPrSummary).not.toHaveBeenCalled();
+      }
       expect(mockFetchPrReviewComments).toHaveBeenCalledWith(456, '/tmp/test');
       expect(mockFormatPrReviewAsTask).toHaveBeenCalled();
       const checkoutCall = mockExecFileSync.mock.calls.find(

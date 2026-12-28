@@ -1,13 +1,14 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod/v4';
 import type { Language } from '../../core/models/types.js';
+import { PrHeadObservationMismatchError } from '../../core/workflow/system/pr-execution-context.js';
 import { getLabel } from '../../shared/i18n/index.js';
 import { truncateUtf8 } from '../../shared/utils/utf8.js';
 import { toLocalBranchRef } from '../../shared/utils/gitBranchValidation.js';
 import { createPullRequestSafely } from '../git/index.js';
 import { GitHubProvider } from '../github/GitHubProvider.js';
 import { withPinnedGithubAccount } from '../github/account-context.js';
-import { parseGitHubPullRequestTarget } from '../github/pull-request-target.js';
+import { parseGitHubPullRequestTarget, type GitHubPullRequestTarget } from '../github/pull-request-target.js';
 import { runPrCommand } from '../github/pr-command.js';
 import { runGoalGit } from './git-command.js';
 import type { Goal, GoalPrNotificationFailure } from './schema.js';
@@ -15,9 +16,12 @@ import { resolveConfigValue } from '../config/resolveConfigValue.js';
 import { loadProjectConfig } from '../config/project/projectConfig.js';
 import { detectVcsProvider } from '../git/detect.js';
 import { buildSafeGitEnvironment } from '../task/git-environment.js';
-import { prepareRepositoryGoalPrPush, readRepositoryGoalPrFetchUrl } from './repository-push.js';
+import {
+  observeManagerGoalPrHead, observeRepositoryGoalPrHead, prepareRepositoryGoalPrPush, readRepositoryGoalPrFetchUrl,
+} from './repository-push.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
 import { safeExternalErrorMessage } from '../../shared/utils/safeExternalErrorMessage.js';
+import { observeExistingPrSummary, readPrHeadWithRetry, type PrSummaryObservation } from '../pr-summary/service.js';
 
 export class GoalPullRequestUnavailableError extends Error {
   readonly notificationFailure: GoalPrNotificationFailure;
@@ -37,8 +41,10 @@ const TAKT_BODY_START = '<!-- takt:goal-pr:start -->';
 const TAKT_BODY_END = '<!-- takt:goal-pr:end -->';
 const PullRequestBodySchema = z.object({ body: z.string() });
 const RepositoryPullRequestSchema = PullRequestBodySchema.extend({
-  url: z.string(), headRefName: z.string(), baseRefName: z.string(), isCrossRepository: z.boolean(),
+  url: z.string(), headRefName: z.string(), baseRefName: z.string(), isCrossRepository: z.boolean(), headRefOid: z.string(),
 });
+type BodyUpdateDeferral = 'deadline' | 'unconfirmed';
+type PreparedGoalPullRequest = NonNullable<Goal['pullRequest']> & { bodyUpdateDeferred?: BodyUpdateDeferral };
 const CODERABBIT_RELEASE_NOTES_START = '<!-- This is an auto-generated comment: release notes by coderabbit.ai -->';
 const CODERABBIT_RELEASE_NOTES_END = '<!-- end of auto-generated comment: release notes by coderabbit.ai -->';
 
@@ -110,15 +116,25 @@ export async function prepareGoalPullRequest(
   cwd: string, goal: Goal, completion: NonNullable<Goal['completion']>,
   humanChecks: string | undefined, language: Language, signal: AbortSignal | undefined,
   assertCurrent: () => Promise<void>,
-): Promise<NonNullable<Goal['pullRequest']>> {
+): Promise<PreparedGoalPullRequest & { verifiedRepository?: string; previousSummary?: PrSummaryObservation }> {
   signal?.throwIfAborted();
   const providerType = resolveConfigValue(cwd, 'vcsProvider') ?? detectVcsProvider(cwd);
   if (providerType !== 'github') {
     throw new GoalPullRequestUnavailableError('Goal PR creation requires a GitHub origin or vcs_provider: github', 'configuration');
   }
+  const summaryEnabled = resolveConfigValue(cwd, 'prSummary')?.enabled !== false;
   const publish = async (account: string | undefined) => {
-    const pushed = await pushGoalPrBranch(cwd, goal.branch, completion.goalSha, humanChecks, signal, assertCurrent, account);
-    return createOrUpdateGoalPullRequest(cwd, goal, completion, pushed.humanChecks, language, signal, assertCurrent, pushed.githubRepo);
+    const pushed = await pushGoalPrBranch(cwd, goal, completion.goalSha, humanChecks, signal, assertCurrent, account, summaryEnabled);
+    const previousSummary = pushed.previousSummary;
+    const pullRequest = await createOrUpdateGoalPullRequest(
+      cwd, goal, completion, pushed.humanChecks, language, signal, assertCurrent, pushed.githubRepo,
+      previousSummary, pushed.previousTarget, summaryEnabled,
+    );
+    const observedUpdate = previousSummary !== undefined && previousSummary.number === pullRequest.number
+      && previousSummary.url === pullRequest.url && previousSummary.head !== completion.goalSha;
+    return { ...pullRequest,
+      ...(pushed.githubRepo === undefined ? {} : { verifiedRepository: pushed.githubRepo }),
+      ...(observedUpdate ? { previousSummary } : {}) };
   };
   return loadProjectConfig(cwd).manager?.goalPrPushAuth === 'repository'
     ? withPinnedGithubAccount(publish)
@@ -126,9 +142,10 @@ export async function prepareGoalPullRequest(
 }
 
 async function pushGoalPrBranch(
-  cwd: string, branch: string, sha: string, humanChecks: string | undefined, signal: AbortSignal | undefined,
-  assertCurrent: () => Promise<void>, account: string | undefined,
-): Promise<{ humanChecks: string; githubRepo?: string }> {
+  cwd: string, goal: Goal, sha: string, humanChecks: string | undefined, signal: AbortSignal | undefined,
+  assertCurrent: () => Promise<void>, account: string | undefined, summaryEnabled: boolean,
+): Promise<{ humanChecks: string; githubRepo?: string; previousSummary?: PrSummaryObservation;
+  previousTarget?: GitHubPullRequestTarget | null }> {
   let origin: { env: NodeJS.ProcessEnv; fetchUrl: string; account: string } | undefined;
   try {
     if (account === undefined) {
@@ -148,12 +165,38 @@ async function pushGoalPrBranch(
     signal?.throwIfAborted();
     throw new GoalPullRequestUnavailableError(`Goal PR push failed: ${safeExternalErrorMessage(error)}`, 'push');
   };
+  await assertCurrent();
+  let previousSummary: PrSummaryObservation | undefined;
+  // A rejected candidate is distinct from a PR that could not be found before the push.
+  let previousTarget: GitHubPullRequestTarget | null | undefined;
+  const observePreviousSummary = async (repo?: string) => {
+    const repoArgs: [] | [string] = repo === undefined ? [] : [repo];
+    previousSummary = await observeExistingPrSummary(cwd, () => {
+      const candidate = new GitHubProvider().findExistingPr(goal.branch, cwd, ...repoArgs);
+      previousTarget = goalPrObservationTarget(candidate ?? goal.pullRequest, goal.pullRequest, repo);
+      return previousTarget ? candidate : undefined;
+    }, { headBranch: goal.branch, baseBranch: goal.integrationBranch, repo, signal, enabled: summaryEnabled });
+  };
   const push = origin === undefined ? undefined
-    : await prepareRepositoryGoalPrPush(cwd, origin.fetchUrl, origin.account, origin.env, signal).catch(pushFailure);
+    : await prepareRepositoryGoalPrPush(cwd, origin.fetchUrl, origin.account, origin.env, signal, undefined,
+      observePreviousSummary).catch(pushFailure);
   try {
+    if (push === undefined) await observePreviousSummary();
+    const ref = toLocalBranchRef(goal.branch);
+    if (previousSummary === undefined && previousTarget) {
+      const head = push === undefined
+        ? await observeManagerGoalPrHead(cwd, previousTarget, ref, signal)
+        : await observeRepositoryGoalPrHead(cwd, push, ref, signal);
+      if (head === null) {
+        previousTarget = null;
+      } else if (head !== undefined) {
+        previousSummary = { number: previousTarget.number, url: previousTarget.url, head,
+          headBranch: goal.branch, baseBranch: goal.integrationBranch };
+      }
+    }
     await assertCurrent();
     try {
-      const destination = ['--', push?.remote ?? 'origin', `${sha}:${toLocalBranchRef(branch)}`];
+      const destination = ['--', push?.remote ?? 'origin', `${sha}:${ref}`];
       if (push === undefined) {
         await runGoalGit(cwd, ['push', ...destination], 4096, signal);
       } else {
@@ -162,10 +205,10 @@ async function pushGoalPrBranch(
     } catch (error) {
       pushFailure(error);
     }
+    return { humanChecks, githubRepo: push?.githubRepo, previousSummary, previousTarget };
   } finally {
     await push?.close();
   }
-  return { humanChecks, githubRepo: push?.githubRepo };
 }
 
 function requireGoalPullRequestRepository(url: string, githubRepo: string, number?: number) {
@@ -177,10 +220,90 @@ function requireGoalPullRequestRepository(url: string, githubRepo: string, numbe
   return target;
 }
 
+function goalPrObservationTarget(
+  candidate: Goal['pullRequest'], saved: Goal['pullRequest'], githubRepo: string | undefined,
+): GitHubPullRequestTarget | null | undefined {
+  if (candidate === undefined) return;
+  try {
+    const target = githubRepo === undefined ? parseGitHubPullRequestTarget(candidate.url)
+      : requireGoalPullRequestRepository(candidate.url, githubRepo);
+    if (target.number !== candidate.number
+      || (saved !== undefined && (saved.number !== target.number || parseGitHubPullRequestTarget(saved.url).url !== target.url))) {
+      return null;
+    }
+    return target;
+  } catch {
+    return null;
+  }
+}
+
+async function confirmPushedGoalPullRequest(
+  cwd: string, target: GitHubPullRequestTarget, goal: Goal, head: string, previousHead: string | undefined,
+  githubRepo: string | undefined, summaryEnabled: boolean, signal: AbortSignal | undefined,
+): Promise<{ body?: string } | BodyUpdateDeferral> {
+  const provider = new GitHubProvider(target);
+  const read = async (readSignal: AbortSignal | undefined) => {
+    if (githubRepo !== undefined) {
+      const output = await runPrCommand(['pr', 'view', target.url, '--json',
+        'url,headRefName,baseRefName,isCrossRepository,headRefOid,body'], cwd, { signal: readSignal });
+      const details = RepositoryPullRequestSchema.parse(JSON.parse(output));
+      requireGoalPullRequestRepository(details.url, githubRepo, target.number);
+      return { head: details.headRefOid, headBranch: details.headRefName, baseBranch: details.baseRefName,
+        sameRepository: !details.isCrossRepository, body: details.body };
+    }
+    const details = await provider.fetchPrDetails(target.number, cwd, readSignal);
+    if (details.number !== target.number || details.prUrl !== target.url) {
+      throw new Error('Existing PR does not match the verified goal PR target');
+    }
+    return { head: details.headSha, headBranch: details.headBranch, baseBranch: details.baseBranch,
+      sameRepository: details.sameRepository };
+  };
+  const readMatchingGoal = async (readSignal: AbortSignal | undefined) => {
+    const observed = await read(readSignal);
+    if (!observed.sameRepository || observed.headBranch !== goal.branch || observed.baseBranch !== goal.integrationBranch) {
+      throw new Error('Existing PR does not match the goal head and integration branch');
+    }
+    return observed;
+  };
+  if (!summaryEnabled) return readMatchingGoal(signal);
+  const deadline = AbortSignal.timeout(90_000);
+  const active = signal === undefined ? deadline : AbortSignal.any([signal, deadline]);
+  if (previousHead === undefined) {
+    const observed = await readMatchingGoal(active);
+    active.throwIfAborted();
+    return observed.head === head ? observed : 'unconfirmed';
+  }
+
+  const observations = { previous: false, different: false };
+  try {
+    const details = await readPrHeadWithRetry(async (readSignal) => {
+      const observed = await readMatchingGoal(readSignal).catch((error: unknown) => {
+        if (error instanceof PrHeadObservationMismatchError) observations.different = true;
+        throw error;
+      });
+      if (observed.head === previousHead) observations.previous = true;
+      else observations.different = true;
+      return observed;
+    }, { head, previousHead, headBranch: goal.branch, baseBranch: goal.integrationBranch,
+      detailUrl: target.url }, active);
+    if (details.head !== head) throw new Error('Existing PR head does not match the pushed goal commit');
+    return details;
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (observations.previous && !observations.different && deadline.aborted
+      && (error === deadline.reason || (error instanceof Error && error.cause === deadline.reason))) {
+      return 'deadline';
+    }
+    throw error;
+  }
+}
+
 async function createOrUpdateGoalPullRequest(
   cwd: string, goal: Goal, completion: NonNullable<Goal['completion']>, humanChecks: string,
   language: Language, signal: AbortSignal | undefined, assertCurrent: () => Promise<void>, githubRepo: string | undefined,
-): Promise<NonNullable<Goal['pullRequest']>> {
+  previousSummary: PrSummaryObservation | undefined, previousTarget: GitHubPullRequestTarget | null | undefined,
+  summaryEnabled: boolean,
+): Promise<PreparedGoalPullRequest> {
   await assertCurrent();
   const provider = new GitHubProvider();
   const existing = githubRepo === undefined
@@ -188,27 +311,35 @@ async function createOrUpdateGoalPullRequest(
     : provider.findExistingPr(goal.branch, cwd, githubRepo);
   if (existing !== undefined) {
     const target = githubRepo === undefined ? undefined : requireGoalPullRequestRepository(existing.url, githubRepo, existing.number);
-    if (target === undefined) {
+    const observedHead = previousSummary?.number === existing.number && previousSummary.url === existing.url
+      && previousSummary.headBranch === goal.branch && previousSummary.baseBranch === goal.integrationBranch
+      ? previousSummary.head : undefined;
+    let confirmation: { body?: string } | BodyUpdateDeferral = {};
+    if (target === undefined && observedHead === undefined) {
       const details = await provider.fetchPrDetails(existing.number, cwd, signal);
       if (!details.sameRepository || details.headBranch !== goal.branch || details.baseBranch !== goal.integrationBranch) {
         throw new Error('Existing PR does not match the goal head and integration branch');
       }
-    }
-    const generated = buildGoalPullRequestBody(goal, completion, humanChecks, language);
-    let body: string;
-    try {
-      const fields = target === undefined ? 'body' : 'url,headRefName,baseRefName,isCrossRepository,body';
-      const output = await runPrCommand(['pr', 'view', target?.url ?? existing.url, '--json', fields], cwd, { signal });
-      const previous = JSON.parse(output);
-      if (githubRepo !== undefined) {
-        const details = RepositoryPullRequestSchema.parse(previous);
-        requireGoalPullRequestRepository(details.url, githubRepo, existing.number);
-        if (details.isCrossRepository || details.headRefName !== goal.branch || details.baseRefName !== goal.integrationBranch) {
-          throw new Error('Existing PR does not match the goal head and integration branch');
+      if (summaryEnabled) {
+        if (details.number !== existing.number || details.prUrl !== parseGitHubPullRequestTarget(existing.url).url) {
+          throw new GoalPullRequestUnavailableError('Existing PR does not match the verified goal PR target', 'body');
         }
-        body = replaceGoalPullRequestBody(details.body, generated);
+        if (details.headSha !== completion.goalSha) confirmation = 'unconfirmed';
+      }
+    }
+    let update: { body: string } | BodyUpdateDeferral;
+    try {
+      if (target !== undefined || observedHead !== undefined) {
+        confirmation = await confirmPushedGoalPullRequest(cwd, target ?? parseGitHubPullRequestTarget(existing.url), goal,
+          completion.goalSha, observedHead, githubRepo, summaryEnabled, signal);
+      }
+      if (typeof confirmation === 'string') {
+        update = confirmation;
       } else {
-        body = replaceGoalPullRequestBody(PullRequestBodySchema.parse(previous).body, generated);
+        const previous = confirmation.body ?? PullRequestBodySchema.parse(JSON.parse(await runPrCommand(
+          ['pr', 'view', existing.url, '--json', 'body'], cwd, { signal },
+        ))).body;
+        update = { body: replaceGoalPullRequestBody(previous, buildGoalPullRequestBody(goal, completion, humanChecks, language)) };
       }
     } catch (error) {
       signal?.throwIfAborted();
@@ -216,8 +347,18 @@ async function createOrUpdateGoalPullRequest(
     }
     signal?.throwIfAborted();
     await assertCurrent();
+    if (typeof update === 'string') {
+      if (update === 'unconfirmed') {
+        const candidate = goalPrObservationTarget(existing, goal.pullRequest, githubRepo);
+        if (!candidate || previousTarget === null
+          || (previousTarget !== undefined && previousTarget.url !== candidate.url)) {
+          throw new GoalPullRequestUnavailableError('Existing PR does not match the verified goal PR target', 'body');
+        }
+      }
+      return { ...existing, bodyUpdateDeferred: update };
+    }
     try {
-      await runPrCommand(['pr', 'edit', target?.url ?? existing.url, '--body', body], cwd, { signal });
+      await runPrCommand(['pr', 'edit', target?.url ?? existing.url, '--body', update.body], cwd, { signal });
     } catch (error) {
       signal?.throwIfAborted();
       const stderr = error instanceof Error && 'stderr' in error && typeof error.stderr === 'string' ? error.stderr.trim() : '';

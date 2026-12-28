@@ -27,7 +27,9 @@ vi.mock('../infra/task/clone-meta.js', () => ({ loadCloneMeta: clones.load }));
 const github = vi.hoisted(() => ({ command: vi.fn() }));
 const publication = vi.hoisted(() => ({ git: vi.fn(), find: vi.fn(), details: vi.fn(), create: vi.fn() }));
 vi.mock('../infra/github/pr-command.js', () => ({ runPrCommand: github.command }));
-vi.mock('../infra/config/resolveConfigValue.js', () => ({ resolveConfigValue: () => 'github' }));
+vi.mock('../infra/config/resolveConfigValue.js', () => ({
+  resolveConfigValue: (_cwd: string, key: string) => key === 'prSummary' ? { enabled: false } : 'github',
+}));
 vi.mock('../infra/github/GitHubProvider.js', () => ({ GitHubProvider: class {
   findExistingPr = publication.find;
   fetchPrDetails = publication.details;

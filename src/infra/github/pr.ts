@@ -12,6 +12,7 @@ import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
 import { createLogger, getErrorMessage } from '../../shared/utils/index.js';
 import { fetchPaginatedApi } from '../git/paginated-api.js';
 import { isTaktManagedPrBody } from '../git/format.js';
+import { GIT_TRACE2_DISABLED } from '../task/git-environment-settings.js';
 import { checkGhCli } from './issue.js';
 import { resolveRepositoryNameWithOwner } from './repository.js';
 import { assertGitHubPullRequestTarget, resolvePublishedPrRepositoryUrl, type GitHubPullRequestTarget } from './pull-request-target.js';
@@ -45,7 +46,7 @@ export function findExistingPr(branch: string, cwd: string, repo?: string): Exis
     if (repo !== undefined) args.push('--repo', repo);
     const output = execFileSync(
       'gh', args,
-      { cwd, env: buildChildProcessEnv(), encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'] },
+      { cwd, env: { ...buildChildProcessEnv(), ...GIT_TRACE2_DISABLED }, encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'] },
     );
     const prs = JSON.parse(output) as ExistingPr[];
     return prs[0];
@@ -117,9 +118,11 @@ export interface CodeRabbitReviewStatus {
 
 export interface CacciaPullRequestDetails {
   number: number;
+  prUrl: string;
   title: string;
   body: string;
   headBranch: string;
+  baseBranch?: string;
   headSha: string;
   headRepositoryUrl: string;
   headRepositoryPushUrls: string[];
@@ -474,6 +477,7 @@ query($owner:String!, $repo:String!, $number:Int!) {
       title
       body
       headRefName
+      baseRefName
       headRefOid
       headRepository {
         sshUrl
@@ -891,6 +895,7 @@ function parseRepositoryFromPrUrl(prUrl: string): { owner: string; repo: string 
 }
 
 interface PullRequestLocator {
+  prUrl: string;
   owner: string;
   repo: string;
   headSha: string;
@@ -925,7 +930,7 @@ function runGhCommand(
     return Promise.reject(new ReviewStatusDeadlineExceededError());
   }
 
-  const env = buildChildProcessEnv();
+  const env = { ...buildChildProcessEnv(), ...GIT_TRACE2_DISABLED };
   const remainingTimeout = deadlineAt === undefined ? undefined : deadlineAt - Date.now();
   if (remainingTimeout !== undefined && remainingTimeout <= 0) {
     return Promise.reject(new ReviewStatusDeadlineExceededError());
@@ -982,9 +987,9 @@ function parsePullRequestLocator(raw: string, prNumber: number, target?: GitHubP
     if (target.number !== prNumber) {
       throw new Error('GitHub returned a different pull request than the published target');
     }
-    return { owner: target.owner, repo: target.repo, hostname: target.hostname, headSha: response.headRefOid };
+    return { prUrl: target.url, owner: target.owner, repo: target.repo, hostname: target.hostname, headSha: response.headRefOid };
   }
-  return { ...parseRepositoryFromPrUrl(response.url), headSha: response.headRefOid };
+  return { ...parseRepositoryFromPrUrl(response.url), prUrl: response.url, headSha: response.headRefOid };
 }
 
 async function fetchPullRequestLocatorAsync(
@@ -1651,6 +1656,7 @@ function readCacciaOriginUrlOutput(
   return new Promise((resolve, reject) => {
     execFile('git', ['remote', 'get-url', ...args], {
       cwd,
+      env: { ...process.env, ...GIT_TRACE2_DISABLED },
       encoding: 'utf-8',
       ...(signal === undefined ? {} : { signal }),
     }, (error, stdout) => {
@@ -1687,6 +1693,7 @@ export async function fetchCacciaPullRequestDetails(
           title: string;
           body: string;
           headRefName: string;
+          baseRefName?: string;
           headRefOid: string;
           headRepository: { sshUrl: string } | null;
         } | null;
@@ -1702,7 +1709,8 @@ export async function fetchCacciaPullRequestDetails(
     throw new Error(`Missing pull request head repository for pull request #${prNumber}`);
   }
   if (pullRequest.headRefOid !== locator.headSha) {
-    throw new PrHeadObservationMismatchError(prNumber, locator.headSha, pullRequest.headRefOid);
+    throw new PrHeadObservationMismatchError(prNumber, locator.headSha, pullRequest.headRefOid,
+      { url: locator.prUrl, headBranch: pullRequest.headRefName, baseBranch: pullRequest.baseRefName });
   }
   if (typeof pullRequest.title !== 'string' || typeof pullRequest.body !== 'string') {
     throw new Error(`Missing pull request title or body for pull request #${prNumber}`);
@@ -1718,9 +1726,12 @@ export async function fetchCacciaPullRequestDetails(
   ));
   return {
     number: pullRequest.number,
+    prUrl: locator.prUrl,
     title: pullRequest.title,
     body: pullRequest.body,
     headBranch: pullRequest.headRefName,
+    ...(typeof pullRequest.baseRefName === 'string' && pullRequest.baseRefName.length > 0
+      ? { baseBranch: pullRequest.baseRefName } : {}),
     headSha: pullRequest.headRefOid,
     headRepositoryUrl,
     headRepositoryPushUrls,

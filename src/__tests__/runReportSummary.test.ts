@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   formatRunReportSummary,
   summarizeRunReports,
-} from '../features/tasks/list/runReportSummary.js';
+} from '../core/workflow/run/run-report-summary.js';
 
 function supervisorValidation(
   requirement: string,

@@ -1,3 +1,4 @@
+import { listSummaryPages, readSummaryPage } from '../../infra/pr-summary/store.js';
 import { DIRECTOR_COMMAND_BYTE_LIMIT, DIRECTOR_IMAGE_REQUEST_BYTE_LIMIT } from '../../shared/types/director-command-limits.js';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, watch, type FSWatcher } from 'node:fs';
@@ -935,6 +936,8 @@ export async function createWebUiServer(options: {
             sendJson(response, 200, await director.read(url.searchParams));
           } else if (method === 'GET' && url.pathname === '/api/director/goal-specifications') {
             sendJson(response, 200, await director.goalSpecifications(url.searchParams));
+          } else if (method === 'GET' && url.pathname === '/api/director/goal-summary') {
+            sendJson(response, 200, await director.goalSummary(url.searchParams));
           } else if (method === 'GET' && url.pathname === '/api/director/workers') {
             sendJson(response, 200, await director.workers());
           } else if (method === 'GET' && url.pathname === '/api/director/log') {
@@ -967,6 +970,20 @@ export async function createWebUiServer(options: {
           if (error instanceof HttpError) throw error;
           const status = error instanceof DirectorDashboardError ? error.status : 503;
           sendJson(response, status, { error: sanitizeSensitiveText(errorMessage(error)) });
+        }
+        return;
+      }
+      if (method === 'GET' && url.pathname === '/api/summaries') {
+        requireSessionToken(request, sessionToken);
+        const { canonicalDirectory } = await resolveProject(options.globalConfigDirectory, projectIdFromQuery(url));
+        const key = url.searchParams.get('key');
+        if (key === null) {
+          sendJson(response, 200, { pages: await listSummaryPages(canonicalDirectory) });
+        } else {
+          if (!/^(?:pr|run|goal)-[0-9a-f]{64}$/u.test(key)) throw new HttpError(404, 'Summary not found');
+          const page = await readSummaryPage(canonicalDirectory, key);
+          if (page === undefined) throw new HttpError(404, 'Summary not found');
+          sendJson(response, 200, { html: page.toString('utf8') });
         }
         return;
       }

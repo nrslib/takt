@@ -23,6 +23,7 @@ export const configFieldHelp: Readonly<Record<string, FieldHelp>> = {
   auto_pr: { description: 'ワークツリーで作業が完了したときに PR を自動作成するかを指定します。', example: true },
   draft_pr: { description: '自動作成する PR をドラフトにします。', example: true, defaultValue: false },
   pipeline: { description: 'ブランチ名やコミット、PR 本文のテンプレートを指定します。', example: { default_branch_prefix: 'takt/' } },
+  pr_summary: { description: '成果のまとめの生成と PR 本文に公開する範囲を設定します。', example: { enabled: true, publish: 'text_and_diagram' }, defaultValue: { enabled: true, publish: 'text' } },
   caccia: { description: 'CodeRabbit のレビューを待ち、指摘に対応するループを設定します。', example: { enabled: true, max_iterations: 2 }, defaultValue: { enabled: false, wait_timeout_ms: 1800000, max_iterations: 3, workflow: 'caccia' } },
   merge: { description: 'PR の取り込み前の仕上げ、マージ方式、並列数を設定します。', example: { concurrency: 1 } },
   takt_providers: { description: 'TAKT の会話や選別などに使う AI を個別に指定します。', example: { assistant: { provider: 'codex', model: 'gpt-5.6-sol' } } },
