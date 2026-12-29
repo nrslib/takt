@@ -4341,7 +4341,14 @@ steps:
       await page.emulateMedia({ reducedMotion: 'reduce' });
       expect(await page.evaluate("getComputedStyle(document.querySelector('.goals-drawer')).transitionDuration")).toBe('0s');
       await composer.fill('Keep the layout draft');
-      await page.evaluate("document.querySelector('#messages').scrollTop = 200");
+      const distanceFromLatest = await page.evaluate(`(() => {
+        const viewport = document.querySelector('#messages');
+        if (viewport === null) throw new Error('Conversation log not found');
+        viewport.scrollTop = Math.max(0, viewport.scrollHeight - viewport.clientHeight - 100);
+        viewport.dispatchEvent(new Event('scroll', { bubbles: true }));
+        return viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight;
+      })()`);
+      expect(distanceFromLatest).toBeGreaterThan(12);
       await page.getByRole('button', { name: '最新の発言へ戻る' }).waitFor();
       const surfaceBeforeCollapse = (await surface.boundingBox())!.width;
       const scrollBeforeCollapse = await log.evaluate((element) => 'scrollTop' in element ? element.scrollTop : null);
@@ -6239,6 +6246,127 @@ steps:
       expect(await goalDialog.getByText('Finished goal was deleted.').count()).toBe(0);
       expect(decisions).toEqual(Array.from({ length: 2 }, () => ({ kind: 'delete-goal', goal: finished.id,
         confirmation: current.deletionVersion, clientOperationId: expect.stringMatching(/^[a-f0-9-]{36}$/u) })));
+    } finally {
+      await closeBrowserFixture(openedPage, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  browserRegressionTest.each([
+    { surface: 'Goals', failure: false }, { surface: 'Goals', failure: true },
+    { surface: 'Board', failure: false }, { surface: 'Board', failure: true },
+  ] as const)('confirms and processes only selected goals from $surface (partial failure=$failure)', async ({ surface, failure }) => {
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-bulk-goal-deletion-'));
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let openedPage: Page | undefined;
+    try {
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      const page = await openBrowserPage({ viewport: { width: 1280, height: 900 } });
+      openedPage = page;
+      page.setDefaultTimeout(10_000);
+      await pauseBrowserClock(page);
+      const manager = { id: `manager-${'a'.repeat(64)}`, name: 'Release',
+        repositories: [{ id: 'repo-a', name: 'alpha' }, { id: 'repo-b', name: 'beta' }] };
+      const goals: Goal[] = ['A', 'B', 'C', 'Unselected'].map((name, index) => ({
+        id: String(index + 1).repeat(64), goalId: `10000000-0000-4000-8000-00000000000${index === 3 ? 0 : index}`,
+        managerId: manager.id, repository: index === 3 ? 'beta' : 'alpha', repositoryId: index === 3 ? 'repo-b' : 'repo-a',
+        title: `Goal ${name}`, objective: `Goal ${name} objective`,
+        lane: failure && index === 1 ? 'work' : 'done', executionStatus: failure && index === 1 ? 'paused' : 'aborted',
+        deletionVersion: String(index + 5).repeat(64),
+      }));
+      const selected = goals.slice(0, 3);
+      const decisions: { kind: string; goal: string; confirmation: string; clientOperationId: string }[] = [];
+      const receipts = new Map<string, { target: string; operationId: string; eventId: string; status: 'pending'; goal: string }>();
+      const observed = new Set<string>();
+      const reason = 'Only a completed or aborted goal can be deleted';
+      await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
+        const state: DashboardState = { inventory: { managers: [manager], goals, inquiries: [], running: false, incomplete: false },
+          preparedNotices: [], directorGoalDeletion: true, webOperationIds: true,
+          conversation: { messages: [], next: null, running: false, incomplete: false, proposals: [] } };
+        return route.fulfill({ json: state });
+      });
+      await page.route('**/api/director/commands', (route) => {
+        const decision = route.request().postDataJSON() as typeof decisions[number];
+        decisions.push(decision);
+        const receipt = { target: 'director', operationId: randomUUID(), eventId: randomUUID(), status: 'pending' as const };
+        receipts.set(receipt.operationId, { ...receipt, goal: decision.goal });
+        return route.fulfill({ status: 202, json: receipt });
+      });
+      await page.route(/\/api\/director\/operation\?/u, (route) => {
+        const query = new URL(route.request().url()).searchParams;
+        const receipt = receipts.get(query.get('id')!);
+        if (receipt === undefined) throw new Error('Unknown deletion operation');
+        expect(Object.fromEntries(query)).toEqual({ target: receipt.target, id: receipt.operationId, eventId: receipt.eventId });
+        observed.add(receipt.goal);
+        return route.fulfill({ json: failure && receipt.goal === selected[1]!.id
+          ? { status: 'failed', message: reason }
+          : { status: 'completed', message: `Deleted ${receipt.goal}` } });
+      });
+      await page.goto(origin);
+      if (surface === 'Goals') await page.getByRole('button', { name: 'Goals', exact: true }).click();
+      else {
+        await page.getByRole('button', { name: 'Board', exact: true }).click();
+        await page.getByRole('heading', { name: 'Board', exact: true }).waitFor();
+      }
+      const panel = page.getByRole('complementary', { name: 'Goals', exact: true });
+      const board = page.getByRole('region', { name: 'Board', exact: true });
+      const root = surface === 'Goals' ? panel : board;
+      const batchActions = surface === 'Goals' ? panel.locator('#sidebar-goals > .goal-consult').first()
+        : board.locator('.board-content > .goal-consult').first();
+      const row = (goal: Goal): Locator => surface === 'Goals'
+        ? panel.getByRole('listitem').filter({ has: page.getByText(goal.title!, { exact: true }) })
+        : board.locator('.goal-card-group').filter({ has: page.getByText(goal.title!, { exact: true }) });
+      for (const goal of selected) {
+        await row(goal).waitFor();
+        await row(goal).getByRole('checkbox').check();
+        expect(await row(goal).getByRole('checkbox').isChecked()).toBe(true);
+      }
+      await row(selected[1]!).getByRole('checkbox').uncheck();
+      expect(await row(selected[1]!).getByRole('checkbox').isChecked()).toBe(false);
+      expect(await page.getByRole('dialog', { name: 'ゴールの詳細', exact: true }).count()).toBe(0);
+      const remove = root.getByRole('button', { name: /削除/u });
+      await remove.click();
+      const confirmation = page.getByRole('dialog').filter({ has: page.getByRole('button', { name: '削除する', exact: true }) });
+      await confirmation.getByRole('button', { name: 'キャンセル', exact: true }).and(page.locator(':focus')).waitFor();
+      for (const goal of [selected[0]!, selected[2]!]) {
+        expect(await confirmation.getByText(goal.title!, { exact: false }).count()).toBeGreaterThan(0);
+        expect(await confirmation.getByText(goal.goalId, { exact: false }).count()).toBeGreaterThan(0);
+      }
+      expect(await confirmation.getByText(selected[1]!.title!, { exact: false }).count()).toBe(0);
+      expect(await confirmation.getByText(goals[3]!.title!, { exact: false }).count()).toBe(0);
+      expect(decisions).toEqual([]);
+      await page.keyboard.press('Enter');
+      await confirmation.waitFor({ state: 'hidden' });
+      expect(decisions).toEqual([]);
+      await remove.click();
+      await page.keyboard.press('Escape');
+      await confirmation.waitFor({ state: 'hidden' });
+      expect(decisions).toEqual([]);
+      await row(selected[1]!).getByRole('checkbox').check();
+      await remove.click();
+      for (const goal of selected) expect(await confirmation.getByText(goal.title!, { exact: false }).count()).toBeGreaterThan(0);
+      await confirmation.getByRole('button', { name: '削除する', exact: true }).click();
+      await expect.poll(async () => {
+        await page.clock.runFor(4_000);
+        return [...observed].sort();
+      }, { timeout: 10_000 }).toEqual(selected.map(({ id }) => id).sort());
+      await confirmation.waitFor({ state: 'hidden' });
+      await batchActions.and(page.locator(':focus')).waitFor();
+      expect(decisions).toEqual(selected.map(({ id, deletionVersion }) => ({ kind: 'delete-goal', goal: id,
+        confirmation: deletionVersion, clientOperationId: expect.stringMatching(/^[a-f0-9-]{36}$/u) })));
+      expect(new Set(decisions.map(({ clientOperationId }) => clientOperationId)).size).toBe(3);
+      if (failure) await expect.poll(() => page.getByText(reason, { exact: true }).count()).toBeGreaterThan(0);
+      if (surface === 'Board') await page.getByRole('button', { name: 'Goals', exact: true }).click();
+      const remaining = failure ? [selected[1]!, goals[3]!] : [goals[3]!];
+      for (const goal of goals) {
+        await expect.poll(() => panel.getByText(goal.title!, { exact: true }).count()).toBe(remaining.includes(goal) ? 1 : 0);
+      }
+      await page.getByRole('button', { name: 'Goals', exact: true }).click();
+      await page.getByRole('button', { name: 'Board', exact: true }).click();
+      for (const goal of goals) {
+        await expect.poll(() => board.getByText(goal.title!, { exact: true }).count()).toBe(remaining.includes(goal) ? 1 : 0);
+      }
     } finally {
       await closeBrowserFixture(openedPage, server);
       rmSync(directory, { recursive: true, force: true });
