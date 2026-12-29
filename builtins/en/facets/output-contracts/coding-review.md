@@ -49,5 +49,5 @@ For each condition tested in the initial review, show the paths compared, the as
 
 **Cognitive load reduction rules:**
 - APPROVE: Summary plus Verification Evidence, Contract Entry Check, Impact-Path Evidence, and Non-Finding Concerns when needed
-- REJECT: Include every verified finding row and aggregate locations with the same cause
+- REJECT: Include every verified finding row and group locations only within the same finding
 {{include:output-contracts/base-review-adjudicated-out-of-scope-reporting}}
