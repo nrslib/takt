@@ -356,6 +356,34 @@ describe('branch deletion', () => {
     expect(mockError).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['squash merged', true],
+    ['squash merged, then main moved on', true],
+    ['squash merged, then the branch gained a commit', false],
+  ] as const)('deletes the root branch only when all of its changes are in HEAD (%s)', async (scenario, deleted) => {
+    const published = await autoCommitAndPush(fixture.worktreeDir, 'update slides deck', fixture.rootDir, fixture.branch);
+    expect(published.success).toBe(true);
+    git(fixture.rootDir, ['merge', '--squash', fixture.branch]);
+    git(fixture.rootDir, ['commit', '-m', 'squash merge']);
+    if (scenario === 'squash merged, then main moved on') {
+      git(fixture.rootDir, ['commit', '--allow-empty', '-m', 'later work']);
+    }
+    if (scenario === 'squash merged, then the branch gained a commit') {
+      writeFileSync(join(fixture.worktreeDir, 'later.txt'), 'unmerged\n');
+      expect((await autoCommitAndPush(fixture.worktreeDir, 'add later work', fixture.rootDir, fixture.branch)).success).toBe(true);
+    }
+    saveCompletedTaskResources(fixture);
+    const task = new TaskRunner(fixture.rootDir).listAllTaskItems()[0]!;
+
+    expect(deleteTaskResources(task)).toBe(true);
+
+    expect(git(fixture.rootDir, ['for-each-ref', '--format=%(refname)', `refs/heads/${fixture.branch}`]))
+      .toBe(deleted ? '' : `refs/heads/${fixture.branch}`);
+    if (deleted) expect(mockWarn).not.toHaveBeenCalled();
+    else expect(mockWarn).toHaveBeenCalledWith(expect.stringContaining(fixture.branch));
+    expect(mockError).not.toHaveBeenCalled();
+  });
+
   it('retains an unmerged published root branch while deleting clone resources and the task record', async () => {
     const published = await autoCommitAndPush(fixture.worktreeDir, 'update slides deck', fixture.rootDir, fixture.branch);
     expect(published.success).toBe(true);

@@ -115,7 +115,7 @@ describe('taskBranchLifecycleActions', () => {
     expect(mockUnlinkSync).toHaveBeenCalled();
     expect(mockCleanupOrphanedClone).toHaveBeenCalledWith('/project', 'takt/test-branch');
     expect(mockExecFileSync.mock.calls.filter(([, args]) => args[0] === 'branch')).toEqual([
-      ['git', ['branch', '-D', 'takt/test-branch'], { cwd: '/project', encoding: 'utf-8', stdio: 'pipe' }],
+      ['git', ['branch', '-d', 'takt/test-branch'], { cwd: '/project', encoding: 'utf-8', stdio: 'pipe' }],
     ]);
     expect(mockCleanupOrphanedClone.mock.invocationCallOrder[0]).toBeLessThan(mockExecFileSync.mock.invocationCallOrder[0]!);
     expect(mockWarn).not.toHaveBeenCalled();
@@ -133,7 +133,7 @@ describe('taskBranchLifecycleActions', () => {
     expect(mockExecFileSync.mock.calls).toEqual([
       ['git', ['for-each-ref', '--format=%(refname)', 'refs/heads/takt/test-branch'],
         { cwd: '/project', encoding: 'utf-8', stdio: 'pipe' }],
-      ...(branchExists ? [['git', ['branch', '-D', 'takt/test-branch'],
+      ...(branchExists ? [['git', ['branch', '-d', 'takt/test-branch'],
         { cwd: '/project', encoding: 'utf-8', stdio: 'pipe' }]] : []),
     ]);
     expect(mockRmSync).not.toHaveBeenCalled();
@@ -142,7 +142,7 @@ describe('taskBranchLifecycleActions', () => {
     expect(mockSuccess).toHaveBeenCalled();
   });
 
-  it.each([undefined, false, true])('force-deletes the root branch after clone cleanup (resume: %s)', (resume) => {
+  it.each([undefined, false, true])('safely deletes the root branch after clone cleanup (resume: %s)', (resume) => {
     mockRootRefs('refs/heads/takt/test-branch\n');
 
     expect(deleteBranch('/project', target, { resume })).toBe(true);
@@ -153,7 +153,7 @@ describe('taskBranchLifecycleActions', () => {
     expect(mockExecFileSync.mock.calls).toEqual([
       ['git', ['for-each-ref', '--format=%(refname)', 'refs/heads/takt/test-branch'],
         { cwd: '/project', encoding: 'utf-8', stdio: 'pipe' }],
-      ['git', ['branch', '-D', 'takt/test-branch'],
+      ['git', ['branch', '-d', 'takt/test-branch'],
         { cwd: '/project', encoding: 'utf-8', stdio: 'pipe' }],
     ]);
     expect(mockRmSync.mock.invocationCallOrder[0]).toBeLessThan(mockUnlinkSync.mock.invocationCallOrder[0]!);
@@ -174,7 +174,7 @@ describe('taskBranchLifecycleActions', () => {
     expect(deleteBranch('/project', target)).toBe(true);
 
     expect(mockExecFileSync.mock.calls.filter(([, args]) => args[0] === 'branch')).toEqual([
-      ['git', ['branch', '-D', 'takt/test-branch'], { cwd: '/project', encoding: 'utf-8', stdio: 'pipe' }],
+      ['git', ['branch', '-d', 'takt/test-branch'], { cwd: '/project', encoding: 'utf-8', stdio: 'pipe' }],
     ]);
   });
 
@@ -193,11 +193,11 @@ describe('taskBranchLifecycleActions', () => {
     },
   );
 
-  it.each([undefined, false, true])('completes clone cleanup when forced root branch deletion is rejected (quiet: %s)', (quiet) => {
+  it.each([undefined, false, true])('completes clone cleanup when safe root branch deletion is rejected (quiet: %s)', (quiet) => {
     const rejection = new Error('branch is not fully merged');
     mockExecFileSync.mockImplementation((_command, args: string[]) => {
       if (args[0] === 'for-each-ref') return 'refs/heads/takt/test-branch\n';
-      if (args[0] === 'branch' && args[1] === '-D') throw rejection;
+      if (args[0] === 'branch' && args[1] === '-d') throw rejection;
       return '';
     });
 
@@ -207,7 +207,7 @@ describe('taskBranchLifecycleActions', () => {
     expect(mockUnlinkSync).toHaveBeenCalledWith(expect.stringContaining('worktree-sessions'));
     expect(mockCleanupOrphanedClone).toHaveBeenCalledWith('/project', 'takt/test-branch');
     expect(mockExecFileSync.mock.calls.filter(([, args]) => args[0] === 'branch')).toEqual([
-      ['git', ['branch', '-D', 'takt/test-branch'], { cwd: '/project', encoding: 'utf-8', stdio: 'pipe' }],
+      ['git', ['branch', '-d', 'takt/test-branch'], { cwd: '/project', encoding: 'utf-8', stdio: 'pipe' }],
     ]);
     if (quiet === true) expect(mockWarn).not.toHaveBeenCalled();
     else expect(mockWarn).toHaveBeenCalledWith(expect.stringContaining('takt/test-branch'));
@@ -222,18 +222,9 @@ describe('taskBranchLifecycleActions', () => {
 
     expect(deleteBranch('/project', target, { quiet: true })).toBe(true);
 
-    expect(mockExecFileSync).toHaveBeenCalledWith('git', ['branch', '-D', 'takt/test-branch'],
-      { cwd: '/project', encoding: 'utf-8', stdio: 'pipe' });
-    expect(mockSuccess).not.toHaveBeenCalled();
-  });
-
-  it('keeps safe branch deletion when cleanup success is required', () => {
-    mockRootRefs('refs/heads/takt/test-branch\n');
-
-    expect(deleteBranch('/project', target, { quiet: true, requireCleanupSuccess: true })).toBe(true);
-
     expect(mockExecFileSync).toHaveBeenCalledWith('git', ['branch', '-d', 'takt/test-branch'],
       { cwd: '/project', encoding: 'utf-8', stdio: 'pipe' });
+    expect(mockSuccess).not.toHaveBeenCalled();
   });
 
   it('does not treat a clone root branch inspection failure as successful deletion', () => {

@@ -131,6 +131,35 @@ export function mergeBranch(projectDir: string, target: BranchActionTarget): boo
   }
 }
 
+/** squash merge では元のコミットが HEAD の祖先にならないため、ブランチ全体の差分が HEAD 側に取り込み済みかで判定する。 */
+function isSquashMerged(projectDir: string, branch: string): boolean {
+  const git = (...args: string[]): string =>
+    execFileSync('git', args, { cwd: projectDir, encoding: 'utf-8', stdio: 'pipe' }).trim();
+  try {
+    const ref = `refs/heads/${branch}`;
+    const squashed = git(
+      '-c', 'user.name=takt', '-c', 'user.email=takt@localhost',
+      'commit-tree', `${ref}^{tree}`, '-p', git('merge-base', 'HEAD', ref), '-m', 'squash',
+    );
+    return git('cherry', 'HEAD', squashed) === `- ${squashed}`;
+  } catch (err) {
+    log.debug('Could not determine whether the branch was squash merged', { branch, error: getErrorMessage(err) });
+    return false;
+  }
+}
+
+function deleteMergedBranch(projectDir: string, branch: string, allowSquashMerged: boolean): void {
+  const remove = (flag: '-d' | '-D'): void => {
+    execFileSync('git', ['branch', flag, branch], { cwd: projectDir, encoding: 'utf-8', stdio: 'pipe' });
+  };
+  try {
+    remove('-d');
+  } catch (err) {
+    if (!allowSquashMerged || !isSquashMerged(projectDir, branch)) throw err;
+    remove('-D');
+  }
+}
+
 export interface DeleteBranchOptions { quiet?: boolean; resume?: boolean; requireCleanupSuccess?: boolean }
 
 export function deleteBranch(projectDir: string, target: BranchActionTarget, options?: DeleteBranchOptions): boolean {
@@ -160,11 +189,7 @@ export function deleteBranch(projectDir: string, target: BranchActionTarget, opt
       ], { cwd: projectDir, encoding: 'utf-8', stdio: 'pipe' }).split('\n').includes(`refs/heads/${branch}`);
       if (branchExists) {
         try {
-          execFileSync('git', ['branch', options?.requireCleanupSuccess === true ? '-d' : '-D', branch], {
-            cwd: projectDir,
-            encoding: 'utf-8',
-            stdio: 'pipe',
-          });
+          deleteMergedBranch(projectDir, branch, options?.requireCleanupSuccess !== true);
         } catch (err) {
           if (options?.quiet !== true) warn(`Could not delete branch ${branch}. You may delete it manually.`);
           log.error('Failed to delete clone task branch', {
