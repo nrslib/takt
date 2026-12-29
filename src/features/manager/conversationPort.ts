@@ -24,7 +24,7 @@ export type ConversationCommand =
       source?: 'tui' | 'slack' }
   | { kind: 'pause_goal' | 'resume_goal'; goalId: string; repositoryDirectory?: string }
   | { kind: 'abort_goal'; goalId: string }
-  | { kind: 'delete_goal'; goalId: string }
+  | { kind: 'delete_goal'; goalId: string; repositoryDirectory?: string }
   | { kind: 'delete_director_goal'; target: { managerId: string; repositoryDirectory: string; goalId: string }; confirmation?: string }
   | { kind: 'abort_turn'; operationId: string; generation?: number };
 export type QuestionTarget = { goalId: string; repositoryDirectory: string } | { goalId: null; owner: InquiryOwner };

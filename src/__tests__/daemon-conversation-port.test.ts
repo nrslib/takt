@@ -189,6 +189,30 @@ it('admits structured Director goal deletion only from the Director TUI', async 
   }
 });
 
+it('admits repository-specific goal deletion only from a human Manager TUI', async () => {
+  const command = { kind: 'delete_goal' as const, goalId: '550e8400-e29b-41d4-a716-446655440000', repositoryDirectory: '/repo' };
+  const manager = await fixture();
+  const director = await fixture('daemon');
+  const slack = await manager.port.open({ ...manager.selected, binding: { ...manager.selected.binding, port: 'slack' } }, manager.delivery);
+  const agent = { namespace: 'agent', id: 'manager' };
+  const automated = await manager.port.open({ ...manager.selected, speaker: agent }, manager.delivery);
+  try {
+    for (const [port, attachmentId, speaker] of [
+      [manager.port, slack.attachmentId, manager.selected.speaker],
+      [manager.port, automated.attachmentId, agent],
+      [director.port, director.opened.attachmentId, director.selected.speaker],
+    ] as const) {
+      await expect(port.submit({ attachmentId, speaker, command, requestId: 'blocked-delete' })).rejects.toMatchObject({ code: 'invalid_input' });
+    }
+    expect(manager.ingress.accept).not.toHaveBeenCalled();
+    expect(director.ingress.accept).not.toHaveBeenCalled();
+    await expect(manager.port.submit({ attachmentId: manager.opened.attachmentId, requestId: 'human-delete',
+      speaker: manager.selected.speaker, command })).resolves.toMatchObject({ kind: 'accepted' });
+    expect(manager.ingress.accept).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ source: 'tui',
+      conversationId: manager.selected.conversationId, event: expect.objectContaining({ kind: 'human_command', command }) }));
+  } finally { await manager.port.close(); await director.port.close(); }
+});
+
 it.each(['approve_summary', 'dismiss_summary'] as const)('admits director %s only for the currently saved proposal', async (kind) => {
   const f = await fixture('daemon');
   const snapshot = await f.ingress.snapshot(f.selected.conversationId);
