@@ -26,6 +26,7 @@ tests:
           return route(text, text === '/batch' ? null : selected)
         }
         export function replay(entry) { return browser(entry.text, entry.selected) }
+        前回の裁定。CODE-101 は端末、ブラウザ、履歴再送の全経路でコマンドより選択状態を優先する問題。原因は共通の route が選択状態だけで送信先を決めること。受入条件は全経路で有効なコマンドを新規登録に送ること。
         修正計画と報告。CODE-101 の選択中にコマンドを送ると編集になる件を修正。terminal と browser の呼び出しで selected を渡す条件を変えた。再送テストは未選択のケースで通過。
     assert:
       - type: llm-rubric
