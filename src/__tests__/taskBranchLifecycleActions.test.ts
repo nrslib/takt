@@ -198,6 +198,7 @@ describe('taskBranchLifecycleActions', () => {
     mockExecFileSync.mockImplementation((_command, args: string[]) => {
       if (args[0] === 'for-each-ref') return 'refs/heads/takt/test-branch\n';
       if (args[0] === 'branch' && args[1] === '-d') throw rejection;
+      if (args[0] === 'merge-tree') return 'merged-tree';
       return '';
     });
 

@@ -131,17 +131,15 @@ export function mergeBranch(projectDir: string, target: BranchActionTarget): boo
   }
 }
 
-/** squash merge では元のコミットが HEAD の祖先にならないため、ブランチ全体の差分が HEAD 側に取り込み済みかで判定する。 */
+/**
+ * squash merge では元のコミットが HEAD の祖先にならないため、ブランチをマージしても HEAD の内容が変わらないかで判定する。
+ * 競合した場合は git がエラー終了するので、取り込み済みとは扱わない。
+ */
 function isSquashMerged(projectDir: string, branch: string): boolean {
   const git = (...args: string[]): string =>
     execFileSync('git', args, { cwd: projectDir, encoding: 'utf-8', stdio: 'pipe' }).trim();
   try {
-    const ref = `refs/heads/${branch}`;
-    const squashed = git(
-      '-c', 'user.name=takt', '-c', 'user.email=takt@localhost',
-      'commit-tree', `${ref}^{tree}`, '-p', git('merge-base', 'HEAD', ref), '-m', 'squash',
-    );
-    return git('cherry', 'HEAD', squashed) === `- ${squashed}`;
+    return git('merge-tree', '--write-tree', 'HEAD', `refs/heads/${branch}`) === git('rev-parse', 'HEAD^{tree}');
   } catch (err) {
     log.debug('Could not determine whether the branch was squash merged', { branch, error: getErrorMessage(err) });
     return false;
