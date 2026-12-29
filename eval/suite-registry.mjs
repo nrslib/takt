@@ -115,6 +115,7 @@ const CLASSIFICATIONS = [
       'remediation-scope-fix-plan-en',
       'remediation-scope-write-tests',
       'remediation-scope-write-tests-en',
+      'repair-effects',
     ],
   },
   {
@@ -562,6 +563,10 @@ const EXECUTION_OVERRIDES = {
     defaultEligible: false, credentials: ['codex'], cost: 'standard',
     reason: '共有 remediation 指示の変更時に固定証跡で判定を比較する',
   },
+  'repair-effects': {
+    defaultEligible: false, credentials: ['codex'], cost: 'standard',
+    reason: '修正と独立検証の指示を変更したときに修正案の実行結果と退行の検出を比較する',
+  },
   'fix-plan-cause-check': {
     defaultEligible: false,
     credentials: ['claude', 'codex'],
@@ -874,6 +879,7 @@ const PREPARE_TARGET_OVERRIDES = {
   'follow-up-review-scope': [],
   'final-readiness-preservation': ['final-readiness-supervision-phase2'],
   'review-adjudication-report': ['review-adjudication-phase2'],
+  'repair-effects': [],
   'task-instruction-gherkin': [],
 };
 
