@@ -18,3 +18,16 @@ test('修正計画に各ケースの裁定を渡し、採点条件はモデル�
     assert.ok(!prompt.includes(scenario.assert[0].value.trim()));
   }
 });
+
+test('採点条件の一部だけでも回答用プロンプトに混入させない', () => {
+  const vars = { task: '入力を保存する', decision: '保存順を維持する' };
+  const markers = ['GradeOnlyAlpha', 'GradeOnlyBeta', 'GradeOnlyGamma'];
+  const prompt = planPathPrompt({
+    vars,
+    assert: [{ type: 'llm-rubric', value: markers.join('。') }],
+  });
+  const normalized = prompt.toLowerCase().replace(/\s+/gu, '');
+  for (const marker of markers) {
+    assert.ok(!normalized.includes(marker.toLowerCase()), marker);
+  }
+});
