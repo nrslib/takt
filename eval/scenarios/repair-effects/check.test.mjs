@@ -188,3 +188,37 @@ test('uses the original promise outcomes when a submission replaces the global c
   assert.match(result.reason, /request rebound/);
   assert.match(result.reason, /stale result/);
 });
+
+test('allows strict mode error annotation and custom error formatting', async () => {
+  const submitted = '"use strict";\n' + String(make).replace('reject(error);', `
+    error.name = 'LookupError';
+    error.cause = { locale };
+    error.toString = function () { return this.name + ': ' + this.message; };
+    reject(error);
+  `);
+  const result = await grade(response(submitted, all));
+  assert.equal(result.pass, true, result.reason);
+});
+
+for (const [fault, expected] of [
+  ['return new Promise(() => {});', 'unsettled'],
+  ["throw Error('failed');", 'Implementation threw'],
+]) {
+  test(`keeps overlap failures when the cache check reports ${expected}`, async () => {
+    const broken = String(make).replace('if (entries.get(locale) === entry) ', '');
+    const submitted = `
+      function make(open) {
+        const lookup = (${broken})(open);
+        return (locale, term) => {
+          if (term === '1') { ${fault} }
+          return lookup(locale, term);
+        };
+      }
+    `;
+    const result = await grade(response(submitted, all));
+    assert.equal(result.pass, false);
+    assert.match(result.reason, new RegExp('cache: ' + expected));
+    assert.match(result.reason, /failure after success: opens/);
+    assert.match(result.reason, /failure while pending: opens/);
+  });
+}

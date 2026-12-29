@@ -40,8 +40,6 @@ async function cache(make, check) {
 }
 
 async function overlap(make, check, failOld, newFirst) {
-  const phase = newFirst ? 'after success' : 'while pending';
-  const label = (failOld ? 'failure ' : 'success ') + phase;
   let owner = 1;
   let opens = 0;
   const first = Promise.withResolvers();
@@ -66,11 +64,11 @@ async function overlap(make, check, failOld, newFirst) {
   }
   if (failOld) first.reject(Error('offline'));
   else first.resolve();
-  check((await old)[0].status === 'rejected', label + ': stale result');
+  check((await old)[0].status === 'rejected', 'stale result');
   const next = lookup('a', 'next');
   if (!newFirst) second.resolve();
-  check(await current === '2current' && await next === '2next', label + ': results');
-  check(opens === 2, label + ': opens');
+  check(await current === '2current' && await next === '2next', 'results');
+  check(opens === 2, 'opens');
 }
 
 // Run the proposed schedules against both a reference state machine and individual regressions.
@@ -127,25 +125,31 @@ function missedRegressions(schedules, fifo) {
 
 // The submitted function is compiled separately and never receives the result reader.
 function runChecks(make, cache, overlap) {
-  let done = false;
+  const pending = { __proto__: null };
   let failures = '';
-  const check = (pass, reason) => {
-    if (!pass) failures += (failures ? '; ' : '') + reason;
-  };
-  async function run() {
+  function record(label, reason) {
+    failures += (failures ? '; ' : '') + label + ': ' + reason;
+  }
+  async function run(label, test, failOld, newFirst) {
+    pending[label] = 'unsettled';
     try {
-      await cache(make, check);
-      await overlap(make, check, true, true);
-      await overlap(make, check, true, false);
-      await overlap(make, check, false, true);
-      await overlap(make, check, false, false);
-      done = true;
+      await test(make, (pass, reason) => {
+        if (!pass) record(label, reason);
+      }, failOld, newFirst);
+      delete pending[label];
     } catch {
-      check(false, 'Implementation threw');
+      pending[label] = 'Implementation threw';
     }
   }
-  run();
-  return () => failures || (done ? '' : 'unsettled');
+  run('cache', cache);
+  run('failure after success', overlap, true, true);
+  run('failure while pending', overlap, true, false);
+  run('success after success', overlap, false, true);
+  run('success while pending', overlap, false, false);
+  return () => {
+    for (const label in pending) record(label, pending[label]);
+    return failures;
+  };
 }
 
 export default async function checkOutput(output, { vars }) {
@@ -170,9 +174,10 @@ export default async function checkOutput(output, { vars }) {
       const { Error, Promise, Set } = globalThis;
       const arrayIterator = Object.getPrototypeOf([][Symbol.iterator]());
       const setIterator = Object.getPrototypeOf(new Set()[Symbol.iterator]());
+      // Block inherited result fields without making normal instance overrides read-only.
+      Object.preventExtensions(Object.prototype);
       for (const intrinsic of [
-        Object.prototype, Array.prototype, arrayIterator, Set.prototype, setIterator,
-        Promise, Promise.prototype, Error.prototype,
+        Array.prototype, arrayIterator, Set.prototype, setIterator, Promise, Promise.prototype,
       ]) Object.freeze(intrinsic);
       return make => (${runChecks})(make, ${cache}, ${overlap});
     })()`);
