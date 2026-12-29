@@ -226,8 +226,12 @@ export class DaemonConversations implements ConversationOwner {
 
   private sendResult(result: TurnResult, revision: number): Promise<void> | undefined {
     if (result.outcome.kind === 'deferred') return undefined;
+    const proposal = result.outcome.kind === 'completed' && result.outcome.proposalEvent?.redisplay === true
+      ? result.outcome.proposalEvent.proposals[0] : undefined;
     return this.send(result.conversationId, { kind: 'result', operationId: result.operationId,
-      result: transcriptResultOf(result.outcome) }, this.version(result.conversationId, revision, result.operationId));
+      result: transcriptResultOf(result.outcome),
+      ...(proposal === undefined ? {} : { reopenProposal: { proposalId: proposal.proposalId, revision: proposal.revision } }),
+    }, this.version(result.conversationId, revision, result.operationId));
   }
 
   async deliverSettledResult(result: TurnResult): Promise<void> {
@@ -392,7 +396,7 @@ export class DaemonConversations implements ConversationOwner {
       const cleared = turns.filter(({ message, outcome }) => message?.trim() === CLEAR_COMMAND
         && outcome?.kind === 'completed' && outcome.result.kind === 'notice').at(-1);
       const duplicateNotices = new Set<string>();
-      for (const { outcome, directorGoalDeletion, suppressProposalNotice, ...saved } of turns) {
+      for (const { outcome, retainResultAfterClear, suppressProposalNotice, ...saved } of turns) {
         if (suppressProposalNotice === true || outcome !== undefined && usesProposalResultForTranscript(outcome)) {
           duplicateNotices.add(proposalNoticeId(saved.operationId));
         }
@@ -400,7 +404,7 @@ export class DaemonConversations implements ConversationOwner {
           if (item.kind === 'tool_history' && item.history.operationId === saved.operationId) item.acceptedSequence = saved.acceptedSequence;
         }
         // 切断時に受け取れなかった削除結果は、会話の本文を消した後も操作 ID で復元する。
-        if (cleared !== undefined && saved.acceptedSequence < cleared.acceptedSequence && !directorGoalDeletion) continue;
+        if (cleared !== undefined && saved.acceptedSequence < cleared.acceptedSequence && !retainResultAfterClear) continue;
         if (saved.message !== undefined) items.push({ kind: 'user_message', ...saved, message: saved.message });
         if (outcome !== undefined && outcome.kind !== 'deferred') {
           items.push({ kind: 'turn_result', operationId: saved.operationId, acceptedSequence: saved.acceptedSequence, result: transcriptResultOf(outcome) });

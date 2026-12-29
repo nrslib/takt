@@ -112,7 +112,7 @@ function toOpenCodeOptions(options: ProviderCallOptions): OpenCodeCallOptions {
     onAskUserQuestion: options.onAskUserQuestion,
     onPermissionRequest: options.onPermissionRequest,
     onSkillPermissionRequest: options.onSkillPermissionRequest,
-    opencodeApiKey: options.opencodeApiKey ?? resolveOpencodeApiKey(),
+    opencodeApiKey: options.opencodeApiKey ?? resolveOpencodeApiKey(options.projectCwd ?? options.cwd),
     childProcessEnv: options.childProcessEnv,
     outputSchema: options.outputSchema,
     language: options.language,
@@ -135,7 +135,7 @@ function toOpenCodeCompactSessionOptions(options: ProviderCompactSessionOptions)
     ...(options.allowDefaultModel === true ? { allowDefaultModel: true } : {}),
     abortSignal: options.abortSignal,
     validateSessionForDispatch: options.validateSessionForDispatch,
-    opencodeApiKey: resolveOpencodeApiKey(),
+    opencodeApiKey: resolveOpencodeApiKey(options.projectCwd ?? options.cwd),
     childProcessEnv: options.childProcessEnv,
     skillsEnabled: options.providerOptions?.opencode?.skills?.enabled ?? false,
   };

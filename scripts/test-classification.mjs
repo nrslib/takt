@@ -383,6 +383,7 @@ export const fileSystemIntegrationTestFiles = Object.freeze([
   'src/__tests__/web-ui-directory-browser.test.ts',
   'src/__tests__/web-ui-launcher.test.ts',
   'src/__tests__/web-ui-project-registry.test.ts',
+  'src/__tests__/worker-pool-remote-runtime.test.ts',
   'src/__tests__/workflow-init.test.ts',
   'src/__tests__/workflow-inspect.test.ts',
   'src/__tests__/workflowExecution-ask-user-question.test.ts',
@@ -514,6 +515,8 @@ export const lightIntegrationTestFiles = Object.freeze([
 ]);
 
 export const heavyParallelIntegrationTestFiles = Object.freeze([
+  // Starts real child processes to observe cross-process lock mutual exclusion.
+  'src/__tests__/deepseek-runtime-state-lock-reclaim.test.ts',
   'src/__tests__/epic-lock.integration.test.ts',
   'src/__tests__/goal-revision-paths.integration.test.ts',
   'src/__tests__/it-simple-remediation-reports.test.ts',
@@ -531,6 +534,7 @@ export const heavyParallelIntegrationTestFiles = Object.freeze([
   'src/__tests__/it-cli-react-production.test.ts',
   'src/__tests__/it-goal-task-pause-retry.test.ts',
   'src/__tests__/it-daemon-worktree-run-log.test.ts',
+  'src/__tests__/it-web-ui-exit-log.test.ts',
   ...legacyParallelIntegrationTestFiles,
   ...auditedIntegrationBoundaryTestFiles,
   // Measured slow suites dominate the serial light gate; CI shards this gate.

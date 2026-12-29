@@ -4,7 +4,7 @@
 
 import { SessionDiscardedBeforeDispatch } from '../shared/types/session-dispatch.js';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, openSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -25,6 +25,11 @@ vi.mock('cross-spawn', () => ({
   default: mockCrossSpawn,
 }));
 
+vi.mock('node:fs', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs')>();
+  return { ...fs, openSync: vi.fn(fs.openSync) };
+});
+
 vi.mock('node:fs/promises', () => ({
   mkdtemp: mockMkdtemp,
   readFile: mockReadFile,
@@ -32,7 +37,9 @@ vi.mock('node:fs/promises', () => ({
 }));
 
 import { callCopilot, callCopilotCustom, extractSessionIdFromShareFile } from '../infra/copilot/client.js';
+import { CopilotProvider } from '../infra/providers/copilot.js';
 import { formatTaskStateReferenceMarker } from '../shared/task-state-reference.js';
+import type { StreamCallback } from '../shared/types/provider.js';
 
 type SpawnScenario = {
   stdout?: string;
@@ -283,6 +290,89 @@ describe('callCopilot', () => {
     expect(options.env.TAKT_OBSERVABILITY).toBe('{"enabled":true}');
     expect(process.env.COPILOT_ALLOW_ALL).toBe('true');
     expect(process.env.COPILOT_GITHUB_TOKEN).toBe('parent-copilot-token');
+  });
+
+  const copilotToken = 'fixture-copilot-credential';
+  const ghToken = 'fixture-gh-credential';
+  const githubToken = 'fixture-github-credential';
+  const fileToken = 'fixture-file-credential';
+  it.each<{
+    file: 'oversized' | 'unreadable' | 'readable';
+    auth: string;
+    systemPrompt?: string;
+    env?: NodeJS.ProcessEnv;
+    expectedToken?: string;
+    diagnostic?: boolean;
+  }>([
+    { file: 'oversized', auth: 'GH_TOKEN only', env: { GH_TOKEN: ghToken }, expectedToken: ghToken },
+    { file: 'unreadable', auth: 'GH_TOKEN only', env: { GH_TOKEN: ghToken }, expectedToken: ghToken },
+    { file: 'oversized', auth: 'GITHUB_TOKEN only', env: { GITHUB_TOKEN: githubToken }, expectedToken: githubToken },
+    { file: 'unreadable', auth: 'GITHUB_TOKEN only', env: { GITHUB_TOKEN: githubToken }, expectedToken: githubToken },
+    { file: 'oversized', auth: 'GITHUB_TOKEN only, custom', systemPrompt: 'Custom instructions', env: { GITHUB_TOKEN: githubToken }, expectedToken: githubToken },
+    { file: 'unreadable', auth: 'GITHUB_TOKEN only, custom', systemPrompt: 'Custom instructions', env: { GITHUB_TOKEN: githubToken }, expectedToken: githubToken },
+    { file: 'oversized', auth: 'no tokens' },
+    { file: 'unreadable', auth: 'no tokens' },
+    { file: 'oversized', auth: 'no tokens, custom', systemPrompt: 'Custom instructions' },
+    { file: 'unreadable', auth: 'empty tokens, custom', systemPrompt: 'Custom instructions', env: { COPILOT_GITHUB_TOKEN: '', GH_TOKEN: '', GITHUB_TOKEN: '' } },
+    { file: 'oversized', auth: 'all tokens', env: { COPILOT_GITHUB_TOKEN: copilotToken, GH_TOKEN: ghToken, GITHUB_TOKEN: githubToken }, expectedToken: copilotToken },
+    { file: 'oversized', auth: 'no Copilot token', env: { GH_TOKEN: ghToken, GITHUB_TOKEN: githubToken }, expectedToken: ghToken },
+    { file: 'oversized', auth: 'empty higher-priority tokens', env: { COPILOT_GITHUB_TOKEN: '', GH_TOKEN: '', GITHUB_TOKEN: githubToken }, expectedToken: githubToken },
+    { file: 'readable', auth: 'GH_TOKEN and file', env: { GH_TOKEN: ghToken }, expectedToken: fileToken },
+    { file: 'readable', auth: 'GITHUB_TOKEN and file', env: { GITHUB_TOKEN: githubToken }, expectedToken: fileToken },
+    { file: 'oversized', auth: 'GITHUB_TOKEN in diagnostics', env: { GITHUB_TOKEN: githubToken }, expectedToken: githubToken, diagnostic: true },
+  ])('selects authentication at Copilot startup ($file credentials, $auth)', async ({ file, systemPrompt, env, expectedToken, diagnostic }) => {
+    const cwd = mkdtempSync(join(tmpdir(), 'takt-copilot-credential-'));
+    const projectConfig = join(cwd, '.takt');
+    const credentialsPath = join(projectConfig, 'credentials.yaml');
+    vi.stubEnv('TAKT_CONFIG_DIR', join(cwd, 'global'));
+    vi.stubEnv('TAKT_COPILOT_GITHUB_TOKEN', undefined);
+    vi.stubEnv('TAKT_COPILOT_CLI_PATH', undefined);
+    vi.stubEnv('COPILOT_GITHUB_TOKEN', env?.COPILOT_GITHUB_TOKEN);
+    vi.stubEnv('GH_TOKEN', env?.GH_TOKEN);
+    vi.stubEnv('GITHUB_TOKEN', env?.GITHUB_TOKEN);
+
+    try {
+      mkdirSync(projectConfig);
+      writeFileSync(credentialsPath, file === 'oversized' ? `# ${'x'.repeat(256 * 1024)}` : `copilot_github_token: ${fileToken}\n`);
+      if (file === 'unreadable') {
+        const fs = await vi.importActual<typeof import('node:fs')>('node:fs');
+        vi.mocked(openSync).mockImplementation((path, flags, mode) => {
+          if (path === credentialsPath) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+          return fs.openSync(path, flags, mode);
+        });
+      }
+      const agent = new CopilotProvider().setup({ name: 'coder', systemPrompt });
+
+      if (expectedToken === undefined) {
+        const readError = file === 'oversized' ? /oversized credentials file/i : /EACCES: permission denied/;
+        await expect(agent.call('implement feature', { cwd })).rejects.toThrow(readError);
+        expect(mockSpawn).not.toHaveBeenCalled();
+        return;
+      }
+
+      const onStream = vi.fn<StreamCallback>();
+      mockSpawnWithScenario(diagnostic
+        ? { code: 2, stderr: `${'unexpected failure: '.padEnd(392, '.')}${expectedToken}` }
+        : { stdout: 'done' });
+      const result = await agent.call('implement feature', { cwd, onStream });
+      expect(mockSpawn).toHaveBeenCalledOnce();
+      const [, , options] = mockSpawn.mock.calls[0] as [string, string[], { env: NodeJS.ProcessEnv }];
+      expect(options.env.GH_TOKEN).toBe(env?.GH_TOKEN);
+      expect(options.env.GITHUB_TOKEN).toBe(env?.GITHUB_TOKEN);
+      expect(options.env.COPILOT_GITHUB_TOKEN).toBe(expectedToken);
+      expect(result.status).toBe(diagnostic ? 'error' : 'done');
+      if (diagnostic) {
+        const event = onStream.mock.calls.map(([value]) => value).find((value) => value.type === 'result');
+        expect(event?.data.success).toBe(false);
+        for (const detail of [result.content, result.error, event?.data.error]) {
+          expect(detail).toContain('unexpected failure');
+          expect(detail).not.toContain(expectedToken.slice(0, 8));
+        }
+      }
+    } finally {
+      vi.mocked(openSync).mockReset();
+      rmSync(cwd, { recursive: true, force: true });
+    }
   });
 
   it.each(['edit', 'full', undefined] as const)('preserves permissions and inherited allow-all outside readonly (%s)', async (permissionMode) => {
@@ -1251,6 +1341,22 @@ describe('callCopilot', () => {
     expect(result.status).toBe('error');
     expect(result.content).not.toContain('ghp_abcdefghijklmnopqrstuvwxyz1234567890');
     expect(result.content).toContain('[REDACTED]');
+  });
+
+  it('redacts a registered credential before shortening non-zero exit diagnostics', async () => {
+    const copilotGithubToken = 'fixture-copilot-value-abcdef';
+    const onStream = vi.fn<StreamCallback>();
+    mockSpawnWithScenario({ code: 2, stderr: `${'unexpected failure: '.padEnd(392, '.')}${copilotGithubToken}` });
+
+    const result = await callCopilot('coder', 'implement', { cwd: '/repo', copilotGithubToken, onStream });
+
+    expect(result.status).toBe('error');
+    const event = onStream.mock.calls.map(([value]) => value).find((value) => value.type === 'result');
+    expect(event?.data.success).toBe(false);
+    for (const detail of [result.content, result.error, event?.data.error]) {
+      expect(detail).toContain('unexpected failure');
+      expect.soft(detail).not.toContain(copilotGithubToken.slice(0, 8));
+    }
   });
 
   it('returns only the deltas after the last tool call as content and streams each delta once when Copilot sends no result', async () => {

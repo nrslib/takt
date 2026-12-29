@@ -15,6 +15,8 @@ const MAX_TURNS_PROVIDERS: ReadonlySet<ProviderType> = new Set([
   'claude', 'claude-sdk', 'claude-headless', 'codex', 'cursor', 'copilot', 'mock',
 ]);
 
+const ISOLATED_REPORT_SESSION_PROVIDERS: ReadonlySet<ProviderType> = new Set(['deepseek-harness']);
+
 interface ProviderCapabilities {
   supportsStructuredOutput: boolean;
   supportsIsolatedStructuredExecution: boolean;
@@ -128,6 +130,13 @@ export function providerSupportsMaxTurns(
   provider: ProviderType | undefined,
 ): boolean | undefined {
   return resolveProviderCapabilities(provider)?.supportsMaxTurns;
+}
+
+/** Providers whose report phase can never resume the Phase 1 session/runtime. */
+export function providerRequiresIsolatedReportSession(
+  provider: ProviderType | undefined,
+): boolean {
+  return provider !== undefined && ISOLATED_REPORT_SESSION_PROVIDERS.has(provider);
 }
 
 export function providerKeepsAllowedToolWithoutEdit(

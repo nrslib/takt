@@ -6,6 +6,7 @@
 
 # Project configuration
 !config.yaml
+!credentials.sample.yaml
 
 # Quality gate scripts (version-controlled; logs stay local)
 !quality-gates/
@@ -28,3 +29,5 @@ quality-gates/logs/
 !facets/instructions/**
 !facets/output-contracts/
 !facets/output-contracts/**
+
+/credentials.yaml

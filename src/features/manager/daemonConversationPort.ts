@@ -178,6 +178,9 @@ export function createDaemonConversationInput(options: {
         if (command.kind === 'delete_director_goal') {
           if (attachment.input.assignment.kind !== 'daemon' || attachment.input.binding.port !== 'tui'
             || attachment.input.speaker.namespace === 'agent') throw new ConversationError('invalid_input');
+        } else if (command.kind === 'delete_goal' && command.repositoryDirectory !== undefined) {
+          if (attachment.input.assignment.kind === 'daemon' || attachment.input.binding.port !== 'tui'
+            || attachment.input.speaker.namespace === 'agent') throw new ConversationError('invalid_input');
         } else if (attachment.input.assignment.kind === 'daemon' && !['message', 'answer_question', 'approve_summary', 'dismiss_summary', 'verify_summary_quint'].includes(command.kind)) {
           throw new ConversationError('invalid_input');
         }

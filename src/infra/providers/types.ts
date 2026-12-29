@@ -28,6 +28,7 @@ export interface OpenCodeWorkspaceAccess {
 }
 
 export interface ProviderCallOptions {
+  projectCwd?: string;
   cwd: string;
   sessionDispatchGuard?: SessionDispatchGuard;
   /** Effective native override selected for this call. */
@@ -101,6 +102,7 @@ export interface ProviderCallOptions {
 }
 
 export interface ProviderCompactSessionOptions {
+  projectCwd?: string;
   cwd: string;
   sessionId: string;
   validateSessionForDispatch?: SessionDispatchGuard['validate'];

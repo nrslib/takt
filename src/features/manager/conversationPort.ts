@@ -24,7 +24,7 @@ export type ConversationCommand =
       source?: 'tui' | 'slack' }
   | { kind: 'pause_goal' | 'resume_goal'; goalId: string; repositoryDirectory?: string }
   | { kind: 'abort_goal'; goalId: string }
-  | { kind: 'delete_goal'; goalId: string }
+  | { kind: 'delete_goal'; goalId: string; repositoryDirectory?: string }
   | { kind: 'delete_director_goal'; target: { managerId: string; repositoryDirectory: string; goalId: string }; confirmation?: string }
   | { kind: 'abort_turn'; operationId: string; generation?: number };
 export type QuestionTarget = { goalId: string; repositoryDirectory: string } | { goalId: null; owner: InquiryOwner };
@@ -91,7 +91,7 @@ export type PortOutput =
   | { kind: 'pending' | 'running'; state: ConversationState }
   | { kind: 'notice'; id: string; message: string; directorNotice?: DirectorNoticeAttribution }
   | { kind: 'inquiry'; target: QuestionTarget; question: GoalQuestion }
-  | { kind: 'result'; operationId: string; result: OperationResult };
+  | { kind: 'result'; operationId: string; result: OperationResult; reopenProposal?: { proposalId: string; revision: number } };
 export interface ConversationDelivery {
   deliver(conversationId: string, output: PortOutput, version: OutputVersion, signal?: AbortSignal): Promise<
     { kind: 'delivered' } | { kind: 'unavailable'; reason: string }>;

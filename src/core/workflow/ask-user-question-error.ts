@@ -23,6 +23,8 @@ export class AskUserQuestionDeniedError extends Error {
   }
 }
 
+const DENY_MARKER = Symbol('takt.denyAskUserQuestionHandler');
+
 /**
  * Create a handler that always denies AskUserQuestion.
  *
@@ -31,7 +33,15 @@ export class AskUserQuestionDeniedError extends Error {
  * to `decision: 'block'`, prompting the AI to proceed on its own.
  */
 export function createDenyAskUserQuestionHandler(): AskUserQuestionHandler {
-  return (): never => {
+  const handler = (): never => {
     throw new AskUserQuestionDeniedError();
   };
+  Object.defineProperty(handler, DENY_MARKER, { value: true });
+  return handler;
+}
+
+/** Identify the deny handler by its marker without executing any handler. */
+export function isDenyAskUserQuestionHandler(handler: unknown): boolean {
+  return typeof handler === 'function'
+    && (handler as unknown as Record<symbol, unknown>)[DENY_MARKER] === true;
 }

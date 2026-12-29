@@ -21,6 +21,8 @@ import { withNoninteractiveChildCliGuidance } from '../../shared/prompts/noninte
 import { getLabel } from '../../shared/i18n/index.js';
 import type { DirectorRegistrationContext } from '../../core/daemon/goalRegistration.js';
 import { redactExecutionValue } from '../../shared/utils/execution-secrets.js';
+import { mcpExecutionCredentials } from '../../infra/config/runtime-provider/mcp-credentials.js';
+import { withProviderCredentialRedaction } from '../../infra/provider-credential-redaction.js';
 
 const managerToolNames = [
   ...TAKT_MCP_MANAGER_TOOL_NAMES, 'takt_pause_goal', 'takt_resume_goal', 'takt_abort_goal',
@@ -45,6 +47,7 @@ export interface ManagerTurnInput {
   assignment: ManagerAssignmentIdentity | undefined;
   eventTurn?: true;
   directorProposalBatch?: true;
+  proposalActions?: true;
   patrol?: boolean;
   verify?: ResolvedFormalSpecConfiguration & { repositoryDirectory: string };
   onProviderOutput?: () => void;
@@ -90,7 +93,13 @@ export function createManagerTurnExecutor(cwd: string, plan: ManagerConversation
           const prompt = plan.ctx.providerType === 'opencode' && input.openCodeWorkspaceAccess !== undefined
             ? `${basePrompt}\n\n${getLabel('manager.workspaceAccessTiming', plan.ctx.lang)}` : basePrompt;
           if (!native && input.imageAttachments?.length) input.onText?.(`Provider "${plan.ctx.providerType}" does not support native image input; image paths were added to the prompt.`);
-          const response = await callWithManagerSessionRecovery(agent, {
+          const credentials = mcpExecutionCredentials(servers ?? {}).values;
+          const providerAgent: typeof agent = {
+            ...agent,
+            call: (prompt, options) => withProviderCredentialRedaction(credentials, options,
+              (resolved) => agent.call(prompt, resolved)),
+          };
+          const response = await callWithManagerSessionRecovery(providerAgent, {
             resume: prompt,
             fresh: input.recovery === undefined || input.recovery.context.length === 0
               ? prompt : `${prompt}\n\nBusiness context (not approval): ${input.recovery.context}`,
@@ -105,7 +114,7 @@ export function createManagerTurnExecutor(cwd: string, plan: ManagerConversation
               && (plan.ctx.providerType === 'claude' || plan.ctx.providerType === 'claude-sdk')
               ? { allowedTools: managerToolNames.map((name) => `mcp__${TAKT_MANAGER_MCP_SERVER_NAME}__${name}`) }
               : {}),
-            outputSchema: getManagerOutputSchema(plan.ctx.providerType), language: plan.ctx.lang,
+            outputSchema: getManagerOutputSchema(plan.ctx.providerType, input.proposalActions), language: plan.ctx.lang,
             ...(input.recovery === undefined ? {} : { callerManagedSession: true as const }),
             mcpServers: servers, preparedMcp: prepared, callerManagedMcp: true,
             onStream: (raw) => {
@@ -125,7 +134,7 @@ export function createManagerTurnExecutor(cwd: string, plan: ManagerConversation
             },
           }, input.patrol ? undefined : input.recovery?.invalidateSession, reporter.discard, input.directorRegistration === undefined);
           signal.throwIfAborted();
-          return { ...redactExecutionValue(parseManagerResponse(redactExecutionValue(response), plan.ctx.providerType)),
+          return { ...redactExecutionValue(parseManagerResponse(redactExecutionValue(response), plan.ctx.providerType, input.proposalActions)),
             sessionId: response.sessionId, assignment };
         } finally {
           reporter.discard();

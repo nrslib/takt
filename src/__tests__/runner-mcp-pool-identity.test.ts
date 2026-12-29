@@ -92,10 +92,14 @@ vi.mock('../core/logging/contracts.js', () => ({
   USAGE_MISSING_REASONS: { NOT_SUPPORTED_BY_PROVIDER: 'not-supported' },
 }));
 
-vi.mock('../shared/types/agent-failure.js', () => ({
-  AGENT_FAILURE_CATEGORIES: { PROVIDER_ERROR: 'provider_error' },
-  MAX_AGENT_FAILURE_MESSAGE_BYTES: 8 * 1024,
-}));
+vi.mock('../shared/types/agent-failure.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../shared/types/agent-failure.js')>();
+  return {
+    ...actual,
+    AGENT_FAILURE_CATEGORIES: { ...actual.AGENT_FAILURE_CATEGORIES, PROVIDER_ERROR: 'provider_error' },
+    MAX_AGENT_FAILURE_MESSAGE_BYTES: 8 * 1024,
+  };
+});
 
 vi.mock('../shared/types/provider.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../shared/types/provider.js')>();

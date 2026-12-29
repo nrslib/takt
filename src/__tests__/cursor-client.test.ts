@@ -14,8 +14,20 @@ vi.mock('node:child_process', () => ({
   spawn: mockSpawn,
 }));
 
+vi.mock('../infra/config/credentials-file-sync.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../infra/config/credentials-file-sync.js')>(),
+  createCredentialFileResolver: () => () => undefined,
+}));
+
+vi.mock('../infra/config/global/globalConfigCore.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../infra/config/global/globalConfigCore.js')>(),
+  loadGlobalConfig: () => ({}),
+}));
+
 import { callCursor, callCursorCustom } from '../infra/cursor/client.js';
+import { CursorProvider } from '../infra/providers/cursor.js';
 import { formatTaskStateReferenceMarker } from '../shared/task-state-reference.js';
+import type { StreamCallback } from '../shared/types/provider.js';
 import { runPhase1WithEmptyRecovery } from '../core/workflow/engine/phase1-empty-recovery.js';
 
 type SpawnScenario = {
@@ -123,6 +135,7 @@ describe('callCursor', () => {
   afterEach(() => {
     vi.clearAllTimers();
     vi.useRealTimers();
+    vi.unstubAllEnvs();
 
     for (const [key, value] of Object.entries(originalEnv)) {
       if (value === undefined) {
@@ -333,6 +346,100 @@ describe('callCursor', () => {
     expect(mockSpawn).toHaveBeenCalledTimes(1);
   });
 
+  it.each([0, 392])('redacts a registered credential from unclassified exit diagnostics at offset %i', async (offset) => {
+    const cursorApiKey = 'fixture-cursor-value-abcdef';
+    const diagnostic = 'unexpected failure: ';
+    const prefix = offset === 0 ? diagnostic : diagnostic.padEnd(offset, '.');
+    const onStream = vi.fn<StreamCallback>();
+    mockSpawnWithScenario({ code: 2, stderr: `${prefix}${cursorApiKey}` });
+
+    const result = await callCursor('coder', 'implement feature', { cwd: '/repo', cursorApiKey, onStream });
+
+    expect(result.status).toBe('error');
+    expect(result.failureCategory).toBeUndefined();
+    const event = onStream.mock.calls.map(([value]) => value).find((value) => value.type === 'result');
+    expect(event?.data.success).toBe(false);
+    for (const detail of [result.content, event?.data.error]) {
+      expect(detail).toContain('unexpected failure');
+      expect.soft(detail).not.toContain(cursorApiKey.slice(0, 8));
+    }
+  });
+
+  it.each([
+    { systemPrompt: undefined, offset: 0 },
+    { systemPrompt: undefined, offset: 392 },
+    { systemPrompt: 'Custom instructions', offset: 0 },
+    { systemPrompt: 'Custom instructions', offset: 392 },
+  ])('redacts the inherited credential with system prompt $systemPrompt at offset $offset', async ({ systemPrompt, offset }) => {
+    vi.stubEnv('TAKT_CURSOR_API_KEY', undefined);
+    vi.stubEnv('TAKT_CURSOR_CLI_PATH', undefined);
+    const cursorApiKey = 'fixture-cursor-value-abcdef';
+    const stderr = 'unexpected failure: '.padEnd(offset, '.') + cursorApiKey;
+    const agent = new CursorProvider().setup({ name: 'coder', systemPrompt });
+    const redactedDiagnostics: Array<Array<string | undefined>> = [];
+
+    for (const source of ['option', 'environment'] as const) {
+      vi.stubEnv('CURSOR_API_KEY', source === 'environment' ? cursorApiKey : undefined);
+      const onStream = vi.fn<StreamCallback>();
+      mockSpawnWithScenario({ code: 2, stderr });
+
+      const result = await agent.call('implement feature', {
+        cwd: '/repo',
+        cursorApiKey: source === 'option' ? cursorApiKey : undefined,
+        onStream,
+      });
+
+      expect(mockSpawn.mock.lastCall?.[2]?.env?.CURSOR_API_KEY === cursorApiKey).toBe(true);
+      expect(result.status).toBe('error');
+      expect(result.failureCategory).toBeUndefined();
+      const event = onStream.mock.calls.map(([value]) => value).find((value) => value.type === 'result');
+      expect(event?.data.success).toBe(false);
+      const details = [result.content, event?.data.error];
+      for (const detail of details) {
+        expect(detail).toContain('exited with code 2: unexpected failure');
+        expect.soft(detail?.includes(cursorApiKey.slice(0, 8))).toBe(false);
+      }
+      redactedDiagnostics.push(details);
+    }
+    expect(redactedDiagnostics[1]?.every((detail, index) => detail === redactedDiagnostics[0]?.[index])).toBe(true);
+  });
+
+  it.each([
+    { code: 2, output: (key: string) => `unexpected failure: ${key}`, diagnostic: 'exited with code 2: unexpected failure' },
+    { code: 0, output: (key: string) => `invalid JSON: ${key}`, diagnostic: 'Failed to parse cursor-agent JSON output' },
+    { code: 0, output: (key: string) => JSON.stringify({ type: 'unknown', key }), diagnostic: 'Failed to extract assistant content' },
+  ])('redacts the inherited credential in stdout diagnostics ($diagnostic)', async ({ code, output, diagnostic }) => {
+    const cursorApiKey = 'fixture-cursor-value-abcdef';
+    vi.stubEnv('CURSOR_API_KEY', cursorApiKey);
+    const onStream = vi.fn<StreamCallback>();
+    mockSpawnWithScenario({ code, stdout: output(cursorApiKey) });
+
+    const result = await callCursor('coder', 'implement feature', { cwd: '/repo', onStream });
+
+    expect(result.status).toBe('error');
+    const event = onStream.mock.calls.map(([value]) => value).find((value) => value.type === 'result');
+    expect(event?.data.success).toBe(false);
+    for (const detail of [result.content, event?.data.error]) {
+      expect(detail).toContain(diagnostic);
+      expect.soft(detail?.includes(cursorApiKey)).toBe(false);
+    }
+  });
+
+  it.each(['option', 'environment'] as const)('preserves assistant content and text events with a credential from %s', async (source) => {
+    const cursorApiKey = 'fixture-cursor-value-abcdef';
+    if (source === 'environment') vi.stubEnv('CURSOR_API_KEY', cursorApiKey);
+    const content = `Assistant output: ${cursorApiKey}`;
+    const onStream = vi.fn<StreamCallback>();
+    mockSpawnWithScenario({ stdout: JSON.stringify({ content }) });
+
+    const result = await callCursor('coder', 'implement feature', {
+      cwd: '/repo', cursorApiKey: source === 'option' ? cursorApiKey : undefined, onStream,
+    });
+
+    expect(result).toMatchObject({ status: 'done', content });
+    expect(onStream).toHaveBeenCalledWith({ type: 'text', data: { text: content } });
+  });
+
   it('should distinguish signal termination from a numeric exit code', async () => {
     mockSpawnWithScenario({
       code: null,
@@ -421,6 +528,37 @@ describe('callCursor', () => {
     expect(mockSpawn).toHaveBeenCalledOnce();
     expect(mockSpawn.mock.calls[0]?.[1]).toEqual(expect.arrayContaining(['--resume', sessionId]));
     expect(markDispatched).toHaveBeenCalledOnce();
+  });
+
+  it('redacts diagnostics with the key sent to the retried process', async () => {
+    vi.useFakeTimers();
+    const firstKey = 'fixture-initial-cursor-value';
+    const retryKey = 'fixture-retry-cursor-value';
+    vi.stubEnv('CURSOR_API_KEY', firstKey);
+    const onStream = vi.fn<StreamCallback>();
+    mockSpawnWithScenarios([
+      { code: 1, stderr: CURSOR_CONFIG_RENAME_ENOENT },
+      { code: 2, stderr: `unexpected failure: ${retryKey}` },
+    ]);
+
+    const resultPromise = callCursor('coder', 'implement feature', { cwd: '/repo', onStream });
+    await vi.advanceTimersByTimeAsync(999);
+    expect(mockSpawn).toHaveBeenCalledOnce();
+    vi.stubEnv('CURSOR_API_KEY', retryKey);
+
+    await vi.advanceTimersByTimeAsync(1);
+    const result = await resultPromise;
+
+    expect(mockSpawn).toHaveBeenCalledTimes(2);
+    expect(mockSpawn.mock.calls[0]?.[2]?.env?.CURSOR_API_KEY === firstKey).toBe(true);
+    expect(mockSpawn.mock.calls[1]?.[2]?.env?.CURSOR_API_KEY === retryKey).toBe(true);
+    expect(result.status).toBe('error');
+    const event = onStream.mock.calls.map(([value]) => value).find((value) => value.type === 'result');
+    expect(event?.data.success).toBe(false);
+    for (const detail of [result.content, event?.data.error]) {
+      expect(detail).toContain('exited with code 2: unexpected failure');
+      expect.soft(detail?.includes(retryKey)).toBe(false);
+    }
   });
 
   it('should stop cli-config rename ENOENT retry when aborted during retry delay', async () => {
@@ -679,6 +817,55 @@ describe('callCursor', () => {
     expect(onStream).toHaveBeenCalledWith({ type: 'tool_result', data: {
       id: 'failed-lookup', content: 'lookup failed', isError: true,
     } });
+  });
+
+  it.each([
+    { mode: 'standard', systemPrompt: undefined },
+    { mode: 'custom', systemPrompt: 'Custom instructions' },
+  ])('redacts only failed tool results in a successful $mode invocation', async ({ systemPrompt }) => {
+    vi.stubEnv('TAKT_CURSOR_API_KEY', undefined);
+    vi.stubEnv('TAKT_CURSOR_CLI_PATH', undefined);
+    const cursorApiKey = 'fixture-cursor-value-abcdef';
+    const toolContent = `lookup failed: ${cursorApiKey}`;
+    const agent = new CursorProvider().setup({ name: 'coder', systemPrompt });
+    const stdout = [
+      JSON.stringify({
+        type: 'tool_call', subtype: 'completed', call_id: 'failed-lookup',
+        tool_call: { mcpToolCall: {
+          args: { name: 'takt_get_run' },
+          result: { success: false, error: toolContent },
+        } },
+      }),
+      JSON.stringify({
+        type: 'tool_call', subtype: 'completed', call_id: 'successful-lookup',
+        tool_call: { mcpToolCall: {
+          args: { name: 'takt_get_run' },
+          result: { success: true, content: toolContent },
+        } },
+      }),
+      JSON.stringify({ type: 'result', result: 'Lookup complete.' }),
+    ].join('\n');
+
+    for (const source of ['option', 'environment'] as const) {
+      vi.stubEnv('CURSOR_API_KEY', source === 'environment' ? cursorApiKey : undefined);
+      const onStream = vi.fn<StreamCallback>();
+      mockSpawnWithScenario({ code: 0, stdout });
+
+      const result = await agent.call('inspect task', {
+        cwd: '/repo',
+        cursorApiKey: source === 'option' ? cursorApiKey : undefined,
+        onStream,
+      });
+
+      expect(mockSpawn.mock.lastCall?.[2]?.env?.CURSOR_API_KEY === cursorApiKey).toBe(true);
+      expect(result).toMatchObject({ status: 'done', content: 'Lookup complete.' });
+      expect(onStream.mock.calls.map(([event]) => event), source).toEqual([
+        { type: 'tool_result', data: { id: 'failed-lookup', content: 'lookup failed: [REDACTED]', isError: true } },
+        { type: 'tool_result', data: { id: 'successful-lookup', content: toolContent, isError: false } },
+        { type: 'text', data: { text: 'Lookup complete.' } },
+        { type: 'result', data: { result: 'Lookup complete.', success: true, sessionId: '' } },
+      ]);
+    }
   });
 
   it.each([

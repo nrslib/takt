@@ -1,3 +1,4 @@
+import { withProviderCredentialRedaction } from '../provider-credential-redaction.js';
 /**
  * GitHub Copilot CLI integration for agent interactions
  *
@@ -12,6 +13,7 @@ import { SessionDiscardedBeforeDispatch } from '../../shared/types/session-dispa
 import type { AgentResponse } from '../../core/models/index.js';
 import { buildEnvWithNestedObservabilitySnapshot } from '../../shared/telemetry/index.js';
 import { formatProcessExitCause } from '../../shared/utils/process-exit.js';
+import { redactExecutionSecrets } from '../../shared/utils/execution-secrets.js';
 import {
   createLogger,
   ensureCurrentTmpDirExists,
@@ -330,23 +332,21 @@ function redactCredentials(text: string): string {
   return result;
 }
 
+function truncateDetail(text: string): string {
+  return text.length > COPILOT_ERROR_DETAIL_MAX_LENGTH
+    ? `${text.slice(0, COPILOT_ERROR_DETAIL_MAX_LENGTH)}...`
+    : text;
+}
+
 function trimDetail(value: string | undefined, fallback = ''): string {
-  const normalized = (value ?? '').trim();
-  if (!normalized) {
-    return fallback;
-  }
-  const redacted = redactCredentials(normalized);
-  return redacted.length > COPILOT_ERROR_DETAIL_MAX_LENGTH
-    ? `${redacted.slice(0, COPILOT_ERROR_DETAIL_MAX_LENGTH)}...`
-    : redacted;
+  const normalized = redactExecutionSecrets(value ?? '').trim();
+  return normalized ? truncateDetail(redactCredentials(normalized)) : fallback;
 }
 
 function isAuthenticationError(error: CopilotExecError): boolean {
-  const message = [
-    trimDetail(error.message),
-    trimDetail(error.stderr),
-    trimDetail(error.stdout),
-  ].join('\n').toLowerCase();
+  const message = [error.message, error.stderr, error.stdout]
+    .map((value) => truncateDetail(redactCredentials((value ?? '').trim())))
+    .join('\n').toLowerCase();
 
   const patterns = [
     'authentication',
@@ -821,7 +821,7 @@ export async function callCopilot(
   prompt: string,
   options: CopilotCallOptions,
 ): Promise<AgentResponse> {
-  return defaultClient.call(agentType, prompt, options);
+  return withProviderCredentialRedaction([options.copilotGithubToken], options, (resolved) => defaultClient.call(agentType, prompt, resolved));
 }
 
 export async function callCopilotCustom(
@@ -830,5 +830,5 @@ export async function callCopilotCustom(
   systemPrompt: string,
   options: CopilotCallOptions,
 ): Promise<AgentResponse> {
-  return defaultClient.callCustom(agentName, prompt, systemPrompt, options);
+  return withProviderCredentialRedaction([options.copilotGithubToken], options, (resolved) => defaultClient.callCustom(agentName, prompt, systemPrompt, resolved));
 }

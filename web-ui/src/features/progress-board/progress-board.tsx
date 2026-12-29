@@ -4,6 +4,7 @@ import { deriveGoalTitle } from '../../../../src/shared/utils/goal-title.js';
 import type { BoardReadStatus } from '../../app/use-dashboard-data.js';
 import { useFocusItem, useListFocus } from '../../shared/list-focus.js';
 import { markdownPreview } from '../../shared/markdown-view.js';
+import { GoalDeletionBatchActions, GoalDeletionCheckbox, type useGoalDeletion } from '../goal-controls/goal-deletion.js';
 
 const LANES = [
   ['proposals', 'Proposals'],
@@ -29,7 +30,7 @@ type OpenRun = (run: BoardRun) => void;
 type AnswerGoal = (goalId: string, opener: HTMLButtonElement) => void;
 type InquiryActions = { canAnswerGoal: (goalId: string) => boolean; onAnswerGoal: AnswerGoal };
 
-export function ProgressBoard({ inventory, proposals, selectedGoal, readStatus, onGoal, onProposal, onRun, canAnswerGoal, onAnswerGoal, visible, boardRef, headingRef, rowsRef }: {
+export function ProgressBoard({ inventory, proposals, selectedGoal, readStatus, onGoal, onProposal, onRun, canAnswerGoal, onAnswerGoal, visible, boardRef, headingRef, rowsRef, goalDeletion }: {
   inventory: Inventory;
   proposals: readonly BoardProposal[];
   selectedGoal: string | undefined;
@@ -41,6 +42,7 @@ export function ProgressBoard({ inventory, proposals, selectedGoal, readStatus, 
   boardRef: RefObject<HTMLElement | null>;
   headingRef: RefObject<HTMLHeadingElement | null>;
   rowsRef: RefObject<HTMLDivElement | null>;
+  goalDeletion: ReturnType<typeof useGoalDeletion>;
 } & InquiryActions) {
   const [managerFilter, setManagerFilter] = useState('');
   const [repositoryFilter, setRepositoryFilter] = useState('');
@@ -64,6 +66,7 @@ export function ProgressBoard({ inventory, proposals, selectedGoal, readStatus, 
     <section id="board" className="board" aria-labelledby="board-title" hidden={!visible} ref={boardRef}>
       <header className="heading"><h1 id="board-title" tabIndex={-1} ref={headingRef}>Board</h1></header>
       <div className="board-content">
+        <GoalDeletionBatchActions deletion={goalDeletion} />
         <div className="scope">
           <div className="board-filter">
             <label htmlFor="manager-filter">Manager</label>
@@ -84,13 +87,14 @@ export function ProgressBoard({ inventory, proposals, selectedGoal, readStatus, 
           </div>
         </div>
         <div id="board-rows" aria-label="Goal progress" ref={rowsRef}>
-          <BoardLanes goals={goals} proposals={visibleProposals} selected={selectedGoal} readStatus={readStatus}
+          <BoardLanes goals={goals} proposals={visibleProposals} selected={selectedGoal} readStatus={readStatus} goalDeletion={goalDeletion}
             onGoal={onGoal} onProposal={onProposal} onRun={onRun} onFocusedRemoval={onFocusedRemoval}
             canAnswerGoal={canAnswerGoal} onAnswerGoal={onAnswerGoal} overview />
           {managers.map(({ id, name, repositories }) => (
             <section className="board-row" key={id}>
               <h2>{name}</h2>
               <BoardLanes goals={goals.filter((goal) => goal.managerId === id)} proposals={visibleProposals.filter((proposal) => proposal.managerId === id)}
+                goalDeletion={goalDeletion}
                 showRepository={repositories.length !== 1} selected={selectedGoal} readStatus={readStatus}
                 onGoal={onGoal} onProposal={onProposal} onRun={onRun} onFocusedRemoval={onFocusedRemoval}
                 canAnswerGoal={canAnswerGoal} onAnswerGoal={onAnswerGoal} />
@@ -98,7 +102,7 @@ export function ProgressBoard({ inventory, proposals, selectedGoal, readStatus, 
           ))}
           {unassigned.length > 0 && <section className="board-row">
             <h2>Unassigned</h2>
-            <BoardLanes goals={[]} proposals={unassigned} showRepository selected={undefined} readStatus={readStatus}
+            <BoardLanes goals={[]} proposals={unassigned} showRepository selected={undefined} readStatus={readStatus} goalDeletion={goalDeletion}
               onGoal={onGoal} onProposal={onProposal} onRun={onRun} onFocusedRemoval={onFocusedRemoval}
               canAnswerGoal={canAnswerGoal} onAnswerGoal={onAnswerGoal} />
           </section>}
@@ -109,7 +113,7 @@ export function ProgressBoard({ inventory, proposals, selectedGoal, readStatus, 
   );
 }
 
-function BoardLanes({ goals, proposals, showRepository = false, selected, readStatus, onGoal, onProposal, onRun, onFocusedRemoval, canAnswerGoal, onAnswerGoal, overview = false }: {
+function BoardLanes({ goals, proposals, showRepository = false, selected, readStatus, onGoal, onProposal, onRun, onFocusedRemoval, canAnswerGoal, onAnswerGoal, overview = false, goalDeletion }: {
   goals: readonly Goal[];
   proposals: readonly BoardProposal[];
   showRepository?: boolean;
@@ -120,6 +124,7 @@ function BoardLanes({ goals, proposals, showRepository = false, selected, readSt
   onRun: OpenRun;
   onFocusedRemoval: (key: string) => void;
   overview?: boolean;
+  goalDeletion: ReturnType<typeof useGoalDeletion>;
 } & InquiryActions) {
   return (
     <div className={overview ? 'lanes lane-overview' : 'lanes'}>
@@ -132,6 +137,7 @@ function BoardLanes({ goals, proposals, showRepository = false, selected, readSt
               ? <BoardProposalCard key={member.proposalId} proposal={member} showRepository={showRepository}
                   onSelect={onProposal} onFocusedRemoval={onFocusedRemoval} />
               : <GoalCard key={member.id} goal={member} selected={member.id === selected} showRepository={showRepository}
+                  goalDeletion={goalDeletion}
                   readStatus={readStatus} onSelect={onGoal} onRun={onRun} onFocusedRemoval={onFocusedRemoval}
                   onAnswer={canAnswerGoal(member.id) ? onAnswerGoal : undefined} />)}
           </section>
@@ -157,7 +163,7 @@ function BoardProposalCard({ proposal, showRepository, onSelect, onFocusedRemova
   );
 }
 
-function GoalCard({ goal, selected, showRepository, readStatus, onSelect, onRun, onFocusedRemoval, onAnswer }: {
+function GoalCard({ goal, selected, showRepository, readStatus, onSelect, onRun, onFocusedRemoval, onAnswer, goalDeletion }: {
   goal: Goal;
   showRepository: boolean;
   selected: boolean;
@@ -165,6 +171,7 @@ function GoalCard({ goal, selected, showRepository, readStatus, onSelect, onRun,
   onSelect: GoalSelection;
   onRun: OpenRun;
   onAnswer?: AnswerGoal;
+  goalDeletion: ReturnType<typeof useGoalDeletion>;
   onFocusedRemoval: (key: string) => void;
 }) {
   const ref = useFocusItem(goal.id, onFocusedRemoval);
@@ -175,6 +182,7 @@ function GoalCard({ goal, selected, showRepository, readStatus, onSelect, onRun,
   const awaitingAnswer = onAnswer !== undefined || goal.attentionReasons?.includes('answer');
   return (
     <div className="goal-card-group" data-selected={selected ? '' : undefined}>
+      <GoalDeletionCheckbox goal={goal} deletion={goalDeletion} />
       <button ref={ref} className="goal-card" type="button" data-focus-key={goal.id} aria-pressed={selected} aria-haspopup="dialog"
         onClick={() => onSelect(goal, goal.id)}>
         <span className="goal-card-title">

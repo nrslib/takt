@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadWorkflowFromFile } from '../infra/config/loaders/workflowFileLoader.js';
 import { resolveWorkflowCallTarget } from '../infra/config/loaders/workflowCallResolver.js';
-import { getAllParallelSubSteps, type WorkflowConfig } from '../core/models/types.js';
+import { getAllParallelSubSteps, type WorkflowConfig, type WorkflowStep } from '../core/models/types.js';
 import { getBuiltinWorkflowsDir } from '../infra/config/paths.js';
 import { invalidateAllResolvedConfigCache, invalidateGlobalConfigCache } from '../infra/config/index.js';
 import { InstructionBuilder } from '../core/workflow/instruction/InstructionBuilder.js';
@@ -47,41 +47,6 @@ describe('builtin implementation report input contracts', () => {
   });
 
   for (const language of ['ja', 'en'] as const) {
-    it('passes the prior declined guarantee body into the follow-up reviewer (' + language + ')', () => {
-      writeFileSync(join(root, '.takt', 'config.yaml'), `language: ${language}\n`);
-      const workflow = loadWorkflowFromFile(join(getBuiltinWorkflowsDir(language), 'peer-review.yaml'), root);
-      const adjudication = workflow.steps.find((step) => step.name === 'review-adjudication')!;
-      const followUp = workflow.steps.find((step) => step.name === 'reviewers')!;
-      if (followUp.kind !== 'workflow_call') throw new Error('Expected follow-up reviewer call');
-      const suite = resolveWorkflowCallTarget(workflow, followUp, root)!;
-      const reviewer = suite.steps.flatMap((step) => step.parallel ? getAllParallelSubSteps(step.parallel) : [])
-        .find((step) => step.name === 'coding-review')!;
-      expect(reviewer).toBeDefined();
-      const previous = reportInputEntries(followUp.inputReports)
-        .find((entry) => entry.fromStep === adjudication.name && entry.previousOnly);
-      expect(previous).toBeDefined();
-      const store = new ReportExecutionStore(root);
-      const identity = buildWorkflowStepParticipationIdentity(getWorkflowReference(workflow), adjudication.name, []);
-      const body = '# Previous decision\nDeclined guarantee: literal path match\nSource: human review\nReason: two-message usage\nScope: human-turn directory registration';
-      const id = store.begin(identity, adjudication.name, root, ['review-resolution.md']);
-      writeFileSync(join(root, 'review-resolution.md'), body);
-      store.capture(root, 'review-resolution.md', body);
-      store.finish(id, true);
-      const participation = new WorkflowStepParticipationIndex(new Map());
-      participation.record(workflow, adjudication.name, [], ['review-resolution.md']);
-      const inputs = resolveDeclaredReportInputs({ ...followUp, inputReports: [previous!] }, {
-        workflow, state: createInitialState(workflow, { projectCwd: root }),
-        projectCwd: root, lookupCwd: root, reportDir: root, resumeStackPrefix: [],
-        sharedRuntime: { startedAtMs: 0, reportExecutions: store, workflowStepParticipationIndex: participation,
-          workflowCallInvocationEvidence: { kind: 'exact', index: new WorkflowCallInvocationIndex(new Map()) } },
-      })!;
-      const prompt = new InstructionBuilder(reviewer, makeInstructionContext({
-        reportDir: root, language, declaredReportInputs: [inputs],
-      })).prepare().text;
-      expect(prompt).toContain(body);
-      expect(prompt).toContain(`execution=${inputs.reports[0]!.execution!.id}`);
-    });
-
     it('passes the actual parent decision and its history into the builtin fix plan (' + language + ')', () => {
       writeFileSync(join(root, '.takt', 'config.yaml'), `language: ${language}\n`);
       const workflow = loadWorkflowFromFile(join(getBuiltinWorkflowsDir(language), 'peer-review.yaml'), root);
@@ -120,7 +85,7 @@ describe('builtin implementation report input contracts', () => {
       expect(readFileSync(pinned, 'utf8')).toBe('PRIOR-DECISION-ONLY');
     });
 
-    it('uses the decision that triggered each remediation round (' + language + ')', () => {
+    it('passes the decision that triggered each repair to both the planner and follow-up reviewer (' + language + ')', () => {
       writeFileSync(join(root, '.takt', 'config.yaml'), `language: ${language}\n`);
       const workflow = loadWorkflowFromFile(join(getBuiltinWorkflowsDir(language), 'peer-review.yaml'), root);
       const call = workflow.steps.find((step) => step.name === 'remediation')!;
@@ -142,21 +107,39 @@ describe('builtin implementation report input contracts', () => {
         participation.record(workflow, producer, [], names);
         state.stepOutputs.set(producer, { persona: producer, status: 'done', content, timestamp: new Date(0) });
       };
-      const plan = () => {
-        const inputs = resolveDeclaredReportInputs(call, {
+      const followUp = workflow.steps.find((step) => step.name === 'reviewers')!;
+      if (followUp.kind !== 'workflow_call') throw new Error('Expected follow-up reviewer call');
+      const suite = resolveWorkflowCallTarget(workflow, followUp, root)!;
+      const reviewer = suite.steps.flatMap((step) => step.parallel ? getAllParallelSubSteps(step.parallel) : [])
+        .find((step) => step.name === 'coding-review')!;
+      expect(reviewer).toBeDefined();
+      const decision = reportInputEntries(followUp.inputReports)
+        .find((entry) => entry.fromStep === 'review-adjudication')!;
+      const prepare = (consumer: WorkflowStep, step: WorkflowStep) => {
+        const inputs = resolveDeclaredReportInputs(consumer, {
           workflow, state, projectCwd: root, lookupCwd: root, reportDir: root, resumeStackPrefix: [],
           sharedRuntime: { startedAtMs: 0, reportExecutions: store, workflowStepParticipationIndex: participation,
             workflowCallInvocationEvidence: { kind: 'exact', index: new WorkflowCallInvocationIndex(new Map()) } },
         })!;
-        return new InstructionBuilder(planner, makeInstructionContext({
+        const text = new InstructionBuilder(step, makeInstructionContext({
           reportDir: root, language, declaredReportInputs: [inputs],
         })).prepare().text;
+        expect(text).toContain(`execution=${inputs.reports[0]!.execution!.id}`);
+        return text;
       };
-      record('review-adjudication', 'NO_PENDING_FINDINGS');
+      const plan = () => prepare(call, planner);
+      const review = () => prepare({ ...followUp, inputReports: [decision] }, reviewer);
+      const declined = '# Previous decision\nDeclined guarantee: literal path match\nSource: human review\nReason: two-message usage\nScope: human-turn directory registration';
+      record('review-adjudication', declined);
+      expect(review()).toContain(declined);
       record('final-gate', 'REJECT_FOUR_FINDINGS');
+      const followUpPrompt = review();
+      expect(followUpPrompt).toContain('REJECT_FOUR_FINDINGS');
+      expect(followUpPrompt).toContain(declined);
+      expect(followUpPrompt).not.toContain('GATE_SUMMARY');
       const rejection = plan();
       expect(rejection).toContain('REJECT_FOUR_FINDINGS');
-      expect(rejection).toContain('NO_PENDING_FINDINGS');
+      expect(rejection).toContain(declined);
       expect(rejection).toContain('review-adjudication/review-resolution.md');
       expect(rejection).not.toContain('GATE_SUMMARY');
       const judge = workflow.loopMonitors!.find((monitor) => monitor.cycle.includes('final-gate'))!.judge;
@@ -164,6 +147,9 @@ describe('builtin implementation report input contracts', () => {
         .toEqual(reportInputEntries(call.inputReports)[0]);
 
       record('review-adjudication', 'NEXT_ROUND_FINDING');
+      const nextReview = review();
+      expect(nextReview).toContain('NEXT_ROUND_FINDING');
+      expect(nextReview).not.toContain('REJECT_FOUR_FINDINGS');
       const next = plan();
       expect(next).toContain('NEXT_ROUND_FINDING');
       expect(next).not.toContain('REJECT_FOUR_FINDINGS');
@@ -171,6 +157,7 @@ describe('builtin implementation report input contracts', () => {
       const gate = buildWorkflowStepParticipationIdentity(getWorkflowReference(workflow), 'final-gate', []);
       store.begin(gate, 'final-gate', root, ['review-resolution.md']);
       expect(plan).toThrow(/incomplete/);
+      expect(review).toThrow(/incomplete/);
     });
 
     it('resolves builtin report input declarations (' + language + ')', () => {
