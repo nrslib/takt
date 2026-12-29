@@ -6,8 +6,9 @@ import { directorNotificationTargetPrefix } from '../features/director/notificat
 import type { AssistantCliOverrides } from '../core/config/provider-resolution.js';
 import type { TurnResult } from '../core/daemon/messages.js';
 import { buildRunPaths, buildRunPathsFromRunsDirectory } from '../core/workflow/run/run-paths.js';
+import { displayedConversationMessage } from '../shared/conversations/message-attachment.js';
 import { MAX_INLINE_IMAGE_BYTES } from '../shared/types/image-attachments.js';
-import { GoalProposalRequestSchema } from '../shared/types/goal-proposal-request.js';
+import { GoalProposalRequestSchema, type GoalProposalRequest } from '../shared/types/goal-proposal-request.js';
 import { makeGoalRequest } from '../features/manager/goalProposalRequest.js';
 import { stripAnsi } from '../shared/utils/text.js';
 import { appendFile, mkdir, readFile, readdir, realpath, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises';
@@ -1683,9 +1684,174 @@ function directorHumanTurn(prompt: string | undefined) {
   if (prompt === undefined) throw new Error('Director did not receive a turn');
   const humanPrompt = promptWithoutImageList(prompt);
   return z.object({ text: z.string(), requestProposal: z.literal(true).optional(), requestProposalBatch: z.literal(true).optional(),
-    goalProposalRequest: GoalProposalRequestSchema.optional() })
+    goalProposalRequest: GoalProposalRequestSchema.optional(),
+    attachedProposal: z.object({ proposalId: z.uuid(), revision: z.number() }).optional() })
     .parse(JSON.parse(humanPrompt.slice(humanPrompt.lastIndexOf('\n\n') + 2)));
 }
+
+const attachedGoalCommands = [
+  { text: '/make-goal', request: { mode: 'single' } },
+  { text: '/make-goal 音声入力の件', request: { mode: 'single', comment: '音声入力の件' } },
+  { text: '/make-goals', request: { mode: 'batch' } },
+  { text: '/make-goals 1 Issue に1案', request: { mode: 'batch', comment: '1 Issue に1案' } },
+] as const;
+
+async function expectSavedProposalRequest({ target, key, operationId, clientOperationId }:
+  { target: string; key: string; operationId: string; clientOperationId: string }, request: GoalProposalRequest, image: boolean) {
+  const events = new FileEventStore(directory);
+  const saved = await events.readWebAcceptance(clientOperationId);
+  expect(saved).toMatchObject({ operationId, conversationId: key, event: { kind: 'human_command',
+    command: { kind: 'message', requestProposal: true, goalProposalRequest: request } } });
+  const turns = (await events.readTurns(key)).filter((turn) => turn.operationId === operationId);
+  expect(turns).toHaveLength(1);
+  expect(turns[0]?.goalProposalRequest).toStrictEqual(request);
+  const { conversation } = await json(`state?target=${target}`);
+  const entry = conversation.messages.find(({ id, role }) => id === operationId && role === 'user');
+  expect(entry).toMatchObject({ text: '', ...(image ? { proposalImages: ['[Image #1]'] } : {}) });
+  expect(entry?.goalProposalRequest).toStrictEqual(request);
+}
+
+it.each([
+  ['Director', 'goal'], ['Manager', 'goal'], ['Director', 'notice'],
+] as const)('keeps the explicit proposal request in the %s conversation with an attached %s', async (audience, scope) => {
+  const managerId = conversationId(manager(repository));
+  const target = audience === 'Director' ? 'director' : managerId;
+  const key = audience === 'Director' ? conversationId(director) : managerId;
+  const goalStore = new GoalStore(repository);
+  const goal = scope === 'goal' ? await goalStore.create(goalRecord()) : undefined;
+  const noticeId = 'prepared-pr-' + 'a'.repeat(64);
+  const pullRequest = 'https://github.com/example/project/pull/7';
+  let scoped: { goal: string } | { preparedNotice: string };
+  let attachment: { kind: 'goal' | 'notice'; id: string };
+  if (goal !== undefined) {
+    const entry = (await json('state')).inventory.goals.find(({ goalId }) => goalId === goal.id);
+    if (entry === undefined) throw new Error('Missing registered goal');
+    scoped = { goal: entry.id };
+    attachment = { kind: 'goal', id: entry.id };
+    const other = conversationId(manager(alternateRepository));
+    const denied = await api('commands', { kind: 'message', target: other, ...scoped, text: '/make-goals' });
+    expect(denied.status).toBe(409);
+    expect(await fixture.events.readTurns(other)).toEqual([]);
+  } else {
+    const notifications = new DaemonNotifications(directory);
+    const signal = new AbortController().signal;
+    await notifications.save({ id: noticeId, conversationId: key,
+      message: `仕上げ完了 · project · PR #7\n\nStored preparation result\n\n${pullRequest}` }, signal);
+    const managerNotice = 'prepared-pr-' + 'b'.repeat(64);
+    const noPrNotice = 'prepared-pr-' + 'c'.repeat(64);
+    await notifications.save({ id: managerNotice, conversationId: managerId, message: `Other notice\n\n${pullRequest}` }, signal);
+    await notifications.save({ id: noPrNotice, conversationId: key, message: 'Notice without a pull request' }, signal);
+    scoped = { preparedNotice: noticeId };
+    attachment = { kind: 'notice', id: noticeId };
+    for (const [preparedNotice, status] of [[managerNotice, 404], [noPrNotice, 409], ['prepared-pr-' + 'd'.repeat(64), 404]] as const) {
+      const denied = await api('commands', { kind: 'message', target, preparedNotice, text: '/make-goal' });
+      expect(denied.status).toBe(status);
+    }
+    expect(await fixture.events.readTurns(key)).toEqual([]);
+  }
+  const expectedContext = goal === undefined
+    ? { pullRequest, notice: 'Stored preparation result' } : { goalId: goal.id, repositoryDirectory: repository, managerId };
+  for (const { text, request } of attachedGoalCommands) {
+    const before = (await fixture.store.read(key))?.record.proposals ?? [];
+    const batch = request.mode === 'batch';
+    const comment = 'comment' in request ? request.comment : undefined;
+    const image = audience === 'Manager' && batch && comment !== undefined;
+    const summary = { objective: `New draft for ${text}`, acceptanceCriteria: ['Observe the resulting draft'], constraints: [], outOfScope: [] };
+    const drafts = [summary, { ...summary, objective: `Second draft for ${text}` }];
+    const directorSummary = { ...summary, managerId, repositoryDirectory: repository };
+    const revision = audience === 'Director' && goal !== undefined && request.mode === 'single' && comment === undefined;
+    if (audience === 'Manager' && batch) {
+      nextManagerProposalResponse = { message: 'Two drafts are ready', summary: drafts, proposalAction: { kind: 'create_batch' } };
+    } else if (batch) {
+      nextProposalResponse = { summary: null, proposalAction: { kind: 'create_batch',
+        summaries: drafts.map((draft) => ({ ...draft, managerId, repositoryDirectory: repository })) } };
+    } else {
+      nextProposalResponse = { summary: directorSummary, proposalAction: revision
+        ? { kind: 'create_revision', goalId: goal.id, reason: 'Narrow the existing agreement' } : { kind: 'create' } };
+    }
+    const command = { kind: 'message', target, text, ...scoped, clientOperationId: randomUUID() };
+    const images = [clipboardPng.toString('base64')];
+    const response = image ? await api('image-message', { command, images }) : await api('commands', command);
+    expect(response.status, await response.clone().text()).toBe(202);
+    const receipt = z.object({ operationId: z.uuid() }).parse(await response.json());
+    await fixture.settled();
+    const turn = directorHumanTurn(lastPrompt);
+    expect(turn.requestProposal).toBe(true);
+    expect(turn.requestProposalBatch).toBe(batch ? true : undefined);
+    expect(turn.goalProposalRequest).toStrictEqual(request);
+    expect(turn.attachedProposal).toBeUndefined();
+    expect(displayedConversationMessage(turn.text).attachment).toMatchObject(attachment);
+    expect(JSON.parse(turn.text.split('\n')[1]!)).toMatchObject(expectedContext);
+
+    if (image) {
+      const again = await api('image-message', { command, images });
+      expect(again.status).toBe(202);
+      expect(await again.json()).toEqual(receipt);
+      const otherImage = Buffer.concat([clipboardPng, Buffer.from([0])]).toString('base64');
+      expect((await api('image-message', { command, images: [otherImage] })).status).toBe(409);
+      expect(receivedImages).toHaveBeenCalledExactlyOnceWith([clipboardPng]);
+    }
+    await expectSavedProposalRequest({ target, key, ...receipt, clientOperationId: command.clientOperationId }, request, image);
+    const { proposals } = (await fixture.store.read(key))!.record;
+    expect(proposals.slice(0, before.length)).toEqual(before);
+    const created = proposals.slice(before.length);
+    expect(created.map(({ summary: saved }) => saved.objective)).toEqual((batch ? drafts : [summary]).map(({ objective }) => objective));
+    if (revision) expect(created[0]?.goalRevision).toMatchObject({ goalId: goal.id });
+    expect(new Set(proposals.map(({ proposalId }) => proposalId)).size).toBe(proposals.length);
+    expect(await goalStore.list()).toEqual({ goals: goal === undefined ? [] : [goal], errors: [] });
+  }
+
+  const text = '> /make-goals 1 Issue に1案';
+  const received = await api('commands', { kind: 'message', target, ...scoped, text });
+  expect(received.status).toBe(202);
+  const receipt = z.object({ operationId: z.uuid() }).parse(await received.json());
+  await fixture.settled();
+  expect(directorHumanTurn(lastPrompt).goalProposalRequest).toBeUndefined();
+  const history = (await json(`state?target=${target}`)).conversation.messages.find(({ id, role }) => id === receipt.operationId && role === 'user');
+  expect(history).toMatchObject({ text, attachment });
+  expect(history?.goalProposalRequest).toBeUndefined();
+});
+
+it.each(['Director', 'Manager'] as const)('delivers both forms of an explicit single request with a saved %s proposal', async (audience) => {
+  const assignment = audience === 'Director' ? director : manager(repository);
+  const key = conversationId(assignment);
+  const target = audience === 'Director' ? 'director' : key;
+  const managerId = conversationId(manager(repository));
+  const summary = { objective: 'Original draft', acceptanceCriteria: ['Observe the revised draft'], constraints: [], outOfScope: [],
+    managerId, repositoryDirectory: repository };
+  const client = await openTui(assignment);
+  nextProposalResponse = { summary, proposalAction: { kind: 'create' } };
+  expect(await client.submit({ kind: 'message', text: 'Prepare a draft', requestProposal: true })).toMatchObject({ kind: 'accepted' });
+  await fixture.settled();
+  for (const { text, request } of attachedGoalCommands.filter(({ request }) => request.mode === 'single')) {
+    const [existing] = (await fixture.store.read(key))!.record.proposals;
+    if (existing === undefined) throw new Error('Missing saved proposal');
+    const { proposalId, revision } = existing;
+    const command = { kind: 'message', target, text, clientOperationId: randomUUID(), proposalReference: { proposalId, revision } };
+    expect((await api('commands', { ...command, proposalReference: { proposalId, revision: revision + 1 } })).status).toBe(409);
+    if (audience === 'Manager') {
+      const other = conversationId(manager(alternateRepository));
+      expect((await api('commands', { ...command, target: other })).status).toBe(409);
+      expect(await fixture.events.readTurns(other)).toEqual([]);
+    }
+    const revised = { ...summary, objective: `Edited by ${text}` };
+    nextProposalResponse = { summary: revised, proposalAction: { kind: 'revise', proposalId, revision } };
+    const response = await api('commands', command);
+    expect(response.status, await response.clone().text()).toBe(202);
+    const receipt = z.object({ operationId: z.uuid() }).parse(await response.json());
+    await fixture.settled();
+    const turn = directorHumanTurn(lastPrompt);
+    expect(turn.requestProposal).toBe(true);
+    expect(turn.goalProposalRequest).toStrictEqual(request);
+    expect(turn.attachedProposal).toEqual(command.proposalReference);
+    expect(displayedConversationMessage(turn.text).attachment).toMatchObject({ kind: 'proposal', id: proposalId, revision });
+    await expectSavedProposalRequest({ target, key, ...receipt, clientOperationId: command.clientOperationId }, request, false);
+    expect((await fixture.store.read(key))!.record.proposals).toEqual([
+      expect.objectContaining({ proposalId, revision: revision + 1, summary: expect.objectContaining({ objective: revised.objective }) }),
+    ]);
+    expect(await new GoalStore(repository).list()).toEqual({ goals: [], errors: [] });
+  }
+});
 
 it.each([
   { text: '/make-goal', mode: 'single' },
@@ -1914,6 +2080,80 @@ it.each(['Web button', 'Web slash command', 'TUI'] as const)(
   },
 );
 
+// 27940676 の labels_{ja,en}.yaml と create-proposal の補足なしの保存コマンド。
+const legacyProposalText = {
+  Director: {
+    ja: '現在の会話で合意した内容に沿ってゴール案を作成してください。新規登録、保存済みの案の編集、登録済みゴールの書き直しから対象に合う操作を選んでください。対象や内容が未確定なら必要な点を質問し、案は作成しないでください。',
+    en: 'Prepare a goal proposal based on what was agreed in the current conversation. Choose the action that fits the target: new registration, editing a saved proposal, or revising a registered goal. If the target or agreement is unclear, ask for the missing information without creating a proposal.',
+  },
+  Manager: {
+    ja: '現在の会話から、ゴール登録用の要約を作成してください。目的、範囲外、受け入れ条件、作業の制約を含む構造化応答の summary を返してください。材料が不足して要約できない場合は、理由を message で説明し、summary は null にしてください。',
+    en: "Summarize the current conversation for goal registration. Return the objective, out-of-scope items, acceptance criteria, and work constraints in the structured response's summary. If there is insufficient material to summarize, explain why in message and return summary: null.",
+  },
+} as const;
+
+it.each([
+  { audience: 'Director', language: 'ja' },
+  { audience: 'Director', language: 'en' },
+  { audience: 'Manager', language: 'ja' },
+  { audience: 'Manager', language: 'en' },
+] as const)('restores only the old $language Web button operation in $audience history', async ({ audience, language }) => {
+  const assignment = audience === 'Director' ? director : manager(repository);
+  const conversationKey = conversationId(assignment);
+  const target = audience === 'Director' ? 'director' : conversationKey;
+  const text = legacyProposalText[audience][language];
+  const otherText = legacyProposalText[audience === 'Director' ? 'Manager' : 'Director'][language];
+  const button = { kind: 'message', text, display: true, requestProposal: true };
+  const cases = [
+    { command: { kind: 'message', text }, historyText: text },
+    { command: { ...button, display: false }, hidden: true },
+    { command: { ...button, text: otherText }, historyText: otherText },
+    audience === 'Director'
+      ? { command: { kind: 'message', text: '/make-goal Limit to CSV', requestProposal: true, requestProposalBatch: true },
+        historyText: '/make-goal Limit to CSV' }
+      : { command: { ...button, text: `${text}\n\nLimit to CSV` }, historyText: `${text}\n\nLimit to CSV` },
+    { command: { ...button, requestProposalBatch: true }, historyText: text },
+    { command: { ...button, imageAttachmentIds: [randomUUID()] }, historyText: text },
+    { command: { ...button, proposalReference: { proposalId: randomUUID(), revision: 1 } }, historyText: text },
+    { command: { ...button, goalProposalRequest: { mode: 'single', comment: 'Use CSV' } },
+      goalProposalRequest: { mode: 'single', comment: 'Use CSV' } },
+    { command: button, goalProposalRequest: { mode: 'single' } },
+  ];
+  const eventDirectory = join(directory, 'daemon-events');
+  await mkdir(eventDirectory, { recursive: true });
+  const events = await Promise.all(cases.map(async (testCase, index) => {
+    const operationId = randomUUID();
+    const eventId = randomUUID();
+    const acceptedSequence = index + 1;
+    const event = { eventId, requestId: randomUUID(), operationId, conversationId: conversationKey,
+      acceptedSequence, lane: 'human', source: 'tui', occurredAt: '2026-12-28T00:00:00Z',
+      event: { kind: 'human_command', speaker: { namespace: 'local', id: 'operator' }, command: testCase.command } };
+    const result = { operationId, conversationId: conversationKey, generation: acceptedSequence, event,
+      outcome: { kind: 'completed', result: { kind: 'reply', message: 'Saved reply' } } };
+    const path = join(eventDirectory, `${createHash('sha256').update(eventId).digest('hex')}.json`);
+    const stored = JSON.stringify({ state: 'settled', event, result });
+    await writeFile(path, stored, { mode: 0o600 });
+    return { ...testCase, operationId, path, stored };
+  }));
+
+  const { conversation } = await json(`state?target=${target}`);
+  const cursor = conversation.next;
+  if (cursor === null) throw new Error('Expected a previous history page');
+  const { conversation: earlier } = await json(`state?target=${target}&beforeSequence=${cursor.sequence}&beforeRole=${cursor.reply ? 'assistant' : 'user'}`);
+  const userMessages = [...earlier.messages, ...conversation.messages].filter(({ role }) => role === 'user');
+  for (const { operationId, historyText, hidden, goalProposalRequest, path, stored } of events) {
+    const entry = userMessages.find(({ id }) => id === operationId);
+    if (hidden === true) expect(entry).toBeUndefined();
+    else if (goalProposalRequest !== undefined) expect(entry).toMatchObject({ text: '', goalProposalRequest });
+    else {
+      expect(entry).toMatchObject({ text: historyText });
+      expect(entry).not.toHaveProperty('goalProposalRequest');
+    }
+    expect(await readFile(path, 'utf8')).toBe(stored);
+  }
+  expect(executed).not.toHaveBeenCalled();
+});
+
 it('uses a Manager comment for a single proposal without enabling Director batch mode', async () => {
   const target = conversationId(manager(repository));
   const comment = 'Use the columns discussed in this conversation';
@@ -1975,7 +2215,10 @@ it('registers a Manager conversation proposal in its repository only after human
     approvals: [expect.objectContaining({ state: 'registered', proposalId: pending.proposalId })] });
 });
 
-it('edits and explicitly dismisses the saved Manager proposal through the Web conversation', async () => {
+it.each([
+  'Export only selected columns',
+  '/make-goal Export only selected columns',
+])('edits and explicitly dismisses the saved Manager proposal through the Web conversation with %j', async (text) => {
   const target = conversationId(manager(repository));
   const request = makeGoalRequest('en', 'manager');
   const summary = { objective: 'Export all columns', acceptanceCriteria: ['Export CSV'], outOfScope: [], constraints: [] };
@@ -1984,9 +2227,8 @@ it('edits and explicitly dismisses the saved Manager proposal through the Web co
   expect(await client.submit(request)).toMatchObject({ kind: 'accepted' });
   await fixture.settled();
   const pending = (await fixture.store.read(target))!.record.proposals[0]!;
-  const text = 'Export only selected columns';
-  proposalResponses.set(text, { summary: { ...summary, objective: text },
-    proposalAction: { kind: 'revise', proposalId: pending.proposalId, revision: pending.revision } });
+  nextProposalResponse = { summary: { ...summary, objective: text },
+    proposalAction: { kind: 'revise', proposalId: pending.proposalId, revision: pending.revision } };
   const edited = await api('commands', { kind: 'message', target, text,
     proposalReference: { proposalId: pending.proposalId, revision: pending.revision } });
   expect(edited.status, await edited.clone().text()).toBe(202);
@@ -2159,6 +2401,63 @@ it.each([
   expect(remaining.map(({ objective }) => objective)).toEqual(['検索履歴']);
 });
 
+it.each([
+  { audience: 'Director', text: '/make-goals', image: false },
+  { audience: 'Director', text: '/make-goals 1 Issue に1案', comment: '1 Issue に1案', image: false },
+  { audience: 'Director', text: '/make-goals 1 Issue に1案', comment: '1 Issue に1案', image: true },
+  { audience: 'Manager', text: '/make-goals', image: false },
+  { audience: 'Manager', text: '/make-goals 1 Issue に1案', comment: '1 Issue に1案', image: false },
+  { audience: 'Manager', text: '/make-goals 1 Issue に1案', comment: '1 Issue に1案', image: true },
+])('creates new $audience drafts for $text with an attached proposal (image=$image)', async ({ audience, text, comment, image }) => {
+  const assignment = audience === 'Director' ? director : manager(repository);
+  const conversationKey = conversationId(assignment);
+  const target = audience === 'Director' ? 'director' : conversationKey;
+  const managerId = conversationId(manager(repository));
+  const summary = { objective: 'Existing article list', outOfScope: ['Editing posts'],
+    acceptanceCriteria: ['Published articles are listed'], constraints: [] };
+  const client = await openTui(assignment);
+  nextProposalResponse = { summary: { ...summary, managerId, repositoryDirectory: repository }, proposalAction: { kind: 'create' } };
+  expect(await client.submit({ kind: 'message', text: 'Prepare the first draft', requestProposal: true }))
+    .toMatchObject({ kind: 'accepted' });
+  await fixture.settled();
+  const [existing] = (await fixture.store.read(conversationKey))!.record.proposals;
+  expect(existing?.summary.objective).toBe(summary.objective);
+  if (existing === undefined) throw new Error('Expected an existing proposal');
+  const summaries = [
+    { ...summary, objective: 'Search articles', acceptanceCriteria: ['Search results are visible'] },
+    { ...summary, objective: 'Export articles', acceptanceCriteria: ['Articles can be downloaded'] },
+  ];
+  if (audience === 'Director') {
+    nextProposalResponse = { summary: null, proposalAction: { kind: 'create_batch',
+      summaries: summaries.map((draft) => ({ ...draft, managerId, repositoryDirectory: repository })) } };
+  } else {
+    nextManagerProposalResponse = { message: 'Two drafts are ready', summary: summaries, proposalAction: { kind: 'create_batch' } };
+  }
+  const command = { kind: 'message', target, text, clientOperationId: randomUUID(),
+    proposalReference: { proposalId: existing.proposalId, revision: existing.revision } };
+
+  const response = image === true
+    ? await api('image-message', { command, images: [clipboardPng.toString('base64')] }) : await api('commands', command);
+  expect(response.status, await response.clone().text()).toBe(202);
+  const { operationId } = z.object({ operationId: z.uuid() }).parse(await response.json());
+  await fixture.settled();
+
+  const request = { mode: 'batch', ...(comment === undefined ? {} : { comment }) };
+  const turn = directorHumanTurn(lastPrompt);
+  expect(turn).toMatchObject({ requestProposal: true, requestProposalBatch: true });
+  expect(turn.goalProposalRequest).toStrictEqual(request);
+  expect(turn.attachedProposal).toBeUndefined();
+  if (image === true) expect(receivedImages).toHaveBeenCalledExactlyOnceWith([clipboardPng]);
+  const { proposals } = (await fixture.store.read(conversationKey))!.record;
+  expect(proposals[0]).toEqual(existing);
+  expect(proposals.slice(1).map(({ summary: draft }) => draft.objective)).toEqual(summaries.map(({ objective }) => objective));
+  expect(new Set(proposals.map(({ proposalId }) => proposalId)).size).toBe(3);
+  const entry = (await json(`state?target=${target}`)).conversation.messages.find(({ id, role }) => id === operationId && role === 'user');
+  expect(entry).toMatchObject({ text: '', ...(image === true ? { proposalImages: ['[Image #1]'] } : {}) });
+  expect(entry?.goalProposalRequest).toStrictEqual(request);
+  expect(await new GoalStore(repository).list()).toEqual({ goals: [], errors: [] });
+});
+
 it('rejects an invalid batch atomically and rejects batch output from ordinary and scoped messages', async () => {
   const managerId = conversationId(manager(repository));
   const summary = { managerId, repositoryDirectory: repository, objective: 'Retain this pending proposal',
@@ -2173,18 +2472,19 @@ it('rejects an invalid batch atomically and rejects batch output from ordinary a
   const activeGoal = (await json('state')).inventory.goals.find(({ goalId }) => goalId === goal.id);
   const existing = before.proposals[0];
   if (activeGoal === undefined || existing === undefined) throw new Error('Missing scoped fixture');
+  const proposalReference = { proposalId: existing.proposalId, revision: existing.revision };
   for (const attempt of [
     { text: '/make-goals invalid second item', batch: true, summaries: [valid, { ...summary, repositoryDirectory: alternateRepository }] },
     { text: '> /make-goal quoted command', batch: false, summaries: [valid] },
     { text: '/make-goals-extra similarly named', batch: false, summaries: [valid] },
-    { text: '/make-goals scoped goal', batch: false, summaries: [valid], goal: activeGoal.id },
-    { text: '/make-goals scoped proposal', batch: false, summaries: [valid], proposalReference: { proposalId: existing.proposalId, revision: existing.revision } },
-    { text: '/make-goals scoped proposal', batch: false, summaries: [valid], proposalReference: { proposalId: existing.proposalId, revision: existing.revision }, image: true },
+    { text: '> /make-goals scoped goal', batch: false, summaries: [valid], goal: activeGoal.id },
+    ...['> /make-goals', '`/make-goals`', '```text\n/make-goals\n```', '~~~text\n/make-goals\n~~~', '/make-goals\n1 Issue に1案']
+      .map((text) => ({ text, batch: false, summaries: [valid], proposalReference })),
   ]) {
-    const { batch, summaries, image, ...input } = attempt;
+    const { batch, summaries, ...input } = attempt;
     nextProposalResponse = { summary: null, proposalAction: { kind: 'create_batch', summaries } };
     const command = { kind: 'message', target: 'director', ...input };
-    const response = image ? await api('image-message', { command, images: [clipboardPng.toString('base64')] }) : await api('commands', command);
+    const response = await api('commands', command);
     expect(response.status, await response.clone().text()).toBe(202);
     const { operationId } = z.object({ operationId: z.uuid() }).parse(await response.json());
     await fixture.settled();
@@ -2195,9 +2495,13 @@ it('rejects an invalid batch atomically and rejects batch output from ordinary a
     const current = (await fixture.store.read(conversationId(director)))!.record;
     expect(current.proposals).toEqual(before.proposals);
     expect(current.revision).toBe(before.revision);
-    if (image) {
-      expect(directorHumanTurn(lastPrompt).goalProposalRequest).toBeUndefined();
-      expect(receivedImages).toHaveBeenCalledExactlyOnceWith([clipboardPng]);
+    if ('proposalReference' in input) {
+      const { attachedProposal, goalProposalRequest, text } = directorHumanTurn(lastPrompt);
+      expect(attachedProposal).toEqual(proposalReference);
+      expect(goalProposalRequest).toBeUndefined();
+      expect(displayedConversationMessage(text).text).toBe(input.text);
+      expect(conversation.messages.find(({ id, role }) => id === operationId && role === 'user'))
+        .toMatchObject({ text: input.text, attachment: { kind: 'proposal', id: existing.proposalId, revision: existing.revision } });
     }
   }
 });

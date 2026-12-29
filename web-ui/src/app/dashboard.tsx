@@ -162,10 +162,12 @@ export function DirectorDashboard() {
       proposalId: context.id, revision: context.revision,
     } } : context?.kind === 'notice' ? { preparedNotice: context.id }
       : { goal: selectedGoalIsAssigned ? selectedGoal.id : boardAttachment ? goal.id : undefined };
-  const contextAvailable = context?.kind === 'goal' ? selectedGoalIsAssigned && inventoryAvailable
-    : context?.kind === 'proposal' ? selectedProposal !== undefined && !proposalChanged && page?.proposalDiscussion === true : true;
+  const contextUnavailable = context?.kind === 'goal' && (!selectedGoalIsAssigned || !inventoryAvailable)
+    || context?.kind === 'proposal' && page?.proposalDiscussion !== true;
+  const staleProposal = context?.kind === 'proposal' && (selectedProposal === undefined || proposalChanged);
+  const contextAvailability = contextUnavailable ? 'unavailable' : staleProposal ? 'stale-proposal' : 'available';
   const composer = useComposer(scope, target, contextMessage, context?.kind === 'proposal'
-    ? `${context.title} · 第${context.revision}版` : context?.title ?? (boardAttachment ? goalTitle : undefined), conversationAvailable && contextAvailable,
+    ? `${context.title} · 第${context.revision}版` : context?.title ?? (boardAttachment ? goalTitle : undefined), contextAvailability,
     webOperationIds, page, view.surface === 'conversation' && target !== null, conversationAvailable, (sentTarget, sentScope, proposal) => {
     const displayed = displayedConversation.current;
     if (displayed.target === sentTarget && (proposal === true || displayed.scope === sentScope)) {

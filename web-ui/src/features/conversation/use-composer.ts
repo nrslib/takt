@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { MAX_INLINE_IMAGE_BYTES } from '../../../../src/shared/types/image-attachments.js';
 import { DIRECTOR_IMAGE_COUNT_LIMIT } from '../../../../src/shared/types/director-command-limits.js';
+import { parseGoalProposalRequest } from '../../../../src/shared/conversations/goal-proposal-command.js';
 import { UNSUPPORTED_GOAL_PROPOSAL_REQUEST } from '../../../../src/shared/conversations/goal-proposal-error.js';
 import type { ConversationPage, DirectorCommand } from '../../../../src/features/web-ui/director-api.js';
 import { DIRECTOR } from '../../shared/director-target.js';
@@ -10,6 +11,7 @@ import { clearAcceptedDeliveries } from './composer-deliveries.js';
 
 type MessageCommand = Extract<DirectorCommand, { kind: 'message' }>;
 type MessageContext = Pick<MessageCommand, 'goal' | 'proposalReference' | 'preparedNotice'>;
+type ContextAvailability = 'available' | 'unavailable' | 'stale-proposal';
 type DraftImage = { id: string; file: File };
 type Draft = { text: string; images: readonly DraftImage[] };
 type ProposalCommand = Extract<DirectorCommand, { kind: 'create-proposal' }>;
@@ -55,8 +57,9 @@ function statusOf(delivery: Delivery | undefined, proposal = false): string {
   }
 }
 
-export function useComposer(scope: string | null, target: string | null, context: MessageContext | undefined, label: string | undefined, available: boolean, operationIds: boolean,
-  latestPage: ConversationPage | null, allowMakeProposal: boolean, creationAvailable: boolean, onSent: (target: string, scope: string, proposal?: true) => void) {
+export function useComposer(scope: string | null, target: string | null, context: MessageContext | undefined, label: string | undefined,
+  contextAvailability: ContextAvailability, operationIds: boolean, latestPage: ConversationPage | null,
+  allowMakeProposal: boolean, conversationAvailable: boolean, onSent: (target: string, scope: string, proposal?: true) => void) {
   const [draftConflict, setDraftConflict] = useState<{ scope: string; reason: 'destination' | 'pending-image' }>();
   const [proposalDrafts, setProposalDrafts] = useState<ReadonlyMap<string, ProposalDraft>>(() => new Map());
   const [drafts, setDrafts] = useState<ReadonlyMap<string, Draft>>(() => new Map());
@@ -70,10 +73,12 @@ export function useComposer(scope: string | null, target: string | null, context
   const proposalDelivery = deliveries.get(proposalKey);
   const pendingProposal = (proposalDelivery?.phase === 'unconfirmed' || proposalDelivery?.phase === 'checking')
     && proposalDelivery.command.kind === 'create-proposal' ? proposalDelivery.command : undefined;
-  const canCompose = available && scope !== null && permitsSend(delivery);
+  const contextAllowsDraft = contextAvailability === 'available'
+    || contextAvailability === 'stale-proposal' && parseGoalProposalRequest(draft.text, 'web')?.mode === 'batch';
+  const canCompose = conversationAvailable && contextAllowsDraft && scope !== null && permitsSend(delivery);
   const canSend = canCompose && (draft.text.trim() !== '' || draft.images.length !== 0);
-  const canOpenProposal = allowMakeProposal && (creationAvailable || proposalDelivery !== undefined);
-  const canCreate = creationAvailable && allowMakeProposal && permitsSend(proposalDelivery);
+  const canOpenProposal = allowMakeProposal && (conversationAvailable || proposalDelivery !== undefined);
+  const canCreate = conversationAvailable && allowMakeProposal && permitsSend(proposalDelivery);
   const pendingDraft = delivery !== undefined && 'attempt' in delivery ? delivery.attempt.draft : undefined;
   const hasPendingImage = pendingDraft !== undefined && draft.images.some((image) => pendingDraft.images.includes(image));
   const conflictMessage = draftConflict?.scope !== scope ? undefined
@@ -162,9 +167,12 @@ export function useComposer(scope: string | null, target: string | null, context
 
   function retryAction(entry: Delivery | undefined): (() => void) | undefined {
     if (!operationIds || entry?.phase !== 'unconfirmed' || entry.command.clientOperationId === undefined) return undefined;
-    const reference = entry.command.kind === 'message' ? entry.command.proposalReference : undefined;
-    if (reference && entry.attempt.target !== DIRECTOR && !latestPage?.proposals.some(({ proposalId, revision }) =>
-      proposalId === reference.proposalId && revision === reference.revision)) return undefined;
+    if (entry.command.kind === 'message' && entry.attempt.target !== DIRECTOR) {
+      const { proposalReference, text } = entry.command;
+      if (proposalReference !== undefined && parseGoalProposalRequest(text, 'web')?.mode !== 'batch'
+        && !latestPage?.proposals.some(({ proposalId, revision }) =>
+          proposalId === proposalReference.proposalId && revision === proposalReference.revision)) return undefined;
+    }
     return () => void send(entry.attempt, entry.command);
   }
 
