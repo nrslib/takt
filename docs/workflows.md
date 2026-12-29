@@ -214,7 +214,7 @@ Use `machine_checks` for new deterministic checks. It is supported on normal age
 
 TAKT runs `ai-antipattern/empty-catch` after the work phase of supported `edit: true` steps, including in workflows without machine check configuration. It also applies to Team Leader steps with `team_leader.part_edit: true`. The parent step runs the check after the parts finish. It checks JavaScript (`.js`, `.jsx`, `.mjs`, `.cjs`) and TypeScript (`.ts`, `.tsx`, `.mts`, `.cts`) files in the task diff for `catch` blocks with no statements or comments. A diff without any of these files records `NOT_APPLICABLE`. The default is `advisory`, so a finding records `FAIL` and the workflow continues without a retry.
 
-Look for the check ID in `.takt/runs/<run>/machine-checks/summary.json` and follow the result reference for the file, line, and reason. The bundled AI antipattern policy passes this information to reviewers. In a custom policy file, add `{{machine_check:ai-antipattern/empty-catch}}` on its own line to receive the same evidence. An explicit binding for the same ID takes precedence on each step it applies to. See [Configuration](configuration.md).
+Look for the check ID in `.takt/runs/<run>/machine-checks/summary.json` and follow the result reference for the file, line, and reason. Bundled `simple-mini` passes the results from `implement` to the initial review and the results from the corresponding edit to each follow-up review. The bundled AI antipattern policy also passes this information to reviewers. In a custom policy file, add `{{machine_check:ai-antipattern/empty-catch}}` on its own line to receive the same evidence. An explicit binding for the same ID takes precedence on each step it applies to. See [Configuration](configuration.md) and the [evaluation of check candidates (Japanese)](testing/machine-check-candidates.md).
 
 ```yaml
 machine_checks:
@@ -226,7 +226,9 @@ machine_checks:
 
 The bundled `ai-antipattern/redundant-optional-call` check defaults to `advisory` because it matches syntax and call semantics depend on the callee. The example explicitly opts into `required`. With the default, findings reach Phase 2 and the reviewer without retrying or blocking the transition.
 
-`uses` resolves the same ID from bundled `builtins/checks/`, global `~/.takt/checks/`, or project `.takt/checks/`, recursively. IDs are namespaced lowercase names and must match `<ID>/check.yaml` or the single-file form `<ID>.yaml` / `<ID>.yml`. Unknown IDs, path/name mismatches, duplicate bindings after all overrides, invalid conditions, symlink escapes, and duplicate IDs across any source fail workflow loading; global or project definitions never silently replace another definition. Step fragments may declare `machine_checks`; references and command permission are validated after fragment expansion.
+`uses` resolves the check ID from bundled `builtins/checks/`, global `~/.takt/checks/`, or project `.takt/checks/`, recursively. IDs are namespaced lowercase names and must match `<ID>/check.yaml` or the single-file form `<ID>.yaml` / `<ID>.yml`. Unknown IDs, path/name mismatches, duplicate bindings after all overrides, invalid conditions, and symlink escapes fail workflow loading. Step fragments may declare `machine_checks`. References and command permission are validated after fragment expansion.
+
+For an explicit `uses: ai-antipattern/empty-catch`, TAKT selects a single same-name definition from the project or global checks directory if one exists. The custom command permission still applies. Editing steps without an applicable explicit binding use the bundled advisory check. Other duplicate definition IDs fail workflow loading, including when distinct project and global directories both define `ai-antipattern/empty-catch`.
 
 A project may link its `.takt` directory to another real directory. The `checks/` directory and its entries must remain real directories and files. A checks directory shared by global and project configuration is loaded once.
 
@@ -258,7 +260,7 @@ The bundled `ai-antipattern/redundant-optional-call` check uses the JavaScript a
 
 ### Single-file machine checks
 
-Each external YAML definition has a strict schema. With `executor.type: builtin`, set `executor.check` to `redundant_optional_call` or `empty_catch`. To reference the bundled empty-catch check from a workflow, use `uses: ai-antipattern/empty-catch`.
+Each external YAML definition has a strict schema. With `executor.type: builtin`, set `executor.check` to `redundant_optional_call` or `empty_catch`. In a workflow, `uses: ai-antipattern/empty-catch` specifies the check ID. It selects a single same-name project or global definition when present and the bundled definition otherwise. Custom commands require execution permission. An editing step without an applicable explicit binding for this ID uses the bundled `advisory` check.
 
 ```yaml
 name: project/existing-script

@@ -275,6 +275,8 @@ export class InstructionBuilder {
       language,
       scope: this.context.reviewScope,
       verifiedExtensions: machineCheckReview.verifiedUpstreamExtensions,
+      upstreamGuidance: machineCheckReview.upstreamGuidance,
+      upstreamCheckIds: machineCheckReview.upstreamCheckIds,
       displayCheckId,
     });
     const policyStrings = policyContents?.map((policy) => (

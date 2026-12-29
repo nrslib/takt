@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync, realpathSync, statSync, type Stats } from 'node:fs';
 import { dirname, extname, join, relative, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { DEFAULT_EDIT_CHECK } from '../../../core/models/machine-check-types.js';
 import type {
   MachineCheckDefinition,
   MachineCheckGuidance,
@@ -22,7 +23,6 @@ import { getGlobalConfigDir, getProjectConfigDir } from '../paths.js';
 const MAX_DEFINITION_BYTES = 1024 * 1024;
 const CHECK_FILENAME = 'check.yaml';
 const LANGUAGES_FILENAME = 'languages.yaml';
-const DEFAULT_EDIT_CHECK = 'ai-antipattern/empty-catch';
 
 type ParsedDefinition = ReturnType<typeof MachineCheckDefinitionSchema.parse>;
 type DirectoryDefinition = ReturnType<typeof MachineCheckDirectorySchema.parse>;
@@ -266,7 +266,12 @@ function addDefinitions(
       throw new Error(`Machine check name "${definition.name}" does not match its definition path: ${sourcePath}`);
     }
     const existing = definitions.get(definition.name);
-    if (existing !== undefined) {
+    // Explicit bindings may select one same-name custom definition. The implicit
+    // edit check still resolves from the separate builtin registry.
+    const replacesBuiltinEditCheck = definition.name === DEFAULT_EDIT_CHECK
+      && existing?.source === 'builtin'
+      && source !== 'builtin';
+    if (existing !== undefined && !replacesBuiltinEditCheck) {
       throw new Error(`Duplicate machine check name "${definition.name}" in ${existing.sourcePath} and ${sourcePath}`);
     }
     definitions.set(definition.name, definition);

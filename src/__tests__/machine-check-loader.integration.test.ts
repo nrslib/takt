@@ -330,6 +330,14 @@ defaults: {scope: task_diff, enforcement: required, max_attempts: 7, on_exhauste
     expect(() => loadWorkflowFromFile(workflowPath, root)).toThrow('workflow_machine_checks.custom_scripts');
   });
 
+  it('requires opt-in for an explicit project command sharing the default check ID', () => {
+    const root = createProject();
+    writeDefinition(root, emptyCatchCheckId);
+    const path = writeWorkflow(root, `[{uses: ${emptyCatchCheckId}}]`);
+
+    expect(() => loadWorkflowFromFile(path, root)).toThrow('workflow_machine_checks.custom_scripts');
+  });
+
   it('rejects unknown checks and duplicate bindings at load time', () => {
     const root = createProject();
     expect(() => loadWorkflowFromFile(writeWorkflow(root, '[{uses: missing/check}]'), root)).toThrow('Unknown machine check');
@@ -725,18 +733,35 @@ steps:
     expect(registry.resolve({ uses: 'custom/shared' }).definition.name).toBe('custom/shared');
   });
 
-  it('rejects duplicate names from distinct global and project checks directories', () => {
-    const root = createProject();
-    const globalRoot = createProject();
-    writeDefinition(root, 'custom/shared');
-    writeDefinition(globalRoot, 'custom/shared');
-    const registry = new MachineCheckRegistry({
-      projectRoot: root,
-      globalChecksDir: join(globalRoot, '.takt', 'checks'),
-      customCommandsAllowed: true,
-    });
+  it.each(['custom/shared', emptyCatchCheckId])(
+    'rejects duplicate definitions of %s from distinct global and project checks directories',
+    (name) => {
+      const root = createProject();
+      const globalRoot = createProject();
+      writeDefinition(root, name);
+      writeDefinition(globalRoot, name);
+      const registry = new MachineCheckRegistry({
+        projectRoot: root,
+        globalChecksDir: join(globalRoot, '.takt', 'checks'),
+        customCommandsAllowed: true,
+      });
 
-    expect(() => registry.resolve({ uses: 'custom/shared' })).toThrow(/Duplicate machine check name "custom\/shared"/);
+      const globalDefinition = join(globalRoot, '.takt', 'checks', `${name}.yaml`);
+      const projectDefinition = join(root, '.takt', 'checks', `${name}.yaml`);
+      expect(() => registry.resolve({ uses: name })).toThrow(
+        `Duplicate machine check name "${name}" in ${globalDefinition} and ${projectDefinition}`,
+      );
+    },
+  );
+
+  it('still rejects a custom definition of another bundled check', () => {
+    const root = createProject();
+    const name = 'ai-antipattern/redundant-optional-call';
+    writeDefinition(root, name);
+    writeFileSync(join(root, '.takt', 'config.yaml'), 'workflow_machine_checks: {custom_scripts: true}\n');
+    const path = writeWorkflow(root, `[{uses: ${name}}]`);
+
+    expect(() => loadWorkflowFromFile(path, root)).toThrow(`Duplicate machine check name "${name}"`);
   });
 
   it('rejects a definition whose name does not match its namespace path', () => {

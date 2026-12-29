@@ -6,6 +6,7 @@ import {
   MACHINE_CHECK_STATUSES,
   type MachineCheckEvidence,
   type MachineCheckExecutor,
+  type MachineCheckGuidance,
 } from '../../models/machine-check-types.js';
 import {
   indexMachineCheckIdsByFullFingerprint,
@@ -151,7 +152,7 @@ function sanitizeEvidence(
   verificationRoot?: string,
 ): MachineCheckEvidence {
   const { uses, displayUses: savedDisplayUses, artifactCheckId, inputPath, resultPath, stdoutPath, stderrPath,
-    summaryPath, sourceFingerprint, sourceExtensions, ...details } = evidence;
+    summaryPath, sourceFingerprint, sourceExtensions, definitionGuidance, ...details } = evidence;
   const displayUses = savedDisplayUses ?? machineCheckDisplayId(uses);
   const alias = isMachineCheckOpaqueId(displayUses) ? displayUses : undefined;
   const secrets = evidenceSecrets(uses, displayUses);
@@ -170,6 +171,7 @@ function sanitizeEvidence(
   return {
     ...identity,
     ...(sanitizeValue(details, secrets) as typeof details),
+    ...(visibility === 'internal' && definitionGuidance !== undefined ? { definitionGuidance } : {}),
     ...(visibility === 'internal' && evidence.status === 'PASS' && sourceFingerprint !== undefined
       ? { sourceFingerprint, ...(sourceExtensions === undefined ? {} : { sourceExtensions }) }
       : {}),
@@ -579,6 +581,7 @@ const MachineCheckSummaryAttemptSchema = z.object({
   completed_at: z.string(),
   source_fingerprint: z.string().regex(/^[0-9a-f]{64}$/).optional(),
   source_extensions: z.array(z.string().regex(/^\.[a-z][a-z0-9]*$/)).min(1).optional(),
+  definition_guidance_id: MachineCheckFingerprintSchema.optional(),
   findings: z.array(z.object({
     message: z.string(),
     path: z.string().optional(),
@@ -625,6 +628,7 @@ function toSummaryAttempt(evidence: MachineCheckEvidence): MachineCheckSummaryAt
     completed_at: attempt.completedAt,
     ...(attempt.sourceFingerprint === undefined ? {} : { source_fingerprint: attempt.sourceFingerprint }),
     ...(attempt.sourceExtensions === undefined ? {} : { source_extensions: [...attempt.sourceExtensions] }),
+    ...(attempt.definitionGuidance === undefined ? {} : { definition_guidance_id: [...attempt.definitionGuidance.fingerprint] }),
     findings: attempt.findings.map((finding) => ({ ...finding })),
     ...(attempt.exitCode === undefined ? {} : { exit_code: attempt.exitCode }),
     ...(attempt.reason === undefined ? {} : { error: attempt.reason }),
@@ -650,17 +654,17 @@ function restoreSummaryCheckId(
     : { uses, displayUses };
 }
 
-export function readMachineCheckEvidenceHistory(input: {
+interface MachineCheckEvidenceHistoryLocation {
   readonly runRoot: string;
   readonly projectRoot: string;
-}): MachineCheckEvidence[] {
+  readonly guidanceByDefinition?: ReadonlyMap<string, MachineCheckGuidance>;
+}
+
+export function readMachineCheckEvidenceHistory(input: MachineCheckEvidenceHistoryLocation): MachineCheckEvidence[] {
   return parseMachineCheckEvidenceHistory(readPrivateFileState(machineCheckSummaryPath(input.runRoot)), input);
 }
 
-function parseMachineCheckEvidenceHistory(snapshot: PrivateFileReadSnapshot, input: {
-  readonly runRoot: string;
-  readonly projectRoot: string;
-}): MachineCheckEvidence[] {
+function parseMachineCheckEvidenceHistory(snapshot: PrivateFileReadSnapshot, input: MachineCheckEvidenceHistoryLocation): MachineCheckEvidence[] {
   if (!('content' in snapshot)) return [];
   const summaryPath = snapshot.state.path;
   const parsed = MachineCheckSummarySchema.safeParse(JSON.parse(snapshot.content.toString('utf8')));
@@ -688,6 +692,12 @@ function parseMachineCheckEvidenceHistory(snapshot: PrivateFileReadSnapshot, inp
     completedAt: attempt.completed_at,
     ...(attempt.source_fingerprint === undefined ? {} : { sourceFingerprint: attempt.source_fingerprint }),
     ...(attempt.source_extensions === undefined ? {} : { sourceExtensions: attempt.source_extensions }),
+    ...(attempt.definition_guidance_id === undefined ? {} : {
+      definitionGuidance: {
+        fingerprint: attempt.definition_guidance_id,
+        content: input.guidanceByDefinition?.get(machineCheckOpaqueId(attempt.definition_guidance_id)),
+      },
+    }),
     findings: attempt.findings.map((finding) => ({ ...finding })),
     ...(attempt.exit_code === undefined ? {} : { exitCode: attempt.exit_code }),
     ...(attempt.error === undefined ? {} : { reason: attempt.error }),
@@ -710,9 +720,7 @@ function machineCheckEvidenceKey(attempt: MachineCheckEvidence): string {
   ]);
 }
 
-export function restoreMachineCheckEvidenceHistory(input: {
-  readonly runRoot: string;
-  readonly projectRoot: string;
+export function restoreMachineCheckEvidenceHistory(input: MachineCheckEvidenceHistoryLocation & {
   readonly isChildWorkflow: boolean;
 }, history: MachineCheckEvidence[]): void {
   const summaryPath = machineCheckSummaryPath(input.runRoot);

@@ -220,7 +220,7 @@ Phase 1 では TAKT が担当する完了確認を AI に案内します。ゲ�
 
 TAKT は対応する `edit: true` のステップで作業フェーズが終わると、個別設定がなくても `ai-antipattern/empty-catch` を実行します。Team Leader で `team_leader.part_edit: true` を指定した場合も対象となり、パートの作業後に親ステップで検査します。タスク差分に含まれる JavaScript（`.js`、`.jsx`、`.mjs`、`.cjs`）と TypeScript（`.ts`、`.tsx`、`.mts`、`.cts`）のファイルから、文もコメントもない `catch` を検出します。対応するファイルに変更がなければ `NOT_APPLICABLE` を記録します。既定は `advisory` なので、検出時は `FAIL` を記録して再試行せずに次へ進みます。
 
-`.takt/runs/<run>/machine-checks/summary.json` で検査 ID を探し、参照先の結果ファイルでパス、行番号、検出理由を確認できます。同梱の AI アンチパターン用 policy はこの情報をレビューに渡します。カスタムの policy ファイルで同じ証跡を参照するには、独立した行に `{{machine_check:ai-antipattern/empty-catch}}` を書いてください。同じ ID の明示指定が適用されるステップではその指定を使います。指定方法は[設定](configuration.ja.md)を参照してください。
+`.takt/runs/<run>/machine-checks/summary.json` で検査 ID を探し、参照先の結果ファイルでパス、行番号、検出理由を確認できます。同梱の `simple-mini` は初回レビューに `implement` の結果を渡し、再レビューには対応する編集ステップの結果を渡します。同梱の AI アンチパターン用 policy からもこの情報を参照できます。カスタムの policy ファイルで同じ証跡を参照するには、独立した行に `{{machine_check:ai-antipattern/empty-catch}}` を書いてください。同じ ID の明示指定が適用されるステップではその指定を使います。指定方法と候補の評価は以下を参照してください。[設定](configuration.ja.md)・[機械検査候補の評価](testing/machine-check-candidates.md)
 
 ```yaml
 machine_checks:
@@ -232,7 +232,9 @@ machine_checks:
 
 同梱の `ai-antipattern/redundant-optional-call` は構文に一致する呼び出しを検出し、呼び出しの意味は呼び出し先に依存するため、既定は `advisory` です。上の例では `required` を明示的に選んでいます。既定では再試行や遷移の阻止をせず、検出結果を Phase 2 と reviewer に渡します。
 
-`uses` は、同梱の `builtins/checks/`、global `~/.takt/checks/`、project `.takt/checks/` 配下を再帰的に読んだ定義から同じ形式で ID を解決します。ID は namespace 付きの小文字名です。`<ID>/check.yaml` または単一ファイルの `<ID>.yaml` / `<ID>.yml` と一致する必要があります。未知 ID、path と name の不一致、全 override 適用後の重複、無効な条件、symlink による外部参照、任意の source 間の同名定義は workflow 読み込みエラーになり、global や project が別の定義を黙って上書きすることはありません。step fragment にも `machine_checks` を書け、参照と command 許可は fragment 展開後に検証されます。
+`uses` は、同梱の `builtins/checks/`、グローバルの `~/.takt/checks/`、プロジェクトの `.takt/checks/` 配下を再帰的に読んだ定義から ID を解決します。ID は名前空間付きの小文字名です。`<ID>/check.yaml` または単一ファイルの `<ID>.yaml` / `<ID>.yml` と一致する必要があります。未知の ID、パスと名前の不一致、全 override 適用後の指定の重複、無効な条件、シンボリックリンクによる外部参照はワークフローの読み込みエラーになります。ステップ断片にも `machine_checks` を書けます。参照とコマンドの実行許可は断片の展開後に検証します。
+
+`uses: ai-antipattern/empty-catch` を明示し、プロジェクトまたはグローバルに同名の定義が1件だけある場合はその定義を使います。カスタムコマンドの実行には許可が必要です。同じ ID の明示指定が適用されない編集ステップでは同梱の `advisory` 検査を使います。この例外以外の同名定義は読み込みエラーになります。たとえば、別々のプロジェクトとグローバルの検査ディレクトリに `ai-antipattern/empty-catch` がある場合はエラーです。
 
 project の `.takt` は別の実ディレクトリへの symlink にできます。`checks/` とその配下には実ディレクトリと実ファイルを置いてください。global と project が同じ checks ディレクトリを共有する場合は一度だけ読み込みます。
 
@@ -264,7 +266,7 @@ defaults: {scope: task_diff, enforcement: advisory}
 
 ### 単一ファイルの検査を定義する
 
-外部 YAML は strict schema です。`executor.type: builtin` を使う場合は、`executor.check` に `redundant_optional_call` または `empty_catch` を指定します。同梱の空 `catch` 検査をワークフローから参照するときは、`uses: ai-antipattern/empty-catch` を指定します。
+外部 YAML は strict schema です。`executor.type: builtin` を使う場合は `executor.check` に `redundant_optional_call` または `empty_catch` を指定します。ワークフローの `uses: ai-antipattern/empty-catch` は検査 ID の指定です。プロジェクトまたはグローバルに同名定義が1件あればその定義を使い、なければ同梱定義を使います。カスタムコマンドの実行には許可が必要です。この ID の明示指定が適用されない編集ステップでは同梱の `advisory` 検査を使います。
 
 ```yaml
 name: project/existing-script

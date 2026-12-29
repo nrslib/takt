@@ -28,6 +28,12 @@ import { buildCommandEnv } from '../shared/utils/bounded-command-runner.js';
 import { MachineCheckRegistry } from '../infra/config/loaders/machineCheckDefinitionLoader.js';
 import { MachineCheckAttemptTracker } from '../core/workflow/machine-checks/attempts.js';
 import { runMachineChecks } from '../core/workflow/machine-checks/runner.js';
+import { restoreMachineCheckEvidenceHistory } from '../core/workflow/machine-checks/evidence.js';
+import { collectMachineCheckDefinitionGuidance } from '../core/workflow/machine-checks/guidance.js';
+import { InstructionBuilder } from '../core/workflow/instruction/InstructionBuilder.js';
+import type { MachineCheckEvidence } from '../core/models/machine-check-types.js';
+import { parseMachineCheckReviewResults } from './helpers/machine-check-review-results.js';
+import { makeInstructionContext } from './test-helpers.js';
 
 const roots: string[] = [];
 const historicalCheckId = 'ai-antipattern/redundant-optional-call';
@@ -305,6 +311,96 @@ defaults: {scope: task_diff}
     expect(result).toMatchObject({ ok: true, evidence: [{ status: 'PASS' }] });
     if (!result.ok || result.evidence?.[0]?.stdoutPath === undefined) throw new Error('Expected a captured script result');
     expect(readFileSync(join(worker, result.evidence[0].stdoutPath), 'utf8').trimEnd()).toBe(`[python]\n${fixture.mode}`);
+  });
+
+  it('restores upstream guidance from the saved execution bundle for the selected attempt', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'takt-bundle-check-guidance-'));
+    roots.push(root);
+    const uses = 'ai-antipattern/empty-catch';
+    const checkDir = join(root, '.takt', 'checks', uses);
+    const common = 'Saved common guidance.';
+    const typescript = 'Saved TypeScript guidance.';
+    mkdirSync(checkDir, { recursive: true });
+    writeFileSync(join(checkDir, 'common.md'), common);
+    writeFileSync(join(checkDir, 'typescript.md'), typescript);
+    writeFileSync(join(checkDir, 'check.yaml'), `
+name: ${uses}
+implementations:
+  - languages: [typescript]
+    executor: {type: builtin, check: empty_catch}
+guidance:
+  en:
+    common: common.md
+    languages: {typescript: typescript.md}
+defaults: {scope: task_diff, enforcement: advisory}
+`);
+    const registry = new MachineCheckRegistry({ projectRoot: root, customCommandsAllowed: false });
+    const configured = workflow('check-guidance', [
+      {
+        name: 'edit', kind: 'agent', personaDisplayName: 'coder', instruction: 'Edit code.', edit: true,
+        machineChecks: [registry.resolve({ uses })],
+      },
+      {
+        name: 'review', kind: 'agent', personaDisplayName: 'reviewer', instruction: 'Review the edit.', edit: false,
+        policyContents: [{ content: '', machineCheckIds: [uses] }],
+      },
+    ]);
+    const paths = buildRunPaths(root, 'check-guidance');
+    publishWorkflowExecutionBundle(paths, prepareCentralBundle(root, configured));
+    const initial = loadWorkflowExecutionBundle(paths);
+    writeFileSync(join(root, 'change.ts'), 'try { run(); } catch {}\n');
+    const attempts = new MachineCheckAttemptTracker();
+    const liveEvidence: MachineCheckEvidence[] = [];
+    const reviewScope = {
+      kind: 'collected', repositoryRoot: root, paths: ['change.ts'],
+      source: { kind: 'working_tree', baseRange: { kind: 'base_branch_head' } },
+    } as const;
+    const result = await runMachineChecks({
+      machineChecks: initial.rootWorkflow.steps[0]!.machineChecks!,
+      projectRoot: root,
+      runRoot: paths.runRootAbs,
+      entry: attempts.beginStep('edit', 'check-guidance'),
+      getReviewScope: () => reviewScope,
+      attempts,
+      evidenceHistory: liveEvidence,
+    });
+    expect(result).toMatchObject({ ok: true, evidence: [{ status: 'FAIL' }] });
+
+    rmSync(checkDir, { recursive: true });
+    const saved = loadWorkflowExecutionBundle(paths);
+    const restoredEvidence: MachineCheckEvidence[] = [];
+    const restoreOptions = {
+      runRoot: paths.runRootAbs, projectRoot: root, isChildWorkflow: false,
+      guidanceByDefinition: collectMachineCheckDefinitionGuidance(saved.workflows),
+    };
+    restoreMachineCheckEvidenceHistory(restoreOptions, restoredEvidence);
+    const reviewPrompt = (evidence: readonly MachineCheckEvidence[]) => new InstructionBuilder(
+      saved.rootWorkflow.steps[1]!,
+      makeInstructionContext({ language: 'en', reviewScope, machineCheckEntrySequence: 2, machineCheckEvidence: evidence }),
+    ).build();
+    const livePrompt = reviewPrompt(liveEvidence);
+    const restoredPrompt = reviewPrompt(restoredEvidence);
+    for (const prompt of [livePrompt, restoredPrompt]) {
+      expect(prompt).toContain(common);
+      expect(prompt).toContain(typescript);
+    }
+    const reviewResult = parseMachineCheckReviewResults(restoredPrompt);
+    expect(reviewResult).toEqual(parseMachineCheckReviewResults(livePrompt));
+    expect(reviewResult).toMatchObject({ upstream_results: [{
+      check_id: uses, latest_result: { status: 'FAIL', stepName: 'edit', resultPath: liveEvidence[0]!.resultPath },
+    }] });
+    expect(JSON.stringify(reviewResult)).not.toContain('definitionGuidance');
+
+    const summaryPath = join(paths.runRootAbs, 'machine-checks', 'summary.json');
+    const summary = JSON.parse(readFileSync(summaryPath, 'utf8')) as { attempts: Array<{ definition_guidance_id?: unknown }> };
+    delete summary.attempts[0]!.definition_guidance_id;
+    writeFileSync(summaryPath, JSON.stringify(summary));
+    const legacyEvidence: MachineCheckEvidence[] = [];
+    restoreMachineCheckEvidenceHistory(restoreOptions, legacyEvidence);
+    const legacyPrompt = reviewPrompt(legacyEvidence);
+    expect(parseMachineCheckReviewResults(legacyPrompt)).toEqual(reviewResult);
+    expect(legacyPrompt).not.toContain(common);
+    expect(legacyPrompt).not.toContain(typescript);
   });
 
   it.each([false, true])('attaches an unchanged historical builtin source with an unexecuted child, dry-run: %s', (dryRun) => {

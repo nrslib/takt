@@ -1,4 +1,5 @@
 import type { MachineCheckEvidence, WorkflowStep } from '../../models/types.js';
+import type { MachineCheckGuidance } from '../../models/machine-check-types.js';
 import { isNormalOrTeamLeaderWorkflowStep } from '../../models/workflow-types.js';
 import { sanitizeSensitiveText } from '../../../shared/utils/sensitiveText.js';
 import type { TaskReviewScope } from '../review-scope.js';
@@ -86,11 +87,15 @@ interface MachineCheckReviewInput {
 export interface MachineCheckReviewResults {
   readonly text: string;
   readonly verifiedUpstreamExtensions: ReadonlyMap<string, readonly string[]>;
+  readonly upstreamGuidance: ReadonlyMap<string, MachineCheckGuidance | undefined>;
+  readonly upstreamCheckIds: ReadonlySet<string>;
 }
 
 export function prepareMachineCheckReviewResults(input: MachineCheckReviewInput): MachineCheckReviewResults {
   const verifiedUpstreamExtensions = new Map<string, readonly string[]>();
-  if (!isNormalOrTeamLeaderWorkflowStep(input.step)) return { text: '', verifiedUpstreamExtensions };
+  const upstreamGuidance = new Map<string, MachineCheckGuidance | undefined>();
+  const upstreamCheckIds = new Set<string>();
+  if (!isNormalOrTeamLeaderWorkflowStep(input.step)) return { text: '', verifiedUpstreamExtensions, upstreamGuidance, upstreamCheckIds };
   const promptContext = input.step.internalPromptContext;
   const teamPart = promptContext?.kind === 'team_part' ? promptContext : undefined;
   const directiveChecks = new Set(input.directiveCheckIds);
@@ -99,7 +104,7 @@ export function prepareMachineCheckReviewResults(input: MachineCheckReviewInput)
     ...(teamPart?.parentMachineCheckIds ?? []),
   ];
   const checkIds = new Set([...directiveChecks, ...boundChecks]);
-  if (checkIds.size === 0) return { text: '', verifiedUpstreamExtensions };
+  if (checkIds.size === 0) return { text: '', verifiedUpstreamExtensions, upstreamGuidance, upstreamCheckIds };
 
   const evidence = input.evidence ?? [];
   const checkIdsByFingerprint = evidence.some(({ artifactCheckId }) => artifactCheckId !== undefined)
@@ -149,8 +154,10 @@ export function prepareMachineCheckReviewResults(input: MachineCheckReviewInput)
   };
   const displayCheckId = input.displayCheckId ?? machineCheckDisplayResolver(input.evidence);
   const upstreamResults = upstreamAttempts.map(([checkId, attempts]) => {
+    upstreamCheckIds.add(checkId);
     const latest = attempts.at(-1);
     const result = summarizeCheck(displayCheckId(checkId), attempts, fingerprintFor(latest));
+    if (latest?.definitionGuidance !== undefined) upstreamGuidance.set(checkId, latest.definitionGuidance.content);
     if (input.step.edit === false && !boundChecks.includes(checkId) && result.verified_current_source === true
       && result.latest_result?.inputPath !== undefined && result.latest_result.resultPath !== undefined) {
       const extensions = latest?.sourceExtensions;
@@ -175,6 +182,8 @@ export function prepareMachineCheckReviewResults(input: MachineCheckReviewInput)
   return {
     text: `<${MACHINE_CHECK_RESULTS_TAG}>\n${json}\n</${MACHINE_CHECK_RESULTS_TAG}>`,
     verifiedUpstreamExtensions,
+    upstreamGuidance,
+    upstreamCheckIds,
   };
 }
 

@@ -20,19 +20,20 @@ describe('empty catch machine check', () => {
       '}',
     ].join('\n')));
 
-    expect(findings).toMatchObject([{ path, line: 3 }]);
+    expect(findings).toMatchObject([{ path, line: 3, message: expect.stringMatching(/empty.*catch|catch.*empty/i) }]);
   });
 
-  it('ignores catch text in a string or comment and empty blocks with their own comments', () => {
+  it.each(['task.js', 'task.ts'])('ignores catch examples, comments, and empty statements in %s', (path) => {
     const source = [
       'const example = "try { run() } catch {}";',
       '// try { run() } catch {}',
       'try { cleanup() } catch { /* best effort */ }',
       'try { cleanup() } catch { // best effort',
       '}',
+      'try { run() } catch { ; }',
     ].join('\n');
 
-    expect(inspectSource('task.js', Buffer.from(source))).toEqual([]);
+    expect(inspectSource(path, Buffer.from(source))).toEqual([]);
   });
 
   it('ignores catch blocks that contain an empty statement or handle the exception', () => {

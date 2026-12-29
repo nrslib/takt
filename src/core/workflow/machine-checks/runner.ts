@@ -13,6 +13,7 @@ import { machineCheckFingerprint, type MachineCheckAttemptTracker, type MachineC
 import { evaluateMachineCheckApplicability, type MachineCheckApplicabilityResult } from './applicability.js';
 import { runCommandMachineCheck, type MachineCheckExecutionResult } from './command.js';
 import { prepareQuintReplay } from './quint-replay.js';
+import { machineCheckDefinitionGuidance } from './guidance.js';
 import {
   MachineCheckAttemptReservationConflictError,
   appendEvidenceSaveFailureReason,
@@ -347,6 +348,7 @@ export async function runMachineChecks(options: RunMachineChecksOptions): Promis
     const exhausted = check.enforcement === 'required'
       && execution.status === 'FAIL'
       && options.attempts.recordFailure(options.entry, check.uses) >= check.maxAttempts;
+    const definitionGuidance = machineCheckDefinitionGuidance(check.definition);
     let evidence = sanitizeMachineCheckEvidenceDetails({
       uses: check.uses,
       displayUses,
@@ -365,6 +367,7 @@ export async function runMachineChecks(options: RunMachineChecksOptions): Promis
       startedAt,
       completedAt: new Date().toISOString(),
       findings: execution.findings.map((finding): MachineCheckFinding => ({ ...finding })),
+      ...(definitionGuidance === undefined ? {} : { definitionGuidance }),
       ...(execution.reason === undefined ? {} : { reason: execution.reason }),
       ...(execution.exitCode === undefined ? {} : { exitCode: execution.exitCode }),
       ...(inputPath === undefined ? {} : { inputPath }),

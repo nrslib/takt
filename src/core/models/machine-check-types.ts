@@ -5,6 +5,7 @@ export type MachineCheckOnExhausted = 'abort' | 'continue';
 
 export const DEFAULT_MACHINE_CHECK_MAX_ATTEMPTS = 3;
 export const DEFAULT_MACHINE_CHECK_ON_EXHAUSTED: MachineCheckOnExhausted = 'abort';
+export const DEFAULT_EDIT_CHECK = 'ai-antipattern/empty-catch';
 
 export interface MachineCheckReference {
   readonly uses: string;
@@ -121,6 +122,11 @@ export interface MachineCheckEvidence {
   readonly startedAt: string;
   readonly completedAt: string;
   readonly findings: readonly MachineCheckFinding[];
+  /** Internal link to the guidance of the definition that produced this attempt. */
+  readonly definitionGuidance?: {
+    readonly fingerprint: MachineCheckFingerprint;
+    readonly content?: MachineCheckGuidance;
+  };
   /** Internal fingerprint of the sources read for a required builtin PASS. */
   readonly sourceFingerprint?: string;
   /** File extensions bound to the executor that produced this fingerprint. */
