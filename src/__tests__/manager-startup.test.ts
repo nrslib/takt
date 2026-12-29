@@ -100,7 +100,7 @@ describe('manager IPC startup and teardown', () => {
       expect(doubles.construct).not.toHaveBeenCalled();
       return cancelled ? null : other.id;
     });
-    await runManager({ cwd: process.cwd() });
+    await runManager({ cwd: process.env.TAKT_CONFIG_DIR! });
     expect(selectOption).toHaveBeenCalledWith(expect.any(String), [
       { value: workspace.id, label: '開発 (1)' }, { value: other.id, label: '別の担当 (2)' },
     ]);

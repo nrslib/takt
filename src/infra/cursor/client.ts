@@ -7,6 +7,7 @@ import type { AgentResponse } from '../../core/models/index.js';
 import { crossSpawn, getErrorMessage, guardChildProcessStreams, createLogger } from '../../shared/utils/index.js';
 import { buildEnvWithNestedObservabilitySnapshot } from '../../shared/telemetry/index.js';
 import { AGENT_FAILURE_CATEGORIES, type AgentFailureCategory } from '../../shared/types/agent-failure.js';
+import { SessionDiscardedBeforeDispatch } from '../../shared/types/session-dispatch.js';
 import type { StreamEvent } from '../../shared/types/provider.js';
 import type { CursorCallOptions } from './types.js';
 import { formatProcessExitCause } from '../../shared/utils/process-exit.js';
@@ -126,11 +127,13 @@ function createExecError(
 
 function execCursor(args: string[], options: CursorCallOptions): Promise<CursorExecResult> {
   return new Promise<CursorExecResult>((resolve, reject) => {
+    options.sessionDispatchGuard?.validate(options.sessionId);
     const child = crossSpawn(options.cursorCliPath ?? CURSOR_COMMAND, args, {
       cwd: options.cwd,
       env: buildEnv(options),
       stdio: ['ignore', 'pipe', 'pipe'],
     });
+    options.sessionDispatchGuard?.markDispatched();
 
     let stdout = '';
     let stderr = '';
@@ -643,6 +646,7 @@ export class CursorClient {
   async call(agentType: string, prompt: string, options: CursorCallOptions): Promise<AgentResponse> {
     const args = buildArgs(prompt, options);
     let cliConfigRenameRetryCount = 0;
+    let previousError: CursorExecError | undefined;
 
     try {
       while (true) {
@@ -676,11 +680,14 @@ export class CursorClient {
             sessionId,
           };
         } catch (rawError) {
-          const error = toCursorExecError(rawError);
+          const discarded = rawError instanceof SessionDiscardedBeforeDispatch;
+          const error = discarded ? previousError : toCursorExecError(rawError);
+          if (error === undefined) throw rawError;
           if (
-            isCursorCliConfigRenameEnoent(error)
+            !discarded && isCursorCliConfigRenameEnoent(error)
             && cliConfigRenameRetryCount < CURSOR_CLI_CONFIG_RENAME_MAX_RETRIES
           ) {
+            previousError = error;
             cliConfigRenameRetryCount += 1;
             try {
               await waitForCursorCliConfigRenameRetryDelay(cliConfigRenameRetryCount, options.abortSignal);

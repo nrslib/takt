@@ -71,6 +71,7 @@ import { createTaktMcpServer } from '../app/mcp/server.js';
 import { WorkflowEngine, type WorkflowEngineOptions } from '../core/workflow/index.js';
 import { RuleEvaluator as ActualRuleEvaluator } from '../core/workflow/evaluation/RuleEvaluator.js';
 import { runReportPhase, runStatusJudgmentPhase } from '../core/workflow/phase-runner.js';
+import { runReportPhase as runActualReportPhase } from '../core/workflow/report-phase-runner.js';
 import type { AgentResponse, LoopMonitorRule, WorkflowConfig } from '../core/models/index.js';
 import type { LiveInterventionChannel } from '../core/workflow/live-intervention/types.js';
 import { createLiveInterventionState, reduceLiveInterventionEvent } from '../core/workflow/live-intervention/state.js';
@@ -1640,6 +1641,262 @@ describe('WorkflowEngine live intervention integration', () => {
       deliveredSameSession: 1,
       instructions: [expect.objectContaining({ state: 'deliveredSameSession' })],
     });
+  });
+
+  it.each([undefined, 'old'])('distinguishes a missing ID from a discarded ID during completion retry (%s)', async (sessionId) => {
+    const store = new LiveInterventionFileStore(projectCwd, REPORT_DIR);
+    const warning = vi.fn();
+    const config = buildSingleStepConfig([makeRule('done', 'COMPLETE')]);
+    config.steps[0] = makeStep('review', {
+      session: 'continue',
+      completionRetry: { minRetry: 0, maxRetry: 1, retryInstruction: 'Check again.' },
+      rules: config.steps[0]!.rules,
+    });
+    const requests: Array<string | undefined> = [];
+    vi.mocked(runAgent).mockImplementation(async (persona, instruction, options) => {
+      if (options.internalAgentName === 'review-completion-judge') {
+        return makeResponse({ structuredOutput: {
+          complete: false, reason: 'missing consumer',
+          missing_paths: [{ path: 'consumer.ts', reason: 'not inspected' }],
+        } });
+      }
+      requests.push(options.sessionId);
+      if (requests.length === 1) {
+        return dispatchMockResponse(persona, instruction, options, makeResponse({ content: 'Initial review', sessionId }));
+      }
+      if (requests.length === 2) {
+        return dispatchMockResponse(persona, instruction, options, makeResponse({
+          status: 'error', content: '', error: 'Provider failed', sessionId,
+        }));
+      }
+      if (requests.length === 3) await store.issue('Verify the consumer.');
+      return dispatchMockResponse(persona, instruction, options, makeResponse({ content: 'Fresh review', sessionId: undefined }));
+    });
+    engine = new WorkflowEngine(config, projectCwd, 'test task', createEngineOptions(projectCwd, store, warning));
+
+    const state = await engine.run();
+
+    expect(requests).toEqual([undefined, sessionId, undefined]);
+    expect(state.status).toBe(sessionId === undefined ? 'aborted' : 'completed');
+    expect(store.read()).toMatchObject({ deliveredSameSession: 0, deliveredNextStep: 0 });
+    const events = readFileSync(store.getFilePath(), 'utf8').trim().split('\n')
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(events.at(-1)).toMatchObject({
+      type: 'terminal', status: sessionId === undefined ? 'failed' : 'completed',
+      unconsumedInstructionIds: [1],
+    });
+  });
+
+  it.each(['fix', 'COMPLETE'])('keeps a live instruction pending after a discarded completion session (%s)', async (next) => {
+    const store = new LiveInterventionFileStore(projectCwd, REPORT_DIR);
+    const warning = vi.fn();
+    const liveInstruction = 'Verify the outstanding consumer.';
+    const latestReview = 'Latest successful review.';
+    const config = buildSingleStepConfig([makeRule('done', next), makeRule('failed', 'ABORT')]);
+    config.steps[0] = makeStep('review', {
+      session: 'continue', sessionKey: 'review-session',
+      structuredOutput: {
+        schemaRef: 'review-result',
+        schema: { type: 'object', properties: { accepted: { type: 'boolean' } }, required: ['accepted'] },
+      },
+      completionRetry: { minRetry: 0, maxRetry: 1, retryInstruction: 'Recheck the consumer.' },
+      outputContracts: [{ name: 'review.md', format: 'markdown', useJudge: false }],
+      qualityGates: [{
+        type: 'command', runAt: 'before_report', name: 'fixture-check', command: 'node --version',
+        guidance: 'Check the fixture.', timeoutMs: 10000,
+      }],
+      rules: config.steps[0]!.rules,
+    });
+    config.steps[1] = makeStep('fix', {
+      session: 'continue', sessionKey: 'review-session', rules: [makeRule('done', 'COMPLETE')],
+    });
+    const reviewRequests: Array<string | undefined> = [];
+    const reportRequests: Array<string | undefined> = [];
+    const deliveries: Array<string | undefined> = [];
+    vi.mocked(runReportPhase).mockImplementation(runActualReportPhase);
+    vi.mocked(runAgent).mockImplementation(async (persona, instruction, options) => {
+      if (options.internalAgentName === 'review-completion-judge') {
+        return makeResponse({ structuredOutput: {
+          complete: false, reason: 'missing consumer', missing_paths: [{ path: 'consumer.ts', reason: 'not inspected' }],
+        } });
+      }
+      if (persona === '../personas/fix.md') {
+        expect(instruction).toContain(liveInstruction);
+        expect(store.read()).toMatchObject({ pending: 1, deliveredNextStep: 0 });
+        deliveries.push(options.sessionId);
+        return dispatchMockResponse(persona, instruction, options, makeResponse({ content: 'fixed' }));
+      }
+      if (options.executionPhase === 2) {
+        expect(instruction).toContain(latestReview);
+        expect(instruction).toContain('reviewer_retry_failed');
+        expect(instruction).not.toContain(liveInstruction);
+        reportRequests.push(options.sessionId);
+        return dispatchMockResponse(persona, instruction, options, makeResponse({ content: '# Review', sessionId: undefined }));
+      }
+      reviewRequests.push(options.sessionId);
+      if (reviewRequests.length === 1) {
+        return dispatchMockResponse(persona, instruction, options, makeResponse({
+          content: latestReview, sessionId: 'old', structuredOutput: { accepted: true },
+        }));
+      }
+      if (reviewRequests.length === 2) {
+        return dispatchMockResponse(persona, instruction, options, makeResponse({
+          status: 'error', content: '', error: 'Provider retry failed', sessionId: 'old',
+        }));
+      }
+      await store.issue(liveInstruction);
+      return dispatchMockResponse(persona, instruction, options, makeResponse({
+        content: 'Invalid review', sessionId: undefined, structuredOutput: { accepted: 42 },
+      }));
+    });
+    engine = new WorkflowEngine(config, projectCwd, 'test task', createEngineOptions(projectCwd, store, warning));
+
+    const state = await engine.run();
+
+    expect(state.status).toBe('completed');
+    expect(state.stepOutputs.get('review')).toMatchObject({ content: latestReview });
+    expect(state.stepOutputs.get('review')?.sessionId).toBeUndefined();
+    expect(reviewRequests).toEqual([undefined, 'old', undefined]);
+    expect(reportRequests).toEqual([undefined]);
+    expect(readFileSync(join(projectCwd, '.takt', 'runs', REPORT_DIR, 'reports', 'review.md'), 'utf8')).toContain('# Review');
+    const judgment = vi.mocked(runStatusJudgmentPhase).mock.calls.find(([step]) => step.name === 'review');
+    expect(judgment?.[1].lastResponse).toBe(latestReview);
+    expect(judgment?.[1].completionRetryDiagnostic).toBeUndefined();
+    expect(deliveries).toEqual(next === 'fix' ? [undefined] : []);
+    expect(store.read()).toMatchObject({
+      pending: 0, deliveredSameSession: 0, deliveredNextStep: next === 'fix' ? 1 : 0,
+      unconsumedWarned: next === 'fix' ? 0 : 1, terminalStatus: 'completed',
+    });
+    const events = readFileSync(store.getFilePath(), 'utf8').trim().split('\n')
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(events.at(-1)).toMatchObject({
+      type: 'terminal', status: 'completed', unconsumedInstructionIds: next === 'fix' ? [] : [1],
+    });
+    if (next === 'fix') expect(warning).not.toHaveBeenCalled();
+    else expect(warning.mock.calls).toEqual([[1]]);
+  });
+
+  it.each([
+    { completion: false, next: 'fix', refusal: false, freshSucceeds: false },
+    { completion: true, next: 'fix', refusal: false, freshSucceeds: false },
+    { completion: true, next: 'COMPLETE', refusal: false, freshSucceeds: false },
+    { completion: false, next: 'fix', refusal: true, freshSucceeds: false },
+    { completion: false, next: 'fix', refusal: false, freshSucceeds: true },
+  ])('handles a pending instruction after Companion discards its session ($completion, $next, $refusal, $freshSucceeds)', async ({
+    completion, next, refusal, freshSucceeds,
+  }) => {
+    const store = new LiveInterventionFileStore(projectCwd, REPORT_DIR);
+    const warning = vi.fn();
+    const liveInstruction = 'Check the remaining consumer.';
+    const companion = buildCompanionStatusConfig('companion-lost-session');
+    const config: WorkflowConfig = {
+      ...companion, initialStep: 'review', maxSteps: 4,
+      steps: [
+        makeStep('review', {
+          session: 'continue', sessionKey: 'shared-companion',
+          companion: { fixed: ['reviewer'], pool: [] },
+          ...(completion ? { completionRetry: { minRetry: 0, maxRetry: 1, retryInstruction: 'Review the consumer.' } } : {}),
+          outputContracts: [{ name: 'review.md', format: 'markdown', useJudge: false }],
+          qualityGates: [{ type: 'command', runAt: 'before_report', name: 'fixture-check',
+            command: 'node --version', guidance: 'Check the fixture.', timeoutMs: 10000 }],
+          rules: [makeRule('done', next), makeRule('failed', 'ABORT')],
+        }),
+        makeStep('fix', { session: 'continue', sessionKey: 'shared-companion', rules: [makeRule('done', 'COMPLETE')] }),
+      ],
+    };
+    const latestReview = freshSucceeds ? 'Recovered companion repair.' : 'Latest successful review.';
+    const repairFinding = 'Repair the consumer path.';
+    const reviewRequests: Array<string | undefined> = [];
+    const reportRequests: Array<{ instruction: string; sessionId: string | undefined }> = [];
+    const deliveries: Array<{ instruction: string; sessionId: string | undefined }> = [];
+    let companionReviews = 0;
+    let judgeCalls = 0;
+    vi.mocked(runReportPhase).mockImplementation(runActualReportPhase);
+    vi.mocked(runAgent).mockImplementation(async (persona, instruction, options) => {
+      if (options.internalAgentName === 'review-completion-judge') {
+        judgeCalls++;
+        return makeResponse({ structuredOutput: {
+          complete: false, reason: 'missing consumer', missing_paths: [{ path: 'consumer.ts', reason: 'not inspected' }],
+        } });
+      }
+      if (options.internalAgentName === 'reviewer') {
+        companionReviews++;
+        return makeResponse({ structuredOutput: {
+          findings: completion && companionReviews === 1 ? []
+            : [{ severity: 'must_fix', file: 'src/changed.ts', line: 1, finding: repairFinding }],
+          notes: null,
+        } });
+      }
+      if (persona === '../personas/fix.md') {
+        expect(store.read()).toMatchObject({ pending: 1, deliveredNextStep: 0 });
+        deliveries.push({ instruction, sessionId: options.sessionId });
+        return dispatchMockResponse(persona, instruction, options, makeResponse({ content: 'fixed' }));
+      }
+      if (options.executionPhase === 2) {
+        reportRequests.push({ instruction, sessionId: options.sessionId });
+        return dispatchMockResponse(persona, instruction, options, makeResponse({ content: '# Review', sessionId: undefined }));
+      }
+      reviewRequests.push(options.sessionId);
+      if (!instruction.includes(repairFinding)) {
+        return dispatchMockResponse(persona, instruction, options, makeResponse({
+          content: completion && reviewRequests.length === 1 ? 'Initial review.' : 'Latest successful review.',
+          sessionId: completion && reviewRequests.length === 1 ? 'initial' : 'old',
+        }));
+      }
+      if (options.sessionId === 'old') {
+        return dispatchMockResponse(persona, instruction, options, makeResponse({
+          status: 'error', content: '', error: 'Companion repair failed', sessionId: undefined,
+          failureCategory: refusal ? AGENT_FAILURE_CATEGORIES.SESSION_CONTINUATION_UNSUPPORTED : undefined,
+        }));
+      }
+      await store.issue(liveInstruction);
+      return dispatchMockResponse(persona, instruction, options, makeResponse(freshSucceeds
+        ? { content: latestReview, sessionId: undefined }
+        : { status: 'error', content: '', error: 'Fresh Companion repair failed', sessionId: undefined }));
+    });
+    engine = new WorkflowEngine(config, projectCwd, 'test task', {
+      ...createEngineOptions(projectCwd, store, warning), companionEnabled: true, companionFixPolicy: 'single',
+      companionProviders: { reviewer: { provider: 'mock' } }, companionDiffReader: createCompanionDiffReader(),
+    });
+
+    const state = await engine.run();
+
+    expect(reviewRequests).toEqual([undefined, ...(completion ? ['initial'] : []), 'old', undefined]);
+    expect([...state.personaSessions.values()]).not.toContain('old');
+    if (refusal) {
+      expect(state.status).toBe('aborted');
+      expect(state.lastOutput).toMatchObject({ status: 'error', error: 'Fresh Companion repair failed' });
+      expect(reportRequests).toEqual([]);
+      expect(deliveries).toEqual([]);
+      expect(store.read()).toMatchObject({ deliveredSameSession: 0, deliveredNextStep: 0, unconsumedWarned: 1 });
+      return;
+    }
+    expect(state.status).toBe('completed');
+    expect(state.stepOutputs.get('review')).toMatchObject({ content: latestReview });
+    expect(state.stepOutputs.get('review')?.sessionId).toBeUndefined();
+    expect(judgeCalls).toBe(completion ? 2 : 0);
+    expect(reportRequests).toHaveLength(1);
+    expect(reportRequests[0]?.sessionId).toBeUndefined();
+    expect(reportRequests[0]?.instruction).toContain(latestReview);
+    expect(reportRequests[0]?.instruction).not.toContain(liveInstruction);
+    if (completion) expect(reportRequests[0]?.instruction).toContain('max_retry_reached');
+    const report = join(projectCwd, '.takt', 'runs', REPORT_DIR, 'reports', 'review.md');
+    expect(readFileSync(report, 'utf8')).toContain('# Review');
+    const judgment = vi.mocked(runStatusJudgmentPhase).mock.calls.find(([step]) => step.name === 'review');
+    expect(judgment?.[1].lastResponse).toBe(latestReview);
+    expect(judgment?.[1].completionRetryDiagnostic).toBeUndefined();
+    expect(deliveries).toEqual(next === 'fix'
+      ? [{ instruction: expect.stringContaining(liveInstruction), sessionId: undefined }] : []);
+    expect(store.read()).toMatchObject({
+      pending: 0, deliveredSameSession: 0, deliveredNextStep: next === 'fix' ? 1 : 0,
+      unconsumedWarned: next === 'fix' ? 0 : 1, terminalStatus: 'completed',
+    });
+    const events = readFileSync(store.getFilePath(), 'utf8').trim().split('\n')
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(events.at(-1)).toMatchObject({
+      type: 'terminal', status: 'completed', unconsumedInstructionIds: next === 'fix' ? [] : [1],
+    });
+    expect(warning.mock.calls).toEqual(next === 'fix' ? [] : [[1]]);
   });
 
   it('normalizes a native live response issued during completion retry before the next judge', async () => {

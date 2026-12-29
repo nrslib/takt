@@ -1,3 +1,4 @@
+import { SessionDiscardedBeforeDispatch } from '../shared/types/session-dispatch.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
@@ -2168,6 +2169,22 @@ describe('callClaudeHeadless', () => {
     } finally {
       rmSync(configDirectory, { recursive: true, force: true });
     }
+  });
+
+  it('rejects a resume discarded during the skills capability check', async () => {
+    const sessionId = 'claude-old';
+    let discarded = false;
+    const markDispatched = vi.fn();
+    assertClaudeSkillsDisableSupportedMock.mockImplementationOnce(async () => { discarded = true; });
+    await expect(callClaudeHeadless('coder', 'prompt', {
+      cwd: '/repo', sessionId, skillsEnabled: false,
+      sessionDispatchGuard: {
+        validate(id) { if (discarded && id === sessionId) throw new SessionDiscardedBeforeDispatch(id); },
+        markDispatched,
+      },
+    })).rejects.toBeInstanceOf(SessionDiscardedBeforeDispatch);
+    expect(spawn).not.toHaveBeenCalled();
+    expect(markDispatched).not.toHaveBeenCalled();
   });
 
   it('keeps explicitly enabled skills without adding unrelated restrictions', async () => {

@@ -88,6 +88,7 @@ function toOpenCodeOptions(options: ProviderCallOptions): OpenCodeCallOptions {
       ? {}
       : { externalDirectoryAllowlist: options.openCodeExternalDirectories }),
     callerManagedSession: options.callerManagedSession,
+    sessionDispatchGuard: options.sessionDispatchGuard,
     stopOnCompaction: options.stopOnCompaction,
     abortSignal: options.abortSignal,
     sessionId: options.sessionId,
@@ -133,6 +134,7 @@ function toOpenCodeCompactSessionOptions(options: ProviderCompactSessionOptions)
     ...(model === undefined ? {} : { model }),
     ...(options.allowDefaultModel === true ? { allowDefaultModel: true } : {}),
     abortSignal: options.abortSignal,
+    validateSessionForDispatch: options.validateSessionForDispatch,
     opencodeApiKey: resolveOpencodeApiKey(),
     childProcessEnv: options.childProcessEnv,
     skillsEnabled: options.providerOptions?.opencode?.skills?.enabled ?? false,
@@ -175,6 +177,7 @@ function requireIsolatedStructuredOutput(
 
 /** OpenCode provider — delegates to OpenCode SDK */
 export class OpenCodeProvider implements Provider {
+  readonly validatesSessionAtDispatch = true;
   readonly supportsMcpOnlySideEffects = true;
   readonly supportsStrictToolAllowlist = true;
   readonly supportsStructuredOutput = true;

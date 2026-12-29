@@ -45,8 +45,9 @@ import { TeamLeaderRunner } from './TeamLeaderRunner.js';
 import { createWorkflowPhaseRelay } from './WorkflowEnginePhaseRelay.js';
 import { WorkflowCallRunner } from './WorkflowCallRunner.js';
 import { getWorkflowReference, workflowEntriesMatch } from '../workflow-reference.js';
-import type { WorkflowCallChildEngine } from '../types.js';
+import type { WorkflowCallChildEngineFactory } from './WorkflowCallExecutor.js';
 import type { StructuredOutputNormalizerRegistry } from './structured-output-normalizer.js';
+import type { SessionDiscardCallback, SessionDiscardPredicate } from './session-invalidation.js';
 import { runQualityGates } from '../quality-gates/qualityGateRunner.js';
 import { MachineCheckAttemptTracker } from '../machine-checks/attempts.js';
 import { createTaskReviewScopeResolver } from '../review-scope.js';
@@ -120,15 +121,12 @@ interface WorkflowEngineSetupParams {
     selection: import('../../models/types.js').DynamicFacetSelectionSnapshot,
   ) => Promise<void>;
   updatePersonaSession: (persona: string, sessionId: string | undefined) => void;
+  onSessionDiscard?: SessionDiscardCallback;
+  isSessionDiscarded: SessionDiscardPredicate;
   resolveNextStepFromDone: (step: WorkflowStep, response: AgentResponse) => string;
   resetCycleDetector: () => void;
   emitEvent: (event: string, ...args: unknown[]) => void;
-  createEngine: (
-    config: WorkflowConfig,
-    cwd: string,
-    task: string,
-    options: WorkflowEngineOptions,
-  ) => WorkflowCallChildEngine;
+  createEngine: WorkflowCallChildEngineFactory;
 }
 
 export interface WorkflowEngineServices {
@@ -313,6 +311,7 @@ export function createWorkflowEngineServices(params: WorkflowEngineSetupParams):
       };
     },
     openCodeExternalDirectories,
+    params.isSessionDiscarded,
   );
 
   const dynamicFacetSelector = new DynamicFacetSelectorCoordinator({
@@ -364,6 +363,8 @@ export function createWorkflowEngineServices(params: WorkflowEngineSetupParams):
   );
 
   const stepExecutor = new StepExecutor({
+    onSessionDiscard: params.onSessionDiscard,
+    isSessionDiscarded: params.isSessionDiscarded,
     goalSpecificationPaths: params.options.goalSpecificationPaths,
     stagedQuintReplay: params.options.stagedQuintReplay,
     reportReferenceObserver: {
@@ -464,6 +465,8 @@ export function createWorkflowEngineServices(params: WorkflowEngineSetupParams):
     emit: params.emitEvent,
     resolveWorkflowCall: (request) => params.options.workflowCallResolver!(request),
     createEngine: params.createEngine,
+    onSessionDiscard: params.onSessionDiscard,
+    isSessionDiscarded: params.isSessionDiscarded,
   });
 
   const buildParallelSubStepReportIdentity = (subStep: WorkflowStep, parallelParentStepName: string): string => (
@@ -515,6 +518,8 @@ export function createWorkflowEngineServices(params: WorkflowEngineSetupParams):
   });
 
   const parallelRunner = new ParallelRunner({
+    onSessionDiscard: params.onSessionDiscard,
+    isSessionDiscarded: params.isSessionDiscarded,
     optionsBuilder,
     stepExecutor,
     engineOptions: params.options,
@@ -607,6 +612,7 @@ export function createWorkflowEngineServices(params: WorkflowEngineSetupParams):
   });
 
   const teamLeaderRunner = new TeamLeaderRunner({
+    onSessionDiscard: params.onSessionDiscard,
     optionsBuilder,
     stepExecutor,
     engineOptions: params.options,

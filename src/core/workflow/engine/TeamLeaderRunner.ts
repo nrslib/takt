@@ -56,7 +56,7 @@ import {
   buildPartScopedSessionKey,
   runTeamLeaderPart,
 } from './team-leader-part-runner.js';
-import { invalidatePersonaSessionIfExpected } from './session-invalidation.js';
+import { discardPersonaSession, type SessionDiscardCallback } from './session-invalidation.js';
 import { runWithPhaseSpan } from '../observability/workflowSpans.js';
 import { buildPhaseExecutionId } from '../../../shared/utils/phaseExecutionId.js';
 import { Phase1ExecutionLog } from '../phase1-execution-log.js';
@@ -193,6 +193,7 @@ function selectTeamLeaderOutcomePartResults(
 }
 
 export interface TeamLeaderRunnerDeps {
+  readonly onSessionDiscard?: SessionDiscardCallback;
   readonly optionsBuilder: OptionsBuilder;
   readonly stepExecutor: StepExecutor;
   readonly engineOptions: WorkflowEngineOptions;
@@ -270,6 +271,12 @@ export class TeamLeaderRunner {
     }
     const parentIteration = state.iteration;
     const attemptState = captureTeamLeaderAttemptState(state, step.name, activeStepIteration);
+    const recordPartSessionDiscard: SessionDiscardCallback = (sessionKey, sessionId) => {
+      if (attemptState.personaSessions.get(sessionKey) === sessionId) {
+        attemptState.personaSessions.delete(sessionKey);
+      }
+      this.deps.onSessionDiscard?.(sessionKey, sessionId);
+    };
     const instructionTransaction = new InstructionBuildTransaction();
 
     const stepIteration = activeStepIteration ?? incrementStepIteration(state, step.name);
@@ -1216,6 +1223,7 @@ export class TeamLeaderRunner {
               maxSteps,
               teamLeaderConfig.timeoutMs,
               updatePersonaSession,
+              recordPartSessionDiscard,
               parallelLogger,
               partRuntime,
               partProviderInfo,
@@ -1514,6 +1522,7 @@ export class TeamLeaderRunner {
     maxSteps: WorkflowMaxSteps,
     defaultTimeoutMs: number,
     updatePersonaSession: (persona: string, sessionId: string | undefined) => void,
+    recordPartSessionDiscard: SessionDiscardCallback,
     parallelLogger: ParallelLogger | undefined,
     runtime: RuntimeStepResolution | undefined,
     providerInfo: StepProviderInfo,
@@ -1619,11 +1628,12 @@ export class TeamLeaderRunner {
             companionRuntime,
             providerInfo,
             nextSequence: () => companionPhaseSequence++,
-            discardSession: (sessionId) => invalidatePersonaSessionIfExpected(
+            discardSession: (sessionId) => discardPersonaSession(
               state,
               buildPartScopedSessionKey(partStep, { provider: providerInfo.provider, model: providerInfo.model }),
               sessionId,
               updatePersonaSession,
+              recordPartSessionDiscard,
             ),
             phase1ExecutionLog,
             phase1LogSource: part.id,

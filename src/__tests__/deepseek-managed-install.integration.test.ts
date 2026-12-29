@@ -2357,7 +2357,7 @@ await installDeepSeekHarness({
       TAKT_TEST_FAKE_NPM_SCRIPT: fakeNpmPath,
     };
     const first = spawn(process.execPath, ['--require', noBundledNpm, '--import', 'tsx', cliSource, 'install', 'deepseek-harness'], {
-      cwd: process.cwd(), env: environment, stdio: ['ignore', 'pipe', 'pipe'],
+      cwd: temporaryRoot, env: environment, stdio: ['ignore', 'pipe', 'pipe'],
     });
     let firstOutput = '';
     first.stdout.on('data', (chunk: Buffer) => { firstOutput += chunk.toString(); });
@@ -2376,7 +2376,7 @@ await installDeepSeekHarness({
     await expect(readFile(paths.lock)).rejects.toMatchObject({ code: 'ENOENT' });
 
     const second = spawn(process.execPath, ['--require', noBundledNpm, '--import', 'tsx', cliSource, 'install', 'deepseek-harness'], {
-      cwd: process.cwd(),
+      cwd: temporaryRoot,
       env: { ...environment, TAKT_TEST_NPM_HANG: '0', TAKT_TEST_NPM_PID_FILE: '' },
       stdio: 'ignore',
     });

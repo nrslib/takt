@@ -6,6 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgentSession, DefaultResourceLoader, ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { callPi } from '../infra/pi/client.js';
 import type { PiCallOptions } from '../infra/pi/types.js';
+import { runPhase1WithEmptyRecovery } from '../core/workflow/engine/phase1-empty-recovery.js';
+import { withPhase1RecoveryInformation } from '../shared/prompts/progress-notes.js';
+import { SessionDiscardedBeforeDispatch } from '../shared/types/session-dispatch.js';
 import { COMPAT_MODEL, EXECUTION_FILE, TURN_END_FILE } from './fixtures/pi-sdk-compat.js';
 
 const fixturePath = fileURLToPath(new URL('./fixtures/pi-sdk-compat.ts', import.meta.url));
@@ -104,6 +107,166 @@ describe('Pi SDK compatibility through the TAKT client', () => {
     expect(second.status).toBe('done');
     expect(second.sessionId).toBe(first.sessionId);
     expect(turnEndCount()).toBe(2);
+  });
+
+  it('blocks a discarded Radius request after payload preparation and sends fresh history', async () => {
+    const payloadMarker = path.join(root, 'payload-ready');
+    const extensionPath = path.join(root, 'mark-payload.js');
+    writeFileSync(extensionPath, `
+import { writeFileSync } from 'node:fs';
+export default function register(pi) {
+  pi.on('before_provider_request', () => { writeFileSync(${JSON.stringify(payloadMarker)}, 'ready'); });
+}
+`);
+    const agentDir = path.join(root, 'agent');
+    mkdirSync(agentDir, { recursive: true });
+    writeFileSync(path.join(agentDir, 'models.json'), JSON.stringify({
+      providers: { radius: { baseUrl: 'http://127.0.0.1:1', apiKey: 'fixture' } },
+    }));
+    const turn = {
+      ...options,
+      model: 'radius/claude-fable-5',
+      providerOptions: { ...options.providerOptions, extensions: [extensionPath] },
+    };
+    const usage = {
+      input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    };
+    const send = vi.fn<typeof fetch>(async (url) => {
+      expect(String(url)).toBe('http://127.0.0.1:1/messages');
+      return new Response([
+        { type: 'start' },
+        { type: 'text_start', contentIndex: 0 },
+        { type: 'text_delta', contentIndex: 0, delta: 'fixture reply' },
+        { type: 'text_end', contentIndex: 0, content: 'fixture reply' },
+        { type: 'done', reason: 'stop', usage },
+      ].map((event) => `data: ${JSON.stringify(event)}\n\n`).join(''));
+    });
+    vi.stubGlobal('fetch', send);
+    try {
+      const original = await callPi('worker', 'old history', turn);
+      expect(original).toMatchObject({ status: 'done', content: 'fixture reply', sessionId: expect.any(String) });
+      const markDispatched = vi.fn();
+      const continueTurn = {
+        ...turn, sessionId: original.sessionId,
+        sessionDispatchGuard: {
+          validate(id?: string) {
+            if (id !== undefined && id === original.sessionId && existsSync(payloadMarker)) {
+              throw new SessionDiscardedBeforeDispatch(id);
+            }
+          },
+          markDispatched,
+        },
+      };
+
+      rmSync(payloadMarker);
+      await expect(callPi('worker', 'resume turn', continueTurn)).rejects.toBeInstanceOf(SessionDiscardedBeforeDispatch);
+      expect(existsSync(payloadMarker)).toBe(true);
+      expect(send).toHaveBeenCalledOnce();
+      expect(markDispatched).not.toHaveBeenCalled();
+
+      const fresh = await callPi('worker', 'retry with recovery details', turn);
+      expect(fresh).toMatchObject({ status: 'done', content: 'fixture reply', sessionId: expect.any(String) });
+      expect(fresh.sessionId).not.toBe(original.sessionId);
+      expect(send).toHaveBeenCalledTimes(2);
+      const request = JSON.parse(String(send.mock.calls[1]?.[1]?.body)) as {
+        options: { sessionId: string };
+        context: { messages: Array<{ role: string; content: unknown }> };
+      };
+      expect(request.options.sessionId).not.toBe(original.sessionId);
+      expect(request.context.messages.filter((message) => message.role !== 'system')).toEqual([expect.objectContaining({
+        role: 'user', content: [{ type: 'text', text: 'retry with recovery details' }],
+      })]);
+      expect(sessions.at(-1)?.getActiveToolNames()).toContain('read');
+      expect(sessions.at(-1)?.getActiveToolNames()).not.toContain('write');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([false, true])('preserves the first Radius failure if the session is discarded during auto retry (%s)', async (discard) => {
+    const agentDir = path.join(root, 'agent');
+    mkdirSync(agentDir, { recursive: true });
+    writeFileSync(path.join(agentDir, 'models.json'), JSON.stringify({
+      providers: { radius: { baseUrl: 'http://127.0.0.1:1', apiKey: 'fixture' } },
+    }));
+    writeFileSync(path.join(agentDir, 'settings.json'), JSON.stringify({
+      retry: { enabled: true, maxRetries: 1, baseDelayMs: 1 },
+    }));
+    const turn = { ...options, model: 'radius/claude-fable-5' };
+    type Request = { context: { messages: unknown[] }; options: { sessionId: string } };
+    const requests: Request[] = [];
+    const send = vi.fn<typeof fetch>(async (url, init) => {
+      expect(String(url)).toBe('http://127.0.0.1:1/messages');
+      requests.push(JSON.parse(String(init?.body)) as Request);
+      if (requests.length === 2) return new Response('first throttle', { status: 429 });
+      return new Response([
+        { type: 'start' },
+        { type: 'text_start', contentIndex: 0 },
+        { type: 'text_delta', contentIndex: 0, delta: 'fixture reply' },
+        { type: 'text_end', contentIndex: 0, content: 'fixture reply' },
+        { type: 'done', reason: 'stop', usage: {
+          input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        } },
+      ].map((event) => `data: ${JSON.stringify(event)}\n\n`).join(''));
+    });
+    vi.stubGlobal('fetch', send);
+    try {
+      const original = await callPi('worker', 'old history', turn);
+      expect(original).toMatchObject({ status: 'done', sessionId: expect.any(String) });
+      const old = original.sessionId;
+      let discarded = false;
+      const retryStarted = vi.fn();
+      const subscribe = AgentSession.prototype.subscribe;
+      vi.spyOn(AgentSession.prototype, 'subscribe').mockImplementation(function (this: AgentSession, listener) {
+        return subscribe.call(this, (event) => {
+          if (event.type === 'auto_retry_start') {
+            retryStarted(event.errorMessage);
+            discarded = discard;
+          }
+          listener(event);
+        });
+      });
+      const superseded = vi.fn();
+      const outcome = await runPhase1WithEmptyRecovery({
+        instruction: 'Repair the consumer.',
+        initialSessionId: old,
+        resolveSessionId: (id) => discarded && id === old ? undefined : id,
+        discardSession: (id) => { if (id === old) discarded = true; },
+        recordSupersededAttempt: superseded,
+        execute: (attempt, observe) => callPi('worker', withPhase1RecoveryInformation(
+          attempt.instruction, attempt.recoveryContext, false, 'en',
+        ), {
+          ...turn,
+          sessionId: attempt.sessionId,
+          onStream: observe,
+          ...(attempt.validateSessionForDispatch === undefined ? {} : {
+            sessionDispatchGuard: { validate: attempt.validateSessionForDispatch, markDispatched: vi.fn() },
+          }),
+        }),
+      });
+      expect(retryStarted).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('first throttle'));
+      expect(outcome.response).toMatchObject({ status: 'done', content: 'fixture reply' });
+      const resumed = requests.slice(1);
+      expect(resumed).toHaveLength(2);
+      expect(resumed.filter((request) => request.options.sessionId === old)).toHaveLength(discard ? 1 : 2);
+      const last = JSON.stringify(resumed[1]!.context.messages);
+      expect(last).toContain('Repair the consumer.');
+      if (discard) {
+        expect(superseded).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ error: expect.stringMatching(/429.*first throttle/s) }),
+          expect.objectContaining({ sessionId: old }),
+        );
+        expect(last).toMatch(/429.*first throttle/s);
+        expect(last).not.toContain('old history');
+      } else {
+        expect(last).toContain('old history');
+        expect(superseded).not.toHaveBeenCalled();
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   /** Creates a distinct resource fingerprint while preserving the probe module. */

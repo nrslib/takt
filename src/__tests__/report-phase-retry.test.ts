@@ -53,6 +53,7 @@ import {
 import type { NormalAgentWorkflowStep, WorkflowStep } from '../core/models/types.js';
 import { AGENT_FAILURE_CATEGORIES } from '../shared/types/agent-failure.js';
 import type { StreamEvent } from '../shared/types/provider.js';
+import { runWithPiSessionDispatch, wrapPiDispatchFetch } from '../infra/pi/session-dispatch.js';
 
 vi.mock('../agents/runner.js', () => ({
   runAgent: vi.fn(),
@@ -79,7 +80,7 @@ function createContext(
   lastResponse?: string,
   initialSessionId?: string,
   providers: {
-    primaryProvider?: 'claude' | 'codex' | 'opencode' | 'kiro' | 'mock';
+    primaryProvider?: 'claude' | 'codex' | 'opencode' | 'kiro' | 'mock' | 'pi';
     fallbackProvider?: 'claude' | 'codex' | 'opencode' | 'mock';
     fallbackModel?: string;
   } = {},
@@ -204,6 +205,119 @@ describe('runReportPhase retry with new session', () => {
   afterEach(() => {
     if (existsSync(tmpRoot)) {
       rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['old', 'valid'] as const)('persists a readonly report after the Pi transport selects its session (%s)', async (candidate) => {
+    const reportDir = join(tmpRoot, 'reports');
+    const ctx = createContext(reportDir, 'Authoritative Phase 1 response', candidate, { primaryProvider: 'pi' });
+    const persist = vi.fn();
+    ctx.onReportPersisted = persist;
+    let discarded = false;
+    ctx.isSessionDiscarded = (_key, id) => discarded && id === 'old';
+    const send = vi.fn<typeof fetch>(async () => new Response('Pi report'));
+    const sentSessions: Array<string | undefined> = [];
+    vi.mocked(runAgent).mockImplementation(async (_persona, instruction, options) => {
+      options.onPromptResolved?.({ systemPrompt: '', userInstruction: instruction });
+      const validate = options.validateSessionForDispatch;
+      let content = '';
+      await runWithPiSessionDispatch(validate === undefined ? undefined : {
+        validate,
+        markDispatched: () => options.onDispatch?.(options.permissionMode),
+      }, options.sessionId, async () => {
+        const fetch = wrapPiDispatchFetch(send);
+        await Promise.resolve();
+        discarded = true;
+        const response = await fetch('https://fixture.invalid/messages', {
+          method: 'POST',
+          body: JSON.stringify({
+            sessionId: options.sessionId, permissionMode: options.permissionMode, tools: options.allowedTools, instruction,
+          }),
+        });
+        sentSessions.push(options.sessionId);
+        content = await response.text();
+      });
+      return { persona: 'coder', status: 'done', content, timestamp: new Date(), sessionId: options.sessionId };
+    });
+
+    await runReportPhase(createStep('report.md'), 1, ctx);
+
+    expect(runAgent).toHaveBeenCalledTimes(candidate === 'old' ? 2 : 1);
+    expect(send).toHaveBeenCalledOnce();
+    expect(sentSessions).toEqual([candidate === 'old' ? undefined : 'valid']);
+    const body = JSON.parse(String(send.mock.calls[0]?.[1]?.body));
+    expect(body).toMatchObject({ permissionMode: 'readonly', tools: ['Read', 'Glob', 'Grep'] });
+    expect(body.instruction).toContain('Authoritative Phase 1 response');
+    expect(readFileSync(join(reportDir, 'report.md'), 'utf8')).toBe('Pi report');
+    expect(persist).toHaveBeenCalledExactlyOnceWith('report.md', 'Pi report');
+  });
+
+  it.each(['text', 'structured', 'missing'] as const)('rebuilds a discarded report request with %s Phase 1 input', async (input) => {
+    const reportDir = join(tmpRoot, 'reports');
+    const step = createStep('report.md');
+    const ctx = createContext(reportDir, input === 'text' ? 'Authoritative response' : undefined, 'old', { primaryProvider: 'codex' });
+    if (input === 'structured') ctx.lastStructuredOutput = { result: 'Authoritative response' };
+    ctx.completionRetryDiagnostic = 'Completion diagnostic';
+    ctx.onProviderAttempt = vi.fn();
+    ctx.onReportPersisted = vi.fn();
+    ctx.onPhaseStart = vi.fn();
+    let discarded = false;
+    ctx.isSessionDiscarded = (key, id) => discarded && key === 'coder' && id === 'old';
+    vi.mocked(runAgent).mockImplementationOnce(async (_persona, instruction, options) => {
+      options.onPromptResolved?.({ systemPrompt: '', userInstruction: instruction });
+      discarded = true;
+      options.validateSessionForDispatch?.(options.sessionId);
+      throw new Error('The old session reached the provider');
+    });
+    queueRunAgentResponses([{ persona: 'coder', status: 'done', content: 'Report body', timestamp: new Date() }]);
+
+    if (input === 'missing') {
+      await expect(runReportPhase(step, 1, ctx)).rejects.toThrow('Report phase requires a session to resume');
+      expect(runAgent).toHaveBeenCalledOnce();
+      expect(ctx.onProviderAttempt).not.toHaveBeenCalled();
+      expect(ctx.onPhaseStart).not.toHaveBeenCalled();
+      expect(existsSync(join(reportDir, 'report.md'))).toBe(false);
+      return;
+    }
+    await runReportPhase(step, 1, ctx);
+    const [, instruction, options] = vi.mocked(runAgent).mock.calls[1]!;
+    expect(options).toMatchObject({ permissionMode: 'readonly', allowedTools: ['Read', 'Glob', 'Grep'], executionPhase: 2 });
+    expect(options.sessionId).toBeUndefined();
+    expect(instruction).toContain('Authoritative response');
+    expect(instruction).toContain('Completion diagnostic');
+    expect(readFileSync(join(reportDir, 'report.md'), 'utf8')).toBe('Report body');
+    expect(ctx.getSessionId('coder')).toBeUndefined();
+    expect(ctx.onProviderAttempt).toHaveBeenCalledOnce();
+    expect(ctx.onPhaseStart).toHaveBeenCalledOnce();
+    expect(ctx.onReportPersisted).toHaveBeenCalledOnce();
+  });
+
+  it.each(['standard', 'single-attempt'] as const)('applies %s to the fresh report that was sent', async (retryMode) => {
+    const step = createStep('report.md');
+    const ctx = createContext(join(tmpRoot, 'reports'), 'Phase 1 result', 'old');
+    let discarded = false;
+    ctx.isSessionDiscarded = (_key, id) => discarded && id === 'old';
+    const fallback = vi.spyOn(ctx, 'buildFallbackReportOptions');
+    vi.mocked(runAgent).mockImplementationOnce(async (_persona, instruction, options) => {
+      options.onPromptResolved?.({ systemPrompt: '', userInstruction: instruction });
+      discarded = true;
+      options.validateSessionForDispatch?.(options.sessionId);
+      throw new Error('The old session reached the provider');
+    });
+    queueRunAgentResponses([
+      { persona: 'coder', status: 'error', content: '', error: 'report transport failed', timestamp: new Date() },
+      { persona: 'coder', status: 'done', content: 'Fallback report', timestamp: new Date() },
+    ]);
+    const operation = generateReportPhase(step, 1, ctx, { retryMode });
+    if (retryMode === 'single-attempt') {
+      await expect(operation).rejects.toMatchObject({ failureReason: 'provider_error' });
+      expect(fallback).not.toHaveBeenCalled();
+      expect(runAgent).toHaveBeenCalledTimes(2);
+    } else {
+      await expect(operation).resolves.toMatchObject({ reports: [{ reportContent: 'Fallback report' }] });
+      expect(fallback).toHaveBeenCalledOnce();
+      expect(fallback.mock.calls[0]?.[1].sessionId).toBeUndefined();
+      expect(runAgent).toHaveBeenCalledTimes(3);
     }
   });
 

@@ -1,4 +1,5 @@
 import { Readable, Writable } from 'node:stream';
+import { SessionDiscardedBeforeDispatch } from '../../shared/types/session-dispatch.js';
 import type { ReadableStream, WritableStream } from 'node:stream/web';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
@@ -470,6 +471,7 @@ export async function runDevinAcpPrompt(
 
         let configOptions: SessionConfigOption[];
         if (sessionId) {
+          options.sessionDispatchGuard?.validate(sessionId);
           const loaded = await ctx.request(methods.agent.session.load, {
             sessionId,
             cwd: options.cwd,
@@ -492,6 +494,7 @@ export async function runDevinAcpPrompt(
           void ctx.notify(methods.agent.session.cancel, { sessionId: activeSessionId }).catch(() => {});
         };
 
+        options.sessionDispatchGuard?.validate(options.sessionId);
         try {
           await ctx.request(methods.agent.session.setMode, {
             sessionId: activeSessionId,
@@ -522,13 +525,16 @@ export async function runDevinAcpPrompt(
           : sessionLevel === undefined ? sessionModel : `${sessionModel}@${sessionLevel}`;
         options.onStream?.({ type: 'init', data: { model, sessionId: activeSessionId } });
 
+        options.sessionDispatchGuard?.validate(options.sessionId);
         promptActive = true;
         let response: PromptResponse;
         try {
-          response = await ctx.request(methods.agent.session.prompt, {
+          const request = ctx.request(methods.agent.session.prompt, {
             sessionId: activeSessionId,
             prompt: [{ type: 'text', text: promptText }],
           });
+          options.sessionDispatchGuard?.markDispatched();
+          response = await request;
         } finally {
           promptActive = false;
         }
@@ -544,6 +550,7 @@ export async function runDevinAcpPrompt(
       exitFailure,
     ]);
   } catch (error) {
+    if (error instanceof SessionDiscardedBeforeDispatch) throw error;
     const normalized = await normalizeAcpFailure(error, proc);
     // The session may already exist (session/new resolved) even though the
     // turn failed — report it so the caller can resume or inspect it.

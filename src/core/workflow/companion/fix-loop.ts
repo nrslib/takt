@@ -1,7 +1,7 @@
 import type { AgentResponse, CompanionFinding } from '../../models/index.js';
 import { safeExternalErrorMessage } from '../../../shared/utils/safeExternalErrorMessage.js';
 import { createAbortError } from './abort.js';
-import type { Phase1RecoveryState } from '../phase1-recovery-result.js';
+import type { Phase1RecoveryResponse, Phase1RecoveryState } from '../phase1-recovery-result.js';
 import { Phase1ResumeRecoveryError } from '../phase1-recovery-result.js';
 import { buildCompanionFollowUpInstruction } from './evidence.js';
 import {
@@ -12,15 +12,9 @@ export interface CompanionFollowUpContext {
   readonly followUpRound: number;
 }
 
-export type CompanionFollowUpResult = (
-  | {
-      readonly kind: 'normal_follow_up';
-      readonly response: AgentResponse;
-    }
-  | {
-      readonly kind: 'live_intervention';
-      readonly response: AgentResponse;
-    }) & { readonly recovery?: Phase1RecoveryState };
+export type CompanionFollowUpResult = Phase1RecoveryResponse & {
+  readonly kind: 'normal_follow_up' | 'live_intervention';
+};
 
 export async function runCompanionFixLoop<TOptions extends object>(input: {
   readonly initialResponse: AgentResponse;

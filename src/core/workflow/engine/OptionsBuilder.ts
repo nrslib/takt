@@ -55,6 +55,7 @@ import { resolveStepProviderModel } from '../provider-resolution.js';
 import { allowsOpenCodeDefaultModel } from '../provider-model-requirements.js';
 import { resolveDeterministicAutoRoutingProviderInfo, toAutoRoutingStepMetadata } from '../auto-routing/resolver.js';
 import { buildPhase1WorkflowMeta } from './workflow-meta.js';
+import type { SessionDiscardPredicate } from './session-invalidation.js';
 import { resolveReportDirectory } from '../run/run-paths.js';
 import {
   captureWorkflowStepProviderActivity,
@@ -109,6 +110,7 @@ export class OptionsBuilder {
     private readonly getReportsRootDir?: () => string,
     private readonly getWorkflowPromptContext?: (step: WorkflowStep, assignment?: WorkflowAssignment) => WorkflowPromptContext | undefined,
     private readonly openCodeExternalDirectories: readonly string[] = [],
+    private readonly isSessionDiscarded?: SessionDiscardPredicate,
   ) {}
 
   private resolveAbortSignal(): AbortSignal | undefined {
@@ -724,13 +726,14 @@ export class OptionsBuilder {
 
     const mcpServers = this.resolveMcpServersForStep(step, resolvedProvider);
     const mcpServerIdentity = this.resolveMcpServerIdentityForEffectiveServers(mcpServers);
+    const sessionKey = buildSessionKey(step, { provider: resolvedProvider, model: resolvedModel, mcpServerIdentity });
+    const sessionId = shouldResumeSession ? this.getSessionId(sessionKey) : undefined;
 
     return {
       ...baseOptions,
       workflowMeta: this.buildPhase1WorkflowMeta(baseOptions.workflowMeta, runtime),
-      sessionId: shouldResumeSession
-        ? this.getSessionId(buildSessionKey(step, { provider: resolvedProvider, model: resolvedModel, mcpServerIdentity }))
-        : undefined,
+      sessionId: sessionId !== undefined && this.isSessionDiscarded?.(sessionKey, sessionId) === true
+        ? undefined : sessionId,
       allowedTools,
       mcpServers,
       mcpServerIdentity,
@@ -942,6 +945,7 @@ export class OptionsBuilder {
       structuredCaller: this.requireStructuredCaller(),
       resolveStepProviderModel: (step) => this.resolveStepProviderModel(step, runtime),
       getSessionId: (persona: string) => state.personaSessions.get(persona),
+      isSessionDiscarded: this.isSessionDiscarded,
       resolveSessionKey: (step) => {
         const providerInfo = this.resolveStepProviderModel(step, runtime);
         const mcpServers = this.resolveMcpServersForStep(step, providerInfo.provider);

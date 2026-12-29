@@ -38,6 +38,7 @@ import {
   resolveRateLimitErrorMessage,
 } from '../rate-limit/detection.js';
 import { RATE_LIMIT_MAX_RETRIES, waitForRateLimitRetry } from '../rate-limit/retry.js';
+import { SessionDiscardedBeforeDispatch } from '../../shared/types/session-dispatch.js';
 import { buildClaudePromptInput } from './image-input.js';
 import { extractClaudeProviderUsage } from './usage.js';
 import { nextAssistantAnswerText } from './answer-text.js';
@@ -161,19 +162,26 @@ export class QueryExecutor {
       return createInterruptedResult();
     }
     let executionOptions = { ...options, pathToClaudeCodeExecutable: options.pathToClaudeCodeExecutable || loaded.cliPath, onStream: managedFailureStream(options.onStream, loaded.stale, 'claude-sdk') };
-    let result: QueryAttemptResult;
+    let result: QueryAttemptResult | undefined;
     let retries = 0;
     let resumedWithoutSession = false;
     let terminalEvent: StreamEvent | undefined;
     while (true) {
-      terminalEvent = undefined;
-      result = await this.executeOnce(prompt, {
-        ...executionOptions,
-        onStream: executionOptions.onStream === undefined ? undefined : (event) => {
-          if (event.type === 'result') terminalEvent = event;
-          else executionOptions.onStream?.(event);
-        },
-      }, loaded.modules[0]);
+      let attemptEvent: StreamEvent | undefined;
+      try {
+        result = await this.executeOnce(prompt, {
+          ...executionOptions,
+          onStream: executionOptions.onStream === undefined ? undefined : (event) => {
+            if (event.type === 'result') attemptEvent = event;
+            else executionOptions.onStream?.(event);
+          },
+        }, loaded.modules[0]);
+      } catch (error) {
+        if (!(error instanceof SessionDiscardedBeforeDispatch) || result === undefined) throw error;
+        // The retry was skipped. Preserve the last sent query's result and event.
+        break;
+      }
+      terminalEvent = attemptEvent;
       if (!options.callerManagedSession && result.rateLimitClass === 'Transient' && !result.toolUseObserved && retries < RATE_LIMIT_MAX_RETRIES) {
         try {
           await waitForRateLimitRetry(++retries, options.abortSignal);
@@ -359,9 +367,12 @@ export class QueryExecutor {
       if (options.abortSignal?.aborted) {
         return createInterruptedResult();
       }
-      const q = query({ prompt: buildClaudePromptInput(prompt, options.imageAttachments), options: sdkOptions });
+      const input = buildClaudePromptInput(prompt, options.imageAttachments);
+      options.sessionDispatchGuard?.validate(sdkOptions.resume);
+      const q = query({ prompt: input, options: sdkOptions });
       registerQuery(queryId, q);
       iterator = q[Symbol.asyncIterator]();
+      options.sessionDispatchGuard?.markDispatched();
       abortPromise = new Promise<never>((_resolve, reject) => {
         rejectAbort = reject;
       });
@@ -516,6 +527,7 @@ export class QueryExecutor {
       };
       return response;
     } catch (error) {
+      if (error instanceof SessionDiscardedBeforeDispatch) throw error;
       const response = QueryExecutor.handleQueryError(
         error,
         queryId,

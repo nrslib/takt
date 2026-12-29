@@ -1276,6 +1276,93 @@ describe('WorkflowEngine Integration: TeamLeaderRunner', () => {
     expect(state.stepOutputs.has('implement.part-2')).toBe(false);
   });
 
+  it('restores only valid part sessions when a sibling rate limit rolls back the Team Leader attempt', async () => {
+    const config = buildTeamLeaderConfig();
+    updateTeamLeaderStep(config, (step) => ({
+      ...step,
+      teamLeader: { ...step.teamLeader, maxConcurrency: 2 },
+      companion: { fixed: ['reviewer'], pool: [] },
+    }));
+    config.companions = {
+      reviewer: { name: 'reviewer', description: 'Review the change', instruction: 'Review the change.',
+        instructionRef: 'reviewer', intervalMs: 60_000 },
+    };
+    const partKey = JSON.stringify(['implement.part-1', 'mock', 'test']);
+    const siblingKey = JSON.stringify(['implement.part-2', 'mock', 'test']);
+    let markReplacementSaved!: () => void;
+    const replacementSaved = new Promise<void>((resolve) => {
+      markReplacementSaved = resolve;
+    });
+    const onSessionUpdate = vi.fn((key: string, id: string | undefined) => {
+      if (key === partKey && id === 'replacement-session') markReplacementSaved();
+    });
+    const engine = new WorkflowEngine(config, tmpDir, 'implement feature', {
+      projectCwd: tmpDir,
+      provider: 'mock',
+      model: 'test',
+      initialSessions: { [partKey]: 'refused-session', [siblingKey]: 'valid-sibling-session' },
+      onSessionUpdate,
+      companionEnabled: true,
+      companionFixPolicy: 'single',
+      companionProviders: { reviewer: { provider: 'mock' } },
+      companionDiffReader: {
+        readBaselineSha: async () => 'baseline',
+        readDiff: async () => ({ status: 'ok', snapshot: {
+          digest: 'part-change', changedLines: 1, content: '+change', changedFiles: ['src/a.ts'],
+          fileFingerprints: { 'src/a.ts': 'file-1' }, hunkFingerprints: {}, omittedBytes: 0, truncated: false,
+        } }),
+      },
+    });
+    const partSessions: Array<string | undefined> = [];
+    vi.mocked(runAgent).mockImplementation(async (persona, instruction, options) => {
+      const personaName = typeof persona === 'string' ? persona : '';
+      options.onPromptResolved?.({ systemPrompt: personaName, userInstruction: instruction });
+      if (personaName === 'reviewer') {
+        return makeResponse({ structuredOutput: {
+          findings: reviewsCompanionStep(instruction, 'implement.part-1')
+            ? [{ severity: 'must_fix', file: 'src/a.ts', line: 1, finding: 'Fix the value.' }]
+            : [],
+          notes: null,
+        } });
+      }
+      if (personaName.includes('team-leader')) {
+        const required = options.outputSchema?.required;
+        return makeResponse({ structuredOutput: Array.isArray(required) && required.includes('done')
+          ? { done: false, reasoning: 'Wait for the other part', cancelPartIds: [], parts: [] }
+          : { parts: [
+              { id: 'part-1', title: 'API', instruction: 'Implement API' },
+              { id: 'part-2', title: 'Tests', instruction: 'Add tests' },
+            ] } });
+      }
+      if (!personaName.includes('coder')) throw new Error(`Unexpected mock persona: ${personaName}`);
+      if (instruction.includes('Add tests')) {
+        await replacementSaved;
+        return makeResponse({ status: 'rate_limited', error: 'Sibling rate limit', sessionId: 'trial-sibling-session' });
+      }
+      partSessions.push(options.sessionId);
+      switch (partSessions.length) {
+        case 1: return makeResponse({ content: 'API implemented', sessionId: 'refused-session' });
+        case 2: return makeResponse({ status: 'error', content: '', error: 'Resume refused', sessionId: undefined,
+          failureCategory: 'session_continuation_unsupported' });
+        case 3: return makeResponse({ content: 'API fixed', sessionId: 'replacement-session' });
+        default: throw new Error('Unexpected API part attempt');
+      }
+    });
+
+    const state = await engine.run();
+
+    expect(state.status).toBe('aborted');
+    expect(partSessions).toEqual([undefined, 'refused-session', undefined]);
+    expect(onSessionUpdate.mock.calls.filter(([key]) => key === siblingKey)).toEqual([
+      [siblingKey, 'trial-sibling-session'], [siblingKey, 'valid-sibling-session'],
+    ]);
+    expect(state.personaSessions.get(siblingKey)).toBe('valid-sibling-session');
+    expect(onSessionUpdate.mock.calls.filter(([key]) => key === partKey)).toEqual([
+      [partKey, undefined], [partKey, 'replacement-session'], [partKey, undefined],
+    ]);
+    expect(state.personaSessions.has(partKey)).toBe(false);
+  });
+
   it('Team part の Companion follow-up 中断時は初回応答を公開しない', async () => {
     const config = buildTeamLeaderConfig();
     updateTeamLeaderStep(config, (step) => ({

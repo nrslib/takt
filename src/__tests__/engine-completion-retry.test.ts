@@ -31,6 +31,7 @@ import { OptionsBuilder } from '../core/workflow/engine/OptionsBuilder.js';
 import { runReportPhase, runStatusJudgmentPhase } from '../core/workflow/phase-runner.js';
 import { COMPLETION_RETRY_JUDGE_NAME } from '../core/workflow/completion-retry.js';
 import { resolveCompiledProviderEnvironment } from '../infra/config/runtime-provider/provider-environment.js';
+import { SessionDiscardedBeforeDispatch } from '../shared/types/session-dispatch.js';
 import { mockRuleEvaluation } from './rule-evaluator-test-double.js';
 import {
   applyDefaultMocks,
@@ -656,6 +657,114 @@ describe('WorkflowEngine completion retry wiring', () => {
     expect(state.stepOutputs.get(step.name)?.content).toBe('latest valid report');
     const phase2 = vi.mocked(runReportPhase).mock.calls[0]![2] as ReportPhaseRunnerContext;
     expect(phase2.completionRetryDiagnostic).toContain('reviewer_retry_failed');
+  });
+
+  it.each([false, true])('pairs phase records when a completion retry is discarded before dispatch (parallel: %s)', async (parallel) => {
+    const reviewer = reviewStep('reviewer');
+    const entry = parallel
+      ? makeStep('reviewers', { parallel: [reviewer], rules: [makeRule('all("approved")', 'COMPLETE')] })
+      : reviewer;
+    engine = new WorkflowEngine(normalConfig(entry), cwd, 'task', { projectCwd: cwd, provider: 'mock' });
+    const starts: (string | undefined)[] = [];
+    const completions: [string, string | undefined][] = [];
+    engine.on('phase:start', (step, phase, _name, _instruction, _prompt, id) => {
+      if (step.name === reviewer.name && phase === 1) starts.push(id);
+    });
+    engine.on('phase:complete', (step, phase, _name, _content, status, _error, id) => {
+      if (step.name === reviewer.name && phase === 1) completions.push([status, id]);
+    });
+    const send = vi.fn();
+    vi.mocked(runAgent).mockImplementation(async (persona, instruction, options, recovery) => {
+      if (options.internalAgentName === COMPLETION_RETRY_JUDGE_NAME) return judgeResponse(send.mock.calls.length === 2);
+      options.onPromptResolved?.({ systemPrompt: String(persona), userInstruction: instruction });
+      if (options.sessionId === 'old') throw new SessionDiscardedBeforeDispatch(options.sessionId);
+      send(options.sessionId, recovery?.failureReason);
+      return send.mock.calls.length === 1
+        ? reviewerResponse(String(persona), 'initial review', 'old')
+        : reviewerResponse(String(persona), 'recovered review', 'fresh');
+    });
+
+    const result = await engine.run();
+
+    expect(result.status).toBe('completed');
+    expect(result.stepOutputs.get(reviewer.name)).toMatchObject({ content: 'recovered review', sessionId: 'fresh' });
+    expect(send.mock.calls).toEqual([[undefined, undefined], [undefined, 'The previous session was discarded.']]);
+    expect(new Set(starts).size).toBe(3);
+    expect(completions).toEqual([['done', starts[0]], ['cancelled', starts[1]], ['done', starts[2]]]);
+  });
+
+  it.each([
+    { parallel: false, maxRetry: 1, discard: true },
+    { parallel: false, maxRetry: 2, discard: true },
+    { parallel: true, maxRetry: 1, discard: true },
+    { parallel: true, maxRetry: 2, discard: true },
+    { parallel: false, maxRetry: 2, discard: false },
+  ])('keeps the successful review after retry validation fails ($parallel, $maxRetry, $discard)', async ({
+    parallel, maxRetry, discard,
+  }) => {
+    const sessionKey = JSON.stringify(['review-session-key', 'mock', 'test']);
+    const reviewer = reviewStep('reviewer', {
+      session: 'continue',
+      sessionKey: 'review-session-key',
+      completionRetry: { ...completion, maxRetry },
+      structuredOutput: { schemaRef: 'review-result', schema: {
+        type: 'object',
+        properties: { accepted: { type: 'boolean' } },
+        required: ['accepted'],
+      } },
+      rules: [makeRule('approved', parallel ? 'COMPLETE' : 'after-review')],
+    });
+    const initial = parallel ? makeStep('reviewers', {
+      parallel: [reviewer],
+      rules: [makeRule('all("approved")', 'after-review')],
+    }) : reviewer;
+    const after = makeStep('after-review', {
+      session: 'continue',
+      sessionKey: 'review-session-key',
+      rules: [makeRule('approved', 'COMPLETE')],
+    });
+    const onSessionUpdate = vi.fn();
+    engine = new WorkflowEngine({
+      ...normalConfig(initial), maxSteps: 8, steps: [initial, after],
+    }, cwd, 'task', { projectCwd: cwd, provider: 'mock', model: 'test', onSessionUpdate });
+
+    const requestedSessions: Array<string | undefined> = [];
+    const laterSessions: Array<string | undefined> = [];
+    vi.mocked(runAgent).mockImplementation(async (persona, instruction, options) => {
+      if (options.internalAgentName === COMPLETION_RETRY_JUDGE_NAME) return judgeResponse(false);
+      options.onPromptResolved?.({ systemPrompt: String(persona), userInstruction: instruction });
+      if (options.workflowMeta?.currentStep === 'after-review') {
+        laterSessions.push(options.sessionId);
+        return makeResponse({ sessionId: undefined });
+      }
+      requestedSessions.push(options.sessionId);
+      if (requestedSessions.length === 1) {
+        return makeResponse({
+          content: 'latest valid report', sessionId: 'old', structuredOutput: { accepted: true },
+        });
+      }
+      if (discard && requestedSessions.length === 2) {
+        return makeResponse({ status: 'error', error: 'provider retry failed', content: '', sessionId: 'old' });
+      }
+      return makeResponse({ content: 'invalid review', sessionId: undefined, structuredOutput: { accepted: 42 } });
+    });
+
+    const state = await engine.run();
+
+    const expectedSession = discard ? undefined : 'old';
+    expect(state.status).toBe('completed');
+    expect(requestedSessions).toEqual([
+      undefined, 'old', ...Array.from({ length: maxRetry - 1 + Number(discard) }, () => expectedSession),
+    ]);
+    expect(laterSessions).toEqual([expectedSession]);
+    expect(state.stepOutputs.get('reviewer')).toMatchObject({ content: 'latest valid report' });
+    expect(state.stepOutputs.get('reviewer')?.sessionId).toBe(expectedSession);
+    expect(onSessionUpdate.mock.calls.filter(([key]) => key === sessionKey)).toEqual(
+      discard ? [[sessionKey, 'old'], [sessionKey, undefined]] : [[sessionKey, 'old']],
+    );
+    const phase2 = vi.mocked(runReportPhase).mock.calls[0]![2] as ReportPhaseRunnerContext;
+    expect(phase2.completionRetryDiagnostic).toContain('reviewer_retry_failed');
+    expect(phase2.completionRetryDiagnostic).toContain('invalid structured_output');
   });
 
   it('propagates a parent abort raised during the reviewer retry', async () => {

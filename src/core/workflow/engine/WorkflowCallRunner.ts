@@ -27,7 +27,6 @@ import { findWorkflowStepLocation } from '../workflow-step-location.js';
 import type {
   RuntimeStepResolution,
   StepRunResult,
-  WorkflowCallChildEngine,
   WorkflowCallCompleteLifecycle,
   WorkflowCallLifecycle,
   WorkflowCallResolver,
@@ -37,11 +36,14 @@ import type {
 import {
   WorkflowCallExecutor,
   preserveWorkflowCallChildExecutionState,
+  type WorkflowCallChildEngineFactory,
   type WorkflowCallExecutionResult,
   type WorkflowCallIsolatedStateSync,
+  type WorkflowCallSessionScope,
   type WorkflowCallSessionUpdates,
   type PreparedWorkflowCallExecution,
 } from './WorkflowCallExecutor.js';
+import type { SessionDiscard, SessionDiscardCallback, SessionDiscardPredicate } from './session-invalidation.js';
 import { terminalLabelOf } from '../../models/workflow-rule-condition.js';
 import { RuleDetectionExhaustedError } from '../evaluation/RuleDetectionExhaustedError.js';
 import { WorkflowCallAbortedError } from './WorkflowCallAbortedError.js';
@@ -59,6 +61,8 @@ interface WorkflowCallRunnerDeps {
   getCwd: () => string;
   task: string;
   getOptions: () => WorkflowEngineOptions;
+  onSessionDiscard?: SessionDiscardCallback;
+  isSessionDiscarded?: SessionDiscardPredicate;
   sharedRuntime: WorkflowSharedRuntimeState;
   resumeStackPrefix: WorkflowResumePointEntry[];
   consumeWorkflowCallContinuation: (
@@ -75,12 +79,7 @@ interface WorkflowCallRunnerDeps {
   ) => void;
   emit: (event: string, ...args: unknown[]) => void;
   resolveWorkflowCall: WorkflowCallResolver;
-  createEngine: (
-    config: WorkflowConfig,
-    cwd: string,
-    task: string,
-    options: WorkflowEngineOptions,
-  ) => WorkflowCallChildEngine;
+  createEngine: WorkflowCallChildEngineFactory;
 }
 
 export interface WorkflowCallExecutionToken {
@@ -262,26 +261,6 @@ export class WorkflowCallRunner {
       timestamp: new Date(),
       matchedRuleIndex,
     };
-  }
-
-  private requireIsolatedSessionUpdates(
-    step: WorkflowCallStep,
-    childResult: WorkflowCallExecutionResult,
-  ): WorkflowCallSessionUpdates {
-    if (!childResult.sessionUpdates) {
-      throw new Error(`workflow_call step "${step.name}" isolated execution did not return session updates`);
-    }
-    return childResult.sessionUpdates;
-  }
-
-  private requireIsolatedStateSync(
-    step: WorkflowCallStep,
-    childResult: WorkflowCallExecutionResult,
-  ): WorkflowCallIsolatedStateSync {
-    if (!childResult.isolatedStateSync) {
-      throw new Error(`workflow_call step "${step.name}" isolated execution did not return state sync`);
-    }
-    return childResult.isolatedStateSync;
   }
 
   private translateWorkflowCallConfigError(
@@ -648,6 +627,7 @@ export class WorkflowCallRunner {
     preparedExecution: PreparedWorkflowCallExecution,
     liveIntervention?: LiveInterventionChannel | null,
     abortSignal?: AbortSignal,
+    sessionScope?: WorkflowCallSessionScope,
   ): Promise<{
     childResult: WorkflowCallExecutionResult;
     providerInfo: NonNullable<StepRunResult['providerInfo']>;
@@ -697,6 +677,7 @@ export class WorkflowCallRunner {
       ...(abortSignal === undefined ? {} : { abortSignal }),
     }, {
       syncParentState,
+      ...(sessionScope === undefined ? {} : { sessionScope }),
     });
 
     return {
@@ -752,10 +733,12 @@ export class WorkflowCallRunner {
       /** Null prevents the isolated child from inheriting the parent channel. */
       readonly liveIntervention?: LiveInterventionChannel | null;
       readonly abortSignal?: AbortSignal;
+      readonly sessionScope?: WorkflowCallSessionScope;
     },
   ): Promise<{
     result: StepRunResult;
     sessionUpdates: WorkflowCallSessionUpdates;
+    sessionDiscards: readonly SessionDiscard[];
     stateSync: WorkflowCallIsolatedStateSync;
   }> {
     const attempt = this.consumePreparedExecution(step, resumeStackPrefix, token);
@@ -767,7 +750,18 @@ export class WorkflowCallRunner {
         attempt.preparedExecution,
         options?.liveIntervention ?? null,
         options?.abortSignal,
+        options?.sessionScope,
       );
+      const { sessionUpdates, sessionDiscards, isolatedStateSync: stateSync } = childResult;
+      if (sessionUpdates === undefined) {
+        throw new Error(`workflow_call step "${step.name}" isolated execution did not return session updates`);
+      }
+      if (sessionDiscards === undefined) {
+        throw new Error(`workflow_call step "${step.name}" isolated execution did not return session discards`);
+      }
+      if (stateSync === undefined) {
+        throw new Error(`workflow_call step "${step.name}" isolated execution did not return state sync`);
+      }
       let response: AgentResponse;
       try {
         response = this.buildWorkflowCallResponse(
@@ -778,11 +772,7 @@ export class WorkflowCallRunner {
           this.executor.markCompletedInvocation(attempt.preparedExecution);
         }
       } catch (error) {
-        throw preserveWorkflowCallChildExecutionState(
-          error,
-          this.requireIsolatedSessionUpdates(step, childResult),
-          this.requireIsolatedStateSync(step, childResult),
-        );
+        throw preserveWorkflowCallChildExecutionState(error, sessionUpdates, sessionDiscards, stateSync);
       }
       return {
         childResult,
@@ -795,8 +785,9 @@ export class WorkflowCallRunner {
               ? {}
               : { workflowCallFailure: childResult.abortFailure }),
           },
-          sessionUpdates: this.requireIsolatedSessionUpdates(step, childResult),
-          stateSync: this.requireIsolatedStateSync(step, childResult),
+          sessionUpdates,
+          sessionDiscards,
+          stateSync,
         },
       };
     });

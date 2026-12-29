@@ -7,6 +7,7 @@ import type { CodexPermissionControl } from '../../core/models/workflow-types.js
 import type { ProviderImageAttachment } from '../providers/types.js';
 import type { ProviderActivityCallback, StreamCallback } from '../../shared/types/provider.js';
 import type { InternalAgentIsolation } from '../../shared/types/provider.js';
+import type { SessionDispatchGuard } from '../../shared/types/session-dispatch.js';
 
 /** Codex sandbox mode values */
 export type CodexSandboxMode = 'read-only' | 'workspace-write' | 'danger-full-access';
@@ -23,6 +24,7 @@ export function mapToCodexSandboxMode(mode: PermissionMode): CodexSandboxMode {
 
 /** Options for calling Codex */
 export interface CodexCallOptions {
+  sessionDispatchGuard?: SessionDispatchGuard;
   executionPhase?: 1 | 2 | 3;
   cwd: string;
   callerManagedSession?: true;

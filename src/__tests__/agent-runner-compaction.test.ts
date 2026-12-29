@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgentRunner } from '../agents/runner.js';
+import { SessionDiscardedBeforeDispatch } from '../shared/types/session-dispatch.js';
 import type { RunAgentOptions } from '../agents/types.js';
 import type { AgentResponse } from '../core/models/index.js';
 import type {
@@ -69,6 +70,46 @@ function makeRunOptions(overrides: Partial<RunAgentOptions> = {}): RunAgentOptio
 describe('AgentRunner compaction recovery', () => {
   beforeEach(() => {
     getProviderMock.mockReset();
+  });
+
+  it('keeps the sent response when a compacted session is discarded before recovery sends', async () => {
+    const sessionId = 'previous-thread';
+    const sentResponse = makeResponse('first response', sessionId);
+    const onStream = vi.fn();
+    let discarded = false;
+    const onDispatch = vi.fn();
+    const call = vi.fn<ProviderAgent['call']>(async (_task, options) => {
+      options.sessionDispatchGuard?.validate(options.sessionId);
+      options.sessionDispatchGuard?.markDispatched();
+      options.onStream?.({ type: 'context_compacted', data: { sessionId } });
+      options.onStream?.({ type: 'result', data: { result: sentResponse.content, success: true, sessionId } });
+      return sentResponse;
+    });
+    const recoverySend = vi.fn();
+    const recoverFromCompaction: NonNullable<ProviderAgent['recoverFromCompaction']> = async (_task, options) => {
+      await Promise.resolve();
+      discarded = true;
+      options.sessionDispatchGuard?.validate(options.sessionId);
+      recoverySend();
+      return makeResponse('recovered', sessionId);
+    };
+    getProviderMock.mockReturnValue({
+      ...makeProvider({ call, recoverFromCompaction, assessCompactedResponse: async () => ({ decision: 'needs_recovery' }) }),
+      validatesSessionAtDispatch: true,
+    });
+    const result = await new AgentRunner().run(undefined, 'first', makeRunOptions({
+      onStream, onDispatch,
+      validateSessionForDispatch(id) {
+        if (discarded && id === sessionId) throw new SessionDiscardedBeforeDispatch(id);
+      },
+    }));
+
+    expect(result).toMatchObject(sentResponse);
+    expect(onStream.mock.calls.filter(([event]) => event.type === 'result')).toEqual([
+      [{ type: 'result', data: { result: sentResponse.content, success: true, sessionId } }],
+    ]);
+    expect(onDispatch).toHaveBeenCalledOnce();
+    expect(recoverySend).not.toHaveBeenCalled();
   });
 
   it('passes a fixed context window through and does not look up or promote it', async () => {

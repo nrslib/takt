@@ -1,3 +1,4 @@
+import { SessionDiscardedBeforeDispatch } from '../shared/types/session-dispatch.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -87,6 +88,30 @@ describe('Claude terminal client', () => {
     defaultTerminalBackend.start.mockReset();
     defaultTerminalBackend.pasteText.mockReset();
     defaultTerminalBackend.stop.mockReset();
+  });
+
+  it('stops a resumed terminal discarded after launch and before the initial paste', async () => {
+    const sessionId = 'claude-session-1';
+    const backend = createBackend();
+    const reader = createTranscriptReader(undefined);
+    let discarded = false;
+    const markDispatched = vi.fn();
+    reader.readBaseline.mockImplementationOnce(async () => {
+      discarded = true;
+      return { byteOffset: 0, lineNumberOffset: 0 };
+    });
+    await expect(callClaudeTerminal('manager', 'prompt', {
+      cwd: '/tmp', sessionId, keepSession: true,
+      terminalBackend: backend, transcriptReader: reader,
+      sessionDispatchGuard: {
+        validate(id) { if (discarded && id === sessionId) throw new SessionDiscardedBeforeDispatch(id); },
+        markDispatched,
+      },
+    })).rejects.toBeInstanceOf(SessionDiscardedBeforeDispatch);
+    expect(backend.start).toHaveBeenCalledOnce();
+    expect(backend.pasteText).not.toHaveBeenCalled();
+    expect(backend.stop).toHaveBeenCalledOnce();
+    expect(markDispatched).not.toHaveBeenCalled();
   });
 
   it.each([undefined, true] as const)('keeps caller-owned prepared MCP and still stops the terminal (%s)', async (callerManagedMcp) => {
@@ -579,7 +604,7 @@ describe('Claude terminal client', () => {
     const transcriptReader = {
       readBaseline: vi.fn().mockResolvedValue({ byteOffset: 0, lineNumberOffset: 0 }),
       findSession: vi.fn().mockResolvedValue({ sessionId: 'claude-session-1' }),
-      waitForAssistantResponse: vi.fn(() => new Promise(() => {})),
+      waitForAssistantResponse: vi.fn(() => new Promise<never>(() => {})),
     };
 
     const resultPromise = callClaudeTerminal('coder', 'implement task', {

@@ -400,6 +400,7 @@ describe('ParallelRunner terminal sub-step statuses', () => {
       runIsolated: vi.fn<WorkflowCallRunner['runIsolated']>().mockResolvedValue({
         result: { response: makeAgentResponse({ persona: 'child' }), instruction: '' },
         sessionUpdates: new Map(),
+        sessionDiscards: [],
         stateSync: { iteration: state.iteration },
       }),
     };

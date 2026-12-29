@@ -4,6 +4,7 @@ import type { Provider, ProviderType } from '../../../infra/providers/types.js';
 import type { WorkflowStep } from '../../models/types.js';
 import { createLogger, getErrorMessage } from '../../../shared/utils/index.js';
 import { sanitizeSensitiveText } from '../../../shared/utils/sensitiveText.js';
+import { SessionDiscardedBeforeDispatch } from '../../../shared/types/session-dispatch.js';
 
 const log = createLogger('session-compaction');
 
@@ -49,6 +50,9 @@ export async function compactSessionBeforePhase1(
       model: agentOptions.resolvedModel,
       ...(agentOptions.allowDefaultModel === true ? { allowDefaultModel: true } : {}),
       abortSignal: agentOptions.abortSignal,
+      ...(agentOptions.validateSessionForDispatch === undefined ? {} : {
+        validateSessionForDispatch: agentOptions.validateSessionForDispatch,
+      }),
       childProcessEnv: agentOptions.childProcessEnv,
       providerOptions: agentOptions.providerOptions,
     });
@@ -56,6 +60,8 @@ export async function compactSessionBeforePhase1(
     if (agentOptions.abortSignal?.aborted === true) {
       throw error;
     }
+    // Leave the original candidate in the caller's options for Phase 1 recovery.
+    if (error instanceof SessionDiscardedBeforeDispatch) return;
     const safeErrorMessage = sanitizeSensitiveText(getErrorMessage(error));
     deps.warn('Session compaction failed; stopping before reusing the session', {
       step: step.name,
