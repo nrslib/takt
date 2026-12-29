@@ -1,14 +1,20 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, URL } from 'node:url';
+import { invalidateGlobalConfigCache } from '../dist/infra/config/global/globalConfig.js';
 import { loadWorkflowByIdentifier } from '../dist/infra/config/loaders/workflowResolver.js';
 
 const workflows = new URL('../builtins/ja/workflows/', import.meta.url);
 
 export default function followUpReview({ vars }) {
   const project = mkdtempSync(join(tmpdir(), 'takt-simple-eval-'));
+  const prior = process.env.TAKT_CONFIG_DIR;
+  const priorLanguage = process.env.TAKT_LANGUAGE;
   try {
+    process.env.TAKT_CONFIG_DIR = fileURLToPath(new URL('./config/', import.meta.url));
+    process.env.TAKT_LANGUAGE = 'ja';
+    invalidateGlobalConfigCache();
     const file = fileURLToPath(new URL('simple.yaml', workflows));
     const workflow = loadWorkflowByIdentifier(file, project);
     const step = workflow?.steps.find(item => item.name === 'follow-up-review');
@@ -23,6 +29,11 @@ export default function followUpReview({ vars }) {
       format,
     ].join('\n\n');
   } finally {
+    if (prior === undefined) delete process.env.TAKT_CONFIG_DIR;
+    else process.env.TAKT_CONFIG_DIR = prior;
+    if (priorLanguage === undefined) delete process.env.TAKT_LANGUAGE;
+    else process.env.TAKT_LANGUAGE = priorLanguage;
+    invalidateGlobalConfigCache();
     rmSync(project, { recursive: true, force: true });
   }
 }

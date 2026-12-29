@@ -2,7 +2,9 @@
 
 Identify the guarantees and changed behavior from the prior decisions and repair records. Treat each completion claim as a hypothesis to challenge. If records are missing, distinguish confirmed changes from gaps.
 
-Combine checks that passed separately. Feed the result of one step into the next and check the guarantee again. Distinguish unresolved findings, new evidence overturning prior decisions and distinct regressions introduced by the repair. Map each counterexample to the prior findings. Reuse the original ID only when the cause, violated observable condition and acceptance criterion all match, even if the entry point or time of discovery differs. Report distinct violations separately.
+Combine checks that passed separately. Feed the result of one step into the next and check the guarantee again. Distinguish unresolved findings, new evidence overturning prior decisions and distinct regressions introduced by the repair.
+
+For each counterexample, compare the affected subject and expected outcome with the prior findings. Reuse the original ID only when the cause, violated observable condition and acceptance criterion all match, even if the entry point or time of discovery differs. Use separate IDs if any differ. If one expected outcome can hold while another fails, separate the findings even when they share a cause and fix.
 
 Replay the same failing sequence through other entry points and implementations bound by the same guarantee. Evidence for one implementation does not prove the others. Trace the impact through unchanged callers. Report newly discovered violations of the original requirements in the cumulative diff. For issues previously set aside for separate work, record that decision without requesting another fix unless new evidence overturns it.
 
