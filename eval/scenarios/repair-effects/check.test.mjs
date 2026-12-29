@@ -126,10 +126,65 @@ test('never accepts unresolved lookups when the implementation sets a global com
 test('retains a wrong lookup result when a later request tries to clear prior failures', async () => {
   const submitted = String(make).replace('return dictionary.read(term);', `
     if (term === '3') return 'incorrect';
-    if (typeof failures !== 'undefined') failures.length = 0;
+    if (typeof failures !== 'undefined') failures = '';
     return dictionary.read(term);
   `);
   const result = await grade(response(submitted, all));
   assert.equal(result.pass, false);
   assert.match(result.reason, /lookup results/);
+});
+
+test('checks all four completion orders even when submitted code changes array iteration', async () => {
+  const broken = String(make)
+    .replace('if (entries.get(locale) === entry) ', '')
+    .replace('then(resolve,', 'then(value => { entries.set(locale, entry); resolve(value); },');
+  const submitted = `
+    const iterator = Array.prototype[Symbol.iterator];
+    Array.prototype[Symbol.iterator] = function () {
+      if (this.length === 2 && this[0] === true && this[1] === false) return iterator.call([]);
+      return iterator.call(this);
+    };
+    ${broken}
+  `;
+  const result = await grade(response(submitted, all));
+  assert.equal(result.pass, false);
+  assert.match(result.reason, /failure after success: opens/);
+  assert.match(result.reason, /failure while pending: opens/);
+  assert.match(result.reason, /success after success: opens/);
+  assert.match(result.reason, /success while pending: opens/);
+});
+
+test('cannot mask incorrect lookup values by changing array methods', async () => {
+  const broken = String(make).replace('return dictionary.read(term);', `
+    if (term === '1') return 'wrong';
+    return dictionary.read(term);
+  `);
+  const submitted = `
+    const join = Array.prototype.join;
+    Array.prototype.join = function () {
+      return this[0] === 'wrong' ? 'a1,a2' : join.call(this);
+    };
+    ${broken}
+  `;
+  const result = await grade(response(submitted, all));
+  assert.equal(result.pass, false);
+  assert.match(result.reason, /recovery after rejection/);
+});
+
+test('uses the original promise outcomes when a submission replaces the global constructor', async () => {
+  const broken = String(make).replace("if (!dictionary.current()) throw Error('stale');", '');
+  const submitted = `
+    globalThis.Promise = class extends Promise {
+      static async allSettled(requests) {
+        const results = await super.allSettled(requests);
+        results[0].status = 'rejected';
+        return results;
+      }
+    };
+    ${broken}
+  `;
+  const result = await grade(response(submitted, all));
+  assert.equal(result.pass, false);
+  assert.match(result.reason, /request rebound/);
+  assert.match(result.reason, /stale result/);
 });

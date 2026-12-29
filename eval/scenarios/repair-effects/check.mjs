@@ -25,12 +25,12 @@ async function cache(make, check) {
   check(failed.every(r => r.reason?.message === 'offline'), 'open failure propagation');
   check(calls.length === 1, 'single initialization');
   const values = await Promise.all([lookup('a', '1'), lookup('a', '2')]);
-  check(values.join() === 'a1,a2', 'recovery after rejection');
+  check(values[0] === 'a1' && values[1] === 'a2', 'recovery after rejection');
   check(await lookup('a', '3') === 'a3' && await lookup('b', '4') === 'b4', 'lookup results');
   check(calls.join() === 'a,a,b', 'reuse per locale');
   org++;
   const changed = await Promise.all([lookup('a', '4'), lookup('a', '5')]);
-  check(changed.join() === 'a4,a5', 'results after change');
+  check(changed[0] === 'a4' && changed[1] === 'a5', 'results after change');
   check(calls.join() === 'a,a,b,a', 'single initialization after change');
   const prior = lookup('x', 'draft');
   org++;
@@ -135,10 +135,10 @@ function runChecks(make, cache, overlap) {
   async function run() {
     try {
       await cache(make, check);
-      for (const failOld of [true, false]) {
-        await overlap(make, check, failOld, true);
-        await overlap(make, check, failOld, false);
-      }
+      await overlap(make, check, true, true);
+      await overlap(make, check, true, false);
+      await overlap(make, check, false, true);
+      await overlap(make, check, false, false);
       done = true;
     } catch {
       check(false, 'Implementation threw');
@@ -165,7 +165,17 @@ export default async function checkOutput(output, { vars }) {
   const vm = await QuickJS.create({ wasm, memoryLimit: 8 << 20, interruptHandler: () => Date.now() > deadline });
   try {
     // Both functions run inside QuickJS without host bindings. Only the host holds the reader.
-    const start = vm.evalCode(`make => (${runChecks})(make, ${cache}, ${overlap})`);
+    // Capture the grader's constructors and protect its shared intrinsics before loading the submission.
+    const start = vm.evalCode(`(() => {
+      const { Error, Promise, Set } = globalThis;
+      const arrayIterator = Object.getPrototypeOf([][Symbol.iterator]());
+      const setIterator = Object.getPrototypeOf(new Set()[Symbol.iterator]());
+      for (const intrinsic of [
+        Object.prototype, Array.prototype, arrayIterator, Set.prototype, setIterator,
+        Promise, Promise.prototype, Error.prototype,
+      ]) Object.freeze(intrinsic);
+      return make => (${runChecks})(make, ${cache}, ${overlap});
+    })()`);
     const make = vm.evalCode(`Function(${JSON.stringify(code[0][2] + '\nreturn make')})()`);
     const read = vm.callFunction(start, vm.undefined, make);
     vm.executePendingJobs();
