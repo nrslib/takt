@@ -47,9 +47,8 @@ describe('facet include expansion', () => {
       `../../builtins/${lang}/facets/partials/instructions/initial-coding-review.md`, import.meta.url,
     ), 'utf8').trim();
     const initialOnly = partial.split('\n')
-      .map(line => line.trim())
-      .filter(line => /^(?:\*\*|\d+\. |- )/.test(line))
-      .map(line => line.replace(/^(?:\d+\. |- )/, '').replace(/\*\*/g, ''));
+      .map(line => line.trim().replace(/^(?:\d+\. |- )/, '').replace(/\*\*/g, ''))
+      .filter(line => /\p{L}/u.test(line));
     expect(initialOnly.length).toBeGreaterThan(1);
     const resolveInstruction = (name: string) =>
       resolveRefToContent(name, undefined, tempDir, 'instructions', { projectDir: tempDir, lang });
