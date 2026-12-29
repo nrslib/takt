@@ -1,5 +1,6 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { stripTypeScriptTypes } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -39,6 +40,26 @@ describe('Codex CLI effective MCP configuration without API calls', () => {
   });
 
   afterEach(() => { beforeArtifactRead.mockReset(); vi.unstubAllEnvs(); rmSync(cwd, { recursive: true, force: true }); });
+
+  it('resolves MCP commands when only the managed installation has the Codex SDK', () => {
+    // Run outside the checkout so the development SDK cannot mask a missing lookup base.
+    mkdirSync(join(cwd, 'node_modules'));
+    symlinkSync(join(process.cwd(), 'node_modules', 'zod'), join(cwd, 'node_modules', 'zod'), 'junction');
+    writeFileSync(join(cwd, 'package.json'), '{"type":"module"}');
+    for (const name of ['cli-runtime', 'mcp-isolation', 'mcp-list']) {
+      const source = readFileSync(join('src', 'infra', 'codex', `${name}.ts`), 'utf8');
+      writeFileSync(join(cwd, `${name}.js`), stripTypeScriptTypes(source));
+    }
+    const output = execFileSync(process.execPath, ['--input-type=module', '-e', `
+      import { prepareCodexMcpIsolation, prepareCodexMcpExclusions } from './mcp-isolation.js';
+      const options = { cwd: process.cwd(), preparedMcp: { excludedServerNames: ['unrelated'] } };
+      const directory = process.argv[1];
+      const isolated = await prepareCodexMcpIsolation(options, {}, process.env, [], directory);
+      const exclusions = await prepareCodexMcpExclusions(options, {}, process.env, directory);
+      console.log(JSON.stringify([isolated.codexPathOverride, exclusions]));
+    `, process.cwd()], { cwd, env, encoding: 'utf8' });
+    expect(JSON.parse(output)).toEqual([resolveCodexSdkCli(undefined).executablePath, ['mcp_servers.unrelated.enabled=false']]);
+  });
 
   it('preserves selected profile exclusions when assigned GitHub credentials reach Codex shells', () => {
     vi.stubEnv('OPENAI_API_KEY', 'provider-fixture-value');

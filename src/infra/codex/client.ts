@@ -404,10 +404,10 @@ export class CodexClient {
         };
       }
       isolation = options.mcpOnlySideEffects || options.internalAgentIsolation === 'strict-readonly'
-        ? await prepareCodexMcpIsolation(options, sessionConfig.config, sessionConfig.env, sessionConfig.configOverrides)
+        ? await prepareCodexMcpIsolation(options, sessionConfig.config, sessionConfig.env, sessionConfig.configOverrides, managedDirectory)
         : undefined;
       if (isolation === undefined) {
-        mcpExclusions = await prepareCodexMcpExclusions(options, sessionConfig.config, sessionConfig.env);
+        mcpExclusions = await prepareCodexMcpExclusions(options, sessionConfig.config, sessionConfig.env, managedDirectory);
       }
       callRolloutObservation = createCodexRolloutObservation(sessionConfig.env, threadId, new Date());
     } catch (error) {
