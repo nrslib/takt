@@ -7,11 +7,12 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { DirectorView } from '../features/director/DirectorView.js';
 import { readClipboardImage } from '../features/interactive/clipboardImage.js';
 import { conversationId } from '../infra/conversations/identity.js';
+import type { PendingSummary } from '../infra/conversations/schema.js';
 import { getGlobalConfigDir } from '../infra/config/paths.js';
 import { getLabel } from '../shared/i18n/index.js';
 import type { ManagerImageAttachmentReference } from '../shared/types/image-attachments.js';
 import { deferred } from './helpers/daemon-turn.js';
-import { ENTER, ESC, ManagerClientDouble, waitFor } from './helpers/manager-tui-fixtures.js';
+import { DOWN, ENTER, ESC, ManagerClientDouble, UP, waitFor } from './helpers/manager-tui-fixtures.js';
 
 vi.mock('../features/interactive/clipboardImage.js', () => ({ readClipboardImage: vi.fn() }));
 
@@ -21,11 +22,11 @@ const image = { id: '11111111-1111-4111-8111-111111111111', placeholder: '[Image
 beforeEach(() => vi.mocked(readClipboardImage).mockReset().mockResolvedValue({ mimeType: 'image/png', data: png }));
 afterEach(cleanup);
 
-function mount() {
+function mount(proposals: PendingSummary[] = []) {
   const root = join(getGlobalConfigDir(), 'director');
   mkdirSync(root, { recursive: true });
   const client = new ManagerClientDouble({ state: { conversationId: conversationId({ kind: 'daemon' }),
-    assignment: { kind: 'daemon' }, revision: 0, proposals: [], approvals: [], running: null, interrupted: false },
+    assignment: { kind: 'daemon' }, revision: 0, proposals, approvals: [], running: null, interrupted: false },
   items: [{ kind: 'assignment', assignment: { kind: 'daemon', repositoryDirectories: [] } }] });
   client.getImageDirectory.mockResolvedValue(root);
   client.prepareImage.mockResolvedValue(image);
@@ -144,6 +145,34 @@ it.each([
   if (sent?.kind !== 'message') throw new Error('Expected a Director message');
   expect(sent.goalProposalRequest).toStrictEqual({ mode, ...details });
   expect(sent.requestProposalBatch).toBe(mode === 'batch' ? true : undefined);
+});
+
+it('sends the image but no saved proposal reference with an attached Director batch request', async () => {
+  const proposal = {
+    proposalId: randomUUID(), revision: 1, managerId: conversationId({ kind: 'repository', repositoryDirectory: '/blog' }),
+    repositoryDirectory: '/blog',
+    summary: { objective: 'Existing article list', acceptanceCriteria: ['List published articles'], outOfScope: [], constraints: [] },
+  };
+  const c = mount([proposal]);
+  c.app.stdin.write('\x10');
+  await waitFor(() => expect(c.app.lastFrame()).toContain(proposal.proposalId));
+  c.app.stdin.write(ENTER);
+  await waitFor(() => expect(c.app.lastFrame()).toContain(getLabel('manager.proposalDiscussion.action', 'en')));
+  c.app.stdin.write(DOWN);
+  c.app.stdin.write(UP);
+  c.app.stdin.write(ENTER);
+  await waitFor(() => expect(c.app.lastFrame()).toContain(`${proposal.proposalId.slice(0, 8)} v${proposal.revision}`));
+
+  const text = '/make-goals One proposal per image detail';
+  await draft(c, text);
+  c.app.stdin.write('\x16');
+  await waitFor(() => expect(c.prompt()).toContain(image.placeholder));
+  c.app.stdin.write(ENTER);
+  await waitFor(() => expect(c.client.submit).toHaveBeenCalledOnce());
+  const [sent] = c.client.commands();
+  expect(sent).toMatchObject({ kind: 'message', requestProposal: true, requestProposalBatch: true,
+    goalProposalRequest: { mode: 'batch', comment: 'One proposal per image detail' }, imageAttachmentIds: [image.id] });
+  expect(sent).not.toHaveProperty('proposalReference');
 });
 
 it('keeps a literal image reference adjacent to a batch command without a prepared image', async () => {

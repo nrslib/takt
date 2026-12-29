@@ -289,11 +289,12 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
         : { kind: 'message' as const, text: trimmed };
       if (!mounted.current || exiting.current) return;
       if (prepared.kind === 'error') { append(prepared.message); return; }
-      const proposalReference = proposalDiscussion.take(attachment);
       const request = target === null ? parseGoalProposalRequest(resolved.textWithoutImages, 'director-tui') : undefined;
-      const command = request !== undefined && (request.mode === 'single' || attachment === null)
+      const command = request !== undefined
         ? makeGoalRequest(lang, 'director', request, trimmed)
         : { kind: 'message' as const, text: target === null ? prepared.text : questionDiscussionMessage(target, prepared.text, lang) };
+      const reference = proposalDiscussion.take(attachment);
+      const proposalReference = request?.mode === 'batch' ? undefined : reference;
       append(command.display === false ? command.text : trimmed, 'user');
       const submissionText = command.display === false && resolved.ids.length > 0 ? `${command.text}\n\n${trimmed}` : command.text;
       const result = await client.submit({ ...command, text: submissionText, ...(proposalReference === undefined ? {} : { proposalReference }),

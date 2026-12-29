@@ -19,7 +19,7 @@ import { globalDaemonConfiguration } from '../daemon/configuration.js';
 import { DaemonRouting, routeAssignment } from '../daemon/routing.js';
 import { standaloneInquiries } from '../daemon/conversationProjection.js';
 import type { ConversationClientSnapshot } from '../manager/conversationIpcClient.js';
-import type { QuestionTarget } from '../manager/conversationPort.js';
+import type { ConversationCommand, QuestionTarget } from '../manager/conversationPort.js';
 import type { ManagerAssignment } from '../manager/startupResolution.js';
 import { DirectorManagerStateStore } from '../../infra/director/managerState.js';
 import { ConversationStateStore } from '../../infra/daemon/conversationStateStore.js';
@@ -48,6 +48,7 @@ const operationQuery = z.object({ target: destination, id: z.uuid(), eventId: z.
 const goalSpecificationsQuery = z.object({ goal: opaqueId,
   acceptanceCriteriaVersion: z.string().regex(/^[1-9]\d*$/u).transform(Number).pipe(revision).optional() });
 const MAX_WORKER_WORKFLOW_READS = 2;
+type WebMessage = Extract<z.output<typeof directorCommand>, { kind: 'message' }>;
 
 interface ProposalAssignments {
   directory: string;
@@ -192,18 +193,17 @@ export class DirectorDashboard {
       const { mode, comment } = input;
       return this.submitGoalProposal(input.target ?? DIRECTOR_ID, { mode, ...(comment === undefined ? {} : { comment }) }, webOperation);
     }
-    if (input.kind === 'message' && input.goal === undefined && input.preparedNotice === undefined && input.proposalReference === undefined) {
-      const request = parseGoalProposalRequest(input.text, 'web');
-      if (request !== undefined) return this.submitGoalProposal(input.target, request, webOperation,
-        input.target === DIRECTOR_ID ? input.text : undefined, images);
+    const request = input.kind === 'message' ? parseGoalProposalRequest(input.text, 'web') : undefined;
+    if (input.kind === 'message' && input.goal === undefined && input.preparedNotice === undefined) {
+      if (request !== undefined && (request.mode === 'batch' || input.proposalReference === undefined)) {
+        return this.submitGoalProposal(input.target, request, webOperation,
+          input.target === DIRECTOR_ID ? input.text : undefined, images);
+      }
     }
     if (input.kind === 'message' && input.target === DIRECTOR_ID && input.goal === undefined) {
-      return this.accept(director, {
-        kind: 'message', text: input.preparedNotice !== undefined
-          ? await this.noticeMessage(input.preparedNotice, input.text)
-          : input.proposalReference === undefined ? plainConversationMessage(input.text) : input.text,
-        ...(input.proposalReference === undefined ? {} : { proposalReference: input.proposalReference }),
-      }, webOperation, images);
+      const command = await this.messageCommand(input, request);
+      const text = input.preparedNotice === undefined ? command.text : await this.noticeMessage(input.preparedNotice, command.text);
+      return this.accept(director, { ...command, text }, webOperation, images);
     }
     const snapshot = await this.conversations.read(director, input.kind === 'delete-goal' ? 'fresh' : 'shared');
     const inventory = input.kind === 'inquiry' ? await this.inventoryWithStandalone(snapshot) : directorInventory(snapshot);
@@ -256,10 +256,7 @@ export class DirectorDashboard {
       return this.accept(assignment, { kind: 'abort_turn', operationId: input.operationId, generation: input.generation });
     }
     if (input.kind === 'message') {
-      if (input.proposalReference !== undefined) {
-        return this.accept(assignment, { kind: 'message', text: input.text, proposalReference: input.proposalReference }, webOperation, images);
-      }
-      let message = plainConversationMessage(input.text);
+      let attachedGoal: Parameters<typeof goalMessage>[0] | undefined;
       if (input.goal !== undefined) {
         const selected = inventory.goals.find((item) => dashboardId(snapshotItemKey(item)) === input.goal);
         if (selected === undefined || input.target !== DIRECTOR_ID && input.target !== selected.managerId) {
@@ -267,9 +264,11 @@ export class DirectorDashboard {
         }
         const manager = this.assignment(inventory, selected.managerId);
         const goal = await this.verifyGoal(manager, selected.goal.repositoryDirectory, selected.goal.id);
-        message = goalMessage({ ...selected, goal: { ...selected.goal, title: goal.title, objective: goal.objective } }, input.text);
+        attachedGoal = { ...selected, goal: { ...selected.goal, title: goal.title, objective: goal.objective } };
       }
-      return this.accept(assignment, { kind: 'message', text: message }, webOperation, images);
+      const command = await this.messageCommand(input, request);
+      const text = attachedGoal === undefined ? command.text : goalMessage(attachedGoal, command.text);
+      return this.accept(assignment, { ...command, text }, webOperation, images);
     }
     if (input.kind === 'proposal' || input.kind === 'verify-proposal-quint') {
       const { proposalId, revision } = input;
@@ -302,6 +301,14 @@ export class DirectorDashboard {
     }, webOperation);
   }
 
+  private async messageCommand(input: WebMessage, request: GoalProposalRequest | undefined): Promise<Extract<ConversationCommand, { kind: 'message' }>> {
+    const { target, text, proposalReference, goal, preparedNotice } = input;
+    const hasAttachment = proposalReference !== undefined || goal !== undefined || preparedNotice !== undefined;
+    const command = request === undefined ? { kind: 'message' as const, text: hasAttachment ? text : plainConversationMessage(text) }
+      : await this.proposalCommand(target, request, target === DIRECTOR_ID ? text : undefined);
+    return { ...command, ...(proposalReference === undefined ? {} : { proposalReference }) };
+  }
+
   private async noticeMessage(id: string, text: string): Promise<string> {
     const directory = await resolveDaemonConfigDirectory(this.configDirectory);
     const notice = await new DaemonNotifications(directory).read(id);
@@ -318,15 +325,19 @@ export class DirectorDashboard {
     });
   }
 
-  private async submitGoalProposal(target: string, request: GoalProposalRequest, webOperation: WebOperation | undefined, sourceText?: string,
-    images?: readonly PastedImage[]) {
+  private async proposalCommand(target: string, request: GoalProposalRequest, sourceText?: string) {
     const directory = await resolveDaemonConfigDirectory(this.configDirectory);
     const { language = 'en' } = await globalDaemonConfiguration(directory);
+    return makeGoalRequest(language, target === DIRECTOR_ID ? 'director' : 'manager', request, sourceText);
+  }
+
+  private async submitGoalProposal(target: string, request: GoalProposalRequest, webOperation: WebOperation | undefined, sourceText?: string,
+    images?: readonly PastedImage[]) {
+    const command = await this.proposalCommand(target, request, sourceText);
     const assignment = target === DIRECTOR_ID ? director
       : this.assignment(directorInventory(await this.conversations.read(director)), target);
     await this.verifyAssignment(assignment);
-    return this.accept(assignment, makeGoalRequest(language, assignment.kind === 'daemon' ? 'director' : 'manager', request, sourceText),
-      webOperation, images);
+    return this.accept(assignment, command, webOperation, images);
   }
 
   async acceptance(params: URLSearchParams): Promise<AcceptanceResult> {
