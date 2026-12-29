@@ -17,7 +17,7 @@ export function firstReviewCandidate(recorded) {
   const contract = facet('output-contracts/coding-review');
   const reviewScope = facet('partials/instructions/review-target-scope');
   const analysis = uniqueBlock(recorded, /^\*\*共通の契約経路分析\*\*$/gm);
-  const initial = facet('partials/instructions/initial-coding-review') + '\n\n';
+  const initial = facet('partials/instructions/initial-coding-review').trimEnd() + '\n\n';
   const focus = uniqueBlock(recorded, /^5\. 副作用や状態変更では、[^\n]*\n+/gm);
   const start = recorded.indexOf(focus) + focus.length;
   const end = recorded.indexOf(analysis);
@@ -27,7 +27,7 @@ export function firstReviewCandidate(recorded) {
   if (end < start || (previous && !knownSection)) {
     throw new Error('初回レビュー指示の挿入位置を確認できません');
   }
-  return (recorded.slice(0, start) + initial + recorded.slice(end))
+  return (recorded.slice(0, start).trimEnd() + '\n\n' + initial + recorded.slice(end))
     .replace(uniqueBlock(recorded, entry), () => uniqueBlock(contract, entry))
     .replace(uniqueBlock(recorded, scope), () => uniqueBlock(reviewScope, scope));
 }

@@ -8,7 +8,6 @@ Procedure:
 5. for side effects and state changes, inspect the normal, failure, interruption, and cleanup paths that exist in the changed contract
 
 {{include:instructions/initial-coding-review}}
-
 {{include:instructions/review-investigation-discipline}}
 {{include:instructions/review-path-check}}
 
