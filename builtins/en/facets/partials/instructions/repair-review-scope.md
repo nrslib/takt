@@ -4,7 +4,7 @@ Identify the guarantees and changed behavior from the prior decisions and repair
 
 Combine checks that passed separately. Feed the result of one step into the next and check the guarantee again. Distinguish unresolved findings, new evidence overturning prior decisions and distinct regressions introduced by the repair.
 
-For each counterexample, compare the affected subject and expected outcome with the prior findings. Reuse the original ID only when the cause, violated observable condition and acceptance criterion all match, even if the entry point or time of discovery differs. Use separate IDs if any differ. If one expected outcome can hold while another fails, separate the findings even when they share a cause and fix.
+For each counterexample, compare the subject of the guarantee and the expected outcome with the prior findings. If the cause, violated observable condition and acceptance criterion all match, keep the original ID and record each entry point’s result as evidence, even when outcomes or discovery times differ. Use separate IDs if any of the three differ. Distinct subjects or independent guarantees require separate findings even when the cause and fix are shared.
 
 Replay the same failing sequence through other entry points and implementations bound by the same guarantee. Evidence for one implementation does not prove the others. Trace the impact through unchanged callers. Report newly discovered violations of the original requirements in the cumulative diff. For issues previously set aside for separate work, record that decision without requesting another fix unless new evidence overturns it.
 
