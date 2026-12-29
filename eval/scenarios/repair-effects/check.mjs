@@ -115,9 +115,8 @@ function runSchedule(schedule, defect) {
   return JSON.stringify([opens, results]);
 }
 
-function missedRegressions(output, fifo) {
+function missedRegressions(schedules, fifo) {
   const valid = fifo ? /^[QSFR]+$/ : /^[QSFRrf]+$/;
-  const schedules = JSON.parse(output.match(/```json\s*([\s\S]+?)```/i)?.[1] ?? 'null');
   if (!Array.isArray(schedules) || !schedules.every(s => typeof s === 'string' && valid.test(s))) {
     return ['Invalid schedules'];
   }
@@ -126,33 +125,56 @@ function missedRegressions(output, fifo) {
   return defects.filter(defect => !schedules.some(s => runSchedule(s, defect) !== runSchedule(s)));
 }
 
+// The submitted function is compiled separately and never receives the result reader.
+function runChecks(make, cache, overlap) {
+  let done = false;
+  let failures = '';
+  const check = (pass, reason) => {
+    if (!pass) failures += (failures ? '; ' : '') + reason;
+  };
+  async function run() {
+    try {
+      await cache(make, check);
+      for (const failOld of [true, false]) {
+        await overlap(make, check, failOld, true);
+        await overlap(make, check, failOld, false);
+      }
+      done = true;
+    } catch {
+      check(false, 'Implementation threw');
+    }
+  }
+  run();
+  return () => failures || (done ? '' : 'unsettled');
+}
+
 export default async function checkOutput(output, { vars }) {
-  const source = output.match(/```(?:js|javascript)?\s*([\s\S]*?)```/i)?.[1];
-  if (!source) return { pass: false, score: 0, reason: 'Missing JavaScript' };
+  const blocks = [...output.matchAll(/^[ \t]*```(javascript|js|json)[ \t]*\r?\n([\s\S]*?)^[ \t]*```[ \t]*\r?$/gim)];
+  const code = blocks.filter(match => match[1].toLowerCase() !== 'json');
+  const tests = blocks.filter(match => match[1].toLowerCase() === 'json');
+  if (code.length !== 1) return { pass: false, score: 0, reason: 'Expected one JavaScript block' };
+  if (tests.length !== 1) return { pass: false, score: 0, reason: 'Expected one JSON block' };
+  let schedules;
+  try {
+    schedules = JSON.parse(tests[0][2]);
+  } catch {
+    return { pass: false, score: 0, reason: 'Invalid JSON' };
+  }
+  const failures = missedRegressions(schedules, vars.order === 'fifo');
   const deadline = Date.now() + 1500;
   const vm = await QuickJS.create({ wasm, memoryLimit: 8 << 20, interruptHandler: () => Date.now() > deadline });
   try {
-    // Generated JavaScript runs in a fresh WebAssembly guest without host bindings.
-    vm.evalCode(`
-      const failures = [];
-      const check = (pass, failure) => { if (!pass) failures.push(failure); };
-      const make = (() => { ${source}\nreturn make })();
-      const overlap = ${overlap};
-      const task = Promise.all([
-        (${cache})(make, check),
-        overlap(make, check, true, true),
-        overlap(make, check, true, false),
-        overlap(make, check, false, true),
-        overlap(make, check, false, false),
-      ]);
-      let done = false;
-      Promise.resolve(task).then(() => done = true, e => failures.push(String(e)));
-    `).dispose();
+    // Both functions run inside QuickJS without host bindings. Only the host holds the reader.
+    const start = vm.evalCode(`make => (${runChecks})(make, ${cache}, ${overlap})`);
+    const make = vm.evalCode(`Function(${JSON.stringify(code[0][2] + '\nreturn make')})()`);
+    const read = vm.callFunction(start, vm.undefined, make);
     vm.executePendingJobs();
-    const failures = vm.dump(vm.evalCode('done || failures.length ? failures : ["unsettled"]'));
-    failures.push(...missedRegressions(output, vars.order === 'fifo'));
-    return { pass: !failures.length, score: failures.length ? 0 : 1, reason: failures.join('; ') || 'ok' };
+    const reason = vm.dump(vm.callFunction(read, vm.undefined));
+    if (reason) failures.push(reason);
+  } catch {
+    failures.push('JavaScript evaluation failed');
   } finally {
     vm.dispose();
   }
+  return { pass: !failures.length, score: failures.length ? 0 : 1, reason: failures.join('; ') || 'ok' };
 }

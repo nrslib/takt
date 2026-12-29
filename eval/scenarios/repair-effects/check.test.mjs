@@ -91,3 +91,45 @@ for (const [schedule, reason] of [
     assert.equal(result.reason, reason);
   });
 }
+
+test('accepts JSON first, a javascript fence and CRLF line endings', async () => {
+  const output = ['```json', JSON.stringify(all), '```', '```javascript  ', make, '```'].join('\r\n');
+  const result = await grade(output);
+  assert.equal(result.pass, true, result.reason);
+});
+
+test('requires a single block with an exact JavaScript language tag', async () => {
+  for (const tag of ['', 'jsx', 'json']) {
+    const result = await grade(response(make, all).replace('```js', '```' + tag));
+    assert.equal(result.pass, false, tag);
+  }
+  const repeated = await grade(response(make, all) + '\n```js\nfunction make() {}\n```');
+  assert.equal(repeated.pass, false);
+});
+
+test('returns a failed grade for invalid schedules or JavaScript', async () => {
+  for (const output of [response(make, all).replace(JSON.stringify(all), '['), response('function make(', all)]) {
+    assert.equal((await grade(output)).pass, false);
+  }
+});
+
+test('never accepts unresolved lookups when the implementation sets a global completion flag', async () => {
+  const submitted = `function make() {
+    Promise.resolve().then(() => { done = true; });
+    return () => new Promise(() => {});
+  }`;
+  const result = await grade(response(submitted, all));
+  assert.equal(result.pass, false);
+  assert.match(result.reason, /unsettled/);
+});
+
+test('retains a wrong lookup result when a later request tries to clear prior failures', async () => {
+  const submitted = String(make).replace('return dictionary.read(term);', `
+    if (term === '3') return 'incorrect';
+    if (typeof failures !== 'undefined') failures.length = 0;
+    return dictionary.read(term);
+  `);
+  const result = await grade(response(submitted, all));
+  assert.equal(result.pass, false);
+  assert.match(result.reason, /lookup results/);
+});
