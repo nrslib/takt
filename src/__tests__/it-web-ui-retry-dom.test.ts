@@ -5261,7 +5261,7 @@ steps:
       await page.emulateMedia({ reducedMotion: 'reduce' });
       expect(await page.evaluate("getComputedStyle(document.querySelector('.goals-drawer')).transitionDuration")).toBe('0s');
       await composer.fill('Keep the layout draft');
-      const scrollPosition = await page.evaluate(`(() => {
+      const scrollPosition = await page.evaluate<{ top: number; fromLatest: number }>(`(() => {
         const viewport = document.querySelector('#messages');
         if (viewport === null) throw new Error('Conversation log not found');
         viewport.scrollTop = Math.max(0, viewport.scrollHeight - viewport.clientHeight - 100);
