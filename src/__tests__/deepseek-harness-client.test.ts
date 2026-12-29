@@ -1,3 +1,4 @@
+import { SessionDiscardedBeforeDispatch } from '../shared/types/session-dispatch.js';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { execFileSync, spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
@@ -656,6 +657,32 @@ describe('DeepSeek Harness TypeScript SDK client', () => {
     expect(second.status).toBe('done');
     expect(second.content).toBe('s3cr3t');
     expect(events.filter((event) => event.type === 'text').map((event) => event.data.text).join('')).toBe('s3cr3t\n');
+  });
+
+  it('blocks a discarded resume and releases the turn without closing the runtime', async () => {
+    const sessionId = 'discarded-harness-session';
+    const markDispatched = vi.fn();
+    vi.spyOn(DeepSeekHarness.prototype, 'start').mockResolvedValue(undefined);
+    const close = vi.spyOn(DeepSeekHarness.prototype, 'close').mockResolvedValue(undefined);
+    const run = vi.spyOn(DeepSeekHarness.prototype, 'run').mockImplementation(async (_input, options) => {
+      options?.onNotification?.({ method: 'session.event', params: { sessionId,
+        event: { type: 'turn/end', data: { reason: { kind: 'completed' } } } } });
+      return { sessionId, finalResponse: 'done', events: [], notifications: [] };
+    });
+    const options = { cwd: temporaryRoot };
+    expect(await callDeepSeekHarness('worker', 'inspect', options)).toMatchObject({ status: 'done', sessionId });
+    await expect(callDeepSeekHarness('worker', 'discarded request', {
+      ...options, sessionId,
+      sessionDispatchGuard: {
+        validate(id) { if (id === sessionId) throw new SessionDiscardedBeforeDispatch(id); },
+        markDispatched,
+      },
+    })).rejects.toBeInstanceOf(SessionDiscardedBeforeDispatch);
+    expect(run).toHaveBeenCalledOnce();
+    expect(close).not.toHaveBeenCalled();
+    expect(markDispatched).not.toHaveBeenCalled();
+    expect(await callDeepSeekHarness('worker', 'resume', { ...options, sessionId })).toMatchObject({ status: 'done', sessionId });
+    expect(run).toHaveBeenLastCalledWith('resume', expect.objectContaining({ sessionId }));
   });
 
   it('rejects a requested session ID containing an embedded short credential before SDK use', async () => {

@@ -2,6 +2,7 @@
  * Tests for Cursor Agent CLI client
  */
 
+import { SessionDiscardedBeforeDispatch } from '../shared/types/session-dispatch.js';
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -398,6 +399,28 @@ describe('callCursor', () => {
     expect(onActivity.mock.invocationCallOrder[1]).toBeLessThan(
       mockSpawn.mock.invocationCallOrder[1]!,
     );
+  });
+
+  it('keeps the previous failure when discarded during the retry delay', async () => {
+    vi.useFakeTimers();
+    let discarded = false;
+    const sessionId = 'cursor-old';
+    const markDispatched = vi.fn();
+    mockSpawnWithScenarios([{ code: 1, stderr: CURSOR_CONFIG_RENAME_ENOENT }]);
+    const pending = callCursor('reviewer', 'prompt', {
+      cwd: '/repo', sessionId,
+      sessionDispatchGuard: {
+        validate(id) { if (discarded && id === sessionId) throw new SessionDiscardedBeforeDispatch(id); },
+        markDispatched,
+      },
+    });
+    await vi.advanceTimersByTimeAsync(999);
+    discarded = true;
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await pending).toMatchObject({ status: 'error', sessionId, failureCategory: 'provider_error' });
+    expect(mockSpawn).toHaveBeenCalledOnce();
+    expect(mockSpawn.mock.calls[0]?.[1]).toEqual(expect.arrayContaining(['--resume', sessionId]));
+    expect(markDispatched).toHaveBeenCalledOnce();
   });
 
   it('should stop cli-config rename ENOENT retry when aborted during retry delay', async () => {

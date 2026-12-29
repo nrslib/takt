@@ -8,6 +8,7 @@ import {
   type AgentFailureCategory,
 } from '../../shared/types/agent-failure.js';
 import { PROVIDER_CALL_TIMEOUT_DEFAULT_MS } from '../../shared/types/provider-deadline.js';
+import { SessionDiscardedBeforeDispatch } from '../../shared/types/session-dispatch.js';
 import { createLogger, getErrorMessage } from '../../shared/utils/index.js';
 import { prepareClaudeMcpConfig } from '../claude/mcp-config.js';
 import {
@@ -174,6 +175,7 @@ export async function callClaudeTerminal(
     : () => options.preparedMcp!.dispose();
   let abortHandler: (() => void) | undefined;
   let aborted = false;
+  let sessionDiscarded = false;
   let pendingStart: Promise<TerminalSession> | undefined;
 
   async function stopSession(): Promise<void> {
@@ -298,6 +300,7 @@ export async function callClaudeTerminal(
 
     options.onActivity?.({ kind: 'attempt_started' });
     const startedSession = await withAbort(() => {
+      options.sessionDispatchGuard?.validate(options.sessionId);
       const startPromise = terminalBackend.start({
         cwd: options.cwd,
         backend: backendName,
@@ -317,7 +320,17 @@ export async function callClaudeTerminal(
       cwd: options.cwd,
       sessionId: claudeSessionId,
     }));
-    await withAbort(() => terminalBackend.pasteText(startedSession, prompt));
+    await withAbort(() => {
+      const guard = options.sessionDispatchGuard;
+      guard?.validate(options.sessionId);
+      const dispatchArgs: [] | [NonNullable<Parameters<TerminalBackend['pasteText']>[2]>] = guard === undefined
+        ? []
+        : [{
+          validate: () => guard.validate(options.sessionId),
+          markDispatched: () => guard.markDispatched(),
+        }];
+      return terminalBackend.pasteText(startedSession, prompt, ...dispatchArgs);
+    });
 
     const session = await withAbort(() => transcriptReader.findSession({
       cwd: options.cwd,
@@ -370,6 +383,10 @@ export async function callClaudeTerminal(
       onStream: options.onStream,
     });
   } catch (error) {
+    if (error instanceof SessionDiscardedBeforeDispatch) {
+      sessionDiscarded = true;
+      throw error;
+    }
     if (error instanceof ClaudeTerminalAbortError) {
       return createAbortResponse(
         agentName,
@@ -411,7 +428,7 @@ export async function callClaudeTerminal(
       if (aborted && !terminalSession && pendingStart) {
         stopPendingSessionOnResolve(pendingStart);
       }
-      if (!keepSession || aborted) {
+      if (!keepSession || aborted || sessionDiscarded) {
         try {
           await stopSession();
         } catch (error) {

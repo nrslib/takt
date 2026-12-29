@@ -1,4 +1,5 @@
 import type { AgentResponse } from '../../core/models/index.js';
+import { SessionDiscardedBeforeDispatch } from '../../shared/types/session-dispatch.js';
 import { loadManagedSdk } from '../managed-providers/loader.js';
 import { managedFailureResponse, managedFailureStream, withUpdateAdvice } from '../managed-providers/messages.js';
 import { createProviderErrorFailure, formatAgentFailure } from '../../shared/types/agent-failure.js';
@@ -39,6 +40,7 @@ export class OpenCodeClient {
       const response = await operation({ ...options, onStream }, executionContext);
       return managedFailureResponse(response, executionContext.stale, 'opencode');
     } catch (error) {
+      if (error instanceof SessionDiscardedBeforeDispatch) throw error;
       const failure = createProviderErrorFailure(getErrorMessage(error));
       const message = context?.stale === true ? withUpdateAdvice(formatAgentFailure(failure), 'opencode') : formatAgentFailure(failure);
       options.onStream?.({ type: 'result', data: { result: message, error: message, success: false, sessionId: options.sessionId ?? 'unknown', failureCategory: failure.category } });
@@ -60,7 +62,7 @@ export class OpenCodeClient {
     const context = new OpenCodeExecutionContext(loaded);
     try { await this.runner.compactSession(options, context); }
     catch (error) {
-      if (!context.stale) throw error;
+      if (error instanceof SessionDiscardedBeforeDispatch || !context.stale) throw error;
       throw new Error(withUpdateAdvice(getErrorMessage(error), 'opencode'), { cause: error });
     }
   }

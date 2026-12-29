@@ -188,7 +188,7 @@ describe('companion StepExecutor lifecycle', () => {
     vi.clearAllMocks();
   });
 
-  it('leaves an already recorded part input with its caller and records only the follow-up', async () => {
+  it.each([false, true])('records only the sent Companion follow-up (discarded before dispatch: %s)', async (discard) => {
     const initialUsage = { inputTokens: 60, outputTokens: 40, totalTokens: 100, usageMissing: false };
     const followUpUsage = { inputTokens: 120, outputTokens: 80, totalTokens: 200, usageMissing: false };
     const workflowState = state();
@@ -201,6 +201,8 @@ describe('companion StepExecutor lifecycle', () => {
     const initialResponse: AgentResponse = { persona: 'coder', status: 'done', content: 'initial',
       timestamp: new Date(), sessionId: 'initial', providerUsage: initialUsage };
     const recordUsage = vi.fn();
+    const discardSession = vi.fn();
+    let discarded = false;
     recordUsage(true, initialResponse.providerUsage);
     setMockScenario([
       { persona: 'reviewer', status: 'done', content: 'reviewed', structuredOutput: {
@@ -208,21 +210,37 @@ describe('companion StepExecutor lifecycle', () => {
       } },
       { persona: 'coder', status: 'done', content: 'fixed' },
     ]);
-    vi.mocked(runAgent).mockImplementation(async (persona, prompt, options) => {
+    vi.mocked(runAgent).mockImplementation(async (persona, prompt, options, recovery) => {
       options.onPromptResolved?.({ systemPrompt: 'system', userInstruction: prompt });
+      if (discard && persona === 'coder') {
+        if (options.sessionId === 'initial') {
+          discarded = true;
+          options.validateSessionForDispatch?.(options.sessionId);
+          throw new Error('Expected dispatch validation to stop the discarded session');
+        }
+        expect(options.sessionId).toBeUndefined();
+        expect(recovery?.failureReason).toBe('The previous session was discarded.');
+      }
       const result = await callMock(options.internalAgentName ?? persona ?? 'default', prompt, options);
       return persona === 'coder' ? { ...result, providerUsage: followUpUsage } : result;
     });
+    let sequence = 2;
     try {
       const result = await executor.completeCompanionReview({
         phase1Instruction: 'Implement.', phase1RecoveryInstruction: 'Implement.',
         eventStep: step, executableStep: step, state: workflowState, initialResponse,
         usageOwner: 'caller', agentOptions: { cwd }, companionRuntime: runtime,
-        providerInfo: { provider: 'mock', model: undefined }, nextSequence: () => 2,
-        discardSession: vi.fn(), abortSignal: undefined, recordUsage,
+        providerInfo: { provider: 'mock', model: undefined }, nextSequence: () => sequence++,
+        resolveSessionId: (id) => discarded && id === 'initial' ? undefined : id,
+        discardSession, abortSignal: undefined, recordUsage,
       });
       expect(result.response.content).toBe('fixed');
       expect(recordUsage.mock.calls).toEqual([[true, initialUsage], [true, followUpUsage]]);
+      expect(discardSession.mock.calls).toEqual(discard ? [['initial']] : []);
+      const starts = vi.mocked(executorDeps.onPhaseStart!).mock.calls.map((args) => args[5]);
+      const completions = vi.mocked(executorDeps.onPhaseComplete!).mock.calls.map((args) => [args[4], args[6]]);
+      expect(completions).toEqual(discard ? [['cancelled', starts[0]], ['done', starts[1]]] : [['done', starts[0]]]);
+      expect(new Set(starts).size).toBe(discard ? 2 : 1);
     } finally {
       runtime?.[Symbol.dispose]();
     }
@@ -944,9 +962,16 @@ describe('companion StepExecutor lifecycle', () => {
     }
   });
 
-  it.each(['error', 'rate_limited', 'blocked'] as const)(
-    'records a %s companion follow-up failure and continues with the latest success',
-    async (status) => {
+  it.each([
+    { fixPolicy: 'single', status: 'error', freshThrows: false },
+    { fixPolicy: 'loop', status: 'error', freshThrows: false },
+    { fixPolicy: 'single', status: 'error', freshThrows: true },
+    { fixPolicy: 'loop', status: 'error', freshThrows: true },
+    { fixPolicy: 'single', status: 'rate_limited', freshThrows: false },
+    { fixPolicy: 'single', status: 'blocked', freshThrows: false },
+  ] as const)(
+    'retains the latest successful $fixPolicy companion response after $status (fresh retry throws: $freshThrows)',
+    async ({ fixPolicy, status, freshThrows }) => {
       setMockScenario([
         { persona: 'coder', status: 'done', content: 'implemented' },
         {
@@ -980,7 +1005,7 @@ describe('companion StepExecutor lifecycle', () => {
             : {}),
         },
         // error 終端の follow-up はエンジンの fresh retry が 1 回走るため再試行分も並べる
-        ...(status === 'error'
+        ...(status === 'error' && !freshThrows
           ? [{
               persona: 'coder',
               status,
@@ -990,14 +1015,26 @@ describe('companion StepExecutor lifecycle', () => {
           : []),
       ]);
       const runAgentMock = vi.mocked(runAgent);
+      let coderCallCount = 0;
       runAgentMock.mockImplementation(async (persona, prompt, options) => {
         options?.onPromptResolved?.({ systemPrompt: 'system', userInstruction: prompt });
+        if (persona === 'coder' && ++coderCallCount === 3 && freshThrows) {
+          throw new Error('follow-up failed: token=secret at /private/project/file.ts');
+        }
         const response = await callMock(options.internalAgentName ?? persona ?? 'default', prompt, options);
         return persona === 'coder' && response.status === status
           ? { ...response, sessionId: undefined }
           : response;
       });
       const workflowState = state();
+      const sessionKey = JSON.stringify(['coder', 'mock']);
+      const onSessionUpdate = vi.fn<(key: string, id: string | undefined) => void>();
+      const updatePersonaSession = (key: string, id: string | undefined): void => {
+        if (workflowState.personaSessions.get(key) === id) return;
+        if (id === undefined) workflowState.personaSessions.delete(key);
+        else workflowState.personaSessions.set(key, id);
+        onSessionUpdate(key, id);
+      };
       const step = makeStep({
         name: 'implement',
         persona: 'coder',
@@ -1007,19 +1044,38 @@ describe('companion StepExecutor lifecycle', () => {
       });
 
       const emitEvent = vi.fn();
-      const result = await new StepExecutor(deps({
+      const executorDeps = deps({
         cwd,
         paths,
         companionEnabled: true,
+        companionFixPolicy: fixPolicy,
         companionDiffReader: reviewableDiffReader(),
         emitEvent,
-      })).runNormalStep(step, workflowState, 'task', 5, vi.fn(), { text: 'Implement.', injectedReports: [], reviewScope: { kind: 'not_a_git_repository' } });
+      });
+      const result = await new StepExecutor(executorDeps)
+        .runNormalStep(step, workflowState, 'task', 5, updatePersonaSession, { text: 'Implement.', injectedReports: [], reviewScope: { kind: 'not_a_git_repository' } });
 
       expect(result.response).toMatchObject({ status: 'done', content: 'implemented' });
+      if (freshThrows) {
+        const failedAttemptId = vi.mocked(executorDeps.onPhaseStart!).mock.calls.at(-1)?.[5];
+        expect(failedAttemptId).toBeDefined();
+        const completions = vi.mocked(executorDeps.onPhaseComplete!).mock.calls
+          .filter((args) => args[6] === failedAttemptId);
+        expect(completions.map((args) => args[4])).toEqual(['error']);
+      }
       const coderCalls = runAgentMock.mock.calls.filter(([persona]) => persona === 'coder');
       expect(coderCalls).toHaveLength(status === 'error' ? 3 : 2);
-      expect(coderCalls[1]?.[2]?.sessionId).toBeDefined();
-      expect(result.response.sessionId).toBe(coderCalls[1]?.[2]?.sessionId);
+      const originalSessionId = coderCalls[1]?.[2]?.sessionId;
+      expect(originalSessionId).toBeDefined();
+      if (status === 'error') {
+        expect(coderCalls[2]?.[2]?.sessionId).toBeUndefined();
+        expect(onSessionUpdate.mock.calls).toEqual([
+          [sessionKey, originalSessionId], [sessionKey, undefined],
+        ]);
+      }
+      const expectedSessionId = status === 'error' ? undefined : originalSessionId;
+      expect(result.response.sessionId).toBe(expectedSessionId);
+      expect(workflowState.personaSessions.get(sessionKey)).toBe(expectedSessionId);
       expect(workflowState.stepOutputs.get('implement')).toEqual(result.response);
       expect(workflowState.lastOutput).toEqual(result.response);
       expect(workflowState.companion).toEqual({
@@ -1144,7 +1200,11 @@ describe('companion StepExecutor lifecycle', () => {
       followUpRounds: 1,
       reason: 'follow-up failed',
     });
-    expect(runAgentMock.mock.calls.filter(([persona]) => persona === 'coder')).toHaveLength(4);
+    const coderCalls = runAgentMock.mock.calls.filter(([persona]) => persona === 'coder');
+    expect(coderCalls).toHaveLength(4);
+    expect(coderCalls[1]?.[2]?.sessionId).toBeDefined();
+    expect(coderCalls[2]?.[2]?.sessionId).toBeUndefined();
+    expect(coderCalls[3]?.[2]?.sessionId).toBeUndefined();
     expect(runAgentMock.mock.calls.filter(([persona]) => persona === 'reviewer')).toHaveLength(1);
     expect(runAgentMock.mock.calls.filter(([persona]) => persona === 'moderator')).toHaveLength(1);
     const terminalEvents = emitEvent.mock.calls.filter(([event]) => event === 'companion:complete');

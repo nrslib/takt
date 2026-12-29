@@ -1,4 +1,5 @@
 import { executionEnvironment } from '../../shared/utils/execution-env.js';
+import { SessionDiscardedBeforeDispatch, type SessionDispatchGuard } from '../../shared/types/session-dispatch.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { withUpdateAdvice } from '../managed-providers/messages.js';
 import { readFileSync, realpathSync, unwatchFile, watchFile } from 'node:fs';
@@ -1090,22 +1091,23 @@ class DeepSeekHarnessProcess {
     state: HarnessStreamState,
     onStream: StreamCallback | undefined,
     abortSignal: AbortSignal | undefined,
+    sessionDispatchGuard: SessionDispatchGuard | undefined,
   ): Promise<HarnessRunResult> {
     await this.start(abortSignal);
+    sessionDispatchGuard?.validate(sessionId);
     try {
-      const result = await waitForAbortable(
-        this.harness.run(prompt, {
-          ...(sessionId === undefined ? {} : { sessionId }),
-          onNotification: (notification) => normalizeHarnessNotification(
-            notification,
-            state,
-            onStream,
-            this.configuration.model,
-            this.knownSecrets,
-          ),
-        }),
-        abortSignal,
-      );
+      const request = this.harness.run(prompt, {
+        ...(sessionId === undefined ? {} : { sessionId }),
+        onNotification: (notification) => normalizeHarnessNotification(
+          notification,
+          state,
+          onStream,
+          this.configuration.model,
+          this.knownSecrets,
+        ),
+      });
+      sessionDispatchGuard?.markDispatched();
+      const result = await waitForAbortable(request, abortSignal);
       const activeSessionId = requireString(result.sessionId, 'run result sessionId');
       assertSafeSessionId(activeSessionId);
       assertOpaqueSessionId(activeSessionId, this.knownSecrets);
@@ -1861,6 +1863,7 @@ export async function callDeepSeekHarness(
           state,
           turnOptions.onStream,
           turnOptions.abortSignal,
+          turnOptions.sessionDispatchGuard,
         );
         if (requestedSessionId === undefined) {
           if (!(await markDeepSeekSessionUsed(result.sessionId))) {
@@ -1887,6 +1890,7 @@ export async function callDeepSeekHarness(
         await pruneIdleProcesses(currentProcess);
         return createSuccessResponse(agentType, result, state, turnOptions, currentProcess.knownSecrets);
       } catch (error) {
+        if (error instanceof SessionDiscardedBeforeDispatch) throw error;
         const isTimeout = error instanceof DeepSeekHarnessTimeoutError
           || (error instanceof Error && error.name === 'TimeoutError');
         try {
@@ -1907,6 +1911,7 @@ export async function callDeepSeekHarness(
       : await sessionDispatchQueue.run(requestedSessionId, turnOptions.abortSignal, run);
     return response;
   } catch (error) {
+    if (error instanceof SessionDiscardedBeforeDispatch) throw error;
     const knownSecrets = processRecord?.knownSecrets
       ?? resolveKnownSecretsForFailure(turnOptions.providerOptions, turnOptions.childProcessEnv);
     flushHarnessResponseRedactor(state.responseRedactionContext, turnOptions.onStream, knownSecrets);

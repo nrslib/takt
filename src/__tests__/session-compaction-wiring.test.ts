@@ -17,6 +17,8 @@ import type { ParallelRunnerDeps } from '../core/workflow/engine/ParallelRunner.
 import type { Provider, ProviderCompactSessionOptions } from '../infra/providers/types.js';
 import type { LiveInterventionChannel } from '../core/workflow/live-intervention/types.js';
 import { createStructuredOutputNormalizerRegistry } from '../core/workflow/engine/structured-output-normalizer.js';
+import { SessionLogger } from '../features/tasks/execute/sessionLogger.js';
+import { buildTraceFromRecords, parseJsonl } from '../features/tasks/execute/traceReportParser.js';
 import {
   makeRule,
   makeStep,
@@ -338,6 +340,105 @@ describe('session compaction Phase 1 wiring', () => {
       vi.mocked(runAgent).mock.invocationCallOrder[0]!,
     );
     expect(vi.mocked(runAgent).mock.calls[0]![2].sessionId).toBe('session-1');
+  });
+
+  it.each([
+    { entry: 'normal', discardedId: 'session-1' },
+    { entry: 'normal', discardedId: 'other-session' },
+    { entry: 'parallel', discardedId: 'session-1' },
+    { entry: 'parallel', discardedId: 'other-session' },
+  ])('uses the parent discard record after $entry compaction preparation ($discardedId)', async ({ entry, discardedId }) => {
+    const step = makeCompactStep();
+    const key = buildSessionKey(step, { provider: 'opencode', model: 'opencode/big-pickle' });
+    const discarded = new Set<string>();
+    const isSessionDiscarded = (sessionKey: string, sessionId: string) => sessionKey === key && discarded.has(sessionId);
+    const compactSent = vi.fn();
+    compactSessionMock.mockImplementationOnce(async (options) => {
+      await Promise.resolve();
+      discarded.add(discardedId);
+      options.validateSessionForDispatch?.(options.sessionId);
+      compactSent(options.sessionId);
+    });
+    queueAgentResponse(makeDoneResponse());
+    if (entry === 'normal') {
+      await new StepExecutor(makeNormalDeps(cwd, runPaths, { isSessionDiscarded }))
+        .runNormalStep(step, makeState(), 'task', 5, vi.fn());
+    } else {
+      const parent = makeStep({ name: 'reviewers', parallel: [step] });
+      await new ParallelRunner(makeParallelDeps(cwd, { isSessionDiscarded }))
+        .runParallelStep(parent, makeState(), 'task', 5, vi.fn());
+    }
+    const fresh = discardedId === 'session-1';
+    expect(compactSent.mock.calls).toEqual(fresh ? [] : [['session-1']]);
+    expect(runAgent).toHaveBeenCalledOnce();
+    const [, instruction, options, recovery] = vi.mocked(runAgent).mock.calls[0]!;
+    expect(instruction.length).toBeGreaterThan(0);
+    expect(options.sessionId).toBe(fresh ? undefined : 'session-1');
+    expect(recovery?.failureReason).toBe(fresh ? 'The previous session was discarded.' : undefined);
+    expect(compactionWarnMock).not.toHaveBeenCalled();
+  });
+
+  it.each(['normal', 'parallel'] as const)('replays a discarded %s Phase 1 with a distinct logged execution', async (entry) => {
+    const step = makeCompactStep();
+    const key = buildSessionKey(step, { provider: 'opencode', model: 'opencode/big-pickle' });
+    const logsPath = join(cwd, 'session.jsonl');
+    const promptsPath = join(cwd, 'prompts.jsonl');
+    const logger = new SessionLogger(logsPath, true, promptsPath);
+    const onPhaseStart: NonNullable<StepExecutorDeps['onPhaseStart']> = (
+      step, phase, name, instruction, prompt, id, iteration,
+    ) => logger.onPhaseStart(step, phase, name, instruction, prompt, undefined, id, iteration);
+    const onPhaseComplete: NonNullable<StepExecutorDeps['onPhaseComplete']> = (
+      step, phase, name, content, status, error, id, iteration,
+    ) => logger.onPhaseComplete(step, phase, name, content, status, error, undefined, id, iteration);
+    let discarded = false;
+    const isSessionDiscarded = (sessionKey: string, id: string) => (
+      discarded && sessionKey === key && id === 'session-1'
+    );
+    const send = vi.fn();
+    vi.mocked(runAgent).mockImplementation(async (persona, instruction, options, recovery) => {
+      options.onPromptResolved?.({ systemPrompt: 'system', userInstruction: instruction });
+      if (persona === 'reviewer') {
+        if (options.sessionId === 'session-1') {
+          await Promise.resolve();
+          discarded = true;
+          options.validateSessionForDispatch?.(options.sessionId);
+        }
+        send(options.sessionId, instruction, recovery);
+        return makeDoneResponse({ content: 'recovered review', sessionId: 'fresh' });
+      }
+      return makeDoneResponse({ content: 'independent review', sessionId: 'independent' });
+    });
+    const hooks = { onPhaseStart, onPhaseComplete, isSessionDiscarded };
+    const state = makeState();
+    if (entry === 'normal') {
+      const result = await new StepExecutor(makeNormalDeps(cwd, runPaths, hooks))
+        .runNormalStep(step, state, 'task', 5, vi.fn());
+      expect(result.response.content).toBe('recovered review');
+    } else {
+      const other = makeStep({ name: 'independent', persona: 'independent', instruction: 'Independent review' });
+      const parent = makeStep({ name: 'reviewers', parallel: [step, other] });
+      const result = await new ParallelRunner(makeParallelDeps(cwd, hooks))
+        .runParallelStep(parent, state, 'task', 5, vi.fn());
+      expect(result.response.content).toContain('recovered review');
+      expect(result.response.content).toContain('independent review');
+      expect(vi.mocked(runAgent).mock.calls.filter(([persona]) => persona === 'independent')).toHaveLength(1);
+    }
+
+    const oldCall = vi.mocked(runAgent).mock.calls.find(([persona]) => persona === 'reviewer');
+    expect(oldCall?.[2].sessionId).toBe('session-1');
+    expect(send).toHaveBeenCalledExactlyOnceWith(undefined, oldCall?.[1], {
+      failureReason: 'The previous session was discarded.',
+      tools: [],
+    });
+    const records = parseJsonl<ReturnType<SessionLogger['getNdjsonRecords']>[number]>(logsPath);
+    const prompts = parseJsonl<Parameters<typeof buildTraceFromRecords>[1][number]>(promptsPath);
+    const review = buildTraceFromRecords(records, prompts, new Date().toISOString())
+      .steps.find(({ step: name }) => name === step.name);
+    const phases = review?.phases.filter(({ phase }) => phase === 1);
+    expect(phases?.map(({ status }) => status)).toEqual(['cancelled', 'done']);
+    const reviewPrompts = prompts.filter(({ step: name, phase }) => name === step.name && phase === 1);
+    expect(reviewPrompts).toHaveLength(2);
+    expect(reviewPrompts[0]?.phaseExecutionId).not.toBe(reviewPrompts[1]?.phaseExecutionId);
   });
 
   it.each([false, true])('Given parallel compaction failure with streaming=%s When Phase 1 starts Then it drops the failed session and does not execute the agent', async (streaming) => {

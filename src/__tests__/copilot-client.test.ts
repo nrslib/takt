@@ -2,6 +2,7 @@
  * Tests for GitHub Copilot CLI client
  */
 
+import { SessionDiscardedBeforeDispatch } from '../shared/types/session-dispatch.js';
 import { EventEmitter } from 'node:events';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -742,6 +743,26 @@ describe('callCopilot', () => {
     expect(result.error).toContain('aborted');
     expect(mockSpawn).toHaveBeenCalledOnce();
     expect(mockRm).toHaveBeenCalled();
+  });
+
+  it('cleans up preparation when its resume ID is discarded during mkdtemp', async () => {
+    const sessionId = 'copilot-old';
+    let discarded = false;
+    const markDispatched = vi.fn();
+    mockMkdtemp.mockImplementationOnce(async () => {
+      discarded = true;
+      return '/tmp/discarded-copilot-share';
+    });
+    await expect(callCopilot('coder', 'prompt', {
+      cwd: '/repo', sessionId,
+      sessionDispatchGuard: {
+        validate(id) { if (discarded && id === sessionId) throw new SessionDiscardedBeforeDispatch(id); },
+        markDispatched,
+      },
+    })).rejects.toBeInstanceOf(SessionDiscardedBeforeDispatch);
+    expect(mockSpawn).not.toHaveBeenCalled();
+    expect(markDispatched).not.toHaveBeenCalled();
+    expect(mockRm).toHaveBeenCalledWith('/tmp/discarded-copilot-share', expect.anything());
   });
 
   it('should keep non rate limit session.error exits as error', async () => {

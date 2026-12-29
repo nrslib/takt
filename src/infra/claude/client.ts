@@ -41,6 +41,7 @@ export class ClaudeClient {
       mcpOnlySideEffects: options.mcpOnlySideEffects,
       abortSignal: options.abortSignal,
       sessionId: options.sessionId,
+      sessionDispatchGuard: options.sessionDispatchGuard,
       internalAgentIsolation: options.internalAgentIsolation,
       ...(options.allowReadonlyFileRead ? { allowReadonlyFileRead: true } : {}),
       ...(options.readonlyFileReadPaths === undefined

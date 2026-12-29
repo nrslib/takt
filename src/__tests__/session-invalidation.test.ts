@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentResponse, WorkflowState } from '../core/models/types.js';
 import {
+  discardPersonaSession,
   invalidateExpectedPersonaSession,
   invalidatePersonaSessionIfExpected,
   withoutExpectedPersonaSession,
@@ -34,6 +35,26 @@ function makeResponse(sessionId?: string): AgentResponse {
     ...(sessionId === undefined ? {} : { sessionId }),
   };
 }
+
+describe('discardPersonaSession', () => {
+  it.each([
+    { current: 'old-session', discarded: 'old-session', notified: true, cleared: true },
+    { current: 'newer-session', discarded: 'old-session', notified: true, cleared: false },
+    { current: 'newer-session', discarded: undefined, notified: false, cleared: false },
+    { current: 'new', discarded: 'new', notified: false, cleared: false },
+  ])('reports the discarded ID without clearing a different current value ($current, $discarded)', ({
+    current, discarded, notified, cleared,
+  }) => {
+    const state = makeState(current);
+    const update = vi.fn();
+    const onSessionDiscard = vi.fn();
+
+    discardPersonaSession(state, 'coder:opencode', discarded, update, onSessionDiscard);
+
+    expect(onSessionDiscard.mock.calls).toEqual(notified ? [['coder:opencode', discarded]] : []);
+    expect(update.mock.calls).toEqual(cleared ? [['coder:opencode', undefined]] : []);
+  });
+});
 
 describe('invalidateExpectedPersonaSession', () => {
   it.each([

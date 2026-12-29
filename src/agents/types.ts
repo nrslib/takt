@@ -104,6 +104,8 @@ export interface RunAgentOptions {
   onSkillPermissionRequest?: SkillPermissionHandler;
   onAskUserQuestion?: AskUserQuestionHandler;
   onDispatch?: (permissionMode: PermissionMode | undefined) => void;
+  /** Recheck a workflow-owned session at the provider's dispatch boundary. */
+  validateSessionForDispatch?: (sessionId: string | undefined) => void;
   bypassPermissions?: boolean;
   language?: Language;
   workflowMeta?: WorkflowMeta;

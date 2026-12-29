@@ -1,3 +1,4 @@
+import { SessionDiscardedBeforeDispatch } from '../shared/types/session-dispatch.js';
 import { EventEmitter } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -505,6 +506,28 @@ describe('callDevin', () => {
     const prompts = requestsOf(server, 'session/prompt');
     expect(prompts).toHaveLength(1);
     expect(prompts[0]?.params?.sessionId).toBe('rare-boater');
+  });
+
+  it('does not send the resume prompt when discarded during ACP set_mode', async () => {
+    const sessionId = 'rare-boater';
+    let discarded = false;
+    const markDispatched = vi.fn();
+    const server = mockAcpServer({}, {
+      'session/set_mode': () => {
+        discarded = true;
+        return {};
+      },
+    });
+    await expect(callDevin('coder', 'prompt', {
+      cwd: '/repo', sessionId,
+      sessionDispatchGuard: {
+        validate(id) { if (discarded && id === sessionId) throw new SessionDiscardedBeforeDispatch(id); },
+        markDispatched,
+      },
+    })).rejects.toBeInstanceOf(SessionDiscardedBeforeDispatch);
+    expect(requestsOf(server, 'session/load')).toHaveLength(1);
+    expect(requestsOf(server, 'session/prompt')).toHaveLength(0);
+    expect(markDispatched).not.toHaveBeenCalled();
   });
 
   it('Given no session, When called, Then session/new returns the session ID', async () => {

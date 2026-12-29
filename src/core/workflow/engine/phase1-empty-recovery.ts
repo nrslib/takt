@@ -20,6 +20,8 @@ import { Phase1ResumeRecoveryError } from '../phase1-recovery-result.js';
 import { Phase1ToolObservations } from '../../../shared/tool-activity/phase1-observations.js';
 import { createLogger } from '../../../shared/utils/debug.js';
 import { sanitizeSensitiveText } from '../../../shared/utils/sensitiveText.js';
+import { SessionDiscardedBeforeDispatch } from '../../../shared/types/session-dispatch.js';
+import { isConcreteSessionId } from './session-invalidation.js';
 
 const log = createLogger('phase1-recovery');
 
@@ -49,6 +51,7 @@ export interface Phase1Attempt {
   readonly instruction: string;
   readonly sessionId: string | undefined;
   readonly recoveryContext?: Phase1RecoveryContext;
+  readonly validateSessionForDispatch?: RunAgentOptions['validateSessionForDispatch'];
 }
 
 interface Phase1EmptyRecoveryOptions extends Pick<RunAgentOptions, 'workflowMeta' | 'language'> {
@@ -109,6 +112,7 @@ interface ObservedPhase1AttemptOptions {
     phaseExecutionId: string,
     iteration: number,
   ) => void) | undefined;
+  readonly onPhaseCancelled?: CompleteObservedPhase1AttemptOptions['onPhaseComplete'];
   readonly onPhaseComplete?: CompleteObservedPhase1AttemptOptions['onPhaseComplete'];
   readonly failurePersona?: string;
   readonly recordFailure?: () => void;
@@ -141,10 +145,12 @@ export async function executeObservedPhase1Attempt(
     sequence: options.attempt.sequence,
   });
   let resolvedPromptParts: PhasePromptParts | undefined;
+  let phaseStarted = false;
   const onPromptResolved = (promptParts: PhasePromptParts): void => {
     resolvedPromptParts = promptParts;
     options.onPromptResolved?.(promptParts);
-    options.onPhaseStart?.(
+    if (options.onPhaseStart === undefined) return;
+    options.onPhaseStart(
       options.eventStep,
       1,
       'execute',
@@ -153,6 +159,7 @@ export async function executeObservedPhase1Attempt(
       phaseExecutionId,
       options.iteration,
     );
+    phaseStarted = true;
   };
   let response: AgentResponse;
   try {
@@ -179,8 +186,23 @@ export async function executeObservedPhase1Attempt(
       content: result.content,
       error: result.error,
       providerUsage: result.providerUsage,
-    }));
+    }), (error) => error instanceof SessionDiscardedBeforeDispatch ? { status: 'cancelled' } : undefined);
   } catch (error) {
+    if (error instanceof SessionDiscardedBeforeDispatch) {
+      if (phaseStarted) {
+        options.onPhaseCancelled?.(
+          options.eventStep,
+          1,
+          'execute',
+          '',
+          'cancelled',
+          undefined,
+          phaseExecutionId,
+          options.iteration,
+        );
+      }
+      throw error;
+    }
     options.onAttemptError?.(error);
     if (resolvedPromptParts !== undefined && options.onPhaseComplete !== undefined) {
       completeObservedPhase1Attempt({
@@ -290,10 +312,12 @@ export async function runPhase1WithEmptyRecovery(
   options: Phase1EmptyRecoveryOptions,
 ): Promise<Phase1EmptyRecoveryResult> {
   let executionCount = 0;
+  let attemptSequence = 0;
   let sessionDiscarded = false;
   let resumeRecoveryFailed = false;
   let observations = new Phase1ToolObservations();
   const discardSession = (sessionId: string | undefined): void => {
+    if (!isConcreteSessionId(sessionId)) return;
     sessionDiscarded = true;
     options.discardSession(sessionId);
   };
@@ -303,30 +327,49 @@ export async function runPhase1WithEmptyRecovery(
     instruction: string,
     sessionId: string | undefined,
     recoveryContext?: Phase1RecoveryContext,
+    discardedBeforeDispatch?: string,
   ): Promise<{ attempt: Phase1Attempt; response: AgentResponse }> => {
     const effectiveSessionId = options.resolveSessionId === undefined ? sessionId : options.resolveSessionId(sessionId);
-    if (sessionId !== undefined && effectiveSessionId === undefined) {
-      discardSession(sessionId);
+    const discardedSessionId = discardedBeforeDispatch
+      ?? (effectiveSessionId === undefined ? sessionId : undefined);
+    if (discardedSessionId !== undefined) {
+      discardSession(discardedSessionId);
       if (reason === 'empty_continuation') {
         reason = 'empty_fresh';
         instruction = options.instruction;
       }
       recoveryContext = {
-        failureReason: 'The previous session was discarded by another parallel sub-step.',
+        failureReason: 'The previous session was discarded.',
         tools: observations.snapshot(),
       };
     }
-    executionCount++;
+    const resolveSessionId = options.resolveSessionId;
+    const validateSessionForDispatch = resolveSessionId === undefined || !isConcreteSessionId(effectiveSessionId)
+      ? undefined
+      : (candidate: string | undefined) => {
+          if (isConcreteSessionId(candidate) && resolveSessionId(candidate) === undefined) {
+            throw new SessionDiscardedBeforeDispatch(candidate);
+          }
+        };
     const attempt: Phase1Attempt = {
-      sequence: executionCount,
+      sequence: ++attemptSequence,
       reason,
       instruction,
       sessionId: effectiveSessionId,
       ...(recoveryContext === undefined ? {} : { recoveryContext }),
+      ...(validateSessionForDispatch === undefined ? {} : { validateSessionForDispatch }),
     };
     const attemptObservations = new Phase1ToolObservations();
+    executionCount++;
+    let rawResponse: AgentResponse;
+    try {
+      rawResponse = await options.execute(attempt, (event) => attemptObservations.observe(event));
+    } catch (error) {
+      if (!(error instanceof SessionDiscardedBeforeDispatch) || validateSessionForDispatch === undefined) throw error;
+      executionCount--;
+      return execute(reason, instruction, undefined, recoveryContext, error.sessionId);
+    }
     observations = attemptObservations;
-    const rawResponse = await options.execute(attempt, (event) => attemptObservations.observe(event));
     const response = withEffectiveSession(rawResponse, effectiveSessionId);
     return { attempt, response };
   };
@@ -363,7 +406,7 @@ export async function runPhase1WithEmptyRecovery(
       resumeRecoveryFailed = true;
       log.warn('Phase 1 resume recovery exhausted the execution limit', {
         step: options.workflowMeta?.context?.assignment?.stepName ?? previous.response.persona,
-        attempt: previous.attempt.sequence,
+        attempt: executionCount,
         failureReason: previous.response.failureCategory,
       });
       const response = { ...previous.response };
@@ -385,7 +428,7 @@ export async function runPhase1WithEmptyRecovery(
       resumeRecoveryFailed = true;
       log.warn('Phase 1 resume recovery failed to transfer the previous attempt', {
         step: options.workflowMeta?.context?.assignment?.stepName ?? previous.response.persona,
-        attempt: retried.attempt.sequence,
+        attempt: executionCount,
         failureReason: isEmptyPhase1Response(retried.response)
           ? PHASE1_EMPTY_OUTPUT_ERROR
           : retried.response.failureCategory ?? retried.response.status,
@@ -449,17 +492,15 @@ export async function runPhase1WithEmptyRecovery(
   }
 
   if (!isEmptyPhase1Response(current.response)) {
-    if (
-      current.attempt.reason === 'empty_fresh'
-      && isProviderErrorEligibleForFreshRetry(current.response)
-      && executionCount < MAX_PHASE1_EXECUTIONS
-    ) {
-      current = await recoverFresh(current, 'provider_error_fresh', options.initialSessionId);
+    const isContinuation = current.attempt.reason === 'empty_continuation';
+    const canRetry = isProviderErrorEligibleForFreshRetry(current.response);
+    const retryInFreshSession = current.attempt.reason === 'empty_fresh'
+      || (isContinuation && current.response.failureCategory === AGENT_FAILURE_CATEGORIES.PROVIDER_STREAM_PARSE_ERROR);
+    if (retryInFreshSession && canRetry && executionCount < MAX_PHASE1_EXECUTIONS) {
+      const discardedSessionId = isContinuation ? current.attempt.sessionId : options.initialSessionId;
+      current = await recoverFresh(current, 'provider_error_fresh', discardedSessionId);
       current = await recoverRefusal(current);
-    } else if (
-      current.attempt.reason !== 'empty_continuation'
-      || !isProviderErrorEligibleForFreshRetry(current.response)
-    ) {
+    } else if (!isContinuation || !canRetry) {
       return finish(current);
     }
   }
@@ -470,8 +511,7 @@ export async function runPhase1WithEmptyRecovery(
     && executionCount < MAX_PHASE1_EXECUTIONS
   ) {
     options.recordSupersededAttempt?.(current.response, current.attempt);
-    // The first continuation is short. If it also fails, rebuild the current instruction with its
-    // notes and delivered interventions, but keep the same session so completed tools are not fresh-replayed.
+    // Keep the same session for the remaining continuation cases so completed tools are not replayed.
     current = await execute(
       'empty_continuation',
       options.instruction,

@@ -1,6 +1,6 @@
 import { writePhaseReportFixture } from './helpers/phase-report-fixture.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 
 vi.mock('../agents/runner.js', () => ({
@@ -22,8 +22,10 @@ vi.mock('../core/workflow/phase-runner.js', () => ({
 }));
 
 import { runAgent } from '../agents/runner.js';
+import { runWithPiSessionDispatch, wrapPiDispatchFetch } from '../infra/pi/session-dispatch.js';
 import { WorkflowEngine, type WorkflowEngineOptions } from '../core/workflow/index.js';
 import { runReportPhase, runStatusJudgmentPhase } from '../core/workflow/phase-runner.js';
+import { runReportPhase as runActualReportPhase } from '../core/workflow/report-phase-runner.js';
 import type { AgentResponse, WorkflowConfig } from '../core/models/index.js';
 import type { LiveInterventionChannel } from '../core/workflow/live-intervention/types.js';
 import { loadPersonaSessions, savePersonaSessions, updatePersonaSession } from '../infra/config/index.js';
@@ -78,6 +80,22 @@ function markProviderDispatch(
   options.onDispatch?.(options.permissionMode);
 }
 
+async function dispatchPiFixture(
+  options: Parameters<typeof runAgent>[2],
+  send: typeof fetch,
+): Promise<void> {
+  const validate = options.validateSessionForDispatch;
+  await runWithPiSessionDispatch(validate === undefined ? undefined : {
+    validate,
+    markDispatched: () => options.onDispatch?.(options.permissionMode),
+  }, options.sessionId, async () => {
+    await wrapPiDispatchFetch(send)('https://fixture.invalid/messages', {
+      method: 'POST', body: JSON.stringify({ sessionId: options.sessionId, permissionMode: options.permissionMode }),
+    });
+    if (validate === undefined) options.onDispatch?.(options.permissionMode);
+  });
+}
+
 describe('ParallelRunner live intervention integration', () => {
   let projectCwd: string;
   let engine: WorkflowEngine | undefined;
@@ -95,6 +113,345 @@ describe('ParallelRunner live intervention integration', () => {
     }
     if (existsSync(projectCwd)) {
       rmSync(projectCwd, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    { route: 'agent', refuse: true, replacement: undefined },
+    { route: 'agent', refuse: false, replacement: undefined },
+    { route: 'parallel-agent', refuse: true, replacement: undefined },
+    { route: 'call', refuse: true, replacement: undefined },
+    { route: 'parallel-call', refuse: true, replacement: undefined },
+    { route: 'parallel-call', refuse: true, replacement: 'valid' },
+  ])('checks the shared session after both children start ($route, refused: $refuse, $replacement)', async ({
+    route, refuse, replacement,
+  }) => {
+    const key = JSON.stringify(['shared-review', 'mock', 'test']);
+    const waitingStarted = createDeferred<void>();
+    const firstRetried = createDeferred<void>();
+    const review = (name: string) => makeStep(name, {
+      session: 'continue', sessionKey: 'shared-review', rules: [makeRule('approved', 'COMPLETE')],
+    });
+    const nested: WorkflowConfig = {
+      name: 'nested-review', subworkflow: { callable: true }, maxSteps: 10,
+      initialStep: 'later-review', steps: [review('later-review')],
+    };
+    const call = (name: string, workflow: WorkflowConfig) => ({
+      name, personaDisplayName: name, instruction: '', kind: 'workflow_call' as const,
+      call: workflow.name, rules: [makeRule('COMPLETE', 'COMPLETE')],
+    });
+    const first: WorkflowConfig = {
+      name: 'first-child', subworkflow: { callable: true }, maxSteps: 10,
+      initialStep: 'first-review', steps: [review('first-review')],
+    };
+    const latestReview = review('later-review');
+    const later = route === 'agent' ? latestReview : route === 'call' ? call('later-review', nested)
+      : makeStep('later-review', {
+        parallel: [route === 'parallel-agent' ? latestReview : call('nested', nested)],
+        rules: [makeRule('all("approved")', 'COMPLETE')],
+      });
+    const waiting: WorkflowConfig = {
+      name: 'waiting-child', subworkflow: { callable: true }, maxSteps: 10, initialStep: 'waiting',
+      steps: [
+        makeStep('waiting', { rules: [makeRule('approved', replacement === undefined ? later.name : 'replace')] }),
+        ...(replacement === undefined ? [] : [{ ...review('replace'), rules: [makeRule('approved', later.name)] }]),
+        later,
+      ],
+    };
+    const config: WorkflowConfig = {
+      name: 'active-parallel-children', maxSteps: 15, initialStep: 'reviews',
+      steps: [makeStep('reviews', {
+        concurrency: 2, parallel: [call('first', first), call('waiting', waiting)],
+        rules: [makeRule('all("approved")', 'COMPLETE')],
+      })],
+    };
+    const firstRequests: Array<string | undefined> = [];
+    const laterRequests: Array<string | undefined> = [];
+    vi.mocked(runAgent).mockImplementation(async (persona, instruction, options) => {
+      markProviderDispatch(persona, instruction, options);
+      if (persona === '../personas/first-review.md') {
+        firstRequests.push(options.sessionId);
+        await waitingStarted.promise;
+        if (refuse && firstRequests.length === 1) {
+          return makeResponse({ status: 'error', content: '', sessionId: undefined, error: 'Resume refused',
+            failureCategory: 'session_continuation_unsupported' });
+        }
+        firstRetried.resolve(undefined);
+        return makeResponse({ content: 'approved', sessionId: undefined });
+      }
+      if (persona === '../personas/waiting.md') {
+        waitingStarted.resolve(undefined);
+        await firstRetried.promise;
+      }
+      if (persona === '../personas/replace.md') {
+        return makeResponse({ content: 'approved', sessionId: replacement });
+      }
+      if (persona === '../personas/later-review.md') laterRequests.push(options.sessionId);
+      return makeResponse({ content: 'approved', sessionId: undefined });
+    });
+    engine = new WorkflowEngine(config, projectCwd, 'test task', {
+      projectCwd, provider: 'mock', model: 'test', initialSessions: { [key]: 'old' },
+      workflowCallResolver: ({ step }) => [first, waiting, nested].find((workflow) => workflow.name === step.call)!,
+    });
+
+    const state = await engine.run();
+
+    expect(state.status).toBe('completed');
+    expect(firstRequests).toEqual(refuse ? ['old', undefined] : ['old']);
+    expect(laterRequests).toEqual([refuse ? replacement : 'old']);
+    expect(state.personaSessions.get(key)).toBe(refuse ? replacement : 'old');
+  });
+
+  it.each([
+    { policy: 'single' as const, completion: false, refuse: true, late: false, candidate: 'old', expected: [undefined] },
+    { policy: 'single' as const, completion: false, refuse: true, late: true, candidate: 'old', expected: [undefined] },
+    { policy: 'single' as const, completion: false, refuse: false, late: true, candidate: 'old', expected: ['old'] },
+    { policy: 'single' as const, completion: true, refuse: true, late: true, candidate: 'old', expected: [undefined] },
+    { policy: 'single' as const, completion: true, refuse: true, late: true, candidate: 'valid', expected: ['valid'] },
+    { policy: 'loop' as const, completion: false, refuse: true, late: true, candidate: 'old', expected: ['old', undefined] },
+  ])('checks the active child session before Companion $policy repair ($completion, $refuse, $late, $candidate)', async ({
+    policy, completion, refuse, late, candidate, expected,
+  }) => {
+    const reviewStarted = createDeferred<void>();
+    const refusalHandled = createDeferred<void>();
+    const sessionKey = JSON.stringify(['shared-companion', 'mock', 'test']);
+    const review = { session: 'continue' as const, sessionKey: 'shared-companion',
+      rules: [makeRule('approved', 'COMPLETE')] };
+    const first: WorkflowConfig = {
+      name: 'refusing-child', subworkflow: { callable: true }, maxSteps: 8, initialStep: 'refuse',
+      steps: [makeStep('refuse', review)],
+    };
+    const waiting: WorkflowConfig = {
+      name: 'companion-child', subworkflow: { callable: true }, maxSteps: 8, initialStep: 'review',
+      companions: {
+        reviewer: { name: 'reviewer', description: 'Review the change.', instruction: 'Review the change.',
+          instructionRef: 'reviewer', intervalMs: 60_000 },
+      },
+      steps: [makeStep('review', {
+        ...review, companion: { fixed: ['reviewer'], pool: [] },
+        ...(completion ? { completionRetry: { minRetry: 0, maxRetry: 1, retryInstruction: 'Review the consumer.' } } : {}),
+      })],
+    };
+    const config: WorkflowConfig = {
+      name: 'companion-child-session-discard', maxSteps: 12, initialStep: 'reviews',
+      steps: [makeStep('reviews', {
+        concurrency: 2,
+        parallel: [first, waiting].map((workflow) => ({
+          name: workflow.name, personaDisplayName: workflow.name, instruction: '',
+          kind: 'workflow_call' as const, call: workflow.name, rules: [makeRule('COMPLETE', 'COMPLETE')],
+        })),
+        rules: [makeRule('all("COMPLETE")', 'COMPLETE')],
+      })],
+    };
+    const refusingRequests: Array<string | undefined> = [];
+    const repairRequests: Array<string | undefined> = [];
+    const preparedRepairs: Array<string | undefined> = [];
+    const sendRepair = vi.fn<typeof fetch>(async (_input, init) => {
+      repairRequests.push((JSON.parse(String(init?.body)) as { sessionId?: string }).sessionId);
+      return new Response();
+    });
+    const repairInstruction = 'Repair the consumer path.';
+    let companionReviews = 0;
+    let judgeCalls = 0;
+    let diffReads = 0;
+    const pauseReview = policy === 'loop' || completion ? 2 : 1;
+    vi.mocked(runAgent).mockImplementation(async (persona, instruction, options, recovery) => {
+      if (instruction.includes(repairInstruction) && options.internalAgentName === undefined
+        && persona === '../personas/review.md') {
+        preparedRepairs.push(options.sessionId);
+        if (late && preparedRepairs.length === (policy === 'loop' ? 2 : 1)) {
+          expect(options.sessionId).toBe(candidate);
+          expect(options.validateSessionForDispatch).toBeTypeOf('function');
+          reviewStarted.resolve(undefined);
+          await refusalHandled.promise;
+        }
+        options.onPromptResolved?.({ systemPrompt: persona, userInstruction: instruction });
+        await dispatchPiFixture(options, sendRepair);
+      } else {
+        markProviderDispatch(persona, instruction, options);
+      }
+      if (options.internalAgentName === 'reviewer') {
+        companionReviews++;
+        if (!late && companionReviews === pauseReview) {
+          reviewStarted.resolve(undefined);
+          await refusalHandled.promise;
+        }
+        const findings = companionReviews <= pauseReview && (!completion || companionReviews > 1)
+          ? [{ severity: 'must_fix', file: 'src/changed.ts', line: 1, finding: repairInstruction }] : [];
+        return makeResponse({ structuredOutput: { findings, notes: null } });
+      }
+      if (options.internalAgentName === 'review-completion-judge') {
+        const complete = ++judgeCalls > 1;
+        return makeResponse({ structuredOutput: {
+          complete, reason: complete ? 'covered' : 'missing consumer',
+          missing_paths: complete ? [] : [{ path: 'consumer.ts', reason: 'not inspected' }],
+        } });
+      }
+      if (persona === '../personas/refuse.md') {
+        refusingRequests.push(options.sessionId);
+        await reviewStarted.promise;
+        if (refuse && refusingRequests.length === 1) {
+          return makeResponse({ status: 'error', content: '', sessionId: undefined, error: 'Resume refused',
+            failureCategory: 'session_continuation_unsupported' });
+        }
+        refusalHandled.resolve(undefined);
+        return makeResponse({ content: 'approved', sessionId: undefined });
+      }
+      if (instruction.includes(repairInstruction)) {
+        if (options.sessionId === undefined) {
+          expect(recovery?.failureReason).toContain('discarded');
+        }
+        return makeResponse({ content: 'repair applied', sessionId: options.sessionId });
+      }
+      return makeResponse({ content: 'reviewed', sessionId: candidate });
+    });
+    engine = new WorkflowEngine(config, projectCwd, 'test task', {
+      projectCwd, provider: 'mock', model: 'test', initialSessions: { [sessionKey]: 'old' },
+      workflowCallResolver: ({ step }) => step.call === first.name ? first : waiting,
+      companionEnabled: true, companionFixPolicy: policy, companionProviders: { reviewer: { provider: 'mock' } },
+      companionDiffReader: {
+        readBaselineSha: async () => 'baseline-sha',
+        readDiff: async () => {
+          const digest = `digest-${++diffReads}`;
+          return { status: 'ok', snapshot: {
+            digest, changedLines: 1, content: '+changed content', changedFiles: ['src/changed.ts'],
+            fileFingerprints: { 'src/changed.ts': digest }, hunkFingerprints: { 'src/changed.ts:1-1': digest },
+            omittedBytes: 0, truncated: false,
+          } };
+        },
+      },
+    });
+
+    const state = await engine.run();
+
+    expect(state.status).toBe('completed');
+    expect(refusingRequests).toEqual(refuse ? ['old', undefined] : ['old']);
+    expect(repairRequests).toEqual(expected);
+    if (late && refuse && candidate === 'old') expect(preparedRepairs).toHaveLength(expected.length + 1);
+    expect(state.stepOutputs.get('reviews')?.content).toContain('repair applied');
+  });
+
+  it.each([
+    { refuse: true, late: false, child: false, reportSessionId: undefined, expected: undefined },
+    { refuse: false, late: false, child: false, reportSessionId: undefined, expected: 'old' },
+    { refuse: true, late: false, child: false, reportSessionId: 'valid', expected: 'valid' },
+    { refuse: true, late: true, child: false, reportSessionId: undefined, expected: undefined },
+    { refuse: false, late: true, child: false, reportSessionId: undefined, expected: 'old' },
+    { refuse: true, late: true, child: false, reportSessionId: 'valid', expected: 'valid' },
+    { refuse: true, late: true, child: true, reportSessionId: undefined, expected: undefined },
+    { refuse: true, late: true, child: true, reportSessionId: undefined, expected: undefined, piDelivery: true },
+  ])('checks each report request for a discarded session ($refuse, late: $late, child: $child, $reportSessionId)', async ({
+    refuse, late, child, reportSessionId, expected, piDelivery,
+  }) => {
+    const provider = piDelivery ? 'pi' : 'mock';
+    const key = JSON.stringify(['shared-review', provider, 'test']);
+    const deliveryStore = piDelivery ? new LiveInterventionFileStore(projectCwd, REPORT_DIR) : undefined;
+    const deliveredInstruction = 'Include the review scope in the report.';
+    await deliveryStore?.issue(deliveredInstruction);
+    const firstReportStarted = createDeferred<void>();
+    const refusalHandled = createDeferred<void>();
+    const scopeFile = '01-scope.md';
+    const decisionsFile = '02-decisions.md';
+    const review = { session: 'continue' as const, sessionKey: 'shared-review',
+      rules: [makeRule('approved', 'COMPLETE')] };
+    const reporter = makeStep('reporter', {
+      ...review, outputContracts: [scopeFile, decisionsFile].map((name) => ({
+        name, format: 'markdown' as const, useJudge: false,
+      })),
+    });
+    const childConfig: WorkflowConfig = {
+      name: 'reporting-child', subworkflow: { callable: true }, maxSteps: 5,
+      initialStep: reporter.name, steps: [reporter],
+    };
+    const childCall = {
+      name: 'reporting-child', instruction: '', personaDisplayName: 'Reporting child',
+      kind: 'workflow_call' as const, call: childConfig.name, rules: [makeRule('COMPLETE', 'COMPLETE')],
+    };
+    const config: WorkflowConfig = {
+      name: 'reports-during-discard', maxSteps: 5, initialStep: 'reviews',
+      steps: [makeStep('reviews', {
+        concurrency: 2, parallel: [child ? childCall : reporter, makeStep('refusing', review)],
+        rules: [makeRule('all("approved")', 'COMPLETE')],
+      })],
+    };
+    const reportRequests: Array<string | undefined> = [];
+    const sendReport = vi.fn<typeof fetch>(async (_input, init) => {
+      const request = JSON.parse(String(init?.body)) as { sessionId?: string; permissionMode: string };
+      expect(request.permissionMode).toBe('readonly');
+      reportRequests.push(request.sessionId);
+      return new Response();
+    });
+    const sendWork = vi.fn<typeof fetch>(async () => new Response());
+    const preparedReports: Array<string | undefined> = [];
+    const refusingRequests: Array<string | undefined> = [];
+    vi.mocked(runReportPhase).mockImplementation(runActualReportPhase);
+    vi.mocked(runAgent).mockImplementation(async (persona, instruction, options) => {
+      if (options.executionPhase !== 2) {
+        if (deliveryStore === undefined) markProviderDispatch(persona, instruction, options);
+        else {
+          options.onPromptResolved?.({ systemPrompt: persona ?? '', userInstruction: instruction });
+          await dispatchPiFixture(options, sendWork);
+        }
+      }
+      if (persona === '../personas/refusing.md') {
+        refusingRequests.push(options.sessionId);
+        await firstReportStarted.promise;
+        if (refuse && refusingRequests.length === 1) {
+          return makeResponse({ status: 'error', content: '', sessionId: undefined, error: 'Resume refused',
+            failureCategory: 'session_continuation_unsupported' });
+        }
+        if (!refuse) refusalHandled.resolve(undefined);
+        return makeResponse({ content: 'approved', sessionId: refuse ? 'replacement' : undefined });
+      }
+      if (options.executionPhase !== 2) {
+        return makeResponse({ content: 'approved', sessionId: 'old' });
+      }
+      preparedReports.push(options.sessionId);
+      if (late && preparedReports.length === 2) {
+        firstReportStarted.resolve(undefined);
+        await refusalHandled.promise;
+      }
+      options.onPromptResolved?.({ systemPrompt: persona ?? '', userInstruction: instruction });
+      await dispatchPiFixture(options, sendReport);
+      if (reportRequests.length === 1) {
+        if (!late) {
+          firstReportStarted.resolve(undefined);
+          await refusalHandled.promise;
+        }
+        return makeResponse({ content: '# Scope', sessionId: reportSessionId });
+      }
+      return makeResponse({ content: '# Decisions', sessionId: undefined });
+    });
+    engine = new WorkflowEngine(config, projectCwd, 'test task', {
+      projectCwd, provider, model: 'test', reportDirName: REPORT_DIR, initialSessions: { [key]: 'old' },
+      ...(deliveryStore === undefined ? {} : { liveIntervention: deliveryStore }),
+      ...(child ? { workflowCallResolver: () => childConfig } : {}),
+      onSessionUpdate: (sessionKey, id) => {
+        if (sessionKey === key && id === 'replacement') refusalHandled.resolve(undefined);
+      },
+    });
+
+    const state = await engine.run();
+
+    expect(state.status).toBe('completed');
+    expect(refusingRequests).toEqual(refuse ? ['old', undefined] : ['old']);
+    expect(reportRequests).toEqual(['old', expected]);
+    if (late && refuse && reportSessionId === undefined) expect(preparedReports).toEqual(['old', 'old', undefined]);
+    expect(state.personaSessions.get(key)).toBe(expected ?? 'replacement');
+    const reportDir = join(projectCwd, '.takt', 'runs', REPORT_DIR, 'reports');
+    const reportCalls = vi.mocked(runReportPhase).mock.calls.filter(([step]) => step.name === reporter.name);
+    expect(reportCalls).toHaveLength(1);
+    const publicationDir = reportCalls[0]![2].reportDir;
+    if (child) expect(dirname(publicationDir)).toBe(join(reportDir, 'subworkflows'));
+    else expect(publicationDir).toBe(reportDir);
+    expect(readFileSync(join(publicationDir, scopeFile), 'utf8')).toContain('# Scope');
+    expect(readFileSync(join(publicationDir, decisionsFile), 'utf8')).toContain('# Decisions');
+    if (deliveryStore !== undefined) {
+      expect(deliveryStore.read()).toMatchObject({ pending: 0, deliveredNextStep: 1, deliveredSameSession: 0 });
+      const deliveries = readFileSync(deliveryStore.getFilePath(), 'utf8').trim().split('\n')
+        .map((line) => JSON.parse(line) as Record<string, unknown>)
+        .filter((event) => event.type === 'delivered');
+      expect(deliveries).toEqual([expect.objectContaining({ mode: 'next_step', instructionIds: [1] })]);
     }
   });
 
@@ -350,6 +707,264 @@ describe('ParallelRunner live intervention integration', () => {
     expect(sessions.slice(2)).not.toContain('old-session');
     if (restartAt === 'none') expect(sessions[2]).toBe('fresh-session');
     expect(state.personaSessions.get(sessionKey)).toBe('after-session');
+  });
+
+  it.each([
+    { nextKind: 'agent', refuse: true },
+    { nextKind: 'workflow_call', refuse: true },
+    { nextKind: 'workflow_call', refuse: false },
+  ])('resolves the waiting $nextKind session before dispatch (refused: $refuse)', async ({ nextKind, refuse }) => {
+    const sessionKey = JSON.stringify(['shared-review', 'mock', 'test']);
+    const review = (name: string) => makeStep(name, {
+      session: 'continue', sessionKey: 'shared-review', rules: [makeRule('approved', 'COMPLETE')],
+    });
+    const child = (name: string, reviewer: string): WorkflowConfig => ({
+      name, subworkflow: { callable: true }, maxSteps: 8, initialStep: reviewer, steps: [review(reviewer)],
+    });
+    const first = child('first-child', 'first-review');
+    const waiting = child('waiting-child', 'waiting-review');
+    const call = (name: string, workflow: WorkflowConfig) => ({
+      name, personaDisplayName: name, instruction: '', kind: 'workflow_call' as const,
+      call: workflow.name, rules: [makeRule('COMPLETE', 'COMPLETE')],
+    });
+    const config: WorkflowConfig = {
+      name: 'queued-parallel-reviews', maxSteps: 12, initialStep: 'reviews',
+      steps: [makeStep('reviews', {
+        concurrency: 1,
+        parallel: [call('first', first), nextKind === 'agent' ? review('waiting-review') : call('waiting', waiting)],
+        rules: [makeRule('all("approved")', 'COMPLETE')],
+      })],
+    };
+    const firstRequests: Array<string | undefined> = [];
+    const waitingRequests: Array<string | undefined> = [];
+    const waitingUpdate = nextKind === 'workflow_call' && refuse ? 'waiting-session' : undefined;
+    vi.mocked(runAgent).mockImplementation(async (persona, instruction, options) => {
+      markProviderDispatch(persona, instruction, options);
+      if (options.workflowMeta?.currentStep === 'first-review') {
+        firstRequests.push(options.sessionId);
+        if (refuse && firstRequests.length === 1) {
+          return makeResponse({ status: 'error', content: '', error: 'Resume refused', sessionId: undefined,
+            failureCategory: 'session_continuation_unsupported' });
+        }
+        return makeResponse({ content: 'approved', sessionId: refuse ? 'replacement' : undefined });
+      }
+      waitingRequests.push(options.sessionId);
+      return makeResponse({ content: 'approved', sessionId: waitingUpdate });
+    });
+    engine = new WorkflowEngine(config, projectCwd, 'test task', {
+      projectCwd, provider: 'mock', model: 'test',
+      initialSessions: { [sessionKey]: 'old-session' },
+      workflowCallResolver: ({ step }) => step.call === first.name ? first : waiting,
+    });
+
+    const state = await engine.run();
+
+    expect(state.status).toBe('completed');
+    expect(firstRequests).toEqual(refuse ? ['old-session', undefined] : ['old-session']);
+    expect(waitingRequests).toEqual([refuse ? undefined : 'old-session']);
+    expect(state.personaSessions.get(sessionKey)).toBe(waitingUpdate ?? (refuse ? 'replacement' : 'old-session'));
+  });
+
+  it.each([
+    { failure: 'listener', priorSession: 'old-session', expected: undefined },
+    { failure: 'rule', priorSession: 'old-session', expected: undefined },
+    { failure: 'rule', priorSession: 'valid-parent', expected: 'valid-parent' },
+  ])('filters the session on restart before merge after a child $failure error ($priorSession)', async ({
+    failure, priorSession, expected,
+  }) => {
+    const store = new LiveInterventionFileStore(projectCwd, REPORT_DIR);
+    const sessionKey = JSON.stringify(['shared-restart', 'mock', 'test']);
+    const refusalStarted = createDeferred<void>();
+    const siblingSaved = createDeferred<void>();
+    const childCompleted = createDeferred<void>();
+    const entryRequests: Array<string | undefined> = [];
+    const refusalRequests: Array<string | undefined> = [];
+    const completionStatuses: string[] = [];
+    const parentSaves: Array<string | undefined> = [];
+    let siblingAttempts = 0;
+    const child: WorkflowConfig = {
+      name: 'restart-child', subworkflow: { callable: true, returns: ['accepted', 'unmatched'] },
+      maxSteps: 12, initialStep: 'child-entry',
+      steps: [
+        makeStep('child-entry', {
+          session: 'continue', sessionKey: 'shared-restart', rules: [makeRule('approved', 'child-parallel')],
+        }),
+        makeStep('child-parallel', {
+          concurrency: 2,
+          parallel: ['refusing-leaf', 'saving-leaf'].map((name) => makeStep(name, {
+            session: 'continue', sessionKey: 'shared-restart',
+            rules: [makeRule('approved', 'COMPLETE'), makeRule('rejected', 'ABORT')],
+          })),
+          rules: [makeRule('all("approved")', 'child-result')],
+        }),
+        makeStep('child-result', {
+          rules: [
+            { condition: makeRule('approved', 'COMPLETE').condition, returnValue: 'accepted' },
+            { condition: makeRule('rejected', 'COMPLETE').condition, returnValue: 'unmatched' },
+          ],
+        }),
+      ],
+    };
+    const config: WorkflowConfig = {
+      name: 'restart-parent', maxSteps: 20, initialStep: 'parent-parallel',
+      steps: [makeStep('parent-parallel', {
+        concurrency: 2,
+        parallel: [
+          { name: 'delegate', personaDisplayName: 'delegate', instruction: '', kind: 'workflow_call',
+            call: child.name, rules: [makeRule('accepted', 'COMPLETE')] },
+          makeStep('restart-trigger', { rules: [makeRule('approved', 'COMPLETE')] }),
+        ],
+        rules: [makeRule('all("approved")', 'COMPLETE')],
+      })],
+    };
+    vi.mocked(runStatusJudgmentPhase).mockImplementation(async (step) => {
+      if (step.name === 'saving-leaf') siblingSaved.resolve(undefined);
+      return { label: 'approved', method: 'auto_select' };
+    });
+    vi.mocked(mockRuleEvaluation).mockImplementation((step) => ({
+      index: step.name === 'child-result' && failure === 'rule' && entryRequests.length === 1 ? 1 : 0,
+      method: 'phase3_tag',
+    }));
+    vi.mocked(runAgent).mockImplementation(async (persona, instruction, options) => {
+      markProviderDispatch(persona, instruction, options);
+      switch (options.workflowMeta?.currentStep) {
+        case 'child-entry':
+          entryRequests.push(options.sessionId);
+          return makeResponse({ sessionId: entryRequests.length === 1 ? 'old-session' : undefined });
+        case 'refusing-leaf':
+          refusalRequests.push(options.sessionId);
+          if (refusalRequests.length === 1) {
+            refusalStarted.resolve(undefined);
+            await siblingSaved.promise;
+            return makeResponse({ status: 'error', content: '', error: 'Resume refused', sessionId: undefined,
+              failureCategory: 'session_continuation_unsupported' });
+          }
+          return makeResponse({ sessionId: undefined });
+        case 'saving-leaf':
+          if (entryRequests.length === 1) {
+            await refusalStarted.promise;
+            return makeResponse({ sessionId: 'sibling-session' });
+          }
+          return makeResponse({ sessionId: undefined });
+        case 'restart-trigger':
+          if (++siblingAttempts === 1) {
+            await childCompleted.promise;
+            await store.issue('Restart before merging child results');
+          }
+          return makeResponse({ sessionId: undefined });
+        default:
+          return makeResponse({ sessionId: undefined });
+      }
+    });
+    engine = new WorkflowEngine(config, projectCwd, 'test task', {
+      ...createEngineOptions(projectCwd, store), model: 'test',
+      initialSessions: { [sessionKey]: priorSession },
+      onSessionUpdate: (key, id) => { if (key === sessionKey) parentSaves.push(id); },
+      workflowCallResolver: () => child,
+    });
+    const terminalError = new Error('completion listener failed');
+    engine.on('workflow_call:complete', (event) => {
+      if (event.step !== 'delegate') return;
+      completionStatuses.push(event.result.status);
+      if (completionStatuses.length === 1) {
+        childCompleted.resolve(undefined);
+        if (failure === 'listener') throw terminalError;
+      }
+    });
+
+    const state = await engine.run();
+
+    expect(state.status).toBe('completed');
+    expect(completionStatuses).toEqual([failure === 'rule' ? 'failed' : 'completed', 'completed']);
+    expect(refusalRequests.slice(0, 2)).toEqual(['old-session', undefined]);
+    expect(entryRequests).toEqual([priorSession, expected]);
+    expect(parentSaves).toEqual(priorSession === 'old-session' ? [undefined] : []);
+    expect(state.personaSessions.get(sessionKey)).toBe(expected);
+    expect(store.read().deliveredNextStep).toBe(1);
+  }, 20_000);
+
+  it('does not restore a session refused inside a child after its sibling saved a replacement', async () => {
+    const store = new LiveInterventionFileStore(projectCwd, REPORT_DIR);
+    const sessionKey = JSON.stringify(['shared-child-review', 'mock', 'test']);
+    const refusalStarted = createDeferred<void>();
+    const siblingSaved = createDeferred<void>();
+    const restartedLeafStarted = createDeferred<void>();
+    const refusedRequests: Array<string | undefined> = [];
+    const siblingRequests: Array<string | undefined> = [];
+    const childContinuationRequests: Array<string | undefined> = [];
+    const mergedSessions: Array<string | undefined> = [];
+    let sessionBeforeRestart: string | undefined;
+    const childConfig: WorkflowConfig = {
+      name: 'shared-session-child', subworkflow: { callable: true }, maxSteps: 8, initialStep: 'child-parallel',
+      steps: [makeStep('child-parallel', {
+        concurrency: 2,
+        parallel: ['refusing-leaf', 'sibling-leaf'].map((name) => makeStep(name, {
+          session: 'continue', sessionKey: 'shared-child-review',
+          rules: [makeRule('approved', 'COMPLETE'), makeRule('rejected', 'ABORT')],
+        })),
+        rules: [makeRule('all("approved")', 'child-after')],
+      }), makeStep('child-after', {
+        session: 'continue', sessionKey: 'shared-child-review', rules: [makeRule('approved', 'COMPLETE')],
+      })],
+    };
+    const config: WorkflowConfig = {
+      name: 'shared-session-parent', maxSteps: 12, initialStep: 'parent-parallel',
+      steps: [makeStep('parent-parallel', {
+        parallel: [{ name: 'delegate', personaDisplayName: 'delegate', instruction: '',
+          kind: 'workflow_call', call: childConfig.name, rules: [makeRule('COMPLETE', 'COMPLETE')] }],
+        rules: [makeRule('approved', 'COMPLETE'), makeRule('rejected', 'ABORT')],
+      })],
+    };
+    let parentJudgments = 0;
+    vi.mocked(runStatusJudgmentPhase).mockImplementation(async (step) => {
+      if (step.name === 'sibling-leaf') siblingSaved.resolve(undefined);
+      if (step.name === 'parent-parallel' && ++parentJudgments === 1) {
+        sessionBeforeRestart = mergedSessions.at(-1);
+        await store.issue('Restart the parent after merging the child sessions');
+      }
+      return { label: 'approved', method: 'auto_select' };
+    });
+    vi.mocked(runAgent).mockImplementation(async (persona, instruction, options) => {
+      markProviderDispatch(persona, instruction, options);
+      switch (options.workflowMeta?.currentStep) {
+        case 'refusing-leaf':
+          refusedRequests.push(options.sessionId);
+          if (refusedRequests.length === 1) {
+            refusalStarted.resolve(undefined);
+            await siblingSaved.promise;
+            return makeResponse({ status: 'error', content: '', error: 'Child resume refused', sessionId: undefined,
+              failureCategory: 'session_continuation_unsupported' });
+          }
+          if (refusedRequests.length === 3) restartedLeafStarted.resolve(undefined);
+          return makeResponse({ content: 'Refusing leaf approved', sessionId: undefined });
+        case 'sibling-leaf':
+          siblingRequests.push(options.sessionId);
+          await (siblingRequests.length === 1 ? refusalStarted.promise : restartedLeafStarted.promise);
+          return makeResponse({ content: 'Sibling approved', sessionId: 'sibling-session' });
+        case 'child-after':
+          childContinuationRequests.push(options.sessionId);
+          return makeResponse({ content: 'Child approved', sessionId: undefined });
+        default:
+          throw new Error(`Unexpected mock step: ${options.workflowMeta?.currentStep}`);
+      }
+    });
+    engine = new WorkflowEngine(config, projectCwd, 'test task', {
+      ...createEngineOptions(projectCwd, store), model: 'test',
+      initialSessions: { [sessionKey]: 'old-session' },
+      onSessionUpdate: (key, id) => { if (key === sessionKey) mergedSessions.push(id); },
+      workflowCallResolver: () => childConfig,
+    });
+
+    const state = await engine.run();
+
+    expect(state.status).toBe('completed');
+    expect(parentJudgments).toBe(2);
+    expect(siblingRequests[0]).toBe('old-session');
+    expect(childContinuationRequests).toEqual(['sibling-session', 'sibling-session']);
+    expect(sessionBeforeRestart).toBe('sibling-session');
+    expect(refusedRequests).toEqual(['old-session', undefined, undefined]);
+    expect(siblingRequests).toEqual(['old-session', undefined]);
+    expect(state.personaSessions.get(sessionKey)).toBe('sibling-session');
   });
 
   it.each([
@@ -1439,6 +2054,110 @@ describe('ParallelRunner live intervention integration', () => {
       instructions: [expect.objectContaining({ state: 'deliveredNextStep' })],
     });
   });
+
+  it.each(['before-start', 'after-start'] as const)(
+    'routes a scoped instruction when a parallel child discards the shared session (%s)',
+    async (issuedAt) => {
+      const store = new LiveInterventionFileStore(projectCwd, REPORT_DIR);
+      const liveInstruction = 'Check the shared session result.';
+      const session = { session: 'continue' as const, sessionKey: 'shared-review' };
+      const key = JSON.stringify([session.sessionKey, 'mock', 'test']);
+      const firstStarted = createDeferred<void>();
+      const secondStarted = createDeferred<void>();
+      const releaseRefusal = createDeferred<void>();
+      const firstRetried = createDeferred<void>();
+      const first: WorkflowConfig = {
+        name: 'first-child', subworkflow: { callable: true }, maxSteps: 8, initialStep: 'first-review',
+        steps: [makeStep('first-review', { ...session, rules: [makeRule('approved', 'COMPLETE')] })],
+      };
+      const second: WorkflowConfig = {
+        name: 'second-child', subworkflow: { callable: true }, maxSteps: 8, initialStep: 'second-review',
+        steps: [
+          makeStep('second-review', { ...session, rules: [makeRule('approved', 'follow-up')] }),
+          makeStep('follow-up', { ...session, rules: [makeRule('approved', 'COMPLETE')] }),
+        ],
+      };
+      const config: WorkflowConfig = {
+        name: 'parallel-live-shared-session', maxSteps: 12, initialStep: 'reviews',
+        steps: [makeStep('reviews', {
+          concurrency: 2,
+          parallel: [first, second].map(({ name }) => ({
+            name, personaDisplayName: name, instruction: '', kind: 'workflow_call' as const,
+            call: name, rules: [makeRule('COMPLETE', 'COMPLETE')],
+          })),
+          rules: [makeRule('all("COMPLETE")', 'COMPLETE')],
+        })],
+      };
+      const requests = new Map<string, Array<{ sessionId: string | undefined; hasInstruction: boolean }>>();
+      const transportRequests: Array<string | undefined> = [];
+      const send = vi.fn<typeof fetch>(async (_input, init) => {
+        transportRequests.push((JSON.parse(String(init?.body)) as { sessionId?: string }).sessionId);
+        return new Response();
+      });
+      vi.mocked(runAgent).mockImplementation(async (persona, instruction, options) => {
+        const name = persona ?? '';
+        const calls = requests.get(name) ?? [];
+        calls.push({ sessionId: options.sessionId, hasInstruction: instruction.includes(liveInstruction) });
+        requests.set(name, calls);
+        options.onPromptResolved?.({ systemPrompt: persona ?? '', userInstruction: instruction });
+        await dispatchPiFixture(options, send);
+        if (name === '../personas/first-review.md') {
+          if (calls.length === 1) {
+            firstStarted.resolve(undefined);
+            await releaseRefusal.promise;
+            return makeResponse({
+              status: 'error', content: '', sessionId: undefined, error: 'Resume refused',
+              failureCategory: 'session_continuation_unsupported',
+            });
+          }
+          firstRetried.resolve(undefined);
+        }
+        if (name === '../personas/second-review.md' && calls.length === 1) {
+          secondStarted.resolve(undefined);
+          await firstRetried.promise;
+        }
+        return makeResponse({ content: 'approved', sessionId: options.sessionId });
+      });
+      if (issuedAt === 'before-start') await store.issue(liveInstruction);
+      engine = new WorkflowEngine(config, projectCwd, 'test task', {
+        ...createEngineOptions(projectCwd, store), model: 'test', initialSessions: { [key]: 'old' },
+        workflowCallResolver: ({ step }) => step.call === first.name ? first : second,
+      });
+      const run = engine.run();
+      await Promise.race([
+        Promise.all([firstStarted.promise, secondStarted.promise]),
+        run.then(({ status }) => { throw new Error(`Stopped before the two children started: ${status}`); }),
+      ]);
+      if (issuedAt === 'after-start') {
+        await store.issue(liveInstruction);
+        expect(store.read().pending).toBe(1);
+      }
+      releaseRefusal.resolve(undefined);
+      const state = await run;
+      const deliveries = readFileSync(store.getFilePath(), 'utf8').trim().split('\n')
+        .map((line) => JSON.parse(line) as Record<string, unknown>)
+        .filter((event) => event.type === 'delivered');
+
+      const beforeStart = issuedAt === 'before-start';
+      expect(state.status).toBe('completed');
+      expect(requests.get('../personas/first-review.md')?.map(({ sessionId }) => sessionId))
+        .toEqual(beforeStart ? ['old', undefined] : ['old', undefined, undefined]);
+      expect(requests.get('../personas/second-review.md')).toEqual([
+        { sessionId: 'old', hasInstruction: beforeStart },
+        ...(beforeStart ? [] : [{ sessionId: undefined, hasInstruction: true }]),
+      ]);
+      expect(requests.get('../personas/follow-up.md')?.map(({ sessionId }) => sessionId))
+        .toEqual(beforeStart ? [undefined] : [undefined, undefined]);
+      expect(state.personaSessions.has(key)).toBe(false);
+      expect(transportRequests.filter((id) => id === 'old')).toHaveLength(2);
+      expect(deliveries).toEqual([expect.objectContaining({
+        mode: 'next_step',
+        target: beforeStart ? 'parallel_step' : 'parallel_restart',
+        instructionIds: [1],
+      })]);
+      expect(store.read()).toMatchObject({ pending: 0, deliveredNextStep: 1, deliveredSameSession: 0 });
+    },
+  );
 
   it('keeps the parent parallel resume frame without a live intervention', async () => {
     const store = new LiveInterventionFileStore(projectCwd, REPORT_DIR);

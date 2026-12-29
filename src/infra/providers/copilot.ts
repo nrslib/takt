@@ -25,6 +25,7 @@ function toCopilotOptions(options: ProviderCallOptions): CopilotCallOptions {
     cwd: options.cwd,
     abortSignal: options.abortSignal,
     sessionId: options.sessionId,
+    sessionDispatchGuard: options.sessionDispatchGuard,
     model: options.model,
     effort: options.effort ?? options.providerOptions?.copilot?.effort,
     permissionMode: options.permissionMode,
@@ -40,6 +41,7 @@ function toCopilotOptions(options: ProviderCallOptions): CopilotCallOptions {
 
 /** Copilot provider — delegates to GitHub Copilot CLI */
 export class CopilotProvider implements Provider {
+  readonly validatesSessionAtDispatch = true;
   readonly supportsStructuredOutput = false;
   readonly supportsNativeImageInput = false;
   readonly supportedMcpTransports: ReadonlySet<'stdio' | 'sse' | 'http'> = new Set(['stdio', 'http']);

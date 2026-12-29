@@ -28,6 +28,7 @@ function toClaudeOptions(options: ProviderCallOptions): ClaudeCallOptions {
     mcpOnlySideEffects: options.mcpOnlySideEffects,
     abortSignal: options.abortSignal,
     sessionId: options.sessionId,
+    sessionDispatchGuard: options.sessionDispatchGuard,
     internalAgentIsolation: options.internalAgentIsolation,
     ...(options.allowReadonlyFileRead ? { allowReadonlyFileRead: true } : {}),
     ...(options.readonlyFileReadPaths === undefined
@@ -69,6 +70,7 @@ function toClaudeLaunchOptions(options: ProviderCallOptions): ClaudeCallOptions 
 }
 
 export class ClaudeProvider implements Provider {
+  readonly validatesSessionAtDispatch = true;
   readonly nativeStructuredOutputToolName = PROVIDER_NATIVE_STRUCTURED_OUTPUT_TOOL_NAME;
   readonly supportsMcpOnlySideEffects = true;
   readonly supportsStrictToolAllowlist = true;

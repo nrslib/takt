@@ -6,6 +6,7 @@
  */
 
 import type { AgentResponse } from '../../core/models/index.js';
+import { SessionDiscardedBeforeDispatch } from '../../shared/types/session-dispatch.js';
 import type { OpenCodeExecutionContext } from './execution-context.js';
 import { normalizeOpenCodeExternalDirectories, normalizeOpenCodeWorkspaceDirectories } from './external-directories.js';
 import { isOpenCodeManagerExternalDirectoryRequestAllowed, resolveOpenCodeManagerAccess } from './manager-access.js';
@@ -719,7 +720,11 @@ interface OpenCodeCallState {
   maxAttempts: number;
 }
 
-const RETRY_ATTEMPT = Symbol('retry-open-code-attempt');
+const RETRY_ATTEMPT = { retry: true } as const;
+type OpenCodeAttemptResult = AgentResponse | {
+  readonly retry: true;
+  readonly rateLimitBeforeRetry?: AgentResponse;
+};
 
 export class OpenCodeAttemptRunner {
   private isRetriableError(message: string, abortCause?: OpenCodeAbortCause): boolean {
@@ -839,6 +844,12 @@ export class OpenCodeAttemptRunner {
                 directory: options.cwd,
                 ...(options.sessionId === undefined ? {} : { sessionID: options.sessionId }),
                 agent: selectTaktAgent(options),
+                ...(options.sessionDispatchGuard === undefined ? {} : {
+                  validateSession: () => {
+                    signal.throwIfAborted();
+                    options.sessionDispatchGuard?.validate(options.sessionId);
+                  },
+                }),
               }, { signal });
               throwIfSharedServerInvalidated(acquired.invalidationSignal);
             } finally {
@@ -846,6 +857,7 @@ export class OpenCodeAttemptRunner {
             }
             break;
           } catch (error) {
+            if (error instanceof SessionDiscardedBeforeDispatch) throw error;
             lastError = error;
             if (options.callerManagedSession || timedOut || callAbortController.signal.aborted || !this.isRetriableError(getErrorMessage(error), 'prompt') || resolutionAttempt === OPENCODE_RETRY_MAX_ATTEMPTS) {
               break;
@@ -940,6 +952,7 @@ export class OpenCodeAttemptRunner {
         toolGuardRecovery: createToolGuardRecoveryState(activeGuardSuite.policy.toolGuard.editCorrectionLimit),
         maxAttempts: OPENCODE_RETRY_MAX_ATTEMPTS,
       };
+      let rateLimitBeforeRetry: AgentResponse | undefined;
       for (let attempt = 1; attempt <= callState.maxAttempts; attempt++) {
         guardedOptions.onActivity?.({ kind: 'attempt_started' });
         const result = await this.runAttempt(
@@ -951,8 +964,10 @@ export class OpenCodeAttemptRunner {
           activeGuardSuite,
           callState,
           executionContext,
+          rateLimitBeforeRetry,
         );
-        if (result !== RETRY_ATTEMPT) return result;
+        if (!('retry' in result)) return result;
+        rateLimitBeforeRetry = result.rateLimitBeforeRetry;
       }
       throw new Error('Unreachable: OpenCode retry loop exhausted without returning');
     } finally {
@@ -971,7 +986,8 @@ export class OpenCodeAttemptRunner {
   guardSuite: OpenCodeGuardSuite,
   callState: OpenCodeCallState,
   executionContext: OpenCodeExecutionContext,
-  ): Promise<AgentResponse | typeof RETRY_ATTEMPT> {
+  rateLimitBeforeRetry: AgentResponse | undefined,
+  ): Promise<OpenCodeAttemptResult> {
   const streamAbortController = new AbortController();
   let timeoutMessage = OPENCODE_STREAM_ABORTED_MESSAGE;
   let abortCause: OpenCodeAbortCause | undefined;
@@ -994,6 +1010,7 @@ export class OpenCodeAttemptRunner {
   let finalizationInvalidationError: OpenCodeSharedServerInvalidationError | undefined;
   let attemptCleanupError: AggregateError | undefined;
   let rateLimitClass: RateLimitClass = 'NotRateLimit';
+  let promptDispatched = false;
   let toolExecutionObserved = false;
   // tool-loop correction attempt は直前の attempt のセッションを再開する
   // （同一セッション内で1回だけの是正指示 — tool-guard.ts 参照）。
@@ -1007,6 +1024,7 @@ export class OpenCodeAttemptRunner {
   let promptCompletion: Promise<unknown> | undefined;
   let promptCompletionWait: Promise<void> | undefined;
   let promptError: string | undefined;
+  let sessionDispatchError: SessionDiscardedBeforeDispatch | undefined;
   let resumeFailureCategory: AgentFailureCategory | undefined;
   const attemptSensitiveSources: unknown[] = [
     { opencodeApiKey: options.opencodeApiKey },
@@ -1122,14 +1140,20 @@ export class OpenCodeAttemptRunner {
     message: string,
     classification: RateLimitClass,
     failedSessionId: string | undefined,
-  ): Promise<AgentResponse | typeof RETRY_ATTEMPT> => {
+  ): Promise<OpenCodeAttemptResult> => {
     throwIfCallAborted();
     throwIfServerInvalidated();
     if (!options.callerManagedSession && compactionStop === undefined && classification === 'Transient' && !toolExecutionObserved && attempt < OPENCODE_RETRY_MAX_ATTEMPTS) {
       await this.waitForRetryDelay(attempt, options.abortSignal);
       throwIfCallAborted();
       throwIfServerInvalidated();
-      return RETRY_ATTEMPT;
+      if (!promptDispatched || failedSessionId === undefined) return RETRY_ATTEMPT;
+      return {
+        ...RETRY_ATTEMPT,
+        rateLimitBeforeRetry: this.buildRateLimitedResponse(
+          agentType, failedSessionId, sanitizeAttemptError(message), attempt - 1,
+        ),
+      };
     }
     const response = this.buildRateLimitedResponse(agentType, failedSessionId,
       sanitizeAttemptError(message), attempt - 1);
@@ -1146,9 +1170,9 @@ export class OpenCodeAttemptRunner {
     streamAbortController.abort(new Error(failure.verdict.reason));
   });
 
-  let attemptResult: AgentResponse | typeof RETRY_ATTEMPT;
+  let attemptResult: OpenCodeAttemptResult;
   try {
-    attemptResult = await (async (): Promise<AgentResponse | typeof RETRY_ATTEMPT> => {
+    attemptResult = await (async (): Promise<OpenCodeAttemptResult> => {
   try {
     log.debug('Starting OpenCode session', {
       agentType,
@@ -1255,6 +1279,12 @@ export class OpenCodeAttemptRunner {
     if (activeSessionId === undefined) {
       throw new Error('OpenCode session ID is required');
     }
+    const dispatchGuard = options.sessionDispatchGuard;
+    const validateSession = dispatchGuard === undefined ? undefined : () => {
+      streamAbortController.signal.throwIfAborted();
+      dispatchGuard.validate(activeSessionId);
+    };
+    validateSession?.();
     sessionLifecycle = createOpenCodeSessionLifecycle({
       client: opencodeApiClient,
       sessionId: activeSessionId,
@@ -1324,12 +1354,29 @@ export class OpenCodeAttemptRunner {
       ...(options.variant !== undefined ? { variant: options.variant } : {}),
       ...(options.systemPrompt !== undefined ? { system: options.systemPrompt } : {}),
       parts: [{ type: 'text' as const, text: promptText }],
+      ...(dispatchGuard === undefined ? {} : {
+        validateSession,
+        onPromptDispatch: () => {
+          promptDispatched = true;
+          sessionLifecycle?.markPromptSent();
+          dispatchGuard.markDispatched();
+          emitInit(options.onStream, options.model, activeSessionId);
+        },
+      }),
     };
     throwIfCallAborted();
-    sessionLifecycle.markPromptSent();
+    if (dispatchGuard === undefined) {
+      promptDispatched = true;
+      sessionLifecycle.markPromptSent();
+    }
     promptCompletion = opencodeApiClient.session.promptAsync(promptPayload, {
       signal: streamAbortController.signal,
     }).catch((error) => {
+      if (error instanceof SessionDiscardedBeforeDispatch) {
+        sessionDispatchError = error;
+        streamAbortController.abort(error);
+        return;
+      }
       promptError = getErrorMessage(error);
       resumeFailureCategory = rejectedResumeCategory(error, options);
       if (!streamAbortController.signal.aborted) {
@@ -1339,7 +1386,7 @@ export class OpenCodeAttemptRunner {
       }
     });
 
-    emitInit(options.onStream, options.model, activeSessionId);
+    if (dispatchGuard === undefined) emitInit(options.onStream, options.model, activeSessionId);
 
     let content = '';
     let success = true;
@@ -1949,6 +1996,7 @@ export class OpenCodeAttemptRunner {
       streamAbortController.abort();
     }
     await awaitPromptCompletion();
+    if (sessionDispatchError !== undefined) throw sessionDispatchError;
     throwIfCallAborted();
     throwIfServerInvalidated();
     if (promptError !== undefined) {
@@ -2167,6 +2215,16 @@ export class OpenCodeAttemptRunner {
       ...(attempt > 1 ? { retryCount: attempt - 1 } : {}),
     };
   } catch (error) {
+    const discarded = sessionDispatchError ?? error;
+    if (discarded instanceof SessionDiscardedBeforeDispatch) {
+      if (!promptDispatched && rateLimitBeforeRetry?.sessionId === discarded.sessionId) {
+        const message = rateLimitBeforeRetry.error ?? rateLimitBeforeRetry.content;
+        pendingCompletion = { reason: 'error', detail: message };
+        scheduleResultEmission(false, message, discarded.sessionId);
+        return rateLimitBeforeRetry;
+      }
+      throw discarded;
+    }
     const invalidationError = currentServerInvalidationError()
       ?? (error instanceof OpenCodeSharedServerInvalidationError ? error : undefined);
     if (invalidationError !== undefined) {
@@ -2322,7 +2380,7 @@ export class OpenCodeAttemptRunner {
       );
     }
     state.sensitiveSources.collect(state.responseBuffer.sensitiveValues);
-    if (attemptResult === RETRY_ATTEMPT || attemptResult.error === undefined) return attemptResult;
+    if ('retry' in attemptResult || attemptResult.error === undefined) return attemptResult;
     return { ...attemptResult, error: sanitizeSensitiveTextWithKnownValues(attemptResult.error, state.sensitiveSources) };
   } finally {
     removeServerInvalidationListener?.();

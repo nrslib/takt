@@ -45,6 +45,7 @@ import { restoreWorkflowCallInvocationEvidence } from '../workflow-call-invocati
 import { mergeWorkflowWideRules } from './workflow-wide-rule-merge.js';
 import { resolveDeclaredReportInputs } from '../instruction/declared-report-inputs.js';
 import type { LiveInterventionChannel } from '../live-intervention/types.js';
+import type { SessionDiscard, SessionDiscardCallback, SessionDiscardPredicate } from './session-invalidation.js';
 
 const PENDING_WORKFLOW_CALL_SITE_DIGEST = '0'.repeat(64);
 const log = createLogger('workflow-call');
@@ -52,7 +53,7 @@ const log = createLogger('workflow-call');
 export interface WorkflowCallSessionUpdate {
   expectedSessionId: string | undefined;
   sessionId: string | undefined;
-  discardedSessionIds?: readonly string[];
+  removedSessionIds?: readonly string[];
 }
 
 export type WorkflowCallSessionUpdates = ReadonlyMap<string, WorkflowCallSessionUpdate>;
@@ -65,6 +66,7 @@ class WorkflowCallChildExecutionError extends Error {
   constructor(
     readonly originalError: unknown,
     readonly sessionUpdates: WorkflowCallSessionUpdates,
+    readonly sessionDiscards: readonly SessionDiscard[],
     readonly stateSync: WorkflowCallIsolatedStateSync,
   ) {
     super(originalError instanceof Error ? originalError.message : String(originalError), { cause: originalError });
@@ -75,6 +77,7 @@ class WorkflowCallChildExecutionError extends Error {
 export interface WorkflowCallChildExecutionState {
   readonly originalError: unknown;
   readonly sessionUpdates: WorkflowCallSessionUpdates;
+  readonly sessionDiscards: readonly SessionDiscard[];
   readonly stateSync: WorkflowCallIsolatedStateSync;
 }
 
@@ -83,13 +86,14 @@ const childExecutionStateByError = new WeakMap<object, WorkflowCallChildExecutio
 export function preserveWorkflowCallChildExecutionState(
   error: unknown,
   sessionUpdates: WorkflowCallSessionUpdates,
+  sessionDiscards: readonly SessionDiscard[],
   stateSync: WorkflowCallIsolatedStateSync,
 ): unknown {
   if ((typeof error === 'object' && error !== null) || typeof error === 'function') {
-    childExecutionStateByError.set(error, { originalError: error, sessionUpdates, stateSync });
+    childExecutionStateByError.set(error, { originalError: error, sessionUpdates, sessionDiscards, stateSync });
     return error;
   }
-  return new WorkflowCallChildExecutionError(error, sessionUpdates, stateSync);
+  return new WorkflowCallChildExecutionError(error, sessionUpdates, sessionDiscards, stateSync);
 }
 
 export function getWorkflowCallChildExecutionState(
@@ -110,9 +114,20 @@ interface ChildRoutingRuntime {
   estimatorSource: Exclude<AutoRoutingEstimatorSource, 'absent'>;
 }
 
+export type WorkflowCallChildEngineFactory = (
+  config: WorkflowConfig,
+  cwd: string,
+  task: string,
+  options: WorkflowEngineOptions,
+  onSessionDiscard?: SessionDiscardCallback,
+  isSessionDiscarded?: SessionDiscardPredicate,
+) => WorkflowCallChildEngine;
+
 interface WorkflowCallExecutorDeps {
   getConfig: () => WorkflowConfig;
   getOptions: () => WorkflowEngineOptions;
+  onSessionDiscard?: SessionDiscardCallback;
+  isSessionDiscarded?: SessionDiscardPredicate;
   getAbortSignal?: () => AbortSignal | undefined;
   getMaxSteps: () => WorkflowMaxSteps;
   updateMaxSteps: (maxSteps: WorkflowMaxSteps) => void;
@@ -128,12 +143,7 @@ interface WorkflowCallExecutorDeps {
   ) => WorkflowResumePointEntry | undefined;
   runPaths: RunPaths;
   resolveWorkflowCall: WorkflowCallResolver;
-  createEngine: (
-    config: WorkflowConfig,
-    cwd: string,
-    task: string,
-    options: WorkflowEngineOptions,
-  ) => WorkflowCallChildEngine;
+  createEngine: WorkflowCallChildEngineFactory;
   emit: (event: string, ...args: unknown[]) => void;
   state: WorkflowState;
   setActiveResumePoint: (
@@ -166,8 +176,14 @@ interface ExecuteWorkflowCallRequest {
   abortSignal?: AbortSignal;
 }
 
+export interface WorkflowCallSessionScope {
+  readonly isDiscarded: SessionDiscardPredicate;
+  readonly onSessionDiscard: SessionDiscardCallback;
+}
+
 interface ExecuteWorkflowCallOptions {
   syncParentState: boolean;
+  sessionScope?: WorkflowCallSessionScope;
 }
 
 export type WorkflowCallExecutionResult = WorkflowState & {
@@ -176,6 +192,7 @@ export type WorkflowCallExecutionResult = WorkflowState & {
   abortFailure?: WorkflowStepFailureSummary;
   returnValue?: string;
   sessionUpdates?: WorkflowCallSessionUpdates;
+  sessionDiscards?: readonly SessionDiscard[];
   isolatedStateSync?: WorkflowCallIsolatedStateSync;
 };
 
@@ -650,8 +667,20 @@ export class WorkflowCallExecutor {
       ],
       childWorkflow,
     });
-    const inheritedSessions = new Map(this.deps.state.personaSessions);
+    const { sessionScope } = executeOptions;
+    const isSessionDiscarded = sessionScope?.isDiscarded ?? this.deps.isSessionDiscarded;
+    const expectedSessions = new Map(this.deps.state.personaSessions);
+    const inheritedSessions = isSessionDiscarded === undefined
+      ? expectedSessions
+      : new Map([...expectedSessions].filter(([key, id]) => !isSessionDiscarded(key, id)));
     const sessionUpdates = new Map<string, WorkflowCallSessionUpdate>();
+    const sessionDiscards: SessionDiscard[] = [];
+    const onSessionDiscard: SessionDiscardCallback | undefined = executeOptions.syncParentState
+      ? this.deps.onSessionDiscard
+      : (sessionKey, sessionId) => {
+          sessionDiscards.push({ sessionKey, sessionId });
+          sessionScope?.onSessionDiscard(sessionKey, sessionId);
+        };
     const childAutoRouting = resolveWorkflowCallChildAutoRouting(options.autoRouting);
     const childRuntimeAutoRouting = childAutoRouting === undefined
       ? undefined
@@ -679,7 +708,7 @@ export class WorkflowCallExecutor {
           }),
       abortSignal: request.abortSignal ?? this.deps.getAbortSignal?.() ?? options.abortSignal,
       maxStepsOverride: this.deps.sharedRuntime.maxSteps ?? this.deps.getMaxSteps(),
-      initialSessions: Object.fromEntries(this.deps.state.personaSessions),
+      initialSessions: Object.fromEntries(inheritedSessions),
       initialUserInputs: [...this.deps.state.userInputs],
       provider: request.childProviderInfo.provider,
       providerSource: request.childProviderInfo.providerSource,
@@ -707,17 +736,18 @@ export class WorkflowCallExecutor {
             const previousSessionId = priorUpdate === undefined
               ? inheritedSessions.get(persona)
               : priorUpdate.sessionId;
-            const discardedSessionIds = sessionId === undefined
-              ? previousSessionId === undefined
-                ? priorUpdate?.discardedSessionIds
-                : [...(priorUpdate?.discardedSessionIds ?? []), previousSessionId]
-              : priorUpdate?.discardedSessionIds?.filter((discarded) => discarded !== sessionId);
+            let removedSessionIds = priorUpdate?.removedSessionIds;
+            if (sessionId !== undefined) {
+              removedSessionIds = removedSessionIds?.filter((removed) => removed !== sessionId);
+            } else if (previousSessionId !== undefined) {
+              removedSessionIds = [...(removedSessionIds ?? []), previousSessionId];
+            }
             sessionUpdates.set(persona, {
               expectedSessionId: priorUpdate
                 ? priorUpdate.expectedSessionId
-                : inheritedSessions.get(persona),
+                : expectedSessions.get(persona),
               sessionId,
-              ...(discardedSessionIds === undefined ? {} : { discardedSessionIds }),
+              ...(removedSessionIds === undefined ? {} : { removedSessionIds }),
             });
           },
       personaProviders: request.personaProviders === undefined
@@ -762,7 +792,16 @@ export class WorkflowCallExecutor {
         ? {}
         : { liveIntervention: request.liveIntervention ?? undefined }),
     };
-    const childEngine = this.deps.createEngine(childWorkflow, this.deps.getCwd(), this.deps.task, childOptions);
+    const discardArgs: [] | [SessionDiscardCallback] | [SessionDiscardCallback | undefined, SessionDiscardPredicate] =
+      isSessionDiscarded !== undefined ? [onSessionDiscard, isSessionDiscarded]
+        : onSessionDiscard === undefined ? [] : [onSessionDiscard];
+    const childEngine = this.deps.createEngine(
+      childWorkflow,
+      this.deps.getCwd(),
+      this.deps.task,
+      childOptions,
+      ...discardArgs,
+    );
 
     this.relayChildEvents(childEngine, request.step.name);
     const childResult = await childEngine.runWithResult();
@@ -784,6 +823,7 @@ export class WorkflowCallExecutor {
       ...(!executeOptions.syncParentState
         ? {
             sessionUpdates,
+            sessionDiscards,
             isolatedStateSync: {
               iteration: childState.iteration,
               ...(this.deps.sharedRuntime.maxSteps !== undefined

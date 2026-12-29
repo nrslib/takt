@@ -17,6 +17,11 @@ import { createInterface } from 'node:readline';
 import type { Readable } from 'node:stream';
 import { captureCodexSdkExec } from '../infra/codex/codex-spawn-guard.js';
 import { CODEX_SPAWN_OPTIONS, type CodexSandboxMode } from '../infra/codex/types.js';
+import { runAgent } from '../agents/runner.js';
+import { runPhase1WithEmptyRecovery } from '../core/workflow/engine/phase1-empty-recovery.js';
+import { loadManagedSdk } from '../infra/managed-providers/loader.js';
+import { runReportPhase } from '../core/workflow/report-phase-runner.js';
+import type { RunAgentOptions } from '../agents/types.js';
 
 vi.mock('../infra/codex/mcp-list.js', () => ({
   runCodexMcpList: vi.fn(async () => '[]'),
@@ -38,7 +43,7 @@ type SpawnFunction = (
 ) => ChildProcess;
 
 type FakeExecutableMode = 'exit' | 'epipe' | 'hang' | 'line-separator-json';
-type ProtocolExecutableMode = 'success' | 'capacity-first' | 'refusal-first' | 'profile-failure' | 'parallel' | 'timeout-first';
+type ProtocolExecutableMode = 'success' | 'capacity-first' | 'throttle-first' | 'refusal-first' | 'profile-failure' | 'parallel' | 'timeout-first' | 'record-prompt';
 
 interface ProtocolExecutable {
   executablePath: string;
@@ -207,6 +212,7 @@ function makeProtocolExecutable(mode: ProtocolExecutableMode, threadId = 'thread
       'fi',
       'printf "%s\\n" "end" >> "$record"',
       `mode='${mode}'`,
+      'if [ "$mode" = "record-prompt" ]; then cat > "$record.prompt"; fi',
       `if [ "$mode" = "timeout-first" ] && [ "$attempt" -eq 1 ]; then`,
       '  printf "%s\\n" \'{"type":"thread.started","thread_id":"thread-fake"}\'',
       `  trap 'printf "%s\\n" "terminated" >> "$record"; exit 0' TERM INT`,
@@ -229,6 +235,11 @@ function makeProtocolExecutable(mode: ProtocolExecutableMode, threadId = 'thread
       'if [ "$mode" = "capacity-first" ] && [ "$attempt" -eq 1 ]; then',
       '  printf "%s\\n" \'{"type":"thread.started","thread_id":"thread-fake"}\'',
       '  printf "%s\\n" \'{"type":"turn.failed","error":{"message":"Selected model is at capacity."}}\'',
+      '  exit 0',
+      'fi',
+      'if [ "$mode" = "throttle-first" ] && [ "$attempt" -eq 1 ]; then',
+      '  printf "%s\\n" \'{"type":"thread.started","thread_id":"thread-fake"}\'',
+      '  printf "%s\\n" \'{"type":"turn.failed","error":{"message":"HTTP 429: Too Many Requests"}}\'',
       '  exit 0',
       'fi',
       'if [ "$mode" = "refusal-first" ] && [ "$attempt" -eq 1 ]; then',
@@ -421,6 +432,139 @@ async function runCodex(executablePath: string): Promise<void> {
 }
 
 describe('codex-spawn-guard', () => {
+  it.skipIf(process.platform === 'win32').each([
+    { candidate: 'old', discard: true, retry: false, expected: undefined },
+    { candidate: 'old', discard: false, retry: false, expected: 'old' },
+    { candidate: 'valid', discard: true, retry: false, expected: 'valid' },
+    { candidate: 'thread-fake', discard: true, retry: true, expected: 'thread-fake' },
+  ])('checks the Codex report candidate at exec ($candidate, discard: $discard, retry: $retry)', async ({ candidate, discard, retry, expected }) => {
+    const fixture = makeProtocolExecutable(retry ? 'throttle-first' : 'record-prompt');
+    vi.stubEnv('TAKT_CODEX_CLI_PATH', fixture.executablePath);
+    let discarded: string | undefined;
+    const sdkLoader = vi.mocked(loadManagedSdk);
+    const loadSdk = sdkLoader.getMockImplementation()!;
+    sdkLoader.mockImplementationOnce(async (...args) => {
+      const sdk = await loadSdk(...args);
+      if (discard && !retry) discarded = 'old';
+      return sdk;
+    });
+    const key = 'shared-report';
+    const buildOptions = (sessionId?: string): RunAgentOptions => ({
+      cwd: fixture.directory, resolvedProvider: 'codex', resolvedModel: 'gpt-5',
+      executionPhase: 2, permissionMode: 'readonly', allowedTools: ['Read'],
+      sessionId, childProcessEnv: fakeChildProcessEnv(fixture.recordPath),
+    });
+    const onProviderAttempt = vi.fn();
+    const onReportPersisted = vi.fn();
+    const result = await runReportPhase({
+      name: 'review', persona: 'reviewer', personaDisplayName: 'Reviewer', instruction: '',
+      outputContracts: [{ name: 'review.md', format: 'markdown' }],
+    }, 1, {
+      cwd: fixture.directory, reportDir: fixture.directory, workflowName: 'test', lastResponse: 'Authoritative Phase 1 result.',
+      completionRetryDiagnostic: 'Verification diagnostic.', resolveSessionKey: () => key,
+      getSessionId: () => candidate, isSessionDiscarded: (k, id) => k === key && id === discarded,
+      buildResumeOptions: (_step, id) => buildOptions(id), buildNewSessionReportOptions: () => buildOptions(),
+      buildFallbackReportOptions: () => undefined, resolveReportFallbackProviderModel: () => undefined,
+      resolveStepProviderModel: () => ({ provider: 'codex', model: 'gpt-5' }),
+      updatePersonaSession: vi.fn(), onProviderAttempt, onReportPersisted,
+      onStream: (event) => { if (retry && event.type === 'init') discarded = candidate; },
+    });
+    const invocations = readProtocolInvocations(fixture.recordPath);
+    expect(invocations.map(({ args }) => {
+      const index = args.indexOf('resume');
+      return index < 0 ? undefined : args[index + 1];
+    })).toEqual([expected]);
+    const args = invocations[0]!.args;
+    expect(args).toContain('read-only');
+    expect(onProviderAttempt).toHaveBeenCalledOnce();
+    if (retry) {
+      expect(result).toMatchObject({
+        rateLimited: true,
+        response: { status: 'rate_limited', error: expect.stringContaining('429') },
+      });
+      expect(result && 'response' in result ? result.response.retryCount : undefined).toBeUndefined();
+      expect(onReportPersisted).not.toHaveBeenCalled();
+      return;
+    }
+    const { userInstruction } = JSON.parse(readFileSync(`${fixture.recordPath}.prompt`, 'utf8'));
+    expect(userInstruction).toContain('Authoritative Phase 1 result.');
+    expect(userInstruction).toContain('Verification diagnostic.');
+    expect(readFileSync(join(fixture.directory, 'review.md'), 'utf8')).toContain('{"ok":true}');
+    expect(onReportPersisted).toHaveBeenCalledOnce();
+  });
+
+  it.skipIf(process.platform === 'win32').each(['model', 'sdk', 'sent', 'different'])(
+    'checks the Phase 1 candidate at Codex exec (%s)', async (timing) => {
+      const fixture = makeProtocolExecutable('record-prompt');
+      vi.stubEnv('TAKT_CODEX_CLI_PATH', fixture.executablePath);
+      const sdkLoader = vi.mocked(loadManagedSdk);
+      const loadSdk = sdkLoader.getMockImplementation()!;
+      let discarded: string | undefined;
+      let discard: () => void = () => {};
+      const preparation = new Promise<void>((resolve) => { discard = resolve; });
+      let prepare: () => void = () => {};
+      const prepared = new Promise<void>((resolve) => { prepare = resolve; });
+      const pausePreparation = async () => {
+        prepare();
+        await preparation;
+      };
+      const limits = vi.spyOn(CodexProvider.prototype, 'getContextWindowLimits').mockImplementation(async () => {
+        if (timing === 'model' || timing === 'different') await pausePreparation();
+        return undefined;
+      });
+      if (timing === 'sdk') sdkLoader.mockImplementationOnce(async (...args) => {
+        await pausePreparation();
+        return loadSdk(...args);
+      });
+      const onDispatch = vi.fn();
+      const candidate = timing === 'different' ? 'valid' : 'old';
+      const recoveryContexts: Array<string | undefined> = [];
+      try {
+        const resultPromise = runPhase1WithEmptyRecovery({
+          instruction: 'Original review. Repair the consumer.',
+          initialSessionId: candidate,
+          resolveSessionId: (id) => id === discarded ? undefined : id,
+          discardSession: (id) => { discarded = id; },
+          execute: (attempt, observe) => {
+            recoveryContexts.push(attempt.recoveryContext?.failureReason);
+            return runAgent(undefined, attempt.instruction, {
+              cwd: fixture.directory, provider: 'codex', executionPhase: 1,
+              model: 'gpt-5', sessionId: attempt.sessionId, onDispatch,
+              validateSessionForDispatch: attempt.validateSessionForDispatch,
+              onStream: (event) => {
+                if (timing === 'sent' && event.type === 'init') discarded = 'old';
+                observe(event);
+              },
+              childProcessEnv: fakeChildProcessEnv(fixture.recordPath),
+            }, attempt.recoveryContext);
+          },
+        });
+        if (timing !== 'sent') {
+          await prepared;
+          discarded = 'old';
+          discard();
+        }
+        const result = await resultPromise;
+        const invocations = readProtocolInvocations(fixture.recordPath);
+        const stale = timing === 'model' || timing === 'sdk';
+        expect(invocations).toHaveLength(1);
+        const resumeIndex = invocations[0]!.args.indexOf('resume');
+        expect(resumeIndex < 0 ? undefined : invocations[0]!.args[resumeIndex + 1])
+          .toBe(stale ? undefined : candidate);
+        expect(result.response).toMatchObject({ status: 'done', sessionId: 'thread-fake' });
+        expect(result.finalAttempt.sequence).toBe(stale ? 2 : 1);
+        expect(result.recovery?.sessionDiscarded).toBe(stale ? true : undefined);
+        expect(recoveryContexts.at(-1)).toBe(stale ? 'The previous session was discarded.' : undefined);
+        const sent = JSON.parse(readFileSync(`${fixture.recordPath}.prompt`, 'utf8'));
+        expect(sent.userInstruction).toContain('Original review. Repair the consumer.');
+        if (stale) expect(sent.userInstruction).toContain('The previous session was discarded.');
+        expect(onDispatch).toHaveBeenCalledTimes(1);
+      } finally {
+        limits.mockRestore();
+      }
+    },
+  );
+
   const retryPhaseCases = [
     { executionPhase: 1 as const, execPrefix: ['exec', '--profile', 'automation-review'], ignoreRulesCount: 0 },
     { executionPhase: 2 as const, execPrefix: ['exec', '--ignore-rules', '--profile', 'automation-review'], ignoreRulesCount: 1 },

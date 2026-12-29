@@ -10,6 +10,7 @@ import type { PermissionMode, McpServerConfig } from '../../core/models/index.js
 import type { AgentErrorKind, ProviderUsageSnapshot, RateLimitInfo } from '../../core/models/response.js';
 import type { ProviderImageAttachment } from '../providers/types.js';
 import type { AgentFailureCategory } from '../../shared/types/agent-failure.js';
+import type { SessionDispatchGuard } from '../../shared/types/session-dispatch.js';
 import type {
   StreamEvent as SharedStreamEvent,
   StreamCallback as SharedStreamCallback,
@@ -103,6 +104,7 @@ export interface ClaudeResultWithQueryId extends ClaudeResult {
 
 /** Options for calling Claude (high-level, used by client/providers/agents) */
 export interface ClaudeCallOptions {
+  sessionDispatchGuard?: SessionDispatchGuard;
   cwd: string;
   callerManagedSession?: true;
   strictToolAllowlist?: readonly string[];
@@ -154,6 +156,7 @@ export interface ClaudeCallOptions {
 
 /** Options for spawning a Claude SDK query (low-level, used by executor/process) */
 export interface ClaudeSpawnOptions {
+  sessionDispatchGuard?: SessionDispatchGuard;
   cwd: string;
   callerManagedSession?: true;
   strictToolAllowlist?: readonly string[];

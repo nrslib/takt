@@ -59,17 +59,20 @@ function prepareExecutionRequest(
 
 describe('WorkflowCallExecutor', () => {
   it.each([
-    { clear: true, finalSessionId: 'fresh-session', discarded: ['old-session'] },
-    { clear: true, finalSessionId: 'old-session', discarded: [] },
-    { clear: false, finalSessionId: 'fresh-session', discarded: [] },
-  ])('transfers explicit session deletions without invalidating saved sessions ($clear, $finalSessionId)', async ({ clear, finalSessionId, discarded }) => {
+    { clear: true, finalSessionId: 'fresh-session', discard: false, removed: ['old-session'] },
+    { clear: true, finalSessionId: 'old-session', discard: false, removed: [] },
+    { clear: false, finalSessionId: 'fresh-session', discard: false, removed: [] },
+    { clear: false, finalSessionId: undefined, discard: true, removed: [] },
+    { clear: false, finalSessionId: 'fresh-session', discard: true, removed: [] },
+  ])('transfers session discards independently of value updates ($clear, $finalSessionId, $discard)', async ({ clear, finalSessionId, discard, removed }) => {
     const parentConfig = { name: 'parent', initialStep: 'delegate', maxSteps: 10, steps: [] } as WorkflowConfig;
     const childConfig = { name: 'child', initialStep: 'review', maxSteps: 10,
       steps: [{ name: 'review' }] } as WorkflowConfig;
     const step = { name: 'delegate', kind: 'workflow_call', call: 'child',
       personaDisplayName: 'delegate', instruction: '' } as WorkflowCallStep;
     const state = makeState('parent', 'running', 1);
-    state.personaSessions.set('reviewer', 'old-session');
+    const inheritedSessionId = finalSessionId === undefined ? 'newer-session' : 'old-session';
+    state.personaSessions.set('reviewer', inheritedSessionId);
     const executor = new WorkflowCallExecutor({
       getConfig: () => parentConfig,
       getOptions: () => ({ projectCwd: '/tmp/project', reportDirName: 'run' }),
@@ -78,13 +81,17 @@ describe('WorkflowCallExecutor', () => {
       sharedRuntime: { startedAtMs: Date.now(), maxSteps: 10 }, resumeStackPrefix: [],
       consumeWorkflowCallContinuation: vi.fn(), runPaths: { slug: 'run' } as never,
       resolveWorkflowCall: vi.fn(), emit: vi.fn(), state, setActiveResumePoint: vi.fn(),
-      createEngine: (_config, _cwd, _task, options) => ({
+      createEngine: (_config, _cwd, _task, options, onSessionDiscard) => ({
         on: vi.fn(),
         runWithResult: async () => {
           if (clear) options.onSessionUpdate?.('reviewer', undefined);
-          options.onSessionUpdate?.('reviewer', finalSessionId);
+          if (finalSessionId !== undefined) options.onSessionUpdate?.('reviewer', finalSessionId);
+          if (discard) {
+            expect(onSessionDiscard).toBeDefined();
+            onSessionDiscard!('reviewer', 'old-session');
+          }
           const childState = makeState('child', 'completed', 2);
-          childState.personaSessions.set('reviewer', finalSessionId);
+          childState.personaSessions.set('reviewer', finalSessionId ?? inheritedSessionId);
           return { state: childState };
         },
       }),
@@ -94,9 +101,14 @@ describe('WorkflowCallExecutor', () => {
       parentProviderOptions: undefined, personaProviders: undefined, providerRouting: undefined,
     }, 1, []), { syncParentState: false });
     const update = result.sessionUpdates?.get('reviewer');
-    expect(update).toMatchObject({ expectedSessionId: 'old-session', sessionId: finalSessionId });
-    expect(update?.discardedSessionIds ?? []).toEqual(discarded);
-    expect(state.personaSessions.get('reviewer')).toBe('old-session');
+    if (finalSessionId === undefined) {
+      expect(result.sessionUpdates?.size).toBe(0);
+    } else {
+      expect(update).toMatchObject({ expectedSessionId: 'old-session', sessionId: finalSessionId });
+      expect(update?.removedSessionIds ?? []).toEqual(removed);
+    }
+    expect(result.sessionDiscards).toEqual(discard ? [{ sessionKey: 'reviewer', sessionId: 'old-session' }] : []);
+    expect(state.personaSessions.get('reviewer')).toBe(inheritedSessionId);
   });
 
   it('child engine の実行オーケストレーションと state 同期を担当する', async () => {
@@ -132,6 +144,7 @@ describe('WorkflowCallExecutor', () => {
       runWithResult: vi.fn().mockResolvedValue({ state: childState }),
     };
     const createEngine = vi.fn().mockReturnValue(childEngine);
+    const onSessionDiscard = vi.fn();
     const emit = vi.fn();
     const setActiveResumePoint = vi.fn();
     const sharedRuntime: WorkflowSharedRuntimeState = { startedAtMs: Date.now(), maxSteps: 10 };
@@ -164,6 +177,7 @@ describe('WorkflowCallExecutor', () => {
       } as never,
       resolveWorkflowCall: vi.fn(),
       createEngine,
+      onSessionDiscard,
       emit,
       state,
       setActiveResumePoint,
@@ -193,6 +207,7 @@ describe('WorkflowCallExecutor', () => {
         runPathNamespace: ['subworkflows', expect.stringContaining('step-delegate')],
         traceTaskMetadata,
       }),
+      onSessionDiscard,
     );
     const childOptions = createEngine.mock.calls[0]?.[3];
     expect(childOptions?.sharedRuntime).toBe(sharedRuntime);

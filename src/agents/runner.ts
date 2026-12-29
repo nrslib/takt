@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { SessionDiscardedBeforeDispatch } from '../shared/types/session-dispatch.js';
 import {
   loadCustomAgents,
   loadAgentPrompt,
@@ -264,8 +265,20 @@ export class AgentRunner {
     options: RunAgentOptions,
     preparedMcp: PreparedProviderMcp | undefined,
   ): ProviderCallOptions {
+    const validate = options.validateSessionForDispatch;
+    let dispatched = false;
     return {
       cwd: options.cwd,
+      ...(validate === undefined ? {} : {
+        sessionDispatchGuard: {
+          validate,
+          markDispatched: () => {
+            if (dispatched) return;
+            dispatched = true;
+            options.onDispatch?.(resolution.permissionMode);
+          },
+        },
+      }),
       ...(resolution.provider !== 'opencode' || options.openCodeExternalDirectories === undefined
         ? {}
         : { openCodeExternalDirectories: options.openCodeExternalDirectories }),
@@ -311,6 +324,9 @@ export class AgentRunner {
     systemPrompt: string,
   ): Promise<AgentResponse> {
     const recorder = runOptions.progressNotesRecorder;
+    if (runOptions.validateSessionForDispatch === undefined) {
+      runOptions.onDispatch?.(options.permissionMode);
+    }
     const setting = providerName === 'codex'
       ? options.providerOptions?.codex?.contextWindow
       : providerName === 'opencode'
@@ -397,6 +413,10 @@ export class AgentRunner {
           options.onStream?.(event);
         },
       };
+      if (!provider.validatesSessionAtDispatch) {
+        observedOptions.sessionDispatchGuard?.validate(observedOptions.sessionId);
+        observedOptions.sessionDispatchGuard?.markDispatched();
+      }
       const response = await agent.call(task, observedOptions);
       recorder?.finish(response);
       const responseSessionId = response.sessionId ?? options.sessionId;
@@ -405,6 +425,7 @@ export class AgentRunner {
     }
 
     let recovering = false;
+    let previousCompactedTurn: { response: AgentResponse; resultEvent: StreamEvent | undefined } | undefined;
     let recoveriesWithoutProgress = 0;
     let currentOptions = selectedOptions;
     const usages: (ProviderUsageSnapshot | undefined)[] = [];
@@ -455,6 +476,10 @@ export class AgentRunner {
           },
         };
         const instruction = recovering ? recorder.recoveryInstruction() : task;
+        if (!provider.validatesSessionAtDispatch) {
+          callOptions.sessionDispatchGuard?.validate(callOptions.sessionId);
+          callOptions.sessionDispatchGuard?.markDispatched();
+        }
         const response = recovering
           ? await recoverFromCompaction.call(agent, instruction, callOptions)
           : await agent.call(instruction, callOptions);
@@ -545,9 +570,15 @@ export class AgentRunner {
           });
           return withCompactionUsage({ ...response, status: 'error', content: error, error, failureCategory: 'provider_error' }, usages);
         }
+        previousCompactedTurn = { response, resultEvent };
         currentOptions = { ...currentOptions, sessionId: responseSessionId };
         recovering = true;
       }
+    } catch (error) {
+      if (!(error instanceof SessionDiscardedBeforeDispatch) || previousCompactedTurn === undefined) throw error;
+      const { response, resultEvent } = previousCompactedTurn;
+      if (resultEvent !== undefined) currentOptions.onStream?.(resultEvent);
+      return withCompactionUsage(response, usages);
     } finally {
       releaseCompactedSession?.();
     }
@@ -653,7 +684,6 @@ export class AgentRunner {
         systemPrompt,
       });
 
-      options.onDispatch?.(resolution.permissionMode);
       return await AgentRunner.callAgent(agent, task, callOptions, options, resolution.provider, provider, systemPrompt);
     } finally {
       await AgentRunner.disposePreparedMcp(preparedMcp);
@@ -714,7 +744,6 @@ export class AgentRunner {
           userInstruction: task,
         });
         const agent = setupAgent({ name: options.internalAgentName ?? 'takt-internal', systemPrompt });
-        options.onDispatch?.(resolution.permissionMode);
         return await AgentRunner.callAgent(agent, task, callOptions, options, resolution.provider, provider, systemPrompt);
       }
 
@@ -733,7 +762,6 @@ export class AgentRunner {
           userInstruction: task,
         });
         const agent = setupAgent({ name: personaName, systemPrompt });
-        options.onDispatch?.(resolution.permissionMode);
         return await AgentRunner.callAgent(agent, task, callOptions, options, resolution.provider, provider, systemPrompt);
       }
 
@@ -757,7 +785,6 @@ export class AgentRunner {
           userInstruction: task,
         });
         const agent = setupAgent({ name: personaName, systemPrompt });
-        options.onDispatch?.(resolution.permissionMode);
         return await AgentRunner.callAgent(agent, task, callOptions, options, resolution.provider, provider, systemPrompt);
       }
 
@@ -770,7 +797,6 @@ export class AgentRunner {
         userInstruction: task,
       });
       const agent = setupAgent({ name: personaName, systemPrompt });
-      options.onDispatch?.(resolution.permissionMode);
       return await AgentRunner.callAgent(agent, task, callOptions, options, resolution.provider, provider, systemPrompt);
     } finally {
       await AgentRunner.disposePreparedMcp(preparedMcp);

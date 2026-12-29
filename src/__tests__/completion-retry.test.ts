@@ -49,6 +49,31 @@ describe('completion retry episode', () => {
     expect(result.reviewerSessionId).toBeUndefined();
   });
 
+  it.each(['failed', 'replaced'] as const)('keeps the discard reason attached to the selected success (%s)', async (outcome) => {
+    const adopted = { ...response('Companion review'), sessionId: undefined };
+    const subsequent: AgentResponse = {
+      ...response('Later reviewer response'),
+      sessionId: undefined,
+      status: outcome === 'failed' ? 'error' : 'done',
+    };
+    const result = await runCompletionRetryEpisode({
+      config: { minRetry: 0, maxRetry: 2, retryInstruction: 'retry' },
+      originalInstruction: 'review',
+      initialResponse: response('initial'),
+      initialSessionId: 'review-session',
+      executeRetry: vi.fn()
+        .mockResolvedValueOnce({ response: adopted, responseSessionDiscarded: true })
+        .mockResolvedValueOnce({ response: subsequent }),
+      judge: vi.fn().mockResolvedValue({ complete: false, reason: 'gap remains',
+        missingObligations: [{ path: 'consumer.ts', reason: 'not inspected' }] }),
+      isAbort: () => false,
+    });
+
+    expect(result.response).toEqual(outcome === 'failed' ? adopted : subsequent);
+    expect(result.responseSessionDiscarded).toBe(outcome === 'failed' ? true : undefined);
+    expect(result.diagnostic?.kind).toBe(outcome === 'failed' ? 'reviewer_retry_failed' : 'max_retry_reached');
+  });
+
   it('uses the actual review requirements to limit the coverage check', () => {
     const reviewerInstruction = 'Review only regressions related to the accepted repair. Do not explore unrelated problems.';
     const prompt = buildCompletionRetryJudgePrompt({
