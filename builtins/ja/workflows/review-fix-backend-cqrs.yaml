@@ -56,7 +56,7 @@ steps:
     uses: review-fix-backend-cqrs-reviewers
     with:
       architecture_review_instruction: review-arch
-      coding_review_instruction: review-coding
+      coding_review_instruction: repeatable-coding-review
       security_review_instruction: review-security
       cqrs_es_review_instruction: review-cqrs-es
     rules:

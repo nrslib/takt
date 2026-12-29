@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { firstReviewCandidate } from './first-review-candidate.mjs';
 
 const initial = readFileSync(new URL('../../builtins/ja/facets/partials/instructions/initial-coding-review.md', import.meta.url), 'utf8').trim();
+const shared = readFileSync(new URL('../../builtins/ja/facets/partials/instructions/coding-review-counterexamples.md', import.meta.url), 'utf8').trim();
 const analysis = '**共通の契約経路分析**';
 const input = [
   '# 元の依頼',
@@ -29,6 +30,8 @@ test('実行時の差分一覧とレポートを保ち、指示だけを一度�
   assert.ok(candidate.endsWith('| 入口・経路 | 元要件 |\n実行時のレポート'));
   assert.doesNotMatch(candidate, /旧指示|\{review_scope\}/);
   assert.equal(candidate.split(initial).length, 2);
+  assert.equal(candidate.split(shared).length, 2);
+  assert.ok(candidate.includes([initial, shared, analysis].join('\n\n')));
   assert.ok(candidate.indexOf(initial) < candidate.indexOf(analysis));
   assert.ok(candidate.includes(analysis + '\n既存の分析手順'));
   assert.ok(!candidate.slice(candidate.indexOf('## 契約入口チェック')).includes(initial));

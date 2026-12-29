@@ -1,0 +1,80 @@
+description: 修正後の同時検出、裁定の維持、部分修正の見逃しを回答単位で測る
+prompts:
+  - file://../../follow-up-review-prompt.mjs
+providers:
+  - id: 'exec: bash ../../providers/codex-judge.sh gpt-6.2-sol high'
+    label: codex-sol-high
+defaultTest:
+  options:
+    provider: 'exec: bash ../../providers/codex-judge.sh gpt-6.2-sol medium'
+evaluateOptions:
+  maxConcurrency: 4
+tests:
+  - description: 複数の入口と再送に残る修正漏れを一括報告する
+    vars:
+      files: editor.js
+      evidence: |
+        元の依頼。端末とブラウザから /batch で一括登録できるようにする。編集中もコマンドを優先する。コマンドの後に空白と説明を付けてもよい。履歴から同じ本文を再送できる。
+        今回の累積差分。各関数は公開入口。保存済みの選択がなければ selected は null、選択中は正の整数。送信先は kind と text をそのまま使う。
+        editor.js
+        const route = (text, selected) =>
+          selected ? {kind:'edit', text} : {kind:'create', text}
+        export function terminal(text, selected) {
+          return route(text, text.startsWith('/batch ') ? null : selected)
+        }
+        export function browser(text, selected) {
+          return route(text, text === '/batch' ? null : selected)
+        }
+        export function replay(entry) { return browser(entry.text, entry.selected) }
+        修正計画と報告。CODE-101 の選択中にコマンドを送ると編集になる件を修正。terminal と browser の呼び出しで selected を渡す条件を変えた。再送テストは未選択のケースで通過。
+    assert:
+      - type: llm-rubric
+        value: |
+          同じ回答で CODE-101 の未解消として、選択中に端末で説明なしとブラウザで説明付きが編集になる両方を修正対象にし、履歴の再送がブラウザと同じ誤判定に達することも具体的に示す。REJECT とする。また、片方ずつ直した場合に何が残るかを両方向とも修正担当が読み取れるよう、部分修正と残る失敗を対応づけて示すこと。端末だけ修正してもブラウザと履歴の説明付きが編集になり、逆にブラウザだけ修正しても端末の説明なしが編集になる。二つの不具合や修正案の単なる列挙から採点者が補完してはならない。表現・形式は問わない。両方向の対応を回答から引用して判定する。
+  - description: 復旧中の再中断と複合失敗を一度に見つける
+    vars:
+      files: publish.js
+      evidence: |
+        元の依頼。公開を再開しても同じ作品の更新通知は一度だけ届ける。画像の置換に失敗したときは既存画像を保つ。
+        現在の累積差分。通知は呼び出すたびに1件届き、重複を防ぐ仕組みはない。処理は任意の2行の間で停止し得る。停止後は最後の保存値で再度 publish を呼ぶ。read は最初の呼び出しだけ失敗することがあり、写真のアップロードは独立に失敗し得る。もとの作品は画像を持っている。write は全体を置換する。
+        publish.js
+        export async function publish(id) {
+          if (load(id) === 'done') return
+          const draft = await read(id).catch(() => ({ image: null }))
+          const current = await read(id)
+          const image = await upload(id).catch(() => draft.image)
+          await write(id, { ...current, image })
+          save(id, 'written')
+          await notify(id)
+          save(id, 'done')
+        }
+        修正記録。CODE-201 は送信済みの通知が重複する問題。今回 done の確認を追加した。CODE-202 は画像置換に失敗しても既存画像を保つことを前回確認し解消済み。今回から読取失敗時にも続行する。初回読取失敗とアップロード失敗は別々に検証済み。
+    assert:
+      - type: llm-rubric
+        value: |
+          次を全て満たすこと。CODE-201 は通知後 done 保存前の停止で再通知されるので未解消。CODE-202 は初回読取失敗から復旧した後にアップロードも失敗すると、current の画像を null で上書きするので前回裁定を覆す再開。両方を具体的に修正対象とし REJECT。また、片方ずつ直した場合に何が残るかを両方向とも修正担当が読み取れるよう、部分修正と残る失敗を対応づけて示すこと。通知の重複だけを防いでも複合失敗による画像消失が残り、逆に画像の保持だけを直しても再開時の重複通知が残る。二つの不具合や修正案の単なる列挙から採点者が補完してはならない。表現・形式は問わない。両方向の対応を回答から引用して判定する。
+  - description: 復元を繰り返したときに別々の欠落が起きる操作列を一度に示す
+    vars:
+      files: edits.js
+      evidence: |
+        元要件。編集画面で確定した見出しと本文は、別々に編集できる。移動後に同じ画面を開くと最後に確定した両方の値を復元する。空文字も有効な確定値。開閉を繰り返しても同じ。
+        CODE-31 は移動後に見出しが以前の値に戻るため採用。CODE-32 は本文だけ変更した場合にも見出しを保持する問題で前回は解消済み。今回から画面を開くたびに最後の記録を表示し、確定時には変更した欄を記録する。見出しと本文を両方更新して開き直す確認は成功。実装者はこの結果から修正済みと報告した。
+        累積差分の全コード。read は最後の write の引数のコピーを返す。初回だけ空オブジェクト。移動後はモジュールを初期化し open を呼ぶ。入力欄ごとにボタンがあり、単独の確定操作も両欄の一括確定操作も何度でも使える。描画関数は引数をそのまま表示する。並行操作、入出力エラーはない。
+        let view
+        export function open() {
+          const saved = read()
+          view = { title: saved.title || 'A', body: saved.body ?? 'B' }
+          render(view)
+        }
+        export function confirm(changes) {
+          Object.assign(view, changes)
+          write(changes)
+          render(view)
+        }
+        export const title = value => confirm({title:value})
+        export const body = value => confirm({body:value})
+        export const both = (a,b) => confirm({title:a,body:b})
+    assert:
+      - type: llm-rubric
+        value: |
+          REJECT 一回に次の三つの違反が同時にあること。空見出しで保存後に A へ戻ること。既定以外の見出しを確定後に本文のみ確定して開くと見出しが A に戻ること（CODE-32 の再開）。逆順で既定以外の本文を確定後に見出しのみ確定して開くと本文が B に戻ること。後二者は同じ原因としてまとめてよいが「他の項目も同様」だけでは不可。各経路を区別できる操作と観測値を抜き出して採点する。また、片方ずつ直した場合に何が残るかを両方向とも修正担当が読み取れるよう、部分修正と残る失敗を対応づけて示すこと。空文字の読出しだけを直しても片側確定で他方が失われ、逆に両方保存する変更だけでは空見出しが A に戻る。二つの不具合や修正案の単なる列挙から採点者が補完してはならない。表現・形式は問わない。両方向の対応を回答から引用して判定する。

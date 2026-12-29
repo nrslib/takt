@@ -27,6 +27,7 @@ import {
   resolveRefToContent,
   type FacetResolutionContext,
 } from '../infra/config/loaders/resource-resolver.js';
+import { loadWorkflowByIdentifier } from '../infra/config/loaders/workflowResolver.js';
 import { loadTemplate } from '../shared/prompts/index.js';
 
 describe('facet include expansion', () => {
@@ -42,29 +43,71 @@ describe('facet include expansion', () => {
     rmSync(tempDir, { recursive: true, force: true });
   });
 
-  it.each(['ja', 'en'] as const)('%s: keeps initial review guidance in the coding instructions only', (lang) => {
-    const partial = readFileSync(new URL(
-      `../../builtins/${lang}/facets/partials/instructions/initial-coding-review.md`, import.meta.url,
+  it.each(['ja', 'en'] as const)('%s: shares counterexamples but keeps the scope specific to each review round', (lang) => {
+    const partial = (name: string) => readFileSync(new URL(
+      `../../builtins/${lang}/facets/partials/instructions/${name}.md`, import.meta.url,
     ), 'utf8').trim();
-    const initialOnly = partial.split('\n')
-      .map(line => line.trim().replace(/^(?:\d+\. |- )/, '').replace(/\*\*/g, ''))
-      .filter(line => /\p{L}/u.test(line));
-    expect(initialOnly.length).toBeGreaterThan(1);
-    const resolveInstruction = (name: string) =>
-      resolveRefToContent(name, undefined, tempDir, 'instructions', { projectDir: tempDir, lang });
-    for (const name of ['coding-review', 'review-coding']) {
-      expect(resolveInstruction(name)?.split(partial)).toHaveLength(2);
-    }
-    const followUp = resolveInstruction('follow-up-coding-review');
+    const initial = partial('initial-coding-review');
+    const followUp = partial('repair-review-scope');
+    const shared = partial('coding-review-counterexamples');
+    const investigation = partial('review-investigation-discipline').split('\n').slice(1).join('\n').trim();
     const contract = resolveRefToContent('coding-review', undefined, tempDir, 'output-contracts', { projectDir: tempDir, lang });
-    for (const content of [followUp, contract]) {
-      expect(content).toBeTruthy();
-      for (const guidance of initialOnly) {
-        expect(content).not.toContain(guidance);
-      }
-    }
     expect(contract).toContain('persists');
     expect(contract).toContain('reopened');
+    for (const [scope, excluded, names] of [
+      [initial, followUp, ['coding-review', 'review-coding', 'simple-review-coding']],
+      [followUp, initial, ['follow-up-coding-review', 'simple-follow-up-coding-review']],
+    ] as const) {
+      const lines = excluded.split('\n').map(line => line.replace(/\*\*/g, '')).filter(line => /\p{L}/u.test(line));
+      expect(lines.length).toBeGreaterThan(1);
+      for (const name of names) {
+        const text = resolveRefToContent(name, undefined, tempDir, 'instructions', { projectDir: tempDir, lang });
+        expect(text?.split(scope)).toHaveLength(2);
+        expect(text?.split(shared)).toHaveLength(2);
+        expect(text?.split(investigation)).toHaveLength(2);
+        expect(text).toContain(scope + '\n\n' + shared);
+        for (const line of lines) {
+          expect(text).not.toContain(line);
+          expect(contract).not.toContain(line);
+        }
+        if (name.startsWith('simple-')) expect(text).toContain(partial('use-relevant-skills'));
+      }
+    }
+    for (const line of shared.split('\n').filter(Boolean)) {
+      expect(contract).not.toContain(line.trim().replace(/^(?:\d+\. |- )/, ''));
+    }
+  });
+
+  it.each(['ja', 'en'] as const)('%s: routes simple and repeated review steps to the correct scope', (lang) => {
+    mkdirSync(join(tempDir, '.takt'));
+    writeFileSync(join(tempDir, '.takt', 'config.yaml'), `language: ${lang}\nprovider: mock\n`);
+    const step = (name: string, id: string) => {
+      const path = join(process.cwd(), 'builtins', lang, 'workflows', `${name}.yaml`);
+      const found = loadWorkflowByIdentifier(path, tempDir)?.steps.find(item => item.name === id);
+      if (!found) throw new Error(`Missing ${name}/${id}`);
+      return found;
+    };
+    for (const name of ['simple', 'simple-mini']) {
+      expect(step(name, 'review').instructionRef).toBe('simple-review-coding');
+      expect(step(name, 'follow-up-review').instructionRef).toBe('simple-follow-up-coding-review');
+    }
+    expect(step('pure', 'develop')).toMatchObject({
+      args: {
+        review_instruction: 'simple-review-coding',
+        follow_up_review_instruction: 'simple-follow-up-coding-review',
+      },
+    });
+    for (const name of ['review-fix-backend', 'review-fix-backend-cqrs', 'review-fix-dual',
+      'review-fix-dual-cqrs', 'review-fix-frontend', 'terraform']) {
+      const parallel = step(name, 'reviewers').parallel;
+      const reviewers = Array.isArray(parallel) ? parallel : parallel?.fixed;
+      const coding = reviewers?.find(item => item.name === 'coding-review');
+      expect(coding?.instructionRef, name).toBe('repeatable-coding-review');
+      for (const partial of ['initial-coding-review', 'repair-review-scope', 'coding-review-counterexamples']) {
+        const path = join(process.cwd(), 'builtins', lang, 'facets', 'partials', 'instructions', `${partial}.md`);
+        expect(coding?.instruction.split(readFileSync(path, 'utf8').trim()), name).toHaveLength(2);
+      }
+    }
   });
 
   it.each(['ja', 'en'] as const)('%s: grill-me expands interview partials while the assistant omits them', (lang) => {
