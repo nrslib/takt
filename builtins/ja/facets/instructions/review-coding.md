@@ -8,6 +8,7 @@
 5. 副作用や状態変更では、変更契約に実在する正常・失敗・中断・後片付けの経路を確認する
 
 {{include:instructions/initial-coding-review}}
+{{include:instructions/coding-review-counterexamples}}
 {{include:instructions/review-investigation-discipline}}
 {{include:instructions/review-path-check}}
 

@@ -217,8 +217,9 @@ steps:
           - fix-report.md
           - fix-verification.md
       - from_step: review-adjudication
+        fallback_from_step: final-gate
+        select_latest: true
         reports: [review-resolution.md]
-        previous_only: true
     uses: peer-review-suite-call
     vars:
       review_mode: follow_up

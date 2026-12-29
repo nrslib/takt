@@ -17,10 +17,15 @@ export function firstReviewCandidate(recorded) {
   const contract = facet('output-contracts/coding-review');
   const reviewScope = facet('partials/instructions/review-target-scope');
   const analysis = uniqueBlock(recorded, /^\*\*共通の契約経路分析\*\*$/gm);
-  const initial = facet('partials/instructions/initial-coding-review').trimEnd() + '\n\n';
+  const initial = [
+    facet('partials/instructions/initial-coding-review').trimEnd(),
+    facet('partials/instructions/coding-review-counterexamples').trimEnd(),
+  ].join('\n\n') + '\n\n';
   const focus = uniqueBlock(recorded, /^5\. 副作用や状態変更では、[^\n]*\n+/gm);
   const start = recorded.indexOf(focus) + focus.length;
-  const end = recorded.indexOf(analysis);
+  const analysisStart = recorded.indexOf(analysis);
+  const scopeStart = recorded.indexOf(reviewScope.split('\n', 1)[0], start);
+  const end = scopeStart >= start && scopeStart < analysisStart ? scopeStart : analysisStart;
   const previous = recorded.slice(start, end);
   const heading = initial.split('\n', 1)[0];
   const knownSection = previous.startsWith(heading + '\n') && !/^\*\*.+\*\*$|^#/m.test(previous.slice(heading.length));
