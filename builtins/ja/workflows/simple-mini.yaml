@@ -121,6 +121,7 @@ steps:
     with:
       review_policy:
         - review
+        - empty-catch-review
         - coding
         - testing
         - architecture
@@ -144,6 +145,7 @@ steps:
     with:
       review_policy:
         - review
+        - empty-catch-review
         - coding
         - testing
         - architecture

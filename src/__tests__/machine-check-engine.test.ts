@@ -325,6 +325,10 @@ function reviewView(
   };
 }
 
+function unquoteMachineCheckGuidance(prompt: string): string {
+  return prompt.replace(/^> ?/gm, '');
+}
+
 function instructionReviewView(instruction: string) {
   const view = parseMachineCheckReviewResults(instruction) as {
     current_step: string;
@@ -2327,8 +2331,9 @@ steps:
     const workCalls = vi.mocked(runAgent).mock.calls;
     expect(workCalls).toHaveLength(2);
     const details = config.steps[0]!.machineChecks![0]!.definition.guidance!.localized.en!;
-    expect(workCalls[1]![1]).toContain(details.common);
-    expect(workCalls[1]![1]).toContain(details.languages.typescript!);
+    const reviewText = unquoteMachineCheckGuidance(workCalls[1]![1]);
+    expect(reviewText).toContain(details.common);
+    expect(reviewText).toContain(details.languages.typescript!);
     const reviewView = instructionReviewView(workCalls[1]![1]);
     expect(reviewView.current_results).toEqual([
       { check_id: 'ai-antipattern/redundant-optional-call', status: 'NOT_RUN', attempts: [] },
@@ -2433,17 +2438,17 @@ steps:
     });
     expect(readResult(initialResult!.latest_result.inputPath!).changed_files).toContain('input.ts');
     expect(before).toContain(`Machine Checked（id: ${check.uses}） — .ts`);
-    expect(before).not.toContain(jsTs);
+    expect(unquoteMachineCheckGuidance(before!)).not.toContain(jsTs);
     expect(before?.split('Match the policy’s Machine Checked ID to check_id below.')).toHaveLength(2);
-    expect(before).toContain(common);
-    expect(writing).toContain(jsTs);
+    expect(unquoteMachineCheckGuidance(before!)).toContain(common);
+    expect(unquoteMachineCheckGuidance(writing!)).toContain(jsTs);
     expect(writing).not.toContain('Machine Checked（id:');
     expect(initialResult?.latest_result).not.toHaveProperty('sourceFingerprint');
     const { verified_current_source: _verified, verified_source_extensions: _extensions, ...historicalResult } = initialResult!;
     expect(instructionReviewView(after!).upstream_results).toEqual([historicalResult]);
-    expect(after).toContain(jsTs);
+    expect(unquoteMachineCheckGuidance(after!)).toContain(jsTs);
     expect(after).not.toContain('Machine Checked（id:');
-    expect(after).toContain(common);
+    expect(unquoteMachineCheckGuidance(after!)).toContain(common);
     const { attempts } = readSummary();
     expect(attempts).toHaveLength(1);
     const fingerprint = attempts[0]?.source_fingerprint;
@@ -2491,8 +2496,9 @@ steps:
       check_id: check.uses,
       status: 'NOT_APPLICABLE',
     });
-    expect(prompt).toContain(guidance.localized.en!.languages.python!);
-    expect(prompt).not.toContain(guidance.localized.en!.languages.typescript!);
+    const reviewText = unquoteMachineCheckGuidance(prompt);
+    expect(reviewText).toContain(guidance.localized.en!.languages.python!);
+    expect(reviewText).not.toContain(guidance.localized.en!.languages.typescript!);
     expect(prompt).not.toContain('Machine Checked（id:');
   });
 
@@ -2548,7 +2554,7 @@ steps:
     const upstream = instructionReviewView(reviewPrompt).upstream_results?.[0];
     expect(upstream).toMatchObject({ status });
     expect(upstream?.verified_source_extensions?.includes('.py') ?? false).toBe(false);
-    expect(reviewPrompt).toContain(check.definition.guidance!.localized.en!.languages.python!);
+    expect(unquoteMachineCheckGuidance(reviewPrompt)).toContain(check.definition.guidance!.localized.en!.languages.python!);
   });
 
   it.skipIf(!pythonAvailable)('stops a required Python check on invalid syntax even with continue on exhaustion', async () => {

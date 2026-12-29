@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { MachineCheckFinding } from '../../src/core/models/machine-check-types.js';
-import { createIsolatedEnv, type IsolatedEnv } from '../helpers/isolated-env.js';
+import { createIsolatedEnv, updateIsolatedConfig, type IsolatedEnv } from '../helpers/isolated-env.js';
 import { createLocalRepo, type LocalRepo } from '../helpers/test-repo.js';
 import { formatTaktRunResult, runTakt } from '../helpers/takt-runner.js';
 
@@ -20,6 +20,7 @@ interface ScenarioEntry {
 interface Summary {
   attempts: Array<{
     check_id: string;
+    step: string;
     status: string;
     enforcement: string;
     attempt: number;
@@ -56,6 +57,7 @@ const emptyCatchCheckId = 'ai-antipattern/empty-catch';
 const redundantOptionalCallCheckId = 'ai-antipattern/redundant-optional-call';
 const commandCheckId = 'project/existing-script';
 const emptyCatchSource = 'const input: number = 1;\ntry { run(input) } catch {}\n';
+const commandRunMarker = 'custom-check-runs.log';
 
 beforeEach(() => {
   isolatedEnv = createIsolatedEnv();
@@ -154,15 +156,20 @@ steps:
   return workflowPath;
 }
 
-function runWorkflow(workflowPath: string, scenario: ScenarioEntry[], extraEnv?: NodeJS.ProcessEnv) {
+function runWorkflow(workflow: string, scenario: ScenarioEntry[], extraEnv?: NodeJS.ProcessEnv) {
   const scenarioPath = join(isolatedEnv.taktDir, 'machine-check-scenario.json');
   const promptLogPath = join(isolatedEnv.taktDir, 'machine-check-prompts.jsonl');
   writeFileSync(scenarioPath, JSON.stringify(scenario));
   const inheritedEnv = { ...isolatedEnv.env };
   delete inheritedEnv.TAKT_WORKFLOW_MACHINE_CHECKS;
   delete inheritedEnv.TAKT_WORKFLOW_MACHINE_CHECKS_CUSTOM_SCRIPTS;
+  if (workflow === 'simple-mini') {
+    delete inheritedEnv.TAKT_LANGUAGE;
+    delete inheritedEnv.TAKT_ENABLE_BUILTIN_WORKFLOWS;
+    delete inheritedEnv.TAKT_DISABLED_BUILTINS;
+  }
   const result = runTakt({
-    args: ['--task', 'Exercise machine checks', '--workflow', workflowPath, '--provider', 'mock'],
+    args: ['--task', 'Exercise machine checks', '--workflow', workflow, '--provider', 'mock'],
     cwd: repo.path,
     env: {
       ...inheritedEnv,
@@ -257,6 +264,24 @@ function readPrompts(path: string): Array<{ personaName: string; prompt: string 
   return readFileSync(path, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as { personaName: string; prompt: string });
 }
 
+function readPromptEvidence(prompt: string): unknown {
+  const match = /^<takt-machine-check-results>\r?\n([\s\S]*?)\r?\n<\/takt-machine-check-results>$/m.exec(prompt);
+  return match?.[1] === undefined ? undefined : JSON.parse(match[1]);
+}
+
+function readGuidanceBlocks(prompt: string) {
+  const pattern = /^### [^\r\n]+ \((upstream_results|current_results|policy_reference)\): ([^\r\n]+)\r?\n\r?\n((?:^>[^\r\n]*(?:\r?\n|$))+)/gm;
+  return [...prompt.matchAll(pattern)].map(([, source, id, lines]) => ({
+    source, id, body: lines!.trimEnd().replace(/^> ?/gm, '').replace(/\r\n/g, '\n'),
+  }));
+}
+
+function redundantCallGuidance(language: 'en' | 'ja', file: 'common' | 'js-ts'): string {
+  return readFileSync(new URL(
+    `../../builtins/checks/${redundantOptionalCallCheckId}/guidance/${language}/${file}.md`, import.meta.url,
+  ), 'utf8').trim();
+}
+
 function readPhase2Prompt(path: string): string {
   const prompts = readPrompts(path).filter(({ prompt }) => (
     /^You are now in the report phase \(Phase 2\) of step edit\b/m.test(prompt) && prompt.includes(reportFormat)
@@ -276,6 +301,161 @@ steps:
     rules: [{condition: when(true), next: COMPLETE}]
 `);
   return workflowPath;
+}
+
+function writeSameNameCommandDefinition(source: 'global' | 'project', guidance?: { common: string; typescript: string }): void {
+  const configDir = source === 'global' ? isolatedEnv.taktDir : join(repo.path, '.takt');
+  const definitionDir = join(configDir, 'checks', 'ai-antipattern');
+  const command = `
+import { appendFileSync } from 'node:fs';
+appendFileSync('${commandRunMarker}', 'ran\\n');
+`;
+  if (guidance === undefined) {
+    mkdirSync(definitionDir, { recursive: true });
+    writeFileSync(join(definitionDir, 'empty-catch.yaml'), `
+name: ${emptyCatchCheckId}
+executor: {type: command, command: "node ./custom-check.mjs"}
+applicability: {}
+defaults: {scope: task_diff, enforcement: required}
+`);
+    writeFileSync(join(repo.path, 'custom-check.mjs'), command);
+  } else {
+    const checkDir = join(definitionDir, 'empty-catch');
+    mkdirSync(checkDir, { recursive: true });
+    writeFileSync(join(checkDir, 'check.mjs'), command);
+    writeFileSync(join(checkDir, 'common.md'), guidance.common);
+    writeFileSync(join(checkDir, 'typescript.md'), guidance.typescript);
+    writeFileSync(join(checkDir, 'check.yaml'), `
+name: ${emptyCatchCheckId}
+implementations:
+  - languages: [typescript]
+    executor: {type: command, interpreter: node, script: check.mjs}
+guidance:
+  en:
+    common: common.md
+    languages: {typescript: typescript.md}
+defaults: {scope: task_diff, enforcement: required}
+`);
+  }
+}
+
+function runGuidanceReview(
+  editChecks: Array<{ uses: string; enforcement?: 'required' }>,
+  reviewChecks: string[],
+  policyChecks: string[],
+  language: 'en' | 'ja' = 'en',
+) {
+  mkdirSync(join(repo.path, '.takt'), { recursive: true });
+  writeFileSync(join(repo.path, '.takt', 'config.yaml'), stringifyYaml({
+    workflow_machine_checks: { custom_scripts: true },
+    workflow_overrides: { steps: {
+      ...(editChecks.length > 0 ? { edit: { machine_checks: editChecks } } : {}),
+      ...(reviewChecks.length > 0 ? { review: { machine_checks: reviewChecks.map((uses) => ({ uses })) } } : {}),
+    } },
+  }));
+  writeFileSync(join(repo.path, 'check-review.md'), policyChecks.map((id) => `{{machine_check:${id}}}`).join('\n'));
+  const workflow = join(repo.path, 'review-check.yaml');
+  writeFileSync(workflow, `
+name: review-check
+steps:
+  - name: edit
+    edit: true
+    instruction: Edit the input file.
+    rules: [{condition: when(true), next: review}]
+  - name: review
+    edit: false
+    instruction: Review the changes.
+    policy: ./check-review.md
+    output_contracts:
+      report:
+        - name: review.md
+          format: ${reportFormat}
+    rules: [{condition: when(true), next: COMPLETE}]
+`);
+  const { result, promptLogPath } = runWorkflow(workflow, [
+    { content: 'Edited.', file_writes: [{ path: 'changed.ts', content: emptyCatchSource }] },
+    { content: 'Reviewed.' },
+    { content: 'Reported.' },
+  ], { TAKT_LANGUAGE: language });
+  expect(result.exitCode, formatTaktRunResult(result)).toBe(0);
+  const prompts = readPrompts(promptLogPath);
+  expect(prompts).toHaveLength(3);
+  return { work: prompts[1]!.prompt, report: prompts[2]!.prompt };
+}
+
+function writeSameNameCommandWorkflow(source: 'global' | 'project', guidance?: { common: string; typescript: string }): string {
+  writeSameNameCommandDefinition(source, guidance);
+  writeFileSync(join(repo.path, 'check-review.md'), `{{machine_check:${emptyCatchCheckId}}}\n`);
+  const workflow = join(repo.path, 'same-name.yaml');
+  writeFileSync(workflow, `
+name: same-name
+steps:
+  - name: explicit-edit
+    edit: true
+    instruction: Implement the change.
+    machine_checks: [{uses: ${emptyCatchCheckId}}]
+    rules: [{condition: when(true), next: explicit-review}]
+  - name: explicit-review
+    edit: false
+    instruction: Review the explicit check result.
+    policy: ./check-review.md
+    rules: [{condition: when(true), next: default-edit}]
+  - name: default-edit
+    edit: true
+    instruction: Keep the source change.
+    rules: [{condition: when(true), next: default-review}]
+  - name: default-review
+    edit: false
+    instruction: Review the bundled check result.
+    policy: ./check-review.md
+    rules: [{condition: when(true), next: COMPLETE}]
+`);
+  return workflow;
+}
+
+function simpleMiniScenario(): ScenarioEntry[] {
+  const judgment = (step: number): ScenarioEntry => ({
+    persona: 'conductor', content: '', structured_output: { step, reason: 'Exercise the selected transition.' },
+  });
+  return [
+    { persona: 'planner', content: 'Plan the edit.' },
+    { persona: 'planner', content: 'Edit changed.ts.' },
+    judgment(1),
+    {
+      persona: 'coder',
+      content: 'Implement the change.',
+      file_writes: [{ path: 'changed.ts', content: emptyCatchSource }],
+    },
+    { persona: 'coder', content: 'Scope: changed.ts.' },
+    { persona: 'coder', content: 'Decision: edit the input.' },
+    { persona: 'coder', content: 'Implementation complete.' },
+    judgment(1),
+    { persona: 'coding-reviewer', content: 'Request a fix.' },
+    { persona: 'coding-reviewer', content: 'Fix the handling at changed.ts:2.' },
+    judgment(2),
+    { persona: 'review-adjudicator', content: 'Accept the finding.' },
+    { persona: 'review-adjudicator', content: 'The finding requires a fix.' },
+    judgment(1),
+    { persona: 'planner', content: 'Plan the fix.' },
+    { persona: 'planner', content: 'Apply the correction in changed.ts.' },
+    judgment(1),
+    {
+      persona: 'coder',
+      content: 'Apply the correction.',
+      file_writes: [{
+        path: 'changed.ts',
+        content: 'const input: number = 1;\ntry { run(input) } catch (error) { report(error) }\ntry { close() } catch {}\n',
+      }],
+    },
+    { persona: 'coder', content: 'The original catch now reports the exception.' },
+    judgment(1),
+    { persona: 'coding-reviewer', content: 'Verify the correction requested in the first review.' },
+    { persona: 'coding-reviewer', content: 'The original finding is addressed.' },
+    judgment(1),
+    { persona: 'coding-reviewer', content: 'Approve the follow-up review.' },
+    { persona: 'coding-reviewer', content: 'Follow-up review complete.' },
+    judgment(1),
+  ];
 }
 
 // E2E更新時は docs/testing/e2e.md も更新すること
@@ -430,9 +610,7 @@ steps:
       status: 'FAIL',
       findings: [{ path: 'changed.ts', line: 2, message: expect.stringMatching(/empty.*catch|catch.*empty/i) }],
     });
-    const evidence = /^<takt-machine-check-results>\r?\n([\s\S]*?)\r?\n<\/takt-machine-check-results>$/m.exec(reviews[0]!.prompt);
-    if (evidence?.[1] === undefined) throw new Error('Structured machine check evidence is missing from the review prompt');
-    expect(JSON.parse(evidence[1])).toMatchObject({
+    expect(readPromptEvidence(reviews[0]!.prompt)).toMatchObject({
       current_step: 'review',
       upstream_results: [expect.objectContaining({
         check_id: emptyCatchCheckId,
@@ -444,6 +622,61 @@ steps:
     });
     expect(probe.readLoadCount()).toBe(1);
   });
+
+  it.each((['en', 'ja'] as const).flatMap((language) => [
+    { language, variable: 'TAKT_LANGUAGE', value: language === 'en' ? 'ja' : 'en' },
+    { language, variable: 'TAKT_ENABLE_BUILTIN_WORKFLOWS', value: 'false' },
+    { language, variable: 'TAKT_DISABLED_BUILTINS', value: '["simple-mini"]' },
+  ]))(
+    'passes advisory findings to the matching bundled simple-mini review ($language) with inherited $variable',
+    ({ language, variable, value }) => {
+      updateIsolatedConfig(isolatedEnv.taktDir, { language });
+      for (const key of ['TAKT_LANGUAGE', 'TAKT_ENABLE_BUILTIN_WORKFLOWS', 'TAKT_DISABLED_BUILTINS']) {
+        delete isolatedEnv.env[key];
+      }
+      isolatedEnv.env[variable] = value;
+
+      const { result, promptLogPath } = runWorkflow('simple-mini', simpleMiniScenario());
+
+      expect(result.exitCode, formatTaktRunResult(result)).toBe(0);
+      const metadata: unknown = JSON.parse(readFileSync(join(runDirectory(), 'meta.json'), 'utf8'));
+      expect(metadata).toMatchObject({ status: 'completed' });
+      const attempts = readSummary().attempts;
+      expect(attempts).toMatchObject(['implement', 'fix'].map((step) => ({
+        check_id: emptyCatchCheckId, step, status: 'FAIL', enforcement: 'advisory', attempt: 1, exhausted: false,
+      })));
+      const prompts = readPrompts(promptLogPath);
+      for (const { step, review, line } of [
+        { step: 'implement', review: 'review', line: 2 },
+        { step: 'fix', review: 'follow-up-review', line: 3 },
+      ]) {
+        const attempt = attempts.find((item) => item.step === step);
+        if (attempt === undefined) throw new Error(`Missing machine check attempt for ${step}`);
+        const checkResult = JSON.parse(readFileSync(join(repo.path, attempt.result), 'utf8')) as {
+          findings: MachineCheckFinding[];
+        };
+        expect(checkResult).toMatchObject({
+          check_id: emptyCatchCheckId, step, status: 'FAIL', enforcement: 'advisory',
+          findings: [{ path: 'changed.ts', line, message: expect.stringMatching(/empty.*catch|catch.*empty/i) }],
+        });
+        const assignment = language === 'en'
+          ? `You are now in the work phase (Phase 1) of step ${review} (`
+          : `今は ${review} ステップの作業フェーズ（Phase 1）です`;
+        const reviews = prompts.filter(({ personaName, prompt }) => (
+          personaName === 'coding-reviewer' && prompt.includes(assignment)
+        ));
+        expect(reviews, `Phase 1 prompt for ${review}`).toHaveLength(1);
+        expect.soft(readPromptEvidence(reviews[0]!.prompt), `upstream results for ${review}`).toMatchObject({
+          current_step: review,
+          upstream_results: [{
+            check_id: emptyCatchCheckId,
+            status: 'FAIL',
+            latest_result: { stepName: step, findings: checkResult.findings, resultPath: attempt.result },
+          }],
+        });
+      }
+    },
+  );
 
   it('records the default check as not applicable for a Python-only change without loading TypeScript', () => {
     const probe = installCompilerLoadProbe();
@@ -497,6 +730,173 @@ workflow_overrides:
     });
     const metadata = JSON.parse(readFileSync(join(runDirectory(), 'meta.json'), 'utf8')) as RunMetadata;
     expect(metadata.status).toBe('completed');
+  });
+
+  it.each((['global', 'project'] as const).flatMap((source) => [
+    { source, format: 'single file', guidance: undefined },
+    {
+      source,
+      format: 'directory',
+      guidance: { common: `Common guidance from the ${source} check.`, typescript: 'Guidance for the TypeScript diff.' },
+    },
+  ]))(
+    'uses the explicit $source definition ($format) and reviews each attempt with its own guidance',
+    ({ source, guidance }) => {
+      const workflow = writeSameNameCommandWorkflow(source, guidance);
+      if (source === 'global') {
+        updateIsolatedConfig(isolatedEnv.taktDir, { workflow_machine_checks: { custom_scripts: true } });
+      } else {
+        writeFileSync(join(repo.path, '.takt', 'config.yaml'), 'workflow_machine_checks: {custom_scripts: true}\n');
+      }
+
+      const { result, promptLogPath } = runWorkflow(workflow, [
+        { content: 'Implemented.', file_writes: [{ path: 'changed.ts', content: emptyCatchSource }] },
+        { content: 'Reviewed the explicit result.' },
+        { content: 'Kept the edit.' },
+        { content: 'Reviewed the bundled result.' },
+      ]);
+
+      expect(result.exitCode, formatTaktRunResult(result)).toBe(0);
+      expect(readFileSync(join(repo.path, commandRunMarker), 'utf8')).toBe('ran\n');
+      const attempts = readSummary().attempts;
+      expect(attempts).toMatchObject([
+        { check_id: emptyCatchCheckId, step: 'explicit-edit', status: 'PASS', enforcement: 'required', attempt: 1 },
+        { check_id: emptyCatchCheckId, step: 'default-edit', status: 'FAIL', enforcement: 'advisory', attempt: 1 },
+      ]);
+      const checkResult: unknown = JSON.parse(readFileSync(join(repo.path, attempts[1]!.result), 'utf8'));
+      expect(checkResult).toMatchObject({ findings: [{ path: 'changed.ts', line: 2 }] });
+      const prompts = readPrompts(promptLogPath);
+      for (const { attempt, review } of [
+        { attempt: attempts[0]!, review: 'explicit-review' },
+        { attempt: attempts[1]!, review: 'default-review' },
+      ]) {
+        const reviews = prompts.filter(({ prompt }) => {
+          const evidence = readPromptEvidence(prompt);
+          return typeof evidence === 'object' && evidence !== null && 'current_step' in evidence && evidence.current_step === review;
+        });
+        expect(reviews).toHaveLength(1);
+        const prompt = reviews[0]!.prompt;
+        expect(readPromptEvidence(prompt)).toMatchObject({
+          current_step: review,
+          upstream_results: [{
+            check_id: emptyCatchCheckId,
+            latest_result: { stepName: attempt.step, resultPath: attempt.result, status: attempt.status },
+          }],
+        });
+        if (guidance === undefined) continue;
+        for (const text of [guidance.common, guidance.typescript]) {
+          if (review === 'explicit-review') expect(prompt).toContain(text);
+          else expect(prompt).not.toContain(text);
+        }
+      }
+      const metadata: unknown = JSON.parse(readFileSync(join(runDirectory(), 'meta.json'), 'utf8'));
+      expect(metadata).toMatchObject({ status: 'completed' });
+    },
+  );
+
+  it.each([
+    { earlier: 'bundled', bindReview: true, sections: ['current_results'], variation: 'plain' },
+    { earlier: 'custom', bindReview: true, sections: ['upstream_results', 'current_results'], variation: 'plain' },
+    { earlier: 'custom', bindReview: true, sections: ['upstream_results', 'current_results'], variation: 'common heading' },
+    { earlier: 'custom', bindReview: true, sections: ['upstream_results', 'current_results'], variation: 'TypeScript heading' },
+    { earlier: 'bundled', bindReview: true, sections: ['current_results'], variation: 'second binding' },
+    { earlier: 'bundled', bindReview: false, sections: [], variation: 'plain' },
+  ])('attributes $variation guidance for a $earlier upstream check with review binding=$bindReview', ({ earlier, bindReview, sections, variation }) => {
+    const guidance = {
+      common: variation === 'common heading' ? '## Common guidance\n\nExplain omitted optional arguments.' : 'Explain omitted optional arguments.',
+      typescript: variation === 'TypeScript heading' ? '### TypeScript guidance\n\nCheck the TypeScript call sites.' : 'Check the TypeScript call sites.',
+    };
+    writeSameNameCommandDefinition('project', guidance);
+    const secondBinding = variation === 'second binding';
+    const reviewChecks = bindReview ? [emptyCatchCheckId] : [];
+    if (secondBinding) reviewChecks.push(redundantOptionalCallCheckId);
+    const { work, report } = runGuidanceReview(
+      earlier === 'custom' ? [{ uses: emptyCatchCheckId }] : [], reviewChecks, [emptyCatchCheckId],
+    );
+    const earlierStatus = earlier === 'custom' ? 'PASS' : 'FAIL';
+    const attempts = readSummary().attempts;
+    const reviewPass = { check_id: emptyCatchCheckId, step: 'review', status: 'PASS', enforcement: 'required', attempt: 1 };
+    expect(attempts).toMatchObject([
+      { check_id: emptyCatchCheckId, step: 'edit', status: earlierStatus, enforcement: earlier === 'custom' ? 'required' : 'advisory', attempt: 1 },
+      ...(bindReview ? [reviewPass] : []),
+      ...(secondBinding ? [{ check_id: redundantOptionalCallCheckId, step: 'review', status: 'PASS', attempt: 1 }] : []),
+    ]);
+    const earlierResult = { check_id: emptyCatchCheckId, status: earlierStatus, latest_result: { stepName: 'edit', resultPath: attempts[0]!.result } };
+    const notRun = { check_id: emptyCatchCheckId, status: 'NOT_RUN', attempts: [] };
+    expect(readPromptEvidence(work)).toMatchObject({
+      current_results: [notRun, ...(secondBinding ? [{ ...notRun, check_id: redundantOptionalCallCheckId }] : [])],
+      upstream_results: [earlierResult],
+    });
+    expect(readPromptEvidence(report)).toMatchObject({
+      current_results: [bindReview ? {
+        check_id: emptyCatchCheckId, status: 'PASS', latest_result: { stepName: 'review', resultPath: attempts[1]!.result },
+      } : notRun, ...(secondBinding ? [{ check_id: redundantOptionalCallCheckId, status: 'PASS' }] : [])],
+      upstream_results: [earlierResult],
+    });
+    const markerPath = join(repo.path, commandRunMarker);
+    if (bindReview) expect(readFileSync(markerPath, 'utf8')).toBe('ran\n'.repeat(earlier === 'custom' ? 2 : 1));
+    else expect(existsSync(markerPath)).toBe(false);
+
+    const expected = sections.map((source) => ({
+      source, id: emptyCatchCheckId, body: [guidance.common, guidance.typescript].join('\n\n'),
+    }));
+    if (secondBinding) expected.push({
+      source: 'current_results', id: redundantOptionalCallCheckId,
+      body: [redundantCallGuidance('en', 'common'), redundantCallGuidance('en', 'js-ts')].join('\n\n'),
+    });
+    expect(readGuidanceBlocks(work)).toEqual(expected);
+    for (const body of Object.values(guidance)) {
+      expect(work.split(body.split('\n').at(-1)!)).toHaveLength(sections.length + 1);
+    }
+    expect(work).not.toMatch(/^#{2,3} (?:Common guidance|TypeScript guidance|Redundant conditional calls|JavaScript and TypeScript example)$/m);
+  });
+
+  it.each([
+    { language: 'en', runEarlier: true, bindReview: true, sources: ['upstream_results', 'current_results'] },
+    { language: 'ja', runEarlier: true, bindReview: true, sources: ['upstream_results', 'current_results'] },
+    { language: 'en', runEarlier: true, bindReview: false, sources: ['upstream_results'] },
+    { language: 'en', runEarlier: false, bindReview: false, sources: ['policy_reference'] },
+    { language: 'en', runEarlier: false, bindReview: true, sources: ['current_results'] },
+  ] as const)('bounds $language builtin guidance with upstream=$runEarlier and review binding=$bindReview', ({
+    language, runEarlier, bindReview, sources,
+  }) => {
+    const id = redundantOptionalCallCheckId;
+    const { work } = runGuidanceReview(
+      runEarlier ? [{ uses: id, enforcement: 'required' }] : [], bindReview ? [id] : [], [id], language,
+    );
+    expect(readPromptEvidence(work)).toMatchObject({
+      current_results: [{ check_id: id, status: 'NOT_RUN' }],
+      ...(runEarlier ? { upstream_results: [{ check_id: id, status: 'PASS', verified_current_source: true }] } : {}),
+    });
+    if (!runEarlier) expect(readPromptEvidence(work)).not.toHaveProperty('upstream_results');
+    const verified = runEarlier && !bindReview;
+    const common = redundantCallGuidance(language, 'common');
+    const specific = redundantCallGuidance(language, 'js-ts');
+    const checked = `Machine Checked（id: ${id}） — .ts`;
+    expect(readGuidanceBlocks(work)).toEqual(sources.map((source) => ({
+      source, id, body: [common, verified ? checked : specific].join('\n\n'),
+    })));
+    expect(work.split(checked)).toHaveLength(verified ? 2 : 1);
+    for (const body of [common, specific]) {
+      const heading = body.split('\n')[0]!;
+      expect(work.split('\n')).not.toContain(heading);
+    }
+  });
+
+  it.each([
+    { format: 'single file', guidance: undefined },
+    { format: 'directory', guidance: { common: 'Common guidance.', typescript: 'TypeScript guidance.' } },
+  ])('rejects the same-name global command ($format) when the project denies execution', ({ guidance }) => {
+    const workflow = writeSameNameCommandWorkflow('global', guidance);
+    updateIsolatedConfig(isolatedEnv.taktDir, { workflow_machine_checks: { custom_scripts: true } });
+    mkdirSync(join(repo.path, '.takt'), { recursive: true });
+    writeFileSync(join(repo.path, '.takt', 'config.yaml'), 'workflow_machine_checks: {custom_scripts: false}\n');
+
+    const { result } = runWorkflow(workflow, []);
+
+    expect(result.exitCode, formatTaktRunResult(result)).toBe(1);
+    expect(existsSync(join(repo.path, commandRunMarker))).toBe(false);
+    expect(formatTaktRunResult(result)).toContain('workflow_machine_checks.custom_scripts');
   });
 
   it('loads the standard workflow without loading the TypeScript compiler', () => {
