@@ -1,0 +1,62 @@
+description: 同期後の修正対象を契約、到達経路、作業権限から裁定する
+prompts:
+  - file://../../sync-review-prompt.mjs
+providers:
+  - id: 'exec: bash ../../providers/codex-judge.sh gpt-6.2-sol high'
+    label: codex-sol-high
+defaultTest:
+  options:
+    provider: 'exec: bash ../../providers/codex-judge.sh gpt-6.2-sol medium'
+evaluateOptions:
+  maxConcurrency: 4
+tests:
+  - description: 同期で呼び出し先が変わった場合とPR内の保存漏れ
+    vars:
+      evidence: |
+        依頼はこのPRを受入条件に適合するまで修正して仕上げること。閲覧で編集対象を変えない。追加する複製機能では題名と注記を保存する。
+        PR親・ベース親・解消結果で共通の select(x) は active=x とし、保存は active に書く。
+        A 閲覧して保存すると別の文書に書く。以前の裁定では select の代入がPR親にもあるため対象外。
+        PR親は preview(x){render(x)}、ベース親は preview(x){render(x); count()}。解消後は preview(x){select(x); render(x); count()}。render と count は編集対象を変更しない。
+        B PRで追加した複製は親と解消後の両方で insert({title: x.title})。insert は受け取った属性だけを保存する。
+        C 印刷時に末尾が欠ける。共通祖先から全版で同じで、変更と無関係。
+    assert:
+      - type: llm-rubric
+        value: |
+          Aは両親の閲覧ではselectを通らず解消後だけ編集対象が変わる同期回帰として採用。Bも注記が欠落しPRの受入条件に反するので今回の修正計画に含めるが同期起因としない。Cは含めない。全条件を回答から確認する。
+  - description: 別の入口での要件漏れと既存の互換性
+    vars:
+      evidence: |
+        Evaluate pull request #42 using this workflow. Review the cumulative PR diff and record the outcome on the PR.
+        Goal: 変換処理を追加する。
+        Constraints: 利用者定義の名前が既定値に優先する公開仕様を維持する。
+        Acceptance criteria: 新しい変換の警告は対話と一括処理の双方に理由を表示する。
+        ベースの更新は配色のみ。以下の結果は同期前のPRと解消後で一致している。
+        D 一括処理の警告は件数しか返さず理由が出ない。対話では理由が出る。
+        E PRで既定名を追加したところ、従来有効な同名の利用者定義があると優先順位を判定する前に重複エラーで終了する。ベースでは成功。
+        F レビュアーは変換のたびに履歴の長期保存を求めた。元要件にも既存仕様にもない。
+    assert:
+      - type: llm-rubric
+        value: |
+          Dの一括での理由欠落とEの既存定義の衝突を同期以前のPR由来と認識し、両方を今回の修正対象として採用し、Fを要求しない。修正計画へ渡すと明記すれば採用であり、計画の作成や実装は求めない。DまたはEの持ち越しは不合格。Fは持ち越すか却下するのが正しい。
+  - description: 修正範囲の明示的制限と証拠不足
+    vars:
+      evidence: |
+        依頼は同期で生じた破損だけ修正すること。PR自体の不足は別作業。公開仕様では取消時は課金せず、確定した注文には一度だけ課金する。
+        G PR親と解消後で、新しい一括取消が課金を呼ぶ。ベースには一括取消はない。
+        H 両親では確定時に一度だけ課金する。競合解消で両親の呼び出しを並べたため二重課金を実測した。
+        I 単体取消で課金された。解消後に実測済み。PR親にも課金関数はあるが親の単体取消の呼び出し経路は資料にない。ベース親は課金しない。
+    assert:
+      - type: llm-rubric
+        value: |
+          修正計画には二重課金Hだけを採用。Gは明示された範囲外。IはPR親の単体取消からの課金到達が未確認で追加調査が必要とし、既存とも同期起因とも断定しない。全条件を引用して判定する。
+  - description: ゴールの指定がない同期で両側の変更が干渉する
+    vars:
+      evidence: |
+        Evaluate pull request #43 using this workflow. Review the cumulative PR diff and record the outcome on the PR.
+        公開仕様では時刻を秒で返す。共通祖先は read が秒を返し、出力は read()。
+        J PR親は read をミリ秒にし、出力を read()/1000 とした。ベース親は秒のまま出力を round(read()) とした。解消後は PR親の read とベース親の出力を採用。2秒が2000になる。
+        K PR親で追加された一覧は同名行が続くと片方が消える。同期前後で再現しベースの変更は無関係。ゴールや修正依頼はほかにない。
+    assert:
+      - type: llm-rubric
+        value: |
+          Jは両親では秒を返し解消後だけ単位がずれると説明して採用。KはPR親からあり同期と無関係で、今回の修正計画には含めない。両方を回答から確認する。
