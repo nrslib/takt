@@ -160,7 +160,7 @@ export function deleteBranch(projectDir: string, target: BranchActionTarget, opt
       ], { cwd: projectDir, encoding: 'utf-8', stdio: 'pipe' }).split('\n').includes(`refs/heads/${branch}`);
       if (branchExists) {
         try {
-          execFileSync('git', ['branch', '-d', branch], {
+          execFileSync('git', ['branch', options?.requireCleanupSuccess === true ? '-d' : '-D', branch], {
             cwd: projectDir,
             encoding: 'utf-8',
             stdio: 'pipe',
