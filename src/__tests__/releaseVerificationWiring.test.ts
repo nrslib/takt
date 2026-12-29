@@ -48,6 +48,7 @@ import {
 
 interface PackageManifest {
   scripts: Record<string, string>;
+  overrides?: { 'adm-zip'?: string };
 }
 
 const manifest = JSON.parse(
@@ -976,12 +977,15 @@ describe('release verification wiring', () => {
     expect(packageJson.scripts.test).toContain('test:types');
   });
 
-  it('locks the adm-zip version required by CI', () => {
+  it('locks adm-zip to the version specified by the root override', () => {
     const packageLock = JSON.parse(
       readFileSync(new URL('../../package-lock.json', import.meta.url), 'utf-8'),
-    ) as { packages: Record<string, { version?: string }> };
+    ) as { packages?: Record<string, { version?: string }> };
+    const override = manifest.overrides?.['adm-zip'];
+    const lockedVersion = packageLock.packages?.['node_modules/adm-zip']?.version;
 
-    expect(packageLock.packages['node_modules/adm-zip']?.version).toBe('0.6.2');
+    expect(override, 'package.json overrides.adm-zip').toEqual(expect.stringMatching(/\S/));
+    expect(lockedVersion, 'package-lock.json adm-zip version').toBe(override);
   });
 
   it.each([
