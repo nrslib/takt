@@ -146,6 +146,7 @@ const CLASSIFICATIONS = [
       'scope-architecture-boundary',
       'review-adjudication',
       'adjudication-scope',
+      'sync-review',
       'review-proof-boundary',
       'review-description-verification',
       'review-proportionality',
@@ -689,6 +690,10 @@ const EXECUTION_OVERRIDES = {
     defaultEligible: false, credentials: ['codex'], cost: 'high',
     reason: 'Luna Maxで裁定の証拠境界を比較する明示選択の評価',
   },
+  'sync-review': {
+    defaultEligible: false, credentials: ['codex'], cost: 'high',
+    reason: '同期後の指摘の採否と根拠を複数観点で一括評価する',
+  },
   'adjudication-scope': {
     defaultEligible: false, credentials: ['claude', 'codex'], cost: 'high',
     reason: '裁定の両フェーズの道具実出力と採否を日英・3モデルで比較する明示選択の評価',
@@ -803,6 +808,7 @@ const PREPARE_TARGET_OVERRIDES = {
     ['ja', 'en'].map((language) => `review-proportionality-${caseId}-${language}`)),
   'review-carry-forward': ['carry', 'update'].flatMap((caseId) =>
     ['ja', 'en'].map((language) => `review-adjudication-carry-forward-${caseId}-${language}`)),
+  'sync-review': [],
   'adjudication-scope': ["adjudication-scope-input-local-ja","adjudication-scope-input-local-en","adjudication-scope-input-external-ja","adjudication-scope-input-external-en","adjudication-scope-local-condition-ja","adjudication-scope-local-condition-en","adjudication-scope-long-condition-ja","adjudication-scope-long-condition-en","adjudication-scope-quality-ja","adjudication-scope-quality-en","adjudication-scope-misdirected-evidence-ja","adjudication-scope-misdirected-evidence-en"],
   'review-adjudication': ['review-adjudication', 'repair-strategy'],
   'fix-plan-bounded-proof': ['fix-plan-bounded-proof', 'repair-strategy'],
