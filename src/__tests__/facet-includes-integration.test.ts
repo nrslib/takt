@@ -42,6 +42,25 @@ describe('facet include expansion', () => {
     rmSync(tempDir, { recursive: true, force: true });
   });
 
+  it.each(['ja', 'en'] as const)('%s: keeps initial review guidance in the coding instructions only', (lang) => {
+    const partial = readFileSync(new URL(
+      `../../builtins/${lang}/facets/partials/instructions/initial-coding-review.md`, import.meta.url,
+    ), 'utf8').trim();
+    const resolveInstruction = (name: string) =>
+      resolveRefToContent(name, undefined, tempDir, 'instructions', { projectDir: tempDir, lang });
+    for (const name of ['coding-review', 'review-coding']) {
+      expect(resolveInstruction(name)?.split(partial)).toHaveLength(2);
+    }
+    const followUp = resolveInstruction('follow-up-coding-review');
+    const contract = resolveRefToContent('coding-review', undefined, tempDir, 'output-contracts', { projectDir: tempDir, lang });
+    for (const content of [followUp, contract]) {
+      expect(content).toBeTruthy();
+      expect(content).not.toContain(partial);
+    }
+    expect(contract).toContain('persists');
+    expect(contract).toContain('reopened');
+  });
+
   it.each(['ja', 'en'] as const)('%s: grill-me expands interview partials while the assistant omits them', (lang) => {
     const grill = loadTemplate('score_interactive_system_prompt', lang, { grillMe: true });
     const assistant = loadTemplate('score_interactive_system_prompt', lang, { grillMe: false });

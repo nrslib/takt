@@ -16,7 +16,18 @@ export function firstReviewCandidate(recorded) {
   const scope = /^- スコープ欄が[^\n]*(?:\n- [^\n]*)*/gm;
   const contract = facet('output-contracts/coding-review');
   const reviewScope = facet('partials/instructions/review-target-scope');
-  return recorded
+  const analysis = uniqueBlock(recorded, /^\*\*共通の契約経路分析\*\*$/gm);
+  const initial = facet('partials/instructions/initial-coding-review') + '\n\n';
+  const focus = uniqueBlock(recorded, /^5\. 副作用や状態変更では、[^\n]*\n+/gm);
+  const start = recorded.indexOf(focus) + focus.length;
+  const end = recorded.indexOf(analysis);
+  const previous = recorded.slice(start, end);
+  const heading = initial.split('\n', 1)[0];
+  const knownSection = previous.startsWith(heading + '\n') && !/^\*\*.+\*\*$|^#/m.test(previous.slice(heading.length));
+  if (end < start || (previous && !knownSection)) {
+    throw new Error('初回レビュー指示の挿入位置を確認できません');
+  }
+  return (recorded.slice(0, start) + initial + recorded.slice(end))
     .replace(uniqueBlock(recorded, entry), () => uniqueBlock(contract, entry))
     .replace(uniqueBlock(recorded, scope), () => uniqueBlock(reviewScope, scope));
 }
