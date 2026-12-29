@@ -109,6 +109,7 @@ const CLASSIFICATIONS = [
       'follow-up-review-scope',
       'fix-plan-bounded-proof',
       'fix-plan-blocker-absorption',
+      'repair-path-witnesses',
       'fix-plan-impact-closure-primary',
       'fix-plan-impact-closure-heldout',
       'remediation-scope-fix-plan',
@@ -610,6 +611,10 @@ const EXECUTION_OVERRIDES = {
     cost: 'high',
     reason: '既存ケースと修正方式6種の日英・両フェーズ（25ケース）を3モデル・3反復で比較する',
   },
+  'repair-path-witnesses': {
+    defaultEligible: false, credentials: ['codex'], cost: 'high',
+    reason: '修正計画で入口の切り替えと失敗後の復旧を具体的に検証できるか測る',
+  },
   'fix-plan-impact-closure-primary': {
     defaultEligible: false,
     credentials: ['codex'],
@@ -811,6 +816,7 @@ const PREPARE_TARGET_OVERRIDES = {
   'sync-review': [],
   'adjudication-scope': ["adjudication-scope-input-local-ja","adjudication-scope-input-local-en","adjudication-scope-input-external-ja","adjudication-scope-input-external-en","adjudication-scope-local-condition-ja","adjudication-scope-local-condition-en","adjudication-scope-long-condition-ja","adjudication-scope-long-condition-en","adjudication-scope-quality-ja","adjudication-scope-quality-en","adjudication-scope-misdirected-evidence-ja","adjudication-scope-misdirected-evidence-en"],
   'review-adjudication': ['review-adjudication', 'repair-strategy'],
+  'repair-path-witnesses': [],
   'fix-plan-bounded-proof': ['fix-plan-bounded-proof', 'repair-strategy'],
   'adjudicator-no-fix': ADJUDICATOR_TARGETS,
   ...Object.fromEntries(['spec-deviation-phase1', 'spec-deviation-summary'].map(name => [name,
