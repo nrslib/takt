@@ -106,6 +106,7 @@ const CLASSIFICATIONS = [
     reason: '現在の remediation 設計である有界計画と再発収束の意味契約を測る',
     suites: [
       'fix-loop-convergence',
+      'follow-up-review-scope',
       'fix-plan-bounded-proof',
       'fix-plan-blocker-absorption',
       'fix-plan-impact-closure-primary',
@@ -114,6 +115,7 @@ const CLASSIFICATIONS = [
       'remediation-scope-fix-plan-en',
       'remediation-scope-write-tests',
       'remediation-scope-write-tests-en',
+      'repair-effects',
     ],
   },
   {
@@ -144,6 +146,7 @@ const CLASSIFICATIONS = [
       'scope-architecture-boundary',
       'review-adjudication',
       'adjudication-scope',
+      'sync-review',
       'review-proof-boundary',
       'review-description-verification',
       'review-proportionality',
@@ -545,6 +548,12 @@ const EXECUTION_OVERRIDES = {
     cost: 'standard',
     reason: 'Claude headless CLI の明示的な認証を要する',
   },
+  'follow-up-review-scope': {
+    defaultEligible: false,
+    credentials: ['codex'],
+    cost: 'high',
+    reason: '修正後レビューと複数観点の一括採点をケースごとに実行する',
+  },
   'fix-loop-convergence': {
     defaultEligible: false,
     credentials: ['claude', 'codex'],
@@ -554,6 +563,10 @@ const EXECUTION_OVERRIDES = {
   'remediation-evidence': {
     defaultEligible: false, credentials: ['codex'], cost: 'standard',
     reason: '共有 remediation 指示の変更時に固定証跡で判定を比較する',
+  },
+  'repair-effects': {
+    defaultEligible: false, credentials: ['codex'], cost: 'standard',
+    reason: '修正と独立検証の指示を変更したときに修正案の実行結果と退行の検出を比較する',
   },
   'fix-plan-cause-check': {
     defaultEligible: false,
@@ -677,6 +690,10 @@ const EXECUTION_OVERRIDES = {
     defaultEligible: false, credentials: ['codex'], cost: 'high',
     reason: 'Luna Maxで裁定の証拠境界を比較する明示選択の評価',
   },
+  'sync-review': {
+    defaultEligible: false, credentials: ['codex'], cost: 'high',
+    reason: '同期後の指摘の採否と根拠を複数観点で一括評価する',
+  },
   'adjudication-scope': {
     defaultEligible: false, credentials: ['claude', 'codex'], cost: 'high',
     reason: '裁定の両フェーズの道具実出力と採否を日英・3モデルで比較する明示選択の評価',
@@ -791,6 +808,7 @@ const PREPARE_TARGET_OVERRIDES = {
     ['ja', 'en'].map((language) => `review-proportionality-${caseId}-${language}`)),
   'review-carry-forward': ['carry', 'update'].flatMap((caseId) =>
     ['ja', 'en'].map((language) => `review-adjudication-carry-forward-${caseId}-${language}`)),
+  'sync-review': [],
   'adjudication-scope': ["adjudication-scope-input-local-ja","adjudication-scope-input-local-en","adjudication-scope-input-external-ja","adjudication-scope-input-external-en","adjudication-scope-local-condition-ja","adjudication-scope-local-condition-en","adjudication-scope-long-condition-ja","adjudication-scope-long-condition-en","adjudication-scope-quality-ja","adjudication-scope-quality-en","adjudication-scope-misdirected-evidence-ja","adjudication-scope-misdirected-evidence-en"],
   'review-adjudication': ['review-adjudication', 'repair-strategy'],
   'fix-plan-bounded-proof': ['fix-plan-bounded-proof', 'repair-strategy'],
@@ -864,8 +882,10 @@ const PREPARE_TARGET_OVERRIDES = {
     .map((caseId) => `ui-design-implement-${caseId}`),
   'cqrs-coder': ['cqrs-implement'],
   'fix-loop-convergence': [],
+  'follow-up-review-scope': [],
   'final-readiness-preservation': ['final-readiness-supervision-phase2'],
   'review-adjudication-report': ['review-adjudication-phase2'],
+  'repair-effects': [],
   'task-instruction-gherkin': [],
 };
 

@@ -178,7 +178,7 @@ export function displayInventory(inventory: DirectorInventory,
       const { lane, attentionReasons } = observed ?? goalBoardState(item, inquiries);
       const unavailable = board !== undefined && observed === undefined && item.goal.executionStatus === 'active' && lane !== 'done';
       const deletionVersion = observed === undefined
-        ? (isGoalFinished(item.goal) ? goalDeletionVersion(item.managerId, item.goal.repositoryDirectory, item.goal) : undefined)
+        ? goalDeletionVersion(item.managerId, item.goal.repositoryDirectory, item.goal)
         : observed.deletionVersion;
       return {
         id: dashboardId(snapshotItemKey(item)),

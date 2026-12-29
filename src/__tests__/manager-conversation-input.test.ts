@@ -23,6 +23,7 @@ function fixture() {
       issueChoice: null, handleIssueInput: vi.fn(() => false), closeIssueChoice: vi.fn(), isChoosingIssue: vi.fn(() => false),
       isChoiceNavigated: vi.fn(() => false) },
     isSummaryVisible: () => false,
+    handleDeletionInput: vi.fn(() => false),
     selection: { selection: null, open: vi.fn(() => true), close: vi.fn(), refresh: vi.fn(), handleInput: vi.fn(), isOpen: vi.fn(() => false) },
     selectTarget: vi.fn(), confirmGoalOperation: vi.fn(async () => {}), saveAnswer: vi.fn(async () => {}), register: vi.fn(async () => {}),
     verifyProposal: vi.fn(async () => {}),
@@ -69,7 +70,7 @@ it('accepts and edits an inquiry answer while a model turn is active', () => {
 });
 it('confirms a goal abort during a model turn and routes Escape only to turn interruption', () => {
   const f = fixture();
-  f.options.abortConfirmation.abortTarget = { goal: { id: 'goal', objective: 'Goal', status: 'created', executionStatus: 'active' }, retry: false, kind: 'abort' };
+  f.options.abortConfirmation.abortTarget = { goal: { id: 'goal', objective: 'Goal', status: 'created', executionStatus: 'active', repositoryDirectory: '/repo' }, retry: false, kind: 'abort' };
   const input = f.bind();
   input('', { ...key, return: true });
   expect(f.options.abortConfirmation.handleInput).toHaveBeenCalledExactlyOnceWith(f.options.abortConfirmation.abortTarget,
@@ -79,7 +80,7 @@ it('confirms a goal abort during a model turn and routes Escape only to turn int
 });
 it.each(['abort', 'delete'] as const)('reports which %s confirmation blocks typed and pasted text', (kind) => {
   const f = fixture();
-  f.options.abortConfirmation.abortTarget = { goal: { id: 'goal', objective: 'Goal', status: 'completed', executionStatus: 'active' }, retry: false, kind };
+  f.options.abortConfirmation.abortTarget = { goal: { id: 'goal', objective: 'Goal', status: 'completed', executionStatus: 'active', repositoryDirectory: '/repo' }, retry: false, kind };
   const input = f.bind();
   input('x', key);
   const paste = hooks.paste.mock.calls.at(-1)![0] as (text: string) => void;

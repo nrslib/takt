@@ -55,8 +55,9 @@ function toConversationTurn(record: EventRecord): ConversationTurn {
   return { operationId: event.operationId, ...(message === undefined ? {} : { message }),
     ...(goalProposalRequest === undefined ? {} : { goalProposalRequest, ...(event.proposalImages === undefined ? {} : { proposalImages: event.proposalImages }) }),
     acceptedSequence: event.acceptedSequence, pending: record.state === 'queued',
-    ...(event.event.kind === 'human_command' && event.event.command.kind === 'delete_director_goal'
-      ? { directorGoalDeletion: true } : {}),
+    ...(event.event.kind === 'human_command' && (event.event.command.kind === 'delete_director_goal'
+      || event.event.command.kind === 'delete_goal' && event.event.command.repositoryDirectory !== undefined)
+      ? { retainResultAfterClear: true } : {}),
     ...(record.state === 'settled' ? { outcome: record.result.outcome } : {}),
     ...(record.state === 'settling' && usesProposalResultForTranscript(record.result.outcome) ? { suppressProposalNotice: true } : {}) };
 }
