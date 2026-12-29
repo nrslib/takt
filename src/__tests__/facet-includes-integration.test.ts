@@ -102,7 +102,11 @@ describe('facet include expansion', () => {
       const parallel = step(name, 'reviewers').parallel;
       const reviewers = Array.isArray(parallel) ? parallel : parallel?.fixed;
       const coding = reviewers?.find(item => item.name === 'coding-review');
-      expect(coding?.instructionRef, name).toBe('repeatable-coding-review');
+      if (name === 'terraform') {
+        expect(coding?.instruction).toContain('supervisor-validation.md');
+      } else {
+        expect(coding?.instructionRef, name).toBe('repeatable-coding-review');
+      }
       for (const partial of ['initial-coding-review', 'repair-review-scope', 'coding-review-counterexamples']) {
         const path = join(process.cwd(), 'builtins', lang, 'facets', 'partials', 'instructions', `${partial}.md`);
         expect(coding?.instruction.split(readFileSync(path, 'utf8').trim()), name).toHaveLength(2);

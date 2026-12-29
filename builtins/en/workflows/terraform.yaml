@@ -119,7 +119,7 @@ steps:
           - contract-change
           - review
           - coding
-        instruction: repeatable-coding-review
+        instruction: terraform-coding-review
         output_contracts:
           report:
             - name: coding-review.md

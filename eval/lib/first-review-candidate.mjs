@@ -23,7 +23,9 @@ export function firstReviewCandidate(recorded) {
   ].join('\n\n') + '\n\n';
   const focus = uniqueBlock(recorded, /^5\. 副作用や状態変更では、[^\n]*\n+/gm);
   const start = recorded.indexOf(focus) + focus.length;
-  const end = recorded.indexOf(analysis);
+  const analysisStart = recorded.indexOf(analysis);
+  const scopeStart = recorded.indexOf(reviewScope.split('\n', 1)[0], start);
+  const end = scopeStart >= start && scopeStart < analysisStart ? scopeStart : analysisStart;
   const previous = recorded.slice(start, end);
   const heading = initial.split('\n', 1)[0];
   const knownSection = previous.startsWith(heading + '\n') && !/^\*\*.+\*\*$|^#/m.test(previous.slice(heading.length));

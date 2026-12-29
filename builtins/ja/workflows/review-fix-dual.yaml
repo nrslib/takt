@@ -52,6 +52,7 @@ steps:
         - fix-plan.md
         - fix-report.md
         - fix-verification.md
+        - review-resolution.md
       optional_if_unrun: true
     uses: review-fix-dual-reviewers
     with:
