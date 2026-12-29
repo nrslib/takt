@@ -46,6 +46,11 @@ describe('facet include expansion', () => {
     const partial = readFileSync(new URL(
       `../../builtins/${lang}/facets/partials/instructions/initial-coding-review.md`, import.meta.url,
     ), 'utf8').trim();
+    const initialOnly = partial.split('\n')
+      .map(line => line.trim())
+      .filter(line => /^(?:\*\*|\d+\. |- )/.test(line))
+      .map(line => line.replace(/^(?:\d+\. |- )/, '').replace(/\*\*/g, ''));
+    expect(initialOnly.length).toBeGreaterThan(1);
     const resolveInstruction = (name: string) =>
       resolveRefToContent(name, undefined, tempDir, 'instructions', { projectDir: tempDir, lang });
     for (const name of ['coding-review', 'review-coding']) {
@@ -55,7 +60,9 @@ describe('facet include expansion', () => {
     const contract = resolveRefToContent('coding-review', undefined, tempDir, 'output-contracts', { projectDir: tempDir, lang });
     for (const content of [followUp, contract]) {
       expect(content).toBeTruthy();
-      expect(content).not.toContain(partial);
+      for (const guidance of initialOnly) {
+        expect(content).not.toContain(guidance);
+      }
     }
     expect(contract).toContain('persists');
     expect(contract).toContain('reopened');
