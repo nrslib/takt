@@ -106,6 +106,7 @@ const CLASSIFICATIONS = [
     reason: '現在の remediation 設計である有界計画と再発収束の意味契約を測る',
     suites: [
       'fix-loop-convergence',
+      'repair-effects',
       'fix-plan-bounded-proof',
       'fix-plan-blocker-absorption',
       'fix-plan-impact-closure-primary',
@@ -545,6 +546,10 @@ const EXECUTION_OVERRIDES = {
     cost: 'standard',
     reason: 'Claude headless CLI の明示的な認証を要する',
   },
+  'repair-effects': {
+    defaultEligible: false, credentials: ['codex'], cost: 'standard',
+    reason: '修正と独立検証の指示を変更したときに修正案の実行結果と退行の検出を比較する',
+  },
   'fix-loop-convergence': {
     defaultEligible: false,
     credentials: ['claude', 'codex'],
@@ -864,6 +869,7 @@ const PREPARE_TARGET_OVERRIDES = {
     .map((caseId) => `ui-design-implement-${caseId}`),
   'cqrs-coder': ['cqrs-implement'],
   'fix-loop-convergence': [],
+  'repair-effects': [],
   'final-readiness-preservation': ['final-readiness-supervision-phase2'],
   'review-adjudication-report': ['review-adjudication-phase2'],
   'task-instruction-gherkin': [],

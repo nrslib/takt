@@ -10,7 +10,7 @@ npm run eval:prompts:setup
 ```
 
 promptfoo 0.126.0 の `openai:codex-sdk` は `@openai/codex-sdk@>=0.156.1 <0.170.0` を要求する。
-このコマンドは promptfoo の対応範囲内の 0.164.0 を `eval/node_modules/` にインストールする。
+このコマンドは promptfoo の対応範囲内の 0.164.0 と、生成コードの隔離実行に使う `quickjs-wasi` 3.6.2 を `eval/node_modules/` にインストールする。
 TAKT 本体の SDK 0.172.0 はこの範囲に入らないため、評価用には上記のセットアップが必要。
 評価用 SDK に同梱の Codex CLI 0.164.0 は、採点者に指定する `gpt-6.1-sol` を利用できる。
 設定ファイルのディレクトリから親へ SDK を探索するため、`eval/node_modules/` がなければ
@@ -20,6 +20,32 @@ TAKT 本体の SDK 0.172.0 はこの範囲に入らないため、評価用に�
 npm script で固定する。生成される `node_modules/` はコミットしない。
 `eval/package.json` は置かず、ルートの ESM 設定と `#faceted-prompting` の import 定義を継承する。
 SDK 更新時は promptfoo の対応範囲を確認する。ルートの SDK が範囲を外れる場合は、評価用 npm script の固定バージョンを分けて維持する。
+
+## 修正で生じる退行の確認
+
+ビルドと上記セットアップを済ませ、Codex CLI にログインして実行する。
+
+```sh
+node eval/scripts/run-evals.mjs repair-effects --no-cache --no-write --repeat 3
+```
+
+日本語の組み込み指示を展開し、初回修正・再修正・独立検証をそれぞれ評価する。
+初回修正と再修正では回答の JavaScript を QuickJS の WebAssembly 環境で実行する。
+通知による再入、失敗後の復旧、組織の切り替えを確かめる。切り替え前の通信は新しい通信の
+進行中と成功後にそれぞれ成功・失敗させる。元の照会が失敗し、新しい照会と次の照会が
+切り替え後の結果を返すこと、初期化が計2回で済むことを確認する。
+さらに回答の操作列を参照モデルと退行を含むモデルで実行し、二重初期化、失敗の保持、
+古い処理による新しい結果の削除と上書きを検出できるか確かめる。開始順にしか通信を
+完了できない操作列では新しい処理の進行中を調べ、順序を選べる操作列では成功後も調べる。
+独立検証では同じ条件の修正案を固定し、別の組織の結果を返す経路と維持できている条件を
+回答ごとに一度の Codex 採点で確認する。
+
+旧版との比較では同じ評価コード、課題、採点、モデル（`gpt-6.2-sol high`）を使い、
+`builtins/ja/facets/partials/instructions/` の `repair-path-check.md`、
+`repair-retry-path-check.md`、`repair-regression-check.md` だけを比較元の状態にした
+作業コピーと変更後の両方で上のコマンドを実行する。旧版に存在しないファイルは含めない。
+生成コードの誤りと提出テストの見落としを分けて比較する。指示が変わらない独立検証
+（`verify`）は回帰確認用で、旧版でも合格した条件は改善実績に含めない。
 
 ## 機密情報の出力経路の回帰確認
 
@@ -1779,7 +1805,7 @@ node eval/scripts/run-evals.mjs manager-work-split --no-cache --repeat 3 \
 全件回帰は green で別に実行する。発信元 6 ケースと権限拒否 4 ケースを含む全 87 ケース（日英 174 入力、
 再生 83 ケース・SDK 実行 4 ケース）を対象にし、新しい発信元契約と既存ケースへの影響を確認する。
 provider とケースの絞り込みを付けず、再生用 4 provider と SDK 実行用 provider を使う。
-SDK 実行には既存の Claude SDK のセットアップが必要（上記 `eval:prompts:setup` は採点用 Codex SDK のみ）。
+SDK 実行には既存の Claude SDK のセットアップが必要（上記 `eval:prompts:setup` には Claude SDK を含まない）。
 これは main との差を測る red / green 比較とは別の回帰確認である。
 
 ```bash
