@@ -645,6 +645,7 @@ export function createWorkflowEngineServices(params: WorkflowEngineSetupParams):
     taskContext: params.options.currentTask,
     prExecutionContext: params.options.prExecutionContext,
     mergeMethod: params.options.mergeMethod,
+    ciSlot: params.options.ciSlot,
     prGitOperations: params.options.prGitOperations,
     getRuleContext: () => {
       return {

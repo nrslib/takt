@@ -61,6 +61,12 @@ describe('PR HEADのActions実行とチェックの反映差', () => {
       checks: [{ url: url + '/actions/runs/2', passed: false }] });
   });
 
+  it.each([[run(2, 'in_progress', null)], new Error('HTTP 502'), new Error('HTTP 403: rate limit exceeded')].map(runs => ({ runs })))(
+    '外部CIの成功だけが見えてもActionsが未確定なら待つ $runs', async ({ runs }) => {
+      mockStatus([{ __typename: 'StatusContext', context: 'External CI', state: 'SUCCESS' }], runs);
+      expect((await fetchPrStatus(12, '/project')).ci).toMatchObject({ finished: false, passed: false });
+    });
+
   it('外部CIだけを使うPRはActions権限を必要としない', async () => {
     mockStatus([{ __typename: 'StatusContext', context: 'External CI', state: 'SUCCESS' }], new Error('HTTP 403'));
     expect((await fetchPrStatus(12, '/project')).ci).toMatchObject({ finished: true, passed: true });

@@ -1,3 +1,4 @@
+import { PrCiWaitQueue } from './prCiWaitQueue.js';
 import { TaskRunner } from '../../infra/task/runner.js';
 import { TaskStore } from '../../infra/task/store.js';
 import { GoalStore } from '../../infra/goals/store.js';
@@ -44,6 +45,7 @@ const PROJECT_REQUEST_REPLY_MARGIN_MS = 5_000;
 const REMOTE_PUSH_REPLY_MARGIN_MS = process.platform === 'win32' ? 12_000 : PROJECT_REQUEST_REPLY_MARGIN_MS;
 
 export class BuiltinProjectRuntime implements WorkerProject {
+  private readonly ciWait = new PrCiWaitQueue();
   private readonly runner: TaskRunner;
   private readonly store: TaskStore;
   private config: { concurrency: number; ignoreExceed: boolean } | undefined;
@@ -66,11 +68,11 @@ export class BuiltinProjectRuntime implements WorkerProject {
       }
       throw error;
     };
-    this.runner = new TaskRunner(cwd, { goalTasksOnly: true, onAcquisitionError });
+    this.runner = new TaskRunner(cwd, { goalTasksOnly: true, onAcquisitionError, isWaitingForCi: this.ciWait.isWaiting });
     this.store = new TaskStore(cwd, onAcquisitionError);
     this.remoteTasks = new RemoteTaskLifecycle(cwd, this.store,
       (task, executionId) => prepareRemoteExecutionInput(cwd, task, executionId),
-      (push, deadlineAt) => this.pushRemoteClaimBase(push, deadlineAt));
+      (push, deadlineAt) => this.pushRemoteClaimBase(push, deadlineAt), this.ciWait.isWaiting);
   }
 
   private resolveConfig(): { concurrency: number; ignoreExceed: boolean } {
@@ -114,7 +116,7 @@ export class BuiltinProjectRuntime implements WorkerProject {
       const available = autoRun && this.preparationFailure === undefined
         && (owner === undefined || owner.pid === process.pid);
       const tasks = this.store.read().tasks.filter((task) => {
-        if (!autoRun || task.status !== 'pending' || task.goal_id === undefined || task.deletion !== undefined) return false;
+        if (!available || [...this.active.values()].includes(task.name) || task.status !== 'pending' || task.goal_id === undefined || task.deletion !== undefined) return false;
         try {
           const goal = new GoalStore(this.cwd).getSync(task.goal_id);
           if (isGoalPaused(goal) || goal.executionStatus === 'aborted') return false;
@@ -124,9 +126,10 @@ export class BuiltinProjectRuntime implements WorkerProject {
           return false;
         }
       });
+      const { ciWaiting, ready } = this.ciWait.snapshot();
       if (this.config === undefined || (tasks.length > 0 && this.active.size === 0 && this.starting.size === 0)) {
         this.resolveConfig();
-      } else if (tasks.length > 0) {
+      } else if (tasks.length > 0 || ready.length > 0) {
         this.config.concurrency = this.refreshConcurrency();
       }
       const origin = this.remoteEnabled ? await this.remoteTasks.origin() : undefined;
@@ -136,14 +139,16 @@ export class BuiltinProjectRuntime implements WorkerProject {
         this.lock = acquireProjectExecutionLock(this.cwd, 'run');
         this.lock.updateState('running');
       }
-      return { concurrency: this.config!.concurrency, available,
+      return { concurrency: this.config!.concurrency, available: available || ready.length > 0,
+        ...(ciWaiting.length === 0 ? {} : { ciWaiting }),
         ...(remoteRecords.length === 0 ? {} : { remoteRecords }),
-        tasks: tasks.map((task) => ({ taskName: task.name, mergeTask: task.merge_task === true,
+        tasks: [...ready.map(taskName => ({ taskName, mergeTask: true })),
+          ...tasks.map((task) => ({ taskName: task.name, mergeTask: task.merge_task === true,
           ...(resumesLocalRun(task) ? { builtinOnly: true } : {}),
           ...(task.remote_assignment === undefined ? {} : { remoteOnly: true,
             ...(task.remote_assignment.retryReservation ? { retryWorker: task.remote_assignment.workerName,
               retryReady: task.remote_assignment.retryReady === true } : {}) }),
-          ...(origin === undefined ? {} : { origin }) })),
+          ...(origin === undefined ? {} : { origin }) }))],
       };
     } catch (error) { return this.acquisitionFailed(error); }
   }
@@ -263,7 +268,14 @@ export class BuiltinProjectRuntime implements WorkerProject {
   }
 
   private async startTask(taskName: string, workerName: string, deadlineAt: number | undefined): Promise<ProjectStartResult> {
-    if (this.controller.signal.aborted || !resolveManagerConfig(this.cwd).autoRun) return { kind: 'declined' };
+    if (this.controller.signal.aborted) return { kind: 'declined' };
+    if ([...this.active.values()].includes(taskName)) {
+      try {
+        return this.ciWait.resume(taskName, this.store.read().tasks, this.refreshConcurrency())
+          ? { kind: 'started' } : { kind: 'declined' };
+      } catch (error) { return this.acquisitionFailed(error); }
+    }
+    if (!resolveManagerConfig(this.cwd).autoRun) return { kind: 'declined' };
     if (this.preparationFailure !== undefined) return this.preparationFailed(this.preparationFailure);
     const retry = this.retryPending();
     if (retry !== undefined) return retry;
@@ -324,7 +336,8 @@ export class BuiltinProjectRuntime implements WorkerProject {
     const execution = withExecutionEnvironmentRefresher(
       (action, signal) => this.withAssignedGithubAccount(action, undefined, signal),
       () => executeRunTaskAndCompleteWithDetails(task, this.runner, this.cwd, undefined,
-        { abortSignal: this.controller.signal, outputMode: 'silent' },
+        { abortSignal: this.controller.signal, outputMode: 'silent',
+          ...(task.data?.merge_task && task.executionId ? { ciSlot: this.ciWait.slot(taskName, task.executionId) } : {}) },
         ignoreExceed ? { ignoreIterationLimit: true } : undefined),
     ).then((result) => {
         if (result.completion === undefined || result.runSlug === undefined) throw new Error('Goal task result was not saved');
@@ -337,6 +350,7 @@ export class BuiltinProjectRuntime implements WorkerProject {
       })
       .finally(() => {
         if (!settled) this.controller.abort();
+        this.ciWait.finish(taskName);
         this.active.delete(execution);
         this.releaseIdleLock();
         if (settled && ![...this.active.values()].includes(taskName)) this.finished(taskName);

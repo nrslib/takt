@@ -44,6 +44,31 @@ it('reserves a shared slot until completion and then dispatches only one pending
   } finally { await f.pool.close(); }
 });
 
+it('CI待ちの間だけ同じプロジェクトの別タスクに枠を譲り、空いたら一度だけ再開する', async () => {
+  const f = fixture(1);
+  const work = f.snapshots.get('R1')!;
+  work.concurrency = 1;
+  work.tasks = [{ taskName: 'merge', mergeTask: true }, { taskName: 'b', mergeTask: false }];
+  try {
+    await f.pool.dispatch();
+    const host = f.hosts.get('R1')!;
+    work.ciWaiting = ['merge'];
+    await f.pool.dispatch();
+    expect(host.start.mock.calls).toEqual([['merge', 'builtin'], ['b', 'builtin']]);
+    work.tasks = [{ taskName: 'merge', mergeTask: true }];
+    await f.pool.dispatch();
+    expect(host.start).toHaveBeenCalledTimes(2);
+    f.finished.get('R1')!('b');
+    expect(f.pool.tryPauseForRestart()).toBe(false);
+    await Promise.all([f.pool.dispatch(), f.pool.dispatch()]);
+    work.ciWaiting = [];
+    await f.pool.dispatch();
+    expect(host.start.mock.calls).toEqual([['merge', 'builtin'], ['b', 'builtin'], ['merge', 'builtin']]);
+    f.finished.get('R1')!('merge');
+    expect(f.pool.tryPauseForRestart()).toBe(true);
+  } finally { await f.pool.close(); }
+});
+
 it('pauses all reservations for restart only after active work completes', async () => {
   const f = fixture();
   try {

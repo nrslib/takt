@@ -755,6 +755,7 @@
     "src/__tests__/pr-clone-effects.test.ts",
     "src/__tests__/pr-merge-drivers.integration.test.ts",
     "src/__tests__/pr-actions-polling.test.ts",
+    "src/__tests__/pr-ci-wait-queue.test.ts",
     "src/__tests__/pr-status.integration.test.ts",
     "src/__tests__/pr-status.test.ts",
     "src/__tests__/previewPrompts.test.ts",
