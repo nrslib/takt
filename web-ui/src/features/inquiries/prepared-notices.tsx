@@ -1,10 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import type { PreparedNotice } from '../../../../src/features/web-ui/director-api.js';
-import { DrawerCard } from '../../shared/drawer-card.js';
 import { MarkdownView } from '../../shared/markdown-view.js';
 
 const BANNER_TIME_MS = 6_000;
-const NOTICE_TIME = new Intl.DateTimeFormat('ja-JP', { dateStyle: 'short', timeStyle: 'short' });
 
 type Banner = { notice: PreparedNotice; focused: boolean; pending?: PreparedNotice };
 
@@ -66,25 +64,6 @@ export function PreparedNoticeBanner({ notice, onOpen, onFocus }: {
       {notice.heading}
     </button>}
   </>;
-}
-
-export function PreparedNotices({ notices, selected, onOpen }: {
-  notices: readonly PreparedNotice[];
-  selected: PreparedNotice | undefined;
-  onOpen: (notice: PreparedNotice, opener: HTMLButtonElement) => void;
-}) {
-  // A focused banner can outlive the server's five latest notices.
-  const items = selected !== undefined && !notices.some(({ id }) => id === selected.id)
-    ? [...notices, selected].sort(compareNotices) : notices;
-  if (items.length === 0) return null;
-  return <section className="inbox-section prepared-notices" aria-labelledby="prepared-notices-title">
-    <h3 id="prepared-notices-title">仕上げ完了の通知</h3>
-    <ul className="drawer-cards">
-      {items.map((notice) => <DrawerCard key={notice.id} title={notice.heading} onOpen={(opener) => onOpen(notice, opener)}>
-        <time className="small" dateTime={notice.recordedAt}>{NOTICE_TIME.format(new Date(notice.recordedAt))}</time>
-      </DrawerCard>)}
-    </ul>
-  </section>;
 }
 
 export function PreparedNoticeDetail({ notice }: { notice: PreparedNotice }) {

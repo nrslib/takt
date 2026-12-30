@@ -4177,15 +4177,16 @@ steps:
       const answer = questionDialog.getByRole('textbox', { name: '回答', exact: true });
 
       await inboxButton.getByText('2', { exact: true }).waitFor();
-      expect(await inboxButton.getByText('新着通知', { exact: true }).count()).toBe(1);
+      expect(await inboxButton.getByText('新着通知', { exact: true }).count()).toBe(0);
       await goals.tap();
       await page.getByRole('region', { name: 'Goals', exact: true }).waitFor();
       await inboxButton.tap();
-      await inbox.getByText(notice.heading, { exact: false }).waitFor();
+      await inbox.getByRole('heading', { name: '回答待ち', exact: true }).waitFor();
+      expect(await inbox.getByRole('listitem').count()).toBe(2);
+      expect(await inbox.getByTitle(notice.heading, { exact: true }).count()).toBe(0);
       expect(await page.getByRole('region', { name: 'Goals', exact: true }).count()).toBe(0);
       await page.getByRole('separator', { name: 'Inbox の幅', exact: true }).waitFor();
       expect(await closeInbox.getAttribute('aria-expanded')).toBe('true');
-      expect(await closeInbox.getByText('新着通知', { exact: true }).count()).toBe(0);
       await composer.fill('Director draft while Inbox is open');
       const questionCard = inbox.getByTitle(question.body, { exact: true });
       expect(await page.getByRole('navigation', { name: '画面の切り替え' }).getByRole('button', { name: /^Inbox/u }).count()).toBe(0);
@@ -4770,13 +4771,14 @@ steps:
         recordedAt: '2026-12-09T00:00:00Z', detail: 'Checks passed', pullRequest: { url: 'https://github.com/example/project/pull/9', number: 9 } };
       const sent: unknown[] = [];
       let dropResponse = false;
-      let showNotice = true;
+      let showNotice = false;
+      let inquiries = [question, standalone];
       let lookupId: string | null = null;
       let messages: NonNullable<DashboardState['conversation']>['messages'] = [];
       await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
         const target = new URL(route.request().url()).searchParams.get('target');
         const state: DashboardState = {
-          inventory: { managers: [manager, other], goals: [goal], inquiries: [question, standalone], incomplete: false, running: false },
+          inventory: { managers: [manager, other], goals: [goal], inquiries, incomplete: false, running: false },
           preparedNotices: showNotice ? [notice] : [], webOperationIds: true,
           conversation: target === null ? undefined : { messages: target === 'director' ? messages : [],
             next: null, incomplete: false, running: false, proposals: [] },
@@ -4831,7 +4833,11 @@ steps:
       await assignedCard.click();
       expect(await assigned.getByRole('textbox', { name: '回答', exact: true }).inputValue()).toBe('Hold this formal answer');
       await page.keyboard.press('Escape');
-      await inbox.getByTitle(notice.heading, { exact: true }).click();
+      await inboxButton.click();
+      await inbox.waitFor({ state: 'hidden' });
+      showNotice = true;
+      await page.locator('html').dispatchEvent('visibilitychange', { bubbles: true });
+      await page.getByRole('button', { name: notice.heading, exact: true }).click();
       await page.getByRole('dialog', { name: notice.heading, exact: true }).getByRole('button', { name: 'Directorに相談', exact: true }).click();
       const attachment = page.locator('#composer').getByRole('button', { name: `仕上げ通知 ${notice.heading}`, exact: true });
       await attachment.waitFor();
@@ -4853,9 +4859,10 @@ steps:
       await page.getByRole('button', { name: '送信の受付を確認', exact: true }).waitFor();
       await page.getByRole('button', { name: '添付を外す', exact: true }).click();
       showNotice = false;
+      inquiries = [question];
       await inboxButton.click();
       await page.locator('html').dispatchEvent('visibilitychange', { bubbles: true });
-      await inbox.getByText(notice.heading, { exact: true }).waitFor({ state: 'hidden' });
+      await inboxButton.getByText('1', { exact: true }).waitFor();
       await page.getByRole('button', { name: 'Chat', exact: true }).click();
       await page.getByText('受付を確認する送信 (1)', { exact: true }).click();
       const recheck = page.getByRole('button', { name: `${notice.heading} · 送信の受付を確認`, exact: true });
@@ -5696,9 +5703,6 @@ steps:
       page.setDefaultTimeout(10_000);
       await pauseBrowserClock(page);
       const inquiry = { id: 'c'.repeat(64), kind: 'question' as const, body: 'A question that will leave Inbox' };
-      const notice: PreparedNotice = {
-        id: 'header-notice', heading: '仕上げ完了 · PR #7', detail: 'Ready to merge', recordedAt: '2026-12-09T03:00:00Z',
-      };
       const proposal = {
         proposalId: randomUUID(), revision: 1, repository: 'repo', title: 'Created from the button', objective: 'Proposal body',
         acceptanceCriteria: [], constraints: [], outOfScope: [],
@@ -5729,7 +5733,6 @@ steps:
         const state: DashboardState = {
           ...(legacy ? {} : { webOperationIds: true }),
           inventory: { managers: [], goals: [], inquiries: inquiryVisible ? [inquiry] : [], running: false, incomplete: false },
-          preparedNotices: [notice],
           conversation: url.searchParams.get('target') === null ? undefined : {
             messages: older ? [{ id: 'older', role: 'assistant', sequence: 20, text: 'Older message' }]
               : [...Array.from({ length: 10 }, (_, index) => ({ id: `latest-${index}`, role: 'assistant' as const,
@@ -5802,7 +5805,6 @@ steps:
       const goalsList = page.getByRole('button', { name: 'Goals', exact: true });
       const inboxNavigation = page.getByRole('button', { name: /^Inbox を/u });
       await inboxNavigation.getByText('1', { exact: true }).waitFor();
-      await inboxNavigation.getByText('新着通知', { exact: true }).waitFor();
       for (const label of ['Chat', 'Board', 'Agents']) {
         expect(await nav.getByRole('button', { name: label, exact: true }).locator('svg[aria-hidden="true"]').count()).toBe(1);
       }
@@ -6774,12 +6776,9 @@ steps:
       const after = (await inboxTrigger.boundingBox())!;
       expect(after.x + after.width).toBeLessThanOrEqual(390);
       expect(after.y + after.height).toBeLessThanOrEqual(500);
-      const unread = inboxTrigger.getByText('新着通知', { exact: true });
-      await unread.waitFor();
       await banner.waitFor();
       await inboxTrigger.click();
-      await inbox.getByTitle(preparedNotices[0]!.heading, { exact: true }).waitFor();
-      expect(await unread.count()).toBe(0);
+      await inbox.getByText('回答待ちの問い合わせはありません。', { exact: true }).waitFor();
       expect(await banner.count()).toBe(0);
     } finally {
       await closeBrowserFixture(openedPage, server);
@@ -7362,7 +7361,7 @@ steps:
     }
   });
 
-  browserRegressionTest('shows new prepared notices in a temporary banner and opens the exact Inbox item', async () => {
+  browserRegressionTest('opens prepared notices from the banner and keeps Inbox focused on inquiries', async () => {
     const globalConfigDirectory = mkdtempSync(join(tmpdir(), 'takt-browser-prepared-notices-'));
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
     let openedPage: Page | undefined;
@@ -7427,48 +7426,17 @@ steps:
       await page.goto(origin);
       const banner = page.locator('.prepared-notice-banner');
       const inboxButton = page.getByRole('button', { name: /^Inbox を/u });
-      const badge = inboxButton.getByText('新着通知', { exact: true });
       const focusedInboxButton = inboxButton.and(page.locator(':focus'));
       const inbox = page.getByRole('region', { name: 'Inbox', exact: true });
-      const notices = inbox.getByRole('region', { name: '仕上げ完了の通知' });
-      const firstNotice = notices.getByText(notice.heading, { exact: true });
       const loading = inbox.getByRole('status').filter({ hasText: '読み込み中' });
       const empty = inbox.getByText('回答待ちの問い合わせはありません。', { exact: true });
       await inboxButton.click();
       await loading.waitFor({ timeout: 2_000 });
       expect(await empty.count()).toBe(0);
       initialState.release();
-      await firstNotice.waitFor();
+      await empty.waitFor();
       expect(await loading.count()).toBe(0);
-      expect(await empty.isVisible()).toBe(true);
-      await page.keyboard.press('Escape');
-      await inbox.waitFor({ state: 'hidden' });
-      await badge.waitFor();
-      expect(await banner.count()).toBe(0);
-      await inboxButton.click();
-      await firstNotice.waitFor();
-      expect(await badge.count()).toBe(0);
-      await firstNotice.click();
-      const firstDetail = page.getByRole('dialog', { name: notice.heading, exact: true });
-      await firstDetail.getByText('確認済みの変更', { exact: true }).waitFor();
-      const firstPullRequest = firstDetail.getByRole('link', { name: 'PR #7' });
-      expect(await firstPullRequest.getAttribute('href')).toBe(notice.pullRequest?.url);
-      expect(await firstPullRequest.getAttribute('target')).toBe('_blank');
-      await page.keyboard.press('Escape');
-      await notices.getByTitle(notice.heading, { exact: true }).and(page.locator(':focus')).waitFor();
-      expect(await notices.locator('time').getAttribute('datetime')).toBe(notice.recordedAt);
-
-      preparedNotices = [incoming, notice];
-      await page.clock.fastForward(5_000);
-      await notices.getByText(incoming.heading, { exact: true }).waitFor();
-      expect(await banner.count()).toBe(0);
-      await page.keyboard.press('Escape');
-      await inbox.waitFor({ state: 'hidden' });
-      expect(await badge.isVisible()).toBe(true);
-      await inboxButton.click();
-      await notices.getByText(incoming.heading, { exact: true }).waitFor();
-      expect(await badge.count()).toBe(0);
-      expect(await notices.getByRole('listitem').count()).toBe(2);
+      expect(await inbox.getByRole('listitem').count()).toBe(0);
       await page.keyboard.press('Escape');
       await inbox.waitFor({ state: 'hidden' });
       expect(await banner.count()).toBe(0);
@@ -7479,9 +7447,10 @@ steps:
       const compactGoals = page.getByRole('button', { name: 'Goals', exact: true });
       await compactGoals.click();
       inventoryIncomplete = true;
+      inquiries = [task];
       preparedNotices = [expiring, incoming, notice];
       await page.locator('html').dispatchEvent('visibilitychange', { bubbles: true });
-      await badge.waitFor();
+      await inboxButton.getByText('1', { exact: true }).waitFor();
       await banner.waitFor({ state: 'hidden' });
       await page.clock.runFor(6_001);
       expect(await banner.isVisible()).toBe(false);
@@ -7497,11 +7466,11 @@ steps:
       await banner.waitFor({ state: 'hidden' });
       await page.clock.fastForward(5_000);
       expect(await banner.count()).toBe(0);
-      expect(await badge.isVisible()).toBe(true);
 
       await page.emulateMedia({ reducedMotion: 'no-preference' });
       const simultaneous = { ...expiring, id: 'prepared-third-b', heading: '仕上げ完了 · Project · PR #9b' };
       inventoryIncomplete = false;
+      inquiries = [];
       preparedNotices = [held, simultaneous, expiring, incoming, notice];
       await page.clock.fastForward(5_000);
       const heldBanner = banner.filter({ hasText: held.heading });
@@ -7536,12 +7505,11 @@ steps:
       await noticeDetail.getByText('通知から開いた変更', { exact: true }).waitFor();
       await noticeDetail.getByRole('button', { name: '詳細を閉じる', exact: true }).and(page.locator(':focus')).waitFor();
       expect(await noticeDetail.getByRole('link', { name: 'PR #12' }).getAttribute('href')).toBe(clicked.pullRequest.url);
+      expect(await noticeDetail.getByRole('link', { name: 'PR #12' }).getAttribute('target')).toBe('_blank');
       await page.keyboard.press('Escape');
       await focusedInboxButton.waitFor();
-      expect(await notices.getByRole('listitem').count()).toBe(5);
-      expect(await notices.getByRole('listitem').first().getByText(discarded.heading, { exact: true }).isVisible()).toBe(true);
       const waiting = inbox.getByRole('region', { name: '回答待ち' });
-      expect((await waiting.boundingBox())!.y).toBeLessThan((await notices.boundingBox())!.y);
+      expect(await inbox.getByRole('listitem').count()).toBe(1);
       await waiting.getByTitle(task.body, { exact: true }).click();
       const operation = page.getByRole('dialog', { name: '操作依頼', exact: true });
       await operation.getByLabel('結果').selectOption('completed');
@@ -7557,7 +7525,6 @@ steps:
       await focusedInboxButton.waitFor();
       await page.clock.fastForward(5_000);
       expect(await banner.count()).toBe(0);
-      expect(await badge.count()).toBe(0);
     } finally {
       initialState.release();
       await closeBrowserFixture(openedPage, server);
