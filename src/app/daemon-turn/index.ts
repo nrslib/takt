@@ -1,4 +1,5 @@
 import '../environment.js';
+import { spawn } from 'node:child_process';
 import { createTurnProcessRuntime } from '../../features/daemonTurn/processRuntime.js';
 import { createTurnBusiness } from '../../features/daemonTurn/turnBusiness.js';
 import { TURN_SHUTDOWN_GRACE_MS } from '../../core/daemon/processProtocol.js';
@@ -25,6 +26,12 @@ process.on('message', (message: unknown) => {
   }).catch(fatal);
 });
 const CHILD_REAP_GRACE_MS = 1_000;
+// グループへの SIGKILL は自分も終了コードなしで落とすため、自分が終わった後に別グループの補助プロセスから送る。
+// NODE_OPTIONS の影響を受けないよう、Node ではなく sh で動かす。
+const killGroupAfterExit = (): void => {
+  const script = `sleep ${CHILD_REAP_GRACE_MS * 2 / 1_000} && kill -s KILL -- -${process.pid}`;
+  spawn('/bin/sh', ['-c', script], { detached: true, stdio: 'ignore' }).on('error', () => {}).unref();
+};
 let stoppingPosix = false;
 const exitAfter = (cleanup: Promise<void>): void => {
   const completed = cleanup.catch(fatal);
@@ -40,7 +47,11 @@ const exitAfter = (cleanup: Promise<void>): void => {
     if (groupSignaled) return;
     groupSignaled = true;
     if (process.listenerCount('SIGTERM') === 0) process.on('SIGTERM', () => {});
-    try { process.kill(-process.pid, 'SIGTERM'); } catch { /* not a leader */ }
+    try {
+      process.kill(-process.pid, 0);
+      // この SIGTERM を受けた子孫がグループへ送り直しても補助プロセスが止まらないよう、先に起動しておく。
+      try { killGroupAfterExit(); } finally { process.kill(-process.pid, 'SIGTERM'); }
+    } catch { /* not a leader */ }
     // 自然終了を待つ間に Node が子を回収する。閉じ忘れたハンドルが残る場合は打ち切る。
     setTimeout(() => process.exit(), CHILD_REAP_GRACE_MS).unref();
   };

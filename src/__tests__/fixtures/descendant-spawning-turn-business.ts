@@ -11,6 +11,7 @@ import type { TurnBusiness } from '../../features/daemonTurn/processRuntime.js';
  * - TAKT_TEST_TURN_ABORT=honor: 中断で `interrupted` を返すが、子は残す。
  * - TAKT_TEST_TURN_DROPS_SIGTERM_LISTENERS=1: SDK が SIGTERM のリスナーを外した状況を作る。
  * - TAKT_TEST_TURN_DELAYED_CHILD_SHUTDOWN=1: 直接の子が SIGTERM を受け取ってから時間をおいて終了する。
+ * - TAKT_TEST_TURN_CHILD_IGNORES_SIGTERM=1: 直接の子が SIGTERM で終わらず、最初の 100ms はすぐグループへ送り直す。
  */
 export function createTurnBusiness(): TurnBusiness {
   return {
@@ -18,15 +19,20 @@ export function createTurnBusiness(): TurnBusiness {
       const sleeper = 'setInterval(() => {}, 1000)';
       const withGrandchild = process.env.TAKT_TEST_TURN_SPAWNS_GRANDCHILD === '1';
       const delayedChildShutdown = process.env.TAKT_TEST_TURN_DELAYED_CHILD_SHUTDOWN === '1';
+      const ignoresSigterm = process.env.TAKT_TEST_TURN_CHILD_IGNORES_SIGTERM === '1';
+      const handlesSigterm = delayedChildShutdown || ignoresSigterm;
+      const sigtermHandler = ignoresSigterm
+        ? `() => { until ??= Date.now() + 100; if (Date.now() < until) process.kill(-${process.pid}, 'SIGTERM'); }`
+        : '() => setTimeout(() => process.exit(), 100)';
       const script = withGrandchild
         ? `const child = require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(sleeper)}], { stdio: 'ignore' });
            console.log(child.pid);
            ${sleeper}`
-        : delayedChildShutdown
-          ? `process.on('SIGTERM', () => setTimeout(() => process.exit(), 100)); console.log('ready'); ${sleeper}`
+        : handlesSigterm
+          ? `let until; process.on('SIGTERM', ${sigtermHandler}); console.log('ready'); ${sleeper}`
           : sleeper;
       const descendant = spawn(process.execPath, ['-e', script], {
-        stdio: ['ignore', withGrandchild || delayedChildShutdown ? 'pipe' : 'ignore', 'ignore'],
+        stdio: ['ignore', withGrandchild || handlesSigterm ? 'pipe' : 'ignore', 'ignore'],
       });
       const pids = [descendant.pid];
       if (descendant.stdout !== null) {
