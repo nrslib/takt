@@ -2465,7 +2465,7 @@ merge:
 
 In `auto`, GitHub requires zero head checks, no Actions runs for that head, and `mergeStateStatus: CLEAN` after at least three minutes of observation. `BLOCKED` and `UNKNOWN` keep waiting. GitLab requires no head pipeline and a continuously mergeable MR for three minutes. TAKT uses the first observation of the verified head as the time origin, stored under the original project's `.takt/pr-ci-observations/`. A head change resets it; losing GitLab mergeability resets its continuous observation period. This can wait longer than three minutes after the actual push. A same-SHA re-push between observations cannot be detected reliably.
 
-GitHub can register an Actions run before its jobs appear in the check rollup. TAKT also checks `pull_request` and `push` runs for the same head and branch using `gh`. Pending runs keep CI pending and failed runs count as CI failures. If the only visible checks are skipped, TAKT allows three minutes from the first observation for other workflows to register.
+GitHub can register an Actions run before its jobs appear in the check rollup. TAKT also checks `pull_request`, `push`, and `workflow_dispatch` runs for the same head and branch using `gh`. Pending runs keep CI pending and failed runs count as CI failures. If the only visible checks are skipped, TAKT allows three minutes from the first observation for other workflows to register.
 
 An unavailable Actions list cannot establish that CI is absent. Network failures and invalid responses can lead to a timeout. If only external CI results are visible and Actions read access is denied, TAKT uses the external results.
 
