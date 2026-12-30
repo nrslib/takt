@@ -202,6 +202,45 @@ describe('CodexClient failure handling', () => {
   });
 
   it.each([
+    { entry: 'turn.failed', source: 'sdk_error', makePlan: createTurnFailedPlan },
+    { entry: 'iterator error', source: 'sdk_error', makePlan: createParseFailurePlan },
+    { entry: 'final message', source: 'error_text', makePlan: (message: string): RunPlan => ({
+      type: 'events',
+      events: [
+        { type: 'item.completed', item: { id: 'message-1', type: 'agent_message', text: message } },
+        { type: 'turn.completed', usage: { input_tokens: 1, output_tokens: 1 } },
+      ],
+    }) },
+  ].flatMap((entry) => [false, true].map((matching) => ({ ...entry, matching }))))(
+    'preserves or redacts the retry time in rate limit diagnostics from $entry (matching=$matching)',
+    async ({ source, makePlan, matching }) => {
+      vi.useFakeTimers();
+      const resetTime = '7:04 PM';
+      const credential = matching ? resetTime : 'fixture-unrelated-api-key';
+      const expected = matching ? '[REDACTED]' : resetTime;
+      const message = `You've hit your usage limit. Try again at ${resetTime}.`;
+      runPlans = [makePlan(message)];
+      const onStream = vi.fn();
+      const pending = new CodexClient().call('coder', 'prompt', {
+        ...createFailureOptions(), openaiApiKey: credential, onStream,
+      });
+      await vi.advanceTimersByTimeAsync(121_000);
+      const result = await pending;
+
+      expect(runPlanIndex).toBe(1);
+      expect(result).toMatchObject({
+        status: 'rate_limited', errorKind: 'rate_limit',
+        rateLimitInfo: { provider: 'codex', source, resetAtRaw: expected },
+      });
+      expect(result.error).toContain(`Try again at ${expected}`);
+      expect(result.error).not.toContain(credential);
+      expect(onStream).toHaveBeenLastCalledWith({
+        type: 'result', data: expect.objectContaining({ success: false, error: result.error }),
+      });
+    },
+  );
+
+  it.each([
     'Your workspace is out of credits. Add credits to continue.',
     'You hit your spend cap set by the owner of your workspace. Ask an owner to increase your spend cap to continue.',
   ])('should classify a workspace limit from turn.failed: %s', async (message) => {
@@ -231,13 +270,23 @@ describe('CodexClient failure handling', () => {
     expect(runPlanIndex).toBe(1);
   });
 
-  it('should persist oversized failure text and return a traceable bounded message', async () => {
-    const failureMessage = `Upstream failure: ${'あ'.repeat(10000)}`;
+  it.each([
+    { source: 'without an API key', openaiApiKey: undefined },
+    { source: 'with an echoed API key', openaiApiKey: 'fixture-codex-api-key' },
+  ])('should persist oversized failure text and return a traceable bounded message $source', async ({ openaiApiKey }) => {
+    const detail = 'あ'.repeat(10000);
+    const failureMessage = openaiApiKey === undefined
+      ? `Upstream failure: ${detail}`
+      : `Upstream failure: ${openaiApiKey} ${detail} ${openaiApiKey}`;
+    const expectedText = openaiApiKey === undefined
+      ? failureMessage
+      : `Upstream failure: [REDACTED] ${detail} [REDACTED]`;
     runPlans = [createParseFailurePlan(failureMessage)];
     const onStream = vi.fn();
 
     const result = await new CodexClient().call('coder', 'prompt', {
       ...createFailureOptions(),
+      openaiApiKey,
       onStream,
     });
     const writtenPath = String(writeNewPrivateFileWithModeMock.mock.calls[0]?.[0]);
@@ -247,7 +296,9 @@ describe('CodexClient failure handling', () => {
     expect(writeNewPrivateFileWithModeMock).toHaveBeenCalledOnce();
     expect(writeNewPrivateFileWithModeMock.mock.calls[0]?.[2]).toBe(0o600);
     expect(writtenPath.startsWith(`${FAILURE_DIR}/`)).toBe(true);
-    expect(writtenText).toBe(failureMessage);
+    expect(writtenText === expectedText, 'stored text should match the complete diagnostic after credential redaction').toBe(true);
+    expect(result).toMatchObject({ status: 'error', failureCategory: 'provider_error' });
+    expect(runPlanIndex).toBe(1);
     expect(result.error).toBeDefined();
     expect(Buffer.byteLength(result.error ?? '', 'utf8')).toBeLessThanOrEqual(MAX_AGENT_FAILURE_MESSAGE_BYTES);
     expect(result.error).toContain('Upstream failure:');
@@ -260,8 +311,8 @@ describe('CodexClient failure handling', () => {
     const marker = result.error?.match(/\[TRUNCATED: (\d+) bytes, full text:/);
     expect(marker).not.toBeNull();
     const prefix = result.error?.slice(0, result.error.indexOf('[TRUNCATED')) ?? '';
-    expect(failureMessage.startsWith(prefix)).toBe(true);
-    expect(Number(marker?.[1])).toBe(Buffer.byteLength(failureMessage) - Buffer.byteLength(prefix));
+    expect(expectedText.startsWith(prefix)).toBe(true);
+    expect(Number(marker?.[1])).toBe(Buffer.byteLength(expectedText) - Buffer.byteLength(prefix));
     expect(onStream).toHaveBeenLastCalledWith({
       type: 'result',
       data: expect.objectContaining({

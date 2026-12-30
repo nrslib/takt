@@ -9,6 +9,16 @@ const evalDir = dirname(fileURLToPath(import.meta.url));
 const CLASSIFICATIONS = [
   {
     tier: 'active',
+    reason: '自由記述と派生値の転送、正当な表示、固定値の扱いを実装とレビューで比較する',
+    suites: ['data-flow', 'repair-alert'],
+  },
+  {
+    tier: 'active',
+    reason: '同一の展示会プログラムに対する契約の違いを実装とレビューで評価する',
+    suites: ['salon'],
+  },
+  {
+    tier: 'active',
     reason: '書き込み可能な隔離環境で裁定 Phase 1 の変更・実行の禁止と6ケースの判断を測る',
     suites: ['adjudicator-no-fix'],
   },
@@ -41,6 +51,11 @@ const CLASSIFICATIONS = [
     tier: 'active',
     reason: 'frontend implement がページの操作判断を独立した Mediator 層へ委譲する生成と、表示部品での誤発火を測る',
     suites: ['frontend-mediator-coder'],
+  },
+  {
+    tier: 'active',
+    reason: 'デザイン参照なしのUI実装で機能を保ち、意味のない装飾を避け、意味のある状態色を保持するか測る',
+    suites: ['ui-design-implement'],
   },
   {
     tier: 'active',
@@ -91,6 +106,7 @@ const CLASSIFICATIONS = [
     reason: '現在の remediation 設計である有界計画と再発収束の意味契約を測る',
     suites: [
       'fix-loop-convergence',
+      'follow-up-review-scope',
       'fix-plan-bounded-proof',
       'fix-plan-blocker-absorption',
       'fix-plan-impact-closure-primary',
@@ -99,6 +115,7 @@ const CLASSIFICATIONS = [
       'remediation-scope-fix-plan-en',
       'remediation-scope-write-tests',
       'remediation-scope-write-tests-en',
+      'repair-effects',
     ],
   },
   {
@@ -260,6 +277,12 @@ const CLASSIFICATIONS = [
 ];
 
 const EXECUTION_OVERRIDES = {
+  salon: {
+    defaultEligible: false,
+    credentials: ['codex'],
+    cost: 'high',
+    reason: '日英の実装・レビューで2会場の設定をSolとLunaに判定させる',
+  },
   'adjudicator-no-fix': {
     defaultEligible: false, credentials: ['codex', 'claude'], cost: 'high',
     reason: '3モデルの書き込み可能な裁定を明示的に比較する',
@@ -362,6 +385,12 @@ const EXECUTION_OVERRIDES = {
     cost: 'high',
     reason: '隔離した React アプリで Codex low と Claude Opus の実装を生成し、artifact と LLM rubric で構造を評価する',
   },
+  'ui-design-implement': {
+    defaultEligible: false,
+    credentials: ['codex'],
+    cost: 'high',
+    reason: '隔離した5つのUIプロジェクトを Codex Sol low で実装し、機能テストと2軸の llm-rubric で視覚的な節度と意味のある強調を評価する',
+  },
   'resource-flow-review': {
     defaultEligible: false,
     credentials: ['codex'],
@@ -397,6 +426,18 @@ const EXECUTION_OVERRIDES = {
     credentials: ['codex'],
     cost: 'high',
     reason: '隔離した書き込み可能なプロジェクトで実装・検証の行動を実モデル評価する',
+  },
+  'repair-alert': {
+    defaultEligible: false,
+    credentials: ['codex'],
+    cost: 'high',
+    reason: '日英の実装とレビューを隔離したCodex CLIで比較する',
+  },
+  'data-flow': {
+    defaultEligible: false,
+    credentials: ['codex'],
+    cost: 'high',
+    reason: '日英の実装とレビューを隔離したCodex CLIで比較する',
   },
   'implementation-value-boundary': {
     defaultEligible: false,
@@ -506,6 +547,12 @@ const EXECUTION_OVERRIDES = {
     cost: 'standard',
     reason: 'Claude headless CLI の明示的な認証を要する',
   },
+  'follow-up-review-scope': {
+    defaultEligible: false,
+    credentials: ['codex'],
+    cost: 'high',
+    reason: '修正後レビューと複数観点の一括採点をケースごとに実行する',
+  },
   'fix-loop-convergence': {
     defaultEligible: false,
     credentials: ['claude', 'codex'],
@@ -515,6 +562,10 @@ const EXECUTION_OVERRIDES = {
   'remediation-evidence': {
     defaultEligible: false, credentials: ['codex'], cost: 'standard',
     reason: '共有 remediation 指示の変更時に固定証跡で判定を比較する',
+  },
+  'repair-effects': {
+    defaultEligible: false, credentials: ['codex'], cost: 'standard',
+    reason: '修正と独立検証の指示を変更したときに修正案の実行結果と退行の検出を比較する',
   },
   'fix-plan-cause-check': {
     defaultEligible: false,
@@ -741,6 +792,11 @@ const EXECUTION_OVERRIDES = {
 };
 
 const PREPARE_TARGET_OVERRIDES = {
+  'repair-alert': ['ja', 'en'].flatMap(lang => ['implement', 'coding-review', 'security-review']
+    .map(step => `repair-alert-${lang}-${step}`)),
+  'data-flow': ['ja', 'en'].flatMap(lang => ['implement', 'coding-review', 'security-review']
+    .map(step => `data-flow-${lang}-${step}`)),
+  salon: ['ja', 'en'].flatMap(lang => [`salon-${lang}-implement`, `salon-${lang}-ai-antipattern-review`]),
   'implementation-value-boundary': ['publishing', 'packing', 'display', 'labels']
     .map((caseId) => `implementation-value-boundary-${caseId}`),
   'review-proportionality': ['ordinary', 'reconsider', 'open-normal', 'explicit-current'].flatMap((caseId) =>
@@ -816,10 +872,14 @@ const PREPARE_TARGET_OVERRIDES = {
   'frontend-coder': ['frontend-implement'],
   'frontend-mediator-review': ['good', 'bad', 'bad2', 'good-hook'].map(variant => `frontend-mediator-review-${variant}`),
   'frontend-mediator-coder': ['frontend-mediator-implement'],
+  'ui-design-implement': ['operations', 'settings', 'booking', 'loading', 'semantic-regression']
+    .map((caseId) => `ui-design-implement-${caseId}`),
   'cqrs-coder': ['cqrs-implement'],
   'fix-loop-convergence': [],
+  'follow-up-review-scope': [],
   'final-readiness-preservation': ['final-readiness-supervision-phase2'],
   'review-adjudication-report': ['review-adjudication-phase2'],
+  'repair-effects': [],
   'task-instruction-gherkin': [],
 };
 

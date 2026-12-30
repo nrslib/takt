@@ -18,7 +18,7 @@ import { registerExecutionSecrets } from '../../shared/utils/execution-env.js';
 import type { DirectorProposalAction } from '../director/turnResponse.js';
 
 type ManagerTurnOutput = Awaited<ReturnType<ReturnType<typeof createManagerTurnExecutor>['execute']>>;
-type ConversationTurnOutput = Omit<ManagerTurnOutput, 'summary'> & {
+type ConversationTurnOutput = Omit<ManagerTurnOutput, 'summary' | 'proposalAction'> & {
   summary: (NonNullable<ManagerTurnOutput['summary']> & { managerId?: string }) | null;
   proposalAction?: DirectorProposalAction | null;
 };

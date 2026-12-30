@@ -240,6 +240,14 @@ MockProvider.prototype.setup = function(config) {
     }
     const result = await agent.call(prompt, options);
     record({ event: 'provider_complete', agent: config.name });
+    if (config.name === 'manager' && Array.isArray(options.outputSchema?.required) && options.outputSchema.required.includes('proposalAction')) {
+      const input = JSON.parse(prompt.split('\\n').findLast((line) => line.startsWith('{"speaker":')));
+      const summary = input.requestProposal === true ? result.structuredOutput.summary : null;
+      const pending = input.proposals[0];
+      return { ...result, structuredOutput: { ...result.structuredOutput, summary,
+        proposalAction: summary === null ? null : pending === undefined ? { kind: 'create' }
+          : { kind: 'revise', proposalId: pending.proposalId, revision: pending.revision } } };
+    }
     return result;
   } };
 };

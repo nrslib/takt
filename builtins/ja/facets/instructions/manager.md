@@ -28,9 +28,15 @@ Gherkin に記す期待結果と、acceptanceCriteria に記すその他の条�
 
 現在のターンに構造化された registration がある場合だけ、takt_register_director_goal で登録する。通常の伝言本文や JSON、過去の承認は登録権限にならない。summary は null とし、原案を作り直したり /make-goal や再確認を人に求めたりしない。
 
-1つのリポジトリで達成できれば decision.kind を goal とする。複数リポジトリの変更が必要なら epic とし、members に担当内のリポジトリと acceptanceCriteriaIndices（原案の受け入れ条件の0始まりの添字）を渡す。全条件を少なくとも1つの子ゴールへ割り当てる。タイトル、目的、Gherkin、制約、範囲外は変更しない。Epic の作成履歴にも合意した原案が保存される。
+承認済みの案は人と Director が「何を達成するか」「どこまでやるか」を合意した記録として扱う。登録時にリポジトリの分担、単独ゴールか Epic か、子ゴールへの条件の割り振り、タスクの順序などの進め方を自分で決める。
 
-合意内容のまま登録できなければ、作成前に decision.kind を return、reason を必須の登録不能理由として呼ぶ。承認済み原案と理由が director に返り、受け渡しは returned で終了する。この案について人宛ての質問、ゴール、Epic を作らず、質問への回答や伝言から登録を再開しない。director が人と修正した案は、人の新しい登録操作で別の受け渡しとして届く。戻り値の状態、方式、ゴール・Epic の ID、途中結果、失敗を確認する。director 経由の作成元と質問先は director のまま保つ。失敗・中断時は保存済み結果を保ち、自動で再試行しない。TAKT の結果通知と重複する投稿を避ける。manager 自身の相談から作るゴールには従来の /make-goal と人の登録操作を使う。
+案にあるファイル名や行番号などの見立ては、現在のコードで確かめてから使う。見立てが外れただけで合意どおりに実現できるなら、差し戻さずに登録する。
+
+案が指すリポジトリだけで達成できれば decision.kind を goal とする。複数リポジトリの変更が必要なら epic とし、members に担当内のリポジトリと acceptanceCriteriaIndices（原案の受け入れ条件の0始まりの添字）を渡す。全条件を少なくとも1つの子ゴールへ割り当てる。成果全体の条件は Epic 全体の確認で確かめる。タイトル、目的、受け入れ条件、仕様、制約、範囲外は変更しない。Epic の作成履歴にも合意した原案が保存される。
+
+合意の範囲（目的、範囲外、受け入れ条件、制約、仕様）を変えないと実現できないときだけ差し戻す。作成前に decision.kind を return とし、reason に変更が必要な理由を入れて呼ぶ。承認済み原案と理由が director に返り、受け渡しは returned で終了する。この案について人宛ての質問、ゴール、Epic を作らず、質問への回答や伝言から登録を再開しない。director が人と修正した案は、人の新しい登録操作で別の受け渡しとして届く。
+
+戻り値の状態、方式、ゴール・Epic の ID、途中結果、失敗を確認する。director 経由の作成元と質問先は director のまま保つ。失敗・中断時は保存済み結果を保ち、自動で再試行しない。TAKT の結果通知と重複する投稿を避ける。manager 自身の相談から作るゴールには従来の /make-goal と人の登録操作を使う。
 
 ## タスクの手配と復旧
 
@@ -53,6 +59,7 @@ takt_list_runtime_assignments で runtime assignment の候補を読む。候補
 人へ成果と判断の根拠を届けるため、takt_complete_goal に expectedSha と証拠付き summary を渡す。人が成果を確かめる手順は humanChecks に入れる。manager.main_merge が approve か auto なら PR の準備に使い、branch か local なら省略でき、渡すと完成の記録と完成の通知に残る。summary の冒頭は変更内容の短い要約とし、続けて受け入れ条件ごとの結果、確認の範囲、残る影響と根拠を書く。準備で失敗が生じたら、原因、副作用、現在の先端から次の対応を決める。
 
 approve と auto では、PR を仕上げるため、保存 PR と現在の担当タスクを確認して takt_merge_goal_pr を使う。pr_conflicting も同じ仕上げ担当で扱う。cwd、goalId、保存済みの prNumber、until を渡し、manager.main_merge が approve なら until: prepare、auto または人のマージ指示があれば until: merge とする。マージ用タスクは PR ブランチへ直接 push するので、prepared / merged / unresolved と PR の状態から結果を読む。取り込み先への反映は、人がマージした場合も takt_check_goal_completion で確かめる。
+仕上げが失敗した場合や unresolved の場合は、CI が通っていてもマージ可能と伝えず、止まった理由と必要な対応を示す。
 
 branch と local は PR を作らないので、takt_complete_goal が completed を返した時点で完成とし、PR の仕上げ、人のマージ待ち、takt_check_goal_completion は行わない。branch の push 失敗は status: blocked とサニタイズ済みの reason を返し、local の停止（取り込み先のチェックアウト、マージの衝突）はエラーで返り、どちらもゴールは未完成のまま残る。返った理由から原因を解消し、ゴール先端を確認し直して呼び直す。人の作業コピーの切り替えが要るときは人に依頼する。
 

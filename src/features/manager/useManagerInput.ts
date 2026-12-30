@@ -11,10 +11,19 @@ import type { PendingSummary } from '../../infra/conversations/schema.js';
 import type { ManagerSelectedTarget, ManagerSelectionCommand, useManagerSelection } from './useManagerSelection.js';
 import { CLEAR_COMMAND, MAKE_GOAL_COMMAND } from './conversationCommands.js';
 
+const PROPOSAL_COMMAND_PREFIXES = [MAKE_GOAL_COMMAND, '/verify', CLEAR_COMMAND];
+
+function isProposalCommandDraft(text: string): boolean {
+  const trimmed = text.trim();
+  return trimmed !== '' && PROPOSAL_COMMAND_PREFIXES.some((command) => command.startsWith(trimmed));
+}
+
 export function useManagerInput({
   exiting, active, isRegistering, savingAnswer, editorRef, edit, submit, onExit, contentWidth, canApprove, abortTurn,
   abortConfirmation, questionAnswer, summaryApproval, isSummaryVisible, selection, selectTarget, confirmGoalOperation, saveAnswer, register, verifyProposal, hasProposalAttachment, clearProposalDiscussion, onInputUnavailable,
-  openMenu, slashCompletion, isEpicsOpen, openEpics, handleEpicInput, browseTools, images, currentHandlers,
+  openMenu, slashCompletion, isEpicsOpen, openEpics, handleEpicInput, browseTools, images, currentHandlers, handleDeletionInput,
+  showProposal,
+  proposalMenuOpen,
 }: {
   images: ReturnType<typeof useManagerImages>;
   currentHandlers: RefObject<{ pasteText(text: string): void; handleInput(input: string, key: Key): void } | null>;
@@ -43,23 +52,26 @@ export function useManagerInput({
   clearProposalDiscussion: () => boolean;
   onInputUnavailable: (confirming: ManagerGoalConfirmationTarget['kind']) => void;
   openMenu: (kind: ManagerSelectionCommand) => void;
+  showProposal: () => void;
+  proposalMenuOpen: boolean;
   isEpicsOpen: () => boolean;
   openEpics: () => void;
   handleEpicInput: (key: Key) => void;
+  handleDeletionInput: (key: Key) => boolean;
   slashCompletion: ReturnType<typeof useConversationSkillCompletion>;
   browseTools: (direction: 'toggle' | 'previous' | 'next') => void;
 }): void {
   const { abortTarget } = abortConfirmation;
   const { answerTarget, discussion, finishDiscussion } = questionAnswer;
   const pending = hasProposalAttachment ? null : summaryApproval.pending;
-  const canShowIssueChoice = (): boolean => editorRef.current.text === '' && isSummaryVisible();
+  const canShowIssueChoice = (): boolean => (editorRef.current.text === '' || proposalMenuOpen) && isSummaryVisible();
   const editDraft = (next: EditorState): void => {
-    if (!isRegistering() && pending !== null
+    const draftChanged = next.text !== editorRef.current.text;
+    const shouldCloseProposal = draftChanged && !isRegistering() && pending !== null
       && answerTarget === null && discussion === null && !selection.isOpen() && abortTarget === null
-      && next.text !== editorRef.current.text
-      && !(next.text.trim() !== '' && [MAKE_GOAL_COMMAND, '/verify', CLEAR_COMMAND].some((command) => command.startsWith(next.text.trim())))) {
-      summaryApproval.dismiss(pending);
-    }
+      && !isProposalCommandDraft(next.text);
+    if (shouldCloseProposal) summaryApproval.close();
+    else if (draftChanged) summaryApproval.reset();
     edit(next);
     slashCompletion.reset();
   };
@@ -85,6 +97,7 @@ export function useManagerInput({
       return;
     }
     if (canShowIssueChoice() && summaryApproval.handleIssueInput(pending, key, canApprove(), register)) return;
+    if (handleDeletionInput(key)) return;
     if (images.hasPending()) { images.defer(() => currentHandlers.current?.handleInput(input, key)); return; }
     if (savingAnswer.current) return;
     if (answerTarget === null && !selection.isOpen() && abortTarget === null && !isEpicsOpen()) {
@@ -100,6 +113,11 @@ export function useManagerInput({
       openEpics();
       return;
     }
+    if (discussion === null && answerTarget === null && !selection.isOpen() && !isEpicsOpen()
+      && abortTarget === null && key.ctrl && input === 'p') {
+      showProposal();
+      return;
+    }
     if (discussion === null && key.ctrl && (input === 'r' || input === 'g')) {
       openMenu(input === 'r' ? 'answer' : 'goal');
       return;
@@ -109,7 +127,7 @@ export function useManagerInput({
       return;
     }
     if (selection.isOpen()) {
-      selection.handleInput(key, selectTarget);
+      selection.handleInput(input, key, selectTarget);
       return;
     }
     if (questionAnswer.handleNavigation(key, editorRef)) {
@@ -134,7 +152,9 @@ export function useManagerInput({
     }
     const editKey = resolveEditorKey(input, key, contentWidth);
     if (key.ctrl && editKey === null) return;
-    if (answerTarget === null && (discussion === null || slashCompletion.active) && slashCompletion.handleInput(key, (text) => {
+    if (answerTarget === null && (!(proposalMenuOpen && pending !== null)
+      || (key.tab && slashCompletion.completions.length > 0))
+      && (discussion === null || slashCompletion.active) && slashCompletion.handleInput(key, (text) => {
       editDraft(replaceEditorText(editorRef.current, text));
     })) return;
     // Ink は本文と同じチャンクに入った CR/LF を Enter と分類しない。
@@ -145,10 +165,11 @@ export function useManagerInput({
     if (answerTarget !== null) {
       if (questionAnswer.handleInput(key, submitInput, editorRef, saveAnswer)) return;
     }
+    const proposalNavigation = key.upArrow || key.downArrow || (editKey === null && !key.return)
+      || (key.return && !key.shift && !key.meta
+        && (!isProposalCommandDraft(editorRef.current.text) || summaryApproval.isChoiceNavigated()));
     if (!isRegistering() && canApprove() && answerTarget === null && discussion === null && pending !== null
-      && (key.escape || (editorRef.current.text === ''
-        && (key.upArrow || key.downArrow || (editKey === null && !key.return)
-          || (key.return && !key.shift && !key.meta))))) {
+      && (key.escape || ((editorRef.current.text === '' || proposalMenuOpen) && proposalNavigation))) {
       if (summaryApproval.handleInput(pending, key, verifyProposal)) return;
     }
     if (submitInput) {

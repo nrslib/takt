@@ -11,6 +11,7 @@ import { startOpenCodeServer } from '../infra/opencode/server-process.js';
 import type { ManagedOpenCodeTransport } from '../infra/opencode/transport.js';
 import { withExecutionEnvironment } from '../shared/utils/execution-env.js';
 import { buildChildProcessEnv } from '../shared/utils/child-process-env.js';
+import { DebugLogger } from '../shared/utils/debug.js';
 
 const temporaryDirectories: string[] = [];
 
@@ -40,12 +41,9 @@ function transport(): ManagedOpenCodeTransport {
   };
 }
 
-async function prepare(headers: Record<string, string>) {
+async function prepareServer(server: Record<string, unknown>) {
   const section = McpSectionSchema.parse({
-    servers: { datadog: {
-      type: 'http', url: 'https://example.com/mcp',
-      headers,
-    } },
+    servers: { datadog: server },
     defaults: { servers: ['datadog'] },
   });
   const servers = resolveMcpAssignment(section, {
@@ -55,6 +53,10 @@ async function prepare(headers: Record<string, string>) {
   return createOpenCodeMcpAdapter().prepare(servers, {
     cwd: '/test/project', abortSignal: new AbortController().signal,
   });
+}
+
+function prepare(headers: Record<string, string>) {
+  return prepareServer({ type: 'http', url: 'https://example.com/mcp', headers });
 }
 
 describe('OpenCode MCP pool identity', () => {
@@ -178,6 +180,47 @@ describe('OpenCode MCP pool identity', () => {
       });
     } finally {
       b.release();
+    }
+  });
+
+  it.each(['argument', 'environment', 'url'] as const)('shares only matching connection settings for an authentication %s', async (field) => {
+    const first = 'fixture-connection-a';
+    const second = 'fixture-connection-b';
+    const debug = vi.spyOn(DebugLogger.prototype, 'writeLog').mockImplementation(() => {});
+    const server = (value: string) => {
+      switch (field) {
+        case 'argument': return { command: 'fixture-command', args: ['--token', value] };
+        case 'environment': return { command: 'fixture-command', env: { API_TOKEN: value } };
+        case 'url': return { type: 'http', url: `https://example.invalid/mcp?api_key=${value}` };
+      }
+    };
+    const preparedA = await prepareServer(server(first));
+    const preparedB = await prepareServer(server(second));
+    const sameAsB = await prepareServer(server(second));
+    const acquire = (prepared: typeof preparedA) =>
+      acquireOpenCodeClient('opencode/model', undefined, undefined, undefined, undefined, prepared);
+    try {
+      const a = await acquire(preparedA);
+      a.release();
+      const b = await acquire(preparedB);
+      b.release();
+      const reused = await acquire(sameAsB);
+      reused.release();
+
+      expect(b.client === a.client).toBe(false);
+      expect(reused.client === b.client).toBe(true);
+      expect(startOpenCodeServer).toHaveBeenCalledTimes(2);
+      const startup = vi.mocked(startOpenCodeServer).mock.calls.at(-1)![0];
+      const mcp = startup.config.mcp as { servers: Record<string, { command?: string[]; environment?: Record<string, string>; url?: string }> };
+      const configured = mcp.servers.datadog!;
+      const actual = field === 'argument' ? configured.command?.[2] : field === 'environment'
+        ? configured.environment?.API_TOKEN : new URL(configured.url!).searchParams.get('api_key');
+      expect(actual === second).toBe(true);
+      const publicData = JSON.stringify([preparedA.identity, preparedB.identity, debug.mock.calls]);
+      expect(publicData.includes(first) || publicData.includes(second)).toBe(false);
+    } finally {
+      debug.mockRestore();
+      await Promise.all([preparedA.dispose(), preparedB.dispose(), sameAsB.dispose()]);
     }
   });
 

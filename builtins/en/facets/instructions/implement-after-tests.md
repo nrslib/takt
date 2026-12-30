@@ -43,6 +43,8 @@ Small / Medium / Large
 - **Rationale**: {Reason for the choice}
 ```
 
+{{include:instructions/output-privacy}}
+
 **Required output (include headings)**
 ## Work results
 - {Summary of actions taken}

@@ -11,6 +11,41 @@ function response(value: unknown, content?: string): AgentResponse {
 }
 const parse = (value: unknown, provider: 'mock' | 'codex', content?: string) => parseManagerResponse(response(value, content), provider);
 
+describe.each(['mock', 'codex'] as const)('Manager conversation proposal actions with %s', (provider) => {
+  const proposalId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  it.each([{ kind: 'create' }, { kind: 'revise', proposalId, revision: 2 }])('accepts $kind with a complete summary', (proposalAction) => {
+    const value = { message: 'Proposal ready', summary, proposalAction };
+    expect(parseManagerResponse(response(value), provider, true)).toEqual(value);
+    expect(parseManagerResponse(response(undefined, JSON.stringify(value)), provider, true)).toEqual(value);
+  });
+
+  it.each([null, { kind: 'redisplay' }])('keeps discussion and redisplay separate from creation: %j', (proposalAction) => {
+    const value = { message: 'Discuss the saved proposal', summary: null, proposalAction };
+    expect(parseManagerResponse(response(value), provider, true)).toEqual(value);
+    expect(() => parseManagerResponse(response({ ...value, summary }), provider, true)).toThrow();
+  });
+
+  it.each([{ kind: 'create_batch' }, { kind: 'create_revision', goalId: proposalId, reason: 'change' },
+    { kind: 'revise', proposalId, revision: 0 }, { kind: 'revise', proposalId: 'other', revision: 2 }])(
+    'rejects unsupported or invalid actions: %j', (proposalAction) => {
+      expect(() => parseManagerResponse(response({ message: 'Invalid', summary, proposalAction }), provider, true)).toThrow();
+    });
+
+  it('preserves the legacy response contract for Slack and event turns', () => {
+    expect(parse({ message: 'Legacy', summary }, provider)).toEqual({ message: 'Legacy', summary });
+    expect(() => parse({ message: 'Legacy', summary, proposalAction: { kind: 'create' } }, provider)).toThrow();
+    expect(getManagerOutputSchema(provider)).not.toHaveProperty('properties.proposalAction');
+    expect(() => parseManagerResponse(response({ message: 'Missing action', summary }), provider, true)).toThrow();
+  });
+
+  it('emits an action schema accepted by the provider validation', () => {
+    const schema = getManagerOutputSchema(provider, true);
+    if (provider === 'codex') expect(() => assertStrictStructuredOutputSchema(schema)).not.toThrow();
+    expect(() => validateStructuredOutputAgainstSchema({ message: 'Discuss', summary: null, proposalAction: null }, schema)).not.toThrow();
+    expect(() => validateStructuredOutputAgainstSchema({ message: 'Show', summary: null, proposalAction: { kind: 'redisplay' } }, schema)).not.toThrow();
+  });
+});
+
 describe.each(['mock', 'codex'] as const)('manager response normalization with %s', (provider) => {
   it.each(['通常の返事です。', '[進捗] 調査を続けます。', '  \n[進捗] 調査を続けます。\n\t ',
     '  \n相談を続けます。\n次の確認を行います。\t ', '引用です。\n> ' + JSON.stringify(summary)])(

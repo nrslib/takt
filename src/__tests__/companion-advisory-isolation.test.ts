@@ -57,6 +57,7 @@ function executor(judgeStatus: ReturnType<typeof vi.fn>): StepExecutor {
         lastResponse,
         structuredCaller: { judgeStatus },
         resolveStepProviderModel: () => ({ provider: 'mock' }),
+        resolveStatusPhaseConstraints: (_step, permissionMode) => ({ permissionMode, allowedToolsSource: 'explicit' }),
       })),
     } as unknown as StepExecutorDeps['optionsBuilder'],
     getInteractive: () => false,

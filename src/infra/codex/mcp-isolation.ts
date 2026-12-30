@@ -11,12 +11,13 @@ export async function prepareCodexMcpExclusions(
   options: CodexCallOptions,
   config: NonNullable<CodexOptions['config']>,
   env: Record<string, string>,
+  managedDirectory?: string,
 ): Promise<string[]> {
   const excludedNames = new Set(options.preparedMcp?.excludedServerNames);
   if (excludedNames.size === 0) return [];
   const ambientConfig = { ...config };
   delete ambientConfig.mcp_servers;
-  const executablePath = resolveCodexSdkCli(options.codexPathOverride).executablePath;
+  const executablePath = resolveCodexSdkCli(options.codexPathOverride, managedDirectory).executablePath;
   const configOverrides = serializeCodexConfig(ambientConfig);
   const existingNames: string[] = [];
   for (const serverName of excludedNames) {
@@ -97,13 +98,14 @@ export async function prepareCodexMcpIsolation(
   codexConfig: NonNullable<CodexOptions['config']>,
   environment: Record<string, string>,
   permissionConfigOverrides: readonly string[],
+  managedDirectory?: string,
 ): Promise<{ codexPathOverride: string; env: Record<string, string>; configOverrides: string[] }> {
   const codexEnvironment = { ...environment };
   if (!codexEnvironment.CODEX_INTERNAL_ORIGINATOR_OVERRIDE) {
     codexEnvironment.CODEX_INTERNAL_ORIGINATOR_OVERRIDE = 'codex_sdk_ts';
   }
   if (options.openaiApiKey) codexEnvironment.CODEX_API_KEY = options.openaiApiKey;
-  const runtime = resolveCodexSdkCli(options.codexPathOverride);
+  const runtime = resolveCodexSdkCli(options.codexPathOverride, managedDirectory);
   const codexPathOverride = runtime.executablePath;
   if (runtime.pathDirs.length > 0) {
     const pathKeys = Object.keys(codexEnvironment).filter((key) => key.toLowerCase() === 'path');
@@ -135,7 +137,7 @@ export async function prepareCodexMcpIsolation(
   };
   const sessionOverrides = [
     ...serializeCodexConfig(isolationConfig),
-    ...await prepareCodexMcpExclusions(options, ambientConfig, codexEnvironment),
+    ...await prepareCodexMcpExclusions(options, ambientConfig, codexEnvironment, managedDirectory),
   ];
   const json = await runCodexMcpList({
     executablePath: codexPathOverride, cwd: options.cwd, env: codexEnvironment,

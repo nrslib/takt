@@ -3,6 +3,7 @@ import type { Goal, Inventory, ProposalSummary } from '../../../src/features/web
 import { DIRECTOR, managerTargetLabel } from '../shared/director-target.js';
 import { DrawerCard } from '../shared/drawer-card.js';
 import { dashboardGoalTitle } from './dashboard-navigation.js';
+import { GoalDeletionBatchActions, GoalDeletionCheckbox, type useGoalDeletion } from '../features/goal-controls/goal-deletion.js';
 
 export type GoalsSelection = { kind: 'goal'; id: string } | { kind: 'proposal'; id: string; target: string };
 
@@ -14,13 +15,14 @@ export function proposalOwner(target: string, managers: Inventory['managers']) {
   return managerTargetLabel(duplicate ? `${manager.name} · ${target.slice(8, 16)}` : manager.name);
 }
 
-export function DashboardGoals({ goals, proposals, managers, managerProposals, managerStatus, onSelect }: {
+export function DashboardGoals({ goals, proposals, managers, managerProposals, managerStatus, onSelect, goalDeletion }: {
   goals: readonly Goal[];
   proposals: readonly ProposalSummary[];
   managers: Inventory['managers'];
   managerProposals: readonly (ProposalSummary & { target: string })[];
   managerStatus?: string;
   onSelect: (selection: GoalsSelection, opener: HTMLButtonElement) => void;
+  goalDeletion: ReturnType<typeof useGoalDeletion>;
 }) {
   const active = goals.filter(({ lane }) => lane !== 'done');
   const done = goals.filter(({ lane }) => lane === 'done');
@@ -40,7 +42,8 @@ export function DashboardGoals({ goals, proposals, managers, managerProposals, m
       const shortId = goal.goalId.slice(0, 8);
       const prefixCollision = sameTitle?.some((other) => other.id !== id && other.goalId.startsWith(shortId));
       const identifier = prefixCollision ? goal.goalId : shortId;
-      return <DrawerCard key={id} title={title} onOpen={(opener) => onSelect({ kind: 'goal', id }, opener)}>
+      return <DrawerCard key={id} title={title} selection={<GoalDeletionCheckbox goal={goal} deletion={goalDeletion} />}
+        onOpen={(opener) => onSelect({ kind: 'goal', id }, opener)}>
         <GoalMetadata repository={repository} states={goalStates(goal)}
           identifier={sameTitle !== undefined && sameTitle.length > 1 ? identifier : undefined} />
       </DrawerCard>;
@@ -62,6 +65,7 @@ export function DashboardGoals({ goals, proposals, managers, managerProposals, m
 
   const hasProposals = proposals.length > 0 || managerProposals.length > 0;
   return <section id="sidebar-goals" className="sidebar-goals" aria-label="Goals">
+    <GoalDeletionBatchActions deletion={goalDeletion} />
     {active.length > 0 && <section>
       <h3>進行中</h3>
       {goalRows(active)}

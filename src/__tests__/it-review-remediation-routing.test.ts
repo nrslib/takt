@@ -176,8 +176,8 @@ describe('review-remediation return routing and report handoff', () => {
       expect(review?.text).not.toContain('FIX_REPORT_EVIDENCE');
       expect(review?.text).not.toContain('OTHER_REPORT_fix-verification.md');
       expect(review?.text).toContain(language === 'ja'
-        ? '## 未供給の成果物入力\n- remediation: fix-plan.md, fix-report.md, fix-verification.md; producer未実行、固定版と実行IDは未供給'
-        : '## Unavailable declared report inputs\n- remediation: fix-plan.md, fix-report.md, fix-verification.md; producer has not run; fixed version and execution ID not supplied');
+        ? '## 未供給の成果物入力\n- remediation: fix-plan.md, fix-report.md, fix-verification.md, review-resolution.md; producer未実行、固定版と実行IDは未供給'
+        : '## Unavailable declared report inputs\n- remediation: fix-plan.md, fix-report.md, fix-verification.md, review-resolution.md; producer has not run; fixed version and execution ID not supplied');
       expect(prompts.some(prompt => prompt.step === 'fix-plan')).toBe(false);
     },
   );
@@ -224,6 +224,7 @@ describe('review-remediation return routing and report handoff', () => {
     expect(reviewer?.text).toContain('### remediation: fix-plan.md\nFIX_PLAN_EVIDENCE');
     expect(reviewer?.text).toContain('### remediation: fix-report.md\nFIX_REPORT_EVIDENCE');
     expect(reviewer?.text).toContain('### remediation: fix-verification.md\nOTHER_REPORT_fix-verification.md');
+    expect(reviewer?.text).toContain('### remediation: review-resolution.md\nADJUDICATION_DECISION_EVIDENCE');
     expect(writtenReports).toContain('fix-plan.md');
     expect(writtenReports).toContain('fix-report.md');
   });

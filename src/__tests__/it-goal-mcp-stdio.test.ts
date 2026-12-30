@@ -1223,7 +1223,8 @@ describe('manager questions, answers and notifications through production bounda
   it('records a free-text TUI answer without treating an AI self-report as a human operation', async () => {
     const question = await ask({ body: '出力先のパスを教えてください' });
     const answer = '/tmp/customer export';
-    setMockScenario([{ persona: 'manager', status: 'done', content: JSON.stringify({ message: `回答済み: ${question.id} ${answer}`, summary: null }) }]);
+    setMockScenario([{ persona: 'manager', status: 'done',
+      content: JSON.stringify({ message: `回答済み: ${question.id} ${answer}`, summary: null, proposalAction: null }) }]);
     await mountManager();
     await send('質問の内容を確認してください');
     await vi.waitFor(() => expect(app!.lastFrame()).toContain('回答済み:'), { timeout: 30_000 });
@@ -1288,7 +1289,8 @@ describe('manager questions, answers and notifications through production bounda
       expect(frame).not.toContain(customHeading);
     });
     await invoke('takt_notify_goal', { kind: 'blocked', body: second.join('\n'), severity: 'warning' });
-    setMockScenario([{ persona: 'manager', status: 'done', content: JSON.stringify({ message: '状況を確認しました', summary: null }) }]);
+    setMockScenario([{ persona: 'manager', status: 'done',
+      content: JSON.stringify({ message: '状況を確認しました', summary: null, proposalAction: null }) }]);
     await send('状況を教えてください');
     await vi.waitFor(() => {
       const frame = app!.lastFrame()!;

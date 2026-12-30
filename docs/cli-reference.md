@@ -158,6 +158,8 @@ Messages sent through `takt_tell_manager` are saved even while manager is busy. 
 
 Run `takt ui` to start the local Web UI on `http://127.0.0.1:20525`, or pass `--port`. If an instance for the same `TAKT_CONFIG_DIR` is already running, the command prints its actual URL and PID without starting another process. Use `takt ui stop` for a graceful stop and `takt ui restart [--port <number>]` to stop and start it again.
 
+The Web UI server records stop requests, received `SIGINT`, `SIGTERM`, and `SIGHUP` signals, and uncaught exceptions including fatal unhandled promise rejections in `$TAKT_CONFIG_DIR/logs/web-ui-exit.jsonl` (default `~/.takt/logs/web-ui-exit.jsonl`). Each line contains the time, PID, and reason, with a built-in exception type and a known system error code where available. An immediate termination such as `SIGKILL` or a write failure can leave no record.
+
 Director connects to the daemon running under the same `TAKT_CONFIG_DIR`. Its first connection starts a resident daemon if none is running. The daemon runs independently of the Web UI. Use `takt daemon stop` to stop it.
 
 The Web UI stores execution records under `TAKT_CONFIG_DIR`. Using the CLI and Web UI to operate on the same project simultaneously is unsupported. Use one interface at a time while a task runs.

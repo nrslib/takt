@@ -6,6 +6,8 @@ daemon の mock E2E（`e2e/specs/daemon.e2e.ts`）は、専用入口からの起
 
 画像入力の検証では、不正画像の通知後に送った本文だけの二件目が provider へ届き、画像を引き継がないことも確認する。
 
+Manager の通常会話のモック応答には `summary: null` と `proposalAction: null` を明示する。構造化応答と JSON 本文のどちらでも、案操作付きの Manager ターンでは `proposalAction` が必須となる。
+
 ## 前提条件
 - `gh` CLI が利用可能で、対象GitHubアカウントでログイン済みであること。
 - `takt-testing` リポジトリが対象アカウントに存在すること（E2Eがクローンして使用）。

@@ -78,8 +78,8 @@ export function getGlobalFacetPoolsDir(): string {
 }
 
 /** Get takt global logs directory */
-export function getGlobalLogsDir(): string {
-  return join(getGlobalConfigDir(), 'logs');
+export function getGlobalLogsDir(configDirectory = getGlobalConfigDir()): string {
+  return join(configDirectory, 'logs');
 }
 
 /** Get takt global config file path */

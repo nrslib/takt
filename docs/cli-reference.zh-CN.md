@@ -196,6 +196,8 @@ manager 列表（`takt_list_managers`）会列出无法读取的 project 及原�
 
 `takt ui` 在 `http://127.0.0.1:20525` 启动实验性本地 Web UI，可用 `--port` 修改端口。启动时会提示规格可能随时变更。同一 `TAKT_CONFIG_DIR` 已有实例运行时，不启动第二个进程，而是显示实际 URL 和 PID。使用 `takt ui stop` 正常停止，或使用 `takt ui restart [--port <number>]` 停止后重新启动。
 
+Web UI 服务器会在 `$TAKT_CONFIG_DIR/logs/web-ui-exit.jsonl`（默认位置为 `~/.takt/logs/web-ui-exit.jsonl`）中记录停止请求、收到的 `SIGINT`、`SIGTERM` 和 `SIGHUP`，以及未捕获异常和导致退出的未处理 Promise 拒绝。每行包含时间、PID 和原因，可识别的内置异常类型和已知的系统错误码也会记录。进程被 `SIGKILL` 等信号立即终止或文件无法写入时，可能没有记录。
+
 Director 连接到同一 `TAKT_CONFIG_DIR` 下运行的 daemon。如果 daemon 尚未运行，首次连接时会启动常驻 daemon。daemon 独立于 Web UI 运行，可用 `takt daemon stop` 停止。
 
 Web UI 的执行记录保存在 `TAKT_CONFIG_DIR` 下。不支持同时从 CLI 和 Web UI 操作同一项目；任务运行时请只使用其中一种界面。

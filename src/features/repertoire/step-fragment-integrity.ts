@@ -1,11 +1,15 @@
-import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, lstatSync } from 'node:fs';
+import { dirname, join, relative, sep } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { collectStepFragmentUses, getOwnValue, isRecord } from '../../infra/config/loaders/workflowStepFragmentReader.js';
+import { collectPoolLocalFacetPaths } from '../../infra/config/loaders/facetPoolLocalFacet.js';
+import { readFacetPoolDependencies } from '../../infra/config/loaders/facetPoolDependencies.js';
+import { FACET_POOL_EXTENSIONS } from '../../infra/config/loaders/facetPoolLookupDirectories.js';
+import { ExternalFacetPoolFileRawSchema } from '../../infra/config/loaders/facetPoolSchema.js';
+import { realpathNative } from '../../shared/utils/pathBoundary.js';
 import { sanitizeTerminalText } from '../../shared/utils/text.js';
-import { STEP_FRAGMENT_EXTENSIONS } from './file-filter.js';
+import { MAX_FILE_SIZE, STEP_FRAGMENT_EXTENSIONS } from './file-filter.js';
 
-const FACET_POOL_EXTENSIONS = ['.yaml', '.yml'] as const;
 const FACET_TYPES = ['policies', 'knowledge'] as const;
 
 interface FragmentSource {
@@ -57,9 +61,11 @@ export function assertCopiedStepFragmentReferences(options: StepFragmentIntegrit
 
 interface FacetPoolIntegrityOptions {
   sources: readonly FragmentSource[];
+  externalPools: readonly FragmentSource[];
   packageRoot: string;
-  copiedPoolNames: ReadonlySet<string>;
+  selectedPoolRealPaths: ReadonlySet<string>;
   copiedFacetNamesByType: ReadonlyMap<string, ReadonlySet<string>>;
+  copiedFacetPaths: readonly string[];
   owner: string;
   repo: string;
 }
@@ -121,11 +127,12 @@ function assertFacetPoolReferencesAreCopied(source: FragmentSource, options: Fac
     const selfScopedPrefix = `@${options.owner}/${options.repo}/`;
     const localName = ref.startsWith(selfScopedPrefix) ? ref.slice(selfScopedPrefix.length) : ref;
     if (localName.includes('/') || localName.includes('\\')) continue;
-    const poolPaths = FACET_POOL_EXTENSIONS.map((extension) => (
-      join(options.packageRoot, 'facet-pools', `${localName}${extension}`)
-    ));
-    if (poolPaths.some((path) => existsSync(path))) {
-      if (!options.copiedPoolNames.has(localName)) {
+    const poolPath = FACET_POOL_EXTENSIONS
+      .map((extension) => join(options.packageRoot, 'facet-pools', `${localName}${extension}`))
+      .find((path) => existsSync(path));
+    if (poolPath !== undefined) {
+      if (!lstatSync(poolPath, { throwIfNoEntry: false })?.isFile()
+          || !options.selectedPoolRealPaths.has(realpathNative(poolPath))) {
         throw new Error(`Facet pool "${sanitizeTerminalText(localName)}" referenced by ${sanitizeTerminalText(source.path)} is excluded from package installation`);
       }
       continue;
@@ -167,6 +174,20 @@ function assertFacetPoolReferencesAreCopied(source: FragmentSource, options: Fac
 
 export function assertCopiedFacetPoolReferences(options: FacetPoolIntegrityOptions): void {
   for (const source of options.sources) assertFacetPoolReferencesAreCopied(source, options);
+  if (options.externalPools.length === 0) return;
+  const copiedRealPaths = new Set(options.copiedFacetPaths.map(realpathNative));
+  for (const source of options.externalPools) {
+    const pool = ExternalFacetPoolFileRawSchema.safeParse(parseYaml(source.content));
+    if (!pool.success) continue;
+    const sourceDir = dirname(join(options.packageRoot, source.path));
+    const facetPaths = collectPoolLocalFacetPaths(pool.data, sourceDir, options.packageRoot);
+    readFacetPoolDependencies(facetPaths, options.packageRoot, (facetPath, stats) => {
+      const localPath = relative(options.packageRoot, facetPath).split(sep).join('/');
+      if (stats.size > MAX_FILE_SIZE || !copiedRealPaths.has(realpathNative(facetPath))) {
+        throw new Error(`Facet "${sanitizeTerminalText(localPath)}" referenced by ${sanitizeTerminalText(source.path)} is excluded from package installation`);
+      }
+    });
+  }
 }
 
 export function collectFacetPoolUses(value: unknown, refs = new Set<string>(), visited = new WeakSet<object>()): Set<string> {

@@ -152,7 +152,7 @@ steps:
         - unit-testing
         - e2e-testing
       review_instruction:
-        simple-review-coding
+        simple-follow-up-coding-review
     rules:
       - condition: approved
         next: COMPLETE

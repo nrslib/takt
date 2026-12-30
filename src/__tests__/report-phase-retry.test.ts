@@ -80,7 +80,7 @@ function createContext(
   lastResponse?: string,
   initialSessionId?: string,
   providers: {
-    primaryProvider?: 'claude' | 'codex' | 'opencode' | 'kiro' | 'mock' | 'pi';
+    primaryProvider?: 'claude' | 'codex' | 'opencode' | 'kiro' | 'mock' | 'pi' | 'deepseek-harness';
     fallbackProvider?: 'claude' | 'codex' | 'opencode' | 'mock';
     fallbackModel?: string;
   } = {},
@@ -1135,6 +1135,300 @@ describe('runReportPhase retry with new session', () => {
     expect(firstCallOptions.sessionId).toBeUndefined();
   });
 
+  it('does not persist a newly created report session under the Phase 1 session key', async () => {
+    const reportDir = join(tmpRoot, '.takt', 'runs', 'sample-run', 'reports');
+    const ctx = createContext(reportDir, 'Phase 1 result', 'phase1-session', { primaryProvider: 'deepseek-harness' });
+    ctx.buildResumeOptions = () => ({
+      cwd: reportDir,
+      executionPhase: 2,
+      resolvedProvider: 'deepseek-harness',
+      permissionMode: 'readonly',
+    });
+    const updatePersonaSession = vi.spyOn(ctx, 'updatePersonaSession');
+    queueRunAgentResponses([{
+      persona: 'coder',
+      status: 'done',
+      content: '# Report\nDeepSeek read-only report',
+      timestamp: new Date('2026-02-11T00:00:32Z'),
+      sessionId: 'report-created-session',
+    }]);
+
+    await runReportPhase(createStep('05-deepseek.md'), 1, ctx);
+
+    expect(updatePersonaSession).not.toHaveBeenCalled();
+    expect(ctx.getSessionId('coder')).toBe('phase1-session');
+  });
+
+  it('runs the DeepSeek report phase read-only in a new session when the Phase 1 permission cannot be resumed', async () => {
+    // Given: OptionsBuilder.buildResumeOptions omits sessionId and allowedTools
+    // for deepseek-harness when the Phase 1 session used another permission.
+    const reportDir = join(tmpRoot, '.takt', 'runs', 'sample-run', 'reports');
+    const step = createStep('04-deepseek.md');
+    const ctx = createContext(reportDir, 'Phase 1 result', 'phase1-session');
+    ctx.buildResumeOptions = () => ({
+      cwd: reportDir,
+      executionPhase: 2,
+      resolvedProvider: 'deepseek-harness',
+      permissionMode: 'readonly',
+    });
+    queueRunAgentResponses([{
+      persona: 'coder',
+      status: 'done',
+      content: '# Report\nDeepSeek read-only report',
+      timestamp: new Date('2026-02-11T00:00:31Z'),
+      sessionId: 'deepseek-report-session',
+    }]);
+
+    // When
+    await runReportPhase(step, 1, ctx);
+
+    // Then
+    expect(readFileSync(join(reportDir, '04-deepseek.md'), 'utf-8')).toContain('DeepSeek read-only report');
+    expect(vi.mocked(runAgent)).toHaveBeenCalledTimes(1);
+    const options = vi.mocked(runAgent).mock.calls[0]?.[2] as { sessionId?: string; allowedTools?: string[]; permissionMode?: string };
+    expect(options.sessionId).toBeUndefined();
+    expect(options.allowedTools).toBeUndefined();
+    expect(options.permissionMode).toBe('readonly');
+  });
+
+  it.each([
+    { tool: 'read', allowed: true },
+    { tool: 'write', allowed: false },
+    { tool: 'bash', allowed: false },
+  ])('DeepSeek report phase event check handles $tool events (allowed=$allowed)', async ({ tool, allowed }) => {
+    const reportDir = join(tmpRoot, '.takt', 'runs', 'sample-run', 'reports');
+    const fileName = `06-deepseek-${tool}.md`;
+    const ctx = createContext(reportDir, 'Phase 1 result', 'phase1-session', { primaryProvider: 'deepseek-harness' });
+    const readonlyOptions = {
+      cwd: reportDir,
+      executionPhase: 2 as const,
+      resolvedProvider: 'deepseek-harness' as const,
+      permissionMode: 'readonly' as const,
+    };
+    ctx.buildResumeOptions = () => readonlyOptions;
+    ctx.buildNewSessionReportOptions = () => readonlyOptions;
+    const onStream = vi.fn();
+    ctx.onStream = onStream;
+    const toolAttempt = {
+      streamEvents: [{
+        type: 'tool_use' as const,
+        data: { tool, input: {}, id: `tool-${tool}-1` },
+      }],
+      response: {
+        persona: 'coder',
+        status: 'done' as const,
+        content: `# Report\nFirst attempt ${tool}`,
+        timestamp: new Date('2026-02-11T00:00:40Z'),
+        sessionId: 'report-first',
+      },
+    };
+    const retryAttempt = {
+      response: {
+        persona: 'coder',
+        status: 'done' as const,
+        content: `# Report\nRecovered from ${tool}`,
+        timestamp: new Date('2026-02-11T00:00:41Z'),
+        sessionId: 'report-retry',
+      },
+    };
+    queueRunAgentAttempts(allowed ? [toolAttempt] : [toolAttempt, retryAttempt]);
+
+    await runReportPhase(createStep(fileName), 1, ctx);
+
+    const report = readFileSync(join(reportDir, fileName), 'utf-8');
+    if (allowed) {
+      expect(report).toContain(`First attempt ${tool}`);
+      expect(vi.mocked(runAgent)).toHaveBeenCalledTimes(1);
+      expect(onStream).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'tool_use',
+        data: expect.objectContaining({ tool }),
+      }));
+    } else {
+      expect(report).toContain(`Recovered from ${tool}`);
+      expect(report).not.toContain(`First attempt ${tool}`);
+      expect(vi.mocked(runAgent)).toHaveBeenCalledTimes(2);
+      expect(onStream).not.toHaveBeenCalled();
+    }
+  });
+
+  it('keeps the Phase 1 session when a DeepSeek fresh report retry succeeds', async () => {
+    const reportDir = join(tmpRoot, '.takt', 'runs', 'sample-run', 'reports');
+    const ctx = createContext(reportDir, 'Phase 1 result', 'phase1-session', { primaryProvider: 'deepseek-harness' });
+    const readonlyOptions = {
+      cwd: reportDir,
+      executionPhase: 2 as const,
+      resolvedProvider: 'deepseek-harness' as const,
+      permissionMode: 'readonly' as const,
+    };
+    ctx.buildResumeOptions = () => readonlyOptions;
+    ctx.buildNewSessionReportOptions = () => readonlyOptions;
+    const updatePersonaSession = vi.spyOn(ctx, 'updatePersonaSession');
+    queueRunAgentAttempts([
+      {
+        streamEvents: [{ type: 'tool_use', data: { tool: 'run', input: {}, id: 'tool-run-1' } }],
+        response: {
+          persona: 'coder',
+          status: 'done',
+          content: '# Report\nFirst attempt with tool call',
+          timestamp: new Date('2026-02-11T00:00:42Z'),
+          sessionId: 'report-first',
+        },
+      },
+      {
+        response: {
+          persona: 'coder',
+          status: 'done',
+          content: '# Report\nDeepSeek retry report',
+          timestamp: new Date('2026-02-11T00:00:43Z'),
+          sessionId: 'report-retry',
+        },
+      },
+    ]);
+
+    await runReportPhase(createStep('06-deepseek-retry.md'), 1, ctx);
+
+    expect(updatePersonaSession).not.toHaveBeenCalled();
+    expect(ctx.getSessionId('coder')).toBe('phase1-session');
+    expect(readFileSync(join(reportDir, '06-deepseek-retry.md'), 'utf-8')).toContain('DeepSeek retry report');
+    expect(vi.mocked(runAgent)).toHaveBeenCalledTimes(2);
+    for (const [, , options] of vi.mocked(runAgent).mock.calls) {
+      expect(options).toMatchObject({
+        executionPhase: 2,
+        resolvedProvider: 'deepseek-harness',
+        permissionMode: 'readonly',
+      });
+      expect(options.sessionId).toBeUndefined();
+    }
+  });
+
+  it.each([
+    { state: 'missing', sessionId: undefined, discarded: false },
+    { state: 'discarded', sessionId: 'phase1-session', discarded: true },
+  ])('does not retry an isolated report with a $state Phase 1 session', async ({ sessionId, discarded }) => {
+    const reportDir = join(tmpRoot, 'reports');
+    const fileName = 'deepseek-tool-call.md';
+    const ctx = createContext(reportDir, 'Phase 1 result', sessionId, { primaryProvider: 'deepseek-harness' });
+    ctx.isSessionDiscarded = (key, id) => discarded && key === 'coder' && id === sessionId;
+    ctx.buildNewSessionReportOptions = () => ({
+      cwd: reportDir,
+      executionPhase: 2,
+      resolvedProvider: 'deepseek-harness',
+      permissionMode: 'readonly',
+    });
+    queueRunAgentAttempts([{
+      streamEvents: [{ type: 'tool_use', data: { tool: 'write', input: {}, id: 'tool-write-1' } }],
+      response: {
+        persona: 'coder',
+        status: 'done',
+        content: 'Rejected report',
+        timestamp: new Date(),
+        sessionId: 'report-first',
+      },
+    }]);
+
+    await expect(runReportPhase(createStep(fileName), 1, ctx)).rejects.toMatchObject({ failureReason: 'tool_call' });
+    expect(runAgent).toHaveBeenCalledOnce();
+    expect(vi.mocked(runAgent).mock.calls[0]?.[2].sessionId).toBeUndefined();
+    expect(existsSync(join(reportDir, fileName))).toBe(false);
+  });
+
+  it.each([
+    { failureReason: 'provider_error', result: { status: 'error', error: 'Provider timed out', content: '' } },
+    { failureReason: 'empty_output', result: { status: 'done', content: '  ' } },
+  ] as const)('retries a separated DeepSeek report after $failureReason only with a valid Phase 1 session', async ({ failureReason, result }) => {
+    for (const savedSession of ['valid', 'missing', 'discarded'] as const) {
+      const reportDir = join(tmpRoot, savedSession);
+      const fileName = 'deepseek-retry.md';
+      const phase1Session = savedSession === 'missing' ? undefined : 'phase1-session';
+      const ctx = createContext(reportDir, 'Phase 1 result', phase1Session, { primaryProvider: 'deepseek-harness' });
+      const readonlyOptions = {
+        cwd: reportDir,
+        executionPhase: 2 as const,
+        resolvedProvider: 'deepseek-harness' as const,
+        permissionMode: 'readonly' as const,
+      };
+      ctx.buildResumeOptions = () => readonlyOptions;
+      ctx.buildNewSessionReportOptions = () => readonlyOptions;
+      ctx.isSessionDiscarded = (key, id) => savedSession === 'discarded' && key === 'coder' && id === phase1Session;
+      const updatePersonaSession = vi.spyOn(ctx, 'updatePersonaSession');
+      vi.mocked(runAgent).mockReset();
+      const firstResponse = { persona: 'coder', timestamp: new Date(), ...result };
+      const recovered = '# Report\nRecovered in a new session';
+      const report = runReportPhase.bind(undefined, createStep(fileName), 1, ctx);
+      if (savedSession === 'valid') {
+        queueRunAgentResponses([firstResponse, {
+          persona: 'coder', status: 'done', content: recovered, timestamp: new Date(), sessionId: 'report-retry',
+        }]);
+        await report();
+        expect(runAgent).toHaveBeenCalledTimes(2);
+        expect(readFileSync(join(reportDir, fileName), 'utf8')).toBe(recovered);
+      } else {
+        queueRunAgentResponses([firstResponse]);
+        await expect(report()).rejects.toMatchObject({ failureReason });
+        expect(runAgent).toHaveBeenCalledOnce();
+        expect(existsSync(join(reportDir, fileName))).toBe(false);
+      }
+      for (const [, , options] of vi.mocked(runAgent).mock.calls) {
+        expect(options).toMatchObject(readonlyOptions);
+        expect(options.sessionId).toBeUndefined();
+      }
+      expect(updatePersonaSession).not.toHaveBeenCalled();
+      expect(ctx.getSessionId('coder')).toBe(phase1Session);
+    }
+  });
+
+  it('fails a DeepSeek primary report after two rejected read-only attempts and keeps the Phase 1 session', async () => {
+    const reportDir = join(tmpRoot, '.takt', 'runs', 'sample-run', 'reports');
+    const fileName = '06-deepseek-rejected.md';
+    const ctx = createContext(reportDir, 'Phase 1 result', 'phase1-session', {
+      primaryProvider: 'deepseek-harness',
+      fallbackProvider: 'claude',
+    });
+    const readonlyOptions = {
+      cwd: reportDir,
+      executionPhase: 2 as const,
+      resolvedProvider: 'deepseek-harness' as const,
+      permissionMode: 'readonly' as const,
+    };
+    ctx.buildResumeOptions = () => readonlyOptions;
+    ctx.buildNewSessionReportOptions = () => readonlyOptions;
+    const updatePersonaSession = vi.spyOn(ctx, 'updatePersonaSession');
+    queueRunAgentAttempts([
+      {
+        streamEvents: [{ type: 'tool_use', data: { tool: 'run', input: {}, id: 'tool-run-1' } }],
+        response: {
+          persona: 'coder',
+          status: 'done',
+          content: '# Report\nFirst attempt',
+          timestamp: new Date('2026-02-11T00:00:44Z'),
+          sessionId: 'report-first',
+        },
+      },
+      {
+        streamEvents: [{ type: 'tool_use', data: { tool: 'run', input: {}, id: 'tool-run-2' } }],
+        response: {
+          persona: 'coder',
+          status: 'done',
+          content: '# Report\nRetry attempt',
+          timestamp: new Date('2026-02-11T00:00:45Z'),
+          sessionId: 'report-retry',
+        },
+      },
+    ]);
+
+    const failure = await runReportPhase(createStep(fileName), 1, ctx).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(ReportPhaseGenerationError);
+    expect(failure).toMatchObject({ failureReason: 'tool_call' });
+    expect(runAgent).toHaveBeenCalledTimes(2);
+    for (const [, , options] of vi.mocked(runAgent).mock.calls) {
+      expect(options).toMatchObject(readonlyOptions);
+      expect(options.sessionId).toBeUndefined();
+    }
+    expect(ctx.getSessionId('coder')).toBe('phase1-session');
+    expect(updatePersonaSession).not.toHaveBeenCalled();
+    expect(existsSync(join(reportDir, fileName))).toBe(false);
+  });
+
   it('should retry with new session when first attempt status is error', async () => {
     // Given
     const reportDir = join(tmpRoot, '.takt', 'runs', 'sample-run', 'reports');
@@ -1268,11 +1562,12 @@ describe('runReportPhase retry with new session', () => {
     // When
     await runReportPhase(step, 1, ctx);
 
-    // Then
+    // Then: a non-DSH fresh retry clears the stale resumed session.
     expect(sessionUpdates).toEqual([
       { key: 'coder', sessionId: undefined },
       { key: 'coder', sessionId: undefined },
     ]);
+    expect(savedSessionId).toBeUndefined();
     expect(freshAttempts).toEqual(['implement', 'implement']);
     expect(readFileSync(join(reportDir, '03-retry-clear-first.md'), 'utf-8')).toContain('Retry report without session id');
     expect(readFileSync(join(reportDir, '03-retry-clear-second.md'), 'utf-8')).toContain('Second report from fresh session');
@@ -1386,7 +1681,7 @@ describe('runReportPhase retry with new session', () => {
     expect(error).toMatchObject({ failureReason: 'tool_call' });
   });
 
-  it('should resume the next report file with the primary session after a fallback report succeeds', async () => {
+  it.each(['claude-fallback-session', undefined])('should resume the next report file with the primary session after a fallback report returns ID %s', async (fallbackSessionId) => {
     // Given
     const reportDir = join(tmpRoot, '.takt', 'runs', 'sample-run', 'reports');
     const step: WorkflowStep = {
@@ -1435,7 +1730,7 @@ describe('runReportPhase retry with new session', () => {
           status: 'done',
           content: '# Report\nRecovered by Claude fallback',
           timestamp: new Date('2026-02-11T00:01:24Z'),
-          sessionId: 'claude-fallback-session',
+          sessionId: fallbackSessionId,
         },
       },
       {
@@ -1463,7 +1758,7 @@ describe('runReportPhase retry with new session', () => {
       expect(reports).toEqual(expectedReports);
     }
     expect(sessionUpdates).toEqual([
-      { key: '["coder","claude-sdk"]', sessionId: 'claude-fallback-session' },
+      ...(fallbackSessionId === undefined ? [] : [{ key: '["coder","claude-sdk"]', sessionId: fallbackSessionId }]),
       { key: 'coder', sessionId: 'opencode-session-after-second-file' },
     ]);
 

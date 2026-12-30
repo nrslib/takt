@@ -384,6 +384,7 @@ export class StepExecutor {
     readonly response: AgentResponse;
     readonly reviewerSessionId: string | undefined;
     readonly responseSessionDiscarded?: true;
+    readonly resumeRecoveryFailed?: true;
     readonly diagnostic?: CompletionRetryDiagnostic;
   }> {
     const config = input.step.completionRetry;
@@ -560,6 +561,7 @@ export class StepExecutor {
       response: result.response,
       reviewerSessionId: result.reviewerSessionId,
       ...(result.responseSessionDiscarded === true ? { responseSessionDiscarded: true } : {}),
+      ...(result.resumeRecoveryFailed === true ? { resumeRecoveryFailed: true } : {}),
       ...(result.diagnostic === undefined ? {} : { diagnostic: result.diagnostic }),
     };
   }

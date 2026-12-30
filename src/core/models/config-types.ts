@@ -23,6 +23,14 @@ export const MAIN_MERGE_MODES = ['approve', 'auto', 'branch', 'local'] as const;
 export type MainMergeMode = typeof MAIN_MERGE_MODES[number];
 export const GOAL_PR_PUSH_AUTH_MODES = ['manager', 'repository'] as const;
 export type GoalPrPushAuth = typeof GOAL_PR_PUSH_AUTH_MODES[number];
+export interface ManagerFinalReviewConfig {
+  enabled: boolean;
+  persona?: string;
+  instruction?: string;
+  policy?: string[];
+  knowledge?: string[];
+}
+
 export type ManagerWorkflowsConfig = 'all' | (string | Record<string, string>)[];
 export type ManagerRuntimeAssignmentsConfig = (string | Record<string, string>)[];
 export type AutoRoutingStrategy = 'cost' | 'balanced' | 'performance';
@@ -98,6 +106,7 @@ export interface InternalAgentSeats {
   assistant?: ProviderRoutingEntry;
   /** `loop-judge`: loop_monitors の判定役。 */
   loopJudge?: ProviderRoutingEntry;
+  managerFinalReview?: ProviderRoutingEntry;
   /** `review-completion-judge`: completion-retry episode の網羅性判定役。 */
   completionRetryJudge?: ProviderRoutingEntry;
 }
@@ -376,7 +385,7 @@ export interface NotificationSoundEventsConfig {
  * Project-level configuration stored in .takt/config.yaml.
  */
 export interface ProjectConfig {
-  manager?: { permission?: ManagerPermission; providerPermissions?: Record<string, ManagerPermission>; patrolInterval?: number; refreshIntervalMs?: number; autoRun?: boolean; preserveGoalWorktree?: boolean; workflows?: ManagerWorkflowsConfig; runtimeAssignments?: ManagerRuntimeAssignmentsConfig; mainMerge?: MainMergeMode; goalPrPushAuth?: GoalPrPushAuth; notifications?: ManagerNotifications;
+  manager?: { permission?: ManagerPermission; providerPermissions?: Record<string, ManagerPermission>; patrolInterval?: number; refreshIntervalMs?: number; autoRun?: boolean; preserveGoalWorktree?: boolean; workflows?: ManagerWorkflowsConfig; runtimeAssignments?: ManagerRuntimeAssignmentsConfig; mainMerge?: MainMergeMode; finalReview?: ManagerFinalReviewConfig; goalPrPushAuth?: GoalPrPushAuth; notifications?: ManagerNotifications;
     slack?: { channelId: string } };
   /** UI / builtin resource language override for this project */
   language?: Language;
@@ -474,7 +483,7 @@ export interface GlobalConfig extends Omit<ProjectConfig, 'submodules' | 'withSu
     credentials?: import('./daemon-config-schema.js').RemoteCredentialsConfig } };
   /** @globalOnly */
   director?: { slack?: { channelId: string; allowedUserIds: string[] } };
-  manager?: { permission?: ManagerPermission; providerPermissions?: Record<string, ManagerPermission>; patrolInterval?: number; refreshIntervalMs?: number; autoRun?: boolean; preserveGoalWorktree?: boolean; workflows?: ManagerWorkflowsConfig; runtimeAssignments?: ManagerRuntimeAssignmentsConfig; mainMerge?: MainMergeMode; notifications?: ManagerNotifications;
+  manager?: { permission?: ManagerPermission; providerPermissions?: Record<string, ManagerPermission>; patrolInterval?: number; refreshIntervalMs?: number; autoRun?: boolean; preserveGoalWorktree?: boolean; workflows?: ManagerWorkflowsConfig; runtimeAssignments?: ManagerRuntimeAssignmentsConfig; mainMerge?: MainMergeMode; finalReview?: ManagerFinalReviewConfig; notifications?: ManagerNotifications;
     slack?: { allowedUserIds?: string[] } };
   /** Global default for assistant task-instruction formatting. */
   assistant?: GlobalAssistantConfig;

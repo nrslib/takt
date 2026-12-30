@@ -669,6 +669,7 @@ export function createWorkflowEngineServices(params: WorkflowEngineSetupParams):
       runtime,
     ),
     systemStepServicesFactory: params.options.systemStepServicesFactory,
+    workflowSteps: params.config.steps,
   });
 
   const loopMonitorJudgeRunner = new LoopMonitorJudgeRunner({

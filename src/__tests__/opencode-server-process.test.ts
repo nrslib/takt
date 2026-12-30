@@ -147,6 +147,27 @@ describe('OpenCode server process', () => {
     }
   });
 
+  it('passes native MCP credentials only to the OpenCode process environment', async () => {
+    const child = createTestChildProcess();
+    crossSpawnMock.mockReturnValue(child.child);
+    createClientMock.mockReturnValue({});
+    const secret = 'fixture-opencode-native-credential';
+    const key = 'TAKT_MCP_CREDENTIAL_fixture';
+    const startOpenCodeServer = await getStartOpenCodeServer();
+
+    const started = startOpenCodeServer({ ...startOptions(), mcpEnvironment: { [key]: secret } });
+    child.stdout.emit('data', 'server listening on http://127.0.0.1:62000\n');
+    const server = await started;
+    try {
+      const env = crossSpawnMock.mock.calls[0]?.[2]?.env as Record<string, string> | undefined;
+      expect(env?.[key] === secret).toBe(true);
+      expect(env?.OPENCODE_CONFIG_CONTENT?.includes(secret)).toBe(false);
+      expect(Object.hasOwn(process.env, key)).toBe(false);
+    } finally {
+      await server.close();
+    }
+  });
+
   it('should preserve a multibyte startup output character split across chunk boundaries', async () => {
     const testChild = createTestChildProcess();
     crossSpawnMock.mockReturnValue(testChild.child);
@@ -324,6 +345,158 @@ describe('OpenCode server process', () => {
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).toContain('[REDACTED]');
     expect((error as Error).message).not.toContain(secret);
+  });
+
+  it.each([
+    { phase: 'startup', encoding: 'raw' },
+    { phase: 'runtime', encoding: 'raw' },
+    { phase: 'runtime', encoding: 'URL' },
+  ])('redacts a split $encoding credential at the output tail boundary on $phase exit', async ({ phase, encoding }) => {
+    const testChild = createTestChildProcess();
+    crossSpawnMock.mockReturnValue(testChild.child);
+    createClientMock.mockReturnValue({});
+    const credential = encoding === 'URL' ? `${'/'.repeat(96)}private-value-abcdef` : 'fixture-opencode-private-value-abcdef';
+    const displayedCredential = encoding === 'URL' ? encodeURIComponent(credential) : credential;
+    const firstPart = displayedCredential.slice(0, -12);
+    const lastPart = displayedCredential.slice(-12);
+    const context = '\nretained diagnostic ';
+    const recent = '\nrecent diagnostic\n';
+    const tail = `${context}${'.'.repeat(2000 - context.length - recent.length - 12)}${recent}`;
+    const startOpenCodeServer = await getStartOpenCodeServer();
+    const startPromise = startOpenCodeServer({
+      ...startOptions(),
+      mcpEnvironment: { TAKT_MCP_CREDENTIAL_fixture: credential },
+    });
+    if (phase === 'runtime') {
+      testChild.stdout.emit('data', 'server listening on http://127.0.0.1:62000\n');
+    }
+    const server = phase === 'runtime' ? await startPromise : undefined;
+    const errors: unknown[] = [];
+    server?.onError((error) => errors.push(error));
+    const startupFailure = startPromise.catch((error: unknown) => errors.push(error));
+
+    try {
+      testChild.stderr.emit('data', Buffer.from(`old diagnostic ${firstPart}`));
+      testChild.stderr.emit('data', Buffer.from(lastPart));
+      testChild.stderr.emit('data', Buffer.from(tail));
+      emitExit(testChild, 1, null);
+      await startupFailure;
+
+      expect(errors).toHaveLength(1);
+      const [error] = errors;
+      expect(error).toBeInstanceOf(Error);
+      const { message } = error as Error;
+      expect(message).toContain('retained diagnostic');
+      expect(message).toContain('recent diagnostic');
+      expect(message).not.toContain('old diagnostic');
+      expect(message).not.toContain(lastPart);
+    } finally {
+      await server?.close();
+    }
+  });
+
+  it.each([
+    { phase: 'startup', crossesBoundary: false },
+    { phase: 'startup', crossesBoundary: true },
+    { phase: 'runtime', crossesBoundary: false },
+    { phase: 'runtime', crossesBoundary: true },
+  ])('redacts a literal MCP header on $phase exit (crosses boundary: $crossesBoundary)', async ({ phase, crossesBoundary }) => {
+    const testChild = createTestChildProcess();
+    crossSpawnMock.mockReturnValue(testChild.child);
+    createClientMock.mockReturnValue({});
+    const credential = 'fixture-mcp-'.repeat(12) + 'private-tail';
+    const suffix = credential.slice(-12);
+    const header = `Bearer ${credential}`;
+    const recent = '\nrecent diagnostic\n';
+    const padding = crossesBoundary ? '.'.repeat(2000 - recent.length - suffix.length) : '';
+    const { buildV2ServerConfig } = await import('../infra/opencode/v2-config.js');
+    const config = buildV2ServerConfig(undefined, undefined, 'test-plugin', {
+      remote: { type: 'remote', url: 'https://example.invalid/mcp', headers: { Authorization: header } },
+    });
+    const startOpenCodeServer = await getStartOpenCodeServer();
+    const startPromise = startOpenCodeServer({ ...startOptions(), config });
+    if (phase === 'runtime') {
+      testChild.stdout.emit('data', 'server listening on http://127.0.0.1:62000\n');
+    }
+    const server = phase === 'runtime' ? await startPromise : undefined;
+    const errors: Error[] = [];
+    server?.onError((error) => errors.push(error));
+    const startupFailure = startPromise.catch((error: Error) => errors.push(error));
+
+    try {
+      testChild.stderr.emit('data', Buffer.from(`Authorization: Bearer ${credential.slice(0, -suffix.length)}`));
+      testChild.stderr.emit('data', Buffer.from(`${suffix}${padding}${recent}`));
+      emitExit(testChild, 1, null);
+      await startupFailure;
+
+      expect(errors).toHaveLength(1);
+      const diagnostic = errors[0]!.message.split('\nServer output: ')[1];
+      expect(diagnostic).toContain(recent);
+      expect(diagnostic!.length).toBeLessThanOrEqual(2000);
+      expect(diagnostic?.includes(credential) || diagnostic?.includes(suffix)).toBe(false);
+      const [, , spawnOptions] = crossSpawnMock.mock.calls[0] as [string, string[], { env: NodeJS.ProcessEnv }];
+      expect(JSON.parse(spawnOptions.env.OPENCODE_CONFIG_CONTENT!)).toMatchObject({
+        mcp: { servers: { remote: { headers: { Authorization: header } } } },
+      });
+    } finally {
+      await server?.close();
+    }
+  });
+
+  it.each([
+    { phase: 'startup', cookieOutput: 'absent' },
+    { phase: 'startup', cookieOutput: 'complete' },
+    { phase: 'startup', cookieOutput: 'split' },
+    { phase: 'runtime', cookieOutput: 'absent' },
+    { phase: 'runtime', cookieOutput: 'complete' },
+    { phase: 'runtime', cookieOutput: 'split' },
+  ])('preserves ordinary diagnostics on $phase exit with $cookieOutput Cookie output', async ({ phase, cookieOutput }) => {
+    const testChild = createTestChildProcess();
+    crossSpawnMock.mockReturnValue(testChild.child);
+    createClientMock.mockReturnValue({});
+    const session = 'fixture-cookie-'.repeat(12) + 'private-tail';
+    const suffix = session.slice(-12);
+    const cookie = `locale=en; session=${session}`;
+    const recent = '\nrecent diagnostic\n';
+    const { buildV2ServerConfig } = await import('../infra/opencode/v2-config.js');
+    const config = buildV2ServerConfig(undefined, undefined, 'test-plugin', {
+      remote: { type: 'remote', url: 'https://example.invalid/mcp', headers: { Cookie: cookie } },
+    });
+    const startOpenCodeServer = await getStartOpenCodeServer();
+    const startPromise = startOpenCodeServer({ ...startOptions(), config });
+    if (phase === 'runtime') {
+      testChild.stdout.emit('data', 'server listening on http://127.0.0.1:62000\n');
+    }
+    const server = phase === 'runtime' ? await startPromise : undefined;
+    const errors: Error[] = [];
+    server?.onError((error) => errors.push(error));
+    const startupFailure = startPromise.catch((error: Error) => errors.push(error));
+
+    try {
+      if (cookieOutput === 'complete') {
+        testChild.stderr.emit('data', Buffer.from(`Cookie: ${cookie}\nLanguage selected: en\n`));
+      } else if (cookieOutput === 'split') {
+        testChild.stderr.emit('data', Buffer.from(`Cookie: locale=en; session=${session.slice(0, -suffix.length)}`));
+        testChild.stderr.emit('data', Buffer.from(`${suffix}\n${'.'.repeat(2000 - recent.length - suffix.length - 1)}`));
+      }
+      testChild.stderr.emit('data', Buffer.from(recent));
+      emitExit(testChild, 1, null);
+      await startupFailure;
+
+      expect(errors).toHaveLength(1);
+      const diagnostic = errors[0]!.message.split('\nServer output: ')[1]!;
+      expect(diagnostic.endsWith(recent)).toBe(true);
+      expect(diagnostic.length).toBeLessThanOrEqual(2000);
+      if (cookieOutput !== 'absent') {
+        expect(diagnostic).toContain('[REDACTED]');
+        expect(diagnostic.includes(suffix) || diagnostic.includes('locale=en')).toBe(false);
+      }
+      if (cookieOutput === 'complete') {
+        expect(diagnostic).toContain('Language selected: [REDACTED]\n');
+      }
+    } finally {
+      await server?.close();
+    }
   });
 
   it('should fail startup when a child stdio stream emits an error', async () => {

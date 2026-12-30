@@ -110,6 +110,9 @@ describe('Pi SDK compatibility through the TAKT client', () => {
   });
 
   it('blocks a discarded Radius request after payload preparation and sends fresh history', async () => {
+    const radiusBaseUrl = 'http://127.0.0.1:1';
+    const messagesUrl = `${radiusBaseUrl}/messages`;
+    const catalogRequest = { url: 'https://radius.pi.dev/v1/config', method: 'GET', body: undefined };
     const payloadMarker = path.join(root, 'payload-ready');
     const extensionPath = path.join(root, 'mark-payload.js');
     writeFileSync(extensionPath, `
@@ -121,7 +124,7 @@ export default function register(pi) {
     const agentDir = path.join(root, 'agent');
     mkdirSync(agentDir, { recursive: true });
     writeFileSync(path.join(agentDir, 'models.json'), JSON.stringify({
-      providers: { radius: { baseUrl: 'http://127.0.0.1:1', apiKey: 'fixture' } },
+      providers: { radius: { baseUrl: radiusBaseUrl, apiKey: 'fixture' } },
     }));
     const turn = {
       ...options,
@@ -132,8 +135,15 @@ export default function register(pi) {
       input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2,
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
     };
-    const send = vi.fn<typeof fetch>(async (url) => {
-      expect(String(url)).toBe('http://127.0.0.1:1/messages');
+    type RecordedRequest = { url: string; method: string; body: RequestInit['body'] };
+    const requests: RecordedRequest[] = [];
+    const send: typeof fetch = async (input, init) => {
+      const request = { url: String(input), method: init?.method ?? 'GET', body: init?.body };
+      requests.push(request);
+      if (request.url !== messagesUrl || request.method !== 'POST') {
+        // A failed catalog refresh keeps the local model configuration in use.
+        return new Response(null, { status: 404 });
+      }
       return new Response([
         { type: 'start' },
         { type: 'text_start', contentIndex: 0 },
@@ -141,11 +151,30 @@ export default function register(pi) {
         { type: 'text_end', contentIndex: 0, content: 'fixture reply' },
         { type: 'done', reason: 'stop', usage },
       ].map((event) => `data: ${JSON.stringify(event)}\n\n`).join(''));
-    });
+    };
+
+    function expectTurnRequests(sent: RecordedRequest[], sessionId: string | undefined, prompt: string): void {
+      for (const request of sent.slice(0, -1)) {
+        expect(request).toEqual(catalogRequest);
+      }
+      const generation = sent.at(-1);
+      expect(generation).toMatchObject({ url: messagesUrl, method: 'POST', body: expect.any(String) });
+      const payload = JSON.parse(String(generation?.body)) as {
+        options: { sessionId: string };
+        context: { messages: Array<{ role: string; content: unknown }> };
+      };
+      expect(payload.options.sessionId).toBe(sessionId);
+      expect(payload.context.messages.filter(({ role }) => role !== 'system')).toEqual([expect.objectContaining({
+        role: 'user', content: [{ type: 'text', text: prompt }],
+      })]);
+    }
+
     vi.stubGlobal('fetch', send);
     try {
       const original = await callPi('worker', 'old history', turn);
       expect(original).toMatchObject({ status: 'done', content: 'fixture reply', sessionId: expect.any(String) });
+      expectTurnRequests(requests, original.sessionId, 'old history');
+      const afterOriginal = requests.length;
       const markDispatched = vi.fn();
       const continueTurn = {
         ...turn, sessionId: original.sessionId,
@@ -162,21 +191,16 @@ export default function register(pi) {
       rmSync(payloadMarker);
       await expect(callPi('worker', 'resume turn', continueTurn)).rejects.toBeInstanceOf(SessionDiscardedBeforeDispatch);
       expect(existsSync(payloadMarker)).toBe(true);
-      expect(send).toHaveBeenCalledOnce();
+      for (const request of requests.slice(afterOriginal)) {
+        expect(request).toEqual(catalogRequest);
+      }
       expect(markDispatched).not.toHaveBeenCalled();
+      const afterDiscarded = requests.length;
 
       const fresh = await callPi('worker', 'retry with recovery details', turn);
       expect(fresh).toMatchObject({ status: 'done', content: 'fixture reply', sessionId: expect.any(String) });
       expect(fresh.sessionId).not.toBe(original.sessionId);
-      expect(send).toHaveBeenCalledTimes(2);
-      const request = JSON.parse(String(send.mock.calls[1]?.[1]?.body)) as {
-        options: { sessionId: string };
-        context: { messages: Array<{ role: string; content: unknown }> };
-      };
-      expect(request.options.sessionId).not.toBe(original.sessionId);
-      expect(request.context.messages.filter((message) => message.role !== 'system')).toEqual([expect.objectContaining({
-        role: 'user', content: [{ type: 'text', text: 'retry with recovery details' }],
-      })]);
+      expectTurnRequests(requests.slice(afterDiscarded), fresh.sessionId, 'retry with recovery details');
       expect(sessions.at(-1)?.getActiveToolNames()).toContain('read');
       expect(sessions.at(-1)?.getActiveToolNames()).not.toContain('write');
     } finally {

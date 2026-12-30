@@ -57,6 +57,7 @@ export interface CompletionRetryEpisodeResult {
   readonly response: AgentResponse;
   readonly reviewerSessionId: string | undefined;
   readonly responseSessionDiscarded?: true;
+  readonly resumeRecoveryFailed?: true;
   readonly attempts: number;
   readonly diagnostic?: CompletionRetryDiagnostic;
 }
@@ -226,7 +227,12 @@ export async function runCompletionRetryEpisode(input: {
         if (retry.recovery?.sessionDiscarded === true) reviewerSessionId = undefined;
         if (retry.recovery?.resumeRecoveryFailed === true) {
           input.onResponseDiscarded?.(selectedResponse.response);
-          return finish({ response: retryResponse, reviewerSessionId, attempts: attemptIndex + 1 });
+          return finish({
+            response: retryResponse,
+            reviewerSessionId,
+            resumeRecoveryFailed: true,
+            attempts: attemptIndex + 1,
+          });
         }
         if (retryResponse.failureCategory === AGENT_FAILURE_CATEGORIES.SESSION_VERIFICATION_FAILED) {
           input.onResponseDiscarded?.(selectedResponse.response);

@@ -97,6 +97,7 @@ import {
 import type { DynamicParallelSelectorCoordinator } from '../dynamic-parallel/selector-coordinator.js';
 import { validateProviderModelRequirements } from '../provider-model-requirements.js';
 import { formatCompletionRetryDiagnostic } from '../completion-retry.js';
+import { Phase1ResumeRecoveryError } from '../phase1-recovery-result.js';
 import { composeRecoveryInstruction } from '../progress-notes.js';
 import { sumRetryCounts } from '../../models/response.js';
 import { SessionDiscardedBeforeDispatch } from '../../../shared/types/session-dispatch.js';
@@ -126,6 +127,7 @@ type ParallelSubStepResult = {
   workflowCallFailure?: StepRunResult['workflowCallFailure'];
   workflowCallExecutionRejected?: boolean;
   executionRejected?: boolean;
+  resumeRecoveryFailed?: boolean;
   terminalOperation?: StepRunResult['terminalOperation'];
   writtenReportNames?: readonly string[];
 };
@@ -821,6 +823,7 @@ export class ParallelRunner {
     const passedBeforeReportGates = new Set<string>();
     const subStepStartedAtByName = new Map<string, number>();
     const subStepInstructionByName = new Map<string, string>();
+    const phase1ProviderInfoByStep = new Map<string, StepProviderInfo>();
     const dynamicFacetIdentityPath = this.deps.getCurrentWorkflowStack?.() ?? [];
     // The rate-limited attempt gave back the iteration of every sub-step, including the reused ones.
     const reusedSubIterations = new Map(subSteps.filter((subStep) => reusedResults.has(subStep.name)).map((subStep) => [
@@ -1100,6 +1103,7 @@ export class ParallelRunner {
             };
         const promptResolvedAttempts = new Set<number>();
         abortSignal?.throwIfAborted();
+        phase1ProviderInfoByStep.set(subStep.name, subPm);
         const phase1Result = await runPhase1WithEmptyRecovery({
           workflowMeta: agentOptions.workflowMeta,
           language: agentOptions.language,
@@ -1239,6 +1243,7 @@ export class ParallelRunner {
             response: subResponse,
             instruction: phase1Instruction,
             providerInfo: subPm,
+            resumeRecoveryFailed: phase1Result.recovery?.resumeRecoveryFailed,
             ...(subResponse.status === 'blocked' || subResponse.status === 'rate_limited'
               ? {
                   terminalOperation: {
@@ -1397,6 +1402,7 @@ export class ParallelRunner {
               response: subResponse,
               instruction: phase1Instruction,
               providerInfo: subPm,
+              resumeRecoveryFailed: completion.resumeRecoveryFailed,
               durationMs: Math.max(0, subResponse.timestamp.getTime() - startedAt),
             };
           }
@@ -1779,12 +1785,16 @@ export class ParallelRunner {
       const startedAt = subStepStartedAtByName.get(failedStep.name);
       const instruction = subStepInstructionByName.get(failedStep.name);
       const childExecutionState = getWorkflowCallChildExecutionState(result.reason);
+      const resumeRecoveryFailed = result.reason instanceof Phase1ResumeRecoveryError;
       return {
         subStep: failedStep,
         response: errorResponse,
         instruction: instruction === undefined ? '' : instruction,
-        providerInfo: routedProviderInfoByStep.get(failedStep.name),
+        providerInfo: resumeRecoveryFailed
+          ? phase1ProviderInfoByStep.get(failedStep.name)
+          : routedProviderInfoByStep.get(failedStep.name),
         executionRejected: true,
+        resumeRecoveryFailed,
         ...(workflowCallFailure === undefined ? {} : { workflowCallFailure }),
         durationMs: startedAt === undefined
           ? 0
@@ -1804,8 +1814,11 @@ export class ParallelRunner {
     invalidateWorkflowCallDiscards();
     // A fallback retry runs on the fallback provider, but the routing decision belongs to the routed provider.
     const routingSubResults = executedSubResults.map((result) => {
+      if (result.executionRejected === true) {
+        return { ...result, providerInfo: routedProviderInfoByStep.get(result.subStep.name) };
+      }
       const routedProviderInfo = providerInfoByStep.get(result.subStep.name);
-      return result.executionRejected === true || routedProviderInfo === undefined
+      return routedProviderInfo === undefined
         ? result
         : { ...result, providerInfo: routedProviderInfo };
     });
@@ -1852,37 +1865,25 @@ export class ParallelRunner {
       const childExecutionState = getWorkflowCallChildExecutionState(unhandledChildFailure.reason);
       throw childExecutionState?.originalError ?? unhandledChildFailure.reason;
     }
-    const parseFailureResult = terminalResults.find(
+    const terminalError = terminalResults.find(
       (result) => result.response.failureCategory
         === AGENT_FAILURE_CATEGORIES.PROVIDER_STREAM_PARSE_ERROR,
-    );
-    const continuationFailureResult = terminalResults.find(
+    ) ?? terminalResults.find(
       (result) => isSessionResumeFailureCategory(result.response.failureCategory),
+    ) ?? terminalResults.find(
+      (result) => result.resumeRecoveryFailed === true,
     );
     const rateLimitedResult = terminalResults.find((r) => r.response.status === 'rate_limited');
-    if (
-      parseFailureResult !== undefined
-      || continuationFailureResult !== undefined
-      || rateLimitedResult !== undefined
-    ) {
+    if (terminalError !== undefined || rateLimitedResult !== undefined) {
       this.explicitErrorAttemptsByStep.delete(step.name);
     }
-    if (parseFailureResult) {
+    if (terminalError !== undefined) {
       return this.createTerminalParentResult({
         ...terminalParentContext,
         terminalResults,
         status: 'error',
-        providerInfo: parseFailureResult.providerInfo ?? parentPm,
-        primaryFailure: parseFailureResult,
-      });
-    }
-    if (continuationFailureResult !== undefined) {
-      return this.createTerminalParentResult({
-        ...terminalParentContext,
-        terminalResults,
-        status: 'error',
-        providerInfo: continuationFailureResult.providerInfo ?? parentPm,
-        primaryFailure: continuationFailureResult,
+        providerInfo: terminalError.providerInfo ?? parentPm,
+        primaryFailure: terminalError,
       });
     }
     if (rateLimitedResult) {

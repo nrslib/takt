@@ -14,7 +14,7 @@ import { measureWidth } from '../shared/utils/grapheme.js';
 import { FALLBACK_USER_MESSAGE_COLORS } from '../features/tui/terminalColors.js';
 import { stripAnsi } from '../shared/utils/text.js';
 import { goalRecord } from './helpers/goal-fixtures.js';
-import { approveSummary, cwd, DOWN, ENTER, ESC, ManagerClientDouble, managerConversationId, mount, promptFrame, QUESTION_MENU, showProposal, summaryA, typeAndSubmit, UP, waitFor } from './helpers/manager-tui-fixtures.js';
+import { approveSummary, cwd, DOWN, ENTER, ESC, finish, ManagerClientDouble, managerConversationId, mount, promptFrame, QUESTION_MENU, showProposal, summaryA, typeAndSubmit, UP, waitFor } from './helpers/manager-tui-fixtures.js';
 
 vi.mock('../features/tui/TranscriptEntryView.js', async (original) => {
   const actual = await original<typeof import('../features/tui/TranscriptEntryView.js')>();
@@ -377,7 +377,7 @@ describe.each(['ja', 'en'] as const)('manager view (%s)', (lang) => {
 
   it.each(['reply', 'progress', 'notice'] as const)('distinguishes daemon %s output by kind even with identical text', async (kind) => {
     const { app, client } = mount(lang);
-    await waitFor(() => expect(app.lastFrame()).toContain(getLabel('manager.inputHint', lang)));
+    await waitFor(() => expect(app.lastFrame()!.replace(/\s+/gu, ' ')).toContain(getLabel('manager.inputHint', lang).replace(/\s+/gu, ' ')));
     const message = 'Shared output';
     const operationId = randomUUID();
     const output: PortOutput = kind === 'notice' ? { kind, id: randomUUID(), message } : { kind, operationId, message };
@@ -411,7 +411,7 @@ describe.each(['ja', 'en'] as const)('manager view (%s)', (lang) => {
     { kind: 'goal_registered', goal: goalRecord() },
   ])('distinguishes $kind operation results from manager replies', async (result) => {
     const { app, client } = mount(lang);
-    await waitFor(() => expect(app.lastFrame()).toContain(getLabel('manager.inputHint', lang)));
+    await waitFor(() => expect(app.lastFrame()!.replace(/\s+/gu, ' ')).toContain(getLabel('manager.inputHint', lang).replace(/\s+/gu, ' ')));
     client.output({ kind: 'result', operationId: randomUUID(), result });
     await waitFor(() => {
       expect(entries()).toHaveLength(1);
@@ -435,7 +435,7 @@ describe.each(['ja', 'en'] as const)('manager view (%s)', (lang) => {
     const { app, client } = mount(lang);
     await waitFor(() => {
       const frame = stripAnsi(app.lastFrame()!);
-      expect(frame).toContain(getLabel('manager.inputHint', lang));
+      expect(frame.replace(/\s+/gu, ' ')).toContain(getLabel('manager.inputHint', lang).replace(/\s+/gu, ' '));
       expect(frame.trimStart()).toMatch(/^╭/u);
     });
     expect(entries()).toEqual([]);
@@ -851,6 +851,193 @@ it.each(['live', 'snapshot'] as const)('clears the earlier log when the /clear n
   await waitFor(() => expect(logLines()).toEqual([`system:${notice}`, 'user:later question']));
   await waitFor(() => expect(app.lastFrame()).toContain('later question'));
   expect(app.lastFrame()).not.toContain('earlier');
+});
+
+it.each([
+  '> /make-goal', '`/make-goal`', '    /make-goal を説明して',
+  '```text\n/make-goal\n```', '~~~\n/make-goal\n~~~', '> > /make-goal', '```\n/make-goal',
+])('sends quoted or fenced goal commands as ordinary Manager messages: %j', async (text) => {
+  const context = mount('en');
+  await typeAndSubmit(context, text);
+  await waitFor(() => expect(context.client.commands()).toEqual([{ kind: 'message', text }]));
+});
+
+it('closes the pending proposal without dismissing it and reopens it on the same Manager screen', async () => {
+  const context = mount('en');
+  await showProposal(context);
+  const pending = context.client.getSnapshot().state!.proposals[0]!;
+  context.app.stdin.write(ESC);
+  await waitFor(() => expect(context.app.lastFrame()).not.toContain(getLabel('manager.summary.confirmation', 'en')));
+  expect(context.client.commands()).toEqual([]);
+  expect(context.client.getSnapshot().state!.proposals).toEqual([pending]);
+  context.app.stdin.write('\x10');
+  await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.summary.confirmation', 'en')));
+  expect(context.app.lastFrame()).toContain(pending.summary.objective);
+  expect(context.client.commands()).toEqual([]);
+});
+
+it('reopens the saved proposal when the Manager turn redisplays it', async () => {
+  const context = mount('en');
+  await showProposal(context);
+  const pending = context.client.getSnapshot().state!.proposals[0]!;
+  context.app.stdin.write(ESC);
+  await waitFor(() => expect(context.app.lastFrame()).not.toContain(getLabel('manager.summary.confirmation', 'en')));
+
+  context.client.output({ kind: 'result', operationId: randomUUID(), result: { kind: 'reply', message: 'Proposal redisplayed' },
+    reopenProposal: { proposalId: pending.proposalId, revision: pending.revision } });
+
+  await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.summary.confirmation', 'en')));
+  expect(context.app.lastFrame()).toContain(pending.summary.objective);
+});
+
+it('lets Ctrl+P operate a saved proposal without consuming the conversation draft', async () => {
+  const context = mount('en');
+  await showProposal(context);
+  context.app.stdin.write(ESC);
+  await waitFor(() => expect(context.app.lastFrame()).not.toContain(getLabel('manager.summary.confirmation', 'en')));
+  context.app.stdin.write('Keep this draft');
+  await waitFor(() => expect(promptFrame(context)).toContain('Keep this draft'));
+
+  context.app.stdin.write('\x10');
+  await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.summary.confirmation', 'en')));
+  expect(promptFrame(context)).toContain('Keep this draft');
+  context.app.stdin.write(UP);
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.summary.issueQuestion', 'en')));
+  expect(promptFrame(context)).toContain('Keep this draft');
+  expect(context.client.commands()).toEqual([]);
+
+  context.app.stdin.write(ESC);
+  context.app.stdin.write(ESC);
+  await waitFor(() => expect(context.app.lastFrame()).not.toContain(getLabel('manager.summary.confirmation', 'en')));
+  expect(promptFrame(context)).toContain('Keep this draft');
+  expect(context.client.commands()).toEqual([]);
+});
+
+it('hides completion choices while the proposal menu handles arrow navigation', async () => {
+  const context = mount('en');
+  await showProposal(context);
+  context.app.stdin.write('\x10');
+  await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.summary.confirmation', 'en')));
+  context.app.stdin.write('/');
+  await waitFor(() => expect(promptFrame(context)).toContain('❯ /'));
+
+  expect(promptFrame(context)).not.toContain(`/make-goal  ${getLabel('manager.makeGoalDescription', 'en')}`);
+  expect(promptFrame(context)).not.toContain(`/verify  ${getLabel('interactive.commands.verify', 'en')}`);
+});
+
+it('submits a slash command from an open proposal menu without dismissing the proposal after earlier navigation', async () => {
+  const context = mount('en');
+  await showProposal(context);
+  const pending = context.client.getSnapshot().state!.proposals[0]!;
+  context.app.stdin.write('\x10');
+  context.app.stdin.write(UP);
+  await typeAndSubmit(context, '/verify');
+  await waitFor(() => expect(context.client.commands()).toEqual([{ kind: 'message', text: '/verify' }]));
+  expect(context.client.getSnapshot().state!.proposals).toEqual([pending]);
+});
+
+it('completes a slash command while a proposal menu is open', async () => {
+  const context = mount('en');
+  await showProposal(context);
+  context.app.stdin.write('\x10');
+  await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.summary.confirmation', 'en')));
+  context.app.stdin.write('\x1b[200~/ver\x1b[201~');
+  await waitFor(() => expect(promptFrame(context)).toContain('/ver'));
+
+  context.app.stdin.write('\t');
+
+  await waitFor(() => expect(promptFrame(context)).toContain('/verify'));
+  expect(context.app.lastFrame()).toContain(getLabel('manager.summary.confirmation', 'en'));
+  expect(context.client.commands()).toEqual([]);
+});
+
+it('clears an earlier proposal choice when Tab completes a slash command', async () => {
+  const context = mount('en');
+  await showProposal(context);
+  context.app.stdin.write('\x10');
+  context.app.stdin.write('\x1b[200~/ver\x1b[201~');
+  await waitFor(() => expect(promptFrame(context)).toContain('/ver'));
+  context.app.stdin.write(UP);
+  context.app.stdin.write('\t');
+  await waitFor(() => expect(promptFrame(context)).toContain('/verify'));
+  context.app.stdin.write(ENTER);
+
+  await waitFor(() => expect(context.client.commands()).toHaveLength(1));
+  expect(context.client.commands()[0]).toMatchObject({ kind: 'message', text: expect.stringMatching(/^\/verify\s*$/u) });
+});
+
+it('runs a selected proposal action while preserving a slash-command draft', async () => {
+  const context = mount('en');
+  await showProposal(context);
+  context.app.stdin.write('\x10');
+  await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.summary.confirmation', 'en')));
+  context.app.stdin.write('\x1b[200~/verify\x1b[201~');
+  await waitFor(() => expect(promptFrame(context)).toContain('/verify'));
+
+  context.app.stdin.write(UP);
+  context.app.stdin.write(ENTER);
+
+  await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.summary.issueQuestion', 'en')));
+  expect(promptFrame(context)).toContain('/verify');
+  expect(context.client.commands()).toEqual([]);
+});
+
+it('keeps a pending proposal when typing resumes the Manager conversation', async () => {
+  const context = mount('en');
+  await showProposal(context);
+  const pending = context.client.getSnapshot().state!.proposals[0]!;
+  await typeAndSubmit(context, 'Explain the current proposal without registering it');
+  await waitFor(() => expect(context.client.commands()).toEqual([{
+    kind: 'message', text: 'Explain the current proposal without registering it',
+  }]));
+  expect(context.client.getSnapshot().state!.proposals).toEqual([pending]);
+});
+
+it('updates the displayed Manager proposal on the same screen and approves the displayed revision', async () => {
+  const context = mount('en');
+  await showProposal(context);
+  const pending = context.client.getSnapshot().state!.proposals[0]!;
+  context.client.proposal({ ...summaryA, objective: 'Export only the selected columns' }, pending.revision + 1);
+  await waitFor(() => expect(context.app.lastFrame()).toContain('Export only the selected columns'));
+  approveSummary(context);
+  await waitFor(() => expect(context.client.commands()).toEqual([{
+    kind: 'approve_summary', conversationId: managerConversationId, proposalId: pending.proposalId,
+    revision: pending.revision + 1, createIssue: false,
+  }]));
+});
+
+it('creates, discusses and edits a proposal, then handles a stale approval and explicit dismissal on the same screen', async () => {
+  const context = mount('en');
+  const { client, app } = context;
+  await typeAndSubmit(context, '/make-goal');
+  await waitFor(() => expect(client.commands()).toHaveLength(1));
+  client.proposal(summaryA, 5);
+  await finish(context, 'Proposal ready');
+  await waitFor(() => expect(app.lastFrame()).toContain(getLabel('manager.summary.confirmation', 'en')));
+  for (let index = 0; index < 3; index++) app.stdin.write(UP);
+  app.stdin.write(ENTER);
+  await waitFor(() => expect(app.lastFrame()).toContain('aaaaaaaa v5'));
+  await typeAndSubmit(context, 'Limit the CSV columns');
+  await waitFor(() => expect(client.commands().at(-1)).toMatchObject({ kind: 'message',
+    proposalReference: { proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 5 } }));
+  client.proposal({ ...summaryA, objective: 'Selected CSV columns' }, 6);
+  await finish(context, 'Proposal updated');
+  await waitFor(() => expect(app.lastFrame()).toContain('Selected CSV columns'));
+  approveSummary(context);
+  await waitFor(() => expect(client.commands().at(-1)).toMatchObject({ kind: 'approve_summary', revision: 6 }));
+  const operationId = await client.operation();
+  client.proposal({ ...summaryA, objective: 'Latest selected CSV columns' }, 7);
+  client.output({ kind: 'result', operationId, result: { kind: 'error', code: 'stale_summary', message: 'The proposal changed' } });
+  await waitFor(() => {
+    expect(app.lastFrame()).toContain('Latest selected CSV columns');
+    expect(app.lastFrame()).toContain('The proposal changed');
+  });
+  app.stdin.write(ENTER);
+  await waitFor(() => expect(client.commands().at(-1)).toMatchObject({ kind: 'dismiss_summary', revision: 7 }));
+  await finish(context, 'Proposal dismissed');
+  expect(client.getSnapshot().state!.proposals).toEqual([]);
+  expect(client.commands().filter(({ kind }) => kind === 'dismiss_summary')).toHaveLength(1);
 });
 
 it('ends the goal proposal request when its live result arrives after the snapshot showed the saved result', async () => {

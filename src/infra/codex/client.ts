@@ -4,6 +4,7 @@
  * Uses @openai/codex-sdk for native TypeScript integration.
  */
 
+import { withProviderCredentialRedaction } from '../provider-credential-redaction.js';
 import { captureCodexSdkExec, guardCodexSdkExec } from './codex-spawn-guard.js';
 import { SessionDiscardedBeforeDispatch } from '../../shared/types/session-dispatch.js';
 import type {
@@ -18,6 +19,7 @@ import type { AgentResponse, ProviderUsageSnapshot } from '../../core/models/ind
 import { createLogger, getErrorMessage, createStreamDiagnostics, parseStructuredOutput, type StreamDiagnostics } from '../../shared/utils/index.js';
 import { truncateUtf8 } from '../../shared/utils/utf8.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
+import { redactExecutionSecrets } from '../../shared/utils/execution-secrets.js';
 import {
   AGENT_FAILURE_CATEGORIES,
   classifyAbortSignalReason,
@@ -308,12 +310,17 @@ export class CodexClient {
   ): AgentResponse {
     const response = buildRateLimitedResponseFields('codex', source, message);
     const rateLimitClass = classifyRateLimitError(message);
+    const { resetAtRaw } = response.rateLimitInfo;
     return {
       persona: agentType,
       timestamp: new Date(),
       sessionId,
       ...response,
-      rateLimitInfo: rateLimitClass === 'NotRateLimit' ? response.rateLimitInfo : { ...response.rateLimitInfo, rateLimitClass },
+      rateLimitInfo: {
+        ...response.rateLimitInfo,
+        ...(rateLimitClass === 'NotRateLimit' ? {} : { rateLimitClass }),
+        ...(resetAtRaw === undefined ? {} : { resetAtRaw: redactExecutionSecrets(resetAtRaw) }),
+      },
       error: boundCodexFailureMessage(response.error, options, true),
       ...(retryCount > 0 ? { retryCount } : {}),
     };
@@ -325,26 +332,28 @@ export class CodexClient {
     prompt: string,
     options: CodexCallOptions,
   ): Promise<AgentResponse> {
-    if (options.mcpOnlySideEffects && (options.permissionControl === 'codex' || options.configProfile !== undefined)) {
-      throw new Error('Codex-controlled permissions conflict with MCP-only side effects');
-    }
-    let loaded: Awaited<ReturnType<typeof loadManagedSdk<'codex'>>>;
-    try {
-      loaded = await loadManagedSdk('codex');
-    } catch (error) {
-      const failure = createProviderErrorFailure(getErrorMessage(error));
-      const response = this.buildErrorResponse(agentType, options.sessionId, failure, options, 0);
-      emitResult(options.onStream, false, response.error ?? response.content, options.sessionId, failure.category);
-      return response;
-    }
-    const canInterruptCompaction = options.executionPhase === 1 && options.stopOnCompaction === true
-      && options.codexPathOverride === undefined && !loaded.stale
-      && (process.platform === 'darwin' || process.platform === 'linux');
-    const response = await this.callWithSdk(agentType, prompt, {
-      ...options,
-      onStream: managedFailureStream(options.onStream, loaded.stale, 'codex'),
-    }, loaded.modules[0].Codex, canInterruptCompaction, loaded.directory);
-    return managedFailureResponse(response, loaded.stale, 'codex');
+    return withProviderCredentialRedaction([options.openaiApiKey], options, async (options) => {
+      if (options.mcpOnlySideEffects && (options.permissionControl === 'codex' || options.configProfile !== undefined)) {
+        throw new Error('Codex-controlled permissions conflict with MCP-only side effects');
+      }
+      let loaded: Awaited<ReturnType<typeof loadManagedSdk<'codex'>>>;
+      try {
+        loaded = await loadManagedSdk('codex');
+      } catch (error) {
+        const failure = createProviderErrorFailure(getErrorMessage(error));
+        const response = this.buildErrorResponse(agentType, options.sessionId, failure, options, 0);
+        emitResult(options.onStream, false, response.error ?? response.content, options.sessionId, failure.category);
+        return response;
+      }
+      const canInterruptCompaction = options.executionPhase === 1 && options.stopOnCompaction === true
+        && options.codexPathOverride === undefined && !loaded.stale
+        && (process.platform === 'darwin' || process.platform === 'linux');
+      const response = await this.callWithSdk(agentType, prompt, {
+        ...options,
+        onStream: managedFailureStream(options.onStream, loaded.stale, 'codex'),
+      }, loaded.modules[0].Codex, canInterruptCompaction, loaded.directory);
+      return managedFailureResponse(response, loaded.stale, 'codex');
+    });
   }
 
   private async callWithSdk(
@@ -411,10 +420,10 @@ export class CodexClient {
         };
       }
       isolation = options.mcpOnlySideEffects || options.internalAgentIsolation === 'strict-readonly'
-        ? await prepareCodexMcpIsolation(options, sessionConfig.config, sessionConfig.env, sessionConfig.configOverrides)
+        ? await prepareCodexMcpIsolation(options, sessionConfig.config, sessionConfig.env, sessionConfig.configOverrides, managedDirectory)
         : undefined;
       if (isolation === undefined) {
-        mcpExclusions = await prepareCodexMcpExclusions(options, sessionConfig.config, sessionConfig.env);
+        mcpExclusions = await prepareCodexMcpExclusions(options, sessionConfig.config, sessionConfig.env, managedDirectory);
       }
       callRolloutObservation = createCodexRolloutObservation(sessionConfig.env, threadId, new Date());
     } catch (error) {
@@ -808,9 +817,9 @@ export class CodexClient {
           emitResult(onStream, false, response.error ?? response.content, response.sessionId, response.failureCategory);
           return response;
         }
-        const rawErrorMessage = getErrorMessage(error);
+        const rawErrorMessage = error instanceof Error ? error.message : String(error);
         let failure = this.resolveFailureDetail(
-          rawErrorMessage,
+          redactExecutionSecrets(rawErrorMessage),
           streamAbortController.signal,
           options.abortSignal,
           abortCause,
