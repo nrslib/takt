@@ -785,6 +785,59 @@ describe('DeepSeek Harness TypeScript SDK client', () => {
     expect(sdkConstructorOptions).toHaveLength(2);
   });
 
+  it('queues a changed system prompt behind an in-flight request for the same session', async () => {
+    vi.spyOn(DeepSeekHarness.prototype, 'start').mockResolvedValue(undefined);
+    vi.spyOn(DeepSeekHarness.prototype, 'close').mockResolvedValue(undefined);
+    let notifyStarted!: () => void;
+    let release!: () => void;
+    const started = new Promise<void>((resolve) => { notifyStarted = resolve; });
+    const releaseGate = new Promise<void>((resolve) => { release = resolve; });
+    const dispatches: string[] = [];
+    let nextSession = 0;
+    const run = vi.spyOn(DeepSeekHarness.prototype, 'run').mockImplementation(async (input, options) => {
+      dispatches.push(input);
+      if (input === 'pending turn') {
+        notifyStarted();
+        await releaseGate;
+      }
+      const sessionId = options?.sessionId ?? `prompt-queue-session-${++nextSession}`;
+      options?.onNotification?.({ method: 'session.event', params: { sessionId,
+        event: { type: 'turn/end', data: { reason: { kind: 'completed' } } } } });
+      return { sessionId, finalResponse: 'done', events: [], notifications: [] };
+    });
+    const original = { cwd: temporaryRoot, systemPrompt: 'ORIGINAL SYSTEM PROMPT' };
+    const changed = { ...original, systemPrompt: 'CHANGED SYSTEM PROMPT' };
+    const initial = await callDeepSeekHarness('worker', 'initial turn', original);
+    expect(initial).toMatchObject({ status: 'done', sessionId: expect.any(String) });
+    const first = callDeepSeekHarness('worker', 'pending turn', { ...original, sessionId: initial.sessionId });
+    let second: ReturnType<typeof callDeepSeekHarness> | undefined;
+
+    try {
+      await Promise.race([started, first.then(() => { throw new Error('Pending turn never reached the SDK'); })]);
+      second = callDeepSeekHarness('worker', 'changed prompt turn', { ...changed, sessionId: initial.sessionId });
+      // An independent session can proceed while the first request holds the shared ID.
+      const independent = await callDeepSeekHarness('worker', 'independent turn', changed);
+      expect(independent.status).toBe('done');
+      expect(dispatches).toEqual(['initial turn', 'pending turn', 'independent turn']);
+      dispatches.push('release pending turn');
+      release();
+
+      const [continued, restarted] = await Promise.all([first, second]);
+      expect(continued).toMatchObject({ status: 'done', sessionId: initial.sessionId });
+      expect(restarted).toMatchObject({ status: 'done', sessionId: expect.any(String) });
+      expect(restarted.sessionId).not.toBe(initial.sessionId);
+      expect(restarted.sessionId).not.toBe(independent.sessionId);
+      expect(dispatches).toEqual([
+        'initial turn', 'pending turn', 'independent turn', 'release pending turn', 'changed prompt turn',
+      ]);
+      expect(run.mock.lastCall?.[1]?.sessionId).toBeUndefined();
+      expect(sdkConstructorOptions).toHaveLength(3);
+    } finally {
+      release();
+      await Promise.allSettled([first, second]);
+    }
+  });
+
   it.each([2, 3] as const)('closes read-only phase %s runtimes after a successful turn', async (executionPhase) => {
     vi.spyOn(DeepSeekHarness.prototype, 'start').mockResolvedValue(undefined);
     const close = vi.spyOn(DeepSeekHarness.prototype, 'close').mockResolvedValue(undefined);

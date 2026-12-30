@@ -1,4 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { trace } from '@opentelemetry/api';
+import { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base';
 import { execFileSync } from 'node:child_process';
 import * as childProcess from 'node:child_process';
 import { mkdtempSync, writeFileSync, rmSync, readFileSync, statSync, existsSync, mkdirSync, symlinkSync, chmodSync } from 'node:fs';
@@ -22,12 +24,14 @@ import { isDynamicParallelSubSteps } from '../core/models/types.js';
 import { createDynamicParallelSelectionSnapshot } from '../core/workflow/dynamic-parallel/snapshot.js';
 import { fileURLToPath } from 'node:url';
 import { WorkflowEngine } from '../core/workflow/index.js';
+import { ParallelRunner } from '../core/workflow/engine/ParallelRunner.js';
 import { buildSessionKey } from '../core/workflow/session-key.js';
 import { normalizeWorkflowConfig } from '../infra/config/loaders/workflowParser.js';
 import { LiveInterventionFileStore } from '../infra/workflow/live-intervention-store.js';
 import { collectTaskReviewScope, createTaskReviewScopeResolver, resolveReviewScopeBaseRange } from '../core/workflow/review-scope.js';
 import { loadTemplate } from '../shared/prompts/index.js';
 import { DebugLogger } from '../shared/utils/debug.js';
+import { collectMetricPoints, metricPoint } from './observability-metrics-test-helpers.js';
 
 vi.mock('node:fs', { spy: true });
 vi.mock('node:child_process', { spy: true });
@@ -833,6 +837,265 @@ describe('progress notes across provider attempts', () => {
         status: freshStatus, ...(freshStatus === 'done' ? { content: 'Fresh review' } : { error: 'fresh completion retry failed' }),
       });
     } finally { engine.removeAllListeners(); }
+  });
+
+  it.each((['initial', 'completion'] as const).flatMap((entry) =>
+    (['error', 'empty', 'exception', 'success'] as const).map((outcome) => ({ entry, outcome })),
+  ))('settles parallel siblings before ending $entry resume recovery ($outcome)', async ({ entry, outcome }) => {
+    const review = {
+      name: 'coding-review', edit: false, session: 'continue', instruction: originalInstruction,
+      ...(entry === 'completion' ? {
+        completion_retry: { min_retry: 1, max_retry: 1, retry_instruction: 'Inspect the remaining boundary' },
+      } : {}),
+      rules: [{ condition: 'when(true)', next: 'COMPLETE' }],
+    };
+    const sibling = {
+      name: 'security-review', edit: false, instruction: 'Inspect the independent security boundary',
+      rules: review.rules,
+    };
+    const workflow = normalizeWorkflowConfig({
+      name: 'parallel-refusal', initial_step: 'reviewers', max_steps: 4,
+      steps: [{
+        name: 'reviewers', parallel: [review, sibling],
+        rules: [{ condition: 'any("error")', next: 'reviewers' }, { condition: 'when(true)', next: 'COMPLETE' }],
+      }],
+    }, cwd);
+    const sessions: Array<string | undefined> = [];
+    const siblingCalls = vi.fn();
+    const oldSession = 'thread';
+    const denial = 'Provider refused to resume the review';
+    const failure = 'Fresh review failed';
+    const expectedError = outcome === 'empty' ? 'Phase 1 returned empty output'
+      : outcome === 'exception' ? 'Phase 1 fresh retry after session refusal failed' : failure;
+    provider(({ name }) => ({ call: async (prompt, callOptions) => {
+      if (name === 'review-completion-judge') {
+        return { ...response('done'), structuredOutput: { complete: true, reason: 'covered', missing_paths: [] } };
+      }
+      if (prompt.includes(sibling.instruction)) {
+        siblingCalls();
+        return { ...response('done'), content: 'Security review complete', sessionId: 'security-session' };
+      }
+      sessions.push(callOptions.sessionId);
+      if (entry === 'completion' && sessions.length === 1) {
+        return { ...response('done'), content: 'Initial review' };
+      }
+      if (sessions.length === (entry === 'initial' ? 1 : 2)) {
+        return {
+          ...response('error'), content: '', error: denial,
+          failureCategory: 'session_continuation_unsupported', sessionId: undefined,
+        };
+      }
+      if (outcome === 'exception') throw new Error(failure);
+      if (outcome === 'error') return { ...response('error'), content: '', error: failure, sessionId: undefined };
+      if (outcome === 'empty') return { ...response('done'), content: '', sessionId: undefined };
+      return { ...response('done'), content: 'Recovered review', sessionId: 'fresh-review' };
+    } }));
+
+    const parallel = workflow.steps[0]?.parallel;
+    if (!Array.isArray(parallel)) throw new Error('Expected static parallel review steps');
+    const sessionKey = buildSessionKey(parallel[0]!, {
+      provider: 'codex', model: 'test',
+    });
+    const engine = new WorkflowEngine(workflow, cwd, 'Review', {
+      projectCwd: cwd, provider: 'codex', model: 'test', reportDirName: 'parallel-refusal',
+      initialSessions: entry === 'initial' ? { [sessionKey]: oldSession } : undefined,
+    });
+    const writeLog = vi.spyOn(DebugLogger.getInstance(), 'writeLog');
+    try {
+      const state = await engine.run();
+      expect(sessions).toEqual(entry === 'initial' ? [oldSession, undefined] : [undefined, oldSession, undefined]);
+      expect(siblingCalls).toHaveBeenCalledOnce();
+      expect(state.stepOutputs.get('security-review')).toMatchObject({ status: 'done', content: 'Security review complete' });
+      expect(state.stepIterations.get('reviewers')).toBe(1);
+      expect([...state.personaSessions.values()]).not.toContain(oldSession);
+      if (outcome === 'success') {
+        expect(state.status).toBe('completed');
+        expect(state.stepOutputs.get('coding-review')).toMatchObject({ status: 'done', content: 'Recovered review' });
+        expect(state.stepOutputs.get('reviewers')).toMatchObject({ status: 'done', matchedRuleIndex: 1 });
+      } else {
+        expect(state.status).toBe('aborted');
+        expect(state.stepOutputs.get('coding-review')).toMatchObject({ status: 'error', error: expectedError });
+        expect(state.stepOutputs.get('reviewers')).toMatchObject({
+          status: 'error', error: expectedError, content: expect.stringContaining(expectedError),
+        });
+        expect(writeLog).toHaveBeenCalledWith(
+          'WARN', 'phase1-recovery', 'Phase 1 resume recovery failed to transfer the previous attempt',
+          expect.objectContaining({ attempt: 2 }),
+        );
+      }
+    } finally {
+      writeLog.mockRestore();
+      engine.removeAllListeners();
+    }
+  });
+
+  it.each([
+    { parseFails: true, sessionFailure: undefined },
+    { parseFails: false, sessionFailure: 'session_verification_failed' },
+    { parseFails: false, sessionFailure: 'credential_binding_changed' },
+    { parseFails: true, sessionFailure: 'session_verification_failed' },
+    { parseFails: false, sessionFailure: undefined },
+  ] as const)('selects one terminal failure after parallel retries (parse=$parseFails, session=$sessionFailure)', async ({
+    parseFails, sessionFailure,
+  }) => {
+    const parallel = ['recovery', 'session', 'parse', 'sibling'].map((name) => ({
+      name, session: 'continue', instruction: `Review ${name}`, edit: false,
+      rules: [{ condition: 'when(true)', next: 'COMPLETE' }],
+    }));
+    const workflow = normalizeWorkflowConfig({
+      name: 'parallel-terminal-priority', initial_step: 'reviewers', max_steps: 4,
+      steps: [{
+        name: 'reviewers', parallel,
+        rules: [{ condition: 'any("error")', next: 'reviewers' }, { condition: 'when(true)', next: 'COMPLETE' }],
+      }],
+    }, cwd);
+    const children = workflow.steps[0]?.parallel;
+    if (!Array.isArray(children)) throw new Error('Expected static parallel review steps');
+    const recoveryKey = buildSessionKey(children[0]!, { provider: 'codex', model: 'gpt-5' });
+    const sessionKey = buildSessionKey(children[1]!, { provider: 'codex', model: 'gpt-5' });
+    const calls = new Map<string, Array<string | undefined>>();
+    const failureCategory = parseFails ? 'provider_stream_parse_error' : sessionFailure;
+    const selectedStep = parseFails ? 'parse' : sessionFailure === undefined ? 'recovery' : 'session';
+    const recoveryError = 'Fresh review failed';
+    const parseError = 'Provider stream analysis failed';
+    const sessionError = 'Provider rejected session verification';
+    const expectedError = parseFails ? parseError : sessionFailure === undefined ? recoveryError : sessionError;
+    provider(() => ({ call: async (prompt, callOptions) => {
+      const name = parallel.find((step) => prompt.includes(step.instruction))?.name;
+      if (name === undefined) throw new Error('Expected a parallel review instruction');
+      const sessions = calls.get(name) ?? [];
+      sessions.push(callOptions.sessionId);
+      calls.set(name, sessions);
+      if (name === 'recovery') {
+        return {
+          ...response('error'), content: '', sessionId: undefined,
+          error: sessions.length === 1 ? 'Cannot resume work' : recoveryError,
+          failureCategory: sessions.length === 1 ? 'session_continuation_unsupported' : undefined,
+        };
+      }
+      if (name === 'parse' && parseFails) {
+        return { ...response('error'), content: '', error: parseError, failureCategory: 'provider_stream_parse_error', sessionId: undefined };
+      }
+      if (name === 'session' && sessionFailure !== undefined) {
+        return { ...response('error'), content: '', error: sessionError, failureCategory: sessionFailure, sessionId: undefined };
+      }
+      return { ...response('done'), content: `Completed ${name}`, sessionId: undefined };
+    } }));
+    const engine = new WorkflowEngine(workflow, cwd, 'Review', {
+      projectCwd: cwd, provider: 'codex', model: 'gpt-5', reportDirName: 'parallel-terminal-priority',
+      initialSessions: { [recoveryKey]: 'saved-review', [sessionKey]: 'saved-session-review' },
+    });
+    const abort = vi.fn();
+    engine.on('workflow:abort', abort);
+    try {
+      const state = await engine.run();
+      expect(state.status).toBe('aborted');
+      expect(state.stepIterations.get('reviewers')).toBe(1);
+      expect(state.stepOutputs.get('reviewers')).toMatchObject({ status: 'error', error: expectedError });
+      expect(state.stepOutputs.get('reviewers')?.failureCategory).toBe(failureCategory);
+      expect(abort).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ status: 'aborted' }), expectedError, 'step_error',
+        expect.objectContaining({ step: selectedStep, reason: expectedError, error: expectedError }),
+      );
+      expect(abort.mock.calls[0]?.[3]?.failureCategory).toBe(failureCategory);
+      expect(calls.get('recovery')).toEqual(['saved-review', undefined]);
+      expect(calls.get('sibling')).toHaveLength(1);
+      expect(state.stepOutputs.get('sibling')).toMatchObject({ status: 'done', content: 'Completed sibling' });
+      if (sessionFailure !== undefined) expect(calls.get('session')).toEqual(['saved-session-review']);
+    } finally {
+      engine.removeAllListeners();
+    }
+  });
+
+  describe('parallel resume failure observability', () => {
+    const exporter = new InMemorySpanExporter();
+    let traceProvider: BasicTracerProvider;
+
+    beforeAll(() => {
+      traceProvider = new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] });
+      expect(trace.setGlobalTracerProvider(traceProvider)).toBe(true);
+    });
+
+    afterAll(async () => {
+      await traceProvider.shutdown();
+      trace.disable();
+    });
+
+    it.each((['initial', 'completion'] as const).flatMap((entry) =>
+      (['error', 'exception'] as const).map((outcome) => ({ entry, outcome })),
+    ))('attributes terminal $entry resume recovery ($outcome) to the child provider', async ({ entry, outcome }) => {
+      exporter.reset();
+      const childProvider = 'claude-sdk';
+      const childModel = 'sonnet';
+      const review = {
+        name: 'coding-review', session: 'continue', instruction: originalInstruction, edit: false,
+        ...(entry === 'completion' ? {
+          completion_retry: { min_retry: 1, max_retry: 1, retry_instruction: 'Inspect the remaining boundary' },
+        } : {}),
+        rules: [{ condition: 'when(true)', next: 'COMPLETE' }],
+      };
+      const workflow = normalizeWorkflowConfig({
+        name: 'parallel-resume-observability', initial_step: 'reviewers', max_steps: 4,
+        steps: [{
+          name: 'reviewers', parallel: [review],
+          rules: [{ condition: 'any("error")', next: 'reviewers' }],
+        }],
+      }, cwd);
+      const children = workflow.steps[0]?.parallel;
+      if (!Array.isArray(children)) throw new Error('Expected static parallel review steps');
+      const sessionKey = buildSessionKey(children[0]!, { provider: childProvider, model: childModel });
+      const attempts: Array<{ provider: string; model?: string; sessionId?: string }> = [];
+      providerMock.mockImplementation((providerName: string): Provider => ({
+        supportsStructuredOutput: false, supportsNativeImageInput: false, supportedMcpTransports: new Set(),
+        keepsAllowedToolWithoutEdit: () => true, getRuntimeInstructions: () => null,
+        setup: ({ name }) => ({ call: async (_prompt, callOptions) => {
+          if (name === 'review-completion-judge') {
+            return { ...response('done'), structuredOutput: { complete: true, reason: 'covered', missing_paths: [] } };
+          }
+          attempts.push({ provider: providerName, model: callOptions.model, sessionId: callOptions.sessionId });
+          if (entry === 'completion' && attempts.length === 1) return response('done');
+          if (attempts.length === (entry === 'initial' ? 1 : 2)) {
+            return {
+              ...response('error'), content: '', error: 'Provider refused to resume',
+              failureCategory: 'session_continuation_unsupported', sessionId: undefined,
+            };
+          }
+          if (outcome === 'exception') throw new Error('Fresh review threw');
+          return { ...response('error'), content: '', error: 'Fresh review failed', sessionId: undefined };
+        } }),
+      }));
+      const engine = new WorkflowEngine(workflow, cwd, 'Review', {
+        projectCwd: cwd, provider: 'codex', model: 'gpt-5', reportDirName: 'parallel-resume-observability',
+        providerRouting: { steps: { 'coding-review': { provider: childProvider, model: childModel } } },
+        initialSessions: entry === 'initial' ? { [sessionKey]: 'thread' } : undefined,
+        observability: { enabled: true, monitor: false, sessionLogExporter: false, usageEventsPhase: false },
+      });
+      const runParallelStep = vi.spyOn(ParallelRunner.prototype, 'runParallelStep');
+      try {
+        const points = await collectMetricPoints(async () => {
+          expect((await engine.run()).status).toBe('aborted');
+        });
+        expect(attempts.map(({ sessionId }) => sessionId))
+          .toEqual(entry === 'initial' ? ['thread', undefined] : [undefined, 'thread', undefined]);
+        expect(attempts.at(-1)).toMatchObject({ provider: childProvider, model: childModel });
+        expect(runParallelStep).toHaveBeenCalledOnce();
+        const result = await runParallelStep.mock.results[0]?.value;
+        expect(result.providerInfo).toMatchObject({ provider: childProvider, model: childModel });
+        const attributes = {
+          'takt.step.name': 'reviewers',
+          'takt.step.status': 'error',
+          'takt.provider.name': childProvider,
+          'takt.model.name': childModel,
+        };
+        const span = exporter.getFinishedSpans().find((span) => span.name === 'step.reviewers');
+        expect(span?.attributes).toMatchObject(attributes);
+        expect(metricPoint(points, 'takt.workflow.step.runs', attributes)?.value).toBe(1);
+        expect(metricPoint(points, 'takt.workflow.step.duration', attributes)?.value).toMatchObject({ count: 1 });
+      } finally {
+        runParallelStep.mockRestore();
+        engine.removeAllListeners();
+      }
+    });
   });
 
   it('ends a refused completion retry before another companion review can replace its failure', async () => {

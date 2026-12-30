@@ -2015,7 +2015,7 @@ export async function callDeepSeekHarness(
         if (!turnReleased) currentProcess.activeTurns -= 1;
       }
     };
-    const response = startsFreshSession
+    const response = requestedSessionId === undefined
       ? await run()
       : await sessionDispatchQueue.run(requestedSessionId, turnOptions.abortSignal, run);
     return response;

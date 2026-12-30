@@ -731,6 +731,7 @@ describe('CodexClient retry', () => {
   });
 
   it.each([
+    "```text\nYou've hit your usage limit. Try again at 7:04 PM.\n```\n検証完了",
     "You've hit your usage limit. Here's how to fix the code, or try again later.",
     "The exact error is:\nYou've hit your usage limit. Try again later.",
     "The exact error is:\nYour workspace is out of credits. Add credits to continue.",

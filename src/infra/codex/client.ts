@@ -817,7 +817,7 @@ export class CodexClient {
           emitResult(onStream, false, response.error ?? response.content, response.sessionId, response.failureCategory);
           return response;
         }
-        const rawErrorMessage = getErrorMessage(error);
+        const rawErrorMessage = error instanceof Error ? error.message : String(error);
         let failure = this.resolveFailureDetail(
           redactExecutionSecrets(rawErrorMessage),
           streamAbortController.signal,
