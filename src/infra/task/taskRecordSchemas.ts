@@ -49,6 +49,7 @@ export const TaskRecordSchema = buildTaskSchema(
     summary: z.string().optional(),
     worktree_path: z.string().optional(),
     pr_url: z.string().optional(),
+    merge_submission_sha: GoalCompletionSchema.shape.goalSha.optional(),
     merge_clone_head_sha: GoalCompletionSchema.shape.goalSha.optional(),
     merge_retry_heads: z.array(GoalCompletionSchema.shape.goalSha).optional(),
     content: z.string().min(1).optional(),

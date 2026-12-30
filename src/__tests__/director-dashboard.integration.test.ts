@@ -1328,6 +1328,48 @@ it.each(['initial clone', 'retry', 'retry after resubmission'] as const)('tracks
   }
 });
 
+it.each(['prepared', 'failed after push'] as const)('keeps the next preparation linked after removing its predecessor (%s)', async (outcome) => {
+  const goals = new GoalStore(repository);
+  const base = goalRecord();
+  const pullRequest = { number: 7, url: 'https://github.com/example/fixture/pull/7' };
+  const completion = {
+    goalBranch: base.branch, goalSha: 'a'.repeat(40), targetBranch: 'main', summary: 'Verified', instructions: [],
+    changeSummary: { filesChanged: 1, additions: 1, deletions: 0, files: [], truncated: false, totalsTruncated: false },
+  };
+  const goal = await goals.create({ ...base, status: 'awaiting_merge', completion, pullRequest });
+  const store = new TaskStore(repository);
+  const service = new TaskLifecycleService(repository, store.getTasksFilePath(), store);
+  const remote = 'https://github.com/example/fixture.git';
+  const enqueue = (headSha: string) => service.enqueuePrMergeTask({
+    goalId: goal.id, prNumber: pullRequest.number, prUrl: pullRequest.url, headBranch: goal.branch,
+    baseBranch: goal.integrationBranch, headSha, headRepositoryUrl: remote,
+    headRepositoryPushUrls: [remote], workflow: 'merge-prepare', until: 'prepare', method: 'squash',
+    worktreePath: join(repository, 'clone'), threatCheckMaxDiffBytes: 1024,
+  });
+  const finish = (name: string, head: string, success: boolean) => {
+    const time = new Date().toISOString();
+    store.update(({ tasks }) => ({ tasks: tasks.map((task) => task.name !== name ? task : {
+      ...task, started_at: time, completed_at: time, run_slug: name,
+      ...(success ? { status: 'completed' as const, completion: { success, interrupted: false,
+        mergeOutcome: 'prepared' as const, preparedPrHeadSha: head } }
+        : { status: 'failed' as const, merge_pushed_head_sha: head, failure: { error: 'CI failed' } }),
+    }) }));
+  };
+  const first = enqueue(completion.goalSha);
+  const pushed = 'b'.repeat(40);
+  finish(first.name, pushed, outcome === 'prepared');
+  const displayed = async () => (await json('state')).inventory.goals.find(({ goalId }) => goalId === goal.id);
+  expect((await displayed())?.lane).toBe(outcome === 'prepared' ? 'merge' : 'work');
+  const second = enqueue(pushed);
+  finish(second.name, 'c'.repeat(40), true);
+  expect(await displayed()).toMatchObject({ lane: 'merge', preparedPrNumber: 7 });
+
+  store.update(({ tasks }) => ({ tasks: tasks.filter(({ name }) => name !== first.name) }));
+  expect(await displayed()).toMatchObject({ lane: 'merge', preparedPrNumber: 7 });
+  await goals.update(goal.id, (current) => ({ ...current, completion: { ...completion, goalSha: 'd'.repeat(40) } }));
+  expect((await displayed())?.lane).toBe('work');
+});
+
 it('updates Board lanes from the same tasks as activity when work changes after the snapshot', async () => {
   const store = new GoalStore(repository);
   const base = goalRecord();

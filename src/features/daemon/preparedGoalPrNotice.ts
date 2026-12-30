@@ -8,7 +8,7 @@ import { conversationId } from '../../infra/conversations/identity.js';
 import type { DaemonPersistedFiles } from '../../infra/daemon/persistedFiles.js';
 import { hasCode, readPrivateFile, writePrivateFile } from '../../infra/daemon/privateFile.js';
 import type { Goal } from '../../infra/goals/schema.js';
-import { parseGitHubPullRequestTarget } from '../../infra/github/pull-request-target.js';
+import { goalPreparationHistory, preparedGoalTask } from '../../infra/task/goalPreparation.js';
 import { fetchPreparedPrObservation, type PreparedPrObservation } from '../../infra/github/pr-status.js';
 import { GithubAccountUnavailableError } from '../../infra/github/account-context.js';
 import { DirectorManagerStateStore } from '../../infra/director/managerState.js';
@@ -42,19 +42,6 @@ interface SlackNoticeSender { channelId: string; deliver(message: string): Promi
 
 export const isPreparedGoalPrNotice = (id: string): boolean => id.startsWith(PREFIX);
 
-function preparedGoalTask(goal: Goal, task: WatchTask | undefined) {
-  if (goal.status !== 'awaiting_merge' || goal.executionStatus !== 'active' || goal.pullRequest === undefined) return undefined;
-  if (task?.run_slug === undefined || task.status !== 'completed' || task.merge_until !== 'prepare'
-    || task.completion?.success !== true || task.completion.interrupted || task.completion.mergeOutcome !== 'prepared'
-    || task.completion.preparedPrHeadSha === undefined) return undefined;
-  if (task.pr_number !== goal.pullRequest.number
-    || task.pr_url === undefined || task.branch !== goal.branch || task.base_branch !== goal.integrationBranch) return undefined;
-  const pr = parseGitHubPullRequestTarget(goal.pullRequest.url);
-  if (pr.number !== goal.pullRequest.number || parseGitHubPullRequestTarget(task.pr_url).url !== pr.url) return undefined;
-  return { pr, head: task.completion.preparedPrHeadSha, branch: goal.branch, baseBranch: goal.integrationBranch,
-    taskName: task.name, runSlug: task.run_slug };
-}
-
 function currentPreparedGoalPr(goal: Goal, tasks: readonly WatchTask[]) {
   return preparedGoalTask(goal, tasks.filter((task) => task.goal_id === goal.id && task.merge_task === true).at(-1));
 }
@@ -69,17 +56,7 @@ function receiptPath(directory: string, id: string): string {
 
 export async function displayPreparedGoalPr(configDirectory: string, repositoryDirectory: string, goal: Goal,
   tasks: readonly WatchTask[]) {
-  if (goal.completion === undefined) return undefined;
-  // A later preparation can start at the head pushed by an earlier successful preparation.
-  const heads = new Set([goal.completion.goalSha]);
-  let prepared: PreparedPr | undefined;
-  for (const task of tasks) {
-    if (task.goal_id !== goal.id || task.merge_task !== true) continue;
-    const start = task.merge_clone_head_sha ?? task.merge_initial_head_sha;
-    const includesSubmission = (start !== undefined && heads.has(start)) || task.merge_retry_heads?.some((sha) => heads.has(sha));
-    prepared = includesSubmission ? preparedGoalTask(goal, task) : undefined;
-    if (prepared !== undefined) heads.add(prepared.head);
-  }
+  const { prepared } = goalPreparationHistory(goal, tasks);
   if (prepared === undefined) return undefined;
   const path = obsoletePath(configDirectory, { ...prepared, repositoryDirectory, goalId: goal.id });
   if (await readPrivateFile(path, 128) !== undefined) return undefined;

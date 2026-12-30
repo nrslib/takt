@@ -3,6 +3,7 @@ import type { TaskInfo, TaskResult, TaskState } from './types.js';
 import { resolveTaskContent, toTaskInfo, toTaskState } from './mapper.js';
 import { cleanupTaskSpecDirectory, prepareTaskSpecDirectory, type PreparedTaskSpecDirectory } from './enqueueService.js';
 import { TaskStore } from './store.js';
+import { goalPreparationHistory } from './goalPreparation.js';
 import { firstLine, nowIso } from './naming.js';
 import { slugify } from '../../shared/utils/slug.js';
 import { isProcessAlive, isStaleRunningTask } from './process.js';
@@ -102,6 +103,10 @@ export class TaskLifecycleService {
         throw new Error(`Linked merge parent task is no longer running on ${input.headBranch}`);
       }
       const slug = `merge-pr-${input.prNumber}`;
+      // Preserve the verified link even if the previous preparation task is later deleted.
+      const submission = goal?.completion?.goalSha;
+      const inherited = goal !== undefined && submission !== undefined && input.headSha !== submission
+        && goalPreparationHistory(goal, current.tasks).heads.has(input.headSha);
       const record = TaskRecordSchema.parse({
         name: generateTaskName(slug, current.tasks.map((task) => task.name)),
         slug, summary: `Merge PR #${input.prNumber}`, content,
@@ -120,6 +125,7 @@ export class TaskLifecycleService {
         merge_concurrency: input.concurrency,
         merge_head_repository_url: input.headRepositoryUrl,
         merge_head_repository_push_urls: input.headRepositoryPushUrls,
+        ...(inherited ? { merge_submission_sha: submission } : {}),
         merge_initial_head_sha: input.headSha,
         merge_clone_prepared: false,
         auto_pr: false, should_publish_branch_to_origin: false,
