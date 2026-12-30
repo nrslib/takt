@@ -883,6 +883,24 @@ it.each(['interrupt', 'shutdown'] as const)('persists interrupted manager contex
   expect((await new ConversationStateStore(f.directory).read(f.id))?.state).toMatchObject({ interruptedMessage: null });
 });
 
+it('preserves the session and interrupted input when shutdown interrupts /clear without a child result', async () => {
+  const interruptedImageAttachmentIds = [randomUUID()];
+  const f = await fixture(async (directory, repository) => {
+    await mkdir(join(directory, 'conversations'), { recursive: true });
+    await writeFile(join(directory, 'conversations', `${conversationId({ kind: 'repository', repositoryDirectory: repository })}.json`),
+      JSON.stringify({ ...conversationRecord(repository), interruptedMessage: 'Earlier', interruptedImageAttachmentIds }));
+  });
+  accepted(await f.post('/clear'));
+  await f.runner.started(1);
+  await f.close();
+
+  expect((await new ConversationStateStore(f.directory).read(f.id))?.state).toMatchObject({
+    session: { sessionId: 'provider-session' }, interruptedMessage: 'Earlier', interruptedImageAttachmentIds,
+  });
+  const turns = await new FileEventStore(f.directory).readTurns(f.id);
+  expect(turns).toContainEqual(expect.objectContaining({ message: '/clear', outcome: expect.objectContaining({ kind: 'interrupted' }) }));
+});
+
 it.each([
   { source: 'human' as const, invalidated: false },
   { source: 'human' as const, invalidated: true },

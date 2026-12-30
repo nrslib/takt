@@ -631,6 +631,7 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
     }
     if (!preserveOutcome && outcome.kind === 'interrupted' && outcome.change?.interruptedMessage === undefined
       && event.kind === 'human_command' && event.command.kind === 'message'
+      && event.command.text.trim() !== CLEAR_COMMAND
       && (event.command.text.trim() !== '/verify' || active.turn.conversationId === conversationId({ kind: 'daemon' }))) {
       outcome = { ...outcome, change: {
         // 子の変更結果がなくても、本文と画像参照を保存時に最新の版へ載せ直す。

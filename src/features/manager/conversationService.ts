@@ -172,6 +172,7 @@ export function createConversationTurnService(configDirectory: string, runtime: 
       const directorProposalBatch = command.kind === 'message' && command.requestProposalBatch === true;
       const verify = human && command.kind === 'message' && command.text.trim() === '/verify' && assignment.kind !== 'daemon';
       const clear = human && command.kind === 'message' && command.text.trim() === CLEAR_COMMAND;
+      const managerMessage = assignment.kind !== 'daemon' && command.kind === 'message' && !clear;
       const managerTuiHumanInput = human && assignment.kind !== 'daemon' && input.event.source === 'tui'
         && event.speaker.namespace !== 'agent';
       const managerProposalActions = managerTuiHumanInput && command.kind === 'message' && !verify;
@@ -665,7 +666,7 @@ export function createConversationTurnService(configDirectory: string, runtime: 
                   ...command.imageAttachmentIds ?? []])],
               }) }) } : {}) };
         }
-        if (command.kind === 'message' && assignment.kind !== 'daemon') {
+        if (managerMessage) {
           const notice = await notifyManagerTurnFailure(reference?.repositoryDirectory ?? cwd, reference?.goalId ?? undefined, error, input.turn.operationId);
           if (notice !== undefined) io.progress(notice);
         }
@@ -681,7 +682,7 @@ export function createConversationTurnService(configDirectory: string, runtime: 
           ...(interruptedMessageDelivered ? { change: state.change({ interruptedMessage: null,
             ...(state.current.interruptedImageAttachmentIds === undefined ? {} : { interruptedImageAttachmentIds: [] }) }) } : {}) };
       } finally {
-        if (assignment.kind !== 'daemon' && command.kind === 'message') {
+        if (managerMessage) {
           for (const directory of assignment.repositoryDirectories) await ensureManagerRun(directory);
         }
       }

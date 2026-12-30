@@ -155,6 +155,8 @@ it('rejects /clear without executing a pending registration recovery', async () 
   expect(outcome).toMatchObject({ kind: 'completed', result: { kind: 'error', code: 'registration_recovery' } });
   expect(outcome.change).toBeUndefined();
   expect(doubles.register).not.toHaveBeenCalled();
+  expect(doubles.notify).not.toHaveBeenCalled();
+  expect(doubles.autoRun).not.toHaveBeenCalled();
 });
 
 it('keeps existing interrupted input unchanged when a clear is cancelled', async () => {
@@ -1001,6 +1003,8 @@ it.each([false, true])('clears interrupted input references on /clear without in
     interruptedImageAttachmentIds: [] });
   expect(f.request).not.toHaveBeenCalled();
   expect(f.resolve).not.toHaveBeenCalled();
+  expect(doubles.autoRun).not.toHaveBeenCalled();
+  expect(doubles.notify).not.toHaveBeenCalled();
   expect(f.execute).not.toHaveBeenCalled();
 });
 
