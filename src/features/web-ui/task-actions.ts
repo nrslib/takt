@@ -854,7 +854,8 @@ export async function executeCentralTaskAction(
         task,
       );
       const target = asTaskListItem(task, repository);
-      if (!await syncBranchWithRoot(options.projectDirectory, target)) throw new CentralTaskActionError('Sync failed', 409);
+      const result = await syncBranchWithRoot(options.projectDirectory, target);
+      if (!result.success) throw new CentralTaskActionError(result.reason, 409);
       return { action, taskId: task.taskId, status: 'completed', taskStatus: projectCentralTaskStatus(task) };
     }
     case 'pull': {

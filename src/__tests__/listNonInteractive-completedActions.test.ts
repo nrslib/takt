@@ -228,7 +228,7 @@ describe('listTasksNonInteractive completed actions', () => {
   });
 
   it('should run sync action through syncBranchWithRoot', async () => {
-    mockSyncBranchWithRoot.mockResolvedValue(true);
+    mockSyncBranchWithRoot.mockResolvedValue({ success: true });
 
     await listTasksNonInteractive('/project', {
       enabled: true,
@@ -244,7 +244,7 @@ describe('listTasksNonInteractive completed actions', () => {
   });
 
   it('should exit non-zero when sync reports failure, keeping the task record', async () => {
-    mockSyncBranchWithRoot.mockResolvedValue(false);
+    mockSyncBranchWithRoot.mockResolvedValue({ success: false, reason: 'The task worktree has an unfinished merge' });
     const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => {
       throw new Error('exit');
     }) as never);
