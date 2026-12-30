@@ -140,7 +140,7 @@ export class TaskLifecycleService {
     }));
   }
 
-  recordPrMergeClonePrepared(taskName: string, executionId?: string): void {
+  recordPrMergeClonePrepared(taskName: string, executionId?: string, initialHeadSha?: string): void {
     this.store.update((current) => {
       const index = current.tasks.findIndex((task) => task.name === taskName);
       const task = current.tasks[index];
@@ -149,7 +149,9 @@ export class TaskLifecycleService {
         throw new Error(`Running PR merge task not found: ${taskName}`);
       }
       const tasks = [...current.tasks];
-      tasks[index] = { ...task, merge_clone_prepared: true };
+      tasks[index] = { ...task, merge_clone_prepared: true,
+        ...(task.goal_id !== undefined && initialHeadSha !== undefined && initialHeadSha !== task.merge_initial_head_sha
+          ? { merge_clone_head_sha: initialHeadSha } : {}) };
       return { tasks };
     });
   }

@@ -14,7 +14,7 @@ import { stripAnsi } from '../../shared/utils/text.js';
 import { goalDeletionVersion } from '../director/deleteGoal.js';
 import { goalInquiries } from '../daemon/conversationProjection.js';
 import { isPendingHumanQuestion } from '../manager/inquiryAnswer.js';
-import { currentPreparedGoalPr } from '../daemon/preparedGoalPrNotice.js';
+import { displayPreparedGoalPr } from '../daemon/preparedGoalPrNotice.js';
 import { DaemonRouting } from '../daemon/routing.js';
 import { watchGoalDirectory } from '../daemon/watchers/goalPaths.js';
 import { resolveWatchTaskRunDirectory } from '../tasks/taskStateWorktreeOwnership.js';
@@ -62,12 +62,9 @@ async function goalActivity(repository: string, tasks: readonly WatchTask[]): Pr
   };
 }
 
-function retainedPrNumber(item: DirectorGoal, goal: Goal, tasks: readonly WatchTask[]): number | undefined {
-  const previous = item.preparedPr;
-  if (previous === undefined) return undefined;
+async function preparedPrNumber(directory: string, repository: string, goal: Goal, tasks: readonly WatchTask[]) {
   try {
-    const prepared = currentPreparedGoalPr(goal, tasks);
-    return prepared?.head === previous.head && prepared.pr.url === previous.url && prepared.pr.number === previous.number ? previous.number : undefined;
+    return (await displayPreparedGoalPr(directory, repository, goal, tasks))?.number;
   } catch (error) {
     log.warn('Cannot verify Board prepared PR', { goal: goal.id, reason: getErrorMessage(error) });
     return undefined;
@@ -115,7 +112,7 @@ export async function observeBoardGoals({ goals, managers }: ReturnType<typeof d
             const { title, objective, status, executionStatus, acceptanceCriteriaVersion } = goal;
             const current = { ...item, goal: { ...item.goal, title, objective, status, executionStatus } };
             const inquiries = [...goalInquiries(goal, repository)].filter(({ inquiry }) => isPendingHumanQuestion(inquiry.question));
-            const state = goalBoardState(current, inquiries, retainedPrNumber(item, goal, tasks), tasks);
+            const state = goalBoardState(current, inquiries, await preparedPrNumber(directory, repository, goal, tasks), tasks);
             pending.set(item, { ...state, title, objective, executionStatus, acceptanceCriteriaVersion, inquiries,
               deletionVersion: goalDeletionVersion(item.managerId, repository, goal),
               activity: state.lane === 'work' ? await goalActivity(repository, tasks) : undefined });

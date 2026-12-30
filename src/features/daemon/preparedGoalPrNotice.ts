@@ -42,24 +42,21 @@ interface SlackNoticeSender { channelId: string; deliver(message: string): Promi
 
 export const isPreparedGoalPrNotice = (id: string): boolean => id.startsWith(PREFIX);
 
-function latestPreparedGoalTask(goalId: string, tasks: readonly WatchTask[]) {
-  const task = tasks.filter((candidate) => candidate.goal_id === goalId && candidate.merge_task === true).at(-1);
+function preparedGoalTask(goal: Goal, task: WatchTask | undefined) {
+  if (goal.status !== 'awaiting_merge' || goal.executionStatus !== 'active' || goal.pullRequest === undefined) return undefined;
   if (task?.run_slug === undefined || task.status !== 'completed' || task.merge_until !== 'prepare'
     || task.completion?.success !== true || task.completion.interrupted || task.completion.mergeOutcome !== 'prepared'
     || task.completion.preparedPrHeadSha === undefined) return undefined;
-  return { task, runSlug: task.run_slug, head: task.completion.preparedPrHeadSha };
-}
-
-export function currentPreparedGoalPr(goal: Goal, tasks: readonly WatchTask[]) {
-  if (goal.status !== 'awaiting_merge' || goal.executionStatus !== 'active' || goal.pullRequest === undefined) return undefined;
-  const prepared = latestPreparedGoalTask(goal.id, tasks);
-  if (prepared === undefined) return undefined;
-  const { task, head, runSlug } = prepared;
   if (task.pr_number !== goal.pullRequest.number
     || task.pr_url === undefined || task.branch !== goal.branch || task.base_branch !== goal.integrationBranch) return undefined;
   const pr = parseGitHubPullRequestTarget(goal.pullRequest.url);
   if (pr.number !== goal.pullRequest.number || parseGitHubPullRequestTarget(task.pr_url).url !== pr.url) return undefined;
-  return { pr, head, branch: goal.branch, baseBranch: goal.integrationBranch, taskName: task.name, runSlug };
+  return { pr, head: task.completion.preparedPrHeadSha, branch: goal.branch, baseBranch: goal.integrationBranch,
+    taskName: task.name, runSlug: task.run_slug };
+}
+
+function currentPreparedGoalPr(goal: Goal, tasks: readonly WatchTask[]) {
+  return preparedGoalTask(goal, tasks.filter((task) => task.goal_id === goal.id && task.merge_task === true).at(-1));
 }
 
 function noticeId(repositoryDirectory: string, goalId: string, prepared: PreparedPr): string {
@@ -70,9 +67,22 @@ function receiptPath(directory: string, id: string): string {
   return join(directory, 'director-prepared-pr', 'slack', id + '.json');
 }
 
-export async function isPreparedGoalPrObsolete(configDirectory: string, repositoryDirectory: string, goalId: string,
-  prepared: PreparedPr): Promise<boolean> {
-  return await readPrivateFile(obsoletePath(configDirectory, { ...prepared, repositoryDirectory, goalId }), 128) !== undefined;
+export async function displayPreparedGoalPr(configDirectory: string, repositoryDirectory: string, goal: Goal,
+  tasks: readonly WatchTask[]) {
+  if (goal.completion === undefined) return undefined;
+  // A later preparation can start at the head pushed by an earlier successful preparation.
+  const heads = new Set([goal.completion.goalSha]);
+  let prepared: PreparedPr | undefined;
+  for (const task of tasks) {
+    if (task.goal_id !== goal.id || task.merge_task !== true) continue;
+    const start = task.merge_clone_head_sha ?? task.merge_initial_head_sha;
+    prepared = start !== undefined && heads.has(start) ? preparedGoalTask(goal, task) : undefined;
+    if (prepared !== undefined) heads.add(prepared.head);
+  }
+  if (prepared === undefined) return undefined;
+  const path = obsoletePath(configDirectory, { ...prepared, repositoryDirectory, goalId: goal.id });
+  if (await readPrivateFile(path, 128) !== undefined) return undefined;
+  return { number: prepared.pr.number, url: prepared.pr.url, head: prepared.head };
 }
 
 function hash(values: readonly string[]): string {

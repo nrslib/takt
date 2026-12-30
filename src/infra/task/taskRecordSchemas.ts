@@ -1,5 +1,5 @@
 import { z } from 'zod/v4';
-import { GoalTaskResultSchema } from '../goals/schema.js';
+import { GoalCompletionSchema, GoalTaskResultSchema } from '../goals/schema.js';
 import { isValidReportDirName, isValidTaskDir } from '../../shared/utils/taskPaths.js';
 import { TaskExecutionConfigObjectSchema } from './taskExecutionSchemas.js';
 import { buildTaskSchema, serializeTaskConfig } from './taskConfigSerialization.js';
@@ -49,6 +49,7 @@ export const TaskRecordSchema = buildTaskSchema(
     summary: z.string().optional(),
     worktree_path: z.string().optional(),
     pr_url: z.string().optional(),
+    merge_clone_head_sha: GoalCompletionSchema.shape.goalSha.optional(),
     content: z.string().min(1).optional(),
     content_file: z.string().min(1).optional(),
     task_dir: z.string().optional(),

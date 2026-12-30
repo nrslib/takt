@@ -3,7 +3,7 @@ import { lstat, open } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { parseDocument } from 'yaml';
 import { z } from 'zod/v4';
-import { GoalTaskResultSchema } from '../goals/schema.js';
+import { GoalCompletionSchema, GoalTaskResultSchema } from '../goals/schema.js';
 import { RemoteAssignmentSchema } from '../../core/worker-pool/remoteProtocol.js';
 
 export const TASKS_FILE_NAME = 'tasks.yaml';
@@ -15,6 +15,8 @@ const WatchTaskSchema = z.object({
   worktree: z.union([z.boolean(), z.string()]).optional(), worktree_path: z.string().optional(),
   task_dir: z.string().optional(), worker_name: z.string().optional(),
   merge_task: z.boolean().optional(), merge_until: z.enum(['prepare', 'merge']).optional(),
+  merge_initial_head_sha: GoalCompletionSchema.shape.goalSha.optional(),
+  merge_clone_head_sha: GoalCompletionSchema.shape.goalSha.optional(),
   pr_number: z.number().int().positive().optional(), pr_url: z.string().optional(),
   branch: z.string().optional(), base_branch: z.string().optional(),
   completion: GoalTaskResultSchema.pick({ success: true, interrupted: true, mergeOutcome: true, preparedPrHeadSha: true }).strip().optional(),
