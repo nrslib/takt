@@ -46,6 +46,7 @@ const REMOTE_PUSH_REPLY_MARGIN_MS = process.platform === 'win32' ? 12_000 : PROJ
 
 export class BuiltinProjectRuntime implements WorkerProject {
   private readonly ciWait = new PrCiWaitQueue();
+  private inspectedCiResumes: readonly string[] = [];
   private readonly runner: TaskRunner;
   private readonly store: TaskStore;
   private config: { concurrency: number; ignoreExceed: boolean } | undefined;
@@ -141,6 +142,7 @@ export class BuiltinProjectRuntime implements WorkerProject {
         this.lock = acquireProjectExecutionLock(this.cwd, 'run');
         this.lock.updateState('running');
       }
+      this.inspectedCiResumes = ready;
       return { concurrency: this.config!.concurrency, available: available || ready.length > 0,
         ...(ciWaiting.length === 0 ? {} : { ciWaiting }),
         ...(remoteRecords.length === 0 ? {} : { remoteRecords }),
@@ -271,8 +273,8 @@ export class BuiltinProjectRuntime implements WorkerProject {
 
   private async startTask(taskName: string, workerName: string, deadlineAt: number | undefined): Promise<ProjectStartResult> {
     if (this.controller.signal.aborted) return { kind: 'declined' };
-    // A superseded execution can still be settling when its retry is claimed.
-    if (this.ciWait.has(taskName)) {
+    // A resume selected before a completion notification cannot claim a newly queued retry.
+    if (this.inspectedCiResumes.includes(taskName) || this.ciWait.has(taskName)) {
       try {
         return this.ciWait.resume(taskName, this.store.read().tasks, this.refreshConcurrency())
           ? { kind: 'started' } : { kind: 'declined' };
