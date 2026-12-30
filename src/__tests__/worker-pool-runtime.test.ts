@@ -1,71 +1,14 @@
-import { beforeEach, expect, it, vi } from 'vitest';
-import { TaskDispatcher } from '../features/daemon/taskDispatcher.js';
-import { BuiltinWorkerAdapter } from '../infra/worker-pool/builtinWorkerAdapter.js';
+import { expect, it, vi } from 'vitest';
+import { doubles, prepareMergeRetry } from './helpers/worker-pool-runtime-fixture.js';
 import { BuiltinProjectRuntime } from '../features/workerPool/builtinProjectRuntime.js';
 import { toTaskInfo, toTaskState } from '../infra/task/mapper.js';
-import { GoalSchema } from '../infra/goals/schema.js';
 import { deferred } from './helpers/controlledDaemon.js';
-import { goalRecord } from './helpers/goal-fixtures.js';
 import { PrivateFileLockAcquisitionError } from '../shared/utils/private-file-lock.js';
 import { ProjectExecutionAlreadyRunningError } from '../infra/task/project-execution-lock.js';
 import { withManagerGithubAccountAsync } from '../features/manager/githubAccount.js';
 import { GithubAccountUnavailableError } from '../infra/github/account-context.js';
 import { executionEnvironment, withExecutionEnvironment, withRefreshedExecutionEnvironment } from '../shared/utils/execution-env.js';
 import { TaskExecutionSupersededError } from '../infra/task/taskExecutionOwnership.js';
-
-const doubles = vi.hoisted(() => ({
-  records: vi.fn(), claim: vi.fn(), recheck: vi.fn(), waiting: vi.fn(), goal: vi.fn(), config: vi.fn(),
-  owner: vi.fn(), acquire: vi.fn(), release: vi.fn(), state: vi.fn(), preflight: vi.fn(), execute: vi.fn(), event: vi.fn(),
-  terminate: vi.fn(), cleanup: vi.fn(),
-  workflowConfig: vi.fn(), remoteOrigin: vi.fn(), remoteRecords: vi.fn(), remoteRequest: vi.fn(),
-}));
-vi.mock('../infra/task/remoteTaskLifecycle.js', () => ({ RemoteTaskLifecycle: class {
-  origin = doubles.remoteOrigin; records = doubles.remoteRecords; request = doubles.remoteRequest;
-} }));
-vi.mock('../infra/task/runner.js', () => ({ TaskRunner: class {
-  claimTask = doubles.claim;
-  failUnreadableGoalTask = doubles.recheck;
-  setPendingWaitingReason = doubles.waiting;
-  getTasksFilePath() { return '/project/.takt/tasks.yaml'; }
-} }));
-vi.mock('../infra/task/store.js', () => ({ TaskStore: class { read() { return { tasks: doubles.records() }; } } }));
-vi.mock('../infra/goals/store.js', () => ({ GoalStore: class { getSync = doubles.goal; } }));
-vi.mock('../infra/config/index.js', () => ({ invalidateGlobalConfigCache: vi.fn(), resolveWorkflowConfigValues: doubles.workflowConfig }));
-vi.mock('../infra/config/managerConfig.js', () => ({ resolveManagerConfig: doubles.config }));
-vi.mock('../features/manager/githubAccount.js', () => ({ withManagerGithubAccountAsync: vi.fn() }));
-vi.mock('../infra/config/global/workspaceRegistry.js', async (original) => ({
-  ...await original<typeof import('../infra/config/global/workspaceRegistry.js')>(),
-  findWorkspaceForRepository: async () => undefined,
-}));
-vi.mock('../infra/task/project-execution-lock.js', () => ({ acquireProjectExecutionLock: doubles.acquire,
-  getProjectExecutionOwner: doubles.owner, ProjectExecutionAlreadyRunningError: class extends Error {},
-}));
-vi.mock('../features/tasks/execute/claimTasks.js', () => ({ CLAIM_RETRY_INTERVAL_MS: 5000, failInterruptedTasksWithGoalEvents: vi.fn() }));
-vi.mock('../features/tasks/execute/providerPreflight.js', () => ({ checkQueuedTaskProviders: doubles.preflight }));
-vi.mock('../features/tasks/execute/runTaskExecution.js', () => ({ executeRunTaskAndCompleteWithDetails: doubles.execute }));
-vi.mock('../infra/goals/events.js', () => ({ saveManagerEvent: doubles.event }));
-vi.mock('../shared/utils/spawn.js', async (original) => ({
-  ...await original<typeof import('../shared/utils/spawn.js')>(), terminateManagedProcesses: doubles.terminate,
-}));
-vi.mock('../infra/opencode/server-pool.js', async (original) => ({
-  ...await original<typeof import('../infra/opencode/server-pool.js')>(), prepareSharedServerPoolForForcedShutdown: doubles.cleanup,
-}));
-
-beforeEach(() => {
-  vi.resetAllMocks();
-  vi.mocked(withManagerGithubAccountAsync).mockImplementation(async (_directory, _managerId, action) => action());
-  doubles.preflight.mockResolvedValue(undefined);
-  doubles.terminate.mockResolvedValue(undefined);
-  doubles.cleanup.mockResolvedValue(undefined);
-  doubles.config.mockReturnValue({ autoRun: true });
-  doubles.workflowConfig.mockReturnValue({ concurrency: 3, ignoreExceed: false });
-  doubles.goal.mockReturnValue(GoalSchema.parse(goalRecord()));
-  doubles.records.mockReturnValue([{ name: 'a', status: 'pending', content: 'work', goal_id: goalRecord().id,
-    created_at: new Date().toISOString(), started_at: null, completed_at: null, worktree: false }]);
-  doubles.acquire.mockReturnValue({ release: doubles.release, updateState: doubles.state });
-  doubles.remoteOrigin.mockResolvedValue('https://example.test/repo.git');
-  doubles.remoteRecords.mockReturnValue([]);
-});
 
 it('reports eligible tasks without claiming them and preserves project concurrency', async () => {
   const runtime = new BuiltinProjectRuntime('/project', vi.fn(), vi.fn());
@@ -327,20 +270,6 @@ it('keeps the worker available when a superseded execution settles beside its re
   }
 });
 
-function prepareMergeRetry() {
-  const pending = { ...doubles.records()[0], source: 'pr_review', pr_number: 123, branch: 'feature/pr',
-    base_branch: 'main', worktree: true, workflow: 'merge-review', merge_task: true, merge_method: 'squash',
-    merge_head_repository_url: '/remote', merge_head_repository_push_urls: ['/remote'],
-    merge_initial_head_sha: 'a'.repeat(40), merge_clone_prepared: true, merge_threat_check_max_diff_bytes: 1000 };
-  doubles.records.mockReturnValue([pending]);
-  const running = (id: string) => ({ ...pending, status: 'running', execution_id: id });
-  for (const id of ['old', 'new']) {
-    doubles.claim.mockReturnValueOnce({ kind: 'claimed',
-      task: toTaskInfo('/project', '/project/.takt/tasks.yaml', running(id)) });
-  }
-  return { pending, running };
-}
-
 it.each(['polling', 'ready', 'before-resume'] as const)('CI待機中に再投入したタスクの旧実行だけを中断する (%s)', async (phase) => {
   const { pending, running } = prepareMergeRetry();
   const current = deferred<{ runSlug: string; completion: { success: boolean; interrupted: boolean } }>();
@@ -373,65 +302,6 @@ it.each(['polling', 'ready', 'before-resume'] as const)('CI待機中に再投入
   } finally {
     current.resolve({ runSlug: 'retry', completion: { success: true, interrupted: false } });
     await runtime.close();
-  }
-});
-
-it('旧実行の終了通知が再開予約の直後に届いても1枠で別プロジェクトと再試行を同時実行しない', async () => {
-  const { pending, running } = prepareMergeRetry();
-  const stop = new AbortController();
-  const finished = deferred<void>();
-  const current = deferred<{ runSlug: string; completion: { success: boolean; interrupted: boolean } }>();
-  doubles.execute.mockImplementationOnce(async (_task, _runner, _cwd, _options, { ciSlot, abortSignal }) => {
-    ciSlot.release();
-    await ciSlot.acquire(AbortSignal.any([abortSignal, stop.signal]));
-    throw new TaskExecutionSupersededError('old');
-  }).mockReturnValueOnce(current.promise);
-  const other = vi.fn(async () => ({ kind: 'started' as const }));
-  let finishOther!: () => void;
-  let interruptResume = false;
-  const errors = vi.fn();
-  const pool = new TaskDispatcher({
-    projects: async () => ['/project', '/other'], wake: vi.fn(), onError: errors,
-    workers: [new BuiltinWorkerAdapter({ name: 'builtin', kind: 'builtin', concurrency: 1 })],
-    factory: { create(cwd, done) {
-      if (cwd === '/other') {
-        finishOther = () => done('b');
-        return {
-          inspect: async () => ({ available: true, concurrency: 1, tasks: [{ taskName: 'b', mergeTask: false }] }),
-          start: other, setWaitingReasons: async () => ({ kind: 'updated' }), close: async () => {},
-        };
-      }
-      const runtime = new BuiltinProjectRuntime(cwd, name => { done(name); finished.resolve(); }, errors);
-      return {
-        inspect: () => runtime.inspect(), close: () => runtime.close(),
-        setWaitingReasons: reasons => runtime.setWaitingReasons(reasons),
-        start: async (name, worker) => {
-          if (interruptResume) {
-            interruptResume = false;
-            doubles.records.mockReturnValue([pending]);
-            stop.abort();
-            await finished.promise;
-          }
-          return runtime.start(name, worker);
-        },
-      };
-    } },
-  });
-  try {
-    await pool.dispatch();
-    doubles.records.mockReturnValue([running('old')]);
-    interruptResume = true;
-    await pool.dispatch();
-    expect(other).toHaveBeenCalledExactlyOnceWith('b', 'builtin');
-    expect(doubles.execute).toHaveBeenCalledOnce();
-    expect(errors).not.toHaveBeenCalled();
-    finishOther();
-    await pool.dispatch();
-    expect(doubles.execute).toHaveBeenCalledTimes(2);
-    expect(other).toHaveBeenCalledOnce();
-  } finally {
-    current.resolve({ runSlug: 'retry', completion: { success: true, interrupted: false } });
-    await pool.close();
   }
 });
 
