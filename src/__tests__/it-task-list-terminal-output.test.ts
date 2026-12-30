@@ -254,11 +254,11 @@ describe.each(names)('saved task name %j', (name, displayName) => {
       const result = action === 'pr' ? await createPullRequestForTask(projectDir, target)
         : action === 'sync' ? await syncBranchWithRoot(projectDir, target)
           : pullFromRemote(projectDir, target);
-      expect(result).toBe(false);
       expectSafeName(output(), displayName);
       expect(stageAndCommit).not.toHaveBeenCalled();
       expect(getCurrentBranch).not.toHaveBeenCalled();
       expect(publishTaskBranch).not.toHaveBeenCalled();
+      expect(result).toEqual(action === 'sync' ? expect.objectContaining({ success: false }) : false);
     }
   });
 });
