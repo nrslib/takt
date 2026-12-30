@@ -30,6 +30,7 @@ const CHILD_REAP_GRACE_MS = 1_000;
 // NODE_OPTIONS の影響を受けないよう、Node ではなく sh で動かす。
 const killGroupAfterExit = (): void => {
   const script = `sleep ${CHILD_REAP_GRACE_MS * 2 / 1_000} && kill -s KILL -- -${process.pid}`;
+  // 起動に失敗しても SIGTERM は送られる。このプロセスの標準エラーはホストが捨てるため、失敗は出力しない。
   spawn('/bin/sh', ['-c', script], { detached: true, stdio: 'ignore' }).on('error', () => {}).unref();
 };
 let stoppingPosix = false;
@@ -51,7 +52,7 @@ const exitAfter = (cleanup: Promise<void>): void => {
       process.kill(-process.pid, 0);
       // この SIGTERM を受けた子孫がグループへ送り直しても補助プロセスが止まらないよう、先に起動しておく。
       try { killGroupAfterExit(); } finally { process.kill(-process.pid, 'SIGTERM'); }
-    } catch { /* not a leader */ }
+    } catch { /* not a leader, or the helper failed to start */ }
     // 自然終了を待つ間に Node が子を回収する。閉じ忘れたハンドルが残る場合は打ち切る。
     setTimeout(() => process.exit(), CHILD_REAP_GRACE_MS).unref();
   };
