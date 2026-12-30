@@ -10,7 +10,7 @@ function compareNotices(left: PreparedNotice, right: PreparedNotice): number {
   return Date.parse(right.recordedAt) - Date.parse(left.recordedAt) || right.id.localeCompare(left.id);
 }
 
-export function usePreparedNoticeBanner(notices: readonly PreparedNotice[], ready: boolean, inboxOpen: boolean, covered: boolean) {
+export function usePreparedNoticeBanner(notices: readonly PreparedNotice[], ready: boolean, covered: boolean) {
   const observed = useRef<Set<string> | null>(null);
   const [banner, setBanner] = useState<Banner>();
   useEffect(() => {
@@ -20,27 +20,27 @@ export function usePreparedNoticeBanner(notices: readonly PreparedNotice[], read
     const known = previous ?? new Set<string>();
     for (const { id } of notices) known.add(id);
     observed.current = known;
-    if (incoming !== undefined && !inboxOpen) {
+    if (incoming !== undefined) {
       setBanner((current) => {
         if (!current?.focused) return { notice: incoming, focused: false };
         if (current.pending !== undefined && compareNotices(current.pending, incoming) <= 0) return current;
         return { ...current, pending: incoming };
       });
     }
-  }, [notices, ready, inboxOpen]);
+  }, [notices, ready]);
 
   useEffect(() => {
     if (covered) {
       setBanner((current) => current?.focused ? { notice: current.pending ?? current.notice, focused: false } : current);
       return;
     }
-    if (banner === undefined || banner.focused || inboxOpen) return;
+    if (banner === undefined || banner.focused) return;
     const timer = window.setTimeout(() => setBanner((current) => current === banner ? undefined : current), BANNER_TIME_MS);
     return () => window.clearTimeout(timer);
-  }, [banner, covered, inboxOpen]);
+  }, [banner, covered]);
 
   return {
-    notice: inboxOpen || covered ? undefined : banner?.notice,
+    notice: covered ? undefined : banner?.notice,
     dismiss: () => setBanner(undefined),
     focus(focused: boolean) {
       setBanner((current) => {

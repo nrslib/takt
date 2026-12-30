@@ -7441,6 +7441,24 @@ steps:
       await inbox.waitFor({ state: 'hidden' });
       expect(await banner.count()).toBe(0);
 
+      await inboxButton.click();
+      await empty.waitFor();
+      inquiries = [task, question];
+      preparedNotices = [incoming, notice];
+      await page.locator('html').dispatchEvent('visibilitychange', { bubbles: true });
+      await inbox.getByTitle(question.body, { exact: true }).waitFor();
+      await page.clock.runFor(6_001);
+      expect(await banner.count()).toBe(0);
+      await page.keyboard.press('Escape');
+      await banner.filter({ hasText: incoming.heading }).waitFor();
+      await page.clock.runFor(6_001);
+      await banner.waitFor({ state: 'hidden' });
+      await inboxButton.click();
+      await inbox.getByTitle(question.body, { exact: true }).waitFor();
+      await page.keyboard.press('Escape');
+      await inbox.waitFor({ state: 'hidden' });
+      expect(await banner.count()).toBe(0);
+
       await page.setViewportSize({ width: 320, height: 760 });
       await page.emulateMedia({ reducedMotion: 'reduce' });
       await focusedInboxButton.waitFor();

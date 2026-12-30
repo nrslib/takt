@@ -94,9 +94,7 @@ export function DirectorDashboard() {
   const selectedInboxItem = inboxSelection === null ? null : resolveInboxItem(inboxSelection.item, inventory.inquiries, preparedNotices);
   const inboxToggleLabel = drawer === 'inbox' ? 'Inbox を閉じる' : 'Inbox を開く';
   const detailTitle = drawerTitle(drawer);
-  const questionShortcutOpen = inboxSelection?.closeDrawerOnDismiss === true;
-  const banner = usePreparedNoticeBanner(preparedNotices, hasSnapshot, inboxOpen && !questionShortcutOpen,
-    questionShortcutOpen || layout.overlay && rightVisible);
+  const banner = usePreparedNoticeBanner(preparedNotices, hasSnapshot, inboxOpen || layout.overlay && rightVisible);
   const rightGoal = goalsSelection?.kind === 'goal' ? listedGoals.find(({ id }) => id === goalsSelection.id) : undefined;
   const proposalPanelVisible = goalsSelection?.kind === 'proposal';
   const proposalTarget = proposalPanelVisible ? goalsSelection.target : DIRECTOR;
