@@ -17,6 +17,7 @@ const WatchTaskSchema = z.object({
   merge_task: z.boolean().optional(), merge_until: z.enum(['prepare', 'merge']).optional(),
   merge_initial_head_sha: GoalCompletionSchema.shape.goalSha.optional(),
   merge_clone_head_sha: GoalCompletionSchema.shape.goalSha.optional(),
+  merge_retry_heads: z.array(GoalCompletionSchema.shape.goalSha).optional(),
   pr_number: z.number().int().positive().optional(), pr_url: z.string().optional(),
   branch: z.string().optional(), base_branch: z.string().optional(),
   completion: GoalTaskResultSchema.pick({ success: true, interrupted: true, mergeOutcome: true, preparedPrHeadSha: true }).strip().optional(),

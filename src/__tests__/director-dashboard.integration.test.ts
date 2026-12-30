@@ -1277,7 +1277,7 @@ it.each(['transferred', 'fired'] as const)('withholds a %s Board assignment when
   } finally { metadata.mockRestore(); }
 });
 
-it('picks up preparation completed after the snapshot and invalidates it on resubmission to the same PR', async () => {
+it.each(['initial clone', 'retry', 'retry after resubmission'] as const)('tracks prepared PRs across snapshots and resubmissions (%s)', async (scenario) => {
   const goals = new GoalStore(repository);
   const base = goalRecord();
   const pullRequest = { number: 7, url: 'https://github.com/example/fixture/pull/7' };
@@ -1300,6 +1300,14 @@ it('picks up preparation completed after the snapshot and invalidates it on resu
     const time = new Date().toISOString();
     store.update(({ tasks }) => ({ tasks: tasks.map((task) => ({ ...task, status: 'running', started_at: time })) }));
     service.recordPrMergeClonePrepared(queued.name, undefined, 'e'.repeat(40));
+    if (scenario !== 'initial clone') {
+      const retryHead = 'f'.repeat(40);
+      if (scenario === 'retry after resubmission') {
+        await goals.update(goal.id, (current) => ({ ...current, completion: { ...completion, goalSha: retryHead } }));
+      }
+      service.recordPrMergeKnownRemoteHead(queued.name, retryHead);
+      service.recordPrMergePushedHead(queued.name, 'c'.repeat(40), retryHead, 'caccia');
+    }
     store.update(({ tasks }) => ({ tasks: tasks.map((task) => task.name !== queued.name ? task : {
       ...task, status: 'completed', started_at: time, completed_at: time, run_slug: 'prepared-run',
       completion: { success: true, interrupted: false, mergeOutcome: 'prepared', preparedPrHeadSha: 'c'.repeat(40) },

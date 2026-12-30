@@ -165,7 +165,11 @@ export class TaskLifecycleService {
         throw new Error(`Running PR merge task not found: ${taskName}`);
       }
       const tasks = [...current.tasks];
-      tasks[index] = { ...task, merge_known_remote_head_sha: headSha };
+      // A later push replaces the known remote head, but the synchronized heads remain part of the clone.
+      const rememberHead = task.goal_id !== undefined && headSha !== (task.merge_clone_head_sha ?? task.merge_initial_head_sha)
+        && !task.merge_retry_heads?.includes(headSha);
+      tasks[index] = { ...task, merge_known_remote_head_sha: headSha,
+        ...(rememberHead ? { merge_retry_heads: [...(task.merge_retry_heads ?? []), headSha] } : {}) };
       return { tasks };
     });
   }

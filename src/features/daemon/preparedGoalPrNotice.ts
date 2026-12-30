@@ -76,7 +76,8 @@ export async function displayPreparedGoalPr(configDirectory: string, repositoryD
   for (const task of tasks) {
     if (task.goal_id !== goal.id || task.merge_task !== true) continue;
     const start = task.merge_clone_head_sha ?? task.merge_initial_head_sha;
-    prepared = start !== undefined && heads.has(start) ? preparedGoalTask(goal, task) : undefined;
+    const includesSubmission = (start !== undefined && heads.has(start)) || task.merge_retry_heads?.some((sha) => heads.has(sha));
+    prepared = includesSubmission ? preparedGoalTask(goal, task) : undefined;
     if (prepared !== undefined) heads.add(prepared.head);
   }
   if (prepared === undefined) return undefined;
