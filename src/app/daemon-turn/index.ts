@@ -30,8 +30,10 @@ const CHILD_REAP_GRACE_MS = 1_000;
 // NODE_OPTIONS の影響を受けないよう、Node ではなく sh で動かす。
 const killGroupAfterExit = (): void => {
   const script = `sleep ${CHILD_REAP_GRACE_MS * 2 / 1_000} && kill -s KILL -- -${process.pid}`;
+  // PATH に sleep がなくても待てるよう、標準の場所を末尾に足す。空の要素はカレントディレクトリを指すため作らない。
+  const path = [process.env.PATH, '/usr/bin:/bin'].filter(Boolean).join(':');
   // 起動に失敗しても SIGTERM は送られる。このプロセスの標準エラーはホストが捨てるため、失敗は出力しない。
-  spawn('/bin/sh', ['-c', script], { detached: true, stdio: 'ignore' }).on('error', () => {}).unref();
+  spawn('/bin/sh', ['-c', script], { detached: true, stdio: 'ignore', env: { ...process.env, PATH: path } }).on('error', () => {}).unref();
 };
 let stoppingPosix = false;
 const exitAfter = (cleanup: Promise<void>): void => {

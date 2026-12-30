@@ -221,14 +221,16 @@ it.skipIf(windows).each([
   { name: 'the turn ignores abort after its SIGTERM listeners were removed', abort: 'ignore', dropsSigtermListeners: true, ignoresSigterm: false, timesOut: true },
   // SIGTERM で終わらずグループへ送り直す子も、ターン用プロセスが先に終わった後に SIGKILL で止まる。直す前は子が残る。
   { name: 'a descendant ignores SIGTERM', abort: 'honor', dropsSigtermListeners: false, ignoresSigterm: true, timesOut: false },
-] as const)('signals its own process group before exiting when the parent is gone and $name', async ({ abort, dropsSigtermListeners, ignoresSigterm, timesOut }) => {
+  // PATH に sleep がなくても SIGKILL は届く。直す前は子が残る。
+  { name: 'PATH has no sleep for the last SIGKILL', abort: 'honor', dropsSigtermListeners: false, ignoresSigterm: true, timesOut: false, path: '/nonexistent' },
+] as const)('signals its own process group before exiting when the parent is gone and $name', async ({ abort, dropsSigtermListeners, ignoresSigterm, timesOut, path }) => {
   const configDirectory = await mkdtemp(join(tmpdir(), 'takt-turn-child-'));
   const child = spawn(process.execPath, ['--import', tsxLoader, '--import', replaceWithDescendantSpawningBusiness,
     fileURLToPath(new URL('../app/daemon-turn/index.ts', import.meta.url))], {
     cwd: configDirectory, detached: true, stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
     env: { ...process.env, HOME: configDirectory, TAKT_CONFIG_DIR: configDirectory, TAKT_SLACK_APP_TOKEN: undefined, TAKT_SLACK_BOT_TOKEN: undefined,
       TAKT_TEST_TURN_ABORT: abort, TAKT_TEST_TURN_DROPS_SIGTERM_LISTENERS: dropsSigtermListeners ? '1' : '0',
-      TAKT_TEST_TURN_CHILD_IGNORES_SIGTERM: ignoresSigterm ? '1' : '0' },
+      TAKT_TEST_TURN_CHILD_IGNORES_SIGTERM: ignoresSigterm ? '1' : '0', PATH: path ?? process.env.PATH },
   });
   let stderr = '';
   child.stderr?.on('data', (chunk: Buffer) => { if (stderr.length < 8192) stderr += chunk.toString(); });
