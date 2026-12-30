@@ -11,6 +11,7 @@ import type { AcceptedEvent, TurnEvent } from '../core/daemon/events.js';
 import { FileEventStore } from '../infra/daemon/eventStore.js';
 import { FileAsyncLock } from '../infra/daemon/lock.js';
 import { installDaemonErrorLog } from '../infra/daemon/diagnostics.js';
+import { DaemonStorageDeadlineError } from '../infra/daemon/io.js';
 import { getGlobalConfigDir } from '../infra/config/paths.js';
 import type { EventStore } from '../core/daemon/ports.js';
 import type { ConversationProgress } from '../shared/types/conversation-activity.js';
@@ -971,11 +972,12 @@ describe('event driven daemon dispatcher', () => {
     expect(runner.committed).toEqual([]);
   }, 10_000);
 
-  it.each(['checkpoint', 'apply', 'event-store'] as const)('keeps later admissions queued after %s persistence fails', async (phase) => {
+  it.each(['checkpoint', 'apply', 'event-store'] as const)('keeps later admissions queued after %s exhausts the storage deadline', async (phase) => {
     const h = await harness();
-    if (phase === 'apply') h.owner.apply = vi.fn(async () => { throw new Error('apply storage'); });
-    else if (phase === 'checkpoint') h.store.beforeResult = async () => { throw new Error('result storage'); };
-    else h.store.beforeSettle = async () => { throw new Error('event storage'); };
+    const exhausted = async () => { throw new DaemonStorageDeadlineError(new DOMException('I/O deadline exceeded', 'TimeoutError')); };
+    if (phase === 'apply') h.owner.apply = vi.fn(exhausted);
+    else if (phase === 'checkpoint') h.store.beforeResult = exhausted;
+    else h.store.beforeSettle = exhausted;
     await h.dispatcher.accept(input('T1'));
     const t1 = await h.runner.started(1);
     await h.runner.finish(t1);
@@ -1002,7 +1004,7 @@ describe('event driven daemon dispatcher', () => {
     const followup = input('waiting-human', first.conversationId);
     const independent = { ...input('independent-event', 'conversation-b'),
       source: event.kind === 'patrol' ? 'daemon' as const : 'watcher' as const, event };
-    const storageError = new Error('Result storage failed');
+    const storageError = new DaemonStorageDeadlineError(new DOMException('I/O deadline exceeded', 'TimeoutError'));
     const saves = vi.spyOn(store, 'saveResult').mockRejectedValueOnce(storageError);
 
     try {
@@ -1038,6 +1040,173 @@ describe('event driven daemon dispatcher', () => {
       saves.mockRestore();
       await stopAfterStorageFault(dispatcher);
     }
+  });
+
+  it.each([
+    { phase: 'save', delayIndependent: false },
+    { phase: 'apply', delayIndependent: false },
+    { phase: 'finalize', delayIndependent: false },
+    { phase: 'save', delayIndependent: true },
+  ] as const)('bounds turn recovery after a $phase failure (delayed independent start: $delayIndependent)', async ({ phase, delayIndependent }) => {
+    const h = await harness();
+    const directory = getGlobalConfigDir();
+    const store = new FileEventStore(directory);
+    const { dispatcher, runner } = await storedDispatcher(h, store);
+    const first = input('first-turn', 'conversation-a');
+    const next = input('next-turn', first.conversationId);
+    const independent = input('independent-turn', 'conversation-b');
+    const retryGate = deferred<void>();
+    const independentStartGate = deferred<void>();
+    const failed = deferred<void>();
+    const storageError = Object.assign(new Error('Storage temporarily unavailable'), { code: 'EAGAIN' });
+    const saveResult = store.saveResult.bind(store);
+    const saves = vi.spyOn(store, 'saveResult');
+    const applies = vi.mocked(h.owner.apply);
+    const finalizes = vi.spyOn(store, 'markSettled');
+    if (phase === 'save') {
+      saves.mockImplementationOnce(async () => { failed.resolve(); throw storageError; });
+      saves.mockImplementation(async (eventId, result) => {
+        if (eventId === first.eventId) await retryGate.promise;
+        await saveResult(eventId, result);
+      });
+    } else if (phase === 'apply') {
+      applies.mockRejectedValueOnce(storageError);
+    } else {
+      finalizes.mockRejectedValueOnce(storageError);
+    }
+    const previousCommits: TurnIdentity[][] = [];
+    const start = runner.start.bind(runner);
+    const starts = vi.spyOn(runner, 'start').mockImplementation((value, signal) => {
+      if (value.event.eventId === next.eventId) previousCommits.push([...runner.committed]);
+      start(value, signal);
+    });
+    const markStarted = store.markStarted.bind(store);
+    const startWrites = vi.spyOn(store, 'markStarted').mockImplementation(async (eventId, turn) => {
+      if (delayIndependent && eventId === independent.eventId) await independentStartGate.promise;
+      return markStarted(eventId, turn);
+    });
+
+    try {
+      const firstAdmission = await dispatcher.accept(first);
+      accepted(firstAdmission);
+      const firstRun = await runner.started(1);
+      const nextAdmission = await dispatcher.accept(next);
+      accepted(nextAdmission);
+      const finish = runner.finish(firstRun);
+      if (phase === 'save') {
+        await failed.promise;
+        accepted(await dispatcher.accept(independent));
+        const independentStarted = vi.waitFor(() => {
+          const call = runner.calls.find(({ input: { event } }) => event.eventId === independent.eventId);
+          if (call === undefined) throw new Error('The independent turn has not started');
+          return call;
+        }, { timeout: 3_000 });
+        if (delayIndependent) {
+          await expect(independentStarted).rejects.toThrow('The independent turn has not started');
+          expect(runner.committed).toEqual([]);
+          return;
+        }
+        const independentRun = await independentStarted;
+        await runner.finish(independentRun);
+        expect(runner.committed).toEqual([independentRun.turn]);
+        expect(await new FileEventStore(directory).readTurns(independent.conversationId)).toEqual([expect.objectContaining({
+          operationId: independentRun.turn.operationId, pending: false, outcome: { kind: 'completed', result: { kind: 'reply', message: independent.eventId } },
+        })]);
+        retryGate.resolve();
+      }
+      await finish;
+      await vi.waitFor(() => expect(runner.calls.at(-1)?.input.event.eventId).toBe(next.eventId), { timeout: 3_000 });
+      await runner.finish(runner.calls.at(-1)!);
+      await dispatcher.drain();
+
+      expect(runner.calls.filter(({ turn }) => turn.conversationId === first.conversationId)
+        .map(({ input: { event } }) => event.eventId)).toEqual([first.eventId, next.eventId]);
+      expect(previousCommits).toEqual([expect.arrayContaining([firstRun.turn])]);
+      expect(runner.committed.filter((turn) => turn.operationId === firstAdmission.operationId)).toEqual([firstRun.turn]);
+      expect(saves.mock.calls.filter(([id]) => id === first.eventId)).toHaveLength(phase === 'save' ? 2 : 1);
+      expect(applies.mock.calls.filter(([result]) => result.operationId === firstAdmission.operationId)).toHaveLength(phase === 'apply' ? 2 : 1);
+      expect(finalizes.mock.calls.filter(([id]) => id === first.eventId)).toHaveLength(phase === 'finalize' ? 2 : 1);
+      expect(await new FileEventStore(directory).readTurns(first.conversationId)).toEqual([
+        { operationId: firstAdmission.operationId, acceptedSequence: firstAdmission.acceptedSequence, pending: false,
+          message: first.eventId, outcome: { kind: 'completed', result: { kind: 'reply', message: first.eventId } } },
+        { operationId: nextAdmission.operationId, acceptedSequence: nextAdmission.acceptedSequence, pending: false,
+          message: next.eventId, outcome: { kind: 'completed', result: { kind: 'reply', message: next.eventId } } },
+      ]);
+    } finally {
+      retryGate.resolve();
+      independentStartGate.resolve();
+      startWrites.mockRestore();
+      starts.mockRestore();
+      finalizes.mockRestore();
+      saves.mockRestore();
+      await stopAfterStorageFault(dispatcher);
+      if (delayIndependent) expect(runner.closed).toBe(true);
+    }
+  }, 10_000);
+
+  it.each(['before publication', 'after publication'] as const)('delivers one Director result after its admission fails %s', async (failurePoint) => {
+    const h = await harness();
+    const directory = getGlobalConfigDir();
+    const store = new FileEventStore(directory);
+    const { dispatcher, runner } = await storedDispatcher(h, store);
+    const directorId = conversationId({ kind: 'daemon' });
+    const admission = await dispatcher.accept({ ...input('delegated-work'), source: 'director', event: {
+      kind: 'director_message', origin: 'human', directorConversationId: directorId, text: 'Inspect',
+    } });
+    accepted(admission);
+    const active = await runner.started(1);
+    const resultEventId = `manager-result-${admission.operationId}`;
+    const fail = vi.fn(() => { throw Object.assign(new Error('Result admission acknowledgement failed'), { code: 'EAGAIN' }); });
+    const accept = store.accept.bind(store);
+    let published: AcceptedEvent | undefined;
+    const admissions = vi.spyOn(store, 'accept').mockImplementation(async (event) => {
+      if (event.eventId !== resultEventId || fail.mock.calls.length > 0) return accept(event);
+      if (failurePoint === 'after publication') {
+        await accept(event);
+        published = event;
+      }
+      return fail();
+    });
+
+    try {
+      await runner.finish(active);
+      expect(fail).toHaveBeenCalledOnce();
+      await vi.waitFor(() => expect(runner.committed).toContainEqual(active.turn), { timeout: 3_000 });
+      await dispatcher.drain();
+      const restored = await new FileEventStore(directory).restore();
+      const directorEvents = [];
+      for await (const record of restored.pending) {
+        if (record.event.conversationId === directorId) directorEvents.push(record.event);
+      }
+      expect(directorEvents).toEqual([expect.objectContaining({ eventId: resultEventId, event: {
+        kind: 'manager_result', managerId: active.turn.conversationId, operationId: admission.operationId, outcome: 'completed',
+      } })]);
+      if (failurePoint === 'after publication') expect(directorEvents).toEqual([published]);
+      expect(vi.mocked(h.owner.apply).mock.calls.filter(([result]) => result.operationId === admission.operationId)).toHaveLength(1);
+      expect(runner.calls.map(({ input: { event } }) => event.eventId)).toEqual(['delegated-work', resultEventId]);
+    } finally {
+      admissions.mockRestore();
+      await stopAfterStorageFault(dispatcher);
+    }
+  }, 10_000);
+
+  it('cancels a settlement retry that has not started when the daemon stops', async () => {
+    const h = await harness();
+    accepted(await h.dispatcher.accept(input('stopping-turn')));
+    const active = await h.runner.started(1);
+    h.store.saveResult.mockRejectedValueOnce(Object.assign(new Error('Storage temporarily unavailable'), { code: 'EAGAIN' }));
+    vi.useFakeTimers();
+    try {
+      const finish = h.runner.finish(active);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.failures).toHaveBeenCalledOnce();
+      await stopAfterStorageFault(h.dispatcher);
+      await finish;
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(h.store.saveResult).toHaveBeenCalledTimes(1);
+      expect(h.runner.committed).toEqual([]);
+      expect(h.store.records.get('stopping-turn')?.state).toBe('running');
+    } finally { vi.useRealTimers(); }
   });
 
   it('accepts and saves both turns after a one-time EIO releasing the first admission lock', async () => {
@@ -1096,6 +1265,70 @@ describe('event driven daemon dispatcher', () => {
       unlinked.mockRestore();
       opened.mockRestore();
       publishedSpy.mockRestore();
+      await stopAfterStorageFault(dispatcher);
+    }
+  }, 10_000);
+
+  it.each(['settling', 'settled'] as const)('releases the event lock after one EAGAIN following %s publication', async (state) => {
+    const h = await harness();
+    const directory = getGlobalConfigDir();
+    const eventDirectory = join(directory, 'daemon-events');
+    const lockPath = join(eventDirectory, '.lock');
+    const store = new FileEventStore(directory);
+    const { dispatcher, runner } = await storedDispatcher(h, store);
+    const first = input('release-one', 'conversation-a');
+    const second = input('release-two', 'conversation-b');
+    const open = files.open;
+    const rename = files.rename;
+    const unlink = files.unlink;
+    const publications = vi.fn();
+    const failRelease = vi.fn(() => { throw Object.assign(new Error('Event lock temporarily unavailable'), { code: 'EAGAIN' }); });
+    let synchronized = false;
+    const renamed = vi.spyOn(files, 'rename').mockImplementation(async (source, target) => {
+      await rename(source, target);
+      if (dirname(String(target)) !== eventDirectory) return;
+      const record = JSON.parse(await files.readFile(target, 'utf8')) as { state?: string; event?: { eventId?: string } };
+      if (record.state === state && record.event?.eventId === first.eventId) publications();
+    });
+    const opened = vi.spyOn(files, 'open').mockImplementation(async (...args) => {
+      const handle = await open(...args);
+      if (args[0] === eventDirectory && args[1] === 'r' && publications.mock.calls.length === 1) {
+        const sync = handle.sync.bind(handle);
+        handle.sync = async () => { await sync(); synchronized = true; };
+      }
+      return handle;
+    });
+    const unlinked = vi.spyOn(files, 'unlink').mockImplementation(async (path) => {
+      if (path === lockPath && publications.mock.calls.length === 1 && (synchronized || process.platform === 'win32')
+        && failRelease.mock.calls.length === 0) failRelease();
+      await unlink(path);
+    });
+
+    try {
+      const firstAdmission = await dispatcher.accept(first);
+      accepted(firstAdmission);
+      const firstRun = await runner.started(1);
+      const finish = runner.finish(firstRun);
+      await vi.waitFor(() => expect(runner.committed).toEqual([firstRun.turn]), { timeout: 3_000 });
+      await finish;
+      expect(failRelease).toHaveBeenCalledOnce();
+      expect(publications).toHaveBeenCalledOnce();
+      const secondAdmission = await dispatcher.accept(second);
+      accepted(secondAdmission);
+      await runner.finish(await runner.started(2));
+      await dispatcher.drain();
+      expect(runner.committed).toEqual(runner.calls.map(({ turn }) => turn));
+      const restored = new FileEventStore(directory);
+      for (const [event, admission] of [[first, firstAdmission], [second, secondAdmission]] as const) {
+        expect(await restored.readTurns(event.conversationId)).toEqual([expect.objectContaining({
+          operationId: admission.operationId, acceptedSequence: admission.acceptedSequence, pending: false,
+          outcome: { kind: 'completed', result: { kind: 'reply', message: event.eventId } },
+        })]);
+      }
+    } finally {
+      unlinked.mockRestore();
+      opened.mockRestore();
+      renamed.mockRestore();
       await stopAfterStorageFault(dispatcher);
     }
   }, 10_000);

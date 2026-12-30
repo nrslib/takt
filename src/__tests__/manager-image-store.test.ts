@@ -25,7 +25,7 @@ const directory = () => ({ isDirectory: () => true, isSymbolicLink: () => false 
 beforeEach(() => {
   vi.restoreAllMocks();
   saveLock.mockReset().mockImplementation((_paths: string[], { signal }: { signal: AbortSignal }, action: (attempt: DaemonSaveAttempt) => Promise<unknown>) =>
-    action({ signal, measureWrite, write: (write) => write(signal),
+    action({ signal, measureWrite, write: (write) => write(signal), writePending: (write) => write(signal),
       writeFile: (path, content, measure = measureWrite) => measure(() => privateFiles.writePrivateFile(path, content, signal)),
       markCommitted() {}, handOff: () => signal.throwIfAborted() }));
   for (const mock of Object.values(io)) mock.mockReset();
@@ -69,6 +69,16 @@ it('rejects a symlink directory before reading metadata or creating its child', 
   expect(read).not.toHaveBeenCalled();
   await expect(ensureImageDirectory(cwd, ['.takt', 'manager-images'])).rejects.toThrow();
   expect(io.mkdir).toHaveBeenCalledOnce();
+});
+
+it('prepares validated metadata for a retry without committing the image operation', async () => {
+  const save = vi.fn(async (_signal: AbortSignal) => {});
+  const prepare = vi.spyOn(privateFiles, 'preparePrivateFileWrite').mockReturnValue(save);
+  const images = new ConversationImageStore(cwd, cid);
+  const metadata = { images: [image], lastIndex: 1 };
+  await images.exclusiveForSave((attempt) => images.savePending(metadata, attempt, 'reservation'));
+  expect(prepare).toHaveBeenCalledExactlyOnceWith(join(images.directory, 'images.json'), JSON.stringify(metadata), expect.any(Function));
+  expect(save).toHaveBeenCalledExactlyOnceWith(saveLock.mock.calls[0]?.[1].signal);
 });
 
 it('publishes validated metadata inside the private conversation directory', async () => {
@@ -122,6 +132,18 @@ it('preserves an existing private file when exclusive creation reports a collisi
   const failure = Object.assign(new Error('occupied'), { code: 'EEXIST' }); io.open.mockRejectedValue(failure);
   await expect(privateFiles.writeNewPrivateFile(join(cwd, 'image.png'), Buffer.from('new'))).rejects.toBe(failure);
   expect(io.unlink).not.toHaveBeenCalled();
+});
+
+it('closes and removes the new image when its deadline expires during exclusive creation', async () => {
+  const timeout = new AbortController();
+  const reason = new DOMException('I/O deadline exceeded', 'TimeoutError');
+  const file = { writeFile: vi.fn(), close: vi.fn(async () => {}) };
+  io.open.mockImplementationOnce(async () => { timeout.abort(reason); return file; });
+  const path = join(cwd, 'image.png');
+  await expect(privateFiles.writeNewPrivateFile(path, Buffer.from('new'), timeout.signal)).rejects.toBe(reason);
+  expect(file.writeFile).not.toHaveBeenCalled();
+  expect(file.close).toHaveBeenCalledOnce();
+  expect(io.unlink).toHaveBeenCalledExactlyOnceWith(path);
 });
 
 it('closes and removes its new file after an image write failure', async () => {

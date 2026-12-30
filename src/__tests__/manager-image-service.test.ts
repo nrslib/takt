@@ -4,14 +4,21 @@ import { conversationId } from '../infra/conversations/identity.js';
 import { ManagerImageAttachments, managerImageDirectory, resolveManagerImages } from '../features/manager/imageAttachments.js';
 import type { ConversationImageMetadata } from '../infra/conversations/imageAttachments.js';
 import { FileAsyncLock, type DaemonSaveAttempt, type MeasureSaveWrite } from '../infra/daemon/lock.js';
+import type { writePrivateFile } from '../infra/daemon/privateFile.js';
 
 const state = vi.hoisted(() => ({
   metadata: { images: [], lastIndex: 0 } as ConversationImageMetadata,
   otherMetadata: new Map<string, ConversationImageMetadata>(),
-  read: vi.fn(), save: vi.fn(), write: vi.fn(), ignore: vi.fn(async () => undefined), unlink: vi.fn(), lstat: vi.fn(), ensure: vi.fn(),
+  read: vi.fn(), save: vi.fn(), write: vi.fn(), ignore: vi.fn<typeof writePrivateFile>().mockResolvedValue(undefined),
+  unlink: vi.fn(), lstat: vi.fn(), ensure: vi.fn(),
 }));
 vi.mock('node:fs/promises', () => ({ lstat: state.lstat, unlink: state.unlink }));
-vi.mock('../infra/daemon/privateFile.js', () => ({ readPrivateFile: state.read, writeNewPrivateFile: state.write, writePrivateFile: state.ignore }));
+vi.mock('../infra/daemon/privateFile.js', async (original) => ({
+  ...await original<typeof import('../infra/daemon/privateFile.js')>(),
+  readPrivateFile: state.read, writeNewPrivateFile: state.write, writePrivateFile: state.ignore,
+  preparePrivateFileWrite: (path: string, content: string, reportCommittedCleanupFailure: (error: unknown) => void) =>
+    (signal: AbortSignal) => state.ignore(path, content, signal, { reportCommittedCleanupFailure }),
+}));
 vi.mock('../features/manager/conversationErrors.js', () => ({ ConversationError: class extends Error {
   constructor(readonly code: string) { super(code); }
 } }));
@@ -25,18 +32,27 @@ vi.mock('../infra/conversations/imageAttachments.js', async () => {
       this.root = join(cwd, '.takt', 'manager-images'); this.directory = join(this.root, conversationId);
     }
     read() { return Promise.resolve(structuredClone(state.otherMetadata.get(this.conversationId) ?? state.metadata)); }
-    async save(value: ConversationImageMetadata, write: (action: (signal?: AbortSignal) => Promise<void>) => Promise<void>) {
-      await write((signal) => { signal?.throwIfAborted(); return state.save(value); });
+    async save(value: ConversationImageMetadata, write: (action: (signal?: AbortSignal) => Promise<void>) => Promise<void>,
+      phase?: 'reservation' | 'final') {
+      await write(async (signal) => {
+        signal?.throwIfAborted();
+        await state.save(value);
+        if (phase !== 'final') signal?.throwIfAborted();
+      });
       if (state.otherMetadata.has(this.conversationId)) state.otherMetadata.set(this.conversationId, structuredClone(value));
       else state.metadata = structuredClone(value);
+    }
+    async savePending(value: ConversationImageMetadata, attempt: DaemonSaveAttempt, phase: 'reservation' | 'final') {
+      await this.save(value, attempt.writePending, phase);
+      if (phase === 'final') attempt.markCommitted();
     }
     path(name: string) { return join(this.directory, 'attachments', name); }
     exclusiveWithAcquisitionTimeout<T>(action: (measureWrite: MeasureSaveWrite) => Promise<T>, signal = new AbortController().signal) {
       return new FileAsyncLock().save([this.directory], { signal, operation: 'image-attachments', acquisitionOnly: true },
         ({ measureWrite }) => action(measureWrite));
     }
-    exclusiveForSave<T>(action: (attempt: DaemonSaveAttempt) => Promise<T>) {
-      return new FileAsyncLock().save([this.directory], { signal: new AbortController().signal, operation: 'image-attachments' }, action);
+    exclusiveForSave<T>(action: (attempt: DaemonSaveAttempt) => Promise<T>, options?: { recoverCommittedReleaseIo?: true }) {
+      return new FileAsyncLock().save([this.directory], { signal: new AbortController().signal, operation: 'image-attachments', ...options }, action);
     }
   } };
 });
@@ -79,16 +95,20 @@ it.each([29_000, 31_000])('prepares one image when the first source read takes %
   expect(state.write).toHaveBeenCalledOnce();
 });
 
-it('finishes preparation when number reservation takes 31 seconds after the first publication', async () => {
+it('retries number reservation under the same lock after its deadline', async () => {
   vi.useFakeTimers();
   state.save.mockImplementationOnce(() => pause(31_000));
   const service = new ManagerImageAttachments({ hasImageReference: async () => false });
   const preparing = service.prepare(cwd, cid, owner, join(cwd, '.takt', 'tmp', 'images', 'image-1.png'));
   await vi.advanceTimersByTimeAsync(31_000);
+  expect(state.metadata).toEqual({ images: [], lastIndex: 0 });
+  expect(state.write).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1_000);
   expect((await preparing).placeholder).toBe('[Image #1]');
   expect(state.ignore).toHaveBeenCalledOnce();
   expect(state.write).toHaveBeenCalledOnce();
   expect(state.metadata.images).toHaveLength(1);
+  expect(state.save.mock.calls.slice(0, 2)).toEqual([[{ images: [], lastIndex: 1 }], [{ images: [], lastIndex: 1 }]]);
 });
 
 it('preserves repository and workspace image directories', async () => {
@@ -107,7 +127,7 @@ it('publishes a new image reference only after its bytes and metadata are saved'
   const references = { hasImageReference: vi.fn(async () => false) };
   const saved = await new ManagerImageAttachments(references).prepare(cwd, cid, owner, join(cwd, '.takt', 'tmp', 'images', 'source', 'attachments', 'image-1.png'));
   expect(saved).toEqual({ id: expect.any(String), placeholder: '[Image #1]', path: path() });
-  expect(state.write).toHaveBeenCalledExactlyOnceWith(path(), png);
+  expect(state.write).toHaveBeenCalledExactlyOnceWith(path(), png, expect.any(AbortSignal));
   expect(state.ignore).toHaveBeenCalledWith(join(cwd, '.takt', 'manager-images', cid, '.gitignore'), '*\n', expect.any(AbortSignal),
     { reportCommittedCleanupFailure: expect.any(Function) });
   expect(state.save.mock.calls).toEqual([
@@ -133,7 +153,7 @@ it('removes newly written bytes and keeps the reserved number when metadata publ
   state.save.mockResolvedValueOnce(undefined).mockRejectedValueOnce(failure);
   const images = new ManagerImageAttachments({ hasImageReference: async () => false });
   await expect(images.prepare(cwd, cid, owner, join(cwd, '.takt', 'tmp', 'images', 'source', 'image.png'))).rejects.toBe(failure);
-  expect(state.write).toHaveBeenCalledExactlyOnceWith(path(), png);
+  expect(state.write).toHaveBeenCalledExactlyOnceWith(path(), png, expect.any(AbortSignal));
   expect(state.unlink).toHaveBeenCalledExactlyOnceWith(path());
   expect(state.save.mock.calls).toEqual([
     [{ images: [], lastIndex: 1 }],

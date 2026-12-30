@@ -21,6 +21,12 @@ export type Completion<T> = { ok: true; value: T } | { ok: false; error: unknown
 
 export type AdmissionResult = Admission | { kind: 'storage_failed'; error: unknown };
 
+export type SettlementNotice =
+  | { kind: 'result_saved'; turn: TurnIdentity; result: Completion<boolean> }
+  | { kind: 'result_start_confirmed' | 'result_applied' | 'turn_notifications_delivered' | 'manager_result_published'
+      | 'result_settled' | 'result_committed' | 'settled_result_displayed' | 'settled_notifications_delivered';
+    turn: TurnIdentity; result: Completion<void> };
+
 export interface AdmissionReply extends Reply<AdmissionResult> {
   publicPromise: Promise<Admission>;
 }
@@ -45,8 +51,9 @@ export type DispatcherNotice =
   | { kind: 'progress_delivered'; turn: TurnIdentity; id: number; result: Completion<void> }
   | { kind: 'request'; turn: TurnIdentity; request: DaemonStateRequest; signal: AbortSignal; reply: Reply<DaemonStateReply> }
   | { kind: 'request_completed'; turn: TurnIdentity; id: number; result: Completion<DaemonStateReply> }
-  | { kind: 'result_saved'; turn: TurnIdentity; result: Completion<boolean> }
-  | { kind: 'result_applied' | 'result_settled' | 'result_committed'; turn: TurnIdentity; result: Completion<void> }
+  | SettlementNotice
+  | { kind: 'slack_post_wait'; turn: TurnIdentity; stage: SettlementNotice['kind']; attempt: symbol; waiting: boolean }
+  | { kind: 'retry_settlement'; turn: TurnIdentity; stage: SettlementNotice['kind'] }
   | { kind: 'snapshot'; capture?: (snapshot: ConversationSnapshot) => void; conversationId: string; toolHistory: boolean; reply: Reply<ConversationSnapshot>;
     timing?: IpcRequestTiming }
   | { kind: 'snapshot_read'; id: number; conversationId: string; reply: Reply<ConversationSnapshot>; result: Completion<ConversationSnapshot> }

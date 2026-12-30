@@ -16,6 +16,7 @@ import { conversationId as idForAssignment } from '../conversations/identity.js'
 import type { ConversationAssignment } from '../conversations/schema.js';
 import { AcceptedEventSchema, EventRecordSchema, EventRecordWriteSchema, isRetiredWatchEvent, isRetiredProposalEvent, isLegacyDirectorRegistration, storedStandaloneInboxAnswer, TurnResultSchema, StoredTurnSchema, type EventRecord } from './eventRecord.js';
 import { ensurePrivateDirectory, hasCode, readEntirePrivateFile, syncPrivateDirectory } from './privateFile.js';
+import { readForSettlement } from './io.js';
 import { FileAsyncLock, type DaemonSaveAttempt, type MeasureSaveWrite } from './lock.js';
 import { ConversationStateStore } from './conversationStateStore.js';
 import { DaemonPersistedFiles } from './persistedFiles.js';
@@ -322,15 +323,15 @@ export class FileEventStore implements EventStore, ConversationTurns {
     return record === undefined ? undefined : toDirectorDelegation(record);
   }
 
-  async readDirectorDelegationEvent(operationId: string, signal: AbortSignal) {
-    const record = await this.readDirectorDelegationRecord(operationId, signal);
+  async readDirectorDelegationEvent(operationId: string, signal: AbortSignal, scope?: 'settlement') {
+    const record = await this.readDirectorDelegationRecord(operationId, signal, scope);
     if (record === undefined) return undefined;
     if (!isDirectorDelegation(record.event)) throw new Error('Stored director delegation identity mismatch');
     return record.event;
   }
 
-  async readDirectorRegistration(operationId: string, signal: AbortSignal): Promise<DirectorRegistrationProgress | undefined> {
-    const record = await this.readDirectorDelegationRecord(operationId, signal);
+  async readDirectorRegistration(operationId: string, signal: AbortSignal, scope?: 'settlement'): Promise<DirectorRegistrationProgress | undefined> {
+    const record = await this.readDirectorDelegationRecord(operationId, signal, scope);
     if (record === undefined || record.event.event.kind !== 'director_message' || record.event.event.registration === undefined) {
       throw new Error('Approved director proposal required');
     }
@@ -356,13 +357,14 @@ export class FileEventStore implements EventStore, ConversationTurns {
       { signal, operation: 'director-registration', acquisitionOnly: true, retryIo: true }, ({ measureWrite }) => action(measureWrite));
   }
 
-  private readDirectorDelegationRecord(operationId: string, signal: AbortSignal) {
-    return this.exclusive(async () => {
+  private readDirectorDelegationRecord(operationId: string, signal: AbortSignal, scope?: 'settlement') {
+    const read = async () => {
       signal.throwIfAborted();
       await this.refresh();
       const entry = this.directorDelegations.get(operationId);
       return entry === undefined ? undefined : this.read(entry.path);
-    }, { signal });
+    };
+    return this.exclusive(() => scope === 'settlement' ? readForSettlement(read) : read(), { signal });
   }
 
   readDirectorObservation(operationId: string, signal: AbortSignal) {

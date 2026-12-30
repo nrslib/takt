@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { lstat, unlink } from 'node:fs/promises';
 import { basename, join, relative, resolve, sep } from 'node:path';
 import type { ManagerImageAttachmentReference } from '../../shared/types/image-attachments.js';
-import { ConversationImageStore, ensureImageDirectory } from '../../infra/conversations/imageAttachments.js';
-import { readPrivateFile, writeNewPrivateFile, writePrivateFile } from '../../infra/daemon/privateFile.js';
+import { ConversationImageStore, ensureImageDirectory, type ConversationImageMetadata } from '../../infra/conversations/imageAttachments.js';
+import { preparePrivateFileWrite, readPrivateFile, writeNewPrivateFile, writePrivateFile } from '../../infra/daemon/privateFile.js';
 import { reportDaemonError } from '../../infra/daemon/diagnostics.js';
 import type { DaemonSaveAttempt, MeasureSaveWrite } from '../../infra/daemon/lock.js';
 import { createImageAttachmentCollection } from '../../shared/utils/imageAttachmentStore.js';
@@ -25,8 +25,7 @@ export interface ManagerImageReferences {
   hasImageReference(conversationId: string, imageId: string, activeOnly?: boolean): Promise<boolean>;
 }
 
-async function readImage(cwd: string, path: string, temporary: boolean): Promise<Buffer> {
-  const root = join(resolve(cwd), '.takt', temporary ? 'tmp' : 'manager-images', ...(temporary ? ['images'] : []));
+async function readImage(cwd: string, root: string, path: string): Promise<Buffer> {
   const suffix = relative(root, resolve(path));
   if (suffix === '' || suffix.startsWith('..' + sep) || suffix === '..' || resolve(root, suffix) !== resolve(path)) throw new ConversationError('invalid_input');
   let directory = resolve(cwd);
@@ -43,7 +42,11 @@ async function readImage(cwd: string, path: string, temporary: boolean): Promise
 }
 
 export async function readManagerImage(cwd: string, path: string): Promise<Buffer> {
-  return readImage(cwd, path, false);
+  return readImage(cwd, join(resolve(cwd), '.takt', 'manager-images'), path);
+}
+
+export async function readTemporaryManagerImage(cwd: string, path: string): Promise<Buffer> {
+  return readImage(cwd, join(resolve(cwd), '.takt', 'tmp', 'images'), path);
 }
 
 export async function resolveManagerImages(cwd: string, conversationId: string, ids: readonly string[]): Promise<ManagerImageAttachmentReference[]> {
@@ -70,13 +73,15 @@ export class ManagerImageAttachments {
     for (const owner of owners) await this.release(cwd, conversationId, owner, () => connectedOwners().includes(owner));
   }
 
-  async prepare(cwd: string, conversationId: string, owner: string, sourcePath: string): Promise<ManagerImageAttachmentReference> {
+  async prepare(cwd: string, conversationId: string, owner: string, sourcePath: string,
+    input?: { configDirectory: string; directory: string }): Promise<ManagerImageAttachmentReference> {
     const store = new ConversationImageStore(cwd, conversationId);
     return store.exclusiveForSave(async (attempt) => {
-      const data = await readImage(cwd, sourcePath, true);
+      const data = input === undefined ? await readTemporaryManagerImage(cwd, sourcePath)
+        : await readImage(input.configDirectory, input.directory, sourcePath);
       const image = validatePastedImage(data, basename(sourcePath));
       return this.storeImage(store, owner, image.data, image.mimeType, attempt.measureWrite, attempt);
-    });
+    }, { recoverCommittedReleaseIo: true });
   }
 
   private async storeImage(store: ConversationImageStore, owner: string, data: Buffer, mimeType: string,
@@ -86,22 +91,33 @@ export class ManagerImageAttachments {
     if (metadata.images.some((image) => image.id === id)) throw new ConversationError('invalid_input');
     attempt?.signal.throwIfAborted();
     await ensureImageDirectory(store.cwd, ['.takt', 'manager-images', store.conversationId, 'attachments']);
-    const writeFirstFile: (write: (signal?: AbortSignal) => Promise<void>) => Promise<void> = attempt?.write ?? measureWrite;
-    await writeFirstFile((signal) => writePrivateFile(join(store.directory, '.gitignore'), '*\n', signal,
-      { reportCommittedCleanupFailure: reportDaemonError }));
+    const ignore = join(store.directory, '.gitignore');
+    if (attempt === undefined) {
+      await measureWrite(() => writePrivateFile(ignore, '*\n', undefined, { reportCommittedCleanupFailure: reportDaemonError }));
+    } else {
+      await attempt.writePending(preparePrivateFileWrite(ignore, '*\n', reportDaemonError));
+    }
+    const saveMetadata = (value: ConversationImageMetadata, phase: 'reservation' | 'final') => attempt === undefined
+      ? store.save(value, measureWrite) : store.savePending(value, attempt, phase);
     const attachments = createImageAttachmentCollection({ tmpRoot: store.root, sessionId: store.conversationId,
       initialAttachments: metadata.images.map((image) => ({ ...image, tempPath: store.path(image.fileName) })),
       initialAttachmentIndex: metadata.lastIndex }, async (attachment, data) => {
       const index = Number(attachment.placeholder.match(/\d+/u)![0]);
-      await store.save({ ...metadata, lastIndex: index }, measureWrite);
-      await measureWrite(() => writeNewPrivateFile(attachment.tempPath, data));
+      await saveMetadata({ ...metadata, lastIndex: index }, 'reservation');
+      if (attempt === undefined) await measureWrite(() => writeNewPrivateFile(attachment.tempPath, data));
+      else await attempt.writePending((signal) => writeNewPrivateFile(attachment.tempPath, data, signal));
     });
     const saved = await attachments.saveImage(data, mimeType);
     try {
-      await store.save({ ...metadata, images: [...metadata.images, { id, owner, placeholder: saved.placeholder, fileName: saved.fileName }],
-        lastIndex: Number(saved.placeholder.match(/\d+/u)![0]) }, measureWrite);
+      await saveMetadata({ ...metadata, images: [...metadata.images, { id, owner, placeholder: saved.placeholder, fileName: saved.fileName }],
+        lastIndex: Number(saved.placeholder.match(/\d+/u)![0]) }, 'final');
     } catch (error) {
-      await unlink(saved.tempPath);
+      try {
+        // Directory sync can fail after the metadata has started referencing this file.
+        if (attempt === undefined || !(await store.read()).images.some((image) => image.id === id)) await unlink(saved.tempPath);
+      } catch (cleanupError) {
+        throw new AggregateError([error, cleanupError], 'Image metadata write and cleanup failed');
+      }
       throw error;
     }
     return { id, placeholder: saved.placeholder, path: saved.tempPath };
