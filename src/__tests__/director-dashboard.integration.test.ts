@@ -1201,8 +1201,7 @@ it('projects Board tasks without reading logs or exposing task instructions or w
   ] });
   expect(byGoal.get(queued.id)?.activity).toEqual({ status: 'queued', tasks: [{ id: expect.any(String), name: 'queued-task' }] });
   expect(byGoal.get(waiting.id)?.activity).toEqual({ status: 'waiting' });
-  expect(byGoal.get(merging.id)).toMatchObject({ lane: 'merge' });
-  expect(byGoal.get(merging.id)?.activity).toBeUndefined();
+  expect(byGoal.get(merging.id)).toMatchObject({ lane: 'work', activity: { status: 'waiting' } });
   expect(board.inventory.goals.find(({ repository }) => repository === 'alternate')?.activity).toEqual({ status: 'waiting' });
   expect(JSON.stringify(board)).not.toMatch(/private-task-instructions|private\/workflows|internal|different-goal-task|standalone-task|previous-task/u);
 
@@ -1294,7 +1293,7 @@ it('updates Board lanes from the same tasks as activity when work changes after 
     store.create({ ...base, id: randomUUID() }),
     store.create({ ...base, id: randomUUID(), questions: [registeredQuestion] }),
     store.create({ ...base, id: randomUUID(), executionStatus: 'paused' }),
-    store.create({ ...base, id: randomUUID(), status: 'awaiting_merge', completion, title: 'A named goal' }),
+    store.create({ ...base, id: randomUUID(), status: 'awaiting_merge', completion, pullRequest, title: 'A named goal' }),
   ]);
   const baseTask = { created_at: '2026-11-02T10:00:00Z', started_at: null, completed_at: null };
   const preparingTask = { ...baseTask, name: 'preparing', goal_id: preparing.id, merge_task: true, status: 'running' };
@@ -1307,15 +1306,21 @@ it('updates Board lanes from the same tasks as activity when work changes after 
   const answeringTask = { ...baseTask, name: 'answering', goal_id: answering.id, status: 'running' };
   const file = join(repository, '.takt', 'tasks.yaml');
   await writeFile(file, stringify({ tasks: [preparingTask, preparedTask, malformedTask, failedTask, answeringTask] }));
+  const list = await json('state');
+  expect(list.inventory.goals).toEqual(expect.arrayContaining([
+    expect.objectContaining({ goalId: preparing.id, lane: 'work' }),
+    expect.objectContaining({ goalId: malformed.id, lane: 'merge', preparedPrNumber: 7 }),
+    expect.objectContaining({ goalId: reopened.id, lane: 'work' }),
+  ]));
   const before = await json('state?board=1');
   expect(before.inventory.goals).toEqual(expect.arrayContaining([
     expect.objectContaining({ goalId: preparing.id, lane: 'work', activity: { status: 'finishing', tasks: [{ id: expect.any(String), name: 'preparing' }] } }),
-    expect.objectContaining({ goalId: prepared.id, lane: 'merge', attentionReasons: ['paused'] }),
+    expect.objectContaining({ goalId: prepared.id, lane: 'work', attentionReasons: ['paused'] }),
     expect.objectContaining({ goalId: malformed.id, lane: 'merge', preparedPrNumber: 7 }),
     expect.objectContaining({ goalId: failed.id, lane: 'work', attentionReasons: ['failed'] }),
     expect.objectContaining({ goalId: answering.id, lane: 'work', attentionReasons: ['answer'], activity: expect.objectContaining({ status: 'running' }) }),
     expect.objectContaining({ goalId: paused.id, lane: 'work', attentionReasons: ['paused'] }),
-    expect.objectContaining({ goalId: reopened.id, lane: 'merge', title: 'A named goal', acceptanceCriteriaVersion: 1 }),
+    expect.objectContaining({ goalId: reopened.id, lane: 'work', title: 'A named goal', acceptanceCriteriaVersion: 1 }),
   ]));
   expect(before.inventory.inquiries.map(({ body }) => body)).toContain(registeredQuestion.body);
   expect(before.inventory.inquiries.map(({ body }) => body)).not.toContain(laterQuestion.body);
@@ -1336,11 +1341,10 @@ it('updates Board lanes from the same tasks as activity when work changes after 
   try {
     const { inventory } = await json('state?board=1');
     const byId = new Map(inventory.goals.map((item) => [item.goalId, item]));
-    expect(byId.get(preparing.id)?.lane).toBe('merge');
-    expect(byId.get(preparing.id)?.activity).toBeUndefined();
+    expect(byId.get(preparing.id)).toMatchObject({ lane: 'work', activity: { status: 'waiting' } });
     expect(byId.get(prepared.id)).toMatchObject({ lane: 'work', activity: { status: 'finishing', tasks: [{ name: 'new-finish' }] } });
     expect(byId.get(prepared.id)?.preparedPrNumber).toBeUndefined();
-    expect(byId.get(malformed.id)).toMatchObject({ lane: 'merge' });
+    expect(byId.get(malformed.id)).toMatchObject({ lane: 'work', activity: { status: 'waiting' } });
     expect(byId.get(malformed.id)?.preparedPrNumber).toBeUndefined();
     expect(byId.get(failed.id)).toMatchObject({ lane: 'work', attentionReasons: ['answer'], activity: { status: 'queued' } });
     expect(byId.get(reopened.id)).toMatchObject({ lane: 'work', title: 'A named goal', acceptanceCriteriaVersion: 2,
@@ -1349,6 +1353,16 @@ it('updates Board lanes from the same tasks as activity when work changes after 
     expect(byId.get(answering.id)?.attentionReasons).toBeUndefined();
     expect(inventory.inquiries.map(({ body }) => body).sort()).toEqual([laterQuestion.body, 'Unrelated standalone question'].sort());
   } finally { snapshot.mockRestore(); }
+
+  await writeFile(file, stringify({ tasks: [
+    malformedTask,
+    { ...baseTask, name: 'final-review', goal_id: malformed.id, merge_task: true, status: 'failed' },
+  ] }));
+  for (const state of [await json('state'), await json('state?board=1')]) {
+    const result = state.inventory.goals.find(({ goalId }) => goalId === malformed.id);
+    expect(result).toMatchObject({ lane: 'work', attentionReasons: ['failed'] });
+    expect(result?.preparedPrNumber).toBeUndefined();
+  }
 });
 
 it('withholds Board task details when a repository changes owner during the snapshot', async () => {

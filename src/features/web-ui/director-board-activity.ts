@@ -115,8 +115,8 @@ export async function observeBoardGoals({ goals, managers }: ReturnType<typeof d
             const { title, objective, status, executionStatus, acceptanceCriteriaVersion } = goal;
             const current = { ...item, goal: { ...item.goal, title, objective, status, executionStatus } };
             const inquiries = [...goalInquiries(goal, repository)].filter(({ inquiry }) => isPendingHumanQuestion(inquiry.question));
-            const state = goalBoardState(current, inquiries, tasks);
-            pending.set(item, { ...state, title, objective, executionStatus, acceptanceCriteriaVersion, inquiries, preparedPrNumber: retainedPrNumber(item, goal, tasks),
+            const state = goalBoardState(current, inquiries, retainedPrNumber(item, goal, tasks), tasks);
+            pending.set(item, { ...state, title, objective, executionStatus, acceptanceCriteriaVersion, inquiries,
               deletionVersion: goalDeletionVersion(item.managerId, repository, goal),
               activity: state.lane === 'work' ? await goalActivity(repository, tasks) : undefined });
           } catch (error) {
