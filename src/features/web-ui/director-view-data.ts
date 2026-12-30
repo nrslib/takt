@@ -26,8 +26,8 @@ import type { AgentLog, AgentLogEvent, BoardActivity, BoardProposal, Conversatio
 export const HISTORY_PAGE_SIZE = 10;
 export type DirectorGoal = Extract<SnapshotDisplayItem, { kind: 'director_goal' }>;
 export type DirectorInquiry = Extract<SnapshotDisplayItem, { kind: 'inquiry' }>;
-type BoardGoalState = Pick<Goal, 'lane' | 'attentionReasons'>;
-export type BoardGoalObservation = BoardGoalState & Pick<Goal, 'preparedPrNumber' | 'title' | 'executionStatus' | 'objective' | 'deletionVersion' | 'acceptanceCriteriaVersion'> & { activity?: BoardActivity; inquiries: readonly DirectorInquiry[] };
+type BoardGoalState = Pick<Goal, 'lane' | 'attentionReasons' | 'preparedPrNumber'>;
+export type BoardGoalObservation = BoardGoalState & Pick<Goal, 'title' | 'executionStatus' | 'objective' | 'deletionVersion' | 'acceptanceCriteriaVersion'> & { activity?: BoardActivity; inquiries: readonly DirectorInquiry[] };
 
 export function dashboardId(key: string): string {
   return createHash('sha256').update(key).digest('hex');
@@ -63,15 +63,18 @@ function inquirySource(target: DirectorInquiry['inquiry']['target'], managers: D
   return sanitizeSensitiveText(stripAnsi(labels.join(' · ')));
 }
 
-export function goalBoardState(item: DirectorGoal, inquiries: readonly DirectorInquiry[], tasks?: readonly WatchTask[]): BoardGoalState {
+export function goalBoardState(item: DirectorGoal, inquiries: readonly DirectorInquiry[],
+  preparedPrNumber: number | undefined, tasks?: readonly WatchTask[]): BoardGoalState {
   const { goal } = item;
   if (isGoalFinished(goal)) return { lane: 'done' };
-  const lane = (tasks === undefined ? goal.awaitingHumanMerge : isGoalAwaitingHumanMerge(goal, tasks)) ? 'merge' : 'work';
+  const ready = preparedPrNumber !== undefined && goal.executionStatus === 'active'
+    && (tasks === undefined ? goal.awaitingHumanMerge : isGoalAwaitingHumanMerge(goal, tasks));
   const attentionReasons: GoalAttention[] = [];
   if (inquiries.some(({ inquiry }) => sameGoal(inquiry.target, goal))) attentionReasons.push('answer');
   if (goal.executionStatus === 'paused') attentionReasons.push('paused');
   if (tasks === undefined ? item.needsAttention === true : hasFailedGoalWork(goal, tasks)) attentionReasons.push('failed');
-  return attentionReasons.length === 0 ? { lane } : { lane, attentionReasons };
+  const state: BoardGoalState = ready ? { lane: 'merge', preparedPrNumber } : { lane: 'work' };
+  return attentionReasons.length === 0 ? state : { ...state, attentionReasons };
 }
 
 function displayTitle(title: string | undefined): string | undefined {
@@ -175,7 +178,8 @@ export function displayInventory(inventory: DirectorInventory,
     })),
     goals: goals.map((item) => {
       const observed = board?.get(item);
-      const { lane, attentionReasons } = observed ?? goalBoardState(item, inquiries);
+      const { lane, attentionReasons, preparedPrNumber } = observed ?? goalBoardState(item, inquiries,
+        board === undefined && !incomplete ? item.preparedPr?.number : undefined);
       const unavailable = board !== undefined && observed === undefined && item.goal.executionStatus === 'active' && lane !== 'done';
       const deletionVersion = observed === undefined
         ? goalDeletionVersion(item.managerId, item.goal.repositoryDirectory, item.goal)
@@ -192,7 +196,7 @@ export function displayInventory(inventory: DirectorInventory,
         lane, attentionReasons,
         executionStatus: observed?.executionStatus ?? item.goal.executionStatus,
         ...(!incomplete && deletionVersion !== undefined ? { deletionVersion } : {}),
-        preparedPrNumber: observed === undefined ? item.preparedPr?.number : observed.preparedPrNumber,
+        preparedPrNumber,
         activity: unavailable ? { status: 'unavailable' as const } : observed?.activity,
       };
     }),
