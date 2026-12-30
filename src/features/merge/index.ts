@@ -397,7 +397,7 @@ async function runPrMergeWorkflow(
     })
     : (await git(['rev-parse', 'HEAD'])).stdout.trim();
   if (!isRetry && headSha !== details.headSha) throw new Error('PR head changed since clone preparation');
-  if (!isRetry) runner.recordPrMergeClonePrepared(task.name, task.executionId);
+  if (!isRetry) runner.recordPrMergeClonePrepared(task.name, task.executionId, headSha);
   else runner.recordPrMergeKnownRemoteHead(task.name, details.headSha, task.executionId);
   if (!details.sameRepository) {
     const check = await checkForkThreats({

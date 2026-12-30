@@ -6,12 +6,12 @@ import {
 } from '../../scripts/verify-deepseek-sdk-lock.mjs';
 
 const dependencies = { '@modelcontextprotocol/sdk': '1.32.1', ink: '7.1.1', react: '19.2.8', '@informalsystems/quint': '0.32.0', 'wrap-ansi': '10.0.2' };
-const quint = { dependencies: { 'adm-zip': '^0.6.1' } };
+const quint = { dependencies: { 'adm-zip': '0.6.1' } };
 
 /** Build independent manifest/lock copies so each startup-bundle rejection test can mutate its own fixture. */
 function createFixture() {
   return {
-    manifest: { dependencies: { ...dependencies }, bundleDependencies: Object.keys(dependencies), overrides: { 'adm-zip': '^0.6.1' } },
+    manifest: { dependencies: { ...dependencies }, bundleDependencies: Object.keys(dependencies), overrides: { 'adm-zip': '0.6.1' } },
     lock: { packages: {
       '': { dependencies: { ...dependencies } },
       'node_modules/adm-zip': { version: '0.6.1' },

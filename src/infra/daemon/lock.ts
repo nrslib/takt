@@ -22,7 +22,7 @@ const localQueues = new Map<string, LocalLockQueue>();
 const abandonedCommittedLocks = new Map<string, Buffer>();
 let processOwner: ReturnType<typeof readProcessOwner> | undefined;
 
-async function waitWithSignal<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
+export async function waitWithSignal<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
   signal.throwIfAborted();
   let listener: ReturnType<typeof addAbortListener> | undefined;
   try {
