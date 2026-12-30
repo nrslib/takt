@@ -1,4 +1,5 @@
-import { conflictsWithWebOperation, eventRequestKey, WebOperationConflictError } from '../../core/daemon/webOperation.js';
+import { CLEAR_COMMAND } from '../../shared/conversations/commands.js';
+import { conflictsWithWebOperation, isWebOperationRequestId, eventRequestKey, WebOperationConflictError } from '../../core/daemon/webOperation.js';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { isDirectorDelegation, type ManagerDelegationRef, type ManagerResultEvent } from '../../core/daemon/managerResult.js';
@@ -383,6 +384,12 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
         ? this.terminalQuintReplay(duplicate.event) : undefined;
       if (replay === undefined) response.reply = duplicate.reply;
       else response.reply.resolve(replay);
+      return;
+    }
+    if (input.event.kind === 'human_command' && input.event.command.kind === 'message'
+      && input.event.command.text.trim() === CLEAR_COMMAND && isWebOperationRequestId(input.requestId)
+      && (this.active.has(input.conversationId) || this.queues.pending(input.conversationId).some((pending) => pending.lane === 'human'))) {
+      response.reply.resolve({ kind: 'rejected', reason: 'conversation_busy' });
       return;
     }
     if (this.hasPendingQuintVerification(input)) {
