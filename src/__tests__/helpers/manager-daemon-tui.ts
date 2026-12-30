@@ -16,6 +16,7 @@ import { UPDATE_NOTIFIER_DISABLED_ARG } from '../../shared/utils/updateNotifierP
 import { captureOwnedChild, terminateOwnedProcess } from './owned-process.js';
 import type { ManagerGoalSummary } from '../../infra/goals/schema.js';
 import type { GoalProposalRequest } from '../../shared/types/goal-proposal-request.js';
+import type { ProposalReference } from '../../features/manager/conversationPort.js';
 
 const built = (path: string): string => pathToFileURL(join(process.cwd(), 'dist', path)).href;
 const require = createRequire(import.meta.url);
@@ -31,6 +32,7 @@ interface Observation {
   images?: { id: string; path: string; digest: string }[];
   model?: string;
   summaryRequest?: boolean;
+  proposalReference?: ProposalReference;
   goalProposalRequest?: GoalProposalRequest;
   requestProposalBatch?: boolean;
   method?: string;
@@ -67,6 +69,8 @@ type ManagerDaemonProposal = ManagerGoalSummary & { repositoryDirectory?: string
 interface ManagerDaemonResponse {
   message: string;
   summary: ManagerDaemonProposal | ManagerDaemonProposal[] | null;
+  proposalAction?: { kind: 'redisplay' };
+  content?: string;
 }
 
 export function managerDaemonFixture(language: 'ja' | 'en', replies?: readonly string[], activity = false) {
@@ -98,10 +102,10 @@ export function managerDaemonFixture(language: 'ja' | 'en', replies?: readonly s
   const withRepository = (proposal: ManagerDaemonProposal) => ({
     ...proposal, repositoryDirectory: proposal.repositoryDirectory ?? repository,
   });
-  const setResponses = (next: readonly ManagerDaemonResponse[]): void => writeFileSync(scenario, JSON.stringify(next.map(({ message, summary: responseSummary }) => ({
-    persona: 'manager', content: '', structured_output: Array.isArray(responseSummary)
+  const setResponses = (next: readonly ManagerDaemonResponse[]): void => writeFileSync(scenario, JSON.stringify(next.map(({ message, summary: responseSummary, proposalAction, content }) => ({
+    persona: 'manager', content: content ?? '', structured_output: Array.isArray(responseSummary)
       ? { message, summary: responseSummary.map(withRepository), proposalAction: { kind: 'create_batch' } }
-      : { message, summary: responseSummary === null ? null : withRepository(responseSummary) },
+      : { message, summary: responseSummary === null ? null : withRepository(responseSummary), proposalAction },
   }))));
   setResponses(responses);
   const harness = join(directory, 'ink-harness.mjs');
@@ -253,7 +257,8 @@ MockProvider.prototype.setup = function(config) {
     record({ event: 'provider_complete', agent: config.name, ...(input?.goalProposalRequest?.mode === 'batch' ? {
       goalProposalRequest: input.goalProposalRequest, requestProposalBatch: input.requestProposalBatch,
     } : {}) });
-    if (input !== undefined && !Array.isArray(result.structuredOutput?.summary)) {
+    if (input !== undefined && !Array.isArray(result.structuredOutput?.summary)
+      && result.structuredOutput?.proposalAction?.kind !== 'redisplay') {
       const summary = input.requestProposal === true ? result.structuredOutput.summary : null;
       const pending = input.proposals[0];
       return { ...result, structuredOutput: { ...result.structuredOutput, summary,
@@ -269,7 +274,7 @@ Socket.prototype.write = function(chunk, ...args) {
   try { value = JSON.parse(String(chunk)); } catch { /* 通信以外の標準出力も Socket を使う。 */ }
   if (value?.type === 'request' && value.protocolVersion === 1) record({ event: 'request', method: value.method, requestId: value.requestId,
     conversationId: value.params?.conversationId, command: value.params?.command?.kind, revision: value.params?.command?.revision,
-    operationId: value.params?.command?.operationId });
+    operationId: value.params?.command?.operationId, proposalReference: value.params?.command?.proposalReference });
   if (value?.type === 'response') record({ event: 'response', requestId: value.requestId,
     conversationId: value.result?.read?.conversationId, transferId: value.result?.read?.transferId,
     kind: value.result?.kind, code: value.error?.code });

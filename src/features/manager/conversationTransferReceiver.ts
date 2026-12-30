@@ -6,7 +6,7 @@ import { isAbsolute } from 'node:path';
 import { parseGitHubPullRequestTarget } from '../../infra/github/pull-request-target.js';
 import { conversationId } from '../../infra/conversations/identity.js';
 import { ApprovalSchema, ConversationAssignmentSchema, ManagerConversationAssignmentSchema, ConversationIdSchema, PendingSummarySchema,
-  RunningOperationSchema, hasCurrentManagerProposalRevisions } from '../../infra/conversations/schema.js';
+  ProposalReferenceSchema, RunningOperationSchema, hasCurrentManagerProposalRevisions } from '../../infra/conversations/schema.js';
 import { GoalQuestionSchema, GoalRecordObjectSchema, GoalSchema } from '../../infra/goals/schema.js';
 import { TrackingIssueAttemptSchema } from '../../infra/goals/registration-issue-schema.js';
 import type { ConversationState, OutputVersion, PortOutput, SnapshotValue, SnapshotMode } from './conversationPort.js';
@@ -125,7 +125,7 @@ const outputItemFor = (state: z.ZodType<ConversationState>) => z.discriminatedUn
   ...(['pending', 'running'] as const).map((kind) => z.object({ kind: z.literal(kind), state }).strict()),
   z.object({ kind: z.literal('inquiry'), target: targetSchema, question: inquirySchema.shape.question }).strict(),
   z.object({ kind: z.literal('result'), operationId: z.uuid(), result: operationResultSchema,
-    reopenProposal: PendingSummarySchema.pick({ proposalId: true, revision: true }).optional() }).strict(),
+    reopenProposal: ProposalReferenceSchema.optional() }).strict(),
 ]);
 const snapshotItemSchema = snapshotItemFor(stateSchema);
 const dashboardSnapshotItemSchema = snapshotItemFor(dashboardStateSchema);

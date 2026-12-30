@@ -7,7 +7,7 @@ import { z } from 'zod/v4';
 import { GoalRevisionEventSchema } from './goalRevision.js';
 import { ConversationActivitySchema, ConversationToolEventSchema, MAX_CONVERSATION_TEXT_BYTES as MAX_PROCESS_PROGRESS_BYTES } from '../../shared/types/conversation-activity.js';
 import { ConversationCommandSchema } from '../../features/manager/conversationCommands.js';
-import { ApprovalSchema, RegistrationRecoverySchema, DirectorMessageOriginSchema, ConversationActorSchema, ConversationAgentOverridesSchema, ConversationAssignmentSchema, PendingSummarySchema } from '../../infra/conversations/schema.js';
+import { ApprovalSchema, RegistrationRecoverySchema, DirectorMessageOriginSchema, ConversationActorSchema, ConversationAgentOverridesSchema, ConversationAssignmentSchema, PendingSummarySchema, ProposalReferenceSchema } from '../../infra/conversations/schema.js';
 import { GoalAnswerSchema, GoalExecutionOriginSchema, GoalSchema, GoalTaskResultSchema } from '../../infra/goals/schema.js';
 import { TrackingIssueAttemptSchema } from '../../infra/goals/registration-issue-schema.js';
 import { DirectorNotificationSubjectSchema } from '../../infra/daemon/notifications.js';
@@ -96,7 +96,7 @@ const operationResult = z.discriminatedUnion('kind', [
 const outcome = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('deferred') }).strict(),
   z.object({ kind: z.literal('completed'), result: operationResult, change: change.optional(),
-    proposalEvent: z.object({ proposals: z.array(PendingSummarySchema), message: text.min(1), redisplay: z.literal(true).optional() }).strict().optional() }).strict(),
+    proposalEvent: z.object({ proposals: z.array(PendingSummarySchema), message: text.min(1), reopenProposal: ProposalReferenceSchema.optional() }).strict().optional() }).strict(),
   z.object({ kind: z.literal('failed'), message: text, change: change.optional() }).strict(),
   z.object({ kind: z.literal('interrupted'), message: text.optional(), change: change.optional() }).strict(),
 ]) satisfies z.ZodType<TurnOutcome>;

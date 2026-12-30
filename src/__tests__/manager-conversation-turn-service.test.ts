@@ -1171,9 +1171,24 @@ describe('Manager TUI pending proposal actions', () => {
     const outcome = await f.run(humanMessage('Show the saved proposal'));
 
     expect(outcome).toMatchObject({ kind: 'completed', result: { kind: 'reply', message: 'Proposal redisplayed' },
-      proposalEvent: { proposals: [pending], redisplay: true } });
+      proposalEvent: { proposals: [pending], reopenProposal: { proposalId: pending.proposalId, revision: pending.revision } } });
     expect(f.state().proposals).toEqual([pending]);
     expect(outcome.change?.proposal).toBeUndefined();
+  });
+
+  it('rejects a stale attached revision before choosing a saved proposal to reopen', async () => {
+    const f = conversationFixture('repository', 2);
+    const pending = await createPending(f);
+    f.execute.mockClear();
+    const outcome = await f.run({ kind: 'human_command', speaker: { namespace: 'human', id: 'test' }, command: {
+      kind: 'message', text: 'Show the saved proposal', requestProposal: true, goalProposalRequest: { mode: 'single' },
+      proposalReference: { proposalId: pending.proposalId, revision: pending.revision - 1 },
+    } });
+
+    expect(outcome).toMatchObject({ kind: 'completed', result: { kind: 'error', code: 'stale_summary' } });
+    expect(outcome).not.toHaveProperty('proposalEvent');
+    expect(f.execute).not.toHaveBeenCalled();
+    expect(f.state().proposals).toEqual([pending]);
   });
 
   it('passes proposal actions through the real Manager executor and parser for creation and editing', async () => {
@@ -2173,20 +2188,23 @@ it.each(['A', 'B', 'stale', 'unassigned'] as const)('uses the explicit /verify p
   expect(outcome.change?.proposal).toBeUndefined();
 });
 
-it('deduplicates repositories proposed for /verify without a reference', async () => {
+it.each([1, 2])('resolves /verify without a reference when %i proposals belong to one repository', async (count) => {
   const f = await workspaceVerificationFixture(['/A', '/B']);
   const summary = { objective: 'Export', outOfScope: [], acceptanceCriteria: ['Check specifications'], constraints: [] };
   f.input.state.revision = 4;
   f.input.state.proposals = [
     { proposalId: randomUUID(), revision: 3, repositoryDirectory: '/B', summary },
     { proposalId: randomUUID(), revision: 4, repositoryDirectory: '/B', summary },
-  ];
+  ].slice(0, count);
   doubles.formalSpec.mockReturnValue({ mode: true, comments: false, modelCheckTimeoutSeconds: 42 });
+  const buildContext = vi.spyOn(turnContext, 'buildTurnBusinessContext');
 
   const outcome = await f.service.execute(f.input, f.io);
 
   expect(doubles.formalSpec).toHaveBeenCalledExactlyOnceWith('/B');
   expect(f.execute).toHaveBeenCalledWith(expect.objectContaining({ verify: expect.objectContaining({ repositoryDirectory: '/B' }) }));
+  expect(buildContext).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: 'workspace' }),
+    count === 1 ? f.input.state.proposals[0] : null, '/config');
   expect(outcome.change?.proposal).toBeUndefined();
 });
 

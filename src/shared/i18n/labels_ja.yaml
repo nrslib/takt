@@ -745,6 +745,7 @@ manager:
     recordedPreparation: "仕上げタスクで確認したコミット {head} を記録しました。"
     mergeAction: "次の操作　現在の PR を確認し、問題がなければ {branch} にマージしてください。"
     failureDetailOmitted: "PR 操作に失敗しました。詳細は Manager の会話とゴール記録で確認できます。"
+    batchApprovalDeliveryFailed: "保存したゴール案は承認待ちです。Slack に承認ボタンを表示できなかった案があります。"
     standaloneFailureDetailOmitted: "PR 操作に失敗しました。次の操作は Manager の会話で詳細を確認することです。"
     prFailureAction: "次の操作　Manager の会話かゴール記録で原因を確認してください。"
     goalStatuses:

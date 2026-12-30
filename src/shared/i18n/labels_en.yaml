@@ -745,6 +745,7 @@ manager:
     recordedPreparation: "The preparation task recorded commit {head}."
     mergeAction: "Next: review the current pull request and merge it into {branch} when it is ready."
     failureDetailOmitted: "The PR operation failed. See the Manager conversation and goal record for details."
+    batchApprovalDeliveryFailed: "The saved proposals are awaiting approval. Slack could not display approval controls for one or more proposals."
     standaloneFailureDetailOmitted: "The PR operation failed. See the Manager conversation for details."
     prFailureAction: "Next: check the Manager conversation or goal record for details."
     goalStatuses:

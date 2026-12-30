@@ -198,24 +198,36 @@ it('selects and approves the next pending Manager proposal with Ctrl+P', async (
   ]));
 });
 
-it('passes the explicitly selected proposal to /verify', async () => {
+it.each(['automatic', 'selected', 'closed', 'removed'] as const)('uses only a current Ctrl+P selection for /verify (%s)', async (selection) => {
   const context = mount();
-  await showProposal(context);
+  await showProposal(context, summaryA, 3);
   const initial = context.client.getSnapshot().state!;
-  const next = { ...initial.proposals[0]!, proposalId: randomUUID(), revision: 5, summary: summaryB };
+  const next = { ...initial.proposals[0]!, proposalId: randomUUID(), revision: 4,
+    repositoryDirectory: '/test/other-repository', summary: summaryB };
   context.client.change({ state: { ...initial, revision: next.revision, proposals: [...initial.proposals, next] } });
   await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.summaryNextHint', 'en')));
-  context.app.stdin.write(ESC);
-  await waitFor(() => expect(context.app.lastFrame()).not.toContain(getLabel('manager.summary.confirmation', 'en')));
-  context.app.stdin.write('\x10');
-  await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.summary.confirmation', 'en')));
-  context.app.stdin.write('\x10');
-  await waitFor(() => expectReplacementProposal(context.app.lastFrame()!));
+  if (selection !== 'automatic') {
+    context.app.stdin.write(ESC);
+    await waitFor(() => expect(context.app.lastFrame()).not.toContain(getLabel('manager.summary.confirmation', 'en')));
+    context.app.stdin.write('\x10');
+    await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.summary.confirmation', 'en')));
+    context.app.stdin.write('\x10');
+    await waitFor(() => expectReplacementProposal(context.app.lastFrame()!));
+  }
+  if (selection === 'closed') {
+    context.app.stdin.write(ESC);
+    await waitFor(() => expect(context.app.lastFrame()).not.toContain(getLabel('manager.summary.confirmation', 'en')));
+  }
+  if (selection === 'removed') {
+    context.client.change({ state: { ...initial, revision: 5 } });
+    await waitFor(() => expect(context.app.lastFrame()).not.toContain(getLabel('manager.summaryNextHint', 'en')));
+  }
 
   await typeAndSubmit(context, '/verify');
 
   await waitFor(() => expect(context.client.commands()).toEqual([{
-    kind: 'message', text: '/verify', proposalReference: { proposalId: next.proposalId, revision: next.revision },
+    kind: 'message', text: '/verify',
+    ...(selection === 'selected' ? { proposalReference: { proposalId: next.proposalId, revision: next.revision } } : {}),
   }]));
 });
 

@@ -1,5 +1,5 @@
 import type { ConversationAssignment, ConversationRecord } from '../../infra/conversations/schema.js';
-import type { OperationResult, SnapshotRead, SnapshotItem, QuestionTarget } from '../../features/manager/conversationPort.js';
+import type { OperationResult, ProposalReference, SnapshotRead, SnapshotItem, QuestionTarget } from '../../features/manager/conversationPort.js';
 import type { GoalQuestion } from '../../infra/goals/schema.js';
 import type { ManagerDelegationRef } from './managerResult.js';
 import type { AcceptedEvent } from './events.js';
@@ -57,7 +57,7 @@ export interface TurnStart {
 export type TurnOutcome =
   | { kind: 'deferred'; change?: never }
   | { kind: 'completed'; result: OperationResult; change?: ConversationChange;
-      proposalEvent?: { proposals: ConversationRecord['proposals']; message: string; redisplay?: true } }
+      proposalEvent?: { proposals: ConversationRecord['proposals']; message: string; reopenProposal?: ProposalReference } }
   | { kind: 'failed'; message: string; change?: ConversationChange }
   // 現ターンの中断処理で確定した session 更新・承認予約の解除等。中断後も反映する。
   // 中断済みターンの completed/failed の change と、別ターン・世代の通知は反映しない。

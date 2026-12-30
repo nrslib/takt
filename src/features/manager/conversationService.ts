@@ -541,7 +541,7 @@ export function createConversationTurnService(configDirectory: string, runtime: 
             let pending: PendingSummary | null = null;
             let proposals = state.current.proposals;
             let proposalRevision = state.current.revision;
-            let proposalEvent: { proposals: PendingSummary[]; message: string } | undefined;
+            let proposalEvent: Extract<TurnOutcome, { kind: 'completed' }>['proposalEvent'];
             const action = output.proposalAction;
             if (!human && (output.summary !== null || action != null)) throw new Error('Event turns cannot propose a registration');
             if (managerProposalActions && (action?.kind === 'create_revision'
@@ -578,9 +578,10 @@ export function createConversationTurnService(configDirectory: string, runtime: 
             } else if (human && (assignment.kind === 'daemon' || managerProposalActions) && action != null) {
               if (action.kind === 'redisplay') {
                 if (output.summary !== null) throw new ConversationError('invalid_input');
+                const reopen = managerTuiHumanInput ? attachedProposal ?? proposals[0] : undefined;
                 proposalEvent = { proposals, message: proposals.length === 0 ? output.message
                   : proposals.map((value) => `${value.proposalId} (v${value.revision}): ${value.summary.objective}`).join('\n'),
-                ...(managerTuiHumanInput && proposals.length > 0 ? { redisplay: true } : {}) };
+                ...(reopen === undefined ? {} : { reopenProposal: { proposalId: reopen.proposalId, revision: reopen.revision } }) };
               } else {
                 if (output.summary === null || action.kind !== 'revise' && !command.requestProposal) throw new ConversationError('invalid_input');
                 const selected = action.kind === 'revise' ? requireProposal(state.current, action.proposalId, action.revision) : undefined;

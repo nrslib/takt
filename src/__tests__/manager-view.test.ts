@@ -960,15 +960,14 @@ it('submits /verify with the selected proposal without dismissing it after earli
   expect(context.client.getSnapshot().state!.proposals).toEqual([pending]);
 });
 
-it('passes the automatically displayed proposal to /verify', async () => {
+it('leaves the automatically displayed proposal for the service to resolve on /verify', async () => {
   const context = mount('en');
   await showProposal(context);
-  const pending = context.client.getSnapshot().state!.proposals[0]!;
 
   await typeAndSubmit(context, '/verify');
 
   await waitFor(() => expect(context.client.commands()).toEqual([{
-    kind: 'message', text: '/verify', proposalReference: { proposalId: pending.proposalId, revision: pending.revision },
+    kind: 'message', text: '/verify',
   }]));
 });
 

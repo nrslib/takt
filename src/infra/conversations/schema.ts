@@ -48,6 +48,7 @@ export const PendingSummarySchema = z.object({
   managerId: z.string().regex(/^manager-[a-f0-9]{64}$/).optional(),
   repositoryDirectory: repository, summary: GoalSummarySchema,
 }).strict();
+export const ProposalReferenceSchema = PendingSummarySchema.pick({ proposalId: true, revision: true });
 export const ApprovalSchema = z.union([z.object({
   proposalId: z.uuid(),
   revision: revision.refine((value) => value > 0), goalId: z.uuid(),

@@ -7,7 +7,7 @@ import { parseSlackGoalProposal } from '../features/manager/slackGoalProposal.js
 import { conversationId } from '../infra/conversations/identity.js';
 import { ConversationError } from '../features/manager/conversationErrors.js';
 import type { ConversationDelivery, ConversationInput, SnapshotRead, SnapshotItem } from '../features/manager/conversationPort.js';
-import type { SlackClient } from '../infra/slack/client.js';
+import type { SlackClient, SlackDeliveryResult } from '../infra/slack/client.js';
 import { createInquiry } from '../infra/goals/inquiry.js';
 import { conversationRecord } from './helpers/conversation-fixtures.js';
 import { getLabel } from '../shared/i18n/index.js';
@@ -588,8 +588,15 @@ it.each(['hello', proposalInstruction, '> /make-goals one per issue', '/make-goa
     } finally { await port.close(); }
   });
 
-it.each(['delivered', 'unavailable'] as const)('posts later Slack approval buttons when the first draft is %s', async (firstDelivery) => {
-  const { port, input, client } = fixture();
+it.each([
+  { firstDelivery: 'delivered', noticeDelivery: 'delivered', language: 'ja' },
+  { firstDelivery: 'unavailable', noticeDelivery: 'delivered', language: 'ja' },
+  { firstDelivery: 'unavailable', noticeDelivery: 'delivered', language: 'en' },
+  { firstDelivery: 'unavailable', noticeDelivery: 'unavailable', language: 'ja' },
+] as const)('waits for Slack proposal buttons before replying ($firstDelivery, $noticeDelivery, $language)', async ({ firstDelivery, noticeDelivery, language }) => {
+  const labels = await vi.importActual<typeof import('../shared/i18n/index.js')>('../shared/i18n/index.js');
+  vi.mocked(getLabel).mockImplementation(labels.getLabel);
+  const { port, input, client } = fixture(language);
   const record = conversationRecord('/canonical');
   const [existing] = record.proposals;
   if (existing === undefined) throw new Error('Missing saved Manager proposal fixture');
@@ -606,13 +613,37 @@ it.each(['delivered', 'unavailable'] as const)('posts later Slack approval butto
     await port.receive(endpoint, '/make-goals');
     const post = vi.mocked(client.postThreadMessage);
     post.mockClear();
+    const firstStarted = deferred<void>();
+    const releaseFirst = deferred<SlackDeliveryResult>();
     const failure = { kind: 'unavailable', reason: 'failed to post the first draft' } as const;
-    if (firstDelivery === 'unavailable') post.mockResolvedValueOnce(failure);
+    const noticeFailure = { kind: 'unavailable', reason: 'failed to post the notice' } as const;
+    const deliveredResult = { kind: 'delivered' } as const;
+    const notice = labels.getLabel('manager.slack.batchApprovalDeliveryFailed', language);
+    expect(notice).toMatch(language === 'ja' ? /承認待ち.*表示できなかった/u : /awaiting approval.*could not display/u);
+    post.mockImplementation(async (_thread, text) =>
+      text === notice && noticeDelivery === 'unavailable' ? noticeFailure : deliveredResult);
+    post.mockImplementationOnce(() => { firstStarted.resolve(); return releaseFirst.promise; });
+    const delivery = vi.mocked(input.open).mock.calls[0]![1];
     const running = { ...state, running: { kind: 'message' as const, operationId: 'operation', generation: 1 } };
-    await port.delivery.deliver(record.id, { kind: 'running', state: running }, { revision: state.revision, stateSequence: 1, operationId: 'operation' });
-    const result = await port.delivery.deliver(record.id, { kind: 'pending', state: { ...state, revision, proposals: [existing, ...drafts] } },
-      { revision, stateSequence: 2, operationId: 'operation' });
-    expect(result).toEqual(firstDelivery === 'unavailable' ? failure : { kind: 'delivered' });
+    await delivery.deliver(record.id, { kind: 'running', state: running }, { revision: state.revision, stateSequence: 1, operationId: 'operation' });
+    const pending = { kind: 'pending' as const, state: { ...state, revision, proposals: [existing, ...drafts] } };
+    const pendingVersion = { revision, stateSequence: 2, operationId: 'operation' };
+    const pendingDelivery = delivery.deliver(record.id, pending, pendingVersion);
+    await firstStarted.promise;
+    const result = { kind: 'result' as const, operationId: 'operation', result: { kind: 'reply' as const, message: 'Completed' } };
+    const resultVersion = { ...pendingVersion, stateSequence: 3 };
+    const terminalDelivery = delivery.deliver(record.id, result, resultVersion);
+    await Promise.resolve();
+    const postsWhileBlocked = post.mock.calls.map(([, message]) => message);
+    const detachedWhileBlocked = vi.mocked(input.detach).mock.calls.length;
+    const duplicatePending = delivery.deliver(record.id, pending, pendingVersion);
+    const duplicateResult = delivery.deliver(record.id, result, resultVersion);
+    releaseFirst.resolve(firstDelivery === 'unavailable' ? failure : deliveredResult);
+    const [posted, replied] = await Promise.all([pendingDelivery, terminalDelivery, duplicatePending, duplicateResult]);
+    expect(postsWhileBlocked).toHaveLength(1);
+    expect(detachedWhileBlocked).toBe(0);
+    expect(posted).toEqual(firstDelivery === 'unavailable' ? failure : deliveredResult);
+    expect(replied).toEqual(noticeDelivery === 'unavailable' ? noticeFailure : deliveredResult);
     const deliveries = await Promise.all(post.mock.results.map(({ value }) => value));
     const delivered = post.mock.calls.filter((_, index) => deliveries[index]?.kind === 'delivered');
     expect(delivered.every(([thread]) => thread.channelId === endpoint.channelId && thread.parentTs === endpoint.parentTs)).toBe(true);
@@ -624,14 +655,11 @@ it.each(['delivered', 'unavailable'] as const)('posts later Slack approval butto
     expect(approvals).toEqual(expected.map(({ proposalId, revision: proposalRevision }) => ({
       conversationId: record.id, proposalId, revision: proposalRevision,
     })));
-    if (firstDelivery === 'unavailable') {
-      expect(input.detach).toHaveBeenCalledExactlyOnceWith('attachment');
-      const posts = post.mock.calls.length;
-      await port.delivery.deliver(record.id, { kind: 'result', operationId: 'operation', result: { kind: 'reply', message: 'Completed' } },
-        { revision, stateSequence: 3, operationId: 'operation' });
-      expect(post).toHaveBeenCalledTimes(posts);
-      expect(input.detach).toHaveBeenCalledOnce();
-    }
+    expect(post.mock.calls.filter(([, text]) => text === 'Completed' || text === notice)).toEqual(firstDelivery === 'unavailable'
+      ? [[endpoint, notice]] : [[endpoint, 'Completed', [{ type: 'markdown', text: 'Completed' }]]]);
+    expect(post.mock.calls.at(-1)?.[1]).toBe(firstDelivery === 'unavailable' ? notice : 'Completed');
+    expect(input.submit).toHaveBeenCalledOnce();
+    expect(input.detach).toHaveBeenCalledExactlyOnceWith('attachment');
   } finally { await port.close(); }
 });
 

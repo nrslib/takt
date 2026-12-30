@@ -83,6 +83,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   const [transcriptGeneration, setTranscriptGeneration] = useState(0);
   const [approve, setApprove] = useState(false);
   const [proposalMenuOpen, setProposalMenuOpen] = useState(false);
+  const explicitProposal = useRef<{ conversationId: string; proposalId: string } | null>(null);
   const [sending, setSending] = useState(false);
   const [activity, setActivity] = useState<{ operationId: string; generation: number; value: ConversationActivity } | null>(null);
   const submitting = useRef(0);
@@ -201,9 +202,12 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   const summaryApproval = useManagerSummaryApproval({
     dismissSummary: (proposal) => submitProposal({ kind: 'dismiss_summary' }, proposal),
     discussProposal: proposalDiscussion.select,
+    onClose: () => { explicitProposal.current = null; },
   });
   const { pending, setPending } = summaryApproval;
-  const showPendingProposal = (proposal: PendingSummary | null): void => {
+  const showPendingProposal = (proposal: PendingSummary | null, selectedConversationId?: string): void => {
+    explicitProposal.current = proposal === null || selectedConversationId === undefined ? null
+      : { conversationId: selectedConversationId, proposalId: proposal.proposalId };
     proposalDiscussion.detach();
     setPending(proposal);
     setProposalMenuOpen(proposal !== null);
@@ -253,6 +257,8 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   }, [snapshot.connection, snapshot.readStatus, snapshot.items, discussion]);
   useEffect(() => {
     const selected = state?.proposals.find(({ proposalId }) => proposalId === pending?.proposalId);
+    if (explicitProposal.current?.conversationId !== state?.conversationId
+      || explicitProposal.current?.proposalId !== selected?.proposalId) explicitProposal.current = null;
     setPending(selected ?? state?.proposals[0] ?? null);
     summaryApproval.reset();
     resetChoice();
@@ -380,10 +386,15 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
       } else if (output.kind === 'result') {
         setActivity((current) => current?.operationId === output.operationId ? null : current);
         const reopenedProposal = output.reopenProposal;
-        if (reopenedProposal !== undefined) {
-          const proposal = client.getSnapshot().state?.proposals.find(({ proposalId, revision }) =>
+        const current = client.getSnapshot().state;
+        if (reopenedProposal !== undefined && current !== null) {
+          const proposal = current.proposals.find(({ proposalId, revision }) =>
             proposalId === reopenedProposal.proposalId && revision === reopenedProposal.revision);
-          if (proposal !== undefined) showPendingProposal(proposal);
+          if (proposal !== undefined) {
+            const selected = explicitProposal.current;
+            const keepSelection = selected?.conversationId === current.conversationId && selected.proposalId === proposal.proposalId;
+            showPendingProposal(proposal, keepSelection ? current.conversationId : undefined);
+          }
         }
         showResult(output.result, output.operationId);
       } else if (output.kind === 'activity') {
@@ -436,7 +447,11 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     const discussing = finishDiscussion();
     const inputRequest = discussing === null ? parseGoalProposalRequest(text, 'manager-tui') : undefined;
     const attachment = discussing === null && !['/verify', CLEAR_COMMAND].includes(text.trim()) ? proposalDiscussion.getTarget() : null;
+    const selected = explicitProposal.current;
+    const current = client.getSnapshot().state;
     const verificationReference = discussing === null && text.trim() === '/verify' && pending !== null
+      && selected !== null && selected.proposalId === pending.proposalId && selected.conversationId === current?.conversationId
+      && current.proposals.some(({ proposalId }) => proposalId === selected.proposalId)
       ? { proposalId: pending.proposalId, revision: pending.revision } : undefined;
     if (inputRequest !== undefined) setSummarizing(true);
     resetChoice();
@@ -621,10 +636,11 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     abortConfirmation, questionAnswer, summaryApproval, isSummaryVisible: () => isSummaryVisible(client.getSnapshot()), selection, selectTarget,
     confirmGoalOperation: (target) => changeGoal(target.kind, target.goal, true, target.retry), saveAnswer, openMenu,
     showProposal: () => {
-      const proposals = client.getSnapshot().state?.proposals ?? [];
+      const current = client.getSnapshot().state;
+      const proposals = current?.proposals ?? [];
       const selected = proposalMenuOpen ? proposals.findIndex(({ proposalId }) => proposalId === pending?.proposalId) : -1;
       const next = proposals.length === 0 ? null : proposals[(selected + 1) % proposals.length]!;
-      showPendingProposal(next);
+      showPendingProposal(next, current?.conversationId);
     },
     proposalMenuOpen,
     register: (proposal, createIssue) => submitProposal({ kind: 'approve_summary', createIssue }, proposal),
