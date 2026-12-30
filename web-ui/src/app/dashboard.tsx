@@ -380,7 +380,6 @@ export function DirectorDashboard() {
     } else {
       detailOpener.current = button;
       setDrawer(panel);
-      if (panel === 'inbox') banner.dismiss();
     }
   }
 

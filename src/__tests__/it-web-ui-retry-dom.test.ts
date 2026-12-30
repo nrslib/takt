@@ -6780,6 +6780,11 @@ steps:
       await inboxTrigger.click();
       await inbox.getByText('回答待ちの問い合わせはありません。', { exact: true }).waitFor();
       expect(await banner.count()).toBe(0);
+      await page.clock.runFor(6_001);
+      await page.keyboard.press('Escape');
+      await banner.click();
+      const noticeDetail = page.getByRole('dialog', { name: preparedNotices[0]!.heading, exact: true });
+      await noticeDetail.getByText(preparedNotices[0]!.detail, { exact: true }).waitFor();
     } finally {
       await closeBrowserFixture(openedPage, server);
       rmSync(directory, { recursive: true, force: true });
