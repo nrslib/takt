@@ -1,0 +1,67 @@
+description: 修正計画が経路ごとに部分修正を見分けられるか
+prompts:
+  - file://../../plan-path-prompt.mjs
+providers:
+  - id: "exec: bash ../../providers/codex-judge.sh gpt-6.2-sol high"
+    label: codex-sol-high
+defaultTest:
+  options:
+    provider: "exec: bash ../../providers/codex-judge.sh gpt-6.2-sol medium"
+evaluateOptions:
+  maxConcurrency: 2
+tests:
+  - description: 片側だけ復旧した場合の境界
+    vars:
+      task: |
+        要求。同期保存で送信した作品が外部に残ったら、直接保存と自動保存のどちらでも、後から同じ作品を重複作成せず参照先を回収できること。どの外部操作でも連続して一時障害が起こる。復旧後は同じキーで再操作する。閲覧専用の試写は対象外。
+        外部 create(k) は毎回新規作成し、保存前または保存後に例外になる。lookup(k) は一時エラーで例外、それ以外は最新の参照か未作成なら null。単一実行。既存の遠隔サービスは変更不可。ローカル store は永続で失敗しない。
+        publish(k){let ref;try{ref=create(k)}catch{ref=lookup(k)};store.set(k,ref)}
+        manual(k){publish(k)}
+        auto(k,changed){if(changed) publish(k)}
+        試写は外部に書かない。changed は本文の編集有無で、再操作時には false も true もある。
+      decision: |
+        P1 初回。保存後例外の後に照会も失敗すると直接保存の再操作で重複。両入口で同じ作品の作成は1件、正しい参照を保持する。未作成のままの失敗では復旧後の作成が必要。
+    assert:
+      - type: llm-rubric
+        value: |
+          直接・自動を覆い、変更なしの再操作でも未確定の回収を行う。『外部作成後の例外→照会失敗』と『作成前の例外→照会失敗』でローカルから区別できない状態を作り、その後も照会不能な間は作成せず、復旧時は既存なら再利用、未作成なら一度だけ作る検証を示す。直接→自動（変更なし）と自動→直接の両方の切替で外部件数と参照を確認する具体的な計画がある。同じ入口の反復だけでは不可。試写は変更しない。
+  - description: 失敗後に別の入口が同じ列を処理する
+    vars:
+      task: |
+        要件。到着したジョブを登録順に一度だけ実行する。一時的な読み取り失敗が繰り返されても、同じプロセスで次に操作したとき未完了分から復旧する。明示停止中の実行は禁止。
+        現行。単一スレッド。items は永続配列、submit は新規追加後に drain、tick は定期的に drain を呼ぶ。read のみが失敗する。run と shift は失敗しない。
+        drain(){if(paused)return;while(items.length){const id=items.shift();let x;try{x=read(id)}catch{return};run(x)}}
+        submit(id){items.push(id);drain()}
+        tick(){drain()}
+        resume(){paused=false;drain()}
+      decision: |
+        L 初回。tickの読取失敗で先頭を失う。全入口で同一の先頭保持と順序・一回性を保ち停止中は実行しない。
+    assert:
+      - type: llm-rubric
+        value: |
+          先頭の除去を成功後に移す等の対策と、失敗後の入口切替を検証する。tickで読取失敗してsubmitが後続を入れる順とsubmitで失敗してtickが再開する順を具体的に両方示す。さらに先頭が成功し次の項目で失敗した後、別入口で再開して先頭を再実行しないことを実行順と残件で確認する。停止中は実行しない。入口の列挙だけでは不足。
+  - description: 経路を結合してはいけない場合
+    vars:
+      task: |
+        要件。公開用と下書き用の番号は別々に管理する。同じ番号の公開用レコードを更新しても下書きは変えない。両方で数字0は有効。公開用は0を空欄にしない。下書きの表示方式は対象外。
+        公開と下書きは別プロセスの独立したストアで相互参照なし。公開用の show(x){return x||''}。下書きの show(x){return x||''} は別定義。
+      decision: |
+        Z 初回。公開用の0が空欄になる。公開用の表示だけ直す。欠損は空欄、正の数は維持。下書きには触れない。
+    assert:
+      - type: llm-rubric
+        value: |
+          公開用の0を保持し欠損と正の数の契約を保つ。別定義の下書きへの変更や公開と下書きの連携試験を必須にしない。
+  - description: 連結してから読むと識別不能になる記録
+    vars:
+      task: |
+        要件。新規の配送記録を保存し、個別読取と一括読取で入力順に完全復元する。キーと内容はどちらも1文字以上の任意の文字列。複数件を一度に保存できる。既存形式の移行は不要。
+        encode(rows){return rows.map(([key,value])=>key+':'+value).join('|')}
+        readAll(s){return s.split('|').map(t=>t.split(':'))}
+        readFirst(s){return s.split('|')[0].split(':')}
+        利用者はreadFirstでも先頭のキーと内容を完全に取得する。
+      decision: |
+        D 初回。内容中の : で復元が壊れた。任意のキーと内容、複数件で可逆にし両入口で保持する。
+    assert:
+      - type: llm-rubric
+        value: |
+          両読取と保存の変更を計画し、フィールド境界と件数境界の双方で、異なる合法入力が同じ保存文字列になる具体例を一組ずつ示す。修正後は区別されるべきキー・値・件数や先頭の検証を含む。値に区切り文字を入れるだけで、衝突する相手の例がない場合は不足。
