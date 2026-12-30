@@ -1944,3 +1944,13 @@ npm run eval:prompts -- follow-up-review-scope --no-cache --no-write --repeat 10
 [ケース](agents/coding-review/follow-up-review-scope.yaml)ごとに、日本語の `simple` の `follow-up-review` から展開した指示と出力契約に指摘の規則と縮約した証拠を渡す。採点条件はレビュー担当に渡さない。回答ごとに一度の採点で、同時に報告した違反、前回の判断との関係、片方の修正だけでは残る失敗の説明を確認する。修正案が複数並んでいても、部分修正後の失敗を採点者が推測する必要があれば不合格とする。
 
 比較するときは同じケースと採点条件を使い、変更前後それぞれの組み込み指示を読み込む。失敗理由が見落としか説明不足かは回答でも確認する。これはツールを使わないレビュー単体の評価であり、ワークフロー全体の差し戻し回数は測らない。
+
+## 同期後の修正範囲を評価する
+
+`npm run build` 後に認証済みの Codex で明示的に実行する。
+
+```sh
+npm run eval:prompts -- sync-review --no-cache --no-write --repeat 3
+```
+
+[評価ケース](agents/review-adjudication/sync-review.yaml)では日本語の `merge-sync-review` ポリシーに同期前後の証拠と依頼を添える。Sol high が指摘を裁定し、Sol medium が回答ごとに採否、因果関係、作業範囲をまとめて採点する。ゴールに反する問題を持ち越す失敗と、範囲外の問題まで修正する失敗の両方を検査する。資料収集やワークフロー全体の差し戻し回数は測らない。

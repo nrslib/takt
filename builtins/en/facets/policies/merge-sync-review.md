@@ -1,13 +1,12 @@
 # Scope of review and fixes after synchronization
 
-Review the entire cumulative PR diff and the changes added on the base branch (normally main). Do not restrict inspection to conflicted files. Include the local resolution result before push.
+Review the entire cumulative PR diff and incoming base changes, including non-conflicted files and the local resolution before push. Apply the same scope to initial review, follow-up review, adjudication, and the final check.
 
-Only the following defects may be selected for repair:
-- Incorrect conflict resolution, including losing one side's changes or breaking behavior by mixing them.
-- Defects caused by combining new base-branch changes with the PR changes, including behavior, test, or CI failures in files without conflicts.
+For each finding, distinguish the failure, when it first occurred, and the basis for fixing it now. Send all remaining issues in either category to the current repair plan together.
 
-Verify the defect and its causal relationship to synchronization separately. Compare the pre-sync PR, the incoming base changes, and the resolution result, and cite the evidence. Being in the same file or being discovered after synchronization is not sufficient evidence of causation. When causation is unverified, state the missing evidence and do not select a fix based on inference. If the decision can be investigated within the current scope, record the necessary investigation under the adjudication report's unresolved premises.
+- **Damage caused by synchronization.** Include incorrect conflict resolution, such as losing one side's changes, and defects caused by combining the two sides. Include behavior, test, and CI failures in non-conflicted files.
+- **Unmet requirements of the PR itself.** Identify a regression introduced by the PR or missing required behavior against the stated goal's acceptance criteria or constraints, or an explicit request to repair the entire PR. Cite the obligation and the gap. Include qualifying PR defects even when present before synchronization, keeping them distinct from synchronization damage. Skip this category when neither a goal nor a request to repair the entire PR is provided, or when the request limits repairs to synchronization damage.
 
-Carry forward pre-existing design or edge-case issues unrelated to synchronization without fixing them. Record each submitted finding and the reason in the per-finding decisions, and exclude it from the issues selected for repair. Do not turn a carried finding into fix planning, implementation, or a final-gate rejection. Technical validity or a reviewer's REJECT alone does not start repair.
+Trace the same input and operation sequence on the pre-sync PR, the incoming base and the resolved version, from the entry point through branches and callees to downstream use. Even if an assignment or function already existed, state whether each version reaches the operation and which call or condition accounts for the difference. Discovery after synchronization alone does not establish causation. If evidence is insufficient, avoid assuming either origin. Record missing evidence and feasible investigation under unresolved premises in adjudication.
 
-Apply the same scope to initial review, follow-up review, adjudication, and the final check. This synchronization-specific repair scope takes precedence over any accompanying general criterion that accepts defects unrelated to the current work; do not broaden the scope.
+Respect explicit exclusions and work permissions. Carry unrelated pre-existing issues and optional improvements forward with a reason for each. Exclude them from repair planning, implementation and final-gate rejection. General criteria or a reviewer's REJECT alone cannot broaden this scope.
