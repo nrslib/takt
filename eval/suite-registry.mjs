@@ -850,7 +850,7 @@ const PREPARE_TARGET_OVERRIDES = {
     'rt', 'rc', 'rq', 'ne', 'np', 'nb', 'at', 'ac', 'aq', 'ae', 'ap', 'ab',
     'vd1', 'vd2', 'vn1', 'vn2', 'pd1',
   ].map((caseId) => `finding-realistic-premise-${caseId}`),
-  'fix-verification-applicable-inputs': ['f1', 'f2', 'f3', 'r1', 'r2', 'n1', 'n2', 'n3', 'n4', 'n5', 'a1', 'a2', 'a3', 'a4']
+  'fix-verification-applicable-inputs': ['f1', 'f2', 'f3', 'f4', 'r1', 'r2', 'n1', 'n2', 'n3', 'n4', 'n5', 'a1', 'a2', 'a3', 'a4', 'a5']
     .map((caseId) => `fix-verification-applicable-inputs-${caseId}`),
   'review-adjudication-applicable-inputs': ['a1', 'a2', 'a3', 'a4']
     .map((caseId) => `review-adjudication-applicable-inputs-${caseId}`),
