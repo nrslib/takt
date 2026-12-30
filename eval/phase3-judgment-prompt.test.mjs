@@ -10,6 +10,7 @@ import { StatusJudgmentBuilder } from '../dist/core/workflow/instruction/StatusJ
 import { parseWorkflowRuleCondition } from '../dist/core/models/workflow-rule-condition.js';
 import { generateStatusRulesComponents } from '../dist/core/workflow/instruction/status-rules.js';
 import { renderTemplate } from '../dist/shared/prompts/index.js';
+import { withProgressNotesGuidance } from '../dist/shared/prompts/progress-notes.js';
 import { buildWrappedSystemPrompt } from '../dist/agents/runner-prompt.js';
 import { invalidateAllResolvedConfigCache, invalidateGlobalConfigCache, loadPersonaPromptFromPath } from '../dist/infra/config/index.js';
 import { runAgent } from '../dist/agents/runner.js';
@@ -102,7 +103,7 @@ for (const language of ['ja', 'en']) {
       assert.doesNotMatch(prompts[variant], /<!--|\{\{#if|template: perform_phase3/);
     }
     assert.notEqual(prompts.baseline, prompts.candidate);
-    assert.equal(runnerSystem('baseline', language), 'conductor');
+    assert.equal(runnerSystem('baseline', language), withProgressNotesGuidance('conductor', language));
     assert.notEqual(sourceTemplate('baseline', language), sourceTemplate('candidate', language));
   });
 
@@ -190,7 +191,7 @@ test('assembles every configured case and variant without rendering grading expe
 });
 
 test('binds every case to providers isolated in its corresponding fixture', () => {
-  const fixtures = { 2: 'refund', 3: 'ingestion', 4: 'config', 5: 'refund', 7: 'signup', 8: 'inventory' };
+  const fixtures = { 2: 'refund', 3: 'ingestion', 4: 'config', 5: 'refund', 7: 'signup', 8: 'inventory', 9: 'signup', 10: 'signup', 11: 'signup' };
   for (const testCase of suite.tests) {
     const caseNumber = Number(testCase.description.split(' ')[0]);
     const fixture = fixtures[caseNumber];
