@@ -2537,13 +2537,23 @@ export class StepExecutor {
         responseSessionDiscarded,
       };
     };
-    let responseSessionDiscarded: true | undefined;
+    let responseSessionDiscarded: true | undefined = phase1Result.recovery?.sessionDiscarded === true
+      && (response.sessionId === undefined || isSessionDiscarded(response.sessionId))
+      ? true
+      : undefined;
     if (
       this.deps.liveIntervention !== undefined
       && executableStep.internalFreshSession !== true
       && response.status === 'done'
     ) {
-      ({ response, responseSessionDiscarded } = await drainLiveIntervention({ response }));
+      const initialPhase1Response: Phase1RecoveryResponse = {
+        response,
+        ...(phase1Result.recovery === undefined ? {} : { recovery: phase1Result.recovery }),
+        ...(responseSessionDiscarded === true ? { responseSessionDiscarded: true } : {}),
+      };
+      const drained = await drainLiveIntervention(initialPhase1Response);
+      response = drained.response;
+      responseSessionDiscarded = drained.responseSessionDiscarded;
     }
 
     // Provider failures should abort immediately.

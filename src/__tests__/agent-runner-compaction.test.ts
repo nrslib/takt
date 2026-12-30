@@ -77,7 +77,10 @@ describe('AgentRunner compaction recovery', () => {
 
   it('keeps the sent response when a compacted session is discarded before recovery sends', async () => {
     const sessionId = 'previous-thread';
-    const sentResponse = makeResponse('first response', sessionId);
+    const sentResponse = {
+      ...makeResponse('first response', sessionId),
+      providerUsage: { inputTokens: 4, outputTokens: 6, totalTokens: 10, usageMissing: false },
+    };
     const onStream = vi.fn();
     let discarded = false;
     const onDispatch = vi.fn();
@@ -97,7 +100,14 @@ describe('AgentRunner compaction recovery', () => {
       return makeResponse('recovered', sessionId);
     };
     getProviderMock.mockReturnValue({
-      ...makeProvider({ call, recoverFromCompaction, assessCompactedResponse: async () => ({ decision: 'needs_recovery' }) }),
+      ...makeProvider({
+        call,
+        recoverFromCompaction,
+        assessCompactedResponse: async () => ({
+          decision: 'needs_recovery',
+          usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0, usageMissing: false },
+        }),
+      }),
       validatesSessionAtDispatch: true,
     });
     const result = await new AgentRunner().run(undefined, 'first', makeRunOptions({
@@ -107,9 +117,22 @@ describe('AgentRunner compaction recovery', () => {
       },
     }));
 
-    expect(result).toMatchObject(sentResponse);
+    expect(result).toMatchObject({
+      status: 'error',
+      content: sentResponse.content,
+      error: 'Provider compaction recovery could not be sent because the session was discarded.',
+      failureCategory: 'provider_error',
+      providerUsage: sentResponse.providerUsage,
+    });
+    expect(result.sessionId).toBeUndefined();
     expect(onStream.mock.calls.filter(([event]) => event.type === 'result')).toEqual([
-      [{ type: 'result', data: { result: sentResponse.content, success: true, sessionId } }],
+      [{ type: 'result', data: {
+        result: sentResponse.content,
+        success: false,
+        sessionId,
+        error: 'Provider compaction recovery could not be sent because the session was discarded.',
+        failureCategory: 'provider_error',
+      } }],
     ]);
     expect(onDispatch).toHaveBeenCalledOnce();
     expect(recoverySend).not.toHaveBeenCalled();

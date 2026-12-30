@@ -2219,8 +2219,16 @@ export class ParallelRunner {
 
     for (const [sessionKey, updates] of updatesBySessionKey) {
       const currentSessionId = state.personaSessions.get(sessionKey);
-      const applicableUpdates = updates.filter((update) => update.expectedSessionId === currentSessionId
-        && resolveSessionId(sessionKey, update.sessionId) === update.sessionId);
+      const applicableUpdates = updates.filter((update) => {
+        const expectedSessionWasRemoved = update.expectedSessionId !== undefined
+          && update.removedSessionIds?.includes(update.expectedSessionId) === true;
+        const expectedSessionMatches = update.expectedSessionId === currentSessionId
+          || (currentSessionId === undefined
+            && update.sessionId !== undefined
+            && expectedSessionWasRemoved);
+        return expectedSessionMatches
+          && resolveSessionId(sessionKey, update.sessionId) === update.sessionId;
+      });
       const finalUpdate = applicableUpdates.at(-1);
       if (finalUpdate !== undefined) {
         for (const sessionId of finalUpdate.removedSessionIds ?? []) {

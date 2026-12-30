@@ -325,6 +325,73 @@ function giveBackConsumedStepIterations(state: WorkflowState, step: WorkflowStep
 describe('ParallelRunner terminal sub-step statuses', () => {
   afterEach(() => vi.restoreAllMocks());
 
+  it.each([
+    { currentSessionId: undefined, expectedSessionId: 'fresh-session' },
+    { currentSessionId: 'concurrent-session', expectedSessionId: 'concurrent-session' },
+  ])('handles recovered workflow_call sessions after a sibling removes its expected session ($currentSessionId)', async ({
+    currentSessionId,
+    expectedSessionId,
+  }) => {
+    const { deps } = makeRunner();
+    const state = makeState();
+    const sessionKey = 'shared-reviewer-session';
+    state.personaSessions.set(sessionKey, 'old-session');
+    const workflowCallStep = makeStep({
+      kind: 'workflow_call',
+      name: 'delegate',
+      call: 'child',
+      rules: [makeRule('COMPLETE', 'COMPLETE')],
+    });
+    const step = makeStep({
+      name: 'reviewers',
+      instruction: 'Run delegated review',
+      parallel: [workflowCallStep],
+      rules: [makeRule('all("COMPLETE")', 'COMPLETE')],
+    });
+    const workflowCallRunner = {
+      activateInvocation: vi.fn<WorkflowCallRunner['activateInvocation']>((call, _iteration, occurrence, resumeStackPrefix) => ({
+        stepName: call.name, occurrence, resumeStackPrefix, fail: vi.fn(), cancel: vi.fn(),
+      })),
+      resolveRuntime: vi.fn<WorkflowCallRunner['resolveRuntime']>(),
+      runIsolated: vi.fn<WorkflowCallRunner['runIsolated']>().mockImplementation(async () => {
+        if (currentSessionId === undefined) state.personaSessions.delete(sessionKey);
+        else state.personaSessions.set(sessionKey, currentSessionId);
+        return {
+          result: { response: makeAgentResponse({ persona: 'child' }), instruction: '' },
+          sessionUpdates: new Map([[sessionKey, {
+            expectedSessionId: 'old-session',
+            sessionId: 'fresh-session',
+            removedSessionIds: ['old-session'],
+          }]]),
+          sessionDiscards: [],
+          stateSync: { iteration: state.iteration },
+        };
+      }),
+    };
+    const runner = new ParallelRunner({
+      ...deps,
+      getCurrentWorkflowStack: () => [makeWorkflowResumePointEntry({ step: step.name, kind: 'parallel' })],
+      getWorkflowCallRunner: () => workflowCallRunner as unknown as WorkflowCallRunner,
+    });
+    const updatePersonaSession = vi.fn((key: string, sessionId: string | undefined) => {
+      if (sessionId === undefined) state.personaSessions.delete(key);
+      else state.personaSessions.set(key, sessionId);
+    });
+    vi.mocked(mockRuleEvaluation).mockImplementation((evaluatedStep) => (
+      evaluatedStep.name === step.name ? { index: 0, method: 'aggregate' } : undefined
+    ));
+
+    const result = await runner.runParallelStep(step, state, 'Run delegated review', 5, updatePersonaSession);
+
+    expect(result.response.status).toBe('done');
+    expect(state.personaSessions.get(sessionKey)).toBe(expectedSessionId);
+    if (currentSessionId === undefined) {
+      expect(updatePersonaSession).toHaveBeenCalledWith(sessionKey, 'fresh-session');
+    } else {
+      expect(updatePersonaSession).not.toHaveBeenCalledWith(sessionKey, 'fresh-session');
+    }
+  });
+
   it.each([false, true])('releases each sub-step display after execution (provider throws=%s)', async (throws) => {
     const { runner, deps } = makeRunner();
     deps.engineOptions.onStream = vi.fn();

@@ -305,6 +305,55 @@ describe('WorkflowEngine live intervention integration', () => {
     expect(delivered.map((record) => record.instructionIds)).toEqual([[1], [2]]);
   });
 
+  it('passes an initial Phase 1 discard to live intervention draining', async () => {
+    const store = new LiveInterventionFileStore(projectCwd, REPORT_DIR);
+    const config: WorkflowConfig = {
+      name: 'live-intervention-after-phase1-recovery',
+      maxSteps: 6,
+      initialStep: 'seed',
+      steps: [
+        makeStep('seed', { persona: 'reviewer', rules: [makeRule('done', 'review')] }),
+        makeStep('review', {
+          persona: 'reviewer',
+          session: 'continue',
+          rules: [makeRule('done', 'fix')],
+        }),
+        makeStep('fix', { persona: 'fixer', rules: [makeRule('done', 'COMPLETE')] }),
+      ],
+    };
+    const requests: Array<{ persona: string | undefined; instruction: string; sessionId: string | undefined }> = [];
+    vi.mocked(runAgent).mockImplementation(async (persona, instruction, options) => {
+      options.onPromptResolved?.({ systemPrompt: persona ?? '', userInstruction: instruction });
+      options.onDispatch?.(options.permissionMode);
+      requests.push({ persona, instruction, sessionId: options.sessionId });
+      if (persona === 'reviewer' && requests.length === 1) {
+        return makeResponse({ content: 'seeded session', sessionId: 'old-session' });
+      }
+      if (persona === 'reviewer' && requests.length === 2) {
+        await store.issue('Verify the recovered review in the next step.');
+        return makeResponse({
+          status: 'error',
+          content: '',
+          error: 'resume refused',
+          failureCategory: AGENT_FAILURE_CATEGORIES.SESSION_CONTINUATION_UNSUPPORTED,
+          sessionId: undefined,
+        });
+      }
+      if (persona === 'reviewer') {
+        return makeResponse({ content: 'recovered review', sessionId: undefined });
+      }
+      return makeResponse({ content: 'fixed', sessionId: 'fix-session' });
+    });
+    engine = new WorkflowEngine(config, projectCwd, 'test task', createEngineOptions(projectCwd, store));
+
+    const state = await engine.run();
+
+    expect(state.status).toBe('completed');
+    expect(requests.map(({ sessionId }) => sessionId)).toEqual([undefined, 'old-session', undefined, undefined]);
+    expect(requests[3]?.instruction).toContain('Verify the recovered review in the next step.');
+    expect(store.read()).toMatchObject({ pending: 0, deliveredNextStep: 1, deliveredSameSession: 0 });
+  });
+
   it.each(['new-live', undefined])('recovers a refused live session without duplicating delivery (fresh ID=%s)', async (freshSessionId) => {
     const store = new LiveInterventionFileStore(projectCwd, REPORT_DIR);
     const usage = vi.fn();

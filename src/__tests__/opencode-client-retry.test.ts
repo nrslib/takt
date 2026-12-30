@@ -11,6 +11,7 @@ import {
   OPENCODE_STREAM_TEXT_BYTE_LIMIT,
 } from '../infra/opencode/OpenCodeStreamHandler.js';
 import { AGENT_FAILURE_CATEGORIES } from '../shared/types/agent-failure.js';
+import { SessionDiscardedBeforeDispatch } from '../shared/types/session-dispatch.js';
 import {
   OpenCodeGuardSuite,
   type OpenCodeGuardEvaluation,
@@ -527,6 +528,51 @@ describe('OpenCodeClient retry', () => {
     expect(result.retryCount).toBe(2);
     expect(result.rateLimitInfo?.provider).toBe('opencode');
     expect(onStream.mock.calls.filter(([event]) => event.type === 'result')).toHaveLength(1);
+  });
+
+  it('未送信の購読再試行を挟んでも保持した429応答を返す', async () => {
+    vi.useFakeTimers();
+    const rateLimitError = 'HTTP 429: rate limit exceeded';
+    runPlans = [rateLimitPlan(rateLimitError), successfulRetryPlan()];
+    const { promptAsync, subscribe } = installOpenCodeMock();
+    const defaultSubscribe = subscribe.getMockImplementation();
+    if (defaultSubscribe === undefined) throw new Error('OpenCode subscribe mock is not installed');
+
+    let discarded = false;
+    subscribe.mockImplementationOnce(defaultSubscribe);
+    subscribe.mockImplementationOnce(async () => {
+      discarded = true;
+      throw new Error('fetch failed');
+    });
+    const markDispatched = vi.fn();
+    const sessionDispatchGuard = {
+      validate(sessionId: string | undefined) {
+        if (discarded && sessionId === 'session-1') {
+          throw new SessionDiscardedBeforeDispatch(sessionId);
+        }
+      },
+      markDispatched,
+    };
+    promptAsync.mockImplementation(async (payload) => {
+      const dispatch = payload as { validateSession?: () => void; onPromptDispatch?: () => void };
+      dispatch.validateSession?.();
+      dispatch.onPromptDispatch?.();
+    });
+
+    const pending = new OpenCodeClient().call('coder', 'prompt', {
+      cwd: '/tmp', model: 'opencode/big-pickle', sessionDispatchGuard,
+    });
+    await vi.advanceTimersByTimeAsync(750);
+
+    await expect(pending).resolves.toMatchObject({
+      status: 'rate_limited',
+      error: rateLimitError,
+      errorKind: 'rate_limit',
+      sessionId: 'session-1',
+    });
+    expect(subscribe).toHaveBeenCalledTimes(2);
+    expect(promptAsync).toHaveBeenCalledOnce();
+    expect(markDispatched).toHaveBeenCalledOnce();
   });
 
   it.each(['pending', 'running', 'completed'] as const)(

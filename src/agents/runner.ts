@@ -585,8 +585,21 @@ export class AgentRunner {
     } catch (error) {
       if (!(error instanceof SessionDiscardedBeforeDispatch) || previousCompactedTurn === undefined) throw error;
       const { response, resultEvent } = previousCompactedTurn;
-      if (resultEvent !== undefined) currentOptions.onStream?.(resultEvent);
-      return withCompactionUsage(response, usages);
+      const failure = 'Provider compaction recovery could not be sent because the session was discarded.';
+      if (resultEvent?.type === 'result') {
+        currentOptions.onStream?.({
+          ...resultEvent,
+          data: { ...resultEvent.data, success: false, error: failure, failureCategory: 'provider_error' },
+        });
+      }
+      const failedResponse: AgentResponse = {
+        ...response,
+        status: 'error',
+        error: failure,
+        failureCategory: 'provider_error',
+      };
+      if (failedResponse.sessionId === error.sessionId) delete failedResponse.sessionId;
+      return withCompactionUsage(failedResponse, usages);
     } finally {
       releaseCompactedSession?.();
     }

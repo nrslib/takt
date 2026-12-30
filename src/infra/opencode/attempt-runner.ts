@@ -720,9 +720,10 @@ interface OpenCodeCallState {
   maxAttempts: number;
 }
 
-const RETRY_ATTEMPT = { retry: true } as const;
+const RETRY_ATTEMPT = { retry: true, promptDispatched: false } as const;
 type OpenCodeAttemptResult = AgentResponse | {
   readonly retry: true;
+  readonly promptDispatched: boolean;
   readonly rateLimitBeforeRetry?: AgentResponse;
 };
 
@@ -967,7 +968,9 @@ export class OpenCodeAttemptRunner {
           rateLimitBeforeRetry,
         );
         if (!('retry' in result)) return result;
-        rateLimitBeforeRetry = result.rateLimitBeforeRetry;
+        rateLimitBeforeRetry = result.promptDispatched
+          ? result.rateLimitBeforeRetry
+          : rateLimitBeforeRetry;
       }
       throw new Error('Unreachable: OpenCode retry loop exhausted without returning');
     } finally {
@@ -1147,9 +1150,12 @@ export class OpenCodeAttemptRunner {
       await this.waitForRetryDelay(attempt, options.abortSignal);
       throwIfCallAborted();
       throwIfServerInvalidated();
-      if (!promptDispatched || failedSessionId === undefined) return RETRY_ATTEMPT;
+      if (!promptDispatched || failedSessionId === undefined) {
+        return promptDispatched ? { retry: true, promptDispatched: true } : RETRY_ATTEMPT;
+      }
       return {
-        ...RETRY_ATTEMPT,
+        retry: true,
+        promptDispatched: true,
         rateLimitBeforeRetry: this.buildRateLimitedResponse(
           agentType, failedSessionId, sanitizeAttemptError(message), attempt - 1,
         ),
@@ -2091,7 +2097,7 @@ export class OpenCodeAttemptRunner {
           await this.waitForRetryDelay(attempt, options.abortSignal);
           throwIfCallAborted();
           throwIfServerInvalidated();
-          return RETRY_ATTEMPT;
+          return { retry: true, promptDispatched: true };
         }
 
         if (toolGuardRecoveryAction === 'fresh_session') {
@@ -2109,7 +2115,7 @@ export class OpenCodeAttemptRunner {
           await this.waitForRetryDelay(attempt, options.abortSignal);
           throwIfCallAborted();
           throwIfServerInvalidated();
-          return RETRY_ATTEMPT;
+          return { retry: true, promptDispatched: true };
         }
       }
 
@@ -2129,7 +2135,7 @@ export class OpenCodeAttemptRunner {
         await this.waitForRetryDelay(attempt, options.abortSignal);
         throwIfCallAborted();
         throwIfServerInvalidated();
-        return RETRY_ATTEMPT;
+        return { retry: true, promptDispatched: true };
       }
 
       if (callState.toolGuardRecovery.freshSessionUsed) {
@@ -2294,7 +2300,7 @@ export class OpenCodeAttemptRunner {
       if (invalidationAfterRetryDelay !== undefined) {
         return buildServerInvalidationResponse(invalidationAfterRetryDelay);
       }
-      return RETRY_ATTEMPT;
+      return promptDispatched ? { retry: true, promptDispatched: true } : RETRY_ATTEMPT;
     }
 
     if (sessionId) {
