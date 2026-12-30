@@ -90,6 +90,25 @@ describe('PR HEADのActions実行とチェックの反映差', () => {
     expect((await fetchPrStatus(12, '/project')).ci.none).toBeUndefined();
   });
 
+  it.each([
+    { status: 'queued', conclusion: null, finished: false, passed: false },
+    { status: 'in_progress', conclusion: null, finished: false, passed: false },
+    { status: 'completed', conclusion: 'failure', finished: true, passed: false },
+    { status: 'completed', conclusion: 'success', finished: true, passed: true },
+  ])('観測期間後にスキップのみ見えても同じHEADの手動CIを判定する ($status, $conclusion)',
+    async ({ status, conclusion, finished, passed }) => {
+      const manual = { ...run(7, status, conclusion), event: 'workflow_dispatch',
+        workflowDatabaseId: skipped.workflowDatabaseId, createdAt: '2026-12-30T07:21:00Z' };
+      mockStatus([check(1, 'SKIPPED')], [skipped, manual]);
+      expect((await fetchPrStatus(12, '/project')).ci).toMatchObject({ finished, passed });
+    });
+
+  it('同じHEADでも別ブランチの手動実行はPRの判定に含めない', async () => {
+    const other = { ...run(7, 'queued', null), event: 'workflow_dispatch', headBranch: 'other' };
+    mockStatus([check(1, 'SKIPPED')], [skipped, other]);
+    expect((await fetchPrStatus(12, '/project')).ci).toMatchObject({ finished: true, passed: true });
+  });
+
   it('チェックにURLもワークフロー名もなくても登録済みのActionsを待つ', async () => {
     mockStatus([{ ...check(1, 'SUCCESS'), detailsUrl: null, workflowName: null }], [run(2, 'queued', null)]);
     expect((await fetchPrStatus(12, '/project')).ci).toMatchObject({ finished: false, passed: false });

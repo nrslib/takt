@@ -239,7 +239,7 @@ async function summarizePrStatus(raw: z.infer<typeof PrStatusSchema>, cwd: strin
   const result = inspectRuns ? await listHeadRuns(raw, observedTarget, cwd, options) : undefined;
   const listed = Array.isArray(result) ? result : undefined;
   // Only an empty unfiltered list proves absence. Other events are not PR verdicts.
-  const relevant = listed?.filter(run => (run.event === 'pull_request' || run.event === 'push')
+  const relevant = listed?.filter(run => ['pull_request', 'push', 'workflow_dispatch'].includes(run.event)
     && (raw.headRefName === undefined || run.headBranch === raw.headRefName));
   const externalOnly = result === 'denied' && raw.statusCheckRollup.length > 0
     && raw.statusCheckRollup.every(check => check.__typename === 'StatusContext'
