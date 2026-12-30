@@ -1,18 +1,33 @@
 import type { PrCiSlot } from '../../core/workflow/system/pr-execution-context.js';
 import type { TaskRecord } from '../../infra/task/schema.js';
-import { assertTaskExecutionCurrent } from '../../infra/task/taskExecutionOwnership.js';
+import { TaskExecutionSupersededError } from '../../infra/task/taskExecutionOwnership.js';
 import { assertTaskStopHandled } from '../../infra/task/taskStop.js';
 
 interface WaitingExecution {
   executionId: string;
+  controller: AbortController;
   complete?: (error?: unknown) => void;
 }
 
 export class PrCiWaitQueue {
   private readonly waiting = new Map<string, WaitingExecution>();
 
-  isWaiting = (task: TaskRecord): boolean => task.execution_id !== undefined
+  isWaiting = (task: TaskRecord): boolean => task.status === 'running' && task.execution_id !== undefined
     && this.waiting.get(task.name)?.executionId === task.execution_id;
+
+  has(name: string): boolean {
+    return this.waiting.has(name);
+  }
+
+  reconcile(tasks: readonly TaskRecord[]): void {
+    for (const [name, entry] of this.waiting) {
+      if (tasks.some(task => task.name === name && this.isWaiting(task))) continue;
+      this.waiting.delete(name);
+      const error = new TaskExecutionSupersededError(entry.executionId);
+      entry.complete?.(error);
+      entry.controller.abort(error);
+    }
+  }
 
   snapshot() {
     const ciWaiting = [...this.waiting.keys()];
@@ -22,13 +37,17 @@ export class PrCiWaitQueue {
     };
   }
 
-  slot(name: string, executionId: string): PrCiSlot {
+  slot(name: string, executionId: string): PrCiSlot & { signal: AbortSignal } {
+    const controller = new AbortController();
     return {
+      signal: controller.signal,
       release: () => {
+        controller.signal.throwIfAborted();
         if (this.waiting.has(name)) throw new Error('PR task already released its slot');
-        this.waiting.set(name, { executionId });
+        this.waiting.set(name, { executionId, controller });
       },
       acquire: async signal => {
+        controller.signal.throwIfAborted();
         const entry = this.waiting.get(name);
         if (!entry || entry.executionId !== executionId || entry.complete) throw new Error('Invalid PR slot request');
         if (signal.aborted) return;
@@ -47,11 +66,11 @@ export class PrCiWaitQueue {
   }
 
   resume(name: string, tasks: readonly TaskRecord[], concurrency: number): boolean {
+    this.reconcile(tasks);
     const entry = this.waiting.get(name);
     if (!entry?.complete) return false;
     const task = tasks.find(record => record.name === name);
     try {
-      assertTaskExecutionCurrent(task, entry.executionId);
       assertTaskStopHandled(task!);
     } catch (error) {
       entry.complete(error);
@@ -64,7 +83,7 @@ export class PrCiWaitQueue {
     return true;
   }
 
-  finish(name: string): void {
-    this.waiting.delete(name);
+  finish(name: string, executionId: string): void {
+    if (this.waiting.get(name)?.executionId === executionId) this.waiting.delete(name);
   }
 }

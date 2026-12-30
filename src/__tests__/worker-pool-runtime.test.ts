@@ -309,6 +309,7 @@ it('keeps the worker available when a superseded execution settles beside its re
   const runtime = new BuiltinProjectRuntime('/project', finished, fatal);
   try {
     expect(await runtime.start('a', 'builtin')).toEqual({ kind: 'started' });
+    expect(await runtime.inspect()).toMatchObject({ tasks: [{ taskName: 'a' }] });
     expect(await runtime.start('a', 'builtin')).toEqual({ kind: 'started' });
     old.reject(new TaskExecutionSupersededError('old-execution'));
     await new Promise<void>((resolve) => setImmediate(resolve));
@@ -318,7 +319,52 @@ it('keeps the worker available when a superseded execution settles beside its re
     current.resolve({ runSlug: 'new-run', completion: { success: true, interrupted: false } });
     await vi.waitFor(() => expect(finished).toHaveBeenCalledExactlyOnceWith('a'));
   } finally {
+    if (doubles.execute.mock.calls.length > 0) old.reject(new TaskExecutionSupersededError('old-execution'));
     current.resolve({ runSlug: 'new-run', completion: { success: true, interrupted: false } });
+    await runtime.close();
+  }
+});
+
+it.each(['polling', 'ready', 'before-resume'] as const)('CI待機中に再投入したタスクの旧実行だけを中断する (%s)', async (phase) => {
+  const pending = { ...doubles.records()[0], source: 'pr_review', pr_number: 123, branch: 'feature/pr',
+    base_branch: 'main', worktree: true, workflow: 'merge-review', merge_task: true, merge_method: 'squash',
+    merge_head_repository_url: '/remote', merge_head_repository_push_urls: ['/remote'],
+    merge_initial_head_sha: 'a'.repeat(40), merge_clone_prepared: true, merge_threat_check_max_diff_bytes: 1000 };
+  doubles.records.mockReturnValue([pending]);
+  const running = (id: string) => ({ ...pending, status: 'running', execution_id: id });
+  for (const id of ['old', 'new']) {
+    doubles.claim.mockReturnValueOnce({ kind: 'claimed',
+      task: toTaskInfo('/project', '/project/.takt/tasks.yaml', running(id)) });
+  }
+  const current = deferred<{ runSlug: string; completion: { success: boolean; interrupted: boolean } }>();
+  doubles.execute.mockImplementationOnce(async (_task, _runner, _cwd, _options, { ciSlot, abortSignal }) => {
+    ciSlot.release();
+    if (phase !== 'polling') await ciSlot.acquire(abortSignal);
+    else await new Promise<void>(resolve => abortSignal.addEventListener('abort', () => resolve(), { once: true }));
+    if (abortSignal.reason instanceof TaskExecutionSupersededError) throw abortSignal.reason;
+    return { runSlug: 'old', completion: { success: false, interrupted: true } };
+  }).mockReturnValueOnce(current.promise);
+  const fatal = vi.fn();
+  const runtime = new BuiltinProjectRuntime('/project', vi.fn(), fatal);
+  try {
+    expect(await runtime.start('a', 'builtin')).toEqual({ kind: 'started' });
+    const previous = doubles.execute.mock.calls[0]![4].abortSignal;
+    doubles.records.mockReturnValue([running('old')]);
+    expect(await runtime.inspect()).toMatchObject({ ciWaiting: ['a'] });
+    doubles.records.mockReturnValue([pending]);
+    if (phase === 'before-resume') {
+      expect(await runtime.start('a', 'builtin')).toEqual({ kind: 'declined' });
+      expect(doubles.claim).toHaveBeenCalledOnce();
+    }
+    expect(await runtime.inspect()).toEqual({ available: true, concurrency: 3, tasks: [{ taskName: 'a', mergeTask: true }] });
+    expect(previous.reason).toBeInstanceOf(TaskExecutionSupersededError);
+    expect(await runtime.start('a', 'builtin')).toEqual({ kind: 'started' });
+    expect(doubles.execute).toHaveBeenCalledTimes(2);
+    expect(doubles.execute.mock.calls[1]![4].abortSignal.aborted).toBe(false);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(fatal).not.toHaveBeenCalled();
+  } finally {
+    current.resolve({ runSlug: 'retry', completion: { success: true, interrupted: false } });
     await runtime.close();
   }
 });

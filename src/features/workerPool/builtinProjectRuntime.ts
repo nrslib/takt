@@ -115,8 +115,10 @@ export class BuiltinProjectRuntime implements WorkerProject {
       const owner = getProjectExecutionOwner(this.cwd);
       const available = autoRun && this.preparationFailure === undefined
         && (owner === undefined || owner.pid === process.pid);
-      const tasks = this.store.read().tasks.filter((task) => {
-        if (!available || [...this.active.values()].includes(task.name) || task.status !== 'pending' || task.goal_id === undefined || task.deletion !== undefined) return false;
+      const records = this.store.read().tasks;
+      this.ciWait.reconcile(records);
+      const tasks = records.filter((task) => {
+        if (!available || task.status !== 'pending' || task.goal_id === undefined || task.deletion !== undefined) return false;
         try {
           const goal = new GoalStore(this.cwd).getSync(task.goal_id);
           if (isGoalPaused(goal) || goal.executionStatus === 'aborted') return false;
@@ -269,7 +271,8 @@ export class BuiltinProjectRuntime implements WorkerProject {
 
   private async startTask(taskName: string, workerName: string, deadlineAt: number | undefined): Promise<ProjectStartResult> {
     if (this.controller.signal.aborted) return { kind: 'declined' };
-    if ([...this.active.values()].includes(taskName)) {
+    // A superseded execution can still be settling when its retry is claimed.
+    if (this.ciWait.has(taskName)) {
       try {
         return this.ciWait.resume(taskName, this.store.read().tasks, this.refreshConcurrency())
           ? { kind: 'started' } : { kind: 'declined' };
@@ -332,14 +335,16 @@ export class BuiltinProjectRuntime implements WorkerProject {
       return { kind: 'declined' };
     }
     const task = claim.task;
+    const ciSlot = task.data?.merge_task && task.executionId ? this.ciWait.slot(taskName, task.executionId) : undefined;
+    const abortSignal = ciSlot ? AbortSignal.any([this.controller.signal, ciSlot.signal]) : this.controller.signal;
     let settled = false;
     const execution = withExecutionEnvironmentRefresher(
       (action, signal) => this.withAssignedGithubAccount(action, undefined, signal),
       () => executeRunTaskAndCompleteWithDetails(task, this.runner, this.cwd, undefined,
-        { abortSignal: this.controller.signal, outputMode: 'silent',
-          ...(task.data?.merge_task && task.executionId ? { ciSlot: this.ciWait.slot(taskName, task.executionId) } : {}) },
+        { abortSignal, outputMode: 'silent', ...(ciSlot ? { ciSlot } : {}) },
         ignoreExceed ? { ignoreIterationLimit: true } : undefined),
     ).then((result) => {
+        ciSlot?.signal.throwIfAborted();
         if (result.completion === undefined || result.runSlug === undefined) throw new Error('Goal task result was not saved');
         void publishGoalTaskCompletion(this.cwd, this.runner, task, goalId, result.runSlug, result.completion, this.controller.signal);
         settled = true;
@@ -350,7 +355,7 @@ export class BuiltinProjectRuntime implements WorkerProject {
       })
       .finally(() => {
         if (!settled) this.controller.abort();
-        this.ciWait.finish(taskName);
+        if (task.executionId) this.ciWait.finish(taskName, task.executionId);
         this.active.delete(execution);
         this.releaseIdleLock();
         if (settled && ![...this.active.values()].includes(taskName)) this.finished(taskName);

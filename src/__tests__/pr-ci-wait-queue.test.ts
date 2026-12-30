@@ -26,6 +26,7 @@ describe('PRのCI待ちからの再開', () => {
     expect(queue.isWaiting({ ...task, execution_id: 'new' })).toBe(false);
     expect(queue.resume(task.name, [task], 1)).toBe(false);
     const resumed = slot.acquire(controller.signal);
+    queue.finish(task.name, 'superseded-run');
     expect(queue.snapshot().ready).toEqual(['merge']);
     expect(queue.resume(task.name, [task, running('other')], 1)).toBe(false);
     expect(queue.resume(task.name, [task], 1)).toBe(true);
@@ -40,7 +41,7 @@ describe('PRのCI待ちからの再開', () => {
     controller.abort();
     await resumed;
     expect(queue.resume(task.name, [task], 1)).toBe(false);
-    queue.finish(task.name);
+    queue.finish(task.name, task.execution_id!);
     expect(queue.snapshot()).toEqual({ ciWaiting: [], ready: [] });
   });
 
