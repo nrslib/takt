@@ -159,7 +159,7 @@ export function useGoalDeletion(available: boolean, refresh: () => void, goals: 
 export function GoalDeletionCheckbox({ goal, deletion }: { goal: Goal; deletion: ReturnType<typeof useGoalDeletion> }) {
   if (!deletion.available || goal.deletionVersion === undefined) return null;
   return <label className="goal-selection"><input type="checkbox" checked={deletion.selected.has(goal.id)} disabled={!deletion.canSelect(goal)}
-    onChange={() => deletion.toggle(goal)} aria-label={`${titleOf(goal)} · ${goal.repository} · ${goal.goalId} を選択`} /></label>;
+    onChange={() => deletion.toggle(goal)} aria-label={`${titleOf(goal)} · ${goal.repository} · ${goal.goalId} を削除対象に選択`} /></label>;
 }
 
 export function GoalDeletionBatchActions({ deletion }: { deletion: ReturnType<typeof useGoalDeletion> }) {

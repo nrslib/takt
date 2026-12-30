@@ -6322,7 +6322,7 @@ steps:
       for (const goal of selected) {
         await row(goal).waitFor();
         await row(goal).getByRole('checkbox', {
-          name: `${goal.title} · ${goal.repository} · ${goal.goalId} を選択`, exact: true,
+          name: `${goal.title} · ${goal.repository} · ${goal.goalId} を削除対象に選択`, exact: true,
         }).check();
         expect(await row(goal).getByRole('checkbox').isChecked()).toBe(true);
       }
