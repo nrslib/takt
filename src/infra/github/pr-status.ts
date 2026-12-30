@@ -80,8 +80,7 @@ async function listHeadRuns(
       if (run.headSha !== raw.headRefOid || reference.id !== run.databaseId
         || reference.repository.toLowerCase() !== repository.toLowerCase()) return undefined;
     }
-    return runs.filter(run => (run.event === 'pull_request' || run.event === 'push')
-      && (raw.headRefName === undefined || run.headBranch === raw.headRefName));
+    return runs;
   } catch (error) {
     options?.signal?.throwIfAborted();
     if (error instanceof Error && /HTTP 403\b/i.test(error.message)
@@ -234,18 +233,18 @@ async function summarizePrStatus(raw: z.infer<typeof PrStatusSchema>, cwd: strin
   const observed = elapsedMs !== undefined && elapsedMs >= PR_CI_OBSERVATION_WINDOW_MS;
   const inferAbsence = (options?.ci ?? 'auto') === 'auto' && raw.statusCheckRollup.length === 0
     && raw.mergeStateStatus === 'CLEAN' && observed && options?.rerun === undefined;
-  const hasActions = raw.statusCheckRollup.some(check => check.__typename === 'CheckRun'
-    && (check.workflowName || check.detailsUrl?.includes('/actions/runs/') || check.conclusion === 'SKIPPED'));
-  const external = raw.headRefName !== undefined && raw.statusCheckRollup.some(check =>
-    check.__typename === 'StatusContext' || check.detailsUrl);
   const inspectRuns = observedTarget !== undefined && raw.state === 'OPEN' && options?.ci !== 'skip'
-    && (raw.statusCheckRollup.length === 0 || hasActions || external)
     && raw.statusCheckRollup.every(check => check.__typename === 'CheckRun'
       ? check.status === 'COMPLETED' : check.state !== 'PENDING');
   const result = inspectRuns ? await listHeadRuns(raw, observedTarget, cwd, options) : undefined;
   const listed = Array.isArray(result) ? result : undefined;
-  const externalOnly = result === 'denied' && external && !hasActions;
-  const current = await currentCheckRuns(raw.statusCheckRollup, raw.headRefOid, listed ?? [], cwd, options, target);
+  // Only an empty unfiltered list proves absence. Other events are not PR verdicts.
+  const relevant = listed?.filter(run => (run.event === 'pull_request' || run.event === 'push')
+    && (raw.headRefName === undefined || run.headBranch === raw.headRefName));
+  const externalOnly = result === 'denied' && raw.statusCheckRollup.length > 0
+    && raw.statusCheckRollup.every(check => check.__typename === 'StatusContext'
+      || (!check.workflowName && check.detailsUrl && !check.detailsUrl.includes('/actions/runs/')));
+  const current = await currentCheckRuns(raw.statusCheckRollup, raw.headRefOid, relevant ?? [], cwd, options, target);
   const checks = current.checks.map((check) => {
     if (check.__typename === 'StatusContext') {
       return {
@@ -287,7 +286,8 @@ async function summarizePrStatus(raw: z.infer<typeof PrStatusSchema>, cwd: strin
   const skippedOnly = current.checks.length > 0 && current.checks.every(check =>
     check.__typename === 'CheckRun' && check.conclusion === 'SKIPPED');
   if (current.currentRuns.some(run => run.status !== 'completed')
-    || (inspectRuns && !externalOnly && (listed === undefined || (skippedOnly && !observed && status.ci.passed)))) {
+    || (inspectRuns && listed === undefined && !externalOnly)
+    || (inspectRuns && skippedOnly && !observed && status.ci.passed)) {
     status.ci.finished = false;
     status.ci.passed = false;
   }

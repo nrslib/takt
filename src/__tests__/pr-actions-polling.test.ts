@@ -85,6 +85,24 @@ describe('PR HEADのActions実行とチェックの反映差', () => {
     expect((await fetchPrStatus(12, '/project', { ci: 'skip' })).ci.skipped).toBe(true);
   });
 
+  it('手動実行が同じHEADにあればCI対象なしと判定しない', async () => {
+    mockStatus([], [{ ...run(7, 'queued', null), event: 'workflow_dispatch' }]);
+    expect((await fetchPrStatus(12, '/project')).ci.none).toBeUndefined();
+  });
+
+  it('チェックにURLもワークフロー名もなくても登録済みのActionsを待つ', async () => {
+    mockStatus([{ ...check(1, 'SUCCESS'), detailsUrl: null, workflowName: null }], [run(2, 'queued', null)]);
+    expect((await fetchPrStatus(12, '/project')).ci).toMatchObject({ finished: false, passed: false });
+  });
+
+  it('外部のスキップ済みチェックだけならActions権限がなくても観測期間後に完了する', async () => {
+    mockStatus([{ ...check(1, 'SKIPPED'), detailsUrl: 'https://external.example/jobs/1', workflowName: null }],
+      new Error('HTTP 403'));
+    vi.mocked(observePrCi).mockResolvedValueOnce(PR_CI_OBSERVATION_WINDOW_MS - 1);
+    expect((await fetchPrStatus(12, '/project')).ci.finished).toBe(false);
+    expect((await fetchPrStatus(12, '/project')).ci).toMatchObject({ finished: true, passed: true });
+  });
+
   it('チェック0件で観測期間経過後もActionsの不在が確認できた場合だけ対象なしにする', async () => {
     mockStatus([], new Error('HTTP 403'));
     expect((await fetchPrStatus(12, '/project')).ci.none).toBeUndefined();
