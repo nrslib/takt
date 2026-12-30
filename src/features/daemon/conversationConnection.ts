@@ -3,7 +3,7 @@ import { type Socket } from 'node:net';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import type { DaemonOwner } from '../../infra/daemon/owner.js';
 import { IpcRequestTiming, type IpcTimingOutput } from '../../shared/utils/ipc-request-timing.js';
-import type { ConversationDelivery, ConversationInput, SnapshotItem, SnapshotRead } from '../manager/conversationPort.js';
+import type { ConversationDelivery, ConversationIpcInput, SnapshotItem, SnapshotRead } from '../manager/conversationPort.js';
 import { conversationErrorResult, ConversationError } from '../manager/conversationErrors.js';
 import { createTuiConversationPort } from '../manager/tuiConversationPort.js';
 import { ConversationRequestSchema } from './conversationRequests.js';
@@ -33,7 +33,7 @@ export interface DaemonRestartControl {
   restart(): void;
 }
 
-export function attachConversationConnection(socket: Socket, service: ConversationInput, configDirectory: string, capability: string, owner: DaemonOwner,
+export function attachConversationConnection(socket: Socket, service: ConversationIpcInput, configDirectory: string, capability: string, owner: DaemonOwner,
   onInitializingChange: (difference: number) => void, timingOutput: IpcTimingOutput | undefined, inspectWorkers?: WorkerPoolInspector, daemonRestart?: DaemonRestartControl) {
   const decoder = new ConversationFrameDecoder();
   const owned = new Map<string, 'daemon' | 'repository' | 'workspace'>();
@@ -190,8 +190,12 @@ export function attachConversationConnection(socket: Socket, service: Conversati
       } else {
         if (!owned.has(request.params.attachmentId)) throw new ConversationError('unavailable_attachment');
         switch (request.method) {
+          case 'image_input_directory': {
+            response({ path: await service.openImageInputDirectory(request.params.attachmentId) });
+            break;
+          }
           case 'prepare_image': {
-            response(await service.prepareImage(request.params));
+            response(await service.prepareImage({ ...request.params, handedOff: true }));
             break;
           }
           case 'submit': {
@@ -254,7 +258,7 @@ export function attachConversationConnection(socket: Socket, service: Conversati
       directorWeb = request.requestId === DIRECTOR_HELLO_ID;
       const restartGeneration = daemonRestart?.generation();
       const result = directorWeb
-        ? { owner, features: { inheritAgentOverrides: true, workerStatus: inspectWorkers !== undefined, webOperationIds: true, quintProposalVerification: true, proposalIssueChoice: true, proposalDiscussion: true, directorGoalDeletion: true, directorProposalBatch: true, goalAgreementVersions: true,
+        ? { owner, features: { inheritAgentOverrides: true, workerStatus: inspectWorkers !== undefined, webOperationIds: true, imageInputHandoff: true, quintProposalVerification: true, proposalIssueChoice: true, proposalDiscussion: true, directorGoalDeletion: true, directorProposalBatch: true, goalAgreementVersions: true,
           ...(restartGeneration === undefined ? {} : { restartGeneration }) } } : { owner };
       respond({ protocolVersion: 1, type: 'response', requestId: request.requestId, result }, timing, false);
       return;

@@ -1963,16 +1963,31 @@ function useLegacyHello() {
   });
 }
 
-it('prepares a pasted image on an IPC peer without the newer Web receipt capability', async () => {
-  const hello = useLegacyHello();
+it.each(['current', 'baseline'] as const)('delivers a pasted image through the %s daemon', async (peer) => {
+  const hello = peer === 'baseline' ? useLegacyHello() : undefined;
+  const methods: string[] = [];
+  const [helloRequest, ...requests] = ConversationRequestSchema.options;
+  const baseline = z.discriminatedUnion('method', [helloRequest,
+    ...requests.filter((entry) => entry.shape.method.value !== 'image_input_directory')]);
+  const parse = peer === 'baseline' ? baseline.parse.bind(baseline) : ConversationRequestSchema.parse.bind(ConversationRequestSchema);
+  const wire = vi.spyOn(ConversationRequestSchema, 'parse').mockImplementation((input, options) => {
+    if (typeof input === 'object' && input !== null && 'method' in input && typeof input.method === 'string') methods.push(input.method);
+    return parse(input, options);
+  });
+  const prepare = fixture.input.prepareImage.bind(fixture.input);
+  const image = vi.spyOn(fixture.input, 'prepareImage').mockImplementation((input) => {
+    return prepare(peer === 'baseline' ? { attachmentId: input.attachmentId, sourcePath: input.sourcePath } : input);
+  });
   try {
     const response = await api('image-message', { images: [clipboardPng.toString('base64')],
       command: { kind: 'message', target: 'director', text: '' } });
     expect(response.status, await response.clone().text()).toBe(202);
     await fixture.settled();
     expect(receivedImages.mock.calls).toEqual([[[clipboardPng]]]);
-    expect((await json('state?target=director')).webOperationIds).toBeUndefined();
-  } finally { hello.mockRestore(); }
+    expect(methods.filter((method) => method === 'image_input_directory' || method === 'prepare_image')).toEqual(
+      peer === 'baseline' ? ['prepare_image'] : ['image_input_directory', 'prepare_image']);
+    expect(image.mock.calls[0]?.[0].sourcePath).toContain(peer === 'baseline' ? '.takt/tmp/images/' : 'conversation-image-inputs/');
+  } finally { hello?.mockRestore(); wire.mockRestore(); image.mockRestore(); }
 });
 
 it('waits for legacy queued turns before sending once with saved overrides and skips unsupported Worker requests', async () => {

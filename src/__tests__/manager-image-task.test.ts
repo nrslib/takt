@@ -3,6 +3,7 @@ import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ConversationImageMetadata } from '../infra/conversations/imageAttachments.js';
 import { FileAsyncLock, type DaemonSaveAttempt, type MeasureSaveWrite } from '../infra/daemon/lock.js';
+import type { DiagnosticWriter } from '../infra/daemon/diagnostics.js';
 import { withManagerImageTask, readManagerImageTask, registerManagerImageRun, normalizeManagerImageTaskOrder,
   copyPrivateTaskAttachments, replacePrivateStagedOrder } from '../features/tasks/managerImageAttachments.js';
 import { buildRunPaths, buildRunPathsFromRunsDirectory } from '../core/workflow/run/run-paths.js';
@@ -43,8 +44,8 @@ vi.mock('../infra/conversations/imageAttachments.js', () => ({ ConversationImage
   exclusiveWithAcquisitionTimeout<T>(action: (measureWrite: MeasureSaveWrite) => Promise<T>) {
     return action((write) => write());
   }
-  exclusiveForSave<T>(action: (attempt: DaemonSaveAttempt) => Promise<T>) {
-    return new FileAsyncLock().save([this.directory], { signal: new AbortController().signal, operation: 'image-attachments' }, action);
+  exclusiveForSave<T>(action: (attempt: DaemonSaveAttempt) => Promise<T>, options?: { diagnosticWriter?: DiagnosticWriter }) {
+    return new FileAsyncLock().save([this.directory], { signal: new AbortController().signal, operation: 'image-attachments', ...options }, action);
   }
 } }));
 const root = resolve('/managed/project');

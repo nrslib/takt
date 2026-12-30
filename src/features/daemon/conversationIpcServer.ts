@@ -5,7 +5,7 @@ import { randomBytes } from 'node:crypto';
 import { conversationIpcEndpoint, readDaemonIpcState, writeDaemonIpcState } from '../../infra/daemon/ipcEndpoint.js';
 import { isDaemonOwnerRunning, type DaemonOwner } from '../../infra/daemon/owner.js';
 import { openIpcTimingLog } from '../../infra/daemon/ipcTimingLog.js';
-import type { ConversationInput } from '../manager/conversationPort.js';
+import type { ConversationIpcInput } from '../manager/conversationPort.js';
 import type { WorkerPoolInspector } from '../../core/worker-pool/inspection.js';
 import { attachConversationConnection, type DaemonRestartControl } from './conversationConnection.js';
 import { announceIpcTiming } from '../../shared/utils/ipc-request-timing.js';
@@ -43,7 +43,7 @@ async function prepareEndpoint(configDirectory: string, endpoint: string, owner:
   await unlink(endpoint);
 }
 
-export async function createConversationIpcServer(configDirectory: string, owner: DaemonOwner, service: ConversationInput, enableTiming = false,
+export async function createConversationIpcServer(configDirectory: string, owner: DaemonOwner, service: ConversationIpcInput, enableTiming = false,
   inspectWorkers?: WorkerPoolInspector, daemonRestart?: DaemonRestartControl) {
   const endpoint = conversationIpcEndpoint(configDirectory, process.platform, process.getuid?.() ?? 0);
   await prepareEndpoint(configDirectory, endpoint, owner);

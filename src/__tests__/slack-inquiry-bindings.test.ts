@@ -8,7 +8,7 @@ vi.mock('../infra/daemon/privateFile.js', () => ({
 }));
 vi.mock('../infra/daemon/lock.js', () => ({ FileAsyncLock: class {
   async save<T>(_paths: readonly string[], { signal }: { signal: AbortSignal }, action: (attempt: DaemonSaveAttempt) => Promise<T>): Promise<T> {
-    return action({ signal, measureWrite: (write) => write(), write: (write) => write(signal),
+    return action({ signal, measureWrite: (write) => write(), write: (write) => write(signal), writePending: (write) => write(signal),
       writeFile: async (path, content, measureWrite = (write) => write()) => {
         signal.throwIfAborted();
         await measureWrite(() => files.write(path, content, signal));

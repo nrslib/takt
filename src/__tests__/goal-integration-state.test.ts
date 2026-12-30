@@ -1845,7 +1845,7 @@ describe('branch and local completion guards', () => {
 
     const pending = integrateGoalTask('/project', goal.id, 'task', sourceSha, undefined, policy, 'ja', false);
     await vi.waitFor(() => expect(agreement.lock).toHaveBeenCalled());
-    expect(agreement.lock).toHaveBeenCalledWith('/project', goal.id, undefined, expect.any(Function));
+    expect(agreement.lock).toHaveBeenCalledWith('/project', goal.id, undefined, expect.any(Function), true);
     expect(doubles.merge).not.toHaveBeenCalled();
     expect(doubles.update).not.toHaveBeenCalled();
     release();

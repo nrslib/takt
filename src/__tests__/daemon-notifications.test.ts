@@ -42,6 +42,24 @@ describe('DaemonNotifications', () => {
     await rm(root, { recursive: true, force: true });
   });
 
+  it('replays saved proposals after the durable notification handoff or history-only save', async () => {
+    const notifications = new DaemonNotifications(root);
+    const proposal = { id: 'individual-proposal', message: 'A proposal', proposalEvent: { proposals: [] } };
+    const history = { ...proposal, id: 'history-only-proposal' };
+    await notifications.save(proposal, signal, undefined, 'notice');
+    await notifications.save(history, signal, undefined, 'history');
+
+    expect(await notifications.canReplayProposal(proposal.id)).toBe(false);
+    expect(await notifications.canReplayProposal(history.id)).toBe(true);
+    const send = vi.fn();
+    await notifications.enqueue(proposal, signal, () => send);
+
+    const restored = new DaemonNotifications(root);
+    expect(await restored.canReplayProposal(proposal.id)).toBe(true);
+    await restored.enqueue(proposal, signal, () => send);
+    expect(send).toHaveBeenCalledOnce();
+  });
+
   it('does not read notification files again when the directory is unchanged', async () => {
     const notifications = new DaemonNotifications(root);
     await notifications.save({ id: 'first', message: 'one' }, signal);

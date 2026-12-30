@@ -13,6 +13,25 @@ export class DaemonStorageDeadlineError extends DOMException {
   constructor(deadline: DOMException) { super(deadline.message, deadline.name); }
 }
 
+/** The caller can retry the directory sync without publishing the file again. */
+export class PublishedFileSyncError extends Error {
+  constructor(cause: unknown) { super('Published file directory sync failed', { cause }); }
+}
+
+/** An EIO from a read outside the storage layer's save retry boundary. */
+export class DaemonSettlementReadError extends Error {
+  readonly code = 'EIO';
+  constructor(cause: Error) { super(cause.message, { cause }); }
+}
+
+export async function readForSettlement<T>(read: () => Promise<T>): Promise<T> {
+  try { return await read(); }
+  catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'EIO') throw new DaemonSettlementReadError(error);
+    throw error;
+  }
+}
+
 export function isDaemonStorageDeadlineExhausted(error: unknown): boolean {
   return error instanceof DaemonStorageDeadlineError
     || error instanceof AggregateError && error.errors.some(isDaemonStorageDeadlineExhausted);

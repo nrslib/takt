@@ -581,7 +581,11 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   useManagerInput({
     exiting, active, isRegistering, savingAnswer, editorRef: discussion !== null ? discussionEditorRef : answerTarget !== null ? answerEditorRef : editorRef,
     edit: discussion !== null ? editDiscussion : answerTarget !== null ? editAnswer : edit, submit, images, currentHandlers: currentInputHandlers,
-    onExit: () => { void images.stop().then(onExit); }, contentWidth, canApprove,
+    onExit: () => {
+      const stopping = images.stop();
+      client.close();
+      void stopping.then(onExit);
+    }, contentWidth, canApprove,
     abortTurn: () => {
       const running = latest.current.state?.running;
       if (running?.kind !== 'verify_summary_quint') setPending(null);

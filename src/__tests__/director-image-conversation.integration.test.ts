@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import * as files from 'node:fs/promises';
 import { mkdir, readFile, readdir, unlink, writeFile } from 'node:fs/promises';
-import { join, relative, sep } from 'node:path';
+import { basename, dirname, join, relative, sep } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createDirectorTurnExecutor } from '../features/director/turnExecutor.js';
 import { createSessionImageAttachmentStore } from '../features/interactive/imageAttachments.js';
@@ -37,6 +38,7 @@ import { FileAsyncLock } from '../infra/daemon/lock.js';
 import { installDaemonErrorLog } from '../infra/daemon/diagnostics.js';
 import { DaemonLogger } from '../infra/daemon/logger.js';
 
+vi.mock('node:fs/promises', async (original) => ({ ...await original<typeof files>() }));
 vi.mock('../infra/task/repositoryDirectory.js', async (original) => ({
   ...await original<typeof import('../infra/task/repositoryDirectory.js')>(),
   resolveGitRepositoryDirectory: async (directory: string) => directory,
@@ -138,16 +140,18 @@ it.each(['metadata', 'body', 'wait', 'retry'] as const)('records the time spent 
       return result;
     });
   } else if (boundary === 'metadata') {
-    const write = privateFiles.writePrivateFile;
-    delayedWrite = vi.spyOn(privateFiles, 'writePrivateFile').mockImplementation(async (file, ...args) => {
-      if (file === join(store.directory, 'images.json')) vi.advanceTimersByTime(3_000);
-      await write(file, ...args);
+    const rename = files.rename;
+    delayedWrite = vi.spyOn(files, 'rename').mockImplementation(async (source, destination) => {
+      if (destination === join(store.directory, 'images.json')) vi.advanceTimersByTime(3_000);
+      await rename(source, destination);
     });
   } else {
-    const write = privateFiles.writeNewPrivateFile;
-    delayedWrite = vi.spyOn(privateFiles, 'writeNewPrivateFile').mockImplementation(async (file, data) => {
-      if (file.startsWith(join(store.directory, 'attachments') + sep)) vi.advanceTimersByTime(6_000);
-      await write(file, data);
+    const open = files.open;
+    delayedWrite = vi.spyOn(files, 'open').mockImplementation((...args) => {
+      if (dirname(String(args[0])) === join(store.directory, 'attachments') && args[1] !== 'r') {
+        vi.advanceTimersByTime(6_000);
+      }
+      return open(...args);
     });
   }
   vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] });
@@ -190,6 +194,162 @@ it.each(['metadata', 'body', 'wait', 'retry'] as const)('records the time spent 
     expect(messages).toEqual([expect.stringContaining(`attempt=1 outcome=saved ${times}`)]);
   }
   expect(messages.every((message) => !message.includes(privateMarker))).toBe(true);
+}, 10_000);
+
+it.each([
+  { boundary: 'reservation', existing: false, index: 5 },
+  { boundary: 'body', existing: false, index: 5 },
+  { boundary: 'body', existing: true, index: 6 },
+  { boundary: 'metadata', existing: false, index: 5 },
+  { boundary: 'metadata directory sync', existing: false, index: 5 },
+] as const)('recovers from a $boundary timeout for image $index (existing image: $existing)', async ({ boundary, existing, index }) => {
+  const f = await fixture();
+  const owner = await f.open();
+  const store = new ConversationImageStore(f.root, id);
+  await mkdir(store.directory, { recursive: true, mode: 0o700 });
+  await store.save({ images: [], lastIndex: 4 }, (write) => write());
+  const previous = existing
+    ? await f.daemon.input.prepareImage({ attachmentId: owner.attachmentId, sourcePath: f.source.tempPath })
+    : undefined;
+  const before = await store.read();
+  const bytes = Buffer.concat([png, Buffer.from('new image bytes')]);
+  const source = await f.temporary.saveImage(bytes, 'image/png');
+  const loggedRetry = deferred<void>();
+  const log = vi.fn(async (message: string) => {
+    if (/\battempt=1 outcome=retry\b/u.test(message)) loggedRetry.resolve();
+  });
+  const restoreLog = installDaemonErrorLog(log, log);
+  const injected = vi.fn();
+  const published = vi.fn<(metadata: typeof before) => void>();
+  const renames = vi.spyOn(files, 'rename');
+  const attachments = join(store.directory, 'attachments');
+  const open = files.open;
+  const opened = vi.spyOn(files, 'open').mockImplementation(async (...args) => {
+    const [path, flags] = args;
+    if (boundary === 'body' && dirname(String(path)) === attachments && injected.mock.calls.length === 0) {
+      injected((await store.read()).lastIndex);
+      vi.advanceTimersByTime(30_000);
+    }
+    const handle = await open(...args);
+    if (path === store.directory && flags === 'r' && boundary === 'metadata directory sync') {
+      const sync = handle.sync.bind(handle);
+      handle.sync = async () => {
+        const saved = await store.read();
+        if (saved.images.length > before.images.length && injected.mock.calls.length === 0) {
+          injected(saved.lastIndex);
+          published(saved);
+          vi.advanceTimersByTime(30_000);
+          throw Object.assign(new Error('Image metadata directory sync failed'), { code: 'EIO' });
+        }
+        await sync();
+      };
+    }
+    if ((boundary === 'reservation' || boundary === 'metadata') && flags === 'wx'
+      && dirname(String(path)) === store.directory && basename(String(path)).startsWith('.takt-private-')) {
+      const sync = handle.sync.bind(handle);
+      handle.sync = async () => {
+        const content = await readFile(String(path), 'utf8');
+        if (content.startsWith('{') && injected.mock.calls.length === 0) {
+          const candidate = JSON.parse(content) as typeof before;
+          if (candidate.lastIndex === index && (candidate.images.length === before.images.length) === (boundary === 'reservation')) {
+            injected(candidate.lastIndex);
+            vi.advanceTimersByTime(30_000);
+          }
+        }
+        await sync();
+      };
+    }
+    return handle;
+  });
+  vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] });
+  try {
+    const pending = f.daemon.input.prepareImage({ attachmentId: owner.attachmentId, sourcePath: source.tempPath });
+    await Promise.race([loggedRetry.promise, pending]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    const image = await pending;
+    expect(injected).toHaveBeenCalledExactlyOnceWith(index);
+    expect(image).toMatchObject({ placeholder: `[Image #${index}]`, path: store.path(`image-${index}.png`) });
+    const saved = await store.read();
+    expect(saved).toMatchObject({ lastIndex: index, images: [...before.images,
+      { id: image.id, placeholder: image.placeholder, fileName: `image-${index}.png` }] });
+    if (boundary === 'metadata directory sync') {
+      expect(published).toHaveBeenCalledExactlyOnceWith(saved);
+      expect(renames.mock.calls.filter(([, destination]) => destination === join(store.directory, 'images.json'))).toHaveLength(2);
+    }
+    expect((await readdir(attachments)).sort()).toEqual(previous === undefined ? ['image-5.png'] : ['image-5.png', 'image-6.png']);
+    expect(await readFile(image.path)).toEqual(bytes);
+    if (previous !== undefined) expect(await readFile(previous.path)).toEqual(png);
+    expect(log.mock.calls.flat()).toEqual(expect.arrayContaining([
+      expect.stringMatching(/\battempt=1 outcome=retry lockWaitMs=0 writeMs=30000$/u),
+      expect.stringMatching(/\battempt=2 outcome=saved lockWaitMs=0 writeMs=\d+$/u),
+    ]));
+  } finally {
+    vi.useRealTimers();
+    opened.mockRestore();
+    renames.mockRestore();
+    restoreLog();
+    f.temporary.cleanup();
+  }
+}, 10_000);
+
+it.each(['succeeds', 'fails'] as const)('retains the published image when the last metadata sync %s after its deadline', async (outcome) => {
+  const f = await fixture();
+  const owner = await f.open();
+  const store = new ConversationImageStore(f.root, id);
+  const retries = [deferred<void>(), deferred<void>()];
+  const log = async (message: string) => {
+    const attempt = /image-attachments attempt=([12]) outcome=retry/u.exec(message);
+    if (attempt !== null) retries[Number(attempt[1]) - 1]!.resolve();
+  };
+  const restoreLog = installDaemonErrorLog(log, log);
+  const failure = Object.assign(new Error('Image metadata directory sync failed'), { code: 'EIO' });
+  const synchronized = vi.fn();
+  const renames = vi.spyOn(files, 'rename');
+  const open = files.open;
+  const opened = vi.spyOn(files, 'open').mockImplementation(async (...args) => {
+    const handle = await open(...args);
+    if (args[0] === store.directory && args[1] === 'r') {
+      const sync = handle.sync.bind(handle);
+      handle.sync = async () => {
+        if ((await store.read()).images.length > 0) {
+          synchronized();
+          const lastAttempt = synchronized.mock.calls.length === 3;
+          if (lastAttempt) vi.advanceTimersByTime(30_000);
+          if (!lastAttempt || outcome === 'fails') throw failure;
+        }
+        await sync();
+      };
+    }
+    return handle;
+  });
+  vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] });
+  try {
+    const pending = f.daemon.input.prepareImage({ attachmentId: owner.attachmentId, sourcePath: f.source.tempPath });
+    void pending.catch(() => undefined);
+    await Promise.race([retries[0]!.promise, pending]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await Promise.race([retries[1]!.promise, pending]);
+    await vi.advanceTimersByTimeAsync(3_000);
+    const result = outcome === 'succeeds' ? await pending : undefined;
+    if (outcome === 'fails') await expect(pending).rejects.toBe(failure);
+    expect(synchronized).toHaveBeenCalledTimes(3);
+    expect(renames.mock.calls.filter(([, destination]) => destination === join(store.directory, 'images.json'))).toHaveLength(2);
+    const metadata = await store.read();
+    expect(metadata).toMatchObject({ lastIndex: 1, images: [
+      { id: expect.any(String), owner: owner.attachmentId, placeholder: '[Image #1]', fileName: 'image-1.png' },
+    ] });
+    if (result !== undefined) expect(result).toEqual({
+      id: metadata.images[0]!.id, placeholder: '[Image #1]', path: store.path('image-1.png'),
+    });
+    expect(await readdir(join(store.directory, 'attachments'))).toEqual(['image-1.png']);
+    expect(await readFile(store.path('image-1.png'))).toEqual(png);
+  } finally {
+    vi.useRealTimers();
+    opened.mockRestore();
+    renames.mockRestore();
+    restoreLog();
+    f.temporary.cleanup();
+  }
 }, 10_000);
 
 it('assigns a different number on a second director connection without changing the first saved image', async () => {

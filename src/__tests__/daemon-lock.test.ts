@@ -102,6 +102,30 @@ describe('daemon storage deadlines', () => {
     expect(files.size).toBe(0);
   });
 
+  it('shares the acquisition retry budget with pending writes and retains the lock between writes', async () => {
+    const lock = new FileAsyncLock();
+    const unlock = await lock.acquire(path, options());
+    const first = vi.fn(async () => {});
+    const second = vi.fn(async () => {}).mockRejectedValueOnce(Object.assign(new Error('Write failed'), { code: 'EIO' }));
+    const saving = lock.save([path], { signal: options().signal, operation: 'pending-writes' }, async (attempt) => {
+      await attempt.writePending(first);
+      await attempt.writePending(second);
+      attempt.markCommitted();
+    });
+    try { await vi.advanceTimersByTimeAsync(30_000); } finally { await unlock(); }
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(first).toHaveBeenCalledOnce();
+    expect(second).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(2_999);
+    expect(second).toHaveBeenCalledOnce();
+    expect(files.has(path)).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    await saving;
+    expect(first).toHaveBeenCalledOnce();
+    expect(second).toHaveBeenCalledTimes(2);
+    expect(files.has(path)).toBe(false);
+  });
+
   it('reports deadline exhaustion after the lock deadline and both write retries fail', async () => {
     const { DaemonStorageDeadlineError } = await import('../infra/daemon/io.js');
     const lock = new FileAsyncLock();
@@ -283,11 +307,11 @@ describe('FileAsyncLock acquisition-only deadline', () => {
     expect(unlink).toHaveBeenCalledExactlyOnceWith(path);
   });
 
-  it('checks ownership again before retrying release after a committed action', async () => {
+  it.each(['EIO', 'EAGAIN'])('checks ownership again before retrying release after a committed action (%s)', async (code) => {
     const other = Buffer.from('another owner');
     vi.mocked(unlink).mockImplementationOnce(async () => {
       files.set(path, other);
-      throw Object.assign(new Error('unlink failed'), { code: 'EIO' });
+      throw Object.assign(new Error('unlink failed'), { code });
     });
     const reportFailure = vi.fn();
     const committed = new FileAsyncLock().save([path], { signal: options().signal, operation: 'web-accept',
@@ -299,8 +323,8 @@ describe('FileAsyncLock acquisition-only deadline', () => {
     expect(unlink).toHaveBeenCalledExactlyOnceWith(path);
   });
 
-  it('preserves a new holder when another acquisition encounters a previously abandoned lock', async () => {
-    const failure = Object.assign(new Error('unlink failed'), { code: 'EIO' });
+  it.each(['EIO', 'EAGAIN'])('preserves a new holder when another acquisition encounters a previously abandoned lock (%s)', async (code) => {
+    const failure = Object.assign(new Error('unlink failed'), { code });
     vi.mocked(unlink).mockRejectedValueOnce(failure).mockRejectedValueOnce(failure);
     const lock = new FileAsyncLock();
     const reportFailure = vi.fn();

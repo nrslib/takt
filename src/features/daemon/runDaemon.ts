@@ -12,18 +12,19 @@ import { readProcessOwner, AsyncProcess } from '../../infra/daemon/process.js';
 import { AsyncCommand } from '../../infra/daemon/command.js';
 import { FileEventStore } from '../../infra/daemon/eventStore.js';
 import { ConversationStateStore } from '../../infra/daemon/conversationStateStore.js';
-import { DaemonNotifications } from '../../infra/daemon/notifications.js';
+import { DaemonNotifications, type DirectorNotification } from '../../infra/daemon/notifications.js';
 import { WatchObservations } from './watchers/observations.js';
 import { FileWatchRecords } from '../../infra/daemon/watchRecords.js';
 import { FilePatrolRecords } from '../../infra/daemon/patrolRecords.js';
 import { DaemonPersistedFiles } from '../../infra/daemon/persistedFiles.js';
 import { readPrivateFile } from '../../infra/daemon/privateFile.js';
+import { readForSettlement } from '../../infra/daemon/io.js';
 import { resolveDaemonConfigDirectory } from '../../infra/daemon/ipcEndpoint.js';
 import { installDaemonErrorLog, reportDaemonError } from '../../infra/daemon/diagnostics.js';
 import { DaemonLogger } from '../../infra/daemon/logger.js';
 import { conversationId } from '../../infra/conversations/identity.js';
 import { ManagerImageAttachments, managerImageDirectory } from '../manager/imageAttachments.js';
-import { createDaemonConversationInput } from '../manager/daemonConversationPort.js';
+import { createDaemonConversationInput, reclaimConversationImageInputs } from '../manager/daemonConversationPort.js';
 import { createConversationIpcServer } from './conversationIpcServer.js';
 import { createDaemonSlackPorts, type SlackRepositoryConfig } from './slackPorts.js';
 import { DaemonDispatcher } from './dispatcher.js';
@@ -87,8 +88,9 @@ export async function startDaemon(options: {
   const startupFinished = new Promise<void>((resolve) => { finishStartup = resolve; });
   let markStopped!: () => void;
   const stopped = new Promise<void>((resolve) => { markStopped = resolve; });
-  const conversations = new DaemonConversations(store, routing, notifications, async (id, output, version, signal) => {
-    await input.deliver(id, output, version, signal);
+  const conversations = new DaemonConversations(store, routing, notifications, async (...args) => {
+    const [id, output, version] = args;
+    await input.deliver(...args);
     const director = id === conversationId({ kind: 'daemon' });
     try {
       if (output.kind === 'inquiry') {
@@ -96,16 +98,24 @@ export async function startDaemon(options: {
         if (result?.kind === 'unavailable') throw new Error(result.reason);
       }
     } finally {
-      if (output.kind === 'result' && director) {
-        const batch = [];
-        for await (const notice of notifications.iterate()) if (notice.turnOperationId === output.operationId) batch.push(notice);
-        await (await slackReady)?.notifications.deliver(batch);
-      }
       if (output.kind === 'notice' && director && version.operationId === null && !isPreparedGoalPrNotice(output.id)) {
         await (await slackReady)?.notifications.deliver([{ id: output.id, message: output.message }]);
       }
     }
-  }, reportDaemonError, eventStore);
+  }, reportDaemonError, eventStore, async (result, trackSlackPost) => {
+    const slack = await slackReady;
+    if (slack === undefined || !slack.directorNotificationsEnabled) return;
+    const batch = await readForSettlement(async () => {
+      const matching: DirectorNotification[] = [];
+      for await (const notice of notifications.iterate()) if (notice.turnOperationId === result.operationId) matching.push(notice);
+      return matching;
+    });
+    if (result.event.event.kind === 'manager_result') {
+      // A failed handoff can already have posted. Only the local scan is retryable.
+      try { await slack.notifications.deliver(batch, trackSlackPost); }
+      catch (error) { reportDaemonError(error); }
+    } else await notifications.deliverTurnBatch(result.operationId, batch, () => slack.notifications.deliver(batch, trackSlackPost));
+  });
   const bus: DaemonBus = { post: (message) => dispatcher.post(message), request: (turn, request, signal) => dispatcher.request(turn, request, signal) };
   const runner = options.runnerFactory?.(bus) ?? createTurnProcessHost({ configDirectory: directory, bus, onError: reportDaemonError });
   const waitGoals = new WatchGoalReader();
@@ -185,6 +195,7 @@ export async function startDaemon(options: {
   options.signal.addEventListener('abort', stopDuringStartup, { once: true });
   try {
     options.signal.throwIfAborted();
+    await reclaimConversationImageInputs(directory);
     await retireLegacyPatrols(directory);
     await conversations.ensure({ kind: 'daemon' });
     for (const assignment of await routing.assignments()) await conversations.ensure(assignment);
@@ -296,7 +307,9 @@ export async function startDaemon(options: {
     if (slack !== undefined) {
       for await (const notice of notifications.iterate()) {
         if (notice.proposalEvent !== undefined) {
-          try { await slack.notifications.deliver([notice]); }
+          try {
+            if (await notifications.canReplayProposal(notice.id)) await slack.notifications.deliver([notice]);
+          }
           catch (error) { reportDaemonError(`Cannot replay Slack proposal notification: ${String(error)}`); }
         }
       }

@@ -6,7 +6,7 @@ import { getGlobalConfigPath, getProjectConfigPath } from '../config/paths.js';
 import { readProjectConfigSource } from '../config/project/projectConfig.js';
 import { buildSafeGitEnvironment } from '../task/git-environment.js';
 import { GoalStore } from './store.js';
-import { isGoalCompletedWithoutPullRequest } from './state.js';
+import { isGoalCompletedWithoutPullRequest, isGoalPaused } from './state.js';
 import type { Goal } from './schema.js';
 import { mergeGoalBranch, mergeGoalShaIntoLocalTarget, targetWorktrees } from './merge-git.js';
 import {
@@ -78,6 +78,8 @@ export async function integrateGoalTask(
     signal?.throwIfAborted();
     const store = new GoalStore(cwd);
     const goal = await store.get(goalId);
+    if (goal.executionStatus === 'aborted') throw new Error('Goal is aborted. Work cannot continue for this goal.');
+    if (isGoalPaused(goal)) throw new Error('Goal is paused. Resume it before continuing work.');
     const sourceBranch = await getGoalTaskSource(cwd, goal, taskName);
     await assertReviewedGoalSha(cwd, sourceBranch, expectedSha, signal);
     if (!isGoalCompletedWithoutPullRequest(goal)) {
@@ -103,7 +105,7 @@ export async function integrateGoalTask(
     }
     return { ...result, sourceBranch, expectedSha, targetBranch: goal.branch, goal: saved,
       ...(result.status === 'merged' ? cleanupIntegratedTaskClone(cwd, taskName, sourceBranch, preserveWorktree) : {}) };
-  });
+  }, true);
 }
 
 const includedGoalCompletionGuidance = 'To correct evidence for an approved goal SHA already included in the target branch, use takt_complete_goal with the same expectedSha and corrected summary only if that SHA is still the current goal branch tip. If the goal branch tip has advanced, review the new tip again and resubmit takt_complete_goal with the new expectedSha, summary, and humanChecks. Without evidence corrections, use takt_check_goal_completion.';

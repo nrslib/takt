@@ -145,7 +145,7 @@ async function createPrMergeTask(request: PrWorkflowRequest, runner: TaskRunner,
   return goal === undefined
     ? runner.startPrMergeTask({ ...input, parentTaskName: request.parentTaskName })
     : withGoalAgreementLock(request.projectCwd, goal.id, request.abortSignal, async (measureWrite) =>
-      runner.enqueuePrMergeTask({ ...input, goalId: goal.id }, measureWrite));
+      runner.enqueuePrMergeTask({ ...input, goalId: goal.id }, measureWrite), true);
 }
 
 function readMergeGoal(projectCwd: string, goalId: string, task: TaskInfo) {

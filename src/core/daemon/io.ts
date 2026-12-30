@@ -1,5 +1,8 @@
 import type { ManagedProcess } from '../../shared/utils/spawn.js';
 
+export const DAEMON_SAVE_TIMEOUT_MS = 30_000;
+export const DAEMON_SAVE_RETRY_DELAYS_MS = [1_000, 3_000] as const;
+
 /** A/C/D/E が指定し、B のロック・コマンド・プロセス照会が必ず尊重する。 */
 export interface IoOptions {
   signal: AbortSignal;

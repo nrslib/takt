@@ -1,4 +1,5 @@
-import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import * as fsPromises from 'node:fs/promises';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { EpicStore } from '../infra/epics/store.js';
@@ -7,6 +8,7 @@ import { applyEpicVerificationResult, beginEpicVerification, epicVerificationRec
 import { DaemonEpicFiles } from '../infra/daemon/epicFiles.js';
 import { epicEvents } from '../features/daemon/epicEvents.js';
 import { createWorkspace } from '../infra/config/global/workspaceRegistry.js';
+import * as repositoryDirectory from '../infra/task/repositoryDirectory.js';
 import { DaemonConversations } from '../features/daemon/conversationState.js';
 import { DaemonRouting } from '../features/daemon/routing.js';
 import { ConversationStateStore } from '../infra/daemon/conversationStateStore.js';
@@ -17,10 +19,13 @@ import { FileEventStore } from '../infra/daemon/eventStore.js';
 import { createDaemonDispatcher } from '../features/daemon/dispatcher.js';
 import { ControlledTurnRunner, accepted } from './helpers/controlledDaemon.js';
 import type { DaemonIngress } from '../core/daemon/ports.js';
+import type { PortOutput } from '../features/manager/conversationPort.js';
 import {
   epicId, epicRecord, epicVerificationResult, epicWorkspaceId, secondGoalId,
   verificationResultFor, verificationRunId, verificationStartedAt,
 } from './helpers/epic-fixtures.js';
+
+vi.mock('node:fs/promises', async (original) => ({ ...await original<typeof fsPromises>() }));
 
 function completedRecord(requiresApply: boolean | undefined) {
   const record = epicRecord();
@@ -204,6 +209,84 @@ describe('workspace Epic storage', () => {
       expect(await epics.get(epicId)).toEqual(record);
     } finally { await context.dispatcher.control({ kind: 'stop' }); }
   });
+
+  it.each([
+    { kind: 'epic_verification_result', empty: false, failure: 'once' },
+    { kind: 'epic_completed', empty: false, failure: 'once' },
+    { kind: 'epic_completed', empty: true, failure: 'once' },
+    { kind: 'epic_completed', empty: true, failure: 'exhausted' },
+    { kind: 'epic_completed', empty: true, failure: 'assignment mismatch' },
+  ] as const)('settles $kind with workspace read failure $failure (empty: $empty)', async ({ kind, empty, failure }) => {
+    const repository = join(configDirectory, 'project');
+    mkdirSync(repository, { recursive: true });
+    const resolveRepository = vi.spyOn(repositoryDirectory, 'resolveGitRepositoryDirectory').mockResolvedValue(repository);
+    const workspace = await createWorkspace({ globalConfigDirectory: configDirectory, name: 'Settlement workspace',
+      repositoryDirectories: empty ? [] : [repository] }).finally(() => resolveRepository.mockRestore());
+    const record = { ...completedRecord(undefined), workspaceId: workspace.id };
+    await new EpicStore(configDirectory, workspace.id).create(record);
+    const owner = { kind: 'workspace' as const, workspaceId: workspace.id };
+    const id = conversationId(owner);
+    const event = epicEvents(record).find((candidate) => candidate.event.kind === kind)!;
+    const received = failure === 'assignment mismatch' ? { ...event, event: { ...event.event, workspaceId: epicWorkspaceId } } : event;
+    const notifications = new DaemonNotifications(configDirectory);
+    const store = new FileEventStore(configDirectory);
+    const outputs: PortOutput[] = [];
+    const conversations = new DaemonConversations(new ConversationStateStore(configDirectory), new DaemonRouting(configDirectory),
+      notifications, async (_id, output) => { outputs.push(output); }, vi.fn(), store);
+    await conversations.ensure(owner);
+    const runner = new ControlledTurnRunner();
+    const failures = vi.fn();
+    const dispatcher = await createDaemonDispatcher({ store, conversations, runner,
+      stateRequests: createDaemonStateRequests({ conversations, ingress: { accept: (e) => dispatcher.accept(e) }, connectedPorts: () => [] }),
+      resources: { close: () => conversations.close() }, limits: { maxPendingEvents: 32, maxPendingBytes: 1024 * 1024 }, onFailure: failures });
+    runner.bus = dispatcher;
+    const workspacePath = join(configDirectory, 'workspaces', workspace.id, 'workspace.json');
+    const open = fsPromises.open;
+    const injected = vi.fn();
+    let reads = 0;
+    const opened = vi.spyOn(fsPromises, 'open');
+    const admission = await dispatcher.accept(received);
+    accepted(admission);
+    const turn = await runner.started(1);
+    opened.mockImplementation(async (...args) => {
+      if (args[0] === workspacePath) {
+        reads++;
+        if ((!empty || reads % 2 === 0) && (failure === 'exhausted' || failure === 'once' && injected.mock.calls.length === 0)) {
+          injected();
+          throw Object.assign(new Error('Cannot read workspace'), { code: 'EIO' });
+        }
+      }
+      return open(...args);
+    });
+    try {
+      await runner.finish(turn, { kind: 'completed', result: { kind: 'notice', message: 'Epic stored' } });
+      await dispatcher.drain();
+      if (failure === 'once') {
+        expect(injected).toHaveBeenCalledOnce();
+        expect(runner.committed).toEqual([turn.turn]);
+        expect(outputs.filter((output) => output.kind === 'result')).toHaveLength(1);
+        await expect(store.accept(turn.input.event)).resolves.toMatchObject({ kind: 'duplicate', state: 'settled' });
+        const snapshot = await dispatcher.snapshot(id);
+        const display = [];
+        try { for await (const item of snapshot.items) if (item.kind === 'display_event') display.push(item.event.id); }
+        finally { snapshot.complete(); }
+        expect(display).toEqual([event.eventId]);
+        expect(await notifications.read(event.eventId)).toBeDefined();
+      } else {
+        expect(injected).toHaveBeenCalledTimes(failure === 'exhausted' ? 3 : 0);
+        expect(runner.committed).toEqual([]);
+        expect(outputs.filter((output) => output.kind === 'result')).toEqual([]);
+        expect(await notifications.read(event.eventId)).toBeUndefined();
+        if (failure === 'assignment mismatch') expect(failures).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          phase: 'settle', error: expect.objectContaining({ message: 'Epic event outside assignment' }),
+        }));
+      }
+    } finally {
+      opened.mockRestore();
+      if (runner.committed.length === 0) await expect(dispatcher.control({ kind: 'stop' })).rejects.toBeInstanceOf(AggregateError);
+      else await dispatcher.control({ kind: 'stop' });
+    }
+  }, 12_000);
 
   it('keeps records from different workspaces separate', async () => {
     const first = epicRecord();

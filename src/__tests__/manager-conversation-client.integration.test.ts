@@ -7,12 +7,14 @@ import * as daemonFiles from '../infra/daemon/privateFile.js';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { appendFile } from 'node:fs/promises';
+import * as imageFiles from 'node:fs/promises';
 import * as net from 'node:net';
 import { createElement } from 'react';
 import { cleanup, render } from 'ink-testing-library';
 import { createSessionImageAttachmentStore } from '../features/interactive/imageAttachments.js';
 import { readClipboardImage } from '../features/interactive/clipboardImage.js';
 import { ManagerView } from '../features/manager/ManagerView.js';
+import { ManagerImageAttachments } from '../features/manager/imageAttachments.js';
 import { DirectorView } from '../features/director/DirectorView.js';
 import { createDirectorTurnExecutor } from '../features/director/turnExecutor.js';
 import { MAX_CONVERSATION_TEXT_BYTES } from '../shared/types/conversation-activity.js';
@@ -45,6 +47,7 @@ import { getGlobalConfigDir } from '../infra/config/paths.js';
 import { removeDaemonOwner, writeDaemonOwner } from '../infra/daemon/owner.js';
 import { writeLegacyConversation, conversationRecord } from './helpers/conversation-fixtures.js';
 import { conversationId } from '../infra/conversations/identity.js';
+import { ConversationImageStore } from '../infra/conversations/imageAttachments.js';
 import type { PendingSummary } from '../infra/conversations/schema.js';
 import { goalRecord } from './helpers/goal-fixtures.js';
 import { askTaktGoalQuestion } from '../features/mcp/goalQuestionOperations.js';
@@ -778,6 +781,339 @@ it('prepares a real image over IPC and delivers its durable path and bytes with 
   expect(readFileSync(prepared.path)).toEqual(png);
 });
 
+it.each(['delayed', 'retry', 'failed', 'cancelled'] as const)('handles %s IPC image input directory creation', async (scenario) => {
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const temporary = createSessionImageAttachmentStore(repository);
+  const source = await temporary.saveImage(png, 'image/png');
+  await client.connect(); await complete();
+  const entered = deferred<void>(); const resume = deferred<void>();
+  const mkdir = imageFiles.mkdir;
+  const paths: string[] = [];
+  const creation = vi.spyOn(imageFiles, 'mkdir').mockImplementation(async (...args) => {
+    const path = String(args[0]);
+    if (!path.startsWith(join(directory, 'conversation-image-inputs') + '/')) return mkdir(...args);
+    paths.push(path);
+    entered.resolve();
+    await resume.promise;
+    if (scenario === 'failed' || scenario === 'retry' && paths.length === 1) {
+      throw Object.assign(new Error('Input directory creation failed'), { code: 'EIO' });
+    }
+    return mkdir(...args);
+  });
+  const preparations = vi.spyOn(service, 'prepareImage');
+  const requests = vi.spyOn(service, 'openImageInputDirectory');
+  const controller = new AbortController();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const pending = client.prepareImage(source.tempPath, controller.signal);
+  void pending.catch(() => undefined);
+  try {
+    await Promise.race([entered.promise, pending]);
+    if (scenario === 'cancelled') controller.abort(new Error('Image cancelled'));
+    if (scenario !== 'retry') await vi.advanceTimersByTimeAsync(5_001);
+    resume.resolve();
+    if (scenario === 'cancelled') {
+      await expect(pending).rejects.toThrow('Image cancelled');
+      const next = await client.prepareImage(source.tempPath);
+      expect(readFileSync(next.path)).toEqual(png);
+    } else if (scenario === 'retry' || scenario === 'failed') {
+      await expect(pending).rejects.toThrow('Input directory creation failed');
+      const next = client.prepareImage(source.tempPath);
+      if (scenario === 'failed') await expect(next).rejects.toThrow('Input directory creation failed');
+      else expect(readFileSync((await next).path)).toEqual(png);
+      expect(paths).toHaveLength(2);
+      expect(paths[0]).toBe(paths[1]);
+    } else {
+      expect(readFileSync((await pending).path)).toEqual(png);
+    }
+    expect(new Set(requests.mock.calls.map(([attachmentId]) => attachmentId)).size).toBe(1);
+    expect(client.getSnapshot().connection).toBe('connected');
+    expect(preparations).toHaveBeenCalledTimes(scenario === 'failed' ? 0 : 1);
+    expect((await new ConversationImageStore(repository, conversationId(assignment)).read()).images)
+      .toHaveLength(scenario === 'failed' ? 0 : 1);
+  } finally {
+    resume.resolve(); vi.useRealTimers(); creation.mockRestore(); preparations.mockRestore(); requests.mockRestore(); temporary.cleanup();
+  }
+});
+
+it('exits the Manager during image input directory creation and cleans the directory after disconnect', async () => {
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  vi.mocked(readClipboardImage).mockResolvedValue({ data: png, mimeType: 'image/png' });
+  const connections = observeIpcConnections();
+  await client.connect(); await complete();
+  const stopPolling = captureAndStopPolling();
+  const exit = vi.fn(() => { app.unmount(); });
+  const app = render(createElement(ManagerView, { cwd: repository, lang: 'en', client, assignment, initialDiagnostics: [], onExit: exit }));
+  await stopPolling();
+  const entered = deferred<string>(); const resume = deferred<void>(); const created = deferred<void>();
+  const mkdir = imageFiles.mkdir;
+  const creation = vi.spyOn(imageFiles, 'mkdir').mockImplementation(async (...args) => {
+    const path = String(args[0]);
+    if (!path.startsWith(join(directory, 'conversation-image-inputs') + '/')) return mkdir(...args);
+    entered.resolve(path);
+    await resume.promise;
+    try { return await mkdir(...args); } finally { created.resolve(); }
+  });
+  const preparations = vi.spyOn(service, 'prepareImage');
+  try {
+    app.stdin.write('\x16');
+    const path = await entered.promise;
+    app.stdin.write('\x03');
+    await waitFor(() => expect(exit).toHaveBeenCalledOnce());
+    await waitFor(() => expect(connections[0]!.socket.destroyed).toBe(true));
+    resume.resolve();
+    await created.promise;
+    await waitFor(() => expect(existsSync(path)).toBe(false));
+    expect(preparations).not.toHaveBeenCalled();
+  } finally { resume.resolve(); creation.mockRestore(); preparations.mockRestore(); }
+}, 12_000);
+
+it('receives the original image preparation response over IPC after the storage retry budget', async () => {
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const temporary = createSessionImageAttachmentStore(repository);
+  const source = await temporary.saveImage(png, 'image/png');
+  await client.connect(); await complete();
+  const entered = deferred<void>();
+  const release = deferred<void>();
+  const serviceDone = deferred<void>();
+  const prepare = service.prepareImage.bind(service);
+  const requests = vi.spyOn(service, 'prepareImage').mockImplementation(async (input) => {
+    entered.resolve();
+    await release.promise;
+    try { return await prepare(input); } finally { serviceDone.resolve(); }
+  });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const pending = client.prepareImage(source.tempPath);
+  void pending.catch(() => undefined);
+  try {
+    await Promise.race([entered.promise, pending]);
+    await vi.advanceTimersByTimeAsync(94_000);
+    release.resolve();
+    const image = await pending;
+    expect(requests).toHaveBeenCalledOnce();
+    expect(client.getSnapshot().connection).toBe('connected');
+    expect(image.placeholder).toBe('[Image #1]');
+    expect(readFileSync(image.path)).toEqual(png);
+  } finally {
+    release.resolve();
+    vi.useRealTimers();
+    if (requests.mock.calls.length > 0) await serviceDone.promise;
+    requests.mockRestore();
+    temporary.cleanup();
+  }
+});
+
+it.each(['success', 'failure', 'disconnect', 'success with submit'] as const)(
+  'uses the original request for a final image sync at 100 seconds (%s)', async (outcome) => {
+    const connections = observeIpcConnections();
+    await client.connect(); await complete();
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const temporary = createSessionImageAttachmentStore(repository);
+    const source = await temporary.saveImage(png, 'image/png');
+    const cwd = join(repository, '.takt', 'manager-images',
+      conversationId({ kind: 'repository', repositoryDirectory: repository }));
+    const metadataPath = join(cwd, 'images.json');
+    const expired = [deferred<void>(), deferred<void>()];
+    const entered = deferred<void>(); const release = deferred<void>(); const done = deferred<void>();
+    let attempt = 0;
+    const prepare = daemonFiles.preparePrivateFileWrite;
+    const writes = vi.spyOn(daemonFiles, 'preparePrivateFileWrite').mockImplementation((path, content, report) => {
+      const write = prepare(path, content, report);
+      if (path !== metadataPath || !(JSON.parse(content) as { images: unknown[] }).images.length) return write;
+      return async (signal) => {
+        const previous = expired[attempt++];
+        if (previous === undefined) return write(signal);
+        vi.advanceTimersByTime(30_000);
+        try { await write(signal); } finally { previous.resolve(); }
+      };
+    });
+    const open = imageFiles.open;
+    const opened = vi.spyOn(imageFiles, 'open').mockImplementation(async (...args) => {
+      const handle = await open(...args);
+      if (args[0] === cwd && args[1] === 'r' && attempt === 3) {
+        const sync = handle.sync.bind(handle);
+        handle.sync = async () => {
+          entered.resolve();
+          await release.promise;
+          if (outcome === 'failure') throw Object.assign(new Error('Final sync failed'), { code: 'EIO' });
+          await sync();
+        };
+      }
+      return handle;
+    });
+    const servicePrepare = service.prepareImage.bind(service);
+    const requests = vi.spyOn(service, 'prepareImage').mockImplementation(async (input) => {
+      try { return await servicePrepare(input); } finally { done.resolve(); }
+    });
+    const submissions = vi.spyOn(service, 'submit');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const original = client.prepareImage(source.tempPath);
+    void original.catch(() => undefined);
+    try {
+      await Promise.race([expired[0]!.promise, original]);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await Promise.race([expired[1]!.promise, original]);
+      await vi.advanceTimersByTimeAsync(3_000);
+      await Promise.race([entered.promise, original]);
+      const submission = outcome === 'success with submit' ? client.submit({ kind: 'message', text: 'After image' }) : undefined;
+      void submission?.catch(() => undefined);
+      await client.refresh();
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(client.getSnapshot().connection).toBe('connected');
+      expect(submissions).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(30_000);
+      if (outcome === 'disconnect') {
+        connections[0]!.socket.destroy();
+        await expect(original).rejects.toThrow('disconnected');
+        release.resolve();
+        await done.promise;
+        await vi.advanceTimersByTimeAsync(500);
+        await complete();
+        expect(connections).toHaveLength(2);
+        expect(requests).toHaveBeenCalledTimes(1);
+        return;
+      }
+      expect(client.getSnapshot().connection).toBe('connected');
+      release.resolve();
+      if (outcome === 'failure') await expect(original).rejects.toMatchObject({
+        cause: 'operation_failed', message: expect.stringContaining('I/O deadline exceeded'),
+      });
+      else {
+        const image = await original;
+        expect(image).toMatchObject({ placeholder: '[Image #1]', path: join(cwd, 'attachments', 'image-1.png') });
+        expect(image.id).toBe((JSON.parse(readFileSync(metadataPath, 'utf8')) as { images: Array<{ id: string }> }).images[0]!.id);
+      }
+      if (submission !== undefined) {
+        await expect(submission).resolves.toMatchObject({ kind: 'accepted' });
+        expect(submissions).toHaveBeenCalledOnce();
+      }
+      expect(requests).toHaveBeenCalledTimes(1);
+      expect(attempt).toBe(3);
+      expect(JSON.parse(readFileSync(metadataPath, 'utf8'))).toMatchObject({ lastIndex: 1, images: [
+        { placeholder: '[Image #1]', fileName: 'image-1.png' },
+      ] });
+      expect(readFileSync(join(cwd, 'attachments', 'image-1.png'))).toEqual(png);
+    } finally {
+      release.resolve();
+      vi.useRealTimers();
+      if (requests.mock.calls.length > 0 && attempt === 3) await done.promise;
+      writes.mockRestore(); opened.mockRestore(); requests.mockRestore(); submissions.mockRestore();
+      temporary.cleanup();
+    }
+  }, 10_000);
+
+it.each(['both succeed', 'first fails', 'disconnect'] as const)('sends concurrent image preparations in order when %s', async (outcome) => {
+  const connections = observeIpcConnections();
+  await client.connect(); await complete();
+  const temporary = createSessionImageAttachmentStore(repository);
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const otherBytes = Buffer.concat([png, Buffer.from('second')]);
+  const firstSource = await temporary.saveImage(png, 'image/png');
+  const secondSource = await temporary.saveImage(otherBytes, 'image/png');
+  const firstEntered = deferred<void>(); const secondEntered = deferred<void>();
+  const firstRelease = deferred<void>(); const secondRelease = deferred<void>();
+  const firstDone = deferred<void>(); const secondDone = deferred<void>();
+  const prepare = service.prepareImage.bind(service);
+  const received: Buffer[] = [];
+  const requests = vi.spyOn(service, 'prepareImage').mockImplementation(async (input) => {
+    const bytes = readFileSync(input.sourcePath);
+    received.push(bytes);
+    if (bytes.equals(png)) {
+      firstEntered.resolve();
+      try {
+        await firstRelease.promise;
+        if (outcome === 'first fails') throw new Error('First preparation failed');
+        return await prepare(input);
+      } finally { firstDone.resolve(); }
+    }
+    secondEntered.resolve();
+    try { await secondRelease.promise; return await prepare(input); }
+    finally { secondDone.resolve(); }
+  });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const first = client.prepareImage(firstSource.tempPath);
+  const second = client.prepareImage(secondSource.tempPath);
+  void first.catch(() => undefined);
+  void second.catch(() => undefined);
+  try {
+    await Promise.race([firstEntered.promise, first]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(requests).toHaveBeenCalledTimes(1);
+    if (outcome === 'disconnect') {
+      connections[0]!.socket.destroy();
+      await expect(first).rejects.toThrow(/disconnected/u);
+      await expect(second).rejects.toThrow(/disconnected/u);
+      await vi.advanceTimersByTimeAsync(500);
+      await complete();
+      expect(connections).toHaveLength(2);
+      expect(requests).toHaveBeenCalledTimes(1);
+      return;
+    }
+    firstRelease.resolve();
+    if (outcome === 'first fails') await expect(first).rejects.toThrow();
+    else {
+      const image = await first;
+      expect(image.placeholder).toBe('[Image #1]');
+      expect(readFileSync(image.path)).toEqual(png);
+    }
+    await Promise.race([secondEntered.promise, second]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    secondRelease.resolve();
+    const image = await second;
+    expect(image.placeholder).toBe(outcome === 'first fails' ? '[Image #1]' : '[Image #2]');
+    expect(readFileSync(image.path)).toEqual(otherBytes);
+    expect(client.getSnapshot().connection).toBe('connected');
+    expect(received).toEqual([png, otherBytes]);
+  } finally {
+    firstRelease.resolve();
+    secondRelease.resolve();
+    vi.useRealTimers();
+    if (requests.mock.calls.length > 0) await firstDone.promise;
+    if (requests.mock.calls.length > 1) await secondDone.promise;
+    requests.mockRestore();
+    temporary.cleanup();
+  }
+}, 10_000);
+
+it('cancels only the queued image and preserves sending order for the other images', async () => {
+  await client.connect(); await complete();
+  const temporary = createSessionImageAttachmentStore(repository);
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const sources = await Promise.all([1, 2, 3].map((index) => temporary.saveImage(Buffer.concat([png, Buffer.from([index])]), 'image/png')));
+  const inFlight = new AbortController();
+  const controller = new AbortController();
+  const entered = deferred<void>(); const release = deferred<void>();
+  const prepare = service.prepareImage.bind(service);
+  const received: Buffer[] = [];
+  const requests = vi.spyOn(service, 'prepareImage').mockImplementation(async (input) => {
+    received.push(readFileSync(input.sourcePath));
+    if (received.length === 1) {
+      entered.resolve();
+      await release.promise;
+    }
+    return prepare(input);
+  });
+  const first = client.prepareImage(sources[0]!.tempPath, inFlight.signal);
+  const cancelled = client.prepareImage(sources[1]!.tempPath, controller.signal);
+  const last = client.prepareImage(sources[2]!.tempPath);
+  void cancelled.catch(() => undefined);
+  try {
+    await entered.promise;
+    controller.abort();
+    inFlight.abort();
+    await expect(cancelled).rejects.toBe(controller.signal.reason);
+    expect(requests).toHaveBeenCalledTimes(1);
+    release.resolve();
+    await expect(first).resolves.toMatchObject({ placeholder: '[Image #1]' });
+    await expect(last).resolves.toMatchObject({ placeholder: '[Image #2]' });
+    expect(received).toEqual([Buffer.concat([png, Buffer.from([1])]), Buffer.concat([png, Buffer.from([3])])]);
+  } finally {
+    release.resolve();
+    await Promise.allSettled([first, cancelled, last]);
+    requests.mockRestore();
+    temporary.cleanup();
+  }
+});
+
 it.each(['clipboard', 'split OSC'] as const)('keeps %s image delivery on the same mounted workspace TUI after removing its startup repository', async (gesture) => {
   const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
   vi.mocked(readClipboardImage).mockResolvedValue({ data: png, mimeType: 'image/png' });
@@ -827,6 +1163,158 @@ it.each(['clipboard', 'split OSC'] as const)('keeps %s image delivery on the sam
     await fixture.settled();
   }
 });
+
+it.each([
+  { gesture: 'clipboard', readFirst: false, exit: true },
+  { gesture: 'clipboard', readFirst: true, exit: true },
+  { gesture: 'inline', readFirst: false, exit: true },
+  { gesture: 'inline', readFirst: true, exit: true },
+  { gesture: 'clipboard', readFirst: false, exit: false },
+  { gesture: 'inline', readFirst: false, exit: false },
+] as const)('handles $gesture during re-preparation (read: $readFirst, exit: $exit)', async ({ gesture, readFirst, exit }) => {
+  const connections = observeIpcConnections();
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  vi.mocked(readClipboardImage).mockResolvedValue({ data: png, mimeType: 'image/png' });
+  const onExit = vi.fn();
+  await client.connect(); await complete();
+  const stopPolling = captureAndStopPolling();
+  const app = render(createElement(ManagerView, { cwd: repository, lang: 'en', client, assignment, initialDiagnostics: [], onExit }));
+  await stopPolling();
+  const preparing = vi.spyOn(client, 'prepareImage');
+  app.stdin.write('Inspect ');
+  app.stdin.write('\x16');
+  await waitFor(() => expect(app.lastFrame()).toContain('[Image #1]'));
+  const sourcePath = preparing.mock.calls[0]![0];
+  connections[0]!.socket.destroy();
+  await waitFor(() => expect(connections).toHaveLength(2)); await complete();
+  const entered = deferred<void>(); const release = deferred<void>(); const finished = deferred<void>();
+  const prepare = service.prepareImage.bind(service);
+  const requests = vi.spyOn(service, 'prepareImage').mockImplementationOnce(async (input) => {
+    try {
+      if (readFirst) {
+        const image = await prepare(input);
+        entered.resolve(); await release.promise;
+        return image;
+      }
+      entered.resolve(); await release.promise;
+      return await prepare(input);
+    } finally { finished.resolve(); }
+  });
+  try {
+    app.stdin.write('\r');
+    await waitFor(() => expect(requests).toHaveBeenCalledOnce());
+    await entered.promise;
+    if (gesture === 'clipboard') app.stdin.write('\x16');
+    else app.stdin.write(`\x1b]1337;File=inline=1:${png.toString('base64')}\x07`);
+    await waitFor(() => expect(preparing).toHaveBeenCalledTimes(3));
+    if (exit) {
+      app.stdin.write('\x03');
+      await waitFor(() => expect(onExit).toHaveBeenCalledOnce());
+      expect(requests).toHaveBeenCalledOnce();
+      expect(existsSync(sourcePath)).toBe(false);
+      release.resolve();
+      await expect(preparing.mock.results[1]!.value).rejects.toThrow(/closed|disconnected/u);
+      await expect(preparing.mock.results[2]!.value).rejects.toMatchObject({ name: 'AbortError' });
+      expect(requests).toHaveBeenCalledOnce();
+    } else {
+      expect(onExit).not.toHaveBeenCalled();
+      release.resolve();
+      await expect(preparing.mock.results[2]!.value).resolves.toMatchObject({ path: expect.any(String) });
+      expect(requests).toHaveBeenCalledTimes(2);
+      expect(requests.mock.calls.every(([input]) => input.handedOff === true)).toBe(true);
+    }
+  } finally {
+    release.resolve();
+    if (requests.mock.calls.length > 0) await finished.promise;
+    await Promise.allSettled(preparing.mock.results.map(({ value }) => value));
+    requests.mockRestore();
+    preparing.mockRestore();
+  }
+}, 12_000);
+
+it('keeps the daemon input readable after the Manager unmounts during image re-preparation', async () => {
+  const connections = observeIpcConnections();
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  vi.mocked(readClipboardImage).mockResolvedValue({ data: png, mimeType: 'image/png' });
+  await client.connect(); await complete();
+  const stopPolling = captureAndStopPolling();
+  const exit = vi.fn(() => { app.unmount(); });
+  const app = render(createElement(ManagerView, { cwd: repository, lang: 'en', client, assignment, initialDiagnostics: [], onExit: exit }));
+  await stopPolling();
+  const preparing = vi.spyOn(client, 'prepareImage');
+  app.stdin.write('Inspect ');
+  app.stdin.write('\x16');
+  await waitFor(() => expect(app.lastFrame()).toContain('[Image #1]'));
+  const original = preparing.mock.calls[0]![0];
+  connections[0]!.socket.destroy();
+  await waitFor(() => expect(connections).toHaveLength(2)); await complete();
+  const entered = deferred<string>(); const release = deferred<void>();
+  const finished = deferred<PromiseSettledResult<Buffer>>();
+  const prepare = ManagerImageAttachments.prototype.prepare;
+  const read = vi.spyOn(ManagerImageAttachments.prototype, 'prepare').mockImplementationOnce(async function (this: ManagerImageAttachments, ...args) {
+    entered.resolve(args[3]);
+    await release.promise;
+    try {
+      const bytes = readFileSync(args[3]);
+      const image = await prepare.apply(this, args);
+      finished.resolve({ status: 'fulfilled', value: bytes });
+      return image;
+    } catch (error) {
+      finished.resolve({ status: 'rejected', reason: error });
+      throw error;
+    }
+  });
+  const requests = vi.spyOn(service, 'prepareImage');
+  try {
+    app.stdin.write('\r');
+    const daemonSource = await entered.promise;
+    app.stdin.write('\x16');
+    await waitFor(() => expect(preparing).toHaveBeenCalledTimes(3));
+    app.stdin.write('\x03');
+    await waitFor(() => expect(exit).toHaveBeenCalledOnce());
+    await waitFor(() => expect(connections[1]!.socket.destroyed).toBe(true));
+    await waitFor(() => expect(existsSync(original)).toBe(false));
+    expect(readFileSync(daemonSource)).toEqual(png);
+    expect(requests).toHaveBeenCalledOnce();
+    release.resolve();
+    await expect(finished.promise).resolves.toEqual({ status: 'fulfilled', value: png });
+    await waitFor(() => expect(existsSync(daemonSource)).toBe(false));
+    expect(requests).toHaveBeenCalledOnce();
+  } finally {
+    release.resolve();
+    if (read.mock.calls.length > 0) await finished.promise;
+    read.mockRestore(); requests.mockRestore(); preparing.mockRestore();
+  }
+}, 12_000);
+
+it.each(['clipboard', 'inline'] as const)('exits the Manager while a sent %s image has no response', async (gesture) => {
+  const connections = observeIpcConnections();
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  vi.mocked(readClipboardImage).mockResolvedValue({ data: png, mimeType: 'image/png' });
+  await client.connect(); await complete();
+  const stopPolling = captureAndStopPolling();
+  const exit = vi.fn(() => { app.unmount(); });
+  const app = render(createElement(ManagerView, { cwd: repository, lang: 'en', client, assignment, initialDiagnostics: [], onExit: exit }));
+  await stopPolling();
+  const entered = deferred<void>(); const release = deferred<void>(); const ended = deferred<void>();
+  const prepare = service.prepareImage.bind(service);
+  const requests = vi.spyOn(service, 'prepareImage').mockImplementationOnce(async (input) => {
+    entered.resolve();
+    try { await release.promise; return await prepare(input); } finally { ended.resolve(); }
+  });
+  try {
+    app.stdin.write(gesture === 'clipboard' ? '\x16' : `\x1b]1337;File=inline=1:${png.toString('base64')}\x07`);
+    await entered.promise;
+    app.stdin.write('\x03');
+    await waitFor(() => expect(exit).toHaveBeenCalledOnce());
+    await waitFor(() => expect(connections[0]!.socket.destroyed).toBe(true));
+    expect(requests).toHaveBeenCalledOnce();
+  } finally {
+    release.resolve();
+    if (requests.mock.calls.length > 0) await ended.promise;
+    requests.mockRestore();
+  }
+}, 12_000);
 
 it('removes a prepared but unsent image when its IPC connection detaches', async () => {
   const temporary = createSessionImageAttachmentStore(repository);

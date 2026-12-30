@@ -105,7 +105,7 @@ export async function registerManagerImageRun(sourceTaskDir: string, paths: RunP
     if (workflow.copies.some((copy) => copy.taskDirectory === paths.contextTaskAbs)) return;
     await store.save({ ...metadata, workflows: metadata.workflows!.map((entry) => entry.id !== workflow.id ? entry
       : { ...entry, copies: [...entry.copies, { root: runRoot, taskDirectory: paths.contextTaskAbs }] }) }, attempt.write);
-  }, writer));
+  }, { diagnosticWriter: writer }));
 }
 
 export function copyPrivateTaskAttachments(source: string, destination: string, root: string): void {

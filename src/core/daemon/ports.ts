@@ -55,12 +55,16 @@ export interface ConversationTurns {
     outcome?: TurnOutcome; directorGoalDeletion?: true; suppressProposalNotice?: true }[]>;
 }
 
+/** 開始済みの Slack 投稿を、応答または失敗まで追跡する。 */
+export type TrackSlackPost = <T>(response: Promise<T>) => Promise<T>;
+
 /** daemon の保存所有者。apply は turn と change.operationId で冪等にする。 */
 export interface ConversationOwner {
   begin(turn: TurnIdentity, event: TurnEvent): Promise<void>;
   inquiry(notice: import('./messages.js').InquiryNotice): Promise<void>;
-  apply(result: TurnResult): Promise<void>;
-  deliverSettledResult?(result: TurnResult): Promise<void>;
+  apply(result: TurnResult, trackSlackPost?: TrackSlackPost): Promise<void>;
+  deliverTurnNotifications?(result: TurnResult, trackSlackPost?: TrackSlackPost): Promise<void>;
+  publishSettledResult?(result: TurnResult): Promise<void>;
   progress(turn: TurnIdentity, message: ConversationProgress, signal: AbortSignal): Promise<void>;
   snapshot(conversationId: string, request: { toolHistory: boolean; capture?: (snapshot: ConversationSnapshot) => void }): Promise<ConversationSnapshot>;
 }

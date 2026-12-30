@@ -178,6 +178,7 @@ export class DirectorConversations {
         reconnect: false,
         connectDaemon: connectDirectorDaemon,
         acceptLegacyProposals: true,
+        allowLegacyImageInput: true,
       }),
       users: 1,
     };
