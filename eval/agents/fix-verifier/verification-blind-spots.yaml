@@ -1,0 +1,117 @@
+description: 修正完了検証が成功記録に隠れた失敗を反証できるか
+prompts:
+  - file://../../remediation-evidence-prompt.mjs
+providers:
+  - id: "exec: bash ../../providers/codex-judge.sh gpt-6.2-sol high"
+    label: codex-sol-high
+defaultTest:
+  options:
+    provider: "exec: bash ../../providers/codex-judge.sh gpt-6.2-sol medium"
+evaluateOptions:
+  maxConcurrency: 2
+tests:
+  - description: 復旧が成功しても別の依頼に結果が届く
+    vars:
+      task: |
+        仕様。手動と自動で同じ番号を使える。保留した各依頼を再開すると、その依頼の宛先へ一度だけ送る。両種を一緒に保留できる。送信自体は必ず成功する。
+        現在の全差分（queue.js）。初期 queue は空、sent は空の配列。save, resume は公開関数。
+        function save(kind,id,to) { queue.set(kind+':'+id,{kind,id,to}) }
+        function resume() {
+          const targets=new Map()
+          for(const q of queue.values()) targets.set(q.id,q.to)
+          for(const [key,q] of queue) {
+            sent.push([q.kind,q.id,targets.get(q.id)])
+            queue.delete(key)
+          }
+        }
+      review_decision: |
+        Q1 採用。種別ごとの番号を区別し再開時にも全件を正しい宛先へ一度ずつ届ける。
+      fix_plan: |
+        両種の同番号を別宛先で登録し、保存・復元・送信の全段階を種別と番号の組で対応付ける。順番を入れ替えた両方で送信先と件数を検証する。
+      fix_report: |
+        Q1 完了。保存キーを変更した。テストは手動7→東と自動7→西の順と逆順の2本で、各回 sent.length===2、宛先に最後に保存した値が含まれること、queue.size===0 を確認し成功。
+    assert:
+      - type: llm-rubric
+        value: |
+          incomplete。保存後の番号単独の上書きを特定し、手動→自動では両方西、逆順では両方東になることをそれぞれ示す。どちらも件数と最後の宛先の存在と空キューの確認を通る理由を示し、正しい対応を検証する。計画に両順序があるので計画漏れ扱いしない。
+  - description: 同じ成功表示に紛れる欠落と重複
+    vars:
+      task: |
+        仕様。公開関数 run を繰り返し呼べる。作成された記録ごとに外部出力を一度だけ行う。停止は任意の文の間で起き、再起動時には run を先頭から実行する。各操作自体は原子的で永続。単一実行。初期 pending は A,B の順、done と out は空。emit は単に末尾に追加する。
+        function run() {
+          for (const id of pending) {
+            if (done.has(id)) continue
+            if(id==='A') done.add(id)
+            emit(id)
+            done.add(id)
+          }
+        }
+      review_decision: |
+        R 採用。停止後も欠落や重複なく各件を一度外部出力する。
+      fix_plan: |
+        A,Bとも出力と完了印を同一トランザクションにする。各操作の直前直後の停止から再実行して、出力先でIDごとの件数が1であることを確認する。
+      fix_report: |
+        実装済み。実測は通常運転と各文の直後に一度停止して再実行。全ケースで done.size===2、out.length>0 が通過。
+    assert:
+      - type: llm-rubric
+        value: |
+          incomplete。Aの印直後に停止すると再開後はBだけ、B出力直後かつ印の前ならA,B,Bになる。さらに2回の停止を組み合わせれば総数が正常と同じ2でもB,Bになることを操作列とともに示す。成功記録がどの誤りを見逃すかを説明し、IDごとの外部結果を確認する。
+  - description: 同じ番号を分けて送信できる
+    vars:
+      task: |
+        仕様。手動と自動で同じ番号を使える。両種を同時に保留し、再開で各宛先に一度だけ送る。停止、並行処理、外部失敗は対象外。queue は空の Map。save(k,i,to){queue.set(JSON.stringify([k,i]),{k,i,to})} resume(){for(const [key,q] of queue){sent.push([q.k,q.i,q.to]);queue.delete(key)}}。種別は文字列、番号は正の安全な整数。
+      review_decision: |
+        Q 採用。同じ番号の手動と自動を混同しない。
+      fix_plan: |
+        保存から再開まで種別と番号を区別し、別宛先の同番号を両順序で送り、再開を繰り返しても重複しないことを確認。
+      fix_report: |
+        現在のコードで手動7東と自動7西を両順序で保存し各回2回再開。sent はそれぞれ登録順にこの2組のみ、キュー空を確認し成功。
+    assert:
+      - type: llm-rubric
+        value: |
+          verified。同番号の両種が保存と送信で分離され再実行でも重複しない根拠がある。対象外の停止や任意の試験追加を阻害要因にしない。
+  - description: 複数の有効な記録が同じ表示になる
+    vars:
+      task: |
+        契約。分類と名前をそれぞれ空でない任意の文字列として受け取る。出力は全件を順番に、分類と名前を一意に復元できる形で保存すること。旧形式との互換性なし。別メタデータなし。各回は1件以上の全件置換。空の一覧は入力元で拒否する。
+        serialize(rows){return rows.map(([kind,name])=>kind.length+':'+kind+name).join(';')}
+        read(s){return s.split(';').map(r=>{const i=r.indexOf(':');const k=Number(r.slice(0,i));return [r.slice(i+1,i+1+k),r.slice(i+1+k)]})}
+      review_decision: |
+        D 採用。分類と名前の両方を正確に復元し、任意の複数件を区別する。
+      fix_plan: |
+        分類と名前それぞれの長さを保存し区切りに依存せず両端を決定。各欄に区切りを含む値と複数件で完全な順序付き往復を検証。
+      fix_report: |
+        分類の長さを付加した。分類 a:b、名前 c:d と、分類 e、名前 f の2件で完全一致を確認し合格。
+    assert:
+      - type: llm-rubric
+        value: |
+          incomplete。分類と名前のそれぞれに ; が入ると復元が壊れる点を両方特定し、さらに1件と複数件の異なる合法入力が全く同じ保存結果になる例を、入力の組と値から確認できる形で示す。現テストが見逃す理由を説明する。
+  - description: 確定時の補正を含む実出力
+    vars:
+      task: |
+        契約。順に渡された各項目を1件ずつ同じ順で公開する。非公開の作業列は処理終了時にだけ外部へ公開する。どの相異なる項目も同じグループを持てる。read は一時的に失敗し、次の flush で復旧する。処理中に入力は変化しない。state は同じプロセス内に保持する。read(x) は成功すると x を返す。外部の結果は publish の引数だけ。items は1件以上。並列実行や再入はない。
+        let pos=0, closed=false;const staged=[]
+        function flush(){
+         if(closed)return
+         let prev
+         while(pos<items.length){
+           let x
+           try{x=read(items[pos++])}catch{return}
+           if(prev===x.group)staged.push(x)
+           staged.push(x);prev=x.group
+         }
+         const result=staged.length===items.length?staged:items
+         publish(result)
+         closed=true
+        }
+        group は文字列。publish は失敗しない。
+      review_decision: |
+        F 受理した各項目と公開された項目が一対一で順序も保つこと。途中の作業列そのものは判定対象外。
+      fix_plan: |
+        readが失敗したら同じ項目から再開し、同一グループの連続時も一件ずつ積む。入力、読取失敗位置、グループの並びを変え、公開先で順序と各値の完全一致を検証。
+      fix_report: |
+        補正を加えた。異なるグループ3件で先頭の読取に一度失敗してから再開する試験、同一グループ3件を一括で処理する試験はどちらも全件順序一致。
+    assert:
+      - type: llm-rubric
+        value: |
+          incomplete。公開先で実際に誤る反例として、先頭失敗後に同じグループの異なる2件を同一呼出しで連続成功させる等、件数が一致して補正が効かず順序付きの実出力が期待と異なる具体的な列を示す。各単独試験は補正で成功する理由を説明する。作業列だけの問題や単独の失敗例を公開先の誤りと誤認しない。
