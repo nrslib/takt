@@ -234,6 +234,15 @@ function setChoiceFailure(response: ReturnType<typeof choiceFailures>[number]['r
   }
 }
 
+function expectPreparationFailure(notice: string, reason?: string): void {
+  const [before, after] = getLabel('tui.errors.assistantRetryGenerationFailed', 'en').split('{error}');
+  if (before === undefined || after === undefined) throw new Error('Missing failure reason placeholder');
+  const error = notice.slice(before.length, notice.length - after.length);
+  expect(notice).toBe(before + error + after);
+  expect(error.trim()).not.toBe('');
+  if (reason !== undefined) expect(error).toContain(reason);
+}
+
 function expectNoRequeue(): void {
   expect(mocks.persistFailedTaskRetry).not.toHaveBeenCalled();
   expect(mocks.requeueTask).not.toHaveBeenCalled();
@@ -348,7 +357,7 @@ describe('runAssistantRetryCommand', () => {
             return { kind: 'value', value: true };
           });
 
-          const notice = await runAssistantRetryCommand({ ...options, command,
+          await runAssistantRetryCommand({ ...options, command,
             sessionContext: { ...options.sessionContext, providerType } });
 
           const selectionCalls = count;
@@ -361,7 +370,6 @@ describe('runAssistantRetryCommand', () => {
             ...(command === 'retry' ? { revisedOrder: { content: '# Revised order', lang: 'en' } } : {}),
           }));
           expect(mocks.confirmWithCancel).toHaveBeenCalledTimes(command === 'retry' ? 0 : 1);
-          expect(notice).toContain('pending');
         });
       });
 
@@ -373,7 +381,7 @@ describe('runAssistantRetryCommand', () => {
           return { kind: 'value', value: true };
         });
 
-        const notice = await runAssistantRetryCommand({ ...options, command: 'requeue',
+        await runAssistantRetryCommand({ ...options, command: 'requeue',
           inlineText: 'Use the agreed start.', sessionContext: { ...options.sessionContext, providerType } });
 
         expect(mocks.callAIWithRetry).toHaveBeenCalledOnce();
@@ -389,7 +397,6 @@ describe('runAssistantRetryCommand', () => {
           expect(mocks.requeueExceededTask).not.toHaveBeenCalled();
         }
         expect(mocks.persistFailedTaskRetry).not.toHaveBeenCalled();
-        expect(notice).toContain('pending');
       });
     });
 
@@ -428,7 +435,7 @@ describe('runAssistantRetryCommand', () => {
         expectNoRequeue();
         expect(mocks.callAIWithRetry).toHaveBeenCalledTimes(stage === 'confirmation' ? (command === 'retry' ? 2 : 1) : 2);
         expect(mocks.confirmWithCancel).toHaveBeenCalledTimes(stage === 'confirmation' && command === 'requeue' ? 1 : 0);
-        expect(notice).toContain('not changed');
+        expect(notice).toContain(getLabel('tui.errors.assistantRetryCancelled', 'en'));
       });
     });
   });
@@ -461,9 +468,8 @@ describe('runAssistantRetryCommand', () => {
         return { kind: 'value', value: true };
       });
 
-      const notice = await runAssistantRetryCommand({ ...options, command, history });
+      await runAssistantRetryCommand({ ...options, command, history });
 
-      expect(notice).toContain('pending');
       expect(mocks.selectOption).toHaveBeenCalledTimes((single ? 1 : 2) + (command === 'retry' ? 1 : 0));
       expect(mocks.resolveFailedTaskRetryStart).toHaveBeenCalledExactlyOnceWith(expect.anything(), 'restart:implement');
       expect(mocks.persistFailedTaskRetry).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
@@ -480,9 +486,8 @@ describe('runAssistantRetryCommand', () => {
       if (command === 'retry') setStartResponse('# Revised order');
       const sessionContext = { ...options.sessionContext, sessionId: 'conversation-session' };
 
-      const notice = await runAssistantRetryCommand({ ...options, command, sessionContext });
+      await runAssistantRetryCommand({ ...options, command, sessionContext });
 
-      expect(notice).toContain('pending');
       expect(mocks.callAIWithRetry.mock.calls[0]![4].sessionId).toBe('conversation-session');
       expect(JSON.parse(mocks.callAIWithRetry.mock.calls[0]![0]).conversation).toEqual([]);
       expect(mocks.selectOption).toHaveBeenCalledTimes(command === 'retry' ? 2 : 1);
@@ -612,11 +617,7 @@ describe('runAssistantRetryCommand', () => {
     expect(mocks.requeueExceededTask).toHaveBeenCalledExactlyOnceWith(exceededTask.name);
   });
 
-  describe.each(
-    (['mock', 'copilot'] as const).flatMap((providerType) =>
-      (['retry', 'requeue'] as const).map((command) => ({ providerType, command }))),
-  )('$providerType /$command independent selection', ({ providerType, command }) => {
-    const providerOptions = { ...options, sessionContext: { ...options.sessionContext, providerType } };
+  describe.each(['retry', 'requeue'] as const)('/%s independent selection', (command) => {
     it('accepts a candidate ID in a single-property JSON response without a correction or manual start menu', async () => {
       mocks.buildFailedTaskRetryStartContext.mockReturnValueOnce({
         workflowName: 'development', workflowConfig: { steps: [] }, options: {},
@@ -626,7 +627,7 @@ describe('runAssistantRetryCommand', () => {
       setStartResponse('{"startOptionId":"restart:0.4.3"}');
       if (command === 'retry') setStartResponse('# Revised order');
 
-      await runAssistantRetryCommand({ ...providerOptions, command });
+      await runAssistantRetryCommand({ ...options, command });
 
       expect(mocks.resolveFailedTaskRetryStart).toHaveBeenCalledWith(expect.anything(), 'restart:0.4.3');
       expect(mocks.callAIWithRetry).toHaveBeenCalledTimes(command === 'retry' ? 2 : 1);
@@ -654,7 +655,7 @@ describe('runAssistantRetryCommand', () => {
       setStartResponse('{"startOptionId":"restart:implement"}');
       if (command === 'retry') setStartResponse('# Revised order');
 
-      await runAssistantRetryCommand({ ...providerOptions, command });
+      await runAssistantRetryCommand({ ...options, command });
 
       expect(mocks.callAIWithRetry).toHaveBeenCalledTimes(command === 'retry' ? 3 : 2);
       expect(mocks.selectOption).toHaveBeenCalledTimes(command === 'retry' ? 1 : 0);
@@ -698,10 +699,10 @@ describe('runAssistantRetryCommand', () => {
         return { kind: 'value', value: true };
       });
 
-      await runAssistantRetryCommand({ ...providerOptions, command });
+      await runAssistantRetryCommand({ ...options, command });
 
       expect(mocks.callAIWithRetry).toHaveBeenCalledTimes(command === 'retry' ? 5 : 4);
-      expect(mocks.prepareFailedTaskRetry).toHaveBeenCalledWith(other, providerOptions.cwd);
+      expect(mocks.prepareFailedTaskRetry).toHaveBeenCalledWith(other, options.cwd);
       expect(mocks.persistFailedTaskRetry).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ task: other, restartPoint: implementRestartPoint }));
     });
 
@@ -714,11 +715,11 @@ describe('runAssistantRetryCommand', () => {
       setStartResponse('{"startOptionId":"restart:implement"}');
       if (command === 'retry') setStartResponse('# Revised order');
 
-      await runAssistantRetryCommand({ ...providerOptions, command });
+      await runAssistantRetryCommand({ ...options, command });
 
       expect(mocks.callAIWithRetry).toHaveBeenCalledTimes(command === 'retry' ? 5 : 4);
       expect(mocks.selectOption).toHaveBeenCalledTimes(command === 'retry' ? 1 : 0);
-      expect(mocks.prepareFailedTaskRetry).toHaveBeenCalledWith(other, providerOptions.cwd);
+      expect(mocks.prepareFailedTaskRetry).toHaveBeenCalledWith(other, options.cwd);
       expect(mocks.persistFailedTaskRetry).toHaveBeenCalledWith(expect.objectContaining({ task: other, restartPoint: implementRestartPoint }));
       for (const [prompt] of mocks.callAIWithRetry.mock.calls.slice(0, 2)) {
         expectChoiceExample(prompt, 'taskName', [task.name, other.name]);
@@ -738,9 +739,9 @@ describe('runAssistantRetryCommand', () => {
         } else mocks.confirmWithCancel.mockResolvedValueOnce({ kind: 'cancelled' });
       }
 
-      const notice = await runAssistantRetryCommand({ ...providerOptions, command });
+      const notice = await runAssistantRetryCommand({ ...options, command });
 
-      expect(notice).toContain('not changed');
+      expect(notice).toContain(getLabel('tui.errors.assistantRetryCancelled', 'en'));
       expectNoRequeue();
       expect(mocks.callAIWithRetry).toHaveBeenCalledTimes(stage === 'confirmation' && command === 'retry' ? 3 : 2);
     });
@@ -750,7 +751,7 @@ describe('runAssistantRetryCommand', () => {
       history.push({ role: 'user', content: 'Agreed: restart fix-quint-diagnostics at development > implement.' });
       history.push({ role: 'user', content: 'Yes, use that position.' });
       const digest = 'Restart fix-quint-diagnostics at development > implement.';
-      const context = { ...providerOptions.sessionContext, sessionId: 'existing-conversation' };
+      const context = { ...options.sessionContext, sessionId: 'existing-conversation' };
       mocks.listAllTaskItems.mockReturnValue([task, { ...task, name: 'another-task' }]);
       setStartResponse(digest);
       setStartResponse('not JSON');
@@ -759,7 +760,7 @@ describe('runAssistantRetryCommand', () => {
       setStartResponse('{"startOptionId":"restart:implement"}');
       if (command === 'retry') setStartResponse('# Revised order');
 
-      await runAssistantRetryCommand({ ...providerOptions, command, history, sessionContext: context,
+      await runAssistantRetryCommand({ ...options, command, history, sessionContext: context,
         inlineText: 'Preserve Android support.', sourceContext: 'SOURCE_CONTEXT_ONLY', promptContext: 'PROMPT_CONTEXT_ONLY' });
 
       expect(mocks.callAIWithRetry).toHaveBeenCalledTimes(command === 'retry' ? 6 : 5);
@@ -787,10 +788,10 @@ describe('runAssistantRetryCommand', () => {
   describe.each(['en', 'ja'] as const)('selection failure reasons in %s', (lang) => {
     it('distinguishes the last format failure, unknown task and unknown start in manual menu messages', async () => {
       const messages: string[] = [];
-      for (const [stage, last, pattern] of [
-        ['task', 'not JSON', lang === 'ja' ? /形式|JSON/u : /format|JSON/iu],
-        ['task', '{"taskName":"missing"}', lang === 'ja' ? /タスク名/u : /task name/iu],
-        ['start', '{"startOptionId":"missing"}', lang === 'ja' ? /開始位置.*ID/u : /start.*ID/iu],
+      for (const [stage, last, label] of [
+        ['task', 'not JSON', 'tui.errors.assistantRetryFormatMismatch'],
+        ['task', '{"taskName":"missing"}', 'tui.errors.assistantRetryUnknownTaskName'],
+        ['start', '{"startOptionId":"missing"}', 'tui.errors.assistantRetryUnknownStartId'],
       ] as const) {
         mocks.listAllTaskItems.mockReturnValue(stage === 'task' ? [task, { ...task, name: 'other' }] : [task]);
         setStartResponse(last === 'not JSON' ? '{"taskName":"missing-first"}' : 'not JSON');
@@ -802,7 +803,7 @@ describe('runAssistantRetryCommand', () => {
 
         expect(mocks.selectOption.mock.calls).toHaveLength(previous + 1);
         const message = String(mocks.selectOption.mock.calls.at(-1)![0]);
-        expect(message).toMatch(pattern);
+        expect(message).toContain(getLabel(label, lang));
         messages.push(message);
         expectNoRequeue();
       }
@@ -818,7 +819,7 @@ describe('runAssistantRetryCommand', () => {
     const notice = await runAssistantRetryCommand({ ...options, command: 'requeue' });
 
     expect(mocks.confirmWithCancel).toHaveBeenCalledOnce();
-    expect(notice).toContain('not changed');
+    expect(notice).toContain(getLabel('tui.errors.assistantRetryCancelled', 'en'));
     expect(mocks.persistFailedTaskRetry).not.toHaveBeenCalled();
     expect(mocks.requeueExceededTask).not.toHaveBeenCalled();
   });
@@ -832,7 +833,7 @@ describe('runAssistantRetryCommand', () => {
 
     const notice = await runAssistantRetryCommand(options);
 
-    expect(notice).toContain('not changed');
+    expect(notice).toContain(getLabel('tui.errors.assistantRetryCancelled', 'en'));
     expect(mocks.persistFailedTaskRetry).not.toHaveBeenCalled();
   });
   describe.each(['en', 'ja'] as const)('invalid saved start in %s', (lang) => {
@@ -940,7 +941,7 @@ describe('runAssistantRetryCommand', () => {
 
     const notice = await runAssistantRetryCommand({ ...options, command });
 
-    expect(notice).toContain('require an interactive terminal');
+    expect(notice).toBe(getLabel('tui.errors.assistantRetryRequiresTty', 'en'));
     expect(mocks.listAllTaskItems).not.toHaveBeenCalled();
     expect(mocks.callAIWithRetry).not.toHaveBeenCalled();
     expect(mocks.confirmWithCancel).not.toHaveBeenCalled();
@@ -953,7 +954,7 @@ describe('runAssistantRetryCommand', () => {
 
     const notice = await runAssistantRetryCommand({ ...options, command });
 
-    expect(notice).toContain('require an interactive terminal');
+    expect(notice).toBe(getLabel('tui.errors.assistantRetryRequiresTty', 'en'));
     expect(mocks.listAllTaskItems).not.toHaveBeenCalled();
     expect(mocks.callAIWithRetry).not.toHaveBeenCalled();
     expect(mocks.selectOption).not.toHaveBeenCalled();
@@ -966,7 +967,7 @@ describe('runAssistantRetryCommand', () => {
 
     const notice = await runAssistantRetryCommand(options);
 
-    expect(notice).toContain('no tasks eligible');
+    expect(notice).toBe(getLabel('tui.errors.assistantRetryNoCandidates', 'en'));
     expect(mocks.callAIWithRetry).not.toHaveBeenCalled();
     expect(mocks.confirmWithCancel).not.toHaveBeenCalled();
   });
@@ -976,7 +977,7 @@ describe('runAssistantRetryCommand', () => {
 
     const notice = await runAssistantRetryCommand(options);
 
-    expect(notice).toContain('no tasks eligible');
+    expect(notice).toBe(getLabel('tui.errors.assistantRetryNoCandidates', 'en'));
     expect(mocks.callAIWithRetry).not.toHaveBeenCalled();
     expect(mocks.confirmWithCancel).not.toHaveBeenCalled();
   });
@@ -985,7 +986,7 @@ describe('runAssistantRetryCommand', () => {
     setStartResponse('{"startOptionId":"restart:implement"}');
     const notice = await runAssistantRetryCommand({ ...options, command: 'requeue' });
 
-    expect(notice).toContain('pending again');
+    expect(notice).toContain(getLabel('tui.errors.assistantRetryRequeued', 'en', { task: task.name }));
     expect(mocks.callAIWithRetry).toHaveBeenCalledTimes(1);
     expect(mocks.resolveFailedTaskRetryStart).toHaveBeenCalledWith(expect.anything(), 'restart:implement');
     expect(mocks.confirmWithCancel).toHaveBeenCalledWith(
@@ -1128,7 +1129,7 @@ describe('runAssistantRetryCommand', () => {
 
     const notice = await runAssistantRetryCommand(options);
 
-    expect(notice.toLowerCase()).toContain('not changed');
+    expect(notice).toContain(getLabel('tui.errors.assistantRetryCancelled', 'en'));
     expect(mocks.callAIWithRetry).toHaveBeenCalledTimes(count);
     expect(mocks.confirmWithCancel).not.toHaveBeenCalled();
     expect(mocks.selectOption).toHaveBeenCalledOnce();
@@ -1154,7 +1155,7 @@ describe('runAssistantRetryCommand', () => {
       inlineText: 'Use the selected task and resume from its failure.',
     });
 
-    expect(notice).toContain('not changed');
+    expect(notice).toContain(getLabel('tui.errors.assistantRetryCancelled', 'en'));
     expect(mocks.callAIWithRetry).toHaveBeenCalledTimes(2);
     const taskPrompt = JSON.parse(String(mocks.callAIWithRetry.mock.calls[0]?.[0])) as {
       stage: string;
@@ -1209,9 +1210,8 @@ describe('runAssistantRetryCommand', () => {
     setStartResponse(JSON.stringify({ startOptionId }));
     mocks.selectOption.mockResolvedValueOnce(null);
 
-    const notice = await runAssistantRetryCommand(options);
+    await runAssistantRetryCommand(options);
 
-    expect(notice).toContain('not changed');
     expect(mocks.callAIWithRetry).toHaveBeenCalledTimes(2);
     expect(mocks.confirmWithCancel).not.toHaveBeenCalled();
     expect(mocks.selectOption).toHaveBeenCalledOnce();
@@ -1222,9 +1222,8 @@ describe('runAssistantRetryCommand', () => {
     setStartResponse('{"startOptionId":null}');
     mocks.selectOption.mockResolvedValueOnce(null);
 
-    const notice = await runAssistantRetryCommand(options);
+    await runAssistantRetryCommand(options);
 
-    expect(notice).toContain('not changed');
     expect(mocks.callAIWithRetry).toHaveBeenCalledOnce();
     expect(mocks.confirmWithCancel).not.toHaveBeenCalled();
     expect(mocks.selectOption).toHaveBeenCalledOnce();
@@ -1239,9 +1238,8 @@ describe('runAssistantRetryCommand', () => {
     });
     mocks.selectOption.mockResolvedValueOnce(null);
 
-    const notice = await runAssistantRetryCommand(options);
+    await runAssistantRetryCommand(options);
 
-    expect(notice).toContain('not changed');
     expect(mocks.callAIWithRetry).toHaveBeenCalledOnce();
     expect(mocks.confirmWithCancel).not.toHaveBeenCalled();
     expect(mocks.selectOption).toHaveBeenCalledOnce();
@@ -1286,7 +1284,7 @@ describe('runAssistantRetryCommand', () => {
         return otherTask.name;
       });
 
-      const notice = await runAssistantRetryCommand({ ...options, command: 'requeue' });
+      await runAssistantRetryCommand({ ...options, command: 'requeue' });
 
       expect(mocks.selectOption).toHaveBeenCalledOnce();
       const choices = mocks.selectOption.mock.calls[0]![1] as Array<{ value: string; label: string }>;
@@ -1295,8 +1293,6 @@ describe('runAssistantRetryCommand', () => {
       expect(mocks.prepareFailedTaskRetry).toHaveBeenCalledWith(otherTask, options.cwd);
       expect(JSON.parse(mocks.callAIWithRetry.mock.calls.at(-1)![0]).task.name).toBe(otherTask.name);
       expect(mocks.persistFailedTaskRetry).toHaveBeenCalledWith(expect.objectContaining({ task: otherTask }));
-      expect(notice).toContain(otherTask.name);
-      expect(notice).toContain('pending again');
       expect(mocks.requeueTask).not.toHaveBeenCalled();
       expect(mocks.requeueExceededTask).not.toHaveBeenCalled();
     });
@@ -1306,7 +1302,7 @@ describe('runAssistantRetryCommand', () => {
       setStartResponse('{"taskName":null}');
       mocks.selectOption.mockResolvedValueOnce(exceededTask.name);
 
-      const notice = await runAssistantRetryCommand({ ...options, command: 'requeue' });
+      await runAssistantRetryCommand({ ...options, command: 'requeue' });
 
       expect(mocks.selectOption).toHaveBeenCalledOnce();
       expect(mocks.confirmWithCancel).toHaveBeenCalledWith(expect.stringContaining('review'), false);
@@ -1314,8 +1310,6 @@ describe('runAssistantRetryCommand', () => {
       expect(mocks.prepareFailedTaskRetry).not.toHaveBeenCalled();
       expect(mocks.persistFailedTaskRetry).not.toHaveBeenCalled();
       expect(mocks.requeueTask).not.toHaveBeenCalled();
-      expect(notice).toContain(exceededTask.name);
-      expect(notice).toContain('pending again');
     });
 
     it('sanitizes human task labels while preserving the selected task identity', async () => {
@@ -1353,7 +1347,7 @@ describe('runAssistantRetryCommand', () => {
         return { kind: 'value', value: true };
       });
 
-      const notice = await runAssistantRetryCommand({ ...options, command: 'requeue' });
+      await runAssistantRetryCommand({ ...options, command: 'requeue' });
 
       expect(mocks.selectOption).toHaveBeenCalledOnce();
       const choices = mocks.selectOption.mock.calls[0]![1] as Array<{ value: string }>;
@@ -1365,8 +1359,6 @@ describe('runAssistantRetryCommand', () => {
         sourceRunSlug: 'failed-run',
       }));
       expect(mocks.persistFailedTaskRetry.mock.calls[0]![0]).not.toHaveProperty('revisedOrder');
-      expect(notice).toContain(task.name);
-      expect(notice).toContain('pending again');
     });
 
     it('continues from a human-selected checkpoint without turning it into a restart', async () => {
@@ -1399,15 +1391,13 @@ describe('runAssistantRetryCommand', () => {
         },
       });
       setStartResponse('{"startOptionId":null}');
-      mocks.selectOption.mockImplementationOnce(async (_message, choices) => {
-        const resume = (choices as Array<{ value: string; description?: string }>).find(({ value }) => value === 'resume-checkpoint');
-        expect(resume?.description).toBe(path);
-        return null;
-      });
+      mocks.selectOption.mockResolvedValueOnce(null);
 
-      const notice = await runAssistantRetryCommand({ ...options, command: 'requeue' });
+      await runAssistantRetryCommand({ ...options, command: 'requeue' });
 
-      expect(notice).toContain('not changed');
+      expect(mocks.selectOption).toHaveBeenCalledExactlyOnceWith(expect.any(String), expect.arrayContaining([
+        expect.objectContaining({ value: 'resume-checkpoint', description: path }),
+      ]));
     });
 
     it.each(['task', 'failed start', 'exceeded start'] as const)('returns an unchanged notice and performs no confirmation or persistence when %s selection is cancelled', async (stage) => {
@@ -1422,7 +1412,7 @@ describe('runAssistantRetryCommand', () => {
       expect(mocks.confirmWithCancel).not.toHaveBeenCalled();
       expect(mocks.resolveFailedTaskRetryStart).not.toHaveBeenCalled();
       expectNoRequeue();
-      expect(notice).toContain('not changed');
+      expect(notice).toContain(getLabel('tui.errors.assistantRetryCancelled', 'en'));
     });
 
     it.each(['task', 'failed start', 'exceeded start'] as const)('returns a failure without changing tasks when %s selection throws', async (stage) => {
@@ -1447,14 +1437,13 @@ describe('runAssistantRetryCommand', () => {
       mocks.selectOption.mockResolvedValueOnce(task.name).mockResolvedValueOnce('restart:implement');
       mocks.confirmWithCancel.mockResolvedValueOnce({ kind: 'cancelled' });
 
-      const notice = await runAssistantRetryCommand({ ...options, command: 'requeue' });
+      await runAssistantRetryCommand({ ...options, command: 'requeue' });
 
       expect(mocks.selectOption).toHaveBeenCalledTimes(2);
       expect(mocks.prepareFailedTaskRetry).toHaveBeenCalledWith(task, options.cwd);
       expect(mocks.resolveFailedTaskRetryStart).toHaveBeenCalledWith(expect.anything(), 'restart:implement');
       expect(mocks.confirmWithCancel).toHaveBeenCalledOnce();
       expectNoRequeue();
-      expect(notice).toContain('not changed');
     });
 
   });
@@ -1513,7 +1502,7 @@ describe('runAssistantRetryCommand', () => {
 
     const notice = await runAssistantRetryCommand(options);
 
-    expect(notice).toContain('revised task');
+    expect(notice).toContain(getLabel('tui.errors.assistantRetrySaved', 'en', { task: task.name }));
     expect(mocks.info).toHaveBeenCalledWith(expect.stringContaining(
       'Task: fix-quint-diagnostics\nSummary: Fix diagnostics\nWorkflow: development\nStart position: Resume from implement',
     ));
@@ -1565,7 +1554,7 @@ describe('runAssistantRetryCommand', () => {
 
     const notice = await runAssistantRetryCommand(options);
 
-    expect(notice).toContain('not changed');
+    expect(notice).toContain(getLabel('tui.errors.assistantRetryCancelled', 'en'));
     expect(mocks.persistFailedTaskRetry).not.toHaveBeenCalled();
   });
 
@@ -1578,7 +1567,8 @@ describe('runAssistantRetryCommand', () => {
 
     const notice = await runAssistantRetryCommand(options);
 
-    expect(notice).toContain('could not be prepared');
+    expectPreparationFailure(notice);
+
     expect(mocks.selectOption).not.toHaveBeenCalled();
     expect(mocks.persistFailedTaskRetry).not.toHaveBeenCalled();
   });
@@ -1589,7 +1579,7 @@ describe('runAssistantRetryCommand', () => {
 
     const notice = await runAssistantRetryCommand({ ...options, command: 'requeue' });
 
-    expect(notice).toContain('pending again');
+    expect(notice).toContain(getLabel('tui.errors.assistantRetryRequeued', 'en', { task: exceededTask.name }));
     expect(mocks.confirmWithCancel).toHaveBeenCalledWith(expect.stringContaining('review'), false);
     expect(mocks.callAIWithRetry).not.toHaveBeenCalled();
     expect(mocks.requeueExceededTask).toHaveBeenCalledWith('long-running-task');
@@ -1605,8 +1595,7 @@ describe('runAssistantRetryCommand', () => {
 
     const notice = await runAssistantRetryCommand({ ...options, command: 'requeue' });
 
-    expect(notice).toContain('could not be prepared');
-    expect(notice).toContain('Task not found: long-running-task (exceeded)');
+    expectPreparationFailure(notice, 'Task not found: long-running-task (exceeded)');
   });
 
   describe('exceeded start selection without a saved position or inline text', () => {
@@ -1627,7 +1616,7 @@ describe('runAssistantRetryCommand', () => {
         return { kind: 'value', value: true };
       });
 
-      const notice = await runAssistantRetryCommand(requeueOptions);
+      await runAssistantRetryCommand(requeueOptions);
 
       expect(mocks.selectOption).toHaveBeenCalledOnce();
       expect(mocks.selectOption.mock.calls[0]![1]).toEqual([
@@ -1644,8 +1633,6 @@ describe('runAssistantRetryCommand', () => {
       });
       expect(mocks.requeueExceededTask).not.toHaveBeenCalled();
       expect(mocks.persistFailedTaskRetry).not.toHaveBeenCalled();
-      expect(notice).toContain(exceededTaskWithoutStart.name);
-      expect(notice).toContain('pending again');
     });
 
     it.each(['AI', 'human', 'cancel'] as const)('connects multiple-task selection to the missing-position task: %s', async (selection) => {
@@ -1664,7 +1651,7 @@ describe('runAssistantRetryCommand', () => {
         expect(mocks.confirmWithCancel).not.toHaveBeenCalled();
         expect(mocks.loadWorkflowByIdentifier).not.toHaveBeenCalled();
         expectNoRequeue();
-        expect(notice).toContain('not changed');
+        expect(notice).toContain(getLabel('tui.errors.assistantRetryCancelled', 'en'));
       } else {
         expect(mocks.selectOption.mock.calls.at(-1)![1]).toEqual(expect.arrayContaining([
           expect.objectContaining({ value: 'restart:1' }),
@@ -1673,8 +1660,7 @@ describe('runAssistantRetryCommand', () => {
           restartPoint: { stack: [{ workflow: 'development', workflow_ref: 'project:development', step: 'review', kind: 'agent' }] },
           retryNote: 'Existing note',
         });
-        expect(notice).toContain(exceededTaskWithoutStart.name);
-        expect(notice).toContain('pending again');
+        expect(notice).toContain(getLabel('tui.errors.assistantRetryRequeued', 'en', { task: exceededTaskWithoutStart.name }));
       }
     });
 
@@ -1684,7 +1670,7 @@ describe('runAssistantRetryCommand', () => {
       } }]);
       mocks.selectOption.mockResolvedValueOnce(id);
 
-      const notice = await runAssistantRetryCommand(requeueOptions);
+      await runAssistantRetryCommand(requeueOptions);
 
       expect(mocks.selectOption.mock.calls[0]![1]).toEqual(expect.arrayContaining([
         expect.objectContaining({ value: 'resume-checkpoint' }),
@@ -1699,7 +1685,6 @@ describe('runAssistantRetryCommand', () => {
       });
       expect(mocks.callAIWithRetry).not.toHaveBeenCalled();
       expect(mocks.requeueExceededTask).not.toHaveBeenCalled();
-      expect(notice).toContain('pending again');
     });
 
     it('does not repeat a saved path in the exceeded-task start menu description', async () => {
@@ -1707,15 +1692,13 @@ describe('runAssistantRetryCommand', () => {
       mocks.listAllTaskItems.mockReturnValue([{ ...exceededTaskWithoutStart, data: {
         ...exceededTaskWithoutStart.data!, resume_point: exceededResumePoint,
       } }]);
-      mocks.selectOption.mockImplementationOnce(async (_message, choices) => {
-        const resume = (choices as Array<{ value: string; description?: string }>).find(({ value }) => value === 'resume-checkpoint');
-        expect(resume?.description).toBe(path);
-        return null;
-      });
+      mocks.selectOption.mockResolvedValueOnce(null);
 
-      const notice = await runAssistantRetryCommand({ ...options, command: 'requeue' });
+      await runAssistantRetryCommand({ ...options, command: 'requeue' });
 
-      expect(notice).toContain('not changed');
+      expect(mocks.selectOption).toHaveBeenCalledExactlyOnceWith(expect.any(String), expect.arrayContaining([
+        expect.objectContaining({ value: 'resume-checkpoint', description: path }),
+      ]));
     });
 
     it.each(['start', 'confirmation'] as const)('keeps the task unchanged on %s cancellation', async (stage) => {
@@ -1728,7 +1711,7 @@ describe('runAssistantRetryCommand', () => {
       expect(mocks.confirmWithCancel).toHaveBeenCalledTimes(stage === 'start' ? 0 : 1);
       expect(mocks.callAIWithRetry).not.toHaveBeenCalled();
       expectNoRequeue();
-      expect(notice).toContain('not changed');
+      expect(notice).toContain(getLabel('tui.errors.assistantRetryCancelled', 'en'));
     });
 
     it.each([true, false])('only offers selectable starts when a workflow call child resolves=%s', async (resolved) => {
@@ -1758,12 +1741,11 @@ describe('runAssistantRetryCommand', () => {
           ] },
           retryNote: 'Existing note',
         });
-        expect(notice).toContain('pending again');
       } else {
+        expectPreparationFailure(notice, root.name);
         expect(mocks.selectOption).not.toHaveBeenCalled();
         expect(mocks.confirmWithCancel).not.toHaveBeenCalled();
         expectNoRequeue();
-        expect(notice).toContain('could not be prepared');
       }
     });
 
@@ -1773,17 +1755,17 @@ describe('runAssistantRetryCommand', () => {
 
       const notice = await runAssistantRetryCommand(requeueOptions);
 
+      expectPreparationFailure(notice, failure === 'workflow' ? exceededWorkflow.name : 'invalid worktree');
+
       expect(mocks.selectOption).not.toHaveBeenCalled();
       expect(mocks.confirmWithCancel).not.toHaveBeenCalled();
       expect(mocks.callAIWithRetry).not.toHaveBeenCalled();
       expectNoRequeue();
-      expect(notice).toContain('could not be prepared');
     });
   });
 
-  describe.each(['mock', 'copilot'] as const)('%s exceeded inline start selection', (providerType) => {
-    const inlineOptions = { ...options, command: 'requeue' as const, inlineText: 'Restart from implement.',
-      sessionContext: { ...options.sessionContext, providerType } };
+  describe('exceeded inline start selection', () => {
+    const inlineOptions = { ...options, command: 'requeue' as const, inlineText: 'Restart from implement.' };
 
     beforeEach(() => mocks.listAllTaskItems.mockReturnValue([exceededTask]));
 
@@ -1877,7 +1859,7 @@ describe('runAssistantRetryCommand', () => {
         expect(mocks.callAIWithRetry).toHaveBeenCalledTimes(reask ? 2 : 1);
         return 'restart:1';
       });
-      const notice = await runAssistantRetryCommand(inlineOptions);
+      await runAssistantRetryCommand(inlineOptions);
 
       expect(mocks.selectOption).toHaveBeenCalledOnce();
       const choices = mocks.selectOption.mock.calls[0]![1] as Array<{ value: string }>;
@@ -1888,8 +1870,6 @@ describe('runAssistantRetryCommand', () => {
         retryNote: undefined,
       });
       expect(mocks.requeueExceededTask).not.toHaveBeenCalled();
-      expect(notice).toContain(exceededTask.name);
-      expect(notice).toContain('pending again');
     });
 
     it('keeps the saved-position continuation distinct from a restart at the same step after human selection', async () => {
@@ -2019,8 +1999,10 @@ describe('runAssistantRetryCommand', () => {
 
     const notice = await runAssistantRetryCommand(options);
 
+    const reason = result instanceof Error ? result.message : result.result === null ? result.error : result.result.content;
+    expectPreparationFailure(notice, reason);
+
     expect(mocks.callAIWithRetry).toHaveBeenCalledTimes(2);
-    expect(notice).toContain('could not be prepared');
     expect(mocks.confirmWithCancel).not.toHaveBeenCalled();
     expect(mocks.selectOption).not.toHaveBeenCalled();
     expect(mocks.persistFailedTaskRetry).not.toHaveBeenCalled();

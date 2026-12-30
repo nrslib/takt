@@ -299,9 +299,9 @@ it.each([true, false])('uses manager-only generation guidance with comments=%s',
   f.call.mockResolvedValueOnce({ ...success, content: '', structuredOutput: { message: '検証結果', summary: null } });
   await f.executor.execute(f.input);
   const prompt = f.setup.mock.calls[1]![0].systemPrompt!;
-  expect(prompt).toContain('このゴールでは Quint と Alloy の両方を常に含める。');
-  expect(prompt).not.toContain('タスクがその記法ではどうしても表現できない場合にだけ');
-  expect(prompt.includes('Quint と Alloy の各コードブロック内では')).toBe(comments);
+  expect(prompt).toContain(loadTemplate('manager_formal_spec_instructions', 'ja', {
+    formalSpecComments: comments, formalSpecVerifierConstraints: '', verificationRepository: JSON.stringify('/repo'),
+  }));
 });
 
 

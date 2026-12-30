@@ -1,35 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
-// New modules under test (implemented in the following `implement` step).
 import { createMcpAdapter, type ResolvedMcpServers, type ProviderMcpContext } from '../infra/providers/mcp/index.js';
 import { interpolateMcpEnv } from '../infra/config/runtime-provider/mcp-schema.js';
-
-/**
- * Contracts covered (see plan.md 完了契約):
- * - `MCP-CLAUDE-SDK` (要件31,32,33)
- *   - `claude-sdk` が SDK の `mcpServers` option へ解決済み server を渡す
- *   - `strictMcpConfig: true` を設定する
- *   - stdio/SSE/Streamable HTTP の変換と validation を行う
- * - `MCP-CLAUDE-HEADLESS` (要件34,35,36)
- *   - `claude-headless` が既存の一時 `--mcp-config` 生成を runtime resolver へ接続する
- *   - `--strict-mcp-config` を併用する
- *   - 一時ディレクトリと設定ファイルを成功・失敗・abort 時に削除する
- * - `MCP-CLAUDE-TERMINAL` (要件37,38,39)
- *   - `claude-terminal` が既存の一時 `--mcp-config` 生成を runtime resolver へ接続する
- *   - `--strict-mcp-config` を併用する
- *   - terminal session の開始失敗や中断を含めて cleanup する
- *
- * 反例:
- *   - runtime MCP でも `strictMcpConfig` を付けない
- *   - abort 時に一時ファイルが残存する
- */
 
 function resolvedServers(): ResolvedMcpServers {
   return {
     enabled: true,
     servers: {
-      'common-tools': { type: 'stdio', command: 'srv' },
-      github: { type: 'http', url: 'https://example.com/mcp' },
+      'common-tools': { type: 'stdio', command: 'srv', args: ['--flag'], env: { K: 'v' } },
+      github: { type: 'http', url: 'https://example.com/mcp', headers: { Authorization: 'Bearer x' } },
     },
     serverNames: ['common-tools', 'github'],
     identity: 'common-tools:stdio,github:http',
@@ -45,23 +24,10 @@ function baseContext(overrides: Partial<ProviderMcpContext> = {}): ProviderMcpCo
 }
 
 describe('Claude Agent SDK adapter (MCP-CLAUDE-SDK)', () => {
-  it('Given the claude-sdk adapter, When prepared with servers, Then the SDK options include strictMcpConfig: true and mcpServers', async () => {
-    const adapter = createMcpAdapter('claude-sdk');
-    const prepared = await adapter.prepare(resolvedServers(), baseContext());
-    const sdkOptions = (prepared as { sdkOptions?: { strictMcpConfig?: boolean; mcpServers?: unknown } }).sdkOptions;
-    expect(sdkOptions).toBeDefined();
-    expect(sdkOptions?.strictMcpConfig).toBe(true);
-    expect(sdkOptions?.mcpServers).toBeDefined();
-    await prepared.dispose();
-  });
-
-  it('Given the claude-sdk adapter, When prepared with stdio+http servers, Then both are converted to SDK format', async () => {
-    const adapter = createMcpAdapter('claude-sdk');
-    const prepared = await adapter.prepare(resolvedServers(), baseContext());
-    const sdkOptions = (prepared as { sdkOptions?: { mcpServers?: Record<string, unknown> } }).sdkOptions;
-    const servers = sdkOptions?.mcpServers as Record<string, unknown>;
-    expect(servers['common-tools']).toBeDefined();
-    expect(servers['github']).toBeDefined();
+  it('passes stdio and HTTP configuration to the SDK in strict mode', async () => {
+    const servers = resolvedServers();
+    const prepared = await createMcpAdapter('claude-sdk').prepare(servers, baseContext());
+    expect(prepared.sdkOptions).toEqual({ strictMcpConfig: true, mcpServers: servers.servers });
     await prepared.dispose();
   });
 
@@ -69,10 +35,7 @@ describe('Claude Agent SDK adapter (MCP-CLAUDE-SDK)', () => {
     const adapter = createMcpAdapter('claude-sdk');
     const empty: ResolvedMcpServers = { enabled: false, servers: {}, serverNames: [], identity: '' };
     const prepared = await adapter.prepare(empty, baseContext());
-    const sdkOptions = (prepared as { sdkOptions?: { strictMcpConfig?: boolean; mcpServers?: unknown } }).sdkOptions;
-    // Empty server set is MCP-disabled so no mcpServers option is passed, but
-    // strictMcpConfig remains true to suppress ambient project/user/plugin
-    // MCP config (order.md:152,160).
+    const { sdkOptions } = prepared;
     expect(sdkOptions?.mcpServers).toBeUndefined();
     expect(sdkOptions?.strictMcpConfig).toBe(true);
     await prepared.dispose();
@@ -87,40 +50,36 @@ describe('Claude Agent SDK adapter (MCP-CLAUDE-SDK)', () => {
       identity: 'events:sse',
     };
     const prepared = await adapter.prepare(sseServers, baseContext());
-    const sdkOptions = (prepared as { sdkOptions?: { mcpServers?: Record<string, unknown> } }).sdkOptions;
-    expect(sdkOptions?.mcpServers?.events).toBeDefined();
+    expect(prepared.sdkOptions?.mcpServers).toEqual(sseServers.servers);
     await prepared.dispose();
   });
-
 });
 
-describe('Claude headless CLI adapter (MCP-CLAUDE-HEADLESS)', () => {
-  it('Given the claude-headless adapter, When prepared with servers, Then the CLI args include --mcp-config and --strict-mcp-config', async () => {
-    const adapter = createMcpAdapter('claude-headless');
-    const prepared = await adapter.prepare(resolvedServers(), baseContext());
-    const args = (prepared as { args?: string[] }).args;
-    expect(args).toBeDefined();
-    expect(args).toContain('--strict-mcp-config');
-    const mcpConfigIndex = args?.indexOf('--mcp-config');
-    expect(mcpConfigIndex).toBeGreaterThanOrEqual(0);
-    await prepared.dispose();
-  });
-
-  it('Given the claude-headless adapter, When prepared with servers, Then the --mcp-config path points to a temp file that exists', async () => {
-    const adapter = createMcpAdapter('claude-headless');
-    const prepared = await adapter.prepare(resolvedServers(), baseContext());
-    const args = (prepared as { args?: string[] }).args;
-    const mcpConfigIndex = args?.indexOf('--mcp-config') ?? -1;
-    const path = mcpConfigIndex >= 0 ? args?.[mcpConfigIndex + 1] : undefined;
-    expect(path).toBeDefined();
-    if (path === undefined) {
-      throw new Error('Expected a Claude MCP config path');
+describe.each(['claude-headless', 'claude-terminal'] as const)('%s CLI adapter', (provider) => {
+  it('uses a temporary config in strict mode and removes it on dispose', async () => {
+    const prepared = await createMcpAdapter(provider).prepare(resolvedServers(), baseContext());
+    const index = prepared.args?.indexOf('--mcp-config') ?? -1;
+    const path = index >= 0 ? prepared.args?.[index + 1] : undefined;
+    try {
+      expect(prepared.args).toContain('--strict-mcp-config');
+      if (!path) throw new Error('Expected a Claude MCP config path');
+      expect(existsSync(path)).toBe(true);
+    } finally {
+      await prepared.dispose();
     }
-    expect(existsSync(path)).toBe(true);
-    await prepared.dispose();
     expect(existsSync(path)).toBe(false);
   });
 
+  it('retains strict mode without a config file when no servers are assigned', async () => {
+    const empty: ResolvedMcpServers = { enabled: false, servers: {}, serverNames: [], identity: '' };
+    const prepared = await createMcpAdapter(provider).prepare(empty, baseContext());
+    expect(prepared.args).toContain('--strict-mcp-config');
+    expect(prepared.args).not.toContain('--mcp-config');
+    await prepared.dispose();
+  });
+});
+
+describe('Claude headless CLI adapter', () => {
   it('Given a resolved server carrying log-safe-source metadata, When prepared, Then the temp config contains only the public server fields', async () => {
     const adapter = createMcpAdapter('claude-headless');
     const interpolated = interpolateMcpEnv(
@@ -146,43 +105,5 @@ describe('Claude headless CLI adapter (MCP-CLAUDE-HEADLESS)', () => {
     } finally {
       await prepared.dispose();
     }
-  });
-
-  it('Given the claude-headless adapter, When prepared with empty servers, Then --mcp-config is NOT added but --strict-mcp-config is (order.md:152,166)', async () => {
-    const adapter = createMcpAdapter('claude-headless');
-    const empty: ResolvedMcpServers = { enabled: false, servers: {}, serverNames: [], identity: '' };
-    const prepared = await adapter.prepare(empty, baseContext());
-    const args = (prepared as { args?: string[] }).args ?? [];
-    expect(args).not.toContain('--mcp-config');
-    // strictMcpConfig is a separate axis from MCP-disabled empty set; it
-    // stays on to suppress ambient project/user/plugin MCP config
-    // (order.md:152,166).
-    expect(args).toContain('--strict-mcp-config');
-    await prepared.dispose();
-  });
-});
-
-describe('Claude terminal adapter (MCP-CLAUDE-TERMINAL)', () => {
-  it('Given the claude-terminal adapter, When prepared with servers, Then the CLI args include --mcp-config and --strict-mcp-config', async () => {
-    const adapter = createMcpAdapter('claude-terminal');
-    const prepared = await adapter.prepare(resolvedServers(), baseContext());
-    const args = (prepared as { args?: string[] }).args;
-    expect(args).toBeDefined();
-    expect(args).toContain('--strict-mcp-config');
-    const mcpConfigIndex = args?.indexOf('--mcp-config');
-    expect(mcpConfigIndex).toBeGreaterThanOrEqual(0);
-    await prepared.dispose();
-  });
-
-  it('Given the claude-terminal adapter, When prepared with empty servers, Then --mcp-config is NOT added but --strict-mcp-config is (order.md:152,172)', async () => {
-    const adapter = createMcpAdapter('claude-terminal');
-    const empty: ResolvedMcpServers = { enabled: false, servers: {}, serverNames: [], identity: '' };
-    const prepared = await adapter.prepare(empty, baseContext());
-    const args = (prepared as { args?: string[] }).args ?? [];
-    expect(args).not.toContain('--mcp-config');
-    // strictMcpConfig stays on to suppress ambient project/user/plugin MCP
-    // config even for an empty set (order.md:152,172).
-    expect(args).toContain('--strict-mcp-config');
-    await prepared.dispose();
   });
 });
