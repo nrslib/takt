@@ -1,4 +1,5 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -197,11 +198,13 @@ const replaceWithDescendantSpawningBusiness = `data:text/javascript,${encodeURIC
 function isProcessRunning(pid: number): boolean {
   try {
     process.kill(pid, 0);
-    return true;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false;
     throw error;
   }
+  // init のないコンテナなどでは、止まった孤児が回収されずゾンビとして残り、kill(pid, 0) は成功し続ける。
+  // コンテナの ps は -p を受け付けないことがあるため /proc を読む。/proc がない OS では kill の結果だけで判断する。
+  try { return !/\) Z /.test(readFileSync(`/proc/${pid}/stat`, 'utf8')); } catch { return true; }
 }
 
 function killQuietly(target: number): void {
