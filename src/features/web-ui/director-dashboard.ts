@@ -1,3 +1,4 @@
+import { readSummaryPresentation } from '../../infra/pr-summary/media.js';
 import { hasPublishedSummaryPage, readSummaryPage, summaryKey } from '../../infra/pr-summary/store.js';
 import { summaryPrTarget } from '../../infra/pr-summary/target.js';
 import { createHash } from 'node:crypto';
@@ -459,7 +460,7 @@ export class DirectorDashboard {
     if (key === undefined) throw new DirectorDashboardError(404, '成果のまとめがありません。');
     const page = await readSummaryPage(cwd, key);
     if (page === undefined) throw new DirectorDashboardError(404, '成果のまとめがありません。');
-    return { html: page.toString('utf8') };
+    return readSummaryPresentation(page);
   }
 
   async workers(): Promise<WorkerListing> {

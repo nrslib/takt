@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { availableParallelism } from 'node:os';
-import { basename, isAbsolute, relative } from 'node:path';
+import { basename, isAbsolute, posix, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
   heavyParallelIntegrationTestFiles,
@@ -26,6 +26,10 @@ const PARALLEL_TEST_SCRIPTS = new Set([
   'test:unit:parallel',
   'test:it:light',
   'test:it:heavy:parallel',
+]);
+const TESTS_REQUIRING_BUILD = new Set([
+  'src/__tests__/pr-summary.integration.test.ts',
+  'src/__tests__/it-goal-mcp.test.ts',
 ]);
 const SERIAL_TEST_SCRIPTS = [
   'test:it:heavy:serial:git',
@@ -92,7 +96,12 @@ export function resolveLocalUnitShardCount(availableParallelismCount) {
 }
 
 export function selectNpmTestRuns(args, unitShardCount) {
-  if (args.length === 0) {
+  return selectResolvedRuns(splitTestTargets(args), unitShardCount);
+}
+
+function selectResolvedRuns(targets, unitShardCount) {
+  if (!hasExplicitTargets(targets)) {
+    if (targets.shared.length > 0) return buildDefaultRuns(targets.shared);
     const resolvedUnitShardCount = unitShardCount
       ?? resolveLocalUnitShardCount(availableParallelism());
     return createUnitShardRuns(resolvedUnitShardCount).map((shard) => ({
@@ -100,10 +109,6 @@ export function selectNpmTestRuns(args, unitShardCount) {
     }));
   }
 
-  const targets = splitTestTargets(args);
-  if (!hasExplicitTargets(targets)) {
-    return buildDefaultRuns(targets.shared);
-  }
   return [
     buildTargetedRun('test:unit:parallel', targets.shared, targets.unit),
     buildTargetedRun('test:it:light', targets.shared, targets.lightIntegration),
@@ -153,23 +158,28 @@ function splitTestTargets(args) {
         shared.push(args[index + 1]);
         index += 1;
       } else if (isOptionalValueOption(arg)) {
-        if (shouldConsumeOptionalValue(args[index + 1])) {
-          shared.push(args[index + 1]);
-          index += 1;
-        } else if (isTestFileTarget(args[index + 1])) {
+        const value = args[index + 1];
+        if (isTestFileTarget(value)) {
           shared[shared.length - 1] = normalizeOptionalOptionWithoutValue(arg);
+        } else if (value !== undefined && !value.startsWith('-')) {
+          shared.push(value);
+          index += 1;
         }
       }
-    } else if (isSerialGitTarget(arg)) {
-      serialGit.push(normalizeTestTarget(arg));
-    } else if (isSerialWorkflowTarget(arg)) {
-      serialWorkflow.push(normalizeTestTarget(arg));
-    } else if (isHeavyIntegrationTestTarget(arg)) {
-      heavyIntegration.push(normalizeTestTarget(arg));
-    } else if (isLightIntegrationTestTarget(arg)) {
-      lightIntegration.push(normalizeTestTarget(arg));
     } else {
-      unit.push(normalizeTestTarget(arg));
+      const { file, location } = splitTestLocation(arg);
+      const target = { file: normalizeTestTarget(file), location };
+      if (serialGitTestFiles.includes(target.file)) {
+        serialGit.push(target);
+      } else if (serialWorkflowTestFiles.includes(target.file)) {
+        serialWorkflow.push(target);
+      } else if (lightIntegrationTestFiles.includes(target.file)) {
+        lightIntegration.push(target);
+      } else if (isHeavyIntegrationTestTarget(target.file)) {
+        heavyIntegration.push(target);
+      } else {
+        unit.push(target);
+      }
     }
   }
 
@@ -183,7 +193,7 @@ function buildTargetedRun(script, shared, targets) {
   const scriptArgs = ['test:unit:parallel', 'test:it:heavy:parallel'].includes(script)
     ? ['run', script, '--ignore-scripts']
     : ['run', script];
-  return { npmArgs: [...scriptArgs, '--', ...shared, ...targets] };
+  return { npmArgs: [...scriptArgs, '--', ...shared, ...targets.map(({ file, location }) => file + location)] };
 }
 
 function isRequiredValueOption(arg) {
@@ -194,13 +204,6 @@ function isOptionalValueOption(arg) {
   return VITEST_OPTIONS_WITH_OPTIONAL_VALUE.has(arg);
 }
 
-function shouldConsumeOptionalValue(value) {
-  if (value === undefined || value.startsWith('-')) {
-    return false;
-  }
-  return !isTestFileTarget(value);
-}
-
 function normalizeOptionalOptionWithoutValue(arg) {
   if (VITEST_OPTIONAL_BOOLEAN_OPTIONS.has(arg)) {
     return `${arg}=true`;
@@ -209,64 +212,47 @@ function normalizeOptionalOptionWithoutValue(arg) {
 }
 
 function isTestFileTarget(arg) {
-  if (arg === undefined) {
+  if (arg === undefined || arg.startsWith('-')) {
     return false;
   }
-  const fileName = basename(arg);
+  const fileName = basename(splitTestLocation(arg).file);
   return fileName.endsWith('.test.ts')
     || fileName.endsWith('.test.tsx')
     || fileName.endsWith('.spec.ts')
     || fileName.endsWith('.spec.tsx');
 }
 
-function isHeavyIntegrationTestTarget(arg) {
-  if (arg.startsWith('-')) {
-    return false;
-  }
+function splitTestLocation(arg) {
+  const suffix = /:\d+$/u.exec(arg);
+  return suffix === null ? { file: arg, location: '' }
+    : { file: arg.slice(0, suffix.index), location: suffix[0] };
+}
 
-  const normalizedTarget = normalizeTestTarget(arg);
-  if (lightIntegrationTestFiles.includes(normalizedTarget)) {
-    return false;
-  }
-
-  const fileName = basename(arg);
+function isHeavyIntegrationTestTarget(target) {
+  const fileName = basename(target);
   return fileName.startsWith('it-')
     || fileName.endsWith('.integration.test.ts')
     || fileName.endsWith('-integration.test.ts')
     || fileName.endsWith('.regression.test.ts')
     || fileName.endsWith('.performance.test.ts')
-    || heavyParallelIntegrationTestFiles.includes(normalizedTarget);
-}
-
-function isLightIntegrationTestTarget(arg) {
-  if (arg.startsWith('-')) {
-    return false;
-  }
-  return lightIntegrationTestFiles.includes(normalizeTestTarget(arg));
-}
-
-function isSerialGitTarget(arg) {
-  return serialGitTestFiles.includes(normalizeTestTarget(arg));
-}
-
-function isSerialWorkflowTarget(arg) {
-  return serialWorkflowTestFiles.includes(normalizeTestTarget(arg));
+    || heavyParallelIntegrationTestFiles.includes(target);
 }
 
 function normalizeTestTarget(arg) {
   const slashNormalized = arg.replaceAll('\\', '/');
   const workspaceRelative = isAbsolute(slashNormalized)
     ? relative(process.cwd(), slashNormalized).replaceAll('\\', '/')
-    : slashNormalized.replace(/^\.\//, '');
+    : slashNormalized.includes('/') ? posix.normalize(slashNormalized) : slashNormalized;
   if (workspaceRelative.includes('/')) {
     return workspaceRelative;
   }
-  const matchingClassifiedTargets = [
+  const classifiedTargets = new Set([
     ...parallelIntegrationTestFiles,
     ...serialGitTestFiles,
     ...serialWorkflowTestFiles,
-  ]
-    .filter((target) => basename(target) === workspaceRelative);
+    ...TESTS_REQUIRING_BUILD,
+  ]);
+  const matchingClassifiedTargets = [...classifiedTargets].filter((target) => basename(target) === workspaceRelative);
   return matchingClassifiedTargets.length === 1
     ? matchingClassifiedTargets[0]
     : workspaceRelative;
@@ -332,19 +318,35 @@ export async function executeNpmTestRuns(runs, runCommand) {
 }
 
 export async function runNpmTest(args, runCommand = runNpmCommand, unitShardCount) {
-  if (!hasExplicitTargets(splitTestTargets(args))) {
+  const targets = splitTestTargets(args);
+  if (!hasExplicitTargets(targets)) {
     console.log(INTEGRATION_NOTICE);
   }
-  const results = await executeNpmTestRuns(selectNpmTestRuns(args, unitShardCount), runCommand);
+  const needsBuild = targets.heavyIntegration.some(({ file }) => TESTS_REQUIRING_BUILD.has(file));
+  // The test type check also imports declarations from dist.
+  const preparation = needsBuild ? ['build', 'test:types'] : ['test:types'];
+  for (const script of preparation) {
+    const npmArgs = ['run', script];
+    const result = await runCommand(npmArgs);
+    if (result.code !== 0) {
+      reportFailedCommand(npmArgs, result);
+      return result.code;
+    }
+  }
+  const results = await executeNpmTestRuns(selectResolvedRuns(targets, unitShardCount), runCommand);
 
   const failed = (await remeasureBirpcNoiseShards(results, runCommand))
     .filter(({ result }) => result.code !== 0);
   for (const { run, result } of failed) {
-    const suffix = result.signal ? ` signal=${result.signal}` : '';
-    console.error(`[takt] npm ${run.npmArgs.join(' ')} failed with exit=${result.code}${suffix}`);
+    reportFailedCommand(run.npmArgs, result);
   }
 
   return failed[0]?.result.code ?? 0;
+}
+
+function reportFailedCommand(npmArgs, result) {
+  const suffix = result.signal ? ` signal=${result.signal}` : '';
+  console.error(`[takt] npm ${npmArgs.join(' ')} failed with exit=${result.code}${suffix}`);
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {

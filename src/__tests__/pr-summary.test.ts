@@ -1,7 +1,9 @@
+import { RED_PIXEL_PNG, TIMED_RECORDING } from './helpers/summary-media-fixture.js';
+import { normalizeSummaryRecording, readSummaryPresentation } from '../infra/pr-summary/media.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderPublicSummary, renderSummaryHtml, type SummaryContent } from '../infra/pr-summary/content.js';
 import { summaryKey } from '../infra/pr-summary/store.js';
-import { replacePublicSummary, summaryPrTarget, updatePublicSummary } from '../infra/pr-summary/target.js';
+import { replacePublicSummary, summaryPrTarget, updatePublicSummary, type RunPublicationAttempt } from '../infra/pr-summary/target.js';
 import { readRunRequirementResults, readRunTestResults } from '../core/workflow/run/run-report-summary.js';
 import { runPrCommand } from '../infra/github/pr-command.js';
 
@@ -11,6 +13,7 @@ const start = '<!-- takt:pr-summary:start -->';
 const end = '<!-- takt:pr-summary:end -->';
 const head = 'a'.repeat(40);
 const base = 'b'.repeat(40);
+const runPublicationAttempt: RunPublicationAttempt = (attempt) => attempt();
 const input: SummaryContent = {
   objective: 'Verify order',
   head,
@@ -61,19 +64,51 @@ describe('result summary content and publication', () => {
   });
 
   it('limits each PR publication mode to its selected content', () => {
-    const secret = 'known-fixture-sensitive-value';
-    vi.stubEnv('API_KEY', secret);
-    const content = { ...input, criteria: [{ criterion: secret, result: 'Review needed' }],
-      gherkin: `Feature: Order\n  Scenario: Approve\n    Given approval for ${secret}` };
+    const knownSecret = 'known-fixture-sensitive-value';
+    const assignedSecret = 'assigned-fixture-sensitive-value';
+    vi.stubEnv('API_KEY', knownSecret);
+    const content = { ...input,
+      criteria: [{ criterion: `Order ${knownSecret} with password=${assignedSecret}`, result: 'Review needed' }],
+      gherkin: `Feature: Order\n  Scenario: Approve\n    Given approval for ${knownSecret} with password=${assignedSecret}` };
     const text = renderPublicSummary(content, 'text');
     expect(text).toContain('Review needed');
-    expect(text).not.toContain(secret);
     expect(text).not.toContain('mermaid');
-    const diagram = renderPublicSummary(content, 'text_and_diagram');
-    expect(diagram).toContain('```mermaid');
-    expect(diagram).not.toContain(secret);
-    expect(renderPublicSummary(content, 'text_diagram_and_images')).toBe(diagram);
+    for (const mode of ['text', 'text_and_diagram', 'text_diagram_and_images'] as const) {
+      const published = renderPublicSummary(content, mode);
+      const criterion = published?.split('\n').find((line) => line.startsWith('- Order '));
+      expect(criterion).toMatch(/Order .*REDACTED.*password=.*REDACTED.*Review needed/u);
+      expect(criterion).not.toMatch(/(?:known|assigned)-fixture-sensitive/iu);
+      if (mode !== 'text') {
+        const diagram = published?.match(/```mermaid\n([\s\S]*?)\n```/u)?.[1];
+        expect(diagram).toMatch(/approval for .*REDACTED.*password=.*REDACTED/u);
+        expect(diagram).not.toMatch(/(?:known|assigned)-fixture-sensitive/iu);
+      }
+    }
     expect(renderPublicSummary(content, 'none')).toBeUndefined();
+  });
+
+  it('renders a report image tag as text in the summary evidence', () => {
+    const html = renderSummaryHtml({ ...input, evidence: ['<img src="https://example.test/fixture.png">'] });
+    expect(html).toMatch(/<li>&lt;img src=&quot;https:\/\/example\.test\/fixture\.png&quot;&gt;<\/li>/u);
+    expect(html).not.toMatch(/<img\b/iu);
+  });
+
+  it('retains distinct output times and removes terminal inputs and sensitive recording metadata', () => {
+    const raw = [
+      '{"version":2,"width":80,"height":24,"command":"fixture-demo","env":{"FIXTURE":"demo"}}',
+      '[0.1,"o","Start"]',
+      '[0.3,"i","fixture-input"]',
+      '[0.4,"o","Finish"]',
+    ].join('\n');
+    const recording = normalizeSummaryRecording(raw);
+    const presentation = readSummaryPresentation(Buffer.from(renderSummaryHtml(input, {
+      screenshots: [RED_PIXEL_PNG], recordings: { cli: recording, tui: recording }, skipped: [],
+    })));
+    expect(presentation.media).toEqual({
+      screenshots: [RED_PIXEL_PNG], recordings: { cli: TIMED_RECORDING, tui: TIMED_RECORDING },
+    });
+    expect(() => normalizeSummaryRecording('{"version":2,"width":80,"height":24}\n[2,"o","first"]\n[1,"o","second"]'))
+      .toThrow('Invalid recording event time');
   });
 
   it('keeps failed and unverified acceptance results from the latest requirements report', () => {
@@ -132,8 +167,50 @@ describe('result summary content and publication', () => {
       .mockResolvedValueOnce('');
     const signal = new AbortController().signal;
     await updatePublicSummary('/project', target, { head, base, headBranch: 'task', baseBranch: 'main' },
-      renderPublicSummary(input, 'none'), signal);
+      renderPublicSummary(input, 'none'), signal, runPublicationAttempt);
     expect(runPrCommand).toHaveBeenLastCalledWith(['pr', 'edit', url, '--body', expected], '/project', { signal });
+  });
+
+  it('updates the managed image reference in the same PR while preserving the surrounding body', async () => {
+    const url = 'https://github.com/example/takt/pull/12';
+    const target = summaryPrTarget(url);
+    const previousImage = '![Screenshot](https://example.test/initial.png)';
+    const currentImage = '![Screenshot](https://example.test/updated.png)';
+    const before = 'Review the screenshot below.';
+    const after = 'Keep the original verification instructions.';
+    let body = `${before}\n\n${start}\n${previousImage}\n${end}\n\n${after}`;
+    const newHead = 'c'.repeat(40);
+    vi.mocked(runPrCommand)
+      .mockImplementationOnce(async () => JSON.stringify({ body }))
+      .mockResolvedValueOnce(JSON.stringify({ url, headRefOid: newHead, baseRefOid: base,
+        headRefName: 'task', baseRefName: 'main' }))
+      .mockImplementationOnce(async (args) => {
+        expect(args.slice(0, 4)).toEqual(['pr', 'edit', url, '--body']);
+        body = args[4]!;
+        return '';
+      });
+
+    await updatePublicSummary('/project', target, { head: newHead, base, headBranch: 'task', baseBranch: 'main' },
+      currentImage, new AbortController().signal, runPublicationAttempt);
+
+    expect(body).toBe(`${before}\n\n${start}\n${currentImage}\n${end}\n\n${after}`);
+  });
+
+  it('preserves example summary markers and inserts the image before an unclosed fence', () => {
+    const examples = [
+      `> ${start}\n> Example\n> ${end}`,
+      `Inline example: \`${start}\``,
+      `    ${start}\n    ${end}`,
+      ['```markdown', start, end, '```'].join('\n'),
+      ['~~~markdown', start, end, '~~~'].join('\n'),
+    ].join('\n\n');
+    const unclosed = ['~~~markdown', start, 'Another example', end].join('\n');
+    const image = '![Screenshot](https://example.test/updated.png)';
+    const body = replacePublicSummary(`${examples}\n\n${unclosed}`, image);
+
+    expect(body.slice(0, examples.length)).toBe(examples);
+    expect(body.slice(examples.length, -unclosed.length).trim()).toBe([start, image, end].join('\n'));
+    expect(body.slice(-unclosed.length)).toBe(unclosed);
   });
 
   it('rejects a prepared summary whose remote PR has advanced before the edit', async () => {
@@ -145,13 +222,13 @@ describe('result summary content and publication', () => {
     vi.mocked(runPrCommand).mockResolvedValueOnce(JSON.stringify({ body: 'Keep the review note.' }))
       .mockResolvedValueOnce(JSON.stringify(view));
     await expect(updatePublicSummary('/project', target, { head, base, headBranch: 'task', baseBranch: 'main' },
-      'Old results', signal)).rejects.toThrow('changed before summary publication');
+      'Old results', signal, runPublicationAttempt)).rejects.toThrow('changed before summary publication');
     expect(runPrCommand).toHaveBeenCalledTimes(2);
 
     vi.mocked(runPrCommand).mockResolvedValueOnce(JSON.stringify({ body: 'Keep the review note.' }))
       .mockResolvedValueOnce(JSON.stringify(view)).mockResolvedValueOnce('');
     await updatePublicSummary('/project', target, { head: newer, base, headBranch: 'task', baseBranch: 'main' },
-      'Current results', signal);
+      'Current results', signal, runPublicationAttempt);
     expect(runPrCommand).toHaveBeenLastCalledWith(['pr', 'edit', url, '--body',
       `Keep the review note.\n\n${start}\nCurrent results\n${end}`], '/project', { signal });
   });

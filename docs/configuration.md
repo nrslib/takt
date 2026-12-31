@@ -668,8 +668,29 @@ TAKT saves a standalone HTML summary under `.takt/summaries/` for created PRs an
 |-----------|---------|
 | `text` | Acceptance results and instructions for opening the local summary |
 | `text_and_diagram` | Text plus a Mermaid diagram |
-| `text_diagram_and_images` | Text and diagram in this release. Image collection is planned for a later release. |
+| `text_diagram_and_images` | Text, a Mermaid diagram, and captured screenshots when attachment is available. |
 | `none` | Keep the summary local. The next summary update removes any previous TAKT summary section from the PR. |
+
+To capture evidence, configure the original project’s `.takt/config.yaml`. The `screenshot` and `recording` sections are optional. Set `custom_scripts: true` in that project to allow the configured commands. The commands run against the verified commit or the successful local run’s working copy.
+
+```yaml
+pr_summary:
+  custom_scripts: true
+  publish: text_diagram_and_images
+  screenshot:
+    command: { executable: npm, args: [run, preview] }
+    ready_url: http://127.0.0.1:4173/
+    pages:
+      - url: http://127.0.0.1:4173/
+        mask: ["[data-private]"]
+  recording:
+    cli: { executable: node, args: [examples/cli-demo.mjs] }
+    tui: { executable: node, args: [examples/tui-demo.mjs] }
+```
+
+Screenshots require Playwright and Chromium. TAKT uses the system tools `ps` and `lsof` to verify that the ready URL and page connections lead to the app it started. It skips screenshots if it cannot verify the connections. TAKT waits for `ready_url`, covers every configured `mask` before saving the PNG, and stops the app afterward. Recordings require asciinema 3 and a demo command that finishes on its own. Download the local `.cast` file and replay it with `asciinema play`. Missing tools and capture failures are reported in the saved summary. Capture and recording use a restricted child environment with a temporary home directory.
+
+Select pages and demo output suitable for their audience. Recordings stay with the local summary. The image publication mode sends masked screenshots to the target PR or MR, including its readers. GitHub requires a `gh` release with PR attachment support. GitLab requires upload authorization checks for private or internal projects.
 
 ## Goal PR push authentication
 

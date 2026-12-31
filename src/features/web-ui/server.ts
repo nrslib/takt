@@ -1,3 +1,4 @@
+import { readSummaryPresentation } from '../../infra/pr-summary/media.js';
 import { listSummaryPages, readSummaryPage } from '../../infra/pr-summary/store.js';
 import { DIRECTOR_COMMAND_BYTE_LIMIT, DIRECTOR_IMAGE_REQUEST_BYTE_LIMIT } from '../../shared/types/director-command-limits.js';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
@@ -317,6 +318,7 @@ async function loadAssets() {
     ['/execution-model.js', '../../../web-ui/public/execution-model.js', 'text/javascript; charset=utf-8'],
     ['/execution-map.js', '../../../web-ui/public/execution-map.js', 'text/javascript; charset=utf-8'],
     ['/execution-view.js', '../../../web-ui/public/execution-view.js', 'text/javascript; charset=utf-8'],
+    ['/summary-media.js', '../../../web-ui/public/summary-media.js', 'text/javascript; charset=utf-8'],
     ['/markdown-view.js', '../../../web-ui/public/markdown-view.js', 'text/javascript; charset=utf-8'],
     ['/live-stream.js', '../../../web-ui/public/live-stream.js', 'text/javascript; charset=utf-8'],
     ['/task-action-ui.js', '../../../web-ui/public/task-action-ui.js', 'text/javascript; charset=utf-8'],
@@ -983,7 +985,7 @@ export async function createWebUiServer(options: {
           if (!/^(?:pr|run|goal)-[0-9a-f]{64}$/u.test(key)) throw new HttpError(404, 'Summary not found');
           const page = await readSummaryPage(canonicalDirectory, key);
           if (page === undefined) throw new HttpError(404, 'Summary not found');
-          sendJson(response, 200, { html: page.toString('utf8') });
+          sendJson(response, 200, readSummaryPresentation(page));
         }
         return;
       }

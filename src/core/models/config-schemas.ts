@@ -31,6 +31,15 @@ import {
   TelemetryConfigSchema,
 } from './schema-base.js';
 
+const PrSummaryCommandSchema = z.strictObject({
+  executable: z.string().trim().min(1).max(4096).regex(/^[^\p{Cc}]+$/u),
+  args: z.array(z.string().max(4096).regex(/^[^\p{Cc}]*$/u)).max(100).optional(),
+});
+const PrSummaryUrlSchema = z.url({ protocol: /^https?$/u }).pipe(z.string().refine((value) => {
+  const url = new URL(value);
+  return url.username === '' && url.password === '';
+}));
+
 /** Workflow overrides schema for config-level overrides */
 export const WorkflowOverridesSchema = z.object({
   quality_gates: QualityGatesSchema,
@@ -220,6 +229,19 @@ const ProjectConfigObjectBaseSchema = z.object({
   pr_summary: z.strictObject({
     enabled: z.boolean().optional(),
     publish: z.enum(PR_SUMMARY_PUBLISH_MODES).optional(),
+    custom_scripts: z.boolean().optional(),
+    screenshot: z.strictObject({
+      command: PrSummaryCommandSchema,
+      ready_url: PrSummaryUrlSchema,
+      pages: z.array(z.strictObject({
+        url: PrSummaryUrlSchema,
+        mask: z.array(z.string().trim().min(1)).max(30).optional(),
+      })).min(1).max(5),
+    }).optional(),
+    recording: z.strictObject({
+      cli: PrSummaryCommandSchema.optional(),
+      tui: PrSummaryCommandSchema.optional(),
+    }).optional(),
   }).optional(),
   merge: MergeConfigSchema.optional(),
   takt_providers: TaktProvidersSchema.optional(),

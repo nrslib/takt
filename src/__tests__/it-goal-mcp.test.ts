@@ -9,6 +9,8 @@ vi.mock('../infra/goals/events.js', async (original) => {
   actualManagerEvents.saveManagerEvent = actual.saveManagerEvent;
   return { ...actual, saveManagerEvent: vi.fn() };
 });
+import * as captureModule from '../infra/pr-summary/capture.js';
+import { projectBrowserUnavailable } from './helpers/summary-project-browser.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { execFileSync, spawn } from 'node:child_process';
@@ -1114,10 +1116,20 @@ describe('local goal integration and inspection through manager MCP', () => {
     });
   });
 
-  it('replaces the pending goal HTML and retains the integrated report after clone cleanup', async () => {
+  it.each([false, true])('retains the integrated report after clone cleanup with Playwright installed=%s', async (installed) => {
     const criterion = 'Result can be inspected';
     const store = new GoalStore(cwd);
     await store.update(goalId, (goal) => ({ ...goal, acceptanceCriteria: [criterion] }));
+    const config = join(cwd, '.takt', 'config.yaml');
+    writeFileSync(config, readFileSync(config, 'utf8').trimEnd() + '\n' + [
+      'pr_summary:',
+      '  custom_scripts: true',
+      '  screenshot:',
+      '    command: { executable: fixture-app }',
+      '    ready_url: http://127.0.0.1:4173/',
+      '    pages: [{ url: "http://127.0.0.1:4173/" }]',
+      '',
+    ].join('\n'));
     const first = await saveResult({ 'first-result.txt': 'First result\n' });
     const clone = saveTaskClone(first);
     const reports = join(clone.path, '.takt', 'runs', `run-${first.sha}`, 'reports');
@@ -1140,10 +1152,12 @@ describe('local goal integration and inspection through manager MCP', () => {
       '', '- npm test -- unmerged.test.ts: passed',
     ].join('\n'));
     const summaries = join(cwd, '.takt', 'summaries');
+    const capture = vi.spyOn(captureModule, 'captureSummaryMedia').mockImplementation(projectBrowserUnavailable(cwd, installed));
 
     await withServer(cwd, 'manager', async (client) => {
       const result = await call(client, mergeTool, { taskName: first.taskName, expectedSha: first.sha });
       expect(result.isError, firstTextContent(result.content)).toBeUndefined();
+      expect(JSON.parse(firstTextContent(result.content))).toMatchObject({ status: 'merged' });
       expect(existsSync(clone.path)).toBe(false);
       const htmlFiles = readdirSync(summaries).filter((file) => file.endsWith('.html'));
       expect(htmlFiles).toHaveLength(1);
@@ -1163,7 +1177,8 @@ describe('local goal integration and inspection through manager MCP', () => {
       expect(before).toContain('failing.test.ts: failed');
       expect(before).toContain('deferred.test.ts: not run');
       expect(before).toContain('Skipped evidence');
-      expect(before).toMatch(/Screenshot and recording collection is not included/u);
+      expect(before).toContain(installed ? 'Chromium is unavailable' : 'Playwright is unavailable.');
+      expect(capture).toHaveBeenCalledTimes(2);
       expect(before).not.toContain('Evidence from unmerged run');
       expect(before).not.toContain('unmerged.test.ts');
 
@@ -2643,6 +2658,27 @@ if (process.argv[2] === 'get' && fields.has('protocol=http') && fields.has('host
       const { html } = savedSummary();
       const svg = html.match(/<svg\b[^>]*>[\s\S]*?<\/svg>/u)?.[0];
       expect(svg).toMatch(/Draft ready[\s\S]*Publish draft[\s\S]*Result visible/u);
+    });
+
+    it.each([false, true])('keeps the submitted PR and saves the omission with Playwright installed=%s', async (installed) => {
+      appendFileSync(getProjectConfigPath(cwd), [
+        '', 'pr_summary:', '  custom_scripts: true', '  screenshot:',
+        '    command: { executable: fixture-app }',
+        '    ready_url: http://127.0.0.1:4173/',
+        '    pages: [{ url: "http://127.0.0.1:4173/" }]', '',
+      ].join('\n'));
+      invalidateResolvedConfigCache(cwd);
+      const capture = vi.spyOn(captureModule, 'captureSummaryMedia').mockImplementation(projectBrowserUnavailable(cwd, installed));
+      try {
+        await withServer(cwd, 'manager', createGoalPr);
+        expect(await new GoalStore(cwd).get(goalId)).toMatchObject({ status: 'awaiting_merge', pullRequest });
+        const { html } = savedSummary();
+        expect(html).toContain(sha);
+        expect(html).toContain(installed ? 'Chromium is unavailable' : 'Playwright is unavailable.');
+        expect(capture).toHaveBeenCalledOnce();
+      } finally {
+        capture.mockRestore();
+      }
     });
 
     it('uses confirmed checklist evidence from integrated runs in both HTML and the PR body', async () => {

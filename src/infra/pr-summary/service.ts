@@ -3,9 +3,11 @@ import { realpath } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { PrHeadObservationMismatchError } from '../../core/workflow/system/pr-execution-context.js';
+import type { PrSummaryConfig } from '../../core/models/config-types.js';
 import type { RunReportForSummary } from '../../core/workflow/run/run-report-summary.js';
 import { createLogger } from '../../shared/utils/index.js';
-import { resolveConfigValue } from '../config/resolveConfigValue.js';
+import { resolveConfigValue, resolveConfigValueWithSource } from '../config/resolveConfigValue.js';
+import { withGoalAgreementLock } from '../goals/agreement-lock.js';
 import { resolveGoalBranchSha } from '../goals/git-command.js';
 import { GoalStore } from '../goals/store.js';
 import type { Goal } from '../goals/schema.js';
@@ -13,9 +15,12 @@ import { collectSummaryContent, readGoalWorktreeSummaryReports, readSummaryRepor
 import { buildSummaryGitEnvironment, ensureSummaryBase, hasSummaryCommit, readIntegratedGoalSummaryBase,
   readRunSummaryBase, readRunSummaryHead, readSummaryDiff, readSummaryHead, type RunSummaryBase, type SummaryDiff } from './git.js';
 import { readArtifactSummaryDiff, type SummaryArtifactFile } from './artifact-diff.js';
+import { captureSummaryMedia } from './capture.js';
+import type { SummaryMedia } from './media.js';
 import { renderPublicSummary, renderSummaryHtml } from './content.js';
-import { inspectSummaryPr, SummaryDiffPending, summaryPrTarget, updatePublicSummary, verifySummaryPrTarget,
-  type SummaryPrSelection } from './target.js';
+import { completePartialGitHubAttachment, inspectSummaryPr, SummaryDiffPending, summaryPrTarget, updatePublicSummary, verifySummaryPrTarget,
+  type RunPublicationAttempt, type SummaryPrSelection, type PublishedSummaryImages } from './target.js';
+import { runSummaryPublication } from './publication-lifecycle.js';
 import { readPublishedSummaryMetadata, removePendingGoalSummary, summaryKey, withSummaryPublication, writeSummaryReportSnapshot } from './store.js';
 
 const log = createLogger('pr-summary');
@@ -42,6 +47,12 @@ export async function beginRunSummary(cwd: string, executionDirectory: string, s
   });
 }
 
+function captureSettings(cwd: string, settings: PrSummaryConfig | undefined) {
+  if (settings?.screenshot === undefined && settings?.recording === undefined) return undefined;
+  const { value, source } = resolveConfigValueWithSource(cwd, 'prSummary');
+  return value === undefined ? undefined : { ...value, custom_scripts: source === 'project' && value.custom_scripts === true };
+}
+
 interface PreparedRunSummary {
   readonly cwd: string;
   readonly runId: string;
@@ -52,10 +63,13 @@ interface PreparedRunSummary {
 }
 
 async function prepareRunSummary(
-  cwd: string, runId: string, head: string | undefined, diff: SummaryDiff, run: RunSummarySource, signal: AbortSignal,
+  cwd: string, directory: string, runId: string, head: string | undefined, diff: SummaryDiff, run: RunSummarySource, settings: PrSummaryConfig | undefined,
+  signal: AbortSignal, callerSignal: AbortSignal | undefined,
 ): Promise<PreparedRunSummary> {
   const content = await collectSummaryContent(cwd, head, diff, undefined, run, signal);
-  return { cwd, runId, title: run.task.slice(0, 180), head, html: renderSummaryHtml(content), signal };
+  const media = await captureSummaryMedia({ project: cwd, directory, settings: captureSettings(cwd, settings), signal: callerSignal });
+  return { cwd, runId, title: run.task.slice(0, 180), head, html: renderSummaryHtml(content, media),
+    signal: media === undefined ? signal : summarySignal(callerSignal) };
 }
 
 async function writeRunSummary({ cwd, runId, head, title, html, signal }: PreparedRunSummary): Promise<void> {
@@ -77,11 +91,12 @@ type CompletedRunSummaryInput = RunSummarySource & {
 export async function prepareCompletedRunSummary(input: CompletedRunSummaryInput): Promise<PreparedRunSummary | undefined> {
   return bestEffort('prepare-run', async () => {
     const { cwd, executionDirectory, base } = input;
-    if (resolveConfigValue(cwd, 'prSummary')?.enabled === false) return;
+    const settings = resolveConfigValue(cwd, 'prSummary');
+    if (settings?.enabled === false) return;
     const signal = summarySignal(input.signal);
     const head = await readRunSummaryHead(executionDirectory, signal);
     const diff = await readSummaryDiff(executionDirectory, base.kind === 'commit' ? base.sha : base.tree, undefined, signal);
-    return prepareRunSummary(cwd, input.runId, head, diff, input, signal);
+    return prepareRunSummary(cwd, executionDirectory, input.runId, head, diff, input, settings, signal, input.signal);
   });
 }
 
@@ -98,7 +113,8 @@ export async function saveCompletedArtifactRunSummary(input: RunSummarySource & 
 }): Promise<void> {
   await bestEffort('save-artifact-run', async () => {
     const { cwd, artifactRoot, runDirectory, reportDirectory } = input;
-    if (resolveConfigValue(cwd, 'prSummary')?.enabled === false) return;
+    const settings = resolveConfigValue(cwd, 'prSummary');
+    if (settings?.enabled === false) return;
     const artifactPath = relative(cwd, artifactRoot);
     if (artifactPath === '' || artifactPath === '..' || artifactPath.startsWith(`..${sep}`) || isAbsolute(artifactPath)
       || dirname(runDirectory) !== join(artifactRoot, '.takt', 'runs')
@@ -114,8 +130,8 @@ export async function saveCompletedArtifactRunSummary(input: RunSummarySource & 
     const head = await bestEffort('resolve-artifact-head', () => readSummaryHead(cwd, summarySignal(undefined)));
     const signal = summarySignal(undefined);
     const diff = await readArtifactSummaryDiff(root, input.baseline, signal);
-    const summary = await prepareRunSummary(cwd, relative(cwd, runDirectory).split(sep).join('/'), head, diff,
-      { ...input, workflowMaker: true }, signal);
+    const summary = await prepareRunSummary(cwd, artifactRoot, relative(cwd, runDirectory).split(sep).join('/'), head, diff,
+      { ...input, workflowMaker: true }, settings, signal, undefined);
     await writeRunSummary(summary);
   });
 }
@@ -262,18 +278,36 @@ interface PublishedDiff {
   readonly diff: SummaryDiff;
 }
 
-interface WorkflowPublication {
+interface WorkflowReportPublication {
   readonly input: PublishedSummaryInput;
   readonly reports: ReadonlyMap<string, string>;
   readonly diff?: PublishedDiff;
+  readonly media?: SummaryMedia;
+  readonly publishedImages?: PublishedSummaryImages;
+}
+
+type GoalPublicationIdentity = Pick<Goal, 'id' | 'acceptanceCriteriaVersion'>;
+
+interface WorkflowAttachmentPublication extends Pick<PublishedSummaryInput, 'cwd' | 'url' | 'selection'> {
+  readonly source: { readonly kind: 'goal'; readonly goal: GoalPublicationIdentity } | { readonly kind: 'run' };
+  readonly images: Extract<PublishedSummaryImages, { state: 'partial' }>;
+}
+
+interface WorkflowPublication {
+  readonly key: string;
+  readonly refresh?: WorkflowReportPublication;
+  readonly attachment?: WorkflowAttachmentPublication;
 }
 
 interface WorkflowSummaryPublicationOptions {
   readonly run: WorkflowSummarySource;
   readonly trackFinalReports?: boolean;
   readonly captureDiff?: true;
+  readonly retainedExecutionDirectory?: string;
   readonly finalReports?: RunReportForSummary[];
   readonly retainedDiff?: PublishedDiff;
+  readonly retainedMedia?: SummaryMedia;
+  readonly retainedImages?: PublishedSummaryImages;
 }
 
 export interface WorkflowPrSummary {
@@ -285,28 +319,59 @@ function reportHash(content: string): string {
   return createHash('sha256').update(content).digest('hex');
 }
 
+async function matchesGoalPublication(cwd: string, goal: GoalPublicationIdentity, targetKey: string): Promise<boolean> {
+  const saved = await new GoalStore(cwd).get(goal.id);
+  return saved.id === goal.id && saved.acceptanceCriteriaVersion === goal.acceptanceCriteriaVersion
+    && saved.pullRequest !== undefined && summaryPrTarget(saved.pullRequest.url).key === targetKey;
+}
+
+function createPublicationAttemptRunner(
+  cwd: string, goal: GoalPublicationIdentity | undefined, targetKey: string, signal: AbortSignal,
+): RunPublicationAttempt {
+  if (goal === undefined) return (attempt) => attempt();
+  return (attempt) => withGoalAgreementLock(cwd, goal.id, signal, async () => {
+    if (!await matchesGoalPublication(cwd, goal, targetKey)) throw new Error('Goal changed before summary publication');
+    return attempt();
+  }, 'summary-publication');
+}
+
 export function createWorkflowPrSummary(run: WorkflowSummarySource, trackFinalReports: boolean): WorkflowPrSummary {
-  const publications = new Map<string, WorkflowPublication>();
+  const publications = new Map<string, Omit<WorkflowPublication, 'key'>>();
   return {
     async publish({ retainedExecutionDirectory, captureDiff, ...input }) {
-      const published = await publishPrSummary(input, { run, trackFinalReports, captureDiff });
+      const published = await publishPrSummary(input, { run, trackFinalReports, captureDiff, retainedExecutionDirectory });
       if (published === undefined) return;
-      const { key, reports, head, headBranch, baseBranch, retainedDiff } = published;
-      publications.set(key, {
-        input: { cwd: input.cwd, url: input.url, selection: input.selection, head, headBranch, baseBranch,
-          executionDirectory: retainedExecutionDirectory ?? input.executionDirectory },
-        reports, diff: retainedDiff,
-      });
+      const { key, refresh, attachment } = published;
+      if (refresh !== undefined || attachment !== undefined) publications.set(key, { refresh, attachment });
+      else publications.delete(key);
     },
     async finish(signal) {
       if (publications.size === 0 || signal?.aborted === true) return;
       await bestEffort('refresh-workflow-pr-summaries', async () => {
-        const finalReports = await readSummaryReports(run.reportDirectory);
-        if (finalReports.length === 0) return;
-        const finalHashes = finalReports.map(({ filename, content }) => [filename, reportHash(content)] as const);
-        for (const { input, reports, diff } of publications.values()) {
-          if (finalHashes.some(([filename, hash]) => reports.get(filename) !== hash)) {
-            await publishPrSummary({ ...input, signal }, { run, finalReports, retainedDiff: diff });
+        const finalReports = trackFinalReports
+          ? await bestEffort('read-final-summary-reports', () => readSummaryReports(run.reportDirectory))
+          : undefined;
+        const finalHashes = finalReports?.map(({ filename, content }) => [filename, reportHash(content)] as const);
+        for (const [key, { refresh, attachment }] of publications) {
+          if (refresh !== undefined && finalHashes?.some(([filename, hash]) => refresh.reports.get(filename) !== hash)) {
+            const { input, diff, media, publishedImages } = refresh;
+            await publishPrSummary({ ...input, signal }, { run, finalReports, retainedDiff: diff, retainedMedia: media, retainedImages: publishedImages });
+          } else if (attachment !== undefined) {
+            await bestEffort('complete-workflow-summary-attachment', async () => {
+              const { cwd, url, selection, source, images } = attachment;
+              const config = resolveConfigValue(cwd, 'prSummary');
+              if (config?.enabled === false || config?.publish !== 'text_diagram_and_images') return;
+              const target = verifySummaryPrTarget(cwd, url, selection ?? {});
+              await runSummaryPublication(summarySignal(signal), (active) => withSummaryPublication(cwd, key, active, async () => {
+                const stored = await readPublishedSummaryMetadata(cwd, key, active);
+                if (stored?.head !== images.head) return;
+                if (source.kind === 'run'
+                  && (stored.runDirectory !== run.runDirectory || stored.reportDirectory !== run.reportDirectory)) return;
+                const goal = source.kind === 'goal' ? source.goal : undefined;
+                const runAttempt = createPublicationAttemptRunner(cwd, goal, target.key, active);
+                await completePartialGitHubAttachment(cwd, target, images, active, runAttempt);
+              }));
+            });
           }
         }
       });
@@ -317,7 +382,7 @@ export function createWorkflowPrSummary(run: WorkflowSummarySource, trackFinalRe
 async function publishPrSummary(
   input: PublishedSummaryInput,
   workflow?: WorkflowSummaryPublicationOptions,
-) {
+): Promise<WorkflowPublication | undefined> {
   const finalReports = workflow?.finalReports;
   return bestEffort(finalReports === undefined ? 'save-pr' : 'refresh-pr', async () => {
     const { cwd, executionDirectory } = input;
@@ -370,36 +435,49 @@ async function publishPrSummary(
       : finalReports;
     const goalSource = goal === undefined ? undefined : { goal, executionDirectory };
     const content = await collectSummaryContent(cwd, remote.head, diff, goalSource, run, signal, capturedReports);
-    const html = renderSummaryHtml(content);
+    const media = finalReports === undefined
+      ? await captureSummaryMedia({ project: cwd, directory: executionDirectory, commit: head, settings: captureSettings(cwd, config), signal: input.signal })
+      : workflow?.retainedMedia;
+    const html = renderSummaryHtml(content, media);
     const text = renderPublicSummary(content, config?.publish ?? 'text');
+    // Capture may use its own full deadline. Reserve a fresh window for persistence and publication.
+    const publicationSignal = media === undefined || finalReports !== undefined ? signal : summarySignal(input.signal);
     let published = false;
-    await withSummaryPublication(cwd, key, signal, async (write) => {
-      const current = await inspectSummaryPr(cwd, target, signal);
+    let publishedImages: PublishedSummaryImages | undefined;
+    await runSummaryPublication(publicationSignal, (publication) => withSummaryPublication(cwd, key, publication, async (write) => {
+      const current = await inspectSummaryPr(cwd, target, publication);
       if (current.head !== remote.head || current.base !== remote.base || current.headBranch !== remote.headBranch
         || current.baseBranch !== remote.baseBranch) throw new Error('Pull request changed during summary preparation');
-      const stored = await readPublishedSummaryMetadata(cwd, key, signal);
+      const stored = await readPublishedSummaryMetadata(cwd, key, publication);
       if (!shouldWrite(stored)) return;
-      if (goal !== undefined) {
-        const saved = await new GoalStore(cwd).get(goal.id);
-        if (saved.acceptanceCriteriaVersion !== goal.acceptanceCriteriaVersion
-          || saved.pullRequest === undefined || summaryPrTarget(saved.pullRequest.url).key !== target.key) {
-          throw new Error('Goal changed during summary preparation');
-        }
+      if (goal !== undefined && !await matchesGoalPublication(cwd, goal, target.key)) {
+        throw new Error('Goal changed during summary preparation');
       }
       await write(html, { title: (goal?.objective ?? run?.task ?? basename(target.url)).slice(0, 180),
         head: remote.head, published: true, task: run?.task.slice(0, 8000), runDirectory: run?.runDirectory, reportDirectory: run?.reportDirectory });
-      await updatePublicSummary(cwd, target, current, text, signal);
+      const runAttempt = createPublicationAttemptRunner(cwd, goal, target.key, publication);
+      publishedImages = await updatePublicSummary(cwd, target, current, text, publication, runAttempt,
+        config?.publish === 'text_diagram_and_images' ? media?.screenshots : undefined, workflow?.retainedImages);
       if (goal !== undefined) {
-        await bestEffort('remove-pending-goal-summary', () => removePendingGoalSummary(cwd, goal.id, executionDirectory, remote.head, signal));
+        await bestEffort('remove-pending-goal-summary', () => removePendingGoalSummary(cwd, goal.id, executionDirectory, remote.head, publication));
       }
       published = true;
-    });
-    if (published && capturedReports !== undefined && finalReports === undefined) {
-      const reports = new Map(capturedReports.map(({ filename, content }) => [filename, reportHash(content)]));
-      const retainedDiff = workflow?.captureDiff === true ? { head, base: remote.base, diff } : undefined;
-      return { key, head, headBranch: remote.headBranch, baseBranch: remote.baseBranch, reports, retainedDiff };
-    }
-    return undefined;
+    }));
+    if (!published || workflow === undefined || finalReports !== undefined) return undefined;
+    const attachment: WorkflowAttachmentPublication | undefined = publishedImages?.state === 'partial' ? {
+      cwd, url: input.url, selection: input.selection, images: publishedImages,
+      source: goal === undefined ? { kind: 'run' } : {
+        kind: 'goal', goal: { id: goal.id, acceptanceCriteriaVersion: goal.acceptanceCriteriaVersion },
+      },
+    } : undefined;
+    const refresh: WorkflowReportPublication | undefined = capturedReports === undefined ? undefined : {
+      input: { cwd, url: input.url, selection: input.selection, head, headBranch: remote.headBranch, baseBranch: remote.baseBranch,
+        executionDirectory: workflow.retainedExecutionDirectory ?? executionDirectory },
+      reports: new Map(capturedReports.map(({ filename, content }) => [filename, reportHash(content)])),
+      diff: workflow.captureDiff === true ? { head, base: remote.base, diff } : undefined,
+      media, publishedImages,
+    };
+    return { key, attachment, refresh };
   });
 }
 
@@ -426,13 +504,15 @@ export async function saveIntegratedGoalSummary(
     const base = await readIntegratedGoalSummaryBase(cwd, goal.integrationBranch, active, env);
     const diff = await readSummaryDiff(cwd, base, head, active);
     const content = await collectSummaryContent(cwd, head, diff, { goal, executionDirectory: cwd }, undefined, active);
-    const html = renderSummaryHtml(content);
+    const media = await captureSummaryMedia({ project: cwd, directory: cwd, commit: head, settings: captureSettings(cwd, settings), signal });
+    const html = renderSummaryHtml(content, media);
     const key = summaryKey('goal', goal.id);
-    await withSummaryPublication(cwd, key, active, async (write) => {
+    const publication = media === undefined ? active : summarySignal(signal);
+    await withSummaryPublication(cwd, key, publication, async (write) => {
       const current = await new GoalStore(cwd).get(goal.id);
       if (current.acceptanceCriteriaVersion !== goal.acceptanceCriteriaVersion
         || current.pullRequest?.url !== goal.pullRequest?.url
-        || await resolveGoalBranchSha(cwd, goal.branch, active, env) !== head) return;
+        || await resolveGoalBranchSha(cwd, goal.branch, publication, env) !== head) return;
       await write(html, { title: goal.objective.slice(0, 180), head });
     });
   });

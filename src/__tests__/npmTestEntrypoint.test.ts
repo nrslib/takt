@@ -30,6 +30,14 @@ import {
 
 const FIXED_UNIT_SHARD_COUNT = 8;
 
+function runWithPassingTestTypes(
+  args: readonly string[], run: NonNullable<Parameters<typeof runNpmTest>[1]>, unitShardCount?: number,
+) {
+  return runNpmTest(args, (command) => command[1] === 'test:types'
+    ? Promise.resolve({ code: 0, signal: null, output: '' })
+    : run(command), unitShardCount);
+}
+
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
@@ -77,6 +85,78 @@ describe('parallel test runner configuration', () => {
 });
 
 describe('npm test execution', () => {
+  const prSummaryTest = 'src/__tests__/pr-summary.integration.test.ts';
+  const goalMcpTest = 'src/__tests__/it-goal-mcp.test.ts';
+  const prSummaryTestWithDot = 'src/__tests__/./pr-summary.integration.test.ts';
+  const goalMcpTestWithDot = 'src/__tests__/./it-goal-mcp.test.ts';
+  const prSummaryLine = prSummaryTest + ':948';
+  const goalMcpLine = goalMcpTest + ':2663';
+
+  it.each([
+    { input: ['./' + prSummaryTest], selected: [prSummaryTest] },
+    { input: ['pr-summary.integration.test.ts'], selected: [prSummaryTest] },
+    { input: [resolve(goalMcpTest)], selected: [goalMcpTest] },
+    { input: ['pr-summary.integration.test.ts', 'it-goal-mcp.test.ts'], selected: [prSummaryTest, goalMcpTest] },
+    { input: [prSummaryTestWithDot], selected: [prSummaryTest] },
+    { input: [goalMcpTestWithDot], selected: [goalMcpTest] },
+    { input: [prSummaryTestWithDot, goalMcpTestWithDot], selected: [prSummaryTest, goalMcpTest] },
+    { input: [prSummaryTestWithDot + ':948'], selected: [prSummaryLine] },
+    { input: [resolve(goalMcpTest) + ':2663'], selected: [goalMcpLine] },
+    { input: ['pr-summary.integration.test.ts:948', goalMcpLine], selected: [prSummaryLine, goalMcpLine] },
+  ])('builds once before starting the selected integration tests ($input)', async ({ input, selected }) => {
+    let completeBuild!: () => void;
+    const build = new Promise<void>((resolve) => { completeBuild = resolve; });
+    const run = vi.fn(async (args: readonly string[]) => {
+      if (args[1] === 'build') await build;
+      return { code: 0, signal: null, output: '' };
+    });
+    const pending = runNpmTest(['--reporter', 'dot', ...input], run);
+    expect(run.mock.calls).toEqual([[['run', 'build']]]);
+    completeBuild();
+    await expect(pending).resolves.toBe(0);
+    expect(run.mock.calls).toEqual([
+      [['run', 'build']],
+      [['run', 'test:types']],
+      [['run', 'test:it:heavy:parallel', '--ignore-scripts', '--', '--reporter', 'dot', ...selected]],
+    ]);
+  });
+
+  it('returns the build failure before starting tests that use build output', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const run = vi.fn(async () => ({ code: 17, signal: null, output: '' }));
+    await expect(runNpmTest([prSummaryTest, goalMcpTest], run)).resolves.toBe(17);
+    expect(run).toHaveBeenCalledExactlyOnceWith(['run', 'build']);
+    expect(error).toHaveBeenCalledWith('[takt] npm run build failed with exit=17');
+  });
+
+  it.each([prSummaryTestWithDot, prSummaryLine])('does not build for a filename used as an option value (%s)', async (pattern) => {
+    const target = 'src/__tests__/companion-diff-runtime.integration.test.ts';
+    const run = vi.fn(async (_args: readonly string[]) => ({ code: 0, signal: null, output: '' }));
+    await expect(runNpmTest(['--testNamePattern', pattern, target], run)).resolves.toBe(0);
+    expect(run.mock.calls).toEqual([
+      [['run', 'test:types']],
+      [['run', 'test:it:heavy:serial:git', '--', '--testNamePattern', pattern, target]],
+    ]);
+  });
+
+  it('recognizes a line selection after an optional flag without a value', async () => {
+    const run = vi.fn(async (_args: readonly string[]) => ({ code: 0, signal: null, output: '' }));
+    await expect(runNpmTest(['--changed', prSummaryLine], run)).resolves.toBe(0);
+    expect(run.mock.calls).toEqual([
+      [['run', 'build']],
+      [['run', 'test:types']],
+      [['run', 'test:it:heavy:parallel', '--ignore-scripts', '--', '--changed=true', prSummaryLine]],
+    ]);
+  });
+
+  it('returns a type check failure after the build without starting the test runner', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const run = vi.fn(async (args: readonly string[]) => ({ code: args[1] === 'test:types' ? 13 : 0, signal: null, output: '' }));
+    await expect(runNpmTest([goalMcpTest], run)).resolves.toBe(13);
+    expect(run.mock.calls).toEqual([[['run', 'build']], [['run', 'test:types']]]);
+    expect(error).toHaveBeenCalledWith('[takt] npm run test:types failed with exit=13');
+  });
+
   it('routes filesystem OpenCode permission tests to light integration instead of heavy integration', () => {
     const target = 'src/__tests__/opencode-client-permission.test.ts';
     expect(selectNpmTestRuns([target])).toEqual([
@@ -99,7 +179,7 @@ describe('npm test execution', () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const run = vi.fn(async () => ({ code: 0, signal: null, output: '' }));
 
-    const code = await runNpmTest([], run);
+    const code = await runWithPassingTestTypes([], run);
 
     expect(run).toHaveBeenCalledTimes(selectNpmTestRuns([]).length);
     expect(log).toHaveBeenCalled();
@@ -117,7 +197,7 @@ describe('npm test execution', () => {
       return { code: 0, signal: null, output: '' };
     });
 
-    const code = await runNpmTest([], run, FIXED_UNIT_SHARD_COUNT);
+    const code = await runWithPassingTestTypes([], run, FIXED_UNIT_SHARD_COUNT);
 
     expect(events.slice(0, 8)).toEqual([
       'start:--shard=1/8',
@@ -156,7 +236,7 @@ describe('npm test execution', () => {
       return { code: codeByShard.get(shard) ?? 0, signal: null, output: '' };
     });
 
-    const code = await runNpmTest([], run, FIXED_UNIT_SHARD_COUNT);
+    const code = await runWithPassingTestTypes([], run, FIXED_UNIT_SHARD_COUNT);
 
     expect(executedShards).toEqual([
       '--shard=1/8',
@@ -191,7 +271,7 @@ describe('npm test execution', () => {
       return { code, signal: null, output: '' };
     });
 
-    const code = await runNpmTest([
+    const code = await runWithPassingTestTypes([
       '--reporter',
       'verbose',
       'src/__tests__/git-detect.test.ts',
@@ -449,7 +529,7 @@ describe('birpc noise re-measurement', () => {
     let attempt = 0;
     const run = vi.fn(async () => attempts[attempt++]!);
 
-    const code = await runNpmTest(['src/__tests__/option-resolution-order.test.ts'], run);
+    const code = await runWithPassingTestTypes(['src/__tests__/option-resolution-order.test.ts'], run);
 
     expect(run).toHaveBeenCalledTimes(2);
     expect(code).toBe(0);
@@ -460,7 +540,7 @@ describe('birpc noise re-measurement', () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const run = vi.fn(async () => ({ code: 1, signal: null, output: birpcNoiseOutput }));
 
-    const code = await runNpmTest(['src/__tests__/option-resolution-order.test.ts'], run);
+    const code = await runWithPassingTestTypes(['src/__tests__/option-resolution-order.test.ts'], run);
 
     expect(run).toHaveBeenCalledTimes(2);
     expect(code).toBe(1);
@@ -473,7 +553,7 @@ describe('birpc noise re-measurement', () => {
       .replace('      Tests  3330 passed (3330)', '      Tests  2 failed | 3328 passed (3330)');
     const run = vi.fn(async () => ({ code: 1, signal: null, output }));
 
-    const code = await runNpmTest(['src/__tests__/option-resolution-order.test.ts'], run);
+    const code = await runWithPassingTestTypes(['src/__tests__/option-resolution-order.test.ts'], run);
 
     expect(run).toHaveBeenCalledTimes(1);
     expect(code).toBe(1);
@@ -497,7 +577,7 @@ describe('birpc noise re-measurement', () => {
         : { code: 0, signal: null, output: '' };
     });
 
-    const code = await runNpmTest([], run, FIXED_UNIT_SHARD_COUNT);
+    const code = await runWithPassingTestTypes([], run, FIXED_UNIT_SHARD_COUNT);
 
     expect(run).toHaveBeenCalledTimes(9);
     expect(events.slice(0, 16)).toEqual([
@@ -528,7 +608,7 @@ describe('birpc noise re-measurement', () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const run = vi.fn(async () => ({ code: 1, signal: null, output: birpcNoiseOutput }));
 
-    const code = await runNpmTest(['src/__tests__/option-resolution-order.test.ts'], run);
+    const code = await runWithPassingTestTypes(['src/__tests__/option-resolution-order.test.ts'], run);
 
     expect(run).toHaveBeenCalledTimes(1);
     expect(code).toBe(1);
@@ -545,7 +625,7 @@ describe('birpc noise re-measurement', () => {
     let attempt = 0;
     const run = vi.fn(async () => attempts[attempt++]!);
 
-    const code = await runNpmTest(['src/__tests__/option-resolution-order.test.ts'], run);
+    const code = await runWithPassingTestTypes(['src/__tests__/option-resolution-order.test.ts'], run);
 
     expect(run).toHaveBeenCalledTimes(2);
     expect(code).toBe(0);

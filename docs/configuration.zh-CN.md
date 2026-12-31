@@ -601,8 +601,29 @@ TAKT 会为创建的 PR 和成功完成且未创建 PR 的 `takt run` 运行生�
 |-----------|---------|
 | `text` | 验收条件的结果和本地摘要的打开方式 |
 | `text_and_diagram` | 文本和 Mermaid 图 |
-| `text_diagram_and_images` | 当前版本发布文本和图。图片采集将在后续版本提供。 |
+| `text_diagram_and_images` | 发布文本和 Mermaid 图。支持附件时，也会发布截取的屏幕截图。 |
 | `none` | 仅保存在本地。下次更新摘要时会删除 PR 正文中已有的 TAKT 摘要。 |
+
+要采集证据，请在原项目的 `.takt/config.yaml` 中配置。`screenshot` 和 `recording` 均为可选项。必须在该项目中设置 `custom_scripts: true` 才能执行指定命令。命令在已验证提交的工作副本或成功运行的本地工作副本中执行。
+
+```yaml
+pr_summary:
+  custom_scripts: true
+  publish: text_diagram_and_images
+  screenshot:
+    command: { executable: npm, args: [run, preview] }
+    ready_url: http://127.0.0.1:4173/
+    pages:
+      - url: http://127.0.0.1:4173/
+        mask: ["[data-private]"]
+  recording:
+    cli: { executable: node, args: [examples/cli-demo.mjs] }
+    tui: { executable: node, args: [examples/tui-demo.mjs] }
+```
+
+截图需要 Playwright 和 Chromium。TAKT 使用系统工具 `ps` 和 `lsof` 确认就绪检查和页面的连接来自本次启动的应用。无法确认时会跳过截图并记录原因。TAKT 等待 `ready_url` 响应，遮盖 `mask` 指定的元素后保存 PNG，并停止应用。录制需要 asciinema 3 和能够自动结束的演示命令。下载本地 `.cast` 文件后，可以用 `asciinema play` 播放。工具缺失和采集失败会显示在保存的摘要中。采集命令使用受限环境和临时主目录。
+
+请选择适合读者查看的页面和演示输出。录制文件保存在本地摘要中。图片发布模式将遮盖后的截图共享给目标 PR 或 MR 的读者。GitHub 需要支持 PR 附件的 `gh`。GitLab 私有或内部项目需要启用上传文件的授权检查。
 
 ## Goal PR 推送认证
 

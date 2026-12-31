@@ -1,3 +1,4 @@
+import { RED_PIXEL_PNG, TIMED_RECORDING } from './helpers/summary-media-fixture.js';
 import { summaryBrowserFixture, verifySummaryWithBrowser } from './helpers/summary-browser.js';
 import { appendFile, lstat, mkdtemp, mkdir, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import * as fsPromises from 'node:fs/promises';
@@ -2412,7 +2413,10 @@ describe('Web UI HTTP boundary', () => {
     expect(page.headers.get('Cache-Control')).toBe('no-store');
     expect(page.headers.get('Content-Security-Policy')).toContain("script-src 'self'; style-src 'self'");
     expect(page.headers.get('Content-Type')).toContain('application/json');
-    await expect(page.json()).resolves.toEqual({ html });
+    await expect(page.json()).resolves.toEqual({
+      html: expect.stringContaining('Verification complete'),
+      media: { screenshots: [RED_PIXEL_PNG], recordings: { cli: TIMED_RECORDING } },
+    });
 
     expect((await fetch(`${origin}/api/summaries?project=${other.id}&key=${key}`, options)).status).toBe(404);
     expect((await fetch(`${pageUrl}&key=..%2Foutside`, options)).status).toBe(404);

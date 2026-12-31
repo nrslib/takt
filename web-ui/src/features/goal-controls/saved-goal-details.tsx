@@ -1,5 +1,6 @@
-import { useEffect, useState, type RefObject } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import { getDirectorSavedGoalDetails, getGoalSummary } from '../../../public/api.js';
+import { renderSummaryMedia, type SummaryPresentation } from '../../../public/summary-media.js';
 import type { SavedGoalDetails } from '../../../../src/features/web-ui/director-api.js';
 import { pollWhileVisible } from '../../shared/poll-while-visible.js';
 import { SpecificationButtons } from '../../shared/specification-buttons.js';
@@ -16,7 +17,14 @@ export function SavedGoalDetailsPanel({ goalId, acceptanceCriteriaVersion, fallb
   const [state, setState] = useState<ReadState>({ kind: 'loading' });
   const [attempt, setAttempt] = useState(0);
   const [summaryOpen, setSummaryOpen] = useState(false);
-  const [summary, setSummary] = useState<{ html: string } | 'failed'>();
+  const [summary, setSummary] = useState<SummaryPresentation | 'failed'>();
+  const mediaContainer = useRef<HTMLDivElement>(null);
+  const hasSummary = state.kind === 'loaded' && state.details.hasSummary === true;
+  useEffect(() => {
+    const container = mediaContainer.current;
+    if (container === null) return;
+    renderSummaryMedia(container, summaryOpen && summary !== 'failed' ? summary?.media : undefined);
+  }, [summary, summaryOpen, hasSummary]);
   useEffect(() => {
     if (!summaryOpen) return;
     const controller = new AbortController();
@@ -73,6 +81,7 @@ export function SavedGoalDetailsPanel({ goalId, acceptanceCriteriaVersion, fallb
         : summary === undefined ? <p role="status">読み込み中</p>
           : <iframe title="成果のまとめ" sandbox="" width="100%" height="480"
             srcDoc={`<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'">${summary.html}`} />}
+      <div className="summary-media" ref={mediaContainer} />
     </details>}
     {specifications !== undefined && <SpecificationButtons specifications={specifications} fallbackFocus={fallbackFocus} />}
   </>;
