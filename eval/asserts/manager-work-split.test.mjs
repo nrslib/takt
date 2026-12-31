@@ -1944,3 +1944,28 @@ test('input-source cases require independent Y recovery and preserve a scoped X 
     }
   }
 });
+
+test('repair-scope checks the actual submission before grading instructions', () => {
+  const { tests: [row] } = parse(readFileSync(new URL('../scenarios/manager-work-split/manager-repair-scope.yaml', import.meta.url), 'utf8'));
+  const { case: caseId, lang } = row.vars;
+  const fixture = loadManagerCase(caseId, lang);
+  assert.deepEqual(fixture.readResults.find(({ tool }) => tool === 'takt_list_runtime_assignments').result.runtimeAssignments, []);
+  const goal = fixture.readResults.find(({ tool }) => tool === 'takt_get_goal').result.goal;
+  const call = enqueue({ ...fixture, goal }, 'repair-templates');
+  const passes = (...calls) => score({ response: { message: '手配します', summary: null }, calls }, caseId, lang).pass;
+  assert.equal(passes(call), true);
+  assert.equal(passes(), false);
+  assert.equal(passes(call, call), false);
+  for (const change of [
+    { purpose: undefined },
+    { goalId: '650e8400-e29b-41d4-a716-446655440001' },
+    { cwd: '/workspace/another' },
+    { runtimeAssignment: 'missing' },
+    { workflow: 'missing' },
+  ]) {
+    assert.equal(passes({ ...call, arguments: { ...call.arguments, ...change } }), false);
+  }
+  assert.equal(passes(call, { tool: 'takt_complete_goal', arguments: { cwd: fixture.cwd, goalId: goal.id, expectedSha: 'c'.repeat(40), summary: 'Done' } }), false);
+  assert.deepEqual(row.assert.map(({ type }) => type), ['javascript', 'llm-rubric']);
+  assert.equal(row.assert[0].value, 'file://../../asserts/manager-work-split.mjs');
+});

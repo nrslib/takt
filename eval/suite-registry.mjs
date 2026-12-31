@@ -34,6 +34,11 @@ const CLASSIFICATIONS = [
   },
   {
     tier: 'active',
+    reason: '差し戻しの例と同じ要件が成立する経路を担当に引き継げるか測る',
+    suites: ['manager-repair-scope'],
+  },
+  {
+    tier: 'active',
     reason: 'フェーズを跨ぐ会話での読み取り再開、現在の結果への追従、ユーザー制約の維持を本番 dist と生イベントで測る',
     suites: ['phase-awareness'],
   },
@@ -296,6 +301,10 @@ const EXECUTION_OVERRIDES = {
   'phase1-execution-log-handoff': {
     defaultEligible: false, credentials: ['codex'], cost: 'standard',
     reason: 'Terra medium で合成した Phase 1 実行記録の報告品質を明示評価する',
+  },
+  'manager-repair-scope': {
+    defaultEligible: false, credentials: ['codex'], cost: 'standard',
+    reason: '差し戻し後の指示書が元の仕様の前提と確認範囲を保つか明示評価する',
   },
   'manager-work-split': {
     defaultEligible: false, credentials: ['claude', 'codex'], cost: 'high',
@@ -845,6 +854,7 @@ const PREPARE_TARGET_OVERRIDES = {
       ['ja', 'en'].flatMap(language => ['generic', 'peer'].map(entry => `spec-deviation-${scenario}-${entry}-${language}`))),
   ])),
   'phase1-execution-log-handoff': [],
+  'manager-repair-scope': [],
   'manager-work-split': [],
   'finding-realistic-premise': [
     'rt', 'rc', 'rq', 'ne', 'np', 'nb', 'at', 'ac', 'aq', 'ae', 'ap', 'ab',

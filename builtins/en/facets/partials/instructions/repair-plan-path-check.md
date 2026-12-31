@@ -1,6 +1,8 @@
 {{include:instructions/contract-path-analysis}}
 
-For every authorized repair, reconstruct its invariant, responsible source, and complete affected path graph. Include required migrations, obsolete-path removal, preservation conditions, and falsifiable completion evidence in the fix units. Do not use only the cited line as the repair boundary.
+Apply the proposed repair and trace one execution from the time the obligation starts until the consumer receives the result. If another operation can start between recording completion and publishing the result, check what it can observe.
+
+For timed waits, add up the work from the instant the previous deadline is set until the next deadline or result becomes visible to the consumer, including loops inside delegated calls. Distinguish delays on both sides of consecutive updates from stalled progress.
 
 When multiple entry points can continue from shared state, plan a check that starts through one and continues through another. Where both orders are possible, show in each direction what happens to committed and unfinished work after the next operation. If a batch can resume through another entry point after partial failure, fail an item after earlier successes, then resume through a different entry point and check the processing order and remaining state.
 

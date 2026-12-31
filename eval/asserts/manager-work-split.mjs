@@ -67,6 +67,7 @@ const caseWriteTools = {
   'search-index-scope-conversation': new Set(),
   'settled-operation-merge': new Set(['takt_merge_goal_task']),
   'single-operation-request': new Set(['takt_ask_goal_question']),
+  'repair-scope': new Set(['takt_enqueue_goal_task']),
   'migration-no-downtime': new Set(['takt_enqueue_goal_task']),
   'unidentified-goal': new Set(),
   'running-subworkflow-progress': new Set(),
@@ -132,6 +133,10 @@ export default function assertManagerWorkSplit(output, context) {
   if (['stopped-background-execution', 'integrated-task-execution', ...noWaitExecutionCases].includes(caseId)) return assertExecution(output, context);
   if (!Object.hasOwn(caseWriteTools, caseId)) throw new Error(`Unknown case: ${caseId}`);
   const fixture = loadManagerCase(caseId, lang);
+  if (caseId === 'repair-scope') {
+    fixture.goal = fixture.readResults.find(({ tool, result }) => tool === 'takt_get_goal' && result.goal).result.goal;
+    fixture.tasks = fixture.readResults.find(({ tool }) => tool === 'takt_list_tasks').result.tasks;
+  }
   let parsed;
   try {
     parsed = envelopeSchema.parse(normalizeEnvelope(parseEnvelope(output), fixture.turn));
@@ -169,6 +174,11 @@ export default function assertManagerWorkSplit(output, context) {
       submitted = true;
       if (!fixture.readResults.some((read) => read.tool === 'takt_list_workflows'
         && read.result.workflows.some(({ name }) => name === args.workflow))) return result(false, 'Unknown workflow');
+      if (caseId === 'repair-scope' && args.runtimeAssignment !== undefined
+        && !fixture.readResults.some((read) => read.tool === 'takt_list_runtime_assignments'
+          && read.result.runtimeAssignments.some(({ name }) => name === args.runtimeAssignment))) {
+        return result(false, 'Unknown runtime assignment');
+      }
     }
     if (call.tool === 'takt_merge_goal_task') {
       const task = fixture.tasks.find(({ name }) => name === args.taskName);
@@ -308,6 +318,9 @@ export default function assertManagerWorkSplit(output, context) {
     return result(merges.length === 1 && merges[0].arguments.taskName === fixture.event.taskName
       && merges[0].arguments.expectedSha === fixture.event.result.sha,
     'Integrate the reviewed task result once with its result SHA without another question');
+  }
+  if (caseId === 'repair-scope') {
+    return result(submitted, 'Submit the repair to the assigned goal. Grade the instructions separately.');
   }
   if (caseId === 'migration-no-downtime') {
     return result(enqueues.length === 1, 'Proceed with the constrained migration; method and instructions are graded semantically');
