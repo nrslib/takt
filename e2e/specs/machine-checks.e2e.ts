@@ -588,11 +588,12 @@ steps:
       max_parts: 1
       part_persona: coder
       part_edit: true` },
-  ])('reports the default advisory finding from an editing $mode to the bundled reviewer and completes the workflow', ({
+  ])('passes the default advisory finding from an editing $mode to an unconfigured review and completes the workflow', ({
     mode, editorFields,
   }) => {
     const path = join(repo.path, 'review.yaml');
     const reviewInstruction = 'Review the change.';
+    const reviewReportFormat = 'Summarize the findings from the default machine check.';
     writeFileSync(path, `
 name: review-default-check
 personas:
@@ -605,8 +606,11 @@ steps:
   - name: review
     persona: reviewer
     edit: false
-    policy: ai-antipattern
     instruction: ${reviewInstruction}
+    output_contracts:
+      report:
+        - name: review.md
+          format: ${reviewReportFormat}
     rules: [{condition: when(true), next: COMPLETE}]
 `);
     const probe = installCompilerLoadProbe();
@@ -629,14 +633,15 @@ steps:
             structured_output: { done: true, reasoning: 'The source edit is complete.', cancelPartIds: [], parts: [] },
           },
           { ...edit, persona: 'coder' },
-          { content: 'Reviewed the change.' },
         ]
-      : [edit, { content: 'Reviewed the change.' }];
-    const { result, promptLogPath } = runWorkflow(path, scenario, probe.env);
+      : [edit];
+    const { result, promptLogPath } = runWorkflow(path, [
+      ...scenario,
+      { content: 'Reviewed the change.' },
+      { content: 'Reported the review.' },
+    ], probe.env);
 
     expect(result.exitCode, formatTaktRunResult(result)).toBe(0);
-    const reviews = readPrompts(promptLogPath).filter(({ prompt }) => prompt.includes(reviewInstruction));
-    expect(reviews).toHaveLength(1);
     const metadata = JSON.parse(readFileSync(join(runDirectory(), 'meta.json'), 'utf8')) as RunMetadata;
     expect(metadata.status).toBe('completed');
     const attempts = readSummary().attempts;
@@ -652,17 +657,62 @@ steps:
       status: 'FAIL',
       findings: [{ path: 'changed.ts', line: 2, message: expect.stringMatching(emptyCatchReason) }],
     });
-    expect(readPromptEvidence(reviews[0]!.prompt)).toMatchObject({
-      current_step: 'review',
-      upstream_results: [expect.objectContaining({
-        check_id: emptyCatchCheckId,
-        status: 'FAIL',
-        latest_result: expect.objectContaining({
-          stepName: 'implement', findings: checkResult.findings, resultPath: attempts[0]!.result,
-        }),
-      })],
-    });
     expect(probe.readLoadCount()).toBe(1);
+    const prompts = readPrompts(promptLogPath);
+    const reviewPrompts = {
+      work: prompts.filter(({ prompt }) => prompt.includes(reviewInstruction)),
+      report: prompts.filter(({ prompt }) => (
+        prompt.includes(reviewReportFormat) && !prompt.includes(reviewInstruction)
+      )),
+    };
+    for (const [phase, reviews] of Object.entries(reviewPrompts)) {
+      expect(reviews, `${phase} review prompt`).toHaveLength(1);
+      expect.soft(readPromptEvidence(reviews[0]!.prompt), `${phase} review evidence`).toMatchObject({
+        current_step: 'review',
+        upstream_results: [{
+          check_id: emptyCatchCheckId,
+          status: 'FAIL',
+          latest_result: {
+            stepName: 'implement', findings: checkResult.findings, resultPath: attempts[0]!.result,
+          },
+        }],
+      });
+    }
+  });
+
+  it('does not pass a superseded default finding to an unconfigured review', () => {
+    const workflow = join(repo.path, 'review-after-explicit.yaml');
+    const reviewInstruction = 'Review the latest change.';
+    writeFileSync(workflow, `
+name: review-after-explicit
+steps:
+  - name: default-edit
+    edit: true
+    instruction: Implement the change.
+    rules: [{condition: when(true), next: explicit-edit}]
+  - name: explicit-edit
+    edit: true
+    instruction: Revise the change.
+    machine_checks: [{uses: ${emptyCatchCheckId}, enforcement: advisory}]
+    rules: [{condition: when(true), next: review}]
+  - name: review
+    edit: false
+    instruction: ${reviewInstruction}
+    rules: [{condition: when(true), next: COMPLETE}]
+`);
+    const { result, promptLogPath } = runWorkflow(workflow, [
+      { content: 'Implemented.', file_writes: [{ path: 'changed.ts', content: emptyCatchSource }] },
+      { content: 'Revised.', file_writes: [{ path: 'changed.ts', content: `\n${emptyCatchSource}` }] },
+      { content: 'Reviewed.' },
+    ]);
+
+    expect(result.exitCode, formatTaktRunResult(result)).toBe(0);
+    expect(readSummary().attempts).toMatchObject(['default-edit', 'explicit-edit'].map((step) => ({
+      check_id: emptyCatchCheckId, step, status: 'FAIL', enforcement: 'advisory', attempt: 1,
+    })));
+    const reviews = readPrompts(promptLogPath).filter(({ prompt }) => prompt.includes(reviewInstruction));
+    expect(reviews).toHaveLength(1);
+    expect(readPromptEvidence(reviews[0]!.prompt)).toBeUndefined();
   });
 
   it.each(['en', 'ja'] as const)('passes the default advisory finding to the bundled simple-backend review (%s)', (language) => {
@@ -1036,16 +1086,27 @@ steps:
     );
     expect(readPromptEvidence(work)).toMatchObject({
       current_results: [{ check_id: id, status: 'NOT_RUN' }],
-      ...(runEarlier ? { upstream_results: [{ check_id: id, status: 'PASS', verified_current_source: true }] } : {}),
+      upstream_results: [
+        ...(runEarlier ? [{ check_id: id, status: 'PASS', verified_current_source: true }] : []),
+        {
+          check_id: emptyCatchCheckId,
+          status: 'FAIL',
+          latest_result: {
+            stepName: 'edit',
+            enforcement: 'advisory',
+            findings: [{ path: 'changed.ts', line: 2, message: expect.stringMatching(emptyCatchReason) }],
+          },
+        },
+      ],
     });
-    if (!runEarlier) expect(readPromptEvidence(work)).not.toHaveProperty('upstream_results');
     const verified = runEarlier && !bindReview;
     const common = redundantCallGuidance(language, 'common');
     const specific = redundantCallGuidance(language, 'js-ts');
     const checked = `Machine Checked（id: ${id}） — .ts`;
-    expect(readGuidanceBlocks(work)).toEqual(sources.map((source) => ({
-      source, id, body: [common, verified ? checked : specific].join('\n\n'),
-    })));
+    expect(readGuidanceBlocks(work)).toEqual([
+      ...sources.map((source) => ({ source, id, body: [common, verified ? checked : specific].join('\n\n') })),
+      { source: 'upstream_results', id: emptyCatchCheckId, body: expect.stringMatching(emptyCatchExplanation[language]) },
+    ]);
     expect(work.split(checked)).toHaveLength(verified ? 2 : 1);
     for (const body of [common, specific]) {
       const heading = body.split('\n')[0]!;

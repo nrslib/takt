@@ -49,7 +49,7 @@ vi.mock('../shared/utils/index.js', async (importOriginal) => ({
 import { runAgent } from '../agents/runner.js';
 import { WorkflowEngine } from '../core/workflow/index.js';
 import { runReportPhase } from '../core/workflow/phase-runner.js';
-import { parseMachineCheckReviewResults } from './helpers/machine-check-review-results.js';
+import { findMachineCheckReviewResultsBlock, parseMachineCheckReviewResults } from './helpers/machine-check-review-results.js';
 import { writePhaseReportFixture } from './helpers/phase-report-fixture.js';
 import { mockRuleEvaluation } from './rule-evaluator-test-double.js';
 import {
@@ -2439,7 +2439,6 @@ steps:
     expect(readResult(initialResult!.latest_result.inputPath!).changed_files).toContain('input.ts');
     expect(before).toContain(`Machine Checked（id: ${check.uses}） — .ts`);
     expect(unquoteMachineCheckGuidance(before!)).not.toContain(jsTs);
-    expect(before?.split('Match the policy’s Machine Checked ID to check_id below.')).toHaveLength(2);
     expect(unquoteMachineCheckGuidance(before!)).toContain(common);
     expect(unquoteMachineCheckGuidance(writing!)).toContain(jsTs);
     expect(writing).not.toContain('Machine Checked（id:');
@@ -2761,6 +2760,55 @@ console.log('Python executor inspected source.py');
       expect(afterJoin.upstream_results?.[0]).not.toHaveProperty('verified_current_source');
     },
   );
+
+  it('shares a default machine check finding with an unconfigured review only after the join', async () => {
+    const workflowPath = join(cwd, 'workflow.yaml');
+    writeFileSync(join(cwd, 'input.ts'), 'try { run() } catch {}\n');
+    writeFileSync(workflowPath, `
+name: parallel-default-check
+steps:
+  - name: work
+    concurrency: 1
+    parallel:
+      - name: implement
+        edit: true
+        instruction: Edit the source.
+        rules: [{condition: done}]
+      - name: branch-review
+        edit: false
+        instruction: Review the branch.
+        rules: [{condition: done}]
+    rules: [{condition: all("done"), next: joined-review}]
+  - name: joined-review
+    edit: false
+    instruction: Review the joined changes.
+    rules: [{condition: done, next: COMPLETE}]
+`);
+    engine = new WorkflowEngine(loadWorkflowFromFile(workflowPath, cwd), cwd, 'Implement and review', {
+      projectCwd: cwd,
+      provider: 'mock',
+      reportDirName: 'machine-checks',
+    });
+    engine.on('workflow:abort', (_state, reason) => { lastAbortReason = String(reason); });
+    mockRuleEvaluation.mockReturnValue({ index: 0, method: 'auto_select' });
+
+    expect((await engine.run()).status, lastAbortReason).toBe('completed');
+    const { attempts } = readSummary();
+    expect(attempts).toMatchObject([{ step: 'implement', status: 'FAIL' }]);
+    const prompts = vi.mocked(runAgent).mock.calls.map(([, prompt]) => prompt);
+    expect(prompts).toHaveLength(3);
+    expect(prompts[1]).toContain('Review the branch.');
+    expect(findMachineCheckReviewResultsBlock(prompts[1]!)).toBeUndefined();
+    expect(instructionReviewView(prompts[2]!).upstream_results).toMatchObject([{
+      check_id: 'ai-antipattern/empty-catch',
+      status: 'FAIL',
+      latest_result: {
+        stepName: 'implement',
+        resultPath: attempts[0]!.result,
+        findings: [{ path: 'input.ts', line: 1, message: expect.stringMatching(/empty catch/i) }],
+      },
+    }]);
+  });
 
   it('passes visible upstream machine check evidence to a Team Leader part inside a parallel branch', async () => {
     const check = makeCheck(writeScript(1));

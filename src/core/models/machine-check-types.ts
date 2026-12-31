@@ -79,6 +79,7 @@ export type MachineCheckDefinition = MachineCheckDefinitionBase & (
 );
 
 export interface ResolvedMachineCheck extends MachineCheckReference {
+  readonly appliedByDefault?: true;
   readonly enforcement: MachineCheckEnforcement;
   readonly maxAttempts: number;
   readonly onExhausted: MachineCheckOnExhausted;
@@ -111,6 +112,8 @@ export interface MachineCheckEvidence {
   readonly artifactStepId?: MachineCheckFingerprint;
   readonly entrySequence: number;
   readonly branchAncestry?: readonly MachineCheckBranch[];
+  /** Internal origin of a check added by the default edit policy. */
+  readonly appliedByDefault?: true;
   readonly enforcement: MachineCheckEnforcement;
   readonly onExhausted: MachineCheckOnExhausted;
   readonly status: MachineCheckStatus;

@@ -104,7 +104,10 @@ export function prepareMachineCheckReviewResults(input: MachineCheckReviewInput)
     ...(teamPart?.parentMachineCheckIds ?? []),
   ];
   const checkIds = new Set([...directiveChecks, ...boundChecks]);
-  if (checkIds.size === 0) return { text: '', verifiedUpstreamExtensions, upstreamGuidance, upstreamCheckIds };
+  const includeDefaultChecks = input.step.edit === false;
+  if (checkIds.size === 0 && !includeDefaultChecks) {
+    return { text: '', verifiedUpstreamExtensions, upstreamGuidance, upstreamCheckIds };
+  }
 
   const evidence = input.evidence ?? [];
   const checkIdsByFingerprint = evidence.some(({ artifactCheckId }) => artifactCheckId !== undefined)
@@ -117,34 +120,38 @@ export function prepareMachineCheckReviewResults(input: MachineCheckReviewInput)
   const { entrySequence } = input;
   const currentAttempts = new Map<string, MachineCheckEvidence[]>();
   const previousAttempts: { checkId: string; attempt: MachineCheckEvidence }[] = [];
-  const upstreamEntries = new Map<string, number>();
+  const priorEntries = new Map<string, { entrySequence: number; attempts: MachineCheckEvidence[] }>();
   for (const attempt of evidence) {
     if (entrySequence === undefined) continue;
     const checkId = checkIds.has(attempt.uses) || attempt.artifactCheckId === undefined
       ? attempt.uses
-      : checkIdsByFingerprint?.get(machineCheckOpaqueId(attempt.artifactCheckId));
-    if (checkId == null || !checkIds.has(checkId)) continue;
-    if (attempt.entrySequence === entrySequence && attempt.stepName === checkOwnerStep) {
+      : checkIdsByFingerprint?.get(machineCheckOpaqueId(attempt.artifactCheckId)) ?? attempt.uses;
+    const requested = checkIds.has(checkId);
+    if (requested && attempt.entrySequence === entrySequence && attempt.stepName === checkOwnerStep) {
       const current = currentAttempts.get(checkId) ?? [];
       current.push(attempt);
       currentAttempts.set(checkId, current);
     } else if (attempt.entrySequence < entrySequence) {
-      previousAttempts.push({ checkId, attempt });
-      if (directiveChecks.has(checkId)) {
-        const upstream = upstreamEntries.get(checkId);
-        if (upstream === undefined || attempt.entrySequence > upstream) {
-          upstreamEntries.set(checkId, attempt.entrySequence);
-        }
+      if (requested) previousAttempts.push({ checkId, attempt });
+      if (!directiveChecks.has(checkId) && (requested || !includeDefaultChecks)) continue;
+      const prior = priorEntries.get(checkId);
+      if (prior === undefined || attempt.entrySequence > prior.entrySequence) {
+        priorEntries.set(checkId, { entrySequence: attempt.entrySequence, attempts: [attempt] });
+      } else if (attempt.entrySequence === prior.entrySequence) {
+        prior.attempts.push(attempt);
       }
     }
   }
 
-  const upstreamAttempts = [...upstreamEntries].map(([checkId, sourceEntry]) => [
-    checkId,
-    previousAttempts
-      .filter(({ checkId: previousCheckId, attempt }) => previousCheckId === checkId && attempt.entrySequence === sourceEntry)
-      .map(({ attempt }) => attempt),
-  ] as const);
+  const upstreamEntries = [...priorEntries].filter(([checkId, entry]) => {
+    if (directiveChecks.has(checkId)) return true;
+    const latest = entry.attempts.at(-1);
+    // A later explicit execution or inapplicable attempt supersedes an older default result.
+    return latest?.appliedByDefault === true && (latest.status === 'PASS' || latest.status === 'FAIL');
+  });
+  if (checkIds.size === 0 && upstreamEntries.length === 0) {
+    return { text: '', verifiedUpstreamExtensions, upstreamGuidance, upstreamCheckIds };
+  }
   const fingerprints = new Map<string, string | undefined>();
   const fingerprintFor = (attempt: MachineCheckEvidence | undefined): string | undefined => {
     if (checkedSourceFingerprint(attempt) === undefined) return undefined;
@@ -153,7 +160,7 @@ export function prepareMachineCheckReviewResults(input: MachineCheckReviewInput)
     return fingerprints.get(key);
   };
   const displayCheckId = input.displayCheckId ?? machineCheckDisplayResolver(input.evidence);
-  const upstreamResults = upstreamAttempts.map(([checkId, attempts]) => {
+  const upstreamResults = upstreamEntries.map(([checkId, { attempts }]) => {
     upstreamCheckIds.add(checkId);
     const latest = attempts.at(-1);
     const result = summarizeCheck(displayCheckId(checkId), attempts, fingerprintFor(latest));
@@ -175,7 +182,7 @@ export function prepareMachineCheckReviewResults(input: MachineCheckReviewInput)
     )),
     ...(upstreamResults.length === 0 ? {} : { upstream_results: upstreamResults }),
     previous_results: previousAttempts
-      .filter(({ checkId, attempt }) => attempt.entrySequence !== upstreamEntries.get(checkId))
+      .filter(({ checkId, attempt }) => attempt.entrySequence !== priorEntries.get(checkId)?.entrySequence)
       .slice(-MAX_PREVIOUS_RESULTS)
       .map(({ checkId, attempt }) => publicAttempt(displayCheckId(checkId), attempt)),
   }, null, 2);
