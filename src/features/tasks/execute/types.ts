@@ -239,6 +239,8 @@ export interface WorkflowExecutionOptions extends PrMergeOptions {
   readonly goalPrClonePush?: GoalPrClonePushIdentity;
   /** Verified input supplied by an execution owner instead of live workflow discovery. */
   preparedWorkflowBundle?: import('./workflowExecutionBundle.js').PreparedWorkflowExecutionBundle;
+  /** A null event closes the completion stream as soon as the workflow stops. */
+  onStepCompleted?: (step: import('../../../core/workflow/step-completion.js').CompletedStep | null) => void;
   onLiveInterventionDelivery?: (instructionIds: readonly number[], context: import('../../../core/workflow/live-intervention/types.js').LiveInterventionDelivery) => void;
   toolDisplayMode?: ToolActivityDisplayMode;
   /** System command permission resolved for this run, including the configuration source. */

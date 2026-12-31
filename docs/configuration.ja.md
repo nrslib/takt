@@ -642,6 +642,31 @@ blocked の応答にも、同じサニタイズ済みの理由を `reason` と�
 
 `until: prepare` は `merge.prepare_workflow`（未設定なら `merge-prepare`）を使います。`until: merge` は `merge.workflow`（未設定なら `merge-review-fix-simple`）を使い、manager はワークフロー名を指定しません。`merge.prepare_workflow` はこの manager の操作だけに適用され、`takt merge` の workflow 選択は変わりません。`merge.auto_start` は通常タスクの PR 公開後の起動を制御し、ゴール PR は manager が明示的にタスクを積みます。
 
+## Manager による各 step の確認
+
+ゴールタスクでは既定で各 step の完了時に専任の判定エージェントが結果を確認します。並列実行では合流前に各子の結果も確認対象に含めます。ゴールの目的、対象外の事項、受け入れ条件、制約と担当タスクを基準にします。必要な調査や関連不具合の修正は許容し、レビュー指摘の採否は再裁定しません。裁定の採否が入力から確認できなければ、採否に依存する介入は保留します。ゴールのないタスクは対象外です。
+
+リモート実行では worker が完了結果を送り、daemon 側のプロジェクトで割当を検証して判定します。是正には既存の追加指示の配送経路を使います。接続には従来どおり同じバージョンの TAKT が必要です。実行開始時に完了通知が有効でなかったタスクでは判定しません。
+
+明白な逸脱が続く場合だけ根拠と是正指示をゴールの作業記録に残し、実行中の run に追加指示を送ります。最終 step などで run が終了していれば記録だけを残します。判定中に別の step が完了した場合は次の判定でその結果も踏まえます。
+
+判定には Manager と同じ assistant のモデル設定を使います。隔離された構造化出力に対応するプロバイダーが必要です。通常は step ごとに追加のモデル利用料が発生します。判定中に届いた結果は次の呼び出しでまとめて確認します。各結果の本文は先頭 8 KiB までです。次の step や人との会話は判定を待ちません。判定は 1 回 60 秒まで、ワークフロー終了時の残りの待ち時間は合計 15 秒までです。判定できなかった場合は警告を出し、その判定では介入しません。リモート実行の警告はゴールの作業記録に残ります。
+
+確認用の指示だけを差し替えるには `.takt/runtime.yaml` または `~/.takt/runtime.yaml` に本文を書きます。空白だけの値は設定エラーです。プロジェクトの設定がグローバルの設定に優先します。どちらにも指定しない場合は `facets/instructions/manager-step-review.md` をプロジェクト、グローバル、組み込みの順に探します。通常の Manager 会話の指示は変わりません。
+
+```yaml
+version: 1
+manager:
+  prompt:
+    event:
+      step-end: |
+        合意した対象外の作業に踏み込んだ事実がある場合だけ correct を選び、
+        evidence に根拠、correction に短い是正指示を書いてください。
+        前回の指示（lastCorrection）に対応して逸脱が解消したと確認できたら resolved を選び、
+        evidence に解消の根拠を書いて correction を空にしてください。
+        判断保留を含むその他の場合は continue を選び、両欄を空にしてください。
+```
+
 ## ゴール PR の最終レビュー
 
 `manager.final_review` をプロジェクトの `.takt/config.yaml` またはグローバルの `~/.takt/config.yaml` に指定します。既定では無効です。プロジェクトに指定するとブロック全体がグローバルの設定に優先します。
@@ -1195,6 +1220,8 @@ v2 で MCP server を使う場合、TAKT は許可した tool の登録を最大
 1. `~/.takt/runtime.yaml`
 2. `<project>/.takt/runtime.yaml`
 
+`manager.prompt.event.step-end` で各ステップ完了時の判定指示を差し替えられます。設定例は [Manager による各 step の確認](#manager-による各-step-の確認)を参照してください。
+
 companion reviewer は既定で無効です。有効化する場合はトップレベルの
 `companion.enabled` を設定します。
 
@@ -1375,7 +1402,7 @@ global と project のレイヤーで `assignments` が定義されている場�
 `provider.assignments` から名前を選びます。`provider.directories` の一致より CLI 指定が優先します。
 assignment は合成直後のトップレベルへ1回だけ適用します。`defaults` を省略するとトップレベルの profile または ladder を継承し、
 `targets` を省略するとトップレベルの値を継承します。`targets` を指定すると map 全体を置き換えます。
-`profiles`、`auto_routing`、`mcp`、`companion`、`loop_analysis` は共通のままです。
+`profiles`、`auto_routing`、`mcp`、`companion`、`loop_analysis`、`manager` は共通のままです。
 既存の `--provider`、`--model`、`--auto-strategy` override は選択後の設定より優先します。
 
 共有する `.takt/runtime.yaml` に profile とコスト重視・品質重視のプリセットを定義します。

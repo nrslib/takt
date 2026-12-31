@@ -543,6 +543,7 @@ export class WorkflowCallExecutor {
       );
     });
     for (const eventName of [
+      'parallel:step_complete',
       'report:resolved',
       'workflow_call:start',
       'workflow_call:complete',

@@ -154,13 +154,14 @@ function assertLockDeadline(lockPath: string, deadline: number): void {
   }
 }
 
-function acquirePrivateFileLock(lockPath: string): AcquiredPrivateFileLock {
+function acquirePrivateFileLock(lockPath: string, onWait?: () => void): AcquiredPrivateFileLock {
   ensurePrivateDirectory(dirname(lockPath));
   const deadline = Date.now() + LOCK_TIMEOUT_MS;
   while (true) {
     const acquired = tryAcquirePrivateFileLock(lockPath);
     if (acquired !== undefined) return acquired;
     assertLockDeadline(lockPath, deadline);
+    onWait?.();
     waitForLock();
   }
 }
@@ -185,8 +186,9 @@ export async function runPrivateFileExclusiveAsync<Result>(
 export function runPrivateFileExclusive<Result>(
   lockPath: string,
   action: () => Result,
+  onWait?: () => void,
 ): Result {
-  const acquired = acquirePrivateFileLock(lockPath);
+  const acquired = acquirePrivateFileLock(lockPath, onWait);
   return runWithAcquiredLock(lockPath, acquired, action);
 }
 
