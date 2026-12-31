@@ -458,6 +458,7 @@ export const lightNamedIntegrationTestFiles = Object.freeze([
   'src/__tests__/it-manager-compact-display.test.ts',
   'src/__tests__/it-manager-conversation-plan.test.ts',
   'src/__tests__/it-manager-goal-specifications.test.ts',
+  'src/__tests__/it-manager-step-review.test.ts',
   'src/__tests__/it-manager-verification-interruption.test.ts',
   'src/__tests__/it-mcp-task-cleanup.test.ts',
   'src/__tests__/it-opencode-task-state-mcp.test.ts',

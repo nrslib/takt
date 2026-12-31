@@ -645,6 +645,7 @@ export class TaskLifecycleService {
     const task = this.store.read().tasks.find((candidate) => candidate.name === taskName);
     assertTaskExecutionCurrent(task, executionId);
     if (task?.remote_assignment !== undefined) throw new TaskExecutionSupersededError(executionId);
+    if (task) assertTaskStopHandled(task);
   }
 
   updateRunningTaskExecution(

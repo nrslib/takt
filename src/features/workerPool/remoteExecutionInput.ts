@@ -27,6 +27,8 @@ import { portableRemoteConfiguration } from './remoteMcpConfiguration.js';
 import { captureRemoteOpenCodeEnvironment, RemoteOpenCodeEnvironmentSchema } from './remoteExecutionEnvironment.js';
 import { remoteCredentialConfigOverrides } from './remoteCredentials.js';
 
+// Protocol v1 readers reject new JSON fields, but ignore additional manifest files.
+export const STEP_COMPLETION_CAPABILITY = 'step-completed-v1';
 const origin = z.enum(['default', 'cli', 'env', 'local', 'global']);
 const traceEntry = z.object({ origin, fileValue: z.unknown().optional(), fileOrigin: z.enum(['local', 'global']).optional() }).strict();
 const traceSchema = z.record(z.string(), traceEntry);
@@ -119,6 +121,7 @@ export function prepareRemoteExecutionInput(cwd: string, task: TaskRecord, execu
     openCode: captureRemoteOpenCodeEnvironment(process.env),
     ...portable });
   mkdirSync(root, { recursive: true, mode: 0o700 });
+  writeFileSync(join(root, STEP_COMPLETION_CAPABILITY), '', { mode: 0o600 });
   writeFileSync(join(root, 'execution.json'), JSON.stringify(input), { mode: 0o600 });
   const files: RemoteInputManifest['files'] = [];
   const directories: string[] = [];

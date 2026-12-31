@@ -1,3 +1,5 @@
+import { setTimeout as delay } from 'node:timers/promises';
+import { aborted } from 'node:util';
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { mkdir, open, readFile, lstat, rm } from 'node:fs/promises';
@@ -7,10 +9,10 @@ import { StringDecoder } from 'node:string_decoder';
 import { z } from 'zod/v4';
 import { getGlobalConfigDir } from '../../infra/config/paths.js';
 import { remoteFilePath } from '../../infra/task/remoteExecutionStore.js';
-import { REMOTE_CHUNK_BYTES, RemoteExecutionResultFields, RemoteInterventionDeliverySchema, RemoteControlSchema } from '../../core/worker-pool/remoteExecutionProtocol.js';
+import { REMOTE_CHUNK_BYTES, RemoteExecutionResultFields, RemoteStepCompletedSchema, RemoteInterventionDeliverySchema, RemoteControlSchema } from '../../core/worker-pool/remoteExecutionProtocol.js';
 import type { RemoteTaskExecutor } from './remoteWorker.js';
 import { RemoteRunSender } from './remoteRunSender.js';
-import { RemoteExecutionInputSchema } from './remoteExecutionInput.js';
+import { RemoteExecutionInputSchema, STEP_COMPLETION_CAPABILITY } from './remoteExecutionInput.js';
 import { spawnManagedProcess } from '../../shared/utils/spawn.js';
 import { envVarNameFromPath } from '../../infra/config/env/config-env-overrides.js';
 import { applyRemoteOpenCodeEnvironment } from './remoteExecutionEnvironment.js';
@@ -112,6 +114,9 @@ export function createRemoteTaskExecutor(environment: NodeJS.ProcessEnv): Remote
     let timer: ReturnType<typeof setTimeout> | undefined;
     let killTimer: ReturnType<typeof setTimeout> | undefined;
     let replication: Promise<void> = Promise.resolve();
+    const reportSteps = manifest.files.some(file => file.path === STEP_COMPLETION_CAPABILITY);
+    const endReviews = new AbortController();
+    let steps = Promise.resolve();
     let deliveries: Promise<void> = Promise.resolve();
     const sender = new RemoteRunSender(join(cloneDirectory, '.takt', 'runs', manifest.runSlug), manifest.runSlug, port);
     const abort = (): void => {
@@ -124,6 +129,20 @@ export function createRemoteTaskExecutor(environment: NodeJS.ProcessEnv): Remote
         if (applied.success) {
           acknowledgedControl = applied.data.sequence;
           if (partialControl !== undefined && partialControl.sequence <= acknowledgedControl) partialControl = undefined;
+          return;
+        }
+        const step = RemoteStepCompletedSchema.safeParse(message);
+        if (step.success && reportSteps) {
+          steps = steps.then(async () => {
+            while (!endReviews.signal.aborted) {
+              const response = await port.request(step.data);
+              if (response.kind !== 'step-completed') throw new Error('Missing step completion acknowledgement');
+              if (!response.pending || step.data.step) return;
+              await delay(500, undefined, { signal: endReviews.signal });
+            }
+          }).catch(() => {
+            process.stderr.write('Remote step review unavailable\n');
+          });
           return;
         }
         const delivered = deliverySchema.safeParse(message);
@@ -176,11 +195,14 @@ export function createRemoteTaskExecutor(environment: NodeJS.ProcessEnv): Remote
       void replication.catch(() => { if (!stopped) abort(); });
     };
     signal.addEventListener('abort', abort, { once: true });
-    child.send({ kind: 'start', assignment, inputDirectory, cloneDirectory, controlDirectory });
+    child.send({ kind: 'start', reportSteps, assignment, inputDirectory, cloneDirectory, controlDirectory });
     timer = setTimeout(tick, 500);
     try {
       const completed = await result;
       await deliveries;
+      const timeout = AbortSignal.timeout(15_000);
+      await Promise.race([steps, aborted(timeout, steps)]);
+      endReviews.abort();
       await replication;
       const finalLogSequence = await sender.flush();
       await port.request({ kind: 'controls', acknowledgedSequence: acknowledgedControl });
@@ -190,6 +212,7 @@ export function createRemoteTaskExecutor(environment: NodeJS.ProcessEnv): Remote
         ...(completed.sha === undefined ? {} : { artifacts: { branch: assignment.branch, sha: completed.sha,
           runSlug: manifest.runSlug, finalLogSequence } }) };
     } finally {
+      endReviews.abort();
       stopped = true; clearTimeout(timer); clearTimeout(killTimer);
       signal.removeEventListener('abort', abort);
       if (child.connected) child.send({ kind: 'stop' });

@@ -646,6 +646,30 @@ The blocked response also returns that sanitized reason as `reason`, even when b
 
 `until: prepare` uses `merge.prepare_workflow`, defaulting to `merge-prepare`. `until: merge` uses `merge.workflow`, defaulting to `merge-review-fix-simple`; manager does not select a workflow name. `merge.prepare_workflow` applies only to this manager operation and does not change workflow selection for `takt merge`. `merge.auto_start` controls startup after ordinary task PR publication. Manager explicitly enqueues goal PR merge tasks.
 
+## Manager checks at step completion
+
+By default, a dedicated agent checks each completed step of a goal task, including individual parallel branches before they join. It compares the work with the assigned task and the goal's objective, exclusions, acceptance criteria and constraints. It allows necessary investigation and related fixes and does not re-adjudicate review findings. It defers interventions that depend on an adjudication missing from the input. Tasks without goals are excluded.
+
+For remote execution the worker sends step results to the project on the daemon host. The project validates the assignment, runs the check and delivers any correction through the existing instruction channel. The worker and daemon must still run the same TAKT version. Checks require step notifications to be enabled when the task starts.
+
+Only a clear, persistent deviation triggers a correction. The Manager records the evidence and correction in the goal work log and sends a live instruction to the running task. If the run has ended, as may happen after the final step, only the work log is updated. If another step finishes during a check, the next check considers the newer results before intervening.
+
+Checks use the Manager's assistant model settings and require a provider that supports isolated structured output. Expect an additional model call per step. Results arriving during a check are batched into the next call. Each result includes up to the first 8 KiB of text. Neither the next step nor the human conversation waits for a check. Each check has a 60-second limit. At workflow completion, the total remaining wait is capped at 15 seconds. A failed or timed-out check produces a warning and no intervention. Remote warnings appear in the goal work log.
+
+To replace only the check instruction, set the following text in project `.takt/runtime.yaml` or global `~/.takt/runtime.yaml`. Blank text is invalid. Project settings take precedence. If neither file specifies the text, TAKT looks up `facets/instructions/manager-step-review.md` in project, global and built-in order. This leaves ordinary Manager conversations unchanged.
+
+```yaml
+version: 1
+manager:
+  prompt:
+    event:
+      step-end: |
+        Choose correct only when work clearly crosses an agreed exclusion.
+        Give evidence and a concise correction. If the issue behind lastCorrection
+        has been resolved, choose resolved, give evidence and leave correction empty.
+        Otherwise, including when evidence is insufficient, choose continue and leave both fields empty.
+```
+
 ## Final review of goal PRs
 
 Set `manager.final_review` in project `.takt/config.yaml` or global `~/.takt/config.yaml`. It is off by default. The project block replaces the entire global block.
