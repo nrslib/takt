@@ -93,9 +93,10 @@ function runNode(arguments_: readonly string[]) {
   }
 }
 
+// The isolated package setup compiles all `src`, so allow headroom on loaded CI workers.
 beforeAll(() => {
   compileIsolatedPackage();
-}, 30_000);
+}, 60_000);
 
 afterAll(() => {
   rmSync(generatedRoot, { recursive: true, force: true });
