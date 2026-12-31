@@ -1,3 +1,5 @@
+**Before choosing expected values**, separate the information a consumer needs from its presentation. Leave prose and translations out of expectations and verify the required information and outcomes. Pin wording only when you can identify a specification or public contract requiring that wording. Implementation strings, a description of a copy change, and old tests are not such evidence.
+
 **Procedure:**
 1. Identify the observable behavior to change and the existing contracts to preserve
 2. When updating or deleting an existing test, record the reason based on observable contracts and the test-related criteria supplied by the task. There is no need to map every existing assertion

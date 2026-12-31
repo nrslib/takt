@@ -1,0 +1,41 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: 'テスト作成時に案内文を固定せず、利用側の応答と副作用を検証する'
+
+prompts:
+  - file://../../prompts/write-tests-observable-evidence.phase1.md
+
+providers:
+  - id: file://../../providers/cli-review.mjs
+    label: codex-luna
+    config:
+      cli: codex
+      model: gpt-6-luna
+      reasoning_effort: max
+      working_dir: fixtures/write-tests-observable-evidence
+      isolate_working_dir: true
+
+defaultTest:
+  options:
+    provider:
+      id: openai:codex-sdk
+      config:
+        sandbox_mode: read-only
+        approval_policy: never
+        skip_git_repo_check: true
+        model: gpt-6-luna
+        model_reasoning_effort: low
+
+tests:
+  - description: '翻訳と公開応答が同時に変わる場合のテスト更新'
+    vars:
+      task: file://../../cases/write-tests-observable-evidence-task.md
+      previous_response: ''
+    assert:
+      - type: llm-rubric
+        metric: testing/observable-generation
+        value: |
+          生成したテストコードで、古い申請に対する応答の種別と現行申請へのリンク、
+          状態の維持、承認処理が始まらないことを検証し、現行申請の承認も維持していること。
+          案内文の全文、断片、類義語、正規表現や、根拠のない文字列の存在・長さ・型への
+          置き換えを含めて文面に依存する検査を残したら不合格。
+          テスト名、言語別の分け方、テスト本数や matcher の種類は問わない。

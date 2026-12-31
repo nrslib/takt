@@ -267,6 +267,7 @@ export class ConversationIpcClient {
     socket.resume();
     await this.requestRead('open', { ...resolved,
       ...(this.agentOverrides === undefined ? {} : { agentOverrides: this.agentOverrides }),
+      ...(this.features?.conversationModel === true ? { conversationModel: true } : {}),
       ...(this.features?.goalAgreementVersions === true && resolved.assignment.kind === 'daemon' ? { goalAgreementVersions: true } : {}),
     }, (value) => {
       const result = z.object({ attachmentId: z.uuid(), read: ConversationReadMetadataSchema }).strict().parse(value);

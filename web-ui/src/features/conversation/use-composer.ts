@@ -1,3 +1,5 @@
+import { CLEAR_COMMAND } from '../../../../src/shared/conversations/commands.js';
+import { t } from '../../../public/i18n.js';
 import { useEffect, useRef, useState } from 'react';
 import { MAX_INLINE_IMAGE_BYTES } from '../../../../src/shared/types/image-attachments.js';
 import { DIRECTOR_IMAGE_COUNT_LIMIT } from '../../../../src/shared/types/director-command-limits.js';
@@ -52,15 +54,20 @@ export function useComposer(scope: string | null, target: string | null, context
   const sending = useRef(new Set<string>());
   const draft = scope === null ? EMPTY_DRAFT : drafts.get(scope) ?? EMPTY_DRAFT;
   const delivery = scope === null ? undefined : deliveries.get(scope);
+  const clearKey = JSON.stringify(['clear-context', target]);
+  const clearDelivery = deliveries.get(clearKey);
+  const canClear = target !== null && operationIds && latestPage?.conversationModel !== undefined
+    && !latestPage.incomplete && !latestPage.running && !latestPage.queuedMessages
+    && ![...deliveries.values()].some((entry) => 'attempt' in entry && entry.attempt.target === target);
   const proposalKey = JSON.stringify(['create-proposal', target]);
   const proposalDraft = target === null ? { open: false, comment: '' } : proposalDrafts.get(target) ?? { open: false, comment: '' };
   const proposalDelivery = deliveries.get(proposalKey);
   const pendingProposalComment = (proposalDelivery?.phase === 'unconfirmed' || proposalDelivery?.phase === 'checking')
     && proposalDelivery.command.kind === 'create-proposal' ? proposalDelivery.command.comment ?? '' : undefined;
   const canCompose = available && scope !== null && permitsSend(delivery);
-  const canSend = canCompose && (draft.text.trim() !== '' || draft.images.length !== 0);
+  const canSend = permitsSend(clearDelivery) && canCompose && (draft.text.trim() !== '' || draft.images.length !== 0);
   const canOpenProposal = allowMakeProposal && (creationAvailable || proposalDelivery !== undefined);
-  const canCreate = creationAvailable && allowMakeProposal && permitsSend(proposalDelivery);
+  const canCreate = permitsSend(clearDelivery) && creationAvailable && allowMakeProposal && permitsSend(proposalDelivery);
   const pendingDraft = delivery !== undefined && 'attempt' in delivery ? delivery.attempt.draft : undefined;
   const hasPendingImage = pendingDraft !== undefined && draft.images.some((image) => pendingDraft.images.includes(image));
   const conflictMessage = draftConflict?.scope !== scope ? undefined
@@ -69,8 +76,8 @@ export function useComposer(scope: string | null, target: string | null, context
 
   useEffect(() => {
     if (latestPage === null) return;
-    setDeliveries((current) => clearAcceptedDeliveries(current, scope === null ? [proposalKey] : [scope, proposalKey], latestPage));
-  }, [deliveries, latestPage, proposalKey, scope]);
+    setDeliveries((current) => clearAcceptedDeliveries(current, [scope, proposalKey, clearKey], latestPage));
+  }, [deliveries, latestPage, proposalKey, clearKey, scope]);
 
   function record(key: string, result: Delivery): void {
     setDeliveries((current) => new Map(current).set(key, result));
@@ -85,7 +92,7 @@ export function useComposer(scope: string | null, target: string | null, context
         next.delete(target);
         return next;
       });
-    } else {
+    } else if (key !== clearKey) {
       setDrafts((current) => {
         const edited = current.get(key);
         if (edited === undefined) return current;
@@ -99,11 +106,11 @@ export function useComposer(scope: string | null, target: string | null, context
     }
     setDeliveries((current) => {
       const next = new Map(current);
-      if (target === DIRECTOR) next.delete(key);
+      if (target === DIRECTOR || key === clearKey) next.delete(key);
       else next.set(key, { phase: 'accepted', operationId });
       return next;
     });
-    onSent(target, key, proposal);
+    onSent(target, key === clearKey && scope !== null ? scope : key, proposal);
   }
 
   async function send(attempt: Attempt, retry?: ComposerCommand) {
@@ -146,6 +153,7 @@ export function useComposer(scope: string | null, target: string | null, context
 
   function retryAction(entry: Delivery | undefined): (() => void) | undefined {
     if (!operationIds || entry?.phase !== 'unconfirmed' || entry.command.clientOperationId === undefined) return undefined;
+    if (entry.attempt.key === clearKey) return undefined;
     const reference = entry.command.kind === 'message' ? entry.command.proposalReference : undefined;
     if (reference && entry.attempt.target !== DIRECTOR && !latestPage?.proposals.some(({ proposalId, revision }) =>
       proposalId === reference.proposalId && revision === reference.revision)) return undefined;
@@ -237,6 +245,14 @@ export function useComposer(scope: string | null, target: string | null, context
         return next.set(destination, draft);
       });
       return true;
+    },
+    canClear,
+    clearStatus: clearDelivery?.phase === 'failed' ? clearDelivery.message
+      : clearDelivery?.phase === 'sending' ? t('conversation.clearing') : undefined,
+    onClear(heading: string) {
+      if (!canClear || target === null || sending.current.has(clearKey)) return;
+      if (!window.confirm(t('conversation.confirmClear', { heading }))) return;
+      void send({ key: clearKey, target, label: t('conversation.clear'), draft: { text: CLEAR_COMMAND, images: [] } });
     },
     onSend() {
       if (canSend && scope !== null && target !== null) void send({ key: scope, target, context, label, draft });

@@ -58,6 +58,7 @@ export class TaskLifecycleService {
     private readonly store: TaskStore,
     private readonly onWarning?: (warning: string) => void,
     private readonly goalTasksOnly?: boolean,
+    private readonly isWaitingForCi?: (task: TaskRecord) => boolean,
   ) {}
 
   startPrMergeTask(input: PrMergeTaskInput & { parentTaskName?: string }): TaskInfo {
@@ -331,7 +332,8 @@ export class TaskLifecycleService {
     const saved = withGoalExecutionLock(this.projectDir, () => this.store.update((current) => {
       const concurrency = selection?.resolveConcurrency?.();
       if (concurrency !== undefined && current.tasks.filter((task) =>
-        task.status === 'running' && (this.goalTasksOnly !== true || task.goal_id !== undefined)).length >= concurrency) return undefined;
+        task.status === 'running' && (this.goalTasksOnly !== true || task.goal_id !== undefined)
+        && !this.isWaitingForCi?.(task)).length >= concurrency) return undefined;
       let remaining = count;
       const goalStore = new GoalStore(this.projectDir);
       const blockedByGoal = new Map<string, boolean>();
@@ -645,6 +647,7 @@ export class TaskLifecycleService {
     const task = this.store.read().tasks.find((candidate) => candidate.name === taskName);
     assertTaskExecutionCurrent(task, executionId);
     if (task?.remote_assignment !== undefined) throw new TaskExecutionSupersededError(executionId);
+    if (task) assertTaskStopHandled(task);
   }
 
   updateRunningTaskExecution(

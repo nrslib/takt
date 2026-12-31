@@ -232,16 +232,30 @@ export class SystemStepExecutor {
     if (wait) {
       const condition = parseWorkflowRuleCondition(wait.until);
       if (condition.kind !== 'when') throw new Error('wait.until requires when(...)');
+      const slot = step.systemInputs?.length === 1 && step.systemInputs[0]?.type === 'pr_status'
+        ? this.deps.ciSlot : undefined;
+      const ready = () => inputsResolved && evaluateWhenExpression(condition.expression, evaluationState());
       let retries = 0;
-      while (!inputsResolved || !evaluateWhenExpression(condition.expression, evaluationState())) {
+      while (!ready()) {
         if (retries === wait.maxRetries) {
           systemWaitTimeout = true;
           break;
         }
-        await this.waitInterval(wait.intervalMs);
+        slot?.release();
+        try {
+          do {
+            await this.waitInterval(wait.intervalMs);
+            if (interrupted()) return interruptedResponse();
+            retries += 1;
+            inputsResolved = await acquireInputs();
+            if (interrupted()) return interruptedResponse();
+          } while (!ready() && retries < wait.maxRetries);
+        } finally {
+          if (slot && !interrupted()) await slot.acquire(this.abortSignal);
+        }
         if (interrupted()) return interruptedResponse();
-        retries += 1;
-        inputsResolved = await acquireInputs();
+        // The PR can change while another task owns the slot.
+        if (slot && ready()) inputsResolved = await acquireInputs();
         if (interrupted()) return interruptedResponse();
       }
     }

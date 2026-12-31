@@ -360,6 +360,7 @@ export interface WorkflowEvents {
     stepIndex?: number,
     totalSteps?: number,
   ) => void;
+  'parallel:step_complete': WorkflowEvents['step:complete'];
   'step:complete': (
     step: WorkflowStep,
     response: AgentResponse,

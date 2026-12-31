@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { statSync, readFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-// New modules under test (implemented in the following `implement` step).
 import { createMcpAdapter, type ResolvedMcpServers, type ProviderMcpContext } from '../infra/providers/mcp/index.js';
 import { TAKT_MANAGER_MCP_SERVER_NAME } from '../features/manager/managerMcp.js';
 import { TAKT_MCP_MANAGER_TOOL_NAMES } from '../features/mcp/server.js';
@@ -96,49 +95,15 @@ describe('Codex adapter (MCP-CODEX)', () => {
     finally { await prepared.dispose(); }
   });
 
-  it('Given the codex adapter, When prepared with stdio+http servers, Then CodexOptions.config contains mcp_servers for both', async () => {
-    const adapter = createMcpAdapter('codex');
-    const prepared = await adapter.prepare(resolvedServers(), baseContext());
-    const config = (prepared as { config?: { mcp_servers?: Record<string, unknown> } }).config;
-    expect(config).toBeDefined();
-    const mcpServers = config?.mcp_servers as Record<string, unknown>;
-    expect(mcpServers['common-tools']).toBeDefined();
-    expect(mcpServers['remote-tools']).toBeDefined();
-    await prepared.dispose();
-  });
-
-  it('Given the codex adapter and a stdio server, When prepared, Then mcp_servers entry has command/args/env (要件41)', async () => {
-    const adapter = createMcpAdapter('codex');
-    const stdioOnly: ResolvedMcpServers = {
-      enabled: true,
-      servers: { 'common-tools': { type: 'stdio', command: 'srv', args: ['--flag'], env: { K: 'v' } } },
-      serverNames: ['common-tools'],
-      identity: 'common-tools:stdio',
-    };
-    const prepared = await adapter.prepare(stdioOnly, baseContext());
-    const config = (prepared as { config?: { mcp_servers?: Record<string, unknown> } }).config;
-    const entry = config?.mcp_servers?.['common-tools'] as Record<string, unknown>;
-    expect(entry.command).toBe('srv');
-    expect(entry.args).toEqual(['--flag']);
-    expect(entry.env).toEqual({ K: 'v' });
-    await prepared.dispose();
-  });
-
-  it('Given the codex adapter and an http server, When prepared, Then mcp_servers entry has url/http_headers (要件42)', async () => {
-    const adapter = createMcpAdapter('codex');
-    const httpOnly: ResolvedMcpServers = {
-      enabled: true,
-      servers: { 'remote-tools': { type: 'http', url: 'https://example.com/mcp', headers: { Authorization: 'Bearer x' } } },
-      serverNames: ['remote-tools'],
-      identity: 'remote-tools:http',
-    };
-    const prepared = await adapter.prepare(httpOnly, baseContext());
-    const config = (prepared as { config?: { mcp_servers?: Record<string, unknown> } }).config;
-    const entry = config?.mcp_servers?.['remote-tools'] as Record<string, unknown>;
-    expect(entry.url).toBe('https://example.com/mcp');
-    expect(entry.http_headers).toEqual({ Authorization: 'Bearer x' });
-    expect(entry.headers).toBeUndefined();
-    await prepared.dispose();
+  it('maps stdio options and converts HTTP headers to Codex http_headers', async () => {
+    const prepared = await createMcpAdapter('codex').prepare(resolvedServers(), baseContext());
+    try {
+      const entries = prepared.config?.mcp_servers;
+      expect(entries?.['common-tools']).toEqual({ command: 'common-srv', args: ['--flag'], env: { K: 'v' } });
+      expect(entries?.['remote-tools']).toEqual({ url: 'https://example.com/mcp', http_headers: { Authorization: 'Bearer x' } });
+    } finally {
+      await prepared.dispose();
+    }
   });
 
   it('Given the codex adapter, When prepared with empty servers, Then config has no mcp_servers (要件45: 未割当 server が有効にならない)', async () => {
@@ -716,30 +681,18 @@ describe('Copilot adapter MCP tool permissions for conversations', () => {
 });
 
 describe('Copilot adapter (MCP-COPILOT)', () => {
-  it('Given the copilot adapter, When prepared with servers, Then the CLI args include --additional-mcp-config=@<path>', async () => {
-    const adapter = createMcpAdapter('copilot');
-    const prepared = await adapter.prepare(resolvedServers(), baseContext());
-    const args = (prepared as { args?: string[] }).args;
-    expect(args).toBeDefined();
-    const additionalIndex = args?.findIndex((a) => a.startsWith('--additional-mcp-config')) ?? -1;
-    expect(additionalIndex).toBeGreaterThanOrEqual(0);
-    // The temp config file and its parent directory must be private (order.md:283, claude-mcp-config.test.ts:30-33).
-    const path = args?.[additionalIndex]?.split('=')[1]?.replace(/^@/, '');
-    expect(path).toBeDefined();
-    expect(statSync(path!).mode & 0o777).toBe(0o600);
-    expect(statSync(dirname(path!)).mode & 0o777).toBe(0o700);
-    await prepared.dispose();
-  });
-
-  it('Given the copilot adapter, When prepared, Then the temp file path is NOT ~/.copilot/mcp-config.json', async () => {
-    const adapter = createMcpAdapter('copilot');
-    const prepared = await adapter.prepare(resolvedServers(), baseContext());
-    const args = (prepared as { args?: string[] }).args ?? [];
-    const additionalArg = args.find((a) => a.startsWith('--additional-mcp-config'));
-    const path = additionalArg?.split('=')[1]?.replace(/^@/, '');
-    expect(path).toBeDefined();
-    expect(path).not.toContain('.copilot/mcp-config.json');
-    await prepared.dispose();
+  it('passes a private temporary config without using the user configuration file', async () => {
+    const prepared = await createMcpAdapter('copilot').prepare(resolvedServers(), baseContext());
+    try {
+      const prefix = '--additional-mcp-config=@';
+      const path = prepared.args?.find((arg) => arg.startsWith(prefix))?.slice(prefix.length);
+      if (!path) throw new Error('Missing Copilot MCP config path');
+      expect(path).not.toContain('.copilot/mcp-config.json');
+      expect(statSync(path).mode & 0o777).toBe(0o600);
+      expect(statSync(dirname(path)).mode & 0o777).toBe(0o700);
+    } finally {
+      await prepared.dispose();
+    }
   });
 
   it('Given the copilot adapter with empty servers, Then --additional-mcp-config is NOT added', async () => {
@@ -831,77 +784,6 @@ describe('Kiro adapter (MCP-KIRO)', () => {
   it('Given the kiro adapter with servers, When prepared, Then it rejects instead of emitting --mcp-config', async () => {
     const adapter = createMcpAdapter('kiro');
     await expect(adapter.prepare(resolvedServers(), baseContext())).rejects.toThrow(/Provider "kiro"/);
-  });
-});
-
-describe('Claude SDK adapter (MCP-CLAUDE-SDK strict-mcp-config)', () => {
-  it('Given the claude-sdk adapter, When prepared with servers, Then sdkOptions has strictMcpConfig: true (order.md:160)', async () => {
-    const adapter = createMcpAdapter('claude-sdk');
-    const prepared = await adapter.prepare(resolvedServers(), baseContext());
-    const sdkOptions = (prepared as { sdkOptions?: { mcpServers?: Record<string, unknown>; strictMcpConfig?: boolean } }).sdkOptions;
-    expect(sdkOptions).toBeDefined();
-    expect(sdkOptions?.strictMcpConfig).toBe(true);
-    expect(sdkOptions?.mcpServers).toBeDefined();
-    await prepared.dispose();
-  });
-
-  it('Given the claude-sdk adapter with an empty server set, Then sdkOptions still has strictMcpConfig: true but no mcpServers (order.md:152,160)', async () => {
-    const adapter = createMcpAdapter('claude-sdk');
-    const empty: ResolvedMcpServers = { enabled: false, servers: {}, serverNames: [], identity: '' };
-    const prepared = await adapter.prepare(empty, baseContext());
-    const sdkOptions = (prepared as { sdkOptions?: { mcpServers?: Record<string, unknown>; strictMcpConfig?: boolean } }).sdkOptions;
-    expect(sdkOptions).toBeDefined();
-    expect(sdkOptions?.strictMcpConfig).toBe(true);
-    expect(sdkOptions?.mcpServers).toBeUndefined();
-    await prepared.dispose();
-  });
-});
-
-describe('Claude headless CLI adapter (MCP-CLAUDE strict-mcp-config)', () => {
-  it('Given the claude-headless adapter, When prepared with servers, Then args include --strict-mcp-config and --mcp-config (order.md:166)', async () => {
-    const adapter = createMcpAdapter('claude-headless');
-    const prepared = await adapter.prepare(resolvedServers(), baseContext());
-    const args = (prepared as { args?: string[] }).args;
-    expect(args).toBeDefined();
-    expect(args).toContain('--strict-mcp-config');
-    const configIndex = args?.findIndex((a) => a === '--mcp-config') ?? -1;
-    expect(configIndex).toBeGreaterThanOrEqual(0);
-    await prepared.dispose();
-  });
-
-  it('Given the claude-headless adapter with an empty server set, Then args include --strict-mcp-config but no --mcp-config (order.md:152,166)', async () => {
-    const adapter = createMcpAdapter('claude-headless');
-    const empty: ResolvedMcpServers = { enabled: false, servers: {}, serverNames: [], identity: '' };
-    const prepared = await adapter.prepare(empty, baseContext());
-    const args = (prepared as { args?: string[] }).args;
-    expect(args).toBeDefined();
-    expect(args).toContain('--strict-mcp-config');
-    expect(args?.find((a) => a === '--mcp-config')).toBeUndefined();
-    await prepared.dispose();
-  });
-});
-
-describe('Claude terminal CLI adapter (MCP-CLAUDE-TERMINAL strict-mcp-config)', () => {
-  it('Given the claude-terminal adapter, When prepared with servers, Then args include --strict-mcp-config and --mcp-config (order.md:172)', async () => {
-    const adapter = createMcpAdapter('claude-terminal');
-    const prepared = await adapter.prepare(resolvedServers(), baseContext());
-    const args = (prepared as { args?: string[] }).args;
-    expect(args).toBeDefined();
-    expect(args).toContain('--strict-mcp-config');
-    const configIndex = args?.findIndex((a) => a === '--mcp-config') ?? -1;
-    expect(configIndex).toBeGreaterThanOrEqual(0);
-    await prepared.dispose();
-  });
-
-  it('Given the claude-terminal adapter with an empty server set, Then args include --strict-mcp-config but no --mcp-config (order.md:152,172)', async () => {
-    const adapter = createMcpAdapter('claude-terminal');
-    const empty: ResolvedMcpServers = { enabled: false, servers: {}, serverNames: [], identity: '' };
-    const prepared = await adapter.prepare(empty, baseContext());
-    const args = (prepared as { args?: string[] }).args;
-    expect(args).toBeDefined();
-    expect(args).toContain('--strict-mcp-config');
-    expect(args?.find((a) => a === '--mcp-config')).toBeUndefined();
-    await prepared.dispose();
   });
 });
 

@@ -12,6 +12,7 @@ subworkflow:
   visibility: internal
   returns:
     - need_replan
+    - no_fix
   params:
     fix_pool:
       type: facet_pool_ref
@@ -136,12 +137,14 @@ steps:
       plan_report_format:
         $param: fix_plan_report_format
     rules:
-      - condition: 修正計画を確定した、または原因未確定でも現行の要求・修正範囲内で具体的な調査と、その結果に応じた安全な修正・検証を最初の修正単位として実行できる（未実行・未確認だけではタスク全体の再計画にしない）
+      - condition: 現行の範囲で修正・調査・検証が必要。修正が0件でも未解決の指摘、未確認事項、矛盾や証拠不足があり、現行の範囲で確認を進められる場合を含む。原因未確定でも調査と結果に応じた安全な修正・検証を最初の修正単位にできる
         next: fix
       - condition: 要求・修正範囲などタスク全体の前提を見直す必要があり、その変更で具体的なプロジェクト内の作業が実行可能になる（局所的な原因調査の未実行だけでは該当しない）
         return: need_replan
       - condition: 必要な作業をプロジェクト内で進める手段がなく、その根拠と必要な外部操作または両立不能な条件が確認されている
         next: ABORT
+      - condition: 最新の裁定と現在のコードを照合し、修正対象がなく必要な検証も済んでいる根拠を確認した。未解決の指摘や矛盾がなく、追加の調査・検証も再計画も不要（件数だけでは選ばない）
+        return: no_fix
   - name: fix-replan
     input_reports:
       - from_step: fix

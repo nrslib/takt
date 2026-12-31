@@ -75,6 +75,7 @@ interface MergeOptions {
 }
 
 interface PrWorkflowRequest {
+  readonly ciSlot?: WorkflowExecutionOptions['ciSlot'];
   readonly until?: 'prepare' | 'merge';
   readonly projectCwd: string;
   readonly prNumber: number;
@@ -162,7 +163,7 @@ function readMergeGoal(projectCwd: string, goalId: string, task: TaskInfo) {
 
 export async function executePersistedPrMergeTask(
   task: TaskInfo, runner: TaskRunner, projectCwd: string,
-  abortSignal?: AbortSignal, display?: MergeDisplayOptions,
+  abortSignal?: AbortSignal, display?: MergeDisplayOptions, ciSlot?: WorkflowExecutionOptions['ciSlot'],
 ): Promise<PrMergeResult> {
   const data = task.data;
   const worktreePath = task.worktreePath;
@@ -200,7 +201,7 @@ export async function executePersistedPrMergeTask(
       settings: { ...settings, method: data.merge_method,
         concurrency: data.merge_concurrency ?? settings.concurrency,
         threatCheckMaxDiffBytes: data.merge_threat_check_max_diff_bytes ?? settings.threatCheckMaxDiffBytes },
-      abortSignal: signal, display,
+      abortSignal: signal, display, ciSlot,
     };
     const run = (account: string | undefined) => runPrMergeWorkflow(request, runningTask, runner, runSlug, account);
     const useRepositoryPush = data.goal_id !== undefined && loadProjectConfig(projectCwd).manager?.goalPrPushAuth === 'repository';
@@ -462,7 +463,11 @@ async function runPrMergeWorkflow(
       status: () => fetchStatus(request.prNumber, request.projectCwd,
         { signal: request.abortSignal, ci: request.settings.ci }),
     }) : undefined;
+  const executionId = task.executionId;
   const result = await runWorkflowExecution({
+    ...(goalId === undefined || executionId === undefined ? {} : {
+      assertExecutionCurrent: () => runner.assertCurrentTaskExecution(task.name, executionId),
+    }),
     ...(finalReview && { finalReview }),
     ...request.display,
     eventSink: (event) => {
@@ -489,6 +494,7 @@ async function runPrMergeWorkflow(
       ...(task.sourceRunSlug === undefined ? {} : { sourceRunSlug: task.sourceRunSlug }),
       resumeMode: task.resumeMode,
     } }),
+    ciSlot: request.ciSlot,
     prContext, prExecutionContext: {
       ci: request.settings.ci,
       prNumber: request.prNumber, headBranch: details.headBranch, baseBranch: details.baseBranch,

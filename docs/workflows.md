@@ -851,7 +851,25 @@ A step invokes another workflow by name. The child workflow runs in the same run
 
 The called workflow can declare `subworkflow.params` so the parent passes values via `args` (e.g. `impl_knowledge` or `fix_knowledge`) to customize the child without duplicating step definitions. See [Workflow-level Configuration](#workflow-level-configuration) for `subworkflow` declaration.
 
-`workflow_call` rules only accept `COMPLETE`, `ABORT`, or a semantic return label the child declares. A child workflow lists its labels in `subworkflow.returns` (e.g. `returns: [approved, needs_fix]`; the reserved results `COMPLETE` / `ABORT` cannot be listed), and a child step's rule ends the subworkflow with a label via `return:` instead of `next:`. The parent's rules then route on that label, as `approved` / `needs_fix` do above.
+By default, `workflow_call` rules accept only `COMPLETE`, `ABORT`, or a semantic return label the child declares. A child workflow lists its labels in `subworkflow.returns` (e.g. `returns: [approved, needs_fix]`; the reserved results `COMPLETE` / `ABORT` cannot be listed), and a child step's rule ends the subworkflow with a label via `return:` instead of `next:`. The parent's rules then route on that label, as `approved` / `needs_fix` do above.
+
+When callees support different return labels, set `optional_child_result: true` on the parent rule for an optional label. A child can then load without declaring that label. It can still return only labels it declares.
+
+**Migrating an older ejected `peer-review`**
+
+A parent saved with `takt eject` does not update automatically. If an older parent calls a newer `development-remediation` variant, the run stops when the child returns `no_fix` without a matching parent rule. The `COMPLETE` rule cannot handle this result.
+
+Update the project or global `peer-review.yaml` to match the current builtin in these places.
+
+1. Add the following rule to the existing `remediation` rules. Keep `COMPLETE` routed to `reviewers` after repairs.
+2. Add `fix-plan.md` from `remediation` to the `final-gate` step's `input_reports`. Set `optional_if_unrun: true` so the first direct transition can still run.
+3. Add the monitor for repeated transitions between `remediation` and `final-gate` to `loop_monitors`.
+
+```yaml
+- condition: no_fix
+  optional_child_result: true
+  next: final-gate
+```
 
 If a child workflow aborts due to an iteration limit, a transition to `ABORT`, `blocked`, an execution error, or another non-interrupt reason, and no parent `ABORT` rule matches, the parent aborts with the child's reason and failing step. An iteration limit or another child abort reason is preserved instead of being replaced with `rule_no_match`. A matching `ABORT` rule still follows its explicit branch for other child failures. A required machine-check abort is the exception: it always propagates with the `machine_check` kind and final structured evidence, before parent rules are evaluated. An interrupt is handled as an interruption of the parent itself: the abort kind remains `interrupt`, and the recorded step is the parent's current step. Interrupts take precedence over `ABORT` rules. This also applies to `workflow_call` steps expanded through `uses:` and calls within parallel steps.
 
@@ -1029,7 +1047,18 @@ An agent step, `workflow_call`, or parallel parent/sub-step can declare report i
     {report:fix-report.md}
 ```
 
-`reports: all` selects all reports produced by the source's completed execution, including selected parallel reviewers and nested calls. An explicit list selects those public report file names and rejects missing or ambiguous matches. `{report:filename}` inserts a selected report's body at that position, even when another report with the same name exists in the consumer's local or ancestor scope. If `reports: all` selects several reports with that name, a single `{report:filename}` is ambiguous and fails. Selected reports without a placeholder are appended to the agent's Phase 1 instruction. Names selected across declared producers must be unique, including `reports: all` and optional unrun sources; doctor and runtime reject ambiguous declarations even without a placeholder. A `workflow_call` passes the same selected inputs to its child agents, including through nested calls. A parallel parent's declaration applies to its children unless a child declares its own inputs. A missing, incomplete, or unrelated report fails the step; TAKT does not search neighboring report directories. Use `optional_if_unrun: true` only when a valid route reaches the consumer before its source has executed. Before the source runs, its contracted report names are reserved, so `{report:filename}` cannot fall back to an unrelated local or ancestor report of the same name. Once the source starts, its reports are required.
+`reports: all` selects all reports produced by the source's completed execution, including selected parallel reviewers and nested calls. An explicit list selects public reports by name and rejects ambiguous matches or missing required reports. `{report:filename}` inserts a selected report's body at that position, even when another report with the same name exists in the consumer's local or ancestor scope. If `reports: all` selects several reports with that name, a single `{report:filename}` is ambiguous and fails. Selected reports without a placeholder are appended to the agent's Phase 1 instruction. Names selected across declared producers must be unique, including `reports: all` and optional unrun sources; doctor and runtime reject ambiguous declarations even without a placeholder. A `workflow_call` passes the same selected inputs to its child agents, including through nested calls. A parallel parent's declaration applies to its children unless a child declares its own inputs. A missing, incomplete, or unrelated report fails the step; TAKT does not search neighboring report directories. Use `optional_if_unrun: true` only when a valid route reaches the consumer before its source has executed. Before the source runs, its contracted report names are reserved, so `{report:filename}` cannot fall back to an unrelated local or ancestor report of the same name. Once the source starts, `optional_if_unrun` no longer applies.
+
+This example requires the decision and includes the plan only when the same completed execution produced it. An absent plan still reserves its name, so a local or inherited report cannot take its place. A missing report from a step that ran or an ambiguous report name still fails. A string in `reports` names a required report. Use `name` and `optional: true` only for optional reports. Both `previous_only` and `select_latest` require mandatory report names.
+
+```yaml
+input_reports:
+  from_step: remediation
+  reports:
+    - review-resolution.md
+    - name: fix-plan.md
+      optional: true
+```
 
 `fallback_from_step` selects a completed report from another step with the same report contract only while `from_step` has not run. An incomplete or missing report after the primary source starts still fails. `previous_only: true` with the consumer's own step as `from_step` selects the latest completed report before the current execution. It marks an absent previous version as unavailable. `previous_only` requires explicit report names and cannot be combined with `fallback_from_step` or `optional_if_unrun`.
 

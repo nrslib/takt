@@ -26,6 +26,10 @@ takt ui restart --port 4180
 
 ## Director
 
+会話の上部にその会話で使うプロバイダーとモデルが表示されます。「コンテキストをクリア」を押して確認すると、表示中の Director または Manager だけが次のターンから新しいセッションを始めます。ゴールの画面から操作した場合もその相手との会話全体が対象です。
+
+`/clear` と同じく過去の会話は非表示になります。中断した入力や画像は引き継ぎません。イベント、ゴール、進捗、登録案、未処理の報告は残ります。会話の中だけで伝えた指示は必要に応じて伝え直してください。
+
 Director との会話は起動時に表示される URL の末尾に `/director` を付けても開けます。
 
 Director は同じ `TAKT_CONFIG_DIR` で稼働中の daemon に接続します。daemon がなければ、最初の接続で常駐 daemon を自動で起動します。`takt ui stop` と `takt ui restart` は Web UI のプロセスを操作します。daemon を停止するときは `takt daemon stop` を使います。
