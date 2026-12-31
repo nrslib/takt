@@ -883,6 +883,24 @@ it.each(['interrupt', 'shutdown'] as const)('persists interrupted manager contex
   expect((await new ConversationStateStore(f.directory).read(f.id))?.state).toMatchObject({ interruptedMessage: null });
 });
 
+it('preserves the session and interrupted input when shutdown interrupts /clear without a child result', async () => {
+  const interruptedImageAttachmentIds = [randomUUID()];
+  const f = await fixture(async (directory, repository) => {
+    await mkdir(join(directory, 'conversations'), { recursive: true });
+    await writeFile(join(directory, 'conversations', `${conversationId({ kind: 'repository', repositoryDirectory: repository })}.json`),
+      JSON.stringify({ ...conversationRecord(repository), interruptedMessage: 'Earlier', interruptedImageAttachmentIds }));
+  });
+  accepted(await f.post('/clear'));
+  await f.runner.started(1);
+  await f.close();
+
+  expect((await new ConversationStateStore(f.directory).read(f.id))?.state).toMatchObject({
+    session: { sessionId: 'provider-session' }, interruptedMessage: 'Earlier', interruptedImageAttachmentIds,
+  });
+  const turns = await new FileEventStore(f.directory).readTurns(f.id);
+  expect(turns).toContainEqual(expect.objectContaining({ message: '/clear', outcome: expect.objectContaining({ kind: 'interrupted' }) }));
+});
+
 it.each([
   { source: 'human' as const, invalidated: false },
   { source: 'human' as const, invalidated: true },
@@ -2763,7 +2781,7 @@ it.each(['verified', 'no-ci', 'skip-ci', 'empty-ci', 'offline', 'missing-account
       mergeOutcome: 'prepared' as const, preparedPrHeadSha: preparedHead };
     const pullRequest = { number: 313, url: 'https://github.com/example/repository/pull/313' };
     const goal: Goal = { ...base, status: 'awaiting_merge', objective: 'Ship the configuration change', pullRequest, completion: {
-      goalBranch: base.branch, goalSha: preparedHead, targetBranch: base.integrationBranch, summary: 'Update the timeout',
+      goalBranch: base.branch, goalSha: condition === 'verified' ? 'a'.repeat(40) : preparedHead, targetBranch: base.integrationBranch, summary: 'Update the timeout',
       changeSummary: { filesChanged: 0, additions: 0, deletions: 0, files: [], truncated: false, totalsTruncated: false }, instructions: [],
     } };
     const observed = { kind: 'observed' as const, state: condition === 'closed' ? 'CLOSED' as const : 'OPEN' as const,
@@ -2806,7 +2824,7 @@ it.each(['verified', 'no-ci', 'skip-ci', 'empty-ci', 'offline', 'missing-account
       merge_task: true, merge_until: 'prepare', pr_url: pullRequest.url, pr_number: pullRequest.number, completion: result,
       content: 'Prepare PR #313', source: 'pr_review', worktree: true, worktree_path: join(f.repository, 'clone'),
       merge_method: 'squash', merge_head_repository_url: 'git@github.com:example/repository.git',
-      merge_head_repository_push_urls: ['git@github.com:example/repository.git'], merge_initial_head_sha: preparedHead,
+      merge_head_repository_push_urls: ['git@github.com:example/repository.git'], merge_initial_head_sha: condition === 'verified' ? 'b'.repeat(40) : preparedHead,
       merge_threat_check_max_diff_bytes: 1000, merge_clone_prepared: true,
       status: 'completed', created_at: '2026-11-30T00:00:00Z', started_at: '2026-11-30T00:00:01Z', completed_at: '2026-11-30T00:00:10Z',
     };

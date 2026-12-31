@@ -178,7 +178,7 @@ function recoverStaleLock(
   return unlinkSnapshot(lockPath, snapshot) ? 'removed' : 'changed';
 }
 
-function acquireLock(lockPath: string, content: string, timeoutMs: number): AcquiredLock {
+function acquireLock(lockPath: string, content: string, timeoutMs: number, onWait?: () => void): AcquiredLock {
   const deadline = Date.now() + timeoutMs;
   let recoveredOnFullDisk = false;
   let missingLockCapacityError: unknown;
@@ -189,6 +189,7 @@ function acquireLock(lockPath: string, content: string, timeoutMs: number): Acqu
       if (staleLockCapacityError !== undefined) throw staleLockCapacityError;
       throw timeoutError ?? new Error(`File lock: timed out waiting for lock: ${lockPath}`);
     }
+    onWait?.();
     Atomics.wait(waitBuffer, 0, 0, Math.min(RETRY_MS, remaining));
   }
 
@@ -283,7 +284,7 @@ export function isRecordedProcessAlive(pid: number, processIdentity: ProcessIden
 
 export function withFileLock<T>(
   lockPath: string, action: () => T,
-  options?: { timeoutMs?: number; onAcquisitionError?: FileLockAcquisitionErrorHandler },
+  options?: { timeoutMs?: number; onWait?: () => void; onAcquisitionError?: FileLockAcquisitionErrorHandler },
 ): T {
   const resolvedPath = resolve(lockPath);
   if (heldLocks.has(resolvedPath)) throw new Error(`File lock: reentrant lock detected: ${lockPath}`);
@@ -292,7 +293,7 @@ export function withFileLock<T>(
     const content = JSON.stringify({ pid: process.pid, processIdentity: getSelfProcessIdentity() });
     let acquired: AcquiredLock;
     try {
-      acquired = acquireLock(resolvedPath, content, options?.timeoutMs ?? TIMEOUT_MS);
+      acquired = acquireLock(resolvedPath, content, options?.timeoutMs ?? TIMEOUT_MS, options?.onWait);
     } catch (error) {
       if (options?.onAcquisitionError) options.onAcquisitionError(error);
       throw error;

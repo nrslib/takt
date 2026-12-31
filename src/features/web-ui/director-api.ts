@@ -1,3 +1,4 @@
+import type { ConversationModel } from '../../shared/types/conversation-model.js';
 import type { ResolvedWorkflowDraftStep } from './workflow-draft-step.js';
 import { DIRECTOR_IMAGE_BASE64_LIMIT, DIRECTOR_IMAGE_COUNT_LIMIT, DIRECTOR_TEXT_LIMIT } from '../../shared/types/director-command-limits.js';
 import { z } from 'zod/v4';
@@ -149,6 +150,7 @@ export type ResponseProgress = {
   tools: readonly ResponseToolActivity[];
 };
 export type ConversationPage = {
+  conversationModel?: ConversationModel | 'loading';
   preparedNotices?: readonly PreparedNotice[];
   messages: readonly HistoryEntry[];
   next: HistoryCursor | null;

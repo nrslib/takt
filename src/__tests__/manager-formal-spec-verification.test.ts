@@ -292,18 +292,24 @@ it('adds the progress notes guidance to the manager, generator and interpreter p
   expect(interpreter!.startsWith(`${guidance}\n\nmanager system prompt\n\n`)).toBe(true);
 });
 
-it.each([true, false])('uses manager-only generation guidance with comments=%s', async (comments) => {
-  const f = fixture();
-  f.input.verify.comments = comments;
-  f.call.mockResolvedValueOnce({ ...success, content: '```quint\nmodule csv {}\n```' });
-  f.call.mockResolvedValueOnce({ ...success, content: '', structuredOutput: { message: '検証結果', summary: null } });
-  await f.executor.execute(f.input);
-  const prompt = f.setup.mock.calls[1]![0].systemPrompt!;
-  expect(prompt).toContain('このゴールでは Quint と Alloy の両方を常に含める。');
-  expect(prompt).not.toContain('タスクがその記法ではどうしても表現できない場合にだけ');
-  expect(prompt.includes('Quint と Alloy の各コードブロック内では')).toBe(comments);
-});
+it('changes the manager generation instructions when only comments are toggled', async () => {
+  async function generationPrompt(comments: boolean) {
+    const f = fixture();
+    f.input.verify.comments = comments;
+    f.call.mockResolvedValueOnce({ ...success, content: '```quint\nmodule csv {}\n```' });
+    f.call.mockResolvedValueOnce({ ...success, content: '', structuredOutput: { message: '検証結果', summary: null } });
+    await f.executor.execute(f.input);
+    const prompt = f.setup.mock.calls[1]![0].systemPrompt!;
+    expect(prompt).toContain(loadTemplate('manager_formal_spec_instructions', 'ja', {
+      formalSpecComments: comments, formalSpecVerifierConstraints: '', verificationRepository: JSON.stringify('/repo'),
+    }));
+    return prompt;
+  }
 
+  const withComments = await generationPrompt(true);
+  const withoutComments = await generationPrompt(false);
+  expect(withComments).not.toBe(withoutComments);
+});
 
 it('keeps provider calls in the conversation directory while verifying another repository', async () => {
   const f = fixture();

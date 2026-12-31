@@ -20,7 +20,7 @@ import { hasFailedGoalWork, isGoalAwaitingHumanMerge } from '../../infra/goals/a
 import { conversationId } from '../../infra/conversations/identity.js';
 import { DirectorManagerStateStore } from '../../infra/director/managerState.js';
 import { watchGoalDirectory } from './watchers/goalPaths.js';
-import { currentPreparedGoalPr, isPreparedGoalPrObsolete } from './preparedGoalPrNotice.js';
+import { displayPreparedGoalPr } from './preparedGoalPrNotice.js';
 
 function readDiagnostic(path: string, error: unknown): SnapshotItem {
   return { kind: 'display_event', event: { id: JSON.stringify(['diagnostic', path]),
@@ -170,10 +170,7 @@ export async function* directorProjection(routing: DaemonRouting, files: DaemonD
           if (goal.id !== entry.name) throw new Error('Display goal identity mismatch');
           let preparedPr: Extract<SnapshotItem, { kind: 'director_goal' }>['preparedPr'];
           try {
-            const prepared = currentPreparedGoalPr(goal, tasks);
-            if (prepared !== undefined && !await isPreparedGoalPrObsolete(routing.directory, directory, goal.id, prepared)) {
-              preparedPr = { number: prepared.pr.number, url: prepared.pr.url, head: prepared.head };
-            }
+            preparedPr = await displayPreparedGoalPr(routing.directory, directory, goal, tasks);
           } catch (error) { yield readDiagnostic(path + ' (PR preparation)', error); }
           yield {
             kind: 'director_goal', goal: { ...displayGoal(goal, directory, tasks), acceptanceCriteriaVersion: goal.acceptanceCriteriaVersion }, managerId,

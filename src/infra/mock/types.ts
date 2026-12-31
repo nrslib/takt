@@ -20,6 +20,8 @@ export interface MockCallOptions {
   preparedMcp?: import('../providers/mcp/types.js').PreparedProviderMcp;
   /** Native structured-output schema requested by the caller. */
   outputSchema?: Record<string, unknown>;
+  /** Background checks cannot consume the ordered responses of the workflow. */
+  requirePersonaMatch?: boolean;
   /** Fixed response content (optional, defaults to generic mock response) */
   mockResponse?: string;
   /** Fixed status to return (optional, defaults to 'done') */

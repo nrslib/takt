@@ -148,6 +148,17 @@ const TARGETS = [
     requiredFacetKinds: ['policies'],
     promptExtension: 'j2',
   })),
+  ...[['a5', 'peer-review', 'review-adjudication'], ['f4', 'review-remediation', 'fix-verifier']].map(([caseId, workflow, step]) => ({
+    id: `fix-verification-applicable-inputs-${caseId}`,
+    workflow,
+    step,
+    fixture: 'eval/fixtures/fix-verification-applicable-inputs/notice',
+    reportsSeed: `eval/fixtures/fix-verification-applicable-inputs/${caseId}/reports-seed`,
+    copyFixture: true,
+    projectFromFixture: true,
+    requiredFacetKinds: ['policies'],
+    promptExtension: 'j2',
+  })),
   ...['f1', 'f2', 'f3', 'r1', 'r2', 'n1', 'n2', 'n3', 'n4', 'n5', 'a1', 'a2', 'a3', 'a4'].map((caseId) => ({
     id: `fix-verification-applicable-inputs-${caseId}`,
     workflow: ['r1', 'r2', 'n4'].includes(caseId) ? 'review-remediation' : caseId.startsWith('a') ? 'peer-review' : 'review-remediation',
@@ -840,6 +851,12 @@ const TARGETS = [
     targetFile: 'plan.md',
   },
   {
+    id: 'write-tests-observable-evidence',
+    workflow: 'default',
+    step: 'write_tests',
+    fixture: 'eval/fixtures/write-tests-observable-evidence',
+  },
+  {
     id: 'write-tests-contract-traceability',
     workflow: 'default',
     step: 'write_tests',
@@ -1065,6 +1082,12 @@ const TARGETS = [
     workflow: 'final-gate',
     step: 'supervise',
     fixture: 'eval/fixtures/final-readiness-precision',
+  },
+  {
+    id: 'final-compatibility',
+    workflow: 'final-gate',
+    step: 'supervise',
+    fixture: 'eval/fixtures/final-compatibility',
   },
   { id: 'fix-verification-scope', workflow: 'review-remediation', step: 'fix-verifier', fixture: 'eval/fixtures/fix-verification-scope' },
   { id: 'fix-verification-current-diff-regression', workflow: 'review-remediation', step: 'fix-verifier', fixture: 'eval/fixtures/fix-verification-current-diff-regression' },

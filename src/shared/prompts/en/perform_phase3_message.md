@@ -24,6 +24,8 @@
 
 {{criteriaTable}}
 
+A note explicitly excluded from the decision does not contradict the conclusion. “Can be investigated” does not mean “must be investigated for this decision.” Treat an unverified item as pending work only if the input indicates that this decision depends on verifying it.
+
 {{#if structuredOutput}}
 
 ## Task

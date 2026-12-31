@@ -32,7 +32,7 @@ vi.mock('../features/caccia/index.js', async (importOriginal) => ({
 vi.mock('../agents/agent-usecases.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../agents/agent-usecases.js')>()), executeAgent: mocks.agent,
 }));
-vi.mock('../agents/runner.js', () => ({ runAgent: vi.fn() }));
+vi.mock('../agents/runner.js', () => import('./helpers/merge-agents.js'));
 vi.mock('../features/tasks/execute/workflowExecutionApi.js', () => ({ runWorkflowExecution: mocks.workflow }));
 vi.mock('../shared/utils/index.js', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -49,7 +49,7 @@ import { PrStatusTimeoutError } from '../core/workflow/system/pr-execution-conte
 import * as cloneExec from '../infra/task/clone-exec.js';
 import * as threatCheck from '../features/merge/threat-check.js';
 import { createCheckoutFilter } from './helpers/checkout-filter.js';
-import { runAgent } from '../agents/runner.js';
+import { workflowAgent, finalReviewAgent } from './helpers/merge-agents.js';
 import { issueTellableRunningTask } from '../features/tasks/liveIntervention.js';
 import { WorkflowResultsStore } from '../core/workflow/run/workflow-results.js';
 import { buildRunPaths } from '../core/workflow/run/run-paths.js';
@@ -691,8 +691,8 @@ describe('Merge PR persistent clone ownership', () => {
   });
   it.each([false, true])('cleans only the interrupted merge target before resuming from its source (target=%s)', async (targetOwned) => {
     const threatAgent = mocks.agent.getMockImplementation()!;
-    mocks.agent.mockImplementation((...args: Parameters<typeof runAgent>) =>
-      args[2]?.workflowMeta?.workflowName === 'cleanup-merge' ? runAgent(...args) : threatAgent(...args));
+    mocks.agent.mockImplementation((...args: Parameters<typeof workflowAgent>) =>
+      args[2]?.workflowMeta?.workflowName === 'cleanup-merge' ? workflowAgent(...args) : threatAgent(...args));
     const workflow = join(project, 'cleanup-merge.yaml');
     writeFileSync(workflow, ['name: cleanup-merge', 'max_steps: 2', 'initial_step: review', 'steps:',
       '  - name: review', '    instruction: Resume cleanup.', '    rules:',
@@ -702,7 +702,7 @@ describe('Merge PR persistent clone ownership', () => {
     mocks.workflow.mockImplementation((request: WorkflowExecutionRequest) => actual.runWorkflowExecution({
       ...request, agentOverrides: { provider: 'mock' }, outputMode: 'silent',
     }));
-    vi.mocked(runAgent).mockImplementation(async (persona, instruction, options) => {
+    workflowAgent.mockImplementation(async (persona, instruction, options) => {
       options.onPromptResolved?.({ systemPrompt: persona ?? '', userInstruction: instruction });
       options.onDispatch?.(options.permissionMode);
       return { persona: persona ?? 'reviewer', status: 'error', content: 'interrupted', error: 'interrupted', timestamp: new Date() };
@@ -728,7 +728,7 @@ describe('Merge PR persistent clone ownership', () => {
       const running = runner.listTaskStateItems().find((task) => task.kind === 'running')!;
       expect(readFileSync(join(buildRunPaths(project, running.runSlug!).reportsAbs, 'plan.md'), 'utf8')).toBe('parent');
     });
-    vi.mocked(runAgent).mockImplementation(async (persona, instruction, options) => {
+    workflowAgent.mockImplementation(async (persona, instruction, options) => {
       options.onPromptResolved?.({ systemPrompt: persona ?? '', userInstruction: instruction });
       options.onDispatch?.(options.permissionMode);
       firstStep();
@@ -747,8 +747,8 @@ describe('Merge PR persistent clone ownership', () => {
 
   it('creates the real merge source and lets agents read delivered instructions from project context after resume', async () => {
     const threatAgent = mocks.agent.getMockImplementation()!;
-    mocks.agent.mockImplementation((...args: Parameters<typeof runAgent>) =>
-      args[2]?.workflowMeta?.workflowName === 'tell-merge' ? runAgent(...args) : threatAgent(...args));
+    mocks.agent.mockImplementation((...args: Parameters<typeof workflowAgent>) =>
+      args[2]?.workflowMeta?.workflowName === 'tell-merge' ? workflowAgent(...args) : threatAgent(...args));
     const workflow = join(project, 'tell-merge.yaml');
     writeFileSync(workflow, [
       'name: tell-merge', 'max_steps: 5', 'initial_step: review', 'steps:',
@@ -764,7 +764,7 @@ describe('Merge PR persistent clone ownership', () => {
     const content = 'merge の再開後も保存した指示を読む';
     const reads: string[] = [];
     let issued = false;
-    vi.mocked(runAgent).mockImplementation(async (persona, instruction, options) => {
+    workflowAgent.mockImplementation(async (persona, instruction, options) => {
       options.onPromptResolved?.({ systemPrompt: persona ?? '', userInstruction: instruction });
       options.onDispatch?.(options.permissionMode);
       if (!issued) {
@@ -795,7 +795,7 @@ describe('Merge PR persistent clone ownership', () => {
     expect(existsSync(buildRunPaths(failed.worktreePath!, failed.runSlug!).contextTaskAbs)).toBe(false);
     runner.requeueTask(failed.name, ['failed']);
     const claimed = runner.claimNextTasks(1)[0]!;
-    vi.mocked(runAgent).mockImplementation(async (persona, instruction, options) => {
+    workflowAgent.mockImplementation(async (persona, instruction, options) => {
       options.onPromptResolved?.({ systemPrompt: persona ?? '', userInstruction: instruction });
       options.onDispatch?.(options.permissionMode);
       const ref = instruction.match(/Primary spec: `([^`]+)`/)![1]!;
@@ -1419,7 +1419,7 @@ describe('Merge PR persistent clone ownership', () => {
       mocks.status.mockImplementation(async (_pr, _cwd, options) =>
         mocks.merge.mock.calls.length ? { ...status, merged: true }
           : options?.rerun || pushed ? status : { ...status, ci: { finished: true, passed: false } });
-      vi.mocked(runAgent).mockResolvedValue({ persona: 'manager-final-review', status: 'done', content: '',
+      finalReviewAgent.mockResolvedValue({ persona: 'manager-final-review', status: 'done', content: '',
         timestamp: new Date(), structuredOutput: { decision: 'approve', reason: 'Matches requirements' } });
       mocks.workflow.mockImplementation(async (request: WorkflowExecutionRequest) => {
         const effect = until === 'prepare' ? { type: 'comment_pr', pr: 123, body: 'Prepared' } as const
@@ -1506,13 +1506,13 @@ describe('Merge PR persistent clone ownership', () => {
       mocks.workflow.mockImplementation((request: WorkflowExecutionRequest, context) => actual.runWorkflowExecution({
         ...request, agentOverrides: { provider: 'mock' }, outputMode: 'silent',
       }, context));
-      vi.mocked(runAgent).mockResolvedValue({ persona: 'manager-final-review', status: 'done', content: '',
+      finalReviewAgent.mockResolvedValue({ persona: 'manager-final-review', status: 'done', content: '',
         timestamp: new Date(), structuredOutput: { decision: 'reject', reason: 'Missing requirement' } });
       const comment = vi.spyOn(GitHubProvider.prototype, 'commentOnPr').mockReturnValue({ success: true });
       const task = runner.claimNextTasks(1)[0]!;
       const result = await executePersistedPrMergeTask(task, runner, project, undefined, { outputMode: 'silent' });
       expect(result.outcome).toBe('unresolved');
-      expect(runAgent).toHaveBeenCalledTimes(label === 'prepared' ? 1 : 0);
+      expect(finalReviewAgent).toHaveBeenCalledTimes(label === 'prepared' ? 1 : 0);
       expect(comment).toHaveBeenCalledTimes(label === 'prepared' ? 0 : 1);
     });
 
@@ -1540,7 +1540,7 @@ describe('Merge PR persistent clone ownership', () => {
           return { success: true };
         });
         const merge = vi.spyOn(GitHubProvider.prototype, 'mergePr').mockReturnValue({ success: true });
-        vi.mocked(runAgent).mockImplementation(async () => {
+        finalReviewAgent.mockImplementation(async () => {
           if (scenario === 'agreement') {
             await new GoalStore(project).update(goal.id, current => ({
               ...current, objective: 'Updated objective', acceptanceCriteriaVersion: current.acceptanceCriteriaVersion + 1,
@@ -1567,7 +1567,7 @@ describe('Merge PR persistent clone ownership', () => {
         } else {
           expect(result).toMatchObject({ success: false, outcome: 'unresolved' });
         }
-        expect(runAgent).toHaveBeenCalledTimes(scenario === 'failure_comment' ? 0 : 1);
+        expect(finalReviewAgent).toHaveBeenCalledTimes(scenario === 'failure_comment' ? 0 : 1);
         expect(comment).toHaveBeenCalledTimes(scenario === 'failure_comment' || scenario === 'custom_ci_after_comment' ? 1 : 0);
         expect(merge).not.toHaveBeenCalled();
       },
@@ -1597,7 +1597,7 @@ describe('Merge PR persistent clone ownership', () => {
       }
       const { goal, runner, queued } = await queuedGoal('prepare', false, wrapper);
       const review = scenario.startsWith('review_');
-      const reviewAgent = vi.mocked(runAgent);
+      const reviewAgent = finalReviewAgent;
       const customReview = scenario === 'review_changed';
       if (customReview) {
         for (const kind of ['personas', 'policies', 'knowledge', 'instructions']) {
@@ -1868,7 +1868,7 @@ describe('Merge PR persistent clone ownership', () => {
       const requiresSync = !savedPreparation || baseMovesDuringCaccia || scenario === 'behind' || changedAfterPreparation;
       expect(pushes).toHaveLength(requiresSync ? 1 : 0);
       expect(baseFetches).toHaveLength(requiresSync ? 2 : 1);
-      if (!review) expect(runAgent).not.toHaveBeenCalled();
+      if (!review) expect(finalReviewAgent).not.toHaveBeenCalled();
       if (scenario === 'review_changed' || scenario === 'review_merge_threads') {
         expect(reviewAgent).toHaveBeenCalledTimes(2);
         expect(result).toMatchObject({ success: false, outcome: 'unresolved',

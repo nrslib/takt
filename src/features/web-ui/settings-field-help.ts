@@ -549,6 +549,14 @@ export const runtimeFieldHelp: Readonly<Record<string, FieldHelp>> = {
     },
     example: { enabled: true }, defaultValue: { enabled: false },
   },
+  manager: {
+    description: {
+      ja: 'ゴールタスクの各ステップ完了時に Manager が使う判定指示だけを差し替えます。通常の会話には影響しません。',
+      en: 'Replace only the judgment instruction Manager uses at the end of each goal task step. This does not affect ordinary conversations.',
+    },
+    example: { prompt: { event: { 'step-end': '合意と担当タスクからの明白な逸脱だけを根拠付きで是正してください。レビュー指摘の採否は再裁定しないでください。' } } },
+    defaultNote: { ja: 'facets/instructions/manager-step-review.md', en: 'facets/instructions/manager-step-review.md' },
+  },
   provider: {
     description: {
       ja: 'AI のプロファイルと、ステップや内部エージェントへの割り当てを設定します。',

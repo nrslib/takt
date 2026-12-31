@@ -1,10 +1,6 @@
 {{include:instructions/contract-path-analysis}}
 
-For every authorized repair, reconstruct its invariant, responsible source, and complete affected path graph. Include required migrations, obsolete-path removal, preservation conditions, and falsifiable completion evidence in the fix units. Do not use only the cited line as the repair boundary.
-
-When multiple entry points can continue from shared state, plan a check that starts through one and continues through another. Where both orders are possible, show in each direction what happens to committed and unfinished work after the next operation. If a batch can resume through another entry point after partial failure, fail an item after earlier successes, then resume through a different entry point and check the processing order and remaining state.
-
-Look for pairs of inputs or actions that require different outcomes but pass the same value or state downstream. For each point where a necessary distinction is lost, give a concrete pair and include the consumer observation that should distinguish the two after the repair in the completion criteria.
+{{include:instructions/repair-regression-check}}
 
 Do not treat the contracts of multiple paths as identical merely because they share an implementation. If changing the shared location would alter inputs, return values, or failure behavior that the current task does not require changing, include a boundary that preserves those established conditions in the plan.
 

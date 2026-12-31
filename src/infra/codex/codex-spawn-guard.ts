@@ -163,20 +163,8 @@ export function installCodexSpawnGuard(): void {
       }
     });
 
-    let settled = false;
-    const finalize = (): void => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      child.removeListener('close', onClose);
-      child.removeListener('error', onError);
-      teardown();
-    };
-    const onClose = (): void => finalize();
-    const onError = (): void => finalize();
-    child.on('close', onClose);
-    child.on('error', onError);
+    // Abort emits a process error while pending stdin writes can still fail with EPIPE.
+    child.once('close', teardown);
 
     const signal = spawnOptions?.signal;
     if (signal !== undefined && args[0] === CODEX_SDK_ARGUMENT_PREFIX[0]

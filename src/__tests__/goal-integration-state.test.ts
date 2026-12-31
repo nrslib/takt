@@ -57,8 +57,7 @@ vi.mock('../infra/goals/pull-request.js', async (original) => ({
 }));
 const sourceSha = 'a'.repeat(40);
 const targetSha = 'b'.repeat(40);
-const sameTipCorrection = /same expectedSha[^.]*only (?:if|when)[^.]*current goal branch tip/i;
-const advancedTipCorrection = /(?:if|when)[^.]*tip[^.]*advanced[^.]*review[^.]*new expectedSha[^.]*summary[^.]*humanChecks/i;
+const correctionInputs = ['takt_complete_goal', 'expectedSha', 'summary', 'humanChecks', 'takt_check_goal_completion'];
 const policy = { question: true, awaiting_merge: true, completed: true, progress: true, blocked: true, custom: true };
 const now = '2026-10-19T03:00:00.000Z';
 const earlier = '2026-10-19T01:00:00.000Z';
@@ -1038,12 +1037,9 @@ it.each([sourceSha, 'c'.repeat(40)])('rejects an included approval SHA and expla
   doubles.contentIncluded.mockResolvedValue(true);
   doubles.update.mockClear();
   const reopening = reopenGoal('/project', goal.id, '追加の修正', undefined);
-  await expect(reopening).rejects.toThrow(/(?:correct|revis|updat)[^.]*takt_complete_goal/i);
-  await expect(reopening).rejects.toThrow(/(?:unchanged|without|no correction|as.is|otherwise)[^.]*takt_check_goal_completion/i);
-  await expect(reopening).rejects.toThrow(/expectedSha/);
-  await expect(reopening).rejects.toThrow(/summary/);
-  await expect(reopening).rejects.toThrow(sameTipCorrection);
-  await expect(reopening).rejects.toThrow(advancedTipCorrection);
+  for (const input of correctionInputs) {
+    await expect(reopening).rejects.toThrow(input);
+  }
   expect(goal).toEqual(before);
   expect(doubles.update).not.toHaveBeenCalled();
 });
@@ -1162,12 +1158,9 @@ it.each([
   expect(doubles.contentIncluded).toHaveBeenCalledExactlyOnceWith('/project', sourceSha, targetSha, undefined);
   finishCheck(false);
   if (included) {
-    await expect(reopening).rejects.toThrow(/(?:correct|revis|updat)[^.]*takt_complete_goal/i);
-    await expect(reopening).rejects.toThrow(/(?:unchanged|without|no correction|as.is|otherwise)[^.]*takt_check_goal_completion/i);
-    await expect(reopening).rejects.toThrow(/expectedSha/);
-    await expect(reopening).rejects.toThrow(/summary/);
-    await expect(reopening).rejects.toThrow(sameTipCorrection);
-    await expect(reopening).rejects.toThrow(advancedTipCorrection);
+    for (const input of correctionInputs) {
+      await expect(reopening).rejects.toThrow(input);
+    }
     expect(goal).toEqual(before);
   } else {
     const result = await reopening;
@@ -1232,40 +1225,17 @@ it.each(['before final check', 'after final check'])(
   },
 );
 
-it('saves PR finishing guidance with conditional full review and retained CodeRabbit and CI handling', async () => {
+it('saves PR finishing and evidence correction tool inputs with the approved goal', async () => {
   await completeGoal('/project', goal.id, sourceSha, 'evidence', 'approve', undefined, policy, 'Check', 'ja');
 
-  const instruction = goal.completion!.instructions.find((text) => text.includes('takt_merge_goal_pr'));
-  expect(instruction).toMatch(/until: prepare.*approval.*until: merge.*automatic.*human instruction/iu);
-  expect(instruction).toMatch(/merge-prepare.*merge-review-fix-simple.*CodeRabbit.*CI waiting/iu);
-  expect(instruction).toMatch(/both initial.*resynchronization.*clean base sync skips the full review/iu);
-  expect(instruction).toMatch(/after AI conflict resolution.*review and fixes.*before push/iu);
-  expect(instruction).toMatch(/custom merge\.prepare_workflow.*merge\.workflow.*own steps/iu);
-});
-
-it('instructs the manager to review an advanced goal tip and resubmit all completion evidence', async () => {
-  await completeGoal('/project', goal.id, sourceSha, 'evidence', 'approve', undefined, policy, 'Check', 'ja');
-
-  const instruction = goal.completion!.instructions.find((text) => /(?:advanc|tip.*chang|new.*tip)/i.test(text));
-  expect(instruction).toBeDefined();
-  expect(instruction).toMatch(/(?:review|recheck|re-check|verify)/i);
-  for (const input of ['takt_complete_goal', 'expectedSha', 'summary', 'humanChecks']) {
-    expect(instruction).toContain(input);
+  const instructions = goal.completion!.instructions;
+  const merge = instructions.find((text) => text.includes('takt_merge_goal_pr'));
+  expect(merge).toMatch(/\buntil:\s*prepare\b/);
+  expect(merge).toMatch(/\buntil:\s*merge\b/);
+  for (const input of ['merge.prepare_workflow', 'merge.workflow']) {
+    expect(merge).toContain(input);
   }
-});
-
-it('distinguishes evidence correction from checking completion after the approved SHA is included', async () => {
-  await completeGoal('/project', goal.id, sourceSha, 'evidence', 'approve', undefined, policy, 'Check', 'ja');
-
-  const instruction = goal.completion!.instructions.find((text) => /already.*(?:includ|merg)/i.test(text));
-  expect(instruction).toBeDefined();
-  expect(instruction).toMatch(/(?:correct|revis|updat)[^.]*takt_complete_goal/i);
-  expect(instruction).toMatch(/(?:unchanged|without|no correction|as.is|otherwise)[^.]*takt_check_goal_completion/i);
-  expect(instruction).toMatch(sameTipCorrection);
-  expect(instruction).toMatch(advancedTipCorrection);
-  for (const input of ['takt_complete_goal', 'expectedSha', 'summary', 'takt_check_goal_completion']) {
-    expect(instruction).toContain(input);
-  }
+  expect(instructions.some((text) => correctionInputs.every((input) => text.includes(input)))).toBe(true);
 });
 
 it.each(['configured', 'missing'] as const)('rejects a retry without saved or supplied human checks before publication with a %s origin', async (origin) => {

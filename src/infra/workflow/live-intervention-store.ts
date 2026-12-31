@@ -143,6 +143,8 @@ export type LiveInterventionDeliveryPersistence = (
   instructions: readonly Pick<LiveInterventionInstruction, 'instructionId' | 'issuedAt' | 'content'>[],
 ) => void | Promise<void>;
 
+export class LiveInterventionClosedError extends Error {}
+
 export class LiveInterventionFileStore implements LiveInterventionChannel {
   private readonly runDirectory: string;
   private readonly filePath: string;
@@ -185,7 +187,7 @@ export class LiveInterventionFileStore implements LiveInterventionChannel {
     return runPrivateFileExclusiveAsync(this.lockPath, () => {
       const state = this.read();
       if (state.terminalStatus !== undefined) {
-        throw new Error('Cannot issue a live intervention after terminal state');
+        throw new LiveInterventionClosedError('Cannot issue a live intervention after terminal state');
       }
       beforeAppend?.();
       const instructionId = state.issuedTotal + 1;

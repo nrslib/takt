@@ -9,8 +9,8 @@ light IT は `npm run test:it` で回るテスト、heavy IT は `npm run test:i
 | 原則 | 基準 |
 |------|------|
 | 実境界で分類 | ファイル名や所要時間ではなく、実際に通る依存境界でレイヤーを決める |
-| unit を開発ループに限定 | 実装中の反復確認は高速な unit gate を使う |
-| light IT で完了確認 | 実装完了時に light IT gate を実行する |
+| 実装中の反復確認 | 変更に直結するテストを優先する |
+| 完了確認 | 実装完了時に unit と light IT の両ゲートを実行する |
 | 変更した heavy IT は自己検証 | 追加・変更した heavy IT は `npm test -- <test-file>` で対象指定し、担当者が実行する |
 | 無関係な heavy IT を実行しない | 追加・変更した heavy IT、または今回の変更を直接検証する heavy IT 以外は実行しない。実行する場合は `npm test -- <test-file>` で対象指定する |
 | 分類契約を個別確認 | IT を追加・変更したら分類契約テストを単体実行する |
@@ -34,13 +34,13 @@ TAKT ナレッジの unit、light IT、heavy IT、E2E の境界定義を正本�
 
 ## 開発中の検証
 
-実装中は unit gate を反復し、実装がまとまった時点で light IT gate を実行する。ユーザーが明示的に指示した場合を除き、heavy IT の全件（`npm run test:it:heavy`）をローカルで実行してはならない。
+実装中は変更に直結するテストを反復し、実装がまとまった時点で unit と light IT の両ゲートを実行する。同じ条件でまとめて実行できる対象は `npm test -- <file1> <file2>` で指定し、起動ごとの型検査の重複を減らす。単独実行の指定がある場合や隔離が必要な場合は分ける。ユーザーが明示的に指示した場合を除き、heavy IT の全件（`npm run test:it:heavy`）をローカルで実行してはならない。
 
-| 状態 | 必須の確認 |
-|------|-----------|
-| プロダクションコードのみ変更 | 変更対象の unit と完了時の light IT |
-| unit を追加・変更 | 対象 unit と unit gate |
-| light IT を追加・変更 | 対象 IT と light IT gate |
+| 変更内容 | 完了時の unit・light IT 両ゲートに加えて必要な確認 |
+|----------|----------------------------------------------------|
+| プロダクションコードのみ変更 | 変更対象の unit |
+| unit を追加・変更 | 対象 unit |
+| light IT を追加・変更 | 分類契約テストの単体実行と対象 light IT の実行 |
 | heavy IT を追加・変更 | 分類契約テストの単体実行と、変更した heavy IT の対象実行 |
 | テスト分類・runner を変更 | unit、light IT、heavy IT の排他性と routing 契約 |
 

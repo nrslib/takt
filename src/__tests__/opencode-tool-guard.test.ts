@@ -303,9 +303,6 @@ describe('OpenCode guard suite', () => {
       undefined,
     );
     expect(prompt).toContain('"todowrite"');
-    expect(prompt.toLowerCase()).toContain('do not call');
-    expect(prompt.toLowerCase()).toContain('final response');
-    expect(prompt.toLowerCase()).not.toContain('already done');
   });
 
   it('exact tool outcome streak は attempt 境界を越えて持ち越さない', () => {

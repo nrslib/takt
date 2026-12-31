@@ -61,7 +61,13 @@ export interface PrFinalReview {
     fetchStatus?: () => Promise<PrStatus>): Promise<T>;
 }
 
+export interface PrCiSlot {
+  release(): void;
+  acquire(signal: AbortSignal): Promise<void>;
+}
+
 export interface PrMergeOptions {
+  readonly ciSlot?: PrCiSlot;
   readonly cacciaExecutionSource?: 'merge' | 'from_pr';
   readonly cacciaPushedHead?: CacciaPushedHead;
   readonly finalReview?: PrFinalReview;

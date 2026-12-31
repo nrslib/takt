@@ -81,6 +81,33 @@ subworkflow:
 capabilities:
   - readonly
 initial_step: plan
+loop_monitors:
+  - cycle:
+      - supervise
+      - remediation
+    threshold: 3
+    judge:
+      input_reports:
+        - from_step: remediation
+          reports: &decision_reports
+            - review-resolution.md
+            - name: fix-plan.md
+              optional: true
+          history: {previous: 2}
+        - &gate_validation
+          from_step: supervise
+          reports:
+            - supervisor-validation.md
+          optional_if_unrun: true
+          history: {previous: 2}
+      persona: supervisor
+      instruction: loop-monitor-reviewers-fix
+      rules:
+        - condition: 新しい差分、検証結果または知見があり、再確認が必要
+          next: supervise
+        - condition: 同じ根拠で差し戻しと修正不要の判定を繰り返しているか、実行できる作業がない
+          next: ABORT
+
 steps:
   - name: plan
     capabilities:
@@ -276,9 +303,7 @@ steps:
         fallback_from_step: review
         reports: [coding-review.md]
         optional_if_unrun: true
-      - from_step: supervise
-        reports: [supervisor-validation.md]
-        optional_if_unrun: true
+      - *gate_validation
     uses: review-remediation
     with:
       plan_policy:
@@ -303,8 +328,7 @@ steps:
     description: 現在のコードを要件と前段の指摘に照合し、完了・修正・外部確認待ちを判定する
     input_reports:
       from_step: remediation
-      reports:
-        - review-resolution.md
+      reports: *decision_reports
       optional_if_unrun: true
     tags:
       - review

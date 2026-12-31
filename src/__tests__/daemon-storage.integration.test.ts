@@ -370,6 +370,97 @@ describe('durable daemon event storage', () => {
     expect((await restarted.readTurns(first.conversationId)).filter((turn) => turn.message !== undefined)).toEqual(settled);
   });
 
+  it.each(['restore', 'manager', 'delegation'] as const)('keeps the event lock available while loading settled history for %s', async (operation) => {
+    const directory = await root();
+    const writer = new FileEventStore(directory);
+    const input = directorRequest('original', 1);
+    await writer.accept(input);
+    await settle(writer, input, { kind: 'interrupted' });
+    const reader = new FileEventStore(directory);
+    if (operation === 'manager') await reader.restore();
+    const path = join(directory, 'daemon-events', `${createHash('sha256').update(input.eventId).digest('hex')}.json`);
+    const read = privateFiles.readEntirePrivateFile;
+    const entered = deferred<void>();
+    const resume = deferred<void>();
+    vi.spyOn(privateFiles, 'readEntirePrivateFile').mockImplementation(async (file) => {
+      if (file === path) { entered.resolve(); await resume.promise; }
+      return read(file);
+    });
+    const pending = operation === 'restore' ? reader.restore()
+      : operation === 'manager' ? reader.readTurns(input.conversationId)
+        : reader.readDirectorDelegation(input.operationId, signal());
+    try {
+      await entered.promise;
+      const release = await new FileAsyncLock().acquire(join(directory, 'daemon-events', '.lock'), { ...io(), failIfLocked: true });
+      await release();
+    } finally { resume.resolve(); await pending; }
+  });
+
+  it('shares an incomplete event index between list and get and retries a failed second batch outside the lock', async () => {
+    const directory = await root();
+    const writer = new FileEventStore(directory);
+    const requests = Array.from({ length: 9 }, (_, index) => directorRequest(`request-${index}`, index + 1));
+    for (const request of requests) {
+      await writer.accept(request);
+      await settle(writer, request, { kind: 'interrupted' });
+    }
+    const reader = new FileEventStore(directory);
+    const entered = deferred<void>();
+    const resume = deferred<void>();
+    const failure = new Error('Second batch read failed');
+    const read = privateFiles.readEntirePrivateFile;
+    let reads = 0;
+    let failedPath: string | undefined;
+    let retryOutsideLock = false;
+    vi.spyOn(privateFiles, 'readEntirePrivateFile').mockImplementation(async (file) => {
+      if (++reads === 9) {
+        failedPath = file;
+        entered.resolve();
+        await resume.promise;
+        throw failure;
+      }
+      if (file === failedPath && !retryOutsideLock) {
+        const release = await new FileAsyncLock().acquire(join(directory, 'daemon-events', '.lock'), { ...io(), failIfLocked: true });
+        await release();
+        retryOutsideLock = true;
+      }
+      return read(file);
+    });
+
+    const list = reader.readDirectorDelegations(0, 9, undefined, signal());
+    await entered.promise;
+    const get = reader.readDirectorDelegation(requests[0]!.operationId, signal());
+    const results = Promise.allSettled([list, get]);
+    resume.resolve();
+    expect(await results).toEqual([{ status: 'rejected', reason: failure }, { status: 'rejected', reason: failure }]);
+    expect((await reader.readDirectorDelegations(0, 9, undefined, signal())).totalCount).toBe(9);
+    expect(retryOutsideLock).toBe(true);
+    expect(await reader.readDirectorDelegation(requests[0]!.operationId, signal())).toMatchObject({ state: 'settled' });
+  });
+
+  it('revalidates prefetched settled history after a same-name replacement', async () => {
+    const directory = await root();
+    const writer = new FileEventStore(directory);
+    const input = event('original', 1);
+    await writer.accept(input);
+    await settle(writer, input, { kind: 'interrupted' });
+    const path = join(directory, 'daemon-events', `${createHash('sha256').update(input.eventId).digest('hex')}.json`);
+    const replacement = { ...input, operationId: 'replacement', acceptedSequence: 2 };
+    const read = privateFiles.readEntirePrivateFile;
+    let replaced = false;
+    vi.spyOn(privateFiles, 'readEntirePrivateFile').mockImplementation(async (file) => {
+      const content = await read(file);
+      if (file === path && !replaced) {
+        replaced = true;
+        await writePrivateFile(path, JSON.stringify({ state: 'queued', event: replacement }));
+      }
+      return content;
+    });
+    expect(await new FileEventStore(directory).readTurns(input.conversationId)).toEqual([
+      { operationId: 'replacement', acceptedSequence: 2, message: 'original', pending: true },
+    ]);
+  });
+
   it('restores event indexes without retaining unopened Manager turn bodies', async () => {
     const directory = await root();
     const writer = new FileEventStore(directory);

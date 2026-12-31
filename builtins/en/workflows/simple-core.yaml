@@ -81,6 +81,33 @@ subworkflow:
 capabilities:
   - readonly
 initial_step: plan
+loop_monitors:
+  - cycle:
+      - supervise
+      - remediation
+    threshold: 3
+    judge:
+      input_reports:
+        - from_step: remediation
+          reports: &decision_reports
+            - review-resolution.md
+            - name: fix-plan.md
+              optional: true
+          history: {previous: 2}
+        - &gate_validation
+          from_step: supervise
+          reports:
+            - supervisor-validation.md
+          optional_if_unrun: true
+          history: {previous: 2}
+      persona: supervisor
+      instruction: loop-monitor-reviewers-fix
+      rules:
+        - condition: New changes, verification results or findings warrant another check
+          next: supervise
+        - condition: Rejection and no repair needed repeat on unchanged evidence, or no action can proceed
+          next: ABORT
+
 steps:
   - name: plan
     capabilities:
@@ -276,9 +303,7 @@ steps:
         fallback_from_step: review
         reports: [coding-review.md]
         optional_if_unrun: true
-      - from_step: supervise
-        reports: [supervisor-validation.md]
-        optional_if_unrun: true
+      - *gate_validation
     uses: review-remediation
     with:
       plan_policy:
@@ -303,8 +328,7 @@ steps:
     description: Compare current code against requirements and preceding findings to decide completion, repair, or waiting for external confirmation.
     input_reports:
       from_step: remediation
-      reports:
-        - review-resolution.md
+      reports: *decision_reports
       optional_if_unrun: true
     tags:
       - review

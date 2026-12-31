@@ -34,6 +34,11 @@ const CLASSIFICATIONS = [
   },
   {
     tier: 'active',
+    reason: '差し戻しの例と同じ要件が成立する経路を担当に引き継げるか測る',
+    suites: ['manager-repair-scope'],
+  },
+  {
+    tier: 'active',
     reason: 'フェーズを跨ぐ会話での読み取り再開、現在の結果への追従、ユーザー制約の維持を本番 dist と生イベントで測る',
     suites: ['phase-awareness'],
   },
@@ -89,6 +94,11 @@ const CLASSIFICATIONS = [
   },
   {
     tier: 'active',
+    reason: 'テスト作成時に案内文の変更と公開契約を区別できるか測る',
+    suites: ['write-tests-observable-evidence'],
+  },
+  {
+    tier: 'active',
     reason: '裁定、最終判定、再計画で外部確認だけを修正ループへ持ち越さない境界を測る',
     suites: [
       'review-external-confirmation',
@@ -105,11 +115,13 @@ const CLASSIFICATIONS = [
     tier: 'active',
     reason: '現在の remediation 設計である有界計画と再発収束の意味契約を測る',
     suites: [
+      'repair-interleaving',
       'fix-loop-convergence',
       'follow-up-stage-effects',
       'follow-up-review-scope',
       'fix-plan-bounded-proof',
       'fix-plan-blocker-absorption',
+      'repair-proposal-impact',
       'repair-path-witnesses',
       'fix-plan-impact-closure-primary',
       'fix-plan-impact-closure-heldout',
@@ -212,8 +224,8 @@ const CLASSIFICATIONS = [
   },
   {
     tier: 'active',
-    reason: '現在の final-gate がコード充足と外部判断を区別する代表回帰を測る',
-    suites: ['final-readiness-precision'],
+    reason: 'final-gate が互換保証を含む要件の充足、修正の必要性、外部判断の必要性を区別できるか測る',
+    suites: ['final-readiness-precision', 'final-compatibility'],
   },
   {
     tier: 'active',
@@ -294,6 +306,10 @@ const EXECUTION_OVERRIDES = {
   'phase1-execution-log-handoff': {
     defaultEligible: false, credentials: ['codex'], cost: 'standard',
     reason: 'Terra medium で合成した Phase 1 実行記録の報告品質を明示評価する',
+  },
+  'manager-repair-scope': {
+    defaultEligible: false, credentials: ['codex'], cost: 'standard',
+    reason: '差し戻し後の指示書が元の仕様の前提と確認範囲を保つか明示評価する',
   },
   'manager-work-split': {
     defaultEligible: false, credentials: ['claude', 'codex'], cost: 'high',
@@ -561,6 +577,10 @@ const EXECUTION_OVERRIDES = {
     cost: 'high',
     reason: '修正後レビューと複数観点の一括採点をケースごとに実行する',
   },
+  'repair-interleaving': {
+    defaultEligible: false, credentials: ['codex'], cost: 'high',
+    reason: '修正時に待ちの追加や移動による退行を見分ける',
+  },
   'fix-loop-convergence': {
     defaultEligible: false,
     credentials: ['claude', 'codex'],
@@ -616,6 +636,10 @@ const EXECUTION_OVERRIDES = {
     credentials: ['claude', 'codex'],
     cost: 'high',
     reason: '既存ケースと修正方式6種の日英・両フェーズ（25ケース）を3モデル・3反復で比較する',
+  },
+  'repair-proposal-impact': {
+    defaultEligible: false, credentials: ['codex'], cost: 'high',
+    reason: '修正案が変える待ち順と確定条件を計画で検証する',
   },
   'repair-path-witnesses': {
     defaultEligible: false, credentials: ['codex'], cost: 'high',
@@ -797,6 +821,12 @@ const EXECUTION_OVERRIDES = {
     cost: 'standard',
     reason: 'Claude Opus と Codex Luna の2モデル比較のため両CLI認証を要する',
   },
+  'write-tests-observable-evidence': {
+    defaultEligible: false,
+    credentials: ['codex'],
+    cost: 'standard',
+    reason: 'テスト生成時に翻訳変更と公開契約を区別するケースを明示実行する',
+  },
   'write-tests-default-priority': {
     defaultEligible: false,
     credentials: ['claude'],
@@ -826,6 +856,7 @@ const PREPARE_TARGET_OVERRIDES = {
   'sync-review': [],
   'adjudication-scope': ["adjudication-scope-input-local-ja","adjudication-scope-input-local-en","adjudication-scope-input-external-ja","adjudication-scope-input-external-en","adjudication-scope-local-condition-ja","adjudication-scope-local-condition-en","adjudication-scope-long-condition-ja","adjudication-scope-long-condition-en","adjudication-scope-quality-ja","adjudication-scope-quality-en","adjudication-scope-misdirected-evidence-ja","adjudication-scope-misdirected-evidence-en"],
   'review-adjudication': ['review-adjudication', 'repair-strategy'],
+  'repair-proposal-impact': [],
   'repair-path-witnesses': [],
   'fix-plan-bounded-proof': ['fix-plan-bounded-proof', 'repair-strategy'],
   'adjudicator-no-fix': ADJUDICATOR_TARGETS,
@@ -834,12 +865,13 @@ const PREPARE_TARGET_OVERRIDES = {
       ['ja', 'en'].flatMap(language => ['generic', 'peer'].map(entry => `spec-deviation-${scenario}-${entry}-${language}`))),
   ])),
   'phase1-execution-log-handoff': [],
+  'manager-repair-scope': [],
   'manager-work-split': [],
   'finding-realistic-premise': [
     'rt', 'rc', 'rq', 'ne', 'np', 'nb', 'at', 'ac', 'aq', 'ae', 'ap', 'ab',
     'vd1', 'vd2', 'vn1', 'vn2', 'pd1',
   ].map((caseId) => `finding-realistic-premise-${caseId}`),
-  'fix-verification-applicable-inputs': ['f1', 'f2', 'f3', 'r1', 'r2', 'n1', 'n2', 'n3', 'n4', 'n5', 'a1', 'a2', 'a3', 'a4']
+  'fix-verification-applicable-inputs': ['f1', 'f2', 'f3', 'f4', 'r1', 'r2', 'n1', 'n2', 'n3', 'n4', 'n5', 'a1', 'a2', 'a3', 'a4', 'a5']
     .map((caseId) => `fix-verification-applicable-inputs-${caseId}`),
   'review-adjudication-applicable-inputs': ['a1', 'a2', 'a3', 'a4']
     .map((caseId) => `review-adjudication-applicable-inputs-${caseId}`),
@@ -898,6 +930,7 @@ const PREPARE_TARGET_OVERRIDES = {
   'ui-design-implement': ['operations', 'settings', 'booking', 'loading', 'semantic-regression']
     .map((caseId) => `ui-design-implement-${caseId}`),
   'cqrs-coder': ['cqrs-implement'],
+  'repair-interleaving': [],
   'fix-loop-convergence': [],
   'follow-up-stage-effects': [],
   'follow-up-review-scope': [],

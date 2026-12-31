@@ -68,6 +68,18 @@ describe('runtime-provider loader', () => {
     rmSync(root, { recursive: true, force: true });
   });
 
+  it('inherits the Manager step-end prompt and lets a project replace it with nonblank text', () => {
+    const input = { globalConfigDir: globalDir, projectConfigDir: projectDir };
+    const lines = ['version: 1', 'manager:', '  prompt:', '    event:'];
+    writeRuntimeYaml(globalDir, [...lines, '      step-end: global']);
+    writeRuntimeYaml(projectDir, ['version: 1']);
+    expect(resolveRuntimeProviderFile(input)?.manager?.prompt.event['step-end']).toBe('global');
+    writeRuntimeYaml(projectDir, [...lines, '      step-end: project']);
+    expect(resolveRuntimeProviderFile(input)?.manager?.prompt.event['step-end']).toBe('project');
+    writeRuntimeYaml(projectDir, [...lines, '      step-end: "  "']);
+    expect(() => resolveRuntimeProviderFile(input)).toThrow();
+  });
+
   it('Given a missing file, When loading a single path, Then it returns undefined (C1)', () => {
     mkdirSync(globalDir, { recursive: true });
     expect(loadRuntimeProviderFileAt(join(globalDir, RUNTIME_PROVIDER_FILENAME))).toBeUndefined();

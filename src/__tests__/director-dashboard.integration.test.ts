@@ -56,6 +56,8 @@ import { ConversationImageStore } from '../infra/conversations/imageAttachments.
 import { answerInquiry, createInquiry } from '../infra/goals/inquiry.js';
 import { StandaloneInquiryStore } from '../infra/goals/standalone-inquiries.js';
 import { GoalStore } from '../infra/goals/store.js';
+import { TaskStore } from '../infra/task/store.js';
+import { TaskLifecycleService } from '../infra/task/taskLifecycleService.js';
 import * as goalGit from '../infra/goals/git.js';
 import * as goalGitCommand from '../infra/goals/git-command.js';
 import { FileEventStore } from '../infra/daemon/eventStore.js';
@@ -4661,8 +4663,7 @@ it('projects Board tasks without reading logs or exposing task instructions or w
   ] });
   expect(byGoal.get(queued.id)?.activity).toEqual({ status: 'queued', tasks: [{ id: expect.any(String), name: 'queued-task' }] });
   expect(byGoal.get(waiting.id)?.activity).toEqual({ status: 'waiting' });
-  expect(byGoal.get(merging.id)).toMatchObject({ lane: 'merge' });
-  expect(byGoal.get(merging.id)?.activity).toBeUndefined();
+  expect(byGoal.get(merging.id)).toMatchObject({ lane: 'work', activity: { status: 'waiting' } });
   expect(board.inventory.goals.find(({ repository }) => repository === 'alternate')?.activity).toEqual({ status: 'waiting' });
   expect(JSON.stringify(board)).not.toMatch(/private-task-instructions|private\/workflows|internal|different-goal-task|standalone-task|previous-task/u);
 
@@ -4736,6 +4737,99 @@ it.each(['transferred', 'fired'] as const)('withholds a %s Board assignment when
   } finally { metadata.mockRestore(); }
 });
 
+it.each(['initial clone', 'retry', 'retry after resubmission'] as const)('tracks prepared PRs across snapshots and resubmissions (%s)', async (scenario) => {
+  const goals = new GoalStore(repository);
+  const base = goalRecord();
+  const pullRequest = { number: 7, url: 'https://github.com/example/fixture/pull/7' };
+  const completion = {
+    goalBranch: base.branch, goalSha: 'a'.repeat(40), targetBranch: 'main', summary: 'Verified', instructions: [],
+    changeSummary: { filesChanged: 1, additions: 1, deletions: 0, files: [], truncated: false, totalsTruncated: false },
+  };
+  const goal = await goals.create({ ...base, status: 'awaiting_merge', completion, pullRequest });
+  const store = new TaskStore(repository);
+  const service = new TaskLifecycleService(repository, store.getTasksFilePath(), store);
+  const remote = 'https://github.com/example/fixture.git';
+  const queued = service.enqueuePrMergeTask({
+    goalId: goal.id, prNumber: pullRequest.number, prUrl: pullRequest.url, headBranch: goal.branch,
+    baseBranch: goal.integrationBranch, headSha: 'b'.repeat(40), headRepositoryUrl: remote,
+    headRepositoryPushUrls: [remote], workflow: 'merge-prepare', until: 'prepare', method: 'squash',
+    worktreePath: join(repository, 'clone'), threatCheckMaxDiffBytes: 1024,
+  });
+  await goals.update(goal.id, (current) => ({ ...current, completion: { ...completion, goalSha: 'e'.repeat(40) } }));
+  const snapshot = changeAfterDirectorSnapshot(async () => {
+    const time = new Date().toISOString();
+    store.update(({ tasks }) => ({ tasks: tasks.map((task) => ({ ...task, status: 'running', started_at: time })) }));
+    service.recordPrMergeClonePrepared(queued.name, undefined, 'e'.repeat(40));
+    if (scenario !== 'initial clone') {
+      const retryHead = 'f'.repeat(40);
+      if (scenario === 'retry after resubmission') {
+        await goals.update(goal.id, (current) => ({ ...current, completion: { ...completion, goalSha: retryHead } }));
+      }
+      service.recordPrMergeKnownRemoteHead(queued.name, retryHead);
+      service.recordPrMergePushedHead(queued.name, 'c'.repeat(40), retryHead, 'caccia');
+    }
+    store.update(({ tasks }) => ({ tasks: tasks.map((task) => task.name !== queued.name ? task : {
+      ...task, status: 'completed', started_at: time, completed_at: time, run_slug: 'prepared-run',
+      completion: { success: true, interrupted: false, mergeOutcome: 'prepared', preparedPrHeadSha: 'c'.repeat(40) },
+    }) }));
+  });
+  try {
+    const board = await json('state?board=1');
+    expect(board.inventory.goals.find(({ goalId }) => goalId === goal.id)).toMatchObject({ lane: 'merge', preparedPrNumber: 7 });
+  } finally { snapshot.mockRestore(); }
+  expect((await json('state')).inventory.goals.find(({ goalId }) => goalId === goal.id))
+    .toMatchObject({ lane: 'merge', preparedPrNumber: 7 });
+
+  await goals.update(goal.id, (current) => ({ ...current, completion: { ...completion, goalSha: 'd'.repeat(40) } }));
+  for (const state of [await json('state'), await json('state?board=1')]) {
+    const item = state.inventory.goals.find(({ goalId }) => goalId === goal.id);
+    expect(item?.lane).toBe('work');
+    expect(item?.preparedPrNumber).toBeUndefined();
+  }
+});
+
+it.each(['prepared', 'failed after push'] as const)('keeps the next preparation linked after removing its predecessor (%s)', async (outcome) => {
+  const goals = new GoalStore(repository);
+  const base = goalRecord();
+  const pullRequest = { number: 7, url: 'https://github.com/example/fixture/pull/7' };
+  const completion = {
+    goalBranch: base.branch, goalSha: 'a'.repeat(40), targetBranch: 'main', summary: 'Verified', instructions: [],
+    changeSummary: { filesChanged: 1, additions: 1, deletions: 0, files: [], truncated: false, totalsTruncated: false },
+  };
+  const goal = await goals.create({ ...base, status: 'awaiting_merge', completion, pullRequest });
+  const store = new TaskStore(repository);
+  const service = new TaskLifecycleService(repository, store.getTasksFilePath(), store);
+  const remote = 'https://github.com/example/fixture.git';
+  const enqueue = (headSha: string) => service.enqueuePrMergeTask({
+    goalId: goal.id, prNumber: pullRequest.number, prUrl: pullRequest.url, headBranch: goal.branch,
+    baseBranch: goal.integrationBranch, headSha, headRepositoryUrl: remote,
+    headRepositoryPushUrls: [remote], workflow: 'merge-prepare', until: 'prepare', method: 'squash',
+    worktreePath: join(repository, 'clone'), threatCheckMaxDiffBytes: 1024,
+  });
+  const finish = (name: string, head: string, success: boolean) => {
+    const time = new Date().toISOString();
+    store.update(({ tasks }) => ({ tasks: tasks.map((task) => task.name !== name ? task : {
+      ...task, started_at: time, completed_at: time, run_slug: name,
+      ...(success ? { status: 'completed' as const, completion: { success, interrupted: false,
+        mergeOutcome: 'prepared' as const, preparedPrHeadSha: head } }
+        : { status: 'failed' as const, merge_pushed_head_sha: head, failure: { error: 'CI failed' } }),
+    }) }));
+  };
+  const first = enqueue(completion.goalSha);
+  const pushed = 'b'.repeat(40);
+  finish(first.name, pushed, outcome === 'prepared');
+  const displayed = async () => (await json('state')).inventory.goals.find(({ goalId }) => goalId === goal.id);
+  expect((await displayed())?.lane).toBe(outcome === 'prepared' ? 'merge' : 'work');
+  const second = enqueue(pushed);
+  finish(second.name, 'c'.repeat(40), true);
+  expect(await displayed()).toMatchObject({ lane: 'merge', preparedPrNumber: 7 });
+
+  store.update(({ tasks }) => ({ tasks: tasks.filter(({ name }) => name !== first.name) }));
+  expect(await displayed()).toMatchObject({ lane: 'merge', preparedPrNumber: 7 });
+  await goals.update(goal.id, (current) => ({ ...current, completion: { ...completion, goalSha: 'd'.repeat(40) } }));
+  expect((await displayed())?.lane).toBe('work');
+});
+
 it('updates Board lanes from the same tasks as activity when work changes after the snapshot', async () => {
   const store = new GoalStore(repository);
   const base = goalRecord();
@@ -4754,28 +4848,37 @@ it('updates Board lanes from the same tasks as activity when work changes after 
     store.create({ ...base, id: randomUUID() }),
     store.create({ ...base, id: randomUUID(), questions: [registeredQuestion] }),
     store.create({ ...base, id: randomUUID(), executionStatus: 'paused' }),
-    store.create({ ...base, id: randomUUID(), status: 'awaiting_merge', completion, title: 'A named goal' }),
+    store.create({ ...base, id: randomUUID(), status: 'awaiting_merge', completion, pullRequest, title: 'A named goal' }),
   ]);
   const baseTask = { created_at: '2026-11-02T10:00:00Z', started_at: null, completed_at: null };
   const preparingTask = { ...baseTask, name: 'preparing', goal_id: preparing.id, merge_task: true, status: 'running' };
   const preparedTask = { ...baseTask, name: 'prepared', goal_id: prepared.id, merge_task: true, status: 'completed',
-    run_slug: 'prepared-run', merge_until: 'prepare', pr_number: pullRequest.number, pr_url: pullRequest.url,
+    merge_initial_head_sha: completion.goalSha, run_slug: 'prepared-run', merge_until: 'prepare', pr_number: pullRequest.number, pr_url: pullRequest.url,
     branch: base.branch, base_branch: base.integrationBranch,
     completion: { success: true, interrupted: false, mergeOutcome: 'prepared', preparedPrHeadSha: 'a'.repeat(40) } };
-  const malformedTask = { ...structuredClone(preparedTask), name: 'malformed-pr', goal_id: malformed.id };
+  const firstPass = { ...structuredClone(preparedTask), name: 'first-pass', goal_id: malformed.id,
+    completion: { ...preparedTask.completion, preparedPrHeadSha: 'b'.repeat(40) } };
+  const malformedTask = { ...structuredClone(preparedTask), name: 'malformed-pr', goal_id: malformed.id,
+    merge_initial_head_sha: 'b'.repeat(40), completion: { ...preparedTask.completion, preparedPrHeadSha: 'c'.repeat(40) } };
   const failedTask = { ...baseTask, name: 'retry', goal_id: failed.id, status: 'failed' };
   const answeringTask = { ...baseTask, name: 'answering', goal_id: answering.id, status: 'running' };
   const file = join(repository, '.takt', 'tasks.yaml');
-  await writeFile(file, stringify({ tasks: [preparingTask, preparedTask, malformedTask, failedTask, answeringTask] }));
+  await writeFile(file, stringify({ tasks: [preparingTask, preparedTask, firstPass, malformedTask, failedTask, answeringTask] }));
+  const list = await json('state');
+  expect(list.inventory.goals).toEqual(expect.arrayContaining([
+    expect.objectContaining({ goalId: preparing.id, lane: 'work' }),
+    expect.objectContaining({ goalId: malformed.id, lane: 'merge', preparedPrNumber: 7 }),
+    expect.objectContaining({ goalId: reopened.id, lane: 'work' }),
+  ]));
   const before = await json('state?board=1');
   expect(before.inventory.goals).toEqual(expect.arrayContaining([
     expect.objectContaining({ goalId: preparing.id, lane: 'work', activity: { status: 'finishing', tasks: [{ id: expect.any(String), name: 'preparing' }] } }),
-    expect.objectContaining({ goalId: prepared.id, lane: 'merge', attentionReasons: ['paused'] }),
+    expect.objectContaining({ goalId: prepared.id, lane: 'work', attentionReasons: ['paused'] }),
     expect.objectContaining({ goalId: malformed.id, lane: 'merge', preparedPrNumber: 7 }),
     expect.objectContaining({ goalId: failed.id, lane: 'work', attentionReasons: ['failed'] }),
     expect.objectContaining({ goalId: answering.id, lane: 'work', attentionReasons: ['answer'], activity: expect.objectContaining({ status: 'running' }) }),
     expect.objectContaining({ goalId: paused.id, lane: 'work', attentionReasons: ['paused'] }),
-    expect.objectContaining({ goalId: reopened.id, lane: 'merge', title: 'A named goal', acceptanceCriteriaVersion: 1 }),
+    expect.objectContaining({ goalId: reopened.id, lane: 'work', title: 'A named goal', acceptanceCriteriaVersion: 1 }),
   ]));
   expect(before.inventory.inquiries.map(({ body }) => body)).toContain(registeredQuestion.body);
   expect(before.inventory.inquiries.map(({ body }) => body)).not.toContain(laterQuestion.body);
@@ -4787,6 +4890,7 @@ it('updates Board lanes from the same tasks as activity when work changes after 
       { ...preparingTask, status: 'completed' },
       preparedTask,
       { ...baseTask, name: 'new-finish', goal_id: prepared.id, merge_task: true, status: 'running' },
+      firstPass,
       { ...malformedTask, pr_url: 'invalid-url' },
       { ...failedTask, status: 'pending' },
       { ...baseTask, name: 'reopened-work', goal_id: reopened.id, status: 'pending' },
@@ -4796,11 +4900,10 @@ it('updates Board lanes from the same tasks as activity when work changes after 
   try {
     const { inventory } = await json('state?board=1');
     const byId = new Map(inventory.goals.map((item) => [item.goalId, item]));
-    expect(byId.get(preparing.id)?.lane).toBe('merge');
-    expect(byId.get(preparing.id)?.activity).toBeUndefined();
+    expect(byId.get(preparing.id)).toMatchObject({ lane: 'work', activity: { status: 'waiting' } });
     expect(byId.get(prepared.id)).toMatchObject({ lane: 'work', activity: { status: 'finishing', tasks: [{ name: 'new-finish' }] } });
     expect(byId.get(prepared.id)?.preparedPrNumber).toBeUndefined();
-    expect(byId.get(malformed.id)).toMatchObject({ lane: 'merge' });
+    expect(byId.get(malformed.id)).toMatchObject({ lane: 'work', activity: { status: 'waiting' } });
     expect(byId.get(malformed.id)?.preparedPrNumber).toBeUndefined();
     expect(byId.get(failed.id)).toMatchObject({ lane: 'work', attentionReasons: ['answer'], activity: { status: 'queued' } });
     expect(byId.get(reopened.id)).toMatchObject({ lane: 'work', title: 'A named goal', acceptanceCriteriaVersion: 2,
@@ -4809,6 +4912,16 @@ it('updates Board lanes from the same tasks as activity when work changes after 
     expect(byId.get(answering.id)?.attentionReasons).toBeUndefined();
     expect(inventory.inquiries.map(({ body }) => body).sort()).toEqual([laterQuestion.body, 'Unrelated standalone question'].sort());
   } finally { snapshot.mockRestore(); }
+
+  await writeFile(file, stringify({ tasks: [
+    firstPass, malformedTask,
+    { ...baseTask, name: 'final-review', goal_id: malformed.id, merge_task: true, status: 'failed' },
+  ] }));
+  for (const state of [await json('state'), await json('state?board=1')]) {
+    const result = state.inventory.goals.find(({ goalId }) => goalId === malformed.id);
+    expect(result).toMatchObject({ lane: 'work', attentionReasons: ['failed'] });
+    expect(result?.preparedPrNumber).toBeUndefined();
+  }
 });
 
 it('withholds Board task details when a repository changes owner during the snapshot', async () => {
@@ -4960,6 +5073,71 @@ it('cleans temporary and unreferenced image copies when Clipboard preparation fa
   } finally { prepare.mockRestore(); }
 });
 
+it('uses only daemon provider and model overrides even when the Web server has its own environment', async () => {
+  const { ConversationModelReader } = await import('../features/web-ui/conversation-model-reader.js');
+  vi.stubEnv('TAKT_PROVIDER', 'codex');
+  vi.stubEnv('TAKT_MODEL', 'web-model');
+  await writeFile(join(directory, 'runtime.yaml'), [
+    'version: 1', 'provider:', '  profiles:', '    main:', '      provider: claude-sdk',
+    '      model: opus', '  defaults:', '    profile: main',
+  ].join('\n'));
+  const reader = new ConversationModelReader();
+  const input = { configDirectory: directory, assignment: { kind: 'daemon', repositoryDirectories: [] } } as const;
+  try {
+    const daemon = { ...input, overrides: { provider: 'codex', model: 'daemon-model' } };
+    expect(await reader.read(daemon)).toBe('loading');
+    await vi.waitFor(async () => expect(await reader.read(daemon)).toEqual({ provider: 'codex', model: 'daemon-model' }),
+      { timeout: 15_000, interval: 200 });
+    await vi.waitFor(async () => expect(await reader.read({ ...input, overrides: {} }))
+      .toEqual({ provider: 'claude-sdk', model: 'opus' }), { timeout: 15_000, interval: 200 });
+    expect(process.env.TAKT_MODEL).toBe('web-model');
+  } finally { reader.close(); }
+});
+
+it('shows the current conversation model before the first turn and after configuration changes', async () => {
+  await writeFile(join(directory, 'config.yaml'), 'provider: mock\n');
+  await mkdir(join(repository, '.takt'), { recursive: true });
+  const config = join(repository, '.takt', 'config.yaml');
+  await writeFile(config, 'provider: mock\nmodel: project-model\n');
+  const path = `state?target=${conversationId(manager(repository))}` as const;
+  expect((await json('state?target=director')).conversation.conversationModel).toBe('loading');
+  await vi.waitFor(async () => expect((await json('state?target=director')).conversation.conversationModel)
+    .toEqual({ provider: 'mock', model: null }), { timeout: 15_000, interval: 200 });
+  expect((await json(path)).conversation.conversationModel).toEqual({ provider: 'mock', model: 'project-model' });
+  await writeFile(config, 'provider: mock\nmodel: updated-model\n');
+  expect((await json(path)).conversation.conversationModel).toEqual({ provider: 'mock', model: 'updated-model' });
+});
+
+it.each(['director', 'manager'])('clears only the selected %s session and retains its model and events', async (role) => {
+  const selected = role === 'director' ? director : manager(repository);
+  const other = role === 'director' ? manager(repository) : director;
+  const target = role === 'director' ? 'director' : conversationId(selected);
+  const tui = await openTui(selected, { provider: 'mock', model: 'selected-model' });
+  const otherTui = await openTui(other);
+  expect(await otherTui.submit({ kind: 'message', text: 'other' })).toMatchObject({ kind: 'accepted' });
+  expect(await tui.submit({ kind: 'message', text: 'before' })).toMatchObject({ kind: 'accepted' });
+  await fixture.settled();
+  const expectedModel = { provider: 'mock', model: 'selected-model' };
+  await vi.waitFor(async () => expect((await json(`state?target=${target}`)).conversation.conversationModel)
+    .toEqual(expectedModel), { timeout: 15_000, interval: 200 });
+
+  const clear = { kind: 'message', target, text: '/clear', clientOperationId: randomUUID() };
+  expect((await api('commands', clear)).status).toBe(202);
+  await fixture.settled();
+  const { conversation } = await json(`state?target=${target}`);
+  expect(conversation.conversationModel).toEqual(expectedModel);
+  expect(conversation.clearedThrough).toBeGreaterThan(0);
+  expect((await fixture.store.read(conversationId(other)))?.state.session.sessionId).toBe('test');
+  expect((await fixture.events.readTurns(conversationId(selected))).map(({ message }) => message)).toEqual(['before', '/clear']);
+  expect(executed).toHaveBeenCalledTimes(2);
+  expect((await api('commands', { kind: 'message', target, text: 'after' })).status).toBe(202);
+  await fixture.settled();
+  expect(executed).toHaveBeenLastCalledWith('selected-model', undefined);
+  expect((await api('commands', clear)).status).toBe(202);
+  await fixture.settled();
+  expect((await fixture.store.read(conversationId(selected)))?.state.session.sessionId).toBe('test');
+});
+
 it('queues a Web message on a current daemon and inherits the preceding TUI turn model and session', async () => {
   const tuiA = await openTui(director, { provider: 'mock', model: 'first-tui-model' });
   const tuiB = await openTui(director, { provider: 'mock', model: 'selected-in-tui' });
@@ -4970,6 +5148,8 @@ it('queues a Web message on a current daemon and inherits the preceding TUI turn
     await vi.waitFor(() => expect(executed).toHaveBeenCalledExactlyOnceWith('first-tui-model', undefined));
     expect(await tuiB.submit({ kind: 'message', text: 'TUIでモデルを変更' })).toMatchObject({ kind: 'accepted', queuedMessageCount: 1 });
 
+    const clear = await api('commands', { kind: 'message', target: 'director', text: '/clear', clientOperationId: randomUUID() });
+    expect(clear.status).toBe(409);
     const response = await api('commands', { kind: 'message', target: 'director', text: 'Webで継続' });
     expect(response.status, await response.clone().text()).toBe(202);
   } finally { held.resolve(); }
