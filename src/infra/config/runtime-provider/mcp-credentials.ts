@@ -75,7 +75,7 @@ export function warnLegacyRuntimeCredentials(path: string, servers: Record<strin
         keys.push(`${prefix}.headers.${key}`);
       }
     }
-    for (const { value, key } of mcpUrlCredentials(server.url)) {
+    for (const { value, key } of mcpUrlCredentials(server.url, 'query')) {
       if (containsLiteral(value)) keys.push(`${prefix}.url.${key}`);
     }
   }

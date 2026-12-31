@@ -103,6 +103,38 @@ describe('redactMcpServerForLog (MCP-ENV secret redaction)', () => {
     expect(http.url).toBe('https://example.invalid/mcp?access_token=<redacted>&view=compact');
   });
 
+  it('redacts credential values in URL fragments from logs and identities', () => {
+    const credential = 'fixture-fragment-credential';
+    const server = {
+      type: 'http',
+      url: `https://example.invalid/mcp#auth=${credential}&view=compact`,
+    } as const;
+    const safeUrl = 'https://example.invalid/mcp#auth=<redacted>&view=compact';
+
+    const logged = redactMcpServerForLog(server);
+    const identity = buildMcpServerIdentity('remote', server);
+
+    expect(logged.url).toBe(safeUrl);
+    expect(identity).toContain(safeUrl);
+    expect(identity).not.toContain(credential);
+  });
+
+  it('resolves file credentials in URL queries but not fragments', () => {
+    const resolvedNames: string[] = [];
+    expect(() => interpolateMcpEnv({
+      type: 'http',
+      url: 'https://example.invalid/mcp?auth=${MCP_QUERY_CREDENTIAL}#auth=${MCP_FRAGMENT_CREDENTIAL}',
+    }, {}, {
+      serverName: 'remote',
+      resolve: (name) => {
+        resolvedNames.push(name);
+        return `file-${name}`;
+      },
+    })).toThrow('MCP server configuration references undefined environment variable "MCP_FRAGMENT_CREDENTIAL"');
+
+    expect(resolvedNames).toEqual(['MCP_QUERY_CREDENTIAL']);
+  });
+
   it.each(['x', 'fixture-long-userinfo-value'])('redacts URL userinfo with query-like text (%#) and preserves the actual URL', (value) => {
     const userinfo = `fixture-user:fixture-private&token=${value}&fixture-tail`;
     const queryCredential = 'fixture-query-value';

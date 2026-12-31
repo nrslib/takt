@@ -144,22 +144,16 @@ interface McpUrlCredential {
   readonly key: string;
 }
 
-export function mcpUrlCredentials(url: string): McpUrlCredential[] {
-  const credentials: McpUrlCredential[] = [];
-  const authority = /^[^/?#]*:\/\/([^/?#]*)/.exec(url)?.[0];
-  const schemeEnd = url.indexOf('://') + 3;
-  const at = authority?.lastIndexOf('@') ?? -1;
-  if (at >= schemeEnd) {
-    credentials.push({ start: schemeEnd, value: url.slice(schemeEnd, at), key: 'userinfo' });
-  }
-  const authorityEnd = authority?.length ?? 0;
-  const queryStart = url.indexOf('?', authorityEnd);
-  const fragmentStart = url.indexOf('#', authorityEnd);
-  if (queryStart === -1 || (fragmentStart !== -1 && fragmentStart < queryStart)) return credentials;
-  const queryEnd = url.indexOf('#', queryStart);
-  const query = url.slice(queryStart + 1, queryEnd === -1 ? undefined : queryEnd);
-  let offset = queryStart + 1;
-  for (const field of query.split('&')) {
+type McpUrlCredentialScope = 'query' | 'query-and-fragment';
+
+function collectMcpUrlCredentials(
+  url: string,
+  start: number,
+  end: number,
+  credentials: McpUrlCredential[],
+): void {
+  let offset = start;
+  for (const field of url.slice(start, end).split('&')) {
     const separator = field.indexOf('=');
     if (separator === -1) {
       offset += field.length + 1;
@@ -172,6 +166,25 @@ export function mcpUrlCredentials(url: string): McpUrlCredential[] {
       credentials.push({ start: offset + separator + 1, value, key });
     }
     offset += field.length + 1;
+  }
+}
+
+export function mcpUrlCredentials(url: string, scope: McpUrlCredentialScope): McpUrlCredential[] {
+  const credentials: McpUrlCredential[] = [];
+  const authority = /^[^/?#]*:\/\/([^/?#]*)/.exec(url)?.[0];
+  const schemeEnd = url.indexOf('://') + 3;
+  const at = authority?.lastIndexOf('@') ?? -1;
+  if (at >= schemeEnd) {
+    credentials.push({ start: schemeEnd, value: url.slice(schemeEnd, at), key: 'userinfo' });
+  }
+  const authorityEnd = authority?.length ?? 0;
+  const queryStart = url.indexOf('?', authorityEnd);
+  const fragmentStart = url.indexOf('#', authorityEnd);
+  if (queryStart !== -1 && (fragmentStart === -1 || queryStart < fragmentStart)) {
+    collectMcpUrlCredentials(url, queryStart + 1, fragmentStart === -1 ? url.length : fragmentStart, credentials);
+  }
+  if (scope === 'query-and-fragment' && fragmentStart !== -1) {
+    collectMcpUrlCredentials(url, fragmentStart + 1, url.length, credentials);
   }
   return credentials;
 }

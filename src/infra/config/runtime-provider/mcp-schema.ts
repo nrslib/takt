@@ -211,7 +211,7 @@ export function interpolateMcpEnv(
       env: interpolateRecord(server.env, env, fileValue),
     };
   } else {
-    const locations = mcpUrlCredentials(server.url);
+    const locations = mcpUrlCredentials(server.url, 'query');
     const url = interpolateString(server.url, env, (name, offset) => locations.some(({ start, value }) =>
       offset >= start && offset < start + value.length) ? fileValue(name) : undefined);
     const { headers, refs } = interpolateMcpHeaders(server.headers, env, (header, name, native) => {
@@ -292,7 +292,7 @@ function redactMcpArgs(args: string[] | undefined): string[] | undefined {
 
 function redactMcpUrl(url: string): string {
   let safe = url;
-  for (const { start, value } of mcpUrlCredentials(url).reverse()) {
+  for (const { start, value } of mcpUrlCredentials(url, 'query-and-fragment').reverse()) {
     safe = safe.slice(0, start) + REDACTED + safe.slice(start + value.length);
   }
   return safe;
