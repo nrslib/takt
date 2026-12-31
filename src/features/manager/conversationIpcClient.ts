@@ -278,9 +278,11 @@ export class ConversationIpcClient {
     socket.on('error', (error) => { if (this.socket === socket) this.disconnect(error); });
     socket.once('close', () => { if (this.socket === socket) this.disconnect(new Error('Daemon disconnected')); });
     socket.resume();
+    const features = this.features;
     await this.requestRead('open', { ...resolved,
       ...(this.agentOverrides === undefined ? {} : { agentOverrides: this.agentOverrides }),
-      ...(this.features?.goalAgreementVersions === true && resolved.assignment.kind === 'daemon' ? { goalAgreementVersions: true } : {}),
+      ...(features?.goalAgreementVersions === true && resolved.assignment.kind === 'daemon' ? { goalAgreementVersions: true } : {}),
+      ...(features?.structuredGoalProposalEvents === true ? { structuredGoalProposalEvents: true } : {}),
     }, (value) => {
       const result = z.object({ attachmentId: z.uuid(), read: ConversationReadMetadataSchema }).strict().parse(value);
       this.attachmentId = result.attachmentId;

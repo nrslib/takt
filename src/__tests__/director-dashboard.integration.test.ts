@@ -3,6 +3,7 @@ import { createElement } from 'react';
 import { render } from 'ink-testing-library';
 import { DirectorView } from '../features/director/DirectorView.js';
 import { directorNotificationTargetPrefix } from '../features/director/notificationDisplay.js';
+import { ManagerView } from '../features/manager/ManagerView.js';
 import type { AssistantCliOverrides } from '../core/config/provider-resolution.js';
 import type { TurnResult } from '../core/daemon/messages.js';
 import { buildRunPaths, buildRunPathsFromRunsDirectory } from '../core/workflow/run/run-paths.js';
@@ -14,6 +15,7 @@ import { stripAnsi } from '../shared/utils/text.js';
 import { appendFile, mkdir, readFile, readdir, realpath, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { once } from 'node:events';
 import type { Server } from 'node:http';
+import type { Socket } from 'node:net';
 import type { Worker as ThreadWorker, WorkerOptions } from 'node:worker_threads';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -29,6 +31,8 @@ import { FileWatchRecords } from '../infra/daemon/watchRecords.js';
 import * as privateFiles from '../infra/daemon/privateFile.js';
 import { createConversationIpcServer } from '../features/daemon/conversationIpcServer.js';
 import { connectConversationIpc, DIRECTOR_HELLO_ID } from '../features/daemon/conversationReadiness.js';
+import * as conversationReadiness from '../features/daemon/conversationReadiness.js';
+import * as daemonLifecycle from '../features/daemon/lifecycle.js';
 import * as conversationFrames from '../features/daemon/conversationFrames.js';
 import { ConversationRequestSchema } from '../features/daemon/conversationRequests.js';
 import { TaskDispatcher } from '../features/daemon/taskDispatcher.js';
@@ -36,7 +40,7 @@ import * as proposalFormalVerification from '../features/manager/proposalFormalV
 import { getLabel } from '../shared/i18n/index.js';
 import { ConversationReadMetadataSchema } from '../features/manager/conversationTransferReceiver.js';
 import { ConversationIpcClient } from '../features/manager/conversationIpcClient.js';
-import type { PreparedConversationRuntime } from '../features/manager/conversationRuntime.js';
+import type { ConversationRuntime, PreparedConversationRuntime } from '../features/manager/conversationRuntime.js';
 import { createManagerTurnExecutor } from '../features/manager/turnExecutor.js';
 import { RunMetaManager } from '../features/tasks/execute/runMeta.js';
 import { prepareWorkflowExecutionBundle, publishWorkflowExecutionBundle } from '../features/tasks/execute/workflowExecutionBundle.js';
@@ -51,6 +55,8 @@ import { getGlobalConfigDir } from '../infra/config/paths.js';
 import { invalidateGlobalConfigCache, loadGlobalConfig, saveGlobalConfig } from '../infra/config/global/globalConfig.js';
 import { updateSettingsYaml } from '../infra/config/settingsYaml.js';
 import { conversationId } from '../infra/conversations/identity.js';
+import { ConversationActorSchema, ConversationAgentOverridesSchema, ConversationAssignmentSchema, ConversationIdSchema,
+  PortBindingSchema } from '../infra/conversations/schema.js';
 import { ConversationImageStore } from '../infra/conversations/imageAttachments.js';
 import { answerInquiry, createInquiry } from '../infra/goals/inquiry.js';
 import { StandaloneInquiryStore } from '../infra/goals/standalone-inquiries.js';
@@ -120,6 +126,7 @@ let directory: string;
 let repository: string;
 let alternateRepository: string;
 let fixture: Awaited<ReturnType<typeof conversationDaemon>>;
+let conversationRuntime: ConversationRuntime;
 let ipc: Awaited<ReturnType<typeof createConversationIpcServer>>;
 let http: Server;
 let origin: string;
@@ -179,7 +186,7 @@ beforeEach(async () => {
     } }) }) },
     strategy: { systemPrompt: 'manager' },
   });
-  fixture = await conversationDaemon(directory, {
+  conversationRuntime = {
     resolve: async (_assignment, _signal, overrides) => ({
       provider: 'mock', model: overrides?.model ?? null, language: 'ja', contextKey: overrides?.model ?? 'test',
       executor: { async execute(input) {
@@ -208,7 +215,8 @@ beforeEach(async () => {
       } },
     }),
     async close() {},
-  });
+  };
+  fixture = await conversationDaemon(directory, conversationRuntime);
   dispatcher = new TaskDispatcher({
     projects: async () => [repository],
     factory: { create: () => ({
@@ -2080,7 +2088,7 @@ it.each(['Web button', 'Web slash command', 'TUI'] as const)(
   },
 );
 
-// 27940676 の labels_{ja,en}.yaml と create-proposal の補足なしの保存コマンド。
+// 27940676 の labels_{ja,en}.yaml に保存された操作の定型文。
 const legacyProposalText = {
   Director: {
     ja: '現在の会話で合意した内容に沿ってゴール案を作成してください。新規登録、保存済みの案の編集、登録済みゴールの書き直しから対象に合う操作を選んでください。対象や内容が未確定なら必要な点を質問し、案は作成しないでください。',
@@ -2097,25 +2105,41 @@ it.each([
   { audience: 'Director', language: 'en' },
   { audience: 'Manager', language: 'ja' },
   { audience: 'Manager', language: 'en' },
-] as const)('restores only the old $language Web button operation in $audience history', async ({ audience, language }) => {
+] as const)('restores old $language Web operations without reclassifying ordinary $audience history', async ({ audience, language }) => {
   const assignment = audience === 'Director' ? director : manager(repository);
   const conversationKey = conversationId(assignment);
   const target = audience === 'Director' ? 'director' : conversationKey;
   const text = legacyProposalText[audience][language];
   const otherText = legacyProposalText[audience === 'Director' ? 'Manager' : 'Director'][language];
   const button = { kind: 'message', text, display: true, requestProposal: true };
-  const cases = [
+  const comment = 'CSV に限定\n列名を含める';
+  const directorCommand = `/make-goal${language === 'ja' ? ' ' : '\t'}${comment}`;
+  const managerMessage = `${text}\n\n${comment}`;
+  const batch = { kind: 'message', requestProposal: true, requestProposalBatch: true };
+  const cases: Array<{ command: { text: string } & Record<string, unknown>; hidden?: true; historyText?: string;
+    goalProposalRequest?: GoalProposalRequest }> = [
     { command: { kind: 'message', text }, historyText: text },
     { command: { ...button, display: false }, hidden: true },
     { command: { ...button, text: otherText }, historyText: otherText },
-    audience === 'Director'
-      ? { command: { kind: 'message', text: '/make-goal Limit to CSV', requestProposal: true, requestProposalBatch: true },
-        historyText: '/make-goal Limit to CSV' }
-      : { command: { ...button, text: `${text}\n\nLimit to CSV` }, historyText: `${text}\n\nLimit to CSV` },
+    ...(audience === 'Director' ? [
+      { command: { ...batch, text: directorCommand }, goalProposalRequest: { mode: 'batch' as const, comment } },
+      { command: { kind: 'message', text: directorCommand }, historyText: directorCommand },
+      { command: { kind: 'message', requestProposal: true, text: directorCommand }, historyText: directorCommand },
+      { command: { kind: 'message', text: '> /make-goal CSV に限定' }, historyText: '> /make-goal CSV に限定' },
+      ...[`> ${directorCommand}`, '`/make-goal CSV に限定`', '```\n/make-goal CSV に限定\n```',
+        '~~~\n/make-goal CSV に限定\n~~~', '/make-goal\nCSV に限定']
+        .map((ordinaryText) => ({ command: { ...batch, text: ordinaryText }, historyText: ordinaryText })),
+    ] : [
+      { command: { ...button, text: managerMessage }, goalProposalRequest: { mode: 'single' as const, comment } },
+      { command: { kind: 'message', text: managerMessage, display: true }, historyText: managerMessage },
+      { command: { ...button, text: `${text}\n${comment}` }, historyText: `${text}\n${comment}` },
+      { command: { ...button, text: `${otherText}\n\n${comment}` }, historyText: `${otherText}\n\n${comment}` },
+    ]),
     { command: { ...button, requestProposalBatch: true }, historyText: text },
     { command: { ...button, imageAttachmentIds: [randomUUID()] }, historyText: text },
     { command: { ...button, proposalReference: { proposalId: randomUUID(), revision: 1 } }, historyText: text },
-    { command: { ...button, goalProposalRequest: { mode: 'single', comment: 'Use CSV' } },
+    { command: { ...button, text: audience === 'Director' ? text : managerMessage,
+      goalProposalRequest: { mode: 'single', comment: 'Use CSV' } },
       goalProposalRequest: { mode: 'single', comment: 'Use CSV' } },
     { command: button, goalProposalRequest: { mode: 'single' } },
   ];
@@ -2129,7 +2153,7 @@ it.each([
       acceptedSequence, lane: 'human', source: 'tui', occurredAt: '2026-12-28T00:00:00Z',
       event: { kind: 'human_command', speaker: { namespace: 'local', id: 'operator' }, command: testCase.command } };
     const result = { operationId, conversationId: conversationKey, generation: acceptedSequence, event,
-      outcome: { kind: 'completed', result: { kind: 'reply', message: 'Saved reply' } } };
+      outcome: { kind: 'completed', result: { kind: 'reply', message: `Saved reply [${acceptedSequence}]` } } };
     const path = join(eventDirectory, `${createHash('sha256').update(eventId).digest('hex')}.json`);
     const stored = JSON.stringify({ state: 'settled', event, result });
     await writeFile(path, stored, { mode: 0o600 });
@@ -2137,20 +2161,77 @@ it.each([
   }));
 
   const { conversation } = await json(`state?target=${target}`);
-  const cursor = conversation.next;
-  if (cursor === null) throw new Error('Expected a previous history page');
-  const { conversation: earlier } = await json(`state?target=${target}&beforeSequence=${cursor.sequence}&beforeRole=${cursor.reply ? 'assistant' : 'user'}`);
-  const userMessages = [...earlier.messages, ...conversation.messages].filter(({ role }) => role === 'user');
-  for (const { operationId, historyText, hidden, goalProposalRequest, path, stored } of events) {
+  expect(conversation.next).not.toBeNull();
+  const messages = [...conversation.messages];
+  for (let cursor = conversation.next; cursor !== null;) {
+    const { conversation: earlier } = await json(`state?target=${target}&beforeSequence=${cursor.sequence}&beforeRole=${cursor.reply ? 'assistant' : 'user'}`);
+    messages.push(...earlier.messages);
+    cursor = earlier.next;
+  }
+  const userMessages = messages.filter(({ role }) => role === 'user');
+  for (const { operationId, historyText, hidden, goalProposalRequest } of events) {
     const entry = userMessages.find(({ id }) => id === operationId);
     if (hidden === true) expect(entry).toBeUndefined();
-    else if (goalProposalRequest !== undefined) expect(entry).toMatchObject({ text: '', goalProposalRequest });
+    else if (goalProposalRequest !== undefined) expect.soft(entry).toMatchObject({ text: '', goalProposalRequest });
     else {
       expect(entry).toMatchObject({ text: historyText });
       expect(entry).not.toHaveProperty('goalProposalRequest');
     }
-    expect(await readFile(path, 'utf8')).toBe(stored);
   }
+  expect((await json(`state?target=${target}`)).conversation.messages).toEqual(conversation.messages);
+
+  const log = await json(`log?agent=${target}`);
+  expect(log.events?.filter(({ type }) => type === '操作' || type === 'あなた')).toEqual(events.filter(({ hidden }) => !hidden)
+    .map(({ goalProposalRequest, historyText }) => goalProposalRequest === undefined ? { type: 'あなた', message: historyText }
+      : { type: '操作', message: goalProposalRequest.comment ?? '', goalProposalMode: goalProposalRequest.mode }));
+
+  const client = await openTui(assignment);
+  const view = assignment.kind === 'daemon'
+    ? createElement(DirectorView, { client, lang: language, startedAt: Date.now(), onExit() {} })
+    : createElement(ManagerView, { client, lang: language, cwd: repository, initialDiagnostics: [],
+      assignment: { ...assignment, repositoryDirectories: [repository] }, onExit() {} });
+  const app = render(view);
+  const withoutWhitespace = (value: string) => value.replace(/\s/gu, '');
+  // Each saved reply delimits its turn, even when an operation and an ordinary message have identical text.
+  const transcriptTurns = () => withoutWhitespace(stripAnsi(app.lastFrame() ?? '')).split(/Savedreply\[\d+\]/u);
+  try {
+    await vi.waitFor(() => expect(transcriptTurns()).toHaveLength(events.length + 1));
+    const turns = transcriptTurns();
+    for (const [index, { command, hidden }] of events.entries()) {
+      if (hidden === true) expect(turns[index]).not.toContain(withoutWhitespace(command.text));
+      else expect.soft(turns[index], `${audience} transcript turn ${index + 1}`).toContain(withoutWhitespace(command.text));
+    }
+  } finally {
+    app.unmount();
+  }
+
+  const legacySocket = await connectConversationIpc(directory, owner, 'director');
+  if (legacySocket === undefined) throw new Error('Legacy Web IPC readiness failed');
+  const received: ReceivedItem[] = [];
+  const rejected: Error[] = [];
+  observeConversationSocket(legacySocket, true, received, rejected);
+  const negotiated = conversationReadiness.conversationFeatures;
+  const features = vi.spyOn(conversationReadiness, 'conversationFeatures').mockImplementation((socket) => {
+    const value = negotiated(socket);
+    return socket === legacySocket ? legacyWebFeatures.parse(value) : value;
+  });
+  const legacy = new ConversationIpcClient(assignment, undefined, { reconnect: false, connectDaemon: async () => legacySocket });
+  clients.push(legacy);
+  try {
+    await legacy.connect();
+    await vi.waitFor(() => expect(legacy.getSnapshot().readStatus).toBe('complete'));
+    expect(rejected).toEqual([]);
+    for (const { operationId, goalProposalRequest, hidden, historyText } of events) {
+      const entry = received.find(({ item }) => item.kind === 'user_message' && item.operationId === operationId);
+      if (hidden === true) expect(entry).toBeUndefined();
+      else expect(entry).toMatchObject({ conversationId: conversationKey, transfer: { purpose: 'snapshot', mode: 'initial' },
+        item: { operationId, message: goalProposalRequest === undefined ? historyText : '' } });
+    }
+  } finally {
+    legacy.close();
+    features.mockRestore();
+  }
+  for (const { path, stored } of events) expect(await readFile(path, 'utf8')).toBe(stored);
   expect(executed).not.toHaveBeenCalled();
 });
 
@@ -2585,6 +2666,184 @@ function useLegacyHello() {
   });
 }
 
+// These fields were accepted by the Web IPC v1 client at 27940676.
+const legacyWebFeatures = z.object({
+  inheritAgentOverrides: z.boolean(), workerStatus: z.boolean(), webOperationIds: z.literal(true).optional(),
+  quintProposalVerification: z.literal(true).optional(), proposalIssueChoice: z.literal(true).optional(),
+  proposalDiscussion: z.literal(true).optional(), directorGoalDeletion: z.literal(true).optional(),
+  directorProposalBatch: z.literal(true).optional(), goalAgreementVersions: z.literal(true).optional(), restartGeneration: z.uuid().optional(),
+});
+const legacyOpen = z.object({
+  conversationId: ConversationIdSchema, assignment: ConversationAssignmentSchema, binding: PortBindingSchema,
+  speaker: ConversationActorSchema, agentOverrides: ConversationAgentOverridesSchema.optional(),
+  goalAgreementVersions: z.literal(true).optional(),
+}).strict();
+const ipcSequence = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
+const legacyLiveMessage = z.object({ kind: z.literal('user_message'), operationId: z.uuid(), message: z.string() }).strict();
+const legacyHistoryMessage = legacyLiveMessage.extend({ operationId: z.string().min(1).max(128),
+  acceptedSequence: ipcSequence, pending: z.boolean() });
+const legacyManagerState = z.looseObject({ state: z.looseObject({
+  assignment: ConversationAssignmentSchema, revision: ipcSequence,
+  proposals: z.array(z.looseObject({ revision: ipcSequence })),
+}).refine(({ assignment, revision, proposals }) => assignment.kind === 'daemon'
+  || proposals.length <= 1 && proposals.every((proposal) => proposal.revision === revision), 'Inconsistent conversation state') });
+
+const transferEnvelope = z.object({ type: z.literal('event'), conversationId: ConversationIdSchema,
+  output: z.discriminatedUnion('kind', [
+    z.object({ kind: z.literal('transfer_start'), transferId: z.uuid(), purpose: z.enum(['snapshot', 'output']),
+      mode: z.enum(['initial', 'delta']).optional(), operationId: z.uuid().nullable() }),
+    z.object({ kind: z.literal('transfer_data'), transferId: z.uuid(), finalFragment: z.boolean(), data: z.string() }),
+    z.object({ kind: z.enum(['transfer_end', 'transfer_error']), transferId: z.uuid() }),
+  ]),
+});
+type TransferStart = Extract<z.infer<typeof transferEnvelope>['output'], { kind: 'transfer_start' }>;
+const wireItem = z.looseObject({ kind: z.string() });
+type ReceivedItem = { legacy: boolean; conversationId: string; transfer: TransferStart; item: z.infer<typeof wireItem> };
+
+function observeConversationSocket(socket: Socket, legacy: boolean, items: ReceivedItem[], rejected: Error[]): void {
+  const decoder = new conversationFrames.ConversationFrameDecoder();
+  const transfers = new Map<string, { transfer: TransferStart; fragments: Buffer[] }>();
+  socket.prependListener('data', (bytes: Buffer) => {
+    try {
+      for (const value of decoder.decode(bytes)) {
+        const frame = transferEnvelope.safeParse(value);
+        if (!frame.success) continue;
+        const { conversationId: id, output } = frame.data;
+        if (output.kind === 'transfer_start') {
+          transfers.set(output.transferId, { transfer: output, fragments: [] });
+        } else if (output.kind === 'transfer_data') {
+          const received = transfers.get(output.transferId);
+          if (received === undefined) throw new Error('Transfer data before start');
+          received.fragments.push(Buffer.from(output.data, 'base64'));
+          if (!output.finalFragment) continue;
+          const item = wireItem.parse(JSON.parse(Buffer.concat(received.fragments).toString('utf8')));
+          received.fragments.length = 0;
+          items.push({ legacy, conversationId: id, transfer: received.transfer, item });
+          if (!legacy) continue;
+          if (item.kind === 'user_message') {
+            const schema = received.transfer.purpose === 'snapshot' ? legacyHistoryMessage : legacyLiveMessage;
+            schema.parse(item);
+          } else if (item.kind === 'state' || item.kind === 'pending' || item.kind === 'running') {
+            legacyManagerState.parse(item);
+          }
+        } else {
+          transfers.delete(output.transferId);
+        }
+      }
+    } catch (error) {
+      rejected.push(new Error('Web IPC receive failed', { cause: error }));
+      socket.destroy();
+    }
+  });
+}
+
+it.each(['history', 'live'] as const)('keeps the running IPC v1 Web dashboard connected across daemon replacement for %s', async (path) => {
+  const legacySockets = new Set<Socket>();
+  const items: ReceivedItem[] = [];
+  const rejected: Error[] = [];
+  let legacy = true;
+  const connect = daemonLifecycle.connectOrStartIndependentDaemon;
+  const connection = vi.spyOn(daemonLifecycle, 'connectOrStartIndependentDaemon').mockImplementation(async (configDirectory) => {
+    const legacyClient = legacy;
+    const socket = await connect(configDirectory);
+    if (legacyClient) legacySockets.add(socket);
+    observeConversationSocket(socket, legacyClient, items, rejected);
+    return socket;
+  });
+  const negotiated = conversationReadiness.conversationFeatures;
+  const features = vi.spyOn(conversationReadiness, 'conversationFeatures').mockImplementation((socket) => {
+    const value = negotiated(socket);
+    return legacySockets.has(socket) && value !== undefined ? legacyWebFeatures.parse(value) : value;
+  });
+  const modern = new DirectorDashboard(directory);
+  onTestFinished(() => { modern.close(); features.mockRestore(); connection.mockRestore(); });
+
+  const assignment = path === 'history' ? director : manager(repository);
+  const id = conversationId(assignment);
+  const target = path === 'history' ? 'director' : id;
+  const statePath = `state?target=${target}` as const;
+  const legacyState = async () => {
+    legacy = true;
+    const response = await api(statePath);
+    expect(rejected.map(({ cause }) => cause)).toEqual([]);
+    expect(response.status, await response.clone().text()).toBe(200);
+    const state = await response.json() as Awaited<ReturnType<typeof modern.read>>;
+    if (state.conversation === undefined) throw new Error('Missing conversation');
+    return state.conversation;
+  };
+  const sendOrdinary = async (text: string) => {
+    const sent = await api('commands', { kind: 'message', target, text });
+    expect(sent.status, await sent.clone().text()).toBe(202);
+    await fixture.settled();
+    return z.object({ operationId: z.uuid() }).parse(await sent.json()).operationId;
+  };
+  const reply = (text: string) => expect.objectContaining({ role: 'assistant', text: `応答 ${text}` });
+
+  const before = 'Read before daemon replacement';
+  await legacyState();
+  const beforeId = await sendOrdinary(before);
+  const previousMessages = expect.arrayContaining([
+    expect.objectContaining({ id: beforeId, role: 'user', text: before }), reply(before),
+  ]);
+  expect((await legacyState()).messages).toEqual(previousMessages);
+  const previousSockets = [...legacySockets];
+  await ipc.close();
+  await fixture.close();
+  const successor = { ...owner, version: 'upgraded' };
+  await writeDaemonOwner(directory, successor);
+  fixture = await conversationDaemon(directory, conversationRuntime);
+  ipc = await createConversationIpcServer(directory, successor, fixture.input);
+
+  if (path === 'live') expect((await legacyState()).messages).toEqual(previousMessages);
+  legacy = false;
+  const query = new URLSearchParams({ target });
+  await modern.read(query);
+  const comment = 'Use CSV';
+  const goalProposalRequest = { mode: 'batch', comment };
+  const proposalImages = ['[Image #1]'];
+  const drafts = ['Export reports', 'Search archived reports'];
+  if (path === 'live') nextManagerProposalResponse = { message: 'Two drafts are ready', proposalAction: { kind: 'create_batch' },
+    summary: drafts.map((objective) => ({ objective, acceptanceCriteria: ['Observe the saved draft'], constraints: [], outOfScope: [] })) };
+  const { operationId } = await modern.sendImageMessage({ command: { kind: 'message', target, text: `/make-goals ${comment}` },
+    images: [clipboardPng.toString('base64')] });
+  await fixture.settled();
+  const current = (await modern.read(query)).conversation;
+  expect(current?.messages).toContainEqual(expect.objectContaining({ id: operationId, role: 'user', text: '', goalProposalRequest, proposalImages }));
+  expect(items).toContainEqual(expect.objectContaining({ legacy: false, conversationId: id, transfer: expect.objectContaining({ purpose: 'output' }),
+    item: expect.objectContaining({ kind: 'user_message', operationId, goalProposalRequest, proposalImages }) }));
+
+  if (path === 'live') {
+    expect(current?.proposals.map(({ objective }) => objective)).toEqual(drafts);
+    await vi.waitFor(() => expect(rejected.length > 0 || items.some((entry) => entry.legacy && entry.conversationId === id
+      && entry.item.kind === 'pending' && entry.transfer.operationId === operationId)).toBe(true));
+    expect(rejected.map(({ cause }) => cause)).toEqual([]);
+    expect(items).toContainEqual(expect.objectContaining({ legacy: true, conversationId: id,
+      transfer: expect.objectContaining({ purpose: 'output' }), item: { kind: 'user_message', operationId, message: '' } }));
+  }
+  const restored = await legacyState();
+  expect(restored.messages).toEqual(previousMessages);
+  if (path === 'live') expect(restored.proposals.map(({ proposalId }) => proposalId)).toEqual([current?.proposals.at(-1)?.proposalId]);
+  expect(items).toContainEqual(expect.objectContaining({ legacy: true, conversationId: id,
+    transfer: expect.objectContaining({ purpose: 'snapshot', mode: path === 'history' ? 'initial' : 'delta' }),
+    item: expect.objectContaining({ kind: 'user_message', operationId, message: '' }) }));
+  expect(restored.messages).not.toContainEqual(expect.objectContaining({ id: operationId, role: 'user', text: expect.stringMatching(/\S/u) }));
+  expect(previousSockets.every((socket) => socket.destroyed)).toBe(true);
+  const upgradedSockets = [...legacySockets].filter((socket) => !previousSockets.includes(socket));
+  expect(upgradedSockets.length).toBeGreaterThan(0);
+  const after = 'Read after proposal operation';
+  const ordinaryId = await sendOrdinary(after);
+  const continued = await legacyState();
+  expect(continued.messages).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: ordinaryId, role: 'user', text: after }), reply(after),
+  ]));
+  expect(items).toContainEqual(expect.objectContaining({ legacy: true, conversationId: id,
+    transfer: expect.objectContaining({ purpose: 'output' }), item: { kind: 'user_message', operationId: ordinaryId, message: after } }));
+  expect(items).toContainEqual(expect.objectContaining({ legacy: true, conversationId: id,
+    transfer: expect.objectContaining({ purpose: 'output' }), item: expect.objectContaining({ kind: 'result', operationId: ordinaryId,
+      result: { kind: 'reply', message: `応答 ${after}` } }) }));
+  expect([...legacySockets].filter((socket) => !socket.destroyed)).toEqual(upgradedSockets);
+});
+
 it('prepares a pasted image on an IPC peer without the newer Web receipt capability', async () => {
   const hello = useLegacyHello();
   try {
@@ -2605,6 +2864,10 @@ it('waits for legacy queued turns before sending once with saved overrides and s
   const parseRequest = ConversationRequestSchema.parse.bind(ConversationRequestSchema);
   const parser = vi.spyOn(ConversationRequestSchema, 'parse').mockImplementation((input, options) => {
     const request = parseRequest(input, options);
+    if (request.method === 'open') {
+      // Validate the original parameters so a current parser cannot strip a new field first.
+      z.object({ params: legacyOpen }).parse(input);
+    }
     if (request.method === 'worker_status') {
       inspection();
       throw new Error('Unsupported legacy request');

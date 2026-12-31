@@ -50,8 +50,14 @@ const record = conversationRecord('/repository');
 const selected = { conversationId: record.id, assignment: record.assignment, binding: record.bindings[0]!, speaker: record.counterpart };
 let submit: (request: Request, socket: FakeSocket) => void;
 let helloOwner: () => typeof doubles.owner;
+let structuredGoalProposalEvents: true | undefined;
 async function respond(request: Request, socket: FakeSocket) {
-  if (request.method === 'hello') { socket.response(request, { owner: helloOwner() }); return; }
+  if (request.method === 'hello') {
+    socket.response(request, { owner: helloOwner(), ...(structuredGoalProposalEvents === undefined ? {} : {
+      features: { inheritAgentOverrides: true, workerStatus: false, structuredGoalProposalEvents },
+    }) });
+    return;
+  }
   if (request.method === 'submit') { submit(request, socket); return; }
   const read = { conversationId: record.id, transferId: randomUUID(), mode: 'initial' as const, revision: 4, stateSequence: 1, operationId: null };
   socket.response(request, { ...(request.method === 'open' ? { attachmentId: randomUUID() } : {}), read });
@@ -66,6 +72,7 @@ beforeEach(() => {
   vi.clearAllMocks(); clients = []; sockets = [];
   doubles.owner.identity.startTime = 'incarnation-one';
   helloOwner = () => doubles.owner;
+  structuredGoalProposalEvents = undefined;
   doubles.ensure.mockReset().mockImplementation(async () => {
     const socket = await connectConversationIpc('/config', doubles.owner);
     if (socket === undefined) throw new Error('Daemon IPC readiness failed');
@@ -79,6 +86,28 @@ beforeEach(() => {
   });
 });
 afterEach(() => { for (const value of clients) value.close(); vi.useRealTimers(); });
+
+it('selects structured proposal events only on the socket that advertised support', async () => {
+  structuredGoalProposalEvents = true;
+  const value = new ConversationIpcClient(record.assignment, { provider: 'mock', model: 'chosen' }, {
+    reconnect: false,
+    async connectDaemon(directory) {
+      const socket = await connectConversationIpc(directory, doubles.owner, 'director');
+      if (socket === undefined) throw new Error('Daemon IPC readiness failed');
+      return socket;
+    },
+  });
+  clients.push(value);
+  await value.connect();
+  expect(sockets[0]?.requests.find(({ method }) => method === 'open')?.params)
+    .toEqual({ ...selected, agentOverrides: { provider: 'mock', model: 'chosen' }, structuredGoalProposalEvents: true });
+
+  sockets[0]?.destroy();
+  structuredGoalProposalEvents = undefined;
+  await value.connect();
+  expect(sockets[1]?.requests.find(({ method }) => method === 'open')?.params)
+    .toEqual({ ...selected, agentOverrides: { provider: 'mock', model: 'chosen' } });
+});
 
 function controlReads(method: 'open' | 'snapshot') {
   const reads: Array<{ request: Request; socket: FakeSocket }> = [];
