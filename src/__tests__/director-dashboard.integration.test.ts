@@ -51,6 +51,8 @@ import { ConversationImageStore } from '../infra/conversations/imageAttachments.
 import { answerInquiry, createInquiry } from '../infra/goals/inquiry.js';
 import { StandaloneInquiryStore } from '../infra/goals/standalone-inquiries.js';
 import { GoalStore } from '../infra/goals/store.js';
+import { TaskStore } from '../infra/task/store.js';
+import { TaskLifecycleService } from '../infra/task/taskLifecycleService.js';
 import * as goalGit from '../infra/goals/git.js';
 import * as goalGitCommand from '../infra/goals/git-command.js';
 import { FileEventStore } from '../infra/daemon/eventStore.js';
@@ -1201,8 +1203,7 @@ it('projects Board tasks without reading logs or exposing task instructions or w
   ] });
   expect(byGoal.get(queued.id)?.activity).toEqual({ status: 'queued', tasks: [{ id: expect.any(String), name: 'queued-task' }] });
   expect(byGoal.get(waiting.id)?.activity).toEqual({ status: 'waiting' });
-  expect(byGoal.get(merging.id)).toMatchObject({ lane: 'merge' });
-  expect(byGoal.get(merging.id)?.activity).toBeUndefined();
+  expect(byGoal.get(merging.id)).toMatchObject({ lane: 'work', activity: { status: 'waiting' } });
   expect(board.inventory.goals.find(({ repository }) => repository === 'alternate')?.activity).toEqual({ status: 'waiting' });
   expect(JSON.stringify(board)).not.toMatch(/private-task-instructions|private\/workflows|internal|different-goal-task|standalone-task|previous-task/u);
 
@@ -1276,6 +1277,99 @@ it.each(['transferred', 'fired'] as const)('withholds a %s Board assignment when
   } finally { metadata.mockRestore(); }
 });
 
+it.each(['initial clone', 'retry', 'retry after resubmission'] as const)('tracks prepared PRs across snapshots and resubmissions (%s)', async (scenario) => {
+  const goals = new GoalStore(repository);
+  const base = goalRecord();
+  const pullRequest = { number: 7, url: 'https://github.com/example/fixture/pull/7' };
+  const completion = {
+    goalBranch: base.branch, goalSha: 'a'.repeat(40), targetBranch: 'main', summary: 'Verified', instructions: [],
+    changeSummary: { filesChanged: 1, additions: 1, deletions: 0, files: [], truncated: false, totalsTruncated: false },
+  };
+  const goal = await goals.create({ ...base, status: 'awaiting_merge', completion, pullRequest });
+  const store = new TaskStore(repository);
+  const service = new TaskLifecycleService(repository, store.getTasksFilePath(), store);
+  const remote = 'https://github.com/example/fixture.git';
+  const queued = service.enqueuePrMergeTask({
+    goalId: goal.id, prNumber: pullRequest.number, prUrl: pullRequest.url, headBranch: goal.branch,
+    baseBranch: goal.integrationBranch, headSha: 'b'.repeat(40), headRepositoryUrl: remote,
+    headRepositoryPushUrls: [remote], workflow: 'merge-prepare', until: 'prepare', method: 'squash',
+    worktreePath: join(repository, 'clone'), threatCheckMaxDiffBytes: 1024,
+  });
+  await goals.update(goal.id, (current) => ({ ...current, completion: { ...completion, goalSha: 'e'.repeat(40) } }));
+  const snapshot = changeAfterDirectorSnapshot(async () => {
+    const time = new Date().toISOString();
+    store.update(({ tasks }) => ({ tasks: tasks.map((task) => ({ ...task, status: 'running', started_at: time })) }));
+    service.recordPrMergeClonePrepared(queued.name, undefined, 'e'.repeat(40));
+    if (scenario !== 'initial clone') {
+      const retryHead = 'f'.repeat(40);
+      if (scenario === 'retry after resubmission') {
+        await goals.update(goal.id, (current) => ({ ...current, completion: { ...completion, goalSha: retryHead } }));
+      }
+      service.recordPrMergeKnownRemoteHead(queued.name, retryHead);
+      service.recordPrMergePushedHead(queued.name, 'c'.repeat(40), retryHead, 'caccia');
+    }
+    store.update(({ tasks }) => ({ tasks: tasks.map((task) => task.name !== queued.name ? task : {
+      ...task, status: 'completed', started_at: time, completed_at: time, run_slug: 'prepared-run',
+      completion: { success: true, interrupted: false, mergeOutcome: 'prepared', preparedPrHeadSha: 'c'.repeat(40) },
+    }) }));
+  });
+  try {
+    const board = await json('state?board=1');
+    expect(board.inventory.goals.find(({ goalId }) => goalId === goal.id)).toMatchObject({ lane: 'merge', preparedPrNumber: 7 });
+  } finally { snapshot.mockRestore(); }
+  expect((await json('state')).inventory.goals.find(({ goalId }) => goalId === goal.id))
+    .toMatchObject({ lane: 'merge', preparedPrNumber: 7 });
+
+  await goals.update(goal.id, (current) => ({ ...current, completion: { ...completion, goalSha: 'd'.repeat(40) } }));
+  for (const state of [await json('state'), await json('state?board=1')]) {
+    const item = state.inventory.goals.find(({ goalId }) => goalId === goal.id);
+    expect(item?.lane).toBe('work');
+    expect(item?.preparedPrNumber).toBeUndefined();
+  }
+});
+
+it.each(['prepared', 'failed after push'] as const)('keeps the next preparation linked after removing its predecessor (%s)', async (outcome) => {
+  const goals = new GoalStore(repository);
+  const base = goalRecord();
+  const pullRequest = { number: 7, url: 'https://github.com/example/fixture/pull/7' };
+  const completion = {
+    goalBranch: base.branch, goalSha: 'a'.repeat(40), targetBranch: 'main', summary: 'Verified', instructions: [],
+    changeSummary: { filesChanged: 1, additions: 1, deletions: 0, files: [], truncated: false, totalsTruncated: false },
+  };
+  const goal = await goals.create({ ...base, status: 'awaiting_merge', completion, pullRequest });
+  const store = new TaskStore(repository);
+  const service = new TaskLifecycleService(repository, store.getTasksFilePath(), store);
+  const remote = 'https://github.com/example/fixture.git';
+  const enqueue = (headSha: string) => service.enqueuePrMergeTask({
+    goalId: goal.id, prNumber: pullRequest.number, prUrl: pullRequest.url, headBranch: goal.branch,
+    baseBranch: goal.integrationBranch, headSha, headRepositoryUrl: remote,
+    headRepositoryPushUrls: [remote], workflow: 'merge-prepare', until: 'prepare', method: 'squash',
+    worktreePath: join(repository, 'clone'), threatCheckMaxDiffBytes: 1024,
+  });
+  const finish = (name: string, head: string, success: boolean) => {
+    const time = new Date().toISOString();
+    store.update(({ tasks }) => ({ tasks: tasks.map((task) => task.name !== name ? task : {
+      ...task, started_at: time, completed_at: time, run_slug: name,
+      ...(success ? { status: 'completed' as const, completion: { success, interrupted: false,
+        mergeOutcome: 'prepared' as const, preparedPrHeadSha: head } }
+        : { status: 'failed' as const, merge_pushed_head_sha: head, failure: { error: 'CI failed' } }),
+    }) }));
+  };
+  const first = enqueue(completion.goalSha);
+  const pushed = 'b'.repeat(40);
+  finish(first.name, pushed, outcome === 'prepared');
+  const displayed = async () => (await json('state')).inventory.goals.find(({ goalId }) => goalId === goal.id);
+  expect((await displayed())?.lane).toBe(outcome === 'prepared' ? 'merge' : 'work');
+  const second = enqueue(pushed);
+  finish(second.name, 'c'.repeat(40), true);
+  expect(await displayed()).toMatchObject({ lane: 'merge', preparedPrNumber: 7 });
+
+  store.update(({ tasks }) => ({ tasks: tasks.filter(({ name }) => name !== first.name) }));
+  expect(await displayed()).toMatchObject({ lane: 'merge', preparedPrNumber: 7 });
+  await goals.update(goal.id, (current) => ({ ...current, completion: { ...completion, goalSha: 'd'.repeat(40) } }));
+  expect((await displayed())?.lane).toBe('work');
+});
+
 it('updates Board lanes from the same tasks as activity when work changes after the snapshot', async () => {
   const store = new GoalStore(repository);
   const base = goalRecord();
@@ -1294,28 +1388,37 @@ it('updates Board lanes from the same tasks as activity when work changes after 
     store.create({ ...base, id: randomUUID() }),
     store.create({ ...base, id: randomUUID(), questions: [registeredQuestion] }),
     store.create({ ...base, id: randomUUID(), executionStatus: 'paused' }),
-    store.create({ ...base, id: randomUUID(), status: 'awaiting_merge', completion, title: 'A named goal' }),
+    store.create({ ...base, id: randomUUID(), status: 'awaiting_merge', completion, pullRequest, title: 'A named goal' }),
   ]);
   const baseTask = { created_at: '2026-11-02T10:00:00Z', started_at: null, completed_at: null };
   const preparingTask = { ...baseTask, name: 'preparing', goal_id: preparing.id, merge_task: true, status: 'running' };
   const preparedTask = { ...baseTask, name: 'prepared', goal_id: prepared.id, merge_task: true, status: 'completed',
-    run_slug: 'prepared-run', merge_until: 'prepare', pr_number: pullRequest.number, pr_url: pullRequest.url,
+    merge_initial_head_sha: completion.goalSha, run_slug: 'prepared-run', merge_until: 'prepare', pr_number: pullRequest.number, pr_url: pullRequest.url,
     branch: base.branch, base_branch: base.integrationBranch,
     completion: { success: true, interrupted: false, mergeOutcome: 'prepared', preparedPrHeadSha: 'a'.repeat(40) } };
-  const malformedTask = { ...structuredClone(preparedTask), name: 'malformed-pr', goal_id: malformed.id };
+  const firstPass = { ...structuredClone(preparedTask), name: 'first-pass', goal_id: malformed.id,
+    completion: { ...preparedTask.completion, preparedPrHeadSha: 'b'.repeat(40) } };
+  const malformedTask = { ...structuredClone(preparedTask), name: 'malformed-pr', goal_id: malformed.id,
+    merge_initial_head_sha: 'b'.repeat(40), completion: { ...preparedTask.completion, preparedPrHeadSha: 'c'.repeat(40) } };
   const failedTask = { ...baseTask, name: 'retry', goal_id: failed.id, status: 'failed' };
   const answeringTask = { ...baseTask, name: 'answering', goal_id: answering.id, status: 'running' };
   const file = join(repository, '.takt', 'tasks.yaml');
-  await writeFile(file, stringify({ tasks: [preparingTask, preparedTask, malformedTask, failedTask, answeringTask] }));
+  await writeFile(file, stringify({ tasks: [preparingTask, preparedTask, firstPass, malformedTask, failedTask, answeringTask] }));
+  const list = await json('state');
+  expect(list.inventory.goals).toEqual(expect.arrayContaining([
+    expect.objectContaining({ goalId: preparing.id, lane: 'work' }),
+    expect.objectContaining({ goalId: malformed.id, lane: 'merge', preparedPrNumber: 7 }),
+    expect.objectContaining({ goalId: reopened.id, lane: 'work' }),
+  ]));
   const before = await json('state?board=1');
   expect(before.inventory.goals).toEqual(expect.arrayContaining([
     expect.objectContaining({ goalId: preparing.id, lane: 'work', activity: { status: 'finishing', tasks: [{ id: expect.any(String), name: 'preparing' }] } }),
-    expect.objectContaining({ goalId: prepared.id, lane: 'merge', attentionReasons: ['paused'] }),
+    expect.objectContaining({ goalId: prepared.id, lane: 'work', attentionReasons: ['paused'] }),
     expect.objectContaining({ goalId: malformed.id, lane: 'merge', preparedPrNumber: 7 }),
     expect.objectContaining({ goalId: failed.id, lane: 'work', attentionReasons: ['failed'] }),
     expect.objectContaining({ goalId: answering.id, lane: 'work', attentionReasons: ['answer'], activity: expect.objectContaining({ status: 'running' }) }),
     expect.objectContaining({ goalId: paused.id, lane: 'work', attentionReasons: ['paused'] }),
-    expect.objectContaining({ goalId: reopened.id, lane: 'merge', title: 'A named goal', acceptanceCriteriaVersion: 1 }),
+    expect.objectContaining({ goalId: reopened.id, lane: 'work', title: 'A named goal', acceptanceCriteriaVersion: 1 }),
   ]));
   expect(before.inventory.inquiries.map(({ body }) => body)).toContain(registeredQuestion.body);
   expect(before.inventory.inquiries.map(({ body }) => body)).not.toContain(laterQuestion.body);
@@ -1327,6 +1430,7 @@ it('updates Board lanes from the same tasks as activity when work changes after 
       { ...preparingTask, status: 'completed' },
       preparedTask,
       { ...baseTask, name: 'new-finish', goal_id: prepared.id, merge_task: true, status: 'running' },
+      firstPass,
       { ...malformedTask, pr_url: 'invalid-url' },
       { ...failedTask, status: 'pending' },
       { ...baseTask, name: 'reopened-work', goal_id: reopened.id, status: 'pending' },
@@ -1336,11 +1440,10 @@ it('updates Board lanes from the same tasks as activity when work changes after 
   try {
     const { inventory } = await json('state?board=1');
     const byId = new Map(inventory.goals.map((item) => [item.goalId, item]));
-    expect(byId.get(preparing.id)?.lane).toBe('merge');
-    expect(byId.get(preparing.id)?.activity).toBeUndefined();
+    expect(byId.get(preparing.id)).toMatchObject({ lane: 'work', activity: { status: 'waiting' } });
     expect(byId.get(prepared.id)).toMatchObject({ lane: 'work', activity: { status: 'finishing', tasks: [{ name: 'new-finish' }] } });
     expect(byId.get(prepared.id)?.preparedPrNumber).toBeUndefined();
-    expect(byId.get(malformed.id)).toMatchObject({ lane: 'merge' });
+    expect(byId.get(malformed.id)).toMatchObject({ lane: 'work', activity: { status: 'waiting' } });
     expect(byId.get(malformed.id)?.preparedPrNumber).toBeUndefined();
     expect(byId.get(failed.id)).toMatchObject({ lane: 'work', attentionReasons: ['answer'], activity: { status: 'queued' } });
     expect(byId.get(reopened.id)).toMatchObject({ lane: 'work', title: 'A named goal', acceptanceCriteriaVersion: 2,
@@ -1349,6 +1452,16 @@ it('updates Board lanes from the same tasks as activity when work changes after 
     expect(byId.get(answering.id)?.attentionReasons).toBeUndefined();
     expect(inventory.inquiries.map(({ body }) => body).sort()).toEqual([laterQuestion.body, 'Unrelated standalone question'].sort());
   } finally { snapshot.mockRestore(); }
+
+  await writeFile(file, stringify({ tasks: [
+    firstPass, malformedTask,
+    { ...baseTask, name: 'final-review', goal_id: malformed.id, merge_task: true, status: 'failed' },
+  ] }));
+  for (const state of [await json('state'), await json('state?board=1')]) {
+    const result = state.inventory.goals.find(({ goalId }) => goalId === malformed.id);
+    expect(result).toMatchObject({ lane: 'work', attentionReasons: ['failed'] });
+    expect(result?.preparedPrNumber).toBeUndefined();
+  }
 });
 
 it('withholds Board task details when a repository changes owner during the snapshot', async () => {
@@ -2958,19 +3071,28 @@ function operationPath({ target, operationId, eventId }: Omit<z.infer<typeof rec
 it('deletes only a confirmed finished goal and retains the receipt after removing it', async () => {
   const store = new GoalStore(repository);
   const finished = await store.create({ ...goalRecord(), title: 'Goal completing during observation' });
-  const active = await store.create({ ...goalRecord(), id: randomUUID(), title: 'Active goal title' });
+  const active = await store.create({ ...goalRecord(), id: randomUUID(), title: 'Paused goal title', executionStatus: 'paused' });
   const updateBetweenReads = changeAfterDirectorSnapshot(() => store.update(finished.id, (goal) =>
     ({ ...goal, executionStatus: 'aborted', title: 'Finished goal title' })));
   const state = await json('state?board=1').finally(() => updateBetweenReads.mockRestore());
   expect(state.directorGoalDeletion).toBe(true);
   const listed = state.inventory.goals.find(({ goalId }) => goalId === finished.id);
   const protectedGoal = state.inventory.goals.find(({ goalId }) => goalId === active.id);
-  if (listed?.deletionVersion === undefined || protectedGoal === undefined) throw new Error('The fixture goals were not projected');
+  if (listed?.deletionVersion === undefined || protectedGoal?.deletionVersion === undefined) throw new Error('The fixture goals were not projected');
   expect(listed).toMatchObject({ lane: 'done', title: 'Finished goal title' });
-  expect(protectedGoal.deletionVersion).toBeUndefined();
+  expect(protectedGoal).toMatchObject({ lane: 'work', executionStatus: 'paused', deletionVersion: expect.stringMatching(/^[a-f0-9]{64}$/u) });
+  expect((await json('state')).inventory.goals.find(({ id }) => id === protectedGoal.id)?.deletionVersion).toBe(protectedGoal.deletionVersion);
   const command = { kind: 'delete-goal', goal: listed.id, confirmation: listed.deletionVersion };
   expect((await api('commands', command)).status).toBe(400);
   expect((await api('commands', { ...command, goal: protectedGoal.id, clientOperationId: randomUUID() })).status).toBe(409);
+
+  const rejected = await api('commands', { kind: 'delete-goal', goal: protectedGoal.id,
+    confirmation: protectedGoal.deletionVersion, clientOperationId: randomUUID() });
+  expect(rejected.status, await rejected.clone().text()).toBe(202);
+  const rejectedReceipt = receiptSchema.parse(await rejected.json());
+  await fixture.settled();
+  expect(await json(operationPath(rejectedReceipt))).toMatchObject({ status: 'failed', message: expect.stringMatching(/Only a completed or aborted goal can be deleted/u) });
+  expect(store.find(active.id)).toMatchObject({ status: 'created', executionStatus: 'paused' });
 
   const held = deferred<void>();
   executionGate = held.promise;
@@ -3007,6 +3129,35 @@ it('deletes only a confirmed finished goal and retains the receipt after removin
   expect(await (await api('commands', confirmed)).json()).toEqual(receipt);
   expect((await api('commands', { ...confirmed, confirmation: command.confirmation })).status).toBe(409);
   expect((await api('commands', { ...confirmed, clientOperationId: randomUUID() })).status).toBe(404);
+});
+
+it('keeps confirmed deletion receipts independent when a middle goal cannot be deleted', async () => {
+  const store = new GoalStore(repository);
+  const goals = [];
+  for (const title of ['First selected', 'Blocked selected', 'Last selected', 'Unselected']) {
+    goals.push(await store.create({ ...goalRecord(), id: randomUUID(), title, executionStatus: 'aborted' }));
+  }
+  const state = await json('state');
+  const selected = goals.slice(0, 3).map((goal) => state.inventory.goals.find(({ goalId }) => goalId === goal.id)!);
+  const receipts = [];
+  for (const [index, goal] of selected.entries()) {
+    if (index === 1) await store.update(goal.goalId, (current) => ({ ...current, objective: 'Changed after confirmation' }));
+    const command = { kind: 'delete-goal', goal: goal.id, confirmation: goal.deletionVersion, clientOperationId: randomUUID() };
+    const response = await api('commands', command);
+    if (index === 1) { expect(response.status).toBe(409); continue; }
+    expect(response.status, await response.clone().text()).toBe(202);
+    const receipt = receiptSchema.parse(await response.json());
+    receipts.push(receipt);
+    await fixture.settled();
+    expect(await json(operationPath(receipt))).toMatchObject({ status: 'completed' });
+    expect(await (await api('commands', command)).json()).toEqual(receipt);
+    expect(await (await api(`acceptance?id=${command.clientOperationId}&target=director`)).json()).toEqual({ status: 'accepted', receipt });
+  }
+  expect(new Set(receipts.map(({ operationId }) => operationId)).size).toBe(2);
+  expect(store.find(goals[0]!.id)).toBeUndefined();
+  expect(store.find(goals[2]!.id)).toBeUndefined();
+  expect(store.find(goals[1]!.id)?.objective).toBe('Changed after confirmation');
+  expect(store.find(goals[3]!.id)?.title).toBe('Unselected');
 });
 
 it('reports Web goal deletion as unavailable on a daemon without the authenticated capability', async () => {

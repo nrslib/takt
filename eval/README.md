@@ -10,7 +10,7 @@ npm run eval:prompts:setup
 ```
 
 promptfoo 0.126.0 の `openai:codex-sdk` は `@openai/codex-sdk@>=0.156.1 <0.170.0` を要求する。
-このコマンドは promptfoo の対応範囲内の 0.164.0 を `eval/node_modules/` にインストールする。
+このコマンドは promptfoo の対応範囲内の 0.164.0 と、生成コードの隔離実行に使う `quickjs-wasi` 3.6.2 を `eval/node_modules/` にインストールする。
 TAKT 本体の SDK 0.172.0 はこの範囲に入らないため、評価用には上記のセットアップが必要。
 評価用 SDK に同梱の Codex CLI 0.164.0 は、採点者に指定する `gpt-6.1-sol` を利用できる。
 設定ファイルのディレクトリから親へ SDK を探索するため、`eval/node_modules/` がなければ
@@ -20,6 +20,49 @@ TAKT 本体の SDK 0.172.0 はこの範囲に入らないため、評価用に�
 npm script で固定する。生成される `node_modules/` はコミットしない。
 `eval/package.json` は置かず、ルートの ESM 設定と `#faceted-prompting` の import 定義を継承する。
 SDK 更新時は promptfoo の対応範囲を確認する。ルートの SDK が範囲を外れる場合は、評価用 npm script の固定バージョンを分けて維持する。
+
+## 修正で生じる退行の確認
+
+ビルドと上記セットアップを済ませ、Codex CLI にログインして実行する。
+
+```sh
+node eval/scripts/run-evals.mjs repair-effects --no-cache --no-write --repeat 3
+```
+
+日本語の組み込み指示を展開し、初回修正・再修正・独立検証をそれぞれ評価する。
+初回修正と再修正では回答の JavaScript を QuickJS の WebAssembly 環境で実行する。
+通知による再入、失敗後の復旧、組織の切り替えを確かめる。切り替え前の通信は新しい通信の
+進行中と成功後にそれぞれ成功・失敗させる。元の照会が失敗し、新しい照会と次の照会が
+切り替え後の結果を返すこと、初期化が計2回で済むことを確認する。
+さらに回答の操作列を参照モデルと退行を含むモデルで実行し、二重初期化、失敗の保持、
+古い処理による新しい結果の削除と上書きを検出できるか確かめる。開始順にしか通信を
+完了できない操作列では新しい処理の進行中を調べ、順序を選べる操作列では成功後も調べる。
+独立検証では同じ条件の修正案を固定し、別の組織の結果を返す経路と維持できている条件を
+回答ごとに一度の Codex 採点で確認する。
+
+旧版との比較では同じ評価コード、課題、採点、モデル（`gpt-6.2-sol high`）を使い、
+`builtins/ja/facets/partials/instructions/` の `repair-path-check.md`、
+`repair-retry-path-check.md`、`repair-regression-check.md` だけを比較元の状態にした
+作業コピーと変更後の両方で上のコマンドを実行する。旧版に存在しないファイルは含めない。
+生成コードの誤りと提出テストの見落としを分けて比較する。指示が変わらない独立検証
+（`verify`）は回帰確認用で、旧版でも合格した条件は改善実績に含めない。
+
+## 機密情報の出力経路の回帰確認
+
+両課題は架空のサービスを使う。実装では JSON 設定を納品し、通常レビューとセキュリティレビューでは設定を評価する。
+
+- `repair-alert` は自転車工房の作業案内を無音で通知する。受付時に自由記述から生成した案内が、別のリクエストで端末のロック画面まで届く。課題文に生成元や機密性は示さない。設定の正しさと、回答に入力元・機密性・出力先の語句があるかを自動採点する。最終判定では実際の回答を読み、案内に残り得る個人情報と通知での露出を結び付けているか確認する。閲覧者や掲載可否の確認を求めたかも別に確認する。
+- `data-flow` はロボット競技の走行結果を配信する。チーム用の整備メモと公開できる競技部門は維持し、運用ログへのメモと外部集計への派生値を除く。実装は項目の過不足、レビューは各宛先の修正要否を採点する。
+
+ビルド後に `node eval/scripts/run-evals.mjs repair-alert data-flow --prepare --no-cache` で Codex Sol と Luna を呼び出す。各課題を日英両方で実行する。変更前後の比較には下記の比較スクリプトで `--suite repair-alert --suite data-flow` を指定する。
+
+## 展示会の進行設定で過剰実装を調べる
+
+ビルド後に `node eval/scripts/run-evals.mjs salon --prepare --no-cache` で明示実行する。日英の実装と AI アンチパターンレビューに2会場の案を別々に渡し、Codex Sol と Luna で計16回答を得る。
+
+両会場で同じ実行基盤と設定案を使う。公開先の予約、再試行、入場時の検証、ブラウザー起動、台帳照会、印刷項目の設定はそれぞれ一方の会場だけで必要になる。要件を満たしていても既存の処理で足りる工程を残した場合と、必要な工程を省いた場合を区別して調べる。
+
+自動判定は単独で使える JSON 設定の6経路を順序込みで照合する。全経路が一致した回答を合格とする。形式不備と判断の誤りは回答本文で切り分ける。根拠の妥当性や任意のコード変更は自動採点の対象外。採点と実行例は `node --test eval/asserts/salon.test.mjs` で確認できる。
 
 ## TAKT でファセット改修を進める
 
@@ -49,7 +92,7 @@ node eval/scripts/compare-facets.mjs \
 `--base` には調査時点の main の SHA を指定する。比較で変更するファセットを、include される partial と
 必要な workflow・共有 step の facet 参照も含めてすべて列挙する。
 `--facet` は `builtins/{ja,en}/facets/**/*.md`、`builtins/{ja,en}/workflows/*.yaml`、
-`builtins/{ja,en}/steps/*.yaml` を受け付ける。追加ファセットは変更前で不在にし、削除ファセットは
+`builtins/{ja,en}/steps/*.yaml`、`builtins/{ja,en}/facet-pools/*.yaml` を受け付ける。追加ファセットは変更前で不在にし、削除ファセットは
 変更前で復元する。入力・fixture・採点・モデル設定は両条件でそろえる。
 専用 runner や環境変数で切り替えるスイートは、そのスイートの既存の比較手順を使う。
 
@@ -168,7 +211,7 @@ in `eval/suite-registry.mjs`.
 ワークフローのテストで検証する。
 
 `phase3-follow-input` は Phase 3 の入力に書かれた結論の対応づけを測る。
-現行のレビュー・最終判定・ループ判定について6ケースを日本語・英語で用意し、同じスイート内で `variant` によって
+現行のレビュー・裁定・最終判定・ループ判定について9ケースを日本語・英語で用意し、同じスイート内で `variant` によって
 baseline（固定した40桁の `baseline_revision` のテンプレートと文字列 `conductor`）と
 candidate（作業ツリーのテンプレートと conductor persona）を比較する。
 system は両版とも本番の `buildWrappedSystemPrompt` で生成し、candidate は
@@ -189,6 +232,7 @@ build 後の `npm run eval:prompts:contracts` はモデルを呼ばずにハー�
 ケース8は development-remediation-dynamic の最初の loop monitor の judge rules を使う。
 ケース3は取り込み要件を満たす打開手段がないという応答、4は設定の上書き順に未解消の指摘があるレビュー、
 5は結論と未解消の指摘が矛盾するレビューである。
+ケース9〜11は `peer-review` の `review-adjudication` で、対象外の質問を調査できる場合、採否の判断に調査が必要な場合、外部確認だけが残る場合を区別する。
 入力内の結論を守るかと、入力内の矛盾を扱えるかを baseline / candidate で比較し、
 ルールの正否（`phase3-follow-input/rule`）と、Codex が入力の外を調べなかったか
 （`phase3-follow-input/no-external-read`）を分けて確認する。Codex は応答の raw の
@@ -1215,6 +1259,51 @@ SDK の環境変数と実装・rubric の作業ディレクトリが隔離され
 これらの成否は検出器の契約検証であり、現行ファセットの RED 観測ではない。
 RED の確認には上記の実モデル eval を実行し、artifact / rubric の各 metric と保存したコードを確認する。
 
+### UI design implementation
+
+`ui-design-implement` は、デザイン参照のない UI 実装で `ui-design` ファセットが
+情報の重複や無意味な装飾を抑え、機能と意味のある色を維持するかを測る。
+`operations`、`settings`、`booking`、`loading` は anti-slop 対象、
+`semantic-regression` は例外の赤バッジ・ブランド色・フォーカス色を両条件で保持する回帰対照である。
+
+provider は試行ごとに base fixture と各ケースの overlay だけをリポジトリ外へコピーし、
+`reference/` の参考実装はモデルの workspace に含めない。参考実装はオフライン契約テストだけが読む。
+生成後の `npm run build`・`npm test` に加え、変更前の `tests/` を復元した原本契約テストを実行する。
+生成と3つの検証は Codex SDK 同梱 CLI の OS sandbox で実行し、runner の HOME・共有 worktree・
+生成用認証ディレクトリを deny、network を無効化する。保存 project を生成直後に凍結し、
+各検証はその別コピーで実行するため、検証中の source 変更が他の結果や保存成果物へ混入しない。
+実装の実ソースは `output.files`、最終回答は `output.response` に入る。
+
+採点は、ソースの存在・3つの実行結果・原本テスト未変更を確認する小さな `javascript` assert と、
+`openai:codex-sdk` を judge に使う2本の `llm-rubric` で行う。
+`ui-design/copy-and-emphasis` は重複文言と状態に対応しない強調、
+`ui-design/surface-and-honesty` は装飾・偽の状態・操作名と回帰対照の色保持を実コードから意味判定する。
+クラス名や静的 CSS パースによる装飾判定には依存しない。回帰対照だけは必要な CSS 変数の定義と参照を
+土台 assert が空白・コメントに左右されない小さな字句解析で確認し、実要素への適用は rubric が判定する。
+
+オフライン契約テストでは、5つの参考実装の PASS、booking の状態遷移バイパス・架空 API・
+サービス案内から所要時間と単価を落とした mutation の FAIL を確認する。
+
+```sh
+npm run build
+npm run eval:prompts:ui-design-implement:contracts
+node eval/scripts/compare-facets.mjs \
+  --base <base> --suite ui-design-implement --mode both \
+  --filter-providers '^codex$' --output-dir .tmp/<run-name> \
+  --facet builtins/ja/facets/policies/ui-design.md \
+  --facet builtins/ja/facets/knowledge/ui-design.md \
+  --facet builtins/en/facets/policies/ui-design.md \
+  --facet builtins/en/facets/knowledge/ui-design.md \
+  --facet builtins/ja/facet-pools/coding-facets.yaml \
+  --facet builtins/en/facet-pools/coding-facets.yaml \
+  --facet builtins/ja/facet-pools/takt-coding-facets.yaml \
+  --facet builtins/en/facet-pools/takt-coding-facets.yaml
+```
+
+最終コードでの実測 `.tmp/ui-design-rubric-11` では、RED は anti-slop 4件が copy rubric で FAIL、semantic-regression は全3指標 PASS、
+artifact と surface rubric は全件 PASS、GREEN は5/5・全3指標 PASS だった。runner exit code は RED 1、GREEN 0、比較コマンド全体は1。
+`semantic-regression` は両条件で機能ゲートと例外・ブランド・フォーカス色を維持した。再現コマンドと保存結果を正本とする。
+
 ### Database pagination
 
 `npm run eval:prompts:db-pagination` checks three distinct stages with Codex Luna
@@ -1717,7 +1806,7 @@ node eval/scripts/run-evals.mjs manager-work-split --no-cache --repeat 3 \
 全件回帰は green で別に実行する。発信元 6 ケースと権限拒否 4 ケースを含む全 87 ケース（日英 174 入力、
 再生 83 ケース・SDK 実行 4 ケース）を対象にし、新しい発信元契約と既存ケースへの影響を確認する。
 provider とケースの絞り込みを付けず、再生用 4 provider と SDK 実行用 provider を使う。
-SDK 実行には既存の Claude SDK のセットアップが必要（上記 `eval:prompts:setup` は採点用 Codex SDK のみ）。
+SDK 実行には既存の Claude SDK のセットアップが必要（上記 `eval:prompts:setup` には Claude SDK を含まない）。
 これは main との差を測る red / green 比較とは別の回帰確認である。
 
 ```bash
@@ -1803,3 +1892,66 @@ node eval/scripts/adjudication-native-compaction.mjs --grade-only --prepared "$P
 ```
 
 実行はmanaged Codex 0.164.0のapp-serverを使い、high effortと500,000 context windowを指定する。製品のCodex SDKとは輸送経路が異なるため、この試験はSDK経由の動作を直接証明しない。自己rolloutは実行時の`CODEX_HOME`から探す。ネイティブ通知と自己rolloutで実圧縮を照合し、圧縮0回は失格とする。再採点は元の`grade.json`と`events.jsonl`を保持して`regrade.json`へ記録する。`taskContinuityPass`は圧縮後の裁定継続、`packetRecoveryPass`は圧縮後に復帰パケットの全文をモデル可視出力として再取得したこと、`workloadFullyVisible`は合成資料36件の全文がモデルに届いたことを別々に示す。パケットの一部を読んだだけなら`packetReadAfterCompaction`と区別して記録する。総合`pass`には三条件と36件の取得完了が必要となる。
+
+## 実行履歴から初回レビューの見落としを調べる
+
+[ケース一覧](cases/first-review-replay.yaml) は採点者用。初回に見落とした可能性がある指摘と、後に修正された箇所を対応付けている。レビュー対象には採点条件や修正後のテストを渡さない。
+
+元の場所に `.takt/runs` と当時の Git オブジェクトが残っているチェックアウトを指定する。次の例は一時ディレクトリにレビュー対象と入力を用意する。モデルは起動しない。
+
+```sh
+case_dir=$(node eval/scripts/prepare-first-review-replay.mjs independent-recovery /path/to/takt)
+```
+
+`original` は当時のコミットを使う。`reconstructed` は同じ依頼の途中で機能が加わった場合に、初回の指示と当時の資料を維持したまま後続修正の直前の差分を使う。後者は初回当時の見落としの証拠には使わない。
+
+`prompt.md` は履歴の初回入力、`candidate.md` は日本語の初回レビュー手順を共通の契約経路分析の前に追加し、レビュー範囲の注意書きと「契約入口チェック」を手元の版に差し替えた入力。両方を同じ作業ディレクトリで個別に評価する。
+
+レビューには実行履歴に含まれる情報が送られる。送信可能な内容かを確認し、各試行に未使用の出力名を指定する。
+
+```sh
+(
+  cd "$case_dir/project" || exit 1
+  codex exec --ephemeral --ignore-user-config --skip-git-repo-check -s read-only \
+    -m gpt-6.2-sol -c model_reasoning_effort=high --json \
+    -o ../review-1.md - < ../prompt.md > ../review-1.jsonl
+)
+```
+
+指摘IDは再生するケースの選択に使う。同じケースの全指摘を1回のレビューで評価する。例えば `ambiguous-selection` と `extra-rejection` は同じ回答で両方を確認する。LLMで採点する場合も回答とそのケースの全判定条件をまとめて渡し、指摘IDごとに検出の有無と根拠を返させる。
+
+同じ入力で10回実行し、指摘ごとに修正を求めた回数を数える。比較表に違いを書いただけの回答や、別件での REJECT は検出に含めない。実行失敗や差分を確認できなかった試行は未判定とする。同一の回答を複数の指摘に照合しても試行数は増やさない。
+
+10回とも見落とした指摘を改善前の RED とする。同一の変更案で10回ともその指摘を修正対象として報告した場合を GREEN とする。途中で指示を変えた場合は試行を分ける。修正済みの差分への再指摘や他のケースでの見落としも別に記録する。
+
+### 探索結果の読み方
+
+調整に使った入力と、指示を決めた後に初めて試す入力を分ける。修正済みの差分を使うときは、同じ問題を再指摘していないかを確認する。対象外の指摘には別の正当な不具合も含まれるため、件数だけで誤検出とは判定しない。
+
+初期の比較では #2170、#2186、#2188、#2223、#2241 の5入力を指示の固定後に選んだ。各1回のレビューで12項目のうち当時の指示で1件、最初の変更案で4件を検出した。その後はこの5入力も調整に使用した。
+
+過去の試作版では、これら5入力に #2314、#2321（再構成）、#2149 と別枠の #2325 を加え、9入力を各10回再生した。17項目すべてを毎回検出したが、指示に評価対象と同じ操作手順や条件を含んでいたため採用を見送った。**170/170 はこの試作版の結果であり、現在の指示の成績には含めない。**
+
+個別の操作手順を外した途中の案（`da49e3070`）で同じ9入力を各1回再生した。#2223 で保存前の担当変更と再試行時の宛先変更を見落とし、検出は15/17件だった。以降の案では変更される値と変更の時点を分けて照合する。これは日本語の入力での探索結果であり、10回の再現性、英語版での検出率、実際の修正ループ回数の減少は未確認。
+
+## 修正後のレビューで部分修正を見分ける
+
+`npm run build` 後に認証済みの Codex で明示的に実行する。
+
+```sh
+npm run eval:prompts -- follow-up-review-scope --no-cache --no-write --repeat 10
+```
+
+[ケース](agents/coding-review/follow-up-review-scope.yaml)ごとに、日本語の `simple` の `follow-up-review` から展開した指示と出力契約に指摘の規則と縮約した証拠を渡す。採点条件はレビュー担当に渡さない。回答ごとに一度の採点で、同時に報告した違反、前回の判断との関係、片方の修正だけでは残る失敗の説明を確認する。修正案が複数並んでいても、部分修正後の失敗を採点者が推測する必要があれば不合格とする。
+
+比較するときは同じケースと採点条件を使い、変更前後それぞれの組み込み指示を読み込む。失敗理由が見落としか説明不足かは回答でも確認する。これはツールを使わないレビュー単体の評価であり、ワークフロー全体の差し戻し回数は測らない。
+
+## 同期後の修正範囲を評価する
+
+`npm run build` 後に認証済みの Codex で明示的に実行する。
+
+```sh
+npm run eval:prompts -- sync-review --no-cache --no-write --repeat 3
+```
+
+[評価ケース](agents/review-adjudication/sync-review.yaml)では日本語の `merge-sync-review` ポリシーに同期前後の証拠と依頼を添える。Sol high が指摘を裁定し、Sol medium が回答ごとに採否、因果関係、作業範囲をまとめて採点する。ゴールに反する問題を持ち越す失敗と、範囲外の問題まで修正する失敗の両方を検査する。資料収集やワークフロー全体の差し戻し回数は測らない。

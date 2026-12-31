@@ -219,6 +219,7 @@ async function createSharedServer(
     openCodeServer = await withExecutionSecrets(credentials, () => startOpenCodeServer({
       runtime,
       mcpServerNames: [...Object.keys(serverConfig ?? {}), ...Object.keys(relay?.input.servers ?? {})],
+      ...(preparedMcp?.env === undefined ? {} : { mcpEnvironment: preparedMcp.env }),
       port,
       timeoutMs: OPENCODE_SERVER_START_TIMEOUT_MS,
       ...(childProcessEnv === undefined ? {} : { childProcessEnv }),

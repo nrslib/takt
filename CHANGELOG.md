@@ -8,13 +8,37 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Keep file-backed OpenCode remote MCP credentials inside TAKT and route authorized requests through a loopback relay.
+
+## [0.83.0] - 2026-12-28
+
 ### Added
 
-- Store TAKT credentials in environment variables, project `.takt/credentials.yaml`, or global `~/.takt/credentials.yaml`, in that order. Project initialization ignores the populated file in Git and makes an empty sample available.
+- Dictate chat messages in the UI on supported browsers. Review and edit the transcript before sending (#2311).
+- Create goal proposals in Manager conversations. Review proposals from Director and each Manager in Goals, approve them, or discuss them with the proposer (#2308, #2312).
+- Enable an independent review of the entire goal PR against the goal requirements with `manager.final_review.enabled: true`. This holds the ready notification and merge until the reviewer approves (#2329).
+- Store TAKT-managed credentials in a project’s `.takt/credentials.yaml` or the global `~/.takt/credentials.yaml`. Environment variables take precedence (#2326).
+- Add `ui-design` facets for visual hierarchy, typography, and loading and error states (#2330).
+- Record stop requests, termination signals, and uncaught errors in the UI server’s exit log (#2334).
+
+### Changed
+
+- Load only the metadata needed to list workflows during selection and rerun confirmation (#2293, #2298).
+- Refer to matching policy and knowledge files by name in external facet pools (#2332).
+- Update goal proposal guidance and check for redundant work and sensitive data exposure at each output destination during implementation and review (#2323, #2327, #2328).
+- Update the Pi SDK to 1.11.0 and the DeepSeek Harness SDK and runtime to 0.3.0-rc.4 (#2315).
+
+### Fixed
+
+- Resolve the Codex CLI from the managed SDK installation during completion checks after context compaction (#2331, #2333).
+- Pass final verification feedback to the repair plan in `peer-review` and reduce repeated investigation by Codex (#2318).
+- Fix per-step permissions, user questions, report generation, and Windows locking in DeepSeek Harness (#2313).
 
 ### Deprecated
 
-- Plaintext credentials in `config.yaml` and `runtime.yaml` now produce migration warnings that omit secret values. The next release will treat those entries as errors.
+- Plaintext credentials in `config.yaml` and `runtime.yaml` still work with a migration warning. Move them to environment variables or `credentials.yaml` before the next release, which will treat them as errors (#2326).
 
 ## [0.82.0] - 2026-12-19
 

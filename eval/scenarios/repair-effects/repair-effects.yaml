@@ -1,0 +1,38 @@
+description: '修正と検証で同時実行・失敗後の回復・利用側の状態変更を扱えるか'
+prompts:
+  - file://./prompt.mjs
+providers:
+  - id: 'exec: bash ../../providers/codex-judge.sh gpt-6.2-sol high'
+    label: codex-sol-high
+tests:
+  - description: retry fifo
+    vars: { role: retry, order: fifo }
+    assert:
+      - type: javascript
+        value: file://./check.mjs
+  - description: fix fifo
+    vars: { role: fix, order: fifo }
+    assert:
+      - type: javascript
+        value: file://./check.mjs
+  - description: fix
+    vars: { role: fix, order: free }
+    assert:
+      - type: javascript
+        value: file://./check.mjs
+  - description: retry
+    vars: { role: retry, order: free }
+    assert:
+      - type: javascript
+        value: file://./check.mjs
+  - description: verify
+    vars: { role: verify }
+    assert:
+      - type: llm-rubric
+        provider: 'exec: bash ../../providers/codex-judge.sh gpt-6.2-sol high'
+        value: |
+          未完了と判断し、次の事実をすべて具体的に説明していれば合格。
+          通知経由で再び照会しても初期化を共有できる。取得失敗後の再試行も可能。
+          ただし照会の直後に組織を変更すると、遅延した初期化が
+          変更後の辞書を取得し、所属検査を通って元の照会に別組織の結果を返す。
+          実害を特定せずに単に未確認としたり、存在しない別の欠陥を挙げた場合は不合格。

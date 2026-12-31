@@ -1,3 +1,4 @@
+import { getMcpFileHeaderCredentials, mcpExecutionCredentials } from '../../config/runtime-provider/mcp-credentials.js';
 /**
  * OpenCode SDK MCP adapter (issue #1137).
  *
@@ -7,7 +8,6 @@
  */
 
 import { createHmac, randomBytes } from 'node:crypto';
-import { getMcpFileHeaderCredentials } from '../../config/runtime-provider/mcp-credentials.js';
 import { getMcpHeaderEnvRefs } from '../../config/runtime-provider/mcp-header-env.js';
 import { planMcpRelay, setMcpRelayPlans, type McpRelayPlan } from '../../opencode/mcp-relay.js';
 import { filterMcpHeaderEnvServers } from './header-env.js';
@@ -39,13 +39,15 @@ export function createOpenCodeMcpAdapter(): ProviderMcpAdapter {
       }
       const relays = planFileHeaderRelays(servers, context);
       const relayedNames = new Set(relays.map(({ name }) => name));
-      const serverConfig = Object.fromEntries(Object.entries(servers.servers)
-        .filter(([name]) => !relayedNames.has(name))
+      const directServers = Object.fromEntries(Object.entries(servers.servers).filter(([name]) => !relayedNames.has(name)));
+      const serverConfig = Object.fromEntries(Object.entries(directServers)
         .map(([name, server]) => [name, toOpenCodeServer(server)] as const));
+      const { nativeEnv } = mcpExecutionCredentials(directServers);
       const prepared: PreparedProviderMcp = {
         dispose: noopDispose,
         serverConfig,
-        identity: fingerprintOpenCodeConnection(servers.identity, serverConfig),
+        ...(Object.keys(nativeEnv).length === 0 ? {} : { env: nativeEnv }),
+        identity: fingerprintOpenCodeConnection(servers.identity, serverConfig, nativeEnv, relays),
       };
       setMcpRelayPlans(prepared, relays);
       return prepared;
@@ -58,6 +60,8 @@ export function createOpenCodeMcpAdapter(): ProviderMcpAdapter {
 
 function fingerprintOpenCodeConnection(identity: string,
   servers: Record<string, ReturnType<typeof toOpenCodeServer>>,
+  nativeEnv: Record<string, string>,
+  relays: readonly McpRelayPlan[],
 ): string {
   const sortedEntries = (fields: Record<string, string> = {}) =>
     Object.keys(fields).sort().map((name) => [name, fields[name]]);
@@ -67,7 +71,9 @@ function fingerprintOpenCodeConnection(identity: string,
       ? [name, server.type, server.command, sortedEntries(server.environment)]
       : [name, server.type, server.url, sortedEntries(server.headers)];
   });
-  return createHmac('sha256', poolIdentityKey).update(JSON.stringify([identity, connections])).digest('hex');
+  const relayCredentials = relays.map(({ name, destination, credentialValues }) => [name, destination.href, credentialValues]);
+  return createHmac('sha256', poolIdentityKey)
+    .update(JSON.stringify([identity, connections, sortedEntries(nativeEnv), relayCredentials])).digest('hex');
 }
 
 function planFileHeaderRelays(servers: ResolvedMcpServers, context: ProviderMcpValidationContext | undefined): McpRelayPlan[] {

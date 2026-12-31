@@ -73,7 +73,7 @@ const defaultClient = new OpenCodeClient();
 
 function getOpenCodeCredentials(options: OpenCodeCallOptions): (string | undefined)[] {
   const relayCredentials = getMcpRelayPlans(options.preparedMcp).flatMap(({ credentialValues }) => credentialValues);
-  return [options.opencodeApiKey, ...relayCredentials];
+  return [options.opencodeApiKey, ...relayCredentials, ...Object.values(options.preparedMcp?.env ?? {})];
 }
 
 export function callOpenCode(

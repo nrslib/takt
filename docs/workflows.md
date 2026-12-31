@@ -562,7 +562,9 @@ For nested callable workflows, keep pool selection at the owning top-level workf
 
 #### External pool
 
-A workflow can reference a named external pool resource with `uses` instead of defining the pool inline. External pools are self-contained: candidate facet references resolve only against the pool file's own `policies` / `knowledge` section maps, resolved relative to the pool file's directory. An external pool never captures the caller workflow's same-named aliases, and the caller cannot merge or override the pool's candidates or section maps.
+A workflow can reference a named external pool resource with `uses` instead of defining the pool inline. Candidate references first use the pool's own `policies` / `knowledge` mappings. Relative paths in those mappings or in candidates resolve from the pool file's directory. An unmapped bare name resolves to `facets/policies/<name>.md` or `facets/knowledge/<name>.md` under the resource root that contains `facet-pools/`. For example, a pool in `.takt/facet-pools/` resolves a bare policy name under `.takt/facets/policies/`.
+
+If the matching file is missing, loading fails. Lookup stays within the selected pool's resource root, and the caller cannot supply aliases or override the pool's candidates or mappings. A facet's `{extends:...}` parent must be beside that facet file. `{{include:...}}` partials come from the same pool resource root.
 
 ```yaml
 facet_pools:
@@ -587,14 +589,6 @@ steps:
 The referenced `facet-pools/implementation-fix.yaml` defines exactly one pool resource:
 
 ```yaml
-policies:
-  transaction-correctness: ../facets/policies/transaction-correctness.md
-  backward-compatibility: ../facets/policies/backward-compatibility.md
-
-knowledge:
-  backend-api: ../facets/knowledge/backend-api.md
-  database-transaction: ../facets/knowledge/database-transaction.md
-
 candidates:
   - id: backend
     description: Handle API, repository, and server-side implementation
@@ -1416,7 +1410,7 @@ The merge command checks fork threats before starting the workflow, whether a PR
 
 The default `takt merge` workflow, `merge-review-fix-simple`, synchronizes the PR with its base branch. A clean sync skips the full review and proceeds to push; every AI conflict resolution calls `review-fix-simple`, on both initial synchronization and resynchronization. After gathering context, one read-only reviewer uses facets suited to the changes. Separate steps adjudicate findings, plan and apply fixes, verify completion, and review again. The review path also completes the final requirement check before joining the shared flow: push changes, run the Caccia effect, check CI and GitHub review and mergeability on its returned head, then merge. An aborted child workflow stops the merge and produces a PR comment. CI failures enter the recovery process described below. Select `merge-review-fix` for parallel specialist reviews.
 
-After synchronization, `merge-prepare` and `merge-review-fix-simple` review the entire cumulative PR diff and incoming base-branch changes. They fix only incorrect conflict resolution and defects caused by combining the two sides, including defects in non-conflicted files. Pre-existing issues unrelated to synchronization are recorded with reasons and carried forward without triggering fix planning, implementation, or rejection at the final check. Clean synchronization still skips the full review, and normal development review and adjudication criteria remain unchanged.
+After synchronization, `merge-prepare` and `merge-review-fix-simple` review the cumulative PR diff and incoming base changes. They fix conflict resolution mistakes and defects caused by combining the two sides, including in non-conflicted files. The same repair plan includes PR regressions and omissions that violate the goal's acceptance criteria or constraints or an explicit request to repair the entire PR, even if they predate synchronization. Repairs cover only synchronization damage when explicitly limited to it or when neither a goal nor a PR-wide repair request is supplied. Out-of-scope findings are carried forward with reasons. Clean synchronization still skips the full review.
 
 ### CI-gated review
 

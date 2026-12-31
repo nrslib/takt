@@ -18,7 +18,7 @@ import {
   sep,
 } from 'node:path';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
-import { isScopeRef, parseScopeRef } from '#faceted-prompting';
+import { isResourcePath, isScopeRef, parseScopeRef, resolveResourcePath } from '#faceted-prompting';
 import type { FacetType } from '../../infra/config/paths.js';
 import {
   getBuiltinWorkflowsDir,
@@ -35,6 +35,7 @@ import {
   getFacetPoolLookupDirs,
   resolveFacetPoolResource,
 } from '../../infra/config/loaders/facetPoolLookupDirectories.js';
+import { expandPoolFacetIncludes, facetRootFromCandidateDir, getPoolFacetIncludeRoots, getPoolLocalFacetPath } from '../../infra/config/loaders/facetPoolLocalFacet.js';
 import { resolveFacetPath } from '../../infra/config/loaders/resource-resolver.js';
 import {
   getStepFragmentLookupDirs,
@@ -135,7 +136,7 @@ const STEP_FACET_FIELDS = {
   knowledge: 'knowledge',
   instruction: 'instructions',
 } as const satisfies Record<string, FacetType>;
-const INCLUDE_PATTERN = /\{\{include:([a-z-]+)\/([A-Za-z0-9._/-]+)\}\}/g;
+const INCLUDE_PATTERN = /\{\{\s*include\s*:\s*([a-z-]+)\/([A-Za-z0-9._/-]+)\s*\}\}/g;
 const EXTENDS_LINE_PATTERN = /^[ \t]*\{extends:\s*([^}]+?)\s*\}[ \t]*$/gm;
 
 function isRecord(value: unknown): value is RawRecord {
@@ -221,13 +222,6 @@ function normalizeFacetType(value: unknown): FacetType | undefined {
 
 function uniquePaths(paths: readonly string[]): string[] {
   return [...new Set(paths.map((entry) => resolve(entry)))];
-}
-
-function facetRootFromCandidateDir(candidateDir: string): string {
-  const candidateName = basename(candidateDir);
-  return Object.values(FACET_SECTIONS).includes(candidateName as FacetType)
-    ? dirname(candidateDir)
-    : join(candidateDir, 'facets');
 }
 
 function resourceError(label: string, targetPath: string, detail: string): Error {
@@ -317,6 +311,8 @@ class DependencyPlanner {
   readonly #files = new Map<string, string>();
   readonly #destinationsBySource = new Map<string, string>();
   readonly #sourcesByDestination = new Map<string, string>();
+  readonly #facetDestinations = new Map<string, string>();
+  readonly #plannedFacetDependencies = new Set<string>();
   readonly #assetRootsBySource = new Map<string, string>();
   readonly #workflowsInProgress = new Set<string>();
   readonly #facetsInProgress = new Set<string>();
@@ -535,7 +531,6 @@ class DependencyPlanner {
     sourcePath: string,
     destination: string,
     trustedRoot?: string,
-    dependencyRootsByType?: Readonly<Record<FacetType, readonly string[]>>,
   ): void {
     if (!Array.isArray(pool.candidates)) return;
     for (const candidate of pool.candidates) {
@@ -546,7 +541,14 @@ class DependencyPlanner {
       ] as const) {
         if (!(field in candidate)) continue;
         const rewrite = (value: unknown): unknown => {
-          if (typeof value === 'string' && isRecord(section) && Object.hasOwn(section, value)) return value;
+          if (typeof value === 'string') {
+            if (isRecord(section) && Object.hasOwn(section, value)) return value;
+            if (trustedRoot !== undefined && !isResourcePath(value) && !isScopeRef(value)) {
+              const path = getPoolLocalFacetPath(trustedRoot, facetType, value);
+              if (path === undefined) throw new Error(`Workflow Maker could not resolve ${facetType} facet "${value}"`);
+              value = path;
+            }
+          }
           return this.#rewriteFacetReferenceValue(
             value,
             facetType,
@@ -555,7 +557,6 @@ class DependencyPlanner {
             trustedRoot,
             true,
             false,
-            dependencyRootsByType?.[facetType],
           );
         };
         candidate[field] = Array.isArray(candidate[field])
@@ -584,32 +585,17 @@ class DependencyPlanner {
     if (!this.#files.has(destination)) {
       const raw = parseRecord(resource.content, resource.path);
       const trustedRoot = dirname(resolvedPool.candidateDir);
-      const dependencyRoots = (facetType: FacetType): readonly string[] => uniquePaths([
-        join(resolvedPool.candidateDir, 'facets', facetType),
-        ...resolvedPool.candidateDirs.map((candidateDir) => (
-          join(dirname(candidateDir), 'facets', facetType)
-        )),
-      ]);
-      const dependencyRootsByType: Record<FacetType, readonly string[]> = {
-        personas: dependencyRoots('personas'),
-        policies: dependencyRoots('policies'),
-        knowledge: dependencyRoots('knowledge'),
-        instructions: dependencyRoots('instructions'),
-        'output-contracts': dependencyRoots('output-contracts'),
-      };
       this.#rewriteFacetSections(
         raw,
         resource.path,
         destination,
         trustedRoot,
-        dependencyRootsByType,
       );
       this.#rewriteFacetPoolCandidates(
         raw,
         resource.path,
         destination,
         trustedRoot,
-        dependencyRootsByType,
       );
       this.#files.set(destination, stringifyYaml(raw));
     }
@@ -1177,7 +1163,6 @@ class DependencyPlanner {
     ownerSource: string,
     ownerDestination: string,
     trustedRoot?: string,
-    dependencyRootsByType?: Readonly<Record<FacetType, readonly string[]>>,
   ): void {
     for (const [sectionName, facetType] of Object.entries(FACET_SECTIONS)) {
       const section = raw[sectionName];
@@ -1193,7 +1178,6 @@ class DependencyPlanner {
           trustedRoot,
           true,
           true,
-          dependencyRootsByType?.[facetType],
         );
       }
     }
@@ -1270,7 +1254,6 @@ class DependencyPlanner {
     trustedRoot?: string,
     mustResolve = false,
     allowUnresolvedBareLiteral = false,
-    dependencyRoots?: readonly string[],
   ): unknown {
     if (typeof value !== 'string') return value;
     const normalizedFacetType = normalizeFacetType(facetType);
@@ -1282,7 +1265,6 @@ class DependencyPlanner {
       ownerSource,
       ownerDestination,
       trustedRoot,
-      dependencyRoots,
     );
     if (rewritten === undefined) {
       if (isScopeRef(value) || (mustResolve && !allowUnresolvedBareLiteral && !/\s/.test(value))) {
@@ -1299,7 +1281,6 @@ class DependencyPlanner {
     ownerSource: string,
     ownerDestination: string,
     trustedRoot?: string,
-    dependencyRoots?: readonly string[],
   ): string | undefined {
     const context = { ...this.#context, workflowDir: dirname(ownerSource) };
     let scopedRoot: string | undefined;
@@ -1312,20 +1293,19 @@ class DependencyPlanner {
       ...(scopedRoot === undefined ? [] : [scopedRoot]),
       ...buildCandidateDirsWithPackage(facetType, context),
     ]);
-    const looksLikePath = isExplicitFacetPath(ref);
+    const looksLikePath = isExplicitFacetPath(ref) || (trustedRoot !== undefined && isResourcePath(ref));
     let resource: SafeResource | undefined;
     if (looksLikePath) {
-      const candidate = isAbsolute(ref) ? ref : resolve(dirname(ownerSource), ref);
-      resource = readResourceAtPath(candidate, candidateRoots, `${facetType} facet`);
-    } else if (dependencyRoots !== undefined && !isScopeRef(ref)) {
-      resource = readFirstResource(
-        dependencyRoots.map((root) => ({ root, path: join(root, `${ref}.md`) })),
-        `${facetType} facet`,
-      );
+      const candidate = trustedRoot === undefined
+        ? resolve(dirname(ownerSource), ref)
+        : isAbsolute(ref) ? ref : resolveResourcePath(ref, dirname(ownerSource));
+      const pathRoots = trustedRoot === undefined ? candidateRoots : [trustedRoot];
+      resource = readResourceAtPath(candidate, pathRoots, `${facetType} facet`);
     } else {
       const sourcePath = resolveFacetPath(ref, facetType, context);
       if (sourcePath !== undefined) {
-        resource = readResourceAtPath(sourcePath, candidateRoots, `${facetType} facet`);
+        const pathRoots = trustedRoot === undefined ? candidateRoots : [trustedRoot];
+        resource = readResourceAtPath(sourcePath, pathRoots, `${facetType} facet`);
       }
     }
     if (resource === undefined) {
@@ -1335,16 +1315,14 @@ class DependencyPlanner {
       return undefined;
     }
     const destination = this.#allocateFacetDestination(resource, facetType);
-    if (!this.#files.has(destination)) {
-      this.#planFacet(
-        resource,
-        destination,
-        facetType,
-        context,
-        uniquePaths([dirname(resource.path), ...(dependencyRoots ?? candidateRoots)]),
-        dependencyRoots !== undefined,
-      );
-    }
+    this.#planFacet(
+      resource,
+      destination,
+      facetType,
+      context,
+      uniquePaths([dirname(resource.path), ...candidateRoots]),
+      trustedRoot,
+    );
     return relativeReference(
       dirname(join(this.#artifactRoot, ownerDestination)),
       join(this.#artifactRoot, destination),
@@ -1352,7 +1330,8 @@ class DependencyPlanner {
   }
 
   #allocateFacetDestination(resource: SafeResource, facetType: FacetType): string {
-    const existing = this.#destinationsBySource.get(resource.canonicalPath);
+    const key = JSON.stringify([facetType, resource.canonicalPath]);
+    const existing = this.#facetDestinations.get(key);
     if (existing !== undefined) return existing;
     const directory = join('facets', facetType);
     const preferred = basename(resource.path);
@@ -1363,7 +1342,8 @@ class DependencyPlanner {
       const suffix = createHash('sha256').update(resource.canonicalPath).digest('hex').slice(0, 8);
       destination = join(directory, `${stem}-${suffix}${extension}`);
     }
-    this.#rememberDestination(resource, destination);
+    this.#facetDestinations.set(key, destination);
+    this.#sourcesByDestination.set(destination, resource.canonicalPath);
     return destination;
   }
 
@@ -1373,12 +1353,14 @@ class DependencyPlanner {
     facetType: FacetType,
     context: FacetResolutionContext,
     candidateRoots: readonly string[],
-    restrictToCandidateRoots: boolean,
+    trustedRoot: string | undefined,
   ): void {
-    if (this.#facetsInProgress.has(resource.canonicalPath)) {
+    const planKey = JSON.stringify([destination, trustedRoot]);
+    if (this.#plannedFacetDependencies.has(planKey)) return;
+    if (this.#facetsInProgress.has(destination)) {
       throw new Error(`Workflow Maker detected a facet dependency cycle at ${resource.path}`);
     }
-    this.#facetsInProgress.add(resource.canonicalPath);
+    this.#facetsInProgress.add(destination);
     try {
       let content = resource.content;
       const extendsMatches = [...content.matchAll(EXTENDS_LINE_PATTERN)];
@@ -1392,7 +1374,9 @@ class DependencyPlanner {
           throw new Error(`Invalid Workflow Maker facet extends reference "${parentName}"`);
         }
         const sourceLayer = candidateRoots.findIndex((root) => isPathInside(root, resource.path));
-        const parentRoots = sourceLayer < 0 ? candidateRoots : candidateRoots.slice(sourceLayer);
+        const parentRoots = trustedRoot !== undefined
+          ? [dirname(resource.path)]
+          : sourceLayer < 0 ? candidateRoots : candidateRoots.slice(sourceLayer);
         const parent = readFirstResource(
           parentRoots.map((root) => ({ root, path: join(root, `${parentName}.md`) })),
           `${facetType} facet extends`,
@@ -1401,36 +1385,33 @@ class DependencyPlanner {
           throw new Error(`Workflow Maker could not resolve facet extends parent "${parentName}"`);
         }
         const parentDestination = this.#allocateFacetDestination(parent, facetType);
-        if (!this.#files.has(parentDestination)) {
-          this.#planFacet(
-            parent,
-            parentDestination,
-            facetType,
-            context,
-            parentRoots,
-            restrictToCandidateRoots,
-          );
-        }
+        this.#planFacet(parent, parentDestination, facetType, context, parentRoots, trustedRoot);
         const localParent = basename(parentDestination, extname(parentDestination));
         content = `${content.slice(0, extendsMatch.index)}{extends:${localParent}}${content.slice(
           (extendsMatch.index ?? 0) + extendsMatch[0].length,
         )}`;
       }
-      this.#files.set(destination, content);
-      const includeRoots = uniquePaths([
-        ...candidateRoots.map(facetRootFromCandidateDir),
-        ...(restrictToCandidateRoots ? [] : buildFacetsRoots({
-          ...context,
-          workflowDir: dirname(resource.path),
-        })),
-      ]);
+      const previous = this.#files.get(destination);
+      if (previous !== undefined && previous !== content) {
+        throw new Error(`Workflow Maker cannot preserve conflicting facet inheritance in ${resource.path}`);
+      }
+      const includeRoots = trustedRoot === undefined
+        ? uniquePaths([
+            ...candidateRoots.map(facetRootFromCandidateDir),
+            ...buildFacetsRoots({ ...context, workflowDir: dirname(resource.path) }),
+          ])
+        : getPoolFacetIncludeRoots(trustedRoot, resource.path);
+      if (trustedRoot !== undefined) expandPoolFacetIncludes(content, resource.path, trustedRoot);
       this.#planFacetIncludes(
         content,
         resource.path,
         includeRoots,
+        trustedRoot === undefined ? undefined : new Set(),
       );
+      this.#files.set(destination, content);
+      this.#plannedFacetDependencies.add(planKey);
     } finally {
-      this.#facetsInProgress.delete(resource.canonicalPath);
+      this.#facetsInProgress.delete(destination);
     }
   }
 
@@ -1438,6 +1419,7 @@ class DependencyPlanner {
     content: string,
     sourcePath: string,
     roots: readonly string[],
+    checkedPaths?: Set<string>,
   ): void {
     for (const match of content.matchAll(INCLUDE_PATTERN)) {
       const facetType = match[1];
@@ -1460,12 +1442,17 @@ class DependencyPlanner {
         throw new Error(`Workflow Maker cannot preserve colliding facet include "${facetType}/${includeName}"`);
       }
       this.#rememberDestination(include, destination);
-      if (!this.#files.has(destination)) {
+      const wasCopied = this.#files.has(destination);
+      if (!wasCopied) {
         this.#files.set(destination, include.content);
+      }
+      if (!wasCopied || (checkedPaths !== undefined && !checkedPaths.has(destination))) {
+        checkedPaths?.add(destination);
         this.#planFacetIncludes(
           include.content,
           include.path,
           roots,
+          checkedPaths,
         );
       }
     }

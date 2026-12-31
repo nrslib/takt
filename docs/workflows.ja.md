@@ -568,7 +568,9 @@ callable workflow をネストする場合、pool を選ぶのは、その pool 
 
 #### external pool
 
-workflow は inline 定義の代わりに `uses` で名前付き外部 pool resource を参照できます。外部 pool は自己完結しており、候補の facet 参照は pool ファイル自身の `policies` / `knowledge` section map のみで解決し、相対 path は pool ファイル基準です。外部 pool は caller workflow の同名 alias を暗黙に capture せず、caller から pool の候補や section map を merge/override できません。
+workflow は inline 定義の代わりに `uses` で名前付き外部 pool を参照できます。候補のファセット参照には pool 自身の `policies` / `knowledge` マッピングを優先します。マッピングや候補に記述した相対パスは pool ファイルのディレクトリを基準に解決します。マッピングのない名前は `facet-pools/` を含むリソースルートの `facets/policies/<name>.md` または `facets/knowledge/<name>.md` を参照します。たとえば `.takt/facet-pools/` 内の pool で policy の名前だけを指定すると `.takt/facets/policies/` を参照します。
+
+該当するファイルが見つからなければ読み込みに失敗します。探索は選択した pool のリソースルート内に限られます。呼び出し元のエイリアスや候補、マッピングは引き継ぎません。ファセットの `{extends:...}` は同じディレクトリの親ファイルを参照します。`{{include:...}}` は同じ pool のリソースルートから部分ファイルを読み込みます。
 
 ```yaml
 facet_pools:
@@ -593,14 +595,6 @@ steps:
 参照先 `facet-pools/implementation-fix.yaml` は1つの pool resource を定義します。
 
 ```yaml
-policies:
-  transaction-correctness: ../facets/policies/transaction-correctness.md
-  backward-compatibility: ../facets/policies/backward-compatibility.md
-
-knowledge:
-  backend-api: ../facets/knowledge/backend-api.md
-  database-transaction: ../facets/knowledge/database-transaction.md
-
 candidates:
   - id: backend
     description: API、repository、server-side 実装を扱う
@@ -1413,7 +1407,7 @@ fork の脅威検査は merge コマンドが本体 workflow の前に実行し�
 
 `takt merge` の既定である `merge-review-fix-simple` は、PR とベースブランチを同期します。競合のない同期ではフルレビューを呼ばずpushへ進み、AIで競合を解消した場合は初回・再同期とも `review-fix-simple` を実行します。情報収集後は1体の読み取り専用レビュアーが変更に応じたファセットで確認します。指摘は別ステップで裁定し、修正計画・修正・完了検証を経て再レビューします。レビュー経路では要件の最終確認まで行い、その後は共通経路で変更を push し、Caccia 効果が返す head の CI と GitHub のレビュー・マージ可能状態を確認してマージします。子 workflow の失敗ではマージせず、結果を PR にコメントします。CI失敗では後述の回復処理へ進みます。並列の専門レビューを使う場合は `merge-review-fix` を選べます。
 
-`merge-prepare` と `merge-review-fix-simple` の同期後レビューはPRの累積差分全体とベースブランチの追加変更を確認します。修正するのは衝突解消の誤りと、両側の変更の組み合わせで生じた不具合だけです。非競合ファイルの不具合も対象に含みます。同期と無関係な既存問題は理由を記録して持ち越し、修正計画・修正・最終確認での差し戻しにはつなげません。競合のない同期でのレビュー省略と通常開発のレビュー・裁定基準は維持します。
+`merge-prepare` と `merge-review-fix-simple` の同期後レビューはPRの累積差分全体とベース側の追加変更を調べます。競合解消の誤りや両側の変更を組み合わせて生じた不具合は、非競合ファイルも含めて修正します。ゴールの受入条件・制約やPR全体の修正依頼に照らし、PRで生じた退行や実装漏れがあれば、同期前からの問題も同じ修正計画に含めます。同期だけに修正を限定した場合や、ゴールもPR全体の修正依頼もない場合は同期による破損だけを直します。対象外の問題は理由を記録して持ち越します。競合のない同期では引き続きレビューを省略します。
 
 ### CI成功済みPRのレビュー
 

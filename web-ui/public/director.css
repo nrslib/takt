@@ -191,6 +191,14 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
 .sidebar-goals h3, .inbox-section h4 { margin: 0; font-size: 12px; color: var(--quiet); }
 .sidebar-goals > section + section { margin-block-start: 14px; }
 .drawer-card { min-width: 0; }
+:is(.drawer-card, .goal-card-group):has(> .goal-selection) {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
+}
+.goal-selection { display: grid; place-items: center; cursor: pointer; }
+.goal-selection input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); cursor: inherit; }
+.goal-selection:has(:disabled) { cursor: default; }
+.goal-card-group > :is(.board-card-tasks, .goal-answer-label) { grid-column: 1 / -1; }
 .drawer-card > button {
   display: grid;
   gap: 4px;

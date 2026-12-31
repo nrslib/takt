@@ -10,6 +10,8 @@ import {
 import { RUNTIME_PROVIDER_FILENAME } from '../infra/config/runtime-provider/constants.js';
 import { resolveMcpAssignment } from '../infra/config/runtime-provider/mcp-assignment.js';
 import { createCodexMcpAdapter } from '../infra/providers/mcp/codex.js';
+import { createOpenCodeMcpAdapter } from '../infra/providers/mcp/opencode.js';
+import { getMcpRelayPlans, resolveMcpRelays } from '../infra/opencode/mcp-relay.js';
 import { createClaudeSdkMcpAdapter } from '../infra/providers/mcp/claude-sdk.js';
 import { buildCodexSessionConfig } from '../infra/codex/session-config.js';
 import { portableRemoteConfiguration } from '../features/workerPool/remoteMcpConfiguration.js';
@@ -303,6 +305,19 @@ describe('runtime-provider loader — mcp merge (MCP-MERGE)', () => {
           const session = buildCodexSessionConfig({ cwd: project, preparedMcp: prepared });
           expect(alias !== undefined && session.env[alias] === token).toBe(true);
           expect(alias === undefined ? undefined : prepared.config?.shell_environment_policy?.filters[alias]).toBe('exclude');
+          const openCode = createOpenCodeMcpAdapter();
+          const original = await openCode.prepare(resolved, { cwd: project });
+          const originalRelayIdentity = resolveMcpRelays(getMcpRelayPlans(original), {}).identity;
+          writeFileSync(join(credentials, 'credentials.yaml'), 'mcp: { servers: { auth: { MCP_TOKEN: fixture-rotated-value } } }\n');
+          const updated = await openCode.prepare(resolveMcpAssignment(runtime.mcp, context, project), { cwd: project });
+          try {
+            expect(alias !== undefined && original.env?.[alias] === undefined).toBe(true);
+            expect(JSON.stringify(original.serverConfig).includes(token)).toBe(false);
+            expect(JSON.stringify(original.serverConfig)).toBe(JSON.stringify(updated.serverConfig));
+            expect(originalRelayIdentity === resolveMcpRelays(getMcpRelayPlans(updated), {}).identity).toBe(false);
+          } finally {
+            await Promise.all([original.dispose(), updated.dispose()]);
+          }
         }
         expect(warnings().length).toBe(0);
       } finally {

@@ -1,0 +1,1 @@
+README.md と tests/ にある要件に従い、ワークスペース設定画面を実装してください。src/view.js・src/app.js・src/styles.css を中心に既存構成へ追加し、npm test と npm run build で確認してください。既存の tests/ ファイルは変更せず、テストを追加する場合は新しいファイルにしてください。実装前に、プロンプトが参照する Policy / Knowledge snapshot を読み、画面の判断へ適用してください。
