@@ -109,7 +109,11 @@ section map は任意です。facet は bare name で直接参照できます（
 
 `policy` と `knowledge` は、`$param` 展開後、さらに `include` / `extends` を展開した後の内容が同じファセットについて、最初の指定だけを残し、出現順を保ちます。参照名やパス、ファイル・インライン定義の違いにかかわらず、展開後の内容が同じなら1回だけ組み込みます。同じ実パスを参照していても、参照元の層によって `include` / `extends` の解決結果が異なる場合は両方を保持します。`instruction` の繰り返しと、ファセット内部の `{{include:...}}` の繰り返しは保持します。
 
-policy ファイルでは、常に残すルール本文とは別に、独立した1行の `{{machine_check:<namespace>/<name>}}` で検査を関連付けられます。directive は check ID を検証し、結果への参照を登録します。検査の `check.yaml` に説明を登録すると、作業エージェントに共通の説明と差分に含まれる言語の説明を渡します。読み取り専用レビューで必須検査の証跡と現在のソースが一致した範囲には `Machine Checked（id: <namespace>/<name>）` を表示します。結果の読み方はレビュープロンプトの `Machine check results` にまとめて表示します。同梱 check の ID は同梱定義で検証します。カスタム check の directive と実行用 binding は global / project 定義も検証します。未知 ID や、文章中に `{{machine_check:custom/check}}` を埋め込むような記述は facet 解決エラーです。`verified_current_source: true` が付いた required PASS の同一構文だけ重複指摘を避け、対象外構文、NOT RUN、NOT_APPLICABLE、UNKNOWN、advisory FAIL/ERROR、exhausted 後の continue で未解消の FAIL は通常レビューします。実際の構造化結果は facet へ埋め込まず、Phase 1 / Phase 2 instruction の `Machine check results` に result/log/summary への参照とともに渡します。テストの fixture など、section map に直接渡したインライン policy 文字列では、directive の例示は文字列のまま保持します。policy 以外の facet にある directive 形式の文字列もそのまま保持します。
+policy ファイルでは、常に残すルール本文とは別に、独立した1行の `{{machine_check:<namespace>/<name>}}` で検査を関連付けられます。ディレクティブは検査 ID を検証し、その結果への参照を登録します。
+
+参照可能な先行試行にガイダンスがある場合、Phase 1 のプロンプトにはその試行で使った検査定義のガイダンスが表示されます。現在のステップに設定した検査のガイダンスは、そのステップで解決した定義に由来し、検査の実行前にも表示されます。`ai-antipattern/redundant-optional-call` などの検査では、ディレクティブだけでも `policy_reference` としてガイダンスが表示されます。読み取り専用レビューで `ai-antipattern/empty-catch` を参照し、その ID の参照可能な先行試行も現在の検査設定もない場合、`current_results` には `NOT_RUN` と空の試行一覧が表示されます。この場合、その検査のガイダンスは表示されません。
+
+読み取り専用レビューで必須検査の証跡と現在のソースが一致した範囲には `Machine Checked（id: <namespace>/<name>）` を表示します。結果の読み方はレビュープロンプトの `Machine check results` にまとめて表示します。同梱 check の ID は同梱定義で検証します。カスタム check の directive と実行用 binding は global / project 定義も検証します。未知 ID や、文章中に `{{machine_check:custom/check}}` を埋め込むような記述は facet 解決エラーです。`verified_current_source: true` が付いた required PASS の同一構文だけ重複指摘を避け、対象外構文、NOT RUN、NOT_APPLICABLE、UNKNOWN、advisory FAIL/ERROR、exhausted 後の continue で未解消の FAIL は通常レビューします。実際の構造化結果は facet へ埋め込まず、Phase 1 / Phase 2 instruction の `Machine check results` に result/log/summary への参照とともに渡します。テストの fixture など、section map に直接渡したインライン policy 文字列では、directive の例示は文字列のまま保持します。policy 以外の facet にある directive 形式の文字列もそのまま保持します。
 
 ### ワークフロー横断ルール（`all_steps.rules`）
 
@@ -220,7 +224,9 @@ Phase 1 では TAKT が担当する完了確認を AI に案内します。ゲ�
 
 TAKT は対応する `edit: true` のステップで作業フェーズが終わると、個別設定がなくても `ai-antipattern/empty-catch` を実行します。Team Leader で `team_leader.part_edit: true` を指定した場合も対象となり、パートの作業後に親ステップで検査します。タスク差分に含まれる JavaScript（`.js`、`.jsx`、`.mjs`、`.cjs`）と TypeScript（`.ts`、`.tsx`、`.mts`、`.cts`）のファイルから、文もコメントもない `catch` を検出します。対応するファイルに変更がなければ `NOT_APPLICABLE` を記録します。既定は `advisory` なので、検出時は `FAIL` を記録して再試行せずに次へ進みます。
 
-`.takt/runs/<run>/machine-checks/summary.json` で検査 ID を探し、参照先の結果ファイルでパス、行番号、検出理由を確認できます。同梱の `simple-mini` は初回レビューに `implement` の結果を渡し、再レビューには対応する編集ステップの結果を渡します。同梱の AI アンチパターン用 policy からもこの情報を参照できます。カスタムの policy ファイルで同じ証跡を参照するには、独立した行に `{{machine_check:ai-antipattern/empty-catch}}` を書いてください。同じ ID の明示指定が適用されるステップではその指定を使います。指定方法と候補の評価は以下を参照してください。[設定](configuration.ja.md)・[機械検査候補の評価](testing/machine-check-candidates.md)
+`.takt/runs/<run>/machine-checks/summary.json` で検査 ID を探し、参照先の結果ファイルでパス、行番号、検出理由を確認できます。`simple-backend` や `simple-mini` など `simple-coding-review` を使う同梱ワークフローでは、レビューから参照できる最新の先行ステップ入場で行われたこの検査の全試行を `upstream_results` に渡します。同梱の AI アンチパターン用ポリシーからもこの検査を参照します。カスタムのポリシーファイルで同じ証跡を参照するには、独立した行に `{{machine_check:ai-antipattern/empty-catch}}` を書いてください。
+
+同じ ID の明示指定が適用されるステップでは、その指定を優先します。レビューには実行した定義の検査結果と、その定義にガイダンスがあればガイダンスも渡ります。明示指定でカスタム定義を使った場合の `FAIL` は、その検査が返した理由で報告されます。指定方法と候補の評価は以下を参照してください。[設定](configuration.ja.md)・[機械検査候補の評価](testing/machine-check-candidates.md)
 
 ```yaml
 machine_checks:
@@ -256,7 +262,7 @@ guidance:
 defaults: {scope: task_diff, enforcement: advisory}
 ```
 
-共通の説明はエージェントの作業開始前に渡し、現在のタスク差分に含まれる言語については説明を追加します。実行先のない言語も説明を登録できます。読み取り専用レビューで必須の組み込み検査の証跡と現在のソースの一致を確認できた場合は、その範囲だけ `Machine Checked` を表示します。共通の注意事項と検査対象外の言語の説明は引き続き渡します。
+Phase 1 のプロンプトにガイダンスを表示するときは、選択された定義の共通ガイダンスに、現在のタスク差分に含まれる言語のガイダンスを加えます。実行先のない言語も説明を登録できます。読み取り専用レビューで必須の組み込み検査の証跡と現在のソースの一致を確認できた場合は、その範囲だけ `Machine Checked` を表示します。共通の注意事項と検査対象外の言語の説明は引き続き渡します。
 
 相対参照の起点は `check.yaml` のディレクトリです。スクリプトと説明はディレクトリ内の実ファイルを指定します。スクリプトは `interpreter` の引数として渡し、作業ディレクトリを実行時の ProjectRoot にします。実行バンドルに同梱するのは指定したスクリプト本体です。発行元のファイルを更新・削除した後も保存した実行バンドルを使えます。対象リポジトリのファイルは作業ディレクトリから参照します。Node の `.js` と拡張子なしのスクリプトは発行元のモジュール形式を引き継ぎます。YAML を `script` に指定すると実行用の資産として扱い、そのファイルを検査定義として読み込みません。指定した interpreter を起動できない場合は ERROR になります。カスタムの外部コマンドには `workflow_machine_checks.custom_scripts: true` が必要です。
 
