@@ -3,26 +3,29 @@ import { type Socket } from 'node:net';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import type { DaemonOwner } from '../../infra/daemon/owner.js';
 import { IpcRequestTiming, type IpcTimingOutput } from '../../shared/utils/ipc-request-timing.js';
-import type { ConversationDelivery, ConversationInput, SnapshotItem, SnapshotRead } from '../manager/conversationPort.js';
+import type { ConversationDelivery, ConversationInput, ConversationOpen, SnapshotItem, SnapshotRead } from '../manager/conversationPort.js';
 import { conversationErrorResult, ConversationError } from '../manager/conversationErrors.js';
 import { createTuiConversationPort } from '../manager/tuiConversationPort.js';
 import { ConversationRequestSchema } from './conversationRequests.js';
 import { DIRECTOR_HELLO_ID } from './conversationReadiness.js';
 import type { WorkerPoolInspector } from '../../core/worker-pool/inspection.js';
 import { ConversationFrameDecoder, conversationTransferFrames, snapshotMetadata, writeConversationFrame } from './conversationFrames.js';
+import { projectLegacyWebItem } from './conversationLegacyWebProjection.js';
 
 const INPUT_BATCH_BYTES = 16 * 1024;
 // Keep a short burst of notifications without retaining an unbounded backlog for a slow TUI.
 const OUTPUT_QUEUE_CAPACITY = 16;
 
-async function* snapshotWithoutGoalVersions(items: AsyncIterable<SnapshotItem>): AsyncGenerator<SnapshotItem> {
+type Attachment = { kind: ConversationOpen['assignment']['kind']; goalAgreementVersions: boolean; legacyWeb: boolean };
+
+async function* projectSnapshot(items: AsyncIterable<SnapshotItem>, attachment: Attachment) {
   for await (const item of items) {
-    if (item.kind === 'director_goal') {
+    if (item.kind === 'director_goal' && !attachment.goalAgreementVersions) {
       const goal = { ...item.goal };
       delete goal.acceptanceCriteriaVersion;
       yield { ...item, goal };
     } else {
-      yield item;
+      yield attachment.legacyWeb ? projectLegacyWebItem(item) : item;
     }
   }
 }
@@ -36,10 +39,9 @@ export interface DaemonRestartControl {
 export function attachConversationConnection(socket: Socket, service: ConversationInput, configDirectory: string, capability: string, owner: DaemonOwner,
   onInitializingChange: (difference: number) => void, timingOutput: IpcTimingOutput | undefined, inspectWorkers?: WorkerPoolInspector, daemonRestart?: DaemonRestartControl) {
   const decoder = new ConversationFrameDecoder();
-  const owned = new Map<string, 'daemon' | 'repository' | 'workspace'>();
+  const owned = new Map<string, Attachment>();
   let authenticated = false;
   let directorWeb = false;
-  let goalAgreementVersions = false;
   let awaitingOpen = false;
   const finishInitializing = (): void => {
     if (!awaitingOpen) return;
@@ -110,7 +112,7 @@ export function attachConversationConnection(socket: Socket, service: Conversati
       },
     });
   };
-  const beginRead = (read: SnapshotRead, replaceable: boolean, timing?: IpcRequestTiming): void => {
+  const beginRead = (read: SnapshotRead, attachment: Attachment, replaceable: boolean, timing?: IpcRequestTiming): void => {
     // 応答で transferId を知らせた read は、クライアントが待つので捨てない。
     // deliver で積まれ、まだ送り始めていない read だけを捨てる。差分は送り始めた時点で計算するので、順に送れば基準はずれない。
     if (replaceable) {
@@ -125,7 +127,7 @@ export function attachConversationConnection(socket: Socket, service: Conversati
     enqueue({ read, replaceable, fail() { timing?.finish('transfer_dropped'); read.cancel(); }, async write() {
       timing?.mark('transferWriteStarted');
       try {
-        const items = goalAgreementVersions ? read.items : snapshotWithoutGoalVersions(read.items);
+        const items = projectSnapshot(read.items, attachment);
         for await (const fragment of conversationTransferFrames(read.conversationId, read, 'snapshot', items)) {
           await writeConversationFrame(socket, fragment.frame);
         }
@@ -139,16 +141,16 @@ export function attachConversationConnection(socket: Socket, service: Conversati
       }
     } });
   };
-  const delivery: ConversationDelivery = {
+  const deliveryFor = (attachment: Attachment): ConversationDelivery => ({
     deliver(conversationId, value, version, signal) {
       if (signal?.aborted) return Promise.resolve({ kind: 'unavailable', reason: 'interrupted' });
       if (socket.destroyed) return Promise.resolve({ kind: 'unavailable', reason: 'disconnected' });
-      if (value.kind === 'snapshot') { beginRead(value.read, true); return Promise.resolve({ kind: 'delivered' }); }
+      if (value.kind === 'snapshot') { beginRead(value.read, attachment, true); return Promise.resolve({ kind: 'delivered' }); }
       const transferId = randomUUID();
       enqueue({ async write() {
         let started = false;
         for await (const fragment of conversationTransferFrames(conversationId, { ...version, transferId },
-          'output', (async function* () { yield value; })())) {
+          'output', (async function* () { yield attachment.legacyWeb ? projectLegacyWebItem(value) : value; })())) {
           if (signal?.aborted) {
             if (started) await writeConversationFrame(socket, { protocolVersion: 1, type: 'event', conversationId,
               output: { kind: 'transfer_error', transferId, code: 'interrupted' } });
@@ -161,34 +163,37 @@ export function attachConversationConnection(socket: Socket, service: Conversati
       // 配送完了ではなく FIFO への受入で返す。遅い接続は既存の容量で切断する。
       return Promise.resolve(socket.destroyed ? { kind: 'unavailable', reason: 'disconnected' } : { kind: 'delivered' });
     },
-  };
-  const port = createTuiConversationPort(configDirectory, delivery);
+  });
   type AuthenticatedRequest = Exclude<ReturnType<typeof ConversationRequestSchema.parse>, { method: 'hello' }>;
   const dispatchAuthenticated = async (request: AuthenticatedRequest, timing: IpcRequestTiming | undefined): Promise<void> => {
-    const response = (result: unknown, read?: SnapshotRead): void => {
-      respond({ protocolVersion: 1, type: 'response', requestId: request.requestId, result }, timing, read !== undefined);
-      if (read !== undefined) beginRead(read, false, timing);
+    const response = (result: unknown, snapshot?: { read: SnapshotRead; attachment: Attachment }): void => {
+      respond({ protocolVersion: 1, type: 'response', requestId: request.requestId, result }, timing, snapshot !== undefined);
+      if (snapshot !== undefined) beginRead(snapshot.read, snapshot.attachment, false, timing);
     };
     try {
       if (request.method === 'open') {
         onInitializingChange(1);
         try {
-          const { goalAgreementVersions: wantsGoalVersions, ...input } = request.params;
+          const { goalAgreementVersions, structuredGoalProposalEvents, ...input } = request.params;
           if (input.binding.port !== 'tui') throw new ConversationError('invalid_input');
+          const attachment: Attachment = { kind: input.assignment.kind,
+            goalAgreementVersions: directorWeb && goalAgreementVersions === true && input.assignment.kind === 'daemon',
+            legacyWeb: directorWeb && structuredGoalProposalEvents !== true };
+          const port = createTuiConversationPort(configDirectory, deliveryFor(attachment));
           const resolved = await port.resolve(input.assignment);
           if (JSON.stringify(input.binding) !== JSON.stringify(resolved.binding)
             || JSON.stringify(input.speaker) !== JSON.stringify(resolved.speaker)) throw new ConversationError('invalid_input');
-          if (directorWeb && wantsGoalVersions === true && resolved.assignment.kind === 'daemon') goalAgreementVersions = true;
           // 応答は、それが知らせる read より先に届ける。
           const opened = await service.open(input, port.delivery, (read, attachmentId) => {
-            owned.set(attachmentId, resolved.assignment.kind);
+            owned.set(attachmentId, attachment);
             finishInitializing();
-            response({ attachmentId, read: snapshotMetadata(read) }, read);
+            response({ attachmentId, read: snapshotMetadata(read) }, { read, attachment });
           });
           if (socket.destroyed) { service.detach(opened.attachmentId); opened.read.cancel(); }
         } finally { onInitializingChange(-1); }
       } else {
-        if (!owned.has(request.params.attachmentId)) throw new ConversationError('unavailable_attachment');
+        const attachment = owned.get(request.params.attachmentId);
+        if (attachment === undefined) throw new ConversationError('unavailable_attachment');
         switch (request.method) {
           case 'prepare_image': {
             response(await service.prepareImage(request.params));
@@ -209,17 +214,17 @@ export function attachConversationConnection(socket: Socket, service: Conversati
           }
           case 'snapshot': {
             await service.snapshot(request.params.attachmentId, { enqueueSnapshot: (read) => {
-              response({ read: snapshotMetadata(read) }, read);
+              response({ read: snapshotMetadata(read) }, { read, attachment });
             } });
             break;
           }
           case 'worker_status':
-            if (owned.get(request.params.attachmentId) !== 'daemon') throw new ConversationError('invalid_assignment');
+            if (attachment.kind !== 'daemon') throw new ConversationError('invalid_assignment');
             if (inspectWorkers === undefined) throw new ConversationError('operation_failed');
             response(await inspectWorkers());
             break;
           case 'restart_daemon': {
-            if (!directorWeb || owned.get(request.params.attachmentId) !== 'daemon') throw new ConversationError('invalid_assignment');
+            if (!directorWeb || attachment.kind !== 'daemon') throw new ConversationError('invalid_assignment');
             if (daemonRestart === undefined) throw new ConversationError('operation_failed');
             if (!daemonRestart.prepare()) { response({ kind: 'busy' }); break; }
             // After reservations are paused, finish the restart even if the requester disconnects.
@@ -255,7 +260,7 @@ export function attachConversationConnection(socket: Socket, service: Conversati
       const restartGeneration = daemonRestart?.generation();
       const features = { goalProposalRequest: true, inheritAgentOverrides: directorWeb, workerStatus: directorWeb && inspectWorkers !== undefined,
         ...(directorWeb ? { webOperationIds: true, quintProposalVerification: true, proposalIssueChoice: true, proposalDiscussion: true,
-          directorGoalDeletion: true, directorProposalBatch: true, goalAgreementVersions: true,
+          directorGoalDeletion: true, directorProposalBatch: true, goalAgreementVersions: true, structuredGoalProposalEvents: true,
           ...(restartGeneration === undefined ? {} : { restartGeneration }) } : {}) };
       const result = { owner, features };
       respond({ protocolVersion: 1, type: 'response', requestId: request.requestId, result }, timing, false);
