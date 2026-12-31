@@ -42,6 +42,9 @@ describe('PR status acquisition', () => {
       if (args[0] === 'pr') return JSON.stringify(status([
         { ...check('COMPLETED', rerun ? 'SUCCESS' : 'FAILURE'), detailsUrl: runUrl + '/job/20' },
       ], { url: target.url }));
+      if (args[1] === 'list') return JSON.stringify([{ databaseId: 10, url: runUrl, headSha,
+        workflowDatabaseId: 100, event: 'pull_request', headBranch: 'feature', createdAt: '2026-10-05T12:00:00Z',
+        status: 'completed', conclusion: rerun ? 'success' : 'failure' }]);
       if (args[1] === 'rerun') { rerun = true; return ''; }
       if (args.includes('--log-failed')) return 'failed job log';
       return JSON.stringify({ databaseId: 10, url: runUrl, headSha, attempt: rerun ? 2 : 1,
@@ -67,6 +70,7 @@ describe('PR status acquisition', () => {
         ...check('COMPLETED', id === 10 ? 'CANCELLED' : 'SUCCESS'), workflowName: 'CI',
         detailsUrl: `https://ghe.example.test/acme/target/actions/runs/${id}/job/${id + 10}`,
       })), { url: target.url }));
+      if (args[1] === 'list') return '[]';
       const id = Number(args[2]);
       return JSON.stringify({ databaseId: id, url: `https://ghe.example.test/acme/target/actions/runs/${id}`,
         headSha: 'a'.repeat(40), workflowDatabaseId: 100,
@@ -85,13 +89,13 @@ describe('PR status acquisition', () => {
     response.mockImplementation((args: string[]) => args[0] === 'pr'
       ? JSON.stringify(status([{ ...check('COMPLETED', 'FAILURE'),
         detailsUrl: 'https://other.example.test/acme/source/actions/runs/10/job/20' }], { url: target.url }))
-      : JSON.stringify({ databaseId: 10, url: 'https://ghe.example.test/acme/target/actions/runs/10',
+      : args[1] === 'list' ? '[]' : JSON.stringify({ databaseId: 10, url: 'https://ghe.example.test/acme/target/actions/runs/10',
         headSha, attempt: 1, status: 'completed', conclusion: 'failure', jobs: [] }));
     const result = await new GitHubProvider(target).fetchPrCiFailure(123, headSha, '/source');
     expect(result).toMatchObject({ complete: false, checks: [], unavailable: [
       { reason: 'Actions run repository does not match the failed check' },
     ] });
-    const runs = execFile.mock.calls.filter(([, args]) => args[0] === 'run');
+    const runs = execFile.mock.calls.filter(([, args]) => args[0] === 'run' && args[1] === 'view');
     expect(runs).toHaveLength(1);
     expect(runs[0]?.[1].slice(-2)).toEqual(['--repo', 'ghe.example.test/acme/target']);
   });

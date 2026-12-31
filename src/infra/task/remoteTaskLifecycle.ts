@@ -34,7 +34,8 @@ function remoteRecord(task: TaskRecord): RemoteTaskRecord | undefined {
 export class RemoteTaskLifecycle {
   constructor(private readonly cwd: string, private readonly store: TaskStore,
     private readonly prepareInput: (task: TaskRecord, executionId: string) => number,
-    private readonly withClaimPush: (push: (signal?: AbortSignal) => Promise<void>, deadlineAt: number | undefined) => Promise<void>) {}
+    private readonly withClaimPush: (push: (signal?: AbortSignal) => Promise<void>, deadlineAt: number | undefined) => Promise<void>,
+    private readonly isWaitingForCi?: (task: TaskRecord) => boolean) {}
 
   async origin(): Promise<string | undefined> {
     const result = await runGoalGit(this.cwd, ['config', '--get', 'remote.origin.url'], 16 * 1024, undefined, [0, 1]);
@@ -266,7 +267,8 @@ export class RemoteTaskLifecycle {
           const task = current.tasks.find((task) => task.name === request.taskName);
           if (task?.status !== 'pending' || task.goal_id !== record.goal_id || task.deletion !== undefined || task.merge_task === true
             || resumesLocalRun(task)
-            || current.tasks.filter((task) => task.status === 'running' && task.goal_id !== undefined).length >= resolveConcurrency()) return undefined;
+            || current.tasks.filter((task) => task.status === 'running' && task.goal_id !== undefined
+              && !this.isWaitingForCi?.(task)).length >= resolveConcurrency()) return undefined;
           const currentGoal = new GoalStore(this.cwd).getSync(task.goal_id!);
           if (isGoalPaused(currentGoal) || currentGoal.executionStatus === 'aborted') return undefined;
           if (currentGoal.acceptanceCriteriaVersion !== acceptanceCriteriaVersion) return undefined;

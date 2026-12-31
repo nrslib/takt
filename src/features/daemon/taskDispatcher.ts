@@ -16,7 +16,7 @@ export class TaskDispatcher implements WorkerPullPort {
   private readonly hosts = new Map<string, WorkerProject>();
   private readonly retiringHosts = new Map<WorkerProject, { projectId: string; cleanup: Promise<HostCleanup> }>();
   private readonly work = new Map<string, ProjectWork>();
-  private readonly active = new Map<string, PoolAssignment>();
+  private readonly active = new Map<string, PoolAssignment & { ciState?: 'waiting' | 'resuming' }>();
   private pausedForRestart = false;
   private running: Promise<void> | undefined;
   private closing: Promise<void> | undefined;
@@ -32,6 +32,11 @@ export class TaskDispatcher implements WorkerPullPort {
   }) {}
 
   get activeTaskCount(): number { return [...this.active.values()].filter((entry) => !entry.retryReservation).length; }
+
+  // Keep ownership during CI polling so idle shutdown and restart cannot interrupt a live run.
+  private slotAssignments(): PoolAssignment[] {
+    return [...this.active.values()].filter(entry => entry.ciState !== 'waiting');
+  }
 
   tryPauseForRestart(): boolean {
     if (this.pausedForRestart || this.closing !== undefined || this.running !== undefined
@@ -58,7 +63,7 @@ export class TaskDispatcher implements WorkerPullPort {
         ...this.input.workers.map(({ worker }) => ({ name: worker.name, kind: worker.kind, status: 'ready' as const })),
         ...remote,
       ],
-      assignments: [...this.active.values()].filter((entry) => !entry.retryReservation)
+      assignments: this.slotAssignments().filter((entry) => !entry.retryReservation)
         .map(({ projectId, taskName, workerName, registrationGeneration }) => ({ projectId, taskName, workerName, registrationGeneration })),
     };
   }
@@ -125,15 +130,22 @@ export class TaskDispatcher implements WorkerPullPort {
     const assignment = scheduleWorkerPool({ workers: [...this.input.workers.map((adapter) => adapter.worker), ...this.remoteWorkers], requestedWorker: worker.name,
       projects: [...this.work].map(([projectId, work]) => ({ projectId, concurrency: work.concurrency })),
       pendingTasks: [...this.work].flatMap(([projectId, work]) => work.available && !this.isProjectQuarantined(projectId)
-        ? work.tasks.map((task) => ({ ...task, projectId })) : []), activeAssignments: [...this.active.values()],
+        ? work.tasks.map((task) => ({ ...task, projectId })) : []), activeAssignments: this.slotAssignments(),
     })[0];
-    if (assignment !== undefined) this.active.set(JSON.stringify([assignment.projectId, assignment.taskName]), assignment);
+    if (assignment !== undefined) {
+      const key = JSON.stringify([assignment.projectId, assignment.taskName]);
+      // A delayed inspection can still list a task whose completion already removed its reservation.
+      this.active.set(key, this.active.get(key)?.ciState === 'waiting' ? { ...assignment, ciState: 'resuming' } : assignment);
+    }
     return assignment;
   }
 
   decline(assignment: PoolAssignment, result: ProjectStartResult): void {
-    this.active.delete(JSON.stringify([assignment.projectId, assignment.taskName]));
+    const key = JSON.stringify([assignment.projectId, assignment.taskName]);
     const work = this.work.get(assignment.projectId);
+    if (this.active.get(key)?.ciState === 'resuming') {
+      this.active.set(key, { ...assignment, ciState: 'waiting' });
+    } else this.active.delete(key);
     if (work !== undefined) work.available = false;
     if (result.kind === 'preparation_failed') this.input.onError(new Error(result.message));
   }
@@ -186,7 +198,12 @@ export class TaskDispatcher implements WorkerPullPort {
         if (this.hosts.get(cwd) === host && !('kind' in work)) {
           this.work.set(cwd, { ...work, tasks: [...work.tasks] });
           for (const [key, assignment] of this.active) {
-            if (assignment.projectId === cwd && assignment.retryReservation) this.active.delete(key);
+            if (assignment.projectId !== cwd) continue;
+            if (assignment.retryReservation) this.active.delete(key);
+            else if (this.input.workers.some(adapter => adapter.worker.name === assignment.workerName
+              && adapter.worker.kind === 'builtin')) {
+              this.active.set(key, { ...assignment, ciState: work.ciWaiting?.includes(assignment.taskName) ? 'waiting' : undefined });
+            }
           }
           for (const record of work.remoteRecords ?? []) {
             const assignment = record.assignment;
@@ -209,7 +226,7 @@ export class TaskDispatcher implements WorkerPullPort {
       try {
         const result = await this.hosts.get(cwd)?.setWaitingReasons(work.tasks.map((task) => ({ taskName: task.taskName,
           reason: workerPoolAvailability({ ...task, projectId: cwd }, { projectId: cwd, concurrency: work.concurrency },
-            [...this.input.workers.map((adapter) => adapter.worker), ...this.remoteWorkers], [...this.active.values()]).reason,
+            [...this.input.workers.map((adapter) => adapter.worker), ...this.remoteWorkers], this.slotAssignments()).reason,
         })));
         if (result?.kind === 'claim_retry') this.work.delete(cwd);
       } catch (error) { await this.hostFailed(cwd, error); }

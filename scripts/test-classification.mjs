@@ -503,6 +503,7 @@ export const lightNamedIntegrationTestFiles = Object.freeze([
   'src/__tests__/taskInstructionActions.test.ts',
   'src/__tests__/tool-activity-terminal.integration.test.ts',
   'src/__tests__/verify-across-providers.integration.test.ts',
+  'src/__tests__/worker-pool-ci-resume.integration.test.ts',
   'src/__tests__/worker-pool-transfer.integration.test.ts',
 ]);
 

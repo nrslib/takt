@@ -30,6 +30,7 @@ export interface PoolAssignment {
 }
 
 export interface ProjectWork {
+  ciWaiting?: string[];
   concurrency: number;
   available: boolean;
   tasks: Omit<PoolTask, 'projectId'>[];

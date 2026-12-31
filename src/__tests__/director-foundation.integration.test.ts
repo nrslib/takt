@@ -484,9 +484,10 @@ it('looks up only unassigned GitHub items through read-only queries', async () =
   expect(decoded(await lookup(pr, 'reviews'))).toMatchObject({ kind: 'reviews', result: { number: 13, headRefOid: head, reviewDecision: 'CHANGES_REQUESTED' } });
   run.mockResolvedValueOnce(JSON.stringify({ number: 13, url: pr, headRefOid: head, state: 'OPEN', mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN',
     reviewDecision: null, statusCheckRollup: [{ __typename: 'CheckRun', name: 'CI', status: 'COMPLETED', conclusion: 'SUCCESS' }] }));
+  run.mockResolvedValueOnce('[]');
   expect(decoded(await lookup(pr, 'ci'))).toMatchObject({ kind: 'ci', url: pr, result: { headSha: head, ci: { finished: true, passed: true } } });
   expect(run.mock.calls.slice(1).map(([args]) => args.slice(0, 4))).toEqual([
-    ['pr', 'view', pr, '--json'], ['pr', 'view', pr, '--json'],
+    ['pr', 'view', pr, '--json'], ['pr', 'view', pr, '--json'], ['run', 'list', '--commit', head],
   ]);
 });
 

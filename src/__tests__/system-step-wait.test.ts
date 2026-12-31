@@ -3,7 +3,7 @@ import type { WorkflowState } from '../core/models/types.js';
 import { SystemStepExecutor } from '../core/workflow/engine/SystemStepExecutor.js';
 import type { SystemStepInputResolutionContext } from '../core/workflow/system/system-step-services.js';
 import { makeRule, makeStep } from './test-helpers.js';
-import { PrStatusTimeoutError } from '../core/workflow/system/pr-execution-context.js';
+import { PrStatusTimeoutError, type PrCiSlot } from '../core/workflow/system/pr-execution-context.js';
 
 function createState(iteration = 1): WorkflowState {
   return {
@@ -15,7 +15,7 @@ function createState(iteration = 1): WorkflowState {
   };
 }
 
-function createHarness() {
+function createHarness(ciSlot?: PrCiSlot) {
   let ready = false;
   const resolveSystemInput = vi.fn((_input: unknown, _state: unknown, _step: unknown, context: SystemStepInputResolutionContext) => {
     if (!context.cache.has('external')) context.cache.set('external', { ready });
@@ -23,6 +23,7 @@ function createHarness() {
   });
   const executeEffect = vi.fn().mockResolvedValue({ success: true, failed: false });
   const executor = new SystemStepExecutor({
+    ciSlot,
     task: 'Wait for an external resource', projectCwd: '/project', getCwd: () => '/clone',
     getRuleContext: () => ({ interactive: false }),
     getStatusJudgmentContext: () => { throw new Error('Machine rules must not invoke an agent'); },
@@ -42,6 +43,55 @@ function createHarness() {
 describe('System step polling', () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
+
+  it('PRの待機中は実行枠を譲り、再取得後のHEADを使って一度だけ続行する', async () => {
+    let grant!: () => void;
+    const slot = { release: vi.fn(), acquire: vi.fn(() => new Promise<void>(resolve => { grant = resolve; })) };
+    const h = createHarness(slot);
+    h.step.systemInputs = [{ type: 'pr_status', source: 'current_pr', as: 'resource' }];
+    const state = createState();
+    const running = h.executor.run(h.step, state);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(slot.release).toHaveBeenCalledOnce();
+    h.setReady();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(slot.acquire).toHaveBeenCalledOnce();
+    expect(h.executeEffect).not.toHaveBeenCalled();
+    h.resolveSystemInput.mockImplementation(() => ({ ready: true, headSha: 'b'.repeat(40) }));
+    grant();
+    await running;
+    expect(state.systemContexts.get(h.step.name)).toMatchObject({ resource: { headSha: 'b'.repeat(40) } });
+    expect(h.executeEffect).toHaveBeenCalledOnce();
+  });
+
+  it('再開時に再びCI待ちになっても残りの再試行回数を引き継ぐ', async () => {
+    const slot = { release: vi.fn(), acquire: vi.fn(async () => {}) };
+    const h = createHarness(slot);
+    h.step.systemInputs = [{ type: 'pr_status', source: 'current_pr', as: 'resource' }];
+    h.resolveSystemInput.mockImplementationOnce(() => ({ ready: false }))
+      .mockImplementationOnce(() => ({ ready: true }));
+    const running = h.executor.run(h.step, createState());
+    await vi.advanceTimersByTimeAsync(200);
+    expect(await running).toMatchObject({ systemWaitTimeout: true });
+    expect(slot.release).toHaveBeenCalledTimes(2);
+    expect(slot.acquire).toHaveBeenCalledTimes(2);
+    expect(h.executeEffect).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('CI待ちを中止すると枠を取り直さずに終了する', async () => {
+    const slot = { release: vi.fn(), acquire: vi.fn(async () => {}) };
+    const h = createHarness(slot);
+    h.step.systemInputs = [{ type: 'pr_status', source: 'current_pr', as: 'resource' }];
+    const running = h.executor.run(h.step, createState());
+    await vi.advanceTimersByTimeAsync(0);
+    h.executor.cancel();
+    expect(await running).toMatchObject({ status: 'blocked' });
+    expect(slot.release).toHaveBeenCalledOnce();
+    expect(slot.acquire).not.toHaveBeenCalled();
+    expect(h.executeEffect).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
 
   it('同じ実行で外部状態を再取得し、保持済みcontextとeffectの入力を更新する', async () => {
     const harness = createHarness();
