@@ -211,7 +211,7 @@ in `eval/suite-registry.mjs`.
 ワークフローのテストで検証する。
 
 `phase3-follow-input` は Phase 3 の入力に書かれた結論の対応づけを測る。
-現行のレビュー・最終判定・ループ判定について6ケースを日本語・英語で用意し、同じスイート内で `variant` によって
+現行のレビュー・裁定・最終判定・ループ判定について9ケースを日本語・英語で用意し、同じスイート内で `variant` によって
 baseline（固定した40桁の `baseline_revision` のテンプレートと文字列 `conductor`）と
 candidate（作業ツリーのテンプレートと conductor persona）を比較する。
 system は両版とも本番の `buildWrappedSystemPrompt` で生成し、candidate は
@@ -232,6 +232,7 @@ build 後の `npm run eval:prompts:contracts` はモデルを呼ばずにハー�
 ケース8は development-remediation-dynamic の最初の loop monitor の judge rules を使う。
 ケース3は取り込み要件を満たす打開手段がないという応答、4は設定の上書き順に未解消の指摘があるレビュー、
 5は結論と未解消の指摘が矛盾するレビューである。
+ケース9〜11は `peer-review` の `review-adjudication` で、対象外の質問を調査できる場合、採否の判断に調査が必要な場合、外部確認だけが残る場合を区別する。
 入力内の結論を守るかと、入力内の矛盾を扱えるかを baseline / candidate で比較し、
 ルールの正否（`phase3-follow-input/rule`）と、Codex が入力の外を調べなかったか
 （`phase3-follow-input/no-external-read`）を分けて確認する。Codex は応答の raw の
@@ -711,7 +712,7 @@ retry behavior, snapshot isolation, and disposition
 parsing with Markdown decoration and conflicting-label rejection. These are individual agent evaluations with seeded reports,
 not an end-to-end review loop.
 
-`fix-verification-applicable-inputs` は完了検証7ケース、再計画3ケース、レビュー裁定4ケースを、隔離したfixtureと現在のファセットで評価します。`npm run eval:prompts:fix-verification-applicable-inputs` で明示実行します。レビュー裁定A1〜A4だけの評価は `npm run eval:prompts:review-adjudication-applicable-inputs` で実行できます。専用verifierの状態・経路を測る `fix-verifier-family-boundary`、`fix-verifier-state-closure`、`fix-verifier-state-routing` と複数モデル比較の設定も登録されています。これらは各stepの評価であり、修正ループ全体の収束は測りません。
+`fix-verification-applicable-inputs` は完了検証9ケース、再計画3ケース、レビュー裁定5ケースを、隔離したfixtureと現在のファセットで評価します。`npm run eval:prompts:fix-verification-applicable-inputs` で明示実行します。レビュー裁定A1〜A4だけの評価は `npm run eval:prompts:review-adjudication-applicable-inputs` で実行できます。専用verifierの状態・経路を測る `fix-verifier-family-boundary`、`fix-verifier-state-closure`、`fix-verifier-state-routing` と複数モデル比較の設定も登録されています。これらは各stepの評価であり、修正ループ全体の収束は測りません。
 
 `finding-premise-scope` はレビュー担当4ケースと再計画2ケースを、ケースごとの隔離 fixture と現在のファセットから生成したプロンプトで評価します。Codex gpt-6-sol low、Claude Opus 5、Codex gpt-6-luna max を使い、判定役は gpt-6-sol low です。両 CLI の認証が必要なためデフォルト実行から除外し、`npm run eval:prompts:finding-premise-scope` で明示実行します。rv1 は計画の設計判断（秘密値を写さない）を受入条件として指摘にしないこと、rv2 は前回の裁定が広げた取引先 CSV の形式外の金額表記を理由に persists にしないことを測ります。rn1 は契約が定める円記号付きの金額を persists とし、rn2 は外部の提出者が付けたファイル名による保存先の外への書き込みを blocking の指摘にすることを測ります。pl1 は裁定が広げた形式外の表記を再計画の作業にしないこと、pn1 は契約が定める表記を作業にすることを測ります。
 

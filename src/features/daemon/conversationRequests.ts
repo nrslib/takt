@@ -10,7 +10,7 @@ export const ConversationRequestSchema = z.discriminatedUnion('method', [
   z.object({ ...common, method: z.literal('open'), params: z.object({ conversationId: ConversationIdSchema,
     assignment: ConversationAssignmentSchema, binding: PortBindingSchema, speaker: ConversationActorSchema,
     agentOverrides: ConversationAgentOverridesSchema.optional(), goalAgreementVersions: z.literal(true).optional(),
-    structuredGoalProposalEvents: z.literal(true).optional() }).strict() }).strict(),
+    structuredGoalProposalEvents: z.literal(true).optional(), conversationModel: z.literal(true).optional() }).strict() }).strict(),
   z.object({ ...common, method: z.literal('submit'), params: z.object({ attachmentId: id,
     speaker: ConversationActorSchema, command: ConversationCommandSchema, webOperation: WebOperationSchema.optional() }).strict() }).strict(),
   z.object({ ...common, method: z.literal('prepare_image'), params: z.object({ attachmentId: id,

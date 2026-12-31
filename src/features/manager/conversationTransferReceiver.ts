@@ -5,8 +5,9 @@ import { createHash } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import { parseGitHubPullRequestTarget } from '../../infra/github/pull-request-target.js';
 import { conversationId } from '../../infra/conversations/identity.js';
-import { ApprovalSchema, ConversationAssignmentSchema, ManagerConversationAssignmentSchema, ConversationIdSchema, PendingSummarySchema,
-  ProposalReferenceSchema, RunningOperationSchema, hasCurrentManagerProposalRevisions } from '../../infra/conversations/schema.js';
+import { ApprovalSchema, ConversationAgentOverridesSchema, ConversationAssignmentSchema, ManagerConversationAssignmentSchema,
+  ConversationIdSchema, PendingSummarySchema, ProposalReferenceSchema, RunningOperationSchema, hasCurrentManagerProposalRevisions }
+  from '../../infra/conversations/schema.js';
 import { GoalQuestionSchema, GoalRecordObjectSchema, GoalSchema } from '../../infra/goals/schema.js';
 import { TrackingIssueAttemptSchema } from '../../infra/goals/registration-issue-schema.js';
 import type { ConversationState, OutputVersion, PortOutput, SnapshotValue, SnapshotMode } from './conversationPort.js';
@@ -101,7 +102,8 @@ const snapshotItemFor = (state: z.ZodType<ConversationState>) => z.discriminated
     goalProposalRequest: GoalProposalRequestSchema.optional(), proposalImages: ProposalImagesSchema.optional() }).strict(),
   z.object({ kind: z.literal('turn_result'), operationId: savedOperationId, acceptedSequence: sequence, result: operationResultSchema }).strict(),
   z.object({ kind: z.literal('state'), state }).strict(),
-  z.object({ kind: z.literal('assignment'), assignment: displayAssignmentSchema }).strict(),
+  z.object({ kind: z.literal('assignment'), assignment: displayAssignmentSchema,
+    modelOverrides: z.object({ agent: ConversationAgentOverridesSchema.optional(), provider: z.string().optional(), model: z.string().optional() }).strict().optional() }).strict(),
   z.object({ kind: z.literal('goal'), goal: displayGoalSchema }).strict(),
   z.object({ kind: z.literal('director_manager'), manager: displayManagerSchema }).strict(),
   z.object({ kind: z.literal('director_goal'), goal: directorDisplayGoalSchema, managerId: z.string().regex(/^manager-[a-f0-9]{64}$/u),

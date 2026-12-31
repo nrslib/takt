@@ -1,4 +1,5 @@
-import { conflictsWithWebOperation, eventRequestKey, WebOperationConflictError } from '../../core/daemon/webOperation.js';
+import { CLEAR_COMMAND } from '../../shared/conversations/commands.js';
+import { conflictsWithWebOperation, isWebOperationRequestId, eventRequestKey, WebOperationConflictError } from '../../core/daemon/webOperation.js';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { isDirectorDelegation, type ManagerDelegationRef, type ManagerResultEvent } from '../../core/daemon/managerResult.js';
@@ -385,6 +386,12 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
       else response.reply.resolve(replay);
       return;
     }
+    if (input.event.kind === 'human_command' && input.event.command.kind === 'message'
+      && input.event.command.text.trim() === CLEAR_COMMAND && isWebOperationRequestId(input.requestId)
+      && (this.active.has(input.conversationId) || this.queues.pending(input.conversationId).some((pending) => pending.lane === 'human'))) {
+      response.reply.resolve({ kind: 'rejected', reason: 'conversation_busy' });
+      return;
+    }
     if (this.hasPendingQuintVerification(input)) {
       response.reply.resolve({ kind: 'rejected', reason: 'verification_pending' });
       return;
@@ -624,6 +631,7 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
     }
     if (!preserveOutcome && outcome.kind === 'interrupted' && outcome.change?.interruptedMessage === undefined
       && event.kind === 'human_command' && event.command.kind === 'message'
+      && event.command.text.trim() !== CLEAR_COMMAND
       && (event.command.text.trim() !== '/verify' || active.turn.conversationId === conversationId({ kind: 'daemon' }))) {
       outcome = { ...outcome, change: {
         // 子の変更結果がなくても、本文と画像参照を保存時に最新の版へ載せ直す。

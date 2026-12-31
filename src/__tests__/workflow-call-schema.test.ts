@@ -255,6 +255,15 @@ const workflowCallForbiddenFieldCases = [
 ] as const;
 
 describe('workflow_call schema', () => {
+  it('limits optional child results to custom workflow_call labels', () => {
+    const rule = { condition: 'skipped', next: 'COMPLETE', optional_child_result: true };
+    const agent = { name: 'work', instruction: 'Work', rules: [rule] };
+    const call = createWorkflowCallStep({ rules: [{ ...rule, condition: 'COMPLETE' }] });
+    for (const step of [agent, call, { name: 'group', parallel: [agent] }]) {
+      expect(WorkflowConfigRawSchema.safeParse({ name: 'parent', steps: [step] }).success).toBe(false);
+    }
+  });
+
   it('accepts ordered instruction arrays and rejects an empty instruction array', () => {
     const accepted = WorkflowStepRawSchema.safeParse({
       name: 'implement',

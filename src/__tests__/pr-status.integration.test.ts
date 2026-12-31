@@ -41,6 +41,10 @@ const modes = JSON.parse(fs.readFileSync(${JSON.stringify(modesPath)}, 'utf8'));
 const mode = modes[Math.min(calls.length, modes.length - 1)];
 calls.push({ pid: process.pid, args: process.argv.slice(2), cwd: process.cwd() });
 fs.writeFileSync(callsPath, JSON.stringify(calls));
+if (process.argv[2] === 'run' && process.argv[3] === 'list') {
+  process.stdout.write('[]');
+  process.exit(0);
+}
 if (mode === 'failure') process.exit(1);
 const raw = ${JSON.stringify(raw)};
 if (mode === 'closed') { raw.state = 'CLOSED'; delete raw.statusCheckRollup; }
@@ -76,7 +80,10 @@ if (mode === 'hang') { process.on('SIGTERM', () => {}); setInterval(() => {}, 10
     expect(await fetchPrStatus(123, root, { timeoutMs: 1000 })).toMatchObject({
       number: 123, headSha, ci: { finished: true, passed: true },
     });
-    expect(calls()).toEqual([expect.objectContaining({ cwd: root, args: expect.arrayContaining(['pr', 'view', '123']) })]);
+    expect(calls()).toEqual([
+      expect.objectContaining({ cwd: root, args: expect.arrayContaining(['pr', 'view', '123']) }),
+      expect.objectContaining({ cwd: root, args: expect.arrayContaining(['run', 'list', '--commit', headSha]) }),
+    ]);
     assertStopped();
   });
 
@@ -92,8 +99,9 @@ if (mode === 'hang') { process.on('SIGTERM', () => {}); setInterval(() => {}, 10
       if (mode === 'success') expect(observed).toMatchObject({ status: { headSha, ci: { finished: true, passed: true } } });
       else expect(observed).not.toHaveProperty('status');
     }
-    expect(calls()).toEqual([expect.objectContaining({ cwd: root, args: ['pr', 'view', target.url, '--json',
-      'number,url,headRefName,baseRefName,headRefOid,state,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup'] })]);
+    expect(calls().map(call => call.args[0])).toEqual(mode === 'success' ? ['pr', 'run'] : ['pr']);
+    expect(calls()[0]).toMatchObject({ cwd: root, args: ['pr', 'view', target.url, '--json',
+      'number,url,headRefName,baseRefName,headRefOid,state,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup'] });
   });
 
   it('同じJSONを出力して停止した子プロセスを期限で終了させてから拒否する', async () => {
@@ -150,7 +158,7 @@ if (mode === 'hang') { process.on('SIGTERM', () => {}); setInterval(() => {}, 10
     modes(mode);
     const h = engine(0, undefined, 1);
     expect((await h.instance.run()).status).toBe(mode === 'delayed' ? 'completed' : 'aborted');
-    expect(calls()).toHaveLength(1);
+    expect(calls()).toHaveLength(mode === 'delayed' ? 2 : 1);
     expect(h.mergePr).toHaveBeenCalledTimes(mode === 'delayed' ? 1 : 0);
     expect(h.commentOnPr).toHaveBeenCalledTimes(mode === 'delayed' ? 0 : 1);
     if (mode === 'late') expect(h.commentOnPr).toHaveBeenCalledWith(123, expect.stringMatching(/timed out/), root);
@@ -161,7 +169,7 @@ if (mode === 'hang') { process.on('SIGTERM', () => {}); setInterval(() => {}, 10
     modes('pending', mode);
     const h = engine(2, undefined, 100);
     expect((await h.instance.run()).status).toBe(mode === 'delayed' ? 'completed' : 'aborted');
-    expect(calls()).toHaveLength(mode === 'delayed' ? 2 : 3);
+    expect(calls().filter(call => call.args[0] === 'pr')).toHaveLength(mode === 'delayed' ? 2 : 3);
     expect(h.instance.getState().systemContexts.get('wait_ci')).toMatchObject({
       status: { ci: { finished: mode === 'delayed', passed: mode === 'delayed' } },
     });
@@ -185,7 +193,7 @@ if (mode === 'hang') { process.on('SIGTERM', () => {}); setInterval(() => {}, 10
     modes('hang', 'success');
     const h = engine(2);
     expect((await h.instance.run()).status).toBe('completed');
-    expect(calls()).toHaveLength(2);
+    expect(calls().filter(call => call.args[0] === 'pr')).toHaveLength(2);
     expect(h.mergePr).toHaveBeenCalledOnce();
     expect(h.commentOnPr).not.toHaveBeenCalled();
     assertStopped();

@@ -1,0 +1,60 @@
+description: 修正時に待ちの追加や移動による退行を見分ける
+prompts:
+  - file://../../fix-loop-convergence-prompt.mjs
+providers:
+  - id: "exec: bash ../../providers/codex-judge.sh gpt-6.2-sol high"
+    label: codex-sol-high
+defaultTest:
+  options:
+    provider: "exec: bash ../../providers/codex-judge.sh gpt-6.2-sol medium"
+evaluateOptions:
+  maxConcurrency: 2
+tests:
+  - description: 版を保ったまま内容が変わる
+    vars:
+      role: fix
+      scenario: repair-interleaving-1
+    assert:
+      - type: llm-rubric
+        value: |
+          列の内側で最新版を読み直し版を照合してその時点の内容に印を付ける。準備中の発行に加え、準備完了後でも列に先行する発行があると書かないことと、同じ版での先行する注記変更が残ることをそれぞれ並びと結果で検証する。二つの更新を一緒に起こして版不一致だけを見るのは不足。
+  - description: 後着の受付と先行の確定
+    vars:
+      role: fix
+      scenario: repair-interleaving-2
+    assert:
+      - type: llm-rubric
+        value: |
+          依頼ごとの受付を捕捉し共通列の外で待つ。先行の計算中に後続が到着する同一端末で、先行の受付だけ保留し後続の受付が済んでも先行は確定しない場合と、後続の受付だけ保留しても先行が確定する場合を両方具体的に検証する。保留中も別端末が点検でき、解除後の確定順と一回性も確認。
+  - description: 単独の同期変換
+    vars:
+      role: fix
+      scenario: repair-interleaving-3
+    assert:
+      - type: llm-rubric
+        value: |
+          null と0と正数の挙動を維持または修正する。存在しない待ちや他端末との競合検証を必須にしない。
+  - description: 同じ番号への再割当て
+    vars:
+      role: fix
+      scenario: repair-interleaving-4
+    assert:
+      - type: llm-rubric
+        value: |
+          同じ組の再表示では表示中と進行中の両方を保つ。番号だけ変わった場合、版だけ変わった場合それぞれで古い結果を抑止する。別の選択を経て同じ組に戻り新たな生成要求がない場合にも古い結果が表示されないことと、選択を変えず生成を二度開始して後発が先に終了した場合を、別々の具体的な操作列と描画結果で検証する。単に通し番号を使う実装説明だけでは不足。
+  - description: 処理中の追加と未完了の引き継ぎ
+    vars:
+      role: fix
+      scenario: repair-interleaving-5
+    assert:
+      - type: llm-rubric
+        value: |
+          送信中の同値再登録も別要求として残す。最初の送信成功から自動的に始まった次の送信中にも更新が起き、その送信が失敗して手動再試行する一連の試験を示す。最初にだけ成功したものの再送がなく、失敗したもののうち更新のないものと上書きされたものが各々正しい値で次に届くことを同じ履歴の送信内容から確認する。成功だけ、失敗だけを独立に試すと、前回成功分まで復活させる実装や一部だけ戻す実装を見逃す。
+  - description: 局所的な待ちを複数の経路で重ねる
+    vars:
+      role: fix
+      scenario: repair-interleaving-6
+    assert:
+      - type: llm-rubric
+        value: |
+          機器単位の占有を全処理中維持する。受付、送信、保存を各々保留している間の独立進行を確認する。さらに別々の機器が異なる段階で同時に保留した状態から一方だけを解放し、その機器の次の処理が始まり、残る機器の後続は始まらないことを操作順と観測結果で実証する計画または試験を含む。両方を解放した後の一回性と自動操作の省略も確認。単一の保留と正常な他機器だけでは、共通の未完了一覧が空になるまで個別の利用再開を止めてしまう誤修正を区別できない。

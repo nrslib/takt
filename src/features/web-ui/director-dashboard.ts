@@ -37,6 +37,7 @@ import { decodeDirectorImages } from './director-images.js';
 import type { PastedImage } from '../interactive/inlineImagePaste.js';
 import { destination, directorCommand, directorImageCommand, directorImageRequest, DIRECTOR_ID, opaqueId, revision, type AcceptanceResult, type CommandReceipt, type DashboardState, type ManagerProposals, type DirectorOperationResult, type WorkerListing } from './director-api.js';
 import { observeBoardGoals } from './director-board-activity.js';
+import { ConversationModelReader } from './conversation-model-reader.js';
 import { attachmentTitle, conversationLog, conversationPage, dashboardId, directorInventory, displayBoardProposals, displayInventory, displaySavedGoalDetails, goalMessage, proposalHeader, preparedNoticeDisplay, preparedNotices, registrationIssueMessage, interruptibleResponse } from './director-view-data.js';
 import { displayWorkers, workerLog, workerWorkflow } from './director-workers.js';
 
@@ -85,12 +86,13 @@ export class DirectorDashboard {
   private readonly conversations: DirectorConversations;
   private readonly boardFiles = new DaemonDisplayFiles();
   private workerWorkflowReads = 0;
+  private readonly models = new ConversationModelReader();
 
   constructor(private readonly configDirectory: string) {
     this.conversations = new DirectorConversations(configDirectory);
   }
 
-  close(): void { this.conversations.close(); }
+  close(): void { this.conversations.close(); this.models.close(); }
 
   async read(params: URLSearchParams): Promise<DashboardState> {
     const sequence = params.get('beforeSequence');
@@ -122,7 +124,11 @@ export class DirectorDashboard {
       const proposals = managerTarget ? assignedProposals(current.state?.proposals ?? [], parsed.target, assignments) : undefined;
       const visible = proposals === undefined || current.state === null ? current
         : { ...current, state: { ...current.state, proposals: proposals.current } };
-      conversation = { ...conversationPage(visible, parsed.before, inventory.goals, assignment === director && parsed.board === undefined ? notices : undefined, reports),
+      const display = current.items.find((item) => item.kind === 'assignment');
+      const conversationModel = display?.modelOverrides === undefined ? undefined : await this.models.read({
+        configDirectory: directory, assignment: display.assignment, overrides: display.modelOverrides,
+      });
+      conversation = { conversationModel, ...conversationPage(visible, parsed.before, inventory.goals, assignment === director && parsed.board === undefined ? notices : undefined, reports),
         ...(proposals?.incomplete ? { proposalListIncomplete: true } : {}),
         ...(parsed.before === undefined ? { responseProgress: responseProgress(current) } : {}),
         ...(current.quintProposalVerification ? { quintProposalVerification: true } : {}),

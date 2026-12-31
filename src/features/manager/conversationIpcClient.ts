@@ -283,6 +283,7 @@ export class ConversationIpcClient {
       ...(this.agentOverrides === undefined ? {} : { agentOverrides: this.agentOverrides }),
       ...(features?.goalAgreementVersions === true && resolved.assignment.kind === 'daemon' ? { goalAgreementVersions: true } : {}),
       ...(features?.structuredGoalProposalEvents === true ? { structuredGoalProposalEvents: true } : {}),
+      ...(features?.conversationModel === true ? { conversationModel: true } : {}),
     }, (value) => {
       const result = z.object({ attachmentId: z.uuid(), read: ConversationReadMetadataSchema }).strict().parse(value);
       this.attachmentId = result.attachmentId;

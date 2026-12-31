@@ -40,7 +40,7 @@ import { deleteDirectorGoal, deleteManagerGoal, GoalDeletionConfirmationError } 
 import { TaskRunner } from '../../infra/task/runner.js';
 import { ensureManagerRun } from './autoRun.js';
 import { resolveConfigValue } from '../../infra/config/resolveConfigValue.js';
-import { createWorkspaceManagerContext } from './startupResolution.js';
+import { conversationDirectory } from './startupResolution.js';
 import { notifyManagerTurnFailure } from './turnFailureNotification.js';
 import { getLabel } from '../../shared/i18n/index.js';
 import { resolveFormalSpecConfigurationWithoutPrompt } from '../interactive/taskInstructionFormat.js';
@@ -160,8 +160,7 @@ export function createConversationTurnService(configDirectory: string, runtime: 
       const assignment: ConversationDisplayAssignment = identity.kind === 'daemon' ? { kind: 'daemon', repositoryDirectories: [] }
         : await resolveCurrentManagerAssignment(identity, configDirectory);
       if (conversationId(identityOf(assignment)) !== input.turn.conversationId) throw new ConversationError('invalid_assignment');
-      const cwd = assignment.kind === 'daemon' ? configDirectory : assignment.kind === 'repository' ? assignment.repositoryDirectory
-        : createWorkspaceManagerContext({ id: assignment.workspaceId, name: assignment.name, repositoryDirectories: assignment.repositoryDirectories }, configDirectory).cwd;
+      const cwd = conversationDirectory(assignment, configDirectory);
       let language = resolveConfigValue(cwd, 'language');
       const priorPending = state.current.proposals[0] ?? null;
       const directorMessage = event.kind === 'director_message';
@@ -176,6 +175,7 @@ export function createConversationTurnService(configDirectory: string, runtime: 
       const managerProposalBatch = proposalBatch && assignment.kind !== 'daemon';
       const verify = human && command.kind === 'message' && command.text.trim() === '/verify' && assignment.kind !== 'daemon';
       const clear = human && command.kind === 'message' && command.text.trim() === CLEAR_COMMAND;
+      const managerMessage = assignment.kind !== 'daemon' && command.kind === 'message' && !clear;
       const managerHumanInput = human && assignment.kind !== 'daemon' && event.speaker.namespace !== 'agent';
       const managerTuiHumanInput = managerHumanInput && input.event.source === 'tui';
       const managerProposalActions = managerHumanInput && command.kind === 'message' && !verify
@@ -288,7 +288,7 @@ export function createConversationTurnService(configDirectory: string, runtime: 
           return decisionProposalId === undefined || value.proposalId === decisionProposalId;
         });
         if (state.current.registrationRecovery !== undefined) {
-          if (!human || event.speaker.namespace === 'agent' || command.kind !== 'message') throw new ConversationError('registration_recovery');
+          if (clear || !human || event.speaker.namespace === 'agent' || command.kind !== 'message') throw new ConversationError('registration_recovery');
           if (!assignment.repositoryDirectories.includes(state.current.registrationRecovery.repositoryDirectory)) throw new ConversationError('invalid_assignment');
           return await registerManagerReservation(configDirectory, state, io.signal);
         }
@@ -699,7 +699,7 @@ export function createConversationTurnService(configDirectory: string, runtime: 
         if (io.signal.aborted) {
           // 保存の応答が届かなかった場合も、保存済みの session を巻き戻さない。
           return { kind: 'interrupted', ...(verificationMessage === undefined ? {} : { message: verificationMessage }),
-            ...(human && command.kind === 'message' && !verify && command.proposalReference === undefined
+            ...(human && command.kind === 'message' && !verify && !clear && command.proposalReference === undefined
             ? { change: state.change({ interruptedMessage: interruptedMessageDelivered || state.current.interruptedMessage == null
               ? command.text : `${state.current.interruptedMessage}\n\n${command.text}`,
               ...(command.imageAttachmentIds === undefined && state.current.interruptedImageAttachmentIds === undefined ? {} : {
@@ -707,7 +707,7 @@ export function createConversationTurnService(configDirectory: string, runtime: 
                   ...command.imageAttachmentIds ?? []])],
               }) }) } : {}) };
         }
-        if (command.kind === 'message' && assignment.kind !== 'daemon') {
+        if (managerMessage) {
           const notice = await notifyManagerTurnFailure(reference?.repositoryDirectory ?? cwd, reference?.goalId ?? undefined, error, input.turn.operationId);
           if (notice !== undefined) io.progress(notice);
         }
@@ -723,7 +723,7 @@ export function createConversationTurnService(configDirectory: string, runtime: 
           ...(interruptedMessageDelivered ? { change: state.change({ interruptedMessage: null,
             ...(state.current.interruptedImageAttachmentIds === undefined ? {} : { interruptedImageAttachmentIds: [] }) }) } : {}) };
       } finally {
-        if (assignment.kind !== 'daemon' && command.kind === 'message') {
+        if (managerMessage) {
           for (const directory of assignment.repositoryDirectories) await ensureManagerRun(directory);
         }
       }

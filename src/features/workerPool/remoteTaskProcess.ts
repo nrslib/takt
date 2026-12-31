@@ -7,7 +7,7 @@ import { buildRunPaths } from '../../core/workflow/run/run-paths.js';
 import { goalGitText } from '../../infra/goals/git-command.js';
 import { stageAndCommit } from '../../infra/task/git.js';
 import { toLocalBranchRef } from '../../shared/utils/gitBranchValidation.js';
-import { LiveInterventionFileStore } from '../../infra/workflow/live-intervention-store.js';
+import { LiveInterventionClosedError, LiveInterventionFileStore } from '../../infra/workflow/live-intervention-store.js';
 import { setExecutionRuntimeProviderConfiguration } from '../../infra/config/runtime-provider/invocation.js';
 import { TaskStoppedError } from '../../infra/task/taskStop.js';
 import { GoalAbortedError, GoalPausedError } from '../tasks/execute/goalAbortMonitor.js';
@@ -29,7 +29,7 @@ setExecutionSecrets((JSON.parse(process.env.TAKT_REMOTE_CREDENTIAL_NAMES ?? '[]'
   .flatMap((name) => process.env[name] === undefined ? [] : [process.env[name]!]));
 
 const startSchema = z.object({ kind: z.literal('start'), assignment: RemoteAssignmentSchema,
-  inputDirectory: z.string(), cloneDirectory: z.string(), controlDirectory: z.string() }).strict();
+  reportSteps: z.boolean(), inputDirectory: z.string(), cloneDirectory: z.string(), controlDirectory: z.string() }).strict();
 const messageSchema = z.discriminatedUnion('kind', [startSchema,
   z.object({ kind: z.literal('control'), control: RemoteControlSchema }).strict(),
   z.object({ kind: z.literal('stop') }).strict()]);
@@ -72,6 +72,10 @@ async function run(input: z.infer<typeof startSchema>): Promise<void> {
     markReady();
     await withRemoteExecutionConfig(configuration, controlDirectory, cloneDirectory, async () => {
       const config = resolveWorkflowConfigValues(controlDirectory, ['language', 'providerProfiles', 'ignoreExceed']);
+      let sequence = 0;
+      const sendStep = (step: import('../../core/workflow/step-completion.js').CompletedStep | null) => {
+        process.send?.({ kind: 'step-completed', sequence: ++sequence, step });
+      };
       const result = await executeWorkflowForRun(
         bundle.rootWorkflow, configuration.task, cloneDirectory, {
           projectCwd: controlDirectory, reportDirName: slug, preparedWorkflowBundle: bundle.prepared,
@@ -84,6 +88,7 @@ async function run(input: z.infer<typeof startSchema>): Promise<void> {
           resumePoint: configuration.taskConfig.resume_point, restartPoint: configuration.taskConfig.restart_point,
           sourceResumePoint: configuration.taskConfig.source_resume_point,
           resumeSource: configuration.resumeSource,
+          onStepCompleted: input.reportSteps ? sendStep : undefined,
           reportContentSanitizer: redactExecutionSecrets,
           onLiveInterventionDelivery(instructionIds, context) { process.send?.({ kind: 'intervention-delivered', instructionIds, context }); },
           handleSigint: false, abortSignal: controller.signal, outputMode: 'silent',
@@ -153,7 +158,15 @@ process.on('message', (raw: unknown) => {
         const previous = store.read().instructions.find((instruction) => instruction.instructionId === control.instructionId);
         if (previous !== undefined) {
           if (previous.content !== control.content || previous.issuedAt !== control.issuedAt) throw new Error('Remote tell instruction was changed');
-        } else if (await store.issue(control.content, control.issuedAt) !== control.instructionId) throw new Error('Remote tell instruction identity does not match');
+        } else {
+          try {
+            if (await store.issue(control.content, control.issuedAt) !== control.instructionId) throw new Error('Remote tell instruction identity does not match');
+          } catch (error) {
+            // A control may already be in transit while the workflow is closing.
+            if (error instanceof LiveInterventionClosedError) return;
+            throw error;
+          }
+        }
       } else {
         controller.abort(control.kind === 'stop' ? new TaskStoppedError(current.assignment.taskName, current.assignment.executionId)
           : control.kind === 'pause' ? new GoalPausedError(goalId ?? current.assignment.taskName) : new GoalAbortedError(goalId ?? current.assignment.taskName));

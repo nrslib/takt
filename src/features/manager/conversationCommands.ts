@@ -5,8 +5,7 @@ import { GoalSummaryInputSchema } from '../../infra/goals/schema.js';
 import { GoalProposalRequestSchema } from '../../shared/types/goal-proposal-request.js';
 
 export { MAKE_GOAL_COMMAND, MAKE_GOALS_COMMAND } from '../../shared/conversations/goal-proposal-command.js';
-
-export const CLEAR_COMMAND = '/clear';
+export { CLEAR_COMMAND } from '../../shared/conversations/commands.js';
 
 const id = z.uuid();
 const revision = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);

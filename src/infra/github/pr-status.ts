@@ -39,6 +39,7 @@ const CheckSchema = z.discriminatedUnion('__typename', [
 const PrStatusSchema = z.object({
   url: z.url().optional(),
   number: z.number().int().positive(),
+  headRefName: z.string().optional(),
   headRefOid: z.string().regex(/^[0-9a-f]{40}$/i),
   state: z.string(),
   mergeable: z.string(),
@@ -59,8 +60,37 @@ const RunIdentitySchema = z.object({
   conclusion: z.string().nullable(),
 });
 
+const ListedRunSchema = RunIdentitySchema.extend({ event: z.string(), headBranch: z.string().nullable() });
+type ListedRun = z.infer<typeof ListedRunSchema>;
+const RUN_LIST_LIMIT = 1000;
+
+async function listHeadRuns(
+  raw: z.infer<typeof PrStatusSchema>, target: GitHubPullRequestTarget, cwd: string, options?: PrStatusFetchOptions,
+): Promise<ListedRun[] | 'denied' | undefined> {
+  const repository = `${target.hostname}/${target.owner}/${target.repo}`;
+  try {
+    const runs = z.array(ListedRunSchema).parse(JSON.parse(await runPrCommand([
+      'run', 'list', '--commit', raw.headRefOid, '--limit', String(RUN_LIST_LIMIT), '--json',
+      'databaseId,url,headSha,workflowDatabaseId,createdAt,status,conclusion,event,headBranch', '--repo', repository,
+    ], cwd, options)));
+    // A truncated list cannot establish that all workflows have settled.
+    if (runs.length >= RUN_LIST_LIMIT) return undefined;
+    for (const run of runs) {
+      const reference = actionsReference(run.url);
+      if (run.headSha !== raw.headRefOid || reference.id !== run.databaseId
+        || reference.repository.toLowerCase() !== repository.toLowerCase()) return undefined;
+    }
+    return runs;
+  } catch (error) {
+    options?.signal?.throwIfAborted();
+    if (error instanceof Error && /HTTP 403\b/i.test(error.message)
+      && !/rate limit|abuse detection/i.test(error.message)) return 'denied';
+    return undefined;
+  }
+}
+
 async function currentCheckRuns(
-  checks: RawCheck[], headSha: string, cwd: string, options?: PrStatusFetchOptions,
+  checks: RawCheck[], headSha: string, listed: ListedRun[], cwd: string, options?: PrStatusFetchOptions,
   target?: GitHubPullRequestTarget,
 ): Promise<{ checks: RawCheck[]; currentRuns: Array<z.infer<typeof RunIdentitySchema>>;
   supersededRuns: ReadonlyMap<number, string> }> {
@@ -78,7 +108,7 @@ async function currentCheckRuns(
   }
   const candidateIds = new Set([...byWorkflowName.values()]
     .filter((ids) => ids.size > 1).flatMap((ids) => [...ids]));
-  if (candidateIds.size === 0) return { checks, currentRuns: [], supersededRuns: new Map() };
+  if (candidateIds.size === 0 && listed.length === 0) return { checks, currentRuns: [], supersededRuns: new Map() };
 
   const repositories = new Map<number, string>();
   for (const check of checks) {
@@ -93,7 +123,10 @@ async function currentCheckRuns(
     }
     repositories.set(reference.id, reference.repository);
   }
+  const listedById = new Map(listed.map(run => [run.databaseId, run]));
   const runs = await Promise.all([...candidateIds].map(async (id) => {
+    const known = listedById.get(id);
+    if (known && actionsReference(known.url).repository === repositories.get(id)) return known;
     const run = RunIdentitySchema.parse(JSON.parse(await runPrCommand([
       'run', 'view', String(id), '--json',
       'databaseId,url,headSha,workflowDatabaseId,createdAt,status,conclusion',
@@ -105,9 +138,11 @@ async function currentCheckRuns(
     }
     return run;
   }));
+  runs.push(...listed.filter(run => !candidateIds.has(run.databaseId)));
   const byWorkflow = new Map<string, typeof runs>();
   for (const run of runs) {
-    const key = `${actionsReference(run.url).repository}/${run.workflowDatabaseId}`;
+    const event = listedById.get(run.databaseId)?.event;
+    const key = `${actionsReference(run.url).repository}/${run.workflowDatabaseId}/${event ?? ''}`;
     byWorkflow.set(key, [...(byWorkflow.get(key) ?? []), run]);
   }
   const supersededRuns = new Map<number, string>();
@@ -123,11 +158,16 @@ async function currentCheckRuns(
         }
       }
       currentRuns.push(latest);
+    } else {
+      currentRuns.push(...group.filter(run => run.headSha === headSha));
     }
   }
   return { checks: checks.filter((check) => {
     if (check.__typename !== 'CheckRun' || !check.detailsUrl) return true;
-    try { return !supersededRuns.has(actionsReference(check.detailsUrl).id); }
+    try {
+      const reference = actionsReference(check.detailsUrl);
+      return supersededRuns.get(reference.id) !== reference.repository;
+    }
     catch { return true; }
   }), currentRuns, supersededRuns };
 }
@@ -135,7 +175,7 @@ async function currentCheckRuns(
 export async function fetchPrStatus(prNumber: number, cwd: string, options?: PrStatusFetchOptions, target?: GitHubPullRequestTarget): Promise<PrStatus> {
   const output = await runPrCommand([
     'pr', 'view', target?.url ?? String(prNumber), '--json',
-    'number,headRefOid,state,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup,url',
+    'number,headRefName,headRefOid,state,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup,url',
   ], cwd, options);
   if (target !== undefined) assertGitHubPullRequestTarget(JSON.parse(output).url, target);
   const raw = PrStatusSchema.parse(JSON.parse(output));
@@ -183,7 +223,28 @@ export async function fetchPreparedPrObservation(target: GitHubPullRequestTarget
 
 async function summarizePrStatus(raw: z.infer<typeof PrStatusSchema>, cwd: string, options?: PrStatusFetchOptions,
   target?: GitHubPullRequestTarget): Promise<PrStatus> {
-  const current = await currentCheckRuns(raw.statusCheckRollup, raw.headRefOid, cwd, options, target);
+  const observedTarget = target ?? (raw.url === undefined ? undefined : parseGitHubPullRequestTarget(raw.url));
+  if (observedTarget !== undefined && observedTarget.number !== raw.number) {
+    throw new Error('PR status URL does not match the requested PR');
+  }
+  const elapsedMs = observedTarget === undefined ? undefined : await observePrCi(cwd,
+    ['github', observedTarget.hostname, observedTarget.owner.toLowerCase(), observedTarget.repo.toLowerCase(), raw.number],
+    raw.headRefOid, true);
+  const observed = elapsedMs !== undefined && elapsedMs >= PR_CI_OBSERVATION_WINDOW_MS;
+  const inferAbsence = (options?.ci ?? 'auto') === 'auto' && raw.statusCheckRollup.length === 0
+    && raw.mergeStateStatus === 'CLEAN' && observed && options?.rerun === undefined;
+  const inspectRuns = observedTarget !== undefined && raw.state === 'OPEN' && options?.ci !== 'skip'
+    && raw.statusCheckRollup.every(check => check.__typename === 'CheckRun'
+      ? check.status === 'COMPLETED' : check.state !== 'PENDING');
+  const result = inspectRuns ? await listHeadRuns(raw, observedTarget, cwd, options) : undefined;
+  const listed = Array.isArray(result) ? result : undefined;
+  // Only an empty unfiltered list proves absence. Other events are not PR verdicts.
+  const relevant = listed?.filter(run => ['pull_request', 'push', 'workflow_dispatch'].includes(run.event)
+    && (raw.headRefName === undefined || run.headBranch === raw.headRefName));
+  const externalOnly = result === 'denied' && raw.statusCheckRollup.length > 0
+    && raw.statusCheckRollup.every(check => check.__typename === 'StatusContext'
+      || (!check.workflowName && check.detailsUrl && !check.detailsUrl.includes('/actions/runs/')));
+  const current = await currentCheckRuns(raw.statusCheckRollup, raw.headRefOid, relevant ?? [], cwd, options, target);
   const checks = current.checks.map((check) => {
     if (check.__typename === 'StatusContext') {
       return {
@@ -202,44 +263,33 @@ async function summarizePrStatus(raw: z.infer<typeof PrStatusSchema>, cwd: strin
       passed: check.status === 'COMPLETED' && ['SUCCESS', 'NEUTRAL', 'SKIPPED'].includes(check.conclusion ?? ''),
     };
   });
-  const finished = checks.length > 0 && checks.every((check) => check.finished)
-    && current.currentRuns.every((run) => run.status === 'completed');
+  for (const run of current.currentRuns) {
+    if (run.status !== 'completed' || ['success', 'neutral', 'skipped'].includes(run.conclusion ?? '')) continue;
+    if (!checks.some(check => !check.passed && (check.url === run.url || check.url?.startsWith(run.url + '/')))) {
+      checks.push({ kind: 'CheckRun', name: `Actions run ${run.databaseId}`, url: run.url, finished: true, passed: false });
+    }
+  }
+  const finished = checks.length > 0 && checks.every((check) => check.finished);
   const status: PrStatus = {
     number: raw.number,
     headSha: raw.headRefOid,
-    ci: { finished, passed: finished && checks.every((check) => check.passed)
-      && current.currentRuns.every((run) => ['success', 'neutral', 'skipped'].includes(run.conclusion ?? '')), checks },
+    ci: { finished, passed: finished && checks.every((check) => check.passed), checks },
     mergeable: raw.mergeable,
     mergeStateStatus: raw.mergeStateStatus,
     reviewDecision: raw.reviewDecision ?? '',
     merged: raw.state === 'MERGED',
   };
-  const observedTarget = target ?? (raw.url === undefined ? undefined : parseGitHubPullRequestTarget(raw.url));
-  if (observedTarget !== undefined && observedTarget.number !== raw.number) {
-    throw new Error('PR status URL does not match the requested PR');
-  }
-  const elapsedMs = observedTarget === undefined ? undefined : await observePrCi(cwd,
-    ['github', observedTarget.hostname, observedTarget.owner.toLowerCase(), observedTarget.repo.toLowerCase(), raw.number],
-    raw.headRefOid, true);
-  if ((options?.ci ?? 'auto') === 'auto' && checks.length === 0 && raw.mergeStateStatus === 'CLEAN'
-    && elapsedMs !== undefined && elapsedMs >= PR_CI_OBSERVATION_WINDOW_MS
-    && observedTarget !== undefined && options?.rerun === undefined) {
-    try {
-      const runs = z.array(RunIdentitySchema.pick({ databaseId: true, headSha: true })).parse(JSON.parse(await runPrCommand([
-        'run', 'list', '--repo', `${observedTarget.hostname}/${observedTarget.owner}/${observedTarget.repo}`,
-        '--commit', raw.headRefOid, '--limit', '1', '--json', 'databaseId,headSha',
-      ], cwd, options)));
-      if (runs.length === 0) status.ci.none = true;
-    } catch {
-      options?.signal?.throwIfAborted();
-      // Missing Actions access is unconfirmed, not evidence of an empty run list.
-    }
-  }
+  if (inferAbsence && listed?.length === 0) status.ci.none = true;
   if (options?.rerun !== undefined) {
     status.ci = await readCiRerunStatus(status, options.rerun, cwd, options, current.supersededRuns, target);
-    status.ci.finished = status.ci.finished && current.currentRuns.every((run) => run.status === 'completed');
-    status.ci.passed = status.ci.passed && status.ci.finished
-      && current.currentRuns.every((run) => ['success', 'neutral', 'skipped'].includes(run.conclusion ?? ''));
+  }
+  const skippedOnly = current.checks.length > 0 && current.checks.every(check =>
+    check.__typename === 'CheckRun' && check.conclusion === 'SKIPPED');
+  if (current.currentRuns.some(run => run.status !== 'completed')
+    || (inspectRuns && listed === undefined && !externalOnly)
+    || (inspectRuns && skippedOnly && !observed && status.ci.passed)) {
+    status.ci.finished = false;
+    status.ci.passed = false;
   }
   if (options?.ci === 'skip') status.ci.skipped = true;
   return status;

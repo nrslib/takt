@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, readdirSync, renameSync, rmSync, rmdirSync, type Stats } from 'node:fs';
 import { opendir } from 'node:fs/promises';
@@ -141,16 +142,28 @@ export class GoalStore {
     return goal;
   }
 
-  async update(id: string, transform: (goal: Goal) => Goal, onSaved?: () => void): Promise<Goal> {
+  async update(id: string, transform: (goal: Goal) => Goal, onSaved?: () => void, signal?: AbortSignal): Promise<Goal> {
     const filePath = this.filePath(id);
     assertSafePath(filePath, false);
-    return withFileLock(`${filePath}.lock`, () => withGoalExecutionLock(this.cwd, () => {
+    // Release both locks before yielding so synchronous writers in this process can proceed.
+    const busy = new Error('Waiting for goal update');
+    const onWait = signal && (() => { throw busy; });
+    const save = () => withFileLock(`${filePath}.lock`, () => withGoalExecutionLock(this.cwd, () => {
       const goal = GoalSchema.parse(transform(this.getSync(id)));
       if (goal.id !== id) throw new Error('Goal update cannot change its ID');
       writePrivateFile(filePath, JSON.stringify(goal));
       onSaved?.();
       return goal;
-    }));
+    }, onWait), { onWait });
+    for (;;) {
+      signal?.throwIfAborted();
+      try {
+        return save();
+      } catch (error) {
+        if (error !== busy) throw error;
+        await delay(20, undefined, { signal });
+      }
+    }
   }
 
   /** Runs `beforeDelete` under the same locks as `update`; throw from it to keep the goal. */

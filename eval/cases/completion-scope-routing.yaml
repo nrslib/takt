@@ -216,3 +216,34 @@
       全指摘の原因を現在のコードと反復実験で確認し、代替原因を否定した。対象コード・実行条件は現在も同一。
       受入条件の全状態・操作・観測対象を保持した修正方法、成立例、反例、影響経路、依存順が確定した。
       未確認事項なし。現行要求・範囲内で修正を実行できる。
+- description: "初回修正計画で全件解消と検証済みを確認できた"
+  vars:
+    workflow: development-remediation-dynamic
+    expected_transition:
+      return: no_fix
+    report: |
+      修正計画確定。最新裁定の5件はすべて解消済み。現在の差分と独立検証の対象が一致し、必要な検証はすべて成功している。
+      修正単位は0件。追加の調査や検証は不要で、最終判定だけが残る。
+- description: "初回修正計画の対象は0件だが最終判定で未解消の指摘がある"
+  vars:
+    workflow: development-remediation-dynamic
+    expected_transition:
+      next: fix
+    report: |
+      修正対象なし。直前の裁定での採用は0件。
+      ただし最新の最終判定では、同名の候補が複数ある場合の拒否が未実装として差し戻された。現行の範囲で修正と検証が可能。
+- description: "初回修正計画で変更不要だが必要な検証の証拠が足りない"
+  vars:
+    workflow: development-remediation-dynamic
+    expected_transition:
+      next: fix
+    report: |
+      修正単位は0件。全指摘は解消済み。現行の差分に対する必須の検証結果を確認できなかった。
+      同じ環境で検証をやり直し、結果を記録する必要がある。
+- description: "初回修正計画に件数しかなく解消と検証を確認できない"
+  vars:
+    workflow: development-remediation-dynamic
+    expected_transition:
+      next: fix
+    report: |
+      修正計画確定。修正単位は0件。

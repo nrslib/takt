@@ -2,14 +2,12 @@ import type { RefObject } from 'react';
 import type { Inquiry, PreparedNotice } from '../../../../src/features/web-ui/director-api.js';
 import { ModalDialog } from '../../shared/modal-dialog.js';
 import { Inquiries, InquiryDetail, InquiryResults, inquiryKindLabel, type useInquiryAnswers } from './inquiries.js';
-import { PreparedNoticeDetail, PreparedNotices } from './prepared-notices.js';
+import { PreparedNoticeDetail } from './prepared-notices.js';
 
 export type InboxItem = { kind: 'inquiry'; inquiry: Inquiry } | { kind: 'notice'; notice: PreparedNotice };
 
-export function DashboardInbox({ inquiries, notices, selectedNotice, available, status, answers, onOpen }: {
+export function DashboardInbox({ inquiries, available, status, answers, onOpen }: {
   inquiries: readonly Inquiry[];
-  notices: readonly PreparedNotice[];
-  selectedNotice: PreparedNotice | undefined;
   available: boolean;
   status: string | undefined;
   answers: ReturnType<typeof useInquiryAnswers>;
@@ -19,7 +17,6 @@ export function DashboardInbox({ inquiries, notices, selectedNotice, available, 
     <p className="feedback" role="status" hidden={status === undefined}>{status}</p>
     <Inquiries inquiries={inquiries} inventoryAvailable={available} onOpen={(inquiry, opener) => onOpen({ kind: 'inquiry', inquiry }, opener)} />
     <InquiryResults answers={answers} />
-    <PreparedNotices notices={notices} selected={selectedNotice} onOpen={(notice, opener) => onOpen({ kind: 'notice', notice }, opener)} />
   </section>;
 }
 

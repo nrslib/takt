@@ -1,4 +1,6 @@
 import { isQuietMode } from '../../../shared/context.js';
+import { observeSteps } from '../../../core/workflow/step-completion.js';
+import { bindManagerStepReview } from '../../manager/stepReview.js';
 import { registerManagerImageRun } from '../managerImageAttachments.js';
 import { cacciaEffect } from '../../caccia/system-effect.js';
 import { resolveTaskPrExecutionContext } from './prExecutionContext.js';
@@ -573,6 +575,7 @@ async function executeWorkflowInternal(
         prContext,
         prExecutionContext: prExecution.prExecutionContext,
         mergeMethod: options.mergeMethod,
+        ciSlot: options.ciSlot,
         prGitOperations: prExecution.prGitOperations,
         phase1ProcessSafetyByStep,
         systemStepServicesFactory: (serviceOptions) => {
@@ -671,7 +674,22 @@ async function executeWorkflowInternal(
 
       abortHandler.install();
       liveInterventionTerminalizationOwned = true;
-      const finalState = await engine.run();
+      const detach = options.onStepCompleted && observeSteps(engine, options.onStepCompleted);
+      const finishReview = options.goalId && liveIntervention && options.assertExecutionCurrent
+        ? bindManagerStepReview(engine, {
+          projectCwd: options.projectCwd, goalId: options.goalId, task: options.taskSpec?.orderContent ?? task,
+          live: liveIntervention, signal: executionControl.signal, assertExecutionCurrent: options.assertExecutionCurrent,
+          warn: message => bootstrap.out.warn(message),
+        })
+        : undefined;
+      let finalState: WorkflowState;
+      try {
+        finalState = await engine.run();
+      } finally {
+        detach?.();
+        options.onStepCompleted?.(null);
+        await finishReview?.();
+      }
       await eventBridge.flushEventSink();
       const preparedPrHeadSha = options.cacciaExecutionSource === 'merge' && options.preparedWorkflowBundle === undefined
         && workflowConfig.name === DEFAULT_PR_PREPARE_WORKFLOW

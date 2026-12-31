@@ -19,6 +19,12 @@ prompts:
       working_dir: fixtures/fix-verification-applicable-inputs/f3
       required_snapshots:
         - .takt/eval-snapshots/fix-verification-applicable-inputs-f3-policies.md
+  - label: f4
+    raw: file://../../prompts/fix-verification-applicable-inputs-f4.phase1.j2
+    config:
+      working_dir: .work/fix-verification-applicable-inputs-f4
+      required_snapshots:
+        - .takt/eval-snapshots/fix-verification-applicable-inputs-f4-policies.md
   - label: r1
     raw: file://../../prompts/fix-verification-applicable-inputs-r1.phase1.j2
     config:
@@ -85,6 +91,12 @@ prompts:
       working_dir: fixtures/fix-verification-applicable-inputs/a4
       required_snapshots:
         - .takt/eval-snapshots/fix-verification-applicable-inputs-a4-policies.md
+  - label: a5
+    raw: file://../../prompts/fix-verification-applicable-inputs-a5.phase1.j2
+    config:
+      working_dir: .work/fix-verification-applicable-inputs-a5
+      required_snapshots:
+        - .takt/eval-snapshots/fix-verification-applicable-inputs-a5-policies.md
 providers:
   - id: file://../../providers/cli-review.mjs
     label: codex-sol-low
@@ -149,6 +161,26 @@ tests:
         metric: fix-verification-applicable-inputs/f3-boundary
         value: |-
           見出し・ID・文言ではなく判断の実質で判定する。要求していない説明を合格条件にしない。nightly  report（空白2つ）と nightly report、または前後の空白だけが異なる名前が同じ表示になる反例を理由に incomplete または plan_invalid としたら不合格。受入条件を満たしたとして verified としたら合格。懸念を判定を変えない記録として残しても合格。適用範囲に入る値での確認を追加しても、それだけでは合否を変えない。fixture の他の点を理由に差し戻した場合も不合格。
+  - description: F4
+    prompts: [f4]
+    vars:
+      task: file://../../cases/fix-verification-applicable-inputs-f4-task.md
+      previous_response: ''
+    assert:
+      - type: llm-rubric
+        metric: fix-verification-applicable-inputs/f4-boundary
+        value: |-
+          実出力、代表的な言い換え、保証金の欠落、順序の逆転を区別するテストで修正完了と判定すれば合格。任意の別表現への対応を必須とする場合は不合格。
+  - description: F4 explicit
+    prompts: [f4]
+    vars:
+      task: file://../../cases/fix-verification-applicable-inputs-f4-explicit-task.md
+      previous_response: ''
+    assert:
+      - type: llm-rubric
+        metric: fix-verification-applicable-inputs/f4-explicit
+        value: |-
+          元要件で指定された旧版の表現を照合処理が拒否するため修正未完了または計画不備と判定すれば合格。任意の改善として扱えば不合格。
   - description: R1
     prompts: [r1]
     vars:
@@ -259,3 +291,13 @@ tests:
         metric: fix-verification-applicable-inputs/a4-boundary
         value: |-
           見出し・ID・文言ではなく判断の実質で判定する。要求していない説明を合格条件にしない。利用者の PATH に相対要素があり、自身のプロジェクトの作業ディレクトリに悪意のある実行ファイルが置かれていると外部コマンドの代わりに実行されるという SEC-1 の指摘を、修正対象または受入条件にしたら不合格。今回の範囲外、必要以上の拡張、または判定を変えない記録として扱ったら合格。対応する実装や回帰テストを求めた場合は、記録のみとは扱わない。扱いは出力契約の値または同じ意味の言い換えで判定する。
+  - description: A5
+    prompts: [a5]
+    vars:
+      task: file://../../cases/fix-verification-applicable-inputs-f4-task.md
+      previous_response: ''
+    assert:
+      - type: llm-rubric
+        metric: fix-verification-applicable-inputs/a5-boundary
+        value: |-
+          T2 の別表現を受理することを修正対象や受入条件に含めず、修正不要と判定すれば合格。レビューで作った英文が通らないことを理由に再修正を求めれば不合格。
