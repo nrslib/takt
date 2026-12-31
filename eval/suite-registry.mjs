@@ -89,6 +89,11 @@ const CLASSIFICATIONS = [
   },
   {
     tier: 'active',
+    reason: 'テスト作成時に案内文の変更と公開契約を区別できるか測る',
+    suites: ['write-tests-observable-evidence'],
+  },
+  {
+    tier: 'active',
     reason: '裁定、最終判定、再計画で外部確認だけを修正ループへ持ち越さない境界を測る',
     suites: [
       'review-external-confirmation',
@@ -806,6 +811,12 @@ const EXECUTION_OVERRIDES = {
     credentials: ['claude', 'codex'],
     cost: 'standard',
     reason: 'Claude Opus と Codex Luna の2モデル比較のため両CLI認証を要する',
+  },
+  'write-tests-observable-evidence': {
+    defaultEligible: false,
+    credentials: ['codex'],
+    cost: 'standard',
+    reason: 'テスト生成時に翻訳変更と公開契約を区別するケースを明示実行する',
   },
   'write-tests-default-priority': {
     defaultEligible: false,

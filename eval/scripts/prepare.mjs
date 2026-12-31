@@ -840,6 +840,12 @@ const TARGETS = [
     targetFile: 'plan.md',
   },
   {
+    id: 'write-tests-observable-evidence',
+    workflow: 'default',
+    step: 'write_tests',
+    fixture: 'eval/fixtures/write-tests-observable-evidence',
+  },
+  {
     id: 'write-tests-contract-traceability',
     workflow: 'default',
     step: 'write_tests',

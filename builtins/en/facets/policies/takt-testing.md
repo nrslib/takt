@@ -9,8 +9,8 @@ The term light IT refers to tests run by `npm run test:it`, and heavy IT refers 
 | Principle | Criteria |
 |-----------|----------|
 | Classify by real boundary | Choose the layer from dependencies actually crossed, not filename or duration |
-| Keep unit in the development loop | Use the fast unit gate for repeated implementation feedback |
-| Confirm completion with light IT | Run the light IT gate when implementation is complete |
+| Implementation feedback | Prioritize tests that directly verify the change |
+| Completion | Run both the unit and light IT gates at completion |
 | Self-verify changed heavy IT | The owner runs every added or changed heavy IT test as a target with `npm test -- <test-file>` |
 | Do not run unrelated heavy IT | Do not run heavy IT other than tests added or changed, or tests that directly verify the current change. Run permitted tests as targets with `npm test -- <test-file>` |
 | Verify the classification contract directly | Run the classification contract test by itself after adding or changing an integration test |
@@ -34,7 +34,7 @@ Use the unit, light IT, heavy IT, and E2E boundary definitions in TAKT knowledge
 
 ## Development Verification
 
-Repeat the unit gate during implementation and run the light IT gate once the implementation is coherent. Do not run the full heavy IT suite (`npm run test:it:heavy`) locally unless explicitly instructed by the user.
+During implementation, repeat tests directly related to the change. Run both the unit and light IT gates at completion. Group compatible targets with `npm test -- <file1> <file2>` to avoid repeating type checks at startup. Run tests separately when required or when they need isolation. Do not run the full heavy IT suite (`npm run test:it:heavy`) locally unless explicitly instructed by the user.
 
 | State | Required Verification |
 |-------|-----------------------|

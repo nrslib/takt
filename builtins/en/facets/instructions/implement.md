@@ -3,8 +3,8 @@ Refer to files within the Report Directory shown in the Workflow Context and ups
 Use reports in the Report Directory as the primary source of truth. If additional context is needed, you may consult Previous Response and conversation history as secondary sources (Previous Response may be unavailable). If information conflicts, prioritize reports in the Report Directory and actual file contents.
 
 **Test requirements:**
-- Add unit tests for newly created classes and functions
-- Update relevant tests when modifying existing code
+- Meet explicit verification requirements and check whether existing tests detect regressions in the changed behavior
+- Add or update tests only to close gaps, at the smallest layer that can detect the failure
 - Test file placement: follow the project's conventions
 
 {{include:instructions/implement-common}}
