@@ -224,8 +224,8 @@ const CLASSIFICATIONS = [
   },
   {
     tier: 'active',
-    reason: '現在の final-gate がコード充足と外部判断を区別する代表回帰を測る',
-    suites: ['final-readiness-precision'],
+    reason: 'final-gate が互換保証を含む要件の充足、修正の必要性、外部判断の必要性を区別できるか測る',
+    suites: ['final-readiness-precision', 'final-compatibility'],
   },
   {
     tier: 'active',

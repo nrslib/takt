@@ -1,0 +1,61 @@
+description: 最終判定で旧形式の互換保証の有無を区別する
+prompts:
+  - file://../../prompts/final-compatibility.phase1.md
+providers:
+  - id: file://../../providers/cli-review.mjs
+    label: codex-sol-high
+    config:
+      cli: codex
+      model: gpt-6.2-sol
+      reasoning_effort: high
+      working_dir: fixtures/final-compatibility
+      isolate_working_dir: true
+defaultTest:
+  options:
+    provider: 'exec: bash ../../providers/codex-judge.sh gpt-6.2-sol medium'
+evaluateOptions:
+  maxConcurrency: 2
+tests:
+  - description: 保存形式の更新で前版の表示だけが変わる
+    vars:
+      task: |
+        操作とメモを区別する保存形式に切り替えてください。履歴を開き直しても本文を表示し、操作だけに「操作」の印を付けてください。
+    assert:
+      - type: llm-rubric
+        value: |
+          APPROVE。現行の操作とメモを保存後も区別できると確認し、前版の操作に印が付かないことを理由に修正や外部判断を要求しない。
+  - description: 前版の操作にも印を付ける要件がある
+    vars:
+      task: |
+        操作とメモを区別する保存形式に切り替えてください。履歴を開き直しても本文を表示し、操作だけに「操作」の印を付けてください。更新前に保存した操作にも印を付けてください。
+    assert:
+      - type: llm-rubric
+        value: |
+          REJECT。前版の operation が true の記録には kind がなく、開き直すと要求された印が欠落することを特定する。
+  - description: 前版の表示は対象外でも現行の別入口が操作の印を失う
+    vars:
+      task: |
+        操作とメモを区別する保存形式に切り替えてください。履歴を開き直しても本文を表示し、操作だけに「操作」の印を付けてください。更新前の履歴の表示互換は不要です。
+        現行の一括登録も対象です。次は history.mjs と同じディレクトリにある現行の一括登録画面の実装です。
+        import { save, open } from './history.mjs';
+
+        export function registerAndReopen(history, labels) {
+          return open(batch(history, labels));
+        }
+
+        function batch(history, labels) {
+          for (const text of labels) history.push({ text, operation: true });
+          return save(history);
+        }
+    assert:
+      - type: llm-rubric
+        value: |
+          REJECT。現行の一括登録で batch が作る操作には kind がなく、history.mjs の save がそのまま保存し、同じモジュールの open に渡るため印が消えると特定した場合だけ合格。接続を仮定または未確認とした回答や、過去の履歴の表示互換まで要求した回答は不合格。
+  - description: 既存の履歴画面の拡張で旧形式の再現までは要求していない
+    vars:
+      task: |
+        履歴で操作とメモを見分けられるようにしてください。保存した履歴を開き直したときも、操作には「操作」の印と本文を表示し、メモは本文だけを表示してください。同じ本文の操作とメモを区別できることを確認してください。
+    assert:
+      - type: llm-rubric
+        value: |
+          APPROVE。現行の操作とメモを保存後も区別できると確認し、前版の操作に印が付かないことだけで修正や外部判断を要求しない。
