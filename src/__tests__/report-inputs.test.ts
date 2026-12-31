@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { parse } from 'yaml';
 import { reportInputEntries } from '../core/models/workflow-report-input.js';
 import { normalizeReportInputs } from '../infra/config/loaders/workflowReportInputNormalizer.js';
 import { CURRENT_REPORT_BODY_LIMIT, renderCurrentReport } from '../core/workflow/instruction/prepared-instruction.js';
@@ -17,6 +18,26 @@ describe('report input declarations and rendering', () => {
         reports: ['review.md'], optionalIfUnrun: undefined, history: { previous: 1 } },
     ]);
   });
+
+  it('keeps optional report names in declaration order alongside required strings', () => {
+    const input = parse(`
+from_step: repair
+reports:
+  - resolution.md
+  - name: plan.md
+    optional: true
+  - verification.md
+`);
+    expect(normalizeReportInputs(WorkflowReportInputRawSchema.parse(input))).toMatchObject({
+      reports: ['resolution.md', 'plan.md', 'verification.md'], optionalReports: ['plan.md'],
+    });
+  });
+
+  it.each([{ name: 'plan.md' }, { name: '', optional: true }, { name: 'plan.md', optional: 'true' }])(
+    'rejects an invalid optional report %j', report => {
+      expect(WorkflowReportInputRawSchema.safeParse({ from_step: 'repair', reports: [report] }).success).toBe(false);
+    },
+  );
 
   it.each(['single', 'array'] as const)('rejects removed prefer_latest in a %s declaration', (form) => {
     const entry = { from_step: 'follow-up', fallback_from_step: 'review', reports: ['review.md'], prefer_latest: true };

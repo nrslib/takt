@@ -3,6 +3,8 @@
 
 ## Result: FIX PLAN CONFIRMED / REPLAN REQUIRED / CANNOT PROCEED
 
+{If there are no repair units, record how the latest decision matches the current state, the evidence for required verification, and whether any work remains and why}
+
 ## Findings and Repair Units
 | Finding ID / Source | Repair Unit | Evidence | Acceptance Criteria |
 |---------------------|-------------|----------|---------------------|
