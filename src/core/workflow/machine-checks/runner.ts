@@ -356,6 +356,7 @@ export async function runMachineChecks(options: RunMachineChecksOptions): Promis
       artifactStepId: machineCheckFingerprint(options.entry.stepName),
       entrySequence,
       branchAncestry: options.entry.branchAncestry.map(({ parallel, occurrence, branch }) => ({ parallel, occurrence, branch })),
+      ...(check.appliedByDefault === undefined ? {} : { appliedByDefault: check.appliedByDefault }),
       enforcement: check.enforcement,
       onExhausted: check.onExhausted,
       status: execution.status,

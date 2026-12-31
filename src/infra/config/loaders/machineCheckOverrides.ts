@@ -119,7 +119,7 @@ export function applyMachineCheckOverrides(input: {
   if (input.inheritCommonChecks && input.includeDefaultEditCheck) {
     const defaultCheck = registry.resolveDefaultEditCheck();
     if (defaultCheck !== undefined && !firstBindings.has(defaultCheck.uses)) {
-      resolved.push(defaultCheck);
+      resolved.push({ ...defaultCheck, appliedByDefault: true });
     }
   }
   return resolved.length === 0 && input.workflowChecks === undefined ? undefined : resolved;

@@ -152,7 +152,7 @@ function sanitizeEvidence(
   verificationRoot?: string,
 ): MachineCheckEvidence {
   const { uses, displayUses: savedDisplayUses, artifactCheckId, inputPath, resultPath, stdoutPath, stderrPath,
-    summaryPath, sourceFingerprint, sourceExtensions, definitionGuidance, ...details } = evidence;
+    summaryPath, sourceFingerprint, sourceExtensions, definitionGuidance, appliedByDefault, ...details } = evidence;
   const displayUses = savedDisplayUses ?? machineCheckDisplayId(uses);
   const alias = isMachineCheckOpaqueId(displayUses) ? displayUses : undefined;
   const secrets = evidenceSecrets(uses, displayUses);
@@ -171,6 +171,7 @@ function sanitizeEvidence(
   return {
     ...identity,
     ...(sanitizeValue(details, secrets) as typeof details),
+    ...(visibility === 'internal' && appliedByDefault !== undefined ? { appliedByDefault } : {}),
     ...(visibility === 'internal' && definitionGuidance !== undefined ? { definitionGuidance } : {}),
     ...(visibility === 'internal' && evidence.status === 'PASS' && sourceFingerprint !== undefined
       ? { sourceFingerprint, ...(sourceExtensions === undefined ? {} : { sourceExtensions }) }
@@ -569,6 +570,7 @@ const MachineCheckSummaryAttemptSchema = z.object({
   branch_ancestry: MachineCheckBranchAncestrySchema,
   check_id: z.string(),
   artifact_check_id: MachineCheckIdFingerprintSchema.optional(),
+  applied_by_default: z.literal(true).optional(),
   status: z.enum(MACHINE_CHECK_STATUSES),
   enforcement: z.enum(['required', 'advisory']),
   on_exhausted: z.enum(['abort', 'continue']),
@@ -616,6 +618,7 @@ function toSummaryAttempt(evidence: MachineCheckEvidence): MachineCheckSummaryAt
     })) }),
     check_id: checkId,
     ...(artifactCheckId === undefined ? {} : { artifact_check_id: [...artifactCheckId] }),
+    ...(attempt.appliedByDefault === undefined ? {} : { applied_by_default: attempt.appliedByDefault }),
     status: attempt.status,
     enforcement: attempt.enforcement,
     on_exhausted: attempt.onExhausted,
@@ -680,6 +683,7 @@ function parseMachineCheckEvidenceHistory(snapshot: PrivateFileReadSnapshot, inp
     ...(attempt.artifact_step_id === undefined ? {} : { artifactStepId: attempt.artifact_step_id }),
     entrySequence: attempt.entry_sequence,
     ...(attempt.branch_ancestry === undefined ? {} : { branchAncestry: attempt.branch_ancestry }),
+    ...(attempt.applied_by_default === undefined ? {} : { appliedByDefault: attempt.applied_by_default }),
     enforcement: attempt.enforcement,
     onExhausted: attempt.on_exhausted,
     status: attempt.status,
