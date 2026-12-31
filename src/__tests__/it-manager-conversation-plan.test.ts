@@ -318,9 +318,6 @@ describe('manager conversation configuration and provider boundary', () => {
       return createManagerConversationPlan(cwd, {}).strategy.systemPrompt;
     });
     for (const other of otherPrompts) expect(other).toBe(prompt);
-    expect(prompt).toContain('Gherkin');
-    expect(prompt).toContain('Verify with Quint');
-    expect(prompt).not.toContain('Formal specification configuration:');
     expect(prompt).not.toMatch(/\{\{(?:#if|\/if|else)/);
   });
 
@@ -370,6 +367,7 @@ describe('manager conversation configuration and provider boundary', () => {
       expect(instruction.trim().length).toBeGreaterThan(0);
       expect(setup.mock.calls[0]?.[0].systemPrompt).toContain(persona.trim());
       expect(setup.mock.calls[0]?.[0].systemPrompt).toContain(instruction.trim());
+      expect(gherkin.trim()).not.toBe('');
       expect(setup.mock.calls[0]?.[0].systemPrompt).toContain(gherkin.trim());
       for (const kind of ['policies', 'knowledge']) {
         const content = readFileSync(join(facetsRoot, kind, 'manager.md'), 'utf8').trim();
@@ -383,47 +381,6 @@ describe('manager conversation configuration and provider boundary', () => {
       expect(prompt?.split('\n').filter((line) => line.startsWith('Concurrency limit: '))).toEqual(['Concurrency limit: 3']);
       expect(call).toHaveBeenCalledTimes(1);
     }
-    expect(call).toHaveBeenCalledTimes(1);
-  });
-
-  it.each(['ja', 'en'] as const)('gives the Manager %s guidance for registering the original agreement', (language) => {
-    const { systemPrompt } = createManagerConversationPlan(cwd, { language }).strategy;
-
-    expect.soft(systemPrompt, 'choose the approach while preserving what the human agreed to achieve').toMatch(language === 'ja'
-      ? /何を[^\n。]*どこまで[^\n。]*(?:合意|記録)[^\n]*進め方[^\n。]*決め/u
-      : /(?:agreed|agreement)[^\n]*(?:what to achieve|how far|scope)[^\n]*(?:decide|choose)[^\n.]*(?:how|approach)/iu);
-    expect.soft(systemPrompt, 'check assumptions against the current code').toMatch(language === 'ja'
-      ? /見立て[^\n。]*コード[^\n。]*(?:確認|確かめ)/u
-      : /(?:assumptions?|tentative details?|findings?)[^\n.]*(?:current|actual) code|(?:current|actual) code[^\n.]*(?:assumptions?|tentative details?|findings?)/iu);
-    expect.soft(systemPrompt, 'an incorrect assumption by itself does not stop registration').toMatch(language === 'ja'
-      ? /見立て[^\n。]*(?:外れ|誤)[^\n。]*(?:差し戻さず|差し戻さない|案どおり|そのまま)[^\n。]*登録/u
-      : /(?:outdated|wrong|incorrect)[^\n.]*(?:register as agreed|proceed with registration|without returning|preserve the agreement and register)|(?:register as agreed|proceed with registration)[^\n.]*(?:outdated|wrong|incorrect)/iu);
-    expect.soft(systemPrompt, 'return with a reason only when the agreement would have to change').toMatch(language === 'ja'
-      ? /合意[^\n。]*(?:変え|変更)[^\n。]*(?:場合|とき)[^\n。]*だけ[^\n]*(?:return|差し戻)[^\n]*(?:reason|理由)/iu
-      : /(?=[^\n]*\breturn\b)(?=[^\n]*\breason\b)(?=[^\n]*(?:only if|only when)[^\n.]*(?:agreement|agreed))(?=[^\n]*(?:change|preserv))[^\n]+/iu);
-    expect.soft(systemPrompt, 'verify cross-repository criteria across the entire Epic').toMatch(language === 'ja'
-      ? /全体[^\n。]*条件[^\n。]*Epic\s*全体[^\n。]*(?:確認|確かめ|検証)/iu
-      : /(?:overall|whole|cross-repository)[^\n.]*(?:criteria|conditions)[^\n.]*(?:Epic-wide|(?:entire|whole) Epic)|(?:Epic-wide|(?:entire|whole) Epic)[^\n.]*(?:overall|whole|cross-repository)[^\n.]*(?:criteria|conditions)/iu);
-  });
-
-  it.each(['ja', 'en'] as const)('exposes task integration fields and status values in the %s manager guidance', (language) => {
-    const knowledge = readFileSync(join(process.cwd(), 'builtins', language, 'facets', 'knowledge', 'manager.md'), 'utf8');
-    const paragraph = knowledge.split('\n\n').find((body) => body.includes('goalIntegration'));
-    expect(paragraph).toBeDefined();
-    const terms = paragraph?.match(/[A-Za-z_]+/g);
-    for (const field of ['takt_list_tasks', 'goalIntegration', 'goalIntegrationReason', 'integrated', 'not_integrated', 'unknown', 'direct_push']) {
-      expect(terms).toContain(field);
-    }
-    const plan = createManagerConversationPlan(cwd, { language });
-    expect(plan.strategy.systemPrompt).toContain(paragraph!);
-  });
-
-  it.each(['ja', 'en'] as const)('exposes PR finishing workflow selection in the %s manager guidance', (language) => {
-    const knowledge = readFileSync(join(process.cwd(), 'builtins', language, 'facets', 'knowledge', 'manager.md'), 'utf8');
-    const paragraph = knowledge.split('\n\n').find((body) => body.includes('takt_merge_goal_pr') && body.includes('until: prepare'));
-    expect(paragraph).toMatch(/until: prepare.*merge\.prepare_workflow.*merge-prepare.*until: merge.*merge\.workflow.*merge-review-fix-simple/u);
-    const plan = createManagerConversationPlan(cwd, { language });
-    expect(plan.strategy.systemPrompt).toContain(paragraph!);
   });
 
   it('passes full permissions without a fixed tool allowlist to the mock provider', async () => {

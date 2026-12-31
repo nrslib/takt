@@ -10,7 +10,8 @@ For every finding that requests a test, record the observable contract to preser
 ## Reviewed Aspects
 | Aspect | Result | Notes |
 |--------|--------|-------|
-| Test coverage | ✅ | - |
+| Test coverage | ✅ | Do representative cases suffice? Untested combinations alone are not gaps |
+| Redundancy and overspecification | ✅ | Checks to consolidate or remove and guarantees to retain, or none |
 | Test structure (Given-When-Then) | ✅ | - |
 | Test naming | ✅ | - |
 | Test independence & reproducibility | ✅ | - |

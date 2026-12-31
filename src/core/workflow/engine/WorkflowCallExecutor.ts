@@ -626,6 +626,8 @@ export class WorkflowCallExecutor {
     const childWorkflow = prepared.childWorkflow;
     const occurrence = prepared.occurrence;
     const resumeStackPrefix = prepared.resumeStackPrefix;
+    // Sibling branches may still be executing under the same task reservation.
+    if (resumeStackPrefix.some(frame => frame.kind === 'parallel')) delete inheritedOptions.ciSlot;
     const reportInputScope = resumeStackPrefix.at(-1)?.kind === 'parallel'
       ? resumeStackPrefix.slice(0, -1)
       : resumeStackPrefix;

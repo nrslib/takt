@@ -1,3 +1,4 @@
+import type { ConversationDisplayAssignment } from './conversationPort.js';
 import { realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { findWorkspaceForRepository, readWorkspaceRegistry, type Workspace } from '../../infra/config/global/workspaceRegistry.js';
@@ -13,6 +14,14 @@ export interface ManagerExecutionContext {
 export type ManagerStartupResolution =
   | { readonly kind: 'ready'; readonly context: ManagerExecutionContext }
   | { readonly kind: 'selection'; readonly workspaces: readonly Workspace[] };
+
+export function conversationDirectory(assignment: ConversationDisplayAssignment, configDirectory: string): string {
+  if (assignment.kind === 'daemon') return configDirectory;
+  if (assignment.kind === 'repository') return assignment.repositoryDirectory;
+  return createWorkspaceManagerContext({
+    id: assignment.workspaceId, name: assignment.name, repositoryDirectories: assignment.repositoryDirectories,
+  }, configDirectory).cwd;
+}
 
 export function createWorkspaceManagerContext(workspace: Workspace, globalConfigDirectory: string): ManagerExecutionContext {
   return {

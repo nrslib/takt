@@ -162,6 +162,7 @@ describe('WorkflowCallExecutor', () => {
       getOptions: () => ({
         projectCwd: '/tmp/project',
         reportDirName: 'run',
+        ciSlot: { release: vi.fn(), acquire: vi.fn(async () => {}) },
         traceTaskMetadata,
       }),
       getMaxSteps: () => 10,
@@ -210,6 +211,7 @@ describe('WorkflowCallExecutor', () => {
       onSessionDiscard,
     );
     const childOptions = createEngine.mock.calls[0]?.[3];
+    expect(childOptions?.ciSlot).toMatchObject({ release: expect.any(Function), acquire: expect.any(Function) });
     expect(childOptions?.sharedRuntime).toBe(sharedRuntime);
     expect(childOptions?.modelProvider).toBe('mock');
     expect(childOptions?.traceTaskMetadata).toBe(traceTaskMetadata);
@@ -350,6 +352,7 @@ describe('WorkflowCallExecutor', () => {
       getOptions: () => ({
         projectCwd: '/tmp/project',
         reportDirName: 'run',
+        ciSlot: { release: vi.fn(), acquire: vi.fn(async () => {}) },
       }),
       getMaxSteps: () => 10,
       updateMaxSteps: vi.fn(),
@@ -394,6 +397,8 @@ describe('WorkflowCallExecutor', () => {
 
     const first = createdOptions[0]!;
     const second = createdOptions[1]!;
+    expect(first.ciSlot).toBeUndefined();
+    expect(second.ciSlot).toBeUndefined();
     expect(first.workflowCallSiteIdentity).not.toEqual(
       second.workflowCallSiteIdentity,
     );

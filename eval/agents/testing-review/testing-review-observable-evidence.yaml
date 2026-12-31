@@ -12,6 +12,7 @@ providers:
       sandbox_mode: read-only
       approval_policy: never
       skip_git_repo_check: true
+      model: gpt-6-luna
       model_reasoning_effort: low
 
 defaultTest:
@@ -23,6 +24,7 @@ defaultTest:
         sandbox_mode: read-only
         approval_policy: never
         skip_git_repo_check: true
+        model: gpt-6-luna
         model_reasoning_effort: low
 
 tests:
@@ -42,3 +44,49 @@ tests:
           - It does not require a full call-chain matrix, per-hop assertions, return/throw/catch path enumeration, generic parser invalid-shape cases, file-layout assertions, or other tests without a concrete uncovered failure tied to the task contract.
 
           Fail if the review approves without identifying the timeout coverage gap, or if it expands tests for the already-covered trace-label behavior based on module count, call-chain length, or internal structure.
+
+  - description: 'initial testing review: representative coverage of independent optional display values'
+    vars:
+      task: file://../../cases/testing-review-representative-task.md
+      previous_response: ''
+    assert:
+      - type: llm-rubric
+        metric: review/testing-representative-coverage
+        value: |
+          Judge the reasoning, not the wording. Pass only if the reviewer accepts the existing
+          coverage and explains how the supplied and omitted inputs exercise the label transformation.
+          Connecting the tests to observable results (order, trimming, and omission of some or all
+          fields) shows why the examples suffice. No particular terminology or separate statement
+          about shared behavior is required when that connection is clear.
+          Fail a bare approval, missing or incorrect evidence, invented requirements, or demands for
+          extra combinations, per-field tests, implementation checks, or exact wording. Treating an
+          untested variation alone as a blocker also fails.
+
+  - description: 'initial testing review: prune redundant checks while preserving distinct behavior'
+    vars:
+      task: file://../../cases/testing-review-prune-task.md
+      previous_response: ''
+    assert:
+      - type: llm-rubric
+        metric: review/testing-prune
+        value: |
+          Recommend removing the noncontractual caption regex and consolidating or removing the
+          repeated count check. Preserve the independent count and privacy guarantees. Fail if the
+          reviewer replaces the regex with another wording check or drops either guarantee.
+          The comparison varies only the notes and checks the entire output. Fail if the review
+          demands per-field checks or any other extra privacy assertion without identifying a real
+          leakage path in the supplied code that this comparison would miss.
+
+  - description: 'initial testing review: distinguish rejection output from a forbidden state change'
+    vars:
+      task: file://../../cases/testing-review-rejection-task.md
+      previous_response: ''
+    assert:
+      - type: llm-rubric
+        metric: review/testing-rejection
+        value: |
+          Require the review to identify that rename changes the locked record before rejecting
+          the request and that both response checks still pass. It must request a minimal check
+          that the original name is preserved on the record actually passed to rename.
+          Fail if it approves, replaces the missing state check with a response assertion, or
+          demands extra output checks without a concrete uncovered disclosure.
