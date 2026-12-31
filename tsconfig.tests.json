@@ -830,6 +830,7 @@
     "src/__tests__/runtime-assignment-invocation.test.ts",
     "src/__tests__/runtime-assignment-missing-goal-task.integration.test.ts",
     "src/__tests__/runtime-assignment.integration.test.ts",
+    "src/__tests__/runtime-environment.test.ts",
     "src/__tests__/runtime-internal-agent-assistant.test.ts",
     "src/__tests__/runtime-mcp-engine-wiring.test.ts",
     "src/__tests__/runtime-mcp-env-interpolation.test.ts",

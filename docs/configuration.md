@@ -1152,6 +1152,8 @@ tool, network, sandbox, or skill abilities without choosing the runtime.
 
 The OpenCode provider starts a private server with `opencode serve` and connects through the SDK. Install the OpenCode v2 CLI and run `takt install opencode` to install the SDK. Server startup and basic prompt and tool calls were verified with CLI 2.0.18 and client/plugin 2.2.5. TAKT checks the CLI major version before startup. Use `TAKT_OPENCODE_PATH` to select a different executable. It defaults to `opencode` on `PATH`. Restart TAKT after changing the executable.
 
+`runtime.prepare` still lets OpenCode read the user's own configuration. OpenCode resolves its configuration directory from `OPENCODE_CONFIG_DIR`, then `$XDG_CONFIG_HOME/opencode`, then `~/.config/opencode`; empty values are treated as unset. `runtime.prepare` points `XDG_CONFIG_HOME` at `<workspace>/.takt/.runtime/config`, but TAKT passes the resolved directory to OpenCode as `OPENCODE_CONFIG_DIR`. A prepare script that changes the OpenCode configuration location must output `OPENCODE_CONFIG_DIR`. Outputting only `XDG_CONFIG_HOME` does not change the location OpenCode reads.
+
 In v2, the bundled plugin applies tool permissions. If the plugin is unavailable, TAKT errors before running. The tool list and permitted MCP settings you configure are used for execution. Structured output is validated against a schema after the response.
 
 #### Manager-owned clones
