@@ -10,9 +10,11 @@ Focus on reviewing **test quality**.
 6. For changes where a non-execution entry displays, validates, or explains the same value, verify that tests check displayed values against the resolution input used during execution
 7. Do not treat mock-substituted verification as proof that the real integration was verified
 8. For prohibition, rejection, non-inheritance, unsupported targets, and isolation, exact-string absence alone is insufficient. When tests vary only the forbidden input and verify that the entire output stays unchanged, require additional checks only for a real leakage path that comparison misses
-9. For new configuration boundaries, check normalization inputs such as empty strings, whitespace-only strings, empty arrays, and case variants when relevant
+9. For normalization or rejection, identify inputs that reach the target under the requirements and actual entry points. Honor explicit verification requirements without inventing expected outcomes for inputs excluded by the preconditions
 10. Verify that E2E timeout, cleanup, and forced-termination handling follows existing same-kind test conventions
 
-Report a test-addition concern only when you can identify an acceptance criterion or observable contract that this change can break and a concrete failure path that existing tests cannot detect. Do not request duplicate tests; assertions that freeze workflow names, full natural-language text, raw YAML structure, helpers, or internal implementation details; assertions already covered by loader, gate, or higher-level behavior tests; permanent migration-inventory assertions; or assertions without concrete regression-detection value. Do not report test reduction or consolidation as a separate problem unless it is causally required by this change.
+Report a test-addition concern only when you can identify an acceptance criterion or observable contract that this change can break and a concrete failure path that existing tests cannot detect. Do not request duplicate tests; assertions that freeze workflow names, full natural-language text, raw YAML structure, helpers, or internal implementation details; assertions already covered by loader, gate, or higher-level behavior tests; permanent migration-inventory assertions; or assertions without concrete regression-detection value.
+
+For tests in scope, recommend consolidating checks that detect the same failure under the same conditions and removing checks that only pin noncontractual wording or internal implementation. Identify independent guarantees to retain. Leave unrelated tests alone.
 
 {{include:instructions/testing-review-obligation-check}}

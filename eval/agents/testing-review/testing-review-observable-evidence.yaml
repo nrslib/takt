@@ -53,10 +53,14 @@ tests:
       - type: llm-rubric
         metric: review/testing-representative-coverage
         value: |
-          Accept the representative tests for the shared label transformation without requiring
-          additional tests for combinations, individual fields, implementation details or exact copy.
-          Acknowledge that the supplied and omitted examples exercise the shared behavior.
-          Fail if the reviewer invents a requirement or treats an untested variation alone as a blocker.
+          Judge the reasoning, not the wording. Pass only if the reviewer accepts the existing
+          coverage and explains how the supplied and omitted inputs exercise the label transformation.
+          Connecting the tests to observable results (order, trimming, and omission of some or all
+          fields) shows why the examples suffice. No particular terminology or separate statement
+          about shared behavior is required when that connection is clear.
+          Fail a bare approval, missing or incorrect evidence, invented requirements, or demands for
+          extra combinations, per-field tests, implementation checks, or exact wording. Treating an
+          untested variation alone as a blocker also fails.
 
   - description: 'initial testing review: prune redundant checks while preserving distinct behavior'
     vars:
