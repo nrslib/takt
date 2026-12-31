@@ -66,8 +66,10 @@ GitHub Actions の CI（`ci.yml`）が実行する E2E は `test:e2e:mock` の�
   - LLM: 呼び出さない（mock provider と隔離した scenario を使用）。
   - workflow 実行時は、親プロセスの `TAKT_WORKFLOW_MACHINE_CHECKS` と `TAKT_WORKFLOW_MACHINE_CHECKS_CUSTOM_SCRIPTS` を子 CLI の環境から除外し、fixture の設定とケース固有の `extraEnv` を使う。
   - 同梱の空 `catch` 検査は、設定なしの TypeScript 編集で `advisory` の `FAIL` が1試行記録され、パス・行・理由が同梱 policy を使うレビューに渡り、run が完了することを確認する。Python だけの変更では `NOT_APPLICABLE` を記録する。プロジェクトで対象の検査を `required`、試行上限1、上限到達後に継続と指定した場合は、その設定で1試行だけ記録する。
+  - 日英の同梱 `simple-backend` では、差分がない `write_tests` の結果を `previous_results`、空の `catch` を検出した `implement` の結果を `upstream_results` で確認する。先行検査のガイダンスと CLI の正常終了も確認する。TypeScript の差分に文字列やコメントの例示、コメントや空文を含む `catch` だけがある場合は `PASS` と検出0件を確認する。
   - 日英の同梱 `simple-mini` では `implement` と `fix` で別々の行に空 `catch` を作る。継承環境に `TAKT_LANGUAGE`、`TAKT_ENABLE_BUILTIN_WORKFLOWS`、`TAKT_DISABLED_BUILTINS` を1つずつ設定し、子 CLI ではこれらを除外して一時設定で指定した言語の同梱ワークフローを使う。各ステップで `advisory` の `FAIL` が1試行だけ記録されることを確認し、初回レビューと再レビューそれぞれの `upstream_results` を対応する `result.json` と照合する。CLI の終了コードと `meta.json` で完了も確認する。
   - 同名のカスタムコマンドをプロジェクトとグローバルに個別に置き、明示参照がある編集ステップだけでコマンドが1回動くことを実行記録で確認する。ディレクトリ定義の場合は共通と TypeScript 向けの guidance が対応する試行結果とともにレビューに届く。明示参照がない編集ステップでは同梱検査を実行し、そのレビューにカスタムの guidance が残らないことを確認する。グローバルで許可していてもプロジェクトが拒否した場合は、CLI の許可エラーと実行記録が生成されないことを確認する。
+  - 日英のレビューで `ai-antipattern` ポリシーを使い、同名のカスタムコマンドが1回だけ実行され、その終了コードと失敗理由が `upstream_results` に届くことを確認する。レビュー入力とレビューが参照するポリシーも調べ、その `FAIL` が空の `catch` の検出として説明されていないことを確認する。
   - 初回レビューの入力からガイダンスの引用区画を読み取り、同じ検査 ID の先行結果と現在の検査、後続する別 ID、先行結果のないポリシー参照を区別できることを確認する。共通本文と TypeScript 向け本文の Markdown 見出しは区画の内側に残り、検証済みの差分を参照する区画では対応する説明が `Machine Checked` の表示に置き換わる。
   - TypeScript の読み込み回数は実 CLI プロセスの Node.js module hook で計測する。プレビュー、標準 workflow の読み込み（`takt workflow inspect default`）、対応言語の変更がない実行では0回。TypeScript の差分を同梱検査が検査する場合は1回。
   - 内容: 修正後の再検査 PASS、advisory FAIL の非再試行、`max_attempts` 到達後の abort / continue、存在しない `cwd` による required ERROR の即時 abort、script を実行しない NOT_APPLICABLE を確認する。Phase 2 のプロンプトはフェーズの明示とレポート契約の文言で特定し、対応する `result.json` への参照を確認する。

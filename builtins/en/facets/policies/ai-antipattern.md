@@ -76,7 +76,7 @@ AI often repeats the same patterns, including mistakes.
 
 {{machine_check:ai-antipattern/empty-catch}}
 
-`FAIL` identifies a JavaScript or TypeScript `catch` block with no statements or comments. Review the reported location to determine whether the exception needs handling or whether the code should explain why it is ignored.
+Review empty exception handlers to determine whether the exception needs handling or whether the code should explain why it is ignored.
 
 ## Callback + External Variable Capture Abuse
 

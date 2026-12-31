@@ -327,7 +327,8 @@ export class MachineCheckRegistry {
     const definition = this.getBuiltins().definitions.get(uses) ?? this.getDefinitions().get(uses);
     if (definition === undefined) throw new Error(`Unknown machine check "${uses}"`);
     this.assertDefinitionAllowed(definition);
-    return definition.guidance;
+    // The default edit check can share its ID with a different explicit definition.
+    return uses === DEFAULT_EDIT_CHECK ? undefined : definition.guidance;
   }
 
   resolve(reference: MachineCheckReference): ResolvedMachineCheck {

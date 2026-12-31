@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
@@ -57,6 +57,12 @@ const emptyCatchCheckId = 'ai-antipattern/empty-catch';
 const redundantOptionalCallCheckId = 'ai-antipattern/redundant-optional-call';
 const commandCheckId = 'project/existing-script';
 const emptyCatchSource = 'const input: number = 1;\ntry { run(input) } catch {}\n';
+const emptyCatchReason = /empty.*catch|catch.*empty/i;
+const emptyCatchExplanation = {
+  en: /\bempty\b|\bno\s+(?:statements|comments)\b|\bwithout\s+(?:any\s+)?(?:statements|comments)\b/i,
+  ja: /空|文[^。]*コメント/,
+};
+const machineCheckResultsBlock = /^<takt-machine-check-results>\r?\n([\s\S]*?)\r?\n<\/takt-machine-check-results>$/m;
 const commandRunMarker = 'custom-check-runs.log';
 
 beforeEach(() => {
@@ -163,7 +169,7 @@ function runWorkflow(workflow: string, scenario: ScenarioEntry[], extraEnv?: Nod
   const inheritedEnv = { ...isolatedEnv.env };
   delete inheritedEnv.TAKT_WORKFLOW_MACHINE_CHECKS;
   delete inheritedEnv.TAKT_WORKFLOW_MACHINE_CHECKS_CUSTOM_SCRIPTS;
-  if (workflow === 'simple-mini') {
+  if (workflow === 'simple-mini' || workflow === 'simple-backend') {
     delete inheritedEnv.TAKT_LANGUAGE;
     delete inheritedEnv.TAKT_ENABLE_BUILTIN_WORKFLOWS;
     delete inheritedEnv.TAKT_DISABLED_BUILTINS;
@@ -265,7 +271,7 @@ function readPrompts(path: string): Array<{ personaName: string; prompt: string 
 }
 
 function readPromptEvidence(prompt: string): unknown {
-  const match = /^<takt-machine-check-results>\r?\n([\s\S]*?)\r?\n<\/takt-machine-check-results>$/m.exec(prompt);
+  const match = machineCheckResultsBlock.exec(prompt);
   return match?.[1] === undefined ? undefined : JSON.parse(match[1]);
 }
 
@@ -303,13 +309,20 @@ steps:
   return workflowPath;
 }
 
-function writeSameNameCommandDefinition(source: 'global' | 'project', guidance?: { common: string; typescript: string }): void {
+function writeSameNameCommandDefinition(
+  source: 'global' | 'project',
+  guidance?: { common: string; typescript: string },
+  failure?: { reason: string; exitCode: number },
+): void {
   const configDir = source === 'global' ? isolatedEnv.taktDir : join(repo.path, '.takt');
   const definitionDir = join(configDir, 'checks', 'ai-antipattern');
-  const command = `
+  let command = `
 import { appendFileSync } from 'node:fs';
 appendFileSync('${commandRunMarker}', 'ran\\n');
 `;
+  if (failure !== undefined) {
+    command += `process.stderr.write(${JSON.stringify(`${failure.reason}\n`)});\nprocess.exitCode = ${failure.exitCode};\n`;
+  }
   if (guidance === undefined) {
     mkdirSync(definitionDir, { recursive: true });
     writeFileSync(join(definitionDir, 'empty-catch.yaml'), `
@@ -413,10 +426,39 @@ steps:
   return workflow;
 }
 
-function simpleMiniScenario(): ScenarioEntry[] {
-  const judgment = (step: number): ScenarioEntry => ({
+function judgment(step: number): ScenarioEntry {
+  return {
     persona: 'conductor', content: '', structured_output: { step, reason: 'Exercise the selected transition.' },
-  });
+  };
+}
+
+function simpleBackendScenario(): ScenarioEntry[] {
+  return [
+    { persona: 'planner', content: 'Plan the edit.' },
+    { persona: 'planner', content: 'Edit changed.ts.' },
+    judgment(1),
+    { persona: 'coder', content: 'Existing tests cover the change.' },
+    { persona: 'coder', content: 'No new tests are required.' },
+    judgment(1),
+    {
+      persona: 'coder', content: 'Implement the change.',
+      file_writes: [{ path: 'changed.ts', content: emptyCatchSource }],
+    },
+    { persona: 'coder', content: 'Scope: changed.ts.' },
+    { persona: 'coder', content: 'Decision: edit the input.' },
+    { persona: 'coder', content: 'Implementation complete.' },
+    judgment(1),
+    { persona: 'coding-reviewer', content: 'Review the advisory finding.' },
+    { persona: 'coding-reviewer', content: 'Reviewed changed.ts.' },
+    judgment(1),
+    { persona: 'supervisor', content: 'Check the task is complete.' },
+    { persona: 'supervisor', content: 'The task meets the requirements.' },
+    { persona: 'supervisor', content: 'Task complete.' },
+    judgment(2),
+  ];
+}
+
+function simpleMiniScenario(): ScenarioEntry[] {
   return [
     { persona: 'planner', content: 'Plan the edit.' },
     { persona: 'planner', content: 'Edit changed.ts.' },
@@ -608,7 +650,7 @@ steps:
       check_id: emptyCatchCheckId,
       step: 'implement',
       status: 'FAIL',
-      findings: [{ path: 'changed.ts', line: 2, message: expect.stringMatching(/empty.*catch|catch.*empty/i) }],
+      findings: [{ path: 'changed.ts', line: 2, message: expect.stringMatching(emptyCatchReason) }],
     });
     expect(readPromptEvidence(reviews[0]!.prompt)).toMatchObject({
       current_step: 'review',
@@ -621,6 +663,52 @@ steps:
       })],
     });
     expect(probe.readLoadCount()).toBe(1);
+  });
+
+  it.each(['en', 'ja'] as const)('passes the default advisory finding to the bundled simple-backend review (%s)', (language) => {
+    updateIsolatedConfig(isolatedEnv.taktDir, { language });
+
+    const { result, promptLogPath } = runWorkflow('simple-backend', simpleBackendScenario());
+
+    expect(result.exitCode, formatTaktRunResult(result)).toBe(0);
+    const metadata: unknown = JSON.parse(readFileSync(join(runDirectory(), 'meta.json'), 'utf8'));
+    expect(metadata).toMatchObject({ status: 'completed' });
+    const attempts = readSummary().attempts.filter(({ check_id }) => check_id === emptyCatchCheckId);
+    expect(attempts).toMatchObject([
+      { step: 'write_tests', status: 'NOT_APPLICABLE', enforcement: 'advisory', attempt: 1 },
+      { step: 'implement', status: 'FAIL', enforcement: 'advisory', attempt: 1, exhausted: false },
+    ]);
+    const attempt = attempts[1]!;
+    const checkResult = JSON.parse(readFileSync(join(repo.path, attempt.result), 'utf8')) as {
+      findings: MachineCheckFinding[];
+    };
+    expect(checkResult).toMatchObject({
+      check_id: emptyCatchCheckId, step: 'implement', status: 'FAIL',
+      findings: [{ path: 'changed.ts', line: 2, message: expect.stringMatching(emptyCatchReason) }],
+    });
+    const assignment = language === 'en'
+      ? 'You are now in the work phase (Phase 1) of step review ('
+      : '今は review ステップの作業フェーズ（Phase 1）です';
+    const reviews = readPrompts(promptLogPath).filter(({ personaName, prompt }) => (
+      personaName === 'coding-reviewer' && prompt.includes(assignment)
+    ));
+    expect(reviews).toHaveLength(1);
+    const prompt = reviews[0]!.prompt;
+    expect.soft(readPromptEvidence(prompt)).toMatchObject({
+      current_step: 'review',
+      current_results: [{ check_id: emptyCatchCheckId, status: 'NOT_RUN', attempts: [] }],
+      upstream_results: [{
+        check_id: emptyCatchCheckId, status: 'FAIL',
+        latest_result: { stepName: 'implement', findings: checkResult.findings, resultPath: attempt.result },
+      }],
+      previous_results: [{ uses: emptyCatchCheckId, stepName: 'write_tests', resultPath: attempts[0]!.result }],
+    });
+    const guidance = readGuidanceBlocks(prompt).filter(({ id }) => id === emptyCatchCheckId);
+    expect(guidance).toMatchObject([{
+      source: 'upstream_results',
+      body: expect.stringMatching(emptyCatchExplanation[language]),
+    }]);
+    expect(guidance[0]!.body).toMatch(/\bcatch\b/i);
   });
 
   it.each((['en', 'ja'] as const).flatMap((language) => [
@@ -657,7 +745,7 @@ steps:
         };
         expect(checkResult).toMatchObject({
           check_id: emptyCatchCheckId, step, status: 'FAIL', enforcement: 'advisory',
-          findings: [{ path: 'changed.ts', line, message: expect.stringMatching(/empty.*catch|catch.*empty/i) }],
+          findings: [{ path: 'changed.ts', line, message: expect.stringMatching(emptyCatchReason) }],
         });
         const assignment = language === 'en'
           ? `You are now in the work phase (Phase 1) of step ${review} (`
@@ -702,6 +790,26 @@ steps:
     expect(probe.readLoadCount()).toBe(0);
   });
 
+  it('records a pass for catch examples, comments, and empty statements in a TypeScript diff', () => {
+    const source = [
+      'const example = "try { run() } catch {}";',
+      '// try { run() } catch {}',
+      'try { run() } catch { /* best effort */ }',
+      'try { run() } catch { ; }',
+      '',
+    ].join('\n');
+    const { result } = runWorkflow(writePlainWorkflow(), [{
+      content: 'Implemented the change.',
+      file_writes: [{ path: 'changed.ts', content: source }],
+    }]);
+
+    expect(result.exitCode, formatTaktRunResult(result)).toBe(0);
+    const attempts = readSummary().attempts;
+    expect(attempts).toMatchObject([{ check_id: emptyCatchCheckId, step: 'implement', status: 'PASS' }]);
+    const checkResult: unknown = JSON.parse(readFileSync(join(repo.path, attempts[0]!.result), 'utf8'));
+    expect(checkResult).toMatchObject({ status: 'PASS', findings: [] });
+  });
+
   it('uses the explicit project settings for the default check exactly once', () => {
     const configDir = join(repo.path, '.takt');
     mkdirSync(configDir, { recursive: true });
@@ -730,6 +838,65 @@ workflow_overrides:
     });
     const metadata = JSON.parse(readFileSync(join(runDirectory(), 'meta.json'), 'utf8')) as RunMetadata;
     expect(metadata.status).toBe('completed');
+  });
+
+  it.each(['en', 'ja'] as const)('reports the explicit same-name check failure with its own reason (%s)', (language) => {
+    const reason = 'Fixture threshold exceeded';
+    const exitCode = 7;
+    writeSameNameCommandDefinition('project', undefined, { reason, exitCode });
+    writeFileSync(join(repo.path, '.takt', 'config.yaml'), 'workflow_machine_checks: {custom_scripts: true}\n');
+    const workflow = join(repo.path, 'review-explicit-check.yaml');
+    writeFileSync(workflow, `
+name: review-explicit-check
+steps:
+  - name: implement
+    edit: true
+    instruction: Implement the change.
+    machine_checks: [{uses: ${emptyCatchCheckId}, enforcement: advisory}]
+    rules: [{condition: when(true), next: review}]
+  - name: review
+    edit: false
+    policy: ai-antipattern
+    instruction: Review the explicit check result.
+    rules: [{condition: when(true), next: COMPLETE}]
+`);
+
+    const { result, promptLogPath } = runWorkflow(workflow, [
+      { content: 'Implemented.', file_writes: [{ path: 'changed.ts', content: emptyCatchSource }] },
+      { content: 'Reviewed the explicit result.' },
+    ], { TAKT_LANGUAGE: language });
+
+    expect(result.exitCode, formatTaktRunResult(result)).toBe(0);
+    const metadata: unknown = JSON.parse(readFileSync(join(runDirectory(), 'meta.json'), 'utf8'));
+    expect(metadata).toMatchObject({ status: 'completed' });
+    expect(readFileSync(join(repo.path, commandRunMarker), 'utf8')).toBe('ran\n');
+    const attempts = readSummary().attempts;
+    expect(attempts).toMatchObject([
+      { check_id: emptyCatchCheckId, step: 'implement', status: 'FAIL', enforcement: 'advisory', attempt: 1 },
+    ]);
+    const attempt = attempts[0]!;
+    const findings = [{ message: expect.stringContaining(reason) }];
+    const checkResult: unknown = JSON.parse(readFileSync(join(repo.path, attempt.result), 'utf8'));
+    expect(checkResult).toMatchObject({ status: 'FAIL', exit_code: exitCode, findings });
+    const reviews = readPrompts(promptLogPath).filter(({ prompt }) => prompt.includes('Review the explicit check result.'));
+    expect(reviews).toHaveLength(1);
+    const prompt = reviews[0]!.prompt;
+    expect(readPromptEvidence(prompt)).toMatchObject({
+      current_step: 'review',
+      upstream_results: [{
+        check_id: emptyCatchCheckId, status: 'FAIL',
+        latest_result: { stepName: 'implement', resultPath: attempt.result, exitCode, findings },
+      }],
+    });
+    expect(readGuidanceBlocks(prompt).filter(({ id }) => id === emptyCatchCheckId)).toEqual([]);
+    const policyPath = /(?:Read the following file from beginning to end before deciding|判断前に次のファイルを先頭から末尾まで確認してください): ([^\r\n]+)$/m.exec(prompt)?.[1];
+    const policy = policyPath === undefined
+      ? prompt.replace(machineCheckResultsBlock, '')
+      : readFileSync(resolve(repo.path, policyPath), 'utf8');
+    const failureExplanations = policy.split(/\r?\n[ \t]*\r?\n/)
+      .map((paragraph) => paragraph.replaceAll(emptyCatchCheckId, ''))
+      .filter((paragraph) => /\bFAIL\b/i.test(paragraph) && /\bcatch\b/i.test(paragraph));
+    expect(failureExplanations).not.toContainEqual(expect.stringMatching(emptyCatchExplanation[language]));
   });
 
   it.each((['global', 'project'] as const).flatMap((source) => [
@@ -840,6 +1007,9 @@ workflow_overrides:
     const expected = sections.map((source) => ({
       source, id: emptyCatchCheckId, body: [guidance.common, guidance.typescript].join('\n\n'),
     }));
+    if (earlier === 'bundled') expected.unshift({
+      source: 'upstream_results', id: emptyCatchCheckId, body: expect.stringMatching(emptyCatchExplanation.en),
+    });
     if (secondBinding) expected.push({
       source: 'current_results', id: redundantOptionalCallCheckId,
       body: [redundantCallGuidance('en', 'common'), redundantCallGuidance('en', 'js-ts')].join('\n\n'),
