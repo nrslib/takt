@@ -229,7 +229,7 @@ export interface WorkflowReportInput {
   selectLatest?: true;
   reports: readonly string[] | 'all';
   /** Subset of reports selected only when the completed execution produced them. */
-  includeIfProduced?: readonly string[];
+  optionalReports?: readonly string[];
   optionalIfUnrun?: true;
   previousOnly?: true;
   history?: { previous: number };

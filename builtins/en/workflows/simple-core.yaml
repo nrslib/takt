@@ -305,8 +305,8 @@ steps:
       from_step: remediation
       reports:
         - review-resolution.md
-      include_if_produced:
-        - fix-plan.md
+        - name: fix-plan.md
+          optional: true
       optional_if_unrun: true
     tags:
       - review

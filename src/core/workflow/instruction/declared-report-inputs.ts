@@ -204,13 +204,13 @@ function resolveReportInputEntry(
     ? result.reportNames.filter((report) => !inheritedNames.has(basename(report)))
     : declaration.reports.filter((report) => !inheritedNames.has(basename(report))).flatMap((report) => {
         const matches = result.reportNames.filter((name) => basename(name) === report);
-        if (matches.length === 0 && declaration.includeIfProduced?.includes(report)) return [];
+        if (matches.length === 0 && declaration.optionalReports?.includes(report)) return [];
         if (matches.length !== 1) {
           throw new Error(`Report input "${report}" from "${source.name}" has ${matches.length} matching completed reports`);
         }
         return matches[0]!;
       });
-  if (selected.length === 0) {
+  if (selected.length === 0 && declaration.reports === 'all') {
     throw new Error(`Report input from "${source.name}" has no completed reports`);
   }
   let selectedExecution: string | undefined;

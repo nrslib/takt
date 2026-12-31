@@ -505,8 +505,10 @@ const WorkflowReportInputEntryRawSchema = z.object({
   from_step: WorkflowStepNameSchema,
   fallback_from_step: WorkflowStepNameSchema.optional(),
   select_latest: z.literal(true).optional(),
-  reports: z.union([z.literal('all'), z.array(z.string().min(1)).min(1)]),
-  include_if_produced: z.array(z.string().min(1)).min(1).optional(),
+  reports: z.union([z.literal('all'), z.array(z.union([
+    z.string().min(1),
+    z.object({ name: z.string().min(1), optional: z.literal(true) }).strict(),
+  ])).min(1)]),
   optional_if_unrun: z.literal(true).optional(),
   previous_only: z.literal(true).optional(),
   history: z.object({ previous: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER) }).strict().optional(),
@@ -514,8 +516,9 @@ const WorkflowReportInputEntryRawSchema = z.object({
   if (input.select_latest && (!input.fallback_from_step || input.optional_if_unrun)) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'select_latest requires fallback_from_step and cannot use optional_if_unrun' });
   }
-  if (input.include_if_produced && (input.reports === 'all' || input.previous_only || input.fallback_from_step)) {
-    ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'include_if_produced requires explicit reports from one current producer' });
+  if ((input.previous_only || input.select_latest) && input.reports !== 'all'
+    && input.reports.some(report => typeof report !== 'string')) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'previous_only and select_latest require mandatory report names' });
   }
   if (input.previous_only && (input.fallback_from_step || input.optional_if_unrun || input.reports === 'all')) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'previous_only requires explicit reports and cannot use a fallback or optional_if_unrun' });

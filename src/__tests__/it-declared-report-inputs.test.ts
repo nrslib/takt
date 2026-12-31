@@ -92,7 +92,7 @@ describe('declared report inputs', () => {
     const f = fixture();
     f.child.steps.push(makeStep({ name: 'plan', outputContracts: [{ name: 'fix-plan.md', format: 'Plan' }] }));
     f.consumer.inputReports = {
-      fromStep: 'source', reports: ['review.md', 'fix-plan.md'], includeIfProduced: ['fix-plan.md'], optionalIfUnrun: true,
+      fromStep: 'source', reports: ['review.md', 'fix-plan.md'], optionalReports: ['fix-plan.md'], optionalIfUnrun: true,
     };
     f.consumer.instruction = '{report:fix-plan.md}';
     writeFileSync(join(f.reportDir, 'fix-plan.md'), 'UNRELATED-LOCAL-PLAN');
@@ -115,6 +115,17 @@ describe('declared report inputs', () => {
     expect(prepared.text).toContain(formatMissingReportReference('fix-plan.md'));
     expect(input.declaredNames).toEqual(['review.md', 'fix-plan.md']);
     if (state !== 'unrun') expect(prepared.text).toContain('review from call 1');
+  });
+
+  it('allows an optional report alone but rejects its missing output after the producer runs', () => {
+    const f = fixture();
+    f.child.steps.push(makeStep({ name: 'plan', outputContracts: [{ name: 'fix-plan.md', format: 'Plan' }] }));
+    f.consumer.inputReports = { fromStep: 'source', reports: ['fix-plan.md'], optionalReports: ['fix-plan.md'] };
+    f.record(1, true);
+    expect(f.resolve()).toEqual({ declaredNames: ['fix-plan.md'], reports: [] });
+    const prefix = [buildWorkflowResumePointEntry(f.parent, 'source', 'workflow_call', 1, undefined, 1)];
+    f.sharedRuntime.workflowStepParticipationIndex!.record(f.child, 'plan', prefix, []);
+    expect(f.resolve).toThrow(/not_produced:plan:fix-plan.md/);
   });
 
   it.each([true, false])('keeps other declared inputs when the inherited report is recorded=%s', (recorded) => {
