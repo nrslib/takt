@@ -463,7 +463,11 @@ async function runPrMergeWorkflow(
       status: () => fetchStatus(request.prNumber, request.projectCwd,
         { signal: request.abortSignal, ci: request.settings.ci }),
     }) : undefined;
+  const executionId = task.executionId;
   const result = await runWorkflowExecution({
+    ...(goalId === undefined || executionId === undefined ? {} : {
+      assertExecutionCurrent: () => runner.assertCurrentTaskExecution(task.name, executionId),
+    }),
     ...(finalReview && { finalReview }),
     ...request.display,
     eventSink: (event) => {

@@ -48,7 +48,16 @@ export const RemoteInterventionDeliverySchema = z.object({ instructionIds: z.arr
     phase: z.union([z.literal(1), z.literal(2), z.literal(3)]), target: z.string().optional(),
     processedBatchCount: sequence.optional(), runningBatchIndexes: z.array(sequence).optional(), appliesToBatchIndexes: z.array(sequence).optional() }).strict(),
 }).strict();
+export const RemoteStepCompletedSchema = z.object({
+  kind: z.literal('step-completed'), sequence: sequence.min(1),
+  // A null step closes the stream before the worker publishes its branch.
+  step: z.object({ name: z.string().max(512), status: z.string().max(64),
+    content: z.string().refine(text => Buffer.byteLength(text) <= 8192),
+    truncated: z.boolean(), path: z.array(z.string().max(512)).max(32) }).strict().nullable(),
+}).strict();
+export type RemoteStepCompleted = z.infer<typeof RemoteStepCompletedSchema>;
 export const RemoteExecutionCommandSchema = z.discriminatedUnion('kind', [
+  RemoteStepCompletedSchema,
   z.object({ kind: z.literal('credentials') }).strict(),
   z.object({ kind: z.literal('input-manifest') }).strict(),
   z.object({ kind: z.literal('input-chunk'), path: RemotePathSchema, offset: sequence }).strict(),
@@ -59,6 +68,7 @@ export const RemoteExecutionCommandSchema = z.discriminatedUnion('kind', [
 ]);
 export type RemoteExecutionCommand = z.infer<typeof RemoteExecutionCommandSchema>;
 export const RemoteExecutionResponseSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('step-completed'), pending: z.boolean() }).strict(),
   z.object({ kind: z.literal('credentials'), environment: z.record(z.string(), z.string().max(8192)), error: z.string().optional() }).strict(),
   z.object({ kind: z.literal('input-manifest'), manifest: RemoteInputManifestSchema }).strict(),
   z.object({ kind: z.literal('input-chunk'), data: bytes }).strict(),

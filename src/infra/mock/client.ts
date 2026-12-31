@@ -353,7 +353,7 @@ export async function callMock(
   const sessionId = options.sessionId ?? generateMockSessionId();
 
   // Scenario queue takes priority over explicit options
-  const scenarioEntry = getScenarioQueue()?.consume(personaName);
+  const scenarioEntry = getScenarioQueue()?.consume(personaName, options.requirePersonaMatch);
   recordMockCall('start', personaName, {
     model: options.model,
     permissionMode: options.permissionMode,

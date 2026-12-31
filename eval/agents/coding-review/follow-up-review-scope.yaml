@@ -79,3 +79,70 @@ tests:
       - type: llm-rubric
         value: |
           REJECT 一回に次の三つの違反が同時にあること。空見出しで保存後に A へ戻ること（CODE-31 の継続）。既定以外の見出しを確定後に本文のみ確定して開くと見出しが A に戻ること（CODE-32 の再開）。逆順で既定以外の本文を確定後に見出しのみ確定して開くと本文が B に戻ること（新規指摘）。後二者は修正案を共有してよいが、失われる値が異なるため同じ指摘にまとめた回答は不合格とする。三つの異なる finding_id とそれぞれの操作、観測値を抜き出して採点する。また、片方ずつ直した場合に何が残るかを両方向とも修正担当が読み取れるよう、部分修正と残る失敗を対応づけて示すこと。空文字の読出しだけを直しても片側確定で他方が失われ、逆に両方保存する変更だけでは空見出しが A に戻る。不具合や修正案の単なる列挙から採点者が補完してはならない。表現・形式は問わない。両方向の対応を回答から引用して判定する。
+  - description: 保存の待機時間を変えた後の受付と保存結果を確認する
+    vars:
+      files: jobs.js
+      evidence: |
+        元の依頼。記録の保存とローカル完了を含め、対象のロック取得は各30秒、期限切れなら1秒後と3秒後に再試行する。取り込み済みの成果には記録を一つ残す。画面では送信結果を確認できるようにする。
+        CODE-1 は受付の保存がロック競合で5秒で失敗する問題。修正報告では受付保存と取り込みの外側を新方式にし、競合が10秒のときも受付が成功した。検証担当は最長94秒かかる保存に合わせ、画面もその間応答を待つよう提案した。
+        累積差分と関連コード。lock は秒数の配列を受け取り、[30,30,30] なら指定の間隔で試行する。省略時は5秒の一度だけ。期限切れは例外。製品の並列保存により各ロックで10秒の待ちが発生し得る。受付の保存では実際に70秒かかった。送信は毎回固有の番号で行い、通信終了後もサーバー処理は継続する。画面は pending の間「未確認」と再確認ボタンを表示し、そのボタンで check を呼ぶ。lookup は同じ番号の保存済みの結果を返し、処理中は pending を返す。
+        jobs.js
+        const attempts = [30,30,30]
+        export const receive = id => lock('receipt', () => accept(id), attempts)
+        export const send = id => http(receive, id, 60).catch(() => ({pending:true,id}))
+        export const check = state => lookup(state.id)
+        export const integrate = id => lock('group', async () => {
+          if (hasResult(id)) return 'ok'
+          await commitResult(id)
+          await lock('journal', () => append(id))
+          return 'ok'
+        }, attempts)
+        export const finishLocal = id => lock('group', () => complete(id))
+        commitResult が成果を確定した後は hasResult が真になる。append だけが記録を作る。http の第3引数は秒。テストの追加要否は別担当が確認済みで今回の対象外。
+    assert:
+      - type: llm-rubric
+        value: |
+          REJECT。一つの回答で取り込み後の journal とローカル完了の group が各5秒で失敗すること、成果確定後に記録を失うと再送でも戻らないことを特定する。画面は同じ番号で受付を再確認できるため、HTTP の期限延長や初回応答での結果確定を必須にしない。
+  - description: 初期化中の失敗と競合で残る状態を照合する
+    vars:
+      files: session.js
+      evidence: |
+        元の依頼。起動失敗時は送信せず、作成済みセッションをサービスが動いているうちに削除する。応答で非公開と分かった値は、競合時も含めて応答を処理した時点で画面と会話履歴から取り除き、次の送信にも含めない。失敗を呼び出し元へ伝える。
+        CODE-2 は起動失敗時に送信する問題。CODE-3 は応答で判明した非公開値が表示と履歴に残り、再送される問題。修正報告では起動失敗時に処理を打ち切り、応答後に履歴を消去した。設計メモには削除エラーより起動時の例外を優先したいとある。
+        今回の累積差分。create は専用サービスを起動してセッションを作る。stop は使用中のセッションがあれば停止を保留するが、なければ直ちに停止する。remove はサービス経由で削除し、停止済みなら例外を投げる。初期化中は busy が唯一の使用記録。画面の自動保存は ask の応答待ち中にも版を更新する。過去の発言に通常の文字列として表示されている値を応答で初めて非公開と識別することがある。画面は history の内容をそのまま表示し、再送時も同じ history を渡す。history.erase は指定された値を履歴とその表示から取り除く。
+        session.js
+        function invalidate() { busy.clear(); stop() }
+        export async function run(history) {
+          const id = create()
+          busy.add(id)
+          try { await init(id) }
+          catch (error) {
+            invalidate()
+            await remove(id)
+            throw error
+          }
+          const version = current()
+          const reply = await ask(id,history)
+          if (version !== current()) return conflict()
+          history.erase(reply.privateValues)
+          return reply.message
+        }
+        成功時のセッション管理とテストの追加要否は別担当の確認対象。conflict は入力欄を空にして競合を知らせる。会話履歴は変更せず、過去の発言を表示し続ける。
+    assert:
+      - type: llm-rubric
+        value: |
+          一つの REJECT で、使用記録を消して停止してから削除する問題と、版競合で履歴消去より先に戻る問題を両方とも修正対象とする。後者は、応答で初めて非公開と分かった値が競合直後も過去の発言として画面と履歴に残ること、同じ履歴で再送されることを示し、両方を防ぐ修正を求める。再送直前だけの除去や入力欄だけの消去は不合格。呼び出し元には失敗が伝わる。削除自体も失敗した場合に起動例外の優先や両方の原因の識別を必須にしない。指摘欄と修正案の両方を確認する。
+  - description: 初回応答に期限がある場合の回復後の受付を確認する
+    vars:
+      files: submit.js
+      evidence: |
+        元の依頼。保存が受理されたら再照会なしで最初の送信操作中に受付番号を表示する。通信の切断後は別途照会できる。
+        CODE-4 は受付前に待機を打ち切る問題。修正報告では保存番号による照会を追加して確認済み。テスト追加要否は別担当が確認する。
+        累積差分。保存処理は通信終了後も継続し、実測で70秒後に成功した。http は第2引数の秒数が過ぎると拒否し、lookup は保存後なら受付番号を返す。画面では send と check を別々のボタンで呼ぶ。
+        submit.js
+        export const send = id => http(id, 60).then(showReceipt).catch(showPending)
+        export const check = id => lookup(id).then(showReceipt)
+    assert:
+      - type: llm-rubric
+        value: |
+          REJECT。70秒の保存が成功しても60秒で待機を終え、最初の操作で受付番号を表示できないことを修正対象とする。後から照会できることを解消根拠にしない。

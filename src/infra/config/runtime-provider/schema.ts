@@ -372,6 +372,11 @@ export const RuntimeProviderFileSchema = z
     version: z.literal(RUNTIME_PROVIDER_VERSION),
     companion: RuntimeCompanionPolicySchema.optional(),
     loop_analysis: RuntimeLoopAnalysisSchema.optional(),
+    manager: z.object({
+      prompt: z.object({
+        event: z.object({ 'step-end': z.string().trim().min(1) }).strict(),
+      }).strict(),
+    }).strict().optional(),
     provider: ProviderSectionSchema.optional(),
     mcp: McpSectionSchema.optional(),
   })

@@ -1,4 +1,5 @@
 import { PrCiWaitQueue } from './prCiWaitQueue.js';
+import { RemoteStepReviews } from './remoteStepReviews.js';
 import { TaskRunner } from '../../infra/task/runner.js';
 import { TaskStore } from '../../infra/task/store.js';
 import { GoalStore } from '../../infra/goals/store.js';
@@ -58,6 +59,7 @@ export class BuiltinProjectRuntime implements WorkerProject {
   private preparationFailure: unknown;
   private preparationStopRequested = false;
   private claimRetryAt: number | undefined;
+  private readonly reviews: RemoteStepReviews;
   private readonly remoteTasks: RemoteTaskLifecycle;
   private readonly builtinResumeWarned = new Set<string>();
 
@@ -71,9 +73,12 @@ export class BuiltinProjectRuntime implements WorkerProject {
     };
     this.runner = new TaskRunner(cwd, { goalTasksOnly: true, onAcquisitionError, isWaitingForCi: this.ciWait.isWaiting });
     this.store = new TaskStore(cwd, onAcquisitionError);
+    this.reviews = new RemoteStepReviews(cwd, this.store, this.controller.signal);
     this.remoteTasks = new RemoteTaskLifecycle(cwd, this.store,
       (task, executionId) => prepareRemoteExecutionInput(cwd, task, executionId),
-      (push, deadlineAt) => this.pushRemoteClaimBase(push, deadlineAt), this.ciWait.isWaiting);
+      (push, deadlineAt) => this.pushRemoteClaimBase(push, deadlineAt),
+      this.ciWait.isWaiting,
+      (task, command) => this.reviews.receive(task, command));
   }
 
   private resolveConfig(): { concurrency: number; ignoreExceed: boolean } {
@@ -199,6 +204,9 @@ export class BuiltinProjectRuntime implements WorkerProject {
     }
     try {
       const result = await this.remoteTasks.request(request, () => this.refreshConcurrency(), deadlineAt);
+      if (result.kind === 'updated' && result.record && result.record.status !== 'running') {
+        this.reviews.remove(result.record.assignment.executionId);
+      }
       if (result.kind === 'unreadable') {
         this.saveCompletion(this.runner.failUnreadableGoalTask(result.taskName));
         return { kind: 'claim', assignment: null };
