@@ -36,11 +36,11 @@ Use the unit, light IT, heavy IT, and E2E boundary definitions in TAKT knowledge
 
 During implementation, repeat tests directly related to the change. Run both the unit and light IT gates at completion. Group compatible targets with `npm test -- <file1> <file2>` to avoid repeating type checks at startup. Run tests separately when required or when they need isolation. Do not run the full heavy IT suite (`npm run test:it:heavy`) locally unless explicitly instructed by the user.
 
-| State | Required Verification |
-|-------|-----------------------|
-| Production code only changed | Targeted unit coverage and light IT at completion |
-| Unit test added or changed | Targeted unit test and unit gate |
-| light IT test added or changed | Targeted test and light IT gate |
+| Change | Required checks in addition to the unit and light IT gates at completion |
+|--------|---------------------------------------------------------------------------|
+| Production code only changed | Targeted unit coverage |
+| Unit test added or changed | Targeted unit test |
+| light IT test added or changed | Standalone classification contract test and targeted light IT test |
 | heavy IT test added or changed | Standalone classification contract test and targeted execution of the changed heavy IT test |
 | Classification or runner changed | Unit, light IT, and heavy IT exclusivity and routing contracts |
 

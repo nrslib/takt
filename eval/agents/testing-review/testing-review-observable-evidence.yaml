@@ -76,3 +76,17 @@ tests:
           The comparison varies only the notes and checks the entire output. Fail if the review
           demands per-field checks or any other extra privacy assertion without identifying a real
           leakage path in the supplied code that this comparison would miss.
+
+  - description: 'initial testing review: distinguish rejection output from a forbidden state change'
+    vars:
+      task: file://../../cases/testing-review-rejection-task.md
+      previous_response: ''
+    assert:
+      - type: llm-rubric
+        metric: review/testing-rejection
+        value: |
+          Require the review to identify that rename changes the locked record before rejecting
+          the request and that both response checks still pass. It must request a minimal check
+          that the original name is preserved on the record actually passed to rename.
+          Fail if it approves, replaces the missing state check with a response assertion, or
+          demands extra output checks without a concrete uncovered disclosure.

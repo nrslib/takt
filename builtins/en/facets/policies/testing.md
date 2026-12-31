@@ -174,7 +174,7 @@ When adding or changing a config value, runtime-selected capability, backend, op
 ## Testing Negative, Non-Inheritance, and Rejection Contracts
 
 Tests for prohibition, rejection, non-inheritance, unsupported targets, and isolation must not rely only on a specific string being absent from the whole output.
-Trace real inputs and transformations. Choose observations such as output lines, fields, or call arguments that detect partial or reformatted disclosures. Varying only the forbidden input while holding other conditions fixed can establish that it does not affect the output. Require another check only for a concrete leakage path the comparison misses.
+Trace real inputs and transformations. Choose observations such as output lines, fields, or call arguments that detect partial or reformatted disclosures. Varying only the forbidden input while holding other conditions fixed can establish that it does not affect the output. If the contract also prohibits state changes or external calls, verify those effects independently. Require another check only for a concrete contract violation existing tests miss.
 
 | Criteria | Verdict |
 |----------|---------|
