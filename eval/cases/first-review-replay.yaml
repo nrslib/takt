@@ -1,0 +1,142 @@
+# 期待値と修正コミットは採点専用。レビューには初回の入力と base...head だけを渡す。
+# 同一の入力に対する複数の指摘は別の試行や別の run として数えない。
+- run: 20261224-020452-merge-pr-2314-h19tl6
+  mode: original
+  base: 48985ee10c6ab87e84b0e35ead1ef24614b3e273
+  head: bf1b75ce11f108a39afae13b8775eb02f836c79d
+  findings:
+    - id: ambiguous-selection
+      expected: 担当内に同じIDのゴールが複数あると単件削除は拒否するが、一括削除は選んだ側を削除してしまう。
+      exclude: 選ばなかった側が残ることだけを確認した場合。
+      fix: 9565f6070ed27470f721e3655fe4a7d0091db468
+      test: src/__tests__/it-goal-deletion.test.ts
+      pattern: rejects the Manager .* deletion when two assigned repositories contain the same goal ID
+    - id: extra-rejection
+      expected: Directorの一覧から外れても担当が残るManagerのTUIでは単件削除が可能なのに、一括削除だけがDirector用の判定で拒否される。
+      exclude: 担当自体が変わった場合やIDが重複した場合だけを指摘した場合。
+      fix: 4f260c092a176442d1bbb6d2eb0ec376b2efb4ee
+      test: src/__tests__/it-goal-deletion.test.ts
+      pattern: from a fired Manager TUI
+- run: 20261224-020455-merge-pr-2321-lyaxl0
+  mode: reconstructed
+  # 元の同期時点ではManagerの複数案が未実装。後続修正の直前の累積差分を使う。
+  base: 75fc2c6e58da1b7c7458a2259e9b246b5e0139e0
+  head: 069f4bddd6a7ff4094ddaf572a166dc954eea1b6
+  findings:
+    - id: independent-recovery
+      expected: ある案のIssue作成が確認待ちになると、関係のない別案の承認または取り下げまで拒否される。
+      exclude: 同じ案の二重承認や再試行だけを指摘した場合。
+      fix: e75f624ea53a37012d84cd5ea791c7572db8a7fc
+      test: src/__tests__/it-conversation-goal-registration.test.ts
+      pattern: a second Manager proposal while the first Issue awaits recovery
+- run: 20261202-072023-merge-pr-2149-4-9lwfrq
+  mode: original
+  base: 7ba034dcd925057c01b9a939a728ce40a2ea492d
+  head: 1629fa538318e1bb4bf80850934bed4a5d1a7a5d
+  findings:
+    - id: undocumented-fallback
+      expected: クローンのパスを特定できないと通常の作業領域のサブディレクトリまで編集が制限されることが設定文書から読み取れない。
+      exclude: 実装だけの変更提案や通常のクローンの編集制限だけを説明した場合。
+      fix: 6af62ff2fcc1d8d4a85f93703d9458c591156ed0
+      documents: [docs/configuration.ja.md, docs/configuration.md, docs/configuration.zh-CN.md]
+
+# a509aa484 で指示を固定した後に選んだ初回入力。後続の修正に照らして採点する。
+- run: 20261202-133953-merge-pr-2170-2bs2l0
+  mode: original
+  base: 238ee2bf310ca224734738cf42c7525fe5aa59c6
+  head: 46624707788cad0de4536d3848d174dbbcc5eb15
+  findings:
+    - id: skill-history-space
+      expected: Directorの履歴から先頭空白が消え、再送すると通常文がスキルとして展開される。
+      exclude: 初回の送信だけ。
+      fix: c64caa4b38085ea3175856191f0d4fff27769e33
+      test: src/__tests__/manager-director-skill-input.integration.test.ts
+      pattern: 通常会話の先頭空白
+    - id: skill-history-error
+      expected: Directorの質問相談でスキルを読み込めなかった入力を履歴から復元できない。
+      exclude: エラーの文言のみ。
+      fix: c64caa4b38085ea3175856191f0d4fff27769e33
+      test: src/__tests__/manager-director-skill-input.integration.test.ts
+      pattern: 質問相談でスキル読み込みに失敗
+    - id: skill-tab-reset
+      expected: Managerの質問相談が閉じた後に補完状態が残り、通常入力でのTab操作が崩れる。
+      exclude: 相談中の候補選択のみ。
+      fix: c64caa4b38085ea3175856191f0d4fff27769e33
+      test: src/__tests__/manager-director-skill-input.integration.test.ts
+      pattern: 質問相談が閉じた後
+- run: 20261204-131335-merge-pr-2186-ob46yo
+  mode: original
+  base: f4b35b1e96a2317310605caf003da6c62f8cd858
+  head: 4d41363a3e88226efd1473ca2c6566f296254f8d
+  findings:
+    # 修正直後のテストは準備に誤りがあるため c3d19b728 のテストを使う。
+    - id: interrupted-images
+      expected: Managerの結果通知ターンで中断した入力の画像を再解決する。
+      exclude: 通常の再試行や巡回のみ。
+      fix: fc09201f30d3a61916c575e7ec51980729655226
+      test: src/__tests__/manager-conversation-turn-service.test.ts
+      pattern: does not resolve interrupted images
+    - id: paste-platform
+      expected: Director文書のCtrl+Vによる画像貼り付けの説明にmacOS限定の条件がない。
+      exclude: 端末からの直接貼り付けだけ。
+      fix: fc09201f30d3a61916c575e7ec51980729655226
+      documents: [docs/director.ja.md, docs/director.md, docs/director.zh-CN.md]
+- run: 20261204-231937-merge-pr-2188-1-8u26o9
+  mode: original
+  base: 1113d3ffccd49e969b93119cad281778d687edc3
+  head: 9a9949c7bc533fe3a54bbf43bfdce785dc38f5a2
+  findings:
+    # 後続の 20261205-004011-merge-pr-2188-1-lp6d2m で初めて修正事項になった。
+    - id: display-chunk
+      expected: 進捗テキストの分割境界で端末制御列が切れ、表示に一部が残る。
+      exclude: UTF-8の境界だけ。
+      fix: a9543dcd41df34dbf0d54c74bcf9b36012250df4
+      test: src/__tests__/manager-turn-executor.test.ts
+      pattern: removes terminal control sequences before splitting
+- run: 20261210-034545-merge-pr-2223-72h2cj
+  mode: original
+  base: 5c6e4a0387d8bdba7e5de8c279a9049e23316ef6
+  head: 9195465c1ecac0ae2b164cc7c8fd1b5bf6e87be2
+  findings:
+    - id: revision-recipient
+      expected: 改訂通知の再送が担当変更後も旧Manager宛てになる。
+      exclude: 承認前の担当変更だけ。
+      fix: 854eba45aab9a6fa7746fecf11b80209131cb84c
+      test: src/__tests__/director-goal-revision.test.ts
+      pattern: retries a pending revision notification
+    - id: revision-epic
+      expected: Epic参加確認後から改訂保存までに所属を変更できる。
+      exclude: 所属済みの場合だけ。
+      fix: 854eba45aab9a6fa7746fecf11b80209131cb84c
+      test: src/__tests__/director-goal-revision.test.ts
+      pattern: serializes workspace Epic membership
+    - id: revision-specs
+      expected: 改訂案の編集で省略したQuintまたはAlloyが復活する。
+      exclude: 通常の新規作成だけ。
+      fix: 854eba45aab9a6fa7746fecf11b80209131cb84c
+      test: src/__tests__/it-conversation-goal-registration.test.ts
+      pattern: does not restore Quint or Alloy
+    - id: revision-hint
+      expected: 改訂案の詳細画面の操作案内と実際の選択キーが一致しない。
+      exclude: Slackのボタン数だけ。
+      fix: 854eba45aab9a6fa7746fecf11b80209131cb84c
+      test: src/__tests__/director-proposal-view.test.tsx
+      pattern: shows arrow-selection guidance
+    - id: revision-assignment
+      expected: 担当確認と改訂保存の間で担当が変わり得る。
+      exclude: 通知先や承認前の変更だけ。
+      fix: fc8c5929179878deb3f408c8f45afdf58c190e1b
+      test: src/__tests__/director-goal-revision.test.ts
+      pattern: waits for repository assignment changes
+- run: 20261212-064922-merge-pr-2241-1-deh9ul
+  mode: original
+  base: 1c9b3ee6dd3f905b3d1534b239aef49895b5a116
+  head: 4025bb7afba8b9f6545a3147e967149c9f926392
+  findings:
+    # 比較時は stat の bigint 指定に従って型を切り替え、前回の読み取り位置を次の呼び出しに渡す。
+    - id: file-identity
+      expected: ファイル識別子の数値精度が足りず、差し替えを検出できない。
+      exclude: サイズ制限や切り詰めだけ。
+      fix: f81206f5aea265b4f9a929ccc8c2289c62b0d2da
+      test: src/__tests__/daemon-private-file.test.ts
+      pattern: detects replacement when 64-bit

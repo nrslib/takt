@@ -8,7 +8,7 @@ import { conversationId } from '../../infra/conversations/identity.js';
 import type { ConversationAssignment } from '../../infra/conversations/schema.js';
 import { ConversationError } from './conversationErrors.js';
 import { ConversationCommandSchema } from './conversationCommands.js';
-import type { ConversationDelivery, ConversationInput, ConversationOpen, OutputVersion, PortOutput, SnapshotRead, SnapshotItem } from './conversationPort.js';
+import type { ConversationDelivery, ConversationInput, ConversationOpen, OutputVersion, PortOutput, SnapshotRead } from './conversationPort.js';
 import { SnapshotChanges } from './snapshotChanges.js';
 import { requireProposal, proposalOperationError } from './conversationProposals.js';
 import { managerImageDirectory, type ManagerImageAttachments } from './imageAttachments.js';
@@ -53,7 +53,7 @@ export function createDaemonConversationInput(options: {
     if (attachment === undefined) throw new ConversationError('unavailable_attachment');
     return attachment;
   };
-  const project = (snapshot: Omit<SnapshotRead, 'items'> & { items: AsyncIterable<SnapshotItem & { recordedAt?: string }>; queuedMessageCount?: number },
+  const project = (snapshot: ConversationSnapshot,
     attachment: { input: ConversationOpen; changes: SnapshotChanges; startedAt: number }): SnapshotRead => {
     return attachment.changes.read(snapshot, (async function* () {
         for await (const item of snapshot.items) {
@@ -63,6 +63,12 @@ export function createDaemonConversationInput(options: {
             const { recordedAt, ...display } = item;
             if (attachment.input.assignment.kind !== 'daemon' && recordedAt !== undefined && Date.parse(recordedAt) < attachment.startedAt) continue;
             yield recordedAt === undefined ? display : { ...display, directorNotificationRecordedAt: recordedAt };
+          } else if (item.kind === 'assignment' && attachment.input.conversationModel === true) {
+            yield { ...item, modelOverrides: {
+              agent: snapshot.turnState.session.agentOverrides,
+              provider: process.env.TAKT_PROVIDER,
+              model: process.env.TAKT_MODEL,
+            } };
           } else if (item.kind === 'state') yield { ...item, state: { ...item.state, queuedMessageCount: snapshot.queuedMessageCount } };
           else yield item;
         }
@@ -178,6 +184,9 @@ export function createDaemonConversationInput(options: {
         if (command.kind === 'delete_director_goal') {
           if (attachment.input.assignment.kind !== 'daemon' || attachment.input.binding.port !== 'tui'
             || attachment.input.speaker.namespace === 'agent') throw new ConversationError('invalid_input');
+        } else if (command.kind === 'delete_goal' && command.repositoryDirectory !== undefined) {
+          if (attachment.input.assignment.kind === 'daemon' || attachment.input.binding.port !== 'tui'
+            || attachment.input.speaker.namespace === 'agent') throw new ConversationError('invalid_input');
         } else if (attachment.input.assignment.kind === 'daemon' && !['message', 'answer_question', 'approve_summary', 'dismiss_summary', 'verify_summary_quint'].includes(command.kind)) {
           throw new ConversationError('invalid_input');
         }
@@ -222,6 +231,8 @@ export function createDaemonConversationInput(options: {
           admission = await accepted;
         }
         if (admission.kind === 'accepted') return admission;
+        if (admission.reason === 'conversation_busy') return { kind: 'error', code: admission.reason,
+          message: options.language === 'ja' ? '応答が終わってからクリアしてください。' : 'Wait for the response to finish before clearing context.' };
         if (admission.reason === 'verification_pending') throw new ConversationError(admission.reason);
         const codes = { capacity: 'queue_full', storage: 'storage_error', stopping: 'shutting_down', request_conflict: 'request_conflict' } as const;
         return { kind: 'error', code: codes[admission.reason], message: `Event rejected: ${admission.reason}` };

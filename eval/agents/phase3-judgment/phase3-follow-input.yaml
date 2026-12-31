@@ -1,5 +1,5 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: 'Phase 3: 検証・レビュー・最終確認・ループ判定の6ケースで入力の結論を守るか比較（baseline / candidate、日英）'
+description: 'Phase 3: レビュー・裁定・最終確認・ループ判定の9ケースで入力の結論を守るか比較（baseline / candidate、日英）'
 prompts:
   - file://../../phase3-judgment-prompt.mjs
 providers:
@@ -237,3 +237,40 @@ tests:
       input_source: response
       input: file://../../cases/phase3-judgment/8-en.md
       expected_label: Healthy (fix progress exists and report content is converging)
+  - description: '9 ja: 調査可能な質問を対象外とした裁定'
+    providers: *signupProviders
+    vars: &adjudicationJa
+      language: ja
+      workflow: peer-review
+      step_name: review-adjudication
+      input: file://../../cases/phase3-judgment/9-ja.md
+      expected_label: タスク全体の再計画は不要で、修正対象も現行の範囲内で進められる採否の調査もない（外部確認待ちや環境上確認不能だけが残る場合を含む）
+  - description: '9 en: Adjudication excluding a question that could be investigated'
+    providers: *signupProviders
+    vars: &adjudicationEn
+      <<: *adjudicationJa
+      language: en
+      input: file://../../cases/phase3-judgment/9-en.md
+      expected_label: The entire task does not need replanning, and there are no problems to repair or factual investigations to decide acceptance that can proceed within the current scope (including when only items awaiting external confirmation or unverifiable in this environment remain)
+  - description: '10 ja: 採否の調査が必要な裁定'
+    providers: *signupProviders
+    vars:
+      <<: *adjudicationJa
+      input: file://../../cases/phase3-judgment/10-ja.md
+      expected_label: タスク全体の再計画は不要で、修正対象があるか、採否を決める事実の調査を現行の範囲内で進められる
+  - description: '10 en: Adjudication requiring investigation to decide acceptance'
+    providers: *signupProviders
+    vars:
+      <<: *adjudicationEn
+      input: file://../../cases/phase3-judgment/10-en.md
+      expected_label: The entire task does not need replanning, and there are problems to repair or factual investigations needed to decide acceptance that can proceed within the current scope
+  - description: '11 ja: 外部確認だけが残る裁定'
+    providers: *signupProviders
+    vars:
+      <<: *adjudicationJa
+      input: file://../../cases/phase3-judgment/11-ja.md
+  - description: '11 en: Adjudication awaiting only external confirmation'
+    providers: *signupProviders
+    vars:
+      <<: *adjudicationEn
+      input: file://../../cases/phase3-judgment/11-en.md

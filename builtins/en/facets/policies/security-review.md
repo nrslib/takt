@@ -2,11 +2,11 @@
 
 ## Security-Specific Decision Boundary
 
-The Security reviewer decides blocking vulnerability findings only from the conditions below. Do not promote general quality or maintainability concerns into vulnerabilities; judge them under their own technical criteria.
+The Security reviewer applies the five conditions below to blocking vulnerability findings. Assess prohibited outputs and general quality or maintainability concerns under the rules that apply to each.
 
-### Blocking finding
+### Blocking vulnerability finding
 
-Treat an issue as a Security blocking finding only when all of the following are verified in code or reproducible evidence:
+Treat an issue as a blocking vulnerability finding only when all of the following are verified in code or reproducible evidence:
 
 1. A concrete attacker or low-trust input control point exists
    - When relying on a low-trust input control point, show who can choose its values and which process reads them to explain that the input comes from outside the trust boundary
@@ -21,7 +21,7 @@ In that case, confirm that the actor, conditions for initiation or consent, scop
 
 If any of those points change, a defense on the pre-change path is bypassed or omitted, or there is no explicit statement excluding the threat from protection, apply the blocking conditions above as usual.
 
-If the attacker, controlled input, broken boundary, execution path, or impact cannot be verified, do not make it a blocking finding. Do not REJECT on speculation alone.
+A blocking vulnerability finding requires evidence of the attacker or input control point, the breached boundary, the execution path, and the impact. Do not REJECT on speculation alone. If permission to include the information depends on who can see it and the audience is unverified, record a question. When the code shows that the output itself meets a prohibition in the common review policy, apply that rule.
 
 The absence of sanitization, a limit, validation, or confirmation is not by itself a finding. Show how that absence satisfies every blocking condition above.
 

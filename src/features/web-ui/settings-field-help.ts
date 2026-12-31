@@ -87,6 +87,11 @@ export const runtimeFieldHelp: Readonly<Record<string, FieldHelp>> = {
   version: { description: 'runtime.yaml の形式バージョンです。', example: 1 },
   companion: { description: 'コンパニオンレビューの有効化、実行タイミング、修正方針を設定します。', example: { enabled: true, review_mode: 'completion', fix_policy: 'single' }, defaultValue: { enabled: false } },
   loop_analysis: { description: '反復ループの分析を有効化し、出力先を設定します。', example: { enabled: true }, defaultValue: { enabled: false } },
+  manager: {
+    description: 'ゴールタスクの各ステップ完了時に Manager が使う判定指示だけを差し替えます。通常の会話には影響しません。',
+    example: { prompt: { event: { 'step-end': '合意と担当タスクからの明白な逸脱だけを根拠付きで是正してください。レビュー指摘の採否は再裁定しないでください。' } } },
+    defaultNote: 'facets/instructions/manager-step-review.md',
+  },
   provider: { description: 'AI のプロファイルと、ステップや内部エージェントへの割り当てを設定します。', example: { defaults: { profile: 'coding' }, profiles: { coding: { provider: 'codex', model: 'gpt-5.6-sol' } } } },
   mcp: { description: '利用可能な MCP サーバーと、エージェントへの割り当てを設定します。', example: { servers: {} } },
 };

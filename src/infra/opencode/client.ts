@@ -1,3 +1,5 @@
+import { withProviderCredentialRedaction } from '../provider-credential-redaction.js';
+import { redactExecutionSecrets, withExecutionSecrets } from '../../shared/utils/execution-secrets.js';
 import type { AgentResponse } from '../../core/models/index.js';
 import { loadManagedSdk } from '../managed-providers/loader.js';
 import { managedFailureResponse, managedFailureStream, withUpdateAdvice } from '../managed-providers/messages.js';
@@ -73,7 +75,7 @@ export function callOpenCode(
   prompt: string,
   options: OpenCodeCallOptions,
 ): Promise<AgentResponse> {
-  return defaultClient.call(agentType, prompt, options);
+  return withProviderCredentialRedaction([options.opencodeApiKey, ...Object.values(options.preparedMcp?.env ?? {})], options, (resolved) => defaultClient.call(agentType, prompt, resolved));
 }
 
 export function callOpenCodeCustom(
@@ -82,9 +84,19 @@ export function callOpenCodeCustom(
   systemPrompt: string,
   options: OpenCodeCallOptions,
 ): Promise<AgentResponse> {
-  return defaultClient.callCustom(agentName, prompt, systemPrompt, options);
+  return withProviderCredentialRedaction([options.opencodeApiKey, ...Object.values(options.preparedMcp?.env ?? {})], options, (resolved) => defaultClient.callCustom(agentName, prompt, systemPrompt, resolved));
 }
 
 export function compactOpenCodeSession(options: OpenCodeCompactSessionOptions): Promise<void> {
-  return defaultClient.compactSession(options);
+  const credentials = [options.opencodeApiKey];
+  return withExecutionSecrets(credentials, async () => {
+    try {
+      await defaultClient.compactSession(options);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      const safeDetail = redactExecutionSecrets(detail);
+      if (safeDetail === detail) throw error;
+      throw new Error(safeDetail);
+    }
+  });
 }

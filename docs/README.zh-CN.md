@@ -62,6 +62,8 @@ TAKT 将这些环节组织为由角色、阶段、判断和反馈循环组成的
 
 ## Director Web UI
 
+在支持语音输入的浏览器中，可以口述聊天内容，确认后再发送。与 Manager 对话时也可以创建目标提案。在 Goals 的「登録案」中可以查看 Director 和各个 Manager 的提案。
+
 TAKT 提供 Web 界面，可以在浏览器中提出开发需求并查看进度。Director 负责协调多个项目。
 
 先在 Chat 中告诉 Director 你想实现什么，例如「为 CLI 的 `list` 命令添加 JSON 输出」。这就是开发目标。明确范围和验收条件后，打开目标提案窗口（「ゴール案を作成」），点击「作成を依頼」。在 Goals 中确认 Director 整理的提案并点击「承認」，即可将工作交给负责的 Manager。
@@ -384,6 +386,8 @@ MCP 工具 `takt_cleanup_tasks` 可以先查看匹配的任务，再执行删除
 
 ### manager 的判断与工作
 
+将 `manager.final_review.enabled` 设为 `true` 后，独立的智能体会根据目标要求审查整个 PR 的变更。审查通过后才能发送就绪通知或合并。默认关闭此功能。
+
 manager 为完成负责的目标，自行调查、实现、验证、执行 Git 操作，并按需委派工作。它使用普通 provider 工具和分配的 MCP 服务，保留配置的 provider options。权限默认为 `auto`。权限设置和任务 workflow 的选择方式，请参阅[配置指南](./configuration.zh-CN.md)。
 
 通过 `manager.main_merge` 选择目标的完成方式。`branch` 模式将成果保留在目标分支上，如果存在 `origin`，则推送该分支。`local` 模式将成果合并到本地集成分支。这两种方式都可以在无需创建 PR 的情况下完成目标。可以设置全局配置或项目配置，项目配置优先。
@@ -426,6 +430,12 @@ manager 选择、注册、Slack 按钮、问题接收方、提升与交回、移
 如果之前在各仓库中设置了 `manager.slack.allowed_user_ids`，请将该列表移至 `~/.takt/config.yaml`。同一 daemon 下的所有 Manager 共用该列表。`manager.slack.channel_id` 仍在各仓库中设置。
 
 ## 配置
+
+由 TAKT 管理的 API 密钥和令牌按环境变量、项目的 `.takt/credentials.yaml`、全局的 `~/.takt/credentials.yaml` 的顺序读取。请勿将含有密钥的文件提交到 Git。在 `config.yaml` 或 `runtime.yaml` 中直接填写凭据会在 v0.83.0 中触发警告，在下一版本中会导致错误。请迁移到环境变量或 `credentials.yaml`。
+
+使用 Copilot 时，`TAKT_COPILOT_GITHUB_TOKEN` 和 `COPILOT_GITHUB_TOKEN` 的优先级高于 `credentials.yaml` 中的 `copilot_github_token`。文件中的令牌优先于 `GH_TOKEN` 和 `GITHUB_TOKEN`。
+
+DeepSeek Harness 从环境变量（默认为 `DEEPSEEK_API_KEY`）或其官方凭据文件（默认为 `~/.dsh/.credentials.yaml`）读取密钥。Pi 使用 Pi SDK 的凭据存储或提供商的环境变量。两者均不读取 TAKT 的 `credentials.yaml`。
 
 最小的 `~/.takt/config.yaml`：
 

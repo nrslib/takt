@@ -3,7 +3,7 @@ import { z } from 'zod/v4';
 import { ConversationIdSchema, ManagerConversationAssignmentSchema } from '../../infra/conversations/schema.js';
 import { GoalSummaryInputSchema } from '../../infra/goals/schema.js';
 
-export const CLEAR_COMMAND = '/clear';
+export { CLEAR_COMMAND } from '../../shared/conversations/commands.js';
 export const MAKE_GOAL_COMMAND = '/make-goal';
 
 const id = z.uuid();
@@ -30,7 +30,8 @@ export const ConversationCommandSchema = z.discriminatedUnion('kind', [
   ...(['pause_goal', 'resume_goal'] as const).map((kind) => z.object({
     kind: z.literal(kind), goalId: id, repositoryDirectory: z.string().refine(isAbsolute).optional(),
   }).strict()),
-  ...(['abort_goal', 'delete_goal'] as const).map((kind) => z.object({ kind: z.literal(kind), goalId: id }).strict()),
+  z.object({ kind: z.literal('abort_goal'), goalId: id }).strict(),
+  z.object({ kind: z.literal('delete_goal'), goalId: id, repositoryDirectory: z.string().refine(isAbsolute).optional() }).strict(),
   z.object({ kind: z.literal('delete_director_goal'), target: z.object({ managerId: z.string().regex(/^manager-[a-f0-9]{64}$/u),
     repositoryDirectory: z.string().refine(isAbsolute), goalId: id }).strict(),
     confirmation: z.string().regex(/^[a-f0-9]{64}$/u).optional() }).strict(),

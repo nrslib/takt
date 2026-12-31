@@ -1,4 +1,6 @@
 import { isQuietMode } from '../../../shared/context.js';
+import { observeSteps } from '../../../core/workflow/step-completion.js';
+import { bindManagerStepReview } from '../../manager/stepReview.js';
 import { registerManagerImageRun } from '../managerImageAttachments.js';
 import { cacciaEffect } from '../../caccia/system-effect.js';
 import { resolveTaskPrExecutionContext } from './prExecutionContext.js';
@@ -396,7 +398,6 @@ async function executeWorkflowInternal(
   let openCodeExternalDirectories: readonly string[] | undefined;
   let eventBridge: WorkflowExecutionEventBridge | undefined;
   let cacciaFailure: { step: string; reason: string } | undefined;
-  let activeStep: WorkflowStep;
   let runExecution: Pick<WorkflowRunExecutionHandle, 'run'> | undefined;
   let runExecutionControl: WorkflowRunExecutionControl | undefined;
   let abortHandler: AbortHandler | undefined;
@@ -574,12 +575,14 @@ async function executeWorkflowInternal(
         prContext,
         prExecutionContext: prExecution.prExecutionContext,
         mergeMethod: options.mergeMethod,
+        ciSlot: options.ciSlot,
         prGitOperations: prExecution.prGitOperations,
         phase1ProcessSafetyByStep,
         systemStepServicesFactory: (serviceOptions) => {
-          const stepName = activeStep.name;
+          const { stepName } = serviceOptions;
           return createDefaultSystemStepServices({
             ...serviceOptions,
+            finalReview: options.finalReview,
             runPaths: bootstrap.runPaths,
             ...gitSafety,
             ...(options.cacciaExecutionSource === undefined ? {} : { cacciaService: {
@@ -608,7 +611,6 @@ async function executeWorkflowInternal(
 
       engine.on('step:start', (startedStep: WorkflowStep, _iteration, _instruction, _provider, _workflowName,
         _resumeStepName, _stepIteration, stack) => {
-        activeStep = startedStep;
         if (cacciaFailure !== undefined) {
           const reference = `${cacciaFailure.step}.caccia.error`;
           const reportsFailure = startedStep.effects?.some((effect) => effect.type === 'comment_pr'
@@ -672,7 +674,22 @@ async function executeWorkflowInternal(
 
       abortHandler.install();
       liveInterventionTerminalizationOwned = true;
-      const finalState = await engine.run();
+      const detach = options.onStepCompleted && observeSteps(engine, options.onStepCompleted);
+      const finishReview = options.goalId && liveIntervention && options.assertExecutionCurrent
+        ? bindManagerStepReview(engine, {
+          projectCwd: options.projectCwd, goalId: options.goalId, task: options.taskSpec?.orderContent ?? task,
+          live: liveIntervention, signal: executionControl.signal, assertExecutionCurrent: options.assertExecutionCurrent,
+          warn: message => bootstrap.out.warn(message),
+        })
+        : undefined;
+      let finalState: WorkflowState;
+      try {
+        finalState = await engine.run();
+      } finally {
+        detach?.();
+        options.onStepCompleted?.(null);
+        await finishReview?.();
+      }
       await eventBridge.flushEventSink();
       const preparedPrHeadSha = options.cacciaExecutionSource === 'merge' && options.preparedWorkflowBundle === undefined
         && workflowConfig.name === DEFAULT_PR_PREPARE_WORKFLOW

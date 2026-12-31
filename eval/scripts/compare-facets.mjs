@@ -57,9 +57,9 @@ function git(args) {
 
 function readCandidate(path) {
   const parts = path.split('/');
-  if (!/^builtins\/(ja|en)\/(facets\/.+\.md|(workflows|steps)\/[^/]+\.yaml|workflows\/rules\/[^/]+\.md)$/.test(path)
+  if (!/^builtins\/(ja|en)\/(facets\/.+\.md|(workflows|steps)\/[^/]+\.yaml|workflows\/rules\/[^/]+\.md|facet-pools\/[^/]+\.yaml)$/.test(path)
     || parts.some((part) => part === '..' || part === '.' || part === '')) {
-    throw new Error(`Not a builtin facet, workflow or step: ${path}`);
+    throw new Error(`Not a builtin facet, facet pool, workflow or step: ${path}`);
   }
   let current = repo;
   for (const part of parts) {

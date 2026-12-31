@@ -12,6 +12,8 @@ import type { DirectorNoticeAttribution } from '../director/notificationDisplay.
 
 export type ConversationDisplayAssignment = ManagerAssignment | { readonly kind: 'daemon'; readonly repositoryDirectories: readonly string[] };
 
+export type ConversationModelOverrides = { agent?: AssistantCliOverrides; provider?: string; model?: string };
+
 export type ProposalReference = { proposalId: string; revision: number };
 
 export type ConversationCommand =
@@ -24,7 +26,7 @@ export type ConversationCommand =
       source?: 'tui' | 'slack' }
   | { kind: 'pause_goal' | 'resume_goal'; goalId: string; repositoryDirectory?: string }
   | { kind: 'abort_goal'; goalId: string }
-  | { kind: 'delete_goal'; goalId: string }
+  | { kind: 'delete_goal'; goalId: string; repositoryDirectory?: string }
   | { kind: 'delete_director_goal'; target: { managerId: string; repositoryDirectory: string; goalId: string }; confirmation?: string }
   | { kind: 'abort_turn'; operationId: string; generation?: number };
 export type QuestionTarget = { goalId: string; repositoryDirectory: string } | { goalId: null; owner: InquiryOwner };
@@ -51,7 +53,7 @@ export type SnapshotValue =
   | { kind: 'tool_history'; history: ToolActivityTurnState; acceptedSequence?: number }
   | { kind: 'user_message'; operationId: string; message: string; acceptedSequence: number; pending: boolean }
   | { kind: 'turn_result'; operationId: string; acceptedSequence: number; result: OperationResult }
-  | { kind: 'assignment'; assignment: ConversationDisplayAssignment }
+  | { kind: 'assignment'; assignment: ConversationDisplayAssignment; modelOverrides?: ConversationModelOverrides }
   | { kind: 'goal'; goal: ConversationDisplayGoal }
   | { kind: 'director_manager'; manager: ManagerAssignment }
   | { kind: 'director_goal'; goal: ConversationDisplayGoal & { acceptanceCriteriaVersion?: number }; managerId: string;
@@ -97,6 +99,7 @@ export interface ConversationDelivery {
     { kind: 'delivered' } | { kind: 'unavailable'; reason: string }>;
 }
 export interface ConversationOpen {
+  conversationModel?: true;
   conversationId: string;
   assignment: ConversationAssignment;
   binding: PortBinding;

@@ -656,7 +656,7 @@ export class OptionsBuilder {
       return undefined;
     }
     const context = this.buildMcpAgentExecutionContext(step);
-    const resolved = resolveMcpAssignment(section, context);
+    const resolved = resolveMcpAssignment(section, context, this.getProjectCwd());
     if (!resolved.enabled) {
       return undefined;
     }

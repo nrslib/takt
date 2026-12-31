@@ -82,7 +82,10 @@ export class MockProvider implements Provider {
         outputSchema: assertOutputSchema(options.outputSchema, 'mock'),
       };
       const fullPrompt = systemPrompt ? `${systemPrompt}\n\n${prompt}` : prompt;
-      return callMockCustom(name, fullPrompt, '', toMockOptions(isolatedOptions));
+      return callMockCustom(name, fullPrompt, '', {
+        ...toMockOptions(isolatedOptions),
+        requirePersonaMatch: name === 'manager-step-review',
+      });
     };
     return { call };
   }

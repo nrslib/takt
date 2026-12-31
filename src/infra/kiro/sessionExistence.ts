@@ -1,3 +1,4 @@
+import { withExecutionSecrets } from '../../shared/utils/execution-secrets.js';
 import { resolveKiroApiKey, resolveKiroCliPath } from '../config/index.js';
 import { isKiroV3SessionId, listKiroSessions } from './sessionList.js';
 
@@ -13,11 +14,12 @@ export async function kiroSessionExists(cwd: string, sessionId: string): Promise
     // resume them, so this is a definitive "not resumable", not "unknown".
     return false;
   }
-  const sessions = await listKiroSessions({
+  const kiroApiKey = resolveKiroApiKey(cwd);
+  const sessions = await withExecutionSecrets([kiroApiKey], () => listKiroSessions({
     cwd,
     kiroCliPath: resolveKiroCliPath(),
-    kiroApiKey: resolveKiroApiKey(),
-  });
+    kiroApiKey,
+  }));
   if (sessions === undefined) {
     return undefined;
   }

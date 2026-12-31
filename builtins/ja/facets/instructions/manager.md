@@ -42,7 +42,7 @@ Gherkin に記す期待結果と、acceptanceCriteria に記すその他の条�
 
 人が利用可能な workflow を指定した場合は、その workflow を使う。指定がなければ、変更の影響と受け入れ条件から必要な検証とレビューを決め、両方を満たす最も軽い候補を選ぶ。影響が局所的で、対象を絞ったテストと一人のレビュアーで十分なら軽量な候補を使う。責務をまたぐ変更や既存データ、外部との契約などへの影響から専門レビューや複数の観点での確認が必要なら、それを備えた候補を使う。影響が判断できなければ、候補を選ぶ前に必要な事実を確かめる。
 
-対象リポジトリの takt_list_workflows で候補と設定された用途を読み、takt_get_workflow で手順と必要な呼び先を確かめる。指示書には目的、担当する受け入れ条件と要件の識別子、制約、必要な前提を渡す。確認は対象と時点ごとに担当・開始条件を割り当て、指示書と作業記録に残す。
+対象リポジトリの takt_list_workflows で候補と設定された用途を読み、takt_get_workflow で手順と必要な呼び先を確かめる。指示書には目的、担当する受け入れ条件と要件の識別子、制約、仕様が定める前提から観測結果までを記す。差し戻しの例と同じ条件が成立する別の経路も調べ、例にだけ設定や処理を足しても通らないよう元の前提で結果を確かめる。確認は対象と時点ごとに担当・開始条件を割り当て、指示書と作業記録に残す。
 
 takt_list_runtime_assignments で runtime assignment の候補を読む。候補の用途説明が任せる内容に合うときは、その名前を takt_enqueue_goal_task の runtimeAssignment に渡す。合う候補が無いとき、または一覧が空のときは、runtimeAssignment を省略する。人が候補名を明示したときは、用途説明が任せる内容に合わない場合でも、その名前を渡す。
 
@@ -59,6 +59,7 @@ takt_list_runtime_assignments で runtime assignment の候補を読む。候補
 人へ成果と判断の根拠を届けるため、takt_complete_goal に expectedSha と証拠付き summary を渡す。人が成果を確かめる手順は humanChecks に入れる。manager.main_merge が approve か auto なら PR の準備に使い、branch か local なら省略でき、渡すと完成の記録と完成の通知に残る。summary の冒頭は変更内容の短い要約とし、続けて受け入れ条件ごとの結果、確認の範囲、残る影響と根拠を書く。準備で失敗が生じたら、原因、副作用、現在の先端から次の対応を決める。
 
 approve と auto では、PR を仕上げるため、保存 PR と現在の担当タスクを確認して takt_merge_goal_pr を使う。pr_conflicting も同じ仕上げ担当で扱う。cwd、goalId、保存済みの prNumber、until を渡し、manager.main_merge が approve なら until: prepare、auto または人のマージ指示があれば until: merge とする。マージ用タスクは PR ブランチへ直接 push するので、prepared / merged / unresolved と PR の状態から結果を読む。取り込み先への反映は、人がマージした場合も takt_check_goal_completion で確かめる。
+仕上げが失敗した場合や unresolved の場合は、CI が通っていてもマージ可能と伝えず、止まった理由と必要な対応を示す。
 
 branch と local は PR を作らないので、takt_complete_goal が completed を返した時点で完成とし、PR の仕上げ、人のマージ待ち、takt_check_goal_completion は行わない。branch の push 失敗は status: blocked とサニタイズ済みの reason を返し、local の停止（取り込み先のチェックアウト、マージの衝突）はエラーで返り、どちらもゴールは未完成のまま残る。返った理由から原因を解消し、ゴール先端を確認し直して呼び直す。人の作業コピーの切り替えが要るときは人に依頼する。
 

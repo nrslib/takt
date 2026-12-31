@@ -1,3 +1,4 @@
+import { withProviderCredentialRedaction } from '../provider-credential-redaction.js';
 import type { AgentResponse } from '../../core/models/index.js';
 import { AGENT_FAILURE_CATEGORIES } from '../../shared/types/agent-failure.js';
 import type { StreamEvent } from '../../shared/types/provider.js';
@@ -767,5 +768,5 @@ export async function callKiro(
   prompt: string,
   options: KiroCallOptions,
 ): Promise<AgentResponse> {
-  return defaultClient.call(agentType, prompt, options);
+  return withProviderCredentialRedaction([options.kiroApiKey], options, (resolved) => defaultClient.call(agentType, prompt, resolved));
 }

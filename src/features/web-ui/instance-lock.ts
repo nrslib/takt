@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { link, lstat, mkdir, open, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { renameSync } from 'node:fs';
+import { link, lstat, mkdir, open, readFile, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { getProcessIdentity, hasProcessIdentityMismatch, isProcessAlive, sameProcessIdentity, type ProcessIdentity } from '../../infra/task/process.js';
 
@@ -40,6 +41,14 @@ interface ManagedWebUiInstance extends WebUiInstance {
 export class WebUiAlreadyRunningError extends Error {
   constructor(readonly instance: WebUiInstance) {
     super(`TAKT Web UI is already running: ${instance.origin} (PID ${instance.pid})`);
+  }
+}
+
+export class WebUiStartupInterruptedError extends Error {
+  override readonly name = 'WebUiStartupInterruptedError';
+
+  constructor() {
+    super('TAKT Web UI stopped before startup completed');
   }
 }
 
@@ -354,10 +363,13 @@ export async function acquireWebUiInstanceLock(
       ) {
         throw new Error('Web UI instance lock publication identity changed');
       }
+      const publication = new AbortController();
       return {
         path,
         controlToken,
         async publishOrigin(origin: string): Promise<void> {
+          const { signal } = publication;
+          signal.throwIfAborted();
           const endpoint: EndpointDocument = {
             version: ENDPOINT_VERSION,
             instanceId: completeOwner.instanceId,
@@ -367,23 +379,24 @@ export async function acquireWebUiInstanceLock(
             throw new Error('TAKT Web UI origin must be a loopback HTTP origin');
           }
           const temporaryEndpoint = `${paths.endpoint}.${completeOwner.instanceId}.${randomUUID()}.tmp`;
-          await writeFile(temporaryEndpoint, `${JSON.stringify(endpoint, null, 2)}\n`, {
-            encoding: 'utf8',
-            flag: 'wx',
-            mode: 0o600,
-          });
           try {
-            await unlink(paths.endpoint).catch((error: unknown) => {
-              if (error === null || typeof error !== 'object' || !('code' in error) || error.code !== 'ENOENT') {
-                throw error;
-              }
+            await writeFile(temporaryEndpoint, `${JSON.stringify(endpoint, null, 2)}\n`, {
+              encoding: 'utf8',
+              flag: 'wx',
+              mode: 0o600,
+              signal,
             });
-            await rename(temporaryEndpoint, paths.endpoint);
-          } finally {
+            // Release can hand the lock to a successor as soon as it aborts publication.
+            signal.throwIfAborted();
+            renameSync(temporaryEndpoint, paths.endpoint);
+          } catch (error) {
             await unlink(temporaryEndpoint).catch(() => undefined);
+            signal.throwIfAborted();
+            throw error;
           }
         },
         async release(): Promise<void> {
+          publication.abort(new WebUiStartupInterruptedError());
           await compareDeleteLock(path, completeOwner, { dev: fileStat.dev, ino: fileStat.ino });
         },
       };

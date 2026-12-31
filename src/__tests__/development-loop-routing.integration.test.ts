@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parse, stringify } from 'yaml';
 import type { WorkflowConfig } from '../core/models/index.js';
 
 vi.mock('../agents/runner.js', () => ({ runAgent: vi.fn() }));
@@ -349,6 +350,90 @@ steps:
     }
     expect(invalidReferences).toEqual([]);
   });
+
+  it.each(['ja', 'en'] as const)('%s resolves a custom repair workflow without the optional result', language => {
+    const workflows = resolve(repoRoot, 'builtins', language, 'workflows');
+    const legacy = parse(readFileSync(resolve(workflows, 'development-remediation.yaml'), 'utf8')) as {
+      name: string;
+      subworkflow: { returns: string[] };
+      steps: { rules: { return?: string }[] }[];
+    };
+    legacy.name = 'custom-remediation';
+    legacy.subworkflow.returns = ['need_replan'];
+    for (const step of legacy.steps) step.rules = step.rules.filter(rule => rule.return !== 'no_fix');
+    mkdirSync(resolve(directory, '.takt/workflows'), { recursive: true });
+    writeFileSync(resolve(directory, '.takt/config.yaml'), `language: ${language}\n`);
+    writeFileSync(resolve(directory, '.takt/workflows/custom-remediation.yaml'), stringify(legacy));
+
+    const parentFile = resolve(directory, '.takt/workflows/peer-review.yaml');
+    writeFileSync(parentFile, readFileSync(resolve(workflows, 'peer-review.yaml')));
+    const parent = loadWorkflowFromFile(parentFile, directory, {
+      callableArgs: { remediation_workflow: legacy.name },
+    });
+    const step = parent.steps.find(candidate => candidate.name === 'remediation');
+    if (step?.kind !== 'workflow_call') throw new Error('Missing repair call');
+    const resolveChild = resolverFor(parent);
+    const request = { parentWorkflow: parent, step, projectCwd: directory, lookupCwd: directory };
+
+    expect(resolveChild(request)?.name).toBe(legacy.name);
+    expect(() => resolveChild({ ...request, step: { ...step, rules: [makeRule('unknown', 'ABORT')] } }))
+      .toThrow(/unsupported child result/);
+  });
+
+  it.each(['ja', 'en'] as const)('%s detects repeated empty plan disagreement only on re-entry', language => {
+    const detector = new CycleDetector(load(language, 'peer-review').loopMonitors);
+    detector.recordAndCheck('remediation', 'final-gate');
+    expect(detector.recordAndCheck('final-gate', 'remediation').triggered).toBe(false);
+    detector.recordAndCheck('remediation', 'final-gate');
+    expect(detector.recordAndCheck('final-gate', 'remediation').triggered).toBe(true);
+  });
+
+  it.each(variants(['development-remediation', 'development-remediation-dynamic', 'development-remediation-team']))(
+    '$language/$name sends a confirmed empty initial plan directly to final judgment', async ({ language, name }) => {
+      const peer = load(language, 'peer-review');
+      const config: WorkflowConfig = {
+        ...peer,
+        initialStep: 'review-adjudication',
+        steps: peer.steps.map(step => {
+          if (step.name === 'review-adjudication') {
+            return makeStep(step.name, { rules: step.rules, outputContracts: step.outputContracts });
+          }
+          return step.kind === 'workflow_call' && step.name === 'remediation' ? { ...step, call: name } : step;
+        }),
+      };
+      const executed: string[] = [];
+      let finalPrompt: string | undefined;
+      vi.mocked(runReportPhase).mockImplementation(async (step, _iteration, context, onReportWritten) => {
+        for (const report of step.outputContracts ?? []) {
+          writePhaseReportFixture(context, report.name, step.name === 'fix-plan' ? 'CURRENT_PLAN_EVIDENCE' : 'DECISION');
+          onReportWritten?.(report.name);
+        }
+      });
+      vi.mocked(runAgent).mockImplementation(async (persona, prompt, options) => {
+        options?.onPromptResolved?.({ systemPrompt: String(persona), userInstruction: prompt });
+        if (options?.workflowMeta?.currentStep) executed.push(options.workflowMeta.currentStep);
+        if (options?.workflowMeta?.currentStep === 'final-gate') finalPrompt = prompt;
+        return makeResponse({ content: 'All reviewed findings are resolved and verified.' });
+      });
+      vi.mocked(runStatusJudgmentPhase).mockImplementation(async step => {
+        const rule = step.name === 'fix-plan'
+          ? step.rules?.find(candidate => candidate.returnValue === 'no_fix')
+          : step.rules?.[0];
+        if (rule?.condition.kind !== 'semantic') throw new Error(`Missing judgment for ${step.name}`);
+        return { label: rule.condition.label, method: 'phase3_tag' };
+      });
+      engine = new WorkflowEngine(config, directory, 'Check review completion', {
+        projectCwd: directory, provider: 'mock', language, reportDirName: 'reports',
+        workflowCallResolver: resolverFor(config),
+      });
+
+      const result = await engine.run();
+
+      expect(executed).toEqual(['review-adjudication', 'fix-plan', 'final-gate']);
+      expect(finalPrompt).toContain('CURRENT_PLAN_EVIDENCE');
+      expect(result.status).toBe('completed');
+    },
+  );
 
   it.each(variants(remediations))(
     '$language/$name counts every connected repair branch back into fix as one monitored round', ({ language, name }) => {

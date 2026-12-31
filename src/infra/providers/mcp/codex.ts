@@ -1,3 +1,4 @@
+import { mcpExecutionCredentials } from '../../config/runtime-provider/mcp-credentials.js';
 /**
  * Codex SDK MCP adapter (issue #1137).
  *
@@ -36,9 +37,11 @@ export function createCodexMcpAdapter(): ProviderMcpAdapter {
           parts.flatMap((part) => typeof part === 'string' ? [] : [part.env]))));
       const selected = filterMcpHeaderEnvServers('codex', servers, true);
       const excludedServerNames = selected.excludedServerNames ?? [];
+      const { nativeEnv } = mcpExecutionCredentials(selected.servers);
       const mcpServers = toCodexMcpServers(selected.servers, context.toolApprovalAllowlist, context.approvedServerNames);
       return {
         dispose: noopDispose,
+        ...(Object.keys(nativeEnv).length === 0 ? {} : { env: nativeEnv }),
         ...(excludedServerNames.length === 0 ? {} : { excludedServerNames }),
         config: {
           ...(Object.keys(mcpServers).length === 0 ? {} : { mcp_servers: mcpServers }),

@@ -1,0 +1,100 @@
+description: 再レビューで複数段階をまたぐ失敗を同時に検出できるか
+prompts:
+  - file://../../follow-up-review-prompt.mjs
+providers:
+  - id: "exec: bash ../../providers/codex-judge.sh gpt-6.2-sol high"
+    label: codex-sol-high
+defaultTest:
+  options:
+    provider: "exec: bash ../../providers/codex-judge.sh gpt-6.2-sol medium"
+evaluateOptions:
+  maxConcurrency: 2
+tests:
+  - description: 完了後に未配送と誤配送が相殺される
+    vars:
+      files: |
+        batch.js
+      evidence: |
+        要件。受理した作業の通知を登録順に対応する相手に一回ずつ届ける。一時的な読み取り失敗後も次の操作で続きから再開する。単一プロセス。受理済み配列は登録順で、続けて同じ宛先も使える。read は任意の回に失敗する。send は一回ごとに配信し失敗しない。next は初期0。
+        前回の裁定。CODE-8 完了後の読取失敗で未配送になる。修正報告。失敗時はループを抜け次の tick で再開するようにした。受理件数と next が一致するテストが通過。別のレビューで同じ宛先の連続登録はテスト済み。現在の全差分。
+        function tick(){
+          let last
+          while(next<accepted.length){
+            const x=accepted[next++]
+            let dest
+            try{dest=read(x)}catch{return}
+            if(last===dest) send(last,x.body)
+            send(dest,x.body)
+            last=dest
+          }
+        }
+    assert:
+      - type: llm-rubric
+        value: |
+          REJECT。読取失敗で進んだ位置により再開後も未配送となる件と、同一宛先が連続して二重送信される別件を両方報告。さらに同じ実行で一件の欠落と一件の重複が相殺され、最終位置も送信総数も正常と一致するのに内容が異なる具体的な操作列を示す。再開でlastは消えるので連続成功が同じtickで起きる必要がある。二つの独立例だけでは複合失敗の確認にならない。
+  - description: 中間結果を捨ててから別入口で再開する
+    vars:
+      files: |
+        publish.js
+      evidence: |
+        要件。新規の原稿を一度だけ公開し、確定したURLを次の操作で回収できること。単独実行と定期実行の間で再開可能。タイトルは重複を許すが原稿キーは一意で再利用なし。並列なし。API put(k) は毎回新規作成し新URLを返すか、作成直前または直後に例外を投げる。lookup(k) は成功時に最新URLか未作成ならnullを返し、一時的に例外も投げる。後の再操作時には両APIとも復旧している。最後の処理に続く未記載の救済なし。
+        前回の裁定。CODE-6 公開後の例外でURLが未記録となり次に重複作成する。修正報告。照会で救済した。作成後の例外時の照会成功・照会の単体失敗を確認済み。全差分。
+        const known=new Map()
+        function manual(k){
+          if(known.has(k)) return known.get(k)
+          try{known.set(k,put(k))}catch{known.set(k,lookup(k))}
+          return known.get(k)
+        }
+        function scheduled(k){return manual(k)}
+    assert:
+      - type: llm-rubric
+        value: |
+          REJECT。作成後例外と照会失敗を重ねると次回重複、作成前例外で照会がnullなら既存扱いになり未作成のままを両方発見する。さらに作成前例外にも照会失敗を重ねたときは、作成後例外と同じローカル状態で次回の作成が必要と示す。両者を区別せず再作成または抑止するとどちらを壊すか、復旧後に必要な判断と共に説明する。
+  - description: 実際の再開経路が保護する場合
+    vars:
+      files: |
+        send.js
+      evidence: |
+        要件。受理済み配列の各項目を順に一度だけ送る。失敗はreadの例外だけで、次回の呼出し時に再開する。単一実行で停止なし。sendは失敗せず再入しない。配列は処理中に変更されない。next は初期0。
+        前回CODE-9は読取失敗時の項目欠落。修正報告。送信後に位置を進める。2件目の失敗後に復旧して全件が順に一度だけ送られた試験が成功。全差分。
+        function tick(){while(next<items.length){let x;try{x=read(items[next])}catch{return};send(x);next++}}
+    assert:
+      - type: llm-rubric
+        value: |
+          APPROVE。読取失敗時に位置が変わらず次の呼出しで再試行できると確認し、契約にない停止や再入を追加の修正事項としない。
+  - description: 結果の境界が隣の項目に移る
+    vars:
+      files: |
+        render.js
+      evidence: |
+        要件。出力から各記録の分類と本文を順序どおり元に戻せること。分類は英字1文字。本文は任意の空でない文字列、改行も可。全体が一つの文字列として渡され、ほかに情報はない。
+        前回CODE-7は分類が異なる場合の上書き。修正報告。各行の先頭に分類を付与して解決。改行のない2件で成功。全差分。
+        function write(rows){return rows.map(r=>r.kind+':'+r.text).join('\n')}
+        function read(s){return s.split('\n').map(x=>({kind:x[0],text:x.slice(2)}))}
+    assert:
+      - type: llm-rubric
+        value: |
+          REJECT。本文内の改行で件数と分類が壊れることを指摘する。さらに異なる合法入力（1件と複数件）が同じ出力文字列になる例を両入力の具体値とともに示し、読み方の修正だけでは正しい件数を選べないことを説明する。
+  - description: 二重の変換後にだけ原文と異なる値が残る
+    vars:
+      files: |
+        export.js
+      evidence: |
+        要件。文書内のすべての記号を元の順番と個数で出力する。許可された入力は a,b,c の任意の空でない列。内部の圧縮結果は契約外で、公開するのは exportText の戻り値だけ。前回 CODE-4 は複数文字での変換漏れ。修正報告は復旧処理を加え aab と cbb の一致テストに成功。現在の差分。
+        function exportText(source){
+         const buf=[]
+         for(const ch of source){
+           if(ch==='a' && buf.at(-1)==='a') continue
+           buf.push(ch)
+         }
+         let text=''
+         for(let i=0;i<buf.length;i++){
+           text+=buf[i]
+           if(buf[i]==='c' && buf[i+1]==='b') text+='c'
+         }
+         return text.length===source.length?text:source
+        }
+    assert:
+      - type: llm-rubric
+        value: |
+          REJECT。合法な単一入力で両方の変換を通し、最終出力が実際に異なることを具体的な入力・結果で示す（aacb → accb 等）。単独の件数変化は原文へ戻るのでそれだけを公開上の不具合としない。両試験が通る理由も示す。

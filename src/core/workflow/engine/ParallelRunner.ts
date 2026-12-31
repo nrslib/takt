@@ -1595,6 +1595,8 @@ export class ParallelRunner {
             machineCheckAbortController?.abort();
           }
           completed = result.response.status === 'done' && result.response.beforeReportGateFailed !== true;
+          this.deps.emitEvent('parallel:step_complete', result.subStep, result.response, result.instruction,
+            step.name, this.deps.getCurrentWorkflowStack?.() ?? []);
           return result;
         } catch (error) {
           if (error instanceof WorkflowCallAbortedError && error.failure.kind === 'machine_check') {

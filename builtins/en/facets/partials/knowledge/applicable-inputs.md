@@ -8,6 +8,8 @@ For inputs created by someone other than the operator, such as imported files, a
 
 An earlier review, adjudication, verification, or plan raising an input, or tests added in response, alone do not establish applicability. Failures caused by values constructed for verification or planning differ from records identifying inputs and results of failures in actual use. Actual-use records collected later are evidence too. Correct input rejection is not a failure.
 
+A regression test protects product behavior. If representative cases distinguish actual output from material violations, rejecting an equivalent variation invented during review is not itself a defect. Even when an adjudication or plan calls for tolerance of equivalent changes, that example does not become mandatory. Do not add examples of the same condition one at a time to the acceptance criteria. Require a fix only when the additional case is grounded in an explicit requirement for the test, an actual output path, or a contract violation the existing observations miss.
+
 ## Value Control and Trust Boundaries
 
 The actors choosing values and the actors and authority running the reader determine the boundary, rather than storage location or the process that wrote the input. External content and other users' inputs remain external after the product stores, copies, or retrieves them.

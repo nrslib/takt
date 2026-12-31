@@ -20,6 +20,9 @@ import {
   getRepertoireDir,
 } from '../../infra/config/paths.js';
 import { resolveWorkflowStepFragments } from '../../infra/config/loaders/workflowStepFragmentResolver.js';
+import { collectPoolLocalFacetPaths, getPoolFacetFilePath } from '../../infra/config/loaders/facetPoolLocalFacet.js';
+import { readFacetPoolDependencies } from '../../infra/config/loaders/facetPoolDependencies.js';
+import { ExternalFacetPoolFileRawSchema } from '../../infra/config/loaders/facetPoolSchema.js';
 import type { Language } from '../../core/models/index.js';
 import { isPathInside } from '../../shared/utils/pathBoundary.js';
 import { ensureCurrentTmpDirExists } from '../../shared/utils/index.js';
@@ -342,32 +345,25 @@ export function copyReferencedBuiltinFacetPools(
         rollbackDirectories.push(writeNewEjectedFile(trustedRoot, targetPoolPath, poolContent));
         createdPaths.push(targetPoolPath);
       }
-      const poolParsed = parseYaml(poolContent) as Record<string, unknown>;
-      const facetMaps = [poolParsed.policies, poolParsed.knowledge].filter(isPlainObjectRecord) as Array<Record<string, string>>;
-      for (const map of facetMaps) {
-        for (const relPath of Object.values(map)) {
-          if (typeof relPath !== 'string') continue;
-          const sourceFacetPath = resolve(builtinSourceDir, relPath);
-          if (!existsSync(sourceFacetPath)) continue;
-          // Builtin pools own facets live under builtins/<lang>/facets/, which is a sibling of
-          // builtins/<lang>/facet-pools/. The copy boundary must be the builtin language resources
-          // root (builtins/<lang>/) so pool-referenced facets are copied, while still rejecting
-          // paths that escape the language resource root.
-          if (!isPathInside(builtinBoundaryDir, sourceFacetPath)) continue;
-          // Mirror the facet's position relative to the builtin language root into the eject
-          // target's language root (dirname(targetDir) = .takt/ for project eject). This keeps
-          // ../facets/... references in the ejected pool file resolvable from targetDir.
-          const targetLanguageRoot = dirname(targetDir);
-          const relativeFacetPath = relative(builtinBoundaryDir, sourceFacetPath);
-          const targetFacetPath = join(targetLanguageRoot, relativeFacetPath);
-          if (pathExistsForEject(targetFacetPath)) {
-            warn(`User facet file already exists: ${sanitizeTerminalText(targetFacetPath)}`);
-            warn('Skipping facet copy (user version takes priority).');
-            continue;
-          }
-          rollbackDirectories.push(writeNewEjectedFile(trustedRoot, targetFacetPath, readFileSync(sourceFacetPath, 'utf-8')));
-          createdPaths.push(targetFacetPath);
+      const pool = ExternalFacetPoolFileRawSchema.parse(parseYaml(poolContent));
+      const sourceDir = dirname(sourcePoolPath);
+      const facetPaths = collectPoolLocalFacetPaths(pool, sourceDir, builtinBoundaryDir);
+      for (const section of [pool.policies, pool.knowledge]) {
+        for (const spec of Object.values(section ?? {})) {
+          const path = getPoolFacetFilePath(spec, sourceDir);
+          if (path !== undefined) facetPaths.add(path);
         }
+      }
+      const targetLanguageRoot = dirname(targetDir);
+      for (const [path, facetContent] of readFacetPoolDependencies(facetPaths, builtinBoundaryDir)) {
+        const targetFacetPath = join(targetLanguageRoot, relative(builtinBoundaryDir, path));
+        if (pathExistsForEject(targetFacetPath)) {
+          warn(`User facet file already exists: ${sanitizeTerminalText(targetFacetPath)}`);
+          warn('Skipping facet copy (user version takes priority).');
+          continue;
+        }
+        rollbackDirectories.push(writeNewEjectedFile(trustedRoot, targetFacetPath, facetContent));
+        createdPaths.push(targetFacetPath);
       }
     }
   } catch (error) {

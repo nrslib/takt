@@ -1,4 +1,4 @@
-import type { TaskFileData, TaskFailure } from './schema.js';
+import type { TaskFileData, TaskFailure, TaskRecord } from './schema.js';
 import type { TaskInfo, TaskResult, TaskListItem, TaskState } from './types.js';
 import type { TaskStatus } from './schema.js';
 import { TaskStore } from './store.js';
@@ -20,6 +20,7 @@ export type { TaskInfo, TaskResult, TaskListItem, TaskState };
 export interface TaskRunnerOptions {
   onWarning?: (warning: string) => void;
   goalTasksOnly?: boolean;
+  isWaitingForCi?: (task: TaskRecord) => boolean;
   onAcquisitionError?: FileLockAcquisitionErrorHandler;
 }
 
@@ -38,7 +39,7 @@ export class TaskRunner {
   ) {
     this.store = new TaskStore(projectDir, options?.onAcquisitionError);
     this.tasksFile = this.store.getTasksFilePath();
-    this.lifecycle = new TaskLifecycleService(projectDir, this.tasksFile, this.store, options?.onWarning, options?.goalTasksOnly);
+    this.lifecycle = new TaskLifecycleService(projectDir, this.tasksFile, this.store, options?.onWarning, options?.goalTasksOnly, options?.isWaitingForCi);
     this.query = new TaskQueryService(projectDir, this.tasksFile, this.store);
     this.deletion = new TaskDeletionService(this.store);
     this.exceed = new TaskExceedService(this.store);
@@ -91,8 +92,8 @@ export class TaskRunner {
     this.lifecycle.clearCompletedPrMergeWorktree(taskName);
   }
 
-  recordPrMergeClonePrepared(taskName: string, executionId?: string): void {
-    this.lifecycle.recordPrMergeClonePrepared(taskName, executionId);
+  recordPrMergeClonePrepared(taskName: string, executionId?: string, initialHeadSha?: string): void {
+    this.lifecycle.recordPrMergeClonePrepared(taskName, executionId, initialHeadSha);
   }
 
   recordPrMergeKnownRemoteHead(taskName: string, headSha: string, executionId?: string): void {

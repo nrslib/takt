@@ -44,6 +44,66 @@ it('reserves a shared slot until completion and then dispatches only one pending
   } finally { await f.pool.close(); }
 });
 
+it('CI待ちの間だけ同じプロジェクトの別タスクに枠を譲り、空いたら一度だけ再開する', async () => {
+  const f = fixture(1);
+  const work = f.snapshots.get('R1')!;
+  work.concurrency = 1;
+  work.tasks = [{ taskName: 'merge', mergeTask: true }, { taskName: 'b', mergeTask: false }];
+  try {
+    await f.pool.dispatch();
+    const host = f.hosts.get('R1')!;
+    work.ciWaiting = ['merge'];
+    await f.pool.dispatch();
+    expect(host.start.mock.calls).toEqual([['merge', 'builtin'], ['b', 'builtin']]);
+    work.tasks = [{ taskName: 'merge', mergeTask: true }];
+    await f.pool.dispatch();
+    expect(host.start).toHaveBeenCalledTimes(2);
+    f.finished.get('R1')!('b');
+    expect(f.pool.tryPauseForRestart()).toBe(false);
+    await Promise.all([f.pool.dispatch(), f.pool.dispatch()]);
+    work.ciWaiting = [];
+    await f.pool.dispatch();
+    expect(host.start.mock.calls).toEqual([['merge', 'builtin'], ['b', 'builtin'], ['merge', 'builtin']]);
+    f.finished.get('R1')!('merge');
+    expect(f.pool.tryPauseForRestart()).toBe(true);
+  } finally { await f.pool.close(); }
+});
+
+it.each(['before-pull', 'before-decline', 'after-decline'] as const)(
+  '再開を拒否されたCI待ちの所有権を完了通知後に残さない (%s)', async (order) => {
+    const f = fixture(1);
+    const work = f.snapshots.get('R1')!;
+    const merge = { taskName: 'merge', mergeTask: true };
+    work.tasks = [merge];
+    try {
+      await f.pool.dispatch();
+      const host = f.hosts.get('R1')!;
+      const finish = () => f.finished.get('R1')!('merge');
+      vi.mocked(host.inspect).mockImplementationOnce(async () => {
+        const snapshot = { ...work, ciWaiting: ['merge'], tasks: [merge] };
+        if (order === 'before-pull') finish();
+        return snapshot;
+      });
+      host.start.mockImplementationOnce(async () => {
+        if (order === 'before-decline') finish();
+        return { kind: 'declined' };
+      });
+      await f.pool.dispatch();
+      expect(host.start).toHaveBeenCalledTimes(2);
+      if (order === 'after-decline') {
+        expect(f.pool.activeTaskCount).toBe(1);
+        expect(f.pool.tryPauseForRestart()).toBe(false);
+        finish();
+      }
+      expect(f.pool.activeTaskCount).toBe(0);
+      work.tasks = [{ taskName: 'next', mergeTask: false }];
+      await f.pool.dispatch();
+      expect(host.start).toHaveBeenLastCalledWith('next', 'builtin');
+      f.finished.get('R1')!('next');
+      expect(f.pool.tryPauseForRestart()).toBe(true);
+    } finally { await f.pool.close(); }
+  });
+
 it('pauses all reservations for restart only after active work completes', async () => {
   const f = fixture();
   try {

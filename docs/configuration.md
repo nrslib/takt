@@ -100,14 +100,7 @@ assistant:
 #   claude-sdk:
 #     default_permission_mode: edit
 
-# API Key configuration (optional)
-# Can be overridden by environment variables TAKT_ANTHROPIC_API_KEY / TAKT_OPENAI_API_KEY / TAKT_OPENCODE_API_KEY / TAKT_CURSOR_API_KEY / TAKT_COPILOT_GITHUB_TOKEN / TAKT_KIRO_API_KEY. DeepSeek Harness uses its official credential store ($DSH_HOME/.credentials.yaml, default ~/.dsh/.credentials.yaml) or DEEPSEEK_API_KEY, with optional DEEPSEEK_BASE_URL (not YAML API-key fields).
-# anthropic_api_key: sk-ant-...  # For Claude (Anthropic)
-# openai_api_key: sk-...         # For Codex (OpenAI)
-# opencode_api_key: ...          # For OpenCode
-# cursor_api_key: ...            # For Cursor Agent (optional; login session fallback is also supported)
-# copilot_github_token: ...      # For Copilot (GitHub token)
-# kiro_api_key: ...              # For Kiro CLI
+# Store TAKT credentials in the project’s `.takt/credentials.yaml` or the global `~/.takt/credentials.yaml`. Use `.takt/credentials.sample.yaml` as a template and keep populated credentials files out of Git.
 
 # CLI path overrides (optional)
 # Override provider CLI binaries (must be absolute paths to executable files)
@@ -219,6 +212,7 @@ Dynamic parallel and `dynamic_facets` selectors use read-only mode with only `Re
 | `sync_project_local_takt_on_retry` | boolean | `true` | Sync the root project-local `.takt` into a reused worktree before selecting a retry position or checking SDKs. Synced files remain if SDK installation is declined or the selection is cancelled. Set `false` to keep the worktree copy. |
 | `worktree_dir` | string | - | Directory for shared clones (defaults to `../{clone-name}`) |
 | `manager.main_merge` | `"approve"` \| `"auto"` \| `"branch"` \| `"local"` | `"approve"` | How manager completes goals. The project value overrides the global value; see [Goal completion modes](#goal-completion-modes). |
+| `manager.final_review.enabled` | boolean | `false` | Run a [final review](#final-review-of-goal-prs) when finishing a goal PR. |
 | `manager.preserve_goal_worktree` | boolean | `false` | Preserve goal task worktrees and their run artifacts after manager integrates them; see [Goal task worktree retention](#goal-task-worktree-retention). |
 | `allow_git_hooks` | boolean | `false` | Allow git hooks during TAKT-managed auto-commit |
 | `allow_git_filters` | boolean | `false` | Allow git filters during TAKT-managed auto-commit |
@@ -325,7 +319,7 @@ Omitting `remote_worker` disables the network listener. An explicit builtin limi
 
 When `port: 0` is used, find the actual listening port in the startup info record's `message` in `~/.takt/daemon-logs/*.json`. If `TAKT_CONFIG_DIR` is set, look in `$TAKT_CONFIG_DIR/daemon-logs/*.json` instead. Match the PID in `Daemon started (12345), worker port: 49152` to the current daemon's PID. Manual startup (`takt daemon --resident`) and automatic startup both write this record. Combine the listening host and the recorded port to form the worker URL; for example, host `127.0.0.1` and port `49152` give `http://127.0.0.1:49152`. Worker URLs outside localhost require HTTPS. With a reverse proxy, use its public HTTPS URL for workers and forward it to the daemon's internal listening host and port; the public port can differ from the recorded port.
 
-Credential values accept only `${ENV_NAME}` references, not plaintext secrets. References resolve in the daemon's environment. Empty, unset, or larger-than-8192-byte values cause delivery to fail. Unconfigured environment variables are not automatically distributed.
+Keep `${ENV_NAME}` references in the daemon configuration to enable the corresponding delivery slots. TAKT first reads the daemon environment and then the matching slot under `daemon.remote_worker.credentials` in the assigned project or global credentials file. If the variable is empty or unset, TAKT searches the assigned project's credentials file first and then the daemon's global credentials file. A delivery fails if the selected value is missing or exceeds 8192 bytes. Only slots enabled by the daemon configuration are sent.
 
 | `providers` key | Task subprocess variable |
 |-----------------|--------------------------|
@@ -651,6 +645,58 @@ A failed push in `branch` mode leaves the goal uncompleted and records the reaso
 The blocked response also returns that sanitized reason as `reason`, even when blocked notifications are disabled.
 
 `until: prepare` uses `merge.prepare_workflow`, defaulting to `merge-prepare`. `until: merge` uses `merge.workflow`, defaulting to `merge-review-fix-simple`; manager does not select a workflow name. `merge.prepare_workflow` applies only to this manager operation and does not change workflow selection for `takt merge`. `merge.auto_start` controls startup after ordinary task PR publication. Manager explicitly enqueues goal PR merge tasks.
+
+## Manager checks at step completion
+
+By default, a dedicated agent checks each completed step of a goal task, including individual parallel branches before they join. It compares the work with the assigned task and the goal's objective, exclusions, acceptance criteria and constraints. It allows necessary investigation and related fixes and does not re-adjudicate review findings. It defers interventions that depend on an adjudication missing from the input. Tasks without goals are excluded.
+
+For remote execution the worker sends step results to the project on the daemon host. The project validates the assignment, runs the check and delivers any correction through the existing instruction channel. The worker and daemon must still run the same TAKT version. Checks require step notifications to be enabled when the task starts.
+
+Only a clear, persistent deviation triggers a correction. The Manager records the evidence and correction in the goal work log and sends a live instruction to the running task. If the run has ended, as may happen after the final step, only the work log is updated. If another step finishes during a check, the next check considers the newer results before intervening.
+
+Checks use the Manager's assistant model settings and require a provider that supports isolated structured output. Expect an additional model call per step. Results arriving during a check are batched into the next call. Each result includes up to the first 8 KiB of text. Neither the next step nor the human conversation waits for a check. Each check has a 60-second limit. At workflow completion, the total remaining wait is capped at 15 seconds. A failed or timed-out check produces a warning and no intervention. Remote warnings appear in the goal work log.
+
+To replace only the check instruction, set the following text in project `.takt/runtime.yaml` or global `~/.takt/runtime.yaml`. Blank text is invalid. Project settings take precedence. If neither file specifies the text, TAKT looks up `facets/instructions/manager-step-review.md` in project, global and built-in order. This leaves ordinary Manager conversations unchanged.
+
+```yaml
+version: 1
+manager:
+  prompt:
+    event:
+      step-end: |
+        Choose correct only when work clearly crosses an agreed exclusion.
+        Give evidence and a concise correction. If the issue behind lastCorrection
+        has been resolved, choose resolved, give evidence and leave correction empty.
+        Otherwise, including when evidence is insufficient, choose continue and leave both fields empty.
+```
+
+## Final review of goal PRs
+
+Set `manager.final_review` in project `.takt/config.yaml` or global `~/.takt/config.yaml`. It is off by default. The project block replaces the entire global block.
+
+```yaml
+manager:
+  final_review:
+    enabled: true
+    # persona: coding-reviewer
+    # instruction: review-merge-quality
+    # policy: [review]
+    # knowledge: [architecture]
+```
+
+With `enabled: true`, a read-only subagent starts a fresh session to compare the goal requirements with the cumulative PR diff. The workflow still checks CI separately. Preparation notifications and `merge_pr` require approval. Rejection, uncertainty or failure returns the reason to Manager and leaves the result `unresolved`. Approval is reused for the same PR head. A change to the head, merge base, requirements, review prompt or model settings triggers a new review.
+
+Enabling final review also checks PR status and CI before a custom `merge.prepare_workflow` posts a preparation comment. Pending or failed CI blocks the comment even if the workflow has no wait step. Passing CI is optional when TAKT confirms that no CI applies or you explicitly set `merge.ci: skip`.
+
+Only `until: prepare` requires final review before posting a preparation comment. With `until: merge`, TAKT checks approval before executing `merge_pr`. Comments such as a merge success message can be posted without a separate review.
+
+With `until: prepare`, TAKT treats a successful `comment_pr` that leads to `next: COMPLETE` or a child workflow's `return: prepared` as a preparation notification. If a step has only a `comment_pr` effect and its `when` rules select `ABORT` for a negative verdict, TAKT posts the rejection directly. If a step has multiple effects, conditions other than `when`, or interactive-only rules, any preparation rule triggers final review for all its `comment_pr` effects. To post a rejection independently, use a separate step with no preparation rule.
+
+PR status rechecks use the last `pr_status` input resolved with `rerun_from` or `recheck_caccia_from` in the current workflow, including after a resume. A custom preparation workflow uses the decision at posting time. A subsequent CI rerun on the same head does not by itself reverse a successful task. Only the built-in `merge-prepare` workflow records a reusable prepared head and sends a preparation notification to Slack.
+
+If TAKT cannot confirm preparation after posting, for example because the PR target changed, it attempts to post a correction on the same PR. This is best effort. Interruptions or posting failures can leave the original comment in place without a correction. TAKT does not retry the correction after a restart.
+
+The default instruction is `review-merge-quality`. Optionally specify facet names for `persona` and `instruction`, and lists of names for `policy` and `knowledge`. Each name resolves in project, global, then builtin order. Assign a profile to `provider.targets.internal_agents.manager-final-review` in `runtime.yaml` to select a model. Otherwise the usual default applies. The provider must support isolated structured execution.
 
 ## Goal PR push authentication
 
@@ -980,14 +1026,16 @@ export TAKT_CURSOR_API_KEY=...
 # For GitHub Copilot CLI
 export TAKT_COPILOT_GITHUB_TOKEN=ghp_...
 
-# For Kiro CLI (`KIRO_API_KEY` is also accepted if TAKT_KIRO_API_KEY and kiro_api_key are unset)
+# For Kiro CLI (see the Kiro priority rules below)
 export TAKT_KIRO_API_KEY=...
 ```
 
-### Config File
+### Credentials File
+
+Store TAKT credentials in the project’s `.takt/credentials.yaml` or the global `~/.takt/credentials.yaml`. Use `.takt/credentials.sample.yaml` as a template and keep populated credentials files out of Git.
 
 ```yaml
-# ~/.takt/config.yaml
+# ~/.takt/credentials.yaml
 anthropic_api_key: sk-ant-...  # For Claude
 openai_api_key: sk-...         # For Codex
 opencode_api_key: ...          # For OpenCode
@@ -998,7 +1046,7 @@ kiro_api_key: ...              # For Kiro CLI
 
 ### Priority
 
-Environment variables take precedence over `config.yaml` settings.
+Environment variables take precedence, followed by the project credentials file and then the global credentials file. This release still accepts legacy values in `config.yaml` and `runtime.yaml` and warns where to move them. The next release will treat legacy plaintext credentials in those files as errors.
 
 | Provider | Environment Variable | Config Key |
 |----------|---------------------|------------|
@@ -1009,19 +1057,18 @@ Environment variables take precedence over `config.yaml` settings.
 | DeepSeek Harness | Official store `$DSH_HOME/.credentials.yaml` (default `~/.dsh/.credentials.yaml`) or `DEEPSEEK_API_KEY` (optional `DEEPSEEK_BASE_URL`) | - |
 | Cursor Agent | `TAKT_CURSOR_API_KEY` | `cursor_api_key` |
 | GitHub Copilot CLI | `TAKT_COPILOT_GITHUB_TOKEN` | `copilot_github_token` |
-| Kiro CLI | `TAKT_KIRO_API_KEY` (`KIRO_API_KEY` fallback) | `kiro_api_key` |
+| Kiro CLI | `TAKT_KIRO_API_KEY`, `KIRO_API_KEY` (see below) | `kiro_api_key` |
 | Devin CLI | `devin auth login` credential store | - |
+
+When either `credentials.yaml` contains a Kiro key, Kiro uses the first available value in this order: `TAKT_KIRO_API_KEY`, `KIRO_API_KEY`, the project credentials file, then the global credentials file. If neither credentials file contains a Kiro key, the order is `TAKT_KIRO_API_KEY`, the legacy `kiro_api_key` in `config.yaml`, then `KIRO_API_KEY`.
 
 ### Security
 
-- If you write API keys in `config.yaml`, be careful not to commit this file to Git.
-- Consider using environment variables instead.
-- Add `~/.takt/config.yaml` to your global `.gitignore` if needed.
 - Cursor provider can run without API key when `cursor-agent login` is already configured.
 - If you set credentials, installing the corresponding CLI tool (Claude SDK, Codex, or Pi) is not necessary. TAKT directly calls the respective API. DeepSeek Harness requires `takt install deepseek-harness` and supports Linux x64/arm64 with glibc `>= 2.28`, macOS arm64 `>= 14.0`, and Windows x64.
 - TAKT passes the selected DeepSeek credential reference to the official runtime and never reads, copies, or rewrites saved credential values.
 - Copilot provider requires the `copilot` CLI to be installed. The GitHub token is used for authentication.
-- Kiro provider requires the `kiro-cli` CLI to be installed. `TAKT_KIRO_API_KEY` / `kiro_api_key` is passed to the child process as `KIRO_API_KEY`; if neither is set, TAKT uses the official `KIRO_API_KEY` environment variable.
+- Kiro provider requires the `kiro-cli` CLI to be installed. TAKT passes the selected key to the child process as `KIRO_API_KEY`.
 - Devin provider requires the `devin` CLI to be installed and authenticated with `devin auth login`; TAKT passes no credentials to the child process beyond `WINDSURF_API_KEY`, which is forwarded to the Devin child environment when set.
 
 ### CLI Path Overrides
@@ -1182,6 +1229,8 @@ For v2 MCP servers, TAKT waits up to 30 seconds for allowed tools to register. A
 1. `~/.takt/runtime.yaml`
 2. `<project>/.takt/runtime.yaml`
 
+Use `manager.prompt.event.step-end` to replace the step check instruction. See [Manager checks at step completion](#manager-checks-at-step-completion) for an example.
+
 Companion reviewers are disabled by default. Enable them with the top-level
 `companion.enabled` policy:
 
@@ -1293,6 +1342,8 @@ provider:
         profile: router
       review-completion-judge:
         profile: router
+      manager-final-review:
+        profile: router
 
   auto_routing:
     strategy: balanced
@@ -1367,7 +1418,7 @@ an agent runs.
 runtime files are merged. It takes precedence over a matching `provider.directories` entry.
 The assignment is applied once to the merged top-level settings: omitted `defaults` inherit a
 top-level profile or ladder, omitted `targets` inherit the top-level targets, and supplied `targets` replace the entire map. `profiles`,
-`auto_routing`, `mcp`, `companion`, and `loop_analysis` stay shared. Existing `--provider`,
+`auto_routing`, `mcp`, `companion`, `loop_analysis`, and `manager` stay shared. Existing `--provider`,
 `--model`, and `--auto-strategy` overrides retain their priority above the selected settings.
 
 Share profiles and cost/quality presets in the project's `.takt/runtime.yaml`:
@@ -1479,7 +1530,7 @@ defaults
   < steps
 ```
 
-The internal `selector`, `assistant`, `loop-judge` and `review-completion-judge` agents resolve separately. `selector` chooses dynamic work, `assistant` backs interactive sessions, `loop-judge` evaluates loop monitors, and `review-completion-judge` decides whether an opted-in reviewer needs another pass. Configuration for each agent is optional; omitted entries use normal defaults. The retired `manager-permission-judge` setting is ignored.
+The internal `selector`, `assistant`, `loop-judge`, `review-completion-judge` and `manager-final-review` agents resolve separately. `selector` chooses dynamic work, `assistant` backs interactive sessions, `loop-judge` evaluates loop monitors, and `review-completion-judge` decides whether an opted-in reviewer needs another pass. Configuration for each agent is optional; omitted entries use normal defaults. The retired `manager-permission-judge` setting is ignored.
 
 ```text
 defaults
@@ -1524,6 +1575,8 @@ the following legacy settings:
 On first launch TAKT generates `~/.takt/runtime.yaml` atomically and never overwrites an existing file; the project `.takt/runtime.yaml` is never generated automatically. A fresh environment is written with the selected provider/model as `provider.profiles.default` plus `provider.defaults.profile: default`. An environment that already has legacy provider settings receives only an inactive `version: 1` file, so its behavior does not change until you migrate.
 
 ## Runtime MCP Configuration in `runtime.yaml`
+
+Keep references such as `Bearer ${MCP_TOKEN}` in `runtime.yaml`. Set `MCP_TOKEN` in the environment or under `mcp.servers.<server>.MCP_TOKEN` in a credentials file. The server name matches the entry in `runtime.yaml`.
 
 The `mcp` section in `runtime.yaml` defines MCP servers and assigns them to agents. It sits alongside `provider` at the top level and can be active without a `provider` section. In that case, provider/model resolution continues through legacy `config.yaml` while MCP servers are injected.
 
@@ -2438,7 +2491,13 @@ merge:
 
 In `auto`, GitHub requires zero head checks, no Actions runs for that head, and `mergeStateStatus: CLEAN` after at least three minutes of observation. `BLOCKED` and `UNKNOWN` keep waiting. GitLab requires no head pipeline and a continuously mergeable MR for three minutes. TAKT uses the first observation of the verified head as the time origin, stored under the original project's `.takt/pr-ci-observations/`. A head change resets it; losing GitLab mergeability resets its continuous observation period. This can wait longer than three minutes after the actual push. A same-SHA re-push between observations cannot be detected reliably.
 
-Actions absence is checked using the same `gh` authentication as existing Actions status and rerun operations. Only a verified empty Actions response establishes absence. Insufficient permissions, network failures, invalid responses, or invalid observations keep CI pending without requesting additional permissions. In these environments, waiting can reach the existing timeout even when the repository has no CI. Existing checks keep their normal completion and success rules. `wait` always waits, including with zero checks. Explicit `skip` bypasses CI waiting and recovery even with running or failed checks; head, review, conflict and prepared-PR constraints still apply. Comments and preparation notices distinguish passed checks, no CI, and an explicit skip. No CI and skip do not change the actual `ci.finished` or `ci.passed` values. Polling remains 15 seconds with 120 retries.
+GitHub can register an Actions run before its jobs appear in the check rollup. TAKT also checks `pull_request`, `push`, and `workflow_dispatch` runs for the same head and branch using `gh`. Pending runs keep CI pending and failed runs count as CI failures. If the only visible checks are skipped, TAKT allows three minutes from the first observation for other workflows to register.
+
+An unavailable Actions list cannot establish that CI is absent. Network failures and invalid responses can lead to a timeout. If only external CI results are visible and Actions read access is denied, TAKT uses the external results.
+
+When preparing or merging a goal PR, the daemon's builtin worker releases the worker and project slots during CI polling. The task remains running and can be stopped. Once a slot is available, the same task rechecks the PR before continuing. An interrupted process still requires an explicit retry.
+
+`wait` always waits, including with zero checks. Explicit `skip` bypasses CI waiting and recovery even with running or failed checks; head, review, conflict and prepared-PR constraints still apply. Comments and preparation notices distinguish passed checks, no CI, and an explicit skip. No CI and skip do not change the actual `ci.finished` or `ci.passed` values. Polling remains 15 seconds with 120 retries.
 
 GitLab supports MR details, CI status acquisition, and bulk selection. When Caccia is enabled, its effect in `takt merge` and `from_pr` tasks returns `skipped` with `github_unavailable` and continues to CI on the returned head. Merged results pipelines are matched through the merge commit's second parent and the source head. Missing pipelines and pipelines for an older head do not pass CI. Selecting a merge method or constraining the head is still unsupported: `merge_pr` fails when either is supplied. Completing the CI wait does not imply a successful merge.
 

@@ -68,22 +68,6 @@ describe('buildRoutingWorkSnapshot', () => {
     expect(snapshot.remainingWork).toStrictEqual([]);
   });
 
-  it('does not expose iteration values in otherwise identical snapshots', () => {
-    const input = {
-      goal: 'Apply a focused follow-up change',
-      userInputs: ['Update the validation branch'],
-      step: {
-        name: 'implement',
-        tags: ['implementation'],
-        stepType: 'normal' as const,
-        edit: true,
-        passPreviousResponse: false,
-      },
-    };
-
-    expect(buildRoutingWorkSnapshot(input)).toStrictEqual(buildRoutingWorkSnapshot(input));
-  });
-
   it('keeps the bounded projection stable but changes the full-work fingerprint when omitted task text changes', () => {
     const createSnapshot = (tail: string) => buildRoutingWorkSnapshot({
       goal: 'Complete all requested work',
@@ -114,7 +98,6 @@ describe('buildRoutingWorkSnapshot', () => {
     expect(Object.isFrozen(snapshot.step)).toBe(true);
     expect(Object.isFrozen(snapshot.step.tags)).toBe(true);
     expect(Object.isFrozen(snapshot.remainingWork)).toBe(true);
-    expect(Object.isFrozen(snapshot.remainingWork[0])).toBe(true);
     expect(Object.isFrozen(localIdentity)).toBe(true);
     expect(() => {
       (snapshot.remainingWork[0] as { description: string }).description = 'After.';

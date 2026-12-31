@@ -3,6 +3,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { deferred } from './helpers/daemon-turn.js';
+import { observeSteps } from '../core/workflow/step-completion.js';
 import { ParallelLogger } from '../core/workflow/engine/parallel-logger.js';
 import type { StreamCallback } from '../shared/types/provider.js';
 import {
@@ -242,7 +244,7 @@ function makeRunner(options: {
   return { runner: new ParallelRunner(deps), deps, reportDir };
 }
 
-function queueAgentResponse(response: AgentResponse): void {
+function queueAgentResponse(response: AgentResponse | Promise<AgentResponse>): void {
   vi.mocked(executeAgent).mockImplementationOnce(async (_persona, instruction, options) => {
     options.onPromptResolved?.({
       systemPrompt: 'system prompt',
@@ -324,6 +326,27 @@ function giveBackConsumedStepIterations(state: WorkflowState, step: WorkflowStep
 
 describe('ParallelRunner terminal sub-step statuses', () => {
   afterEach(() => vi.restoreAllMocks());
+
+  it('publishes each direct branch result independently of the merged output', async () => {
+    const { runner, deps } = makeRunner();
+    const engine = new EventEmitter();
+    const accept = vi.fn();
+    observeSteps(engine, accept);
+    vi.mocked(deps.emitEvent).mockImplementation((event, ...args) => { engine.emit(event, ...args); });
+    queueAgentResponse(makeAgentResponse({ content: 'a'.repeat(9000) }));
+    const second = deferred<AgentResponse>();
+    queueAgentResponse(second.promise);
+    const running = runner.runParallelStep(makeParallelStep(), makeState(), 'task', 5, vi.fn());
+    try {
+      await vi.waitFor(() => expect(accept).toHaveBeenCalledOnce());
+      expect(accept).toHaveBeenCalledWith(expect.objectContaining({ truncated: true, content: 'a'.repeat(8192) }));
+    } finally {
+      second.resolve(makeAgentResponse({ content: 'second result' }));
+      await running;
+    }
+    expect(accept).toHaveBeenCalledTimes(2);
+    expect(accept).toHaveBeenCalledWith(expect.objectContaining({ truncated: false, content: 'second result' }));
+  });
 
   it.each([false, true])('releases each sub-step display after execution (provider throws=%s)', async (throws) => {
     const { runner, deps } = makeRunner();
