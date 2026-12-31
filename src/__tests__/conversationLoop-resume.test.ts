@@ -1669,6 +1669,7 @@ describe('/go command', () => {
     const result = await runConversationLoop('/test', ctx, { ...defaultStrategy, selectGoAction }, undefined, undefined);
     expect(result).toMatchObject({ action: 'execute', task: 'Remove the old flag' });
     expect(selectGoAction).toHaveBeenCalledTimes(1);
+    expect(capture.prompts[1]).toContain('rename the flag');
     expect(capture.prompts[1]).toContain('Keep the alias?');
     expect(capture.prompts[2]).toContain('rename the flag');
   });

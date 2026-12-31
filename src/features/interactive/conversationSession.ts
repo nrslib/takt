@@ -777,13 +777,13 @@ export function createConversationSession(options: ConversationSessionOptions): 
     if (!result.content.trim()) {
       return { kind: 'error', code: 'task_text_required', message: 'Task text is required' };
     }
-    if (isCurrentTurn()) {
-      consumeHandoffHistory(providerPrompt.handoffHistory);
-    }
     const reply = readGoReply(result.content, ctx.personaName, userNote);
     if (reply.question !== undefined) {
       if (isCurrentTurn()) history = [...history, ...reply.messages];
       return { kind: 'assistant_response', content: reply.question };
+    }
+    if (isCurrentTurn()) {
+      consumeHandoffHistory(providerPrompt.handoffHistory);
     }
     const { task } = reply;
     const workflowIdentifier = resolveWorkflowIdentifierFromUserInputs(history, userNote);

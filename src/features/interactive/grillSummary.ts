@@ -19,10 +19,10 @@ export function readGoReply(content: string, persona: string, userNote: string) 
     const task = text.slice(newline + 1).trim();
     if (task) return { task };
   }
-  // The summary call runs outside the chat session. Carry its question into
+  // The summary call runs outside the chat session. Carry the note and question into
   // the next turn without making it an instruction eligible for /accept.
   const messages: ConversationMessage[] = [];
-  if (userNote.trim()) messages.push({ role: 'user', content: userNote });
+  if (userNote.trim()) messages.push({ role: 'user', content: userNote, operationResult: true });
   messages.push(createOperationMessage(text));
   return { question: text, messages };
 }

@@ -77,8 +77,8 @@ export function goalBoardState(item: DirectorGoal, inquiries: readonly DirectorI
   return attentionReasons.length === 0 ? state : { ...state, attentionReasons };
 }
 
-function displayTitle(title: string | undefined): string | undefined {
-  return title === undefined ? undefined : sanitizeSensitiveText(stripAnsi(title));
+function displayOptionalText(text: string | undefined): string | undefined {
+  return text === undefined ? undefined : sanitizeSensitiveText(stripAnsi(text));
 }
 
 type SavedProposal = NonNullable<ConversationClientSnapshot['state']>['proposals'][number];
@@ -111,7 +111,7 @@ function displayGoalReference(reference: SavedGoalDetails['pullRequest']): Saved
 export function proposalHeader({ proposalId, repositoryDirectory, summary }: SavedProposal): Pick<Proposal, 'proposalId' | 'title' | 'repository'> {
   return {
     proposalId, repository: sanitizeSensitiveText(stripAnsi(basename(repositoryDirectory))),
-    title: displayTitle(summary.title) ?? deriveGoalTitle(sanitizeSensitiveText(stripAnsi(summary.objective))),
+    title: displayOptionalText(summary.title) ?? deriveGoalTitle(sanitizeSensitiveText(stripAnsi(summary.objective))),
   };
 }
 
@@ -190,7 +190,7 @@ export function displayInventory(inventory: DirectorInventory,
         managerId: item.managerId,
         repository: basename(item.goal.repositoryDirectory),
         repositoryId: dashboardId(item.goal.repositoryDirectory),
-        title: displayTitle(observed === undefined ? item.goal.title : observed.title),
+        title: displayOptionalText(observed === undefined ? item.goal.title : observed.title),
         objective: observed?.objective ?? item.goal.objective,
         acceptanceCriteriaVersion: observed?.acceptanceCriteriaVersion ?? item.goal.acceptanceCriteriaVersion,
         lane, attentionReasons,
@@ -408,7 +408,8 @@ export function conversationPage(snapshot: ConversationClientSnapshot, before: H
       return {
         ...proposalHeader(proposal), revision: proposal.revision,
         objective: proposal.summary.objective, acceptanceCriteria: proposal.summary.acceptanceCriteria,
-        compatibility: proposal.summary.compatibility, constraints: proposal.summary.constraints, outOfScope: proposal.summary.outOfScope,
+        compatibility: displayOptionalText(proposal.summary.compatibility),
+        constraints: proposal.summary.constraints, outOfScope: proposal.summary.outOfScope,
         ...(specifications === undefined ? {} : { specifications }),
         ...(proposal.goalRevision === undefined ? {} : { goalRevisionDetails: sanitizeSensitiveText(formatGoalRevision(proposal, 'ja')) }),
         ...(proposal.summary.specifications?.quintTrace === undefined ? {} : { quintVerified: true }),
