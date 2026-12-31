@@ -20,6 +20,7 @@ export const MAX_SETTINGS_YAML_BYTES = 256 * 1024;
 
 export class SettingsYamlConflict extends Error {}
 export class SettingsYamlInputError extends Error {}
+export class SettingsYamlSyntaxError extends SettingsYamlInputError {}
 
 async function optionalRealpath(path: string): Promise<string | undefined> {
   try { return await realpath(path); }
@@ -56,11 +57,12 @@ export async function readSettingsYaml(settings: SettingsYamlTarget): Promise<Se
 }
 
 export function parseSettingsYaml(content: string, options?: { keepSourceTokens: boolean }) {
-  const document = parseDocument(content, { ...options, logLevel: 'silent' });
+  // The YAML parser suppresses MULTIPLE_DOCS when logLevel is silent.
+  const document = parseDocument(content, { ...options, logLevel: 'error' });
   const error = document.errors[0];
   if (error !== undefined) {
     const line = error.linePos?.[0]?.line;
-    throw new SettingsYamlInputError(line === undefined ? 'YAML の構文を確認してください。' : `YAML の ${line} 行目付近に構文エラーがあります。`);
+    throw new SettingsYamlSyntaxError(line === undefined ? 'YAML の構文を確認してください。' : `YAML の ${line} 行目付近に構文エラーがあります。`);
   }
   if (settingsYamlMapping(document.contents) === undefined) {
     throw new SettingsYamlInputError('YAML の最上位には設定項目を並べてください。');

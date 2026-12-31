@@ -1,10 +1,30 @@
 import { isMap, isScalar, type ParsedNode } from 'yaml';
+import { LOCAL_PATH_MASK, REDACTED_VALUE } from '../../shared/utils/redaction-markers.js';
+
+export const MAX_SETTINGS_CHAT_TEXT = 4_000;
+export const MAX_SETTINGS_CHAT_HISTORY = 12;
+
+export function limitSettingsChatText(text: string): string {
+  if (text.length <= MAX_SETTINGS_CHAT_TEXT) return text;
+  let end = MAX_SETTINGS_CHAT_TEXT;
+  if (/[\uD800-\uDBFF]/u.test(text.charAt(end - 1))) end--;
+  const markerStart = text.lastIndexOf('[', end - 1);
+  if (markerStart !== -1 && [REDACTED_VALUE, LOCAL_PATH_MASK].some((marker) =>
+    markerStart + marker.length > end && text.startsWith(marker, markerStart))) {
+    end = markerStart;
+  }
+  return text.slice(0, end);
+}
 
 export type SettingsYamlFile = 'config.yaml' | 'runtime.yaml';
 
 export interface SettingsYamlSnapshot {
   readonly content: string;
   readonly revision: string;
+}
+
+export interface SettingsYamlEditorSnapshot extends SettingsYamlSnapshot {
+  readonly recovery?: true;
 }
 
 export interface SettingsChatMessage {
@@ -15,6 +35,10 @@ export interface SettingsChatMessage {
 export interface SettingsChatRequest extends SettingsYamlSnapshot {
   readonly message: string;
   readonly history: readonly SettingsChatMessage[];
+  /** Displayed turns to protect using this consultation's context without calling the model. */
+  readonly historyToProtect?: readonly SettingsChatMessage[];
+  readonly conversationId?: string;
+  readonly existingProposal?: SettingsChatProposal;
   readonly sharedPaths?: readonly string[];
   readonly locale?: 'ja' | 'en';
 }
@@ -38,7 +62,13 @@ export interface SettingsChatProposal {
 export interface SettingsChatReply {
   readonly message: string;
   readonly proposal: SettingsChatProposal | null;
+  readonly reprotectHistory?: true;
+  readonly existingProposalSafe?: boolean;
+  /** Protected user text. A history protection reply masks paths even when shared for the current turn. */
   readonly userMessage?: string;
+  readonly history?: readonly SettingsChatMessage[];
+  /** Protected spellings indexed by the paths shared in this request. */
+  readonly sharedPathAliases?: readonly { readonly index: number; readonly text: string }[];
   readonly credentialGuidance?: true;
 }
 

@@ -3,7 +3,7 @@ import { isProtectedSettingsDraftError, settingsErrorMessage, useSettingsLocale 
 import { useEffect, useEffectEvent, useReducer, useRef, useState } from 'react';
 import {
   getDashboardConcurrency, getDashboardSettingsFields, getDashboardSettingsYaml, saveDashboardSettingsYaml,
-  type SettingsFieldCatalogEntry, type SettingsProject, type SettingsYamlFile, type SettingsYamlSnapshot,
+  type SettingsFieldCatalogEntry, type SettingsProject, type SettingsYamlFile, type SettingsYamlEditorSnapshot,
 } from '../../../public/api.js';
 import { SideDrawer } from '../../shared/side-drawer.js';
 import { SettingsDialog } from './settings-dialog.js';
@@ -27,7 +27,7 @@ export function SettingsYamlEditor({ visible, projects, sessionReady, sessionErr
   const [raw, setRaw] = useState(false);
   const [activeId, setActiveId] = useState<string>();
   const [version, reload] = useReducer((current: number) => current + 1, 0);
-  const [{ snapshot, draft }, setDocument] = useState<{ snapshot?: SettingsYamlSnapshot; draft: string }>({ draft: '' });
+  const [{ snapshot, draft }, setDocument] = useState<{ snapshot?: SettingsYamlEditorSnapshot; draft: string }>({ draft: '' });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<{ cause: unknown; key: string }>();
   const [conflict, setConflict] = useState(false);
@@ -42,7 +42,10 @@ export function SettingsYamlEditor({ visible, projects, sessionReady, sessionErr
   const projectUnavailable = project !== null && projects !== undefined && !projects.some(({ id }) => id === project.id);
   const dirty = snapshot !== undefined && draft !== snapshot.content;
   const locked = disabled || saving;
-  const chatDisabled = locked || conflict || projectUnavailable || !sessionReady;
+  const recovering = snapshot?.recovery === true;
+  const canSave = snapshot !== undefined && (dirty || recovering && raw)
+    && !locked && !conflict && !projectUnavailable;
+  const chatDisabled = locked || conflict || projectUnavailable || !sessionReady || recovering;
   const isClean = useEffectEvent(() => !dirty && !saving);
   const pending = confirmation?.change;
   const pendingUnavailable = pending !== undefined && pending !== 'reload' && pending.project !== null
@@ -75,7 +78,7 @@ export function SettingsYamlEditor({ visible, projects, sessionReady, sessionErr
   }, [file, projectId, projectUnavailable, sessionReady, version, visible]);
 
   useEffect(() => {
-    if (projectId === null || projectUnavailable || file !== 'config.yaml' || snapshot === undefined) return;
+    if (projectId === null || projectUnavailable || file !== 'config.yaml' || snapshot === undefined || snapshot.recovery) return;
     const controller = new AbortController();
     setConcurrency(undefined);
     void getDashboardConcurrency(projectId, controller.signal).then(({ concurrency, inputConcurrency }) => {
@@ -131,7 +134,7 @@ export function SettingsYamlEditor({ visible, projects, sessionReady, sessionErr
   }
 
   async function save() {
-    if (snapshot === undefined || !dirty || locked || conflict || projectUnavailable) return;
+    if (snapshot === undefined || !canSave) return;
     setSaving(true);
     onSaving(true);
     setError(undefined);
@@ -197,7 +200,7 @@ export function SettingsYamlEditor({ visible, projects, sessionReady, sessionErr
           aria-controls="settings-ai-panel" onClick={() => { if (chatOpen) closeChat(); else setChatOpen(true); }}>{t('settings.chat')}</button>
         <button type="button" disabled={snapshot === undefined || locked}
           onClick={() => setRaw(!raw)}>{t(raw ? 'settings.fieldMode' : 'settings.yamlMode')}</button>
-        <button type="button" className="primary" disabled={!dirty || locked || conflict || projectUnavailable} onClick={() => { void save(); }}>
+        <button type="button" className="primary" disabled={!canSave} onClick={() => { void save(); }}>
           {t(saving ? 'settings.saving' : 'settings.save')}
         </button>
       </div>
@@ -212,8 +215,10 @@ export function SettingsYamlEditor({ visible, projects, sessionReady, sessionErr
         </div>
       : <div className="settings-yaml-layout">
           <div className="settings-yaml-document">
+            {recovering && <p className="settings-feedback" role="status">{t('settings.yamlRecovery')}</p>}
             <YamlFieldEditor key={JSON.stringify([file, projectId])} source={draft} original={snapshot.content} activeId={activeId}
-              disabled={locked || projectUnavailable} raw={raw} catalog={localizedCatalog} concurrency={concurrency}
+              disabled={locked || projectUnavailable || recovering && !raw} raw={raw} catalog={recovering ? undefined : localizedCatalog}
+              concurrency={recovering ? undefined : concurrency}
               revision={snapshot.revision} onBeginEdit={() => readRequest.current?.abort()} onSelect={setActiveId} onChange={edit} />
           </div>
           {visible && sessionReady && !projectUnavailable && <SideDrawer className="settings-chat-drawer" open={chatOpen}>

@@ -1,11 +1,13 @@
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod/v4';
 import { resolveNonWorkflowProviderModelFromConfig } from '../../core/config/provider-resolution.js';
 import type { RoutingTier } from '../../core/models/config-types.js';
+import type { SettingsYamlEditorSnapshot } from '../../core/models/settings-yaml.js';
 import { ProjectConcurrencySchema, readProjectConcurrency, saveProjectConcurrency } from '../../infra/config/project/concurrency.js';
 import { omitDeprecatedAssistantGherkin } from '../../infra/config/deprecatedAssistantConfig.js';
-import { MAX_SETTINGS_YAML_BYTES, parseSettingsYaml, readSettingsYaml, SettingsYamlConflict,
+import { MAX_SETTINGS_YAML_BYTES, parseSettingsYaml, readSettingsYaml, SettingsYamlConflict, SettingsYamlInputError, SettingsYamlSyntaxError,
   type SettingsYamlTarget, updateSettingsYaml } from '../../infra/config/settingsYaml.js';
 import { getProjectConfigDir, getProjectConfigPath } from '../../infra/config/project/projectConfigPaths.js';
 import { readProjectConfigSource } from '../../infra/config/project/projectConfig.js';
@@ -27,16 +29,17 @@ import { resolveDaemonConfigDirectory } from '../../infra/daemon/ipcEndpoint.js'
 import { readDaemonOwner } from '../../infra/daemon/owner.js';
 import { providerSupportsIsolatedStructuredExecution } from '../../infra/providers/provider-capabilities.js';
 import { isProviderType } from '../../shared/types/provider.js';
+import { withoutDiagnosticLogging } from '../../shared/utils/diagnostic-context.js';
 import { connectConversationIpc, conversationFeatures } from '../daemon/conversationReadiness.js';
 import { connectOrStartIndependentDaemon } from '../daemon/lifecycle.js';
 import { ConversationIpcClient } from '../manager/conversationIpcClient.js';
 import { settingsSchema } from './settings-fields.js';
-import { LegacySettingsMigrationError, protectSettingsYaml, ProtectedSettingsError, redactSettingsDiagnostic, restoreSettingsYaml,
-  SETTINGS_CREDENTIAL_MASK, UnmaskedSettingsDraftError } from './settings-privacy.js';
-import { readSettingsScope } from './settings-scope.js';
+import { LegacySettingsMigrationError, protectSettingsYaml, ProtectedSettingsError, redactSettingsDiagnostic, restoreSettingsYamlDraft, settingsCredentialValues,
+  MAX_SETTINGS_MASK_BYTES, UnmaskedSettingsDraftError } from './settings-privacy.js';
+import { readSettingsScope, settingsScopeSources } from './settings-scope.js';
 
 // Each replaced YAML value occupies at least one byte in the saved file.
-export const MAX_SETTINGS_DRAFT_BYTES = SETTINGS_CREDENTIAL_MASK.length * MAX_SETTINGS_YAML_BYTES;
+export const MAX_SETTINGS_DRAFT_BYTES = MAX_SETTINGS_MASK_BYTES * MAX_SETTINGS_YAML_BYTES;
 export const SETTINGS_YAML_REQUEST_BYTE_LIMIT = 6 * MAX_SETTINGS_DRAFT_BYTES + 512;
 export const settingsYamlEditSchema = z.object({
   content: z.string(),
@@ -73,14 +76,24 @@ export async function saveDashboardSettings(directory: string, projectDirectory:
   catch (cause) { throw new DashboardSettingsError(422, '.takt/config.yaml に並行実行数を保存できませんでした。', { cause }); }
 }
 
-export async function readDashboardSettingsYaml(directory: string, target: SettingsYamlTarget) {
+export async function readDashboardSettingsYaml(directory: string, target: SettingsYamlTarget): Promise<SettingsYamlEditorSnapshot> {
   try {
     const snapshot = await readSettingsYaml(target);
-    const { revision } = await readSettingsScope(directory, target, snapshot);
-    return { content: protectSettingsYaml(snapshot.content, target.file).content, revision };
+    const scope = await readSettingsScope(directory, target, snapshot);
+    if (hasSettingsYamlSyntaxError(snapshot.content)) return { content: '', revision: scope.revision, recovery: true };
+    const credentials = settingsCredentialValues(settingsScopeSources(scope));
+    return { content: protectSettingsYaml(snapshot.content, target.file, credentials).content, revision: scope.revision };
   } catch (cause) {
     if (cause instanceof LegacySettingsMigrationError) throw settingsMigrationRequired();
     throw new DashboardSettingsError(422, `${target.file} を開けませんでした。`, { cause }, { key: 'settings.loadFailed' });
+  }
+}
+
+function hasSettingsYamlSyntaxError(source: string): boolean {
+  try { parseSettingsYaml(source); return false; }
+  catch (error) {
+    if (error instanceof SettingsYamlInputError) return error instanceof SettingsYamlSyntaxError;
+    throw error;
   }
 }
 
@@ -140,18 +153,23 @@ export async function saveDashboardSettingsYaml(directory: string, target: Setti
     let response: { content: string; revisionFor: (revision: string) => string } | undefined;
     const saved = await updateSettingsYaml(target, join(directory, 'web-ui'), AbortSignal.timeout(5_000), async (current) => {
       const scope = await readSettingsScope(directory, target, current);
-      if (scope.legacyRevision === revision) throw settingsDraftReloadRequired();
+      if (scope.legacyRevisions.includes(revision)) throw settingsDraftReloadRequired();
       if (scope.revision !== revision) throw new SettingsYamlConflict('Settings scope changed');
       try { parseSettingsYaml(content); }
       catch { throw new DashboardSettingsError(422, 'YAML の構文を確認してください。', undefined, { key: 'settings.invalidYaml' }); }
-      const restored = restoreSettingsYaml(current.content, content, target.file);
+      const credentials = settingsCredentialValues(settingsScopeSources(scope));
+      const recovering = hasSettingsYamlSyntaxError(current.content);
+      const restoration = restoreSettingsYamlDraft(recovering ? '' : current.content, content, target.file, credentials);
+      if (!restoration.ok) throw restoration.error;
+      const restored = restoration.content;
       if (Buffer.byteLength(restored, 'utf8') > MAX_SETTINGS_YAML_BYTES) {
         throw new DashboardSettingsError(413, 'YAML は 256 KiB まで保存できます。', undefined, { key: 'settings.saveLimit' });
       }
       const candidate = validateDashboardSettingsYaml(target, restored);
-      await validateSettingsCombination(directory, target, candidate, restored);
+      await withoutDiagnosticLogging(() => validateSettingsCombination(directory, target, candidate, restored,
+        recovering ? undefined : current.content, restoration.credentials));
       if ((await readSettingsScope(directory, target, current)).revision !== revision) throw new SettingsYamlConflict('Settings scope changed');
-      const protectedCandidate = protectSettingsYaml(restored, target.file);
+      const protectedCandidate = protectSettingsYaml(restored, target.file, restoration.credentials);
       // Finish constructing the public response before the edit can be committed.
       response = { content: protectedCandidate.content, revisionFor: scope.revisionFor };
       return restored;
@@ -176,7 +194,8 @@ export async function saveDashboardSettingsYaml(directory: string, target: Setti
 }
 
 async function validateSettingsCombination(directory: string, target: SettingsYamlTarget,
-  candidate: RuntimeProviderFile | undefined, source: string): Promise<void> {
+  candidate: RuntimeProviderFile | undefined, source: string, original: string | undefined,
+  restoredCredentials: ReadonlySet<string>): Promise<void> {
   const projectDirectory = target.scope === 'project' ? target.directory : undefined;
   const runtimeEdit = target.file === 'runtime.yaml';
   async function readLayer(scope: SettingsYamlTarget['scope'], root: string | undefined) {
@@ -195,12 +214,9 @@ async function validateSettingsCombination(directory: string, target: SettingsYa
     return redactSettingsDiagnostic(name, [
       ['config.yaml', globalSource.config], ['runtime.yaml', globalSource.runtime],
       ['config.yaml', project.config], ['runtime.yaml', project.runtime],
-    ]);
+    ], restoredCredentials);
   }
-  let globalRuntime: RuntimeProviderFile | undefined;
-  let globalConfig: ReturnType<typeof GlobalConfigManager.readSource>;
-
-  function readProjectContext(projectCwd: string, configSource: string) {
+  function readProjectContext(projectCwd: string, configSource: string, globalConfig: ReturnType<typeof GlobalConfigManager.readSource>) {
     return withGlobalConfigDirOverride(directory, () => {
       const project = readProjectConfigSource(getProjectConfigPath(projectCwd), configSource);
       const legacy = withConfigSnapshot({ projectDir: projectCwd, global: globalConfig.config, project: project.config,
@@ -209,9 +225,10 @@ async function validateSettingsCombination(directory: string, target: SettingsYa
     });
   }
 
-  function validateContext(project: RuntimeProviderFile | undefined, projectConfigDir: string,
-    projectContext: ReturnType<typeof readProjectContext>, sources: typeof projectSource): void {
-    const finalReview = projectContext.config.manager?.finalReview ?? globalConfig.config.manager?.finalReview;
+  function validateContext(globalRuntime: RuntimeProviderFile | undefined, project: RuntimeProviderFile | undefined,
+    config: { global: ReturnType<typeof GlobalConfigManager.readSource>; project: ReturnType<typeof readProjectContext> } | undefined,
+    projectConfigDir: string, sources: typeof projectSource): void {
+    const finalReview = config?.project.config.manager?.finalReview ?? config?.global.config.manager?.finalReview;
     const finalReviewEnabled = finalReview?.enabled === true;
     const finalReviewCandidates: (RuntimeProviderSection | undefined)[] = [];
     const displayName = (name: string) => diagnosticName(name, sources);
@@ -222,7 +239,7 @@ async function validateSettingsCombination(directory: string, target: SettingsYa
         : [resolveRuntimeProviderLayers(globalRuntime, project, { projectConfigDir })];
       for (const resolved of resolutions) {
         const effective = getEffectiveRuntimeProviderFile(resolved.runtimeFile);
-        assertCompatibleProviderMode(effective, projectContext.legacy);
+        if (config !== undefined) assertCompatibleProviderMode(effective, config.project.legacy);
         if (finalReviewEnabled) finalReviewCandidates.push(effective?.provider);
         if (!runtimeEdit || effective?.provider === undefined) continue;
         // Each named selection is evaluated separately; validate only the selected fields here.
@@ -251,10 +268,11 @@ async function validateSettingsCombination(directory: string, target: SettingsYa
           }
         }
       }
+      if (config === undefined) return;
       for (const section of finalReviewCandidates) {
         const provider = section !== undefined && hasActiveProviderContent(section)
           ? resolveManagerFinalReviewRuntimeProvider(section, displayName)
-          : resolveNonWorkflowProviderModelFromConfig({ project: projectContext.config, global: globalConfig.config }).provider;
+          : resolveNonWorkflowProviderModelFromConfig({ project: config.project.config, global: config.global.config }).provider;
         if (provider !== undefined && providerSupportsIsolatedStructuredExecution(provider) !== true) {
           throw new DashboardSettingsError(422, 'Manager の最終レビューには隔離された構造化出力に対応するプロバイダーが必要です。',
             undefined, { key: 'settings.unsupportedManagerFinalReviewProvider' });
@@ -265,28 +283,81 @@ async function validateSettingsCombination(directory: string, target: SettingsYa
     }
   }
 
-  try {
-    globalRuntime = runtimeEdit && target.scope === 'global' ? candidate : parseRuntimeProviderFile('global runtime.yaml', globalSource.runtime);
-    const project = runtimeEdit && target.scope === 'project' ? candidate : parseRuntimeProviderFile('project runtime.yaml', projectSource.runtime);
-    globalConfig = withGlobalConfigDirOverride(directory,
-      () => GlobalConfigManager.readSource(join(directory, 'config.yaml'), globalSource.config));
-    const projectContext = readProjectContext(projectDirectory ?? directory, projectSource.config);
-    const projectConfigDir = projectDirectory === undefined ? directory : getProjectConfigDir(projectDirectory);
-    validateContext(project, projectConfigDir, projectContext, projectSource);
-  } catch (error) {
-    throwRuntimeSettingsError(error, (name) => diagnosticName(name, projectSource));
+  function validateLayer(projectRoot: string | undefined, projectSources: typeof projectSource) {
+    try {
+      const configUnavailable = hasSettingsYamlSyntaxError(globalSource.config) || hasSettingsYamlSyntaxError(projectSources.config);
+      const globalRuntimeUnavailable = hasSettingsYamlSyntaxError(globalSource.runtime);
+      const projectRuntimeUnavailable = hasSettingsYamlSyntaxError(projectSources.runtime);
+      const projectCwd = projectRoot ?? directory;
+      const projectConfigDir = projectRoot === undefined ? directory : getProjectConfigDir(projectRoot);
+      const global = globalRuntimeUnavailable ? undefined
+        : runtimeEdit && target.scope === 'global' ? candidate : parseRuntimeProviderFile('global runtime.yaml', globalSource.runtime);
+      const project = projectRuntimeUnavailable ? undefined
+        : runtimeEdit && target.scope === 'project' ? candidate : parseRuntimeProviderFile('project runtime.yaml', projectSources.runtime);
+      const hasDirectoryAssignments = Object.keys(candidate?.provider?.directories ?? {}).length > 0;
+      let config: Parameters<typeof validateContext>[2];
+      if (!configUnavailable) {
+        const globalConfig = withGlobalConfigDirOverride(directory,
+          () => GlobalConfigManager.readSource(join(directory, 'config.yaml'), globalSource.config));
+        config = { global: globalConfig, project: readProjectContext(projectCwd, projectSources.config, globalConfig) };
+      }
+
+      // A project candidate can resolve its own directory assignments with project precedence.
+      const validateProjectDirectories = runtimeEdit && target.scope === 'project' && hasDirectoryAssignments && !projectRuntimeUnavailable;
+      if ((!globalRuntimeUnavailable && !projectRuntimeUnavailable) || validateProjectDirectories) {
+        validateContext(global, project, config, projectConfigDir, projectSources);
+      } else {
+        const legacy = config?.project.legacy;
+        if (legacy !== undefined) {
+          for (const available of [global, project]) {
+            if (available !== undefined) assertCompatibleProviderMode(getEffectiveRuntimeProviderFile(available), legacy);
+          }
+        }
+        // An unavailable runtime layer can contain profiles, overrides or assignments.
+        // Only changes independent of those inputs can be confirmed without it.
+        const dependsOnRuntime = runtimeEdit
+          ? hasActiveProviderContent(candidate?.provider) || hasDirectoryAssignments || candidate?.companion !== undefined
+          : changesProviderValidationInputs('config.yaml', original, source);
+        if (dependsOnRuntime) throwRelatedSyntaxError('runtime.yaml');
+      }
+
+      // Runtime resolution and reference checks are independent of config.yaml. Run them first
+      // so a definite reference error is not hidden by an unavailable config input.
+      if (configUnavailable && (runtimeEdit
+        ? hasActiveProviderContent(candidate?.provider) && changesProviderValidationInputs('runtime.yaml', original, source)
+        : changesProviderValidationInputs('config.yaml', original, source))) {
+        throwRelatedSyntaxError('config.yaml');
+      }
+    } catch (error) {
+      throwRuntimeSettingsError(error, (name) => diagnosticName(name, projectSources));
+    }
   }
 
+  validateLayer(projectDirectory, projectSource);
   if (target.scope === 'global') {
     const { projects } = await readProjectRegistry(directory);
     for (const { available, canonicalDirectory } of projects) {
       if (!available) continue;
       const project = await readLayer('project', canonicalDirectory);
-      const runtime = parseRuntimeProviderFile('project runtime.yaml', project.runtime);
-      const projectContext = readProjectContext(canonicalDirectory, project.config);
-      validateContext(runtime, getProjectConfigDir(canonicalDirectory), projectContext, project);
+      validateLayer(canonicalDirectory, project);
     }
   }
+}
+
+function throwRelatedSyntaxError(file: SettingsYamlTarget['file']): never {
+  throw new DashboardSettingsError(422, `${file} の構文エラーを修正してから保存してください。`, undefined,
+    { key: 'settings.relatedInvalidYaml', variables: { file } });
+}
+
+function changesProviderValidationInputs(file: SettingsYamlTarget['file'], original: string | undefined, candidate: string): boolean {
+  // These fields are checked by the selected file's schema and are not inputs to provider resolution.
+  const independent = file === 'config.yaml'
+    ? new Set(['concurrency', 'task_poll_interval_ms', 'interactive_preview_steps', 'minimal_output',
+      'notification_sound', 'notification_sound_events', 'worktree_dir'])
+    : new Set(['version', 'loop_analysis']);
+  const providerInputs = (source: string) => Object.fromEntries(Object.entries(parseSettingsYaml(source).toJS() ?? {})
+    .filter(([key]) => !independent.has(key)));
+  return !isDeepStrictEqual(original === undefined ? {} : providerInputs(original), providerInputs(candidate));
 }
 
 function resolveManagerFinalReviewRuntimeProvider(section: RuntimeProviderSection, displayName: (name: string) => string) {

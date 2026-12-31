@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
-import type { SettingsYamlSnapshot } from '../../core/models/settings-yaml.js';
-import { parseSettingsYaml, readSettingsYaml, type SettingsYamlTarget } from '../../infra/config/settingsYaml.js';
+import type { SettingsYamlFile, SettingsYamlSnapshot } from '../../core/models/settings-yaml.js';
+import { readSettingsYaml, type SettingsYamlTarget } from '../../infra/config/settingsYaml.js';
 
-const SETTINGS_DRAFT_FORMAT = 2;
+const SETTINGS_DRAFT_FORMAT = 3;
 
 export async function readSettingsScope(directory: string, target: SettingsYamlTarget, selected: SettingsYamlSnapshot) {
   function read(scope: SettingsYamlTarget['scope'], file: SettingsYamlTarget['file']) {
@@ -15,9 +15,6 @@ export async function readSettingsScope(directory: string, target: SettingsYamlT
     target.scope === 'project' ? read('project', 'runtime.yaml') : undefined,
   ]);
   const sources = [globalConfig, globalRuntime, projectConfig, projectRuntime];
-  for (const source of sources) {
-    if (source !== undefined) parseSettingsYaml(source.content).toJS();
-  }
   function revisionInput(selectedRevision: string) {
     const revisions = sources.map((source) => source === selected ? selectedRevision : source?.revision);
     return [target.scope, target.file, ...revisions];
@@ -28,7 +25,17 @@ export async function readSettingsScope(directory: string, target: SettingsYamlT
   function revisionFor(selectedRevision: string): string {
     return hashRevision([SETTINGS_DRAFT_FORMAT, ...revisionInput(selectedRevision)]);
   }
-  const legacyRevision = hashRevision(revisionInput(selected.revision));
+  const revisionParts = revisionInput(selected.revision);
+  const legacyRevisions = [hashRevision(revisionParts), hashRevision([2, ...revisionParts])];
   return { globalConfig, globalRuntime, projectConfig, projectRuntime, revisionFor,
-    revision: revisionFor(selected.revision), legacyRevision };
+    revision: revisionFor(selected.revision), legacyRevisions };
+}
+
+export function settingsScopeSources(scope: Awaited<ReturnType<typeof readSettingsScope>>): (readonly [SettingsYamlFile, string])[] {
+  const { globalConfig, globalRuntime, projectConfig, projectRuntime } = scope;
+  return [
+    ['config.yaml', globalConfig.content], ['runtime.yaml', globalRuntime.content],
+    ...(projectConfig === undefined ? [] : [['config.yaml', projectConfig.content] as const]),
+    ...(projectRuntime === undefined ? [] : [['runtime.yaml', projectRuntime.content] as const]),
+  ];
 }

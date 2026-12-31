@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { chromium, type Browser, type BrowserContext, type Locator, type Page, type Route } from 'playwright';
+import { chromium, type Browser, type BrowserContext, type BrowserServer, type Locator, type Page, type Route } from 'playwright';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import type { WebUiLocale } from '../../web-ui/public/i18n.js';
 import type { DashboardState, Goal } from '../features/web-ui/director-api.js';
@@ -24,10 +24,16 @@ function browserExecutablePath() {
 type Surface = 'Director' | 'Manager' | '設定' | 'Workflow' | 'Viewer';
 type RecordedRequest = { path: string; url: string; body: string | null };
 
+function messageWrites(writes: RecordedRequest[]) {
+  return writes.filter(({ path, body }) => /\/(?:commands|messages|chat)$/u.test(path)
+    && (path !== '/api/settings/chat' || JSON.parse(body!).historyToProtect === undefined));
+}
+
 describe('Web UI 音声入力', () => {
   const browserTest = process.env.CI === undefined ? it.skipIf(browserExecutablePath() === undefined) : it;
   let browser: Browser | undefined;
-  afterAll(async () => { await browser?.close(); });
+  let browserServer: BrowserServer | undefined;
+  afterAll(async () => { await browserServer?.kill(); });
 
   async function withPage(
     mode: SpeechApiMode,
@@ -50,7 +56,14 @@ describe('Web UI 音声入力', () => {
       if (browser === undefined) {
         const executablePath = browserExecutablePath();
         if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required');
-        browser = await chromium.launch({ executablePath, headless: true });
+        const launched = await chromium.launchServer({ executablePath, headless: true, host: '127.0.0.1' });
+        try {
+          browser = await chromium.connect(launched.wsEndpoint());
+          browserServer = launched;
+        } catch (error) {
+          await launched.kill();
+          throw error;
+        }
       }
       context = await browser.newContext({ viewport: { width: 1480, height: 900 }, locale: 'en-US', reducedMotion: 'reduce' });
       const page = await context.newPage();
@@ -68,7 +81,12 @@ describe('Web UI 音声入力', () => {
         return route.fulfill({ json: state });
       });
       await page.route('**/api/director/commands', (route) => route.fulfill({ status: 202, json: { operationId: randomUUID() } }));
-      await page.route('**/api/settings/chat?*', (route) => route.fulfill({ json: { message: '確認しました。', proposal: null } }));
+      await page.route('**/api/settings/chat?*', (route) => {
+        const request = route.request().postDataJSON();
+        return route.fulfill({ json: request.historyToProtect === undefined
+          ? { message: '確認しました。', userMessage: request.message, proposal: null }
+          : { message: '', userMessage: request.message, history: request.historyToProtect, proposal: null } });
+      });
       await page.route('**/api/workflow-editor/chat?*', (route) => route.fulfill({ json: { message: '確認しました。', content: null } }));
       await page.route('**/api/chat/sessions', (route) => route.fulfill({ json: {
         id: 'voice-session', workflow: 'default', mode: 'assistant', provider: 'mock', intro: '',
@@ -254,10 +272,15 @@ describe('Web UI 音声入力', () => {
         }
         await send.click();
         await vi.waitFor(() => {
-          const messages = writes.filter(({ path }) => /\/(?:commands|messages|chat)$/u.test(path));
+          const messages = messageWrites(writes);
           expect(messages).toHaveLength(1);
           expect(JSON.parse(messages[0]!.body!)).toMatchObject(surface === 'Director' || surface === 'Manager' || surface === 'Viewer'
             ? { text: 'PR #12 について、マージできる？' } : { message: 'PR #12 について、マージできる？' });
+          if (surface === '設定') {
+            const settingsRequests = writes.filter(({ path }) => path === '/api/settings/chat');
+            expect(settingsRequests).toHaveLength(2);
+            expect(JSON.parse(settingsRequests[0]!.body!)).toMatchObject({ message: 'PR #12 について、マージできる？', historyToProtect: [] });
+          }
         });
       });
     },
@@ -338,7 +361,7 @@ describe('Web UI 音声入力', () => {
         await recognize(page, '送信後の古い発話');
         expect(await input.inputValue()).toBe('次の下書き');
         expect(await page.evaluate(() => (globalThis as unknown as { __speechMock: SpeechMock }).__speechMock.instances[0]!.aborts)).toBeGreaterThan(0);
-        const messages = writes.filter(({ path }) => /\/(?:commands|messages|chat)$/u.test(path));
+        const messages = messageWrites(writes);
         expect(messages).toHaveLength(1);
       });
     },

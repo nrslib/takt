@@ -17,7 +17,8 @@ function responseErrorMessage(response, body) {
 function responseError(response, body) {
   const error = new Error(responseErrorMessage(response, body));
   error.status = response.status;
-  if (typeof body?.detail?.key === 'string' || body?.detail?.reason === 'protectedSettingsDraft') error.detail = body.detail;
+  if (typeof body?.detail?.key === 'string' || body?.detail?.reason === 'protectedSettingsDraft'
+    || body?.detail?.reprotectHistory === true) error.detail = body.detail;
   return error;
 }
 
@@ -51,9 +52,9 @@ async function refreshSession(signal) {
   return session;
 }
 
-async function fetchMutation(path, body, signal) {
-  const options = () => ({ ...mutationOptions(requireSessionToken(), body), signal });
-  const response = await fetch(path, options());
+async function fetchMutation(path, body, signal, options = {}) {
+  const requestOptions = () => ({ ...mutationOptions(requireSessionToken(), body), ...options, signal });
+  const response = await fetch(path, requestOptions());
   if (response.status !== 403) return response;
 
   const errorBody = await readJsonOrNull(response);
@@ -62,11 +63,11 @@ async function fetchMutation(path, body, signal) {
   }
 
   await refreshSession(signal);
-  return fetch(path, options());
+  return fetch(path, requestOptions());
 }
 
-async function requestMutation(path, body, signal) {
-  return readJsonResponse(await fetchMutation(path, body, signal));
+async function requestMutation(path, body, signal, options) {
+  return readJsonResponse(await fetchMutation(path, body, signal, options));
 }
 
 async function sessionQuery(path, signal) {
@@ -140,6 +141,14 @@ export function saveDashboardSettingsYaml(file, project, edit) {
 
 export function requestSettingsChat(file, project, request, signal) {
   return requestMutation(settingsFileUrl('chat', file, project), request, signal);
+}
+
+export function startSettingsChat(file, project) {
+  return requestMutation(settingsFileUrl('chat/consultations', file, project), {});
+}
+
+export function releaseSettingsChat(conversationId) {
+  return requestMutation('/api/settings/chat/consultations', { conversationId }, undefined, { method: 'DELETE', keepalive: true });
 }
 
 export function restartDashboardDaemon() {

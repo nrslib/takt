@@ -142,6 +142,7 @@ interface McpUrlCredential {
   readonly start: number;
   readonly value: string;
   readonly key: string;
+  readonly decodedValue?: string;
 }
 
 export function mcpUrlCredentials(url: string): McpUrlCredential[] {
@@ -154,10 +155,11 @@ export function mcpUrlCredentials(url: string): McpUrlCredential[] {
   }
   const authorityEnd = authority?.length ?? 0;
   for (const match of url.slice(authorityEnd).matchAll(/[?&#]([^=&#?]+)=([^&#?]*)/gu)) {
-    const key = new URLSearchParams(`${match[1]}=`).keys().next().value;
+    const entry = new URLSearchParams(match[0].slice(1)).entries().next().value;
     const value = match[2]!;
-    if (key !== undefined && isMcpCredentialKey(key)) {
-      credentials.push({ start: authorityEnd + match.index + match[0].length - value.length, value, key });
+    if (entry !== undefined && isMcpCredentialKey(entry[0])) {
+      const [key, decodedValue] = entry;
+      credentials.push({ start: authorityEnd + match.index + match[0].length - value.length, value, key, decodedValue });
     }
   }
   return credentials;

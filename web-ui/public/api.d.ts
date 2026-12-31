@@ -2,10 +2,10 @@ import type {
   AcceptanceResult, AgentLog, CommandReceipt, DashboardState, DirectorCommand, DirectorOperationResult, HistoryCursor, LogSubject, OperationReceipt, SavedGoalDetails, WorkerListing, WorkerWorkflow,
 } from '../../src/features/web-ui/director-api.js';
 
-import type { SettingsChatReply, SettingsChatRequest, SettingsFieldCatalogEntry, SettingsYamlFile, SettingsYamlSnapshot } from '../../src/core/models/settings-yaml.js';
+import type { SettingsChatReply, SettingsChatRequest, SettingsFieldCatalogEntry, SettingsYamlEditorSnapshot, SettingsYamlFile, SettingsYamlSnapshot } from '../../src/core/models/settings-yaml.js';
 import type { ResolvedWorkflowDraftStep, WorkflowCallPreview, WorkflowCallPreviewRequest } from '../../src/features/web-ui/workflow-draft-step.js';
 
-export type { SettingsFieldCatalogEntry, SettingsYamlFile, SettingsYamlSnapshot };
+export type { SettingsFieldCatalogEntry, SettingsYamlEditorSnapshot, SettingsYamlFile };
 
 export function getSession(signal?: AbortSignal): Promise<unknown>;
 export type WorkflowEditorScope = { scope: 'global' } | { scope: 'project'; project: string } | { scope: 'builtin' };
@@ -26,10 +26,12 @@ export interface SettingsProject {
   readonly name: string;
 }
 export function getDashboardConcurrency(project: string, signal: AbortSignal): Promise<{ concurrency: number | null; inputConcurrency: number }>;
-export function getDashboardSettingsYaml(file: SettingsYamlFile, project: string | null, signal: AbortSignal): Promise<SettingsYamlSnapshot>;
+export function getDashboardSettingsYaml(file: SettingsYamlFile, project: string | null, signal: AbortSignal): Promise<SettingsYamlEditorSnapshot>;
 export function getDashboardSettingsFields(file: SettingsYamlFile, project: string | null, signal: AbortSignal): Promise<readonly SettingsFieldCatalogEntry[]>;
-export function saveDashboardSettingsYaml(file: SettingsYamlFile, project: string | null, edit: SettingsYamlSnapshot): Promise<SettingsYamlSnapshot>;
+export function saveDashboardSettingsYaml(file: SettingsYamlFile, project: string | null, edit: SettingsYamlSnapshot): Promise<SettingsYamlEditorSnapshot>;
 export function requestSettingsChat(file: SettingsYamlFile, project: string | null, request: SettingsChatRequest, signal: AbortSignal): Promise<SettingsChatReply>;
+export function startSettingsChat(file: SettingsYamlFile, project: string | null): Promise<{ conversationId: string }>;
+export function releaseSettingsChat(conversationId: string): Promise<{ released: true }>;
 export function restartDashboardDaemon(): Promise<{ restarted: true }>;
 export function getDirectorState(target: string | null, before: HistoryCursor | null, signal: AbortSignal, board?: boolean, goals?: boolean): Promise<DashboardState>;
 export function getDirectorSavedGoalDetails(goal: string, signal: AbortSignal, acceptanceCriteriaVersion?: number): Promise<SavedGoalDetails>;
