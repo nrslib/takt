@@ -60,6 +60,7 @@ import { discardPersonaSession, type SessionDiscardCallback } from './session-in
 import { runWithPhaseSpan } from '../observability/workflowSpans.js';
 import { buildPhaseExecutionId } from '../../../shared/utils/phaseExecutionId.js';
 import { Phase1ExecutionLog } from '../phase1-execution-log.js';
+import { Phase1ResumeRecoveryError } from '../phase1-recovery-result.js';
 import { runQualityGates } from '../quality-gates/qualityGateRunner.js';
 import { getReportFiles } from '../output-contract-files.js';
 import { resolveTeamLeaderInspectToolsForProvider, isTeamLeaderInspectGuidanceApplicable } from './engine-provider-options.js';
@@ -442,6 +443,7 @@ export class TeamLeaderRunner {
         return followUpResponse;
       } catch (error) {
         context.abortSignal?.throwIfAborted();
+        if (error instanceof Phase1ResumeRecoveryError) throw error;
         activeTeamCompanionRuntime!.completeFollowUpFailure(
           state,
           1,
@@ -556,6 +558,9 @@ export class TeamLeaderRunner {
         phase1ExecutionLog?.recordInstruction('leader_feedback', promptParts, 'leader');
       },
       ...(leaderSessionId === undefined ? {} : { sessionId: leaderSessionId }),
+      discardRefusedSession: (sessionId: string | undefined) => {
+        if (leaderSessionId === sessionId) leaderSessionId = undefined;
+      },
       onDispatch: (permissionMode: Parameters<NonNullable<RunAgentOptions['onDispatch']>>[0]) => {
         onDispatch?.(permissionMode);
         phase1ExecutionLog?.markDispatched('leader');
@@ -770,10 +775,9 @@ export class TeamLeaderRunner {
             )),
             parts: retainedResponseParts,
             cancelPartIds,
-            ...(followUpResponse.sessionId === undefined && response.sessionId === undefined
-              ? {}
-              : { sessionId: followUpResponse.sessionId ?? response.sessionId }),
           };
+          if (leaderSessionId === undefined) delete response.sessionId;
+          else response.sessionId = leaderSessionId;
         } finally {
           await followUpCommitter?.settle();
         }
@@ -1163,7 +1167,7 @@ export class TeamLeaderRunner {
           if (feedbackSignal.aborted) {
             throw error;
           }
-          if (error instanceof LiveInterventionSessionError) {
+          if (error instanceof LiveInterventionSessionError || error instanceof Phase1ResumeRecoveryError) {
             throw error;
           }
           if (isProviderStreamParseError(error)) {

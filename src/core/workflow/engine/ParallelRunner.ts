@@ -87,6 +87,7 @@ import {
   completeObservedPhase1Attempt,
   executeObservedPhase1Attempt,
   PHASE1_EMPTY_OUTPUT_ERROR,
+  phase1SessionRetryPolicy,
   runPhase1WithEmptyRecovery,
 } from './phase1-empty-recovery.js';
 import {
@@ -1147,6 +1148,7 @@ export class ParallelRunner {
                     ),
                     sessionId,
                     validateSessionForDispatch: attempt.validateSessionForDispatch,
+                    sessionRetryPolicy: phase1SessionRetryPolicy(attempt),
                     onPromptResolved,
                   },
                   attempt.recoveryContext,
@@ -1331,6 +1333,7 @@ export class ParallelRunner {
                           ),
                           sessionId: attemptSessionId,
                           validateSessionForDispatch: attempt.validateSessionForDispatch,
+                          sessionRetryPolicy: phase1SessionRetryPolicy(attempt),
                           onPromptResolved,
                         },
                         attempt.recoveryContext,

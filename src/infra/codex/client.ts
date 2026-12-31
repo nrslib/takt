@@ -769,7 +769,7 @@ export class CodexClient {
             continue;
           }
           const failure = createProviderErrorFailure(
-            `Codex safety filter refused the request after ${CODEX_REFUSAL_MAX_RETRIES + 1} attempts: ${finalAnswer.slice(0, 200)}`,
+            `Codex safety filter refused the request after ${attempt} attempt${attempt === 1 ? '' : 's'}: ${finalAnswer.slice(0, 200)}`,
           );
           const errorResponse = this.buildErrorResponse(
             agentType,

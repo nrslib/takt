@@ -985,6 +985,18 @@ describe('callClaudeHeadless', () => {
     expect(result.status).toBe('rate_limited'); expect(spawn).toHaveBeenCalledOnce();
   });
 
+  it('does not retry a Phase 1 handoff after a transient CLI failure', async () => {
+    vi.useFakeTimers();
+    stubSpawn({ stderrChunks: ['HTTP 429: Too Many Requests'], closeCode: 1 });
+    const { call } = new ClaudeHeadlessProvider().setup({ name: 'reviewer' });
+    const pending = call('Continue from the handoff.', { cwd: '/tmp', sessionRetryPolicy: 'single_attempt' });
+
+    await vi.runAllTimersAsync();
+
+    expect(await pending).toMatchObject({ status: 'rate_limited' });
+    expect(spawn).toHaveBeenCalledOnce();
+  });
+
   it('失敗resultの429は8回の待機後に error_text source で返す', async () => {
     vi.useFakeTimers();
     stubSpawn({

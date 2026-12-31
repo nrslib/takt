@@ -98,6 +98,7 @@
     "src/__tests__/claude-mcp-runtime.test.ts",
     "src/__tests__/claude-permission-warnings.test.ts",
     "src/__tests__/claude-permissions-provider-options.test.ts",
+    "src/__tests__/claude-phase1-resume.integration.test.ts",
     "src/__tests__/claude-provider-split-block-options.test.ts",
     "src/__tests__/claude-read-deny-sdk-options.test.ts",
     "src/__tests__/claude-read-deny-wiring.test.ts",

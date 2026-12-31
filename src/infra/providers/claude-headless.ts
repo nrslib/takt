@@ -20,7 +20,7 @@ function toHeadlessOptions(options: ProviderCallOptions): ClaudeHeadlessCallOpti
     : claudeOptions?.skills?.enabled;
   return {
     cwd: options.cwd,
-    callerManagedSession: options.callerManagedSession,
+    callerManagedSession: options.sessionRetryPolicy === 'single_attempt' ? true : options.callerManagedSession,
     abortSignal: options.abortSignal,
     sessionId: options.sessionId,
     sessionDispatchGuard: options.sessionDispatchGuard,

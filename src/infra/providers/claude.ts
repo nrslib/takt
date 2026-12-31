@@ -23,7 +23,8 @@ function toClaudeOptions(options: ProviderCallOptions): ClaudeCallOptions {
     : options.providerOptions?.claude?.skills?.enabled;
   return {
     cwd: options.cwd,
-    callerManagedSession: options.callerManagedSession,
+    callerManagedSession: options.sessionRetryPolicy === 'single_attempt' ? true : options.callerManagedSession,
+    ...(options.sessionRetryPolicy === 'return_resume_refusal' ? { returnResumeRefusal: true } : {}),
     strictToolAllowlist: options.strictToolAllowlist,
     mcpOnlySideEffects: options.mcpOnlySideEffects,
     abortSignal: options.abortSignal,

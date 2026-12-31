@@ -5,6 +5,7 @@
 import type { AskUserQuestionHandler, PermissionHandler, SkillPermissionHandler } from '../../core/workflow/types.js';
 import type { Language, OpenCodeGuardOptions, PermissionMode } from '../../core/models/index.js';
 import type { ProviderActivityCallback, StreamCallback } from '../../shared/types/provider.js';
+import type { Phase1SessionRetryPolicy } from '../../shared/types/phase1-recovery.js';
 import type { SessionDispatchGuard } from '../../shared/types/session-dispatch.js';
 import { mapsToOpenCodeEditPermission } from './allowedTools.js';
 import {
@@ -471,6 +472,7 @@ function toOpenCodeAllowedPermission(tool: string): string | null {
 export interface OpenCodeCallOptions {
   sessionDispatchGuard?: SessionDispatchGuard;
   callerManagedSession?: true;
+  sessionRetryPolicy?: Phase1SessionRetryPolicy;
   stopOnCompaction?: true;
   cwd: string;
   /** Exact TAKT-owned context directories approved for external reads. */

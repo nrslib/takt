@@ -38,6 +38,7 @@ export class ClaudeClient {
     return {
       cwd: options.cwd,
       callerManagedSession: options.callerManagedSession,
+      ...(options.returnResumeRefusal ? { returnResumeRefusal: true } : {}),
       strictToolAllowlist: options.strictToolAllowlist,
       mcpOnlySideEffects: options.mcpOnlySideEffects,
       abortSignal: options.abortSignal,

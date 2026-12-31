@@ -37,7 +37,7 @@ function toCodexOptions(options: ProviderCallOptions): CodexCallOptions {
   return {
     cwd: options.cwd,
     sessionDispatchGuard: options.sessionDispatchGuard,
-    callerManagedSession: options.callerManagedSession,
+    callerManagedSession: options.sessionRetryPolicy === 'single_attempt' ? true : options.callerManagedSession,
     stopOnCompaction: options.stopOnCompaction,
     executionPhase: options.executionPhase,
     abortSignal: options.abortSignal,

@@ -11,6 +11,7 @@ import type { PermissionHandler, SkillPermissionHandler, AskUserQuestionHandler 
 import type { PreparedProviderMcp } from './mcp/types.js';
 import type { ContextWindowLimits } from './context-window.js';
 import type { SessionDispatchGuard } from '../../shared/types/session-dispatch.js';
+import type { Phase1SessionRetryPolicy } from '../../shared/types/phase1-recovery.js';
 
 export interface AgentSetup {
   name: string;
@@ -38,6 +39,7 @@ export interface ProviderCallOptions {
   openCodeWorkspaceAccess?: OpenCodeWorkspaceAccess;
   /** The caller owns session recovery; provider retries must not replay a turn. */
   callerManagedSession?: true;
+  sessionRetryPolicy?: Phase1SessionRetryPolicy;
   /** Keep supplied prepared MCP alive until the caller finishes all attempts. */
   callerManagedMcp?: true;
   /** Exact tool exposure, with ambient tools, skills and hooks disabled. */

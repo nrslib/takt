@@ -1,3 +1,5 @@
+export type Phase1SessionRetryPolicy = 'return_resume_refusal' | 'single_attempt';
+
 export interface Phase1ToolObservation {
   readonly tool: string | undefined;
   readonly toolUse: number;

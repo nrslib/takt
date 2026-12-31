@@ -157,6 +157,12 @@ class DeepSeekHarnessTransportError extends Error {
   }
 }
 
+/** These failures can occur only after the runtime exit has been confirmed. */
+function isPostExitDisposalError(error: unknown): boolean {
+  return error instanceof DeepSeekHarnessTransportError
+    && (error.sdkCode === 'credential-patch-cleanup-failed' || error.sdkCode === 'plugin-cleanup-failed');
+}
+
 class DeepSeekHarnessTimeoutError extends Error {
   constructor(message: string) {
     super(message);
@@ -1190,7 +1196,7 @@ class DeepSeekHarnessProcess {
         await this.close();
         throw abortError(abortSignal?.reason);
       }
-      throw mapSdkError(error, this.modules.sdk, this.observeNpmPluginLoadFailure());
+      throw mapSdkError(error, this.modules.sdk, this.observeNpmPluginLoadFailure(), sessionId);
     }
   }
 
@@ -1268,8 +1274,7 @@ class DeepSeekHarnessProcess {
         cleanupAcknowledged = await this.reconcileRuntimeExit(allowMissingOwnerAfterSdkClose);
       } catch (error) {
         // Exit confirmation failure is quarantinable; resource disposal failure must withhold completion.
-        if (error instanceof DeepSeekHarnessTransportError
-          && (error.sdkCode === 'credential-patch-cleanup-failed' || error.sdkCode === 'plugin-cleanup-failed')) {
+        if (isPostExitDisposalError(error)) {
           throw error;
         }
         return false;
@@ -1390,6 +1395,7 @@ function mapSdkError(
   error: unknown,
   sdk: ManagedDeepSeekHarnessModules['sdk'],
   npmPluginLoadFailureObserved = false,
+  resumedSessionId?: string,
 ): Error {
   if (error instanceof DeepSeekRuntimeBusyError) return error;
   if (error instanceof DeepSeekHarnessProviderError) return error;
@@ -1409,7 +1415,9 @@ function mapSdkError(
       && error.data === undefined
       && /^session "[^"\r\n]+" already exists$/u.test(error.message)
     ) {
-      return new DeepSeekHarnessContinuationError();
+      return new DeepSeekHarnessContinuationError(
+        resumedSessionId === undefined ? 'new_session_id_collision' : 'resume_refused',
+      );
     }
     if (
       error.code === -32603
@@ -1505,7 +1513,7 @@ function removeProcess(processRecord: DeepSeekHarnessProcess): void {
 
 class DeepSeekHarnessContinuationError extends Error {
   /** Create the fixed unsupported-continuation error without exposing raw SDK history details. */
-  constructor() {
+  constructor(readonly sessionFailureReason?: AgentResponse['sessionFailureReason']) {
     super(deepSeekContinuationMessage());
     this.name = 'DeepSeekHarnessContinuationError';
   }
@@ -1927,6 +1935,7 @@ export async function callDeepSeekHarness(
       : { childProcessEnv: { ...options.childProcessEnv } }),
   };
   let processRecord: DeepSeekHarnessProcess | undefined;
+  let sessionFailureReason: AgentResponse['sessionFailureReason'];
   const requestedSessionId = turnOptions.sessionId;
   if (requestedSessionId !== undefined) {
     sessionRequests.set(requestedSessionId, (sessionRequests.get(requestedSessionId) ?? 0) + 1);
@@ -1967,12 +1976,12 @@ export async function callDeepSeekHarness(
         );
         if (startsFreshSession) {
           if (!(await markDeepSeekSessionUsed(result.sessionId))) {
-            throw new DeepSeekHarnessContinuationError();
+            throw new DeepSeekHarnessContinuationError('new_session_id_collision');
           }
           const sessionKey = sessionProcessKey(result.sessionId);
           const existingProcess = processes.get(sessionKey);
           if (existingProcess !== undefined && existingProcess !== currentProcess) {
-            throw new DeepSeekHarnessContinuationError();
+            throw new DeepSeekHarnessContinuationError('new_session_id_collision');
           }
           removeProcess(currentProcess);
           currentProcess.sessionId = result.sessionId;
@@ -2000,6 +2009,9 @@ export async function callDeepSeekHarness(
         return response;
       } catch (error) {
         if (error instanceof SessionDiscardedBeforeDispatch) throw error;
+        if (error instanceof DeepSeekHarnessContinuationError) {
+          sessionFailureReason = error.sessionFailureReason;
+        }
         const isTimeout = error instanceof DeepSeekHarnessTimeoutError
           || (error instanceof Error && error.name === 'TimeoutError');
         try {
@@ -2048,6 +2060,12 @@ export async function callDeepSeekHarness(
     const responseStatus = error instanceof DeepSeekHarnessTurnEndError
       ? error.responseStatus
       : 'error';
+    // An unconfirmed exit still blocks startup. Preserve refusal evidence only
+    // when the diagnostic changed to a disposal failure after confirmed exit.
+    if (sessionFailureReason === 'resume_refused'
+      && (detail.category !== AGENT_FAILURE_CATEGORIES.PROVIDER_ERROR || !isPostExitDisposalError(reportedError))) {
+      sessionFailureReason = undefined;
+    }
     const preserveRequestedSessionId = requestedSessionId !== undefined
       && (
         processRecord !== undefined
@@ -2069,6 +2087,7 @@ export async function callDeepSeekHarness(
       content,
       error: content,
       ...(responseStatus === 'error' ? { failureCategory: detail.category } : {}),
+      ...(sessionFailureReason === undefined ? {} : { sessionFailureReason }),
       timestamp: new Date(),
       sessionId: preserveRequestedSessionId ? requestedSessionId : undefined,
     };

@@ -8,7 +8,7 @@ import { callAIWithRetry } from '../features/interactive/aiCaller.js';
 import { createAssistantConversationPlan } from '../features/interactive/conversationPlan.js';
 import { OpenCodeProvider } from '../infra/providers/opencode.js';
 import { runAgent } from '../agents/runner.js';
-import { runPhase1WithEmptyRecovery } from '../core/workflow/engine/phase1-empty-recovery.js';
+import { phase1SessionRetryPolicy, runPhase1WithEmptyRecovery } from '../core/workflow/engine/phase1-empty-recovery.js';
 import { compactSessionBeforePhase1 } from '../core/workflow/engine/session-compaction.js';
 import { resetSharedServerPool } from '../infra/opencode/server-pool.js';
 import { createV2Transport } from '../infra/opencode/v2-transport.js';
@@ -224,6 +224,7 @@ describe('assistant MCP servers through the default OpenCode v2 transport', () =
         return runAgent(undefined, attempt.instruction, {
           cwd: directory, provider: 'opencode', model: 'opencode/big-pickle', executionPhase: 1,
           allowedTools: [], sessionId: attempt.sessionId, validateSessionForDispatch: attempt.validateSessionForDispatch,
+          sessionRetryPolicy: phase1SessionRetryPolicy(attempt),
           onActivity: (event) => {
             if (event?.kind !== 'attempt_started' || ++providerAttempt !== 2) return;
             order.push('retry');

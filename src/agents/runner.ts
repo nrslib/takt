@@ -288,6 +288,7 @@ export class AgentRunner {
         : { openCodeExternalDirectories: options.openCodeExternalDirectories }),
       abortSignal: options.abortSignal,
       sessionId: options.sessionId,
+      ...(options.sessionRetryPolicy === undefined ? {} : { sessionRetryPolicy: options.sessionRetryPolicy }),
       internalAgentIsolation: options.internalAgentIsolation,
       executionPhase: options.executionPhase,
       ...(options.workflowMeta?.context === undefined ? {} : {

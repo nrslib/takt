@@ -4704,6 +4704,43 @@ describe('WorkflowEngine Integration: TeamLeaderRunner', () => {
     expect(estimate).toHaveBeenCalled();
   });
 
+  it('does not schedule a timeout continuation when the leader feedback handoff fails', async () => {
+    const engine = new WorkflowEngine(buildTeamLeaderConfig(), tmpDir, 'implement feature', {
+      projectCwd: tmpDir, provider: 'mock',
+    });
+    const aborted = vi.fn();
+    engine.on('workflow:abort', aborted);
+    mockRunAgentWithPrompt(
+      makeResponse({
+        persona: 'team-leader', sessionId: 'leader-session',
+        structuredOutput: { parts: [{ id: 'api', title: 'API', instruction: 'Implement API' }] },
+      }),
+      makeResponse({
+        persona: 'coder', status: 'error', content: '', failureCategory: 'part_timeout',
+        error: 'Part timeout after 1000ms',
+      }),
+      makeResponse({
+        persona: 'team-leader', status: 'error', content: '',
+        failureCategory: 'session_continuation_unsupported', error: 'Session continuation refused',
+      }),
+      makeResponse({ persona: 'team-leader', status: 'rate_limited', content: '', error: 'HTTP 429' }),
+    );
+
+    const state = await engine.run();
+
+    expect(vi.mocked(runAgent).mock.calls.map(([, , options]) => options.sessionId)).toEqual([
+      undefined, undefined, 'leader-session', undefined,
+    ]);
+    expect(state.stepOutputs.get('implement.api')).toMatchObject({ failureCategory: 'part_timeout' });
+    expect(state.status).toBe('aborted');
+    expect(aborted).toHaveBeenCalledExactlyOnceWith(
+      state,
+      expect.stringContaining('Phase 1 fresh retry after session refusal failed'),
+      'runtime_error',
+      expect.objectContaining({ step: 'implement' }),
+    );
+  });
+
   it('team leader と worker の auto routing decision を routing event として発行する', async () => {
     const config = buildTeamLeaderConfig();
     const step = config.steps[0];

@@ -182,6 +182,7 @@ export class QueryExecutor {
         break;
       }
       terminalEvent = attemptEvent;
+      if (options.returnResumeRefusal && result.failureCategory === 'session_continuation_unsupported') break;
       if (!options.callerManagedSession && result.rateLimitClass === 'Transient' && !result.toolUseObserved && retries < RATE_LIMIT_MAX_RETRIES) {
         try {
           await waitForRateLimitRetry(++retries, options.abortSignal);

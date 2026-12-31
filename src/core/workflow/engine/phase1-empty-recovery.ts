@@ -3,6 +3,7 @@ import type {
   WorkflowResumePointEntry,
   WorkflowStep,
 } from '../../models/types.js';
+import { hasSessionContinuationFailure } from '../../models/response.js';
 import type {
   PhasePromptParts,
   StepProviderInfo,
@@ -14,7 +15,7 @@ import { getErrorMessage } from '../../../shared/utils/index.js';
 import type { RunAgentOptions } from '../../../agents/types.js';
 import { renderPhaseContext } from '../../../shared/prompts/phase-context.js';
 import type { StreamCallback } from '../../../shared/types/provider.js';
-import type { Phase1RecoveryContext } from '../../../shared/types/phase1-recovery.js';
+import type { Phase1RecoveryContext, Phase1SessionRetryPolicy } from '../../../shared/types/phase1-recovery.js';
 import type { Phase1RecoveryResponse } from '../phase1-recovery-result.js';
 import { Phase1ResumeRecoveryError } from '../phase1-recovery-result.js';
 import { Phase1ToolObservations } from '../../../shared/tool-activity/phase1-observations.js';
@@ -52,6 +53,10 @@ export interface Phase1Attempt {
   readonly sessionId: string | undefined;
   readonly recoveryContext?: Phase1RecoveryContext;
   readonly validateSessionForDispatch?: RunAgentOptions['validateSessionForDispatch'];
+}
+
+export function phase1SessionRetryPolicy(attempt: Phase1Attempt): Phase1SessionRetryPolicy {
+  return attempt.reason === 'resume_refusal_fresh' ? 'single_attempt' : 'return_resume_refusal';
 }
 
 export type Phase1ResumeRetryValidation =
@@ -309,12 +314,14 @@ function isEmptyPhase1Response(response: AgentResponse): boolean {
 
 function isResumeRefusal(response: AgentResponse): boolean {
   return response.status === 'error'
-    && response.failureCategory === AGENT_FAILURE_CATEGORIES.SESSION_CONTINUATION_UNSUPPORTED;
+    && response.sessionFailureReason !== 'new_session_id_collision'
+    && hasSessionContinuationFailure(response);
 }
 
 /** Allow a fresh retry only for provider errors that are not rate limits, aborts or session resume failures. */
 function isProviderErrorEligibleForFreshRetry(response: AgentResponse): boolean {
   return response.status === 'error'
+    && response.sessionFailureReason !== 'new_session_id_collision'
     && response.errorKind !== 'rate_limit'
     && response.failureCategory !== AGENT_FAILURE_CATEGORIES.EXTERNAL_ABORT
     && !isSessionResumeFailureCategory(response.failureCategory);

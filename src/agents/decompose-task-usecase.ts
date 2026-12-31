@@ -10,12 +10,18 @@ import type { ProviderType } from '../core/workflow/types.js';
 import type { RunAgentOptions, StreamCallback } from './runner.js';
 import type { StepProviderOptions } from '../core/models/workflow-types.js';
 import { renderPhaseContext, stripPhaseContext } from '../shared/prompts/phase-context.js';
+import { withPhase1RecoveryInformation } from '../shared/prompts/progress-notes.js';
+import type { Phase1RecoveryContext } from '../shared/types/phase1-recovery.js';
+import { getErrorMessage } from '../shared/utils/index.js';
 import {
   executeStructuredAgent,
   requireStructuredAgentProvider,
+  StructuredAgentContractError,
   StructuredAgentResponseError,
 } from './structured-caller/transport.js';
 import { parseParts } from '../core/workflow/engine/task-decomposer.js';
+import { phase1SessionRetryPolicy, runPhase1WithEmptyRecovery } from '../core/workflow/engine/phase1-empty-recovery.js';
+import { Phase1ResumeRecoveryError } from '../core/workflow/phase1-recovery-result.js';
 import { loadDecompositionSchema, loadMorePartsSchema } from '../infra/resources/schema-loader.js';
 import {
   buildDecomposePrompt,
@@ -79,9 +85,15 @@ export interface DecomposeTaskOptions {
 
 export type MorePartsOptions = DecomposeTaskOptions & {
   cancellablePartIds: readonly string[];
+  discardRefusedSession?: (sessionId: string | undefined) => void;
   /** Known IDs tolerated in model output but removed before the response is returned. */
   ignoredCancelPartIds?: readonly string[];
   companionFindings?: readonly CompanionFinding[];
+};
+
+type MorePartsAttemptOptions = MorePartsOptions & {
+  sessionRetryPolicy?: RunAgentOptions['sessionRetryPolicy'];
+  recoveryContext?: Phase1RecoveryContext;
 };
 
 export interface MorePartsResponse {
@@ -231,7 +243,7 @@ export async function requestMorePartsRawResponse(
   originalInstruction: string,
   allResults: TeamLeaderPartFeedbackResult[],
   existingIds: string[],
-  options: MorePartsOptions,
+  options: MorePartsAttemptOptions,
 ): Promise<AgentResponse> {
   const { phaseContext, taskInstruction } = prepareTeamLeaderTask(originalInstruction, options);
   const prompt = [phaseContext, buildMorePartsPrompt(
@@ -247,7 +259,8 @@ export async function requestMorePartsRawResponse(
 
   let response: AgentResponse;
   try {
-    response = await executeStructuredAgent<Record<string, unknown>>(prompt, loadMorePartsSchema(), {
+    const instruction = withPhase1RecoveryInformation(prompt, options.recoveryContext, false, options.language ?? 'en');
+    response = await executeStructuredAgent<Record<string, unknown>>(instruction, loadMorePartsSchema(), {
       name: 'team-leader-more-parts',
       persona: options.persona,
       cwd: options.cwd,
@@ -275,11 +288,14 @@ export async function requestMorePartsRawResponse(
       abortSignal: options.abortSignal,
       failureDir: options.failureDir,
       sessionId: options.sessionId,
+      ...(options.sessionRetryPolicy === undefined ? {} : { sessionRetryPolicy: options.sessionRetryPolicy }),
       onPromptResolved: options.onPromptResolved,
       onDispatch: options.onDispatch,
     });
   } catch (error) {
-    if (error instanceof StructuredAgentResponseError) {
+    if (error instanceof StructuredAgentResponseError && !(
+      options.sessionRetryPolicy === 'single_attempt' && error instanceof StructuredAgentContractError
+    )) {
       response = error.response;
     } else {
       if (options.abortSignal?.aborted !== true) {
@@ -300,13 +316,46 @@ export async function requestMoreParts(
   existingIds: string[],
   options: MorePartsOptions,
 ): Promise<MorePartsResponse> {
-  const response = await requestMorePartsRawResponse(
-    originalInstruction,
-    allResults,
-    existingIds,
-    options,
-  );
+  const execute = (instruction: string, attemptOptions: MorePartsAttemptOptions) =>
+    requestMorePartsRawResponse(instruction, allResults, existingIds, attemptOptions);
+  const discardSession = options.discardRefusedSession;
+  if (discardSession === undefined) {
+    return parseMorePartsResponse(await execute(originalInstruction, options), options);
+  }
 
+  const result = await runPhase1WithEmptyRecovery({
+    instruction: originalInstruction,
+    initialSessionId: options.sessionId,
+    workflowMeta: options.workflowMeta,
+    language: options.language,
+    resumeRefusalOnly: true,
+    discardSession,
+    execute: (attempt, observe) => execute(attempt.instruction, {
+      ...options,
+      sessionId: attempt.sessionId,
+      sessionRetryPolicy: phase1SessionRetryPolicy(attempt),
+      recoveryContext: attempt.recoveryContext,
+      onStream: (event) => {
+        observe(event);
+        options.onStream?.(event);
+      },
+    }),
+    validateResumeRefusalRetry: (response) => {
+      try {
+        parseMorePartsResponse(response, options);
+        return { response };
+      } catch (error) {
+        return { error: getErrorMessage(error) };
+      }
+    },
+  });
+  if (result.recovery?.resumeRecoveryFailed === true) {
+    throw new Phase1ResumeRecoveryError(createAgentResponseFailureError(result.response, 'Team leader feedback failed'));
+  }
+  return parseMorePartsResponse(result.response, options);
+}
+
+function parseMorePartsResponse(response: AgentResponse, options: MorePartsOptions): MorePartsResponse {
   if (response.status !== 'done') {
     throw createAgentResponseFailureError(response, 'Team leader feedback failed');
   }

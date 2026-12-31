@@ -18,6 +18,7 @@ interface OpenCodeSessionLifecycleOptions {
   sessionId: string;
   directory: string;
   abortTimeoutMs: number;
+  acceptMissingSession?: true;
   invalidateServer: (error: Error) => void;
 }
 
@@ -27,6 +28,12 @@ export interface OpenCodeSessionLifecycle {
   markPromptSent(): void;
   confirmIdle(): void;
   stopServerSessionOnce(): Promise<OpenCodeSessionStopResult>;
+}
+
+export function isOpenCodeSessionNotFound(error: unknown, sessionId: string): boolean {
+  return typeof error === 'object' && error !== null
+    && '_tag' in error && error._tag === 'SessionNotFoundError'
+    && 'sessionID' in error && error.sessionID === sessionId;
 }
 
 export function createOpenCodeSessionLifecycle(
@@ -82,6 +89,7 @@ async function stopActiveServerSession(
     }
     return failClosed(options, response.error);
   } catch (error) {
+    if (options.acceptMissingSession && isOpenCodeSessionNotFound(error, options.sessionId)) return { ok: true };
     return failClosed(options, error);
   } finally {
     if (timeoutId !== undefined) {

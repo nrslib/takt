@@ -107,6 +107,7 @@ export interface ClaudeCallOptions {
   sessionDispatchGuard?: SessionDispatchGuard;
   cwd: string;
   callerManagedSession?: true;
+  returnResumeRefusal?: true;
   strictToolAllowlist?: readonly string[];
   mcpOnlySideEffects?: readonly string[];
   abortSignal?: AbortSignal;
@@ -159,6 +160,7 @@ export interface ClaudeSpawnOptions {
   sessionDispatchGuard?: SessionDispatchGuard;
   cwd: string;
   callerManagedSession?: true;
+  returnResumeRefusal?: true;
   strictToolAllowlist?: readonly string[];
   mcpOnlySideEffects?: readonly string[];
   abortSignal?: AbortSignal;

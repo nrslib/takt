@@ -88,6 +88,7 @@ function toOpenCodeOptions(options: ProviderCallOptions): OpenCodeCallOptions {
       ? {}
       : { externalDirectoryAllowlist: options.openCodeExternalDirectories }),
     callerManagedSession: options.callerManagedSession,
+    ...(options.sessionRetryPolicy === undefined ? {} : { sessionRetryPolicy: options.sessionRetryPolicy }),
     sessionDispatchGuard: options.sessionDispatchGuard,
     stopOnCompaction: options.stopOnCompaction,
     abortSignal: options.abortSignal,

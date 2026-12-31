@@ -11,6 +11,7 @@ import {
 } from './team-leader-execution-terminal.js';
 import { isProviderStreamParseError } from '../../../shared/types/agent-failure.js';
 import type { QualityGateRunResult } from '../quality-gates/types.js';
+import { Phase1ResumeRecoveryError } from '../phase1-recovery-result.js';
 
 type DeepReadonly<T> = T extends object
   ? { readonly [Key in keyof T]: DeepReadonly<T[Key]> }
@@ -375,7 +376,7 @@ export async function runTeamLeaderExecution(
       if (options.abortSignal?.aborted) {
         throw error;
       }
-      if (isProviderStreamParseError(error)) {
+      if (isProviderStreamParseError(error) || error instanceof Phase1ResumeRecoveryError) {
         throw error;
       }
       if (reviewCompletionFailed) {
