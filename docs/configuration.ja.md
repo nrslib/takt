@@ -1220,6 +1220,8 @@ v2 で MCP server を使う場合、TAKT は許可した tool の登録を最大
 1. `~/.takt/runtime.yaml`
 2. `<project>/.takt/runtime.yaml`
 
+`manager.prompt.event.step-end` で各ステップ完了時の判定指示を差し替えられます。設定例は [Manager による各 step の確認](#manager-による各-step-の確認)を参照してください。
+
 companion reviewer は既定で無効です。有効化する場合はトップレベルの
 `companion.enabled` を設定します。
 
@@ -1400,7 +1402,7 @@ global と project のレイヤーで `assignments` が定義されている場�
 `provider.assignments` から名前を選びます。`provider.directories` の一致より CLI 指定が優先します。
 assignment は合成直後のトップレベルへ1回だけ適用します。`defaults` を省略するとトップレベルの profile または ladder を継承し、
 `targets` を省略するとトップレベルの値を継承します。`targets` を指定すると map 全体を置き換えます。
-`profiles`、`auto_routing`、`mcp`、`companion`、`loop_analysis` は共通のままです。
+`profiles`、`auto_routing`、`mcp`、`companion`、`loop_analysis`、`manager` は共通のままです。
 既存の `--provider`、`--model`、`--auto-strategy` override は選択後の設定より優先します。
 
 共有する `.takt/runtime.yaml` に profile とコスト重視・品質重視のプリセットを定義します。

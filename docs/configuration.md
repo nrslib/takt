@@ -1229,6 +1229,8 @@ For v2 MCP servers, TAKT waits up to 30 seconds for allowed tools to register. A
 1. `~/.takt/runtime.yaml`
 2. `<project>/.takt/runtime.yaml`
 
+Use `manager.prompt.event.step-end` to replace the step check instruction. See [Manager checks at step completion](#manager-checks-at-step-completion) for an example.
+
 Companion reviewers are disabled by default. Enable them with the top-level
 `companion.enabled` policy:
 
@@ -1416,7 +1418,7 @@ an agent runs.
 runtime files are merged. It takes precedence over a matching `provider.directories` entry.
 The assignment is applied once to the merged top-level settings: omitted `defaults` inherit a
 top-level profile or ladder, omitted `targets` inherit the top-level targets, and supplied `targets` replace the entire map. `profiles`,
-`auto_routing`, `mcp`, `companion`, and `loop_analysis` stay shared. Existing `--provider`,
+`auto_routing`, `mcp`, `companion`, `loop_analysis`, and `manager` stay shared. Existing `--provider`,
 `--model`, and `--auto-strategy` overrides retain their priority above the selected settings.
 
 Share profiles and cost/quality presets in the project's `.takt/runtime.yaml`:
