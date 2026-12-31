@@ -4,6 +4,14 @@ export const SUPPORTED_LOCALES = Object.freeze(['ja', 'en']);
 
 const DICTIONARY = Object.freeze({
   ja: Object.freeze({
+    'conversation.model': 'モデル',
+    'conversation.loading': '読み込み中…',
+    'conversation.unavailable': '取得できません',
+    'conversation.legacy': 'daemon の更新が必要です',
+    'conversation.default': 'プロバイダーの既定値',
+    'conversation.clearing': 'クリア中…',
+    'conversation.clear': 'コンテキストをクリア',
+    'conversation.confirmClear': '{heading} のコンテキストをクリアしますか？\n\n過去の会話は非表示になり、中断した入力や画像は次の会話に引き継がれません。ゴール、進捗、登録案、未処理の報告と下書きは残ります。',
     'speech.start': '音声入力を開始',
     'speech.stop': '音声入力を停止',
     'speech.listening': '音声入力中',
@@ -373,6 +381,14 @@ const DICTIONARY = Object.freeze({
     'task.current': '現在: {step}',
   }),
   en: Object.freeze({
+    'conversation.model': 'Model',
+    'conversation.loading': 'Loading…',
+    'conversation.unavailable': 'Unavailable',
+    'conversation.legacy': 'Daemon update required',
+    'conversation.default': 'Provider default',
+    'conversation.clearing': 'Clearing…',
+    'conversation.clear': 'Clear context',
+    'conversation.confirmClear': 'Clear context for {heading}?\n\nPrevious messages will be hidden. Interrupted input and images will not carry over. Goals, progress, proposals, pending reports and drafts will remain.',
     'speech.start': 'Start voice input',
     'speech.stop': 'Stop voice input',
     'speech.listening': 'Listening',

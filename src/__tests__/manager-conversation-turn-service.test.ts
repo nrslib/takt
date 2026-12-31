@@ -146,6 +146,29 @@ it.each(['none', 'present', 'unknown'] as const)('reconciles a legacy manager re
   expect(f.execute).not.toHaveBeenCalled();
 });
 
+it('rejects /clear without executing a pending registration recovery', async () => {
+  const f = fixture();
+  f.input.state.registrationRecovery = { goalId: randomUUID(), revision: 1, repositoryDirectory: '/repository',
+    summary: { objective: 'Reserved goal', outOfScope: [], acceptanceCriteria: ['Ready'], constraints: [] } };
+  f.input.event.event = humanMessage('/clear');
+  const outcome = await f.service.execute(f.input, f.io);
+  expect(outcome).toMatchObject({ kind: 'completed', result: { kind: 'error', code: 'registration_recovery' } });
+  expect(outcome.change).toBeUndefined();
+  expect(doubles.register).not.toHaveBeenCalled();
+  expect(doubles.notify).not.toHaveBeenCalled();
+  expect(doubles.autoRun).not.toHaveBeenCalled();
+});
+
+it('keeps existing interrupted input unchanged when a clear is cancelled', async () => {
+  const f = fixture();
+  f.input.state.interruptedMessage = 'previous request';
+  f.input.event.event = humanMessage('/clear');
+  f.controller.abort();
+  const outcome = await f.service.execute(f.input, f.io);
+  expect(outcome.kind).toBe('interrupted');
+  expect(outcome.change).toBeUndefined();
+});
+
 it('protects a legacy recovery from other operations and rejects an unassigned destination', async () => {
   const f = fixture();
   f.input.state.proposals = [];
@@ -980,6 +1003,8 @@ it.each([false, true])('clears interrupted input references on /clear without in
     interruptedImageAttachmentIds: [] });
   expect(f.request).not.toHaveBeenCalled();
   expect(f.resolve).not.toHaveBeenCalled();
+  expect(doubles.autoRun).not.toHaveBeenCalled();
+  expect(doubles.notify).not.toHaveBeenCalled();
   expect(f.execute).not.toHaveBeenCalled();
 });
 

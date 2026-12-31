@@ -1613,6 +1613,71 @@ it('cleans temporary and unreferenced image copies when Clipboard preparation fa
   } finally { prepare.mockRestore(); }
 });
 
+it('uses only daemon provider and model overrides even when the Web server has its own environment', async () => {
+  const { ConversationModelReader } = await import('../features/web-ui/conversation-model-reader.js');
+  vi.stubEnv('TAKT_PROVIDER', 'codex');
+  vi.stubEnv('TAKT_MODEL', 'web-model');
+  await writeFile(join(directory, 'runtime.yaml'), [
+    'version: 1', 'provider:', '  profiles:', '    main:', '      provider: claude-sdk',
+    '      model: opus', '  defaults:', '    profile: main',
+  ].join('\n'));
+  const reader = new ConversationModelReader();
+  const input = { configDirectory: directory, assignment: { kind: 'daemon', repositoryDirectories: [] } } as const;
+  try {
+    const daemon = { ...input, overrides: { provider: 'codex', model: 'daemon-model' } };
+    expect(await reader.read(daemon)).toBe('loading');
+    await vi.waitFor(async () => expect(await reader.read(daemon)).toEqual({ provider: 'codex', model: 'daemon-model' }),
+      { timeout: 15_000, interval: 200 });
+    await vi.waitFor(async () => expect(await reader.read({ ...input, overrides: {} }))
+      .toEqual({ provider: 'claude-sdk', model: 'opus' }), { timeout: 15_000, interval: 200 });
+    expect(process.env.TAKT_MODEL).toBe('web-model');
+  } finally { reader.close(); }
+});
+
+it('shows the current conversation model before the first turn and after configuration changes', async () => {
+  await writeFile(join(directory, 'config.yaml'), 'provider: mock\n');
+  await mkdir(join(repository, '.takt'), { recursive: true });
+  const config = join(repository, '.takt', 'config.yaml');
+  await writeFile(config, 'provider: mock\nmodel: project-model\n');
+  const path = `state?target=${conversationId(manager(repository))}` as const;
+  expect((await json('state?target=director')).conversation.conversationModel).toBe('loading');
+  await vi.waitFor(async () => expect((await json('state?target=director')).conversation.conversationModel)
+    .toEqual({ provider: 'mock', model: null }), { timeout: 15_000, interval: 200 });
+  expect((await json(path)).conversation.conversationModel).toEqual({ provider: 'mock', model: 'project-model' });
+  await writeFile(config, 'provider: mock\nmodel: updated-model\n');
+  expect((await json(path)).conversation.conversationModel).toEqual({ provider: 'mock', model: 'updated-model' });
+});
+
+it.each(['director', 'manager'])('clears only the selected %s session and retains its model and events', async (role) => {
+  const selected = role === 'director' ? director : manager(repository);
+  const other = role === 'director' ? manager(repository) : director;
+  const target = role === 'director' ? 'director' : conversationId(selected);
+  const tui = await openTui(selected, { provider: 'mock', model: 'selected-model' });
+  const otherTui = await openTui(other);
+  expect(await otherTui.submit({ kind: 'message', text: 'other' })).toMatchObject({ kind: 'accepted' });
+  expect(await tui.submit({ kind: 'message', text: 'before' })).toMatchObject({ kind: 'accepted' });
+  await fixture.settled();
+  const expectedModel = { provider: 'mock', model: 'selected-model' };
+  await vi.waitFor(async () => expect((await json(`state?target=${target}`)).conversation.conversationModel)
+    .toEqual(expectedModel), { timeout: 15_000, interval: 200 });
+
+  const clear = { kind: 'message', target, text: '/clear', clientOperationId: randomUUID() };
+  expect((await api('commands', clear)).status).toBe(202);
+  await fixture.settled();
+  const { conversation } = await json(`state?target=${target}`);
+  expect(conversation.conversationModel).toEqual(expectedModel);
+  expect(conversation.clearedThrough).toBeGreaterThan(0);
+  expect((await fixture.store.read(conversationId(other)))?.state.session.sessionId).toBe('test');
+  expect((await fixture.events.readTurns(conversationId(selected))).map(({ message }) => message)).toEqual(['before', '/clear']);
+  expect(executed).toHaveBeenCalledTimes(2);
+  expect((await api('commands', { kind: 'message', target, text: 'after' })).status).toBe(202);
+  await fixture.settled();
+  expect(executed).toHaveBeenLastCalledWith('selected-model', undefined);
+  expect((await api('commands', clear)).status).toBe(202);
+  await fixture.settled();
+  expect((await fixture.store.read(conversationId(selected)))?.state.session.sessionId).toBe('test');
+});
+
 it('queues a Web message on a current daemon and inherits the preceding TUI turn model and session', async () => {
   const tuiA = await openTui(director, { provider: 'mock', model: 'first-tui-model' });
   const tuiB = await openTui(director, { provider: 'mock', model: 'selected-in-tui' });
@@ -1623,6 +1688,8 @@ it('queues a Web message on a current daemon and inherits the preceding TUI turn
     await vi.waitFor(() => expect(executed).toHaveBeenCalledExactlyOnceWith('first-tui-model', undefined));
     expect(await tuiB.submit({ kind: 'message', text: 'TUIでモデルを変更' })).toMatchObject({ kind: 'accepted', queuedMessageCount: 1 });
 
+    const clear = await api('commands', { kind: 'message', target: 'director', text: '/clear', clientOperationId: randomUUID() });
+    expect(clear.status).toBe(409);
     const response = await api('commands', { kind: 'message', target: 'director', text: 'Webで継続' });
     expect(response.status, await response.clone().text()).toBe(202);
   } finally { held.resolve(); }

@@ -804,6 +804,71 @@ describe('Web UI Retry 本番 DOM 経路', () => {
     await browser?.close();
   });
 
+  browserRegressionTest('confirms a context reset for the displayed conversation without submitting its draft', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-clear-context-'));
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let openedPage: Page | undefined;
+    try {
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      const page = await openBrowserPage({ viewport: { width: 1280, height: 800 } });
+      openedPage = page;
+      page.setDefaultTimeout(7000);
+      const manager = { id: `manager-${'a'.repeat(64)}`, name: 'Workspace', repositories: [{ id: 'repo', name: 'Project' }] };
+      const commands: unknown[] = [];
+      let loading = true;
+      await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
+        const target = new URL(route.request().url()).searchParams.get('target');
+        const state: DashboardState = {
+          webOperationIds: true,
+          inventory: { managers: [manager], goals: [], inquiries: [], incomplete: false, running: false },
+          conversation: { messages: [], next: null, incomplete: false, running: false, proposals: [],
+            conversationModel: loading ? 'loading' : { provider: 'mock', model: target === manager.id ? 'manager-model' : 'director-model' } },
+        };
+        loading = false;
+        return route.fulfill({ json: state });
+      });
+      await page.route('**/api/director/commands', (route) => {
+        commands.push(route.request().postDataJSON());
+        if (commands.length === 1) return route.fulfill({ status: 409, json: { error: 'Conversation busy' } });
+        return route.fulfill({ status: 202, json: { operationId: randomUUID() } });
+      });
+      await page.goto(origin);
+      const clear = page.getByRole('button', { name: 'コンテキストをクリア', exact: true });
+      const model = page.getByText('モデル · mock · director-model', { exact: true });
+      await model.waitFor();
+      const title = (await page.getByRole('heading', { name: 'Director', exact: true }).boundingBox())!;
+      const label = (await model.boundingBox())!;
+      const button = (await clear.boundingBox())!;
+      expect(label.x).toBeGreaterThan(title.x + title.width);
+      expect(button.x).toBeGreaterThan(label.x + label.width);
+      expect(label.y + label.height / 2).toBeCloseTo(title.y + title.height / 2, 0);
+      expect(button.y + button.height / 2).toBeCloseTo(title.y + title.height / 2, 0);
+      page.once('dialog', (dialog) => dialog.dismiss());
+      await clear.click();
+      expect(commands).toEqual([]);
+
+      await page.getByRole('button', { name: 'Manager | Workspace', exact: true }).click();
+      await page.getByText('モデル · mock · manager-model', { exact: true }).waitFor();
+      const input = page.getByRole('textbox', { name: 'メッセージ', exact: true });
+      await input.fill('unsent draft');
+      page.once('dialog', (dialog) => dialog.accept());
+      await clear.click();
+      await page.getByText('Conversation busy', { exact: true }).waitFor();
+      expect(await input.inputValue()).toBe('unsent draft');
+      page.once('dialog', (dialog) => dialog.accept());
+      await clear.click();
+      await page.getByText('Conversation busy', { exact: true }).waitFor({ state: 'hidden' });
+      await vi.waitFor(() => expect(commands).toHaveLength(2));
+      expect(commands[1]).toEqual({ kind: 'message', text: '/clear', target: manager.id, clientOperationId: expect.any(String) });
+      await vi.waitFor(async () => expect(await clear.isEnabled()).toBe(true));
+      expect(await input.inputValue()).toBe('unsent draft');
+    } finally {
+      await closeBrowserFixture(openedPage, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   browserRegressionTest('resizes the chat input from its top edge', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-composer-resize-'));
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;

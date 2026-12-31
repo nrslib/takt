@@ -3,7 +3,7 @@ import { z } from 'zod/v4';
 import { ConversationIdSchema, ManagerConversationAssignmentSchema } from '../../infra/conversations/schema.js';
 import { GoalSummaryInputSchema } from '../../infra/goals/schema.js';
 
-export const CLEAR_COMMAND = '/clear';
+export { CLEAR_COMMAND } from '../../shared/conversations/commands.js';
 export const MAKE_GOAL_COMMAND = '/make-goal';
 
 const id = z.uuid();
