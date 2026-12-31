@@ -303,8 +303,8 @@ steps:
     description: Compare current code against requirements and preceding findings to decide completion, repair, or waiting for external confirmation.
     input_reports:
       from_step: remediation
-      reports:
-        - review-resolution.md
+      reports: [review-resolution.md]
+      include_if_produced: [fix-plan.md]
       optional_if_unrun: true
     tags:
       - review

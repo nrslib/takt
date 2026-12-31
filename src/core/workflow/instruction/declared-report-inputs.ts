@@ -202,8 +202,9 @@ function resolveReportInputEntry(
   }
   const selected = declaration.reports === 'all'
     ? result.reportNames.filter((report) => !inheritedNames.has(basename(report)))
-    : declaration.reports.filter((report) => !inheritedNames.has(basename(report))).map((report) => {
+    : declaration.reports.filter((report) => !inheritedNames.has(basename(report))).flatMap((report) => {
         const matches = result.reportNames.filter((name) => basename(name) === report);
+        if (matches.length === 0 && declaration.includeIfProduced?.includes(report)) return [];
         if (matches.length !== 1) {
           throw new Error(`Report input "${report}" from "${source.name}" has ${matches.length} matching completed reports`);
         }
@@ -245,7 +246,9 @@ function resolveReportInputEntry(
   });
   const availableReports = [...inheritedReports, ...reports];
   return {
-    declaredNames: [...inheritedNames, ...reports.map(({ reference }) => reference)],
+    declaredNames: declaration.reports === 'all'
+      ? [...inheritedNames, ...reports.map(({ reference }) => reference)]
+      : names,
     reports: availableReports,
   };
 }

@@ -11,6 +11,7 @@ export function normalizeRule(rule: {
   appendix?: string;
   requires_user_input?: boolean;
   interactive_only?: boolean;
+  optional_child_result?: boolean;
   command_gates?: 'required' | 'skip';
 }): WorkflowRule {
   if (rule.condition === undefined) throw new Error('Workflow rule requires condition');
@@ -25,6 +26,7 @@ export function normalizeRule(rule: {
     appendix: rule.appendix,
     requiresUserInput: rule.requires_user_input,
     interactiveOnly: rule.interactive_only,
+    ...(rule.optional_child_result ? { optionalChildResult: true } : {}),
     ...(rule.command_gates === undefined ? {} : { commandGates: rule.command_gates }),
   };
 }

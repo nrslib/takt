@@ -88,6 +88,35 @@ describe('declared report inputs', () => {
     expect(f.resolvedText()).not.toContain('review from call 1');
   });
 
+  it.each(['unrun', 'current', 'inherited'])('reserves an unproduced conditional report with a %s source', state => {
+    const f = fixture();
+    f.child.steps.push(makeStep({ name: 'plan', outputContracts: [{ name: 'fix-plan.md', format: 'Plan' }] }));
+    f.consumer.inputReports = {
+      fromStep: 'source', reports: ['review.md', 'fix-plan.md'], includeIfProduced: ['fix-plan.md'], optionalIfUnrun: true,
+    };
+    f.consumer.instruction = '{report:fix-plan.md}';
+    writeFileSync(join(f.reportDir, 'fix-plan.md'), 'UNRELATED-LOCAL-PLAN');
+    if (state !== 'unrun') f.record(1, true);
+    if (state === 'inherited') {
+      const prefix = [buildWorkflowResumePointEntry(f.parent, 'source', 'workflow_call', 1, undefined, 1)];
+      const identity = buildWorkflowStepParticipationIdentity(f.child.name, 'review', prefix);
+      const restored = new ReportExecutionStore(f.reportDir);
+      restored.restoreInheritedReports([{
+        identity, savedIdentity: identity, reportName: 'review.md',
+        reportPath: 'subworkflows/iteration-1--step-source--workflow-child/review.md',
+      }]);
+      f.sharedRuntime.reportExecutions = restored;
+    }
+    const input = f.resolve()!;
+    const prepared = new InstructionBuilder(f.consumer, makeInstructionContext({
+      reportDir: f.reportDir, declaredReportInputs: [input],
+    })).prepare();
+    expect(prepared.text).not.toContain('UNRELATED-LOCAL-PLAN');
+    expect(prepared.text).toContain(formatMissingReportReference('fix-plan.md'));
+    expect(input.declaredNames).toEqual(['review.md', 'fix-plan.md']);
+    if (state !== 'unrun') expect(prepared.text).toContain('review from call 1');
+  });
+
   it.each([true, false])('keeps other declared inputs when the inherited report is recorded=%s', (recorded) => {
     const f = fixture();
     f.record(1, true);

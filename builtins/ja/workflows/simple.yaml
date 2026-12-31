@@ -353,8 +353,8 @@ steps:
     description: 現在のコードを要件と前段の指摘に照合し、完了・修正・外部確認待ちを判定する
     input_reports:
       from_step: remediation
-      reports:
-        - review-resolution.md
+      reports: [review-resolution.md]
+      include_if_produced: [fix-plan.md]
       optional_if_unrun: true
     tags:
       - review

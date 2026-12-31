@@ -181,6 +181,23 @@ loop_monitors:
           next: ABORT
         - condition: 要件を満たす実現可能な打開手段がない
           next: ABORT
+  - cycle: [remediation, final-gate]
+    threshold: 2
+    judge:
+      input_reports:
+        - from_step: remediation
+          reports: [fix-plan.md]
+          history: {previous: 1}
+        - from_step: final-gate
+          reports: [review-resolution.md]
+          history: {previous: 1}
+      persona: supervisor
+      instruction: loop-monitor-reviewers-fix
+      rules:
+        - condition: 前回と異なる具体的な修正・調査・検証が必要で、現行の範囲で実行できる
+          next: remediation
+        - condition: 同じ根拠で差し戻しと修正不要の判定を繰り返しているか、実行できる作業がない
+          next: ABORT
 steps:
   - name: initial-reviewers
     uses: peer-review-suite-call
@@ -270,6 +287,10 @@ steps:
       - condition: 守る義務や修正範囲など、タスク全体の再計画が必要
         return: need_replan
   - name: final-gate
+    input_reports:
+      - from_step: remediation
+        reports: [fix-plan.md]
+        optional_if_unrun: true
     uses: peer-review-final-gate
     with:
       review_knowledge:
@@ -322,6 +343,9 @@ steps:
     rules:
       - condition: COMPLETE
         next: reviewers
+      - condition: no_fix
+        optional_child_result: true
+        next: final-gate
       - condition: need_replan
         return: need_replan
       - condition: ABORT

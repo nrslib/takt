@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 vi.mock('../agents/runner.js', () => ({ runAgent: vi.fn() }));
@@ -21,12 +21,13 @@ vi.mock('../shared/utils/index.js', async (importOriginal) => ({
 import { runAgent } from '../agents/runner.js';
 import { getAllParallelSubSteps, type WorkflowConfig } from '../core/models/types.js';
 import { WorkflowEngine } from '../core/workflow/index.js';
+import { reportInputNames } from '../core/workflow/report-input-contract.js';
 import { writePhaseReportFixture } from './helpers/phase-report-fixture.js';
 import { ReportPhaseGenerationError, runReportPhase, runStatusJudgmentPhase } from '../core/workflow/phase-runner.js';
 import { invalidateAllResolvedConfigCache, invalidateGlobalConfigCache } from '../infra/config/index.js';
 import { loadWorkflowFromFile } from '../infra/config/loaders/workflowLoader.js';
 import { normalizeWorkflowConfig } from '../infra/config/loaders/workflowParser.js';
-import { createWorkflowCallOptions } from './helpers/engine-workflow-call-shared.js';
+import { createWorkflowCallOptions, writeWorkflow } from './helpers/engine-workflow-call-shared.js';
 import { cleanupWorkflowEngine, createTestTmpDir, makeResponse } from './engine-test-helpers.js';
 import { mockRuleEvaluation } from './rule-evaluator-test-double.js';
 
@@ -38,7 +39,7 @@ const workflows = [
 const cases = (['en', 'ja'] as const).flatMap(language =>
   workflows.map(name => ({ language, name })));
 type Scenario =
-  | 'no_fix' | 'missing_resolution' | 'fixed' | 'missing_fix_report'
+  | 'no_fix' | 'empty_plan' | 'empty_then_no_fix' | 'missing_resolution' | 'fixed' | 'missing_fix_report'
   | 'missing_first_fix_report' | 'failed_fix_plan' | 'failed_verification_report'
   | 'failed_verification_replan' | 'failed_fix_retry';
 
@@ -96,6 +97,7 @@ describe('review-remediation return routing and report handoff', () => {
     const prompts: Array<{ step: string; text: string }> = [];
     const writtenReports: string[] = [];
     let verificationCount = 0;
+    let judgmentCount = 0;
     vi.mocked(runAgent).mockImplementation(async (persona, prompt, options) => {
       options?.onPromptResolved?.({ systemPrompt: String(persona), userInstruction: prompt });
       if (options?.executionPhase === 1 && options.workflowMeta?.currentStep) {
@@ -105,8 +107,12 @@ describe('review-remediation return routing and report handoff', () => {
     });
     vi.mocked(runStatusJudgmentPhase).mockResolvedValue({ label: 'approved', method: 'auto_select' });
     vi.mocked(mockRuleEvaluation).mockImplementation((step) => {
+      if (scenario === 'empty_then_no_fix' && step.name === 'supervise') {
+        return { index: judgmentCount++ === 0 ? 2 : 1, method: 'phase3_tag' };
+      }
       const index = step.name === 'review-adjudication'
-        ? scenario === 'no_fix' || scenario === 'missing_resolution' ? 1 : 0
+        ? scenario === 'no_fix' || scenario === 'missing_resolution' || judgmentCount > 0 ? 1 : 0
+        : step.name === 'fix-plan' && (scenario === 'empty_plan' || scenario === 'empty_then_no_fix') ? 3
         : step.name === 'fix-verifier' && scenario === 'failed_fix_retry'
           ? verificationCount++ === 0 ? 2 : 0
         : step.name === 'fix-verifier' && scenario === 'failed_verification_replan'
@@ -147,6 +153,10 @@ describe('review-remediation return routing and report handoff', () => {
     engine = new WorkflowEngine(config, project, 'Adjudicate and repair the review', createWorkflowCallOptions(project, {
       language,
       reportDirName: 'test-report-dir',
+      inheritedReportInputs: scenario === 'empty_then_no_fix' ? {
+        declaredNames: ['fix-plan.md'],
+        reports: [{ reference: 'fix-plan.md', scope: 'declared-producer', content: 'STALE_PARENT_PLAN' }],
+      } : undefined,
     }));
     const abortReasons: string[] = [];
     const abortFailures: Array<{ kind: string; failureCategory?: string }> = [];
@@ -181,6 +191,47 @@ describe('review-remediation return routing and report handoff', () => {
       expect(prompts.some(prompt => prompt.step === 'fix-plan')).toBe(false);
     },
   );
+
+  it.each(cases.filter(({ name }) => isReviewFix(name)))(
+    '$language/$name ignores unrelated nested reports with the same basename in custom remediation',
+    ({ language, name }) => {
+      const child = readFileSync(join(process.cwd(), 'builtins', language, 'workflows', 'review-remediation.yaml'), 'utf8');
+      writeWorkflow(project, 'review-remediation.yaml', child + ['a', 'b'].map(folder => `
+  - name: summary-${folder}
+    persona: supervisor
+    instruction: Summarize
+    output_contracts:
+      report: [{ name: ${folder}/summary.md, format: supervisor-summary }]
+    rules: [{ condition: done, next: COMPLETE }]
+`).join(''));
+      writeFileSync(join(project, '.takt', 'config.yaml'), `language: ${language}\n`);
+      const workflow = loadFocusedWorkflow(project, language, name);
+      const gate = workflow.steps.find(step => step.name === 'final-gate')!;
+      const context = { ...createWorkflowCallOptions(project), lookupCwd: project };
+      expect(reportInputNames(workflow, gate, context).flat().sort()).toEqual(['fix-plan.md', 'review-resolution.md']);
+    },
+  );
+
+  it.each(cases)('$language/$name sends an empty repair plan to independent judgment', async ({ language, name }) => {
+    const { state, prompts, abortReasons } = await run(language, name, 'empty_plan');
+    const destination = name === 'simple-mini' ? 'follow-up-review' : 'supervise';
+    expect(state.status, abortReasons.join('; ')).toBe('completed');
+    expect(prompts.map(prompt => prompt.step)).toEqual(['review-adjudication', 'fix-plan', destination]);
+    expect(prompts.at(-1)?.text).toContain('### remediation: review-resolution.md\nADJUDICATION_DECISION_EVIDENCE');
+    expect(prompts.at(-1)?.text).toContain('### remediation: fix-plan.md\nFIX_PLAN_EVIDENCE');
+  });
+
+  it.each(['ja', 'en'])('%s excludes a previous empty repair plan after a fresh adjudication', async language => {
+    const { state, prompts, abortReasons } = await run(language, 'simple-core', 'empty_then_no_fix');
+    expect(state.status, abortReasons.join('; ')).toBe('completed');
+    expect(prompts.map(prompt => prompt.step)).toEqual([
+      'review-adjudication', 'fix-plan', 'supervise', 'review-adjudication', 'supervise',
+    ]);
+    expect(prompts[2]?.text).toContain('FIX_PLAN_EVIDENCE');
+    expect(prompts.at(-1)?.text).toContain('ADJUDICATION_DECISION_EVIDENCE');
+    expect(prompts.at(-1)?.text).not.toContain('FIX_PLAN_EVIDENCE');
+    expect(prompts.at(-1)?.text).not.toContain('STALE_PARENT_PLAN');
+  });
 
   async function expectNoFixRoutesToIndependentJudgment(language: string, name: string) {
     const { state, prompts, writtenReports, abortReasons } = await run(language, name, 'no_fix');

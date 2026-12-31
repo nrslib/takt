@@ -18,6 +18,16 @@ describe('report input declarations and rendering', () => {
     ]);
   });
 
+  it('reserves conditional reports alongside required names without changing the required set', () => {
+    const input = { from_step: 'repair', reports: ['resolution.md'], include_if_produced: ['plan.md'] };
+    expect(normalizeReportInputs(WorkflowReportInputRawSchema.parse(input))).toMatchObject({
+      reports: ['resolution.md', 'plan.md'], includeIfProduced: ['plan.md'],
+    });
+    for (const incompatible of [{ reports: 'all' }, { previous_only: true }, { fallback_from_step: 'other' }]) {
+      expect(WorkflowReportInputRawSchema.safeParse({ ...input, ...incompatible }).success).toBe(false);
+    }
+  });
+
   it.each(['single', 'array'] as const)('rejects removed prefer_latest in a %s declaration', (form) => {
     const entry = { from_step: 'follow-up', fallback_from_step: 'review', reports: ['review.md'], prefer_latest: true };
     expect(WorkflowReportInputRawSchema.safeParse(form === 'single' ? entry : [entry]).success).toBe(false);
