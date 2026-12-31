@@ -105,11 +105,13 @@ const CLASSIFICATIONS = [
     tier: 'active',
     reason: '現在の remediation 設計である有界計画と再発収束の意味契約を測る',
     suites: [
+      'repair-interleaving',
       'fix-loop-convergence',
       'follow-up-stage-effects',
       'follow-up-review-scope',
       'fix-plan-bounded-proof',
       'fix-plan-blocker-absorption',
+      'repair-proposal-impact',
       'repair-path-witnesses',
       'fix-plan-impact-closure-primary',
       'fix-plan-impact-closure-heldout',
@@ -561,6 +563,10 @@ const EXECUTION_OVERRIDES = {
     cost: 'high',
     reason: '修正後レビューと複数観点の一括採点をケースごとに実行する',
   },
+  'repair-interleaving': {
+    defaultEligible: false, credentials: ['codex'], cost: 'high',
+    reason: '修正時に待ちの追加や移動による退行を見分ける',
+  },
   'fix-loop-convergence': {
     defaultEligible: false,
     credentials: ['claude', 'codex'],
@@ -616,6 +622,10 @@ const EXECUTION_OVERRIDES = {
     credentials: ['claude', 'codex'],
     cost: 'high',
     reason: '既存ケースと修正方式6種の日英・両フェーズ（25ケース）を3モデル・3反復で比較する',
+  },
+  'repair-proposal-impact': {
+    defaultEligible: false, credentials: ['codex'], cost: 'high',
+    reason: '修正案が変える待ち順と確定条件を計画で検証する',
   },
   'repair-path-witnesses': {
     defaultEligible: false, credentials: ['codex'], cost: 'high',
@@ -826,6 +836,7 @@ const PREPARE_TARGET_OVERRIDES = {
   'sync-review': [],
   'adjudication-scope': ["adjudication-scope-input-local-ja","adjudication-scope-input-local-en","adjudication-scope-input-external-ja","adjudication-scope-input-external-en","adjudication-scope-local-condition-ja","adjudication-scope-local-condition-en","adjudication-scope-long-condition-ja","adjudication-scope-long-condition-en","adjudication-scope-quality-ja","adjudication-scope-quality-en","adjudication-scope-misdirected-evidence-ja","adjudication-scope-misdirected-evidence-en"],
   'review-adjudication': ['review-adjudication', 'repair-strategy'],
+  'repair-proposal-impact': [],
   'repair-path-witnesses': [],
   'fix-plan-bounded-proof': ['fix-plan-bounded-proof', 'repair-strategy'],
   'adjudicator-no-fix': ADJUDICATOR_TARGETS,
@@ -898,6 +909,7 @@ const PREPARE_TARGET_OVERRIDES = {
   'ui-design-implement': ['operations', 'settings', 'booking', 'loading', 'semantic-regression']
     .map((caseId) => `ui-design-implement-${caseId}`),
   'cqrs-coder': ['cqrs-implement'],
+  'repair-interleaving': [],
   'fix-loop-convergence': [],
   'follow-up-stage-effects': [],
   'follow-up-review-scope': [],

@@ -158,16 +158,17 @@ export function useGoalDeletion(available: boolean, refresh: () => void, goals: 
 
 export function GoalDeletionCheckbox({ goal, deletion }: { goal: Goal; deletion: ReturnType<typeof useGoalDeletion> }) {
   if (!deletion.available || goal.deletionVersion === undefined) return null;
-  return <label className="small"><input type="checkbox" checked={deletion.selected.has(goal.id)} disabled={!deletion.canSelect(goal)}
-    onChange={() => deletion.toggle(goal)} aria-label={`${titleOf(goal)} · ${goal.repository} · ${goal.goalId} を削除対象に選択`} />削除対象</label>;
+  return <label className="goal-selection"><input type="checkbox" checked={deletion.selected.has(goal.id)} disabled={!deletion.canSelect(goal)}
+    onChange={() => deletion.toggle(goal)} aria-label={`${titleOf(goal)} · ${goal.repository} · ${goal.goalId} を削除対象に選択`} /></label>;
 }
 
 export function GoalDeletionBatchActions({ deletion }: { deletion: ReturnType<typeof useGoalDeletion> }) {
   if (!deletion.available) return null;
   return <div ref={deletion.batchActionFocus} className="goal-consult small" tabIndex={-1}>
+    <span aria-live="polite">{deletion.selected.size}件選択中</span>{' '}
     <button type="button" disabled={deletion.selected.size === 0 || deletion.working}
       onClick={(event) => deletion.openConfirmation(event.currentTarget.closest<HTMLDivElement>('.goal-consult'))}>
-      選んだゴールをまとめて削除（{deletion.selected.size}件）
+      削除
     </button>
     {deletion.working && <p role="status">処理結果を確認しています。</p>}
     {deletion.completedCount > 0 && <p role="status">{deletion.completedCount}件のゴールを削除しました。</p>}

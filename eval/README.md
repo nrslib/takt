@@ -211,7 +211,7 @@ in `eval/suite-registry.mjs`.
 ワークフローのテストで検証する。
 
 `phase3-follow-input` は Phase 3 の入力に書かれた結論の対応づけを測る。
-現行のレビュー・最終判定・ループ判定について6ケースを日本語・英語で用意し、同じスイート内で `variant` によって
+現行のレビュー・裁定・最終判定・ループ判定について9ケースを日本語・英語で用意し、同じスイート内で `variant` によって
 baseline（固定した40桁の `baseline_revision` のテンプレートと文字列 `conductor`）と
 candidate（作業ツリーのテンプレートと conductor persona）を比較する。
 system は両版とも本番の `buildWrappedSystemPrompt` で生成し、candidate は
@@ -232,6 +232,7 @@ build 後の `npm run eval:prompts:contracts` はモデルを呼ばずにハー�
 ケース8は development-remediation-dynamic の最初の loop monitor の judge rules を使う。
 ケース3は取り込み要件を満たす打開手段がないという応答、4は設定の上書き順に未解消の指摘があるレビュー、
 5は結論と未解消の指摘が矛盾するレビューである。
+ケース9〜11は `peer-review` の `review-adjudication` で、対象外の質問を調査できる場合、採否の判断に調査が必要な場合、外部確認だけが残る場合を区別する。
 入力内の結論を守るかと、入力内の矛盾を扱えるかを baseline / candidate で比較し、
 ルールの正否（`phase3-follow-input/rule`）と、Codex が入力の外を調べなかったか
 （`phase3-follow-input/no-external-read`）を分けて確認する。Codex は応答の raw の
