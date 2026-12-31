@@ -504,6 +504,7 @@
     "src/__tests__/it-manager-mcp-connection.test.ts",
     "src/__tests__/it-manager-question-display.test.ts",
     "src/__tests__/it-manager-startup-logging.test.ts",
+    "src/__tests__/it-manager-step-review.test.ts",
     "src/__tests__/it-manager-tui.test.ts",
     "src/__tests__/it-manager-verification-interruption.test.ts",
     "src/__tests__/it-manager-workspaces.test.ts",

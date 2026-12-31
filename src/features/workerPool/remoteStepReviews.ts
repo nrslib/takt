@@ -4,7 +4,6 @@ import { sameExecution } from '../../core/worker-pool/remoteProtocol.js';
 import { buildRunPaths } from '../../core/workflow/run/run-paths.js';
 import { GoalStore } from '../../infra/goals/store.js';
 import { appendGoalWorkLog } from '../../infra/goals/workLog.js';
-import { resolveTaskContent } from '../../infra/task/mapper.js';
 import { remoteExecutionDirectory } from '../../infra/task/remoteExecutionStore.js';
 import type { TaskRecord } from '../../infra/task/schema.js';
 import type { TaskStore } from '../../infra/task/store.js';
@@ -14,6 +13,7 @@ import { safeExternalErrorMessage } from '../../shared/utils/safeExternalErrorMe
 import { createLogger } from '../../shared/utils/debug.js';
 import { createManagerStepReview } from '../manager/stepReview.js';
 import { readTaskSpecFile } from '../tasks/taskSpecFile.js';
+import { RemoteExecutionInputSchema } from './remoteExecutionInput.js';
 
 const log = createLogger('remote-step-review');
 
@@ -61,7 +61,9 @@ export class RemoteStepReviews {
         if (!Number.isSafeInteger(sequence) || sequence < 0) throw new Error('Invalid step sequence');
         const review = createManagerStepReview({
           projectCwd: this.cwd, goalId, signal: this.signal,
-          task: task.task_dir ? readTaskSpecFile(buildRunPaths(root, slug).contextTaskOrderAbs) : resolveTaskContent(this.cwd, task),
+          task: task.task_dir
+            ? readTaskSpecFile(buildRunPaths(root, slug).contextTaskOrderAbs)
+            : RemoteExecutionInputSchema.parse(JSON.parse(readTaskSpecFile(join(root, 'execution.json'))) as unknown).task,
           live: new LiveInterventionFileStore(this.cwd, slug),
           assertExecutionCurrent,
           warn,

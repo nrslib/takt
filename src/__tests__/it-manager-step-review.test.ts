@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { deferred } from './helpers/daemon-turn.js';
 import { executeIsolatedStructuredInternalAgent } from '../agents/agent-usecases.js';
 import { bindManagerStepReview } from '../features/manager/stepReview.js';
 import { GoalStore } from '../infra/goals/store.js';
@@ -171,7 +172,7 @@ describe('Manager step review', () => {
   });
 
   it('discards an unsent finding after a goal revision', async () => {
-    const result = Promise.withResolvers<typeof deviation>();
+    const result = deferred<typeof deviation>();
     judge.mockReturnValue(result.promise);
     const finish = start();
     complete('outside scope');
@@ -202,7 +203,13 @@ describe('Manager step review', () => {
     mkdirSync(directory, { recursive: true });
     writeFileSync(join(directory, 'input-manifest.json'),
       JSON.stringify({ version: 1, runSlug: 'test-run', directories: [], files: [] }), { mode: 0o600 });
-    store.update(() => ({ tasks: [TaskRecordSchema.parse({ name: 'task', content: 'local goals', status: 'running',
+    mkdirSync(join(directory, 'input'));
+    writeFileSync(join(directory, 'input', 'execution.json'), JSON.stringify({
+      version: 1, runSlug: 'test-run', task: 'original assignment', taskConfig: { workflow: 'test' },
+      hasTaskSpec: false, openCode: {}, project: {}, global: {}, projectTrace: {}, globalTrace: {}, runtime: { profileOrigins: [] },
+    }));
+    writeFileSync(join(projectCwd, 'task.md'), 'edited after assignment');
+    store.update(() => ({ tasks: [TaskRecordSchema.parse({ name: 'task', content_file: 'task.md', status: 'running',
       created_at: new Date().toISOString(), started_at: new Date().toISOString(), completed_at: null, goal_id: goalId,
       remote_assignment: assignment, execution_id: executionId, run_slug: 'test-run' })] }));
     const reviews = new RemoteStepReviews(projectCwd, store, new AbortController().signal);
@@ -218,11 +225,12 @@ describe('Manager step review', () => {
     const result = await lifecycle.request({ ...request, command: { kind: 'controls', acknowledgedSequence: 0 } }, vi.fn());
     expect(result).toMatchObject({ response: { controls: [{ kind: 'tell', instructionId: 1 }] } });
     expect(judge).toHaveBeenCalledOnce();
+    expect(JSON.parse(judge.mock.calls[0]![1]).task).toBe('original assignment');
     judge.mockRejectedValueOnce(new Error('sensitive provider detail'));
     await lifecycle.request({ ...request, command: { ...command, sequence: 2 } }, vi.fn());
     await vi.waitFor(() => expect(goals.getSync(goalId).workLog[1]?.summary).toContain('Manager step review failed'));
     expect(goals.getSync(goalId).workLog[1]?.summary).not.toContain('sensitive provider detail');
-    const last = Promise.withResolvers<typeof deviation>();
+    const last = deferred<typeof deviation>();
     judge.mockReturnValueOnce(last.promise);
     await lifecycle.request({ ...request, command: { ...command, sequence: 3 } }, vi.fn());
     const finish = lifecycle.request({ ...request, command: { ...command, sequence: 4, step: null } }, vi.fn());
@@ -235,7 +243,7 @@ describe('Manager step review', () => {
   });
 
   it('checks every repeated completion without sending an outdated decision while the run advances', async () => {
-    const first = Promise.withResolvers<typeof deviation>();
+    const first = deferred<typeof deviation>();
     judge.mockReturnValueOnce(first.promise).mockResolvedValue(aligned);
     const finish = start();
     complete('first');
@@ -265,7 +273,7 @@ describe('Manager step review', () => {
   });
 
   it('bounds the final wait and discards a late response even when the provider ignores cancellation', async () => {
-    const result = Promise.withResolvers<typeof deviation>();
+    const result = deferred<typeof deviation>();
     judge.mockReturnValue(result.promise);
     const finish = start();
     complete('external lookup');
