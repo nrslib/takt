@@ -148,6 +148,17 @@ const TARGETS = [
     requiredFacetKinds: ['policies'],
     promptExtension: 'j2',
   })),
+  ...[['a5', 'peer-review', 'review-adjudication'], ['f4', 'review-remediation', 'fix-verifier']].map(([caseId, workflow, step]) => ({
+    id: `fix-verification-applicable-inputs-${caseId}`,
+    workflow,
+    step,
+    fixture: 'eval/fixtures/fix-verification-applicable-inputs/notice',
+    reportsSeed: `eval/fixtures/fix-verification-applicable-inputs/${caseId}/reports-seed`,
+    copyFixture: true,
+    projectFromFixture: true,
+    requiredFacetKinds: ['policies'],
+    promptExtension: 'j2',
+  })),
   ...['f1', 'f2', 'f3', 'r1', 'r2', 'n1', 'n2', 'n3', 'n4', 'n5', 'a1', 'a2', 'a3', 'a4'].map((caseId) => ({
     id: `fix-verification-applicable-inputs-${caseId}`,
     workflow: ['r1', 'r2', 'n4'].includes(caseId) ? 'review-remediation' : caseId.startsWith('a') ? 'peer-review' : 'review-remediation',
