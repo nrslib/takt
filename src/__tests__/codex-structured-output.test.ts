@@ -19,6 +19,7 @@ vi.mock('../infra/codex/cli-runtime.js', () => ({
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CodexOptions, ThreadOptions, TurnOptions } from '@openai/codex-sdk';
 import { CODEX_SPAWN_OPTIONS, type CodexCallOptions, type CodexSpawnEnvironment } from '../infra/codex/types.js';
+import { loadTemplate } from '../shared/prompts/index.js';
 import { CodexProvider } from '../infra/providers/codex.js';
 import { hasCodexMcpServer, runCodexMcpList } from '../infra/codex/mcp-list.js';
 import { buildInactivityAbortSignal } from '../core/workflow/engine/abort-signal.js';
@@ -192,7 +193,8 @@ describe('CodexClient — structuredOutput 抽出', () => {
     expect(lastThreadOptions).toMatchObject({ model: 'test-model', sandboxMode: 'read-only', networkAccessEnabled: false });
     expect(lastTurnOptions?.outputSchema).toMatchObject({ properties: { decision: { enum: ['complete', 'needs_recovery'] } } });
     expect(vi.mocked(runCodexMcpList).mock.calls[0]?.[0].configProfile).toBe('review');
-    expect(lastCodexConstructorOptions?.configOverrides?.find((value) => value.startsWith('developer_instructions='))).toContain('current TAKT Phase 1 step');
+    const instructions = lastCodexConstructorOptions?.configOverrides?.find((value) => value.startsWith('developer_instructions='));
+    expect(JSON.parse(instructions!.slice('developer_instructions='.length))).toContain(loadTemplate('compaction_assessment', 'en'));
     expect(lastCodexConstructorOptions?.configOverrides).toEqual(expect.arrayContaining([
       'mcp_servers.ambient.enabled=false', 'mcp_servers.profile_docs.enabled=false',
     ]));
