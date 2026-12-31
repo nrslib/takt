@@ -1021,7 +1021,16 @@ An agent step, `workflow_call`, or parallel parent/sub-step can declare report i
 
 `reports: all` selects all reports produced by the source's completed execution, including selected parallel reviewers and nested calls. An explicit list selects those public report file names and rejects missing or ambiguous matches. `{report:filename}` inserts a selected report's body at that position, even when another report with the same name exists in the consumer's local or ancestor scope. If `reports: all` selects several reports with that name, a single `{report:filename}` is ambiguous and fails. Selected reports without a placeholder are appended to the agent's Phase 1 instruction. Names selected across declared producers must be unique, including `reports: all` and optional unrun sources; doctor and runtime reject ambiguous declarations even without a placeholder. A `workflow_call` passes the same selected inputs to its child agents, including through nested calls. A parallel parent's declaration applies to its children unless a child declares its own inputs. A missing, incomplete, or unrelated report fails the step; TAKT does not search neighboring report directories. Use `optional_if_unrun: true` only when a valid route reaches the consumer before its source has executed. Before the source runs, its contracted report names are reserved, so `{report:filename}` cannot fall back to an unrelated local or ancestor report of the same name. Once the source starts, its reports are required.
 
-Use `reports: [review-resolution.md]` with `include_if_produced: [fix-plan.md]` to require the decision and include the plan only when the same completed execution produced it. An absent plan still reserves its name, so a local or inherited report cannot take its place. A missing report from a step that ran or an ambiguous report name still fails. Use `include_if_produced` with an explicit list of reports from a single producer. It cannot be combined with `fallback_from_step` or `previous_only`.
+This example requires the decision and includes the plan only when the same completed execution produced it. An absent plan still reserves its name, so a local or inherited report cannot take its place. A missing report from a step that ran or an ambiguous report name still fails. Use `include_if_produced` with an explicit list of reports from a single producer. It cannot be combined with `fallback_from_step` or `previous_only`.
+
+```yaml
+input_reports:
+  from_step: remediation
+  reports:
+    - review-resolution.md
+  include_if_produced:
+    - fix-plan.md
+```
 
 `fallback_from_step` selects a completed report from another step with the same report contract only while `from_step` has not run. An incomplete or missing report after the primary source starts still fails. `previous_only: true` with the consumer's own step as `from_step` selects the latest completed report before the current execution. It marks an absent previous version as unavailable. `previous_only` requires explicit report names and cannot be combined with `fallback_from_step` or `optional_if_unrun`.
 

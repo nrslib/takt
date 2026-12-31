@@ -82,8 +82,10 @@ steps:
     description: Check requirement fulfillment and finding resolution against current code and preceding reports to decide whether to complete, repair, or replan.
     input_reports:
       from_step: remediation
-      reports: [review-resolution.md]
-      include_if_produced: [fix-plan.md]
+      reports:
+        - review-resolution.md
+      include_if_produced:
+        - fix-plan.md
       optional_if_unrun: true
     kind: workflow_call
     call: final-gate

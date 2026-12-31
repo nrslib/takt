@@ -201,8 +201,12 @@ describe('review-remediation return routing and report handoff', () => {
     persona: supervisor
     instruction: Summarize
     output_contracts:
-      report: [{ name: ${folder}/summary.md, format: supervisor-summary }]
-    rules: [{ condition: done, next: COMPLETE }]
+      report:
+        - name: ${folder}/summary.md
+          format: supervisor-summary
+    rules:
+      - condition: done
+        next: COMPLETE
 `).join(''));
       writeFileSync(join(project, '.takt', 'config.yaml'), `language: ${language}\n`);
       const workflow = loadFocusedWorkflow(project, language, name);

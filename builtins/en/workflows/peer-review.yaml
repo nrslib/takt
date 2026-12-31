@@ -183,15 +183,19 @@ loop_monitors:
           next: ABORT
         - condition: No feasible action can satisfy the requirements
           next: ABORT
-  - cycle: [remediation, final-gate]
+  - cycle:
+      - remediation
+      - final-gate
     threshold: 2
     judge:
       input_reports:
         - from_step: remediation
-          reports: [fix-plan.md]
+          reports:
+            - fix-plan.md
           history: {previous: 1}
         - from_step: final-gate
-          reports: [review-resolution.md]
+          reports:
+            - review-resolution.md
           history: {previous: 1}
       persona: supervisor
       instruction: loop-monitor-reviewers-fix
@@ -291,7 +295,8 @@ steps:
   - name: final-gate
     input_reports:
       - from_step: remediation
-        reports: [fix-plan.md]
+        reports:
+          - fix-plan.md
         optional_if_unrun: true
     uses: peer-review-final-gate
     with:
