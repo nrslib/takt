@@ -13,12 +13,13 @@ import { LiveInterventionClosedError, type LiveInterventionFileStore } from '../
 import { createLogger } from '../../shared/utils/debug.js';
 import { safeExternalErrorMessage } from '../../shared/utils/safeExternalErrorMessage.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
-import { truncateUtf8 } from '../../shared/utils/utf8.js';
 import { resolveAssistantProviderModel } from '../interactive/assistantConfig.js';
 
 const log = createLogger('manager-step-review');
 const FINISH_TIMEOUT_MS = 15_000;
 const WARNING_RESERVE_MS = 1_000;
+// Even after JSON escaping, 32 names of 512 characters fit in a 128 KiB work log entry.
+const NAMES_PER_WARNING = 32;
 const decisionSchema = z.object({
   decision: z.enum(['continue', 'correct', 'resolved']),
   evidence: z.string().trim().max(2048),
@@ -109,11 +110,12 @@ export function createManagerStepReview(
     const before = live.read();
     config ??= resolveReview(projectCwd);
     const abortSignal = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
+    const isCurrentGoal = (current: typeof goal) => current.executionStatus === 'active'
+      && current.status === goal.status && current.acceptanceCriteriaVersion === goal.acceptanceCriteriaVersion;
     const checkGoal = (current: typeof goal) => {
       abortSignal.throwIfAborted();
       assertExecutionCurrent();
-      if (current.executionStatus !== 'active' || current.status !== goal.status
-        || current.acceptanceCriteriaVersion !== goal.acceptanceCriteriaVersion) throw new Error('Step review superseded');
+      if (!isCurrentGoal(current)) throw new Error('Step review superseded');
     };
     const { prompt, resolution } = config;
     const input = JSON.stringify({
@@ -134,17 +136,20 @@ export function createManagerStepReview(
     };
     let decision = await judge().catch(() => undefined);
     if (!decision && !judgeSignal.aborted) {
-      checkGoal(goals.getSync(goalId));
-      if (live.read().issuedTotal !== before.issuedTotal) throw new Error('Step review superseded');
-      decision = await judge().catch(() => undefined);
+      assertExecutionCurrent();
+      if (isCurrentGoal(goals.getSync(goalId)) && live.read().issuedTotal === before.issuedTotal) {
+        decision = await judge().catch(() => undefined);
+      }
     }
     if (!decision) {
       if (!signal.aborted) {
         if (endJudgments.signal.aborted) steps.push(...pending.splice(0));
-        const names = steps.map(step => JSON.stringify(sanitizeSensitiveText(step.name))).join(', ');
         const reason = judgeSignal.aborted ? 'timed out' : 'failed';
         const deadline = AbortSignal.any([stop.signal, AbortSignal.timeout(FINISH_TIMEOUT_MS)]);
-        await onJudgmentFailure(`Manager step review ${reason}: ${truncateUtf8(names, 4096).value}`, deadline);
+        for (let i = 0; i < steps.length && !deadline.aborted && !signal.aborted; i += NAMES_PER_WARNING) {
+          const names = steps.slice(i, i + NAMES_PER_WARNING).map(step => sanitizeSensitiveText(step.name));
+          await onJudgmentFailure(`Manager step review ${reason}: ${JSON.stringify(names)}`, deadline);
+        }
       }
       return;
     }

@@ -314,6 +314,20 @@ describe('Manager step review', () => {
     expect(goals.getSync(goalId).workLog[0]!.summary).toContain('Added GitHub integration');
   });
 
+  it('records a failed batch without retrying stale input after an agreement change', async () => {
+    judge.mockImplementationOnce(async () => {
+      await goals.update(goalId, goal => ({ ...goal, acceptanceCriteriaVersion: goal.acceptanceCriteriaVersion + 1 }));
+      throw new Error('unavailable');
+    });
+    const finish = start();
+    const names = Array.from({ length: 40 }, (_, i) => 'a'.repeat(510) + String(i).padStart(2, '0'));
+    for (const name of names) engine.emit('step:complete', { name }, response, '', name, []);
+    await finish();
+    expect(judge).toHaveBeenCalledOnce();
+    const warnings = goals.getSync(goalId).workLog.map(entry => entry.summary).join('\n');
+    for (const name of names) expect(warnings).toContain(name);
+  });
+
   it('waits for a failed judgment warning before releasing task ownership', async () => {
     judge.mockRejectedValue(new Error('unavailable'));
     const finish = start();
