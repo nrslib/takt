@@ -6317,15 +6317,19 @@ steps:
       const row = (goal: Goal): Locator => surface === 'Goals'
         ? panel.getByRole('listitem').filter({ has: page.getByText(goal.title!, { exact: true }) })
         : board.locator('.goal-card-group').filter({ has: page.getByText(goal.title!, { exact: true }) });
+      const remove = root.getByRole('button', { name: '削除', exact: true });
+      expect(await remove.isDisabled()).toBe(true);
       for (const goal of selected) {
         await row(goal).waitFor();
-        await row(goal).getByRole('checkbox').check();
+        await row(goal).getByRole('checkbox', {
+          name: `${goal.title} · ${goal.repository} · ${goal.goalId} を削除対象に選択`, exact: true,
+        }).check();
         expect(await row(goal).getByRole('checkbox').isChecked()).toBe(true);
       }
       await row(selected[1]!).getByRole('checkbox').uncheck();
       expect(await row(selected[1]!).getByRole('checkbox').isChecked()).toBe(false);
       expect(await page.getByRole('dialog', { name: 'ゴールの詳細', exact: true }).count()).toBe(0);
-      const remove = root.getByRole('button', { name: /削除/u });
+      await root.getByText('2件選択中', { exact: true }).waitFor();
       await remove.click();
       const confirmation = page.getByRole('dialog').filter({ has: page.getByRole('button', { name: '削除する', exact: true }) });
       await confirmation.getByRole('button', { name: 'キャンセル', exact: true }).and(page.locator(':focus')).waitFor();

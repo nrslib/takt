@@ -91,8 +91,8 @@ export class TaskRunner {
     this.lifecycle.clearCompletedPrMergeWorktree(taskName);
   }
 
-  recordPrMergeClonePrepared(taskName: string, executionId?: string): void {
-    this.lifecycle.recordPrMergeClonePrepared(taskName, executionId);
+  recordPrMergeClonePrepared(taskName: string, executionId?: string, initialHeadSha?: string): void {
+    this.lifecycle.recordPrMergeClonePrepared(taskName, executionId, initialHeadSha);
   }
 
   recordPrMergeKnownRemoteHead(taskName: string, headSha: string, executionId?: string): void {
