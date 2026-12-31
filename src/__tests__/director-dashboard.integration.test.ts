@@ -3603,22 +3603,25 @@ it('serves saved specifications for new Director proposals with sensitive text r
   const client = await openTui(director);
   const objective = 'Show the delivery agreement';
   const credential = 'fixture-credential-value';
+  const compatibility = `Keep password="${credential}" out of logs`;
   const gherkin = `Feature: Delivery\n  Scenario: Approved delivery\n    Given password="${credential}"`;
   const quint = 'module Delivery { val accepted = true }';
   const alloy = 'sig Delivery {}';
   const specifications = { gherkin, quint, alloy };
   const managerId = conversationId(manager(repository));
-  const summary = { objective, repositoryDirectory: repository, managerId,
+  const summary = { objective, compatibility, repositoryDirectory: repository, managerId,
     acceptanceCriteria: ['The delivery result is observable'], constraints: [], outOfScope: [], specifications };
   proposalResponses.set(objective, { summary, proposalAction: { kind: 'create' } });
   expect(await client.submit({ kind: 'message', text: objective, requestProposal: true })).toMatchObject({ kind: 'accepted' });
   await fixture.settled();
 
   const saved = (await fixture.store.read(conversationId(director)))!.record.proposals;
+  expect(saved[0]?.summary.compatibility).toBe(compatibility);
   expect(saved[0]?.summary.specifications).toEqual(specifications);
   const state = await json('state?target=director');
   expect(state.conversation.proposals).toEqual([expect.objectContaining({
     proposalId: saved[0]?.proposalId,
+    compatibility: compatibility.replace(credential, '[REDACTED]'),
     specifications: { gherkin: gherkin.replace(credential, '[REDACTED]'), quint, alloy },
   })]);
   expect(JSON.stringify(state)).not.toContain(credential);

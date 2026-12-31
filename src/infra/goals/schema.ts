@@ -151,6 +151,7 @@ const summaryShape = {
   objective: goalText,
   outOfScope: z.array(goalText),
   acceptanceCriteria: z.array(goalText).min(1),
+  compatibility: goalText.optional(),
   constraints: z.array(goalText),
   specifications: GoalSpecificationsSchema.optional(),
 };
@@ -158,7 +159,7 @@ const summaryShape = {
 export const GoalAgreementSchema = z.object(summaryShape).strict();
 export type GoalAgreement = z.infer<typeof GoalAgreementSchema>;
 export const GoalAgreementChangeSchema = z.object({
-  path: z.enum(['objective', 'outOfScope', 'acceptanceCriteria', 'constraints', 'specifications.gherkin', 'specifications.quint', 'specifications.alloy']),
+  path: z.enum(['objective', 'outOfScope', 'acceptanceCriteria', 'compatibility', 'constraints', 'specifications.gherkin', 'specifications.quint', 'specifications.alloy']),
   previous: z.string().max(512), proposed: z.string().max(512), truncated: z.boolean(),
 }).strict();
 export type GoalAgreementChange = z.infer<typeof GoalAgreementChangeSchema>;

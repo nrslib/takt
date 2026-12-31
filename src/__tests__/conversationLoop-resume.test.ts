@@ -1659,6 +1659,21 @@ describe('/go command', () => {
     expect(result.action).toBe('execute');
   });
 
+  it('skips action selection for a Grill Me question and offers only the agreed task', async () => {
+    setupRawStdin(toRawInputs(['/go rename the flag', 'Drop the alias', '/go']));
+    const { provider, capture } = createScenarioProvider([
+      { content: 'Keep the alias?' }, { content: 'Understood' }, { content: '[TASK]\nRemove the old flag' },
+    ]);
+    const selectGoAction = vi.fn().mockResolvedValue('execute');
+    const ctx = createSessionContext({ provider, personaName: 'grill-me-interactive' });
+    const result = await runConversationLoop('/test', ctx, { ...defaultStrategy, selectGoAction }, undefined, undefined);
+    expect(result).toMatchObject({ action: 'execute', task: 'Remove the old flag' });
+    expect(selectGoAction).toHaveBeenCalledTimes(1);
+    expect(capture.prompts[1]).toContain('rename the flag');
+    expect(capture.prompts[1]).toContain('Keep the alias?');
+    expect(capture.prompts[2]).toContain('rename the flag');
+  });
+
   it('should return a rejected /go draft to the conversation history', async () => {
     setupRawStdin(toRawInputs(['hello', '/go', 'revise this draft', '/go']));
     const { provider, capture } = createScenarioProvider([

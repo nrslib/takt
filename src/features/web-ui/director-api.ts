@@ -114,6 +114,7 @@ export type Proposal = {
   title: string;
   objective: string;
   acceptanceCriteria: readonly string[];
+  compatibility?: string;
   constraints: readonly string[];
   outOfScope: readonly string[];
   specifications?: DisplaySpecifications;

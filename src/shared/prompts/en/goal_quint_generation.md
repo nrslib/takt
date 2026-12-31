@@ -1,4 +1,4 @@
-Write a self-contained Quint model from the goal proposal's objective, acceptance criteria, constraints, exclusions, and Gherkin. Preserve the agreed requirements. Use only the supplied proposal and do not access the repository. Respond with a single fenced Quint code block containing the source.
+Write a self-contained Quint model from the goal proposal's objective, acceptance criteria, compatibility policy, constraints, exclusions, and Gherkin. Preserve the agreed requirements. Use only the supplied proposal and do not access the repository. Respond with a single fenced Quint code block containing the source.
 
 Define initialization and transitions so the relevant properties and scenarios can be checked.
 

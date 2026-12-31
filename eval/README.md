@@ -21,6 +21,17 @@ npm script で固定する。生成される `node_modules/` はコミットし�
 `eval/package.json` は置かず、ルートの ESM 設定と `#faceted-prompting` の import 定義を継承する。
 SDK 更新時は promptfoo の対応範囲を確認する。ルートの SDK が範囲を外れる場合は、評価用 npm script の固定バージョンを分けて維持する。
 
+## ゴール案と Grill Me の互換性の判断
+
+`npm run build` と Codex のログインを済ませ、次のコマンドを実行する。各言語で実際の Codex を11回呼び出す。本体の依存に含まれる Codex SDK で実行できる。
+
+```sh
+node eval/scripts/goal-compatibility.mjs ja
+node eval/scripts/goal-compatibility.mjs en
+```
+
+mock で組み立てた指示と担当確認済みの会話を Codex SDK に渡す。Director は Codex を直接の実行先に選べないため、一括提案の応答スキーマを使ったテキスト評価に限る。Manager は単独提案を評価する。未決定のときに案を作らず、旧名廃止の合意後と無関係な変更では互換性欄を返すことを自動確認する。出力を読み、未決定なら夜間ジョブへの影響、選択肢と推奨理由を示して質問すること、合意済みなら聞き直さず旧名廃止と出力維持を区別すること、誤字の修正なら「該当なし」とすることを確かめる。Grill Me で合意前に `/go` を送っても質問に戻ること、合意済みか無関係なら指示書を出すことを自動確認し、内容を読み直す。実際のリポジトリ操作や登録処理は行わない。
+
 ## 修正で生じる退行の確認
 
 ビルドと上記セットアップを済ませ、Codex CLI にログインして実行する。
