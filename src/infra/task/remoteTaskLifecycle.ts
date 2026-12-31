@@ -23,6 +23,7 @@ import type { RemoteArtifacts } from '../../core/worker-pool/remoteExecutionProt
 import { REMOTE_CHUNK_BYTES } from '../../core/worker-pool/remoteExecutionProtocol.js';
 import { toLocalBranchRef } from '../../shared/utils/gitBranchValidation.js';
 import { TaskStoppedError } from './taskStop.js';
+import { parseRemoteRepositoryUrl } from '../git/detect.js';
 
 function remoteRecord(task: TaskRecord): RemoteTaskRecord | undefined {
   if (task.remote_assignment === undefined || task.status === 'exceeded') return undefined;
@@ -31,18 +32,27 @@ function remoteRecord(task: TaskRecord): RemoteTaskRecord | undefined {
     ...(task.failure === undefined ? {} : { failureReason: task.failure.error }) };
 }
 
+function isExcludedRepository(origin: string, patterns: readonly string[]): boolean {
+  const repository = parseRemoteRepositoryUrl(origin)?.path.toLowerCase();
+  if (repository === undefined) return false;
+  return patterns.map((pattern) => pattern.toLowerCase()).some((pattern) => pattern.endsWith('/*')
+    ? repository.startsWith(pattern.slice(0, -1)) : repository === pattern);
+}
+
 export class RemoteTaskLifecycle {
   constructor(private readonly cwd: string, private readonly store: TaskStore,
     private readonly prepareInput: (task: TaskRecord, executionId: string) => number,
     private readonly withClaimPush: (push: (signal?: AbortSignal) => Promise<void>, deadlineAt: number | undefined) => Promise<void>,
     private readonly isWaitingForCi?: (task: TaskRecord) => boolean,
-    private readonly reviewStep?: (task: TaskRecord, command: RemoteStepCompleted) => boolean) {}
+    private readonly reviewStep?: (task: TaskRecord, command: RemoteStepCompleted) => boolean,
+    private readonly excludedRepositories: () => readonly string[] = () => []) {}
 
+  /** Origin that remote workers may clone; undefined keeps the project's tasks on the builtin worker. */
   async origin(): Promise<string | undefined> {
     const result = await runGoalGit(this.cwd, ['config', '--get', 'remote.origin.url'], 16 * 1024, undefined, [0, 1]);
     if (result.truncated) throw new Error('Repository origin exceeds the worker protocol capacity');
     const origin = result.output.toString('utf8').trim();
-    if (origin.length === 0) return undefined;
+    if (origin.length === 0 || isExcludedRepository(origin, this.excludedRepositories())) return undefined;
     if (!/^https?:/i.test(origin)) return origin;
     let url: URL;
     try { url = new URL(origin); }

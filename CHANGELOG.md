@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Keep tasks from selected repositories off remote workers with `daemon.remote_worker.exclude_repositories`.
+
 ## [0.83.0] - 2026-12-28
 
 ### Added

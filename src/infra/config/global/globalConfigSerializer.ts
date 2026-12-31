@@ -22,7 +22,12 @@ export function serializeGlobalConfig(config: GlobalConfig): Record<string, unkn
   if (config.daemon !== undefined) {
     raw.daemon = {
       ...(config.daemon.managerGithubAccounts === undefined ? {} : { manager_github_accounts: config.daemon.managerGithubAccounts }),
-      ...(config.daemon.remoteWorker === undefined ? {} : { remote_worker: config.daemon.remoteWorker }),
+      ...(config.daemon.remoteWorker === undefined ? {} : { remote_worker: {
+        host: config.daemon.remoteWorker.host,
+        port: config.daemon.remoteWorker.port,
+        ...(config.daemon.remoteWorker.credentials === undefined ? {} : { credentials: config.daemon.remoteWorker.credentials }),
+        ...(config.daemon.remoteWorker.excludeRepositories === undefined ? {} : { exclude_repositories: config.daemon.remoteWorker.excludeRepositories }),
+      } }),
       ...(config.daemon.builtinWorker === undefined ? {} : { builtin_worker: {
         ...(config.daemon.builtinWorker.concurrency === undefined ? {} : { concurrency: config.daemon.builtinWorker.concurrency }),
       } }),

@@ -8,6 +8,10 @@
 
 ## [Unreleased]
 
+### 追加
+
+- `daemon.remote_worker.exclude_repositories` で、リモート worker にタスクを割り当てないリポジトリを指定できるようになりました。
+
 ## [0.83.0] - 2026-12-28
 
 ### 追加

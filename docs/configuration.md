@@ -304,6 +304,8 @@ daemon:
       gh: ${WORKER_GH_TOKEN}
       providers:
         openai: ${WORKER_OPENAI_KEY}
+    exclude_repositories:
+      - example-org/*
 ```
 
 | Field | Values and behavior |
@@ -314,8 +316,9 @@ daemon:
 | `daemon.remote_worker.credentials.git` | Environment reference for a Git token, used by the task subprocess's Git credential helper |
 | `daemon.remote_worker.credentials.gh` | Environment reference for a gh token, delivered as `GH_TOKEN` and `GITHUB_TOKEN` in the task subprocess |
 | `daemon.remote_worker.credentials.providers` | Environment references for provider credentials listed below |
+| `daemon.remote_worker.exclude_repositories` | Repositories whose tasks are never assigned to remote workers. Use `owner/repository` for one repository or `owner/*` for everything under an owner or group. Matching uses the path in the origin URL, for both HTTPS and SSH, and ignores the host and letter case. If omitted, no repository is excluded |
 
-Omitting `remote_worker` disables the network listener. An explicit builtin limit never overrides the project's `concurrency` limit. PR merge tasks and tasks without origin run only on builtin and cannot progress with a builtin limit of 0. Inspect registered worker names and limits with `takt worker list` on the daemon machine; manage registrations through the [worker CLI](./cli-reference.md#worker). There is no YAML setting for editing the registration list directly.
+Omitting `remote_worker` disables the network listener. An explicit builtin limit never overrides the project's `concurrency` limit. PR merge tasks, tasks without origin, and tasks in `exclude_repositories` run only on builtin and cannot progress with a builtin limit of 0. A task that already ran on a remote worker cannot move to builtin, so retrying it after excluding its repository leaves it waiting; delete it and add it again. Inspect registered worker names and limits with `takt worker list` on the daemon machine; manage registrations through the [worker CLI](./cli-reference.md#worker). There is no YAML setting for editing the registration list directly.
 
 When `port: 0` is used, find the actual listening port in the startup info record's `message` in `~/.takt/daemon-logs/*.json`. If `TAKT_CONFIG_DIR` is set, look in `$TAKT_CONFIG_DIR/daemon-logs/*.json` instead. Match the PID in `Daemon started (12345), worker port: 49152` to the current daemon's PID. Manual startup (`takt daemon --resident`) and automatic startup both write this record. Combine the listening host and the recorded port to form the worker URL; for example, host `127.0.0.1` and port `49152` give `http://127.0.0.1:49152`. Worker URLs outside localhost require HTTPS. With a reverse proxy, use its public HTTPS URL for workers and forward it to the daemon's internal listening host and port; the public port can differ from the recorded port.
 

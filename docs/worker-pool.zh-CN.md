@@ -104,4 +104,4 @@ takt worker remove cloud-1
 
 删除注册会使连接令牌失效，但不会撤销已经分发的 Git 令牌。必要时还需在 GitHub 上撤销。gh 和 provider 的认证也应在其签发方管理。分发的认证会传给任务子进程，因此只应注册可信的 worker 机器。注册和认证分发不提供按仓库隔离权限的能力。
 
-PR 合并任务和没有 origin 的任务仅由内置 worker 执行。不支持按标签或 provider 分配任务，不通过云 API 或 SSH 创建、启动、删除机器，也不通过 manager 对话注册、删除 worker 或签发令牌。执行环境的准备和启动由用户的云端配置负责。
+PR 合并任务、没有 origin 的任务以及 `daemon.remote_worker.exclude_repositories` 所列仓库的任务仅由内置 worker 执行。远程 worker 无法克隆的仓库请用此设置排除，写法见 [daemon 配置](./configuration.zh-CN.md#worker-配置)。不支持按标签或 provider 分配任务，不通过云 API 或 SSH 创建、启动、删除机器，也不通过 manager 对话注册、删除 worker 或签发令牌。执行环境的准备和启动由用户的云端配置负责。

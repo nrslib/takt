@@ -12,9 +12,14 @@ export type RemoteCredentialsConfig = z.infer<typeof RemoteCredentialsConfigSche
 export const GithubAccountSchema = z.string().regex(/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/);
 export const ManagerIdSchema = z.string().regex(/^manager-[a-f0-9]{64}$/);
 
+const RemoteWorkerRepositoryPatternSchema = z.string().trim()
+  .regex(/^[\w.-]+(?:\/[\w.-]+)*\/(?:\*|[\w.-]+)$/, 'Repositories require owner/repository or owner/*')
+  .refine((pattern) => !/\.git$/i.test(pattern), 'Repositories must not end with .git');
+
 export const DaemonConfigSchema = z.object({
   manager_github_accounts: z.record(ManagerIdSchema, GithubAccountSchema).optional(),
   builtin_worker: z.object({ concurrency: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional() }).strict().optional(),
   remote_worker: z.object({ host: z.string().min(1), port: z.number().int().min(0).max(65535),
-    credentials: RemoteCredentialsConfigSchema.optional() }).strict().optional(),
+    credentials: RemoteCredentialsConfigSchema.optional(),
+    exclude_repositories: z.array(RemoteWorkerRepositoryPatternSchema).optional() }).strict().optional(),
 }).strict();
