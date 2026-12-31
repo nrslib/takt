@@ -12,6 +12,7 @@ describe('merge failure that creates a merge state', () => {
 
   it.each([
     { stdout: `CONFLICT (content): Merge conflict in code.txt\n${conflict}`, stderr: '' },
+    { stdout: `${conflict}\nWhen finished, apply stashed changes with 'git stash pop'`, stderr: '' },
     { stdout: '', stderr: stoppedCommit },
   ])('recognizes a failed merge that wrote a marker (%j)', (output) => {
     expect(mergeFailureCreatedState({ status: 1, ...output })).toBe(true);

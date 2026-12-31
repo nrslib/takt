@@ -153,12 +153,25 @@ export function mcpUrlCredentials(url: string): McpUrlCredential[] {
     credentials.push({ start: schemeEnd, value: url.slice(schemeEnd, at), key: 'userinfo' });
   }
   const authorityEnd = authority?.length ?? 0;
-  for (const match of url.slice(authorityEnd).matchAll(/[?&#]([^=&#?]+)=([^&#?]*)/gu)) {
-    const key = new URLSearchParams(`${match[1]}=`).keys().next().value;
-    const value = match[2]!;
-    if (key !== undefined && isMcpCredentialKey(key)) {
-      credentials.push({ start: authorityEnd + match.index + match[0].length - value.length, value, key });
+  const queryStart = url.indexOf('?', authorityEnd);
+  const fragmentStart = url.indexOf('#', authorityEnd);
+  if (queryStart === -1 || (fragmentStart !== -1 && fragmentStart < queryStart)) return credentials;
+  const queryEnd = url.indexOf('#', queryStart);
+  const query = url.slice(queryStart + 1, queryEnd === -1 ? undefined : queryEnd);
+  let offset = queryStart + 1;
+  for (const field of query.split('&')) {
+    const separator = field.indexOf('=');
+    if (separator === -1) {
+      offset += field.length + 1;
+      continue;
     }
+    const rawKey = field.slice(0, separator);
+    const key = new URLSearchParams(`${rawKey}=`).keys().next().value;
+    const value = field.slice(separator + 1);
+    if (key !== undefined && isMcpCredentialKey(key)) {
+      credentials.push({ start: offset + separator + 1, value, key });
+    }
+    offset += field.length + 1;
   }
   return credentials;
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { interpolateMcpEnv } from '../infra/config/runtime-provider/mcp-schema.js';
-import { getMcpRelayPlans, resolveMcpRelays } from '../infra/opencode/mcp-relay.js';
+import { getMcpRelayPlans, planMcpRelay, resolveMcpRelays } from '../infra/opencode/mcp-relay.js';
 import { getCodexHeaderEnvRef } from '../infra/providers/mcp/header-env.js';
 // New modules under test (implemented in the following `implement` step).
 import {
@@ -39,6 +39,20 @@ function resolvedServers(): ResolvedMcpServers {
 }
 
 describe('ProviderMcpAdapter interface boundary (MCP-ADAPTER-SPLIT)', () => {
+  it.each([
+    ['https://remote.example/mcp', true],
+    ['http://localhost/mcp', true],
+    ['http://127.0.0.9/mcp', true],
+    ['http://[::1]/mcp', true],
+    ['http://remote.example/mcp', false],
+  ] as const)('allows file-backed relay destination %s only when it is loopback or HTTPS', (url, allowed) => {
+    const plan = planMcpRelay('remote', url, { Authorization: [{ env: 'MCP_TOKEN' }] }, []);
+    const resolve = () => resolveMcpRelays([plan], { MCP_TOKEN: 'synthetic-file-token' });
+
+    if (allowed) expect(resolve).not.toThrow();
+    else expect(resolve).toThrow(/requires HTTPS for non-loopback file-backed headers/);
+  });
+
   it.each<{ headers: Record<string, string>; reason: RegExp }>([
     { headers: { Authorization: 'Bearer ${TOKEN}', Host: 'fixture.local' }, reason: /reserved/ },
     { headers: { Authorization: 'Bearer ${TOKEN}', authorization: 'Bearer other' }, reason: /duplicate/ },

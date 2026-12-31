@@ -15,6 +15,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { GlobalConfigSchema } from '../core/models/index.js';
+import { parseCredentialAwareYaml } from '../infra/config/credentials.js';
 
 // Mock paths module to redirect config to temp directory
 const testId = randomUUID();
@@ -64,6 +65,23 @@ const {
   invalidateGlobalConfigCache,
 } = await import('../infra/config/global/globalConfig.js');
 const { resolveConfigValue, resolveConfigValueWithSource } = await import('../infra/config/resolveConfigValue.js');
+
+describe('credential-aware YAML parsing', () => {
+  it('rejects multiple YAML documents without including document values in the error', () => {
+    const source = 'openai_api_key: fixture-first-secret\n---\nopenai_api_key: fixture-second-secret\n';
+
+    let message = '';
+    try {
+      parseCredentialAwareYaml(source, 'credentials.yaml');
+    } catch (error) {
+      message = error instanceof Error ? error.message : String(error);
+    }
+
+    expect(message).toContain('failed to parse credentials.yaml');
+    expect(message).not.toContain('fixture-first-secret');
+    expect(message).not.toContain('fixture-second-secret');
+  });
+});
 
 describe('credential files in typed config resolution', () => {
   beforeEach(() => {

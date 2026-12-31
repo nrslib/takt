@@ -272,6 +272,26 @@ describe('runtime-provider loader — mcp merge (MCP-MERGE)', () => {
       expect(() => resolveServer(disallowed)).toThrow(/MCP_TOKEN/);
     });
 
+    it('resolves a file reference after a question mark inside a query credential value', () => {
+      vi.stubEnv('MCP_TOKEN', undefined);
+      vi.stubEnv('TAKT_CONFIG_DIR', globalDir);
+      const project = join(root, 'project');
+      const credentials = join(project, '.takt');
+      mkdirSync(credentials, { recursive: true });
+      writeFileSync(join(credentials, 'credentials.yaml'), `mcp: { servers: { auth: { MCP_TOKEN: ${token} } } }\n`);
+      const url = `https://example.invalid/mcp?token=prefix?${'${MCP_TOKEN}'}`;
+      writeRuntimeYaml(projectDir, [
+        'version: 1', 'mcp:', '  defaults: { servers: [auth] }', '  servers:', '    auth:',
+        '      type: http', `      url: ${JSON.stringify(url)}`,
+      ]);
+
+      const runtime = resolveRuntimeProviderFile({ globalConfigDir: globalDir, projectConfigDir: projectDir });
+      if (runtime?.mcp === undefined) throw new Error('Expected a loaded MCP section');
+      const server = resolveMcpAssignment(runtime.mcp, context, project).servers.auth;
+
+      expect(server).toMatchObject({ url: `https://example.invalid/mcp?token=prefix?${token}` });
+    });
+
     it.each(['legacy', 'native'] as const)('resolves a project MCP credential through a %s reference', async (syntax) => {
       vi.stubEnv('MCP_TOKEN', undefined);
       vi.stubEnv('TAKT_CONFIG_DIR', globalDir);

@@ -1,4 +1,5 @@
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { isIP } from 'node:net';
 import { createServer, request as requestHttp, validateHeaderName, validateHeaderValue } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { request as requestHttps } from 'node:https';
@@ -72,10 +73,20 @@ function validateRelayHeaders(name: string, headers: McpRelayPlan['headers']): v
   }
 }
 
+function isLoopbackDestination(destination: URL): boolean {
+  const hostname = destination.hostname.replace(/^\[|\]$/gu, '').toLowerCase();
+  if (hostname === 'localhost' || hostname.endsWith('.localhost')) return true;
+  if (isIP(hostname) === 4) return Number(hostname.split('.', 1)[0]) === 127;
+  return isIP(hostname) === 6 && hostname === '::1';
+}
+
 function resolveMcpRelay({ name, destination, headers }: McpRelayPlan, env: NodeJS.ProcessEnv): McpRelayTarget {
   if (destination === null || !['http:', 'https:'].includes(destination.protocol)
     || destination.username || destination.password || destination.hash) {
     throw new Error(`OpenCode MCP server "${name}" requires an HTTP(S) URL without user information or a fragment for file-backed headers`);
+  }
+  if (destination.protocol === 'http:' && !isLoopbackDestination(destination)) {
+    throw new Error(`OpenCode MCP server "${name}" requires HTTPS for non-loopback file-backed headers`);
   }
   validateRelayHeaders(name, headers);
   return {

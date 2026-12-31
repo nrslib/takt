@@ -10,7 +10,7 @@ export function mergeFailureCreatedState(error: unknown): boolean {
 
   // Git can return 1 before creating a merge state, for example on a failed fast-forward.
   return ('stdout' in error && typeof error.stdout === 'string'
-    && /(?:^|\n)Automatic merge failed; fix conflicts and then commit the result\.$/u.test(error.stdout.trimEnd()))
+    && /^Automatic merge failed; fix conflicts and then commit the result\.$/mu.test(error.stdout.trimEnd()))
     || ('stderr' in error && typeof error.stderr === 'string'
       && /(?:^|\n)Not committing merge; use 'git commit' to complete the merge\.$/u.test(error.stderr.trimEnd()));
 }
