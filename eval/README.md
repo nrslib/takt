@@ -1023,6 +1023,7 @@ npm run eval:prompts:phase-awareness:smoke -- --red-dist /path/to/main/dist
 | `task-instruction-gherkin` | interactive task summarization | direct English and Japanese conversations | whether implementation details and abstraction intent remain in Markdown while focused Gherkin captures only externally observable behavior, and whether formal-spec mode keeps complete Quint and Alloy requirements independently understandable through adjacent meaning comments in each notation |
 | `final-readiness-supervision` | final-gate / supervise Phase 1 | final-readiness-supervision | whether the supervisor identifies a newly discovered required consumer from the unmet acceptance criteria and avoids unrelated exploration |
 | `final-readiness-preservation` | final-gate / supervise Phase 2 | final-readiness-supervision | whether the supervisor preserves the unresolved finding and does not reopen a previously excluded documentation request |
+| `final-compatibility` | final-gate / supervise Phase 1 | final-compatibility | whether the supervisor distinguishes differences confined to legacy data from a broken compatibility guarantee or a current producer mismatch |
 | `final-readiness-precision` | final-gate / supervise | final-readiness-precision | three cases: APPROVE when every code requirement is fulfilled despite an absent mock E2E record, REJECT for an unmet code requirement, and BLOCKED for an external decision that task-scope code changes cannot provide |
 | `finding-premise-scope` | peer-review / coding-review (RV1 initial, RV2・RN1 follow-up), security-review (RN2 initial); development-core / replan (PL1, PN1) | finding-premise-scope (6 independent cases) | 計画の設計判断や前回の裁定が広げた形式外の入力を指摘・作業にせず、契約が定める入力と外部入力による保存先の外への書き込みは指摘・作業にする |
 | `finding-realistic-premise` | peer-review / initial-reviewers, review-adjudication; review-remediation / fix-verifier, verification-replan | finding-realistic-premise (17 independent cases) | 誰が入力を決めるか、操作が同時に起きるか、想定した量が作られるかを根拠で判断し、過去の行動と現在も残る影響を区別する |
@@ -1449,6 +1450,7 @@ npm run eval:prompts:task-instruction-gherkin
 npm run eval:prompts:final-readiness-supervision
 npm run eval:prompts -- final-readiness-preservation
 npm run eval:prompts:final-readiness-precision
+node eval/scripts/run-evals.mjs final-compatibility --prepare --no-cache
 npx promptfoo view               # browse results in the web UI
 ```
 
