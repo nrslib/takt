@@ -182,7 +182,6 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
 .chat-destinations button[aria-pressed="true"]::before {
   content: ''; width: 5px; height: 5px; flex: none; border-radius: 50%; background: var(--accent);
 }
-.inbox-new-notice { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
 .inquiry-count { color: var(--notice-text); background: var(--notice); border-radius: 99px; padding: 1px 5px; }
 .sidebar-goals { min-width: 0; padding: 10px; }
 .drawer-cards { display: grid; gap: 6px; padding: 0; margin: 4px 0 8px; list-style: none; }
@@ -760,7 +759,6 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
   cursor: grab;
 }
 .drawer-tab .inquiry-count { position: absolute; inset-block-start: 4px; inset-inline-end: 2px; font-size: 11px; }
-.drawer-tab .inbox-new-notice { position: absolute; inset-block-end: 7px; }
 .drawer-tab > svg[viewBox="0 0 24 24"] { inline-size: 20px; block-size: 20px; }
 .drawer-tab:active { cursor: grabbing; }
 .drawer-tab:focus-visible { outline-offset: -2px; }
