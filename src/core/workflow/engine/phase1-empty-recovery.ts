@@ -54,21 +54,52 @@ export interface Phase1Attempt {
   readonly validateSessionForDispatch?: RunAgentOptions['validateSessionForDispatch'];
 }
 
-interface Phase1EmptyRecoveryOptions extends Pick<RunAgentOptions, 'workflowMeta' | 'language'> {
+export type Phase1ResumeRetryValidation =
+  | { readonly response: AgentResponse }
+  | { readonly error: string };
+
+interface Phase1AttemptOutcome {
+  readonly response: AgentResponse;
+  readonly resumeRetryFailure?: {
+    readonly reason: string;
+    readonly emptyResponseSessionId?: string;
+  };
+}
+
+type FinalizePhase1Response = (response: AgentResponse) => Phase1AttemptOutcome;
+
+interface Phase1EmptyRecoverySettings extends Pick<RunAgentOptions, 'workflowMeta' | 'language'> {
   readonly resumeRefusalOnly?: true;
   readonly instruction: string;
   readonly initialSessionId: string | undefined;
   readonly resolveSessionId?: (sessionId: string | undefined) => string | undefined;
-  readonly execute: (attempt: Phase1Attempt, observe: StreamCallback) => Promise<AgentResponse>;
   readonly discardSession: (sessionId: string | undefined) => void;
+  readonly validateResumeRefusalRetry?: (response: AgentResponse) => Phase1ResumeRetryValidation;
+  readonly recordAttemptResult?: (response: AgentResponse) => void;
   readonly recordSupersededAttempt?: (
     response: AgentResponse,
     attempt: Phase1Attempt,
   ) => void;
 }
 
+type Phase1EmptyRecoveryOptions = Phase1EmptyRecoverySettings & (
+  | {
+      readonly execute: (attempt: Phase1Attempt, observe: StreamCallback) => Promise<AgentResponse>;
+      readonly executeObserved?: never;
+    }
+  | {
+      readonly execute?: never;
+      readonly executeObserved: (
+        attempt: Phase1Attempt,
+        observe: StreamCallback,
+        finalizeResponse: FinalizePhase1Response,
+      ) => Promise<Phase1AttemptOutcome>;
+    }
+);
+
 export interface Phase1EmptyRecoveryResult extends Phase1RecoveryResponse {
   readonly finalAttempt: Phase1Attempt;
+  readonly requiresStructuredOutputFinalization: boolean;
 }
 
 interface SingleFreshPhase1RetryOptions {
@@ -96,6 +127,7 @@ interface ObservedPhase1AttemptOptions {
   readonly workflowStack: WorkflowResumePointEntry[] | undefined;
   readonly sanitizeText: ((text: string) => string) | undefined;
   readonly providerInfo: StepProviderInfo;
+  readonly finalizeResponse: FinalizePhase1Response;
   readonly onPromptResolved?: (promptParts: PhasePromptParts) => void;
   readonly onAttemptError?: (error: unknown) => void;
   readonly execute: (
@@ -137,7 +169,7 @@ interface CompleteObservedPhase1AttemptOptions {
 
 export async function executeObservedPhase1Attempt(
   options: ObservedPhase1AttemptOptions,
-): Promise<{ response: AgentResponse; promptResolved: boolean }> {
+): Promise<Phase1AttemptOutcome & { promptResolved: boolean }> {
   const phaseExecutionId = buildPhaseExecutionId({
     step: options.eventStep.name,
     iteration: options.iteration,
@@ -161,9 +193,9 @@ export async function executeObservedPhase1Attempt(
     );
     phaseStarted = true;
   };
-  let response: AgentResponse;
+  let outcome: Phase1AttemptOutcome;
   try {
-    response = await runWithPhaseSpan({
+    outcome = await runWithPhaseSpan({
       enabled: options.enabled,
       runId: options.runId,
       workflowName: options.workflowName,
@@ -177,11 +209,11 @@ export async function executeObservedPhase1Attempt(
       sanitizeText: options.sanitizeText,
       providerInfo: options.providerInfo,
       getPromptParts: () => resolvedPromptParts,
-    }, () => options.execute(
+    }, async () => options.finalizeResponse(await options.execute(
       options.attempt.instruction,
       options.attempt.sessionId,
       onPromptResolved,
-    ), (result) => ({
+    )), ({ response: result }) => ({
       status: result.status,
       content: result.content,
       error: result.error,
@@ -223,7 +255,7 @@ export async function executeObservedPhase1Attempt(
     throw error;
   }
   return {
-    response,
+    ...outcome,
     promptResolved: resolvedPromptParts !== undefined,
   };
 }
@@ -308,6 +340,37 @@ function asEmptyOutputError(response: AgentResponse): AgentResponse {
   };
 }
 
+function finalizeResumeRefusalRetry(
+  response: AgentResponse,
+  refusedSessionId: string | undefined,
+  validate: Phase1EmptyRecoverySettings['validateResumeRefusalRetry'],
+): Phase1AttemptOutcome {
+  if (isConcreteSessionId(refusedSessionId) && response.sessionId === refusedSessionId) {
+    response = { ...response };
+    delete response.sessionId;
+  }
+  if (isEmptyPhase1Response(response)) {
+    return {
+      response: asEmptyOutputError(response),
+      resumeRetryFailure: { reason: PHASE1_EMPTY_OUTPUT_ERROR, emptyResponseSessionId: response.sessionId },
+    };
+  }
+  if (response.status !== 'done') {
+    return {
+      response: { ...response, status: 'error' },
+      resumeRetryFailure: { reason: response.failureCategory ?? response.status },
+    };
+  }
+  if (validate === undefined) return { response };
+
+  const validation = validate(response);
+  if ('response' in validation) return { response: validation.response };
+
+  const rejected: AgentResponse = { ...response, status: 'error', content: '', error: validation.error };
+  delete rejected.structuredOutput;
+  return { response: rejected, resumeRetryFailure: { reason: validation.error } };
+}
+
 export async function runPhase1WithEmptyRecovery(
   options: Phase1EmptyRecoveryOptions,
 ): Promise<Phase1EmptyRecoveryResult> {
@@ -328,7 +391,8 @@ export async function runPhase1WithEmptyRecovery(
     sessionId: string | undefined,
     recoveryContext?: Phase1RecoveryContext,
     discardedBeforeDispatch?: string,
-  ): Promise<{ attempt: Phase1Attempt; response: AgentResponse }> => {
+    finalizeRetry?: FinalizePhase1Response,
+  ): Promise<Phase1AttemptOutcome & { attempt: Phase1Attempt }> => {
     const effectiveSessionId = options.resolveSessionId === undefined ? sessionId : options.resolveSessionId(sessionId);
     const discardedSessionId = discardedBeforeDispatch
       ?? (effectiveSessionId === undefined ? sessionId : undefined);
@@ -360,18 +424,25 @@ export async function runPhase1WithEmptyRecovery(
       ...(validateSessionForDispatch === undefined ? {} : { validateSessionForDispatch }),
     };
     const attemptObservations = new Phase1ToolObservations();
+    const observe: StreamCallback = (event) => attemptObservations.observe(event);
+    const finalizeResponse: FinalizePhase1Response = (rawResponse) => {
+      const response = withEffectiveSession(rawResponse, effectiveSessionId);
+      return finalizeRetry === undefined ? { response } : finalizeRetry(response);
+    };
     executionCount++;
-    let rawResponse: AgentResponse;
+    let outcome: Phase1AttemptOutcome;
     try {
-      rawResponse = await options.execute(attempt, (event) => attemptObservations.observe(event));
+      outcome = options.executeObserved === undefined
+        ? finalizeResponse(await options.execute(attempt, observe))
+        : await options.executeObserved(attempt, observe, finalizeResponse);
     } catch (error) {
       if (!(error instanceof SessionDiscardedBeforeDispatch) || validateSessionForDispatch === undefined) throw error;
       executionCount--;
-      return execute(reason, instruction, undefined, recoveryContext, error.sessionId);
+      return execute(reason, instruction, undefined, recoveryContext, error.sessionId, finalizeRetry);
     }
     observations = attemptObservations;
-    const response = withEffectiveSession(rawResponse, effectiveSessionId);
-    return { attempt, response };
+    if (reason !== 'resume_refusal_fresh') options.recordAttemptResult?.(outcome.response);
+    return { attempt, ...outcome };
   };
 
   const recoverFresh = async (
@@ -396,13 +467,17 @@ export async function runPhase1WithEmptyRecovery(
         ? PHASE1_EMPTY_OUTPUT_ERROR
         : previous.response.failureCategory ?? previous.response.status,
     });
-    return execute(reason, options.instruction, undefined, recoveryContext);
+    const finalizeRetry: FinalizePhase1Response | undefined = reason === 'resume_refusal_fresh'
+      ? (response) => finalizeResumeRefusalRetry(response, discardedSessionId, options.validateResumeRefusalRetry)
+      : undefined;
+    return execute(reason, options.instruction, undefined, recoveryContext, undefined, finalizeRetry);
   };
 
   const recoverRefusal = async (previous: { attempt: Phase1Attempt; response: AgentResponse }) => {
     if (!isResumeRefusal(previous.response)) return previous;
+    const refusedSessionId = previous.attempt.sessionId;
     if (executionCount >= MAX_PHASE1_EXECUTIONS) {
-      discardSession(previous.response.sessionId);
+      discardSession(refusedSessionId);
       resumeRecoveryFailed = true;
       log.warn('Phase 1 resume recovery exhausted the execution limit', {
         step: options.workflowMeta?.context?.assignment?.stepName ?? previous.response.persona,
@@ -413,9 +488,9 @@ export async function runPhase1WithEmptyRecovery(
       delete response.sessionId;
       return { ...previous, response };
     }
-    let retried: typeof previous;
+    let retried: Phase1AttemptOutcome & { attempt: Phase1Attempt };
     try {
-      retried = await recoverFresh(previous, 'resume_refusal_fresh', previous.response.sessionId);
+      retried = await recoverFresh(previous, 'resume_refusal_fresh', refusedSessionId);
     } catch (error) {
       log.warn('Phase 1 resume recovery failed to transfer the previous attempt', {
         step: options.workflowMeta?.context?.assignment?.stepName ?? previous.response.persona,
@@ -424,29 +499,30 @@ export async function runPhase1WithEmptyRecovery(
       });
       throw new Phase1ResumeRecoveryError(error);
     }
-    if (retried.response.status !== 'done' || isEmptyPhase1Response(retried.response)) {
-      resumeRecoveryFailed = true;
-      log.warn('Phase 1 resume recovery failed to transfer the previous attempt', {
-        step: options.workflowMeta?.context?.assignment?.stepName ?? previous.response.persona,
-        attempt: executionCount,
-        failureReason: isEmptyPhase1Response(retried.response)
-          ? PHASE1_EMPTY_OUTPUT_ERROR
-          : retried.response.failureCategory ?? retried.response.status,
-      });
-      if (isEmptyPhase1Response(retried.response)) {
-        discardSession(retried.response.sessionId);
-        return { ...retried, response: asEmptyOutputError(retried.response) };
-      }
-      return { ...retried, response: { ...retried.response, status: 'error' as const } };
-    }
+    const failure = retried.resumeRetryFailure;
+    if (failure === undefined) return retried;
+
+    resumeRecoveryFailed = true;
+    log.warn('Phase 1 resume recovery failed to transfer the previous attempt', {
+      step: options.workflowMeta?.context?.assignment?.stepName ?? previous.response.persona,
+      attempt: executionCount,
+      failureReason: failure.reason,
+    });
+    discardSession(failure.emptyResponseSessionId);
     return retried;
   };
 
-  const finish = (current: { attempt: Phase1Attempt; response: AgentResponse }): Phase1EmptyRecoveryResult => ({
-    response: current.response,
-    finalAttempt: current.attempt,
-    ...(sessionDiscarded || resumeRecoveryFailed ? { recovery: { sessionDiscarded, resumeRecoveryFailed } } : {}),
-  });
+  const finish = (current: { attempt: Phase1Attempt; response: AgentResponse }): Phase1EmptyRecoveryResult => {
+    const isRefusalRetry = current.attempt.reason === 'resume_refusal_fresh';
+    if (isRefusalRetry) options.recordAttemptResult?.(current.response);
+    return {
+      response: current.response,
+      finalAttempt: current.attempt,
+      requiresStructuredOutputFinalization: !resumeRecoveryFailed
+        && (!isRefusalRetry || options.validateResumeRefusalRetry === undefined),
+      ...(sessionDiscarded || resumeRecoveryFailed ? { recovery: { sessionDiscarded, resumeRecoveryFailed } } : {}),
+    };
+  };
 
   const assignment = options.workflowMeta?.context?.assignment;
   const continuationInstruction = assignment === undefined

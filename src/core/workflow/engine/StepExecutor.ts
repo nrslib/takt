@@ -120,6 +120,8 @@ import {
   PHASE1_EMPTY_OUTPUT_ERROR,
   runPhase1WithEmptyRecovery,
   type Phase1Attempt,
+  type Phase1EmptyRecoveryResult,
+  type Phase1ResumeRetryValidation,
 } from './phase1-empty-recovery.js';
 import { buildCompanionInstructionContext } from '../companion/instruction-context.js';
 import { runCompanionFixPolicy } from '../companion/fix-policy.js';
@@ -595,25 +597,24 @@ export class StepExecutor {
     readonly executableStep: AgentWorkflowStep;
     readonly iteration: number;
     readonly attempt: Phase1Attempt;
-    readonly response: AgentResponse;
+    readonly result: Phase1EmptyRecoveryResult;
     readonly runtime?: RuntimeStepResolution;
   },
   origin: StructuredOutputFinalizationOrigin,
   ): AgentResponse {
+    const { response, requiresStructuredOutputFinalization } = input.result;
     let normalized: StructuredOutputNormalizationResult;
     try {
-      normalized = this.normalizeStructuredOutputWithDiagnostics(
-        input.executableStep,
-        input.response,
-        input.runtime,
-      );
+      normalized = requiresStructuredOutputFinalization
+        ? this.normalizeStructuredOutputWithDiagnostics(input.executableStep, response, input.runtime)
+        : { response };
     } catch (error) {
       completeObservedPhase1Attempt({
         eventStep: input.eventStep,
         iteration: input.iteration,
         attempt: input.attempt,
         response: {
-          ...input.response,
+          ...response,
           status: 'error',
           error: getErrorMessage(error),
         },
@@ -633,7 +634,7 @@ export class StepExecutor {
         eventStep: input.eventStep,
         iteration: input.iteration,
         attempt: input.attempt,
-        response: { ...input.response, status: 'error', error: error.message },
+        response: { ...response, status: 'error', error: error.message },
         onPhaseComplete: this.deps.onPhaseComplete,
       });
       throw error;
@@ -653,7 +654,7 @@ export class StepExecutor {
     readonly executableStep: AgentWorkflowStep;
     readonly iteration: number;
     readonly attempt: Phase1Attempt;
-    readonly response: AgentResponse;
+    readonly result: Phase1EmptyRecoveryResult;
     readonly runtime?: RuntimeStepResolution;
   }): AgentResponse {
     if (input.executableStep.completionRetry !== undefined) {
@@ -667,31 +668,29 @@ export class StepExecutor {
     readonly executableStep: AgentWorkflowStep;
     readonly iteration: number;
     readonly attempt: Phase1Attempt;
-    readonly response: AgentResponse;
+    readonly result: Phase1EmptyRecoveryResult;
     readonly runtime?: RuntimeStepResolution;
     readonly recordUsage?: (success: boolean, usage: AgentResponse['providerUsage']) => void;
   }, origin: StructuredOutputFinalizationOrigin): AgentResponse {
+    const { response, requiresStructuredOutputFinalization } = input.result;
     let normalized: AgentResponse;
     try {
-      normalized = this.normalizeReviewerResponseWithOrigin(
-        input.executableStep,
-        input.response,
-        input.runtime,
-        origin,
-      );
+      normalized = requiresStructuredOutputFinalization
+        ? this.normalizeReviewerResponseWithOrigin(input.executableStep, response, input.runtime, origin)
+        : response;
     } catch (error) {
       completeObservedPhase1Attempt({
         eventStep: input.eventStep,
         iteration: input.iteration,
         attempt: input.attempt,
         response: {
-          ...input.response,
+          ...response,
           status: 'error',
           error: getErrorMessage(error),
         },
         onPhaseComplete: this.deps.onPhaseComplete,
       });
-      input.recordUsage?.(false, input.response.providerUsage);
+      input.recordUsage?.(false, response.providerUsage);
       throw error;
     }
     completeObservedPhase1Attempt({
@@ -710,7 +709,7 @@ export class StepExecutor {
     readonly executableStep: AgentWorkflowStep;
     readonly iteration: number;
     readonly attempt: Phase1Attempt;
-    readonly response: AgentResponse;
+    readonly result: Phase1EmptyRecoveryResult;
     readonly runtime?: RuntimeStepResolution;
     readonly recordUsage?: (success: boolean, usage: AgentResponse['providerUsage']) => void;
   }): AgentResponse {
@@ -812,10 +811,15 @@ export class StepExecutor {
           instruction: followUpInstruction,
           initialSessionId: attempt.sessionId,
           resolveSessionId: input.resolveSessionId,
-          execute: async (recoveryAttempt, observe) => {
+          validateResumeRefusalRetry: (response) => this.validateResumeRefusalRetry(
+            input.executableStep, response, input.runtime,
+          ),
+          recordAttemptResult: (response) => input.phase1ExecutionLog?.recordResult(response, input.phase1LogSource),
+          executeObserved: async (recoveryAttempt, observe, finalizeResponse) => {
             const phaseAttempt = resolvePhaseAttempt(recoveryAttempt);
             try {
               const observed = await executeObservedPhase1Attempt({
+                finalizeResponse,
                 enabled: this.deps.observabilityEnabled?.() === true,
                 runId: this.deps.getObservabilityRunId?.(),
                 workflowName: this.deps.getWorkflowName(),
@@ -851,8 +855,7 @@ export class StepExecutor {
                 onPhaseStart: this.deps.onPhaseStart,
                 onPhaseCancelled: this.deps.onPhaseComplete,
               });
-              input.phase1ExecutionLog?.recordResult(observed.response, input.phase1LogSource);
-              return observed.response;
+              return observed;
             } catch (error) {
               if (error instanceof SessionDiscardedBeforeDispatch) throw error;
               if (promptResolvedAttempts.has(phaseAttempt.sequence)) {
@@ -904,7 +907,7 @@ export class StepExecutor {
               executableStep: input.executableStep,
               iteration: input.state.iteration,
               attempt: finalAttempt,
-              response: recovery.response,
+              result: recovery,
               runtime: input.runtime,
             });
           } catch (error) {
@@ -912,11 +915,9 @@ export class StepExecutor {
             throw error;
           }
         } else {
-          const normalized = this.normalizeStructuredOutputWithDiagnostics(
-            input.executableStep,
-            recovery.response,
-            input.runtime,
-          );
+          const normalized = recovery.requiresStructuredOutputFinalization
+            ? this.normalizeStructuredOutputWithDiagnostics(input.executableStep, recovery.response, input.runtime)
+            : { response: recovery.response };
           if (normalized.invalidDetail !== undefined) {
             const error = new StructuredOutputFinalizationError(
               `Companion fix for step "${input.executableStep.name}" produced invalid structured_output: ${normalized.invalidDetail}`,
@@ -1424,6 +1425,7 @@ export class StepExecutor {
     step: WorkflowStep,
     response: AgentResponse,
     runtime?: RuntimeStepResolution,
+    failureHandling: 'allow_fallback' | 'reject' = 'allow_fallback',
   ): StructuredOutputNormalizationResult {
     if (StepExecutor.isProviderStreamParseFailure(response)) {
       return { response };
@@ -1487,16 +1489,11 @@ export class StepExecutor {
         && response.structuredOutput === undefined
         ? 'missing'
         : 'schema_error';
-      const fallback = this.buildStructuredOutputFailureFallback(
-        step,
-        response,
-        failureReason,
-        detail,
-      );
-      if (fallback) {
-        return { response: fallback };
+      if (failureHandling === 'allow_fallback') {
+        const fallback = this.buildStructuredOutputFailureFallback(step, response, failureReason, detail);
+        if (fallback) return { response: fallback };
+        this.logStructuredOutputFailure(step, failureReason, detail);
       }
-      this.logStructuredOutputFailure(step, failureReason, detail);
       return {
         response,
         invalidDetail: detail,
@@ -1508,6 +1505,21 @@ export class StepExecutor {
           : {}),
       };
     }
+  }
+
+  validateResumeRefusalRetry(
+    step: AgentWorkflowStep,
+    response: AgentResponse,
+    runtime: RuntimeStepResolution | undefined,
+  ): Phase1ResumeRetryValidation {
+    const normalized = this.normalizeStructuredOutputWithDiagnostics(step, response, runtime, 'reject');
+    if (normalized.invalidDetail !== undefined) {
+      // JSON parser diagnostics can quote parts of the provider reply.
+      return { error: normalized.invalidKind === 'schema_config'
+        ? 'Invalid structured_output schema during resume recovery'
+        : 'Resume recovery returned invalid structured_output' };
+    }
+    return { response: normalized.response };
   }
 
   private buildStructuredOutputFailureFallback(
@@ -2195,8 +2207,13 @@ export class StepExecutor {
           ? undefined
           : agentOptions.sessionId,
         resolveSessionId,
-        execute: async (attempt, observe) => {
+        validateResumeRefusalRetry: (response) => this.validateResumeRefusalRetry(
+          executableStep, response, executionRuntime,
+        ),
+        recordAttemptResult: (response) => phase1ExecutionLog?.recordResult(response),
+        executeObserved: async (attempt, observe, finalizeResponse) => {
           const result = await executeObservedPhase1Attempt({
+            finalizeResponse,
             enabled: this.deps.observabilityEnabled?.() === true,
             runId: this.deps.getObservabilityRunId?.(),
             workflowName: this.deps.getWorkflowName(),
@@ -2301,8 +2318,7 @@ export class StepExecutor {
           if (result.promptResolved) {
             promptResolvedAttempts.add(attempt.sequence);
           }
-          phase1ExecutionLog?.recordResult(result.response);
-          return result.response;
+          return result;
         },
         discardSession: (sessionId) => {
           if (executableStep.internalFreshSession === true) {
@@ -2345,7 +2361,7 @@ export class StepExecutor {
         executableStep,
         iteration: state.iteration,
         attempt: phase1Result.finalAttempt,
-        response,
+        result: phase1Result,
         runtime: executionRuntime,
       }, 'normal');
       if (executableStep.internalFreshSession !== true && response.sessionId !== undefined) {
@@ -2357,7 +2373,7 @@ export class StepExecutor {
         executableStep,
         iteration: state.iteration,
         attempt: phase1Result.finalAttempt,
-        response,
+        result: phase1Result,
         runtime: executionRuntime,
       });
       if (response.sessionId !== undefined) {
@@ -2443,9 +2459,14 @@ export class StepExecutor {
             resumeRefusalOnly: true,
             instruction: liveRecoveryInstruction,
             initialSessionId: sessionId,
-            execute: async (attempt, observe) => {
+            validateResumeRefusalRetry: (response) => this.validateResumeRefusalRetry(
+              executableStep, response, executionRuntime,
+            ),
+            recordAttemptResult: (response) => phase1ExecutionLog?.recordResult(response),
+            executeObserved: async (attempt, observe, finalizeResponse) => {
               const liveAttempt = resolveLiveAttempt(attempt);
               const observed = await executeObservedPhase1Attempt({
+                finalizeResponse,
                 enabled: this.deps.observabilityEnabled?.() === true,
                 runId: this.deps.getObservabilityRunId?.(),
                 workflowName: this.deps.getWorkflowName(),
@@ -2487,11 +2508,11 @@ export class StepExecutor {
                   step.name, providerInfo, false, undefined,
                 ),
               });
-              phase1ExecutionLog?.recordResult(observed.response);
               if (!observed.promptResolved) {
+                phase1ExecutionLog?.recordResult(observed.response);
                 throw new Error(`Missing prompt parts for phase start: ${step.name}:1`);
               }
-              return observed.response;
+              return observed;
             },
             discardSession: discardLiveSession,
             recordSupersededAttempt: (supersededResponse, attempt) => {
@@ -2514,7 +2535,7 @@ export class StepExecutor {
               executableStep,
               iteration: state.iteration,
               attempt: resolveLiveAttempt(liveResult.finalAttempt),
-              response: liveResult.response,
+              result: liveResult,
               runtime: executionRuntime,
             });
             responseSessionDiscarded = drainedResponse.sessionId === undefined
@@ -2653,9 +2674,14 @@ export class StepExecutor {
             instruction: retryRecoveryInstruction,
             initialSessionId: retrySessionId,
             resolveSessionId,
-            execute: async (attempt, observe) => {
+            validateResumeRefusalRetry: (response) => this.validateResumeRefusalRetry(
+              executableStep, response, executionRuntime,
+            ),
+            recordAttemptResult: (response) => phase1ExecutionLog?.recordResult(response),
+            executeObserved: async (attempt, observe, finalizeResponse) => {
               const observedAttempt = resolveObservedAttempt(attempt);
               const observed = await executeObservedPhase1Attempt({
+                finalizeResponse,
                 enabled: this.deps.observabilityEnabled?.() === true,
                 runId: this.deps.getObservabilityRunId?.(),
                 workflowName: this.deps.getWorkflowName(),
@@ -2698,8 +2724,7 @@ export class StepExecutor {
                   undefined,
                 ),
               });
-              phase1ExecutionLog?.recordResult(observed.response);
-              return observed.response;
+              return observed;
             },
             discardSession,
             recordSupersededAttempt: (supersededResponse, attempt) => {
@@ -2725,7 +2750,7 @@ export class StepExecutor {
               executableStep,
               iteration: state.iteration,
               attempt: resolveObservedAttempt(retryResponse.finalAttempt),
-              response: retryResponse.response,
+              result: retryResponse,
               runtime: executionRuntime,
             });
           } catch (error) {

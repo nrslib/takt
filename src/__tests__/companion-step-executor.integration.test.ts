@@ -22,6 +22,7 @@ import type { LegacyProviderEnvironmentInput } from '../infra/config/runtime-pro
 import { resolveRuntimeEnvironment } from '../infra/config/runtime-provider/provider-environment.js';
 import { executeTaskWithResult } from '../features/tasks/execute/taskExecution.js';
 import type { WorkflowExecutionEvent } from '../features/tasks/execute/types.js';
+import { AGENT_FAILURE_CATEGORIES } from '../shared/types/agent-failure.js';
 import { initializeGitFixture } from './helpers/git-fixture.js';
 import { makeStep } from './test-helpers.js';
 
@@ -1100,6 +1101,53 @@ describe('companion StepExecutor lifecycle', () => {
       ]);
     },
   );
+
+  it.each(['single', 'loop'] as const)('fails the step when a %s Companion follow-up after resume refusal fails validation', async (fixPolicy) => {
+    const workflowState = state();
+    const step = makeStep({
+      name: 'implement', persona: 'coder', instruction: 'Implement.',
+      companion: { fixed: ['reviewer'], pool: [] }, rules: [],
+      structuredOutput: {
+        schemaRef: 'implement-result',
+        schema: { type: 'object', properties: { accepted: { type: 'boolean' } }, required: ['accepted'] },
+      },
+    });
+    const executorDeps = deps({
+      cwd, paths, companionEnabled: true, companionFixPolicy: fixPolicy,
+      companionDiffReader: reviewableDiffReader(), emitEvent: vi.fn(),
+    });
+    setMockScenario([
+      { persona: 'coder', status: 'done', content: 'implemented', structuredOutput: { accepted: true } },
+      { persona: 'reviewer', status: 'done', content: 'reviewed', structuredOutput: {
+        findings: [{ severity: 'must_fix', file: 'src/a.ts', line: 1, finding: 'Fix the accepted defect.' }],
+        notes: null,
+      } },
+      {
+        persona: 'coder', status: 'error', content: '', error: 'resume refused',
+        failureCategory: AGENT_FAILURE_CATEGORIES.SESSION_CONTINUATION_UNSUPPORTED,
+      },
+      { persona: 'coder', status: 'done', content: 'invalid fix', structuredOutput: { accepted: 42 } },
+    ]);
+    const updatePersonaSession = (key: string, id: string | undefined): void => {
+      if (id === undefined) workflowState.personaSessions.delete(key);
+      else workflowState.personaSessions.set(key, id);
+    };
+
+    const result = await new StepExecutor(executorDeps).runNormalStep(
+      step, workflowState, 'task', 5, updatePersonaSession,
+      { text: 'Implement.', injectedReports: [], reviewScope: { kind: 'not_a_git_repository' } },
+    );
+
+    const coderCalls = vi.mocked(runAgent).mock.calls.filter(([persona]) => persona === 'coder');
+    expect(coderCalls.map(([, , options]) => options.sessionId))
+      .toEqual([undefined, expect.any(String), undefined]);
+    expect(result.response).toMatchObject({ status: 'error' });
+    expect(workflowState.stepOutputs.get(step.name)).toMatchObject({ status: 'error' });
+    expect(workflowState.structuredOutputs.has(step.name)).toBe(false);
+    expect(vi.mocked(executorDeps.onPhaseComplete!).mock.calls
+      .filter(([completedStep, phase]) => completedStep.name === step.name && phase === 1)
+      .at(-1)?.[4]).toBe('error');
+  });
 
   it('continues completion retry after a failed single follow-up without re-entering Companion', async () => {
     setMockScenario([

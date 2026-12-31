@@ -93,7 +93,7 @@ describe('session resume diagnostics at persisted log boundaries', () => {
   });
 
   it.each(['ja', 'en'] as const)('keeps diagnostic meaning and observations in the real %s recovery template', async (language) => {
-    const execute = vi.fn<Parameters<typeof runPhase1WithEmptyRecovery>[0]['execute']>();
+    const execute = vi.fn<NonNullable<Parameters<typeof runPhase1WithEmptyRecovery>[0]['execute']>>();
     execute.mockImplementationOnce(async (_attempt, observe) => {
       observe({ type: 'tool_use', data: { id: 'write', tool: 'Write', input: {} } });
       return { persona: 'reviewer', status: 'error', content: '', error: diagnostic,

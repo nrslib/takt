@@ -1,7 +1,9 @@
 import { mkdtempSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { trace } from '@opentelemetry/api';
+import { BasicTracerProvider } from '@opentelemetry/sdk-trace-base';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentResponse, WorkflowConfig, WorkflowState } from '../core/models/index.js';
 import { buildRunPaths, type RunPaths } from '../core/workflow/run/run-paths.js';
 import { StepExecutor, type StepExecutorDeps } from '../core/workflow/engine/StepExecutor.js';
@@ -13,6 +15,10 @@ import { AGENT_FAILURE_CATEGORIES } from '../shared/types/agent-failure.js';
 import { DebugLogger } from '../shared/utils/debug.js';
 import { parseNdjsonRecordWithPath } from '../infra/fs/index.js';
 import { SessionLogger } from '../features/tasks/execute/sessionLogger.js';
+import { sanitizeTextForStorage } from '../features/tasks/execute/traceReportRedaction.js';
+import { SessionLogSpanProcessor } from '../infra/observability/sessionLogSpanProcessor.js';
+import { UsageEventsSpanProcessor } from '../infra/observability/usageEventsSpanProcessor.js';
+import type { PhaseUsageEventLogRecord } from '../core/logging/phaseUsageEvent.js';
 import { makeStep } from './test-helpers.js';
 
 vi.mock('../agents/runner.js', () => ({
@@ -196,6 +202,19 @@ describe('StepExecutor provider error fresh retry', () => {
 });
 
 describe('WorkflowEngine provider error fresh retry', () => {
+  const sessionLogProcessor = new SessionLogSpanProcessor();
+  const usageEventsProcessor = new UsageEventsSpanProcessor();
+  const traceProvider = new BasicTracerProvider({ spanProcessors: [sessionLogProcessor, usageEventsProcessor] });
+
+  beforeAll(() => {
+    expect(trace.setGlobalTracerProvider(traceProvider)).toBe(true);
+  });
+
+  afterAll(async () => {
+    await traceProvider.shutdown();
+    trace.disable();
+  });
+
   let projectCwd: string;
 
   beforeEach(() => {
@@ -286,6 +305,147 @@ describe('WorkflowEngine provider error fresh retry', () => {
       expect(state.personaSessions.get(sessionKey)).toBe(freshSessionId);
       expect(state.stepOutputs.get('review')).toMatchObject({ status: 'done', content: 'approved' });
     } finally { engine.removeAllListeners(); }
+  });
+
+  it('discards the requested session before the next step when the refusal reports a different ID', async () => {
+    const step = makeStep({
+      name: 'review', persona: 'reviewer', provider: 'mock', model: 'test', session: 'continue',
+      instruction: 'Review', rules: [normalizeRule({ condition: 'when(true)', next: 'follow-up' })],
+    });
+    const followUp = makeStep({
+      ...step, name: 'follow-up', instruction: 'Follow up',
+      rules: [normalizeRule({ condition: 'when(true)', next: 'COMPLETE' })],
+    });
+    const sessionKey = '["reviewer","mock","test"]';
+    const onSessionUpdate = vi.fn();
+    const engine = new WorkflowEngine({
+      name: 'resume-refusal', initialStep: step.name, maxSteps: 2, steps: [step, followUp],
+    }, projectCwd, 'Review', {
+      projectCwd, provider: 'mock', model: 'test', reportDirName: 'refusal-different-id',
+      initialSessions: { [sessionKey]: 'persisted-session' }, onSessionUpdate,
+    });
+    queueAgentResponse({
+      ...makeParseErrorResponse(), error: 'resume refused', sessionId: 'response-session',
+      failureCategory: AGENT_FAILURE_CATEGORIES.SESSION_CONTINUATION_UNSUPPORTED,
+    });
+    queueAgentResponse({ persona: 'reviewer', status: 'done', content: 'reviewed', timestamp: new Date(0) });
+    queueAgentResponse({ persona: 'reviewer', status: 'done', content: 'followed up', timestamp: new Date(0) });
+
+    const state = await engine.run();
+
+    expect(state.status).toBe('completed');
+    expect(state.stepOutputs.get(followUp.name)).toMatchObject({ status: 'done', content: 'followed up' });
+    expect(vi.mocked(runAgent).mock.calls.map(([, , options]) => options.sessionId))
+      .toEqual(['persisted-session', undefined, undefined]);
+    expect(onSessionUpdate).toHaveBeenCalledExactlyOnceWith(sessionKey, undefined);
+    expect(state.personaSessions.has(sessionKey)).toBe(false);
+  });
+
+  it.each([
+    { format: 'bare JSON', content: '{"accepted":true}', valid: true },
+    { format: 'a tilde fence', content: '~~~json\n{"accepted":true}\n~~~', valid: false },
+    { format: 'an unlabeled fence', content: '```\n{"accepted":true}\n```', valid: false },
+    { format: 'an unclosed JSON fence', content: '```json\n{"accepted":true}', valid: false },
+    { format: 'a schema mismatch with a fallback available', content: '{"accepted":42}', valid: false, fallback: true },
+    { format: 'a schema mismatch without observability', content: '{"accepted":42}', valid: false, fallback: true, observe: false },
+  ])('validates the fresh response after resume refusal when its body uses $format', async ({
+    content, valid, fallback, observe = true,
+  }) => {
+    const step = makeStep({
+      name: 'review', persona: 'reviewer', provider: 'kiro', session: 'continue',
+      instruction: 'Review', rules: [normalizeRule({ condition: 'when(true)', next: 'COMPLETE' })],
+      structuredOutput: {
+        schemaRef: 'review-result',
+        schema: { type: 'object', properties: { accepted: { type: 'boolean' } }, required: ['accepted'] },
+      },
+    });
+    const normalize = vi.fn((value: Record<string, unknown>) => value);
+    const structuredOutputNormalizers = createStructuredOutputNormalizerRegistry([{
+      supports: (candidate) => candidate.name === step.name,
+      normalize,
+      buildFailureFallback: fallback ? ({ response, failureReason, validate }) => {
+        if (failureReason !== 'schema_error') return undefined;
+        const structuredOutput = { accepted: true };
+        validate(structuredOutput);
+        return { ...response, status: 'done', structuredOutput };
+      } : undefined,
+    }]);
+    const runId = 'refusal-body-validation';
+    const sessionLogPath = join(projectCwd, 'session.jsonl');
+    const shadowLogPath = join(projectCwd, 'shadow.jsonl');
+    const phaseUsageLogPath = join(projectCwd, 'usage.jsonl');
+    const unregisterSessionLog = sessionLogProcessor.register({
+      runId, shadowLogPath, sanitizedTask: 'Review', workflowName: 'resume-refusal',
+    });
+    const unregisterUsageEvents = usageEventsProcessor.register({ runId, sessionId: 'usage-session', phaseUsageLogPath });
+    const sessionLogger = new SessionLogger(sessionLogPath, false);
+    const engine = new WorkflowEngine({
+      name: 'resume-refusal', initialStep: step.name, maxSteps: 1, steps: [step],
+    }, projectCwd, 'Review', {
+      projectCwd, provider: 'kiro', reportDirName: runId, observabilityRunId: runId,
+      observability: { enabled: observe, monitor: false, sessionLogExporter: true, usageEventsPhase: true },
+      sanitizeObservabilityText: (text) => sanitizeTextForStorage(text, false),
+      initialSessions: { '["reviewer","kiro"]': 'persisted-session' }, structuredOutputNormalizers,
+    });
+    queueAgentResponse({
+      ...makeParseErrorResponse(), error: 'resume refused',
+      failureCategory: AGENT_FAILURE_CATEGORIES.SESSION_CONTINUATION_UNSUPPORTED,
+    });
+    queueAgentResponse({ persona: 'reviewer', status: 'done', content, timestamp: new Date(0) });
+    const completed = vi.fn();
+    engine.on('phase:complete', completed);
+    engine.on('phase:start', (step, phase, name, instruction, prompt, id, iteration, stack) => {
+      sessionLogger.onPhaseStart(step, phase, name, instruction, prompt, stack, id, iteration);
+    });
+    engine.on('phase:complete', (step, phase, name, content, status, error, id, iteration, stack) => {
+      sessionLogger.onPhaseComplete(step, phase, name, content, status, error, stack, id, iteration);
+    });
+    const writeLog = vi.spyOn(DebugLogger.getInstance(), 'writeLog');
+    try {
+      const state = await engine.run();
+
+      expect(vi.mocked(runAgent).mock.calls.map(([, , options]) => options.sessionId))
+        .toEqual(['persisted-session', undefined]);
+      expect(writeLog).toHaveBeenCalledWith('INFO', 'phase1-recovery', expect.any(String),
+        expect.objectContaining({ step: step.name, attempt: 2, reason: 'resume_refusal_fresh' }));
+      expect(completed.mock.calls.filter(([, phase]) => phase === 1).map((args) => args[4]))
+        .toEqual(['error', valid ? 'done' : 'error']);
+      const retryId = 'review:1:1:2';
+      const retryCompletions = (logPath: string) => readFileSync(logPath, 'utf8').trim().split('\n')
+        .map((line) => parseNdjsonRecordWithPath(line, logPath))
+        .filter((record) => record.type === 'phase_complete')
+        .filter((record) => record.phaseExecutionId === retryId)
+        .map(({ status, error }) => ({ status, error }));
+      const canonical = retryCompletions(sessionLogPath);
+      expect(canonical).toEqual([{ status: valid ? 'done' : 'error', error: valid ? undefined : expect.stringMatching(/\S/) }]);
+      if (observe) {
+        expect(retryCompletions(shadowLogPath)).toEqual(canonical);
+        const usage = readFileSync(phaseUsageLogPath, 'utf8').trim().split('\n')
+          .map((line) => JSON.parse(line) as PhaseUsageEventLogRecord)
+          .filter((record) => record.phase_execution_id === retryId);
+        expect(usage.map(({ success }) => success)).toEqual([valid]);
+      }
+      if (valid) {
+        expect(state.status).toBe('completed');
+        expect(state.structuredOutputs.get(step.name)).toEqual({ accepted: true });
+        expect(normalize).toHaveBeenCalledExactlyOnceWith(
+          { accepted: true },
+          expect.objectContaining({ step: expect.objectContaining({ name: step.name }) }),
+        );
+        expect(writeLog).not.toHaveBeenCalledWith('WARN', 'phase1-recovery', expect.any(String), expect.anything());
+      } else {
+        expect(state.status).toBe('aborted');
+        expect(writeLog).toHaveBeenCalledWith('WARN', 'phase1-recovery', expect.any(String),
+          expect.objectContaining({ step: step.name, attempt: 2, failureReason: expect.stringMatching(/\S/) }));
+        expect(state.stepOutputs.get(step.name)?.status).not.toBe('done');
+        expect(state.structuredOutputs.has(step.name)).toBe(false);
+      }
+    } finally {
+      engine.removeAllListeners();
+      writeLog.mockRestore();
+      unregisterUsageEvents();
+      unregisterSessionLog();
+    }
   });
 
   it('aborts with an error when the one fresh retry after resume refusal fails', async () => {
