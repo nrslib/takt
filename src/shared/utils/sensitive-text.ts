@@ -1,6 +1,7 @@
 import { redactExecutionSecrets, getExecutionSecrets } from './execution-secrets.js';
+import { REDACTED_VALUE } from './redaction-markers.js';
 
-export const REDACTED_VALUE = '[REDACTED]';
+export { REDACTED_VALUE };
 
 const SENSITIVE_KEY_CHAR_PATTERN = String.raw`[A-Za-z0-9_.-]`;
 const SENSITIVE_KEY_WORD_PATTERN = String.raw`api[_-]?key|token|password|secret|credentials?|access[_-]?key|access[_-]?token|refresh[_-]?token|private[_-]?key`;

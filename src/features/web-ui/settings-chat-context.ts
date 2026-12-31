@@ -3,7 +3,7 @@ import type { z } from 'zod/v4';
 import { DEFAULT_COMPANION_FIX_POLICY, DEFAULT_COMPANION_REVIEW_MODE } from '../../core/models/companion-types.js';
 import { GlobalConfigSchema, ProjectConfigSchema } from '../../core/models/config-schemas.js';
 import type { GlobalConfig } from '../../core/models/config-types.js';
-import { listSettingsLocalPaths, type SettingsYamlFile } from '../../core/models/settings-yaml.js';
+import type { SettingsYamlFile } from '../../core/models/settings-yaml.js';
 import { DEFAULT_COMPANION_ENABLED } from '../../shared/constants.js';
 import { withConfigSnapshot } from '../../infra/config/configSnapshot.js';
 import { envVarNameFromPath } from '../../infra/config/env/config-env-overrides.js';
@@ -13,10 +13,10 @@ import { getProjectConfigPath } from '../../infra/config/project/projectConfigPa
 import { projectConfigDefault, resolveConfigValueWithSource, type ConfigParameterKey } from '../../infra/config/resolveConfigValue.js';
 import { mergeRuntimeProviderPolicies, parseRuntimeProviderFile } from '../../infra/config/runtime-provider/loader.js';
 import { RuntimeProviderFileSchema, type RuntimeProviderFile } from '../../infra/config/runtime-provider/schema.js';
-import { parseSettingsYaml, type SettingsYamlTarget } from '../../infra/config/settingsYaml.js';
+import type { SettingsYamlTarget } from '../../infra/config/settingsYaml.js';
 import type { ConfigTrace } from '../../infra/config/traced/tracedConfigLoader.js';
 
-import { protectSettingsYaml, settingsModelValues } from './settings-privacy.js';
+import { containsSettingsCredential, protectSettingsYaml, settingsModelValues } from './settings-privacy.js';
 import type { readSettingsScope } from './settings-scope.js';
 
 type SettingsScalar = string | number | boolean;
@@ -83,26 +83,23 @@ interface SettingFact {
 type FileFacts = { readonly status: 'resolved'; readonly fields: Readonly<Record<string, SettingFact>> }
   | { readonly status: 'unavailable' };
 
-export function savedSettingsContext(directory: string, target: SettingsYamlTarget, scope: Awaited<ReturnType<typeof readSettingsScope>>,
-  sharedPaths: ReadonlySet<string>) {
+export function savedSettingsContext(directory: string, target: SettingsYamlTarget,
+  scope: Pick<Awaited<ReturnType<typeof readSettingsScope>>, 'globalConfig' | 'globalRuntime' | 'projectConfig' | 'projectRuntime'>,
+  sharedPaths: ReadonlySet<string>, credentials: ReadonlySet<string>) {
   const project = target.scope === 'project' ? target.directory : undefined;
-  const config = readFileFacts(directory, project, 'config.yaml', sharedPaths, scope.globalConfig.content, scope.projectConfig?.content);
-  const runtime = readFileFacts(directory, project, 'runtime.yaml', sharedPaths, scope.globalRuntime.content,
+  const config = readFileFacts(directory, project, 'config.yaml', sharedPaths, credentials, scope.globalConfig.content, scope.projectConfig?.content);
+  const runtime = readFileFacts(directory, project, 'runtime.yaml', sharedPaths, credentials, scope.globalRuntime.content,
     scope.projectRuntime?.content);
   return {
     savedSettings: { evaluation: project === undefined ? 'global_baseline_without_project' : 'selected_project',
-      'config.yaml': config.settings, 'runtime.yaml': runtime.settings },
-    localPaths: new Set([...config.localPaths, ...runtime.localPaths]),
+      'config.yaml': config, 'runtime.yaml': runtime },
   };
 }
 
 function readFileFacts(directory: string, project: string | undefined, file: SettingsYamlFile, sharedPaths: ReadonlySet<string>,
-  global: string, local: string | undefined) {
-  const globalDocument = readSavedDocument(global, file, sharedPaths);
-  const projectDocument = local === undefined ? undefined : readSavedDocument(local, file, sharedPaths);
-  const localPaths = [...globalDocument.localPaths, ...(projectDocument?.localPaths ?? [])];
-  const globalValues = globalDocument.values;
-  const projectValues = projectDocument?.values;
+  credentials: ReadonlySet<string>, global: string, local: string | undefined) {
+  const globalValues = readSavedDocument(global, file, sharedPaths, credentials);
+  const projectValues = local === undefined ? undefined : readSavedDocument(local, file, sharedPaths, credentials);
   const keys = new Set([...Object.keys(globalValues ?? {}), ...Object.keys(projectValues ?? {})]);
   const fields = Object.fromEntries([...keys].map((key) => [
     key, {
@@ -110,30 +107,27 @@ function readFileFacts(directory: string, project: string | undefined, file: Set
       ...(projectValues === undefined ? {} : { project: Object.hasOwn(projectValues, key) ? projectValues[key] : null }),
     },
   ]));
-  const savedOnly = { settings: { status: 'unavailable', fields }, localPaths };
-  if (globalValues === undefined || projectDocument !== undefined && projectValues === undefined) return savedOnly;
+  const savedOnly = { status: 'unavailable', fields };
+  if (globalValues === undefined || local !== undefined && projectValues === undefined) return savedOnly;
 
   try {
     const facts = file === 'runtime.yaml' ? resolveRuntimeFacts(global, local)
       : resolveConfigFacts(join(directory, file), global, project !== undefined && local !== undefined ? { directory: project, content: local } : undefined);
-    return { settings: { status: facts.status, fields: { ...fields, ...(facts.status === 'resolved' ? facts.fields : {}) } }, localPaths };
+    const resolved = facts.status === 'resolved' ? Object.fromEntries(Object.entries(facts.fields)
+      .filter(([key, fact]) => !containsSettingsCredential([key, fact], credentials))) : {};
+    return { status: facts.status, fields: { ...fields, ...resolved } };
   } catch {
     // A saved document can be displayed even when its settings cannot be resolved.
     return savedOnly;
   }
 }
 
-function readSavedDocument(source: string, file: SettingsYamlFile, sharedPaths: ReadonlySet<string>) {
-  // Collect paths even when this document cannot be included in the prompt.
-  const localPaths = listSettingsLocalPaths(parseSettingsYaml(source).toJS(), file);
+function readSavedDocument(source: string, file: SettingsYamlFile, sharedPaths: ReadonlySet<string>, credentials: ReadonlySet<string>) {
   try {
-    const safe = protectSettingsYaml(source, file);
-    return {
-      values: asSettingsRecord(settingsModelValues(safe.content, file, sharedPaths)),
-      localPaths: [...localPaths, ...safe.localPaths],
-    };
+    const safe = protectSettingsYaml(source, file, credentials);
+    return asSettingsRecord(settingsModelValues(safe.content, file, sharedPaths));
   } catch {
-    return { values: undefined, localPaths };
+    return undefined;
   }
 }
 

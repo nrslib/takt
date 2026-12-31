@@ -19,6 +19,7 @@ import {
   resolveRuntimeProviderFileWithOrigins,
 } from '../infra/config/runtime-provider/loader.js';
 import { RUNTIME_PROVIDER_FILENAME } from '../infra/config/runtime-provider/constants.js';
+import { withoutDiagnosticLogging } from '../shared/utils/diagnostic-context.js';
 
 /**
  * Contracts covered (see plan.md 完了契約):
@@ -96,6 +97,20 @@ describe('runtime-provider loader', () => {
       expect(message).toContain('mcp.servers.local.args[3]');
       expect(message).not.toContain('mcp.servers.local.args[1]');
       expect(message).not.toContain(credential);
+    } finally {
+      warning.mockRestore();
+    }
+  });
+
+  it('leaves migration warnings out of private diagnostic contexts', () => {
+    const warning = vi.spyOn(process, 'emitWarning').mockImplementation(() => {});
+    const source = 'version: 1\nmcp: {servers: {local: {command: srv, env: {API_TOKEN: fixture-private}}}}\n';
+    try {
+      const parsed = withoutDiagnosticLogging(() => parseRuntimeProviderFile(RUNTIME_PROVIDER_FILENAME, source));
+      expect(parsed?.mcp?.servers?.local).toMatchObject({ env: { API_TOKEN: 'fixture-private' } });
+      expect(warning).not.toHaveBeenCalled();
+      parseRuntimeProviderFile(RUNTIME_PROVIDER_FILENAME, source);
+      expect(warning).toHaveBeenCalledOnce();
     } finally {
       warning.mockRestore();
     }

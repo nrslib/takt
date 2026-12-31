@@ -1,13 +1,30 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { parseDocument } from 'yaml';
-import { listSettingsLocalPaths } from '../../../../src/core/models/settings-yaml.js';
+import { limitSettingsChatText, listSettingsLocalPaths, MAX_SETTINGS_CHAT_HISTORY, MAX_SETTINGS_CHAT_TEXT } from '../../../../src/core/models/settings-yaml.js';
+import { LOCAL_PATH_MASK } from '../../../../src/shared/utils/redaction-markers.js';
 import { t } from '../../../public/i18n.js';
 import { settingsErrorMessage, useSettingsLocale } from './settings-language.js';
-import type { SettingsChatMessage, SettingsChatProposal, SettingsYamlFile, SettingsYamlSnapshot } from '../../../../src/core/models/settings-yaml.js';
-import { requestSettingsChat } from '../../../public/api.js';
+import type { SettingsChatMessage, SettingsChatProposal, SettingsChatReply, SettingsChatRequest, SettingsYamlFile, SettingsYamlSnapshot } from '../../../../src/core/models/settings-yaml.js';
+import { getDashboardSettingsYaml, releaseSettingsChat, requestSettingsChat, startSettingsChat } from '../../../public/api.js';
 import { EditorChatActivity, EditorChatTranscript } from '../../shared/editor-chat.js';
 import { useSpeechInput } from '../../shared/use-speech-input.js';
 import { SpeechInputButton } from '../../shared/speech-input-button.js';
+
+type HistoryTurn = SettingsChatMessage & { confirmed: boolean; credentialGuidance?: true };
+
+function settingsChatErrorDetail(cause: unknown): object | undefined {
+  return cause instanceof Error && 'detail' in cause && cause.detail !== null && typeof cause.detail === 'object'
+    ? cause.detail : undefined;
+}
+
+function settingsChatStatus(cause: unknown): number | undefined {
+  return cause instanceof Error && 'status' in cause && typeof cause.status === 'number' ? cause.status : undefined;
+}
+
+function endSettingsConsultation(conversationId: string): void {
+  // A disconnect can prevent delivery. The server also clears its state on shutdown.
+  void releaseSettingsChat(conversationId).catch(() => undefined);
+}
 
 export interface SettingsChatBase {
   snapshot: SettingsYamlSnapshot;
@@ -26,7 +43,7 @@ export function SettingsEditChat({ file, projectId, targetName, base, open, disa
   onApply: (base: SettingsChatBase, content: string) => boolean;
 }) {
   const locale = useSettingsLocale();
-  const [messages, setMessages] = useState<(SettingsChatMessage & { credentialGuidance?: true })[]>([]);
+  const [chatHistory, setChatHistory] = useState<HistoryTurn[]>([]);
   const [input, setInput] = useState('');
   const [proposal, setProposal] = useState<{ base: SettingsChatBase; result: SettingsChatProposal }>();
   const [error, setError] = useState<{ cause: unknown; conflict: boolean }>();
@@ -41,19 +58,13 @@ export function SettingsEditChat({ file, projectId, targetName, base, open, disa
     } catch { return []; }
   }, [base.draft, file, open]);
   const request = useRef<AbortController>(null);
-  const previouslyShared = useRef(new Set<string>());
+  const conversationId = useRef<string>(undefined);
+  const previouslyShared = useRef(new Map<string, Set<string>>());
   const composer = useRef<HTMLTextAreaElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
   const sending = pending !== undefined;
   const speech = useSpeechInput(JSON.stringify([projectId, file]), open && !disabled && !sending,
-    (text) => setInput((current) => {
-      const combined = current + text;
-      const next = combined.slice(0, 4_000);
-      const lastCodeUnit = next.charCodeAt(next.length - 1);
-      const nextCodeUnit = combined.charCodeAt(next.length);
-      return lastCodeUnit >= 0xD800 && lastCodeUnit <= 0xDBFF && nextCodeUnit >= 0xDC00 && nextCodeUnit <= 0xDFFF
-        ? next.slice(0, -1) : next;
-    }));
+    (text) => setInput((current) => limitSettingsChatText(current + text)));
   const stale = proposal !== undefined && (proposal.base.snapshot !== base.snapshot || proposal.base.draft !== base.draft);
 
   useLayoutEffect(() => {
@@ -63,40 +74,160 @@ export function SettingsEditChat({ file, projectId, targetName, base, open, disa
     return () => request.current?.abort();
   }, [open]);
 
+  useLayoutEffect(() => {
+    function releaseConversation() {
+      request.current?.abort();
+      const id = conversationId.current;
+      conversationId.current = undefined;
+      if (id !== undefined) endSettingsConsultation(id);
+    }
+    function onPageHide(event: PageTransitionEvent) {
+      if (!event.persisted) releaseConversation();
+    }
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      window.removeEventListener('pagehide', onPageHide);
+      releaseConversation();
+    };
+  }, []);
+
   async function send() {
     const message = input.trim();
     if (!open || disabled || message === '' || request.current !== null) return;
     speech.cancel();
     const controller = new AbortController();
     request.current = controller;
+    setInput('');
     setPending(performance.now());
     setError(undefined);
     setNotice('');
+    const existingProposal = proposal;
+    setProposal(undefined);
     const currentPaths = paths.filter((path) => sharedPaths.includes(path));
-    const privatePaths = [...previouslyShared.current].filter((path) => !currentPaths.includes(path));
-    for (const path of currentPaths) previouslyShared.current.add(path);
+    const privatePaths = [...previouslyShared.current].flatMap(([path, forms]) => currentPaths.includes(path) ? [] : [...forms]);
+    privatePaths.sort((left, right) => right.length - left.length);
     setSharedPaths([]);
+    let history = chatHistory.map((turn) => ({
+      ...turn, confirmed: false,
+      text: limitSettingsChatText(privatePaths.reduce((redacted, path) => redacted.replaceAll(path, LOCAL_PATH_MASK), turn.text)),
+    }));
+    setChatHistory(history);
+    const earlierCount = Math.max(0, history.length - MAX_SETTINGS_CHAT_HISTORY);
+    const recentHistory = history.slice(earlierCount).map(({ role, text }) => ({ role, text }));
+    const body = {
+      content: base.draft, revision: base.snapshot.revision, message, locale, sharedPaths: currentPaths,
+      existingProposal: existingProposal?.result,
+    };
+    function rememberSharedPaths(sharedPathAliases: SettingsChatReply['sharedPathAliases']) {
+      const aliases = new Map(sharedPathAliases?.map(({ index, text }) => [index, text]));
+      currentPaths.forEach((path, index) => {
+        const forms = previouslyShared.current.get(path) ?? new Set([path]);
+        const alias = aliases.get(index);
+        if (alias !== undefined) forms.add(alias);
+        previouslyShared.current.set(path, forms);
+      });
+    }
+    function confirmHistoryBatch(offset: number, confirmed: readonly SettingsChatMessage[]) {
+      const end = offset + confirmed.length;
+      const batch = history.slice(offset, end).map((turn, index) => ({
+        ...turn, confirmed: true, text: confirmed[index]!.text,
+      }));
+      history = [...history.slice(0, offset), ...batch, ...history.slice(end)];
+      setChatHistory(history);
+    }
+    let canRestoreProposal = existingProposal !== undefined;
+    async function protectHistory(
+      start: number, end: number, payload: SettingsChatRequest,
+      onReply?: (reply: SettingsChatReply) => void,
+    ): Promise<boolean> {
+      let offset = start;
+      do {
+        const historyToProtect = history.slice(offset, Math.min(end, offset + MAX_SETTINGS_CHAT_HISTORY))
+          .map(({ role, text }) => ({ role, text }));
+        const reply = await requestSettingsChat(file, projectId, { ...payload, historyToProtect }, controller.signal);
+        if (controller.signal.aborted) return false;
+        const confirmed = reply.history;
+        if (confirmed?.length !== historyToProtect.length || confirmed.some((turn, index) => turn.role !== historyToProtect[index]?.role)) {
+          throw new Error('Invalid protected Settings history');
+        }
+        rememberSharedPaths(reply.sharedPathAliases);
+        confirmHistoryBatch(offset, confirmed);
+        onReply?.(reply);
+        offset += confirmed.length;
+      } while (offset < end);
+      return true;
+    }
+    async function refreshHistory(end: number, id: string, readLatest: boolean): Promise<boolean> {
+      if (end === 0) return true;
+      const { content, revision } = readLatest
+        ? await getDashboardSettingsYaml(file, projectId, controller.signal)
+        : body;
+      if (controller.signal.aborted) return false;
+      const payload = { ...body, content, revision, conversationId: id, history: [], existingProposal: undefined };
+      return protectHistory(0, end, payload);
+    }
     try {
-      const reply = await requestSettingsChat(file, projectId, {
-        content: base.draft, revision: base.snapshot.revision, message, locale,
-        history: messages.slice(-12).map(({ role, text }) => ({
-          role, text: privatePaths.reduce((redacted, path) => redacted.replaceAll(path, '[LOCAL PATH]'), text),
-        })),
-        sharedPaths: currentPaths,
-      }, controller.signal);
+      let id = conversationId.current;
+      if (id === undefined) {
+        // Read the reference even if the panel closes while it is being issued.
+        const started = await startSettingsChat(file, projectId);
+        if (typeof started.conversationId !== 'string') throw new Error('Invalid Settings conversation reference');
+        if (controller.signal.aborted) {
+          endSettingsConsultation(started.conversationId);
+          return;
+        }
+        id = started.conversationId;
+        conversationId.current = id;
+      }
+      const protectionPayload = { ...body, history: recentHistory, conversationId: id };
+      let canReedit = true;
+      const checkProtection = (protectedBatch: SettingsChatReply) => {
+        canReedit &&= protectedBatch.userMessage === message;
+        canRestoreProposal &&= protectedBatch.existingProposalSafe === true;
+      };
+      if (earlierCount > 0 && !await protectHistory(0, earlierCount, protectionPayload, checkProtection)) return;
+      if (!await protectHistory(earlierCount, history.length, protectionPayload, checkProtection)) return;
+      const recent = history.slice(earlierCount);
+      const payload = { ...body, history: recent.map(({ role, text }) => ({ role, text })), conversationId: id };
+      // The model can identify a secret before the browser receives its response.
+      history = history.map((turn) => ({ ...turn, confirmed: false }));
+      setChatHistory(history);
+      const reply = await requestSettingsChat(file, projectId, payload, controller.signal).catch(async (cause: unknown) => {
+        if (controller.signal.aborted) throw cause;
+        const detail = settingsChatErrorDetail(cause);
+        const status = settingsChatStatus(cause);
+        const conflict = status === 409;
+        if (detail !== undefined && 'reprotectHistory' in detail && detail.reprotectHistory === true) {
+          if (conflict) setError({ cause, conflict });
+          try {
+            await refreshHistory(history.length, id, true);
+          } catch {
+            // Keep the original error and only the history confirmed by the completed batches.
+          }
+        } else if (detail !== undefined) {
+          setChatHistory(history.map((turn) => ({ ...turn, confirmed: true })));
+          if (status === 502 && canReedit) setInput(message);
+          if (status === 502 && canRestoreProposal) setProposal(existingProposal);
+        }
+        throw cause;
+      });
       if (controller.signal.aborted) return;
-      setInput('');
-      setMessages((current) => [
-        ...current,
-        ...(reply.userMessage === undefined ? [] : [{ role: 'user' as const, text: reply.userMessage }]),
-        { role: 'assistant', text: reply.message, credentialGuidance: reply.credentialGuidance },
+      rememberSharedPaths(reply.sharedPathAliases);
+      confirmHistoryBatch(earlierCount, recent.map((turn, index) => reply.history?.[index] ?? turn));
+      if (reply.reprotectHistory && !await refreshHistory(earlierCount, id, false)) return;
+      if (controller.signal.aborted) return;
+      setChatHistory([
+        ...history.map((turn) => ({ ...turn, confirmed: true })),
+        ...(reply.userMessage === undefined ? [] : [{ role: 'user' as const, text: reply.userMessage, confirmed: true }]),
+        { role: 'assistant', text: reply.message, confirmed: true, credentialGuidance: reply.credentialGuidance },
       ]);
-      if (reply.credentialGuidance) setProposal(undefined);
-      else if (reply.proposal !== null) setProposal({ base, result: reply.proposal });
+      if (!reply.credentialGuidance) {
+        if (reply.proposal !== null) setProposal({ base, result: reply.proposal });
+        else if (canRestoreProposal && reply.existingProposalSafe === true) setProposal(existingProposal);
+      }
     } catch (cause) {
       if (controller.signal.aborted) return;
-      setError({ cause,
-        conflict: cause instanceof Error && 'status' in cause && cause.status === 409 });
+      setError({ cause, conflict: settingsChatStatus(cause) === 409 });
     } finally {
       if (request.current === controller) {
         request.current = null;
@@ -138,7 +269,7 @@ export function SettingsEditChat({ file, projectId, targetName, base, open, disa
       <button type="button" ref={closeButton} aria-label={t('settings.closeChat')} onClick={close}>×</button>
     </div>
     <p className="small settings-chat-target">{targetName} · <code>{file}</code></p>
-    <EditorChatTranscript messages={messages.map(({ role, text, credentialGuidance }) => ({
+    <EditorChatTranscript messages={chatHistory.filter((turn) => turn.confirmed).map(({ role, text, credentialGuidance }) => ({
       role, text: credentialGuidance ? t('settings.credentialGuidance') : text,
     }))} open={open} />
     {proposal !== undefined && <section className="settings-chat-proposal" aria-label={t('settings.proposal')}>
@@ -162,7 +293,7 @@ export function SettingsEditChat({ file, projectId, targetName, base, open, disa
     {notice !== '' && <p className="settings-feedback" role="status">{t(notice)}</p>}
     <form onSubmit={(event) => { event.preventDefault(); void send(); }}>
       <textarea ref={composer} aria-label={t('settings.message')} aria-describedby="settings-ai-message-help"
-        placeholder={t('settings.messagePlaceholder')} value={sending ? '' : input} maxLength={4_000} rows={3}
+        placeholder={t('settings.messagePlaceholder')} value={input} maxLength={MAX_SETTINGS_CHAT_TEXT} rows={3}
         disabled={disabled} readOnly={sending} onChange={(event) => setInput(event.target.value)} onKeyDown={(event) => {
           if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
           event.preventDefault();

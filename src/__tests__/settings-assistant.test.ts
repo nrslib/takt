@@ -1,14 +1,25 @@
-import { parse } from 'yaml';
+import { parse, parseDocument } from 'yaml';
 import { describe, expect, it } from 'vitest';
-import { listSettingsLocalPaths, type SettingsYamlFile } from '../core/models/settings-yaml.js';
+import { limitSettingsChatText, listSettingsLocalPaths, type SettingsYamlFile } from '../core/models/settings-yaml.js';
 import { savedSettingsContext } from '../features/web-ui/settings-chat-context.js';
-import { LegacySettingsMigrationError, protectSettingsYaml, ProtectedSettingsError, redactSettingsDiagnostic, restoreSettingsYaml,
+import { containsSettingsCredential, LegacySettingsMigrationError, protectSettingsYaml, ProtectedSettingsError, redactSettingsDiagnostic, restoreSettingsYaml, settingsCredentialValues,
   settingsModelValues as projectModelValues, UnmaskedSettingsDraftError } from '../features/web-ui/settings-privacy.js';
 import { applySettingsYamlPatch, SettingsPatchError } from '../features/web-ui/settings-yaml-patch.js';
+import { parseSettingsYaml, SettingsYamlSyntaxError } from '../infra/config/settingsYaml.js';
 
 function settingsModelValues(source: string, file: SettingsYamlFile, sharedPaths: ReadonlySet<string>): unknown {
   return projectModelValues(protectSettingsYaml(source, file).content, file, sharedPaths);
 }
+
+describe('Settings chat text limit', () => {
+  it.each(['[REDACTED]', '[LOCAL PATH]', '😀'])('keeps %s intact at the limit', (suffix) => {
+    const atLimit = 'a'.repeat(4000 - suffix.length) + suffix;
+    expect(limitSettingsChatText(atLimit)).toBe(atLimit);
+    expect(limitSettingsChatText(atLimit + '尾')).toBe(atLimit);
+    const splitPrefix = 'a'.repeat(4001 - suffix.length);
+    expect(limitSettingsChatText(splitPrefix + suffix)).toBe(splitPrefix);
+  });
+});
 
 describe('saved settings consultation context', () => {
   it.each(['global', 'project'] as const)('keeps the other config values when the %s snapshot cannot be shared', (migrating) => {
@@ -23,12 +34,11 @@ describe('saved settings consultation context', () => {
       projectRuntime: snapshot('version: 1\n'),
       revisionFor: () => 'fixture-scope',
       revision: 'fixture-scope',
-      legacyRevision: 'fixture-legacy-scope',
     };
 
     const { savedSettings } = savedSettingsContext('/fixture/global', {
       scope: 'project', file: 'runtime.yaml', directory: '/fixture/project',
-    }, scope, new Set());
+    }, scope, new Set(), new Set(['fixture-hidden-key']));
     const config = savedSettings['config.yaml'];
     expect(config).toMatchObject({ fields: { concurrency: { [available]: 4 } } });
     expect(config).not.toHaveProperty(['fields', 'concurrency', migrating]);
@@ -252,6 +262,75 @@ describe('settings privacy', () => {
     });
     const empty = '# use the credential file\nopenai_api_key:\n';
     expect(protectSettingsYaml(empty, 'config.yaml').content).toBe(empty);
+  });
+
+  it('protects a flow mapping value copied from a credential and restores it on save', () => {
+    const secret = 'fixture-copy-private';
+    const source = `{openai_api_key: ${secret}, model: "${secret}", concurrency: 2}\n`;
+    const { content } = protectSettingsYaml(source, 'config.yaml');
+    const projected = parse(content);
+    expect(projected.openai_api_key).not.toContain(secret);
+    expect(projected.model).not.toContain(secret);
+    expect(projected.concurrency).toBe(2);
+
+    const edited = content.replace('concurrency: 2', 'concurrency: 3');
+    expect(parse(restoreSettingsYaml(source, edited, 'config.yaml'))).toEqual({
+      openai_api_key: secret, model: secret, concurrency: 3,
+    });
+    const renamed = parseDocument(edited);
+    renamed.set('model', 'public-model');
+    expect(parse(restoreSettingsYaml(source, renamed.toString(), 'config.yaml')).model).toBe('public-model');
+  });
+
+  it('restores a shifted copy to its own value and rejects ambiguous placement', () => {
+    const secret = 'fixture-sequence-private';
+    const source = `openai_api_key: ${secret}\nmodels: [first-${secret}, second-${secret}]\n`;
+    const draft = parseDocument(protectSettingsYaml(source, 'config.yaml').content);
+    draft.deleteIn(['models', 0]);
+    expect(parse(restoreSettingsYaml(source, draft.toString(), 'config.yaml')).models).toEqual([`second-${secret}`]);
+    const marker = draft.getIn(['models', 0]);
+    draft.setIn(['another', 0], marker);
+    expect(() => restoreSettingsYaml(source, draft.toString(), 'config.yaml')).toThrow(ProtectedSettingsError);
+  });
+
+  it('restores protected block scalar headers and distinguishes comments from scalar text', () => {
+    const secret = 'fixture-block-private';
+    const credentials = new Set([secret]);
+    const header = `model: |- # ${secret}\n  ${secret}\nconcurrency: 2\n`;
+    const body = `model: |-\n  # ${secret}\nconcurrency: 2\n`;
+    for (const source of [header, body]) {
+      const { content } = protectSettingsYaml(source, 'config.yaml', credentials);
+      expect(content).not.toContain(secret);
+      const candidate = content.replace('concurrency: 2', 'concurrency: 3');
+      expect(restoreSettingsYaml(source, candidate, 'config.yaml', credentials)).toBe(source.replace('concurrency: 2', 'concurrency: 3'));
+    }
+  });
+
+  it('classifies settings documents while collecting credentials independently of editable positions', () => {
+    const source = 'openai_api_key: synthetic-first\nopenai_api_key: synthetic-second\n';
+    const stream = 'concurrency: 2\n---\nopenai_api_key: synthetic-next\n';
+    expect(() => parseSettingsYaml(source)).toThrow(SettingsYamlSyntaxError);
+    expect(() => parseSettingsYaml(stream)).toThrow(SettingsYamlSyntaxError);
+    expect(settingsCredentialValues([['config.yaml', source], ['config.yaml', stream]])).toEqual(
+      new Set(['synthetic-first', 'synthetic-second', 'synthetic-next']),
+    );
+    expect(parseSettingsYaml('worktree_dir: "---"\n').get('worktree_dir')).toBe('---');
+    expect(parseSettingsYaml('').contents).toBeNull();
+  });
+
+  it('keeps copies of a credential from a malformed sibling out of YAML and restores the original comment', () => {
+    const secret = 'fixture-broken-sibling-private';
+    const malformed = `openai_api_key: ${secret}\nmodel: *missing\nworktree_dir: [open\n`;
+    const credentials = settingsCredentialValues([['config.yaml', malformed]]);
+    const source = `model: "${secret}" # copy of ${secret}\nconcurrency: 2\n`;
+
+    const { content } = protectSettingsYaml(source, 'config.yaml', credentials);
+    expect(content).not.toContain(secret);
+    const edited = content.replace('concurrency: 2', 'concurrency: 3');
+    expect(restoreSettingsYaml(source, edited, 'config.yaml', credentials)).toBe(source.replace('concurrency: 2', 'concurrency: 3'));
+    expect(containsSettingsCredential({ [secret]: 'ordinary' }, credentials)).toBe(true);
+    expect(containsSettingsCredential({ model: ['ordinary', `prefix-${secret}`] }, credentials)).toBe(true);
+    expect(containsSettingsCredential({ model: ['ordinary'] }, credentials)).toBe(false);
   });
 
   it('masks a legacy credential from a diagnostic while preserving ordinary terms', () => {
