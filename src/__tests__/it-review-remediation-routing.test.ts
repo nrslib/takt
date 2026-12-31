@@ -39,7 +39,8 @@ const workflows = [
 const cases = (['en', 'ja'] as const).flatMap(language =>
   workflows.map(name => ({ language, name })));
 type Scenario =
-  | 'no_fix' | 'empty_plan' | 'empty_then_no_fix' | 'missing_resolution' | 'fixed' | 'missing_fix_report'
+  | 'no_fix' | 'empty_plan' | 'empty_then_no_fix' | 'repeat_rejection'
+  | 'missing_validation' | 'missing_resolution' | 'fixed' | 'missing_fix_report'
   | 'missing_first_fix_report' | 'failed_fix_plan' | 'failed_verification_report'
   | 'failed_verification_replan' | 'failed_fix_retry';
 
@@ -98,6 +99,7 @@ describe('review-remediation return routing and report handoff', () => {
     const writtenReports: string[] = [];
     let verificationCount = 0;
     let judgmentCount = 0;
+    const rejectGate = scenario === 'empty_then_no_fix' || scenario === 'repeat_rejection' || scenario === 'missing_validation';
     vi.mocked(runAgent).mockImplementation(async (persona, prompt, options) => {
       options?.onPromptResolved?.({ systemPrompt: String(persona), userInstruction: prompt });
       if (options?.executionPhase === 1 && options.workflowMeta?.currentStep) {
@@ -107,12 +109,16 @@ describe('review-remediation return routing and report handoff', () => {
     });
     vi.mocked(runStatusJudgmentPhase).mockResolvedValue({ label: 'approved', method: 'auto_select' });
     vi.mocked(mockRuleEvaluation).mockImplementation((step) => {
-      if (scenario === 'empty_then_no_fix' && step.name === 'supervise') {
-        return { index: judgmentCount++ === 0 ? 2 : 1, method: 'phase3_tag' };
+      if (scenario === 'repeat_rejection' && step.internalPromptContext?.kind === 'loop_monitor') {
+        return { index: step.rules!.findIndex(rule => rule.next === 'ABORT'), method: 'phase3_tag' };
+      }
+      if (rejectGate && step.name === 'supervise') {
+        const rejectionLimit = scenario === 'repeat_rejection' ? 3 : 1;
+        return { index: judgmentCount++ < rejectionLimit ? 2 : 1, method: 'phase3_tag' };
       }
       const index = step.name === 'review-adjudication'
         ? scenario === 'no_fix' || scenario === 'missing_resolution' || judgmentCount > 0 ? 1 : 0
-        : step.name === 'fix-plan' && (scenario === 'empty_plan' || scenario === 'empty_then_no_fix') ? 3
+        : step.name === 'fix-plan' && (scenario === 'empty_plan' || rejectGate) ? 3
         : step.name === 'fix-verifier' && scenario === 'failed_fix_retry'
           ? verificationCount++ === 0 ? 2 : 0
         : step.name === 'fix-verifier' && scenario === 'failed_verification_replan'
@@ -125,6 +131,7 @@ describe('review-remediation return routing and report handoff', () => {
       for (const report of step.outputContracts ?? []) {
         if (
           scenario === 'missing_resolution' && report.name === 'review-resolution.md'
+          || scenario === 'missing_validation' && report.name === 'supervisor-validation.md'
           || (scenario === 'missing_fix_report' || scenario === 'missing_first_fix_report') && report.name === 'fix-report.md'
           || scenario === 'failed_fix_plan' && step.name === 'fix-plan' && report.name === 'fix-plan.md'
           || scenario === 'failed_verification_report' && step.name === 'fix-verifier' && report.name === 'fix-verification.md'
@@ -225,17 +232,47 @@ describe('review-remediation return routing and report handoff', () => {
     expect(prompts.at(-1)?.text).toContain('### remediation: fix-plan.md\nFIX_PLAN_EVIDENCE');
   });
 
-  it.each(['ja', 'en'])('%s excludes a previous empty repair plan after a fresh adjudication', async language => {
-    const { state, prompts, abortReasons } = await run(language, 'simple-core', 'empty_then_no_fix');
+  it.each(cases.filter(({ name }) => name !== 'simple-mini'))(
+    '$language/$name receives final rejection and excludes a previous empty repair plan', async ({ language, name }) => {
+      const { state, prompts, abortReasons } = await run(language, name, 'empty_then_no_fix');
+      expect(state.status, abortReasons.join('; ')).toBe('completed');
+      expect(prompts.map(prompt => prompt.step)).toEqual([
+        'review-adjudication', 'fix-plan', 'supervise', 'review-adjudication', 'supervise',
+      ]);
+      expect(prompts[0]?.text).not.toContain('OTHER_REPORT_supervisor-validation.md');
+      expect(prompts[3]?.text).toContain('OTHER_REPORT_supervisor-validation.md');
+      expect(prompts[2]?.text).toContain('FIX_PLAN_EVIDENCE');
+      expect(prompts.at(-1)?.text).toContain('ADJUDICATION_DECISION_EVIDENCE');
+      expect(prompts.at(-1)?.text).not.toContain('FIX_PLAN_EVIDENCE');
+      expect(prompts.at(-1)?.text).not.toContain('STALE_PARENT_PLAN');
+    },
+  );
+
+  it.each(['ja', 'en'])('%s accepts a custom final gate without a supervisor validation contract', async language => {
+    const gate = readFileSync(join(process.cwd(), 'builtins', language, 'workflows', 'final-gate.yaml'), 'utf8');
+    writeWorkflow(project, 'final-gate.yaml', gate.replace('supervisor-validation.md', 'custom-result.md'));
+    const { state, prompts, writtenReports, abortReasons } = await run(language, 'review-fix-backend', 'empty_then_no_fix');
+    expect(writtenReports).toContain('custom-result.md');
     expect(state.status, abortReasons.join('; ')).toBe('completed');
-    expect(prompts.map(prompt => prompt.step)).toEqual([
-      'review-adjudication', 'fix-plan', 'supervise', 'review-adjudication', 'supervise',
-    ]);
-    expect(prompts[2]?.text).toContain('FIX_PLAN_EVIDENCE');
-    expect(prompts.at(-1)?.text).toContain('ADJUDICATION_DECISION_EVIDENCE');
-    expect(prompts.at(-1)?.text).not.toContain('FIX_PLAN_EVIDENCE');
-    expect(prompts.at(-1)?.text).not.toContain('STALE_PARENT_PLAN');
+    expect(prompts.filter(prompt => prompt.step === 'review-adjudication')).toHaveLength(2);
   });
+
+  it.each(['ja', 'en'])('%s rejects a missing declared supervisor validation report', async language => {
+    const { state, prompts, abortReasons } = await run(language, 'review-fix-backend', 'missing_validation');
+    expect(state.status).toBe('aborted');
+    expect(abortReasons.join('; ')).toContain('supervisor-validation.md');
+    expect(prompts.filter(prompt => prompt.step === 'review-adjudication')).toHaveLength(1);
+  });
+
+  it.each(cases.filter(({ name }) => ['review-fix-backend', 'simple-core', 'simple'].includes(name)))(
+    '$language/$name judges repeated final rejection with current evidence', async ({ language, name }) => {
+      const { state, prompts, abortReasons } = await run(language, name, 'repeat_rejection');
+      const judge = prompts.find(({ step }) => step.startsWith('_loop_judge'));
+      expect(judge?.text, abortReasons.join('; ')).toContain('OTHER_REPORT_supervisor-validation.md');
+      expect(judge?.text).toContain('ADJUDICATION_DECISION_EVIDENCE');
+      expect(state.status).toBe('aborted');
+    },
+  );
 
   async function expectNoFixRoutesToIndependentJudgment(language: string, name: string) {
     const { state, prompts, writtenReports, abortReasons } = await run(language, name, 'no_fix');

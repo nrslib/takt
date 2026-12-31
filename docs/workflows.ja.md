@@ -849,6 +849,22 @@ step が別の workflow を名前で呼び出します。子 workflow は同じ 
 
 呼び出し先によって返せるラベルが異なる場合は、親の該当ルールに `optional_child_result: true` を指定できます。そのラベルを宣言しない子でも読み込めます。子が未宣言のラベルを返すことはできません。
 
+**旧版から取り出した `peer-review` の移行**
+
+`takt eject` で保存した親は自動更新されません。旧版の親から新しい `development-remediation` 系の子を呼ぶと、子が `no_fix` を返した時点で一致するルールがなく停止します。`COMPLETE` のルールでは受け取れません。
+
+プロジェクトまたはグローバルの `peer-review.yaml` で次の箇所を現行の組み込み定義に合わせてください。
+
+1. `remediation` の既存の `rules` に次のルールを追加します。修正後の `COMPLETE` は引き続き `reviewers` に進めます。
+2. `final-gate` の `input_reports` に `remediation` の `fix-plan.md` を追加し、初回の直接遷移にも対応するため `optional_if_unrun: true` を指定します。
+3. `loop_monitors` に `remediation` と `final-gate` の往復を監視する定義を追加します。
+
+```yaml
+- condition: no_fix
+  optional_child_result: true
+  next: final-gate
+```
+
 子 workflow が反復上限、`ABORT` への遷移、`blocked`、実行エラーなどで停止し、親に一致する `ABORT` rule がない場合は、子の停止理由と失敗元 step を保持して親も停止します。反復上限などの停止理由は `rule_no_match` に置き換わりません。その他の子の失敗では、一致する `ABORT` rule があれば、その明示的な分岐に従います。required machine check の ABORT は例外で、親の rule を評価する前に `machine_check` kind と最終の構造化証跡を必ず親へ伝播します。一方、中断は親自身への中断として処理され、停止種別は `interrupt` のまま、記録される step は親の実行中の step になります。中断は `ABORT` rule より優先されます。`uses:` で展開された `workflow_call` や parallel 内の呼び出しにも同じ扱いが適用されます。
 
 `workflow_call` step では provider、model、provider options、routing の override は指定できません。子 workflow は親で解決済みの runtime コンテキストを継承します。provider target、profile、options、routing は `runtime.yaml` で設定してください。

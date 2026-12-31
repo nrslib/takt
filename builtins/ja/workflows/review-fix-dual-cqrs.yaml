@@ -35,6 +35,32 @@ loop_monitors:
           next: reviewers
         - condition: 現行ループでは収束せず、最終ゲートの判定が必要である
           next: final-gate
+  - cycle:
+      - final-gate
+      - remediation
+    threshold: 3
+    judge:
+      input_reports:
+        - from_step: remediation
+          reports: &decision_reports
+            - review-resolution.md
+            - name: fix-plan.md
+              optional: true
+          history: {previous: 2}
+        - &gate_validation
+          from_step: final-gate
+          reports:
+            - name: supervisor-validation.md
+              optional: true
+          optional_if_unrun: true
+          history: {previous: 2}
+      persona: supervisor
+      instruction: loop-monitor-reviewers-fix
+      rules:
+        - condition: 新しい差分、検証結果または知見があり、再確認が必要
+          next: final-gate
+        - condition: 同じ根拠で差し戻しと修正不要の判定を繰り返しているか、実行できる作業がない
+          next: ABORT
 
 steps:
   - name: gather
@@ -90,10 +116,7 @@ steps:
     description: 現在のコードと前段の報告から要件充足と指摘の解消を確認し、完了・修正・再計画を判定する
     input_reports:
       from_step: remediation
-      reports:
-        - review-resolution.md
-        - name: fix-plan.md
-          optional: true
+      reports: *decision_reports
       optional_if_unrun: true
     kind: workflow_call
     call: final-gate
@@ -124,6 +147,7 @@ steps:
       - from_step: reviewers
         reports: all
         history: {previous: 2}
+      - *gate_validation
     uses: review-remediation
     with:
       plan_policy:

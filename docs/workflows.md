@@ -843,6 +843,22 @@ By default, `workflow_call` rules accept only `COMPLETE`, `ABORT`, or a semantic
 
 When callees support different return labels, set `optional_child_result: true` on the parent rule for an optional label. A child can then load without declaring that label. It can still return only labels it declares.
 
+**Migrating an older ejected `peer-review`**
+
+A parent saved with `takt eject` does not update automatically. If an older parent calls a newer `development-remediation` variant, the run stops when the child returns `no_fix` without a matching parent rule. The `COMPLETE` rule cannot handle this result.
+
+Update the project or global `peer-review.yaml` to match the current builtin in these places.
+
+1. Add the following rule to the existing `remediation` rules. Keep `COMPLETE` routed to `reviewers` after repairs.
+2. Add `fix-plan.md` from `remediation` to the `final-gate` step's `input_reports`. Set `optional_if_unrun: true` so the first direct transition can still run.
+3. Add the monitor for repeated transitions between `remediation` and `final-gate` to `loop_monitors`.
+
+```yaml
+- condition: no_fix
+  optional_child_result: true
+  next: final-gate
+```
+
 If a child workflow aborts due to an iteration limit, a transition to `ABORT`, `blocked`, an execution error, or another non-interrupt reason, and no parent `ABORT` rule matches, the parent aborts with the child's reason and failing step. An iteration limit or another child abort reason is preserved instead of being replaced with `rule_no_match`. A matching `ABORT` rule still follows its explicit branch for other child failures. A required machine-check abort is the exception: it always propagates with the `machine_check` kind and final structured evidence, before parent rules are evaluated. An interrupt is handled as an interruption of the parent itself: the abort kind remains `interrupt`, and the recorded step is the parent's current step. Interrupts take precedence over `ABORT` rules. This also applies to `workflow_call` steps expanded through `uses:` and calls within parallel steps.
 
 A `workflow_call` step does not accept provider, model, provider-options, or routing
