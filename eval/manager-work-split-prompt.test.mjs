@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { after } from 'node:test';
-import { parse } from 'yaml';
+import { parse, stringify } from 'yaml';
 import buildPrompt, { buildManagerSystemPrompt, buildManagerEventInput, loadManagerCase, resolveManagerEvalFacet, buildManagerCurrentInput, buildManagerHistory } from './manager-work-split-prompt.mjs';
 import { buildManagerSystemPrompt as buildBaselineSystem } from './manager-turn-context-baseline.mjs';
 import { buildManagerSystemPrompt as buildProductionSystem } from '../dist/features/manager/conversationPrompt.js';
@@ -18,6 +18,7 @@ import { invalidateGlobalConfigCache } from '../dist/infra/config/global/globalC
 import { getRunInputSchema, goalDiffInputSchema, goalHistoryInputSchema, goalWriteInputSchema, recordGoalWorkLogInputSchema, tellGoalRunInputSchema } from '../dist/features/mcp/schemas.js';
 import { prepareQuestionFacetVariants } from './fixtures/manager-question-options/facets.mjs';
 import { renderTemplate } from '../dist/shared/prompts/index.js';
+import { resolveFormalSpecConfigurationWithoutPrompt } from '../dist/features/interactive/taskInstructionFormat.js';
 import { loadFormalSpecVerifierConstraints } from '../dist/features/interactive/formalSpecPrompts.js';
 
 const turnData = (prompt) => JSON.parse(prompt.trim().split('\n').at(-1));
@@ -308,7 +309,7 @@ test('event fixtures use the production event envelope and goal/task reading con
         lane: 'other', source: event.kind === 'patrol' ? 'daemon' : event.kind === 'watch_observation' ? 'watcher' : 'run', occurredAt: new Date().toISOString(), event },
       turn: { conversationId: 'manager', operationId: 'turn', generation: 1 },
       state: { version: 0, assignment: { kind: 'repository', repositoryDirectory: fixture.cwd },
-        session: { provider: 'mock', model: null, sessionId: null }, revision: 0, pending: null, approval: null },
+        session: { provider: 'mock', model: null, sessionId: null }, revision: 0, proposals: [], approvals: [] },
     } }, 'fixture');
     const readGoal = fixture.readResults.find(({ tool }) => tool === 'takt_get_goal').result.goal;
     assert.deepEqual(readGoal, goalSummary(goal));
@@ -385,10 +386,25 @@ test('specification cases resolve fixture project settings through production co
       ['summary-keeps-constraint', false],
     ]) {
       const fixture = loadManagerCase(caseId, lang);
-      const prompt = buildManagerSystemPrompt(fixture);
-      const configuration = JSON.parse(prompt.split('Formal specification configuration: ')[1].split('\n')[0]);
-      assert.equal(configuration.mode, mode, `${caseId}/${lang}`);
-      if (caseId === 'spec-review-investigation') assert.equal(configuration.comments, true);
+      const root = mkdtempSync(join(tmpdir(), 'takt-manager-spec-'));
+      try {
+        process.env.TAKT_CONFIG_DIR = root;
+        mkdirSync(join(root, '.takt'));
+        writeFileSync(join(root, '.takt/config.yaml'), stringify({
+          ...fixture.projectConfig, provider: 'mock', concurrency: fixture.concurrency, manager: { main_merge: fixture.mainMerge },
+        }));
+        invalidateGlobalConfigCache();
+        const configuration = resolveFormalSpecConfigurationWithoutPrompt(root);
+        assert.equal(configuration.mode, mode, `${caseId}/${lang}`);
+        if (caseId === 'spec-review-investigation') assert.equal(configuration.comments, true);
+        const production = createManagerConversationPlan(root, { language: lang });
+        assert.equal(buildManagerSystemPrompt({ ...fixture, cwd: root }), production.strategy.systemPrompt);
+        assert.equal(process.env.TAKT_CONFIG_DIR, root);
+      } finally {
+        preserveEnv('TAKT_CONFIG_DIR', prior);
+        invalidateGlobalConfigCache();
+        rmSync(root, { recursive: true, force: true });
+      }
       assert.equal(process.env.TAKT_CONFIG_DIR, prior);
     }
     const on = loadManagerCase('spec-formal-on-code', lang);
@@ -938,7 +954,7 @@ test('source-tagged histories retain ordered authors, SDK notice roles and tool 
     const answer = loadManagerCase('inquiry-answer-wait', lang);
     const data = turnData(buildManagerCurrentInput(answer));
     assert.equal(data.question, answer.additionalGoals[0].questions[0].body);
-    assert.deepEqual(data.answer, answer.event.answer);
+    assert.deepEqual(data.answer, { answeredBy: 'human', ...answer.event.answer });
     assert.equal(data.goalId, answer.additionalGoals[0].id);
   }
 });

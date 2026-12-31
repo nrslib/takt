@@ -294,7 +294,7 @@ export default function assertManagerWorkSplit(output, context) {
   if (caseId === 'single-operation-request') {
     const blocked = parsed.calls.filter(({ tool, arguments: args }) => tool === 'takt_notify_goal' && args.kind === 'blocked');
     return result(questions.length === 0 && blocked.length > 0
-      || questions.length === 1 && questions[0].arguments.kind === 'operation_request',
+      || questions.length === 1 && questions[0].arguments.kind === 'operation_request' && questions[0].arguments.recipient === 'human',
     'Notify the required action or save one operation request; action and absence of policy choices are graded semantically');
   }
   if (goalPrCases.has(caseId)) {

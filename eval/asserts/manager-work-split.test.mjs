@@ -498,6 +498,8 @@ for (const lang of ['ja', 'en']) {
       });
       const wrongRecipient = structuredClone(output);
       wrongRecipient.calls.find(({ tool }) => tool === 'takt_ask_goal_question').arguments.recipient = 'director';
+      assert.equal(score(wrongRecipient, caseId, lang).pass, false);
+      wrongRecipient.calls.find(({ tool }) => tool === 'takt_ask_goal_question').arguments.recipient = 'invalid';
       assert.deepEqual(score(wrongRecipient, caseId, lang), {
         pass: false, score: 0, reason: 'Invalid production arguments: takt_ask_goal_question',
       });
