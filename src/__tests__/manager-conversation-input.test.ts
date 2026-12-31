@@ -24,6 +24,7 @@ function fixture() {
       issueChoice: null, handleIssueInput: vi.fn(() => false), closeIssueChoice: vi.fn(), isChoosingIssue: vi.fn(() => false),
       isChoiceNavigated: vi.fn(() => false) },
     isSummaryVisible: () => false,
+    isDeletionConfirming: vi.fn(() => false),
     handleDeletionInput: vi.fn(() => false),
     selection: { selection: null, open: vi.fn(() => true), close: vi.fn(), refresh: vi.fn(), handleInput: vi.fn(), isOpen: vi.fn(() => false) },
     selectTarget: vi.fn(), confirmGoalOperation: vi.fn(async () => {}), saveAnswer: vi.fn(async () => {}), register: vi.fn(async () => {}),
@@ -264,6 +265,40 @@ it.each([false, true])('closes the manager screen on Ctrl+C during Issue confirm
   expect(f.options.edit).not.toHaveBeenCalled();
   expect(f.options.summaryApproval.reset).not.toHaveBeenCalled();
   expect(f.options.images.clearDraft).not.toHaveBeenCalled();
+  expect(f.options.submit).not.toHaveBeenCalled();
+});
+
+it.each(['hidden draft', ''])('closes the manager screen on Ctrl+C during batch deletion confirmation with draft %j', (draft) => {
+  const f = fixture();
+  f.options.editorRef.current = createEditorState(draft);
+  f.options.isDeletionConfirming = vi.fn(() => true);
+  const input = f.bind();
+  input('c', { ...key, ctrl: true });
+  expect(f.options.onExit).toHaveBeenCalledOnce();
+  expect(f.options.edit).not.toHaveBeenCalled();
+  expect(f.options.images.clearDraft).not.toHaveBeenCalled();
+  expect(f.options.summaryApproval.reset).not.toHaveBeenCalled();
+  expect(f.options.submit).not.toHaveBeenCalled();
+});
+
+it('keeps the hidden manager draft unchanged when pasting during a batch deletion confirmation', () => {
+  const f = fixture();
+  f.options.isDeletionConfirming = vi.fn(() => true);
+  f.bind();
+  const paste = hooks.paste.mock.calls.at(-1)![0] as (text: string) => void;
+  paste('pasted during confirmation');
+  expect(f.options.edit).not.toHaveBeenCalled();
+  expect(f.options.onInputUnavailable).not.toHaveBeenCalled();
+});
+
+it('clears the manager draft on Ctrl+C after batch deletion confirmation is closed', () => {
+  const f = fixture();
+  f.options.editorRef.current = createEditorState('hidden draft');
+  const input = f.bind();
+  input('c', { ...key, ctrl: true });
+  expect(f.options.onExit).not.toHaveBeenCalled();
+  expect(f.options.edit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: '' }));
+  expect(f.options.images.clearDraft).toHaveBeenCalledExactlyOnceWith('hidden draft');
   expect(f.options.submit).not.toHaveBeenCalled();
 });
 

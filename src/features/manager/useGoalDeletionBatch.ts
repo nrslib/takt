@@ -118,5 +118,6 @@ export function useGoalDeletionBatch(client: Pick<ConversationIpcClient, 'getSna
     return true;
   };
   return { confirmation, open, handleInput, observeResult, busy: busy(), isBusy: busy,
+    isConfirming: () => confirming.current !== null,
     deleted: new Set(entries.filter(({ status }) => status === 'deleted').map(({ target }) => goalDeletionTargetKey(target))) };
 }

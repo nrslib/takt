@@ -1280,6 +1280,68 @@ it('closes the Director screen on Ctrl+C from goal deletion confirmation with a 
   app.unmount();
 });
 
+it('closes the Director screen on Ctrl+C from the batch goal deletion confirmation with a hidden draft', async () => {
+  const managerId = conversationId({ kind: 'workspace', workspaceId: '550e8400-e29b-41d4-a716-446655440001' });
+  const client = new ManagerClientDouble({
+    items: [1, 2].map((index) => ({
+      kind: 'director_goal' as const, managerId,
+      goal: { id: `550e8400-e29b-41d4-a716-44665544000${index}`, repositoryDirectory: `/projects/batch-${index}`,
+        objective: `Finish batch ${index}`, status: 'completed' as const, executionStatus: 'active' as const, awaitingHumanMerge: false },
+    })),
+    state: { conversationId: conversationId({ kind: 'daemon' }), assignment: { kind: 'daemon' },
+      revision: 0, proposals: [], approvals: [], running: null, interrupted: false },
+  });
+  const onExit = vi.fn();
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit }));
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.placeholder', 'en')));
+  app.stdin.write('hidden draft');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('hidden draft'));
+  app.stdin.write(GOAL_MENU);
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('Finish batch 1'));
+  app.stdin.write(' ');
+  app.stdin.write('d');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('manager.deleteConfirmation', 'en')));
+  app.stdin.write(CTRL_C);
+  await vi.waitFor(() => expect(onExit).toHaveBeenCalledOnce());
+  expect(client.commands()).toEqual([]);
+  app.unmount();
+});
+
+it('clears only the hidden Director draft on Ctrl+C after closing batch deletion confirmation and the inventory with Escape', async () => {
+  const managerId = conversationId({ kind: 'workspace', workspaceId: '550e8400-e29b-41d4-a716-446655440001' });
+  const client = new ManagerClientDouble({
+    items: [{
+      kind: 'director_goal', managerId,
+      goal: { id: '550e8400-e29b-41d4-a716-446655440000', repositoryDirectory: '/projects/batch',
+        objective: 'Finish batch goal', status: 'completed', executionStatus: 'active', awaitingHumanMerge: false },
+    }],
+    state: { conversationId: conversationId({ kind: 'daemon' }), assignment: { kind: 'daemon' },
+      revision: 0, proposals: [], approvals: [], running: null, interrupted: false },
+  });
+  const onExit = vi.fn();
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit }));
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.placeholder', 'en')));
+  app.stdin.write('hidden draft');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('hidden draft'));
+  app.stdin.write(GOAL_MENU);
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('Finish batch goal'));
+  app.stdin.write(' ');
+  app.stdin.write('d');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('manager.deleteConfirmation', 'en')));
+  app.stdin.write(ESC);
+  await vi.waitFor(() => expect(app.lastFrame()).not.toContain(getLabel('manager.deleteConfirmation', 'en')));
+  app.stdin.write(ESC);
+  await vi.waitFor(() => expect(app.lastFrame()).not.toContain('Goals · 1'));
+  app.stdin.write(CTRL_C);
+  await vi.waitFor(() => {
+    expect(app.lastFrame()).toContain(getLabel('director.placeholder', 'en'));
+    expect(app.lastFrame()).not.toContain('hidden draft');
+  });
+  expect(onExit).not.toHaveBeenCalled();
+  expect(client.commands()).toEqual([]);
+  app.unmount();
+});
+
 it('closes the Director screen on Ctrl+C from an operation request report with a hidden draft', async () => {
   const item: Extract<SnapshotValue, { kind: 'inquiry' }> = {
     kind: 'inquiry', inquiry: {

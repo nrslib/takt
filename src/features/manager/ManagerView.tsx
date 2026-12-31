@@ -518,7 +518,8 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   };
   const questionInput = answerTarget !== null || discussion !== null;
   const visibleEditor = discussion !== null ? discussionEditor : answerTarget !== null ? answerEditor : editor;
-  const conversationInput = !epicsOpen && answerTarget === null && selection.selection === null && abortTarget === null;
+  const conversationInput = !epicsOpen && answerTarget === null && selection.selection === null && abortTarget === null
+    && goalDeletion.confirmation === null;
   const slashCompletion = useConversationSkillCompletion(visibleEditor.text, conversationInput,
     discussion === null ? resolveSlashCompletions(editor.text, lang, { formalSpec: true }, MANAGER_COMMANDS) : []);
   const resetCompletion = slashCompletion.reset;
@@ -623,6 +624,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     handleEpicInput: (key) => epics.handleInput(key, Math.max(0, epicDetailLines.length - epicPageRows), epicPageRows),
     slashCompletion,
     browseTools: (direction) => tools.browse(direction, toolHeight),
+    isDeletionConfirming: goalDeletion.isConfirming,
     handleDeletionInput: (key) => goalDeletion.handleInput(key),
     onInputUnavailable: (confirming) => append(getLabel(confirming === 'delete'
       ? 'manager.inputUnavailableDuringDelete' : 'manager.inputUnavailableDuringAbort', lang)),

@@ -22,6 +22,7 @@ export function useManagerInput({
   exiting, active, isRegistering, savingAnswer, editorRef, edit, submit, onExit, contentWidth, canApprove, abortTurn,
   abortConfirmation, questionAnswer, summaryApproval, isSummaryVisible, selection, selectTarget, confirmGoalOperation, saveAnswer, register, verifyProposal, hasProposalAttachment, clearProposalDiscussion, onInputUnavailable,
   openMenu, slashCompletion, isEpicsOpen, openEpics, handleEpicInput, browseTools, images, currentHandlers, handleDeletionInput,
+  isDeletionConfirming,
   showProposal,
   proposalMenuOpen,
 }: {
@@ -57,6 +58,7 @@ export function useManagerInput({
   isEpicsOpen: () => boolean;
   openEpics: () => void;
   handleEpicInput: (key: Key) => void;
+  isDeletionConfirming: () => boolean;
   handleDeletionInput: (key: Key) => boolean;
   slashCompletion: ReturnType<typeof useConversationSkillCompletion>;
   browseTools: (direction: 'toggle' | 'previous' | 'next') => void;
@@ -78,7 +80,7 @@ export function useManagerInput({
   };
   const insertText = (text: string, kind: 'insert' | 'paste' = 'insert'): void => {
     if (exiting.current || savingAnswer.current) return;
-    if (selection.isOpen() || isEpicsOpen() || isIssueChoiceVisible()) return;
+    if (selection.isOpen() || isEpicsOpen() || isIssueChoiceVisible() || isDeletionConfirming()) return;
     if (abortTarget !== null) { onInputUnavailable(abortTarget.kind); return; }
     if (answerTarget !== null) questionAnswer.switchToFreeText();
     if (answerTarget?.stage === 'report') return;
@@ -94,6 +96,7 @@ export function useManagerInput({
     if (exiting.current) return;
     if (key.ctrl && input === 'c') {
       const editable = !isEpicsOpen() && !selection.isOpen() && abortTarget === null
+        && !isDeletionConfirming()
         && answerTarget?.stage !== 'report' && !savingAnswer.current
         && !isIssueChoiceVisible();
       if (editable && editorRef.current.text !== '') {

@@ -44,6 +44,18 @@ const goal = (): Extract<SnapshotItem, { kind: 'goal' }> => ({
   },
 });
 
+const finishedGoal = (): Extract<SnapshotItem, { kind: 'goal' }> => ({
+  kind: 'goal',
+  goal: {
+    awaitingHumanMerge: false,
+    id: '550e8400-e29b-41d4-a716-446655440000',
+    objective: 'Finished goal',
+    status: 'completed',
+    executionStatus: 'active',
+    repositoryDirectory: cwd,
+  },
+});
+
 function mountWith(items: Exclude<SnapshotItem, { kind: 'state' | 'remove' }>[]) {
   const client = new ManagerClientDouble();
   client.change({ items: [...client.getSnapshot().items, ...items] });
@@ -498,6 +510,86 @@ it('closes on Ctrl+C from abort confirmation with a hidden conversation draft', 
   await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.abortConfirmation', 'en')));
   context.app.stdin.write(CTRL_C);
   await waitFor(() => expect(context.onExit).toHaveBeenCalledOnce());
+  expect(context.client.submit).not.toHaveBeenCalled();
+});
+
+it('closes on Ctrl+C from the manager batch deletion confirmation with a hidden conversation draft', async () => {
+  const context = mountWith([finishedGoal()]);
+  await waitFor(() => expect(promptFrame(context)).toContain('Discuss your goal'));
+  context.app.stdin.write('hidden draft');
+  await waitFor(() => expect(promptFrame(context)).toContain('hidden draft'));
+  context.app.stdin.write(GOAL_MENU);
+  await waitFor(() => expect(context.app.lastFrame()).toContain('Finished goal'));
+  context.app.stdin.write(' ');
+  context.app.stdin.write('d');
+  await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.deleteConfirmation', 'en')));
+  context.app.stdin.write(CTRL_C);
+  await waitFor(() => expect(context.onExit).toHaveBeenCalledOnce());
+  expect(context.client.commands()).toEqual([]);
+  expect(context.client.submit).not.toHaveBeenCalled();
+});
+
+it.each(['hidden draft', ''])('closes on Ctrl+C from the manager batch deletion confirmation after the goal list empties (draft %j)', async (draft) => {
+  const context = mountWith([finishedGoal()]);
+  await waitFor(() => expect(promptFrame(context)).toContain('Discuss your goal'));
+  if (draft !== '') {
+    context.app.stdin.write(draft);
+    await waitFor(() => expect(promptFrame(context)).toContain(draft));
+  }
+  context.app.stdin.write(GOAL_MENU);
+  await waitFor(() => expect(context.app.lastFrame()).toContain('Finished goal'));
+  context.app.stdin.write(' ');
+  context.app.stdin.write('d');
+  await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.deleteConfirmation', 'en')));
+  context.client.change({ items: context.client.getSnapshot().items.filter((item) => item.kind !== 'goal') });
+  await waitFor(() => expect(context.app.lastFrame()).not.toContain(getLabel('manager.selectionTitles.goal', 'en')));
+  expect(context.app.lastFrame()).toContain(getLabel('manager.deleteConfirmation', 'en'));
+  context.app.stdin.write(CTRL_C);
+  await waitFor(() => expect(context.onExit).toHaveBeenCalledOnce());
+  expect(context.client.commands()).toEqual([]);
+  expect(context.client.submit).not.toHaveBeenCalled();
+});
+
+it('keeps the hidden manager draft unchanged when pasting during a batch deletion confirmation', async () => {
+  const context = mountWith([finishedGoal()]);
+  await waitFor(() => expect(promptFrame(context)).toContain('Discuss your goal'));
+  context.app.stdin.write('hidden draft');
+  await waitFor(() => expect(promptFrame(context)).toContain('hidden draft'));
+  context.app.stdin.write(GOAL_MENU);
+  await waitFor(() => expect(context.app.lastFrame()).toContain('Finished goal'));
+  context.app.stdin.write(' ');
+  context.app.stdin.write('d');
+  await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.deleteConfirmation', 'en')));
+  context.client.change({ items: context.client.getSnapshot().items.filter((item) => item.kind !== 'goal') });
+  await waitFor(() => expect(context.app.lastFrame()).not.toContain(getLabel('manager.selectionTitles.goal', 'en')));
+  context.app.stdin.write('\x1b[200~pasted during confirmation\x1b[201~');
+  await new Promise<void>((resolve) => { setTimeout(resolve, 50); });
+  context.app.stdin.write(ESC);
+  await waitFor(() => expect(context.app.lastFrame()).not.toContain(getLabel('manager.deleteConfirmation', 'en')));
+  await waitFor(() => expect(promptFrame(context)).toContain('hidden draft'));
+  expect(promptFrame(context)).not.toContain('pasted during confirmation');
+});
+
+it('clears only the hidden manager draft on Ctrl+C after closing batch deletion confirmation and the goal list with Escape', async () => {
+  const context = mountWith([finishedGoal()]);
+  await waitFor(() => expect(promptFrame(context)).toContain('Discuss your goal'));
+  context.app.stdin.write('hidden draft');
+  await waitFor(() => expect(promptFrame(context)).toContain('hidden draft'));
+  context.app.stdin.write(GOAL_MENU);
+  await waitFor(() => expect(context.app.lastFrame()).toContain('Finished goal'));
+  context.app.stdin.write(' ');
+  context.app.stdin.write('d');
+  await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.deleteConfirmation', 'en')));
+  context.app.stdin.write(ESC);
+  await waitFor(() => expect(context.app.lastFrame()).not.toContain(getLabel('manager.deleteConfirmation', 'en')));
+  context.app.stdin.write(ESC);
+  await waitFor(() => expect(context.app.lastFrame()).not.toContain(getLabel('manager.selectionTitles.goal', 'en')));
+  context.app.stdin.write(CTRL_C);
+  await waitFor(() => {
+    expect(promptFrame(context)).toContain('Discuss your goal');
+    expect(promptFrame(context)).not.toContain('hidden draft');
+  });
+  expect(context.onExit).not.toHaveBeenCalled();
   expect(context.client.submit).not.toHaveBeenCalled();
 });
 
