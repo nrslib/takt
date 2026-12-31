@@ -44,8 +44,9 @@ export async function listTaktGoalProposals(
     assertCwdAllowedByMcpRoot(input.cwd, deps.allowedProjectRoot);
     const owner = await resolveProposalOwner(input.cwd);
     const pending = await readPendingProposals(owner);
-    const allowed = pending.filter(({ repositoryDirectory }) => isPathAllowedByMcpRoot(repositoryDirectory, deps.allowedProjectRoot));
-    if (allowed.length === 0 && pending.length > 0) requireAllowedProposal(pending[0], deps.allowedProjectRoot);
+    const allowed = pending.filter((proposal) => isProposalAllowed(proposal, deps.allowedProjectRoot));
+    const firstPending = pending[0];
+    if (allowed.length === 0 && firstPending !== undefined) throw outsideProposalRootError(firstPending);
     const offset = input.offset ?? 0;
     const limit = input.limit ?? 50;
     const proposals = allowed.slice(offset, offset + limit)
@@ -105,18 +106,27 @@ async function readPendingProposals(owner: ProposalOwner): Promise<PendingSummar
   return (await store.read(owner.conversationId))?.record.proposals ?? [];
 }
 
-function requireAllowedProposal(proposal: PendingSummary | undefined, allowedProjectRoot: string | undefined): PendingSummary | null {
-  if (proposal === undefined) return null;
-  if (!isPathAllowedByMcpRoot(proposal.repositoryDirectory, allowedProjectRoot)) {
-    throw new Error(`The pending goal proposal targets a repository outside the allowed project root: ${proposal.repositoryDirectory}`);
-  }
-  return proposal;
+function isProposalAllowed(proposal: PendingSummary, allowedProjectRoot: string | undefined): boolean {
+  return isPathAllowedByMcpRoot(proposal.repositoryDirectory, allowedProjectRoot);
+}
+
+function outsideProposalRootError(proposal: PendingSummary): Error {
+  return new Error(`The pending goal proposal targets a repository outside the allowed project root: ${proposal.repositoryDirectory}`);
 }
 
 async function readAllowedPendingProposal(owner: ProposalOwner, allowedProjectRoot: string | undefined, revision: number | undefined) {
   const pending = await readPendingProposals(owner);
-  const selected = revision === undefined ? pending[0] : pending.find((proposal) => proposal.revision === revision);
-  return requireAllowedProposal(selected, allowedProjectRoot);
+  if (revision !== undefined) {
+    const selected = pending.find((proposal) => proposal.revision === revision);
+    if (selected === undefined) return null;
+    if (!isProposalAllowed(selected, allowedProjectRoot)) throw outsideProposalRootError(selected);
+    return selected;
+  }
+
+  const selected = pending.find((proposal) => isProposalAllowed(proposal, allowedProjectRoot));
+  const firstPending = pending[0];
+  if (selected === undefined && firstPending !== undefined) throw outsideProposalRootError(firstPending);
+  return selected ?? null;
 }
 
 async function resolveOwnedProposal(

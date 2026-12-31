@@ -5,7 +5,6 @@ import { RELEASE_UNCONFIRMED_LABEL } from '../../shared/acceptance.js';
 import { Component, createRef, useRef, useState, type ReactNode, type Ref, type RefObject } from 'react';
 import type { ConversationPage, Goal, RunningResponse } from '../../../../src/features/web-ui/director-api.js';
 import { sendDirectorCommand } from '../../../public/api.js';
-import { t } from '../../../public/i18n.js';
 import type { useComposer } from './use-composer.js';
 import type { useConversationHistory } from './use-conversation-history.js';
 import { ConversationFeed, type FeedPosition } from './conversation-feed.js';

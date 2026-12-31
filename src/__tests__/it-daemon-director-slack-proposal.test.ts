@@ -32,6 +32,7 @@ import type { SlackClient, SlackEvent } from '../infra/slack/client.js';
 import { directorConversationRecord } from './helpers/conversation-fixtures.js';
 import { humanTurnText } from './helpers/daemon-turn.js';
 import { registerDirectorGoal } from '../features/manager/directorGoalRegistration.js';
+import { conversationLog, conversationPage } from '../features/web-ui/director-view-data.js';
 import { goalRecord } from './helpers/goal-fixtures.js';
 import { GitHubProvider } from '../infra/github/GitHubProvider.js';
 
@@ -219,6 +220,35 @@ it('saves a batch requested from a Slack message and posts a separate approval f
     .map((button) => JSON.parse(button.value!)));
   expect(approvals).toEqual(created.map(({ proposalId, revision }) => [{ conversationId: id, proposalId, revision }]));
   expect(await f.goals()).toEqual({ goals: [], errors: [] });
+});
+
+it('renders saved Slack proposal operations in Web history and redacts credentials in comments', async () => {
+  const f = await fixture();
+  f.execute.mockResolvedValue({ message: '作成内容を確認しました', summary: null, proposalAction: null,
+    sessionId: undefined, assignment: undefined });
+  const comment = '音声入力の件 token=fixture-value';
+  await f.receive(messageEvent('make-goal'));
+  await f.receive(messageEvent(`make-goals ${comment}`));
+
+  const turns = await new FileEventStore(f.directory).readTurns(id);
+  expect(turns.map(({ goalProposalRequest }) => goalProposalRequest)).toEqual([{ mode: 'single' }, { mode: 'batch', comment }]);
+  await f.restart();
+  const items = await f.snapshot();
+  const state = items.find((item) => item.kind === 'state');
+  if (state === undefined) throw new Error('Director snapshot is missing conversation state');
+  const snapshot = { connection: 'connected', readStatus: 'complete', state: state.state,
+    items: items.filter((item) => item.kind !== 'state' && item.kind !== 'remove'), error: null } as const;
+  const redacted = '音声入力の件 token=[REDACTED]';
+  const history = conversationPage(snapshot, undefined, [], undefined);
+  expect(history.messages.filter(({ role }) => role === 'user')).toEqual([
+    expect.objectContaining({ id: turns[0]!.operationId, text: '', goalProposalRequest: { mode: 'single' } }),
+    expect.objectContaining({ id: turns[1]!.operationId, text: '', goalProposalRequest: { mode: 'batch', comment: redacted } }),
+  ]);
+  expect(conversationLog(snapshot).events.filter(({ type }) => type === '操作')).toEqual([
+    { type: '操作', message: '', goalProposalMode: 'single' },
+    { type: '操作', message: redacted, goalProposalMode: 'batch' },
+  ]);
+  expect(f.execute).toHaveBeenCalledTimes(2);
 });
 
 it.each(['uncertain', 'deferred'] as const)(

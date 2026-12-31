@@ -2767,13 +2767,19 @@ it('rejects an invalid batch atomically and rejects batch output from ordinary a
   }
 });
 
-it('passes both proposal modes and their comment over the normal TUI connection', async () => {
+it('reads both TUI proposal modes and their comment from saved Web history', async () => {
   const tui = await openTui(director);
   for (const mode of ['single', 'batch'] as const) {
     const request = { mode, comment: '音声入力の件' };
-    expect(await tui.submit(makeGoalRequest('ja', 'director', request))).toMatchObject({ kind: 'accepted' });
+    const receipt = await tui.submit(makeGoalRequest('ja', 'director', request));
+    if (receipt.kind !== 'accepted') throw new Error(`TUI submission failed: ${receipt.code}`);
     await fixture.settled();
     expect(directorHumanTurn(lastPrompt).goalProposalRequest).toStrictEqual(request);
+    const turns = await new FileEventStore(directory).readTurns(conversationId(director));
+    expect(turns.find(({ operationId }) => operationId === receipt.operationId)?.goalProposalRequest).toStrictEqual(request);
+    const { conversation } = await json('state?target=director');
+    const entry = conversation.messages.find(({ id, role }) => id === receipt.operationId && role === 'user');
+    expect(entry).toMatchObject({ text: '', goalProposalRequest: request });
   }
 });
 

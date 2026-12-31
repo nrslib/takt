@@ -558,7 +558,7 @@ export function createTaktMcpServer(
     TAKT_MCP_READ_ONLY_TOOL_NAMES[5],
     {
       title: 'Get a goal proposal',
-      description: 'Read the pending goal proposal owned by conversationId and selected by revision, as returned by takt_list_goal_proposals. Omitting revision reads the first proposal. Select path from its fields list, for example summary.objective or summary.acceptanceCriteria.0, and use textOffset/maxBytes for forward UTF-8 text or offset/limit (1-50) for lists. Follow nextOffset for continuation. Without path, returns the whole proposal. Every response includes revision; approve with the revision you read. A conversationId that does not own the proposal returns an error. Responses fit 64 KiB, with explicit truncation.',
+      description: 'Read the pending goal proposal owned by conversationId and selected by revision, as returned by takt_list_goal_proposals. Omitting revision reads the first proposal within the allowed project root, in the same order as the list. Select path from its fields list, for example summary.objective or summary.acceptanceCriteria.0, and use textOffset/maxBytes for forward UTF-8 text or offset/limit (1-50) for lists. Follow nextOffset for continuation. Without path, returns the whole proposal. Every response includes revision; approve with the revision you read. A conversationId that does not own the proposal returns an error. Responses fit 64 KiB, with explicit truncation.',
       inputSchema: getGoalProposalInputSchema,
     },
     (input) => operation(input.cwd, 'Goal proposal read failed', (deps) => getTaktGoalProposal(projectInput(input, deps), deps), false),

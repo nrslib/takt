@@ -6152,7 +6152,7 @@ steps:
   }
 
   browserRegressionTest.each([
-    ['Goals', 'Director'], ['Board', 'Director'], ['Board', 'Manager'], ['Inbox', 'Director'],
+    ['Goals', 'Director'], ['Board', 'Director'], ['Board', 'Manager'], ['Notice banner', 'Director'],
     ['Proposal', 'Director'], ['Proposal', 'Manager'],
   ] as const)('shows attached proposal commands from %s in the %s history before and after reloading', async (surface, audience) => {
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-scoped-proposal-'));
@@ -6176,12 +6176,12 @@ steps:
         pullRequest: { url: 'https://github.com/example/project/pull/9', number: 9 } };
       const proposal: Proposal = { proposalId: randomUUID(), revision: 2, repository: 'Project', title: 'Export articles',
         objective: 'Export published articles', acceptanceCriteria: ['Published articles are included'], outOfScope: [], constraints: [] };
-      const inbox = surface === 'Inbox';
+      const noticeBanner = surface === 'Notice banner';
       const savedProposal = surface === 'Proposal';
-      const reference = inbox ? { preparedNotice: notice.id }
+      const reference = noticeBanner ? { preparedNotice: notice.id }
         : savedProposal ? { proposalReference: { proposalId: proposal.proposalId, revision: proposal.revision } }
           : { goal: goal.id };
-      const attachment = inbox ? { kind: 'notice' as const, id: notice.id, title: notice.heading }
+      const attachment = noticeBanner ? { kind: 'notice' as const, id: notice.id, title: notice.heading }
         : savedProposal ? { kind: 'proposal' as const, id: proposal.proposalId, revision: proposal.revision, title: proposal.title }
           : { kind: 'goal' as const, id: goal.id, title: 'Article list' };
       const single = { mode: 'single', ja: 'ゴール案の作成（1件）', en: 'Goal proposal creation (one)' } as const;
@@ -6194,10 +6194,11 @@ steps:
         { text: '> /make-goals One draft per issue' },
       ];
       const messages: HistoryEntry[] = [];
+      let preparedNotices: PreparedNotice[] = [];
       await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
         const params = new URL(route.request().url()).searchParams;
         const selected = params.get('target');
-        const state: DashboardState = { webOperationIds: true, preparedNotices: [notice],
+        const state: DashboardState = { webOperationIds: true, preparedNotices,
           inventory: { managers: [manager], goals: [goal], inquiries: [], running: false, incomplete: false },
           conversation: selected === null ? undefined : { messages: selected === target ? messages : [],
             proposals: savedProposal && selected === target ? [proposal] : [], proposalDiscussion: true,
@@ -6224,9 +6225,12 @@ steps:
       });
 
       await page.goto(origin);
-      if (inbox) {
-        await page.getByRole('button', { name: /^Inbox を/u }).click();
-        await page.getByRole('region', { name: 'Inbox', exact: true }).getByTitle(notice.heading, { exact: true }).click();
+      if (noticeBanner) {
+        await page.getByRole('button', { name: 'Board', exact: true }).click();
+        await page.locator('.goal-card-title').getByText('Article list', { exact: true }).waitFor();
+        preparedNotices = [notice];
+        await page.locator('html').dispatchEvent('visibilitychange', { bubbles: true });
+        await page.getByRole('button', { name: notice.heading, exact: true }).click();
         await page.getByRole('dialog', { name: notice.heading, exact: true }).getByRole('button', { name: 'Directorに相談', exact: true }).click();
       } else if (savedProposal) {
         await page.getByRole('button', { name: 'Goals', exact: true }).click();

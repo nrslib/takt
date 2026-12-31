@@ -4,7 +4,7 @@
 
 Director assigns requests to a manager, checks goal progress, and answers questions within the agreed scope. Manager carries out work in its assigned repository. Each request is assigned to one manager.
 
-Manager TUI and Web conversations use the same proposal persistence and approval mechanism. The current Manager owns the proposal and can target only assigned repositories. Use **ゴール案を作成** in the Web UI or `/make-goal` in the TUI, then open **Goals** or press `Ctrl+P` to review, edit, explicitly dismiss or approve it. Ordinary discussion and closing the display keep the proposal; only human approval registers it. See [Managing goals](./goal-management.md#discussion-and-registration).
+Manager TUI and Web conversations use the same proposal persistence and approval mechanism. The current Manager owns the proposal and can target only assigned repositories. Use **Create goal proposals** in the Web UI or `/make-goal` in the TUI, then open **Goals** or press `Ctrl+P` to review, edit, explicitly dismiss or approve it. Ordinary discussion and closing the display keep the proposal; only human approval registers it. See [Managing goals](./goal-management.md#discussion-and-registration).
 
 ## Revise a registered goal
 
