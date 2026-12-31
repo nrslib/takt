@@ -408,7 +408,7 @@ export function conversationPage(snapshot: ConversationClientSnapshot, before: H
       return {
         ...proposalHeader(proposal), revision: proposal.revision,
         objective: proposal.summary.objective, acceptanceCriteria: proposal.summary.acceptanceCriteria,
-        constraints: proposal.summary.constraints, outOfScope: proposal.summary.outOfScope,
+        compatibility: proposal.summary.compatibility, constraints: proposal.summary.constraints, outOfScope: proposal.summary.outOfScope,
         ...(specifications === undefined ? {} : { specifications }),
         ...(proposal.goalRevision === undefined ? {} : { goalRevisionDetails: sanitizeSensitiveText(formatGoalRevision(proposal, 'ja')) }),
         ...(proposal.summary.specifications?.quintTrace === undefined ? {} : { quintVerified: true }),

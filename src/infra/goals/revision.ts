@@ -2,9 +2,10 @@ import { isDeepStrictEqual } from 'node:util';
 import { GoalAgreementSchema, GoalRevisionProposalSchema, type Goal, type GoalAgreement, type GoalAgreementChange } from './schema.js';
 import { truncateUtf8 } from '../../shared/utils/utf8.js';
 
-export function goalAgreement(goal: Goal): GoalAgreement {
+export function goalAgreement(goal: GoalAgreement): GoalAgreement {
   const { objective, outOfScope, acceptanceCriteria, constraints, specifications } = goal;
   return GoalAgreementSchema.parse({ objective, outOfScope, acceptanceCriteria, constraints,
+    ...(goal.compatibility === undefined ? {} : { compatibility: goal.compatibility }),
     ...(specifications === undefined ? {} : { specifications }) });
 }
 
@@ -22,7 +23,7 @@ export function goalAgreementChanges(previous: GoalAgreement, proposed: GoalAgre
     changes.push({ path, previous: truncateUtf8(oldText, 512).value, proposed: truncateUtf8(newText, 512).value,
       truncated: Buffer.byteLength(oldText) > 512 || Buffer.byteLength(newText) > 512 });
   };
-  for (const path of ['objective', 'outOfScope', 'acceptanceCriteria', 'constraints'] as const) add(path, previous[path], proposed[path]);
+  for (const path of ['objective', 'outOfScope', 'acceptanceCriteria', 'compatibility', 'constraints'] as const) add(path, previous[path], proposed[path]);
   for (const notation of ['gherkin', 'quint', 'alloy'] as const) add(`specifications.${notation}`, previous.specifications?.[notation], proposed.specifications?.[notation]);
   return changes;
 }
@@ -57,6 +58,7 @@ export function reviseGoalDefinition(goal: Goal, input: GoalRevisionInput): Goal
   const retained = { ...goal };
   delete retained.completion;
   delete retained.specifications;
+  delete retained.compatibility;
   const version = goal.acceptanceCriteriaVersion + 1;
   return { ...retained, ...agreement, status: 'created', acceptanceCriteriaVersion: version,
     definitionHistory: [...(goal.definitionHistory ?? []), {
