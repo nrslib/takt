@@ -32,10 +32,13 @@ const { api, startServer } = vi.hoisted(() => ({
 }));
 
 vi.mock('@opencode/client', () => ({ OpenCode: { make: () => api } }));
-vi.mock('node:net', () => ({ createServer: () => ({
-  unref: vi.fn(), on: vi.fn(), listen: (_port: number, _host: string, ready: () => void) => ready(),
-  address: () => ({ port: 62000 }), close: (done: (error?: Error) => void) => done(),
-}) }));
+vi.mock('node:net', async (importOriginal) => ({
+  ...await importOriginal<typeof import('node:net')>(),
+  createServer: () => ({
+    unref: vi.fn(), on: vi.fn(), listen: (_port: number, _host: string, ready: () => void) => ready(),
+    address: () => ({ port: 62000 }), close: (done: (error?: Error) => void) => done(),
+  }),
+}));
 vi.mock('../infra/opencode/server-process.js', () => ({ startOpenCodeServer: startServer }));
 vi.mock('../infra/opencode/runtime.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../infra/opencode/runtime.js')>();
