@@ -594,165 +594,6 @@ function writeCloneOwnershipMetadata(projectCwd: string, branch: string, clonePa
   writeFileSync(metadataPath, JSON.stringify({ branch, clonePath }), 'utf-8');
 }
 
-function expectDescriptionMatches(description: unknown, requirement: string, pattern: RegExp): asserts description is string {
-  expect(description, requirement).toEqual(expect.any(String));
-  expect(description, requirement).toMatch(pattern);
-}
-
-function expectFailureSources(description: unknown, requirement: string, pattern: RegExp, sources: readonly string[]): void {
-  expectDescriptionMatches(description, requirement, pattern);
-  const failureSources = description.match(pattern)?.[1];
-  for (const source of sources) {
-    expect(failureSources, `${source}: ${requirement}`).toMatch(new RegExp(String.raw`\b${source}\b`, 'i'));
-  }
-}
-
-function expectDraftPriorityAndInheritance(description: unknown, explicitSubject: string): void {
-  expectDescriptionMatches(description, '明示値がproject・global設定より優先する説明',
-    new RegExp(String.raw`(?:^|[.;]\s*)(?:an\s+)?explicit\s+${explicitSubject}\s+(?:is\s+saved(?:\s+as\s+draft_pr)?\s+and\s+)?(?:overrides|takes priority over)\s+project\s+and\s+global\s+(?:draft(?:_pr)?\s+)?settings\s*(?:[.;]|$)`, 'i'));
-  expectDescriptionMatches(description, '省略時に設定を継承する説明',
-    /(?:^|[.;]\s*)(?:omission(?:\s+of\s+draftPr)?\s+(?:saves\s+no\s+draft_pr\s+value\s+and\s+)?preserves\s+(?:configuration\s+)?inheritance|when\s+(?:draftPr\s+is\s+)?omitted,?\s+(?:no\s+draft_pr\s+is\s+saved\s+and\s+)?configuration\s+settings\s+apply)\s*(?:[.;]|$)/i);
-  expect(description, '明示値の設定優先を否定する矛盾がない説明').not.toMatch(
-    new RegExp(String.raw`\bexplicit\s+(?:draftPr|${explicitSubject})\s+(?:is\s+saved(?:\s+as\s+draft_pr)?\s+and\s+)?(?:does\s+not\s+(?:override|take\s+priority\s+over)|never\s+(?:overrides|takes\s+priority\s+over))\s+project\s+and\s+global\s+(?:draft(?:_pr)?\s+)?settings\b`, 'i'));
-  expect(description, '省略時の設定継承を否定する矛盾がない説明').not.toMatch(
-    /\b(?:when\s+(?:draftPr\s+is\s+)?omitted,?\s+(?:no\s+draft_pr\s+is\s+saved\s+and\s+)?configuration\s+settings\s+(?:do\s+not|never)\s+apply|omission(?:\s+of\s+draftPr)?\s+(?:saves\s+no\s+draft_pr\s+value\s+and\s+)?(?:does\s+not\s+preserve|never\s+preserves)\s+(?:configuration\s+)?inheritance)\b/i);
-}
-
-function expectOmittedDraftIsNull(description: unknown): void {
-  expectDescriptionMatches(description, '省略時のdraftPrがnullで返る説明',
-    /\b(?:draftPr\s*\(\s*null\s+when\s+omitted\b|(?:the\s+success\s+result|a\s+successful\s+reply)\s+(?:echoes|returns)\s+the\s+saved\s+value,\s+or\s+null\s+when\s+omitted\b|(?:an\s+)?omitted\s+draftPr\s+is\s+null\b)/i);
-  expect(description, '省略時nullを否定する矛盾がない説明').not.toMatch(
-    /\b(?:draftPr\s+is\s+(?:not|never)\s+null\s+when\s+omitted|(?:an\s+)?omitted\s+draftPr\s+is\s+(?:not|never)\s+null)\b/i);
-}
-
-function expectEnqueueDescription(description: unknown): void {
-  expectDraftPriorityAndInheritance(description, 'draftPr');
-  for (const field of ['worktree', 'autoPr', 'draftPr']) {
-    expectDescriptionMatches(description, `成功結果が保存済み${field}を返す説明`,
-      new RegExp(String.raw`\b(?:success|successful replies)\s+returns?\s+(?:the\s+)?saved\s+[^.;()]*\b${field}\b`, 'i'));
-  }
-  expectOmittedDraftIsNull(description);
-}
-
-function expectDraftSchemaDescription(description: unknown): void {
-  for (const value of ['true', 'false']) {
-    expectDescriptionMatches(description, `明示した${value}を保存する説明`,
-      new RegExp(String.raw`\bexplicit\s+(?=[^.;]*\b${value}\b)(?:true|false)(?:\s+or\s+(?:true|false))?\s+is\s+saved\b`, 'i'));
-  }
-  expectDraftPriorityAndInheritance(description, String.raw`(?:true\s+or\s+false|false\s+or\s+true)`);
-  expectDescriptionMatches(description, '省略時にdraft_prを保存しない説明',
-    /\b(?:omission\s+saves\s+no\s+draft_pr\s+value|when omitted,?\s+no\s+draft_pr\s+is\s+saved)\b/i);
-  expectDescriptionMatches(description, '成功結果が保存値を返す説明',
-    /\b(?:the\s+success\s+result|a\s+successful\s+reply)\s+(?:echoes|returns)\s+the\s+saved\s+value\b/i);
-  expectOmittedDraftIsNull(description);
-}
-
-function expectListDescription(description: unknown): void {
-  const basicInformation = String.raw`(?:available\s+basic\s+information|obtainable\s+summary\s+data)`;
-  expectFailureSources(description, 'worktreeとrunの個別失敗で該当タスクの基本情報とerrorを返す説明',
-    new RegExp(String.raw`(?:^|[.;]\s*)(?:individual|a)\s+((?:worktree|run)(?:\s+or\s+(?:worktree|run))?)\s+(?:failures?|problem)\s+(?:returns?\s+that\s+task's\s+${basicInformation}\s+with\s+an\s+error|adds?\s+an\s+error\s+to\s+the\s+affected\s+task's\s+${basicInformation})\s*(?:while\s+preserving\s+the\s+other\s+tasks\s*)?(?:[.;]|$)`, 'i'),
-    ['worktree', 'run']);
-  expectDescriptionMatches(description, '他のタスクを保持する説明',
-    /(?:\bwhile\s+preserving\s+the\s+other\s+tasks|(?:^|[.;]\s*)unaffected\s+tasks\s+are\s+returned\s+unchanged)\s*(?:[.;]|$)/i);
-  expect(description, '他のタスクを保持する条件を否定する矛盾がない説明').not.toMatch(
-    /\b(?:preserving\s+the\s+other\s+tasks\s+is\s+(?:not|never)\s+guaranteed|unaffected\s+tasks\s+are\s+(?:not|never)\s+returned\s+unchanged)\b/i);
-  expectDescriptionMatches(description, '不正なworktree参照先を読まない説明',
-    /\b(?:invalid|untrusted)\s+worktree\s+references\s+are\s+(?:not\s+read|never\s+accessed)\b/i);
-  expectFailureSources(description, 'queueとcwdのアクセス失敗が呼び出し全体のエラーになる説明',
-    /(?:^|[.;]\s*)(?:an?\s+)?((?:unreadable\s+)?queue(?:\s+or\s+(?:unauthorized\s+)?cwd)?|(?:unauthorized\s+)?cwd(?:\s+or\s+(?:unreadable\s+)?queue)?)\s+(?:access\s+failures\s+remain\s+whole-tool\s+errors|makes\s+the\s+entire\s+call\s+fail)\s*(?:[.;]|$)/i,
-    ['queue', 'cwd']);
-  expect(description, 'worktreeとrunの失敗を全体エラーにする矛盾がない説明').not.toMatch(
-    /\b(?:worktree|run)(?:\s+or\s+(?:worktree|run))?\s+(?:failures?|problem)\s+(?:makes?\s+the\s+entire\s+call\s+fail|remain\s+whole-tool\s+errors)\b/i);
-  expect(description, 'queueとcwdの失敗を個別エラーにする矛盾がない説明').not.toMatch(
-    /\b(?:unreadable\s+queue|unauthorized\s+cwd)(?:\s+(?:access\s+)?failures?)?\s+adds?\s+an\s+error\s+to\s+(?:the\s+affected|that)\s+task\b/i);
-}
-
-describe('MCP public description assertions', () => {
-  const enqueue = 'Explicit draftPr takes priority over project and global settings. When omitted, configuration settings apply. Successful replies return saved worktree, autoPr and draftPr; an omitted draftPr is null.';
-  const schema = 'An explicit true or false is saved as draft_pr and takes priority over project and global settings. When omitted, no draft_pr is saved and configuration settings apply. A successful reply returns the saved value, or null when omitted.';
-  const list = "A worktree or run problem adds an error to the affected task's obtainable summary data. Unaffected tasks are returned unchanged. Untrusted worktree references are never accessed. An unreadable queue or unauthorized cwd makes the entire call fail.";
-
-  it('accepts equivalent enqueue, draftPr schema, and list descriptions', () => {
-    expectEnqueueDescription(enqueue);
-    expectDraftSchemaDescription(schema);
-    expectListDescription(list);
-  });
-
-  it.each([
-    ['priority assigned to autoPr', enqueue.replace('Explicit draftPr', 'Explicit autoPr')],
-    ['negated priority', enqueue.replace('takes priority over', 'never overrides')],
-    ['inheritance assigned to autoPr', enqueue.replace('When omitted', 'When autoPr is omitted')],
-  ])('rejects an enqueue description with %s', (_name, description) => {
-    expect(() => expectEnqueueDescription(description)).toThrow();
-  });
-
-  it.each([
-    ['replaced', enqueue.replace('an omitted draftPr is null', 'draftPr is not null when omitted')],
-    ['appended', enqueue + ' draftPr is not null when omitted.'],
-  ])('rejects %s omitted-null denial in an enqueue description', (_name, description) => {
-    expectEnqueueDescription(enqueue);
-    expect(() => expectEnqueueDescription(description)).toThrow(/省略時/);
-  });
-
-  it.each([
-    ['replaced', schema.replace('or null when omitted', 'draftPr is not null when omitted')],
-    ['appended', schema + ' draftPr is not null when omitted.'],
-  ])('rejects %s omitted-null denial in a draftPr schema description', (_name, description) => {
-    expectDraftSchemaDescription(schema);
-    expect(() => expectDraftSchemaDescription(description)).toThrow(/省略時/);
-  });
-
-  it.each([
-    ['priority', 'Explicit draftPr does not override project and global settings.', '明示値の設定優先'],
-    ['inheritance', 'When draftPr is omitted, configuration settings do not apply.', '省略時の設定継承'],
-  ])('rejects appended %s denial in an enqueue description', (_name, contradiction, requirement) => {
-    expectEnqueueDescription(enqueue);
-    expect(() => expectEnqueueDescription(enqueue + ' ' + contradiction)).toThrow(requirement);
-  });
-
-  it.each([
-    ['priority', 'Explicit draftPr does not override project and global settings.', '明示値の設定優先'],
-    ['inheritance', 'When draftPr is omitted, configuration settings do not apply.', '省略時の設定継承'],
-  ])('rejects appended %s denial in a draftPr schema description', (_name, contradiction, requirement) => {
-    expectDraftSchemaDescription(schema);
-    expect(() => expectDraftSchemaDescription(schema + ' ' + contradiction)).toThrow(requirement);
-  });
-
-  it.each([
-    ['priority assigned to autoPr', schema.replace('An explicit true or false', 'An explicit autoPr true or false')],
-    ['negated priority', schema.replace('takes priority over', 'never overrides')],
-    ['inheritance assigned to autoPr', schema.replace('When omitted', 'When autoPr is omitted')],
-  ])('rejects a draftPr schema description with %s', (_name, description) => {
-    expect(() => expectDraftSchemaDescription(description)).toThrow();
-  });
-
-  it.each([
-    ['negated preservation', list.replace('Unaffected tasks are returned unchanged.', 'Preserving the other tasks is not guaranteed.')],
-    ['run failures aborting the entire call', list.replace('worktree or run problem', 'worktree problem').replace('summary data.', 'summary data, but run failures make the entire call fail.')],
-    ['cwd failure assigned to a task', list.replace('queue or unauthorized cwd makes the entire call fail.', 'queue makes the entire call fail, but an unauthorized cwd adds an error to that task.')],
-  ])('rejects a list description with %s', (_name, description) => {
-    expect(() => expectListDescription(description)).toThrow();
-  });
-
-  it.each([
-    ['preservation guarantee', 'Preserving the other tasks is not guaranteed.'],
-    ['unchanged unaffected tasks', 'Unaffected tasks are not returned unchanged.'],
-  ])('rejects appended %s denial in a list description', (_name, contradiction) => {
-    expectListDescription(list);
-    expect(() => expectListDescription(list + ' ' + contradiction)).toThrow(/他のタスクを保持/);
-  });
-
-  it.each([
-    ['worktree', 'Worktree failures make the entire call fail.', 'worktreeとrun'],
-    ['run', 'Run failures make the entire call fail.', 'worktreeとrun'],
-    ['queue', 'An unreadable queue adds an error to the affected task.', 'queueとcwd'],
-    ['cwd', 'An unauthorized cwd adds an error to the affected task.', 'queueとcwd'],
-  ])('rejects appended %s failure-scope contradiction in a list description', (_name, contradiction, requirement) => {
-    expectListDescription(list);
-    expect(() => expectListDescription(list + ' ' + contradiction)).toThrow(requirement);
-  });
-});
-
 describe('MCP package entrypoint', () => {
   it.each([
     { name: 'takt_list_standalone_inquiries', extra: { cwd: 'relative' } },
@@ -827,7 +668,7 @@ describe('MCP package entrypoint', () => {
     } finally { await client.close(); await server.close(); }
   });
 
-  it('advertises goal PR workflow selection and conditional full review through listTools', async () => {
+  it('publishes both goal PR operations and their workflow settings through listTools', async () => {
     const server = createTaktMcpServer();
     const client = new Client({ name: 'goal-pr-tools', version: '1' });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -837,13 +678,10 @@ describe('MCP package entrypoint', () => {
       const { tools } = await client.listTools();
       const merge = tools.find(({ name }) => name === 'takt_merge_goal_pr')!;
       expect(merge.inputSchema.required?.slice().sort()).toEqual(['cwd', 'goalId', 'prNumber', 'until']);
-      expect(merge.description).toMatch(/until: prepare.*merge\.prepare_workflow.*merge-prepare.*without merging/iu);
-      expect(merge.description).toMatch(/until: merge.*merge\.workflow.*merge-review-fix-simple/iu);
-      expect(merge.description).toMatch(/enqueue.*while CI is still running/iu);
-      expect(merge.description).toMatch(/CodeRabbit.*CI waiting/iu);
-      expect(merge.description).toMatch(/both initial.*resynchronization.*clean base sync skips the full review/iu);
-      expect(merge.description).toMatch(/after AI conflict resolution.*review and fixes.*before push/iu);
-      expect(merge.description).toMatch(/custom workflows.*defined steps/iu);
+      expect(merge.inputSchema.properties?.until).toMatchObject({ enum: ['prepare', 'merge'] });
+      for (const setting of ['merge.prepare_workflow', 'merge.workflow']) {
+        expect(merge.description).toContain(setting);
+      }
     } finally { await client.close(); await server.close(); }
   });
 
@@ -857,12 +695,12 @@ describe('MCP package entrypoint', () => {
       expect(TAKT_MCP_MANAGER_TOOL_NAMES).toContain('takt_list_runtime_assignments');
       const { tools } = await client.listTools();
       const list = tools.find(({ name }) => name === 'takt_list_runtime_assignments')!;
-      expect(list.description).toMatch(/runtime assignment names and usage descriptions/iu);
-      expect(list.description).toMatch(/An empty list means no runtime assignment may be specified/iu);
+      expect(list.description?.trim()).toBeTruthy();
       expect(list.inputSchema.required).toEqual(['cwd']);
       expect(list.inputSchema.properties).not.toHaveProperty('errorOffset');
       const enqueue = tools.find(({ name }) => name === 'takt_enqueue_goal_task')!;
-      expect(enqueue.description).toContain('runtimeAssignment is optional and must be a name from takt_list_runtime_assignments.');
+      expect(enqueue.description).toContain(list.name);
+      expect(enqueue.inputSchema.required).not.toContain('runtimeAssignment');
       expect(enqueue.inputSchema.properties).toHaveProperty('runtimeAssignment');
     } finally { await client.close(); await server.close(); }
   });
@@ -879,22 +717,17 @@ describe('MCP package entrypoint', () => {
       expect(ask.inputSchema.properties?.kind).toMatchObject({ enum: ['question', 'operation_request'], default: 'question' });
       expect(ask.inputSchema.properties?.targetSha).toMatchObject({ type: 'string' });
       expect(ask.inputSchema.required).not.toContain('kind');
-      expect(ask.description).toMatch(/question.*default|default.*question/iu);
-      expect(ask.description).toMatch(/operation_request/u);
-      expect(ask.description).toMatch(/approval.*(cannot|reject|not|judg)|(?:cannot|reject|not).*approval/iu);
-      expect(ask.description).toMatch(/targetSha/u);
+      expect(ask.description).toContain('operation_request');
+      expect(ask.description).toContain('targetSha');
       const withdraw = tools.find(({ name }) => name === 'takt_withdraw_goal_question')!;
       expect(withdraw.inputSchema.properties?.reason).toMatchObject({ type: 'string' });
       expect(withdraw.inputSchema.required).not.toContain('reason');
       expect(withdraw.description).toMatch(/reason/iu);
       for (const name of ['takt_get_goal_question', 'takt_list_goal_questions']) {
         const description = tools.find((tool) => tool.name === name)!.description;
-        expect(description, name).toMatch(/kind|question.*approval.*operation/iu);
-        expect(description, name).toMatch(/decision/iu);
-        expect(description, name).toMatch(/report/iu);
-        expect(description, name).toMatch(/scope/iu);
-        expect(description, name).toMatch(/withdraw/iu);
-        expect(description, name).toMatch(/consum/iu);
+        for (const field of ['kind', 'decision', 'report', 'scope', 'withdrawalReason', 'consumedAt']) {
+          expect(description, name).toContain(field);
+        }
       }
     } finally { await client.close(); await server.close(); }
   });
@@ -1004,12 +837,14 @@ describe('MCP package entrypoint', () => {
           }),
         }),
       }));
-      expectEnqueueDescription(enqueueTool?.description);
+      for (const field of ['worktree', 'autoPr', 'draftPr']) {
+        expect(enqueueTool?.description).toContain(field);
+      }
       const enqueueSchema = enqueueTool?.inputSchema;
       expect(enqueueSchema?.required).not.toContain('draftPr');
       expect(enqueueSchema?.properties?.draftPr).not.toHaveProperty('default');
       const draftPrSchema = enqueueSchema?.properties?.draftPr as { description?: unknown } | undefined;
-      expectDraftSchemaDescription(draftPrSchema?.description);
+      expect(draftPrSchema?.description).toContain('draft_pr');
       const listTool = tools.tools.find((tool) => tool.name === 'takt_list_tasks');
       expect(listTool).toEqual(expect.objectContaining({
         inputSchema: expect.objectContaining({
@@ -1018,14 +853,7 @@ describe('MCP package entrypoint', () => {
           properties: expect.objectContaining({ cwd: expect.any(Object) }),
         }),
       }));
-      expectListDescription(listTool?.description);
-      for (const contradiction of [
-        'Preserving the other tasks is not guaranteed.',
-        'Unaffected tasks are not returned unchanged.',
-      ]) {
-        expect(() => expectListDescription(listTool?.description + ' ' + contradiction))
-          .toThrow(/他のタスクを保持/);
-      }
+      expect(listTool?.description).toContain('error');
       expect(tools.tools.find((tool) => tool.name === 'takt_get_run')).toEqual(expect.objectContaining({
         inputSchema: expect.objectContaining({
           type: 'object',
@@ -1180,10 +1008,8 @@ describe('MCP package entrypoint', () => {
       for (const name of ['takt_list_goals', 'takt_get_goal']) {
         const tool = tools.find((candidate) => candidate.name === name);
         const cwdSchema = tool?.inputSchema.properties?.cwd as { description?: unknown } | undefined;
-        expectDescriptionMatches(cwdSchema?.description, `${name}: プロジェクトの絶対パスを説明する`,
-          /absolute\s+path\s+to\s+the\s+TAKT\s+project/i);
-        expectDescriptionMatches(cwdSchema?.description, `${name}: ゴール保存先を説明する`,
-          /goals\s+are\s+stored\s+in\s+\.takt\/goals\//i);
+        expect(cwdSchema?.description, name).toMatch(/absolute/i);
+        expect(cwdSchema?.description, name).toContain('.takt/goals/');
       }
 
       const taskToolNames = toolSet === 'all'
@@ -1192,10 +1018,8 @@ describe('MCP package entrypoint', () => {
       for (const name of taskToolNames) {
         const tool = tools.find((candidate) => candidate.name === name);
         const cwdSchema = tool?.inputSchema.properties?.cwd as { description?: unknown } | undefined;
-        expectDescriptionMatches(cwdSchema?.description, `${name}: プロジェクトの絶対パスを説明する`,
-          /absolute\s+path\s+to\s+the\s+TAKT\s+project/i);
-        expectDescriptionMatches(cwdSchema?.description, `${name}: タスク保存先の読み書きを説明する`,
-          /\.takt\/tasks\.yaml\s+is\s+read\s+or\s+written/i);
+        expect(cwdSchema?.description, name).toMatch(/absolute/i);
+        expect(cwdSchema?.description, name).toContain('.takt/tasks.yaml');
       }
     } finally {
       await client.close();

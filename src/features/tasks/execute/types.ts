@@ -370,6 +370,7 @@ export interface RunAllTasksOptions extends TaskExecutionOptions {
 }
 
 export interface TaskExecutionParallelOptions {
+  ciSlot?: PrMergeOptions['ciSlot'];
   abortSignal?: AbortSignal;
   taskPrefix?: string;
   taskColorIndex?: number;

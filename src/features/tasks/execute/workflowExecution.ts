@@ -575,6 +575,7 @@ async function executeWorkflowInternal(
         prContext,
         prExecutionContext: prExecution.prExecutionContext,
         mergeMethod: options.mergeMethod,
+        ciSlot: options.ciSlot,
         prGitOperations: prExecution.prGitOperations,
         phase1ProcessSafetyByStep,
         systemStepServicesFactory: (serviceOptions) => {

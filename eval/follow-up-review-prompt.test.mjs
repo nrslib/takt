@@ -8,6 +8,10 @@ import { parse } from 'yaml';
 import { invalidateGlobalConfigCache, loadGlobalConfig } from '../dist/infra/config/global/globalConfig.js';
 import followUpReview from './follow-up-review-prompt.mjs';
 
+const partial = (name) => readFileSync(new URL(`../builtins/ja/facets/partials/instructions/${name}.md`, import.meta.url), 'utf8').trim();
+const repairScope = partial('repair-review-scope');
+const initialScope = partial('initial-coding-review');
+
 test('各再レビューは判定条件を入力から外し、全観点を一度に採点する', () => {
   const config = parse(readFileSync(new URL('./agents/coding-review/follow-up-review-scope.yaml', import.meta.url), 'utf8'));
   assert.ok(config.tests.length > 0);
@@ -21,8 +25,8 @@ test('各再レビューは判定条件を入力から外し、全観点を一�
     assert.equal(scenario.assert[0].type, 'llm-rubric');
     assert.ok(!prompt.includes(scenario.assert[0].value.trim()));
     assert.doesNotMatch(prompt, /\{(?:\{include:|review_scope|var:review_mode|step_iteration)/);
-    assert.match(prompt, /修正後レビューでの反例の探し方/);
-    assert.doesNotMatch(prompt, /初回レビューでの反例の探し方/);
+    assert.ok(repairScope && prompt.includes(repairScope));
+    assert.ok(!prompt.includes(initialScope));
   }
 });
 
@@ -45,7 +49,7 @@ test('英語設定と同名の利用者ファセットがあっても組み込�
 
     const prompt = followUpReview({ vars: { evidence: 'evidence', files: 'example.js' } });
 
-    assert.match(prompt, /修正後レビューでの反例の探し方/);
+    assert.ok(prompt.includes(repairScope));
     assert.match(prompt, /# コーディングレビュー/);
     assert.doesNotMatch(prompt, /USER_OVERRIDE/);
     assert.equal(process.env.TAKT_CONFIG_DIR, directory);

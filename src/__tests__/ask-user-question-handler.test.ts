@@ -65,17 +65,7 @@ describe('createAskUserQuestionHandler', () => {
     delete process.env.TAKT_TEST_FLG_TOUCH_TTY;
 
     const handler = createAskUserQuestionHandler();
-    expect(handler).toBeDefined();
-    expect(typeof handler).toBe('function');
-  });
-
-  it('should return a deny handler when no TTY is available', () => {
-    Object.defineProperty(process.stdin, 'isTTY', { value: false, writable: true });
-    delete process.env.TAKT_NO_TTY;
-    delete process.env.TAKT_TEST_FLG_TOUCH_TTY;
-
-    const handler = createAskUserQuestionHandler();
-    expect(handler).toBeDefined();
+    expect(isDenyAskUserQuestionHandler(handler)).toBe(false);
     expect(typeof handler).toBe('function');
   });
 
@@ -85,7 +75,7 @@ describe('createAskUserQuestionHandler', () => {
     delete process.env.TAKT_TEST_FLG_TOUCH_TTY;
 
     const handler = createAskUserQuestionHandler();
-    expect(handler).toBeDefined();
+    expect(isDenyAskUserQuestionHandler(handler)).toBe(true);
   });
 
   it('deny handler should throw AskUserQuestionDeniedError', () => {
@@ -110,11 +100,6 @@ describe('createDenyAskUserQuestionHandler', () => {
     };
 
     expect(() => handler(input)).toThrow(AskUserQuestionDeniedError);
-  });
-
-  it('should return a function', () => {
-    const handler = createDenyAskUserQuestionHandler();
-    expect(typeof handler).toBe('function');
   });
 
   it('should be recognized without invoking a real async handler', () => {

@@ -214,7 +214,7 @@ describe('Manager step review', () => {
       created_at: new Date().toISOString(), started_at: new Date().toISOString(), completed_at: null, goal_id: goalId,
       remote_assignment: assignment, execution_id: executionId, run_slug: 'test-run' })] }));
     const reviews = new RemoteStepReviews(projectCwd, store, new AbortController().signal);
-    const lifecycle = new RemoteTaskLifecycle(projectCwd, store, vi.fn(), vi.fn(), reviews.receive.bind(reviews));
+    const lifecycle = new RemoteTaskLifecycle(projectCwd, store, vi.fn(), vi.fn(), undefined, reviews.receive.bind(reviews));
     const request = { kind: 'execution' as const, assignment: executionIdentity(assignment), now: Date.now() };
     const command = { kind: 'step-completed' as const, sequence: 1,
       step: { name: 'implement', status: 'done', content: 'external lookup', path: [], truncated: false } };
