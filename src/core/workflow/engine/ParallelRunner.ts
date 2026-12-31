@@ -1110,8 +1110,13 @@ export class ParallelRunner {
           instruction: phase1RecoveryInstruction,
           initialSessionId: agentOptions.sessionId,
           resolveSessionId: (sessionId) => resolveSessionId(subSessionKey, sessionId),
-          execute: async (attempt, observe) => {
+          validateResumeRefusalRetry: executableSubStep.structuredOutput === undefined
+            ? undefined
+            : (response) => this.deps.stepExecutor.validateResumeRefusalRetry(executableSubStep, response, subRuntime),
+          recordAttemptResult: (response) => phase1ExecutionLog?.recordResult(response),
+          executeObserved: async (attempt, observe, finalizeResponse) => {
             const result = await executeObservedPhase1Attempt({
+              finalizeResponse,
               enabled: this.deps.observabilityEnabled,
               runId: this.deps.observabilityRunId,
               workflowName: this.deps.getWorkflowName(),
@@ -1168,8 +1173,7 @@ export class ParallelRunner {
             if (result.promptResolved) {
               promptResolvedAttempts.add(attempt.sequence);
             }
-            phase1ExecutionLog?.recordResult(result.response);
-            return result.response;
+            return result;
           },
           discardSession: (sessionId) => discardSession(subSessionKey, sessionId),
           recordSupersededAttempt: (supersededResponse, attempt) => {
@@ -1216,7 +1220,7 @@ export class ParallelRunner {
             executableStep: executableSubStep,
             iteration: parentIteration,
             attempt: phase1Result.finalAttempt,
-            response: subResponse,
+            result: phase1Result,
             runtime: subRuntime,
             recordUsage: (success, usage) => recordAgentUsageEvent(
               this.deps.engineOptions,
@@ -1290,9 +1294,14 @@ export class ParallelRunner {
                 instruction: retryRecoveryInstruction,
                 initialSessionId: sessionId,
                 resolveSessionId: (attemptSessionId) => resolveSessionId(subSessionKey, attemptSessionId),
-                execute: async (attempt, observe) => {
+                validateResumeRefusalRetry: (response) => this.deps.stepExecutor.validateResumeRefusalRetry(
+                  executableSubStep, response, subRuntime,
+                ),
+                recordAttemptResult: (response) => phase1ExecutionLog?.recordResult(response),
+                executeObserved: async (attempt, observe, finalizeResponse) => {
                   const observedAttempt = resolveObservedAttempt(attempt);
                   const observed = await executeObservedPhase1Attempt({
+                    finalizeResponse,
                     enabled: this.deps.observabilityEnabled,
                     runId: this.deps.observabilityRunId,
                     workflowName: this.deps.getWorkflowName(),
@@ -1341,8 +1350,7 @@ export class ParallelRunner {
                       undefined,
                     ),
                   });
-                  phase1ExecutionLog?.recordResult(observed.response);
-                  return observed.response;
+                  return observed;
                 },
                 discardSession: (sessionId) => discardSession(subSessionKey, sessionId),
                 recordSupersededAttempt: (response, attempt) => {
@@ -1369,7 +1377,7 @@ export class ParallelRunner {
                 executableStep: executableSubStep,
                 iteration: parentIteration,
                 attempt: resolveObservedAttempt(retry.finalAttempt),
-                response: retry.response,
+                result: retry,
                 runtime: subRuntime,
                 recordUsage: (success, usage) => recordAgentUsageEvent(
                   this.deps.engineOptions,

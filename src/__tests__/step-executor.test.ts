@@ -7,7 +7,7 @@ import {
   createStructuredOutputNormalizerRegistry,
   type StructuredOutputNormalizerRegistry,
 } from '../core/workflow/engine/structured-output-normalizer.js';
-import type { AgentResponse, WorkflowState } from '../core/models/types.js';
+import type { AgentResponse, NormalAgentWorkflowStep, WorkflowState } from '../core/models/types.js';
 import type { RunPaths } from '../core/workflow/run/run-paths.js';
 import type { StepProviderInfo } from '../core/workflow/types.js';
 import type { PreparedStepInstruction } from '../core/workflow/instruction/prepared-instruction.js';
@@ -147,6 +147,35 @@ describe('StepExecutor', () => {
     const schemaBlock = instruction.match(/```json\s+([\s\S]*?)```/);
     expect(schemaBlock).not.toBeNull();
     expect(JSON.parse(schemaBlock![1]!)).toEqual(schema);
+  });
+
+  it.each([true, false])('再開拒否後の JSON を検証し失敗時は本文を診断に出さない (valid: %s)', (valid) => {
+    const step: NormalAgentWorkflowStep = {
+      name: 'implement',
+      personaDisplayName: 'Coder',
+      instruction: 'Return the result.',
+      structuredOutput: { schemaRef: 'test-result', schema: { type: 'object' } },
+    };
+    const deps = makeDeps(cwd, runPaths, { provider: 'cursor', model: undefined });
+    const fallback = vi.spyOn(deps.structuredOutputNormalizers, 'buildFailureFallback');
+    const executor = new StepExecutor(deps);
+    const marker = 'replyMark';
+    const json = valid ? JSON.stringify({ result: marker }) : `{"result":${marker}}`;
+
+    const result = executor.validateResumeRefusalRetry(step, {
+      persona: 'coder',
+      status: 'done',
+      content: `\`\`\`json\n${json}\n\`\`\``,
+      timestamp: new Date('2026-04-01T00:00:00.000Z'),
+    }, undefined);
+
+    if (valid) {
+      expect(result).toMatchObject({ response: { status: 'done', structuredOutput: { result: marker } } });
+    } else {
+      expect(result).toEqual({ error: expect.stringMatching(/\S/) });
+      expect(result).toHaveProperty('error', expect.not.stringContaining(marker));
+    }
+    expect(fallback).not.toHaveBeenCalled();
   });
 
 

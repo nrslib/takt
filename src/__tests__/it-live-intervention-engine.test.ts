@@ -159,6 +159,7 @@ async function dispatchMockResponse(
 
 function buildSingleStepConfig(
   rules: WorkflowConfig['steps'][number]['rules'],
+  structuredOutput?: WorkflowConfig['steps'][number]['structuredOutput'],
 ): WorkflowConfig {
   return {
     name: 'live-intervention-engine',
@@ -166,7 +167,7 @@ function buildSingleStepConfig(
     maxSteps: 10,
     initialStep: 'review',
     steps: [
-      makeStep('review', { rules }),
+      makeStep('review', { rules, structuredOutput }),
       makeStep('fix', { rules: [makeRule('done', 'COMPLETE')] }),
     ],
   };
@@ -411,9 +412,12 @@ describe('WorkflowEngine live intervention integration', () => {
       tools: [{ tool: 'Write', toolUse: 1, toolOutput: 0, toolResult: 0 }] });
   });
 
-  it.each(['error', 'empty', 'throw', 'undispatched'] as const)('propagates a failed live fresh retry (%s)', async (outcome) => {
+  it.each(['error', 'empty', 'throw', 'undispatched', 'invalid-structured-output'] as const)('propagates a failed live fresh retry (%s)', async (outcome) => {
     const store = new LiveInterventionFileStore(projectCwd, REPORT_DIR);
     const logger = vi.spyOn(DebugLogger.getInstance(), 'writeLog').mockImplementation(() => {});
+    const structuredOutput = outcome === 'invalid-structured-output'
+      ? { schemaRef: 'structured-result', schema: STRUCTURED_RESULT_SCHEMA }
+      : undefined;
     let calls = 0;
     vi.mocked(runAgent).mockImplementation(async (persona, instruction, options) => {
       calls += 1;
@@ -421,16 +425,21 @@ describe('WorkflowEngine live intervention integration', () => {
       if (calls === 1 || outcome !== 'undispatched') options.onDispatch?.(options.permissionMode);
       if (calls === 1) {
         await store.issue('Live requirement');
-        return makeResponse({ sessionId: 'old-live' });
+        return makeResponse({
+          sessionId: 'old-live',
+          ...(structuredOutput === undefined ? {} : { structuredOutput: { result: 'initial' } }),
+        });
       }
       if (calls === 2) return makeResponse({ status: 'error', content: '', sessionId: undefined,
         error: 'resume refused', failureCategory: AGENT_FAILURE_CATEGORIES.SESSION_CONTINUATION_UNSUPPORTED });
       if (outcome === 'throw' || outcome === 'undispatched') throw new Error('fresh provider failure');
       return makeResponse({ status: outcome === 'error' ? 'error' : 'done',
         content: outcome === 'empty' ? '' : 'fresh failure', error: outcome === 'error' ? 'fresh provider failure' : undefined,
+        ...(structuredOutput === undefined ? {} : { structuredOutput: { result: 42 } }),
         sessionId: undefined });
     });
-    engine = new WorkflowEngine(buildSingleStepConfig([makeRule('done', 'COMPLETE')]),
+    const config = buildSingleStepConfig([makeRule('done', 'COMPLETE')], structuredOutput);
+    engine = new WorkflowEngine(config,
       projectCwd, 'test task', createEngineOptions(projectCwd, store));
     expect((await engine.run()).status).toBe('aborted');
     expect(calls).toBe(3);
@@ -439,6 +448,11 @@ describe('WorkflowEngine live intervention integration', () => {
     expect([...engine.getState().personaSessions.values()]).not.toContain('old-live');
     expect(logger.mock.calls.filter(([level, component]) => level === 'WARN' && component === 'phase1-recovery'))
       .toHaveLength(1);
+    if (structuredOutput !== undefined) {
+      expect(engine.getState().stepOutputs.get('review')).toMatchObject({
+        status: 'error', error: expect.stringContaining('structured_output'),
+      });
+    }
     expect(store.read()).toMatchObject({ deliveredSameSession: outcome === 'undispatched' ? 0 : 1,
       unconsumedWarned: outcome === 'undispatched' ? 1 : 0 });
   });
