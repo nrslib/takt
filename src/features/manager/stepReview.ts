@@ -17,6 +17,9 @@ import { resolveAssistantProviderModel } from '../interactive/assistantConfig.js
 
 const log = createLogger('manager-step-review');
 const FINISH_TIMEOUT_MS = 15_000;
+const WARNING_RESERVE_MS = 1_000;
+// Even after JSON escaping, 32 names of 512 characters fit in a 128 KiB work log entry.
+const NAMES_PER_WARNING = 32;
 const decisionSchema = z.object({
   decision: z.enum(['continue', 'correct', 'resolved']),
   evidence: z.string().trim().max(2048),
@@ -54,8 +57,27 @@ function resolveReview(cwd: string) {
   return { prompt, resolution: { provider: resolved.provider, model: resolved.model, providerOptions: providerOptions ?? {} } };
 }
 
-export function bindManagerStepReview(engine: StepSource, options: ReviewOptions): () => Promise<void> {
-  const review = createManagerStepReview(options);
+type WarningContext = Pick<ReviewOptions, 'projectCwd' | 'goalId' | 'signal' | 'assertExecutionCurrent'> & { runSlug: string };
+
+export function createStepReviewWarningRecorder(context: WarningContext) {
+  const { projectCwd, goalId, runSlug, assertExecutionCurrent } = context;
+  return async (message: string, deadline = AbortSignal.timeout(5_000)) => {
+    const signal = AbortSignal.any([context.signal, deadline]);
+    await new GoalStore(projectCwd).update(goalId, goal => {
+      assertExecutionCurrent();
+      return appendGoalWorkLog(goal, { summary: `[warning] ${runSlug}: ${message}` });
+    }, undefined, signal).catch(error => {
+      log.warn('Unable to save step review warning', { error: safeExternalErrorMessage(error) });
+    });
+  };
+}
+
+export function bindManagerStepReview(engine: StepSource, options: ReviewOptions & { runSlug: string }): () => Promise<void> {
+  const record = createStepReviewWarningRecorder(options);
+  const review = createManagerStepReview(options, (message, deadline) => {
+    options.warn(message);
+    return record(message, deadline);
+  });
   const detach = observeSteps(engine, review.accept);
   return () => {
     detach();
@@ -63,10 +85,14 @@ export function bindManagerStepReview(engine: StepSource, options: ReviewOptions
   };
 }
 
-export function createManagerStepReview(options: ReviewOptions) {
+export function createManagerStepReview(
+  options: ReviewOptions,
+  onJudgmentFailure: (message: string, deadline: AbortSignal) => Promise<void>,
+) {
   const { projectCwd, goalId, live, task, assertExecutionCurrent, warn } = options;
   const goals = new GoalStore(projectCwd);
   const stop = new AbortController();
+  const endJudgments = new AbortController();
   const signal = AbortSignal.any([options.signal, stop.signal]);
   const pending: CompletedStep[] = [];
   let active: Promise<void> | undefined;
@@ -84,17 +110,49 @@ export function createManagerStepReview(options: ReviewOptions) {
     const before = live.read();
     config ??= resolveReview(projectCwd);
     const abortSignal = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
-    const result = await Promise.race([
-      executeIsolatedStructuredInternalAgent(config.prompt, JSON.stringify({
-        agreement, task, steps, concern, lastCorrection, latestInstruction: before.instructions.at(-1)?.content,
-      }), z.toJSONSchema(decisionSchema), {
-        cwd: projectCwd, projectCwd, agentName: 'manager-step-review', resolution: config.resolution, abortSignal,
-      }),
-      aborted(abortSignal, steps),
-    ]);
-    abortSignal.throwIfAborted();
-    if (!result || result.error !== undefined || result.status !== 'done') throw new Error('Manager step review failed');
-    const decision = decisionSchema.parse(result.structuredOutput);
+    const isCurrentGoal = (current: typeof goal) => current.executionStatus === 'active'
+      && current.status === goal.status && current.acceptanceCriteriaVersion === goal.acceptanceCriteriaVersion;
+    const checkGoal = (current: typeof goal) => {
+      abortSignal.throwIfAborted();
+      assertExecutionCurrent();
+      if (!isCurrentGoal(current)) throw new Error('Step review superseded');
+    };
+    const { prompt, resolution } = config;
+    const input = JSON.stringify({
+      agreement, task, steps, concern, lastCorrection, latestInstruction: before.instructions.at(-1)?.content,
+    });
+    const judgeSignal = AbortSignal.any([abortSignal, endJudgments.signal]);
+    const judge = async () => {
+      judgeSignal.throwIfAborted();
+      const result = await Promise.race([
+        executeIsolatedStructuredInternalAgent(prompt, input, z.toJSONSchema(decisionSchema), {
+          cwd: projectCwd, projectCwd, agentName: 'manager-step-review', resolution, abortSignal: judgeSignal,
+        }),
+        aborted(judgeSignal, steps),
+      ]);
+      judgeSignal.throwIfAborted();
+      if (!result || result.error !== undefined || result.status !== 'done') throw new Error('Manager step review failed');
+      return decisionSchema.parse(result.structuredOutput);
+    };
+    let decision = await judge().catch(() => undefined);
+    if (!decision && !judgeSignal.aborted) {
+      assertExecutionCurrent();
+      if (isCurrentGoal(goals.getSync(goalId)) && live.read().issuedTotal === before.issuedTotal) {
+        decision = await judge().catch(() => undefined);
+      }
+    }
+    if (!decision) {
+      if (!signal.aborted) {
+        if (endJudgments.signal.aborted) steps.push(...pending.splice(0));
+        const reason = judgeSignal.aborted ? 'timed out' : 'failed';
+        const deadline = AbortSignal.any([stop.signal, AbortSignal.timeout(FINISH_TIMEOUT_MS)]);
+        for (let i = 0; i < steps.length && !deadline.aborted && !signal.aborted; i += NAMES_PER_WARNING) {
+          const names = steps.slice(i, i + NAMES_PER_WARNING).map(step => sanitizeSensitiveText(step.name));
+          await onJudgmentFailure(`Manager step review ${reason}: ${JSON.stringify(names)}`, deadline);
+        }
+      }
+      return;
+    }
     if (decision.decision !== 'correct') {
       if (decision.decision === 'resolved') {
         if (!lastCorrection || !decision.evidence || decision.correction) throw new Error('Missing evidence of resolution');
@@ -111,12 +169,6 @@ export function createManagerStepReview(options: ReviewOptions) {
     concern = undefined;
     if (lastCorrection === decision.correction) return;
 
-    const checkGoal = (current: typeof goal) => {
-      abortSignal.throwIfAborted();
-      assertExecutionCurrent();
-      if (current.executionStatus !== 'active' || current.status !== goal.status
-        || current.acceptanceCriteriaVersion !== goal.acceptanceCriteriaVersion) throw new Error('Step review superseded');
-    };
     const checkCurrent = () => {
       checkGoal(goals.getSync(goalId));
       const state = live.read();
@@ -172,11 +224,13 @@ export function createManagerStepReview(options: ReviewOptions) {
   async function finish() {
     closed = true;
     if (!active) return;
+    const endChecks = setTimeout(() => endJudgments.abort(), FINISH_TIMEOUT_MS - WARNING_RESERVE_MS);
     const deadline = setTimeout(() => stop.abort(), FINISH_TIMEOUT_MS);
     try {
       await Promise.race([active, aborted(stop.signal, pending)]);
       if (stop.signal.aborted) warn('Manager step review timed out at run completion');
     } finally {
+      clearTimeout(endChecks);
       clearTimeout(deadline);
     }
   }
