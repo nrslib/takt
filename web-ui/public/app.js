@@ -1,3 +1,4 @@
+import { renderSummaryMedia } from './summary-media.js';
 import {
   browseDirectories,
   cancelTaskAction,
@@ -324,10 +325,14 @@ const summaryDialog = document.querySelector('#project-summaries');
 const summaryStatus = document.querySelector('#project-summaries-status');
 const summaryList = document.querySelector('#project-summaries-list');
 const summaryFrame = document.querySelector('#project-summary-page');
+const summaryMedia = document.createElement('div');
+summaryMedia.className = 'summary-media';
+summaryFrame.after(summaryMedia);
 let summaryRequest;
 summaryDialog.addEventListener('close', () => {
   summaryRequest?.abort();
   summaryList.replaceChildren();
+  summaryMedia.replaceChildren();
   summaryFrame.hidden = true;
   summaryFrame.removeAttribute('srcdoc');
 });
@@ -353,12 +358,14 @@ document.querySelector('#open-project-summaries').addEventListener('click', asyn
         summaryRequest = new AbortController();
         const { signal } = summaryRequest;
         summaryFrame.hidden = true;
+        summaryMedia.replaceChildren();
         summaryStatus.textContent = t('app.summaryLoading');
         try {
-          const { html } = await getSummaryPage(project, key, signal);
+          const { html, media } = await getSummaryPage(project, key, signal);
           if (signal.aborted) return;
           summaryFrame.srcdoc = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'">${html}`;
           summaryFrame.hidden = false;
+          renderSummaryMedia(summaryMedia, media);
           summaryStatus.textContent = '';
         } catch {
           if (!signal.aborted) summaryStatus.textContent = t('app.summaryError');

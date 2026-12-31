@@ -3114,3 +3114,12 @@ kbd {
     animation: none;
   }
 }
+
+.summary-media canvas {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+.summary-media canvas[hidden] {
+  display: none;
+}

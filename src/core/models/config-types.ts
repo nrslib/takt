@@ -378,9 +378,24 @@ export interface NotificationSoundEventsConfig {
 export const PR_SUMMARY_PUBLISH_MODES = ['text', 'text_and_diagram', 'text_diagram_and_images', 'none'] as const;
 export type PrSummaryPublishMode = typeof PR_SUMMARY_PUBLISH_MODES[number];
 
+export interface PrSummaryCommand {
+  executable: string;
+  args?: string[];
+}
+
 export interface PrSummaryConfig {
   enabled?: boolean;
   publish?: PrSummaryPublishMode;
+  custom_scripts?: boolean;
+  screenshot?: {
+    command: PrSummaryCommand;
+    ready_url: string;
+    pages: { url: string; mask?: string[] }[];
+  };
+  recording?: {
+    cli?: PrSummaryCommand;
+    tui?: PrSummaryCommand;
+  };
 }
 
 export interface ProjectConfig {

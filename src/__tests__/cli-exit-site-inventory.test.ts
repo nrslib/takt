@@ -54,6 +54,8 @@ const inventory: readonly InventoryEntry[] = [
     diagnostic: 'machine-facing DeepSeek runtime child' },
   { file: 'src/infra/deepseek-harness/runtime-supervisor.mjs', enclosing: '<module>', syntax: 'exitCode', count: 2,
     diagnostic: 'machine-facing DeepSeek runtime child' },
+  { file: 'src/infra/pr-summary/capture-browser-worker.ts', enclosing: '<module>', syntax: 'exitCode', count: 1,
+    diagnostic: 'browser capture child; the parent records why the screenshot was skipped in the summary' },
   { file: 'src/shared/prompt/confirm.ts', enclosing: 'promptTerminalLineWithCancel', syntax: 'exit', count: 1, diagnostic: 'SIGINT exit, not a failure' },
   { file: 'src/shared/prompt/select.ts', enclosing: 'processKey', syntax: 'exit', count: 1, diagnostic: 'Ctrl+C exit, not a failure' },
   { file: 'src/shared/utils/updateNotifierWorker.ts', enclosing: '<module>', syntax: 'exitCode', count: 1, diagnostic: 'machine-facing update-check child' },

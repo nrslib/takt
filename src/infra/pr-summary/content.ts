@@ -5,6 +5,7 @@ import type { PrSummaryPublishMode } from '../../core/models/config-types.js';
 import { isSensitiveKeyName, sanitizeSensitiveText } from '../../shared/utils/sensitive-text.js';
 import { sanitizeSensitiveTextWithKnownValues } from '../../shared/utils/sensitive-value.js';
 import type { SummaryDiff } from './git.js';
+import { RECORDING_KINDS, type SummaryMedia } from './media.js';
 
 export interface SummaryContent {
   readonly objective: string;
@@ -74,7 +75,20 @@ function renderSummaryDiagram(labels: readonly (readonly string[])[]): string {
   });
 }
 
-export function renderSummaryHtml(content: SummaryContent): string {
+function renderSummaryMedia(media: SummaryMedia): string {
+  const images = media.screenshots.map((image, index) =>
+    `<img data-summary-screenshot src="data:image/png;base64,${escape(image)}" alt="Screenshot ${index + 1}">`);
+  const recordings = RECORDING_KINDS.flatMap((kind) => {
+    const cast = media.recordings[kind];
+    return cast === undefined ? [] : [
+      `<p><a download="${kind}.cast" href="data:application/x-asciicast;base64,${Buffer.from(cast).toString('base64')}">${kind.toUpperCase()} recording</a></p>`,
+    ];
+  });
+  const skipped = media.skipped.length === 0 ? '' : `<h3>Skipped evidence</h3>${list(media.skipped)}`;
+  return [...images, ...recordings, skipped].join('\n');
+}
+
+export function renderSummaryHtml(content: SummaryContent, media?: SummaryMedia): string {
   const labels = summaryDiagramLabels(content.gherkin);
   const svg = labels.length === 0 ? '<p>Gherkin diagram unavailable.</p>'
     : renderSummaryDiagram(labels);
@@ -90,7 +104,7 @@ export function renderSummaryHtml(content: SummaryContent): string {
 <details><summary>Diff excerpt${content.diff.excerptTruncated ? ' (truncated)' : ''}</summary><pre>${escape(content.diff.excerpt)}</pre></details>
 <h2>Flow</h2>${svg}
 <h2>Evidence</h2>${list(content.evidence)}
-<h3>Skipped evidence</h3><p>Screenshot and recording collection is not included in this version.</p>
+${media === undefined ? '' : renderSummaryMedia(media)}
 </main></body></html>`;
 }
 

@@ -3,7 +3,7 @@ import { dirname, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { addAbortListener } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
-import type { AsyncLock, IoOptions } from '../../core/daemon/io.js';
+import type { AsyncLock, IoOptions, ProcessOwner } from '../../core/daemon/io.js';
 import { ensurePrivateDirectory, hasCode, readPrivateFile } from './privateFile.js';
 import { ioScope } from './io.js';
 import { observeProcess, readProcessOwner } from './process.js';
@@ -11,6 +11,7 @@ import { observeProcess, readProcessOwner } from './process.js';
 const RETRY_MS = 25;
 const RECOVERY_INTERVAL_MS = 1000;
 const STALE_MS = 30_000;
+const LOCK_CONTENT_LIMIT = 16 * 1024;
 interface LocalLockQueue {
   tail: Promise<void>;
   pending: number;
@@ -69,17 +70,20 @@ async function acquireLocal(path: string, signal: AbortSignal, failIfLocked: tru
 }
 
 async function removeUnchanged(path: string, content: Buffer): Promise<boolean> {
-  const current = await readPrivateFile(path, 16 * 1024);
+  const current = await readPrivateFile(path, LOCK_CONTENT_LIMIT);
   if (current === undefined || !content.equals(current)) return false;
   await unlink(path);
   return true;
 }
 
+function parseLockOwner(content: Buffer): unknown {
+  try { return JSON.parse(content.toString('utf8')) as unknown; } catch { return undefined; }
+}
+
 async function recover(path: string, selfStartTime: string | undefined, options: IoOptions): Promise<void> {
-  const content = await readPrivateFile(path, 16 * 1024);
+  const content = await readPrivateFile(path, LOCK_CONTENT_LIMIT);
   if (content === undefined) return;
-  let owner: unknown;
-  try { owner = JSON.parse(content.toString('utf8')) as unknown; } catch { owner = undefined; }
+  const owner = parseLockOwner(content);
   if (owner !== null && typeof owner === 'object' && 'pid' in owner && Number.isSafeInteger(owner.pid) && (owner.pid as number) > 0) {
     const value = owner as { pid: number; startTime?: string; processIdentity?: { startTime: string } };
     const startTime = value.startTime ?? value.processIdentity?.startTime;
@@ -98,9 +102,79 @@ async function recover(path: string, selfStartTime: string | undefined, options:
   try { await removeUnchanged(path, content); } catch (error) { if (!hasCode(error, 'ENOENT')) throw error; }
 }
 
-export interface FileLockContentionOptions {
+interface FileLockOwnershipOptions {
+  ownerPurpose?: string;
+  pauseAcquisitionTimeoutFor?: string;
+}
+
+export interface FileLockContentionOptions extends FileLockOwnershipOptions {
   failIfLocked?: true;
   recoveryGuard?: (action: () => Promise<void>) => Promise<void>;
+}
+
+function readOwnerWithPurpose(content: Buffer, purpose: string): ProcessOwner | undefined {
+  const owner = parseLockOwner(content);
+  if (owner === null || typeof owner !== 'object' || !('purpose' in owner) || owner.purpose !== purpose
+    || !('token' in owner) || typeof owner.token !== 'string' || owner.token.length === 0
+    || !('pid' in owner) || typeof owner.pid !== 'number' || !Number.isSafeInteger(owner.pid) || owner.pid <= 0
+    || !('startTime' in owner) || typeof owner.startTime !== 'string' || owner.startTime.length === 0) return undefined;
+  return { pid: owner.pid, startTime: owner.startTime };
+}
+
+function acquisitionScope(path: string, options: IoOptions, purpose: string): ReturnType<typeof ioScope> {
+  options.signal.throwIfAborted();
+  if (!Number.isFinite(options.timeoutMs) || options.timeoutMs < 0) throw new Error('Invalid I/O timeout');
+  const deadline = new AbortController();
+  const closed = new AbortController();
+  const signal = AbortSignal.any([options.signal, deadline.signal]);
+  const watching = AbortSignal.any([signal, closed.signal]);
+  const startedAt = performance.now();
+  const watchOwner = async () => {
+    let checked: { content: Buffer; live: boolean; expiresAt: number } | undefined;
+    let writingSince: number | undefined;
+    let previousCheck = startedAt;
+    let wasPublishing = false;
+    let remaining = options.timeoutMs;
+    while (!watching.aborted) {
+      const content = await readPrivateFile(path, LOCK_CONTENT_LIMIT);
+      const observedAt = performance.now();
+      if (content?.length === 0) {
+        // The exclusive create can be visible before its owner record is written.
+        writingSince ??= observedAt;
+        if (observedAt - writingSince < options.timeoutMs) {
+          await delay(RETRY_MS, undefined, { signal: watching });
+          continue;
+        }
+      } else writingSince = undefined;
+
+      if (content === undefined) checked = undefined;
+      else if (checked === undefined || !content.equals(checked.content) || observedAt >= checked.expiresAt) {
+        const owner = readOwnerWithPurpose(content, purpose);
+        let live = false;
+        if (owner !== undefined) {
+          const observed = await observeProcess(owner, { ...options, signal: watching });
+          const current = await readPrivateFile(path, LOCK_CONTENT_LIMIT);
+          if (current === undefined || !content.equals(current)) continue;
+          live = observed.kind === 'alive';
+        }
+        checked = { content, live, expiresAt: observedAt + RECOVERY_INTERVAL_MS };
+      }
+
+      watching.throwIfAborted();
+      const publishing = checked?.live === true;
+      // Charge an interval once both observations establish ordinary waiting.
+      if (!wasPublishing && !publishing) remaining -= observedAt - previousCheck;
+      if (!publishing && remaining <= 0) throw new DOMException('I/O deadline exceeded', 'TimeoutError');
+      previousCheck = observedAt;
+      wasPublishing = publishing;
+      // Reaching the deadline wakes this same owner check before a timeout can be reported.
+      await delay(publishing ? RETRY_MS : Math.min(RETRY_MS, remaining), undefined, { signal: watching });
+    }
+  };
+  void watchOwner().catch((error: unknown) => {
+    if (!watching.aborted) deadline.abort(error);
+  });
+  return { signal, close: () => closed.abort() };
 }
 
 export class FileLockBusyError extends Error {
@@ -112,26 +186,27 @@ export class FileAsyncLock implements AsyncLock {
     return this.runExclusive(path, action, options, 'operation');
   }
 
-  exclusiveWithAcquisitionTimeout<T>(path: string, action: () => Promise<T>, options: IoOptions,
+  exclusiveWithAcquisitionTimeout<T>(path: string, action: () => Promise<T>, options: IoOptions & FileLockOwnershipOptions,
     reportCommittedReleaseFailure?: (error: unknown) => void): Promise<T> {
     return this.runExclusive(path, action, options, 'acquisition', reportCommittedReleaseFailure);
   }
 
   private async runExclusive<T>(
-    path: string, action: () => Promise<T>, options: IoOptions, timeoutScope: 'operation' | 'acquisition',
+    path: string, action: () => Promise<T>, options: IoOptions & FileLockOwnershipOptions, timeoutScope: 'operation' | 'acquisition',
     reportCommittedReleaseFailure?: (error: unknown) => void,
   ): Promise<T> {
-    const scope = ioScope(options);
+    const scope = options.pauseAcquisitionTimeoutFor === undefined ? ioScope(options) : undefined;
+    const signal = scope?.signal ?? options.signal;
     try {
-      const release = await this.acquire(path, { signal: scope.signal, timeoutMs: options.timeoutMs });
+      const release = await this.acquire(path, { ...options, signal });
       let value!: T;
       let failure: unknown;
       let failed = false;
       try {
-        scope.signal.throwIfAborted();
-        if (timeoutScope === 'acquisition') scope.close();
+        signal.throwIfAborted();
+        if (timeoutScope === 'acquisition') scope?.close();
         value = await action();
-        if (timeoutScope === 'operation') scope.signal.throwIfAborted();
+        if (timeoutScope === 'operation') signal.throwIfAborted();
       } catch (error) { failed = true; failure = error; }
       try { await release(!failed && reportCommittedReleaseFailure !== undefined); } catch (error) {
         if (failed) throw new AggregateError([failure, error], 'Lock action and release failed');
@@ -140,12 +215,13 @@ export class FileAsyncLock implements AsyncLock {
       }
       if (failed) throw failure;
       return value;
-    } finally { scope.close(); }
+    } finally { scope?.close(); }
   }
 
   async acquire(path: string, options: IoOptions & FileLockContentionOptions): Promise<(retryOnIoError?: boolean) => Promise<void>> {
-    const scope = ioScope(options);
     const absolute = resolve(path);
+    const purpose = options.pauseAcquisitionTimeoutFor;
+    const scope = purpose === undefined ? ioScope(options) : acquisitionScope(absolute, options, purpose);
     let content: Buffer | undefined;
     let releaseLocal: (() => void) | undefined;
     try {
@@ -160,7 +236,9 @@ export class FileAsyncLock implements AsyncLock {
         scope.signal.throwIfAborted();
       }
       const owner = await waitWithSignal(getProcessOwner(options), scope.signal);
-      content = Buffer.from(JSON.stringify({ pid: process.pid, startTime: owner?.startTime, token: randomUUID() }));
+      content = Buffer.from(JSON.stringify({
+        pid: process.pid, startTime: owner?.startTime, token: randomUUID(), purpose: options.ownerPurpose,
+      }));
       let nextRecovery = 0;
       while (true) {
         scope.signal.throwIfAborted();

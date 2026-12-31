@@ -71,6 +71,20 @@ describe('projectConfig', () => {
 
       expect(() => loadProjectConfig(testDir)).toThrow(/pr_summary\.publish/u);
     });
+
+    it('preserves the capture permission and argv settings when saving a project', () => {
+      const prSummary = {
+        custom_scripts: true,
+        screenshot: { command: { executable: 'node', args: ['run demo.mjs'] }, ready_url: 'http://127.0.0.1:4173/',
+          pages: [{ url: 'http://127.0.0.1:4173/page', mask: ['[data-private]'] }] },
+        recording: { tui: { executable: 'node', args: ['demo.mjs'] } },
+      };
+      writeFileSync(join(testDir, '.takt', 'config.yaml'), JSON.stringify({ pr_summary: prSummary }));
+      const loaded = loadProjectConfig(testDir);
+      expect(loaded.prSummary).toEqual(prSummary);
+      saveProjectConfig(testDir, loaded);
+      expect(loadProjectConfig(testDir).prSummary).toEqual(prSummary);
+    });
   });
 
   describe('assistant init files', () => {

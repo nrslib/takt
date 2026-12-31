@@ -664,8 +664,29 @@ TAKT が作成した PR と、PR を作成せず成功した `takt run` のま�
 |-----------|------------------|
 | `text` | 受け入れ条件ごとの結果と手元のまとめの開き方 |
 | `text_and_diagram` | 文と Mermaid の図 |
-| `text_diagram_and_images` | この版では文と図を公開します。画像の収集は後続の版で対応します。 |
+| `text_diagram_and_images` | 文と Mermaid 図に加え、添付機能が使える場合は撮影したスクリーンショットを公開します。 |
 | `none` | 手元だけに保存します。すでに公開した要点は次回のまとめ更新時に取り除きます。 |
+
+エビデンスを収集するには元プロジェクトの `.takt/config.yaml` を設定します。`screenshot` と `recording` は任意です。指定したコマンドを実行するには、そのプロジェクトで `custom_scripts: true` を設定します。コマンドは照合済みコミットの作業コピー、または成功したローカル run の作業コピーで動きます。
+
+```yaml
+pr_summary:
+  custom_scripts: true
+  publish: text_diagram_and_images
+  screenshot:
+    command: { executable: npm, args: [run, preview] }
+    ready_url: http://127.0.0.1:4173/
+    pages:
+      - url: http://127.0.0.1:4173/
+        mask: ["[data-private]"]
+  recording:
+    cli: { executable: node, args: [examples/cli-demo.mjs] }
+    tui: { executable: node, args: [examples/tui-demo.mjs] }
+```
+
+撮影には Playwright と Chromium が必要です。TAKT はシステムの `ps` と `lsof` を使って、準備確認 URL と撮影ページの接続先が起動したアプリであることを照合します。照合できない場合は理由を記録して撮影を省略します。`ready_url` の応答を待ち、`mask` で指定した要素を覆って PNG に保存し、アプリを停止します。録画には asciinema 3 と自動で終了するデモコマンドが必要です。手元の `.cast` ファイルは `asciinema play` で再生できます。ツール不足や収集の失敗は保存したまとめに表示されます。起動コマンドには環境を限定し、一時ホームディレクトリを渡します。
+
+閲覧者に見せてよいページとデモ出力を選んでください。録画は手元のまとめに保存します。画像付き公開ではマスク済み画像を対象 PR や MR の閲覧者に共有します。GitHub では PR 添付に対応した `gh` が必要です。GitLab の非公開・内部プロジェクトではアップロードファイルの認可確認が必要です。
 
 ## ゴール PR の push 認証
 

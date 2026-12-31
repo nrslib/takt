@@ -1,3 +1,4 @@
+import { RED_PIXEL_PNG, TIMED_RECORDING } from './helpers/summary-media-fixture.js';
 import { summaryBrowserFixture, verifySummaryWithBrowser } from './helpers/summary-browser.js';
 import * as agentUsecases from '../agents/agent-usecases.js';
 import { createElement } from 'react';
@@ -3215,7 +3216,10 @@ it('opens the saved PR summary from the authorized goal details and checks the a
   expect((await api(`goal-summary?${params}`)).status).toBe(404);
   await writeFile(join(directory, `${key}.json`), JSON.stringify({ title: goal.objective, head: 'a'.repeat(40), published: true }));
   await expect((await api(`goal-specifications?${params}`)).json()).resolves.toMatchObject({ hasSummary: true, pullRequest });
-  await expect((await api(`goal-summary?${params}`)).json()).resolves.toEqual({ html });
+  await expect((await api(`goal-summary?${params}`)).json()).resolves.toEqual({
+      html: expect.stringContaining('Verification complete'),
+      media: { screenshots: [RED_PIXEL_PNG], recordings: { cli: TIMED_RECORDING } },
+    });
   expect((await api(`goal-summary?goal=${entry.id}&acceptanceCriteriaVersion=${goal.acceptanceCriteriaVersion + 1}`)).status)
     .toBe(412);
 

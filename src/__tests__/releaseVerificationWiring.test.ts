@@ -16,7 +16,9 @@ import { Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
-import { loadProjectConfig } from '../infra/config/project/projectConfig.js';
+import { parse } from 'yaml';
+import { WorkflowOverridesSchema } from '../core/models/config-schemas.js';
+import { normalizeWorkflowOverrides } from '../infra/config/configNormalizers.js';
 import { describe, expect, it, vi } from 'vitest';
 import type { JsonTestResults } from 'vitest/reporters';
 import {
@@ -38,7 +40,7 @@ import serialGitConfig from '../../vitest.config.it.serial.git.js';
 import serialWorkflowConfig from '../../vitest.config.it.serial.workflow.js';
 import unitConfig from '../../vitest.config.unit.parallel.js';
 import defaultConfig from '../../vitest.config.js';
-import { selectNpmTestRuns } from '../../scripts/run-npm-test.mjs';
+import { runNpmTest, selectNpmTestRuns } from '../../scripts/run-npm-test.mjs';
 import { hasIntegrationBoundary } from '../../scripts/test-integration-boundary.mjs';
 import {
   RELEASE_GATE_SCRIPTS,
@@ -760,7 +762,9 @@ describe('release verification wiring', () => {
   });
 
   it('loads the project completion gates for every editing step that requires build and lint', () => {
-    const overrides = loadProjectConfig(process.cwd()).workflowOverrides?.steps;
+    // Worktree setup can sync settings written for a newer TAKT version.
+    const config = parse(readFileSync('.takt/config.yaml', 'utf8')) as { workflow_overrides?: unknown };
+    const overrides = normalizeWorkflowOverrides(WorkflowOverridesSchema.parse(config.workflow_overrides))?.steps;
     for (const step of ['implement', 'reimplement', 'fix', 'fix-retry', 'ai-antipattern-fix']) {
       const gates = overrides?.[step]?.qualityGates;
       for (const check of ['build', 'lint']) {
@@ -940,7 +944,7 @@ describe('release verification wiring', () => {
     ]);
   });
 
-  it('should type-check every test on the whitelist, and only tests that exist', () => {
+  it('should type-check every test on the whitelist, and only tests that exist', async () => {
     const testsConfigPath = new URL('../../tsconfig.tests.json', import.meta.url);
     // The file carries the rule as comments, which JSON.parse does not take.
     const raw = readFileSync(testsConfigPath, 'utf-8')
@@ -965,12 +969,14 @@ describe('release verification wiring', () => {
       expect(existsSync(new URL(`../../${entry}`, import.meta.url)), entry).toBe(true);
     }
 
-    // The gate has to run it, or the list is decoration.
-    const packageJson = JSON.parse(
-      readFileSync(new URL('../../package.json', import.meta.url), 'utf-8'),
-    ) as { scripts: Record<string, string> };
-    expect(packageJson.scripts['test:types']).toContain('tsconfig.tests.json');
-    expect(packageJson.scripts.test).toContain('test:types');
+    expect(manifest.scripts['test:types']).toContain('tsconfig.tests.json');
+    expect(manifest.scripts.test).toMatch(/(?:^|&&\s*)node scripts\/run-npm-test\.mjs$/u);
+    const run = vi.fn(async (_args: readonly string[]) => ({ code: 0, signal: null, output: '' }));
+    await expect(runNpmTest([wiringTestPath], run)).resolves.toBe(0);
+    expect(run.mock.calls).toEqual([
+      [['run', 'test:types']],
+      [['run', 'test:it:heavy:parallel', '--ignore-scripts', '--', wiringTestPath]],
+    ]);
   });
 
   it.each([
