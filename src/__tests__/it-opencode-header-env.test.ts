@@ -571,6 +571,52 @@ describe('OpenCode file-backed MCP headers', () => {
     expect(protectedRequests).toHaveBeenCalledOnce();
   });
 
+  it('validates reserved headers only when a file-backed relay is authorized', async () => {
+    process.env.DIRECT_TOKEN = environmentToken;
+    const directRequests = vi.fn();
+    const protectedRequests = vi.fn();
+    const directUrl = await upstream((message, response) => {
+      directRequests(message.headers.authorization);
+      response.writeHead(204).end();
+    });
+    const protectedUrl = await upstream((_message, response) => {
+      protectedRequests();
+      response.writeHead(204).end();
+    });
+    await writeFile(join(projectConfig, 'credentials.yaml'), JSON.stringify({
+      mcp: { servers: { protected: { MCP_TOKEN: projectToken } } },
+    }));
+    const assignment = {
+      direct: { type: 'http', url: directUrl, headers: { Authorization: 'Bearer ${env:DIRECT_TOKEN}' } },
+      protected: { type: 'http', url: protectedUrl, headers: {
+        Authorization: 'Bearer ${env:MCP_TOKEN}', Accept: 'application/json',
+      } },
+    };
+
+    const directOnly = { allowConfigured: false, serverNames: ['direct'] };
+    const direct = await acquireConfiguredServers(assignment, directOnly);
+    direct.release();
+    const observation = await observe();
+    expect(observation).toMatchObject({
+      configServers: ['direct'], relayServers: [],
+      childHasFileValue: false, configHasFileValue: false, shellHasFileValue: false,
+    });
+    expect((await request(observation)).status).toBe(204);
+
+    const authorizeBoth = { allowConfigured: false, serverNames: ['direct', 'protected'] };
+    const rejected = acquireConfiguredServers(assignment, authorizeBoth);
+    await expect(rejected).rejects.toThrow(/protected.*reserved header.*accept/);
+    await expect(rejected).rejects.not.toThrow(projectToken);
+
+    const reused = await acquireConfiguredServers(assignment, directOnly);
+    reused.release();
+    expect(reused.client).toBe(direct.client);
+    expect(children).toHaveLength(1);
+    expect(relayModule.startMcpRelay).not.toHaveBeenCalled();
+    expect(directRequests).toHaveBeenCalledExactlyOnceWith('Bearer ' + environmentToken);
+    expect(protectedRequests).not.toHaveBeenCalled();
+  });
+
   it('rejects file-backed headers alongside a local MCP server before spawning OpenCode or creating a relay', async () => {
     const received = vi.fn();
     const url = await upstream((_message, response) => { received(); response.end(); });

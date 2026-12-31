@@ -50,12 +50,24 @@ export async function createV2Transport(
   baseUrl: string,
   password: string,
   mcpServerNames: readonly string[] = [],
-  onProtectedInitializationError?: (error: Error) => void,
+  onProtectedInitializationError?: (error: Error, pendingSessionCreations?: Promise<void>) => void,
 ): Promise<ManagedOpenCodeTransport> {
   const { modules, directory, stale } = await loadManagedSdk('opencode');
   const [{ OpenCode }] = modules;
   const client = OpenCode.make({ baseUrl, headers: { Authorization: `Basic ${Buffer.from(`opencode:${password}`).toString('base64')}` } });
   const forms = new Map<string, FormInfo>();
+  const pendingSessionCreations = new Set<Promise<void>>();
+
+  function trackSessionCreation(): () => void {
+    let complete!: () => void;
+    const creation = new Promise<void>((resolve) => { complete = resolve; });
+    pendingSessionCreations.add(creation);
+    return () => {
+      pendingSessionCreations.delete(creation);
+      complete();
+    };
+  }
+
   async function awaitSessionPlugin(
     location: { directory: string },
     signal?: AbortSignal,
@@ -77,7 +89,9 @@ export async function createV2Transport(
     } catch (error) {
       if (onProtectedInitializationError === undefined || signal?.aborted) throw error;
       const failure = new Error('The TAKT OpenCode MCP relay protection did not initialize');
-      onProtectedInitializationError(failure);
+      const pendingArgs: [] | [Promise<void>] = pendingSessionCreations.size === 0 ? []
+        : [Promise.all(pendingSessionCreations).then(() => undefined)];
+      onProtectedInitializationError(failure, ...pendingArgs);
       throw failure;
     }
   }
@@ -117,23 +131,26 @@ export async function createV2Transport(
     session: {
       async create(input, options) {
         const location = { directory: input.directory };
-        const session = await client.session.create({ location, agent: 'takt' }, options);
-        if (onProtectedInitializationError !== undefined) {
-          try {
-            await awaitSessionPlugin(location, options?.signal);
-            options?.signal?.throwIfAborted();
-          } catch (error) {
-            if (options?.signal?.aborted) {
+        const completeCreation = onProtectedInitializationError === undefined ? undefined : trackSessionCreation();
+        try {
+          const session = await client.session.create({ location, agent: 'takt' }, options);
+          if (completeCreation !== undefined) {
+            try {
+              await awaitSessionPlugin(location, options?.signal);
+              options?.signal?.throwIfAborted();
+            } catch (error) {
               try {
                 await client.session.remove({ sessionID: session.id }, { signal: AbortSignal.timeout(5_000) });
               } catch {
                 throw new OpenCodeCancelledSessionCleanupError();
               }
+              throw error;
             }
-            throw error;
           }
+          return { data: { id: session.id } };
+        } finally {
+          completeCreation?.();
         }
-        return { data: { id: session.id } };
       },
       async get(input, options) {
         return { data: await client.session.get({ sessionID: input.sessionID }, options) };

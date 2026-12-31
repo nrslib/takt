@@ -12,7 +12,7 @@ import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
 import { cleanupPendingModelSelectionSessions } from './model-selection-session-cleanup.js';
 import { getMcpRelayPlans, resolveMcpRelays, startMcpRelay } from './mcp-relay.js';
 import { assertProtectedMcpEnvironment, type ProtectedMcpStorage } from './protected-mcp-environment.js';
-import { startOpenCodeServer, type OpenCodeServerStartOptions } from './server-process.js';
+import { startOpenCodeServer, type OpenCodeServerProcess, type OpenCodeServerStartOptions } from './server-process.js';
 import { openCodeRuntimeSelection, resolveOpenCodeRuntime } from './runtime.js';
 import { buildV2ServerConfig } from './v2-config.js';
 import { normalizeOpenCodeExternalDirectories, normalizeOpenCodeWorkspaceDirectories } from './external-directories.js';
@@ -37,7 +37,7 @@ interface SharedServer {
   externalDirectoryAllowlist: readonly string[];
   client: ManagedOpenCodeTransport;
   close: () => Promise<void>;
-  onError: (listener: (error: Error) => void) => () => void;
+  onError: OpenCodeServerProcess['onError'];
   invalidated: boolean;
   invalidationController: AbortController;
   sessionBusy: Set<string>;
@@ -56,6 +56,7 @@ interface SharedServerEntry {
   readonlyDirectories: readonly string[];
   workspaceAccess?: OpenCodeWorkspaceAccess;
   pendingAcquisitions: number;
+  pendingSessionCreations?: Promise<void>;
   retirement?: { promise: Promise<void>; resolve(): void; reject(error: unknown): void };
   server?: SharedServer;
   initPromise?: Promise<SharedServer>;
@@ -364,7 +365,7 @@ export async function acquireOpenCodeClient(
       )
         .then((server) => {
           entry.server = server;
-          server.onError((error) => invalidateSharedServer(server, error));
+          server.onError((error, pendingSessionCreations) => invalidateSharedServer(server, error, pendingSessionCreations));
           return server;
         })
         .catch((error: unknown) => {
@@ -449,7 +450,8 @@ function removeQueuedClient(server: SharedServer, sessionKey: string, entry: Sha
 }
 
 function finishRetiredServer(entry: SharedServerEntry): void {
-  if (entry.retirement === undefined || entry.pendingAcquisitions > 0 || entry.initPromise !== undefined) return;
+  if (entry.retirement === undefined || entry.pendingAcquisitions > 0 || entry.initPromise !== undefined
+    || entry.pendingSessionCreations !== undefined) return;
   const server = entry.server;
   if (server !== undefined && (server.sessionBusy.size > 0 || server.sessionQueues.size > 0)) return;
   if (server === undefined) entry.retirement.resolve();
@@ -536,9 +538,17 @@ export function throwIfSharedServerInvalidated(signal: AbortSignal): void {
   if (signal.aborted) throw sharedServerInvalidationError(signal);
 }
 
-function invalidateSharedServer(server: SharedServer, error: Error): void {
+function invalidateSharedServer(server: SharedServer, error: Error, pendingSessionCreations?: Promise<void>): void {
   if (server.invalidated) return;
   server.invalidated = true;
+  if (pendingSessionCreations !== undefined) {
+    const entry = server.entry;
+    entry.pendingSessionCreations = pendingSessionCreations;
+    void pendingSessionCreations.then(() => {
+      delete entry.pendingSessionCreations;
+      finishRetiredServer(entry);
+    });
+  }
   if (sharedServers.get(server.key)?.server === server) sharedServers.delete(server.key);
   const queueError = new OpenCodeSharedServerInvalidationError(error);
   server.invalidationController.abort(queueError);

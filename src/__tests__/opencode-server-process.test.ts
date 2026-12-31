@@ -3,7 +3,6 @@ import { EventEmitter } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { withExecutionSecrets } from '../shared/utils/execution-secrets.js';
 
 const { crossSpawnMock, createClientMock } = vi.hoisted(() => ({
   crossSpawnMock: vi.fn(),

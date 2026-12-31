@@ -33,10 +33,11 @@ export interface OpenCodeServerStartOptions {
 export interface OpenCodeServerProcess {
   client: ManagedOpenCodeTransport;
   close: () => Promise<void>;
-  onError: (listener: (error: Error) => void) => () => void;
+  onError: (listener: ServerErrorListener) => () => void;
 }
 
-type ServerErrorListener = (error: Error) => void;
+type ServerErrorArgs = [error: Error, pendingSessionCreations?: Promise<void>];
+type ServerErrorListener = (...args: ServerErrorArgs) => void;
 
 class OpenCodeServerStopError extends Error {
   constructor(cause: unknown) {
@@ -242,14 +243,14 @@ async function spawnOpenCodeServer(options: OpenCodeServerStartOptions): Promise
   };
   let started = false;
   let closing = false;
-  let runtimeError: Error | undefined;
+  let runtimeError: ServerErrorArgs | undefined;
   const errorListeners = new Set<ServerErrorListener>();
   let removeProcessListeners: () => void = () => {};
 
-  const notifyRuntimeError = (error: Error): void => {
+  const notifyRuntimeError: ServerErrorListener = (...args) => {
     if (runtimeError !== undefined || closing) return;
-    runtimeError = error;
-    for (const listener of errorListeners) listener(error);
+    runtimeError = args;
+    for (const listener of errorListeners) listener(...args);
   };
 
   const url = await new Promise<string>((resolve, reject) => {
@@ -388,7 +389,7 @@ async function spawnOpenCodeServer(options: OpenCodeServerStartOptions): Promise
   });
 
   try {
-    const protectionArgs: [] | [(error: Error) => void] = protection === undefined ? [] : [notifyRuntimeError];
+    const protectionArgs: [] | [ServerErrorListener] = protection === undefined ? [] : [notifyRuntimeError];
     const client = await createV2Transport(url, password, options.mcpServerNames, ...protectionArgs);
     let closePromise: Promise<void> | undefined;
     return {
@@ -403,7 +404,7 @@ async function spawnOpenCodeServer(options: OpenCodeServerStartOptions): Promise
       },
       onError: (listener) => {
         if (runtimeError !== undefined) {
-          listener(runtimeError);
+          listener(...runtimeError);
           return () => {};
         }
         errorListeners.add(listener);

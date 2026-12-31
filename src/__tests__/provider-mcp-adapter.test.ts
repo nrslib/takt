@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { interpolateMcpEnv } from '../infra/config/runtime-provider/mcp-schema.js';
+import { getMcpRelayPlans, resolveMcpRelays } from '../infra/opencode/mcp-relay.js';
 import { getCodexHeaderEnvRef } from '../infra/providers/mcp/header-env.js';
 // New modules under test (implemented in the following `implement` step).
 import {
@@ -41,7 +42,7 @@ describe('ProviderMcpAdapter interface boundary (MCP-ADAPTER-SPLIT)', () => {
   it.each<{ headers: Record<string, string>; reason: RegExp }>([
     { headers: { Authorization: 'Bearer ${TOKEN}', Host: 'fixture.local' }, reason: /reserved/ },
     { headers: { Authorization: 'Bearer ${TOKEN}', authorization: 'Bearer other' }, reason: /duplicate/ },
-  ])('rejects unsafe file-backed OpenCode headers during validation and preparation', async ({ headers, reason }) => {
+  ])('rejects unsafe file-backed OpenCode headers when resolving a selected relay', async ({ headers, reason }) => {
     const server = interpolateMcpEnv({
       type: 'http', url: 'https://example.test/mcp', headers,
     }, {}, { serverName: 'fixture', resolve: () => 'synthetic-file-value' });
@@ -49,8 +50,9 @@ describe('ProviderMcpAdapter interface boundary (MCP-ADAPTER-SPLIT)', () => {
       enabled: true, servers: { fixture: server }, serverNames: ['fixture'], identity: 'fixture',
     };
     const adapter = createMcpAdapter('opencode');
-    expect(() => adapter.validate(servers)).toThrow(reason);
-    await expect(adapter.prepare(servers, { cwd: '/tmp/test' })).rejects.toThrow(reason);
+    adapter.validate(servers);
+    const prepared = await adapter.prepare(servers, { cwd: '/tmp/test' });
+    expect(() => resolveMcpRelays(getMcpRelayPlans(prepared), {})).toThrow(reason);
   });
 
   it('keeps a shared runtime definition available to a supported step after another provider excludes it', async () => {

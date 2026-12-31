@@ -549,12 +549,15 @@ describe('OpenCode v2 transport', () => {
     expect(api.session.prompt).toHaveBeenCalledOnce();
   });
 
-  it('invalidates a protected server when the directory plugin fails to activate', async () => {
+  it.each(['model resolution', 'prompt'] as const)('invalidates a protected server without removing a session when activation fails during %s', async (operation) => {
     const onInitializationError = vi.fn();
     api.plugin.list.mockResolvedValue({ data: [{ id: 'takt.session', state: { status: 'failed' } }] });
     const transport = await createV2Transport('http://localhost', 'fixture-password', [], onInitializationError);
-    await expect(transport.session.promptAsync(prompt)).rejects.toThrow('relay protection did not initialize');
+    const result = operation === 'model resolution' ? transport.resolveModel!({ directory: '/work' })
+      : transport.session.promptAsync(prompt);
+    await expect(result).rejects.toThrow('relay protection did not initialize');
     expect(onInitializationError).toHaveBeenCalledOnce();
+    expect(api.session.remove).not.toHaveBeenCalled();
     expect(api.session.prompt).not.toHaveBeenCalled();
   });
 
@@ -625,6 +628,19 @@ describe('OpenCode v2 transport', () => {
     await expect(created).resolves.toEqual({ data: { id: 'created-session' } });
     expect(api.session.remove).not.toHaveBeenCalled();
     expect(onInitializationError).not.toHaveBeenCalled();
+  });
+
+  it('removes the new protected session on initialization failure even without a caller signal', async () => {
+    const onInitializationError = vi.fn();
+    api.session.create.mockResolvedValueOnce({ id: 'created-session' });
+    api.plugin.list.mockResolvedValueOnce({ data: [{ id: 'takt.session', state: { status: 'failed' } }] });
+    const transport = await createV2Transport('http://localhost', 'fixture-password', [], onInitializationError);
+
+    await expect(transport.session.create({ directory: '/work' })).rejects.toThrow('relay protection did not initialize');
+    expect(api.session.remove).toHaveBeenCalledExactlyOnceWith(
+      { sessionID: 'created-session' }, { signal: expect.objectContaining({ aborted: false }) },
+    );
+    expect(onInitializationError).toHaveBeenCalledOnce();
   });
 
   it('initializes the protected location before resolving the model', async () => {

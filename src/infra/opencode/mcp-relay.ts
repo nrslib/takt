@@ -22,7 +22,7 @@ const responseHeaders = ['content-type', 'content-encoding', 'mcp-protocol-versi
 
 export interface McpRelayPlan {
   name: string;
-  destination: URL;
+  destination: URL | null;
   headers: Readonly<Record<string, readonly McpHeaderPart[]>>;
   credentialValues: readonly string[];
 }
@@ -49,11 +49,10 @@ export function planMcpRelay(
   headers: McpRelayPlan['headers'],
   credentialValues: readonly string[],
 ): McpRelayPlan {
-  const destination = URL.parse(url);
-  if (destination === null || !['http:', 'https:'].includes(destination.protocol)
-    || destination.username || destination.password || destination.hash) {
-    throw new Error(`OpenCode MCP server "${name}" requires an HTTP(S) URL without user information or a fragment for file-backed headers`);
-  }
+  return { name, destination: URL.parse(url), headers, credentialValues };
+}
+
+function validateRelayHeaders(name: string, headers: McpRelayPlan['headers']): void {
   const normalized = new Set<string>();
   for (const [header, parts] of Object.entries(headers)) {
     const key = header.toLowerCase();
@@ -71,14 +70,15 @@ export function planMcpRelay(
       throw new Error(`OpenCode MCP server "${name}" has an invalid header that cannot be relayed`);
     }
   }
-  return { name, destination, headers, credentialValues };
 }
 
-export function resolveMcpRelays(plans: readonly McpRelayPlan[], env: NodeJS.ProcessEnv): {
-  targets: readonly McpRelayTarget[];
-  identity: string;
-} {
-  const targets = plans.map(({ name, destination, headers }): McpRelayTarget => ({
+function resolveMcpRelay({ name, destination, headers }: McpRelayPlan, env: NodeJS.ProcessEnv): McpRelayTarget {
+  if (destination === null || !['http:', 'https:'].includes(destination.protocol)
+    || destination.username || destination.password || destination.hash) {
+    throw new Error(`OpenCode MCP server "${name}" requires an HTTP(S) URL without user information or a fragment for file-backed headers`);
+  }
+  validateRelayHeaders(name, headers);
+  return {
     name,
     destination,
     headers: Object.fromEntries(Object.entries(headers).map(([header, parts]) => {
@@ -97,7 +97,14 @@ export function resolveMcpRelays(plans: readonly McpRelayPlan[], env: NodeJS.Pro
       }
       return [header.toLowerCase(), value];
     })),
-  }));
+  };
+}
+
+export function resolveMcpRelays(plans: readonly McpRelayPlan[], env: NodeJS.ProcessEnv): {
+  targets: readonly McpRelayTarget[];
+  identity: string;
+} {
+  const targets = plans.map((plan) => resolveMcpRelay(plan, env));
   const connections = targets.map(({ name, destination, headers }) => [
     name, destination.href, Object.entries(headers).sort(([a], [b]) => a.localeCompare(b)),
   ]).sort(([a], [b]) => String(a).localeCompare(String(b)));

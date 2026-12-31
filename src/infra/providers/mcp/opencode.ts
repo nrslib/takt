@@ -17,7 +17,6 @@ import type {
   PreparedProviderMcp,
   ResolvedMcpServers,
   McpServerConfig,
-  ProviderMcpValidationContext,
 } from './types.js';
 import { isStdioServer } from './types.js';
 import { validateTransports, noopDispose, classifyMcpFailure } from './adapter.js';
@@ -27,7 +26,7 @@ const poolIdentityKey = randomBytes(32);
 export function createOpenCodeMcpAdapter(): ProviderMcpAdapter {
   return {
     validate(servers, context) {
-      planFileHeaderRelays(servers, context);
+      validateTransports('opencode', servers, context);
     },
     async prepare(
       servers: ResolvedMcpServers,
@@ -37,7 +36,8 @@ export function createOpenCodeMcpAdapter(): ProviderMcpAdapter {
       if (!servers.enabled || Object.keys(servers.servers).length === 0) {
         return { dispose: noopDispose };
       }
-      const relays = planFileHeaderRelays(servers, context);
+      validateTransports('opencode', servers, context);
+      const relays = planFileHeaderRelays(servers);
       const relayedNames = new Set(relays.map(({ name }) => name));
       const directServers = Object.fromEntries(Object.entries(servers.servers).filter(([name]) => !relayedNames.has(name)));
       const serverConfig = Object.fromEntries(Object.entries(directServers)
@@ -71,16 +71,15 @@ function fingerprintOpenCodeConnection(identity: string,
       ? [name, server.type, server.command, sortedEntries(server.environment)]
       : [name, server.type, server.url, sortedEntries(server.headers)];
   });
-  const relayCredentials = relays.map(({ name, destination, credentialValues }) => [name, destination.href, credentialValues]);
+  const relayCredentials = relays.map(({ name, destination, credentialValues }) => [name, destination?.href, credentialValues]);
   return createHmac('sha256', poolIdentityKey)
     .update(JSON.stringify([identity, connections, sortedEntries(nativeEnv), relayCredentials])).digest('hex');
 }
 
-function planFileHeaderRelays(servers: ResolvedMcpServers, context: ProviderMcpValidationContext | undefined): McpRelayPlan[] {
-  validateTransports('opencode', servers, context);
+function planFileHeaderRelays(servers: ResolvedMcpServers): McpRelayPlan[] {
   const plans: McpRelayPlan[] = [];
   for (const [name, server] of Object.entries(servers.servers)) {
-    if (!servers.enabled || isStdioServer(server)) continue;
+    if (isStdioServer(server)) continue;
     const credentials = getMcpFileHeaderCredentials(server);
     if (credentials === undefined) continue;
     const refs = getMcpHeaderEnvRefs(server);
