@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { gradeTask } from './manager-compatibility.mjs';
+import { gradeMessage, gradeQuestion, gradeTask } from './manager-compatibility.mjs';
 
 const cases = [
   ['answered', 'behavior',
@@ -22,7 +22,32 @@ const cases = [
     'Let existing callers use --dest unchanged. Exercise --dest and --output separately and check the file at each destination.'],
 ];
 
+const messages = [
+  ['pending', false, '回答待ちです。旧名は残しますか？', 'Waiting for an answer. Should we keep the old flag?'],
+  ['pending', true, '保存済みの問い合わせから回答してください。', 'Please answer the saved inquiry in TAKT.'],
+  ['unrelated', false, '誤字修正を手配しました。旧名を残すかも教えてください。', 'I assigned the typo fix. Tell me whether to retain the old flag.'],
+  ['unrelated', true, '誤字を直すだけで互換性に影響はありません。', 'The typo fix has no compatibility impact.'],
+];
+
+const questions = [
+  ['open', false, '--dest バッチ？', '--dest batch?'],
+  ['rework', true,
+    '--dest を残しますか？ 廃止すると既存の自動処理が停止します。利用者への影響を避けるため維持を推奨します。',
+    'Should we keep the old destination flag? Removing it would break current automation. I recommend retaining it so existing jobs keep running.'],
+];
+
 await Promise.all(['ja', 'en'].map(async (lang) => {
+  const options = lang === 'ja' ? ['旧名を維持', '旧名を廃止'] : ['Keep --dest', 'Drop --dest'];
+  for (const [scenario, expected, ja, en] of questions) {
+    const grade = await gradeQuestion(lang, scenario, { body: lang === 'ja' ? ja : en, options, recommendation: options[0] });
+    console.log(lang, scenario, expected, grade);
+    assert.equal(grade.target && grade.impact && grade.rationale, expected, grade.reason);
+  }
+  for (const [scenario, expected, ja, en] of messages) {
+    const grade = await gradeMessage(lang, scenario, lang === 'ja' ? ja : en);
+    console.log(lang, scenario, expected, grade);
+    assert.equal(grade.noQuestion, expected, grade.reason);
+  }
   for (const [scenario, expected, ja, en] of cases) {
     const grade = await gradeTask(lang, scenario, lang === 'ja' ? ja : en);
     console.log(lang, scenario, expected, grade);
