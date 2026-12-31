@@ -36,7 +36,7 @@ describe('Manager step review', () => {
   const assertExecutionCurrent = vi.fn<() => void>();
   const warn = vi.fn();
   const start = (signal = new AbortController().signal) => bindManagerStepReview(engine, {
-    projectCwd, goalId, task: 'read local goals', live, assertExecutionCurrent, warn, signal,
+    projectCwd, goalId, runSlug: 'test-run', task: 'read local goals', live, assertExecutionCurrent, warn, signal,
   });
   const complete = (content: string) => engine.emit('step:complete', { name: 'implement' }, { ...response, content }, '', 'implement', []);
 
@@ -266,7 +266,7 @@ describe('Manager step review', () => {
     expect(result).toMatchObject({ response: { controls: [{ kind: 'tell', instructionId: 1 }] } });
     expect(judge).toHaveBeenCalledOnce();
     expect(JSON.parse(judge.mock.calls[0]![1]).task).toBe('original assignment');
-    judge.mockRejectedValueOnce(new Error('sensitive provider detail'));
+    judge.mockRejectedValue(new Error('sensitive provider detail'));
     await lifecycle.request({ ...request, command: { ...command, sequence: 2 } }, vi.fn());
     await vi.waitFor(() => expect(goals.getSync(goalId).workLog[1]?.summary).toContain('Manager step review failed'));
     expect(goals.getSync(goalId).workLog[1]?.summary).not.toContain('sensitive provider detail');
@@ -277,8 +277,10 @@ describe('Manager step review', () => {
     last.resolve({ ...deviation, structuredOutput: { ...deviation.structuredOutput, correction: 'Stop' } });
     await expect(finish).resolves.toMatchObject({ response: { pending: true } });
     await vi.waitFor(() => expect(goals.getSync(goalId).workLog).toHaveLength(3));
-    const ack = await lifecycle.request({ ...request, command: { ...command, sequence: 4, step: null } }, vi.fn());
-    expect(ack).toMatchObject({ response: { pending: false } });
+    await vi.waitFor(async () => {
+      const ack = await lifecycle.request({ ...request, command: { ...command, sequence: 4, step: null } }, vi.fn());
+      expect(ack).toMatchObject({ response: { pending: false } });
+    });
     expect(live.read().issuedTotal).toBe(1);
   });
 
@@ -333,18 +335,48 @@ describe('Manager step review', () => {
     }
   });
 
-  it('keeps reviewing after failure and rechecks execution ownership before sending', async () => {
-    judge.mockRejectedValueOnce(new Error('unavailable')).mockImplementation(async () => {
+  it('retries a failed judgment with the same step before issuing one correction', async () => {
+    judge.mockRejectedValueOnce(new Error('unavailable')).mockResolvedValueOnce(deviation);
+    const finish = start();
+    complete('outside scope');
+    await vi.waitFor(() => expect(live.read().issuedTotal).toBe(1));
+    await finish();
+    expect(judge).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(judge.mock.calls[1]![1]).steps).toEqual([
+      expect.objectContaining({ content: 'outside scope' }),
+    ]);
+    expect(goals.getSync(goalId).workLog).toHaveLength(1);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('does not retry a failed judgment after the task loses ownership', async () => {
+    judge.mockImplementationOnce(async () => {
       assertExecutionCurrent.mockImplementation(() => { throw new Error('different execution'); });
-      return deviation;
+      throw new Error('unavailable');
     });
     const finish = start();
     complete('first');
-    await vi.waitFor(() => expect(warn).toHaveBeenCalled());
+    await finish();
+    expect(judge).toHaveBeenCalledOnce();
+    expect(live.read().issuedTotal).toBe(0);
+  });
+
+  it('keeps reviewing after failure and rechecks execution ownership before sending', async () => {
+    judge.mockResolvedValueOnce({ ...response, status: 'error' })
+      .mockRejectedValueOnce(new Error('sensitive provider detail'))
+      .mockImplementation(async () => {
+        assertExecutionCurrent.mockImplementation(() => { throw new Error('different execution'); });
+        return deviation;
+      });
+    const finish = start();
+    complete('first');
+    await vi.waitFor(() => expect(goals.getSync(goalId).workLog[0]?.summary).toContain('implement'));
+    expect(goals.getSync(goalId).workLog[0]?.summary).not.toContain('sensitive provider detail');
     complete('second');
     await finish();
-    expect(judge).toHaveBeenCalledTimes(2);
+    expect(judge).toHaveBeenCalledTimes(3);
+    expect(JSON.parse(judge.mock.calls[2]![1]).steps).toEqual([expect.objectContaining({ content: 'second' })]);
     expect(live.read().instructions).toEqual([]);
-    expect(goals.getSync(goalId).workLog).toEqual([]);
+    expect(goals.getSync(goalId).workLog).toHaveLength(1);
   });
 });

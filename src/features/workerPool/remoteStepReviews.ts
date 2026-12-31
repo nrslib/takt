@@ -2,8 +2,6 @@ import { join } from 'node:path';
 import type { RemoteStepCompleted } from '../../core/worker-pool/remoteExecutionProtocol.js';
 import { sameExecution } from '../../core/worker-pool/remoteProtocol.js';
 import { buildRunPaths } from '../../core/workflow/run/run-paths.js';
-import { GoalStore } from '../../infra/goals/store.js';
-import { appendGoalWorkLog } from '../../infra/goals/workLog.js';
 import { remoteExecutionDirectory } from '../../infra/task/remoteExecutionStore.js';
 import type { TaskRecord } from '../../infra/task/schema.js';
 import type { TaskStore } from '../../infra/task/store.js';
@@ -11,7 +9,7 @@ import { LiveInterventionFileStore } from '../../infra/workflow/live-interventio
 import { readPrivateFileState, writePrivateFile } from '../../shared/utils/private-file.js';
 import { safeExternalErrorMessage } from '../../shared/utils/safeExternalErrorMessage.js';
 import { createLogger } from '../../shared/utils/debug.js';
-import { createManagerStepReview } from '../manager/stepReview.js';
+import { createManagerStepReview, createStepReviewWarningRecorder } from '../manager/stepReview.js';
 import { readTaskSpecFile } from '../tasks/taskSpecFile.js';
 import { RemoteExecutionInputSchema } from './remoteExecutionInput.js';
 
@@ -44,15 +42,9 @@ export class RemoteStepReviews {
         throw new Error('Remote step review assignment expired');
       }
     };
-    const warn = (message: string) => {
-      const signal = AbortSignal.any([this.signal, AbortSignal.timeout(5_000)]);
-      void new GoalStore(this.cwd).update(goalId, goal => {
-        assertExecutionCurrent();
-        return appendGoalWorkLog(goal, { summary: `[warning] ${slug}: ${message}` });
-      }, undefined, signal).catch(error => {
-        log.warn('Unable to save remote step review warning', { error: safeExternalErrorMessage(error) });
-      });
-    };
+    const warn = createStepReviewWarningRecorder({
+      projectCwd: this.cwd, goalId, runSlug: slug, signal: this.signal, assertExecutionCurrent,
+    });
     try {
       const directory = remoteExecutionDirectory(this.cwd, executionId);
       const cursor = join(directory, 'step-sequence');
