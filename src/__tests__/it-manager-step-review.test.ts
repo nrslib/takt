@@ -314,6 +314,21 @@ describe('Manager step review', () => {
     expect(goals.getSync(goalId).workLog[0]!.summary).toContain('Added GitHub integration');
   });
 
+  it('waits for a failed judgment warning before releasing task ownership', async () => {
+    judge.mockRejectedValue(new Error('unavailable'));
+    const finish = start();
+    let done: Promise<void>;
+    let finished = false;
+    await runPrivateFileExclusiveAsync(join(projectCwd, '.takt', 'goal-execution.lock'), async () => {
+      complete('first');
+      done = finish().then(() => { finished = true; });
+      await vi.waitFor(() => expect(warn).toHaveBeenCalled());
+      expect(finished).toBe(false);
+    });
+    await done!;
+    expect(goals.getSync(goalId).workLog[0]?.summary).toContain('implement');
+  });
+
   it('bounds the final wait and discards a late response even when the provider ignores cancellation', async () => {
     const result = deferred<typeof deviation>();
     judge.mockReturnValue(result.promise);
@@ -329,7 +344,8 @@ describe('Manager step review', () => {
       result.resolve(deviation);
       await vi.runAllTimersAsync();
       expect(live.read().instructions).toEqual([]);
-      expect(goals.getSync(goalId).workLog).toEqual([]);
+      expect(goals.getSync(goalId).workLog).toHaveLength(1);
+      expect(goals.getSync(goalId).workLog[0]?.summary).toContain('implement');
     } finally {
       vi.useRealTimers();
     }

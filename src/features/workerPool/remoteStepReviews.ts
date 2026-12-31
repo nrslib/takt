@@ -62,7 +62,7 @@ export class RemoteStepReviews {
           live: new LiveInterventionFileStore(this.cwd, slug),
           assertExecutionCurrent,
           warn,
-        });
+        }, warn);
         stream = { sequence, review, state: 'open' };
         this.streams.set(executionId, stream);
       }
