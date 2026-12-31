@@ -13,6 +13,7 @@ import {
   TeamLeaderDecompositionValidationError,
 } from '../agents/team-leader-decomposition-regeneration.js';
 import { requestMoreParts } from '../agents/decompose-task-usecase.js';
+import { StructuredAgentContractError } from '../agents/structured-caller/transport.js';
 import { OptionsBuilder } from '../core/workflow/engine/OptionsBuilder.js';
 import type { StepExecutor } from '../core/workflow/engine/StepExecutor.js';
 import { TeamLeaderRunner } from '../core/workflow/engine/TeamLeaderRunner.js';
@@ -127,6 +128,45 @@ describe('TeamLeaderRunner with structuredCaller', () => {
   beforeEach(() => {
     vi.resetAllMocks();
     mockRunWithPhaseSpan.mockImplementation(async (_params, execute) => execute());
+  });
+
+  it('forwards provider usage when a single-attempt feedback response violates its contract', async () => {
+    const usage = { inputTokens: 12, outputTokens: 8, totalTokens: 20, usageMissing: false };
+    const onAgentError = vi.fn();
+    const discardRefusedSession = vi.fn();
+    mockExecuteAgent
+      .mockResolvedValueOnce({
+        persona: 'team-leader',
+        status: 'error',
+        content: '',
+        error: 'saved session is unsupported',
+        failureCategory: AGENT_FAILURE_CATEGORIES.SESSION_CONTINUATION_UNSUPPORTED,
+        sessionId: 'saved-session',
+        timestamp: new Date(),
+      })
+      .mockResolvedValueOnce({
+        persona: 'team-leader',
+        status: 'done',
+        content: '{}',
+        structuredOutput: {},
+        providerUsage: usage,
+        timestamp: new Date(),
+      });
+
+    await expect(requestMoreParts('Continue planning.', [], [], {
+      cwd: '/tmp/project',
+      provider: 'opencode',
+      sessionId: 'saved-session',
+      cancellablePartIds: [],
+      discardRefusedSession,
+      onAgentError,
+    })).rejects.toThrow();
+
+    expect(mockExecuteAgent).toHaveBeenCalledTimes(2);
+    expect(discardRefusedSession).toHaveBeenCalledExactlyOnceWith('saved-session');
+    expect(onAgentError).toHaveBeenCalledOnce();
+    expect(onAgentError.mock.calls[0]?.[0]).toBeInstanceOf(StructuredAgentContractError);
+    expect(onAgentError.mock.calls[0]?.[1]).toEqual(usage);
   });
 
   it('should delegate decomposition and route provider tool activity through the leader deadline', async () => {
@@ -3504,6 +3544,7 @@ describe('TeamLeaderRunner with structuredCaller', () => {
         requestMoreParts: ReturnType<typeof vi.fn>;
       },
       onPhaseStart: ReturnType<typeof vi.fn>,
+      onDelegatedAgentUsage?: WorkflowEngineOptions['onDelegatedAgentUsage'],
     ) {
       return new TeamLeaderRunner({
         optionsBuilder: {
@@ -3527,6 +3568,7 @@ describe('TeamLeaderRunner with structuredCaller', () => {
         engineOptions: {
           projectCwd: '/tmp/project',
           structuredCaller,
+          ...(onDelegatedAgentUsage === undefined ? {} : { onDelegatedAgentUsage }),
         },
         onPhaseStart,
         getCwd: () => '/tmp/project',
@@ -3609,6 +3651,40 @@ describe('TeamLeaderRunner with structuredCaller', () => {
       await runner.runTeamLeaderStep(buildStep(), buildState(), 'implement feature', 5, vi.fn());
 
       expect(onPhaseStart).toHaveBeenCalledTimes(1);
+    });
+
+    it('records provider usage from a failed team leader feedback callback', async () => {
+      mockExecuteAgent.mockResolvedValue({
+        persona: 'coder',
+        status: 'done',
+        content: 'API done',
+        timestamp: new Date('2026-04-01T00:00:00.000Z'),
+      });
+      const usage = { inputTokens: 12, outputTokens: 8, totalTokens: 20, usageMissing: false };
+      const onDelegatedAgentUsage = vi.fn();
+      const structuredCaller = {
+        decomposeTask: vi.fn().mockImplementation(async (_instruction, _maxInitialParts, options) => {
+          options.onPromptResolved?.({ systemPrompt: 'team-leader-system', userInstruction: 'leader instruction' });
+          return { parts: [{ id: 'part-1', title: 'API', instruction: 'Implement API' }] };
+        }),
+        requestMoreParts: vi.fn().mockImplementation(async (
+          _instruction,
+          _results,
+          _existingIds,
+          options: Parameters<typeof requestMoreParts>[3],
+        ) => {
+          options.onAgentError?.(new Error('feedback contract failed'), usage);
+          throw new Error('feedback contract failed');
+        }),
+      };
+
+      await buildRunner(structuredCaller, vi.fn(), onDelegatedAgentUsage)
+        .runTeamLeaderStep(buildStep(), buildState(), 'implement feature', 5, vi.fn());
+
+      expect(onDelegatedAgentUsage).toHaveBeenCalledWith(
+        { step: 'implement', stepType: 'team_leader', provider: 'claude', providerModel: 'opus' },
+        { success: false, usage },
+      );
     });
 
     it('emits onPhaseStart only once on the success path (single onPromptResolved call)', async () => {

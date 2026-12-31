@@ -2161,7 +2161,7 @@ export class OpenCodeAttemptRunner {
         await this.waitForRetryDelay(attempt, options.abortSignal);
         throwIfCallAborted();
         throwIfServerInvalidated();
-        return { retry: true, promptDispatched: true };
+        return promptDispatched ? { retry: true, promptDispatched: true } : RETRY_ATTEMPT;
       }
 
       if (callState.toolGuardRecovery.freshSessionUsed) {

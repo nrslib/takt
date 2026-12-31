@@ -574,9 +574,9 @@ export class TeamLeaderRunner {
           response.providerUsage,
         );
       },
-      onAgentError: (error: unknown) => {
+      onAgentError: (error: unknown, usage?: AgentResponse['providerUsage']) => {
         phase1ExecutionLog?.recordFailure(error, 'leader');
-        this.recordUsage(leaderStep.name, leaderProviderInfo, false);
+        this.recordUsage(leaderStep.name, leaderProviderInfo, false, usage);
       },
       onValidationError: (error: unknown) => {
         phase1ExecutionLog?.recordFailure(error, 'leader');

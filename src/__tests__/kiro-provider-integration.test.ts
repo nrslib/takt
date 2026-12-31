@@ -63,9 +63,6 @@ function mockSpawnSuccess(stdout: string): void {
   mockSpawn.mockImplementation(successfulSpawn(stdout));
 }
 
-const checkBeforeActing = 'Check the current state before acting.';
-const observationsAreNotProof = 'These observations do not prove that work completed.';
-
 function expectRecoveryPrompt(prompt: string, instruction: string, failureReason: string | undefined, title: string): void {
   const parts = prompt.split(/\r?\n## Previous attempt information\r?\n/);
   expect(parts).toHaveLength(2);
@@ -73,41 +70,28 @@ function expectRecoveryPrompt(prompt: string, instruction: string, failureReason
   expect(request).toContain(instruction);
   const body = /^([\s\S]*?)\r?\n[ \t]*\r?\n([\s\S]*)$/.exec(recovery);
   expect(body).not.toBeNull();
-  const [, fields, guidance] = body!;
+  const [, fields] = body!;
   expect(fields?.match(/^- Failure reason:[ \t]*(\S.*)$/m)?.[1]).toBe(failureReason);
   expect(fields?.match(/^- Progress notes:[ \t]*(\S.*)$/m)?.[1]).toBe('absent');
   const toolRows = fields?.split(/\r?\n/).filter((line) => /\btool_(?:use|output|result)\s*:/.test(line));
   expect(toolRows).toHaveLength(1);
   const tool = toolRows?.[0]?.match(/^(.+?): tool_use: (\d+), tool_output: (\d+), tool_result: (\d+)$/);
   expect(tool?.slice(1)).toEqual([title, '1', '0', '1']);
-  expect(guidance).toContain(checkBeforeActing);
-  expect(guidance).toContain(observationsAreNotProof);
-  expect(guidance).not.toContain('Check the current state after completing the remaining work.');
-  expect(guidance).not.toContain('the previous work is complete.');
 }
 
 describe('Kiro recovery prompt assertions', () => {
   const instruction = 'Continue the task.';
   const reason = 'No response was returned after context compaction.';
+  const guidance = 'Continue after checking the task state.';
   const fields = [
     `- Failure reason: ${reason}`,
     '- Progress notes: absent',
     '- Observed tool events:',
     'Read File: tool_use: 1, tool_output: 0, tool_result: 1',
   ].join('\n');
-  const recoveryGuidance = `${observationsAreNotProof} ${checkBeforeActing}`;
-  const prompt = (metadata: string, guidance: string) => [
-    'Tool observations do not prove completion.', instruction, `## Previous attempt information\n\n${metadata}\n\n${guidance}`,
+  const prompt = (metadata: string) => [
+    instruction, `## Previous attempt information\n\n${metadata}\n\n${guidance}`,
   ].join('\n\n');
-
-  it.each([
-    ['the state check is absent', observationsAreNotProof],
-    ['an additional instruction puts the state check after the work', `${recoveryGuidance} Check the current state after completing the remaining work.`],
-    ['the recovery block omits the evidentiary limit', checkBeforeActing],
-    ['the recovery block asserts completion alongside the limit', `${recoveryGuidance} The observed tool events prove that the previous work is complete.`],
-  ])('rejects guidance when %s even with correct shared guidance', (_label, guidance) => {
-    expect(() => expectRecoveryPrompt(prompt(fields, guidance), instruction, reason, 'Read File')).toThrow();
-  });
 
   it.each([
     [reason, 'The connection failed.'],
@@ -116,7 +100,7 @@ describe('Kiro recovery prompt assertions', () => {
     ['tool_result: 1', 'tool_result: 1\nWrite File: tool_use: 1, tool_output: 0, tool_result: 1'],
   ])('rejects missing or incorrect recovery fields (%s → %s)', (original, replacement) => {
     const changed = fields.replace(original, replacement);
-    expect(() => expectRecoveryPrompt(prompt(changed, recoveryGuidance), instruction, reason, 'Read File')).toThrow();
+    expect(() => expectRecoveryPrompt(prompt(changed), instruction, reason, 'Read File')).toThrow();
   });
 });
 

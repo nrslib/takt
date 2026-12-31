@@ -79,14 +79,12 @@ describe('Claude SDK Phase 1 session recovery', () => {
 
   beforeEach(() => {
     cwd = mkdtempSync(join(tmpdir(), 'takt-claude-resume-'));
-    vi.stubEnv('TAKT_CONFIG_DIR', join(cwd, 'config'));
     invalidateGlobalConfigCache();
     query.mockReset();
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
-    vi.unstubAllEnvs();
     invalidateGlobalConfigCache();
     rmSync(cwd, { recursive: true, force: true });
   });

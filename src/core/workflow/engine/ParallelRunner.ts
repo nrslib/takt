@@ -1114,7 +1114,19 @@ export class ParallelRunner {
           validateResumeRefusalRetry: executableSubStep.structuredOutput === undefined
             ? undefined
             : (response) => this.deps.stepExecutor.validateResumeRefusalRetry(executableSubStep, response, subRuntime),
-          recordAttemptResult: (response) => phase1ExecutionLog?.recordResult(response),
+          recordAttemptResult: (response) => {
+            phase1ExecutionLog?.recordResult(response);
+            if (executableSubStep.completionRetry === undefined) {
+              recordAgentUsageEvent(
+                this.deps.engineOptions,
+                subStep.name,
+                'parallel',
+                subPm,
+                response.status === 'done',
+                response.providerUsage,
+              );
+            }
+          },
           executeObserved: async (attempt, observe, finalizeResponse) => {
             const result = await executeObservedPhase1Attempt({
               finalizeResponse,
@@ -2302,14 +2314,14 @@ export class ParallelRunner {
     instruction: string,
     options: RunAgentOptions,
     phase1Recovery: Phase1RecoveryContext | undefined,
-    recordUsage = true,
+    recordThrownErrorUsage = true,
   ): Promise<AgentResponse> {
     let response: AgentResponse;
     try {
       response = await runAgent(subStep.persona, instruction, options, phase1Recovery);
     } catch (error) {
       if (error instanceof SessionDiscardedBeforeDispatch) throw error;
-      if (recordUsage) recordAgentUsageEvent(
+      if (recordThrownErrorUsage) recordAgentUsageEvent(
         this.deps.engineOptions,
         subStep.name,
         'parallel',
@@ -2319,14 +2331,6 @@ export class ParallelRunner {
       );
       throw error;
     }
-    if (recordUsage) recordAgentUsageEvent(
-      this.deps.engineOptions,
-      subStep.name,
-      'parallel',
-      providerInfo,
-      response.status === 'done',
-      response.providerUsage,
-    );
     return response;
   }
 

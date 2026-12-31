@@ -79,7 +79,7 @@ export interface DecomposeTaskOptions {
   }) => void;
   onDispatch?: RunAgentOptions['onDispatch'];
   onAgentResponse?: (response: AgentResponse) => void;
-  onAgentError?: (error: unknown) => void;
+  onAgentError?: (error: unknown, usage?: AgentResponse['providerUsage']) => void;
   onValidationError?: (error: unknown) => void;
 }
 
@@ -299,7 +299,10 @@ export async function requestMorePartsRawResponse(
       response = error.response;
     } else {
       if (options.abortSignal?.aborted !== true) {
-        options.onAgentError?.(error);
+        options.onAgentError?.(
+          error,
+          error instanceof StructuredAgentResponseError ? error.response.providerUsage : undefined,
+        );
       }
       throw error;
     }
