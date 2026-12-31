@@ -17,7 +17,10 @@ import { RemoteExecutionInputSchema } from './remoteExecutionInput.js';
 
 const log = createLogger('remote-step-review');
 
+const MAX_CURSOR_ATTEMPTS = 3;
+
 interface ReviewStream {
+  failedWrite?: { sequence: number; attempts: number };
   sequence: number;
   review: ReturnType<typeof createManagerStepReview>;
   state: 'open' | 'closing' | 'closed';
@@ -73,8 +76,18 @@ export class RemoteStepReviews {
       }
       if (stream.state !== 'open') return stream.state === 'closing';
       if (command.sequence <= stream.sequence) return false;
-      writePrivateFile(cursor, String(command.sequence));
-      stream.sequence = command.sequence;
+      try {
+        writePrivateFile(cursor, String(command.sequence));
+        stream.sequence = command.sequence;
+        stream.failedWrite = undefined;
+      } catch (error) {
+        const attempts = stream.failedWrite?.sequence === command.sequence ? stream.failedWrite.attempts + 1 : 1;
+        stream.failedWrite = { sequence: command.sequence, attempts };
+        if (attempts < MAX_CURSOR_ATTEMPTS) return true;
+        if (command.step) throw error;
+        // Even without a durable terminal cursor, drain reviews before the worker settles.
+        warn('Remote step review terminal sequence could not be saved');
+      }
       if (command.step) stream.review.accept(command.step);
       else {
         stream.state = 'closing';

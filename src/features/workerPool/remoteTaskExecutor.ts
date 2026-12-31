@@ -10,7 +10,8 @@ import { z } from 'zod/v4';
 import { getGlobalConfigDir } from '../../infra/config/paths.js';
 import { remoteFilePath } from '../../infra/task/remoteExecutionStore.js';
 import { REMOTE_CHUNK_BYTES, RemoteExecutionResultFields, RemoteStepCompletedSchema, RemoteInterventionDeliverySchema, RemoteControlSchema } from '../../core/worker-pool/remoteExecutionProtocol.js';
-import type { RemoteTaskExecutor } from './remoteWorker.js';
+import type { RemoteStepCompleted } from '../../core/worker-pool/remoteExecutionProtocol.js';
+import type { RemoteExecutionPort, RemoteTaskExecutor } from './remoteWorker.js';
 import { RemoteRunSender } from './remoteRunSender.js';
 import { RemoteExecutionInputSchema, STEP_COMPLETION_CAPABILITY } from './remoteExecutionInput.js';
 import { spawnManagedProcess } from '../../shared/utils/spawn.js';
@@ -24,6 +25,15 @@ const resultSchema = z.object({ kind: z.literal('result'), success: z.boolean(),
   sha: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/).optional() }).strict();
 const appliedSchema = z.object({ kind: z.literal('control-applied'), sequence: z.number().int().nonnegative() }).strict();
 const deliverySchema = RemoteInterventionDeliverySchema.extend({ kind: z.literal('intervention-delivered') }).strict();
+
+export async function sendStepCompletion(port: RemoteExecutionPort, command: RemoteStepCompleted, signal: AbortSignal): Promise<void> {
+  while (!signal.aborted) {
+    const response = await port.request(command);
+    if (response.kind !== 'step-completed') throw new Error('Missing step completion acknowledgement');
+    if (!response.pending) return;
+    await delay(500, undefined, { signal });
+  }
+}
 
 export function createRemoteTaskExecutor(environment: NodeJS.ProcessEnv): RemoteTaskExecutor {
   const childEnvironment = { ...environment };
@@ -133,14 +143,7 @@ export function createRemoteTaskExecutor(environment: NodeJS.ProcessEnv): Remote
         }
         const step = RemoteStepCompletedSchema.safeParse(message);
         if (step.success && reportSteps) {
-          steps = steps.then(async () => {
-            while (!endReviews.signal.aborted) {
-              const response = await port.request(step.data);
-              if (response.kind !== 'step-completed') throw new Error('Missing step completion acknowledgement');
-              if (!response.pending || step.data.step) return;
-              await delay(500, undefined, { signal: endReviews.signal });
-            }
-          }).catch(() => {
+          steps = steps.then(() => sendStepCompletion(port, step.data, endReviews.signal)).catch(() => {
             process.stderr.write('Remote step review unavailable\n');
           });
           return;

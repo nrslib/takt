@@ -10,6 +10,7 @@ import { bindManagerStepReview } from '../features/manager/stepReview.js';
 import { GoalStore } from '../infra/goals/store.js';
 import { LiveInterventionFileStore } from '../infra/workflow/live-intervention-store.js';
 import { runPrivateFileExclusiveAsync } from '../shared/utils/private-file-lock.js';
+import { sendStepCompletion } from '../features/workerPool/remoteTaskExecutor.js';
 import { RemoteStepReviews } from '../features/workerPool/remoteStepReviews.js';
 import { RemoteTaskLifecycle } from '../infra/task/remoteTaskLifecycle.js';
 import { TaskRecordSchema } from '../infra/task/schema.js';
@@ -192,7 +193,7 @@ describe('Manager step review', () => {
     expect(RemoteExecutionCommandSchema.safeParse({ ...command, step: { ...command.step, content: 'a'.repeat(8193) } }).success).toBe(false);
   });
 
-  it('checks validated remote results once and delivers corrections through the assigned run controls', async () => {
+  function remoteFixture() {
     const executionId = randomUUID();
     const assignment = RemoteAssignmentSchema.parse({ workerId: 'worker', workerName: 'worker', registrationGeneration: randomUUID(),
       projectId: projectCwd, taskName: 'task', executionId, assignmentGeneration: 1, requestId: 'claim',
@@ -217,6 +218,45 @@ describe('Manager step review', () => {
     const request = { kind: 'execution' as const, assignment: executionIdentity(assignment), now: Date.now() };
     const command = { kind: 'step-completed' as const, sequence: 1,
       step: { name: 'implement', status: 'done', content: 'external lookup', path: [], truncated: false } };
+    return { directory, assignment, lifecycle, request, command };
+  }
+
+  it('retries failed step cursor writes and drains accepted reviews even if the terminal write keeps failing', async () => {
+    const { directory, lifecycle, request, command } = remoteFixture();
+    const cursor = join(directory, 'step-sequence');
+    judge.mockResolvedValue(aligned);
+    await lifecycle.request({ ...request, command }, vi.fn());
+    await vi.waitFor(() => expect(judge).toHaveBeenCalledOnce());
+    rmSync(cursor);
+    mkdirSync(cursor);
+    const next = { ...command, sequence: 2 };
+    const last = deferred<typeof aligned>();
+    judge.mockReturnValueOnce(last.promise);
+    let attempts = 0;
+    await sendStepCompletion({ request: async notification => {
+      expect(notification).toEqual(next);
+      const reply = await lifecycle.request({ ...request, command: notification }, vi.fn());
+      if (reply.kind !== 'execution') throw new Error('Missing execution response');
+      if (++attempts === 1) rmSync(cursor, { recursive: true });
+      return reply.response;
+    } }, next, AbortSignal.timeout(3_000));
+    expect(attempts).toBe(2);
+    await vi.waitFor(() => expect(judge).toHaveBeenCalledTimes(2));
+    rmSync(cursor);
+    mkdirSync(cursor);
+    const end = { ...request, command: { ...command, sequence: 3, step: null } };
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await expect(lifecycle.request(end, vi.fn())).resolves.toMatchObject({ response: { pending: true } });
+    }
+    last.resolve(aligned);
+    await vi.waitFor(async () => {
+      await expect(lifecycle.request(end, vi.fn())).resolves.toMatchObject({ response: { pending: false } });
+    });
+    expect(judge).toHaveBeenCalledTimes(2);
+  });
+
+  it('checks validated remote results once and delivers corrections through the assigned run controls', async () => {
+    const { assignment, lifecycle, request, command } = remoteFixture();
     judge.mockResolvedValue(deviation);
     await expect(lifecycle.request({ ...request, now: assignment.leaseExpiresAt, command }, vi.fn())).rejects.toThrow(/assignment/);
     await lifecycle.request({ ...request, command }, vi.fn());
