@@ -793,7 +793,8 @@ it.each(['ja', 'en'] as const)('updates the restored proposal on the same mounte
   const saved = conversationRecord(fixture.repository);
   const normalize = (text: string): string => text.replace(/\s+/gu, '').toLowerCase();
   const summaryValues = (summary: typeof fixture.summary): string[] => [
-    summary.objective, ...summary.outOfScope, ...summary.acceptanceCriteria, ...summary.constraints,
+    summary.objective, ...summary.outOfScope, ...summary.acceptanceCriteria,
+    ...(summary.compatibility === undefined ? [] : [summary.compatibility]), ...summary.constraints,
   ];
   const previousValues = summaryValues((saved.proposals[0] ?? null)!.summary);
   const nextValues = summaryValues(fixture.summary);
