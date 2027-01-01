@@ -72,6 +72,8 @@ workflow_overrides:
         - "Run `npm run test:e2e:mock` and verify full mock E2E tests pass. On failure, quote the failing output in your report and return needs_fix"
 
 manager:
+  final_review:
+    enabled: true
   workflows:
     - takt-default: 複数の責務や利用経路にまたがり、TAKT 固有の観点を含むレビューや裁定が必要な開発。
     - simple: 影響範囲が限られ、対象を絞ったテストと一人のレビュアーで確認できる機能追加や修正。
