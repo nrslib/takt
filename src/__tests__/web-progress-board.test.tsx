@@ -5,7 +5,27 @@ import type { BoardProposal, Goal, Inventory } from '../features/web-ui/director
 
 vi.mock('../../web-ui/src/shared/markdown-view.js', () => ({ markdownPreview: (value: string) => value }));
 
+type Deletion = { available: false } | {
+  available: true;
+  selected: ReadonlyMap<string, Goal>;
+  canSelect: () => boolean;
+  working: false;
+  failures: readonly [];
+  completedCount: 0;
+};
+
+type FocusTarget = {
+  dataset: { focusKey: string };
+  ownerDocument: { activeElement: object | null };
+  matches: (selector: string) => boolean;
+  focus: () => void;
+};
+
 // Keep browser-specific types out of the Node test project.
+const focusModule = '../../web-ui/src/shared/list-focus.ts';
+const { focusListItem } = await import(focusModule) as {
+  focusListItem(list: { querySelectorAll: (selector: string) => FocusTarget[] }, key: string): boolean;
+};
 const boardModule = '../../web-ui/src/features/progress-board/progress-board.tsx';
 const { ProgressBoard } = await import(boardModule) as {
   ProgressBoard(props: {
@@ -22,7 +42,7 @@ const { ProgressBoard } = await import(boardModule) as {
     boardRef: ReturnType<typeof createRef<null>>;
     headingRef: ReturnType<typeof createRef<null>>;
     rowsRef: ReturnType<typeof createRef<null>>;
-    goalDeletion: { available: false };
+    goalDeletion: Deletion;
   }): ReactNode;
 };
 
@@ -33,7 +53,7 @@ function goal(title: string, fields: Partial<Goal> = {}): Goal {
   };
 }
 
-function renderBoard(goals: readonly Goal[], readStatus: 'current' | 'unavailable' = 'current') {
+function renderBoard(goals: readonly Goal[], readStatus: 'current' | 'unavailable' = 'current', goalDeletion: Deletion = { available: false }) {
   return renderToStaticMarkup(<ProgressBoard
     inventory={{
       goals, managers: [{ id: 'manager', name: 'Example', repositories: [{ id: 'repository', name: 'sample' }] }],
@@ -43,7 +63,7 @@ function renderBoard(goals: readonly Goal[], readStatus: 'current' | 'unavailabl
       repository: 'sample', title: 'Request approval' }]}
     selectedGoal={undefined} readStatus={readStatus} visible
     onGoal={vi.fn()} onProposal={vi.fn()} onRun={vi.fn()} canAnswerGoal={(id) => id === 'Implement export'} onAnswerGoal={vi.fn()}
-    boardRef={createRef<null>()} headingRef={createRef<null>()} rowsRef={createRef<null>()} goalDeletion={{ available: false }}
+    boardRef={createRef<null>()} headingRef={createRef<null>()} rowsRef={createRef<null>()} goalDeletion={goalDeletion}
   />);
 }
 
@@ -96,4 +116,46 @@ it('moves a retained card out of Running when its Board activity becomes unavail
   expect(byLane.get('Queued')).toContain('Status unavailable');
   expect(byLane.get('Queued')).not.toContain('write-csv');
   expect(byLane.get('Running')).not.toContain('Refresh needed');
+});
+
+function focusFixture(tag: 'button' | 'input', key: string, disabled: boolean) {
+  const document: FocusTarget['ownerDocument'] = { activeElement: null };
+  const target: FocusTarget = {
+    dataset: { focusKey: key },
+    ownerDocument: document,
+    matches: (selector) => selector === ':disabled' && disabled,
+    focus() { if (!disabled) document.activeElement = this; },
+  };
+  return {
+    document, target,
+    list: {
+      querySelectorAll: (selector: string) => selector === '[data-focus-key]' || selector.includes(`${tag}[data-focus-key]`) ? [target] : [],
+    },
+  };
+}
+
+it.each([
+  { action: 'answer', tag: 'button', pattern: /<button\b[^>]*data-focus-key="([^"]+)"[^>]*>回答待ち<\/button>/u },
+  { action: 'delete', tag: 'input', pattern: /<input\b[^>]*data-focus-key="([^"]+)"[^>]*>/u },
+] as const)('keeps the $action control target when its goal moves into Running', ({ action, tag, pattern }) => {
+  const match = (lane: string | undefined) => lane?.match(pattern)?.[1];
+  const queued = goal('Implement export', { deletionVersion: 'deletion-version', activity: { status: 'waiting' } });
+  const running: Goal = { ...queued, activity: { status: 'running', tasks: [{ id: 'running', name: 'Write output' }] } };
+  const deletion: Deletion = { available: true, selected: new Map(), canSelect: () => true, working: false, failures: [], completedCount: 0 };
+
+  const original = match(lanes(renderBoard([queued], 'current', deletion)).get('Queued'));
+  const replacement = match(lanes(renderBoard([running], 'current', deletion)).get('Running'));
+
+  expect(original, `${action} control in Queued`).toBeDefined();
+  expect(replacement).toBe(original);
+  const { document, target, list } = focusFixture(tag, replacement!, false);
+  expect(focusListItem(list, original!)).toBe(true);
+  expect(document.activeElement).toBe(target);
+});
+
+it('reports an unavailable destination when the replacement control is disabled', () => {
+  const { list, document } = focusFixture('input', 'disabled-action', true);
+
+  expect(focusListItem(list, 'disabled-action')).toBe(false);
+  expect(document.activeElement).toBeNull();
 });

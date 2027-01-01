@@ -24,7 +24,7 @@ export function InboxDetail({ item, answers, opener, findReplacementOpener, fall
   item: InboxItem;
   answers: ReturnType<typeof useInquiryAnswers>;
   opener: HTMLButtonElement;
-  findReplacementOpener: () => HTMLButtonElement | null;
+  findReplacementOpener: () => HTMLElement | null;
   fallbackFocus: RefObject<HTMLButtonElement | null>;
   shouldRestoreFocus: () => boolean;
   onClose: () => void;

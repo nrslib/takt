@@ -192,6 +192,10 @@ function GoalCard({ goal, activity, selected, showRepository, readStatus, onSele
   onFocusedRemoval: (key: string) => void;
 }) {
   const ref = useFocusItem(goal.id, onFocusedRemoval);
+  const answerKey = `answer:${goal.id}`;
+  const answerRef = useFocusItem(answerKey, onFocusedRemoval);
+  const deletionKey = `delete:${goal.id}`;
+  const deletionRef = useFocusItem(deletionKey, onFocusedRemoval);
   const preview = useMemo(() => markdownPreview(goal.title ?? deriveGoalTitle(goal.objective)), [goal.title, goal.objective]);
   const status = activityLabel(goal, activity, readStatus);
   const tasks = activity !== undefined && 'tasks' in activity ? activity.tasks : [];
@@ -199,7 +203,7 @@ function GoalCard({ goal, activity, selected, showRepository, readStatus, onSele
   const awaitingAnswer = onAnswer !== undefined || goal.attentionReasons?.includes('answer');
   return (
     <div className="goal-card-group" data-selected={selected ? '' : undefined}>
-      <GoalDeletionCheckbox goal={goal} deletion={goalDeletion} />
+      <GoalDeletionCheckbox goal={goal} deletion={goalDeletion} focus={{ key: deletionKey, ref: deletionRef }} />
       <button ref={ref} className="goal-card" type="button" data-focus-key={goal.id} aria-pressed={selected} aria-haspopup="dialog"
         onClick={() => onSelect(goal, goal.id)}>
         <span className="goal-card-title">
@@ -222,7 +226,7 @@ function GoalCard({ goal, activity, selected, showRepository, readStatus, onSele
       </ul>}
       {awaitingAnswer && (onAnswer === undefined
         ? <span className="goal-answer-label">回答待ち</span>
-        : <button className="goal-answer-label" data-answer-goal={goal.id} type="button" aria-haspopup="dialog"
+        : <button className="goal-answer-label" ref={answerRef} data-focus-key={answerKey} type="button" aria-haspopup="dialog"
           onClick={(event) => onAnswer(goal.id, event.currentTarget)}>回答待ち</button>)}
     </div>
   );
