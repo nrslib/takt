@@ -13,6 +13,7 @@ import { fetchPreparedPrObservation, type PreparedPrObservation } from '../../in
 import { GithubAccountUnavailableError } from '../../infra/github/account-context.js';
 import { DirectorManagerStateStore } from '../../infra/director/managerState.js';
 import type { SlackDeliveryResult } from '../../infra/slack/client.js';
+import { stripAnsi } from '../../shared/utils/text.js';
 import { getLabel } from '../../shared/i18n/index.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
 import { globalDaemonConfiguration, readDaemonConfiguration } from './configuration.js';
@@ -41,6 +42,31 @@ type PreparedPr = NonNullable<ReturnType<typeof currentPreparedGoalPr>>;
 interface SlackNoticeSender { channelId: string; deliver(message: string): Promise<SlackDeliveryResult> }
 
 export const isPreparedGoalPrNotice = (id: string): boolean => id.startsWith(PREFIX);
+
+export function hasPreparedGoalPrNoticeHeading(message: string): boolean {
+  const heading = stripAnsi(message.split('\n', 1)[0] ?? '');
+  // An escape sequence can cross the first newline.
+  const normalized = heading.includes('\u001b') ? stripAnsi(message).split('\n', 1)[0] ?? '' : heading;
+  return normalized.trim() !== '';
+}
+
+export function recentPreparedGoalPrNotices<T extends { id: string; recordedAt: string }>(notices: Iterable<T>): T[] {
+  const seen = new Set<string>();
+  const recent: T[] = [];
+  const limit = 5;
+  for (const notice of notices) {
+    const { id, recordedAt } = notice;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const timestamp = Date.parse(recordedAt);
+    const position = recent.findIndex((current) => timestamp > Date.parse(current.recordedAt)
+      || timestamp === Date.parse(current.recordedAt) && id.localeCompare(current.id) > 0);
+    if (position >= 0) recent.splice(position, 0, notice);
+    else if (recent.length < limit) recent.push(notice);
+    if (recent.length > limit) recent.pop();
+  }
+  return recent;
+}
 
 function currentPreparedGoalPr(goal: Goal, tasks: readonly WatchTask[]) {
   return preparedGoalTask(goal, tasks.filter((task) => task.goal_id === goal.id && task.merge_task === true).at(-1));

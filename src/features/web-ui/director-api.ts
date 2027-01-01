@@ -1,10 +1,11 @@
+import type { ConversationHistoryCursor, HistoryPageStatus } from '../../shared/conversations/history.js';
 import type { ConversationModel } from '../../shared/types/conversation-model.js';
 import type { ResolvedWorkflowDraftStep } from './workflow-draft-step.js';
 import { DIRECTOR_IMAGE_BASE64_LIMIT, DIRECTOR_IMAGE_COUNT_LIMIT, DIRECTOR_TEXT_LIMIT } from '../../shared/types/director-command-limits.js';
 import { z } from 'zod/v4';
 import { preparedNoticeId, type MessageAttachment } from '../../shared/conversations/message-attachment.js';
 import type { InspectedWorker } from '../../core/worker-pool/inspection.js';
-import type { ToolActivityStatus } from '../../shared/tool-activity/types.js';
+import type { ResponseToolPreview } from '../../shared/tool-activity/response-preview.js';
 
 export const DIRECTOR_ID = 'director';
 
@@ -106,7 +107,7 @@ export type Inventory = {
 };
 
 export type HistoryEntry = { id: string; sequence: number; role: 'user' | 'assistant'; text: string; speech?: true; operationNotice?: true; attachment?: MessageAttachment };
-export type HistoryCursor = { sequence: number; reply: boolean };
+export type HistoryCursor = ConversationHistoryCursor;
 export type Proposal = {
   proposalId: string;
   revision: number;
@@ -138,14 +139,7 @@ export type PreparedNotice = {
   pullRequest?: { url: string; number: number };
 };
 export type RunningResponse = { operationId: string; generation: number };
-export type ResponseToolActivity = {
-  id: string;
-  tool: string;
-  operation?: string;
-  status: ToolActivityStatus;
-  durationMs?: number;
-  preview?: string;
-};
+export type ResponseToolActivity = Omit<ResponseToolPreview, 'key'> & { id: string };
 export type ResponseProgress = {
   label?: string;
   tools: readonly ResponseToolActivity[];
@@ -156,6 +150,7 @@ export type ConversationPage = {
   messages: readonly HistoryEntry[];
   next: HistoryCursor | null;
   clearedThrough?: number;
+  historyStatus?: Exclude<HistoryPageStatus, 'ready'>;
   running: boolean;
   incomplete: boolean;
   queuedMessages?: number;

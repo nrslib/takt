@@ -9,7 +9,7 @@ export function orderSnapshotItems(items: ReadonlyMap<string, SnapshotDisplayIte
   const assignment = items.get('assignment');
   const repositories = new Map(assignment?.kind === 'assignment'
     ? assignment.assignment.repositoryDirectories.map((directory, index) => [directory, index]) : []);
-  const groups = { assignment: 0, director_manager: 1, director_goal: 1, goal: 1, epic: 2, inquiry: 3, display_event: 4, user_message: 5, tool_history: 5, turn_result: 5 };
+  const groups = { assignment: 0, web_history: 0, director_manager: 1, director_goal: 1, goal: 1, epic: 2, inquiry: 3, display_event: 4, user_message: 5, tool_history: 5, turn_result: 5 };
   const ordered = [...items.values()].sort((left, right) => {
     if (left.kind === 'epic' && right.kind === 'epic') return left.epic.workspaceId.localeCompare(right.epic.workspaceId) || left.epic.id.localeCompare(right.epic.id);
     if (left.kind === 'goal' && right.kind === 'goal') {
@@ -75,6 +75,7 @@ export function directorManagerItemKey(managerId: string): string {
 export function snapshotItemKey(item: SnapshotValue): string {
   switch (item.kind) {
     case 'state': return 'state';
+    case 'web_history': return 'web_history';
     case 'assignment': return 'assignment';
     case 'epic': return JSON.stringify(['epic', item.epic.workspaceId, item.epic.id]);
     case 'tool_history': return JSON.stringify(['tool_history', item.history.operationId, item.history.generation]);

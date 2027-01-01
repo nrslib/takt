@@ -77,7 +77,8 @@ export function createDaemonConversationInput(options: {
   const read = async (id: string, attachment: { input: ConversationOpen; changes: SnapshotChanges; startedAt: number },
     capture?: (read: SnapshotRead, snapshot: ConversationSnapshot) => void): Promise<SnapshotRead> => {
     let projected: SnapshotRead | undefined;
-    await options.ingress.snapshot(id, { toolHistory: attachment.input.binding.port === 'tui', capture(snapshot) {
+    const { binding, webHistory } = attachment.input;
+    await options.ingress.snapshot(id, { toolHistory: binding.port === 'tui' && webHistory === undefined, webHistory, capture(snapshot) {
       if (snapshot.conversationId !== id) { snapshot.cancel(); throw new ConversationError('invalid_assignment'); }
       projected = project(snapshot, attachment);
       capture?.(projected, snapshot);
@@ -108,7 +109,7 @@ export function createDaemonConversationInput(options: {
       const assignment = await options.resolveAssignment(request.assignment);
       if (conversationId(assignment) !== request.conversationId) throw new ConversationError('invalid_assignment');
       if (!accepting) throw new ConversationError('shutting_down');
-      const releaseHistory = assignment.kind !== 'daemon' && request.binding.port === 'tui'
+      const releaseHistory = assignment.kind !== 'daemon' && request.binding.port === 'tui' && request.webHistory === undefined
         ? options.historyRetention.retain(request.conversationId) : undefined;
       if (releaseHistory !== undefined) pendingHistoryReleases.add(releaseHistory);
       const attachment = { input: { ...request, assignment }, delivery, changes: new SnapshotChanges(), startedAt: Date.now(), validation: Promise.resolve(), releaseHistory };
@@ -285,7 +286,8 @@ export function createDaemonConversationInput(options: {
       const value = output;
       await Promise.all(recipients.map(async (attachment) => {
         if (signal?.aborted) return;
-        if ((value.kind === 'tool_started' || value.kind === 'tool_output' || value.kind === 'tool_completed') && attachment.input.binding.port !== 'tui') return;
+        if ((value.kind === 'tool_started' || value.kind === 'tool_output' || value.kind === 'tool_completed')
+          && (attachment.input.binding.port !== 'tui' || attachment.input.webHistory !== undefined)) return;
         if (value.kind === 'turn_text') {
           if (attachment.input.binding.port === 'tui') await attachment.delivery.deliver(id, value, version, signal);
           return;

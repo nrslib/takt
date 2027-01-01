@@ -3,6 +3,7 @@ import { createElement } from 'react';
 import { render } from 'ink-testing-library';
 import { DirectorView } from '../features/director/DirectorView.js';
 import { directorNotificationTargetPrefix } from '../features/director/notificationDisplay.js';
+import * as directorNoticeDisplay from '../features/director/notificationDisplay.js';
 import type { AssistantCliOverrides } from '../core/config/provider-resolution.js';
 import type { TurnResult } from '../core/daemon/messages.js';
 import { buildRunPaths, buildRunPathsFromRunsDirectory } from '../core/workflow/run/run-paths.js';
@@ -2487,7 +2488,7 @@ it('keeps role logs readable when the daemon disconnects on worker inspection', 
 
     const current = await json('log?agent=director');
     expect(current.events).toContainEqual({ type: 'あなた', message: 'Directorの活動' });
-    expect(openDirector).toHaveBeenCalledTimes(openedBeforeRead);
+    expect(openDirector).toHaveBeenCalledTimes(openedBeforeRead + 1);
 
     const [retry, directorLog, managerLog] = await Promise.all([
       api('workers'), json('log?agent=director'), json(`log?agent=${managerId}`),
@@ -2496,6 +2497,99 @@ it('keeps role logs readable when the daemon disconnects on worker inspection', 
     expect(directorLog.events).toContainEqual({ type: 'あなた', message: 'Directorの活動' });
     expect(managerLog.events).toContainEqual({ type: 'あなた', message: 'Managerの活動' });
   } finally { parser.mockRestore(); }
+});
+
+it('reads only the requested Web chat page and loads saved tools only for the activity log', async () => {
+  const tui = await openTui(manager(repository));
+  const target = conversationId(manager(repository));
+  const olderPaths: string[] = [];
+  const hiddenPaths: string[] = [];
+  const storedPath = (eventId: string) => join(directory, 'daemon-events', `${createHash('sha256').update(eventId).digest('hex')}.json`);
+  for (let index = 1; index <= 8; index++) {
+    const accepted = await tui.submit({ kind: 'message', text: `Question ${index}` });
+    if (accepted.kind !== 'accepted' || accepted.eventId === undefined) throw new Error(`Could not submit question ${index}`);
+    if (index <= 2) olderPaths.push(storedPath(accepted.eventId));
+    await fixture.settled();
+  }
+  tui.close();
+  for (let index = 1; index <= 12; index++) {
+    const eventId = randomUUID();
+    const event = { eventId, requestId: eventId, operationId: randomUUID(), conversationId: target, acceptedSequence: 100 + index,
+      source: 'tui', lane: 'human', occurredAt: new Date().toISOString(), event: { kind: 'human_command',
+        speaker: { namespace: 'local', id: 'operator' }, command: { kind: 'message', display: false, text: 'Internal input' } } } as const;
+    const turn = { conversationId: target, operationId: event.operationId, generation: index };
+    const result: TurnResult = { ...turn, event, outcome: { kind: 'completed', result: { kind: 'reply', message: '' } } };
+    await fixture.events.accept(event);
+    await fixture.events.markStarted(eventId, turn);
+    await fixture.events.saveResult(eventId, result);
+    await fixture.events.markSettled(eventId, result);
+    hiddenPaths.push(storedPath(eventId));
+  }
+  const turns = vi.spyOn(fixture.events, 'readTurns');
+  const tools = vi.spyOn(fixture.store, 'readToolHistories');
+  const reads = vi.spyOn(privateFiles, 'readEntirePrivateFile');
+  onTestFinished(() => { turns.mockRestore(); tools.mockRestore(); reads.mockRestore(); });
+
+  await json('state');
+  const { conversation: latest } = await json(`state?target=${target}`);
+  expect(latest.messages.map(({ text }) => text)).toEqual(
+    [4, 5, 6, 7, 8].flatMap((index) => [`Question ${index}`, `応答 Question ${index}`]),
+  );
+  expect((await json(`state?target=${target}`)).conversation.messages).toEqual(latest.messages);
+  expect(reads.mock.calls.map(([path]) => path).filter((path) => olderPaths.includes(path))).toEqual([]);
+  const { conversation: older } = await json(`state?target=${target}&beforeSequence=${latest.next!.sequence}&beforeRole=user`);
+  expect(older.messages.map(({ text }) => text)).toEqual(
+    [1, 2, 3].flatMap((index) => [`Question ${index}`, `応答 Question ${index}`]),
+  );
+  expect(older.next).toBeNull();
+  expect(reads.mock.calls.map(([path]) => path).filter((path) => hiddenPaths.includes(path))).toEqual([]);
+  expect(turns).not.toHaveBeenCalled();
+  expect(tools).not.toHaveBeenCalled();
+
+  expect((await json(`log?agent=${target}`)).events).toContainEqual({ type: 'あなた', message: 'Question 1' });
+  expect(tools).toHaveBeenCalledWith(target);
+});
+
+it('keeps the current response interruptible while the saved chat index is being prepared', async () => {
+  const assignment = manager(repository);
+  const target = conversationId(assignment);
+  const tui = await openTui(assignment);
+  const settled = await tui.submit({ kind: 'message', text: 'Earlier message' });
+  if (settled.kind !== 'accepted' || settled.eventId === undefined) throw new Error('Could not save the earlier message');
+  await fixture.settled();
+  tui.close();
+
+  const execution = deferred<void>();
+  const archive = deferred<void>();
+  executionGate = execution.promise;
+  const cold = new FileEventStore(directory);
+  const coldPage = vi.spyOn(fixture.events, 'readTurnPage').mockImplementation(cold.readTurnPage.bind(cold));
+  const earlierFile = join(directory, 'daemon-events', `${createHash('sha256').update(settled.eventId).digest('hex')}.json`);
+  const readFile = privateFiles.readEntirePrivateFile;
+  const read = vi.spyOn(privateFiles, 'readEntirePrivateFile').mockImplementation(async (path) => {
+    if (path === earlierFile) await archive.promise;
+    return readFile(path);
+  });
+  try {
+    const response = await api('commands', { kind: 'message', target, text: 'Current response' });
+    expect(response.status).toBe(202);
+    await fixture.executing(2);
+    const { conversation: preparing } = await json(`state?target=${target}`);
+    expect(preparing).toMatchObject({ running: true, incomplete: false, historyStatus: 'preparing', messages: [],
+      runningResponse: { operationId: expect.any(String), generation: expect.any(Number) } });
+    archive.resolve();
+    await vi.waitFor(async () => {
+      const { conversation: loaded } = await json(`state?target=${target}`);
+      expect(loaded.historyStatus).toBeUndefined();
+      expect(loaded.runningResponse).toEqual(preparing.runningResponse);
+      expect(loaded.messages.map(({ text }) => text)).toEqual(['Earlier message', '応答 Earlier message', 'Current response']);
+    });
+  } finally {
+    archive.resolve();
+    execution.resolve();
+    coldPage.mockRestore();
+    read.mockRestore();
+  }
 });
 
 it('paginates the saved user and assistant messages together in groups of ten', async () => {
@@ -2570,6 +2664,128 @@ it('paginates the saved user and assistant messages together in groups of ten', 
   expect(expiredPage).toMatchObject({ clearedThrough: afterClear.clearedThrough, messages: [], next: null });
 });
 
+it('keeps page-external Director notification bodies out of warm Web history reads', async () => {
+  const notifications = new DaemonNotifications(directory);
+  const signal = new AbortController().signal;
+  const directorId = conversationId(director);
+  const olderReport = managerResultNotificationId(randomUUID());
+  const storedPath = (id: string) => join(directory, 'director-notifications', `${createHash('sha256').update(id).digest('hex')}.json`);
+  await notifications.save({ id: olderReport, conversationId: directorId, turnOperationId: randomUUID(),
+    message: 'x'.repeat(16 * 1024 * 1024 + 1) }, signal);
+  const first = 'prepared-pr-' + 'a'.repeat(64);
+  await notifications.save({ id: first, conversationId: directorId, message: 'First prepared notice' }, signal);
+  const read = vi.spyOn(privateFiles, 'readEntirePrivateFile');
+  onTestFinished(() => { read.mockRestore(); });
+
+  const path = 'state?target=director';
+  expect((await json(path)).preparedNotices?.map(({ id }) => id)).toEqual([first]);
+  expect(read.mock.calls.filter(([file]) => file === storedPath(olderReport))).toHaveLength(1);
+  read.mockClear();
+  expect((await json(path)).preparedNotices?.map(({ id }) => id)).toEqual([first]);
+  expect(read.mock.calls.map(([file]) => file)).not.toContain(storedPath(olderReport));
+
+  const added = 'prepared-pr-' + 'b'.repeat(64);
+  await fixture.conversations.notifications.save({ id: added, conversationId: directorId, message: 'Second prepared notice' }, signal);
+  expect((await json(path)).preparedNotices?.map(({ id }) => id).sort()).toEqual([first, added]);
+  await rm(storedPath(first));
+  expect((await json(path)).preparedNotices?.map(({ id }) => id)).toEqual([added]);
+  expect(read.mock.calls.map(([file]) => file)).not.toContain(storedPath(olderReport));
+});
+
+it('reconciles Web notification projections after a concurrent save and a failed read', async () => {
+  const writer = new DaemonNotifications(directory);
+  const ownStore = fixture.conversations.notifications;
+  const signal = new AbortController().signal;
+  const preparedId = (name: string) => 'prepared-pr-' + name.repeat(64);
+  const storedPath = (id: string) => join(directory, 'director-notifications', `${createHash('sha256').update(id).digest('hex')}.json`);
+  const path = 'state?target=director';
+  const visible = async () => (await json(path)).preparedNotices?.map(({ id }) => id).sort();
+  const first = preparedId('a');
+  const blocked = preparedId('b');
+  const concurrent = preparedId('c');
+  const faulty = preparedId('d');
+  await writer.save({ id: first, message: 'First prepared notice' }, signal);
+  expect(await visible()).toEqual([first]);
+  await writer.save({ id: blocked, message: 'Paused background read' }, signal);
+
+  const entered = deferred<void>();
+  const proceed = deferred<void>();
+  let pause = true;
+  let fail = false;
+  const readFile = privateFiles.readEntirePrivateFile;
+  const read = vi.spyOn(privateFiles, 'readEntirePrivateFile').mockImplementation(async (file) => {
+    if (file === storedPath(blocked) && pause) {
+      pause = false;
+      entered.resolve();
+      await proceed.promise;
+    }
+    if (file === storedPath(faulty) && fail) {
+      fail = false;
+      throw new Error('Temporary notification read failure');
+    }
+    return readFile(file);
+  });
+  onTestFinished(() => { read.mockRestore(); });
+  const pending = visible();
+  try {
+    await Promise.race([entered.promise, pending.then(() => { throw new Error('Notification scan did not pause'); })]);
+    await ownStore.save({ id: concurrent, message: 'Saved during notification scan' }, signal);
+    proceed.resolve();
+    await pending;
+    expect(await visible()).toEqual([first, blocked, concurrent]);
+
+    await writer.save({ id: faulty, message: 'Prepared notice with a transient read failure' }, signal);
+    fail = true;
+    expect((await api(path)).ok).toBe(false);
+    await rm(storedPath(first));
+    expect(await visible()).toEqual([blocked, concurrent, faulty]);
+  } finally {
+    proceed.resolve();
+    await pending.catch(() => {});
+  }
+});
+
+it('formats Director report bodies only for messages on the requested page', async () => {
+  const notifications = new DaemonNotifications(directory);
+  const signal = new AbortController().signal;
+  const directorId = conversationId(director);
+  const managerId = conversationId(manager(repository));
+  const operations: string[] = [];
+  for (let sequence = 1; sequence <= 24; sequence++) {
+    const eventId = randomUUID();
+    const operationId = randomUUID();
+    const resultId = randomUUID();
+    operations.push(operationId);
+    const event = { eventId, requestId: eventId, operationId, conversationId: directorId, acceptedSequence: sequence,
+      source: 'daemon', lane: 'other', occurredAt: new Date().toISOString(),
+      event: { kind: 'manager_result', managerId, operationId: resultId, outcome: 'completed' } } as const;
+    const turn = { conversationId: directorId, operationId, generation: sequence };
+    const result: TurnResult = { ...turn, event, outcome: { kind: 'completed', result: { kind: 'reply', message: '' } } };
+    await fixture.events.accept(event);
+    await fixture.events.markStarted(eventId, turn);
+    await fixture.events.saveResult(eventId, result);
+    await fixture.events.markSettled(eventId, result);
+    const ids = [resultId, randomUUID(), randomUUID(), randomUUID()].map(managerResultNotificationId)
+      .map((id) => ({ id, file: createHash('sha256').update(id).digest('hex') }))
+      .sort((a, b) => a.file.localeCompare(b.file));
+    await notifications.save({ id: ids[0]!.id, message: 'Earlier version', turnOperationId: operationId }, signal);
+    await notifications.save({ id: ids[1]!.id, message: `\u001b[32mReport ${sequence}\u001b[0m`, turnOperationId: operationId }, signal);
+    await notifications.save({ id: ids[2]!.id, message: ' \u001b[31m \u001b[0m ', turnOperationId: operationId }, signal);
+    await notifications.save({ id: ids[3]!.id, message: 'Separate proposal', turnOperationId: operationId, proposalEvent: { proposals: [] } }, signal);
+  }
+  const format = vi.spyOn(directorNoticeDisplay, 'directorReportFromNotice');
+  onTestFinished(() => { format.mockRestore(); });
+  const { conversation: latest } = await json('state?target=director');
+  expect(latest.messages.map(({ text }) => text)).toEqual(operations.slice(14).map((_, index) => `Report ${index + 15}`));
+  expect([...new Set(format.mock.calls.flatMap(([{ turnOperationId }]) => turnOperationId === undefined ? [] : [turnOperationId]))].sort())
+    .toEqual(operations.slice(14).sort());
+  format.mockClear();
+  const { conversation: older } = await json(`state?target=director&beforeSequence=${latest.next!.sequence}&beforeRole=assistant`);
+  expect(older.messages.map(({ text }) => text)).toEqual(operations.slice(4, 14).map((_, index) => `Report ${index + 5}`));
+  expect([...new Set(format.mock.calls.flatMap(([{ turnOperationId }]) => turnOperationId === undefined ? [] : [turnOperationId]))].sort())
+    .toEqual(operations.slice(4, 14).sort());
+});
+
 it.each(['current', 'legacy'] as const)('shows saved Director reports in their conversation turns over %s IPC', async (ipcFormat) => {
   const notifications = new DaemonNotifications(directory);
   const signal = new AbortController().signal;
@@ -2577,6 +2793,8 @@ it.each(['current', 'legacy'] as const)('shows saved Director reports in their c
   const managerId = conversationId(manager(repository));
   const legacySnapshot = new Set<string>();
   if (ipcFormat === 'legacy') {
+    const hello = useLegacyHello();
+    onTestFinished(() => { hello.mockRestore(); });
     const displayEvent = z.looseObject({ kind: z.literal('display_event'), event: z.looseObject({ id: z.string() }),
       directorNotificationRecordedAt: z.string(), directorNotice: z.unknown() });
     async function* withoutAttribution(items: AsyncIterable<unknown>): AsyncGenerator<unknown> {
@@ -2653,9 +2871,8 @@ it.each(['current', 'legacy'] as const)('shows saved Director reports in their c
   const readNotice = vi.spyOn(DaemonNotifications.prototype, 'read');
   onTestFinished(() => { readNotice.mockRestore(); });
   const { conversation: latest, preparedNotices } = await json('state?target=director');
-  expect(readNotice.mock.calls.map(([id]) => id).sort()).toEqual([
-    legacyNotice, completedNotice, failedNotice, unmatchedId, ...(ipcFormat === 'legacy' ? [rawId] : []),
-  ].sort());
+  expect([...new Set(readNotice.mock.calls.map(([id]) => id))].sort()).toEqual(ipcFormat === 'legacy'
+    ? [legacyNotice, completedNotice, failedNotice, unmatchedId, rawId].sort() : [completedNotice, failedNotice, preparedId].sort());
   expect(latest.messages).toMatchObject([
     ...questionMessages.slice(2),
     { id: completed, role: 'assistant', speech: true, text: `project\n\n${completedText}` },
@@ -4069,6 +4286,47 @@ it.each(['Director', 'Manager'])('shows recent %s tools during the active respon
       label: '返答を作成中', tools: [read, summary, { ...shell, id: active.tools[0]!.id, status: 'success',
         durationMs: expect.any(Number), preview: 'ready [REDACTED]' }],
     }));
+    const longName = 'long-name-'.repeat(8_000);
+    const payloads: string[] = [];
+    const liveTools: string[] = [];
+    async function* trackFrames(items: AsyncIterable<unknown>, purpose: 'output' | 'snapshot'): AsyncGenerator<unknown> {
+      const snapshotItem = z.object({ kind: z.enum(['tool_history', 'web_history']) });
+      const toolOutput = z.object({ kind: z.enum(['tool_started', 'tool_output', 'tool_completed']) });
+      for await (const item of items) {
+        if (purpose === 'snapshot' && snapshotItem.safeParse(item).success) payloads.push(JSON.stringify(item));
+        if (purpose === 'output') {
+          const parsed = toolOutput.safeParse(item);
+          if (parsed.success) liveTools.push(parsed.data.kind);
+        }
+        yield item;
+      }
+    }
+    const transfer = conversationFrames.conversationTransferFrames;
+    const wire = vi.spyOn(conversationFrames, 'conversationTransferFrames').mockImplementation((target, metadata, purpose, items) =>
+      transfer(target, metadata, purpose, target === id ? trackFrames(items, purpose) : items));
+    try {
+      for (let index = 1; index <= 4; index++) {
+        await start(`bulky-${index}`, 'Bash', { command: 'fixture', ignored: 'large unused input '.repeat(4_000) });
+        await finish(`bulky-${index}`, `\nSelected preview ${index}\n${'archived tool output '.repeat(4_000)}`);
+      }
+      await start('long-active', 'Read', { file_path: longName });
+      await start('second-active', 'Grep', { pattern: 'visible pattern' });
+      const { conversation } = await json(path);
+      expect(conversation.responseProgress?.tools).toMatchObject([
+        { tool: 'Bash', status: 'success', preview: 'Selected preview 4' },
+        { tool: 'Read', status: 'running', operation: expect.stringMatching(/ \[input truncated\]$/u) },
+        { tool: 'Grep', status: 'running', operation: 'visible pattern' },
+      ]);
+      expect(payloads.some((payload) => payload.includes(turn.operationId))).toBe(true);
+      expect(Math.max(...payloads.map((payload) => Buffer.byteLength(payload)))).toBeLessThan(4096);
+      expect(liveTools).toEqual([]);
+    } finally { wire.mockRestore(); }
+    const tui = await openTui(role === 'Director' ? director : manager(repository));
+    const native = tui.getSnapshot().items.find((item) => item.kind === 'tool_history' && !item.history.finished
+      && item.history.operationId === turn.operationId);
+    if (native?.kind !== 'tool_history') throw new Error('The native tool history is missing');
+    expect(native.history.history.entries.find(({ toolId }) => toolId === 'long-active')?.input.file_path).toBe(longName);
+    expect(native.history.history.entries.find(({ toolId }) => toolId === 'bulky-1')?.result).toContain('archived tool output ');
     expect((await json(`${path}&beforeSequence=1&beforeRole=user`)).conversation.responseProgress).toBeUndefined();
     gate.resolve();
     await fixture.settled();

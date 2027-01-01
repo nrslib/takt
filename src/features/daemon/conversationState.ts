@@ -8,14 +8,14 @@ import { isDirectorDelegation } from '../../core/daemon/managerResult.js';
 import { eventGoalReference, type TurnEvent } from '../../core/daemon/events.js';
 import { DaemonPersistedFiles } from '../../infra/daemon/persistedFiles.js';
 import { globalDaemonConfiguration, readDaemonConfiguration } from './configuration.js';
-import type { ConversationTurns, ConversationOwner } from '../../core/daemon/ports.js';
-import { usesProposalResultForTranscript, type ConversationSnapshot, type TurnIdentity, type TurnOutcome, type TurnResult, type TurnStart } from '../../core/daemon/messages.js';
+import type { ConversationSnapshotRequest, ConversationTurn, ConversationTurns, ConversationOwner } from '../../core/daemon/ports.js';
+import { conversationMessage, transcriptResultOf, usesProposalResultForTranscript, type ConversationSnapshot, type TurnIdentity, type TurnResult, type TurnStart } from '../../core/daemon/messages.js';
 import { ConversationStateStore } from '../../infra/daemon/conversationStateStore.js';
 import { DaemonDisplayFiles } from '../../infra/daemon/displayFiles.js';
 import { DaemonNotifications, managerResultNotificationId } from '../../infra/daemon/notifications.js';
 import { conversationId } from '../../infra/conversations/identity.js';
 import type { ConversationAssignment } from '../../infra/conversations/schema.js';
-import type { ConversationState, OperationResult, OutputVersion, PortOutput, SnapshotItem } from '../manager/conversationPort.js';
+import type { ConversationState, OutputVersion, PortOutput, SnapshotItem } from '../manager/conversationPort.js';
 import { conversationProjection, directorProjection } from './conversationProjection.js';
 import { CLEAR_COMMAND } from '../manager/conversationCommands.js';
 import { DaemonRouting } from './routing.js';
@@ -23,20 +23,25 @@ import type { ConversationProgress } from '../../shared/types/conversation-activ
 import { ToolTurn } from './toolTurn.js';
 import type { ToolActivityEntry, ToolActivityTurnState } from '../../shared/tool-activity/types.js';
 import { currentIpcTiming, type IpcRequestTiming } from '../../shared/utils/ipc-request-timing.js';
-import { directorNoticeAttribution } from '../director/notificationDisplay.js';
+import { directorNoticeAttribution, directorReportFromNotice, directorReportOperationId, hasDirectorReportText } from '../director/notificationDisplay.js';
+import { hasPreparedGoalPrNoticeHeading, isPreparedGoalPrNotice, recentPreparedGoalPrNotices } from './preparedGoalPrNotice.js';
+import { transcriptResultText } from '../manager/conversationTranscript.js';
+import type { WebConversationHistory } from '../../shared/conversations/history.js';
 import { formatUnconfirmedIssue } from '../manager/registrationIssueOutcome.js';
-
-export function operationResultOf(outcome: Exclude<TurnOutcome, { kind: 'deferred' }>): OperationResult {
-  return outcome.kind === 'completed' ? outcome.result : { kind: 'error', code: outcome.kind, message: outcome.message ?? 'Turn interrupted' };
-}
 
 function proposalNoticeId(operationId: string): string { return `proposal-${operationId}`; }
 
-function transcriptResultOf(outcome: Exclude<TurnOutcome, { kind: 'deferred' }>): OperationResult {
-  const result = operationResultOf(outcome);
-  if (outcome.kind === 'completed' && outcome.proposalEvent !== undefined && 'message' in result
-    && result.message === outcome.proposalEvent.message && !usesProposalResultForTranscript(outcome)) return { ...result, message: '' };
-  return result;
+async function webTurnItems(turn: ConversationTurn, includeResult: boolean, hasReport: (operationId: string) => Promise<boolean>): Promise<SnapshotItem[]> {
+  const items: SnapshotItem[] = [];
+  const { operationId, acceptedSequence, message, pending, outcome } = turn;
+  if (message !== undefined) items.push({ kind: 'user_message', operationId, acceptedSequence, message, pending });
+  if (includeResult && outcome !== undefined && outcome.kind !== 'deferred') {
+    const result = transcriptResultOf(outcome);
+    if (transcriptResultText(result) !== '' || await hasReport(operationId)) {
+      items.push({ kind: 'turn_result', operationId, acceptedSequence, result });
+    }
+  }
+  return items;
 }
 
 function runningTurnState(turn: TurnIdentity, event: TurnEvent): RunningTurn['state'] {
@@ -50,10 +55,15 @@ function runningTurnState(turn: TurnIdentity, event: TurnEvent): RunningTurn['st
 
 interface RunningTurn {
   readonly state: NonNullable<ConversationState['running']> & { generation: number };
+  readonly hasMessage: boolean;
   tools?: ToolTurn;
 }
 
+type WebHistoryNotice = { kind: 'prepared'; id: string; recordedAt: string } | { kind: 'report'; id: string; operationId: string };
+const directorId = conversationId({ kind: 'daemon' });
+
 export class DaemonConversations implements ConversationOwner {
+  private readonly webNotices: () => AsyncGenerator<WebHistoryNotice>;
   private readonly displayFiles = new DaemonDisplayFiles();
   private readonly sequences = new Map<string, number>();
   private readonly deliveries = new Set<Promise<void>>();
@@ -66,7 +76,16 @@ export class DaemonConversations implements ConversationOwner {
     readonly notifications: DaemonNotifications,
     private readonly deliver: (id: string, output: PortOutput, version: OutputVersion, signal?: AbortSignal) => Promise<void>,
     private readonly onError: (error: unknown) => void,
-    private readonly turns: ConversationTurns) {}
+    private readonly turns: ConversationTurns) {
+    this.webNotices = notifications.createHistoryProjection<WebHistoryNotice>((saved, recordedAt) => {
+      if ((saved.conversationId ?? directorId) !== directorId) return undefined;
+      if (isPreparedGoalPrNotice(saved.id) && hasPreparedGoalPrNoticeHeading(saved.message)) {
+        return { kind: 'prepared', id: saved.id, recordedAt };
+      }
+      const operationId = directorReportOperationId(saved);
+      return operationId === undefined ? undefined : { kind: 'report', id: saved.id, operationId };
+    });
+  }
 
   async ensure(assignment: ConversationAssignment, signal?: AbortSignal): Promise<void> {
     signal?.throwIfAborted();
@@ -126,7 +145,7 @@ export class DaemonConversations implements ConversationOwner {
 
   begin(turn: TurnIdentity, event: TurnEvent): Promise<void> {
     return this.ordered(turn.conversationId, async () => {
-      this.running.set(turn.conversationId, { state: runningTurnState(turn, event) });
+      this.running.set(turn.conversationId, { state: runningTurnState(turn, event), hasMessage: conversationMessage(event) !== undefined });
     });
   }
 
@@ -134,7 +153,7 @@ export class DaemonConversations implements ConversationOwner {
     await this.ordered(input.turn.conversationId, async () => {
       const { event, turn, state } = input;
       const running = runningTurnState(turn, event.event);
-      this.running.set(turn.conversationId, { state: running });
+      this.running.set(turn.conversationId, { state: running, hasMessage: conversationMessage(event.event) !== undefined });
       this.interrupted.delete(turn.conversationId);
       if (event.event.kind === 'human_command' && event.event.command.kind === 'message' && event.event.command.display !== false) {
         void this.send(turn.conversationId, { kind: 'user_message', operationId: turn.operationId, message: event.event.command.text },
@@ -308,12 +327,12 @@ export class DaemonConversations implements ConversationOwner {
     await delivery;
   }
 
-  snapshot(id: string, request: { toolHistory: boolean; capture?: (snapshot: ConversationSnapshot) => void }): Promise<ConversationSnapshot> {
+  snapshot(id: string, request: ConversationSnapshotRequest): Promise<ConversationSnapshot> {
     const timing = currentIpcTiming();
     timing?.mark('conversationQueued');
     return this.ordered(id, async () => {
       timing?.mark('conversationStarted');
-      const snapshot = await this.captureSnapshot(id, request.toolHistory, timing);
+      const snapshot = await this.captureSnapshot(id, request.toolHistory, timing, request.webHistory);
       timing?.mark('snapshotCaptured');
       request.capture?.(snapshot);
       return snapshot;
@@ -339,7 +358,73 @@ export class DaemonConversations implements ConversationOwner {
     this.pendingToolWrites.delete(id);
   }
 
-  private async captureSnapshot(id: string, withTools: boolean, timing?: IpcRequestTiming): Promise<ConversationSnapshot> {
+  private async webHistoryItems(id: string, selection: WebConversationHistory, turn: RunningTurn | undefined,
+    timing: IpcRequestTiming | undefined): Promise<SnapshotItem[]> {
+    const items: SnapshotItem[] = [];
+    const index: Extract<SnapshotItem, { kind: 'web_history' }> = { kind: 'web_history',
+      interruptibleOperationId: turn?.hasMessage === true ? turn.state.operationId : undefined };
+    const reportIds = new Map<string, string[]>();
+    if (id === directorId) {
+      const prepared = [];
+      for await (const notice of this.webNotices()) {
+        if (notice.kind === 'prepared') prepared.push(notice);
+        else if (selection.kind === 'page') {
+          const ids = reportIds.get(notice.operationId);
+          if (ids === undefined) reportIds.set(notice.operationId, [notice.id]);
+          else ids.push(notice.id);
+        }
+      }
+      for (const entry of recentPreparedGoalPrNotices(prepared)) {
+        const notice = await this.notifications.read(entry.id);
+        if (notice === undefined || notice.recordedAt !== entry.recordedAt || (notice.conversationId ?? id) !== id) continue;
+        items.push({ kind: 'display_event', event: { id: notice.id, message: notice.message },
+          directorNotificationRecordedAt: notice.recordedAt, directorNotice: directorNoticeAttribution(notice) });
+      }
+    }
+    timing?.mark('notificationHistoryRead');
+    if (selection.kind === 'page') {
+      if (selection.before === undefined) index.responseTools = turn?.tools?.responseToolPreviews();
+      if (this.turns.readTurnPage === undefined) throw new Error('Conversation page reader is unavailable');
+      try {
+        const loadedReports = new Map<string, Awaited<ReturnType<DaemonNotifications['read']>>>();
+        const findReport = async (operationId: string) => {
+          if (loadedReports.has(operationId)) return loadedReports.get(operationId);
+          const ids = reportIds.get(operationId);
+          if (ids === undefined) return undefined;
+          for (let i = ids.length - 1; i >= 0; i--) {
+            const notice = await this.notifications.read(ids[i]!);
+            if (notice !== undefined && directorReportOperationId(notice) === operationId && hasDirectorReportText(notice)) {
+              loadedReports.set(operationId, notice);
+              return notice;
+            }
+          }
+          loadedReports.set(operationId, undefined);
+          return undefined;
+        };
+        const { entries, ...page } = await this.turns.readTurnPage(id, selection.before, reportIds,
+          (saved, includeResult) => webTurnItems(saved, includeResult, async (operationId) => await findReport(operationId) !== undefined));
+        const rendered: SnapshotItem[] = [];
+        for (const entry of entries) {
+          if (entry.kind !== 'turn_result') rendered.push(entry);
+          else {
+            const notice = await findReport(entry.operationId);
+            const directorReport = notice === undefined ? undefined : directorReportFromNotice(notice);
+            rendered.push({ ...entry, directorReport });
+          }
+        }
+        index.page = page;
+        items.push(...rendered);
+      } catch (error) {
+        this.onError(error);
+        index.page = { status: 'unavailable', hasOlder: false };
+      }
+      timing?.mark('turnHistoryRead');
+    }
+    return [index, ...items];
+  }
+
+  private async captureSnapshot(id: string, withTools: boolean, timing?: IpcRequestTiming,
+    webHistory?: WebConversationHistory): Promise<ConversationSnapshot> {
     const current = await this.store.read(id);
     if (current === undefined) throw new Error('Unknown conversation');
     timing?.mark('conversationStateRead');
@@ -382,14 +467,18 @@ export class DaemonConversations implements ConversationOwner {
       }
     } catch (error) { projectionError = error; }
     timing?.mark('projectionFinished');
-    for await (const notice of this.notifications.iterateHistory()) {
-      if ((notice.conversationId ?? conversationId({ kind: 'daemon' })) === id) {
-        items.push({ kind: 'display_event', event: { id: notice.id, message: notice.message },
-          directorNotificationRecordedAt: notice.recordedAt,
-          ...(current.state.assignment.kind === 'daemon' ? { directorNotice: directorNoticeAttribution(notice) } : {}) });
+    if (webHistory !== undefined) {
+      items.push(...await this.webHistoryItems(id, webHistory, turn, timing));
+    } else {
+      for await (const notice of this.notifications.iterateHistory()) {
+        if ((notice.conversationId ?? conversationId({ kind: 'daemon' })) === id) {
+          items.push({ kind: 'display_event', event: { id: notice.id, message: notice.message },
+            directorNotificationRecordedAt: notice.recordedAt,
+            ...(current.state.assignment.kind === 'daemon' ? { directorNotice: directorNoticeAttribution(notice) } : {}) });
+        }
       }
+      timing?.mark('notificationHistoryRead');
     }
-    timing?.mark('notificationHistoryRead');
     if (withTools) {
       const turns = await this.turns.readTurns(id);
       timing?.mark('turnHistoryRead');

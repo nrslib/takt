@@ -35,6 +35,18 @@ interface NoticeMetadata {
   recordedAt: string;
   savedAtNanoseconds: bigint;
 }
+interface HistoryIndex<T> {
+  project(notice: StoredNotice): T;
+  byteLimit?: number;
+  stamp?: string;
+  directoryId?: string;
+  values: Map<string, { value: T; identity: string; bytes: number }>;
+  cachedBytes: number;
+}
+
+function historyIndex<T>(project: HistoryIndex<T>['project'], byteLimit?: number): HistoryIndex<T> {
+  return { project, byteLimit, values: new Map(), cachedBytes: 0 };
+}
 const key = (value: string): string => createHash('sha256').update(value).digest('hex');
 const MANAGER_RESULT_PREFIX = 'result-';
 export const managerResultNotificationId = (operationId: string): string => `${MANAGER_RESULT_PREFIX}${operationId}`;
@@ -55,8 +67,7 @@ export class ManagerResultNotificationConflictError extends Error {
 export class DaemonNotifications {
   private readonly directory: string;
   private readonly lock = new FileAsyncLock();
-  /** ディレクトリの stamp が変わらない間は、読み込み済みの通知を使い回す。 */
-  private readonly index: { stamp: string | undefined; directoryId: string | undefined; values: Map<string, StoredNotice & { bytes: number; identity: string }>; cachedBytes: number; complete: boolean } = { stamp: undefined, directoryId: undefined, values: new Map(), cachedBytes: 0, complete: false };
+  private readonly index = historyIndex((notice: StoredNotice) => notice, MAX_CACHED_NOTIFICATION_BYTES);
   /** 走査同士が索引を同時に書き換えないよう、refresh() の実行を直列化するための待ち行列。 */
   private pending = Promise.resolve();
   /** save() が書き込むたびに進む。走査の開始後に進んでいたら、その走査は stamp を記録しない。 */
@@ -91,19 +102,31 @@ export class DaemonNotifications {
       this.generation += 1;
       this.index.stamp = undefined;
       const info = await this.metadata(path);
-      if (info !== undefined) this.retain(name, value, Buffer.byteLength(serialized), info);
+      if (info !== undefined) {
+        this.retain(this.index, name, { value, recordedAt: info.recordedAt, savedAtNanoseconds: info.savedAtNanoseconds },
+          Buffer.byteLength(serialized), info.identity);
+      }
       return true;
     }, { signal, timeoutMs: 5000 });
   }
 
   async *iterate(): AsyncGenerator<Notification> {
-    for await (const { value } of this.refresh()) yield structuredClone(value);
+    for await (const { value } of this.refresh(this.index)) yield structuredClone(value);
   }
 
   async *iterateHistory(): AsyncGenerator<Notification & { recordedAt: string; savedAtNanoseconds: bigint }> {
-    for await (const { value, recordedAt, savedAtNanoseconds } of this.refresh()) {
+    for await (const { value, recordedAt, savedAtNanoseconds } of this.refresh(this.index)) {
       yield { ...structuredClone(value), recordedAt, savedAtNanoseconds };
     }
+  }
+
+  /** 本文を保持せずに参照できる表示用索引を、利用側の寿命で持つ。 */
+  createHistoryProjection<T>(project: (notice: Readonly<Notification>, recordedAt: string) => T | undefined): () => AsyncGenerator<T> {
+    const index = historyIndex(({ value, recordedAt }) => project(value, recordedAt));
+    const refresh = () => this.refresh(index);
+    return async function* () {
+      for await (const notice of refresh()) if (notice !== undefined) yield notice;
+    };
   }
 
   async read(id: string): Promise<(Notification & { recordedAt: string }) | undefined> {
@@ -146,78 +169,84 @@ export class DaemonNotifications {
     }
   }
 
-  private refresh(): AsyncGenerator<StoredNotice> {
+  private refresh<T>(index: HistoryIndex<T>): AsyncGenerator<T> {
     const previous = this.pending;
     let release!: () => void;
     this.pending = new Promise<void>((resolve) => { release = resolve; });
-    return this.serializedScan(previous, release);
+    return this.serializedScan(index, previous, release);
   }
 
-  private async *serializedScan(previous: Promise<void>, release: () => void): AsyncGenerator<StoredNotice> {
+  private async *serializedScan<T>(index: HistoryIndex<T>, previous: Promise<void>, release: () => void): AsyncGenerator<T> {
     await previous;
     try {
-      yield* this.scan();
+      yield* this.scan(index);
     } finally {
       release();
     }
   }
 
-  private async *scan(): AsyncGenerator<StoredNotice> {
+  private async *scan<T>(index: HistoryIndex<T>): AsyncGenerator<T> {
     const generation = this.generation;
     await ensurePrivateDirectory(this.directory);
-    const info = await stat(this.directory);
-    const stamp = JSON.stringify([info.dev, info.ino, info.mtimeMs]);
-    if (stamp === this.index.stamp && this.index.complete) {
-      // 保持済みの通知も、走査と同じファイル名順で返す。
+    const info = await stat(this.directory, { bigint: true });
+    const directoryId = `${info.dev}:${info.ino}:${info.birthtimeNs}`;
+    const stamp = `${directoryId}:${info.mtimeNs}:${generation}`;
+    if (generation === this.generation && stamp === index.stamp) {
       // 返す途中で保存が索引を書き換えても壊れないよう、値そのものを先に確定させる。
-      const entries = [...this.index.values.entries()].sort(([left], [right]) => left.localeCompare(right));
-      for (const [, entry] of entries) yield entry;
+      const entries = [...index.values.entries()].sort(([left], [right]) => left.localeCompare(right));
+      for (const [, entry] of entries) yield entry.value;
       return;
     }
-    const directoryId = JSON.stringify([info.dev, info.ino, info.birthtimeMs]);
-    if (directoryId !== this.index.directoryId) {
-      // ディレクトリが作り直されると、同じ名前のファイルでも中身は別物になるため、読み込み済みの通知は使い回せない。
+    index.stamp = undefined;
+    if (directoryId !== index.directoryId) {
       // inode が再利用されても作り直しを検出できるよう、識別子には作成時刻も含める。
-      this.index.values.clear();
-      this.index.cachedBytes = 0;
-      this.index.directoryId = directoryId;
+      index.values.clear();
+      index.cachedBytes = 0;
+      index.directoryId = directoryId;
     }
     const names: string[] = [];
     for await (const entry of await opendir(this.directory)) {
       if (entry.name.endsWith('.json')) names.push(entry.name);
     }
-    // ファイル名順に読み取ることで、列挙順や索引の挿入順に並びが左右されなくなる。
     names.sort((left, right) => left.localeCompare(right));
     let complete = true;
     for (const name of names) {
       const path = join(this.directory, name);
       const info = await this.metadata(path);
-      const cached = this.index.values.get(name);
-      if (cached !== undefined && info?.identity === cached.identity) {
-        yield cached;
+      if (info === undefined) throw new Error('Notification disappeared during read');
+      const cached = index.values.get(name);
+      if (cached?.identity === info.identity) {
+        yield cached.value;
         continue;
       }
-      const content = await readEntirePrivateFile(path);
-      if (info === undefined || content === undefined) throw new Error('Notification disappeared during read');
-      const value = this.parseNotice(content);
-      if (name !== `${key(value.id)}.json` && name !== `${z.uuid().parse(value.id)}.json`) throw new Error('Notification identity mismatch');
-      // 走査の開始後に保存が完了していたら、保存した値は索引へ反映済みのため、読み取り中の内容で上書きしない。
-      if (generation !== this.generation || !this.retain(name, value, content.length, info)) complete = false;
-      yield { value, recordedAt: info.recordedAt, savedAtNanoseconds: info.savedAtNanoseconds };
+      const body = this.index.directoryId === directoryId ? this.index.values.get(name) : undefined;
+      let notice: StoredNotice;
+      let bytes: number;
+      if (body?.identity === info.identity) {
+        notice = body.value;
+        bytes = body.bytes;
+      } else {
+        const content = await readEntirePrivateFile(path);
+        if (content === undefined) throw new Error('Notification disappeared during read');
+        const value = this.parseNotice(content);
+        if (name !== `${key(value.id)}.json` && name !== `${z.uuid().parse(value.id)}.json`) throw new Error('Notification identity mismatch');
+        notice = { value, recordedAt: info.recordedAt, savedAtNanoseconds: info.savedAtNanoseconds };
+        bytes = content.length;
+      }
+      const value = index.project(notice);
+      if (generation === this.generation && !this.retain(index, name, value, bytes, info.identity)) complete = false;
+      yield value;
     }
+    // 保存が走査と並行した場合は、走査前の一覧で追加済みの項目を消さない。
+    if (generation !== this.generation) return;
     const enumerated = new Set(names);
-    for (const [name, cached] of this.index.values) {
+    for (const [name, cached] of index.values) {
       if (!enumerated.has(name)) {
-        this.index.cachedBytes -= cached.bytes;
-        this.index.values.delete(name);
+        index.cachedBytes -= cached.bytes;
+        index.values.delete(name);
       }
     }
-    if (generation === this.generation) {
-      this.index.stamp = stamp;
-      this.index.complete = complete;
-    } else {
-      this.index.complete = false;
-    }
+    if (complete) index.stamp = stamp;
   }
 
   private async metadata(path: string): Promise<NoticeMetadata | undefined> {
@@ -227,16 +256,16 @@ export class DaemonNotifications {
     return { identity: fileIdentity(info), recordedAt: info.mtime.toISOString(), savedAtNanoseconds: info.mtimeNs };
   }
 
-  /** 保持済みの合計サイズが上限を超える場合は保持せず、保持できたら true を返す。 */
-  private retain(name: string, value: Notification, bytes: number, metadata: NoticeMetadata): boolean {
-    const existing = this.index.values.get(name);
+  private retain<T>(index: HistoryIndex<T>, name: string, value: T, fileBytes: number, identity: string): boolean {
+    const existing = index.values.get(name);
     if (existing !== undefined) {
-      this.index.cachedBytes -= existing.bytes;
-      this.index.values.delete(name);
+      index.cachedBytes -= existing.bytes;
+      index.values.delete(name);
     }
-    if (this.index.cachedBytes + bytes > MAX_CACHED_NOTIFICATION_BYTES) return false;
-    this.index.values.set(name, { value, bytes, ...metadata });
-    this.index.cachedBytes += bytes;
+    const bytes = index.byteLimit === undefined ? 0 : fileBytes;
+    if (index.byteLimit !== undefined && index.cachedBytes + bytes > index.byteLimit) return false;
+    index.values.set(name, { value, bytes, identity });
+    index.cachedBytes += bytes;
     return true;
   }
 }

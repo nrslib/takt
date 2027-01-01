@@ -28,7 +28,7 @@ export function useConversationHistory(target: string | null, latest: Conversati
   const savedBoundary = slot?.clearedThrough ?? 0;
   const clearedThrough = Math.max(currentBoundary, savedBoundary);
   const cleared = currentBoundary > savedBoundary;
-  const complete = latest !== null && !latest.incomplete && currentBoundary === clearedThrough;
+  const complete = latest !== null && !latest.incomplete && latest.historyStatus === undefined && currentBoundary === clearedThrough;
   const observedMessages = latest?.messages.filter(({ sequence }) => sequence >= clearedThrough) ?? EMPTY_MESSAGES;
   const gap = complete && !cleared && slot?.history !== undefined && slot.history.messages.length > 0
     && !overlaps(slot.history.messages, observedMessages);
@@ -96,7 +96,8 @@ export function useConversationHistory(target: string | null, latest: Conversati
         return;
       }
       const following = conversation?.next;
-      if (conversation === undefined || conversation.incomplete || replyBoundary !== clearedThrough || following != null
+      if (conversation === undefined || conversation.incomplete || conversation.historyStatus !== undefined
+        || replyBoundary !== clearedThrough || following != null
         && (conversation.messages.length === 0 || following.sequence > next.sequence
           || following.sequence === next.sequence && (!next.reply || following.reply))) throw new Error('Unable to load older messages');
       remember(target, (current) => ({ clearedThrough, history: {

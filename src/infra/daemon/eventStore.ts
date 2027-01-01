@@ -8,10 +8,12 @@ import { truncateUtf8 } from '../../shared/utils/utf8.js';
 import { getErrorMessage } from '../../shared/utils/error.js';
 import { reportDaemonError } from './diagnostics.js';
 import { currentIpcTiming } from '../../shared/utils/ipc-request-timing.js';
-import { usesProposalResultForTranscript, type TurnIdentity, type TurnResult } from '../../core/daemon/messages.js';
+import { conversationMessage, transcriptResultOf, usesProposalResultForTranscript, type TurnIdentity, type TurnResult } from '../../core/daemon/messages.js';
 import { isDirectorDelegation, type ManagerDelegationRef } from '../../core/daemon/managerResult.js';
 import type { AcceptedEvent } from '../../core/daemon/events.js';
-import type { ConversationTurns, EventStore, StoredEvent } from '../../core/daemon/ports.js';
+import { CONVERSATION_PAGE_SIZE, type ConversationHistoryCursor } from '../../shared/conversations/history.js';
+import { CLEAR_COMMAND } from '../../shared/conversations/commands.js';
+import type { ConversationTurn, ConversationTurnPage, ConversationTurns, EventStore, StoredEvent } from '../../core/daemon/ports.js';
 import { conversationId as idForAssignment } from '../conversations/identity.js';
 import type { ConversationAssignment } from '../conversations/schema.js';
 import { AcceptedEventSchema, EventRecordSchema, EventRecordWriteSchema, isRetiredWatchEvent, isRetiredProposalEvent, isLegacyDirectorRegistration, storedStandaloneInboxAnswer, TurnResultSchema, StoredTurnSchema, type EventRecord } from './eventRecord.js';
@@ -27,7 +29,21 @@ async function eventFileIdentity(path: string) {
 
 const fileKey = (id: string): string => createHash('sha256').update(id).digest('hex');
 const directorId = idForAssignment({ kind: 'daemon' });
-type ConversationTurn = Awaited<ReturnType<ConversationTurns['readTurns']>>[number];
+interface IndexedConversationEvent {
+  path: string;
+  sequence: number;
+  operationId: string;
+  hasMessage: boolean;
+  hasSettledResult: boolean;
+  hasVisibleResult: boolean;
+  clearsHistory: boolean;
+}
+
+interface ConversationEventIndex {
+  events: Map<string, IndexedConversationEvent>;
+  ordered: IndexedConversationEvent[] | undefined;
+  clearedThrough?: number;
+}
 interface ManagerHistoryRetention {
   owners: Set<symbol>;
   turns: Map<string, ConversationTurn>;
@@ -35,8 +51,7 @@ interface ManagerHistoryRetention {
 
 function toConversationTurn(record: EventRecord): ConversationTurn {
   const { event } = record;
-  const message = event.event.kind === 'human_command' && event.event.command.kind === 'message'
-    && event.event.command.display !== false ? event.event.command.text : undefined;
+  const message = conversationMessage(event.event);
   return { operationId: event.operationId, ...(message === undefined ? {} : { message }),
     acceptedSequence: event.acceptedSequence, pending: record.state === 'queued',
     ...(event.event.kind === 'human_command' && (event.event.command.kind === 'delete_director_goal'
@@ -75,7 +90,7 @@ export class FileEventStore implements EventStore, ConversationTurns {
   private readonly ids = new Map<string, string>();
   private readonly requests = new Map<string, string>();
   private readonly sequences = new Map<number, string>();
-  private readonly byConversation = new Map<string, Map<string, string>>();
+  private readonly byConversation = new Map<string, ConversationEventIndex>();
   private readonly directorDelegations = new Map<string, { path: string; sequence: number; managerId: string }>();
   private readonly directorObservations = new Map<string, string>();
   private readonly knownFiles = new Map<string, EventRecord['state']>();
@@ -87,6 +102,8 @@ export class FileEventStore implements EventStore, ConversationTurns {
   private lastSequence = 0;
   private indexReady = false;
   private initialHistory?: Promise<{ conversationId?: string; turns: Map<string, ConversationTurn> }>;
+  private pagePreparation?: Promise<void>;
+  private pagePreparationFailed = false;
 
   constructor(configDirectory: string, private readonly routing?: {
     permits(assignment: ConversationAssignment, id: string): Promise<boolean>;
@@ -175,10 +192,25 @@ export class FileEventStore implements EventStore, ConversationTurns {
     this.sequences.set(event.acceptedSequence, event.eventId);
     let conversation = this.byConversation.get(event.conversationId);
     if (conversation === undefined) {
-      conversation = new Map<string, string>();
+      conversation = { events: new Map(), ordered: undefined };
       this.byConversation.set(event.conversationId, conversation);
     }
-    conversation.set(event.eventId, path);
+    const message = conversationMessage(event.event);
+    const outcome = record.state === 'settled' ? record.result.outcome : undefined;
+    const result = outcome === undefined || outcome.kind === 'deferred' ? undefined : transcriptResultOf(outcome);
+    const clearsHistory = message?.trim() === CLEAR_COMMAND && outcome?.kind === 'completed' && outcome.result.kind === 'notice';
+    const indexed = conversation.events.get(event.eventId);
+    const visibility = { hasMessage: message !== undefined, hasSettledResult: result !== undefined,
+      hasVisibleResult: result !== undefined && (result.kind === 'goal_registered' || result.message !== ''), clearsHistory };
+    if (indexed === undefined) {
+      conversation.events.set(event.eventId, { path, sequence: event.acceptedSequence, operationId: event.operationId, ...visibility });
+      conversation.ordered = undefined;
+    } else {
+      Object.assign(indexed, visibility);
+    }
+    if (clearsHistory && (conversation.clearedThrough === undefined || event.acceptedSequence > conversation.clearedThrough)) {
+      conversation.clearedThrough = event.acceptedSequence;
+    }
     if (isDirectorDelegation(event)) {
       this.directorDelegations.set(event.operationId, { path, sequence: event.acceptedSequence, managerId: event.conversationId });
     } else if (event.conversationId === directorId && event.event.kind === 'watch_observation'
@@ -217,7 +249,7 @@ export class FileEventStore implements EventStore, ConversationTurns {
       if (prepared.conversationId === conversationId) return prepared.turns;
     }
     if (conversationId === undefined) return new Map<string, ConversationTurn>();
-    const paths = [...(this.byConversation.get(conversationId)?.values() ?? [])]
+    const paths = [...(this.byConversation.get(conversationId)?.events.values() ?? [])].map(({ path }) => path)
       .filter((path) => !cache?.has(path) && this.knownFiles.get(path) === 'settled');
     return this.prefetchSettled(paths, conversationId);
   }
@@ -265,9 +297,9 @@ export class FileEventStore implements EventStore, ConversationTurns {
       await this.refresh();
       timing?.mark('eventStoreIndexUpdated');
       const history: ConversationTurn[] = [];
-      const paths = this.byConversation.get(conversationId);
-      if (paths === undefined) return history;
-      for (const path of [...paths.values()]) {
+      const index = this.byConversation.get(conversationId);
+      if (index === undefined) return history;
+      for (const { path } of [...index.events.values()]) {
         const settled = cache?.get(path) ?? prepared.get(path);
         if (settled !== undefined) {
           if (prepared.has(path) && retained !== undefined && this.managerHistories.get(conversationId) === retained) retained.turns.set(path, settled);
@@ -285,6 +317,54 @@ export class FileEventStore implements EventStore, ConversationTurns {
       return history.sort((left, right) => left.acceptedSequence - right.acceptedSequence);
     });
     return structuredClone(turns);
+  }
+
+  async readTurnPage<T>(conversationId: string, before: ConversationHistoryCursor | undefined,
+    reportedOperations: Pick<ReadonlySet<string>, 'has'>, select: (turn: ConversationTurn, includeResult: boolean) => Promise<readonly T[]>): Promise<ConversationTurnPage<T>> {
+    if (!this.indexReady) {
+      this.pagePreparation ??= this.prepareHistory().then(() => { this.pagePreparationFailed = false; }, (error: unknown) => {
+        this.pagePreparationFailed = true;
+        reportDaemonError(error);
+      }).finally(() => { this.pagePreparation = undefined; });
+      return { status: this.pagePreparationFailed ? 'unavailable' : 'preparing', entries: [], hasOlder: false };
+    }
+    const timing = currentIpcTiming();
+    timing?.mark('eventStoreLockRequested');
+    return this.exclusive(async () => {
+      timing?.mark('eventStoreLockAcquired');
+      await this.refresh();
+      timing?.mark('eventStoreIndexUpdated');
+      const index = this.byConversation.get(conversationId);
+      if (index === undefined) return { status: 'ready', entries: [], hasOlder: false };
+      const events = index.ordered ??= [...index.events.values()].sort((left, right) => left.sequence - right.sequence);
+      const { clearedThrough } = index;
+      const cache = conversationId === directorId ? this.settledTurns : this.managerHistories.get(conversationId)?.turns;
+      let end = events.length;
+      if (before !== undefined) {
+        let start = 0;
+        while (start < end) {
+          const middle = Math.floor((start + end) / 2);
+          const sequence = events[middle]!.sequence;
+          if (sequence < before.sequence || sequence === before.sequence && before.reply) start = middle + 1;
+          else end = middle;
+        }
+      }
+      const newest: T[] = [];
+      for (let position = end - 1; position >= 0 && newest.length <= CONVERSATION_PAGE_SIZE; position--) {
+        const { path, sequence, operationId, hasMessage, hasSettledResult, hasVisibleResult } = events[position]!;
+        if (clearedThrough !== undefined && sequence < clearedThrough) break;
+        const includeResult = sequence !== before?.sequence && (hasVisibleResult || hasSettledResult && reportedOperations.has(operationId));
+        if (!hasMessage && !includeResult) continue;
+        const cached = cache?.get(path);
+        const record = cached === undefined ? await this.readStored(path) : undefined;
+        const turn = cached ?? (record === undefined ? undefined : toConversationTurn(record));
+        if (turn === undefined) continue;
+        const selected = await select(turn, includeResult);
+        for (let offset = selected.length - 1; offset >= 0; offset--) newest.push(selected[offset]!);
+      }
+      return { status: 'ready', entries: newest.slice(0, CONVERSATION_PAGE_SIZE).reverse(),
+        hasOlder: newest.length > CONVERSATION_PAGE_SIZE, clearedThrough };
+    });
   }
 
   private async readWebOperation(id: string) {
@@ -491,8 +571,23 @@ export class FileEventStore implements EventStore, ConversationTurns {
     for (const [id, entry] of this.directorDelegations) if (entry.path === path) this.directorDelegations.delete(id);
     for (const [id, entry] of this.directorObservations) if (entry === path) this.directorObservations.delete(id);
     for (const [conversationId, conversation] of this.byConversation) {
-      for (const eventId of removedIds) conversation.delete(eventId);
-      if (conversation.size === 0) this.byConversation.delete(conversationId);
+      let removedClear = false;
+      for (const eventId of removedIds) {
+        const entry = conversation.events.get(eventId);
+        if (entry === undefined) continue;
+        conversation.events.delete(eventId);
+        conversation.ordered = undefined;
+        if (entry.clearsHistory && entry.sequence === conversation.clearedThrough) removedClear = true;
+      }
+      if (conversation.events.size === 0) this.byConversation.delete(conversationId);
+      else if (removedClear) {
+        conversation.clearedThrough = undefined;
+        for (const entry of conversation.events.values()) {
+          if (entry.clearsHistory && (conversation.clearedThrough === undefined || entry.sequence > conversation.clearedThrough)) {
+            conversation.clearedThrough = entry.sequence;
+          }
+        }
+      }
     }
   }
 
@@ -607,7 +702,7 @@ export class FileEventStore implements EventStore, ConversationTurns {
       if (record.state === 'settling') await this.write(result.outcome.kind === 'deferred'
         ? { state: 'queued', event: record.event, ...(record.registration === undefined ? {} : { registration: record.registration }) } : { ...record, state: 'settled' });
       const path = this.path(eventId);
-      if (result.outcome.kind !== 'deferred' && this.knownFiles.has(path)) this.knownFiles.set(path, 'settled');
+      if (result.outcome.kind !== 'deferred' && this.knownFiles.has(path)) this.index({ ...record, state: 'settled' }, path);
     });
   }
 
