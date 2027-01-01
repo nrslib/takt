@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   formatRunReportSummary,
+  readRunRequirementResults,
   summarizeRunReports,
 } from '../core/workflow/run/run-report-summary.js';
 
@@ -285,6 +286,28 @@ describe('run report summary', () => {
     ]);
 
     expect(summary?.fulfilledRequirements).toEqual(['latest requirement']);
+  });
+
+  it('keeps the readable result when omitted reports rank lower or cannot supply a verdict', () => {
+    const reports = [{
+      filename: 'iteration-2/supervisor-validation.md',
+      content: supervisorValidation('readable requirement'),
+    }];
+    const omitted = ['iteration-1/summary.md', 'iteration-2/summary.md', 'iteration-3/fix-report.md'];
+
+    expect(summarizeRunReports(reports, omitted)?.fulfilledRequirements).toEqual(['readable requirement']);
+    expect(readRunRequirementResults(reports, omitted).map(({ criterion }) => criterion)).toEqual(['readable requirement']);
+  });
+
+  it('withholds the readable result when an omitted review resolution could have validation priority', () => {
+    const reports = [{
+      filename: 'iteration-2/supervisor-validation.md',
+      content: supervisorValidation('readable requirement'),
+    }];
+    const omitted = ['iteration-2/review-resolution.md'];
+
+    expect(summarizeRunReports(reports, omitted)).toBeNull();
+    expect(readRunRequirementResults(reports, omitted)).toEqual([]);
   });
 
   it('does not interpret headings or gates inside Markdown fences as report sections', () => {

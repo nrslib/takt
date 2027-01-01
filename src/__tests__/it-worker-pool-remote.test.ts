@@ -11,11 +11,16 @@ import { TaskDispatcher } from '../features/daemon/taskDispatcher.js';
 import { RemoteWorkerRuntime } from '../features/workerPool/remoteWorkerRuntime.js';
 import * as privateFile from '../infra/daemon/privateFile.js';
 import { daemonEntryPath } from '../features/daemon/lifecycle.js';
+import { createWebUiServer, listenWebUiServer } from '../features/web-ui/server.js';
 import { getGlobalConfigDir } from '../infra/config/paths.js';
-import { loadWorkflowByIdentifier } from '../infra/config/index.js';
+import { invalidateAllResolvedConfigCache, loadWorkflowByIdentifier } from '../infra/config/index.js';
 import { registerProject } from '../infra/config/global/projectRegistry.js';
 import { writeDaemonOwner } from '../infra/daemon/owner.js';
 import { GoalStore } from '../infra/goals/store.js';
+import { completeGoal } from '../infra/goals/integration.js';
+import { GitHubProvider } from '../infra/github/GitHubProvider.js';
+import * as prCommand from '../infra/github/pr-command.js';
+import { readSummaryPage, summaryKey } from '../infra/pr-summary/store.js';
 import { TaskRunner } from '../infra/task/runner.js';
 import { TaskStore } from '../infra/task/store.js';
 import { RemoteExecutionStore } from '../infra/task/remoteExecutionStore.js';
@@ -561,7 +566,7 @@ it('authenticates a separate worker process and persists its assignment and work
   } finally { await f.close(); }
 });
 
-isolatedWorkerTest('executes daemon-only assets through the public worker CLI and receives a mergeable result from origin', async () => {
+isolatedWorkerTest.each(['per-file', 'combined'] as const)('opens the goal summary after a worker report hits the %s limit', async (capacity) => {
   const origin = mkdtempSync(join(tmpdir(), 'takt-remote-origin-'));
   const init = spawnSync('git', ['init', '--bare', origin], { encoding: 'utf8' });
   expect(init.status, init.stderr).toBe(0);
@@ -569,7 +574,9 @@ isolatedWorkerTest('executes daemon-only assets through the public worker CLI an
   try {
     const workflowDir = join(f.project, '.takt', 'workflows');
     mkdirSync(join(workflowDir, 'personas'), { recursive: true });
-    writeFileSync(join(f.project, '.takt', 'config.yaml'), 'provider: mock\nmodel: daemon-model\nlanguage: en\nconcurrency: 2\nauto_pr: false\n');
+    const projectConfig = 'provider: mock\nmodel: daemon-model\nlanguage: en\nconcurrency: 2\nauto_pr: false\n';
+    const projectConfigPath = join(f.project, '.takt', 'config.yaml');
+    writeFileSync(projectConfigPath, projectConfig);
     writeFileSync(join(workflowDir, 'remote-input.yaml'), 'name: remote-input\ninitial_step: delegate\nsteps:\n  - name: delegate\n    kind: workflow_call\n    call: ./remote-child.yaml\n    rules:\n      - condition: COMPLETE\n        next: COMPLETE\n');
     writeFileSync(join(workflowDir, 'remote-child.yaml'), 'name: remote-child\nsubworkflow:\n  callable: true\ninitial_step: work\nsteps:\n  - name: work\n    persona: ./personas/daemon.md\n    instruction: "{task}"\n    rules:\n      - condition: when(true)\n        next: COMPLETE\n');
     writeFileSync(join(workflowDir, 'personas', 'daemon.md'), 'DAEMON_ONLY_PERSONA');
@@ -581,7 +588,35 @@ isolatedWorkerTest('executes daemon-only assets through the public worker CLI an
     writeFileSync(join(f.project, taskDir, 'attachments', 'input.bin'), Buffer.from([0, 255, 128, 10]));
     f.store.update((current) => ({ tasks: current.tasks.map(({ content: _content, ...task }) => ({ ...task,
       task_dir: taskDir, workflow: 'remote-input', worktree: true, goal_purpose: 'Verify remote execution' })) }));
-    const goal = new GoalStore(f.project).getSync(goalRecord().id);
+    const localCriterion = 'The local result is verified';
+    const goal = await new GoalStore(f.project).update(goalRecord().id, (current) => ({
+      ...current, acceptanceCriteria: [...current.acceptanceCriteria, localCriterion],
+    }));
+    const criterion = goal.acceptanceCriteria[0]!;
+    const workerEvidence = 'Verified the remote execution result in the worker checkout';
+    const workerTest = 'npm test -- worker-result.test.ts';
+    const omittedTest = 'npm test -- newer-result.test.ts';
+    const omittedPath = 'iteration-2/summary.md';
+    const limit = 128 * 1024;
+    const paddingCount = capacity === 'combined' ? 31 : 0;
+    const reportAtSize = (body: string, size: number) => body + ' '.repeat(size - Buffer.byteLength(body));
+    const report = reportAtSize(
+      `## 要件充足\n- ${criterion}：充足。${workerEvidence}\n\n## テスト結果\n- ${workerTest} — 成功\n`, limit);
+    const newer = reportAtSize(
+      `## 要件充足\n- ${criterion}：未充足。Newer report verdict\n\n## テスト結果\n- ${omittedTest} — 失敗\n`,
+      capacity === 'per-file' ? limit + 1 : limit);
+    const unverified = 'Not verified by the available reports';
+    const assertWorkerEvidence = (html: string) => {
+      expect(html).toContain(`<th scope="row">${criterion}</th><td>${unverified}</td>`);
+      expect(html).toContain(`<th scope="row">${localCriterion}</th><td>充足 · Verified in the local run · summary.md</td>`);
+      const tests = html.split('<h2>Test results</h2>')[1]?.split('<details>')[0];
+      expect(tests).toContain(workerTest);
+      expect(tests).not.toContain(omittedTest);
+      const evidence = html.split('<h2>Evidence</h2>')[1];
+      expect(evidence).toMatch(capacity === 'per-file'
+        ? /iteration-2\/summary\.md[^<]*128 KiB/u
+        : /iteration-2\/summary\.md[^<]*4 MiB/u);
+    };
     expect(spawnSync('git', ['--git-dir', origin, 'rev-parse', '--verify', goal.branch]).status).not.toBe(0);
     let observationPath = '';
     const worker = f.cliWorker(f.registered.token, { forbiddenDirectories: [f.directory], prepare(home, config) {
@@ -592,8 +627,8 @@ isolatedWorkerTest('executes daemon-only assets through the public worker CLI an
       observationPath = join(home, 'observation.json');
       const hook = join(home, 'provider-hook.mjs');
       writeFileSync(hook, `
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { MockProvider } from ${JSON.stringify(pathToFileURL(join(process.cwd(), 'dist/infra/providers/mock.js')).href)};
@@ -625,6 +660,15 @@ MockProvider.prototype.setup = config => ({ call: async (prompt, options) => {
     systemPrompt: config.systemPrompt, model: options.model, head: git('rev-parse', 'HEAD'), origin: git('remote', 'get-url', 'origin') };
   writeFileSync(${JSON.stringify(observationPath)}, JSON.stringify(observation));
   writeFileSync(join(options.cwd, 'remote-result.txt'), 'remote execution result\\n');
+  const reportDirectory = join(runs, 'remote-' + basename(process.cwd()), 'reports');
+  mkdirSync(reportDirectory, { recursive: true });
+  writeFileSync(join(reportDirectory, 'summary.md'), ${JSON.stringify(report)});
+  const padding = 'x'.repeat(${limit});
+  for (let index = 1; index <= ${paddingCount}; index++) {
+    writeFileSync(join(reportDirectory, 'padding-' + index + '.md'), padding);
+  }
+  mkdirSync(join(reportDirectory, 'iteration-2'), { recursive: true });
+  writeFileSync(join(reportDirectory, ${JSON.stringify(omittedPath)}), ${JSON.stringify(newer)});
   return { persona: config.name, status: 'done', content: 'Remote execution completed', timestamp: new Date(), sessionId: randomUUID() };
 } });
 `);
@@ -633,7 +677,7 @@ MockProvider.prototype.setup = config => ({ call: async (prompt, options) => {
     await vi.waitFor(() => expect(worker.output()).toMatch(/w1 connected/), { timeout: 20_000 });
     expect(JSON.parse(readFileSync(observationPath + '.isolation', 'utf8'))).toEqual({ denied: 'EPERM' });
     await vi.waitFor(() => expect(f.requests.some((request) => request.kind === 'pull'), worker.output()).toBe(true), { timeout: 10_000 });
-    await vi.waitFor(() => expect(['completed', 'failed']).toContain(f.store.read().tasks[0]!.status), { timeout: 30_000 });
+    await vi.waitFor(() => expect(['completed', 'failed'], worker.output()).toContain(f.store.read().tasks[0]!.status), { timeout: 60_000 });
     expect(f.store.read().tasks[0]!.status, worker.output() + JSON.stringify(f.store.read().tasks[0]!.failure)).toBe('completed');
     const saved = f.store.read().tasks[0]!;
     const observed = JSON.parse(readFileSync(observationPath, 'utf8'));
@@ -660,12 +704,116 @@ MockProvider.prototype.setup = config => ({ call: async (prompt, options) => {
           task: expect.objectContaining({ taskName: f.task.name, goalId: goal.id, runSlug: saved.run_slug }),
           result: expect.objectContaining({ sha: saved.completion!.sha, success: true }) }));
     }, { timeout: 10_000 });
+    const runner = new TaskRunner(f.project);
+    const local = runner.addTask('Verify the local result', { workflow: 'remote-input', worktree: false,
+      goal_id: goal.id, goal_purpose: localCriterion });
+    const localClaim = runner.claimTask(local.name, 'builtin');
+    if (localClaim.kind !== 'claimed') throw new Error('Expected a claimed local task');
+    const localSlug = 'local-summary-evidence';
+    const localTask = runner.updateRunningTaskExecution(local.name, { runSlug: localSlug, branch: goal.branch });
+    const time = new Date().toISOString();
+    runner.completeTask({ task: localTask, success: true, branch: goal.branch,
+      completion: { success: true, interrupted: false, branch: goal.branch, sha: f.originalSha },
+      response: '', executionLog: [], startedAt: time, completedAt: time });
+    const localReports = join(f.project, '.takt', 'runs', localSlug, 'reports');
+    mkdirSync(localReports, { recursive: true });
+    writeFileSync(join(localReports, 'summary.md'), `## 要件充足\n- ${localCriterion}：充足。Verified in the local run\n`);
     const merged = await mergeTaktGoalTask({ cwd: f.project, goalId: goal.id, taskName: f.task.name,
       expectedSha: saved.completion!.sha! }, {}, new AbortController().signal);
     expect(merged.isError, firstTextContent(merged.content)).toBeUndefined();
     expect(git('show', `${goal.branch}:remote-result.txt`).stdout).toBe('remote execution result\n');
     expect(worker.output()).not.toContain(f.registered.token);
     expect(storedText(f.directory, `${f.store.getTasksFilePath()}.lock`)).not.toContain(f.registered.token);
+    expect(saved.remote_artifacts).toMatchObject({ runSlug: saved.run_slug, branch: saved.completion?.branch, sha: saved.completion?.sha });
+    const deliveredReports = join(f.project, '.takt', 'runs', saved.run_slug!, 'reports');
+    expect(readFileSync(join(deliveredReports, 'summary.md'), 'utf8')).toBe(report);
+    const deliveredBytes = Array.from({ length: paddingCount }, (_, index) =>
+      readFileSync(join(deliveredReports, `padding-${index + 1}.md`)).byteLength);
+    expect(deliveredBytes).toEqual(Array(paddingCount).fill(limit));
+    expect(readFileSync(join(deliveredReports, omittedPath), 'utf8')).toBe(newer);
+    const integratedSummary = await readSummaryPage(f.project, summaryKey('goal', goal.id));
+    expect(integratedSummary, 'the integrated goal summary must be saved after delivering the reports').toBeDefined();
+    assertWorkerEvidence(integratedSummary!.toString('utf8'));
+
+    const repositoryUrl = 'https://github.com/example/worker-summary.git';
+    const pullRequest = { number: 42, url: 'https://github.com/example/worker-summary/pull/42' };
+    const head = git('rev-parse', goal.branch).stdout.trim();
+    const base = git('rev-parse', 'main').stdout.trim();
+    writeFileSync(projectConfigPath, projectConfig + 'vcs_provider: github\n');
+    invalidateAllResolvedConfigCache();
+    expect(git('config', `url.${origin}.insteadOf`, repositoryUrl).status).toBe(0);
+    expect(git('remote', 'set-url', 'origin', repositoryUrl).status).toBe(0);
+    expect(git('remote', 'get-url', 'origin').stdout.trim()).toBe(origin);
+    vi.stubEnv('GH_REPO', undefined);
+    const findPr = vi.spyOn(GitHubProvider.prototype, 'findExistingPr').mockReturnValue(undefined);
+    const createPr = vi.spyOn(GitHubProvider.prototype, 'createPullRequest').mockReturnValue({ success: true, url: pullRequest.url });
+    let body = 'Initial goal PR body';
+    const prDetails = () => ({ ...pullRequest, headRefOid: git('ls-remote', 'origin', `refs/heads/${goal.branch}`).stdout.split('\t')[0],
+      headRefName: goal.branch, baseRefName: 'main', baseRefOid: base, state: 'OPEN', mergeable: 'MERGEABLE' });
+    const publication = vi.spyOn(prCommand, 'runPrCommand').mockImplementation(async (args) => {
+      expect(args[2]).toBe(pullRequest.url);
+      if (args[1] === 'edit') { body = args[4]!; return ''; }
+      return JSON.stringify(args[4] === 'body' ? { body } : prDetails());
+    });
+    const execute = AsyncCommand.prototype.run;
+    const observePr = vi.spyOn(AsyncCommand.prototype, 'run').mockImplementation(async function (this: AsyncCommand, request, options) {
+      if (request.executable !== 'gh') return execute.call(this, request, options);
+      expect(request.args.slice(0, 4)).toEqual(['pr', 'view', pullRequest.url, '--json']);
+      return { code: 0, signal: null, truncated: false, stderr: Buffer.alloc(0), stdout: Buffer.from(JSON.stringify(prDetails())) };
+    });
+    try {
+      const completed = await completeGoal(f.project, goal.id, head, 'Reviewed the integrated change', 'approve', undefined,
+        { question: false, awaiting_merge: false, completed: false, progress: false, blocked: false, custom: false }, 'Review the result file', 'en');
+      expect(completed).toMatchObject({ status: 'awaiting_merge', goal: { pullRequest }, completion: { goalSha: head } });
+      expect(createPr).toHaveBeenCalledOnce();
+      const managed = body.match(/<!-- takt:pr-summary:start -->\n([\s\S]*?)\n<!-- takt:pr-summary:end -->/u)?.[1];
+      const criterionLine = managed?.split('\n').find((line) => line.startsWith(`- ${criterion} — `));
+      expect(criterionLine).toBe(`- ${criterion} — ${unverified}`);
+      expect(managed).toContain(`- ${localCriterion} — 充足 · Verified in the local run · summary.md`);
+      expect(managed).toContain('Open the full summary locally in the TAKT Web UI');
+      expect(body.split('<!-- takt:pr-summary:start -->')[0]?.trim()).toBe('Initial goal PR body');
+      const key = summaryKey('pr', pullRequest.url);
+      const pages = readdirSync(join(f.project, '.takt', 'summaries'))
+        .filter(name => name.startsWith(`${key}.`) && name.endsWith('.html'));
+      expect(pages).toHaveLength(1);
+      const pathname = `.takt/summaries/${pages[0]}`;
+      expect(git('check-ignore', '--', pathname).stdout.trim()).toBe(pathname);
+
+      const http = await createWebUiServer({ globalConfigDirectory: f.directory, launch: async () => { throw new Error('Unexpected workflow launch'); } });
+      try {
+        const web = await listenWebUiServer(http, 0);
+        const { token } = await (await fetch(`${web}/api/session`)).json() as { token: string };
+        const headers = { 'X-TAKT-Web-Token': token };
+        const state = await fetch(`${web}/api/director/state`, { headers });
+        expect(state.status).toBe(200);
+        const { inventory } = await state.json() as { inventory: { goals: { goalId: string; id: string }[] } };
+        const entry = inventory.goals.find(item => item.goalId === goal.id);
+        if (entry === undefined) throw new Error('The Director dashboard did not list the worker goal');
+        const query = new URLSearchParams({ goal: entry.id, acceptanceCriteriaVersion: String(goal.acceptanceCriteriaVersion) });
+        const specifications = await fetch(`${web}/api/director/goal-specifications?${query}`, { headers });
+        await expect(specifications.json()).resolves.toMatchObject({ hasSummary: true, pullRequest });
+        const summaryUrl = `${web}/api/director/goal-summary?${query}`;
+        await expect(fetch(summaryUrl)).resolves.toMatchObject({ status: 403 });
+        const response = await fetch(summaryUrl, { headers });
+        expect(response.status).toBe(200);
+        expect(response.headers.get('content-security-policy')?.split('; ')).toEqual([
+          "default-src 'self'", "script-src 'self'", "style-src 'self'", "connect-src 'self'",
+          "base-uri 'none'", "form-action 'self'", "frame-ancestors 'none'",
+        ]);
+        const { html } = await response.json() as { html: string };
+        expect(html).toContain(`Commit <code>${head}</code>`);
+        expect(html).toContain('remote-result.txt');
+        assertWorkerEvidence(html);
+      } finally {
+        await new Promise<void>((resolve) => { http.close(() => resolve()); http.closeAllConnections(); });
+      }
+    } finally {
+      observePr.mockRestore();
+      publication.mockRestore();
+      createPr.mockRestore();
+      findPr.mockRestore();
+      vi.unstubAllEnvs();
+    }
   } finally { await f.close(); rmSync(origin, { recursive: true, force: true }); }
 });
 

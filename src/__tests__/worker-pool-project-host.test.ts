@@ -31,6 +31,22 @@ it('validates the local protocol and rejects extra fields and invalid responses'
   expect(ProjectReplySchema.safeParse({ kind: 'snapshot', id: '1', work: { concurrency: 0, available: true, tasks: [] } }).success).toBe(false);
 });
 
+it('transfers only the observed PR and Manager identity with a refresh deadline', async () => {
+  const f = fixture();
+  const observation = { goalId: '61adf08a-b88c-466a-bf1a-c82b6c6ba4a3', managerId: `manager-${'a'.repeat(64)}`,
+    number: 9, url: 'https://github.com/team/project/pull/9', headBranch: 'goal', baseBranch: 'main', head: 'b'.repeat(40) };
+  try {
+    const refresh = f.host.refreshPrSummary(observation);
+    const sent = f.child.send.mock.calls[0]![0];
+    expect(ProjectRequestSchema.parse(sent)).toEqual({ kind: 'refresh_pr_summary', id: sent.id,
+      deadlineAt: expect.any(Number), observation });
+    expect(ProjectRequestSchema.safeParse({ ...sent, observation: { ...observation, token: 'fixture-token' } }).success).toBe(false);
+    f.child.emit('message', { kind: 'pr_summary_processed', id: sent.id });
+    await refresh;
+    expect(f.finished).not.toHaveBeenCalled();
+  } finally { await f.host.close(); }
+});
+
 it('correlates snapshots and claims and emits completion separately', async () => {
   const f = fixture();
   try {

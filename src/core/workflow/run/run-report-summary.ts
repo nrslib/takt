@@ -12,6 +12,10 @@ export interface RunReportSummary {
 
 type ReportContract = 'supervisor-validation' | 'review-decision' | 'supervisor-summary';
 
+const SUPERVISOR_VALIDATION_FILENAME = 'supervisor-validation.md';
+const REVIEW_RESOLUTION_FILENAME = 'review-resolution.md';
+const SUMMARY_FILENAME = 'summary.md';
+
 const REPORT_SECTION_NAMES = {
   supervisorValidationRequirements: [
     '要件充足チェック',
@@ -334,7 +338,7 @@ function getOccurrence(filename: string): number {
 
 function getContract(report: RunReportForSummary): ReportContract | undefined {
   const basename = report.filename.split('/').pop();
-  if (basename === 'supervisor-validation.md') {
+  if (basename === SUPERVISOR_VALIDATION_FILENAME) {
     const headings = getHeadings(report.content);
     return REPORT_SECTION_NAMES.supervisorValidationRequirements.some((name) => headings.has(name))
       || REPORT_SECTION_NAMES.supervisorValidationFindings.some((name) => headings.has(name))
@@ -342,14 +346,14 @@ function getContract(report: RunReportForSummary): ReportContract | undefined {
       ? 'supervisor-validation'
       : undefined;
   }
-  if (basename === 'summary.md') {
+  if (basename === SUMMARY_FILENAME) {
     const headings = getHeadings(report.content);
     return REPORT_SECTION_NAMES.supervisorSummaryRequirements.some((name) => headings.has(name))
       || REPORT_SECTION_NAMES.supervisorSummaryFindings.some((name) => headings.has(name))
       ? 'supervisor-summary'
       : undefined;
   }
-  if (basename !== 'review-resolution.md') {
+  if (basename !== REVIEW_RESOLUTION_FILENAME) {
     return undefined;
   }
 
@@ -367,46 +371,63 @@ function getContract(report: RunReportForSummary): ReportContract | undefined {
   return undefined;
 }
 
-function selectFinalReport(reports: readonly RunReportForSummary[]): {
-  report: RunReportForSummary;
-  contract: ReportContract;
-} | undefined {
-  const priority: readonly ReportContract[] = [
-    'supervisor-validation',
-    'review-decision',
-    'supervisor-summary',
-  ];
+interface ReportCandidate {
+  readonly filename: string;
+  readonly contract: ReportContract;
+}
+
+const CONTRACT_PRIORITY: readonly ReportContract[] = [
+  'supervisor-validation',
+  'review-decision',
+  'supervisor-summary',
+];
+
+function compareReportCandidates(left: ReportCandidate, right: ReportCandidate): number {
+  const occurrenceOrder = getOccurrence(right.filename) - getOccurrence(left.filename);
+  if (occurrenceOrder !== 0) return occurrenceOrder;
+  const depthOrder = left.filename.split('/').length - right.filename.split('/').length;
+  if (depthOrder !== 0) return depthOrder;
+  const leftScope = left.filename.split('/').slice(0, -1).join('/');
+  const rightScope = right.filename.split('/').slice(0, -1).join('/');
+  const scopeOrder = leftScope.localeCompare(rightScope);
+  if (scopeOrder !== 0) return scopeOrder;
+  const contractOrder = CONTRACT_PRIORITY.indexOf(left.contract) - CONTRACT_PRIORITY.indexOf(right.contract);
+  if (contractOrder !== 0) return contractOrder;
+  return left.filename.localeCompare(right.filename);
+}
+
+function possibleReportContracts(filename: string): readonly ReportContract[] {
+  switch (filename.split('/').pop()) {
+    case SUPERVISOR_VALIDATION_FILENAME: return ['supervisor-validation'];
+    case REVIEW_RESOLUTION_FILENAME: return ['review-decision', 'supervisor-validation'];
+    case SUMMARY_FILENAME: return ['supervisor-summary'];
+    default: return [];
+  }
+}
+
+function selectFinalReport(
+  reports: readonly RunReportForSummary[],
+  omittedFilenames: readonly string[],
+): { report: RunReportForSummary; contract: ReportContract } | undefined {
   const candidates = reports.flatMap((report) => {
     const contract = getContract(report);
     return contract === undefined
       ? []
-      : [{ report, contract }];
+      : [{ filename: report.filename, report, contract }];
   });
-
-  candidates.sort((left, right) => {
-    const occurrenceOrder = getOccurrence(right.report.filename) - getOccurrence(left.report.filename);
-    if (occurrenceOrder !== 0) return occurrenceOrder;
-    const depthOrder = left.report.filename.split('/').length - right.report.filename.split('/').length;
-    if (depthOrder !== 0) return depthOrder;
-    const leftScope = left.report.filename.split('/').slice(0, -1).join('/');
-    const rightScope = right.report.filename.split('/').slice(0, -1).join('/');
-    const scopeOrder = leftScope.localeCompare(rightScope);
-    if (scopeOrder !== 0) return scopeOrder;
-    const contractOrder = priority.indexOf(left.contract) - priority.indexOf(right.contract);
-    if (contractOrder !== 0) return contractOrder;
-    return left.report.filename.localeCompare(right.report.filename);
-  });
-
+  candidates.sort(compareReportCandidates);
   const primary = candidates[0];
-  return primary !== undefined && isParseableReport(primary.report, primary.contract)
-    ? primary
-    : undefined;
+  if (primary === undefined || !isParseableReport(primary.report, primary.contract)) return undefined;
+  const couldOutrankPrimary = omittedFilenames.some((filename) => possibleReportContracts(filename)
+    .some((contract) => compareReportCandidates({ filename, contract }, primary) < 0));
+  return couldOutrankPrimary ? undefined : primary;
 }
 
 export function readRunRequirementResults(
   reports: readonly RunReportForSummary[],
+  omittedFilenames: readonly string[] = [],
 ): readonly { criterion: string; result: string }[] {
-  const selected = selectFinalReport(reports);
+  const selected = selectFinalReport(reports, omittedFilenames);
   if (selected === undefined) return [];
   const { report, contract } = selected;
   const lines = sectionContent(report.content, REPORT_SECTIONS[contract].requirements);
@@ -469,8 +490,9 @@ export function readRunTestResults(report: RunReportForSummary): string[] {
 
 export function summarizeRunReports(
   reports: readonly RunReportForSummary[],
+  omittedFilenames: readonly string[] = [],
 ): RunReportSummary | null {
-  const selected = selectFinalReport(reports);
+  const selected = selectFinalReport(reports, omittedFilenames);
   if (selected === undefined) {
     return null;
   }

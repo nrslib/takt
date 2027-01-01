@@ -3,7 +3,8 @@ import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
 import { getErrorMessage } from '../../shared/utils/error.js';
 import { spawnManagedProcess } from '../../shared/utils/spawn.js';
-import { PROJECT_REQUEST_TIMEOUT_MS, ProjectReplySchema, type ProjectReply, type ProjectRequest } from '../../core/worker-pool/projectProtocol.js';
+import { PROJECT_REQUEST_TIMEOUT_MS, PROJECT_SUMMARY_REFRESH_TIMEOUT_MS, ProjectReplySchema,
+  type ProjectReply, type ProjectRequest, type ProjectSummaryRefresh } from '../../core/worker-pool/projectProtocol.js';
 import type { PendingTaskReason, ProjectClaimRetry, ProjectStartResult, ProjectWaitingResult, ProjectWork, WorkerProject } from '../../core/worker-pool/types.js';
 import { reportDaemonError } from '../daemon/diagnostics.js';
 import type { RemoteProjectRequest, RemoteProjectReply } from '../../core/worker-pool/remoteProtocol.js';
@@ -170,6 +171,12 @@ export class BuiltinProjectHost implements WorkerProject {
     const reply = await this.request({ kind: 'remote', id: randomUUID(), deadlineAt: Date.now() + PROJECT_REQUEST_TIMEOUT_MS, request });
     if (reply.kind !== 'remote') throw new Error('Unexpected remote worker project reply');
     return reply.result;
+  }
+
+  async refreshPrSummary(observation: ProjectSummaryRefresh): Promise<void> {
+    const reply = await this.request({ kind: 'refresh_pr_summary', id: randomUUID(),
+      deadlineAt: Date.now() + PROJECT_SUMMARY_REFRESH_TIMEOUT_MS, observation });
+    if (reply.kind !== 'pr_summary_processed') throw new Error('Unexpected PR summary reply');
   }
 
   close(): Promise<void> {

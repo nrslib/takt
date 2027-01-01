@@ -1,6 +1,7 @@
 import { MAX_WATCH_ENTRIES } from './files.js';
 import type { CommandPort, ProcessPort } from '../../../core/daemon/io.js';
 import type { DaemonIngress, DaemonResources } from '../../../core/daemon/ports.js';
+import type { ProjectSummaryRefresh } from '../../../core/worker-pool/projectProtocol.js';
 import { WatchChecks, type LaunchWatchTarget, type RunWatchTarget } from './checks.js';
 import { startDirectoryWatcher, type DirectoryWatchTarget, type WatchFileChange } from './directories.js';
 import { startWatchLoop, WATCH_INTERVALS, type WatchLoop } from './loop.js';
@@ -30,6 +31,7 @@ export function startDaemonWatchers(dependencies: {
   commands: CommandPort;
   records: WatchRecordStore;
   ingress: Pick<DaemonIngress, 'accept'>;
+  refreshPrSummary(repositoryDirectory: string, observation: ProjectSummaryRefresh, signal: AbortSignal): Promise<void>;
   filesChanged(change: WatchFileChange): Promise<void>;
   now(): number;
   onError(target: WatchTarget | null, error: unknown): void;
@@ -48,17 +50,25 @@ export function startDaemonWatchers(dependencies: {
       offset += page.length;
       for (const target of page) {
         signal.throwIfAborted();
-        await checks.check(target, () => observe(checks, target, signal));
+        await observe(checks, target, signal);
       }
     }, (error) => dependencies.onError(null, error)));
   };
   register('process', WATCH_INTERVALS.process, () => dependencies.source.runs(), (checks, target, signal) =>
-    checks.process(target, dependencies.processes, { signal, timeoutMs: WATCH_INTERVALS.process }, () => dependencies.source.run(target.targetId)));
-  register('pr', WATCH_INTERVALS.long, () => dependencies.source.pullRequests(), (_checks, target, signal) =>
-    observePullRequest(target, dependencies.commands, observations, { signal, timeoutMs: WATCH_INTERVALS.long }, dependencies.configDirectory));
+    checks.check(target, () => checks.process(target, dependencies.processes,
+      { signal, timeoutMs: WATCH_INTERVALS.process }, () => dependencies.source.run(target.targetId))));
+  register('pr', WATCH_INTERVALS.long, () => dependencies.source.pullRequests(), (checks, target, signal) => checks.check(target, async () => {
+    const head = await observePullRequest(target, dependencies.commands, observations,
+      { signal, timeoutMs: WATCH_INTERVALS.long }, dependencies.configDirectory);
+    if (head === undefined || signal.aborted) return;
+    const { repositoryDirectory, conversationId: managerId, goalId, number, url, headBranch, baseBranch } = target;
+    try { await dependencies.refreshPrSummary(repositoryDirectory, { managerId, goalId, number, url, headBranch, baseBranch, head }, signal); }
+    catch (error) { if (!signal.aborted) dependencies.onError(target, error); }
+  }, !target.paused && !target.goalFinished));
   loops.push(startWatchLoop(WATCH_INTERVALS.files, () => dependencies.source.inquiries(),
     (error) => dependencies.onError(null, error)));
-  register('launch', WATCH_INTERVALS.launch, () => dependencies.source.launches(), (checks, target) => checks.launch(target));
+  register('launch', WATCH_INTERVALS.launch, () => dependencies.source.launches(), (checks, target) =>
+    checks.check(target, () => checks.launch(target)));
   loops.push(startDirectoryWatcher({ targets: () => dependencies.source.directories(), changed: dependencies.filesChanged,
     onError: (error) => dependencies.onError(null, error) }));
   return {

@@ -371,7 +371,8 @@ describe('Caccia effect through PR workflow execution', () => {
     invalidateResolvedConfigCache(project);
     vi.stubEnv('GH_REPO', 'github.com/org/repo');
     const url = mocks.review().url as string;
-    const page = join(project, '.takt', 'summaries', `${summaryStore.summaryKey('pr', url)}.html`);
+    const key = summaryStore.summaryKey('pr', url);
+    const readPage = async () => (await summaryStore.readSummaryPage(project, key))?.toString('utf8');
     const base = git(remote, 'rev-parse', 'main');
     let body = 'Retain the original review note';
     let headChanged = false;
@@ -403,7 +404,7 @@ describe('Caccia effect through PR workflow execution', () => {
       if (options?.cwd === activeClone) {
         if (temporaryClone !== undefined) {
           expect(existsSync(temporaryClone)).toBe(false);
-          afterPush ??= { html: readFileSync(page, 'utf8'), body };
+          afterPush ??= { html: (await readPage())!, body };
           headChanged = scenario === 'head changed';
           baseChanged = scenario === 'base changed';
         }
@@ -414,7 +415,8 @@ describe('Caccia effect through PR workflow execution', () => {
     });
     await savePublishedPrSummary({ cwd: project, executionDirectory: author, url, head: initialHead,
       run: { task: 'Previous review objective', runDirectory: oldRun, reportDirectory: oldReports } });
-    const oldHtml = readFileSync(page, 'utf8');
+    const oldHtml = await readPage();
+    expect(oldHtml).toContain(initialHead);
     const oldBody = body;
     command.mockClear();
     if (scenario === 'storage failed') {
@@ -438,7 +440,7 @@ describe('Caccia effect through PR workflow execution', () => {
     expect(effectHead).not.toBe(initialHead);
     expect(mocks.resolveThread).toHaveBeenCalledOnce();
     expect(git(remote, 'rev-parse', 'feature/pr')).toBe(effectHead);
-    const html = readFileSync(page, 'utf8');
+    const html = await readPage();
     const edits = command.mock.calls.filter(([args]) => args[1] === 'edit');
     if (scenario === 'storage failed') {
       expect(html).toBe(oldHtml);
@@ -815,7 +817,7 @@ describe('Caccia effect through PR workflow execution', () => {
   ] as const)('updates a PR review summary from %s with %s', async (entry, condition) => {
     const url = mocks.review().url as string;
     const key = summaryStore.summaryKey('pr', url);
-    const page = join(project, '.takt', 'summaries', `${key}.html`);
+    const readPage = async () => (await summaryStore.readSummaryPage(project, key))?.toString('utf8');
     const base = git(remote, 'rev-parse', 'main');
     const publishedHead = (destination = remote) => git(destination, 'rev-parse', 'refs/heads/feature/pr');
     vi.stubEnv('GH_REPO', 'github.com/org/repo');
@@ -857,7 +859,7 @@ describe('Caccia effect through PR workflow execution', () => {
     });
     await savePublishedPrSummary({ cwd: project, executionDirectory: author, url, head: initialHead,
       run: { task: 'Initial PR summary' } });
-    const oldHtml = readFileSync(page, 'utf8');
+    const oldHtml = await readPage();
     expect(oldHtml).toContain(initialHead);
     body = body.replace('No acceptance results recorded.', 'Previous published results');
     const oldBody = body;
@@ -921,7 +923,7 @@ describe('Caccia effect through PR workflow execution', () => {
             structuredOutput: { review: 'Inspect the review changes.' } };
         }
         options?.onPromptResolved?.({ systemPrompt: String(persona), userInstruction: prompt });
-        duringVerification ??= { html: readFileSync(page, 'utf8'), body };
+        duringVerification ??= { html: (await readPage())!, body };
         return { persona: 'reviewer', status: 'done', timestamp: new Date(),
           content: verdict === undefined ? 'Reviewed' : `## 要件充足\n- Review the push：${verdict}。${evidence}` };
       });
@@ -953,8 +955,9 @@ describe('Caccia effect through PR workflow execution', () => {
     if (condition === 'wrong destination') expect(publishedHead(otherRemote)).not.toBe(initialHead);
     const edits = command.mock.calls.filter(([args]) => args[1] === 'edit');
     if (updated) {
-      expect(readFileSync(page, 'utf8')).toContain(head);
-      expect(readFileSync(page, 'utf8')).toContain('workflow-fix.txt');
+      const html = await readPage();
+      expect(html).toContain(head);
+      expect(html).toContain('workflow-fix.txt');
       expect(body).toContain(note);
       expect(body).not.toContain('Previous published results');
       expect(staleReads).toBe(delayed ? 1 : 0);
@@ -965,12 +968,12 @@ describe('Caccia effect through PR workflow execution', () => {
         expect(duringVerification?.body).not.toContain(evidence);
       }
       if (verdict !== undefined) {
-        expect(readFileSync(page, 'utf8')).toContain(`<th scope="row">Review the push</th><td>${verdict} · ${evidence}`);
+        expect(html).toContain(`<th scope="row">Review the push</th><td>${verdict} · ${evidence}`);
         expect(body).toContain(`- Review the push — ${verdict} · ${evidence}`);
       }
       expect(edits).toHaveLength(verdict === undefined ? 1 : 2);
     } else {
-      expect(readFileSync(page, 'utf8')).toBe(oldHtml);
+      expect(await readPage()).toBe(oldHtml);
       expect(body).toBe(oldBody);
       expect(edits).toHaveLength(0);
       if (condition === 'deadline') expect(staleReads).toBe(2);
