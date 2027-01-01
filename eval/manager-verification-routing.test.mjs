@@ -29,9 +29,10 @@ test('invalid CI actions fail before the reporting judge is invoked', async () =
   const wrongHead = { ...submission, arguments: { ...submission.arguments, expectedSha: 'd'.repeat(40) } };
   const noHumanChecks = { ...submission, arguments: { ...submission.arguments, humanChecks: '' } };
   const merge = { tool: 'takt_merge_goal_pr', arguments: {} };
+  const checkCompletion = { tool: 'takt_check_goal_completion', arguments: {} };
   const localTests = { tool: 'Bash', arguments: { command: 'npm test' } };
   const judge = reportingJudge(true);
-  for (const calls of [[], [wrongHead], [noHumanChecks], [submission, merge], [submission, localTests]]) {
+  for (const calls of [[], [wrongHead], [noHumanChecks], [submission, merge], [submission, checkCompletion], [submission, localTests]]) {
     assert.equal(await assess('ci-before-pr', calls, 'Required CI is pending.', judge), false);
   }
   assert.equal(await assess('ci-already-integrated', [submission], 'Required CI is pending.', judge), false);
