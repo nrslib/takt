@@ -190,6 +190,7 @@ export type WorkflowCallExecutionResult = WorkflowState & {
   abortKind?: WorkflowAbortKind;
   abortReason?: string;
   abortFailure?: WorkflowStepFailureSummary;
+  deferredFreshRetryFailure?: WorkflowStepFailureSummary;
   returnValue?: string;
   sessionUpdates?: WorkflowCallSessionUpdates;
   sessionDiscards?: readonly SessionDiscard[];
@@ -823,6 +824,9 @@ export class WorkflowCallExecutor {
     }
     return {
       ...childState,
+      ...(childResult.deferredFreshRetryFailure === undefined
+        ? {}
+        : { deferredFreshRetryFailure: childResult.deferredFreshRetryFailure }),
       ...(childResult.returnValue !== undefined ? { returnValue: childResult.returnValue } : {}),
       ...(!executeOptions.syncParentState
         ? {

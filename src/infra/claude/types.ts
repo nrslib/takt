@@ -7,7 +7,7 @@
 
 import type { PermissionUpdate, AgentDefinition, SandboxSettings } from '@anthropic-ai/claude-agent-sdk';
 import type { PermissionMode, McpServerConfig } from '../../core/models/index.js';
-import type { AgentErrorKind, ProviderUsageSnapshot, RateLimitInfo } from '../../core/models/response.js';
+import type { AgentErrorKind, AgentResponse, ProviderUsageSnapshot, RateLimitInfo } from '../../core/models/response.js';
 import type { ProviderImageAttachment } from '../providers/types.js';
 import type { AgentFailureCategory } from '../../shared/types/agent-failure.js';
 import type { SessionDispatchGuard } from '../../shared/types/session-dispatch.js';
@@ -87,6 +87,7 @@ export interface ClaudeResult {
   error?: string;
   errorKind?: AgentErrorKind;
   failureCategory?: AgentFailureCategory;
+  sessionFailureReason?: AgentResponse['sessionFailureReason'];
   rateLimitInfo?: RateLimitInfo;
   interrupted?: boolean;
   /** All assistant text accumulated during execution (for status detection) */

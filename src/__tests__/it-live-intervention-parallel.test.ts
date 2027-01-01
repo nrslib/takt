@@ -30,6 +30,9 @@ import type { AgentResponse, WorkflowConfig } from '../core/models/index.js';
 import type { LiveInterventionChannel } from '../core/workflow/live-intervention/types.js';
 import { loadPersonaSessions, savePersonaSessions, updatePersonaSession } from '../infra/config/index.js';
 import { LiveInterventionFileStore } from '../infra/workflow/live-intervention-store.js';
+import { createPartTimeoutReason } from '../shared/types/agent-failure.js';
+import { resolveProviderCallTimeoutMs } from '../shared/types/provider-deadline.js';
+import { DebugLogger } from '../shared/utils/debug.js';
 import { mockRuleEvaluation } from './rule-evaluator-test-double.js';
 import {
   cleanupWorkflowEngine,
@@ -1234,6 +1237,490 @@ describe('ParallelRunner live intervention integration', () => {
       deliveredNextStep: 1,
       instructions: [expect.objectContaining({ state: 'deliveredNextStep' })],
     });
+  });
+
+  it.each([
+    { entry: 'initial', trigger: 'refusal', outcome: 'error', pending: true },
+    { entry: 'initial', trigger: 'refusal', outcome: 'exception', pending: true },
+    { entry: 'completion', trigger: 'refusal', outcome: 'error', pending: true },
+    ...(['initial', 'completion'] as const).flatMap((entry) => [
+      { entry, trigger: 'provider error', outcome: 'error', pending: true },
+      { entry, trigger: 'empty', outcome: 'empty', pending: true },
+    ] as const),
+    { entry: 'completion', trigger: 'empty', outcome: 'empty', pending: false },
+    ...(['initial', 'completion'] as const).flatMap((entry) => [
+      { entry, trigger: 'fresh continuation', outcome: 'error', pending: true },
+      { entry, trigger: 'fresh continuation', outcome: 'done', pending: true },
+    ] as const),
+  ])('settles a failed $entry fresh send ($trigger → $outcome, intervention: $pending)', async ({
+    entry, trigger, outcome, pending,
+  }) => {
+    const store = new LiveInterventionFileStore(projectCwd, REPORT_DIR);
+    const siblingCompleted = createDeferred<void>();
+    const continuedFreshSession = trigger === 'fresh continuation' ? 'fresh-review' : undefined;
+    const oldSession = trigger === 'empty' ? undefined : 'saved-review';
+    const refusal = 'Resume refused';
+    const freshFailure = 'Fresh review failed';
+    const intervention = 'Also review the validation boundary';
+    const sessions: Array<string | undefined> = [];
+    const rules = [makeRule('approved', 'COMPLETE')];
+    const review = makeStep('review', {
+      session: 'continue', sessionKey: 'review', rules,
+      ...(entry === 'completion' ? {
+        completionRetry: { minRetry: 1, maxRetry: continuedFreshSession === undefined ? 1 : 2, retryInstruction: 'Recheck the boundary' },
+      } : {}),
+    });
+    const reviewers = makeStep('reviewers', {
+      concurrency: 2,
+      parallel: [review, makeStep('sibling', { rules })],
+      rules: [makeRule('all("approved")', 'COMPLETE')],
+    });
+    const failedCall = entry === 'initial' ? 1 : 2;
+    vi.mocked(runAgent).mockImplementation(async (persona, instruction, options) => {
+      markProviderDispatch(persona, instruction, options);
+      if (options.internalAgentName === 'review-completion-judge') {
+        return makeResponse({ structuredOutput: { complete: true, reason: 'covered', missing_paths: [] } });
+      }
+      if (persona === '../personas/sibling.md') {
+        return makeResponse({ content: 'Sibling approved', sessionId: 'sibling-session' });
+      }
+      sessions.push(options.sessionId);
+      if (sessions.length === failedCall) {
+        if (trigger === 'empty') return makeResponse({ content: '', sessionId: undefined });
+        return makeResponse({
+          status: 'error', content: '', sessionId: undefined,
+          ...(trigger === 'refusal'
+            ? { error: refusal, failureCategory: 'session_continuation_unsupported' }
+            : { error: 'Initial provider error', failureCategory: 'provider_error' }),
+        });
+      }
+      if (continuedFreshSession !== undefined && sessions.length === failedCall + 1) {
+        return makeResponse({ content: '', sessionId: continuedFreshSession });
+      }
+      if (sessions.length === failedCall + (continuedFreshSession === undefined ? 1 : 2)) {
+        await siblingCompleted.promise;
+        if (pending) await store.issue(intervention);
+        if (outcome === 'done') return makeResponse({ content: 'Recovered review', sessionId: continuedFreshSession });
+        if (outcome === 'exception') throw new Error(freshFailure);
+        return outcome === 'empty'
+          ? makeResponse({ content: '', sessionId: undefined })
+          : makeResponse({ status: 'error', content: '', sessionId: undefined, error: freshFailure });
+      }
+      return makeResponse({ content: 'Review approved', sessionId: oldSession });
+    });
+    engine = new WorkflowEngine({
+      name: 'parallel-resume-recovery', maxSteps: 5, initialStep: reviewers.name, steps: [reviewers],
+    }, projectCwd, 'test task', {
+      ...createEngineOptions(projectCwd, store), model: 'test',
+      ...(entry === 'initial' && oldSession !== undefined
+        ? { initialSessions: { [JSON.stringify(['review', 'mock', 'test'])]: oldSession } }
+        : {}),
+    });
+    engine.on('parallel:step_complete', (step, response) => {
+      if (step.name === 'sibling' && response.status === 'done') siblingCompleted.resolve(undefined);
+    });
+    const abort = vi.fn();
+    engine.on('workflow:abort', abort);
+
+    const state = await engine.run();
+
+    const recoverySessions = entry === 'initial' ? [oldSession, undefined] : [undefined, oldSession, undefined];
+    if (continuedFreshSession !== undefined) recoverySessions.push(continuedFreshSession);
+    if (outcome === 'done') {
+      expect(state.status).toBe('completed');
+      expect(sessions.slice(0, recoverySessions.length)).toEqual(recoverySessions);
+      expect(store.read()).toMatchObject({ deliveredNextStep: 1, unconsumedWarned: 0 });
+      expect(abort).not.toHaveBeenCalled();
+      return;
+    }
+    expect.soft(sessions).toEqual(recoverySessions);
+    const siblingCalls = vi.mocked(runAgent).mock.calls.filter(([persona]) => persona === '../personas/sibling.md');
+    expect.soft(siblingCalls).toHaveLength(1);
+    expect.soft(state.stepOutputs.get('sibling')).toMatchObject({ status: 'done', content: 'Sibling approved' });
+    if (!pending && entry === 'completion') {
+      expect(state.status).toBe('completed');
+      expect(state.stepOutputs.get(review.name)).toMatchObject({ status: 'done', content: 'Review approved' });
+      expect(abort).not.toHaveBeenCalled();
+      return;
+    }
+    expect.soft(state.status).toBe('aborted');
+    if (pending) {
+      expect.soft(store.read()).toMatchObject({
+        pending: 0, deliveredNextStep: 0, deliveredSameSession: 0, terminalStatus: 'failed',
+        unconsumedWarned: 1,
+        instructions: [expect.objectContaining({ content: intervention, state: 'unconsumedWarned' })],
+      });
+    }
+    const failure = state.stepOutputs.get(review.name);
+    expect(failure).toMatchObject({ status: 'error', error: expect.any(String) });
+    expect(failure?.error).not.toBe(refusal);
+    if (outcome === 'error') expect(failure?.error).toBe(freshFailure);
+    if (outcome === 'empty') expect(failure?.error).toBe('Phase 1 returned empty output');
+    expect(state.stepOutputs.get(reviewers.name)).toMatchObject({ status: 'error', error: failure?.error });
+    expect(abort).toHaveBeenCalledExactlyOnceWith(
+      state, failure?.error, 'step_error', expect.objectContaining({ step: review.name, error: failure?.error }),
+    );
+  });
+
+  it.each([
+    { outcome: 'response', pending: true, resume: true },
+    { outcome: 'exception', pending: true, resume: true },
+    { outcome: 'before dispatch', pending: true, resume: true },
+    { outcome: 'response', pending: false, resume: true },
+    { outcome: 'exception', pending: false, resume: true },
+    { outcome: 'response', pending: false, resume: false },
+  ] as const)('routes an inactivity timeout ($outcome, intervention: $pending, resume: $resume)', async ({
+    outcome, pending, resume,
+  }) => {
+    const { RuleEvaluator } = await vi.importActual<typeof import('../core/workflow/evaluation/index.js')>(
+      '../core/workflow/evaluation/index.js',
+    );
+    mockRuleEvaluation.mockImplementation((step, selection, context) => new RuleEvaluator(step, context).evaluate(selection));
+    const store = new LiveInterventionFileStore(projectCwd, REPORT_DIR);
+    const siblingCompleted = createDeferred<void>();
+    const freshStarted = createDeferred<AbortSignal>();
+    const workflowAbort = new AbortController();
+    const oldSession = 'saved-review';
+    const sessions: Array<string | undefined> = [];
+    const timeoutMs = resolveProviderCallTimeoutMs(undefined);
+    const timeoutReason = createPartTimeoutReason(timeoutMs);
+    const rules = [makeRule('approved', 'COMPLETE')];
+    const reviewers = makeStep('reviewers', {
+      concurrency: 2,
+      parallel: [
+        makeStep('review', { session: 'continue', sessionKey: 'review', rules }),
+        makeStep('sibling', { rules }),
+      ],
+      rules: [
+        ...(!pending ? [makeRule('any("error")', 'reviewers')] : []),
+        makeRule('all("approved")', 'COMPLETE'),
+      ],
+    });
+    vi.mocked(runAgent).mockImplementation(async (persona, instruction, options) => {
+      if (persona === '../personas/sibling.md') {
+        markProviderDispatch(persona, instruction, options);
+        return makeResponse({ content: 'Sibling approved' });
+      }
+      sessions.push(options.sessionId);
+      if (outcome !== 'before dispatch' || sessions.length !== 2) {
+        markProviderDispatch(persona, instruction, options);
+      }
+      if (resume && options.sessionId === oldSession) {
+        return makeResponse({ status: 'error', content: '', error: 'Resume refused',
+          failureCategory: 'session_continuation_unsupported' });
+      }
+      if (sessions.length > (resume ? 2 : 1)) return makeResponse({ content: 'Review approved' });
+      const signal = options.abortSignal;
+      if (signal === undefined) throw new Error('Expected the sub-step inactivity signal');
+      const stopped = new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
+      freshStarted.resolve(signal);
+      await stopped;
+      if (outcome !== 'response') signal.throwIfAborted();
+      return makeResponse({ status: 'error', content: '', error: timeoutReason, failureCategory: 'part_timeout' });
+    });
+    engine = new WorkflowEngine({
+      name: 'parallel-resume-timeout', maxSteps: 5, initialStep: reviewers.name, steps: [reviewers],
+    }, projectCwd, 'test task', {
+      ...createEngineOptions(projectCwd, store), model: 'test', abortSignal: workflowAbort.signal,
+      ...(resume ? { initialSessions: { [JSON.stringify(['review', 'mock', 'test'])]: oldSession } } : {}),
+    });
+    engine.on('parallel:step_complete', (step, response) => {
+      if (step.name === 'sibling' && response.status === 'done') siblingCompleted.resolve(undefined);
+    });
+    const abort = vi.fn();
+    engine.on('workflow:abort', abort);
+
+    const writeLog = vi.spyOn(DebugLogger.getInstance(), 'writeLog');
+    vi.useFakeTimers();
+    try {
+      const run = engine.run();
+      const [signal] = await Promise.all([freshStarted.promise, siblingCompleted.promise]);
+      if (pending) await store.issue('Check the boundary before continuing');
+      expect(signal.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(timeoutMs);
+      const state = await run;
+
+      expect(signal.reason).toEqual(new Error(timeoutReason));
+      expect(workflowAbort.signal.aborted).toBe(false);
+      const siblingCalls = vi.mocked(runAgent).mock.calls.filter(([persona]) => persona === '../personas/sibling.md');
+      if (!resume) {
+        expect(state.status).toBe('completed');
+        expect(sessions).toHaveLength(2);
+        expect(siblingCalls).toHaveLength(2);
+        expect(abort).not.toHaveBeenCalled();
+        return;
+      }
+      if (outcome === 'before dispatch') {
+        expect(state.status).toBe('completed');
+        expect(sessions).toEqual([oldSession, undefined, undefined]);
+        expect(siblingCalls).toHaveLength(2);
+        expect(store.read()).toMatchObject({ deliveredNextStep: 1, unconsumedWarned: 0 });
+        expect(abort).not.toHaveBeenCalled();
+        return;
+      }
+      expect.soft(state.status).toBe('aborted');
+      expect.soft(sessions).toEqual([oldSession, undefined]);
+      expect.soft(siblingCalls).toHaveLength(1);
+      expect.soft(state.stepOutputs.get('sibling')).toMatchObject({ status: 'done', content: 'Sibling approved' });
+      expect.soft(store.read()).toMatchObject({
+        deliveredNextStep: 0, deliveredSameSession: 0, unconsumedWarned: pending ? 1 : 0,
+      });
+      expect(writeLog).toHaveBeenCalledWith('WARN', 'phase1-recovery',
+        'Phase 1 resume recovery failed to transfer the previous attempt', expect.objectContaining({ attempt: 2 }));
+      expect(abort).toHaveBeenCalledExactlyOnceWith(
+        state, timeoutReason, 'step_error', expect.objectContaining({ step: 'review', error: timeoutReason, failureCategory: 'part_timeout' }),
+      );
+    } finally {
+      vi.useRealTimers();
+      writeLog.mockRestore();
+    }
+  });
+
+  it.each([
+    'none', 'sibling', 'gate', 'parent judgment', 'child', 'child with return', 'child with auto-selected label', 'child with new review',
+  ] as const)(
+    'handles a failed fresh retry after selecting the earlier successful response (%s)', async (interventionAt) => {
+      const store = new LiveInterventionFileStore(projectCwd, REPORT_DIR);
+      const selectedSuccess = createDeferred<void>();
+      const waitingStarted = createDeferred<void>();
+      const releaseWaiting = createDeferred<void>();
+      const gateStarted = join(projectCwd, 'gate-started');
+      const gateRelease = join(projectCwd, 'gate-release');
+      const instruction = 'Check the boundary after the response was selected';
+      const error = 'Fresh review failed';
+      const hasNewChildReview = interventionAt === 'child with new review';
+      const usesChild = interventionAt.startsWith('child');
+      const childReturnsVerdict = interventionAt === 'child with return';
+      const childPostprocessRules = childReturnsVerdict
+        ? [{ condition: makeRule('when(true)', 'COMPLETE').condition, returnValue: 'approved' }]
+        : [makeRule(interventionAt === 'child with auto-selected label' ? 'approved' : 'when(true)', 'COMPLETE')];
+      if (usesChild) {
+        const { RuleEvaluator } = await vi.importActual<typeof import('../core/workflow/evaluation/index.js')>(
+          '../core/workflow/evaluation/index.js',
+        );
+        mockRuleEvaluation.mockImplementation((step, selection, context) => step.name === 'child-postprocess'
+          ? new RuleEvaluator(step, context).evaluate(selection)
+          : { index: 0, method: 'phase3_tag' });
+      }
+      const reviewSessions: Array<string | undefined> = [];
+      const rules = [makeRule('approved', 'COMPLETE')];
+      const review = makeStep('review', {
+        session: 'continue',
+        rules,
+        completionRetry: { minRetry: 1, maxRetry: 1, retryInstruction: 'Recheck the boundary' },
+        ...(interventionAt === 'gate' ? {
+          qualityGates: [{
+            type: 'command', name: 'selection-gate', runAt: 'before_report',
+            command: 'node selection-gate.mjs', guidance: 'Wait for the test to release this gate.',
+          }],
+        } : {}),
+      });
+      if (interventionAt === 'gate') {
+        writeFileSync(join(projectCwd, 'selection-gate.mjs'), [
+          "import { existsSync, writeFileSync } from 'node:fs';",
+          "writeFileSync('gate-started', 'ready');",
+          "const timer = setInterval(() => { if (existsSync('gate-release')) clearInterval(timer); }, 10);",
+        ].join('\n'));
+      }
+      const child: WorkflowConfig = {
+        name: 'completed-child-review', initialStep: 'child-parallel', maxSteps: 10,
+        subworkflow: { callable: true },
+        steps: [
+          makeStep('child-parallel', {
+            parallel: [review], rules: [makeRule('all("approved")', hasNewChildReview ? 'new-review' : 'child-postprocess')],
+          }),
+          ...(hasNewChildReview ? [makeStep('new-review', { rules: [makeRule('approved', 'child-postprocess')] })] : []),
+          makeStep('child-postprocess', { kind: 'system', rules: childPostprocessRules }),
+        ],
+      };
+      const childCall = {
+        kind: 'workflow_call' as const, name: 'delegate', personaDisplayName: 'delegate', instruction: '',
+        call: child.name, rules: [makeRule(childReturnsVerdict ? 'approved' : 'COMPLETE', 'COMPLETE')],
+      };
+      const reviewers = makeStep('reviewers', {
+        concurrency: 3,
+        parallel: [usesChild ? childCall : review, makeStep('sibling', { rules }), makeStep('waiting', { rules })],
+        rules: interventionAt === 'parent judgment'
+          ? [makeRule('approved', 'COMPLETE'), makeRule('rejected', 'ABORT')]
+          : [makeRule('all("approved")', 'COMPLETE')],
+      });
+      let interventionIssued = false;
+      vi.mocked(runStatusJudgmentPhase).mockImplementation(async (step) => {
+        if (interventionAt === 'parent judgment' && step.name === 'reviewers' && !interventionIssued) {
+          interventionIssued = true;
+          await store.issue(instruction);
+        }
+        return { label: 'approved', method: 'auto_select' };
+      });
+      vi.mocked(runAgent).mockImplementation(async (persona, prompt, options) => {
+        markProviderDispatch(persona, prompt, options);
+        if (options.internalAgentName === 'review-completion-judge') {
+          return makeResponse({ structuredOutput: { complete: true, reason: 'covered', missing_paths: [] } });
+        }
+        if (persona === '../personas/waiting.md') {
+          waitingStarted.resolve(undefined);
+          await releaseWaiting.promise;
+          return makeResponse({ content: 'Waiting sibling approved' });
+        }
+        if (persona === '../personas/sibling.md') return makeResponse({ content: 'Sibling approved' });
+        if (persona === '../personas/new-review.md') return makeResponse({ content: 'The independent review approved' });
+        reviewSessions.push(options.sessionId);
+        if (reviewSessions.length === 2) {
+          return makeResponse({ status: 'error', content: '', error: 'Initial provider error', failureCategory: 'provider_error' });
+        }
+        if (reviewSessions.length === 3) return makeResponse({ status: 'error', content: '', error });
+        return makeResponse({ content: 'Earlier review approved', sessionId: 'review-session' });
+      });
+      engine = new WorkflowEngine({
+        name: 'late-intervention-review', maxSteps: 10, initialStep: reviewers.name, steps: [reviewers],
+      }, projectCwd, 'test task', {
+        ...createEngineOptions(projectCwd, store), model: 'test',
+        workflowCallResolver: () => child,
+      });
+      const callsCompleted = vi.fn();
+      engine.on('workflow_call:complete', callsCompleted);
+      engine.on('parallel:step_complete', (step, response) => {
+        if (step.name === (usesChild ? 'delegate' : 'review') && response.status === 'done') {
+          selectedSuccess.resolve(undefined);
+        }
+      });
+      const abort = vi.fn();
+      engine.on('workflow:abort', abort);
+      const execution = engine.run();
+      try {
+        await waitingStarted.promise;
+        if (interventionAt === 'gate') {
+          await vi.waitFor(() => expect(existsSync(gateStarted)).toBe(true));
+          await store.issue(instruction);
+          writeFileSync(gateRelease, 'ready');
+        } else if (interventionAt === 'sibling' || usesChild) {
+          await selectedSuccess.promise;
+          await store.issue(instruction);
+        }
+        releaseWaiting.resolve(undefined);
+        const state = await execution;
+        if (hasNewChildReview) {
+          expect(reviewSessions.slice(0, 3)).toEqual([undefined, 'review-session', undefined]);
+          expect(state.status).toBe('completed');
+          expect(store.read()).toMatchObject({ deliveredNextStep: 1, unconsumedWarned: 0 });
+          expect(vi.mocked(runAgent).mock.calls.filter(([persona]) => persona === '../personas/new-review.md')).toHaveLength(2);
+          expect(callsCompleted).toHaveBeenCalledTimes(2);
+          expect(abort).not.toHaveBeenCalled();
+          return;
+        }
+        expect.soft(reviewSessions).toEqual([undefined, 'review-session', undefined]);
+        for (const sibling of ['sibling', 'waiting']) {
+          expect.soft(vi.mocked(runAgent).mock.calls.filter(([persona]) => persona === `../personas/${sibling}.md`)).toHaveLength(1);
+          expect.soft(state.stepOutputs.get(sibling)?.status).toBe('done');
+        }
+        if (interventionAt === 'none') {
+          expect(state.status).toBe('completed');
+          expect(state.stepOutputs.get('review')?.content).toBe('Earlier review approved');
+          expect(abort).not.toHaveBeenCalled();
+          return;
+        }
+        if (usesChild) {
+          expect(callsCompleted).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            result: expect.objectContaining({
+              status: 'completed', ...(childReturnsVerdict ? { returnValue: 'approved' } : {}),
+            }),
+          }));
+          expect(vi.mocked(runStatusJudgmentPhase)).not.toHaveBeenCalledWith(
+            expect.objectContaining({ name: 'child-postprocess' }), expect.anything(),
+          );
+        }
+        expect.soft(state.status).toBe('aborted');
+        expect.soft(store.read()).toMatchObject({ deliveredNextStep: 0, deliveredSameSession: 0, unconsumedWarned: 1 });
+        expect(abort).toHaveBeenCalledExactlyOnceWith(
+          state, error, 'step_error', expect.objectContaining({ step: 'review', error }),
+        );
+      } finally {
+        releaseWaiting.resolve(undefined);
+        if (interventionAt === 'gate') writeFileSync(gateRelease, 'cleanup');
+        await execution.catch(() => undefined);
+      }
+    },
+  );
+
+  it.each([
+    { intermediary: false, handlesAbort: false, freshFailure: true },
+    { intermediary: true, handlesAbort: false, freshFailure: true },
+    { intermediary: false, handlesAbort: true, freshFailure: true },
+    { intermediary: false, handlesAbort: false, freshFailure: false },
+  ])('preserves a child fresh-send abort with an outer instruction (intermediary: $intermediary, ABORT rule: $handlesAbort, fresh failure: $freshFailure)', async ({
+    intermediary, handlesAbort, freshFailure,
+  }) => {
+    const store = new LiveInterventionFileStore(projectCwd, REPORT_DIR);
+    const siblingCompleted = createDeferred<void>();
+    const oldSession = 'saved-child-review';
+    const childFailure = 'Fresh child review failed';
+    const sessions: Array<string | undefined> = [];
+    const rules = [makeRule('approved', 'COMPLETE')];
+    const delegate = (name: string, call: string, handleAbort = false) => ({
+      name, personaDisplayName: name, instruction: '', kind: 'workflow_call' as const, call,
+      rules: [makeRule('COMPLETE', 'COMPLETE'), ...(handleAbort ? [makeRule('ABORT', 'COMPLETE')] : [])],
+    });
+    const child: WorkflowConfig = {
+      name: 'failed-child', subworkflow: { callable: true }, maxSteps: 10, initialStep: 'child-parallel',
+      steps: [makeStep('child-parallel', {
+        parallel: [makeStep('child-review', { session: 'continue', sessionKey: 'child-review', rules })],
+        rules: [makeRule('all("approved")', 'COMPLETE')],
+      })],
+    };
+    const middle: WorkflowConfig = {
+      name: 'middle', subworkflow: { callable: true }, maxSteps: 10, initialStep: 'child-delegate',
+      steps: [delegate('child-delegate', child.name)],
+    };
+    const outer = makeStep('reviewers', {
+      concurrency: 2,
+      parallel: [delegate('delegated', intermediary ? middle.name : child.name, handlesAbort), makeStep('sibling', { rules })],
+      rules: [makeRule('all("approved")', 'COMPLETE')],
+    });
+    vi.mocked(runAgent).mockImplementation(async (persona, instruction, options) => {
+      markProviderDispatch(persona, instruction, options);
+      if (persona === '../personas/sibling.md') return makeResponse({ content: 'Sibling approved' });
+      sessions.push(options.sessionId);
+      if (freshFailure && sessions.length === 1) return makeResponse({ status: 'error', content: '', error: 'Resume refused',
+        failureCategory: 'session_continuation_unsupported' });
+      if (sessions.length === (freshFailure ? 2 : 1)) {
+        await siblingCompleted.promise;
+        await store.issue('Check the outer boundary');
+        return makeResponse({
+          status: 'error', content: '', error: childFailure,
+          ...(freshFailure ? {} : { failureCategory: 'session_verification_failed' }),
+        });
+      }
+      return makeResponse({ content: 'Child approved' });
+    });
+    engine = new WorkflowEngine({
+      name: 'outer-parallel-child-recovery', maxSteps: 10, initialStep: outer.name, steps: [outer],
+    }, projectCwd, 'test task', {
+      ...createEngineOptions(projectCwd, store), model: 'test',
+      initialSessions: { [JSON.stringify(['child-review', 'mock', 'test'])]: oldSession },
+      workflowCallResolver: ({ step }) => step.call === child.name ? child : middle,
+    });
+    engine.on('parallel:step_complete', (step, response) => {
+      if (step.name === 'sibling' && response.status === 'done') siblingCompleted.resolve(undefined);
+    });
+    const abort = vi.fn();
+    engine.on('workflow:abort', abort);
+    const state = await engine.run();
+    const siblingCalls = vi.mocked(runAgent).mock.calls.filter(([persona]) => persona === '../personas/sibling.md');
+    if (freshFailure) expect.soft(sessions.slice(0, 2)).toEqual([oldSession, undefined]);
+    expect.soft(state.stepOutputs.get('sibling')).toMatchObject({ status: 'done', content: 'Sibling approved' });
+    if (handlesAbort || !freshFailure) {
+      expect(state.status).toBe('completed');
+      expect(siblingCalls).toHaveLength(2);
+      expect(store.read()).toMatchObject({ deliveredNextStep: 1, unconsumedWarned: 0 });
+      return;
+    }
+    expect.soft(sessions).toHaveLength(2);
+    expect.soft(siblingCalls).toHaveLength(1);
+    expect.soft(state.status).toBe('aborted');
+    expect.soft(store.read()).toMatchObject({ deliveredNextStep: 0, deliveredSameSession: 0, unconsumedWarned: 1 });
+    expect(abort).toHaveBeenCalledExactlyOnceWith(
+      state, childFailure, 'step_error', expect.objectContaining({ step: 'child-review', error: childFailure }),
+    );
   });
 
   it('delivers a completed gate failure with a live instruction only to its own sub-step', async () => {

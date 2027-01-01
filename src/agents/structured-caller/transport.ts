@@ -1,5 +1,5 @@
 import type { AgentResponse, Language, PermissionMode } from '../../core/models/types.js';
-import { hasSessionContinuationFailure } from '../../core/models/response.js';
+import { isRecoverableSessionResumeFailure } from '../../core/models/response.js';
 import type { StepProviderOptions } from '../../core/models/workflow-types.js';
 import { validateStructuredOutputAgainstSchema } from '../../core/workflow/engine/structured-output-schema-validator.js';
 import { resolveAllowedToolsForProvider } from '../../core/workflow/engine/engine-provider-options.js';
@@ -240,7 +240,7 @@ export async function executeStructuredAgent<T extends Record<string, unknown>>(
     }
     const returnResponse = options.sessionRetryPolicy === 'single_attempt' || (
       options.sessionRetryPolicy === 'return_resume_refusal'
-      && hasSessionContinuationFailure(response)
+      && isRecoverableSessionResumeFailure(response)
     );
     if (response.failureCategory !== undefined && !returnResponse) {
       throw createAgentResponseFailureError(response, `Structured agent "${options.name}" did not complete`);

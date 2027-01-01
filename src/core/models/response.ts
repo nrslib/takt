@@ -66,7 +66,7 @@ export interface AgentResponse {
   /** Machine-readable failure classification normalized at the provider boundary */
   failureCategory?: AgentFailureCategory;
   /** Session failure evidence used by Phase 1 recovery independently of the reported diagnostic. */
-  sessionFailureReason?: 'new_session_id_collision' | 'resume_refused';
+  sessionFailureReason?: 'new_session_id_collision' | 'resume_refused' | 'resume_process_exited';
   /** Matched rule index (0-based) when rules-based detection was used */
   matchedRuleIndex?: number;
   /** How the rule match was detected */
@@ -96,9 +96,9 @@ export interface AgentResponse {
   debugInfo?: Record<string, unknown>;
 }
 
-/** Keep continuation evidence when post-exit cleanup supplies the provider diagnostic. */
-export function hasSessionContinuationFailure(response: AgentResponse): boolean {
+export function isRecoverableSessionResumeFailure(response: AgentResponse): boolean {
+  if (response.status !== 'error' || response.sessionFailureReason === 'new_session_id_collision') return false;
   return response.failureCategory === AGENT_FAILURE_CATEGORIES.SESSION_CONTINUATION_UNSUPPORTED
     || (response.failureCategory === AGENT_FAILURE_CATEGORIES.PROVIDER_ERROR
-      && response.sessionFailureReason === 'resume_refused');
+      && (response.sessionFailureReason === 'resume_refused' || response.sessionFailureReason === 'resume_process_exited'));
 }

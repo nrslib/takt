@@ -84,11 +84,12 @@ import {
 import { evaluatePostExecutionRules } from './post-execution-rule-evaluator.js';
 import { determineRuleTransition } from './transitions.js';
 import { buildScopedStepIterationIdentity } from '../step-iteration-identity.js';
-import { createRunFailure } from '../run/run-failure.js';
+import { createRunFailure, isFreshRetryFailure } from '../run/run-failure.js';
 import {
   completeObservedPhase1Attempt,
   executeObservedPhase1Attempt,
   PHASE1_EMPTY_OUTPUT_ERROR,
+  type Phase1Attempt,
   phase1SessionRetryPolicy,
   runPhase1WithEmptyRecovery,
 } from './phase1-empty-recovery.js';
@@ -131,6 +132,8 @@ type ParallelSubStepResult = {
   workflowCallExecutionRejected?: boolean;
   executionRejected?: boolean;
   resumeRecoveryFailed?: boolean;
+  freshRetryFailure?: AgentResponse;
+  deferredFreshRetryFailure?: StepRunResult['deferredFreshRetryFailure'];
   terminalOperation?: StepRunResult['terminalOperation'];
   writtenReportNames?: readonly string[];
 };
@@ -167,6 +170,13 @@ type ParallelProgressNotesRequest = {
   readonly identityInstruction: string;
   retryInstruction: string;
 };
+
+class Phase1FreshRetryTimeoutError extends Error {
+  constructor(cause: unknown, readonly resumedAfterRefusal: boolean) {
+    super(getErrorMessage(cause), { cause });
+    this.name = 'Phase1FreshRetryTimeoutError';
+  }
+}
 
 class LiveInterventionParallelRestart extends Error {
   constructor(
@@ -619,9 +629,10 @@ export class ParallelRunner {
       restartRequested = true;
       throw new LiveInterventionParallelRestartRequested(parentOccurrence);
     };
+    const deferredFreshRetryFailures = new Map<string, NonNullable<StepRunResult['deferredFreshRetryFailure']>>();
     const restartIfLiveInterventionPending = (parentOccurrence?: number): void => {
       throwIfAbortRequested();
-      if (hasPendingOutsideDelivery(liveIntervention, liveDelivery)) {
+      if (deferredFreshRetryFailures.size === 0 && hasPendingOutsideDelivery(liveIntervention, liveDelivery)) {
         requestRestart(parentOccurrence);
       }
     };
@@ -660,6 +671,35 @@ export class ParallelRunner {
     };
     // The active deadline can hide the workflow signal once a sub-step enters its scope.
     const workflowAbortSignal = this.resolveAbortSignal();
+    const throwIfRunAborted = (): void => {
+      workflowAbortSignal?.throwIfAborted();
+      machineCheckAbortController?.signal.throwIfAborted();
+    };
+    const dispatchedFreshRetries = new Map<string, NonNullable<Phase1Attempt['freshRetryReason']>>();
+    const trackPhase1Dispatch = (
+      stepName: string,
+      attempt: Phase1Attempt,
+      onDispatch: RunAgentOptions['onDispatch'],
+    ): RunAgentOptions['onDispatch'] => {
+      dispatchedFreshRetries.delete(stepName);
+      const reason = attempt.freshRetryReason;
+      if (reason === undefined) return onDispatch;
+      return (permissionMode) => {
+        dispatchedFreshRetries.set(stepName, reason);
+        onDispatch?.(permissionMode);
+      };
+    };
+    const preserveFreshRetryTimeout = (stepName: string, signal: AbortSignal | undefined): void => {
+      throwIfRunAborted();
+      if (signal?.aborted === true) {
+        const reason = dispatchedFreshRetries.get(stepName);
+        if (reason !== undefined) throw new Phase1FreshRetryTimeoutError(signal.reason, reason === 'resume_refusal_fresh');
+        signal.throwIfAborted();
+      }
+    };
+    const hasPendingIntervention = (): boolean => (
+      restartRequested || hasPendingOutsideDelivery(liveIntervention, liveDelivery)
+    );
     const resolveSubStepAbortSignal = (agentAbortSignal?: AbortSignal): AbortSignal | undefined => {
       if (machineCheckAbortController === undefined) return agentAbortSignal;
       const signals = [...new Set([
@@ -818,6 +858,9 @@ export class ParallelRunner {
       const deadline = executionDeadlineContext.begin(key, providerInfo);
       try {
         return await executionDeadlineContext.runWith(deadline, operation);
+      } catch (error) {
+        if (error instanceof Phase1ResumeRecoveryError) preserveFreshRetryTimeout(subStep.name, deadline.signal);
+        throw error;
       } finally {
         executionDeadlineContext.finish(key);
       }
@@ -940,7 +983,7 @@ export class ParallelRunner {
                 )
               : undefined;
             subStepInstructionByName.set(subStep.name, '');
-            return await this.runWorkflowCallSubStep(
+            const child = await this.runWorkflowCallSubStep(
               step.inputReports === undefined || subStep.inputReports !== undefined
                 ? subStep
                 : { ...subStep, inputReports: step.inputReports },
@@ -952,6 +995,10 @@ export class ParallelRunner {
               scopedWorkflowCallLiveIntervention,
               resolveSubStepAbortSignal(),
             );
+            if (child.deferredFreshRetryFailure !== undefined) {
+              deferredFreshRetryFailures.set(subStep.name, child.deferredFreshRetryFailure);
+            }
+            return child;
           }
           if (!isAgentParallelSubStep(subStep)) {
             throw new Error(`Unsupported parallel sub-step kind for "${subStep.name}"`);
@@ -1166,6 +1213,7 @@ export class ParallelRunner {
                     sessionId,
                     validateSessionForDispatch: attempt.validateSessionForDispatch,
                     sessionRetryPolicy: phase1SessionRetryPolicy(attempt),
+                    onDispatch: trackPhase1Dispatch(subStep.name, attempt, agentCallOptions.onDispatch),
                     onPromptResolved,
                   },
                   attempt.recoveryContext,
@@ -1224,7 +1272,11 @@ export class ParallelRunner {
         if (!promptResolvedAttempts.has(phase1Result.finalAttempt.sequence)) {
           throw new Error(`Missing prompt parts for phase start: ${subStep.name}:1`);
         }
-        restartIfLiveInterventionPending();
+        if (phase1Result.freshRetryFailure !== undefined) {
+          preserveFreshRetryTimeout(subStep.name, this.resolveAbortSignal());
+        } else {
+          restartIfLiveInterventionPending();
+        }
         if (subResponse.error === PHASE1_EMPTY_OUTPUT_ERROR) {
           log.info('Phase 1 returned empty output for parallel sub-step, treating as error', {
             step: subStep.name,
@@ -1267,6 +1319,7 @@ export class ParallelRunner {
             instruction: phase1Instruction,
             providerInfo: subPm,
             resumeRecoveryFailed: phase1Result.recovery?.resumeRecoveryFailed,
+            freshRetryFailure: phase1Result.freshRetryFailure,
             ...(subResponse.status === 'blocked' || subResponse.status === 'rate_limited'
               ? {
                   terminalOperation: {
@@ -1290,6 +1343,7 @@ export class ParallelRunner {
             initialResponse: subResponse,
             isSessionDiscarded: (sessionId) => isSessionDiscarded(subSessionKey, sessionId),
             signal: abortSignal,
+            hasPendingIntervention,
             executeRetry: async (instruction, sessionId) => {
               // Completion retry prefixes this attempt's original instruction; retain only its retry suffix across restarts.
               const retrySuffix = instruction.slice(subInstruction.text.length);
@@ -1351,6 +1405,7 @@ export class ParallelRunner {
                           sessionId: attemptSessionId,
                           validateSessionForDispatch: attempt.validateSessionForDispatch,
                           sessionRetryPolicy: phase1SessionRetryPolicy(attempt),
+                          onDispatch: trackPhase1Dispatch(subStep.name, attempt, agentCallOptions.onDispatch),
                           onPromptResolved,
                         },
                         attempt.recoveryContext,
@@ -1392,6 +1447,7 @@ export class ParallelRunner {
                   );
                 },
               });
+              if (retry.freshRetryFailure !== undefined) preserveFreshRetryTimeout(subStep.name, this.resolveAbortSignal());
               const response = this.deps.stepExecutor.finalizeObservedReviewerAttempt({
                 eventStep: subStep,
                 executableStep: executableSubStep,
@@ -1408,9 +1464,16 @@ export class ParallelRunner {
                   usage,
                 ),
               });
-              return { response, recovery: retry.recovery };
+              return { response, recovery: retry.recovery, freshRetryFailure: retry.freshRetryFailure };
             },
           });
+          const { freshRetryFailure } = completion;
+          if (freshRetryFailure !== undefined && completion.response.status === 'done') {
+            const deferred = this.toRunFailure({
+              subStep, response: freshRetryFailure, instruction: phase1Instruction, freshRetryFailure,
+            });
+            if (deferred !== undefined) deferredFreshRetryFailures.set(subStep.name, deferred);
+          }
           subResponse = completion.response;
           if (completion.reviewerSessionId !== undefined) {
             updatePersonaSessionForAttempt(subSessionKey, completion.reviewerSessionId);
@@ -1431,6 +1494,7 @@ export class ParallelRunner {
               instruction: phase1Instruction,
               providerInfo: subPm,
               resumeRecoveryFailed: completion.resumeRecoveryFailed,
+              freshRetryFailure,
               durationMs: Math.max(0, subResponse.timestamp.getTime() - startedAt),
             };
           }
@@ -1743,6 +1807,16 @@ export class ParallelRunner {
         ? result.value.response.machineCheckAbort === true
         : result.reason instanceof WorkflowCallAbortedError && result.reason.failure.kind === 'machine_check'
     ));
+    const isRejectedFreshRetry = (reason: unknown, subStep: WorkflowStep): boolean => (
+      phase1ProviderInfoByStep.has(subStep.name)
+        && (reason instanceof Phase1ResumeRecoveryError || reason instanceof Phase1FreshRetryTimeoutError)
+    );
+    const hasFreshRetryFailure = settled.some((result, index) => (
+      result.status === 'fulfilled'
+        ? result.value.freshRetryFailure !== undefined
+        : isRejectedFreshRetry(result.reason, subSteps[index]!)
+          || (result.reason instanceof WorkflowCallAbortedError && isFreshRetryFailure(result.reason.failure))
+    ));
     for (const result of settled) {
       const rejectedChild = result.status === 'rejected'
         ? getWorkflowCallChildExecutionState(result.reason)
@@ -1769,8 +1843,8 @@ export class ParallelRunner {
         invalidatePersonaSessionIfExpected(state, sessionKey, sessionId, updatePersonaSessionForAttempt);
       }
     };
-    if (!hasTerminalMachineCheckAbort
-      && (restartRequested || hasPendingOutsideDelivery(liveIntervention, liveDelivery))) {
+    const interventionPending = hasPendingIntervention();
+    if (!hasTerminalMachineCheckAbort && !hasFreshRetryFailure && deferredFreshRetryFailures.size === 0 && interventionPending) {
       if (liveIntervention === undefined) {
         throw new Error('Live intervention restart requested without a live intervention channel');
       }
@@ -1815,7 +1889,9 @@ export class ParallelRunner {
             ? {}
             : { machineCheckEvidence: machineCheckAbortFailure.machineCheckEvidence }),
         }),
-        ...(isProviderStreamParseError(result.reason)
+        ...(result.reason instanceof Phase1FreshRetryTimeoutError
+          ? { failureCategory: AGENT_FAILURE_CATEGORIES.PART_TIMEOUT }
+          : isProviderStreamParseError(result.reason)
           ? { failureCategory: result.reason.failureCategory }
           : isAgentFailureError(result.reason)
             ? { failureCategory: result.reason.failureCategory }
@@ -1825,16 +1901,19 @@ export class ParallelRunner {
       const startedAt = subStepStartedAtByName.get(failedStep.name);
       const instruction = subStepInstructionByName.get(failedStep.name);
       const childExecutionState = getWorkflowCallChildExecutionState(result.reason);
-      const resumeRecoveryFailed = result.reason instanceof Phase1ResumeRecoveryError;
+      const resumeRecoveryFailed = result.reason instanceof Phase1ResumeRecoveryError
+        || (result.reason instanceof Phase1FreshRetryTimeoutError && result.reason.resumedAfterRefusal);
+      const freshRetryFailed = isRejectedFreshRetry(result.reason, failedStep);
       return {
         subStep: failedStep,
         response: errorResponse,
         instruction: instruction === undefined ? '' : instruction,
-        providerInfo: resumeRecoveryFailed
+        providerInfo: freshRetryFailed
           ? phase1ProviderInfoByStep.get(failedStep.name)
           : routedProviderInfoByStep.get(failedStep.name),
         executionRejected: true,
         resumeRecoveryFailed,
+        ...(freshRetryFailed ? { freshRetryFailure: errorResponse } : {}),
         ...(workflowCallFailure === undefined ? {} : { workflowCallFailure }),
         durationMs: startedAt === undefined
           ? 0
@@ -1872,6 +1951,30 @@ export class ParallelRunner {
     const gateDiagnostics = gateFailures.length > 0 ? { parallelBeforeReportGateFailures: gateFailures } : {};
     const terminalParentContext = { step, state, stepIteration, subResults, gateDiagnostics };
     const terminalResults = this.collectTerminalResults(subResults);
+    const deferredFailureResult = subResults.find((result) => deferredFreshRetryFailures.has(result.subStep.name));
+    const deferredFreshRetryFailure = deferredFailureResult === undefined
+      ? undefined : deferredFreshRetryFailures.get(deferredFailureResult.subStep.name);
+    const settlePendingIntervention = (restartParent: boolean): StepRunResult | undefined => {
+      const pending = hasPendingIntervention();
+      if (restartParent || pending) throwIfAbortRequested();
+      if (!pending) return undefined;
+      if (deferredFailureResult === undefined || deferredFreshRetryFailure === undefined) {
+        if (restartParent) requestRestart(parallelParentOccurrence);
+        return undefined;
+      }
+      const response: AgentResponse = {
+        persona: deferredFailureResult.response.persona,
+        status: 'error', content: '', timestamp: new Date(), error: deferredFreshRetryFailure.error,
+        failureCategory: deferredFreshRetryFailure.failureCategory,
+      };
+      state.stepOutputs.set(deferredFailureResult.subStep.name, response);
+      this.explicitErrorAttemptsByStep.delete(step.name);
+      const primaryFailure = { ...deferredFailureResult, response, workflowCallFailure: deferredFreshRetryFailure };
+      return this.createTerminalParentResult({
+        ...terminalParentContext, terminalResults: [primaryFailure], status: 'error',
+        providerInfo: primaryFailure.providerInfo ?? parentPm, primaryFailure,
+      });
+    };
     const machineCheckAbortResult = terminalResults.find(
       (result) => result.response.machineCheckAbort === true,
     );
@@ -1912,7 +2015,9 @@ export class ParallelRunner {
       (result) => isSessionResumeFailureCategory(result.response.failureCategory),
     ) ?? terminalResults.find(
       (result) => result.resumeRecoveryFailed === true,
-    );
+    ) ?? (interventionPending
+      ? terminalResults.find((result) => result.freshRetryFailure !== undefined)
+      : undefined);
     const rateLimitedResult = terminalResults.find((r) => r.response.status === 'rate_limited');
     if (terminalError !== undefined || rateLimitedResult !== undefined) {
       this.explicitErrorAttemptsByStep.delete(step.name);
@@ -1926,6 +2031,8 @@ export class ParallelRunner {
         primaryFailure: terminalError,
       });
     }
+    const pendingDeferredFailure = settlePendingIntervention(false);
+    if (pendingDeferredFailure !== undefined) return pendingDeferredFailure;
     if (rateLimitedResult) {
       this.rateLimitedAttemptConclusionsByStep.set(step.name, {
         iteration: attemptIteration,
@@ -2048,7 +2155,8 @@ export class ParallelRunner {
         })),
       );
     }
-    restartIfLiveInterventionPending(parallelParentOccurrence);
+    const deferredBeforeJudgment = settlePendingIntervention(true);
+    if (deferredBeforeJudgment !== undefined) return deferredBeforeJudgment;
 
     // Aggregate sub-step outputs into the parent step response
     const aggregatedContent = subResults
@@ -2061,7 +2169,6 @@ export class ParallelRunner {
       .map((r) => r.instruction)
       .join('\n\n');
 
-    restartIfLiveInterventionPending(parallelParentOccurrence);
     const match = await evaluatePostExecutionRules(
       step,
       () => this.deps.optionsBuilder.buildPhaseRunnerContext(
@@ -2077,7 +2184,8 @@ export class ParallelRunner {
       ),
       parentRuleCtx,
     );
-    restartIfLiveInterventionPending(parallelParentOccurrence);
+    const deferredAfterJudgment = settlePendingIntervention(true);
+    if (deferredAfterJudgment !== undefined) return deferredAfterJudgment;
 
     const aggregatedResponse: AgentResponse = {
       persona: step.name,
@@ -2089,7 +2197,6 @@ export class ParallelRunner {
       ...(retryCount === undefined ? {} : { retryCount }),
     };
 
-    restartIfLiveInterventionPending();
     state.stepOutputs.set(step.name, aggregatedResponse);
     state.lastOutput = aggregatedResponse;
     this.deps.stepExecutor.persistPreviousResponseSnapshot(
@@ -2113,6 +2220,7 @@ export class ParallelRunner {
       response: aggregatedResponse,
       instruction: aggregatedInstruction,
       providerInfo: parentPm,
+      ...(deferredFreshRetryFailure === undefined ? {} : { deferredFreshRetryFailure }),
       ...(selectedFailure === undefined ? {} : { workflowCallFailure: selectedFailure }),
     };
   }
@@ -2162,6 +2270,8 @@ export class ParallelRunner {
         response: result.result.response,
         instruction: result.result.instruction,
         providerInfo: result.result.providerInfo,
+        ...(result.result.deferredFreshRetryFailure === undefined
+          ? {} : { deferredFreshRetryFailure: result.result.deferredFreshRetryFailure }),
         ...(result.result.terminalOperation !== undefined
           ? { terminalOperation: result.result.terminalOperation }
           : {}),
@@ -2511,6 +2621,7 @@ export class ParallelRunner {
       step: result.subStep.name,
       reason: failureError,
       error: failureError,
+      ...(result.freshRetryFailure === undefined ? {} : { freshRetryFailed: true }),
       ...(result.response.failureCategory === undefined
         ? {}
         : { failureCategory: result.response.failureCategory }),

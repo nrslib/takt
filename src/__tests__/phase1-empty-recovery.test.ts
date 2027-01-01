@@ -77,6 +77,11 @@ describe('Phase 1 empty response recovery', () => {
       expect(recovered.response.status).toBe(outcome === 'done' ? 'done' : 'error');
       expect(recovered.response.sessionId).toBeUndefined();
       expect(recovered.recovery).toEqual({ sessionDiscarded: true, resumeRecoveryFailed: outcome !== 'done' });
+      if (outcome === 'done') {
+        expect(recovered.freshRetryFailure).toBeUndefined();
+      } else {
+        expect(recovered.freshRetryFailure).toEqual(recovered.response);
+      }
     }
     expect(discardSession).toHaveBeenCalledWith('old');
     expect(execute).toHaveBeenCalledTimes(2);
@@ -636,6 +641,7 @@ describe('Phase 1 empty response recovery', () => {
     expect(execute).toHaveBeenCalledTimes(3);
     expect(result.response).toMatchObject({ status: 'error', error: 'resume refused' });
     expect(result.recovery).toEqual({ sessionDiscarded: false, resumeRecoveryFailed: true });
+    expect(result.freshRetryFailure).toBeUndefined();
   });
 
   it('propagates a thrown fresh retry as a terminal resume recovery failure', async () => {

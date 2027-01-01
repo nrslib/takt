@@ -58,6 +58,7 @@ export interface CompletionRetryEpisodeResult {
   readonly reviewerSessionId: string | undefined;
   readonly responseSessionDiscarded?: true;
   readonly resumeRecoveryFailed?: true;
+  readonly freshRetryFailure?: AgentResponse;
   readonly attempts: number;
   readonly diagnostic?: CompletionRetryDiagnostic;
 }
@@ -182,6 +183,7 @@ export async function runCompletionRetryEpisode(input: {
   readonly isSessionDiscarded?: (sessionId: string) => boolean;
   readonly onResponseDiscarded?: (response: AgentResponse) => void;
   readonly executeRetry: (attempt: CompletionRetryAttemptInput) => Promise<Phase1RecoveryResponse>;
+  readonly hasPendingIntervention?: () => boolean;
   readonly judge: (
     response: AgentResponse,
     attemptIndex: number,
@@ -225,12 +227,15 @@ export async function runCompletionRetryEpisode(input: {
         });
         const retryResponse = retry.response;
         if (retry.recovery?.sessionDiscarded === true) reviewerSessionId = undefined;
-        if (retry.recovery?.resumeRecoveryFailed === true) {
+        const { freshRetryFailure } = retry;
+        const resumeRecoveryFailed = retry.recovery?.resumeRecoveryFailed === true;
+        if (resumeRecoveryFailed || (freshRetryFailure !== undefined && input.hasPendingIntervention?.() === true)) {
           input.onResponseDiscarded?.(selectedResponse.response);
           return finish({
             response: retryResponse,
             reviewerSessionId,
-            resumeRecoveryFailed: true,
+            ...(resumeRecoveryFailed ? { resumeRecoveryFailed: true } : {}),
+            ...(freshRetryFailure === undefined ? {} : { freshRetryFailure }),
             attempts: attemptIndex + 1,
           });
         }
@@ -254,6 +259,7 @@ export async function runCompletionRetryEpisode(input: {
             return finish({
               ...selectedResponse,
               reviewerSessionId,
+              ...(freshRetryFailure === undefined ? {} : { freshRetryFailure }),
               attempts: attemptIndex + 1,
               diagnostic: {
                 kind: 'reviewer_retry_failed',

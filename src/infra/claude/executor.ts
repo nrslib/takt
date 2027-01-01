@@ -194,7 +194,8 @@ export class QueryExecutor {
         continue;
       }
       if (result.errorKind === 'rate_limit' || result.interrupted) break;
-      if (!options.callerManagedSession && !resumedWithoutSession && !result.toolUseObserved && result.error && executionOptions.sessionId
+      if (!options.returnResumeRefusal && !options.callerManagedSession && !resumedWithoutSession
+        && !result.toolUseObserved && result.error && executionOptions.sessionId
         && result.error.includes('exited with code') && !result.content) {
         log.info('Session resume may have failed, retrying without resume', {
           sessionId: executionOptions.sessionId, error: result.error,
@@ -545,9 +546,16 @@ export class QueryExecutor {
         toolUseObserved,
         AbortError,
       );
-      return !response.success && !response.interrupted && response.errorKind === undefined
-        && (rejectedResume || isClaudeSessionMissing(options.sessionId, stderrChunks.join('')))
-        ? { ...response, failureCategory: 'session_continuation_unsupported' } : response;
+      if (response.success || response.interrupted || response.errorKind !== undefined) return response;
+      if (rejectedResume || isClaudeSessionMissing(options.sessionId, stderrChunks.join(''))) {
+        return { ...response, failureCategory: 'session_continuation_unsupported' };
+      }
+      if (options.returnResumeRefusal && options.sessionId && !abortRequested
+        && !resultContent?.trim() && !lastAssistantMessageText.trim() && structuredOutput === undefined
+        && /^Claude Code process exited with code [1-9]\d*(?:\. stderr:|$)/.test(getErrorMessage(error))) {
+        return { ...response, failureCategory: 'provider_error', sessionFailureReason: 'resume_process_exited' };
+      }
+      return response;
     } finally {
       completePermissionMode?.();
       if (onExternalAbort && options.abortSignal) {

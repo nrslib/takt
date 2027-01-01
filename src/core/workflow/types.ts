@@ -1,4 +1,5 @@
 import type { ToolActivityDisplayMode } from '../../shared/tool-activity/types.js';
+import type { freshRetryFailureMarker } from './run/run-failure.js';
 import type { PermissionResult, PermissionUpdate } from './permission-types.js';
 import type {
   WorkflowStep,
@@ -181,6 +182,7 @@ export interface StepRunResult {
   instruction: string;
   providerInfo?: StepProviderInfo;
   workflowCallFailure?: WorkflowStepFailureSummary;
+  deferredFreshRetryFailure?: WorkflowStepFailureSummary;
   terminalOperation?: {
     readonly origin: FallbackOperationOrigin;
     readonly providerInfo: StepProviderInfo;
@@ -243,6 +245,7 @@ export type WorkflowAbortKind =
   | 'rule_no_match';
 
 export interface WorkflowStepFailureSummary {
+  [freshRetryFailureMarker]?: true;
   kind: WorkflowAbortKind;
   step: string;
   reason: string;
@@ -261,6 +264,7 @@ export interface WorkflowRunResult {
   state: WorkflowState;
   abort?: WorkflowAbortResult;
   returnValue?: string;
+  deferredFreshRetryFailure?: WorkflowStepFailureSummary;
 }
 
 export interface WorkflowCallChildEngine {

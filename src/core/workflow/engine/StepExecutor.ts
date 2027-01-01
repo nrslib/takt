@@ -380,6 +380,7 @@ export class StepExecutor {
     readonly isSessionDiscarded: (sessionId: string) => boolean;
     readonly onResponseDiscarded?: (response: AgentResponse) => void;
     readonly signal: AbortSignal | undefined;
+    readonly hasPendingIntervention?: () => boolean;
     readonly executeRetry: (
       instruction: string,
       sessionId: string | undefined,
@@ -389,6 +390,7 @@ export class StepExecutor {
     readonly reviewerSessionId: string | undefined;
     readonly responseSessionDiscarded?: true;
     readonly resumeRecoveryFailed?: true;
+    readonly freshRetryFailure?: AgentResponse;
     readonly diagnostic?: CompletionRetryDiagnostic;
   }> {
     const config = input.step.completionRetry;
@@ -560,12 +562,14 @@ export class StepExecutor {
         }
       },
       isAbort: (error) => isAbortError(error) || input.signal?.aborted === true,
+      hasPendingIntervention: input.hasPendingIntervention,
     });
     return {
       response: result.response,
       reviewerSessionId: result.reviewerSessionId,
       ...(result.responseSessionDiscarded === true ? { responseSessionDiscarded: true } : {}),
       ...(result.resumeRecoveryFailed === true ? { resumeRecoveryFailed: true } : {}),
+      ...(result.freshRetryFailure === undefined ? {} : { freshRetryFailure: result.freshRetryFailure }),
       ...(result.diagnostic === undefined ? {} : { diagnostic: result.diagnostic }),
     };
   }

@@ -716,6 +716,9 @@ export class WorkflowCallRunner {
           response,
           instruction: '',
           providerInfo,
+          ...(childResult.deferredFreshRetryFailure === undefined
+            ? {}
+            : { deferredFreshRetryFailure: childResult.deferredFreshRetryFailure }),
           ...(childResult.abortFailure === undefined
             ? {}
             : { workflowCallFailure: childResult.abortFailure }),
@@ -781,6 +784,9 @@ export class WorkflowCallRunner {
             response,
             instruction: '',
             providerInfo,
+            ...(childResult.deferredFreshRetryFailure === undefined
+              ? {}
+              : { deferredFreshRetryFailure: childResult.deferredFreshRetryFailure }),
             ...(childResult.abortFailure === undefined
               ? {}
               : { workflowCallFailure: childResult.abortFailure }),

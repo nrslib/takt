@@ -21,6 +21,7 @@ vi.mock('@anthropic-ai/claude-agent-sdk', async (original) => ({
 const oldSession = '00000000-0000-4000-8000-000000000099';
 const newSession = '00000000-0000-4000-8000-000000000100';
 const missingSession = `No conversation found with session ID: ${oldSession}`;
+const processExit = 'Claude Code process exited with code 1';
 const siblingInstruction = 'Inspect the independent sibling boundary.';
 
 function sdkQuery(
@@ -40,7 +41,7 @@ function sdkQuery(
 
 function refusal(options: Options, messages: ReadonlyArray<Record<string, unknown>> = []) {
   options.stderr?.(`${missingSession}\n`);
-  return sdkQuery(messages, new Error('Claude Code process exited with code 1'));
+  return sdkQuery(messages, new Error(processExit));
 }
 
 function completed(result: string, sessionId: string) {
@@ -170,6 +171,57 @@ describe('Claude SDK Phase 1 session recovery', () => {
     }
   });
 
+  it.each([
+    { mode: 'normal', reads: 0 },
+    { mode: 'normal', reads: 2 },
+    { mode: 'parallel', reads: 0 },
+    { mode: 'parallel', reads: 2 },
+  ] as const)('hands off a resumed SDK process exit from a $mode step after $reads Read calls', async ({ mode, reads }) => {
+    const { engine, onSessionUpdate, sessionKey } = createEngine(mode);
+    const sessionAtFreshSend = vi.fn();
+    const messages = Array.from({ length: reads }, (_, index) => ({
+      type: 'assistant', message: { content: [{
+        type: 'tool_use', id: `read-${index}`, name: 'Read', input: { file_path: './boundary.ts' },
+      }] },
+    }));
+    query.mockImplementation(({ prompt, options }) => {
+      if (prompt.includes(siblingInstruction)) return completed('Sibling approved', 'sibling-session');
+      if (options.resume === oldSession) return sdkQuery(messages, new Error(processExit));
+      sessionAtFreshSend(engine.getState().personaSessions.get(sessionKey));
+      return completed('Recovered review', newSession);
+    });
+
+    const state = await engine.run();
+
+    const review = query.mock.calls.filter(([{ prompt }]) => !prompt.includes(siblingInstruction));
+    expect.soft(review.map(([{ options }]) => options.resume)).toEqual([oldSession, undefined]);
+    expect.soft(sessionAtFreshSend).toHaveBeenCalledExactlyOnceWith(undefined);
+    expect.soft(onSessionUpdate).toHaveBeenCalledWith(sessionKey, undefined);
+    expect.soft(state.status).toBe('completed');
+    expect.soft(state.stepOutputs.get('review')).toMatchObject({ status: 'done', content: 'Recovered review' });
+    expect.soft(state.personaSessions.get(sessionKey)).toBe(newSession);
+    if (mode === 'parallel') {
+      expect.soft(query.mock.calls.filter(([{ prompt }]) => prompt.includes(siblingInstruction))).toHaveLength(1);
+      expect.soft(state.stepOutputs.get('sibling')).toMatchObject({ status: 'done', content: 'Sibling approved' });
+    }
+    const retry = review[1]?.[0];
+    expect(retry).toBeDefined();
+    expect(retry?.prompt).toContain(processExit);
+    expect(retry?.prompt).toMatch(/\bnotes\b[^\n]*\babsent\b/i);
+    if (reads === 2) expect(retry?.prompt).toMatch(/^Read\b[^\n]*\btool_use:\s*2\b/m);
+  });
+
+  it('keeps a successful result that contains the SDK process exit message', async () => {
+    const { engine } = createEngine('normal');
+    query.mockImplementation(() => completed(processExit, oldSession));
+
+    const state = await engine.run();
+
+    expect(query.mock.calls.map(([{ options }]) => options.resume)).toEqual([oldSession]);
+    expect(state.status).toBe('completed');
+    expect(state.stepOutputs.get('review')).toMatchObject({ status: 'done', content: processExit });
+  });
+
   it('records the failed handoff and stops after one fresh send even on a transient 429', async () => {
     const { engine, onSessionUpdate, sessionKey } = createEngine('normal');
     const writeLog = vi.spyOn(DebugLogger.getInstance(), 'writeLog');
@@ -204,12 +256,15 @@ describe('Claude SDK Phase 1 session recovery', () => {
     expect(state.stepOutputs.get('review')).toMatchObject({ status: 'done', content: 'Review complete' });
   });
 
-  it('recovers leader feedback and uses the new session for the next result', async () => {
+  it.each(['explicit refusal', 'SDK process exit'] as const)('recovers leader feedback after %s and uses the new session', async (failure) => {
     const { engine, aborted } = createTeamLeaderEngine();
+    const exitWithStderr = `${processExit}. stderr: subprocess closed unexpectedly`;
     query
       .mockImplementationOnce(() => structured({ parts: [firstPart] }, oldSession))
       .mockImplementationOnce(() => completed('Initial boundary approved', 'first-worker'))
-      .mockImplementationOnce(({ options }) => refusal(options))
+      .mockImplementationOnce(({ options }) => failure === 'explicit refusal'
+        ? refusal(options)
+        : sdkQuery([], new Error(exitWithStderr)))
       .mockImplementationOnce(() => structured(addPart, newSession))
       .mockImplementationOnce(() => completed('Remaining boundary approved', 'second-worker'))
       .mockImplementationOnce(() => structured(finishPlanning, newSession));
@@ -220,7 +275,12 @@ describe('Claude SDK Phase 1 session recovery', () => {
       undefined, undefined, oldSession, undefined, undefined, newSession,
     ]);
     const retryPrompt = query.mock.calls[3]![0].prompt;
-    expectRecoveryHandoff(retryPrompt, /no tool events observed/i);
+    if (failure === 'explicit refusal') {
+      expectRecoveryHandoff(retryPrompt, /no tool events observed/i);
+    } else {
+      expect(retryPrompt).toContain(processExit);
+      expect(retryPrompt).toMatch(/\bnotes\b[^\n]*\babsent\b/i);
+    }
     expect(retryPrompt).toContain('Initial boundary approved');
     expect(query.mock.calls[5]![0].prompt).toContain('Remaining boundary approved');
     expect(state.status).toBe('completed');

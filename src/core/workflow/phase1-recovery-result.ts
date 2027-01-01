@@ -8,6 +8,7 @@ export interface Phase1RecoveryState {
 export interface Phase1RecoveryResponse {
   readonly response: AgentResponse;
   readonly recovery?: Phase1RecoveryState;
+  readonly freshRetryFailure?: AgentResponse;
   readonly responseSessionDiscarded?: true;
 }
 
