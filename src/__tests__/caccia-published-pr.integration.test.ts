@@ -577,7 +577,6 @@ describe('Published PR identity through production Caccia', () => {
       expect(await publish('pipeline')).toBe(0);
       const original = await readSummaryArtifact(originalHead, ['published-result.txt']);
       markPublishedSummaryOutdated();
-      const outdatedBody = (JSON.parse(readFileSync(statePath, 'utf8')) as { body: string }).body;
       scopeSummaryRemoteRewriteToCacciaClone();
 
       const criterion = 'The published outcome is visible';
@@ -638,23 +637,28 @@ describe('Published PR identity through production Caccia', () => {
       } else {
         expect(() => git(project, 'cat-file', '-e', `${head}^{commit}`)).toThrow();
       }
-      if (scenario === 'missing candidate') {
-        const artifact = await readSummaryArtifact(originalHead, ['published-result.txt']);
-        expect(artifact).toEqual({ ...original, body: outdatedBody });
-      } else {
-        const artifact = await readSummaryArtifact(head, ['published-result.txt', 'fixed.txt']);
-        expect(artifact.key).toBe(original.key);
-        expect(artifact.html).toContain(goal.objective);
+      const artifact = await readSummaryArtifact(head, ['published-result.txt', 'fixed.txt']);
+      expect(artifact.key).toBe(original.key);
+      expect(artifact.html).toContain(goal.objective);
+      const hasIntegratedEvidence = scenario === 'head in project' || scenario === 'head only in Caccia';
+      if (hasIntegratedEvidence) {
         for (const content of [artifact.html, artifact.body]) {
           expect(content).toContain(criterion);
-          if (scenario === 'non-ancestor' || scenario === 'candidate in project only') {
-            expect(content).not.toContain(evidence);
-          } else {
-            expect(content).toContain(evidence);
-          }
+          expect(content).toContain(evidence);
         }
-        expect(artifact.body).not.toContain('Outdated published result');
+      } else {
+        const unverified = 'Not verified by the available reports';
+        expect(artifact.html).toContain(`<th scope="row">${criterion}</th><td>${unverified}</td>`);
+        expect(artifact.body).toContain(`- ${criterion} — ${unverified}`);
+        expect(artifact.html).not.toContain(evidence);
+        expect(artifact.body).not.toContain(evidence);
       }
+      if (scenario === 'missing candidate') {
+        expect(artifact.html).toContain('+published PR fix');
+        expect(artifact.html).toContain(`Could not verify whether run ${runSlug} was integrated: recorded commit is unavailable`);
+        expect(artifact.body).not.toContain(runSlug);
+      }
+      expect(artifact.body).not.toContain('Outdated published result');
       expect(JSON.parse(readFileSync(statePath, 'utf8')).resolved).toEqual(['thread-source']);
     },
   );
