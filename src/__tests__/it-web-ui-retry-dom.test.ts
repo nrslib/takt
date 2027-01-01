@@ -6497,7 +6497,7 @@ steps:
         'getComputedStyle(document.querySelector("#board .board-row .lanes")).gridTemplateColumns.split(" ").length',
       );
       await firstCard.waitFor();
-      expect(await laneCount()).toBe(4);
+      expect(await laneCount()).toBe(6);
       await firstCard.click();
       const goalPopup = page.getByRole('dialog', { name: 'ゴールの詳細', exact: true });
       await goalPopup.getByRole('heading', { name: first.title, exact: true }).waitFor();
