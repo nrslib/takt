@@ -155,7 +155,7 @@ if (reportArg !== undefined && !['empty', 'fail'].includes(mode)) {
     writeFileSync(reportArg.slice('--outputFile.json='.length), JSON.stringify({
       success: true,
       testResults: [{
-        name: process.cwd() + '/' + args[2],
+        name: process.cwd() + '/' + args.find((arg) => arg.endsWith('.test.ts')),
         status: 'passed',
         assertionResults: [
           { status: 'passed', title: 'a completed case' },
@@ -617,33 +617,30 @@ describe('release verification wiring', () => {
   });
 
   it.each([
+    { npmBehavior: 'pass', status: 0, message: '' },
     { npmBehavior: 'empty', status: 1, message: 'without a test report' },
     { npmBehavior: 'fail', status: 23, message: '' },
-  ] as const)('propagates a classification failure when npm returns $npmBehavior', ({ npmBehavior, status, message }) => {
+    { npmBehavior: 'partial', status: 1, message: 'did not pass' },
+    { npmBehavior: 'windows-skips', status: process.platform === 'win32' ? 0 : 1, message: '' },
+  ] as const)('runs only the classified suite for an IT change and handles $npmBehavior', ({ npmBehavior, status, message }) => {
+    const testFile = 'src/__tests__/it-classification-fixture.test.ts';
     withChangedInputFixture({
-      'package.json': JSON.stringify({ scripts: { test: 'node scripts/run-npm-test.mjs' } }),
+      [testFile]: 'export const fixture = false;',
     }, ({ write, run }) => {
-      write('package.json', JSON.stringify({ scripts: { test: 'node --version' } }));
+      write(testFile, 'export const fixture = true;');
 
       const execution = run('check-changed-it-wiring.mjs', [], npmBehavior);
       expect(execution.status, execution.stderr).toBe(status);
-      expect(readChangedInputRun(execution.stdout).invocation.slice(0, 3)).toEqual(['test', '--', wiringTestPath]);
+      const { record, invocation } = readChangedInputRun(execution.stdout);
+      expect(record).toMatchObject({
+        changedClassificationInputs: [],
+        integrationTests: [testFile],
+      });
+      expect(invocation).toEqual([
+        'run', 'test:it:heavy:parallel', '--ignore-scripts', '--',
+        '--reporter=dot', '--reporter=json', expect.stringMatching(/^--outputFile\.json=/), wiringTestPath,
+      ]);
       if (message.length > 0) expect(execution.stderr).toContain(message);
-    });
-  });
-
-  it.each([
-    { npmBehavior: 'partial', exitCode: 1 },
-    { npmBehavior: 'windows-skips', exitCode: process.platform === 'win32' ? 0 : 1 },
-  ] as const)('validates classification coverage for $npmBehavior', ({ npmBehavior, exitCode }) => {
-    withChangedInputFixture({
-      'package.json': JSON.stringify({ scripts: { 'test:types': 'tsc -p tsconfig.tests.json' } }),
-    }, ({ write, run }) => {
-      write('package.json', JSON.stringify({ scripts: { 'test:types': 'node --version' } }));
-
-      const execution = run('check-changed-it-wiring.mjs', [], npmBehavior);
-      expect(execution.status, execution.stderr).toBe(exitCode);
-      expect(readChangedInputRun(execution.stdout).invocation.slice(0, 3)).toEqual(['test', '--', wiringTestPath]);
     });
   });
 
