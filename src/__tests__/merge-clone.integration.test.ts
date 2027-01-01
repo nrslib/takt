@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WorkflowExecutionRequest } from '../features/tasks/execute/workflowExecutionApi.js';
 import type { WorkflowExecutionEvent } from '../features/tasks/execute/types.js';
@@ -45,8 +45,10 @@ import { TaskRunner } from '../infra/task/index.js';
 import { TaskStore } from '../infra/task/store.js';
 import { prepareFailedTaskRetry } from '../features/tasks/taskRetryPreparation.js';
 import { persistFailedTaskRetry } from '../features/tasks/taskRetryPersistence.js';
+import { syncBranchWithRoot } from '../features/tasks/list/taskSyncAction.js';
 import { PrStatusTimeoutError } from '../core/workflow/system/pr-execution-context.js';
 import * as cloneExec from '../infra/task/clone-exec.js';
+import * as mergeHead from '../infra/task/merge-head.js';
 import * as threatCheck from '../features/merge/threat-check.js';
 import { createCheckoutFilter } from './helpers/checkout-filter.js';
 import { workflowAgent, finalReviewAgent } from './helpers/merge-agents.js';
@@ -246,6 +248,238 @@ describe('Merge PR persistent clone ownership', () => {
     expect(mocks.comment).toHaveBeenCalledTimes(2);
     expect(runner.listTaskStateItems()[0]).toMatchObject({ status: 'completed',
       completion: { success: true, mergeOutcome: 'merged' } });
+  });
+
+  function prepareRootSync(rootFile = 'code.txt') {
+    const worktree = join(root, 'task-worktree');
+    const branch = 'task/sync';
+    git(root, 'clone', project, worktree);
+    git(worktree, 'config', 'user.name', 'Sync Test');
+    git(worktree, 'config', 'user.email', 'sync@example.com');
+    git(worktree, 'switch', '-c', branch);
+    const file = join(worktree, 'code.txt');
+    writeFileSync(file, 'task work\n');
+    git(worktree, 'commit', '-am', 'task work');
+    const taskHead = git(worktree, 'rev-parse', 'HEAD');
+    git(worktree, 'remote', 'remove', 'origin');
+    git(project, 'remote', 'add', 'origin', fork);
+    git(project, 'fetch', worktree, `HEAD:refs/heads/${branch}`);
+    git(project, 'push', 'origin', branch);
+    writeFileSync(join(project, rootFile), 'root change\n');
+    git(project, 'add', '--', rootFile);
+    git(project, 'commit', '-m', 'root change');
+    const rootHead = git(project, 'rev-parse', 'HEAD');
+    const target = {
+      kind: 'completed' as const, name: 'sync', branch, worktreePath: worktree,
+      createdAt: '2026-01-01T00:00:00Z', filePath: join(project, '.takt', 'tasks.yaml'), content: 'task work',
+    };
+    return { worktree, file, taskHead, rootHead, target };
+  }
+
+  function startOperatorMerge(cwd: string, head: string, edit: string) {
+    expect(() => git(cwd, 'merge', '--no-ff', '--no-edit', head)).toThrow();
+    expect(git(cwd, 'rev-parse', 'MERGE_HEAD')).toBe(head);
+    expect(git(cwd, 'ls-files', '-u')).toContain('code.txt');
+    writeFileSync(join(cwd, 'code.txt'), edit);
+    return git(cwd, 'ls-files', '--stage');
+  }
+
+  function expectSyncBranchHeads(branch: string, head: string): void {
+    const ref = `refs/heads/${branch}`;
+    expect(git(project, 'rev-parse', ref)).toBe(head);
+    expect(git(fork, 'rev-parse', ref)).toBe(head);
+  }
+
+  it('ルート同期はマージ中のクローンを取得前に止めて作業を残す', async () => {
+    const { worktree, file, taskHead, rootHead, target } = prepareRootSync();
+    git(worktree, 'fetch', project, 'HEAD');
+    const operatorEdit = 'operator work in progress\n';
+    const operatorIndex = startOperatorMerge(worktree, rootHead, operatorEdit);
+
+    const result = await syncBranchWithRoot(project, target);
+
+    expect(() => git(worktree, 'rev-parse', '--verify', 'refs/remotes/root/sync-target')).toThrow();
+    expect(git(worktree, 'rev-parse', 'HEAD')).toBe(taskHead);
+    expect(git(worktree, 'rev-parse', 'MERGE_HEAD')).toBe(rootHead);
+    expect(git(worktree, 'ls-files', '--stage')).toBe(operatorIndex);
+    expect(readFileSync(file, 'utf8')).toBe(operatorEdit);
+    expectSyncBranchHeads(target.branch, taskHead);
+    expect(mocks.resolver).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ success: false, reason: expect.stringMatching(/unfinished merge|merge (?:is )?in progress/i) });
+  });
+
+  it('ルート同期のマージ開始が拒否されたら同じ SHA の運用者マージを残す', async () => {
+    const { worktree, file, taskHead, rootHead, target } = prepareRootSync();
+    const operatorEdit = 'operator work in progress\n';
+    const operatorIndex = join(root, 'operator-index');
+    const mergeStatus = join(root, 'merge-status');
+    const mergeStderr = join(root, 'merge-stderr');
+    const bin = join(root, 'bin');
+    mkdirSync(bin);
+    const realGit = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+    writeFileSync(join(bin, 'git'), `#!/bin/sh
+if [ "$1" = merge ] && [ "$2" = "$TAKT_TEST_SYNC_HEAD" ]; then
+  "$TAKT_TEST_REAL_GIT" merge --no-ff --no-edit "$2" >/dev/null 2>&1
+  [ "$?" -eq 1 ] || exit 99
+  printf '%s' "$TAKT_TEST_OPERATOR_EDIT" > code.txt || exit 99
+  "$TAKT_TEST_REAL_GIT" add -- code.txt || exit 99
+  "$TAKT_TEST_REAL_GIT" ls-files --stage > "$TAKT_TEST_OPERATOR_INDEX" || exit 99
+  "$TAKT_TEST_REAL_GIT" "$@" 2> "$TAKT_TEST_MERGE_STDERR"
+  status=$?
+  cat "$TAKT_TEST_MERGE_STDERR" >&2
+  printf '%s\\n' "$status" > "$TAKT_TEST_MERGE_STATUS"
+  exit "$status"
+fi
+exec "$TAKT_TEST_REAL_GIT" "$@"
+`, { mode: 0o700 });
+    vi.stubEnv('TAKT_TEST_REAL_GIT', realGit);
+    vi.stubEnv('TAKT_TEST_SYNC_HEAD', rootHead);
+    vi.stubEnv('TAKT_TEST_OPERATOR_EDIT', operatorEdit);
+    vi.stubEnv('TAKT_TEST_OPERATOR_INDEX', operatorIndex);
+    vi.stubEnv('TAKT_TEST_MERGE_STATUS', mergeStatus);
+    vi.stubEnv('TAKT_TEST_MERGE_STDERR', mergeStderr);
+    vi.stubEnv('PATH', `${bin}${delimiter}${process.env.PATH}`);
+    const result = await syncBranchWithRoot(project, target);
+
+    expect(readFileSync(mergeStatus, 'utf8').trim()).toBe('128');
+    const diagnostic = readFileSync(mergeStderr, 'utf8').trim();
+    expect(diagnostic).toMatch(/MERGE_HEAD|unfinished merge/i);
+    expect(mocks.resolver).not.toHaveBeenCalled();
+    expect(git(worktree, 'rev-parse', 'HEAD')).toBe(taskHead);
+    expect(git(worktree, 'rev-parse', 'MERGE_HEAD')).toBe(rootHead);
+    expect(git(worktree, 'ls-files', '--stage')).toBe(readFileSync(operatorIndex, 'utf8').trim());
+    expect(readFileSync(file, 'utf8')).toBe(operatorEdit);
+    expectSyncBranchHeads(target.branch, taskHead);
+    expect(result).toMatchObject({ success: false, reason: expect.stringMatching(/unfinished merge|merge (?:is )?in progress/i) });
+  });
+
+  it.each(['exception', 'done'] as const)('ルート同期の競合解消が %s で終わっても別のマージを残す', async (outcome) => {
+    const { worktree, file, taskHead, rootHead, target } = prepareRootSync();
+    const operatorEdit = 'operator work in progress\n';
+    const resolverError = new Error('resolver interrupted');
+    let operatorIndex: string | undefined;
+    mocks.resolver.mockImplementationOnce(async (options: Parameters<typeof runSyncConflictResolver>[0]) => {
+      expect(options.cwd).toBe(worktree);
+      expect(git(worktree, 'rev-parse', 'MERGE_HEAD')).toBe(rootHead);
+      git(worktree, 'merge', '--abort');
+      operatorIndex = startOperatorMerge(worktree, rootHead, operatorEdit);
+      if (outcome === 'exception') throw resolverError;
+      return { persona: 'conflict-resolver', status: 'done', content: '', timestamp: new Date() };
+    });
+
+    const reason = outcome === 'done' ? /active merge changed/i : /conflict resolution stopped/i;
+    const result = syncBranchWithRoot(project, target);
+    await expect.soft(result).resolves.toMatchObject({
+      success: false,
+      reason: expect.stringMatching(reason),
+    });
+
+    expect(mocks.resolver).toHaveBeenCalledOnce();
+    expect(git(worktree, 'rev-parse', 'HEAD')).toBe(taskHead);
+    expect(git(worktree, 'ls-files', '--stage')).toBe(operatorIndex);
+    expect(readFileSync(file, 'utf8')).toBe(operatorEdit);
+    expect(git(worktree, 'rev-parse', 'MERGE_HEAD')).toBe(rootHead);
+    expectSyncBranchHeads(target.branch, taskHead);
+  });
+
+  it.each([
+    { phase: '解消準備時', failingCheck: 1, resolverCalls: 0, staged: false },
+    { phase: 'ステージング前', failingCheck: 2, resolverCalls: 1, staged: false },
+    { phase: 'マージ確定前', failingCheck: 3, resolverCalls: 1, staged: true },
+  ])('ルート同期は$phaseにマージ状態を読み取れないと作業を残して停止する', async ({ failingCheck, resolverCalls, staged }) => {
+    const { worktree, file, taskHead, rootHead, target } = prepareRootSync();
+    const resolution = 'resolved content\n';
+    mocks.resolver.mockImplementationOnce(() => {
+      writeFileSync(file, resolution);
+      return { persona: 'conflict-resolver', status: 'done', content: '', timestamp: new Date() };
+    });
+
+    const readState = () => ({
+      head: git(worktree, 'rev-parse', 'HEAD'),
+      mergeHead: git(worktree, 'rev-parse', 'MERGE_HEAD'),
+      index: git(worktree, 'ls-files', '--stage'),
+      unmerged: git(worktree, 'ls-files', '-u'),
+      content: readFileSync(file, 'utf8'),
+    });
+    let beforeFailure: ReturnType<typeof readState> | undefined;
+    let checks = 0;
+    const isSameMergeHead = mergeHead.isSameMergeHead;
+    vi.spyOn(mergeHead, 'isSameMergeHead').mockImplementation((...args) => {
+      checks += 1;
+      if (checks !== failingCheck) return isSameMergeHead(...args);
+      beforeFailure = readState();
+      throw new Error('fixture MERGE_HEAD read failure');
+    });
+
+    expect(await syncBranchWithRoot(project, target)).toMatchObject({
+      success: false,
+      reason: expect.stringMatching(/cannot verify the merge state/i),
+    });
+    expect(checks).toBe(failingCheck);
+    expect(mocks.resolver).toHaveBeenCalledTimes(resolverCalls);
+    expect(beforeFailure).toMatchObject({
+      head: taskHead,
+      mergeHead: rootHead,
+      unmerged: staged ? '' : expect.stringContaining('code.txt'),
+      content: resolverCalls === 0 ? expect.stringContaining('<<<<<<<') : resolution,
+    });
+    expect(readState()).toEqual(beforeFailure);
+    if (staged) expect(git(worktree, 'show', ':code.txt')).toBe(resolution.trim());
+    expectSyncBranchHeads(target.branch, taskHead);
+  });
+
+  it('ルート同期は競合解消に失敗しても開始したマージと途中の編集を残す', async () => {
+    const { worktree, file, taskHead, rootHead, target } = prepareRootSync();
+    const partialResolution = 'partial resolution\n';
+    let conflictIndex: string | undefined;
+    mocks.resolver.mockImplementationOnce(() => {
+      expect(git(worktree, 'rev-parse', 'MERGE_HEAD')).toBe(rootHead);
+      expect(git(worktree, 'ls-files', '-u')).toContain('code.txt');
+      writeFileSync(file, partialResolution);
+      conflictIndex = git(worktree, 'ls-files', '--stage');
+      return { persona: 'conflict-resolver', status: 'error', content: '', timestamp: new Date() };
+    });
+
+    const result = await syncBranchWithRoot(project, target);
+
+    expect(mocks.resolver).toHaveBeenCalledOnce();
+    expect(git(worktree, 'rev-parse', 'HEAD')).toBe(taskHead);
+    expect(git(worktree, 'ls-files', '--stage')).toBe(conflictIndex);
+    expect(readFileSync(file, 'utf8')).toBe(partialResolution);
+    expect(git(worktree, 'rev-parse', 'MERGE_HEAD')).toBe(rootHead);
+    expectSyncBranchHeads(target.branch, taskHead);
+    expect(result).toMatchObject({ success: false, reason: expect.stringMatching(/conflict/i) });
+  });
+
+  it('競合のないルート同期は既存のクローンからタスクブランチへ公開する', async () => {
+    const { worktree, taskHead, rootHead, target } = prepareRootSync('root.txt');
+
+    expect(await syncBranchWithRoot(project, target)).toMatchObject({ success: true });
+
+    const syncedHead = git(worktree, 'rev-parse', 'HEAD');
+    expect(git(worktree, 'show', '-s', '--format=%P', syncedHead)).toBe(`${taskHead} ${rootHead}`);
+    expectSyncBranchHeads(target.branch, syncedHead);
+    expect(mocks.resolver).not.toHaveBeenCalled();
+  });
+
+  it('競合を解消したルート同期は既存のクローンからマージコミットを公開する', async () => {
+    const { worktree, file, taskHead, rootHead, target } = prepareRootSync();
+    const resolution = 'resolved content\n';
+    mocks.resolver.mockImplementationOnce((options: Parameters<typeof runSyncConflictResolver>[0]) => {
+      expect(options.cwd).toBe(worktree);
+      expect(git(worktree, 'rev-parse', 'MERGE_HEAD')).toBe(rootHead);
+      expect(git(worktree, 'ls-files', '-u')).toContain('code.txt');
+      writeFileSync(file, resolution);
+      return { persona: 'conflict-resolver', status: 'done', content: '', timestamp: new Date() };
+    });
+
+    expect(await syncBranchWithRoot(project, target)).toMatchObject({ success: true });
+
+    expect(mocks.resolver).toHaveBeenCalledOnce();
+    const syncedHead = git(worktree, 'rev-parse', 'HEAD');
+    expect(git(worktree, 'show', '-s', '--format=%P', syncedHead)).toBe(`${taskHead} ${rootHead}`);
+    expect(git(worktree, 'show', 'HEAD:code.txt')).toBe(resolution.trim());
+    expectSyncBranchHeads(target.branch, syncedHead);
   });
 
   describe('requeued merge preparation', () => {

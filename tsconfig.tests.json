@@ -9,8 +9,11 @@
   "extends": "./tsconfig.json",
   "compilerOptions": {
     "allowJs": true,
+    // The classification gate repeats the test type check after development tests.
+    "incremental": true,
     "noEmit": true,
-    "rootDir": "."
+    "rootDir": ".",
+    "tsBuildInfoFile": ".tmp/tsconfig.tests.tsbuildinfo"
   },
   "files": [
     "builtins/checks/ai-antipattern/redundant-optional-call/scripts/js/check.mjs"
@@ -691,6 +694,7 @@
     "src/__tests__/merge-caccia.test.ts",
     "src/__tests__/merge-cli.test.ts",
     "src/__tests__/merge-clone.integration.test.ts",
+    "src/__tests__/merge-head.test.ts",
     "src/__tests__/merge-linked.test.ts",
     "src/__tests__/merge-method-propagation.integration.test.ts",
     "src/__tests__/merge-method.test.ts",

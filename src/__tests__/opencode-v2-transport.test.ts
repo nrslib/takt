@@ -15,10 +15,12 @@ import { GoalStore } from '../infra/goals/store.js';
 import { readWatchTasks, type WatchTask } from '../infra/task/taskStateReader.js';
 import { goalId, goalRecord } from './helpers/goal-fixtures.js';
 import { getCloneMetaPath, saveCloneMeta } from '../infra/task/clone-meta.js';
+import { deferred } from './helpers/opencode-client-test-helpers.js';
 
 const { api } = vi.hoisted(() => ({ api: {
-  session: { create: vi.fn(), get: vi.fn(), update: vi.fn(), switchAgent: vi.fn(), switchModel: vi.fn(), prompt: vi.fn(), interrupt: vi.fn(), wait: vi.fn(), compact: vi.fn() },
+  session: { create: vi.fn(), remove: vi.fn(), get: vi.fn(), update: vi.fn(), switchAgent: vi.fn(), switchModel: vi.fn(), prompt: vi.fn(), interrupt: vi.fn(), wait: vi.fn(), compact: vi.fn() },
   agent: { list: vi.fn() }, model: { default: vi.fn() },
+  location: { get: vi.fn() },
   plugin: { list: vi.fn() }, event: { subscribe: vi.fn() }, message: { list: vi.fn() }, permission: { reply: vi.fn() },
   rpc: { call: vi.fn() }, mcp: { list: vi.fn() },
 } }));
@@ -58,6 +60,7 @@ beforeEach(() => {
   api.session.get.mockResolvedValue({ id: 's1', location: { directory: '/work' }, metadata: { preserved: 1 } });
   api.agent.list.mockResolvedValue({ data: [{ id: 'takt', name: 'takt' }] });
   api.model.default.mockResolvedValue({ location: { directory: '/work' }, data: { providerID: 'probe', id: 'runtime-default' } });
+  api.mcp.list.mockResolvedValue({ data: [] });
 });
 
 describe('OpenCode v2 manager clone permissions', () => {
@@ -544,6 +547,112 @@ describe('OpenCode v2 transport', () => {
     await (await createV2Transport('http://localhost', '')).session.promptAsync(prompt);
     expect(api.plugin.list).toHaveBeenCalledTimes(2);
     expect(api.session.prompt).toHaveBeenCalledOnce();
+  });
+
+  it.each(['model resolution', 'prompt'] as const)('invalidates a protected server without removing a session when activation fails during %s', async (operation) => {
+    const onInitializationError = vi.fn();
+    api.plugin.list.mockResolvedValue({ data: [{ id: 'takt.session', state: { status: 'failed' } }] });
+    const transport = await createV2Transport('http://localhost', 'fixture-password', [], onInitializationError);
+    const result = operation === 'model resolution' ? transport.resolveModel!({ directory: '/work' })
+      : transport.session.promptAsync(prompt);
+    await expect(result).rejects.toThrow('relay protection did not initialize');
+    expect(onInitializationError).toHaveBeenCalledOnce();
+    expect(api.session.remove).not.toHaveBeenCalled();
+    expect(api.session.prompt).not.toHaveBeenCalled();
+  });
+
+  const mcpApprovals = [
+    { label: 'configured servers', input: { ...prompt, allowConfiguredMcpTools: true } },
+    { label: 'explicit server', input: { ...prompt, allowedMcpServers: ['probe'] } },
+    { label: 'explicit tool', input: { ...prompt, allowedMcpToolServers: ['probe'], tools: { probe_echo: true } } },
+  ];
+
+  it.each(mcpApprovals.flatMap(({ label, input }) => ['failed', 'needs_auth'].map((status) => ({ label, input, status }))))(
+    'returns $status for $label while the sibling prompt continues', async ({ input, status }) => {
+      const onInitializationError = vi.fn();
+      api.rpc.call.mockResolvedValueOnce({ output: [] }).mockResolvedValue({ output: [{ id: 'probe_echo', namespace: 'probe' }] });
+      api.mcp.list.mockResolvedValueOnce({ data: [{ name: 'probe', status: { status } }] })
+        .mockResolvedValueOnce({ data: [{ name: 'probe', status: { status: 'connected' } }] });
+      const transport = await createV2Transport('http://localhost', 'fixture-password', ['probe'], onInitializationError);
+      const [failed, sibling] = await Promise.allSettled([
+        transport.session.promptAsync(input),
+        transport.session.promptAsync({ ...input, sessionID: 'sibling' }),
+      ]);
+      expect(failed).toMatchObject({ status: 'rejected', reason: { name: 'OpenCodeMcpConnectionError', message: `OpenCode v2 MCP server probe is ${status}` } });
+      expect(sibling.status).toBe('fulfilled');
+      expect(onInitializationError).not.toHaveBeenCalled();
+      expect(api.session.prompt).toHaveBeenCalledExactlyOnceWith({ sessionID: 'sibling', text: 'review' }, undefined);
+    },
+  );
+
+  it('waits for removal of a new protected session when activation is cancelled', async () => {
+    const controller = new AbortController();
+    const cancelled = new Error('fixture cancellation');
+    const removal = deferred();
+    const onInitializationError = vi.fn();
+    api.session.create.mockResolvedValueOnce({ id: 'created-session' });
+    api.plugin.list.mockImplementationOnce((_input, { signal }: { signal: AbortSignal }) => new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    }));
+    api.session.remove.mockReturnValueOnce(removal.promise);
+    const transport = await createV2Transport('http://localhost', 'fixture-password', [], onInitializationError);
+    const created = transport.session.create({ directory: '/work' }, { signal: controller.signal });
+    const settled = vi.fn();
+    void created.then(settled, settled);
+    await vi.waitFor(() => expect(api.plugin.list).toHaveBeenCalledOnce());
+    controller.abort(cancelled);
+
+    await vi.waitFor(() => expect(api.session.remove).toHaveBeenCalledOnce());
+    const [request, { signal }] = api.session.remove.mock.calls[0]!;
+    expect(request).toEqual({ sessionID: 'created-session' });
+    expect(signal.aborted).toBe(false);
+    expect(settled).not.toHaveBeenCalled();
+    removal.resolve();
+    await expect(created).rejects.toBe(cancelled);
+    expect(api.session.prompt).not.toHaveBeenCalled();
+    expect(onInitializationError).not.toHaveBeenCalled();
+  });
+
+  it('returns the new protected session only after activation succeeds', async () => {
+    const activation = deferred<{ data: Array<{ id: string; state: { status: string } }> }>();
+    const onInitializationError = vi.fn();
+    api.session.create.mockResolvedValueOnce({ id: 'created-session' });
+    api.plugin.list.mockReturnValueOnce(activation.promise);
+    const transport = await createV2Transport('http://localhost', 'fixture-password', [], onInitializationError);
+    const created = transport.session.create({ directory: '/work' });
+    const settled = vi.fn();
+    void created.then(settled, settled);
+    await vi.waitFor(() => expect(api.plugin.list).toHaveBeenCalledOnce());
+    expect(settled).not.toHaveBeenCalled();
+    activation.resolve({ data: [{ id: 'takt.session', state: { status: 'active' } }] });
+    await expect(created).resolves.toEqual({ data: { id: 'created-session' } });
+    expect(api.session.remove).not.toHaveBeenCalled();
+    expect(onInitializationError).not.toHaveBeenCalled();
+  });
+
+  it('removes the new protected session on initialization failure even without a caller signal', async () => {
+    const onInitializationError = vi.fn();
+    api.session.create.mockResolvedValueOnce({ id: 'created-session' });
+    api.plugin.list.mockResolvedValueOnce({ data: [{ id: 'takt.session', state: { status: 'failed' } }] });
+    const transport = await createV2Transport('http://localhost', 'fixture-password', [], onInitializationError);
+
+    await expect(transport.session.create({ directory: '/work' })).rejects.toThrow('relay protection did not initialize');
+    expect(api.session.remove).toHaveBeenCalledExactlyOnceWith(
+      { sessionID: 'created-session' }, { signal: expect.objectContaining({ aborted: false }) },
+    );
+    expect(onInitializationError).toHaveBeenCalledOnce();
+  });
+
+  it('initializes the protected location before resolving the model', async () => {
+    const onInitializationError = vi.fn();
+    const transport = await createV2Transport('http://localhost', 'fixture-password', [], onInitializationError);
+    await expect(transport.resolveModel?.({ directory: '/work', agent: 'takt' })).resolves.toEqual({
+      providerID: 'probe', modelID: 'runtime-default',
+    });
+    expect(api.location.get).toHaveBeenCalledWith({ location: { directory: '/work' } }, expect.anything());
+    expect(api.location.get.mock.invocationCallOrder[0]).toBeLessThan(api.plugin.list.mock.invocationCallOrder[0]!);
+    expect(api.plugin.list.mock.invocationCallOrder[0]).toBeLessThan(api.agent.list.mock.invocationCallOrder[0]!);
+    expect(onInitializationError).not.toHaveBeenCalled();
   });
 
   it('adds a narrow external context rule to the v2 server configuration', () => {
