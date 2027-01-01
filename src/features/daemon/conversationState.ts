@@ -12,7 +12,7 @@ import type { ConversationSnapshotRequest, ConversationTurn, ConversationTurns, 
 import { conversationMessage, transcriptResultOf, usesProposalResultForTranscript, type ConversationSnapshot, type TurnIdentity, type TurnResult, type TurnStart } from '../../core/daemon/messages.js';
 import { ConversationStateStore } from '../../infra/daemon/conversationStateStore.js';
 import { DaemonDisplayFiles } from '../../infra/daemon/displayFiles.js';
-import { DaemonNotifications, managerResultNotificationId } from '../../infra/daemon/notifications.js';
+import { DaemonNotifications, managerResultNotificationId, type NotificationHistoryProjection } from '../../infra/daemon/notifications.js';
 import { conversationId } from '../../infra/conversations/identity.js';
 import type { ConversationAssignment } from '../../infra/conversations/schema.js';
 import type { ConversationState, OutputVersion, PortOutput, SnapshotItem } from '../manager/conversationPort.js';
@@ -63,7 +63,7 @@ type WebHistoryNotice = { kind: 'prepared'; id: string; recordedAt: string } | {
 const directorId = conversationId({ kind: 'daemon' });
 
 export class DaemonConversations implements ConversationOwner {
-  private readonly webNotices: () => AsyncGenerator<Readonly<WebHistoryNotice>>;
+  private readonly webNotices: NotificationHistoryProjection<WebHistoryNotice>;
   private readonly displayFiles = new DaemonDisplayFiles();
   private readonly sequences = new Map<string, number>();
   private readonly deliveries = new Set<Promise<void>>();
@@ -364,9 +364,17 @@ export class DaemonConversations implements ConversationOwner {
     const index: Extract<SnapshotItem, { kind: 'web_history' }> = { kind: 'web_history',
       interruptibleOperationId: turn?.hasMessage === true ? turn.state.operationId : undefined };
     const reportIds = new Map<string, string[]>();
+    if (selection.kind === 'page' && selection.before === undefined) index.responseTools = turn?.tools?.responseToolPreviews();
     if (id === directorId) {
+      const projection = await this.webNotices();
+      if (projection.status !== 'ready') {
+        index.notificationStatus = projection.status;
+        if (selection.kind === 'page') index.page = { status: projection.status, hasOlder: false,
+          clearedThrough: this.turns.knownClearBoundary?.(id) };
+        return [index];
+      }
       const prepared = [];
-      for await (const notice of this.webNotices()) {
+      for (const notice of projection.notices) {
         if (notice.kind === 'prepared') prepared.push(notice);
         else if (selection.kind === 'page') {
           const ids = reportIds.get(notice.operationId);
@@ -383,7 +391,6 @@ export class DaemonConversations implements ConversationOwner {
     }
     timing?.mark('notificationHistoryRead');
     if (selection.kind === 'page') {
-      if (selection.before === undefined) index.responseTools = turn?.tools?.responseToolPreviews();
       if (this.turns.readTurnPage === undefined) throw new Error('Conversation page reader is unavailable');
       try {
         const loadedReports = new Map<string, Awaited<ReturnType<DaemonNotifications['read']>>>();
@@ -416,7 +423,7 @@ export class DaemonConversations implements ConversationOwner {
         items.push(...rendered);
       } catch (error) {
         this.onError(error);
-        index.page = { status: 'unavailable', hasOlder: false };
+        index.page = { status: 'unavailable', hasOlder: false, clearedThrough: this.turns.knownClearBoundary?.(id) };
       }
       timing?.mark('turnHistoryRead');
     }

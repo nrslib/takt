@@ -21,6 +21,7 @@ function overlaps(previous: readonly HistoryEntry[], latest: readonly HistoryEnt
 export function useConversationHistory(target: string | null, latest: ConversationPage | null, available: boolean, refresh: () => void) {
   const [loaded, setLoaded] = useState<ReadonlyMap<string, HistorySlot>>(() => new Map());
   const [loading, setLoading] = useState<HistoryRequest>();
+  const [preparing, setPreparing] = useState<{ target: string; latest: ConversationPage | null }>();
   const [failedTarget, setFailedTarget] = useState<string>();
   const request = useRef<HistoryRequest | undefined>(undefined);
   const slot = target === null ? undefined : loaded.get(target);
@@ -38,7 +39,8 @@ export function useConversationHistory(target: string | null, latest: Conversati
   const latestMessages = gap || currentBoundary < clearedThrough ? EMPTY_MESSAGES
     : !complete && previous !== undefined ? EMPTY_MESSAGES : observedMessages;
   const messages = previous === undefined ? latestMessages : mergeMessages([previous.messages, latestMessages]);
-  const canFetch = available && complete && !reset && next != null;
+  const waiting = preparing?.target === target && preparing.latest === latest;
+  const canFetch = available && complete && !reset && next != null && !waiting;
 
   useLayoutEffect(() => () => {
     if (request.current?.target !== target) return;
@@ -95,6 +97,10 @@ export function useConversationHistory(target: string | null, latest: Conversati
         refresh();
         return;
       }
+      if (conversation?.historyStatus === 'preparing') {
+        setPreparing({ target, latest });
+        return;
+      }
       const following = conversation?.next;
       if (conversation === undefined || conversation.incomplete || conversation.historyStatus !== undefined
         || replyBoundary !== clearedThrough || following != null
@@ -112,8 +118,9 @@ export function useConversationHistory(target: string | null, latest: Conversati
     });
   }
 
-  return { messages, clearedThrough, reset, loadOlder, canLoadOlder: canFetch && failedTarget !== target,
+  const loadingPage = loading?.target === target && !loading.controller.signal.aborted;
+  return { messages, clearedThrough, reset, loadOlder, canLoadOlder: canFetch && !loadingPage && failedTarget !== target,
     latestDisconnected: gap, onLatest: () => { if (gap && target !== null) resetHistory(target, clearedThrough); },
-    loadingOlder: !reset && loading?.target === target && !loading.controller.signal.aborted, olderFailed: !reset && failedTarget === target,
+    loadingOlder: !reset && (waiting || loadingPage), olderFailed: !reset && failedTarget === target,
     canRetryOlder: canFetch };
 }

@@ -1087,6 +1087,15 @@ async function json(path: string): Promise<unknown> {
   return response.json();
 }
 
+async function readyDirectorNoticeState() {
+  return vi.waitFor(async () => {
+    const state = await json('state?target=director');
+    expect(state.conversation.historyStatus).toBeUndefined();
+    expect(state.preparedNotices).toBeDefined();
+    return state;
+  });
+}
+
 async function openTui(assignment: Parameters<typeof conversationId>[0], overrides?: AssistantCliOverrides) {
   const tui = new ConversationIpcClient(assignment, overrides, { reconnect: false });
   clients.push(tui);
@@ -1841,7 +1850,7 @@ it('uses a dedicated proposal creation command and saves the empty redisplay rep
     expect(redisplay.status).toBe(202);
     const { operationId } = z.object({ operationId: z.uuid() }).parse(await redisplay.json());
     await fixture.settled();
-    const { conversation } = await json('state?target=director');
+    const { conversation } = await readyDirectorNoticeState();
     expect(conversation.proposals).toEqual([]);
     expect(conversation.messages.filter(({ id, role }) => id === operationId && role === 'assistant'))
       .toEqual([expect.objectContaining({ text: expect.stringMatching(/\S/u) })]);
@@ -2046,7 +2055,7 @@ it.each(['Web composer', 'Web command', 'TUI'] as const)('saves six independent 
     expect(accepted.status, await accepted.clone().text()).toBe(202);
     const { operationId } = z.object({ operationId: z.uuid() }).parse(await accepted.json());
     await fixture.settled();
-    expect((await json('state?target=director')).conversation.messages).toContainEqual(expect.objectContaining({
+    expect((await readyDirectorNoticeState()).conversation.messages).toContainEqual(expect.objectContaining({
       id: operationId, role: 'user', text: request,
     }));
   } else {
@@ -2621,7 +2630,7 @@ it('paginates the saved user and assistant messages together in groups of ten', 
   }
   await setNoticeTime(prepared.id, new Date(recordedAt.getTime() + 7_000));
   const stored = await notifications.read(prepared.id);
-  const { conversation: latest, preparedNotices } = await json('state?target=director');
+  const { conversation: latest, preparedNotices } = await readyDirectorNoticeState();
   expect(latest.preparedNotices?.map(({ id }) => id)).toEqual(['a', 'g', 'c', 'b', 'd'].map(preparedId));
   expect(latest.preparedNotices?.[0]).toEqual({ id: prepared.id, recordedAt: stored!.recordedAt,
     heading: '仕上げ完了 · project · PR #7', detail: '**確認済み**', pullRequest: { url: 'https://github.com/example/project/pull/7', number: 7 } });
@@ -2660,8 +2669,91 @@ it('paginates the saved user and assistant messages together in groups of ten', 
   expect(afterClear.messages[1]).toMatchObject({ role: 'assistant', text: expect.stringMatching(/\S/u) });
   expect(afterClear.messages[1]).not.toHaveProperty('speech');
   expect(afterClear.clearedThrough).toBe(afterClear.messages[0]?.sequence);
-  const { conversation: expiredPage } = await json(`state?target=director&beforeSequence=${latest.next!.sequence}&beforeRole=assistant`);
+  const page = `state?target=director&beforeSequence=${latest.next!.sequence}&beforeRole=assistant` as const;
+  const archive = deferred<void>();
+  const freshNotice = 'new-notice-after-clear';
+  const path = join(directory, 'director-notifications', `${createHash('sha256').update(freshNotice).digest('hex')}.json`);
+  const readFile = privateFiles.readEntirePrivateFile;
+  const read = vi.spyOn(privateFiles, 'readEntirePrivateFile').mockImplementation(async (file) => {
+    if (file === path) await archive.promise;
+    return readFile(file);
+  });
+  onTestFinished(() => { read.mockRestore(); });
+  try {
+    await notifications.save({ ...prepared, id: freshNotice }, signal);
+    expect((await json(page)).conversation).toMatchObject({
+      historyStatus: 'preparing', clearedThrough: afterClear.clearedThrough, messages: [], next: null,
+    });
+  } finally {
+    archive.resolve();
+  }
+  await readyDirectorNoticeState();
+  const { conversation: expiredPage } = await json(page);
   expect(expiredPage).toMatchObject({ clearedThrough: afterClear.clearedThrough, messages: [], next: null });
+});
+
+it('returns current Director state before the saved notification index is ready', async () => {
+  const directorId = conversationId(director);
+  const managerId = conversationId(manager(repository));
+  const operationId = randomUUID();
+  executeDirectorEvent = async (input) => ({ message: 'Internal reply', summary: null, sessionId: 'test', assignment: input.assignment });
+  const saved = await fixture.dispatcher.accept({ eventId: randomUUID(), requestId: randomUUID(), conversationId: directorId,
+    source: 'daemon', occurredAt: new Date().toISOString(), event: { kind: 'manager_result', managerId, operationId, outcome: 'completed' } });
+  if (saved.kind !== 'accepted') throw new Error('Could not save the Director report turn');
+  await fixture.settled();
+
+  const execution = deferred<void>();
+  executionGate = execution.promise;
+  const archive = deferred<void>();
+  const entered = deferred<void>();
+  const notices = new DaemonNotifications(directory);
+  const noticeId = managerResultNotificationId(operationId);
+  const preparedId = 'prepared-pr-' + 'a'.repeat(64);
+  const reportPath = join(directory, 'director-notifications', `${createHash('sha256').update(noticeId).digest('hex')}.json`);
+  const signal = new AbortController().signal;
+  try {
+    const accepted = await api('commands', { kind: 'message', target: 'director', text: 'Current Director response' });
+    expect(accepted.status).toBe(202);
+    await fixture.executing(2);
+    await notices.save({ id: noticeId, turnOperationId: saved.operationId, message: 'Saved Director report' }, signal);
+    await notices.save({ id: preparedId, message: 'Prepared separately' }, signal);
+    const readFile = privateFiles.readEntirePrivateFile;
+    const read = vi.spyOn(privateFiles, 'readEntirePrivateFile').mockImplementation(async (path) => {
+      if (path === reportPath) {
+        entered.resolve();
+        await archive.promise;
+      }
+      return readFile(path);
+    });
+    onTestFinished(() => { read.mockRestore(); });
+    const state = api('state');
+    await entered.promise;
+    const current = await state;
+    expect(current.status, 'Director state must arrive while the archive read is blocked').toBe(200);
+    const observed = await current.json() as State;
+    expect(observed.inventory.running).toBe(true);
+    expect(observed).not.toHaveProperty('preparedNotices');
+    const { conversation: preparing } = await json('state?target=director');
+    expect(preparing).toMatchObject({ historyStatus: 'preparing', running: true, incomplete: false, messages: [],
+      runningResponse: { operationId: expect.any(String), generation: expect.any(Number) } });
+    expect(preparing.conversationModel).toBeDefined();
+    const { operationId: running, generation } = preparing.runningResponse!;
+    const interrupt = (revision: number) => api('commands', { kind: 'interrupt-response', target: 'director',
+      operationId: running, generation: revision });
+    expect((await interrupt(generation + 1)).status).toBe(409);
+    expect((await interrupt(generation)).status).toBe(202);
+
+    archive.resolve();
+    await vi.waitFor(async () => {
+      const { conversation: ready, preparedNotices } = await json('state?target=director');
+      expect(ready.historyStatus).toBeUndefined();
+      expect(ready.messages.map(({ text }) => text)).toEqual(['Saved Director report', 'Current Director response']);
+      expect(preparedNotices?.map(({ id }) => id)).toEqual([preparedId]);
+    });
+  } finally {
+    archive.resolve();
+    execution.resolve();
+  }
 });
 
 it('keeps page-external Director notification bodies out of warm Web history reads', async () => {
@@ -2678,7 +2770,7 @@ it('keeps page-external Director notification bodies out of warm Web history rea
   onTestFinished(() => { read.mockRestore(); });
 
   const path = 'state?target=director';
-  expect((await json(path)).preparedNotices?.map(({ id }) => id)).toEqual([first]);
+  expect((await readyDirectorNoticeState()).preparedNotices?.map(({ id }) => id)).toEqual([first]);
   expect(read.mock.calls.filter(([file]) => file === storedPath(olderReport))).toHaveLength(1);
   read.mockClear();
   expect((await json(path)).preparedNotices?.map(({ id }) => id)).toEqual([first]);
@@ -2686,9 +2778,9 @@ it('keeps page-external Director notification bodies out of warm Web history rea
 
   const added = 'prepared-pr-' + 'b'.repeat(64);
   await fixture.conversations.notifications.save({ id: added, conversationId: directorId, message: 'Second prepared notice' }, signal);
-  expect((await json(path)).preparedNotices?.map(({ id }) => id).sort()).toEqual([first, added]);
+  expect((await readyDirectorNoticeState()).preparedNotices?.map(({ id }) => id).sort()).toEqual([first, added]);
   await rm(storedPath(first));
-  expect((await json(path)).preparedNotices?.map(({ id }) => id)).toEqual([added]);
+  expect((await readyDirectorNoticeState()).preparedNotices?.map(({ id }) => id)).toEqual([added]);
   expect(read.mock.calls.map(([file]) => file)).not.toContain(storedPath(olderReport));
 });
 
@@ -2699,7 +2791,7 @@ it('reconciles Web notification projections after a concurrent save and a failed
   const preparedId = (name: string) => 'prepared-pr-' + name.repeat(64);
   const storedPath = (id: string) => join(directory, 'director-notifications', `${createHash('sha256').update(id).digest('hex')}.json`);
   const path = 'state?target=director';
-  const visible = async () => (await json(path)).preparedNotices?.map(({ id }) => id).sort();
+  const visible = async () => (await readyDirectorNoticeState()).preparedNotices?.map(({ id }) => id).sort();
   const first = preparedId('a');
   const blocked = preparedId('b');
   const concurrent = preparedId('c');
@@ -2720,28 +2812,32 @@ it('reconciles Web notification projections after a concurrent save and a failed
       await proceed.promise;
     }
     if (file === storedPath(faulty) && fail) {
-      fail = false;
       throw new Error('Temporary notification read failure');
     }
     return readFile(file);
   });
   onTestFinished(() => { read.mockRestore(); });
-  const pending = visible();
   try {
-    await Promise.race([entered.promise, pending.then(() => { throw new Error('Notification scan did not pause'); })]);
+    const pending = await json(path);
+    expect(pending.conversation.historyStatus).toBe('preparing');
+    expect(pending).not.toHaveProperty('preparedNotices');
+    await entered.promise;
     await ownStore.save({ id: concurrent, message: 'Saved during notification scan' }, signal);
     proceed.resolve();
-    await pending;
     expect(await visible()).toEqual([first, blocked, concurrent]);
 
     await writer.save({ id: faulty, message: 'Prepared notice with a transient read failure' }, signal);
     fail = true;
-    expect((await api(path)).ok).toBe(false);
+    await vi.waitFor(async () => {
+      const state = await json(path);
+      expect(state.conversation.historyStatus).toBe('unavailable');
+      expect(state).not.toHaveProperty('preparedNotices');
+    });
+    fail = false;
     await rm(storedPath(first));
     expect(await visible()).toEqual([blocked, concurrent, faulty]);
   } finally {
     proceed.resolve();
-    await pending.catch(() => {});
   }
 });
 
@@ -2775,7 +2871,7 @@ it('formats Director report bodies only for messages on the requested page', asy
   }
   const format = vi.spyOn(directorNoticeDisplay, 'directorReportFromNotice');
   onTestFinished(() => { format.mockRestore(); });
-  const { conversation: latest } = await json('state?target=director');
+  const { conversation: latest } = await readyDirectorNoticeState();
   expect(latest.messages.map(({ text }) => text)).toEqual(operations.slice(14).map((_, index) => `Report ${index + 15}`));
   expect([...new Set(format.mock.calls.flatMap(([{ turnOperationId }]) => turnOperationId === undefined ? [] : [turnOperationId]))].sort())
     .toEqual(operations.slice(14).sort());
@@ -3931,7 +4027,7 @@ it('passes only the selected Director proposal revision to native discussion and
   expect((await api('commands', command)).status).toBe(202);
   await fixture.settled();
 
-  const updated = (await json('state?target=director')).conversation;
+  const updated = (await readyDirectorNoticeState()).conversation;
   expect(updated.proposals, JSON.stringify(updated.messages)).toEqual([other, expect.objectContaining({
     proposalId: selected.proposalId, revision: selected.revision + 1, objective,
   })]);

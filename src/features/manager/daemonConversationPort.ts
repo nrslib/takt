@@ -168,8 +168,10 @@ export function createDaemonConversationInput(options: {
           return { kind: 'error', code: 'invalid_assignment', message: 'Conversation assignment changed' };
         }
         if (!accepting) return { kind: 'error', code: 'shutting_down', message: 'Daemon is stopping' };
+        const stateSnapshot = () => options.ingress.snapshot(id, request.directorWeb === true
+          ? { toolHistory: false, webHistory: { kind: 'state' } } : undefined);
         if (command.kind === 'abort_turn') {
-          const snapshot = await options.ingress.snapshot(id);
+          const snapshot = await stateSnapshot();
           try {
             if (command.generation === undefined || snapshot.operationId !== command.operationId || snapshot.generation !== command.generation) {
               throw new ConversationError('invalid_input');
@@ -196,7 +198,7 @@ export function createDaemonConversationInput(options: {
           return { kind: 'error', code: 'invalid_assignment', message: 'Conversation assignment changed' };
         }
         if (command.kind === 'approve_summary' || command.kind === 'dismiss_summary' || command.kind === 'verify_summary_quint') {
-          const snapshot = await options.ingress.snapshot(id);
+          const snapshot = await stateSnapshot();
           try {
             const state = snapshot.turnState;
             const registered = state.assignment.kind !== 'daemon' && command.kind === 'approve_summary' && !command.requirePending

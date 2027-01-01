@@ -100,6 +100,7 @@ const snapshotItemFor = (state: z.ZodType<ConversationState>) => z.discriminated
   z.object({ kind: z.literal('turn_result'), operationId: savedOperationId, acceptedSequence: sequence, result: operationResultSchema,
     directorReport: z.object({ body: z.string(), context: z.string() }).strict().optional() }).strict(),
   z.object({ kind: z.literal('web_history'), interruptibleOperationId: savedOperationId.optional(),
+    notificationStatus: z.enum(['preparing', 'unavailable']).optional(),
     page: z.object({ status: z.enum(['preparing', 'unavailable', 'ready']),
       clearedThrough: sequence.optional(), hasOlder: z.boolean() }).strict().optional(),
     responseTools: z.object({ operationId: savedOperationId, generation: sequence,

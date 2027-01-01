@@ -319,6 +319,10 @@ export class FileEventStore implements EventStore, ConversationTurns {
     return structuredClone(turns);
   }
 
+  knownClearBoundary(conversationId: string): number | undefined {
+    return this.byConversation.get(conversationId)?.clearedThrough;
+  }
+
   async readTurnPage<T>(conversationId: string, before: ConversationHistoryCursor | undefined,
     reportedOperations: Pick<ReadonlySet<string>, 'has'>, select: (turn: ConversationTurn, includeResult: boolean) => Promise<readonly T[]>): Promise<ConversationTurnPage<T>> {
     if (!this.indexReady) {
@@ -326,7 +330,8 @@ export class FileEventStore implements EventStore, ConversationTurns {
         this.pagePreparationFailed = true;
         reportDaemonError(error);
       }).finally(() => { this.pagePreparation = undefined; });
-      return { status: this.pagePreparationFailed ? 'unavailable' : 'preparing', entries: [], hasOlder: false };
+      return { status: this.pagePreparationFailed ? 'unavailable' : 'preparing', entries: [], hasOlder: false,
+        clearedThrough: this.knownClearBoundary(conversationId) };
     }
     const timing = currentIpcTiming();
     timing?.mark('eventStoreLockRequested');

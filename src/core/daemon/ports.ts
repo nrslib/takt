@@ -59,6 +59,7 @@ export type ConversationTurnPage<T> = { status: HistoryPageStatus; entries: read
 
 export interface ConversationTurns {
   readTurns(conversationId: string): Promise<readonly ConversationTurn[]>;
+  knownClearBoundary?(conversationId: string): number | undefined;
   readTurnPage?<T>(conversationId: string, before: ConversationHistoryCursor | undefined,
     reportedOperations: Pick<ReadonlySet<string>, 'has'>, entries: (turn: ConversationTurn, includeResult: boolean) => Promise<readonly T[]>): Promise<ConversationTurnPage<T>>;
 }

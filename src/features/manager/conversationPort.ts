@@ -55,7 +55,8 @@ export type SnapshotValue =
   | { kind: 'tool_history'; history: ToolActivityTurnState; acceptedSequence?: number }
   | { kind: 'user_message'; operationId: string; message: string; acceptedSequence: number; pending: boolean }
   | { kind: 'turn_result'; operationId: string; acceptedSequence: number; result: OperationResult; directorReport?: { body: string; context: string } }
-  | { kind: 'web_history'; interruptibleOperationId?: string; page?: { status: HistoryPageStatus; clearedThrough?: number; hasOlder: boolean };
+  | { kind: 'web_history'; interruptibleOperationId?: string; notificationStatus?: Exclude<HistoryPageStatus, 'ready'>;
+      page?: { status: HistoryPageStatus; clearedThrough?: number; hasOlder: boolean };
       responseTools?: { operationId: string; generation: number; tools: ResponseToolPreview[] } }
   | { kind: 'assignment'; assignment: ConversationDisplayAssignment; modelOverrides?: ConversationModelOverrides }
   | { kind: 'goal'; goal: ConversationDisplayGoal }

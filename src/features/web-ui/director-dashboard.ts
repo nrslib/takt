@@ -114,7 +114,8 @@ export class DirectorDashboard {
     const managerTarget = parsed.target !== undefined && parsed.target !== DIRECTOR_ID;
     const assignments = (parsed.goals !== undefined || managerTarget) && inventory.managers.length > 0
       ? await this.proposalAssignments(inventory) : undefined;
-    const notices = preparedNotices(snapshot);
+    const notices = snapshot.items.find((item) => item.kind === 'web_history')?.notificationStatus === undefined
+      ? preparedNotices(snapshot) : undefined;
     let conversation: DashboardState['conversation'];
     if (parsed.target !== undefined) {
       const assignment = parsed.target === DIRECTOR_ID ? director : this.assignment(inventory, parsed.target);
@@ -146,7 +147,7 @@ export class DirectorDashboard {
       boardProposals: displayBoardProposals(snapshot, inventory),
       ...(parsed.goals === undefined ? {} : { managerProposals: await this.managerProposals(inventory, assignments) }),
       conversation,
-      preparedNotices: notices,
+      ...(notices === undefined ? {} : { preparedNotices: notices }),
     };
   }
 

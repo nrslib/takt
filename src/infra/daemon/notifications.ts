@@ -7,6 +7,8 @@ import { z } from 'zod/v4';
 import { FileAsyncLock } from './lock.js';
 import { ensurePrivateDirectory, hasCode, readEntirePrivateFile, writePrivateFile } from './privateFile.js';
 import { ProposalsSchema } from '../conversations/schema.js';
+import type { HistoryPageStatus } from '../../shared/conversations/history.js';
+import { reportDaemonError } from './diagnostics.js';
 
 const managerId = z.string().regex(/^manager-[a-f0-9]{64}$/);
 export const DirectorNotificationTargetSchema = z.union([
@@ -42,11 +44,21 @@ interface HistoryIndex<T> {
   directoryId?: string;
   values: Map<string, { value: T; identity: string; bytes: number }>;
   cachedBytes: number;
+  pending: Promise<void>;
 }
 
 function historyIndex<T>(project: HistoryIndex<T>['project'], byteLimit?: number): HistoryIndex<T> {
-  return { project, byteLimit, values: new Map(), cachedBytes: 0 };
+  return { project, byteLimit, values: new Map(), cachedBytes: 0, pending: Promise.resolve() };
 }
+export type NotificationHistoryProjection<T> = () => Promise<
+  { status: 'ready'; notices: readonly Readonly<T>[] }
+  | { status: Exclude<HistoryPageStatus, 'ready'> }
+>;
+
+function orderedHistory<T>(index: HistoryIndex<T>): T[] {
+  return [...index.values.entries()].sort(([left], [right]) => left.localeCompare(right)).map(([, entry]) => entry.value);
+}
+
 const key = (value: string): string => createHash('sha256').update(value).digest('hex');
 const MANAGER_RESULT_PREFIX = 'result-';
 export const managerResultNotificationId = (operationId: string): string => `${MANAGER_RESULT_PREFIX}${operationId}`;
@@ -68,8 +80,6 @@ export class DaemonNotifications {
   private readonly directory: string;
   private readonly lock = new FileAsyncLock();
   private readonly index = historyIndex((notice: StoredNotice) => notice, MAX_CACHED_NOTIFICATION_BYTES);
-  /** 走査同士が索引を同時に書き換えないよう、refresh() の実行を直列化するための待ち行列。 */
-  private pending = Promise.resolve();
   /** save() が書き込むたびに進む。走査の開始後に進んでいたら、その走査は stamp を記録しない。 */
   private generation = 0;
   constructor(directory: string) {
@@ -121,11 +131,36 @@ export class DaemonNotifications {
   }
 
   /** 利用側の寿命で表示用索引を保持する。返却値はキャッシュと共有するため変更しない。 */
-  createHistoryProjection<T>(project: (notice: Readonly<Notification>, recordedAt: string) => T | undefined): () => AsyncGenerator<Readonly<T>> {
+  createHistoryProjection<T>(project: (notice: Readonly<Notification>, recordedAt: string) => T | undefined): NotificationHistoryProjection<T> {
     const index = historyIndex(({ value, recordedAt }) => project(value, recordedAt));
-    const refresh = () => this.refresh(index);
-    return async function* () {
-      for await (const notice of refresh()) if (notice !== undefined) yield notice;
+    let preparing: Promise<void> | undefined;
+    let failed = false;
+    const prepare = async () => {
+      const scan = this.refresh(index);
+      while (!(await scan.next()).done) { /* 索引を最後まで準備する。 */ }
+    };
+    return async () => {
+      try {
+        const current = await this.historyDirectory();
+        if (current === undefined) return { status: 'ready', notices: [] };
+        if (current.generation === this.generation) {
+          if (preparing === undefined && index.stamp !== current.stamp && this.index.stamp === current.stamp) {
+            index.values.clear();
+            for (const [name, body] of this.index.values) this.retain(index, name, index.project(body.value), body.bytes, body.identity);
+            index.directoryId = current.directoryId;
+            index.stamp = current.stamp;
+          }
+          if (index.stamp === current.stamp) return { status: 'ready', notices: orderedHistory(index).filter((notice) => notice !== undefined) };
+        }
+        preparing ??= prepare().then(() => { failed = false; }, (error: unknown) => {
+          failed = true;
+          reportDaemonError(error);
+        }).finally(() => { preparing = undefined; });
+        return { status: failed ? 'unavailable' : 'preparing' };
+      } catch (error) {
+        reportDaemonError(error);
+        return { status: 'unavailable' };
+      }
     };
   }
 
@@ -170,9 +205,9 @@ export class DaemonNotifications {
   }
 
   private refresh<T>(index: HistoryIndex<T>): AsyncGenerator<T> {
-    const previous = this.pending;
+    const previous = index.pending;
     let release!: () => void;
-    this.pending = new Promise<void>((resolve) => { release = resolve; });
+    index.pending = new Promise<void>((resolve) => { release = resolve; });
     return this.serializedScan(index, previous, release);
   }
 
@@ -185,16 +220,22 @@ export class DaemonNotifications {
     }
   }
 
-  private async *scan<T>(index: HistoryIndex<T>): AsyncGenerator<T> {
+  private async historyDirectory() {
     const generation = this.generation;
-    await ensurePrivateDirectory(this.directory);
-    const info = await stat(this.directory, { bigint: true });
+    const info = await stat(this.directory, { bigint: true }).catch((error: unknown) => { if (!hasCode(error, 'ENOENT')) throw error; });
+    if (info === undefined) return undefined;
     const directoryId = `${info.dev}:${info.ino}:${info.birthtimeNs}`;
-    const stamp = `${directoryId}:${info.mtimeNs}:${generation}`;
+    return { generation, directoryId, stamp: `${directoryId}:${info.mtimeNs}:${generation}` };
+  }
+
+  private async *scan<T>(index: HistoryIndex<T>): AsyncGenerator<T> {
+    await ensurePrivateDirectory(this.directory);
+    const current = await this.historyDirectory();
+    if (current === undefined) throw new Error('Notification directory disappeared during read');
+    const { generation, directoryId, stamp } = current;
     if (generation === this.generation && stamp === index.stamp) {
       // 返す途中で保存が索引を書き換えても壊れないよう、値そのものを先に確定させる。
-      const entries = [...index.values.entries()].sort(([left], [right]) => left.localeCompare(right));
-      for (const [, entry] of entries) yield entry.value;
+      yield* orderedHistory(index);
       return;
     }
     index.stamp = undefined;
