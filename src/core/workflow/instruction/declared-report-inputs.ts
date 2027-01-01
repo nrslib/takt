@@ -202,14 +202,15 @@ function resolveReportInputEntry(
   }
   const selected = declaration.reports === 'all'
     ? result.reportNames.filter((report) => !inheritedNames.has(basename(report)))
-    : declaration.reports.filter((report) => !inheritedNames.has(basename(report))).map((report) => {
+    : declaration.reports.filter((report) => !inheritedNames.has(basename(report))).flatMap((report) => {
         const matches = result.reportNames.filter((name) => basename(name) === report);
+        if (matches.length === 0 && declaration.optionalReports?.includes(report)) return [];
         if (matches.length !== 1) {
           throw new Error(`Report input "${report}" from "${source.name}" has ${matches.length} matching completed reports`);
         }
         return matches[0]!;
       });
-  if (selected.length === 0) {
+  if (selected.length === 0 && declaration.reports === 'all') {
     throw new Error(`Report input from "${source.name}" has no completed reports`);
   }
   let selectedExecution: string | undefined;
@@ -245,7 +246,9 @@ function resolveReportInputEntry(
   });
   const availableReports = [...inheritedReports, ...reports];
   return {
-    declaredNames: [...inheritedNames, ...reports.map(({ reference }) => reference)],
+    declaredNames: declaration.reports === 'all'
+      ? [...inheritedNames, ...reports.map(({ reference }) => reference)]
+      : names,
     reports: availableReports,
   };
 }
@@ -289,9 +292,13 @@ export function resolveDeclaredReportInputs(
     const source = context.workflow.steps.find((step) => step.name === declaration.fromStep);
     return source?.kind === 'workflow_call' && !hasSourceExecutionEvidence(source, context);
   });
-  const inputs = reportInputEntries(consumer.inputReports).map((entry, index) =>
-    entry.selectLatest ? resolveLatestReports(consumer, context, entry, names[index]!)
-      : resolveReportInputEntry(consumer, context, entry, names[index]!));
+  const inputs = reportInputEntries(consumer.inputReports).map((entry, index) => {
+    const input = entry.selectLatest ? resolveLatestReports(consumer, context, entry, names[index]!)
+      : resolveReportInputEntry(consumer, context, entry, names[index]!);
+    return entry.reports === 'all'
+      ? { ...input, reports: input.reports.map(report => ({ ...report, discovered: true as const })) }
+      : input;
+  });
   const unavailable = inputs.flatMap((input) => input.unavailable ?? []);
   return {
     declaredNames: inputs.flatMap((input) => input.declaredNames),

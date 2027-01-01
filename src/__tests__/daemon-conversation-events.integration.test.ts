@@ -1130,6 +1130,24 @@ it.each(['interrupt', 'shutdown'] as const)('persists interrupted manager contex
   expect((await new ConversationStateStore(f.directory).read(f.id))?.state).toMatchObject({ interruptedMessage: null });
 });
 
+it('preserves the session and interrupted input when shutdown interrupts /clear without a child result', async () => {
+  const interruptedImageAttachmentIds = [randomUUID()];
+  const f = await fixture(async (directory, repository) => {
+    await mkdir(join(directory, 'conversations'), { recursive: true });
+    await writeFile(join(directory, 'conversations', `${conversationId({ kind: 'repository', repositoryDirectory: repository })}.json`),
+      JSON.stringify({ ...conversationRecord(repository), interruptedMessage: 'Earlier', interruptedImageAttachmentIds }));
+  });
+  accepted(await f.post('/clear'));
+  await f.runner.started(1);
+  await f.close();
+
+  expect((await new ConversationStateStore(f.directory).read(f.id))?.state).toMatchObject({
+    session: { sessionId: 'provider-session' }, interruptedMessage: 'Earlier', interruptedImageAttachmentIds,
+  });
+  const turns = await new FileEventStore(f.directory).readTurns(f.id);
+  expect(turns).toContainEqual(expect.objectContaining({ message: '/clear', outcome: expect.objectContaining({ kind: 'interrupted' }) }));
+});
+
 it.each([
   { source: 'human' as const, invalidated: false },
   { source: 'human' as const, invalidated: true },
@@ -2015,7 +2033,7 @@ it.each([
 
   vi.spyOn(repositoryDirectory, 'resolveGitRepositoryDirectory').mockResolvedValue(f.repository);
   const command = makeGoalRequest('ja', 'director');
-  const agreement = { objective: '確認済みの Issue に対応する', acceptanceCriteria: ['確認済みの受け入れ条件を満たす'], constraints: [], outOfScope: [] };
+  const agreement = { objective: '確認済みの Issue に対応する', compatibility: '該当なし', acceptanceCriteria: ['確認済みの受け入れ条件を満たす'], constraints: [], outOfScope: [] };
   callProvider.mockImplementationOnce(async (prompt, options) => {
     expect(turnData(prompt)).toMatchObject({ text: getLabel('director.goalProposalRequest', 'ja'), requestProposal: true, proposals: [] });
     expect(options?.sessionId).toBe('director-session');

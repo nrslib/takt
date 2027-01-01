@@ -15,9 +15,11 @@ import { resolveManagerRepositories } from './managerRepositories.js';
 import { MAX_WATCH_ENTRIES } from '../daemon/watchers/files.js';
 import { saveManagerGithubAccount } from '../../infra/config/global/managerGithubAccounts.js';
 import type { MeasureSaveWrite } from '../../infra/daemon/lock.js';
+import type { DaemonSaveLockTiming } from '../../core/daemon/io.js';
 
 export async function addDirectorManager(conversations: Pick<DaemonConversations, 'routing' | 'ensure'>,
-  lockedDirectories: readonly string[], signal: AbortSignal, githubAccount?: string): Promise<{ managerId: string }> {
+  lockedDirectories: readonly string[], signal: AbortSignal,
+  assignmentLockTiming: DaemonSaveLockTiming, githubAccount?: string): Promise<{ managerId: string }> {
   const directories = await resolveManagerRepositories(lockedDirectories, signal);
   if (directories.some((directory, index) => directory !== lockedDirectories[index])) {
     throw new Error('Repository path changed after assignment locking');
@@ -43,7 +45,7 @@ export async function addDirectorManager(conversations: Pick<DaemonConversations
         throw new Error(`Repository already has a standalone manager (${managerId}): ${route.repositoryDirectory}`);
       }
     }
-    const workspace = await getOrCreateWorkspaceForRepositories(configDirectory, directories, signal);
+    const workspace = await getOrCreateWorkspaceForRepositories(configDirectory, directories, signal, assignmentLockTiming);
     assignment = { kind: 'workspace', workspaceId: workspace.id };
   }
   const managerId = conversationId(assignment);

@@ -32,12 +32,12 @@ export async function enqueueTaktGoalTask(input: EnqueueGoalTaskInput, deps: Mcp
         const store = new GoalStore(input.cwd);
         const goal = await store.get(input.goalId);
         const runner = new TaskRunner(input.cwd);
-        const allTasks = input.workKey === undefined ? runner.listAllTaskItems() : [];
-        const existing = runner.listTaskStateItems().find((task) => {
+        const { states, items } = await runner.readTaskSnapshotForSave(signal, input.workKey === undefined);
+        const existing = states.find((task) => {
           if (task.goalId !== goal.id) return false;
           if (input.workKey !== undefined) return task.goalWorkKey === input.workKey;
           if (task.goalPurpose !== input.purpose || task.workflow !== input.workflow) return false;
-          const saved = allTasks.find((item) => item.name === task.name);
+          const saved = items.find((item) => item.name === task.name);
           if (saved === undefined || resolveTaskOrderContent(input.cwd, saved.taskDir, saved.content) !== taskContent.trim()) return false;
           const savedImages = saved.taskDir === undefined ? undefined : readManagerImageTask(join(input.cwd, saved.taskDir));
           const savedPaths = new Set(savedImages?.images.map((image) => image.path) ?? []);

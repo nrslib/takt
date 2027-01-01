@@ -2,14 +2,12 @@ import type { RefObject } from 'react';
 import type { Inquiry, PreparedNotice } from '../../../../src/features/web-ui/director-api.js';
 import { ModalDialog } from '../../shared/modal-dialog.js';
 import { Inquiries, InquiryDetail, InquiryResults, inquiryKindLabel, type useInquiryAnswers } from './inquiries.js';
-import { PreparedNoticeDetail, PreparedNotices } from './prepared-notices.js';
+import { PreparedNoticeDetail } from './prepared-notices.js';
 
 export type InboxItem = { kind: 'inquiry'; inquiry: Inquiry } | { kind: 'notice'; notice: PreparedNotice };
 
-export function DashboardInbox({ inquiries, notices, selectedNotice, available, status, answers, onOpen }: {
+export function DashboardInbox({ inquiries, available, status, answers, onOpen }: {
   inquiries: readonly Inquiry[];
-  notices: readonly PreparedNotice[];
-  selectedNotice: PreparedNotice | undefined;
   available: boolean;
   status: string | undefined;
   answers: ReturnType<typeof useInquiryAnswers>;
@@ -19,14 +17,14 @@ export function DashboardInbox({ inquiries, notices, selectedNotice, available, 
     <p className="feedback" role="status" hidden={status === undefined}>{status}</p>
     <Inquiries inquiries={inquiries} inventoryAvailable={available} onOpen={(inquiry, opener) => onOpen({ kind: 'inquiry', inquiry }, opener)} />
     <InquiryResults answers={answers} />
-    <PreparedNotices notices={notices} selected={selectedNotice} onOpen={(notice, opener) => onOpen({ kind: 'notice', notice }, opener)} />
   </section>;
 }
 
-export function InboxDetail({ item, answers, opener, fallbackFocus, shouldRestoreFocus, onClose, onConsultNotice, onConsultInquiry, canConsultInquiry }: {
+export function InboxDetail({ item, answers, opener, findReplacementOpener, fallbackFocus, shouldRestoreFocus, onClose, onConsultNotice, onConsultInquiry, canConsultInquiry }: {
   item: InboxItem;
   answers: ReturnType<typeof useInquiryAnswers>;
   opener: HTMLButtonElement;
+  findReplacementOpener: () => HTMLElement | null;
   fallbackFocus: RefObject<HTMLButtonElement | null>;
   shouldRestoreFocus: () => boolean;
   onClose: () => void;
@@ -37,7 +35,7 @@ export function InboxDetail({ item, answers, opener, fallbackFocus, shouldRestor
   const title = item.kind === 'inquiry' ? inquiryKindLabel(item.inquiry.kind) : item.notice.heading;
   const inquiry = item.kind === 'inquiry' ? answers.detail(item.inquiry) : undefined;
   return <ModalDialog title={title} className="detail-popup" onCancel={onClose}
-    restoreFocusTo={opener} fallbackFocus={fallbackFocus} shouldRestoreFocus={shouldRestoreFocus}>
+    restoreFocusTo={opener} findReplacementFocus={findReplacementOpener} fallbackFocus={fallbackFocus} shouldRestoreFocus={shouldRestoreFocus}>
     <button className="detail-popup-close" type="button" aria-label="詳細を閉じる" data-initial-focus onClick={onClose}>×</button>
     {item.kind === 'notice' ? <div className="prepared-notice-detail">
       <PreparedNoticeDetail notice={item.notice} />

@@ -173,7 +173,10 @@ export function attachConversationConnection(socket: Socket, service: Conversati
       if (request.method === 'open') {
         onInitializingChange(1);
         try {
-          const { goalAgreementVersions: wantsGoalVersions, ...input } = request.params;
+          const { goalAgreementVersions: wantsGoalVersions, conversationModel, webHistory, ...params } = request.params;
+          if (webHistory !== undefined && !directorWeb) throw new ConversationError('invalid_input');
+          const input = { ...params, ...(directorWeb && conversationModel ? { conversationModel } : {}),
+            ...(webHistory === undefined ? {} : { webHistory }) };
           if (input.binding.port !== 'tui') throw new ConversationError('invalid_input');
           const resolved = await port.resolve(input.assignment);
           if (JSON.stringify(input.binding) !== JSON.stringify(resolved.binding)
@@ -258,7 +261,7 @@ export function attachConversationConnection(socket: Socket, service: Conversati
       directorWeb = request.requestId === DIRECTOR_HELLO_ID;
       const restartGeneration = daemonRestart?.generation();
       const result = directorWeb
-        ? { owner, features: { inheritAgentOverrides: true, workerStatus: inspectWorkers !== undefined, webOperationIds: true, imageInputHandoff: true, quintProposalVerification: true, proposalIssueChoice: true, proposalDiscussion: true, directorGoalDeletion: true, directorProposalBatch: true, goalAgreementVersions: true,
+        ? { owner, features: { inheritAgentOverrides: true, workerStatus: inspectWorkers !== undefined, webOperationIds: true, imageInputHandoff: true, quintProposalVerification: true, proposalIssueChoice: true, proposalDiscussion: true, directorGoalDeletion: true, directorProposalBatch: true, goalAgreementVersions: true, conversationModel: true, webHistoryPages: true,
           ...(restartGeneration === undefined ? {} : { restartGeneration }) } } : { owner };
       respond({ protocolVersion: 1, type: 'response', requestId: request.requestId, result }, timing, false);
       return;

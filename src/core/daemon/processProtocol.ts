@@ -105,7 +105,9 @@ const start = z.object({ event: acceptedEvent, turn: TurnIdentitySchema, state, 
 const stateRequest = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('approve_goal_revision'), proposalId: z.uuid(), revision: version.refine((value) => value > 0) }).strict(),
   z.object({ kind: z.literal('handoff_director_goal'), proposalId: z.uuid(), revision: version.refine((value) => value > 0) }).strict(),
-  z.object({ kind: z.literal('add_director_manager'), repositoryDirectories: z.array(z.string().min(1)).min(1), githubAccount: GithubAccountSchema.optional() }).strict(),
+  z.object({ kind: z.literal('add_director_manager'), repositoryDirectories: z.array(z.string().min(1)).min(1),
+    assignmentLockTiming: z.object({ attempt: z.number().int().positive(), lockWaitMs: z.number().finite().nonnegative() }).strict(),
+    githubAccount: GithubAccountSchema.optional() }).strict(),
   z.object({ kind: z.literal('set_manager_github_account'), managerId: z.string().regex(/^manager-[a-f0-9]{64}$/), githubAccount: GithubAccountSchema.nullable() }).strict(),
   z.object({ kind: z.literal('fire_director_manager'), managerId: z.string().regex(/^manager-[a-f0-9]{64}$/) }).strict(),
   z.object({ kind: z.literal('publish_epic_events'), workspaceId: z.uuid(), epicId: z.uuid(), reason: z.string().trim().min(1) }).strict(),
@@ -119,7 +121,7 @@ const stateRequest = z.discriminatedUnion('kind', [
 ]);
 const admission = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('accepted'), eventId: id, operationId: id, acceptedSequence: version.refine((v) => v > 0), queuedMessageCount: version.refine((v) => v > 0).optional(), terminalReplay: z.literal(true).optional() }).strict(),
-  z.object({ kind: z.literal('rejected'), reason: z.enum(['capacity', 'storage', 'stopping', 'request_conflict', 'verification_pending']) }).strict(),
+  z.object({ kind: z.literal('rejected'), reason: z.enum(['capacity', 'storage', 'stopping', 'request_conflict', 'verification_pending', 'conversation_busy']) }).strict(),
 ]);
 const stateReply = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('goal_revised'), goalId: z.uuid(), version: version.refine((value) => value > 0), notificationPending: z.boolean() }).strict(),

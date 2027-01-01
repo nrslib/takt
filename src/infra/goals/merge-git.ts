@@ -4,8 +4,12 @@ import { tmpdir } from 'node:os';
 import { toLocalBranchRef } from '../../shared/utils/gitBranchValidation.js';
 import { createLogger } from '../../shared/utils/debug.js';
 import { safeExternalErrorMessage } from '../../shared/utils/safeExternalErrorMessage.js';
-import { buildGoalGitEnvironment, compareAndUpdateGoalBranch, goalGitText, isGoalCommitIncluded, resolveGoalBranchSha, runGoalGit } from './git-command.js';
+import {
+  buildGoalGitEnvironment, compareAndUpdateGoalBranch, compareAndWriteGoalIntegrationRef, goalGitText, isGoalCommitIncluded, readGoalIntegrationRef,
+  readGoalWorktreePorcelainSync, removeGoalIntegrationRef, resolveGoalBranchSha, resolveGoalBranchShaSync, runGoalGit,
+} from './git-command.js';
 import { suppressMergeDrivers } from '../task/git-merge-environment.js';
+import { GoalPublicationUnknownError } from './store.js';
 
 const log = createLogger('goal-merge');
 
@@ -13,6 +17,18 @@ export type GoalMergeResult =
   | { status: 'merged'; sha: string }
   | { status: 'checked_out'; worktrees: string[] }
   | { status: 'conflict'; conflicts: string[] };
+
+type SaveMerge<T> = (sha: string, updateTarget: () => void, onSaved: () => void) => Promise<T>;
+type SavedMerge<T> = Exclude<GoalMergeResult, { status: 'merged' }> | { status: 'merged'; sha: string; saved: T };
+
+class GoalMergeTargetCheckedOut extends Error {
+  constructor(readonly worktrees: string[]) { super('Goal merge target is checked out'); }
+}
+
+function isPublicationUnknown(error: unknown): boolean {
+  return error instanceof GoalPublicationUnknownError
+    || (error instanceof AggregateError && error.errors.some(isPublicationUnknown));
+}
 
 export function checkedOutGoalWorktrees(porcelain: string, branch: string): string[] {
   const ref = toLocalBranchRef(branch);
@@ -50,10 +66,82 @@ async function cleanupLocalWorktree(
   }
 }
 
+function verifyGoalMergeTarget(cwd: string, branch: string, sha: string, env: NodeJS.ProcessEnv): void {
+  if (resolveGoalBranchShaSync(cwd, branch, env) !== sha) throw new Error('Goal merge target changed before saving');
+}
+
+async function saveMerge<T>(cwd: string, targetBranch: string, targetSha: string, resultSha: string,
+  env: NodeJS.ProcessEnv, signal: AbortSignal | undefined, save: SaveMerge<T>,
+  integration?: { ref: string; previousSha: string | undefined; verifyCheckout: () => void },
+): Promise<SavedMerge<T>> {
+  const integrationGuard = integration === undefined ? [] as const : [{ name: integration.ref, sha: resultSha }] as const;
+  let integrationRefWritten = false;
+  let updated = false;
+  let recorded = false;
+  try {
+    const saved = await save(resultSha, () => {
+      signal?.throwIfAborted();
+      if (updated || resultSha === targetSha) {
+        verifyGoalMergeTarget(cwd, targetBranch, resultSha, env);
+        return;
+      }
+      if (integration !== undefined) {
+        // Git can leave earlier ref updates in place when a later write fails.
+        if (!integrationRefWritten) {
+          compareAndWriteGoalIntegrationRef(cwd, integration.ref, resultSha, integration.previousSha, env);
+          integrationRefWritten = true;
+        }
+        integration.verifyCheckout();
+      }
+      compareAndUpdateGoalBranch(cwd, targetBranch, resultSha, targetSha, env, ...integrationGuard);
+      updated = true;
+    }, () => { recorded = true; });
+    if (updated && recorded && integration !== undefined) clearIntegrationRef(cwd, integration.ref, resultSha, env);
+    return { status: 'merged', sha: resultSha, saved };
+  } catch (error) {
+    if (updated && !recorded && !isPublicationUnknown(error)) {
+      try {
+        compareAndUpdateGoalBranch(cwd, targetBranch, targetSha, resultSha, env, ...integrationGuard);
+      }
+      catch (rollbackError) {
+        const failure = safeExternalErrorMessage(error);
+        const detail = failure === 'permission denied' ? 'insufficient permissions to write the completion record' : failure;
+        throw new AggregateError([error, rollbackError], `Could not roll back ${targetBranch} from ${resultSha} to ${targetSha} after saving failed: ${detail}`);
+      }
+      if (integration !== undefined) clearIntegrationRef(cwd, integration.ref, resultSha, env);
+    }
+    if (error instanceof GoalMergeTargetCheckedOut) return { status: 'checked_out', worktrees: error.worktrees };
+    throw error;
+  }
+}
+
+function clearIntegrationRef(cwd: string, ref: string, sha: string, env: NodeJS.ProcessEnv): void {
+  try {
+    removeGoalIntegrationRef(cwd, ref, sha, env);
+  } catch (error) {
+    log.warn('Failed to remove goal integration ref', { ref, sha, error: String(error) });
+  }
+}
+
+export async function resumeGoalBranchMerge<T>(
+  cwd: string, targetBranch: string, targetSha: string, integrationRef: string, signal: AbortSignal | undefined,
+  save: (verifyTarget: () => void) => Promise<T>,
+): Promise<T | undefined> {
+  const env = await buildGoalGitEnvironment(cwd, signal);
+  const mergedSha = await readGoalIntegrationRef(cwd, integrationRef, signal, env);
+  if (mergedSha === undefined || !await isGoalCommitIncluded(cwd, mergedSha, targetSha, signal, env)) return undefined;
+  const saved = await save(() => {
+    signal?.throwIfAborted();
+    verifyGoalMergeTarget(cwd, targetBranch, targetSha, env);
+  });
+  clearIntegrationRef(cwd, integrationRef, mergedSha, env);
+  return saved;
+}
+
 export async function mergeGoalShaIntoLocalTarget<T>(
   cwd: string, sourceSha: string, targetBranch: string, targetSha: string, signal: AbortSignal | undefined,
-  saveCompletion: (sha: string, updateTarget: () => void, onSaved: () => void) => Promise<T>,
-): Promise<Exclude<GoalMergeResult, { status: 'merged' }> | { status: 'merged'; sha: string; saved: T }> {
+  saveCompletion: SaveMerge<T>,
+): Promise<SavedMerge<T>> {
   const env = suppressMergeDrivers(cwd, await buildGoalGitEnvironment(cwd, signal));
   const worktrees = await targetWorktrees(cwd, targetBranch, signal);
   if (worktrees.length > 0) return { status: 'checked_out', worktrees };
@@ -85,39 +173,24 @@ export async function mergeGoalShaIntoLocalTarget<T>(
       if (currentWorktrees.length > 0) return { status: 'checked_out', worktrees: currentWorktrees };
       throw error;
     }
-    let updated = false;
-    let recorded = false;
-    try {
-      const saved = await saveCompletion(resultSha, () => {
-        signal?.throwIfAborted();
-        compareAndUpdateGoalBranch(cwd, targetBranch, resultSha, targetSha, env);
-        updated = resultSha !== targetSha;
-      }, () => { recorded = true; });
-      return { status: 'merged', sha: resultSha, saved };
-    } catch (error) {
-      if (updated && !recorded) {
-        try {
-          compareAndUpdateGoalBranch(cwd, targetBranch, targetSha, resultSha, env);
-        } catch (rollbackError) {
-          const failure = safeExternalErrorMessage(error);
-          const detail = failure === 'permission denied' ? 'insufficient permissions to write the completion record' : failure;
-          throw new AggregateError([error, rollbackError], `Could not roll back ${targetBranch} from ${resultSha} to ${targetSha} after saving completion failed: ${detail}`);
-        }
-      }
-      throw error;
-    }
+    return await saveMerge(cwd, targetBranch, targetSha, resultSha, env, signal, saveCompletion);
   } finally {
     await cleanupLocalWorktree(cwd, temporary, worktreePath, env);
   }
 }
 
-export async function mergeGoalBranch(
+export async function mergeGoalBranch<T>(
   cwd: string, sourceSha: string, targetBranch: string, signal: AbortSignal | undefined,
-): Promise<GoalMergeResult> {
+  save: SaveMerge<T>, integrationRef: string,
+): Promise<SavedMerge<T> | { status: 'included'; sha: string }> {
   const targetSha = await resolveGoalBranchSha(cwd, targetBranch, signal);
-  if (await isGoalCommitIncluded(cwd, sourceSha, targetSha, signal)) return { status: 'merged', sha: targetSha };
+  if (await isGoalCommitIncluded(cwd, sourceSha, targetSha, signal)) {
+    return { status: 'included', sha: targetSha };
+  }
+  const env = await buildGoalGitEnvironment(cwd, signal);
   const worktrees = await targetWorktrees(cwd, targetBranch, signal);
   if (worktrees.length > 0) return { status: 'checked_out', worktrees };
+  const previousIntegrationSha = await readGoalIntegrationRef(cwd, integrationRef, signal, env);
   const temporary = await mkdtemp(join(tmpdir(), 'takt-goal-merge-'));
   const clone = join(temporary, 'repository');
   try {
@@ -140,10 +213,12 @@ export async function mergeGoalBranch(
     }
     const sha = await goalGitText(clone, ['rev-parse', 'HEAD'], signal);
     await goalGitText(cwd, ['fetch', '--no-tags', '--no-write-fetch-head', '--', clone, sha], signal);
-    const currentWorktrees = await targetWorktrees(cwd, targetBranch, signal);
-    if (currentWorktrees.length > 0) return { status: 'checked_out', worktrees: currentWorktrees };
-    await goalGitText(cwd, ['update-ref', toLocalBranchRef(targetBranch), sha, targetSha], signal);
-    return { status: 'merged', sha };
+    const verifyCheckout = () => {
+      const checkedOut = checkedOutGoalWorktrees(readGoalWorktreePorcelainSync(cwd, env), targetBranch);
+      if (checkedOut.length > 0) throw new GoalMergeTargetCheckedOut(checkedOut);
+    };
+    return await saveMerge(cwd, targetBranch, targetSha, sha, env, signal, save,
+      { ref: integrationRef, previousSha: previousIntegrationSha, verifyCheckout });
   } finally {
     try {
       await rm(temporary, { recursive: true, force: true });

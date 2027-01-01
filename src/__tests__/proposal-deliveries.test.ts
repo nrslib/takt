@@ -20,7 +20,7 @@ vi.mock('../infra/daemon/lock.js', () => ({
         writeFile: async (path, content, measureWrite = (write) => write()) => {
           signal.throwIfAborted();
           await measureWrite(() => writePrivateFile(path, content, signal));
-        }, markCommitted() {}, handOff: () => signal.throwIfAborted() });
+        }, markCommitted() {}, recordLockWait() {}, throwIfExpired: () => signal.throwIfAborted(), handOff: () => signal.throwIfAborted() });
     }
   },
 }));

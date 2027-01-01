@@ -1,6 +1,6 @@
 import { mkdir, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
-import { acquireFileLocks, withFileLocks, type FileLockOptions } from '../daemon/fileLocks.js';
+import { acquireFileLocksForSave, withFileLocks, type FileLockOptions } from '../daemon/fileLocks.js';
 import type { MeasureSaveWrite } from '../daemon/lock.js';
 import { conversationId } from './identity.js';
 
@@ -12,8 +12,8 @@ async function assignmentLockPaths(configDirectory: string, repositories: readon
 }
 
 export async function acquireRepositoryAssignmentLocks(configDirectory: string, canonicalRepositories: readonly string[],
-  signal: AbortSignal, options?: FileLockOptions): Promise<() => Promise<void>> {
-  return acquireFileLocks(await assignmentLockPaths(configDirectory, canonicalRepositories), signal, options);
+  signal: AbortSignal) {
+  return acquireFileLocksForSave(await assignmentLockPaths(configDirectory, canonicalRepositories), signal);
 }
 
 export async function withRepositoryAssignmentLocks<T>(configDirectory: string, canonicalRepositories: readonly string[],

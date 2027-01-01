@@ -6,11 +6,13 @@ export interface FileLockOptions extends FileLockContentionOptions {
   diagnosticWriter?: DiagnosticWriter;
 }
 
-export async function acquireFileLocks(paths: readonly string[], signal: AbortSignal, options?: FileLockOptions): Promise<() => Promise<void>> {
-  const orderedPaths = [...new Set(paths)].sort();
-  if (options?.daemonSave === true) {
-    return new FileAsyncLock().acquireForSave(orderedPaths, { ...options, signal, operation: 'file-locks' });
-  }
+const orderedPaths = (paths: readonly string[]): string[] => [...new Set(paths)].sort();
+
+export function acquireFileLocksForSave(paths: readonly string[], signal: AbortSignal) {
+  return new FileAsyncLock().acquireForSave(orderedPaths(paths), { signal, operation: 'file-locks' });
+}
+
+async function acquireFileLocks(paths: readonly string[], signal: AbortSignal, options?: FileLockOptions): Promise<() => Promise<void>> {
   const releases: Array<() => Promise<void>> = [];
   const release = async () => {
     const failures: unknown[] = [];
@@ -21,7 +23,7 @@ export async function acquireFileLocks(paths: readonly string[], signal: AbortSi
     if (failures.length > 1) throw new AggregateError(failures, 'File lock cleanup failed');
   };
   try {
-    for (const path of orderedPaths) {
+    for (const path of orderedPaths(paths)) {
       signal.throwIfAborted();
       releases.push(await new FileAsyncLock().acquire(path, { signal, timeoutMs: 5000, ...options }));
     }
@@ -36,8 +38,7 @@ export async function acquireFileLocks(paths: readonly string[], signal: AbortSi
 export async function withFileLocks<T>(paths: readonly string[], signal: AbortSignal, action: (measureWrite: MeasureSaveWrite) => Promise<T>,
   options?: FileLockOptions): Promise<T> {
   if (options?.daemonSave === true) {
-    const orderedPaths = [...new Set(paths)].sort();
-    return new FileAsyncLock().save(orderedPaths, { ...options, signal, operation: 'file-locks', acquisitionOnly: true }, ({ measureWrite }) => {
+    return new FileAsyncLock().save(orderedPaths(paths), { ...options, signal, operation: 'file-locks', acquisitionOnly: true }, ({ measureWrite }) => {
       signal.throwIfAborted();
       return action(measureWrite);
     });

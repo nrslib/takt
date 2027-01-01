@@ -139,7 +139,7 @@ it.each(['failure', 'abort'] as const)('releases the PR lock after %s and retain
 
 it.each(['after release', 'before release'] as const)('completes and deletes a finished goal when deletion is %s', async timing => {
   await setup('create');
-  vi.mocked(isGoalContentIncluded).mockResolvedValueOnce(true);
+  vi.mocked(isGoalContentIncluded).mockResolvedValue(true);
   const saved = deferred<void>();
   const resume = deferred<void>();
   const update = GoalStore.prototype.update;

@@ -646,6 +646,30 @@ The blocked response also returns that sanitized reason as `reason`, even when b
 
 `until: prepare` uses `merge.prepare_workflow`, defaulting to `merge-prepare`. `until: merge` uses `merge.workflow`, defaulting to `merge-review-fix-simple`; manager does not select a workflow name. `merge.prepare_workflow` applies only to this manager operation and does not change workflow selection for `takt merge`. `merge.auto_start` controls startup after ordinary task PR publication. Manager explicitly enqueues goal PR merge tasks.
 
+## Manager checks at step completion
+
+By default, a dedicated agent checks each completed step of a goal task, including individual parallel branches before they join. It compares the work with the assigned task and the goal's objective, exclusions, acceptance criteria and constraints. It allows necessary investigation and related fixes and does not re-adjudicate review findings. It defers interventions that depend on an adjudication missing from the input. Tasks without goals are excluded.
+
+For remote execution the worker sends step results to the project on the daemon host. The project validates the assignment, runs the check and delivers any correction through the existing instruction channel. The worker and daemon must still run the same TAKT version. Checks require step notifications to be enabled when the task starts.
+
+Only a clear, persistent deviation triggers a correction. The Manager records the evidence and correction in the goal work log and sends a live instruction to the running task. If the run has ended, as may happen after the final step, only the work log is updated. If another step finishes during a check, the next check considers the newer results before intervening.
+
+Checks use the Manager's assistant model settings and require a provider that supports isolated structured output. Expect an additional model call per step. Results arriving during a check are batched into the next call. Each result includes up to the first 8 KiB of text. Neither the next step nor the human conversation waits for a check. If the model call fails, the Manager retries once with the same step results within the original 60-second limit. At workflow completion, the total remaining wait is capped at 15 seconds, with the last second reserved for recording results. If the call fails or times out, the Manager records a warning with the affected step names in the goal work log and does not intervene. Cancellation or a write that exceeds the deadline can prevent the warning from being saved.
+
+To replace only the check instruction, set the following text in project `.takt/runtime.yaml` or global `~/.takt/runtime.yaml`. Blank text is invalid. Project settings take precedence. If neither file specifies the text, TAKT looks up `facets/instructions/manager-step-review.md` in project, global and built-in order. This leaves ordinary Manager conversations unchanged.
+
+```yaml
+version: 1
+manager:
+  prompt:
+    event:
+      step-end: |
+        Choose correct only when work clearly crosses an agreed exclusion.
+        Give evidence and a concise correction. If the issue behind lastCorrection
+        has been resolved, choose resolved, give evidence and leave correction empty.
+        Otherwise, including when evidence is insufficient, choose continue and leave both fields empty.
+```
+
 ## Final review of goal PRs
 
 Set `manager.final_review` in project `.takt/config.yaml` or global `~/.takt/config.yaml`. It is off by default. The project block replaces the entire global block.
@@ -1205,6 +1229,8 @@ For v2 MCP servers, TAKT waits up to 30 seconds for allowed tools to register. A
 1. `~/.takt/runtime.yaml`
 2. `<project>/.takt/runtime.yaml`
 
+Use `manager.prompt.event.step-end` to replace the step check instruction. See [Manager checks at step completion](#manager-checks-at-step-completion) for an example.
+
 Companion reviewers are disabled by default. Enable them with the top-level
 `companion.enabled` policy:
 
@@ -1392,7 +1418,7 @@ an agent runs.
 runtime files are merged. It takes precedence over a matching `provider.directories` entry.
 The assignment is applied once to the merged top-level settings: omitted `defaults` inherit a
 top-level profile or ladder, omitted `targets` inherit the top-level targets, and supplied `targets` replace the entire map. `profiles`,
-`auto_routing`, `mcp`, `companion`, and `loop_analysis` stay shared. Existing `--provider`,
+`auto_routing`, `mcp`, `companion`, `loop_analysis`, and `manager` stay shared. Existing `--provider`,
 `--model`, and `--auto-strategy` overrides retain their priority above the selected settings.
 
 Share profiles and cost/quality presets in the project's `.takt/runtime.yaml`:
@@ -2465,7 +2491,13 @@ merge:
 
 In `auto`, GitHub requires zero head checks, no Actions runs for that head, and `mergeStateStatus: CLEAN` after at least three minutes of observation. `BLOCKED` and `UNKNOWN` keep waiting. GitLab requires no head pipeline and a continuously mergeable MR for three minutes. TAKT uses the first observation of the verified head as the time origin, stored under the original project's `.takt/pr-ci-observations/`. A head change resets it; losing GitLab mergeability resets its continuous observation period. This can wait longer than three minutes after the actual push. A same-SHA re-push between observations cannot be detected reliably.
 
-Actions absence is checked using the same `gh` authentication as existing Actions status and rerun operations. Only a verified empty Actions response establishes absence. Insufficient permissions, network failures, invalid responses, or invalid observations keep CI pending without requesting additional permissions. In these environments, waiting can reach the existing timeout even when the repository has no CI. Existing checks keep their normal completion and success rules. `wait` always waits, including with zero checks. Explicit `skip` bypasses CI waiting and recovery even with running or failed checks; head, review, conflict and prepared-PR constraints still apply. Comments and preparation notices distinguish passed checks, no CI, and an explicit skip. No CI and skip do not change the actual `ci.finished` or `ci.passed` values. Polling remains 15 seconds with 120 retries.
+GitHub can register an Actions run before its jobs appear in the check rollup. TAKT also checks `pull_request`, `push`, and `workflow_dispatch` runs for the same head and branch using `gh`. Pending runs keep CI pending and failed runs count as CI failures. If the only visible checks are skipped, TAKT allows three minutes from the first observation for other workflows to register.
+
+An unavailable Actions list cannot establish that CI is absent. Network failures and invalid responses can lead to a timeout. If only external CI results are visible and Actions read access is denied, TAKT uses the external results.
+
+When preparing or merging a goal PR, the daemon's builtin worker releases the worker and project slots during CI polling. The task remains running and can be stopped. Once a slot is available, the same task rechecks the PR before continuing. An interrupted process still requires an explicit retry.
+
+`wait` always waits, including with zero checks. Explicit `skip` bypasses CI waiting and recovery even with running or failed checks; head, review, conflict and prepared-PR constraints still apply. Comments and preparation notices distinguish passed checks, no CI, and an explicit skip. No CI and skip do not change the actual `ci.finished` or `ci.passed` values. Polling remains 15 seconds with 120 retries.
 
 GitLab supports MR details, CI status acquisition, and bulk selection. When Caccia is enabled, its effect in `takt merge` and `from_pr` tasks returns `skipped` with `github_unavailable` and continues to CI on the returned head. Merged results pipelines are matched through the merge commit's second parent and the source head. Missing pipelines and pipelines for an older head do not pass CI. Selecting a merge method or constraining the head is still unsupported: `merge_pr` fails when either is supplied. Completing the CI wait does not imply a successful merge.
 

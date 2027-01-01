@@ -27,7 +27,7 @@ beforeEach(() => {
   saveLock.mockReset().mockImplementation((_paths: string[], { signal }: { signal: AbortSignal }, action: (attempt: DaemonSaveAttempt) => Promise<unknown>) =>
     action({ signal, measureWrite, write: (write) => write(signal), writePending: (write) => write(signal),
       writeFile: (path, content, measure = measureWrite) => measure(() => privateFiles.writePrivateFile(path, content, signal)),
-      markCommitted() {}, handOff: () => signal.throwIfAborted() }));
+      markCommitted() {}, recordLockWait() {}, throwIfExpired: () => signal.throwIfAborted(), handOff: () => signal.throwIfAborted() }));
   for (const mock of Object.values(io)) mock.mockReset();
   io.mkdir.mockResolvedValue(undefined); io.chmod.mockResolvedValue(undefined);
   io.lstat.mockResolvedValue(directory()); io.unlink.mockResolvedValue(undefined);

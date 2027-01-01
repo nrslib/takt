@@ -165,7 +165,7 @@ async function queuePreparedPullRequest() {
     goalBranch: goal.branch, goalSha: sha, targetBranch: goal.integrationBranch, summary: 'done', instructions: [],
     changeSummary: { filesChanged: 0, files: [], additions: 0, deletions: 0, truncated: false, totalsTruncated: false },
   } }));
-  const preparation = runner.enqueuePrMergeTask({ goalId: goal.id, prUrl: pr.url + '/?view=1#changes', prNumber: pr.number,
+  const preparation = await runner.enqueuePrMergeTask({ goalId: goal.id, prUrl: pr.url + '/?view=1#changes', prNumber: pr.number,
     headBranch: goal.branch, baseBranch: goal.integrationBranch, headSha: sha, headRepositoryUrl: 'git@github.com:example/project.git',
     headRepositoryPushUrls: ['git@github.com:example/project.git'], until: 'prepare', workflow: 'pr-merge', method: 'squash',
     worktreePath: join(cwd, 'clone'), threatCheckMaxDiffBytes: 1000 });

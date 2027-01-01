@@ -3,7 +3,7 @@ import { dirname, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { addAbortListener } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
-import { DAEMON_SAVE_RETRY_DELAYS_MS, DAEMON_SAVE_TIMEOUT_MS, type AsyncLock, type IoOptions } from '../../core/daemon/io.js';
+import { DAEMON_SAVE_RETRY_DELAYS_MS, DAEMON_SAVE_TIMEOUT_MS, type AsyncLock, type DaemonSaveLockTiming, type IoOptions } from '../../core/daemon/io.js';
 import { ensurePrivateDirectory, hasCode, preparePrivateFileWrite, readPrivateFile, writePrivateFile } from './privateFile.js';
 import { DaemonStorageDeadlineError, ioScope, PublishedFileSyncError } from './io.js';
 import { reportDaemonError, writeDaemonDiagnostic, type DiagnosticWriter } from './diagnostics.js';
@@ -146,9 +146,25 @@ function createWriteMeasurement() {
   return { measureWrite, get milliseconds() { return milliseconds; } };
 }
 
+/** Measures a write whose assignment locks are held by the caller in a different process. */
+export async function measureDaemonSaveWrite<T>(operation: string, timing: DaemonSaveLockTiming,
+  action: (measureWrite: MeasureSaveWrite) => Promise<T>): Promise<T> {
+  const measurement = createWriteMeasurement();
+  let outcome = 'failed';
+  try {
+    const result = await action(measurement.measureWrite);
+    outcome = 'saved';
+    return result;
+  } finally {
+    reportDaemonSave(operation, timing.attempt, outcome, timing.lockWaitMs, measurement.milliseconds);
+  }
+}
+
 export interface DaemonSaveAttempt {
   signal: AbortSignal;
   measureWrite: MeasureSaveWrite;
+  recordLockWait(milliseconds: number): void;
+  throwIfExpired(): void;
   write<T>(action: (signal: AbortSignal) => Promise<T>): Promise<T>;
   writePending<T>(action: (signal: AbortSignal) => Promise<T>): Promise<T>;
   writeFile(path: string, content: string, measureWrite?: MeasureSaveWrite): Promise<void>;
@@ -167,6 +183,9 @@ interface DaemonSaveOptions extends FileLockContentionOptions {
   recoverCommittedReleaseIo?: true;
   diagnosticWriter?: DiagnosticWriter;
   reportCommittedReleaseFailure?: (error: unknown) => void;
+  acquireFileLock?: (path: string, signal: AbortSignal) => Promise<(retryOnIoError?: boolean) => void>;
+  /** Reserve a place in the queue when the action acquires the file under another lock. */
+  queueOnlyPaths?: readonly string[];
 }
 
 export class FileLockBusyError extends Error {
@@ -175,17 +194,26 @@ export class FileLockBusyError extends Error {
 
 export class FileAsyncLock implements AsyncLock {
   private reserveSaveLocks(paths: readonly string[], options: DaemonSaveOptions) {
-    const locks = [...new Set(paths.map((path) => resolve(path)))].map((path) => ({
+    const physicalPaths = new Set(paths.map((path) => resolve(path)));
+    const queuePaths = options.queueOnlyPaths?.map((path) => resolve(path)) ?? [];
+    const locks = [...new Set([...queuePaths, ...physicalPaths])].map((path) => ({
       path, reservation: undefined as LocalReservation | undefined,
-      unlock: undefined as ((retryOnIoError?: boolean) => Promise<void>) | undefined,
+      unlock: undefined as ((retryOnIoError?: boolean) => void | Promise<void>) | undefined,
     }));
     return {
       acquire: async (signal: AbortSignal) => {
         for (const lock of locks) {
           if (lock.unlock !== undefined) continue;
           lock.reservation ??= reserveLocal(lock.path, signal, options.failIfLocked);
-          lock.unlock = await this.acquire(lock.path, { ...options, signal, timeoutMs: DAEMON_SAVE_TIMEOUT_MS,
-            [localReservation]: lock.reservation });
+          if (!physicalPaths.has(lock.path)) {
+            await waitWithSignal(lock.reservation.ready, signal);
+          } else if (options.acquireFileLock === undefined) {
+            lock.unlock = await this.acquire(lock.path, { ...options, signal, timeoutMs: DAEMON_SAVE_TIMEOUT_MS,
+              [localReservation]: lock.reservation });
+          } else {
+            await waitWithSignal(lock.reservation.ready, signal);
+            lock.unlock = await options.acquireFileLock(lock.path, signal);
+          }
         }
       },
       release: async (failures: unknown[], reportFailure?: (error: unknown) => void, recoverCommittedIo = false) => {
@@ -213,28 +241,33 @@ export class FileAsyncLock implements AsyncLock {
     return result.value;
   }
 
-  async acquireForSave(paths: readonly string[], options: DaemonSaveOptions): Promise<() => Promise<void>> {
+  async acquireForSave(paths: readonly string[], options: DaemonSaveOptions): Promise<{ release(): Promise<void>; timing: DaemonSaveLockTiming }> {
     const acquisition: DaemonSaveOptions = { ...options, acquisitionOnly: true };
     const locks = this.reserveSaveLocks(paths, acquisition);
     try {
-      const { value } = await this.trySave(acquisition, locks.acquire, async () => () => locks.release([]));
-      return value;
+      const { timing } = await this.trySave(acquisition, locks.acquire, async () => {});
+      return { release: () => locks.release([]), timing };
     }
     catch (error) { await locks.release([error]); throw error; }
   }
 
   private async trySave<T>(options: DaemonSaveOptions, acquire: (signal: AbortSignal) => Promise<void>,
-    action: (attempt: DaemonSaveAttempt) => Promise<T>): Promise<{ value: T; committed: boolean }> {
+    action: (attempt: DaemonSaveAttempt) => Promise<T>): Promise<{ value: T; committed: boolean; timing: DaemonSaveLockTiming }> {
     const startAttempt = () => ({ scope: ioScope({ signal: options.signal, timeoutMs: DAEMON_SAVE_TIMEOUT_MS }),
-      started: performance.now(), acquired: undefined as number | undefined, measurement: createWriteMeasurement(), finished: false });
+      started: performance.now(), acquired: undefined as number | undefined, additionalWaitMs: 0,
+      measurement: createWriteMeasurement(), finished: false });
     let index = 0;
     let attempt = startAttempt();
     let deadline: DOMException | undefined;
+    const lockTiming = (): DaemonSaveLockTiming => ({
+      attempt: index + 1, lockWaitMs: (attempt.acquired ?? performance.now()) - attempt.started + attempt.additionalWaitMs,
+    });
     const finishAttempt = (outcome: string) => {
       if (attempt.finished) return;
       attempt.finished = true;
       attempt.scope.close();
-      reportDaemonSave(options.operation, index + 1, outcome, (attempt.acquired ?? performance.now()) - attempt.started,
+      const timing = lockTiming();
+      reportDaemonSave(options.operation, timing.attempt, outcome, timing.lockWaitMs,
         attempt.measurement.milliseconds, options.diagnosticWriter);
     };
     const retry = async (error: unknown, retryIo: boolean) => {
@@ -257,6 +290,12 @@ export class FileAsyncLock implements AsyncLock {
     const attemptSignal = () => options.acquisitionOnly === true ? options.signal : attempt.scope.signal;
     const markCommitted = () => { committed = true; attempt.scope.close(); };
     const measureWrite: MeasureSaveWrite = (write) => attempt.measurement.measureWrite(write);
+    const throwIfExpired = () => {
+      attemptSignal().throwIfAborted();
+      if (!committed && options.acquisitionOnly !== true && performance.now() - attempt.started >= DAEMON_SAVE_TIMEOUT_MS) {
+        throw attempt.scope.deadline;
+      }
+    };
     const writeOnce: DaemonSaveAttempt['write'] = async (save) => {
       const signal = committed ? options.signal : attemptSignal();
       signal.throwIfAborted();
@@ -296,12 +335,13 @@ export class FileAsyncLock implements AsyncLock {
           attempt.acquired = performance.now();
           if (options.acquisitionOnly === true) attempt.scope.close();
           const value = await action({
-            get signal() { return attemptSignal(); }, measureWrite, markCommitted, write, writePending, writeFile,
+            get signal() { return attemptSignal(); }, measureWrite, throwIfExpired, markCommitted, write, writePending, writeFile,
+            recordLockWait: (milliseconds) => { attempt.additionalWaitMs += milliseconds; },
             handOff: () => { attemptSignal().throwIfAborted(); markCommitted(); },
           });
           if (!committed && options.acquisitionOnly !== true) attempt.scope.signal.throwIfAborted();
           finishAttempt('saved');
-          return { value, committed };
+          return { value, committed, timing: lockTiming() };
         } catch (error) {
           if (committed || attempt.finished) throw error;
           // Acquisition-only actions can perform external side effects after the lock is obtained.

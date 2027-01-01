@@ -4,7 +4,8 @@ import { basename, isAbsolute, join } from 'node:path';
 import { z } from 'zod';
 import { writePrivateFile } from '../../daemon/privateFile.js';
 import { reportDaemonError } from '../../daemon/diagnostics.js';
-import type { MeasureSaveWrite } from '../../daemon/lock.js';
+import { measureDaemonSaveWrite, type MeasureSaveWrite } from '../../daemon/lock.js';
+import type { DaemonSaveLockTiming } from '../../../core/daemon/io.js';
 import { resolveGitRepositoryDirectory } from '../../task/repositoryDirectory.js';
 import { conversationId } from '../../conversations/identity.js';
 import { withManagerLifecycleLock } from '../../conversations/managerLifecycleLock.js';
@@ -124,14 +125,15 @@ async function publishWorkspace(globalConfigDirectory: string, name: string, rep
 
 // The director retains assignment locks until its response completes; reacquiring them here would deadlock.
 export async function getOrCreateWorkspaceForRepositories(globalConfigDirectory: string, canonicalRepositories: readonly string[],
-  signal: AbortSignal): Promise<Workspace> {
+  signal: AbortSignal, assignmentLockTiming: DaemonSaveLockTiming): Promise<Workspace> {
   signal.throwIfAborted();
   const requested = new Set(canonicalRepositories);
   const existing = (await readWorkspaceRegistry(globalConfigDirectory)).find(workspace =>
     workspace.repositoryDirectories.length === requested.size && workspace.repositoryDirectories.every(directory => requested.has(directory)));
   signal.throwIfAborted();
-  return existing ?? publishWorkspace(globalConfigDirectory, generateWorkspaceName(canonicalRepositories),
-    canonicalRepositories, signal, undefined, undefined, reportDaemonError);
+  return existing ?? measureDaemonSaveWrite('workspace-create', assignmentLockTiming, (measureWrite) =>
+    publishWorkspace(globalConfigDirectory, generateWorkspaceName(canonicalRepositories),
+      canonicalRepositories, signal, undefined, measureWrite, reportDaemonError));
 }
 
 export function generateWorkspaceName(repositoryDirectories: readonly string[]): string {

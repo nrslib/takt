@@ -1,4 +1,5 @@
 import { ComposerImage } from './composer-image.js';
+import { t } from '../../../public/i18n.js';
 import { GoalProposalDialog } from './goal-proposal-dialog.js';
 import { RELEASE_UNCONFIRMED_LABEL } from '../../shared/acceptance.js';
 import { Component, createRef, useRef, useState, type ReactNode, type Ref, type RefObject } from 'react';
@@ -84,6 +85,11 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
   const interruptMessage = matchesInterrupt ? interrupt?.error : undefined;
   const interrupting = matchesInterrupt && interruptMessage === undefined;
   const heading = isDirector ? 'Director' : name === undefined ? 'Manager' : managerTargetLabel(name);
+  const model = page?.conversationModel;
+  const modelLabel = page === null || model === 'loading' ? t('conversation.loading')
+    : !conversationAvailable || model === null ? t('conversation.unavailable')
+      : model === undefined ? t('conversation.legacy')
+        : `${model.provider} · ${model.model ?? t('conversation.default')}`;
   const task = goal?.activity !== undefined && 'tasks' in goal.activity ? goal.activity.tasks[0] : undefined;
 
   function interruptResponse(): void {
@@ -112,7 +118,15 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
       <header className="conversation-header">
         <div className="heading actions">
           <h1 id="conversation-title" tabIndex={-1} ref={headingRef}>{heading}</h1>
-          {goal !== null && <button type="button" aria-label="パネルを閉じる" onClick={onClose}>×</button>}
+          {goal !== null && <button type="button" className="close-conversation" aria-label="パネルを閉じる" onClick={onClose}>×</button>}
+          <div className="conversation-model small">
+            <span title={modelLabel}><span className="model-label">{t('conversation.model')} · </span>{modelLabel}</span>
+            <button type="button" disabled={!visible || !conversationAvailable || !composer.canClear}
+              onClick={() => { if (visible && conversationAvailable) composer.onClear(heading); }}>
+              {t('conversation.clear')}
+            </button>
+          </div>
+          {composer.clearStatus && <span className="small" role="alert">{composer.clearStatus}</span>}
         </div>
         {goal !== null && (
           <div className="chat-tools">
@@ -144,7 +158,7 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
         )}
       </header>
       <div className="conversation-content">
-        {visible && <ConversationFeed key={positionKey} name={name ?? 'Manager'} loaded={page !== null} board={goal !== null} feed={feed}
+        {visible && <ConversationFeed key={positionKey} name={name ?? 'Manager'} loaded={page !== null} historyStatus={page?.historyStatus} board={goal !== null} feed={feed}
           {...history} jump={latestJump} position={feedPositions.current.get(positionKey)} onPosition={(position) => {
             const saved = feedPositions.current;
             saved.delete(positionKey);

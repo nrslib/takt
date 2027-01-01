@@ -1,6 +1,6 @@
 import type { AcceptedEvent, Admission, ControlEvent, ControlReceipt, EventInput } from '../../core/daemon/events.js';
 import type { ConversationSnapshot, ConversationTurnState, RuntimeMessage, TurnIdentity } from '../../core/daemon/messages.js';
-import type { EventStore, StoredEvent } from '../../core/daemon/ports.js';
+import type { ConversationSnapshotRequest, EventStore, StoredEvent } from '../../core/daemon/ports.js';
 import type { DaemonStateReply, DaemonStateRequest } from '../../core/daemon/processProtocol.js';
 import type { IpcRequestTiming } from '../../shared/utils/ipc-request-timing.js';
 
@@ -54,8 +54,7 @@ export type DispatcherNotice =
   | SettlementNotice
   | { kind: 'slack_post_wait'; turn: TurnIdentity; stage: SettlementNotice['kind']; attempt: symbol; waiting: boolean }
   | { kind: 'retry_settlement'; turn: TurnIdentity; stage: SettlementNotice['kind'] }
-  | { kind: 'snapshot'; capture?: (snapshot: ConversationSnapshot) => void; conversationId: string; toolHistory: boolean; reply: Reply<ConversationSnapshot>;
-    timing?: IpcRequestTiming }
+  | { kind: 'snapshot'; conversationId: string; request: ConversationSnapshotRequest; reply: Reply<ConversationSnapshot>; timing?: IpcRequestTiming }
   | { kind: 'snapshot_read'; id: number; conversationId: string; reply: Reply<ConversationSnapshot>; result: Completion<ConversationSnapshot> }
   | { kind: 'control'; event: ControlEvent; response: { reply: Reply<ControlReceipt> } }
   | { kind: 'runner_closed' | 'resources_closed'; result: Completion<void> }

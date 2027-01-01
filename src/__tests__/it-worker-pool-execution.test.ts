@@ -844,7 +844,7 @@ it('executes a saved PR merge task through the daemon and persists its completio
         changeSummary: { filesChanged: 0, additions: 0, deletions: 0, files: [], truncated: false, totalsTruncated: false } },
     });
     const runner = new TaskRunner(project);
-    const task = runner.enqueuePrMergeTask({ goalId: goal.id, prNumber: 42, prUrl,
+    const task = await runner.enqueuePrMergeTask({ goalId: goal.id, prNumber: 42, prUrl,
       headBranch: goal.branch, baseBranch: goal.integrationBranch, headSha: sha,
       headRepositoryUrl: remote, headRepositoryPushUrls: [remote], method: 'squash', workflow: 'pool-merge',
       worktreePath: join(project, 'clones', 'merge'), threatCheckMaxDiffBytes: 1024,

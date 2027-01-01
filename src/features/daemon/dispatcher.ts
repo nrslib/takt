@@ -1,4 +1,5 @@
-import { conflictsWithWebOperation, eventRequestKey, WebOperationConflictError } from '../../core/daemon/webOperation.js';
+import { CLEAR_COMMAND } from '../../shared/conversations/commands.js';
+import { conflictsWithWebOperation, isWebOperationRequestId, eventRequestKey, WebOperationConflictError } from '../../core/daemon/webOperation.js';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { isDirectorDelegation, type ManagerDelegationRef, type ManagerResultEvent } from '../../core/daemon/managerResult.js';
@@ -9,7 +10,7 @@ import { currentIpcTiming } from '../../shared/utils/ipc-request-timing.js';
 import type { AcceptedEvent, Admission, ControlEvent, ControlReceipt, EventInput } from '../../core/daemon/events.js';
 import type { ConversationSnapshot, RuntimeMessage, TurnIdentity, TurnOutcome, TurnResult } from '../../core/daemon/messages.js';
 import type {
-  ConversationOwner, DaemonBus, DaemonIngress, DaemonResources, DispatchFailure,
+  ConversationOwner, ConversationSnapshotRequest, DaemonBus, DaemonIngress, DaemonResources, DispatchFailure,
   DaemonStateOwner, EventStore, StoredEvent, TrackSlackPost, TurnRunner,
 } from '../../core/daemon/ports.js';
 import type { DaemonStateRequest, DaemonStateReply } from '../../core/daemon/processProtocol.js';
@@ -139,12 +140,11 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
     return response.promise;
   }
 
-  snapshot(conversationId: string, request?: { toolHistory: boolean; capture?: (snapshot: ConversationSnapshot) => void }): Promise<ConversationSnapshot> {
+  snapshot(conversationId: string, request: ConversationSnapshotRequest = { toolHistory: false }): Promise<ConversationSnapshot> {
     const response = reply<ConversationSnapshot>();
     const timing = currentIpcTiming();
     timing?.mark('dispatcherQueued');
-    const notice: DispatcherNotice = { kind: 'snapshot', conversationId, toolHistory: request?.toolHistory === true,
-      capture: request?.capture, reply: response, timing };
+    const notice: DispatcherNotice = { kind: 'snapshot', conversationId, request, reply: response, timing };
     // Mailbox processing can launch unrelated effects. Restore timing only for this notice's read.
     if (timing === undefined) this.send(notice);
     else timing.runWithoutTracking(() => this.send(notice));
@@ -251,9 +251,9 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
         const { conversationId, reply: response, timing } = notice;
         const id = ++this.nextId;
         this.ancillaryEffects.add(id);
-        const read = () => this.dependencies.conversations.snapshot(conversationId, { toolHistory: notice.toolHistory, capture: (snapshot) => {
+        const read = () => this.dependencies.conversations.snapshot(conversationId, { ...notice.request, capture: (snapshot) => {
           snapshot.queuedMessageCount = this.queues.pending(conversationId).filter((event) => event.lane === 'human' && event.operationId !== snapshot.operationId).length;
-          notice.capture?.(snapshot);
+          notice.request.capture?.(snapshot);
         } });
         effects.push(effect(() => {
           timing?.mark('dispatcherReadStarted');
@@ -400,6 +400,12 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
         ? this.terminalQuintReplay(duplicate.event) : undefined;
       if (replay === undefined) response.reply = duplicate.reply;
       else response.reply.resolve(replay);
+      return;
+    }
+    if (input.event.kind === 'human_command' && input.event.command.kind === 'message'
+      && input.event.command.text.trim() === CLEAR_COMMAND && isWebOperationRequestId(input.requestId)
+      && (this.active.has(input.conversationId) || this.queues.pending(input.conversationId).some((pending) => pending.lane === 'human'))) {
+      response.reply.resolve({ kind: 'rejected', reason: 'conversation_busy' });
       return;
     }
     if (this.hasPendingQuintVerification(input)) {
@@ -657,6 +663,7 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
     }
     if (!preserveOutcome && outcome.kind === 'interrupted' && outcome.change?.interruptedMessage === undefined
       && event.kind === 'human_command' && event.command.kind === 'message'
+      && event.command.text.trim() !== CLEAR_COMMAND
       && (event.command.text.trim() !== '/verify' || active.turn.conversationId === conversationId({ kind: 'daemon' }))) {
       outcome = { ...outcome, change: {
         // 子の変更結果がなくても、本文と画像参照を保存時に最新の版へ載せ直す。

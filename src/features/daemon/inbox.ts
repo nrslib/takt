@@ -3,7 +3,7 @@ import { basename, join } from 'node:path';
 import { readFile, unlink } from 'node:fs/promises';
 import { isDirectorDelegation } from '../../core/daemon/managerResult.js';
 import type { EventInput } from '../../core/daemon/events.js';
-import type { DaemonIngress, EventStore } from '../../core/daemon/ports.js';
+import type { DaemonIngress, EventRestoreProgress, EventStore } from '../../core/daemon/ports.js';
 import { DaemonPersistedFiles } from '../../infra/daemon/persistedFiles.js';
 import { DaemonConversations } from './conversationState.js';
 import { conversationId } from '../../infra/conversations/identity.js';
@@ -76,8 +76,10 @@ async function legacyOutcome(directory: string, id: string, operationId: string,
   return { kind: 'completed', result: saved.result };
 }
 
-export async function restoreLegacyConversations(conversations: DaemonConversations, store: EventStore): Promise<void> {
-  let sequence = (await store.restore()).lastAcceptedSequence;
+export async function restoreLegacyConversations(conversations: DaemonConversations, store: EventStore,
+  recordProgress?: EventRestoreProgress): Promise<void> {
+  let sequence = (await store.restore(recordProgress)).lastAcceptedSequence;
+  await recordProgress?.();
   for await (const record of conversations.store.iterate()) {
     for (const message of record.directorMessages ?? []) {
       const id = `legacy-${message.operationId}`;
@@ -87,7 +89,9 @@ export async function restoreLegacyConversations(conversations: DaemonConversati
         event: message.directorConversationId === undefined ? { kind: 'human_command', command: { kind: 'message', text: message.text },
           speaker: message.speaker, ...(message.agentOverrides === undefined ? {} : { agentOverrides: message.agentOverrides }) }
           : { kind: 'director_message', directorConversationId: message.directorConversationId, text: message.text } });
+      await recordProgress?.();
       await conversations.store.retireLegacy(record.id, message.operationId);
+      await recordProgress?.();
     }
     if (record.running !== null) {
       const running = record.running;
@@ -100,17 +104,24 @@ export async function restoreLegacyConversations(conversations: DaemonConversati
           : { kind: 'director_message', directorConversationId: running.directorConversationId, text: 'Legacy turn interrupted during daemon restart' } };
       // 再起動が移行中に止まっても、保存済みのイベント・結果を使い直す。
       const admission = await store.accept(event);
+      await recordProgress?.();
       const canonical = admission.kind === 'stored' ? event : admission.event;
       const outcome = await legacyOutcome(conversations.routing.directory, record.id, running.operationId, running.directorConversationId);
       const result = { conversationId: record.id, operationId: running.operationId, generation: 1, event: canonical, outcome };
       await store.markStarted(id, result);
+      await recordProgress?.();
       await store.saveResult(id, result);
+      await recordProgress?.();
       if (!isDirectorDelegation(canonical)) {
         await conversations.apply(result);
+        await recordProgress?.();
         await conversations.notifyResult(result);
+        await recordProgress?.();
         await store.markSettled(id, result);
+        await recordProgress?.();
       }
       await conversations.store.retireLegacy(record.id, null);
+      await recordProgress?.();
     }
   }
 }

@@ -12,7 +12,7 @@ vi.mock('../infra/daemon/lock.js', () => ({ FileAsyncLock: class {
       writeFile: async (path, content, measureWrite = (write) => write()) => {
         signal.throwIfAborted();
         await measureWrite(() => files.write(path, content, signal));
-      }, markCommitted() {}, handOff: () => signal.throwIfAborted() });
+      }, markCommitted() {}, recordLockWait() {}, throwIfExpired: () => signal.throwIfAborted(), handOff: () => signal.throwIfAborted() });
   }
 } }));
 const binding = { channelId: 'C0123', parentTs: '1700000000.000001', questionId: '650e8400-e29b-41d4-a716-446655440001',

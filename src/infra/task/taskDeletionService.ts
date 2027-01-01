@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { getSelfProcessIdentity } from './process.js';
 import type { TasksFileData } from './schema.js';
-import { TaskStore } from './store.js';
+import type { LockedTaskStore } from './store.js';
 import type { MeasureSaveWrite } from '../daemon/lock.js';
 
 type DeletableTaskStatus = 'pending' | 'failed' | 'completed' | 'exceeded' | 'pr_failed';
@@ -10,7 +10,7 @@ type DeletableTaskStatus = 'pending' | 'failed' | 'completed' | 'exceeded' | 'pr
 export type TaskDeletionCleanup = () => void;
 
 export class TaskDeletionService {
-  constructor(private readonly store: TaskStore) {}
+  constructor(private readonly store: LockedTaskStore) {}
 
   deleteTaskByNameAndStatus(
     name: string,

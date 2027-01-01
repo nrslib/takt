@@ -20,7 +20,7 @@ import { ProposalPanel } from '../features/proposals/proposal-panel.js';
 import { isListed, useProposals } from '../features/proposals/use-proposals.js';
 import { DIRECTOR } from '../shared/director-target.js';
 import { PendingOperations } from '../shared/pending-operations.js';
-import { focusListItem } from '../shared/list-focus.js';
+import { findListItem, focusListItem } from '../shared/list-focus.js';
 import { DashboardIcon, DashboardNavigation, dashboardGoalTitle, type ChatContext, type GoalContext, type ProposalContext } from './dashboard-navigation.js';
 import { DashboardGoals, proposalOwner, type GoalsSelection } from './dashboard-goals.js';
 import { DrawerTab } from './drawer-tab.js';
@@ -53,7 +53,6 @@ export function DirectorDashboard() {
   const detailOpener = useRef<HTMLButtonElement | null>(null);
   const detailHeading = useRef<HTMLHeadingElement>(null);
   const contextButton = useRef<HTMLButtonElement>(null);
-  const [seenNotices, setSeenNotices] = useState<ReadonlySet<string>>(() => new Set());
   const [latestJump, jumpToLatest] = useReducer((current: number) => current + 1, 0);
   const [proposalSelection, setProposalSelection] = useState<{ target: string; id: string }>();
   const [proposalListOpen, setProposalListOpen] = useState(false);
@@ -68,7 +67,7 @@ export function DirectorDashboard() {
   const conversation = view.surface === 'conversation' ? view : view.surface === 'board' ? boardChat : null;
   const observingAgents = surface === 'agents';
   const managerDetail = goalsSelection?.kind === 'proposal' && goalsSelection.target !== DIRECTOR;
-  const { inventory, goal, goalMissing, target, scope: boardOrTargetScope, hasSnapshot, boardReadStatus, page, workers, feedback, inboxError, preparedNotices, boardProposals, managerProposals, operations, webOperationIds, goalExecutionAvailable, goalDeletionAvailable, refresh, refreshVersion }
+  const { inventory, goal, goalMissing, target, scope: boardOrTargetScope, hasSnapshot, boardReadStatus, page, workers, feedback, inboxError, preparedNotices, preparedNoticesReady, boardProposals, managerProposals, operations, webOperationIds, goalExecutionAvailable, goalDeletionAvailable, refresh, refreshVersion }
     = useDashboardData(conversation, observingAgents, view.surface === 'board', drawer === 'goals' || managerDetail);
   const inventoryAvailable = hasSnapshot && inboxError === undefined && !inventory.incomplete;
   const inquiryByGoal = new Map<string, Inquiry>();
@@ -81,7 +80,6 @@ export function DirectorDashboard() {
   const goalDeletion = useGoalDeletion(goalDeletionAvailable && webOperationIds, refresh, inventory.goals, inventoryAvailable && !feedback.retry);
   const listedGoals = goalDeletion.deleted.size === 0 ? inventory.goals : inventory.goals.filter(({ id }) => !goalDeletion.deleted.has(id));
   const visibleInventory = listedGoals === inventory.goals ? inventory : { ...inventory, goals: listedGoals };
-  const hasNewNotices = preparedNotices.some(({ id }) => !seenNotices.has(id));
   const conversationVisible = target !== null;
   const context = view.surface !== 'conversation' || target === null ? null : contexts.get(target) ?? null;
   const scope = context === null ? boardOrTargetScope : contextScope(target, context);
@@ -96,9 +94,7 @@ export function DirectorDashboard() {
   const selectedInboxItem = inboxSelection === null ? null : resolveInboxItem(inboxSelection.item, inventory.inquiries, preparedNotices);
   const inboxToggleLabel = drawer === 'inbox' ? 'Inbox を閉じる' : 'Inbox を開く';
   const detailTitle = drawerTitle(drawer);
-  const questionShortcutOpen = inboxSelection?.closeDrawerOnDismiss === true;
-  const banner = usePreparedNoticeBanner(preparedNotices, hasSnapshot, inboxOpen && !questionShortcutOpen,
-    questionShortcutOpen || layout.overlay && rightVisible);
+  const banner = usePreparedNoticeBanner(preparedNotices, preparedNoticesReady, inboxOpen || layout.overlay && rightVisible);
   const rightGoal = goalsSelection?.kind === 'goal' ? listedGoals.find(({ id }) => id === goalsSelection.id) : undefined;
   const proposalPanelVisible = goalsSelection?.kind === 'proposal';
   const proposalTarget = proposalPanelVisible ? goalsSelection.target : DIRECTOR;
@@ -384,7 +380,6 @@ export function DirectorDashboard() {
     } else {
       detailOpener.current = button;
       setDrawer(panel);
-      if (panel === 'inbox') markInboxSeen();
     }
   }
 
@@ -416,11 +411,6 @@ export function DirectorDashboard() {
   function leaveInboxForConsultation() {
     restoreInboxFocus.current = false;
     setInboxSelection(null);
-  }
-
-  function markInboxSeen() {
-    banner.dismiss();
-    if (hasNewNotices) setSeenNotices(new Set(preparedNotices.map(({ id }) => id)));
   }
 
   function openGoalInquiry(goalId: string, opener: HTMLButtonElement) {
@@ -485,7 +475,7 @@ export function DirectorDashboard() {
         onSettings={() => openConfiguration('settings')} onWorkflow={() => openConfiguration('workflow')}
         resize={<SidebarResizeHandle side="left" dimensions={layout.left} controls="dashboard-menu" label="サイドメニューの幅" />} />
       <PreparedNoticeBanner notice={banner.notice} onOpen={(notice, opener) => {
-        markInboxSeen();
+        banner.dismiss();
         openInboxItem({ kind: 'notice', notice }, opener, false);
       }} onFocus={banner.focus} />
       <main id="surface" data-view={surface} data-board-chat={surface === 'board' && conversationVisible ? '' : undefined}>
@@ -537,10 +527,9 @@ export function DirectorDashboard() {
             </svg>
           </DrawerTab>}
           <DrawerTab buttonRef={inboxTrigger} expanded={inboxOpen} label={inboxToggleLabel} title={inboxToggleLabel}
-            description={`回答待ち ${inventory.inquiries.length}件${hasNewNotices ? ' · 新着通知' : ''}`} onToggle={(button) => toggleDrawer('inbox', button)}>
+            description={`回答待ち ${inventory.inquiries.length}件`} onToggle={(button) => toggleDrawer('inbox', button)}>
             <DashboardIcon name="Inbox" />
             {inventory.inquiries.length > 0 && <span className="inquiry-count">{inventory.inquiries.length}</span>}
-            {hasNewNotices && <span className="inbox-new-notice"><span className="sr-only">新着通知</span></span>}
           </DrawerTab>
         </div>
       }>
@@ -549,8 +538,7 @@ export function DirectorDashboard() {
           {drawer === 'goals' && <DashboardGoals goals={listedGoals}
             proposals={visibleGoalProposals} managers={inventory.managers} managerProposals={visibleManagerProposals}
             managerStatus={managerStatus} onSelect={openGoalDetails} goalDeletion={goalDeletion} />}
-          {inboxOpen && <DashboardInbox inquiries={inventory.inquiries} notices={preparedNotices}
-            selectedNotice={selectedInboxItem?.kind === 'notice' ? selectedInboxItem.notice : undefined}
+          {inboxOpen && <DashboardInbox inquiries={inventory.inquiries}
             available={inventoryAvailable} status={inboxStatus} answers={inquiryAnswers}
             onOpen={(item, opener) => openInboxItem(item, opener, false)} />}
           {detailVisible && <div className="goal-detail">
@@ -560,6 +548,7 @@ export function DirectorDashboard() {
       </SideDrawer>
       {inboxSelection !== null && selectedInboxItem !== null && <InboxDetail
         item={selectedInboxItem} answers={inquiryAnswers} opener={inboxSelection.opener}
+        findReplacementOpener={() => findListItem(boardRows.current, inboxSelection.opener.dataset.focusKey)}
         fallbackFocus={inboxTrigger} shouldRestoreFocus={() => restoreInboxFocus.current}
         onClose={closeInboxDetail} onConsultNotice={consultNotice} onConsultInquiry={consultInquiry}
         canConsultInquiry={(inquiry) => assignedInquiryGoal(inquiry) !== undefined} />}

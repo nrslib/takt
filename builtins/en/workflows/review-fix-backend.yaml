@@ -35,6 +35,32 @@ loop_monitors:
           next: reviewers
         - condition: The current loop cannot converge and requires a final-gate decision
           next: final-gate
+  - cycle:
+      - final-gate
+      - remediation
+    threshold: 3
+    judge:
+      input_reports:
+        - from_step: remediation
+          reports: &decision_reports
+            - review-resolution.md
+            - name: fix-plan.md
+              optional: true
+          history: {previous: 2}
+        - &gate_validation
+          from_step: final-gate
+          reports:
+            - name: supervisor-validation.md
+              optional: true
+          optional_if_unrun: true
+          history: {previous: 2}
+      persona: supervisor
+      instruction: loop-monitor-reviewers-fix
+      rules:
+        - condition: New changes, verification results or findings warrant another check
+          next: final-gate
+        - condition: Rejection and no repair needed repeat on unchanged evidence, or no action can proceed
+          next: ABORT
 
 steps:
   - name: gather
@@ -82,8 +108,7 @@ steps:
     description: Check requirement fulfillment and finding resolution against current code and preceding reports to decide whether to complete, repair, or replan.
     input_reports:
       from_step: remediation
-      reports:
-        - review-resolution.md
+      reports: *decision_reports
       optional_if_unrun: true
     kind: workflow_call
     call: final-gate
@@ -110,6 +135,7 @@ steps:
       - from_step: reviewers
         reports: all
         history: {previous: 2}
+      - *gate_validation
     uses: review-remediation
     with:
       plan_policy:

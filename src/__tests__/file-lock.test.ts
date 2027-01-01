@@ -12,7 +12,7 @@ vi.mock('../infra/task/process.js', async (importOriginal) => ({
   getSelfProcessIdentity: vi.fn(), getProcessIdentity: vi.fn(), isProcessAlive: vi.fn(),
 }));
 
-import { withFileLock } from '../infra/fs/file-lock.js';
+import { acquireFileLock, withFileLock } from '../infra/fs/file-lock.js';
 import { getProcessIdentity, getSelfProcessIdentity, isProcessAlive } from '../infra/task/process.js';
 
 const lockPath = resolve('test.lock');
@@ -66,6 +66,31 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
+});
+
+describe('acquireFileLock', () => {
+  it.each([1, 2])('allows another save after %i transient errors releasing a committed lock', async (failures) => {
+    const signal = new AbortController().signal;
+    const release = await acquireFileLock(lockPath, signal);
+    const unlink = vi.mocked(fs.unlinkSync).getMockImplementation()!;
+    const ioError = Object.assign(new Error('cannot release lock'), { code: 'EIO' });
+    let failuresRemaining = failures;
+    vi.mocked(fs.unlinkSync).mockImplementation((path) => {
+      if (path === lockPath && failuresRemaining > 0) {
+        failuresRemaining--;
+        throw ioError;
+      }
+      return unlink(path);
+    });
+
+    if (failures === 1) release(true);
+    else expect(() => release(true)).toThrow(ioError);
+
+    const releaseNext = await acquireFileLock(lockPath, signal, 0);
+    expect(content).toBe(selfContent);
+    releaseNext();
+    expect(content).toBeUndefined();
+  });
 });
 
 describe('withFileLock', () => {
@@ -991,6 +1016,24 @@ describe('withFileLock', () => {
     expect(() => withFileLock(lockPath, () => { throw failure; })).toThrow(failure);
     expect(content).toBeUndefined();
     expect(withFileLock(lockPath, () => 'next')).toBe('next');
+  });
+
+  it('returns the saved result and reports release failure after a retry', () => {
+    const releaseError = Object.assign(new Error('cannot release lock'), { code: 'EIO' });
+    const reportReleaseFailure = vi.fn();
+    const action = vi.fn(() => 'saved');
+    const unlink = vi.mocked(fs.unlinkSync).getMockImplementation()!;
+    let remainingFailures = 2;
+    vi.mocked(fs.unlinkSync).mockImplementation((path) => {
+      if (path === lockPath && remainingFailures-- > 0) throw releaseError;
+      unlink(path);
+    });
+
+    expect(withFileLock(lockPath, action, { reportReleaseFailure })).toBe('saved');
+    expect(action).toHaveBeenCalledOnce();
+    expect(reportReleaseFailure).toHaveBeenCalledExactlyOnceWith(releaseError);
+    expect(withFileLock(lockPath, () => 'next')).toBe('next');
+    expect(content).toBeUndefined();
   });
 
   it('leaves a different owner untouched during release', () => {

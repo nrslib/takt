@@ -126,7 +126,7 @@ TAKT classifies unit, light IT (tests run by `npm run test:it`), heavy IT (tests
 
 | State | Execution |
 |-------|-----------|
-| During implementation | Repeat the unit gate |
+| During implementation | Prioritize tests directly related to the change for repeated runs |
 | After implementation | Run the light IT gate after the unit gate |
 | Added or changed an integration test | Run the `releaseVerificationWiring.test.ts` classification contract by itself |
 | Added or changed a heavy IT test | Run the changed file yourself as a target with `npm test -- <test-file>` |

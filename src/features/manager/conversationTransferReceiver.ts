@@ -5,12 +5,13 @@ import { createHash } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import { parseGitHubPullRequestTarget } from '../../infra/github/pull-request-target.js';
 import { conversationId } from '../../infra/conversations/identity.js';
-import { ApprovalSchema, ConversationAssignmentSchema, ManagerConversationAssignmentSchema, ConversationIdSchema, PendingSummarySchema,
+import { ApprovalSchema, ConversationAgentOverridesSchema, ConversationAssignmentSchema, ManagerConversationAssignmentSchema, ConversationIdSchema, PendingSummarySchema,
   RunningOperationSchema } from '../../infra/conversations/schema.js';
 import { GoalQuestionSchema, GoalRecordObjectSchema, GoalSchema } from '../../infra/goals/schema.js';
 import { TrackingIssueAttemptSchema } from '../../infra/goals/registration-issue-schema.js';
 import type { ConversationState, OutputVersion, PortOutput, SnapshotValue, SnapshotMode } from './conversationPort.js';
 import { directorManagerItemKey, snapshotItemKey } from './snapshotChanges.js';
+import { MAX_RESPONSE_TOOL_PREVIEWS, ResponseToolPreviewSchema } from '../../shared/tool-activity/response-preview.js';
 import { ToolActivityTurnStateSchema, ManagerToolActivityEntrySchema } from '../../shared/tool-activity/schema.js';
 import type { ConversationDisplayAssignment } from './conversationPort.js';
 import { DirectorNoticeAttributionSchema } from '../director/notificationDisplay.js';
@@ -96,9 +97,17 @@ const snapshotItemFor = (state: z.ZodType<ConversationState>) => z.discriminated
   EpicSnapshotSchema,
   z.object({ kind: z.literal('tool_history'), history: ToolActivityTurnStateSchema, acceptedSequence: sequence.optional() }).strict(),
   z.object({ kind: z.literal('user_message'), operationId: savedOperationId, message: z.string(), acceptedSequence: sequence, pending: z.boolean() }).strict(),
-  z.object({ kind: z.literal('turn_result'), operationId: savedOperationId, acceptedSequence: sequence, result: operationResultSchema }).strict(),
+  z.object({ kind: z.literal('turn_result'), operationId: savedOperationId, acceptedSequence: sequence, result: operationResultSchema,
+    directorReport: z.object({ body: z.string(), context: z.string() }).strict().optional() }).strict(),
+  z.object({ kind: z.literal('web_history'), interruptibleOperationId: savedOperationId.optional(),
+    notificationStatus: z.enum(['preparing', 'unavailable']).optional(),
+    page: z.object({ status: z.enum(['preparing', 'unavailable', 'ready']),
+      clearedThrough: sequence.optional(), hasOlder: z.boolean() }).strict().optional(),
+    responseTools: z.object({ operationId: savedOperationId, generation: sequence,
+      tools: z.array(ResponseToolPreviewSchema).max(MAX_RESPONSE_TOOL_PREVIEWS) }).strict().optional() }).strict(),
   z.object({ kind: z.literal('state'), state }).strict(),
-  z.object({ kind: z.literal('assignment'), assignment: displayAssignmentSchema }).strict(),
+  z.object({ kind: z.literal('assignment'), assignment: displayAssignmentSchema,
+    modelOverrides: z.object({ agent: ConversationAgentOverridesSchema.optional(), provider: z.string().optional(), model: z.string().optional() }).strict().optional() }).strict(),
   z.object({ kind: z.literal('goal'), goal: displayGoalSchema }).strict(),
   z.object({ kind: z.literal('director_manager'), manager: displayManagerSchema }).strict(),
   z.object({ kind: z.literal('director_goal'), goal: directorDisplayGoalSchema, managerId: z.string().regex(/^manager-[a-f0-9]{64}$/u),

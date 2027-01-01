@@ -18,7 +18,7 @@ const specifications = {
   alloy: 'sig SavedAlloyReview {}\n',
 };
 
-vi.mock('../agents/runner.js', () => ({ runAgent: vi.fn() }));
+vi.mock('../agents/runner.js', () => import('./helpers/merge-agents.js'));
 vi.mock('../infra/github/pr.js', () => ({
   fetchPrDetails: vi.fn(async () => ({ number: 42, headBranch: goalRecord().branch, baseBranch: 'main',
     headSha, headRepositoryUrl: repositoryUrl, headRepositoryPushUrls: [repositoryUrl], sameRepository: true })),
@@ -48,7 +48,7 @@ vi.mock('../infra/goals/git-command.js', async (original) => ({
   ...await original<typeof import('../infra/goals/git-command.js')>(),
   hasUnpublishedPrWork: vi.fn(async () => true),
 }));
-import { runAgent } from '../agents/runner.js';
+import { workflowAgent, stepReviewAgent, finalReviewAgent } from './helpers/merge-agents.js';
 
 let project: string;
 beforeEach(() => {
@@ -62,7 +62,7 @@ beforeEach(() => {
     '    instruction: Review the assigned requirements.',
     '    rules:', '      - condition: when(true)', '        next: COMPLETE',
   ].join('\n'));
-  vi.mocked(runAgent).mockImplementation(async (persona, prompt, options) => {
+  workflowAgent.mockImplementation(async (persona, prompt, options) => {
     options?.onPromptResolved?.({ systemPrompt: 'reviewer', userInstruction: prompt });
     return { persona: persona!, status: 'done', content: 'Reviewed.', timestamp: new Date() };
   });
@@ -83,7 +83,7 @@ it('delivers saved specifications to the reviewer when a queued finishing task r
       changeSummary: { filesChanged: 0, additions: 0, deletions: 0, files: [], truncated: false, totalsTruncated: false }, instructions: [] } };
   await new GoalStore(project).create(goal);
   const runner = new TaskRunner(project);
-  runner.enqueuePrMergeTask({ goalId: goal.id, prNumber: 42, prUrl: goal.pullRequest.url,
+  await runner.enqueuePrMergeTask({ goalId: goal.id, prNumber: 42, prUrl: goal.pullRequest.url,
     headBranch: goal.branch, baseBranch: 'main', headSha, headRepositoryUrl: repositoryUrl,
     headRepositoryPushUrls: [repositoryUrl], until: 'prepare', workflow: 'spec-review', method: 'squash',
     worktreePath: join(project, '.takt', 'worktrees', 'clone'), threatCheckMaxDiffBytes: 1024 });
@@ -93,8 +93,11 @@ it('delivers saved specifications to the reviewer when a queued finishing task r
   expect(await executeAndCompleteTask(task, runner, project, undefined, { outputMode: 'silent' })).toBe(true);
   expect(writeLog.mock.calls.filter(([level]) => level === 'ERROR')).toEqual([]);
 
-  expect(runAgent).toHaveBeenCalledOnce();
-  const [persona, prompt] = vi.mocked(runAgent).mock.calls[0]!;
+  expect(workflowAgent).toHaveBeenCalledOnce();
+  expect(stepReviewAgent).toHaveBeenCalledOnce();
+  expect(finalReviewAgent).not.toHaveBeenCalled();
+  expect(JSON.parse(stepReviewAgent.mock.calls[0]![1]).steps).toMatchObject([{ name: 'review', content: 'Reviewed.' }]);
+  const [persona, prompt] = workflowAgent.mock.calls[0]!;
   expect(persona).toBe('coding-reviewer');
   const saved = runner.listAllTaskItems().find((item) => item.name === task.name)!;
   expect(saved.kind).toBe('completed');

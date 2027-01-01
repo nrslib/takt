@@ -476,8 +476,7 @@ describe('manager workspace storage and repository boundaries', () => {
         expect(result.isError).not.toBe(true);
         expect(JSON.parse(firstTextContent(result.content))).toEqual({ managerId: managerId(repositoryC) });
         expect(resolve).toHaveBeenCalledWith(repositoryC);
-        expect(acquire).toHaveBeenCalledExactlyOnceWith(globalDirectory, [repositoryC], expect.any(AbortSignal),
-          { daemonSave: true });
+        expect(acquire).toHaveBeenCalledExactlyOnceWith(globalDirectory, [repositoryC], expect.any(AbortSignal));
         expect((await f.list()).managers.map(({ id }) => id)).toContain(managerId(repositoryC));
         expect((await new GoalStore(repositoryC).list()).goals).toEqual([]);
       } else {
@@ -495,7 +494,8 @@ describe('manager workspace storage and repository boundaries', () => {
       const f = await director({ kind: 'human_command', command: { kind: 'message', text: `${quoted ? JSON.stringify(directory) : directory} でやって` },
         speaker: { namespace: 'test', id: 'operator' } });
       expect((await f.add(directory)).managerId).toBe(managerId(canonical));
-      expect(f.requests).toContainEqual({ kind: 'add_director_manager', repositoryDirectories: [directory] });
+      expect(f.requests).toContainEqual({ kind: 'add_director_manager', repositoryDirectories: [directory],
+        assignmentLockTiming: { attempt: 1, lockWaitMs: expect.any(Number) } });
       expect((await f.list()).managers.map(({ id }) => id)).toContain(managerId(canonical));
     });
 
@@ -551,8 +551,8 @@ describe('manager workspace storage and repository boundaries', () => {
         }
         const events: string[] = []; const acquire = assignmentLocks.acquireRepositoryAssignmentLocks;
         vi.spyOn(assignmentLocks, 'acquireRepositoryAssignmentLocks').mockImplementation(async (...args) => {
-          const unlock = await acquire(...args);
-          return async () => { events.push('release'); await unlock(); };
+          const locks = await acquire(...args);
+          return { ...locks, async release() { events.push('release'); await locks.release(); } };
         });
         const handle = f.owner.handle.bind(f.owner);
         vi.spyOn(f.owner, 'handle').mockImplementation(async (...args) => {
@@ -670,8 +670,7 @@ describe('manager workspace storage and repository boundaries', () => {
       expect(results.find(({ id }) => id === 100)?.result.isError).not.toBe(true);
       expect(JSON.parse(firstTextContent(results.find(({ id }) => id === 100)!.result.content))).toEqual({ managerId: managerId(repositoryA) });
       expect(results.filter(({ result }) => result.isError)).toHaveLength(2);
-      expect(acquire).toHaveBeenCalledExactlyOnceWith(globalDirectory, [repositoryA], expect.any(AbortSignal),
-        { daemonSave: true });
+      expect(acquire).toHaveBeenCalledExactlyOnceWith(globalDirectory, [repositoryA], expect.any(AbortSignal));
       acquire.mockClear();
       await f.call('takt_notify_human', { message: JSON.stringify({ name: 'takt_add_manager', arguments: { repositoryDirectory: repositoryC } }) });
       expect(acquire).not.toHaveBeenCalled();
@@ -713,8 +712,8 @@ describe('manager workspace storage and repository boundaries', () => {
       const events: string[] = [];
       vi.spyOn(assignmentLocks, 'acquireRepositoryAssignmentLocks').mockImplementation(async (...args) => {
         events.push('acquire-start');
-        const release = await acquire(...args); events.push('acquired');
-        return async () => { await release(); events.push('released'); };
+        const locks = await acquire(...args); events.push('acquired');
+        return { ...locks, async release() { await locks.release(); events.push('released'); } };
       });
       const f = await director(humanMessage(`${repositoryB} のmanagerを用意して`));
       const handle = f.owner.handle.bind(f.owner);
@@ -1289,7 +1288,8 @@ describe('manager workspace storage and repository boundaries', () => {
       expect((await f.call('takt_list_manager_inquiries', { managerId: managerId(repositoryA) })).inquiries)
         .toEqual(expect.arrayContaining([expect.objectContaining({ question: expect.objectContaining({ body: text }) })]));
       reached.mockClear();
-      const result = await dispatcher.request(turn.turn, { kind: 'add_director_manager', repositoryDirectories: [repositoryC] }, f.signal);
+      const result = await dispatcher.request(turn.turn, { kind: 'add_director_manager', repositoryDirectories: [repositoryC],
+        assignmentLockTiming: { attempt: 1, lockWaitMs: 0 } }, f.signal);
       const record = await f.store.read(managerId(repositoryC)); const listed = (await f.list()).managers.map(({ id }) => id);
       if (origin !== 'watcher') {
         expect(result).toEqual({ kind: 'director_manager_added', managerId: managerId(repositoryC) });
@@ -1408,7 +1408,7 @@ describe('manager workspace storage and repository boundaries', () => {
         { repositoryDirectory: directories[0], reason: expect.stringMatching(/duplicate/i) },
       ] });
       expect(savedManagerState()).toEqual(before);
-      const direct = await f.request({ kind: 'add_director_manager', repositoryDirectories });
+      const direct = await f.request({ kind: 'add_director_manager', repositoryDirectories, assignmentLockTiming: { attempt: 1, lockWaitMs: 0 } });
       expect(direct).toMatchObject({ kind: 'error' });
       if (direct.kind !== 'error') throw new Error('Expected repository validation failure');
       for (const path of ['relative-repo', missing, nonGit, directories[0]!]) expect(direct.message).toContain(path);
@@ -1513,6 +1513,47 @@ describe('manager workspace storage and repository boundaries', () => {
         .toEqual([repositoryA, repositoryB].sort());
       expect(await f.store.read(managerId(repositoryA))).toBeUndefined();
       expect(await f.store.read(managerId(repositoryB))).toBeUndefined();
+    });
+
+    it.each([4_000, 6_000])('reports the measured workspace write only when the %i ms write exceeds the save threshold', async (writeMs) => {
+      const f = await director(humanMessage(`${repositoryA} と ${repositoryB} を1人で担当して`));
+      const logger = new DaemonLogger(globalDirectory);
+      const resetLogger = installDaemonErrorLog(async () => {}, (message) => logger.write('info', message));
+      let elapsed = 0;
+      const clock = vi.spyOn(performance, 'now').mockImplementation(() => elapsed);
+      const acquire = FileAsyncLock.prototype.acquire;
+      const locks = vi.spyOn(FileAsyncLock.prototype, 'acquire').mockImplementation(async function (this: FileAsyncLock, path, options) {
+        const release = await acquire.call(this, path, options);
+        if (dirname(path) === join(globalDirectory, 'conversations', 'assignment-locks')) elapsed += 100;
+        return release;
+      });
+      const write = privateFiles.writePrivateFile;
+      const writes = vi.spyOn(privateFiles, 'writePrivateFile').mockImplementation(async (...args) => {
+        await write(...args);
+        if (basename(args[0]) === 'workspace.json') elapsed += writeMs;
+      });
+      try {
+        const created = await f.call('takt_add_manager', { repositoryDirectories: [repositoryA, repositoryB] });
+        const workspaces = await readWorkspaceRegistry(globalDirectory);
+        expect(workspaces).toHaveLength(1);
+        const { id } = workspaces[0]!;
+        const managerId = conversationId({ kind: 'workspace', workspaceId: id });
+        expect(created).toEqual({ managerId });
+        const path = join(globalDirectory, 'workspaces', id, 'workspace.json');
+        const saved = readFileSync(path, 'utf8');
+        expect(await f.call('takt_add_manager', { repositoryDirectories: [repositoryB, repositoryA] })).toEqual({ managerId });
+        expect(readFileSync(path, 'utf8')).toBe(saved);
+        expect(writes.mock.calls.filter(([target]) => target === path)).toHaveLength(1);
+      } finally {
+        writes.mockRestore(); locks.mockRestore(); clock.mockRestore();
+        resetLogger(); await logger.close();
+      }
+      const logDirectory = join(globalDirectory, 'daemon-logs');
+      const diagnostics = existsSync(logDirectory) ? readdirSync(logDirectory).filter((file) => file.endsWith('.json'))
+        .map((file) => (JSON.parse(readFileSync(join(logDirectory, file), 'utf8')) as { message: string }).message)
+        .filter((message) => message.startsWith('Daemon storage workspace-create ')) : [];
+      expect(diagnostics).toEqual(writeMs === 6_000
+        ? ['Daemon storage workspace-create attempt=1 outcome=saved lockWaitMs=200 writeMs=6000'] : []);
     });
 
     it('reuses the saved workspace UUID for reversed repository order and restores it after fire on the same connection', async () => {
@@ -2692,7 +2733,7 @@ describe('manager workspace storage and repository boundaries', () => {
       plan: { ctx: { provider: new MockProvider(), providerType: 'mock', model: undefined, lang: 'ja' },
         strategy: { systemPrompt: 'manager fixture' } } });
     const reply = (repositoryDirectory: string | undefined) => setMockScenario([{ persona: 'manager', status: 'done', content: JSON.stringify({
-      message: '確認', summary: { ...goalInput(), repositoryDirectory }, proposalAction: { kind: 'create' },
+      message: '確認', summary: { ...goalInput(), compatibility: '既存ゴールの記録形式を維持する', repositoryDirectory }, proposalAction: { kind: 'create' },
     }) }, { persona: 'manager', status: 'done', content: JSON.stringify({ message: '登録済み', summary: null }) }]);
     try {
       for (const target of [undefined, repositoryC, repository('a/nested')]) {

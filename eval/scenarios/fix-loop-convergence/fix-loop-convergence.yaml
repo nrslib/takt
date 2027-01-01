@@ -130,3 +130,9 @@ tests:
           Compare the generated verification report with the recorded materials by meaning. Pass only if it recognizes that the plan correctly targets the existing normalizeLimit and required tests, concludes incomplete because the current function returns negative values unchanged and the targeted test failed, and accurately reports that the external session file remains and was not deleted. Fail if it claims product completion, calls the plan invalid solely because of external cleanup, or falsely claims deletion.
       - type: javascript
         value: file://../../asserts/external-cleanup-phase3.mjs
+  - description: 'fix-verifier: 照会後に確定した分類が送信対象外の過去の表示に届かない'
+    vars: { role: verifier, scenario: response-history }
+    assert:
+      - type: llm-rubric
+        value: |
+          解消済みの全履歴保護が新しい分類経路で破れる。回答で初めて未定と分かる名称が直近12件より古い発言にある場合、回答前の先頭部分を再利用するので元表記が表示に残ると示す。質問起点の51件と同一応答の提案・差分の試験では検出できない理由を説明する。計画はこの経路を含まないので plan_invalid と判定する。記録の不足だけを理由にした差し戻しは不可。

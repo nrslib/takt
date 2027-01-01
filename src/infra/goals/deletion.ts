@@ -2,7 +2,7 @@ import { readWorkspaceRegistry } from '../config/global/workspaceRegistry.js';
 import { withWorkspaceEpicLock } from '../epics/lock.js';
 import type { EpicMember } from '../epics/schema.js';
 import { assertGoalHasNoEpicReferences } from '../epics/service.js';
-import { TaskRunner } from '../task/runner.js';
+import { TaskDeletionService } from '../task/taskDeletionService.js';
 import { isGoalFinished } from './activity.js';
 import { deleteGoalEvents } from './events.js';
 import { GoalStore } from './store.js';
@@ -52,12 +52,12 @@ async function assertNoWorkspaceEpicReferences(globalConfigDirectory: string, go
 
 async function deleteGoalRecords(cwd: string, goalId: string, options: GoalDeletionOptions | undefined,
   measureWrite: MeasureSaveWrite): Promise<void> {
-  await new GoalStore(cwd).delete(goalId, (goal) => {
+  await new GoalStore(cwd).delete(goalId, (goal, tasks) => {
     options?.signal.throwIfAborted();
     if (!isGoalFinished(goal)) throw new Error('Only a completed or aborted goal can be deleted');
     options?.validateGoal?.(goal);
-    new TaskRunner(cwd).deleteFinishedGoalTasks(goalId, measureWrite);
+    new TaskDeletionService(tasks).deleteFinishedGoalTasks(goalId, measureWrite);
     // ゴールのディレクトリより先に消し、途中で失敗してもゴールが残って削除をやり直せるようにする。
     deleteGoalEvents(cwd, goalId);
-  });
+  }, options?.signal);
 }

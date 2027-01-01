@@ -122,6 +122,7 @@ export function createDaemonStateRequests(options: {
         try {
           if (request.kind === 'add_director_manager') {
             return { kind: 'director_manager_added', ...await addDirectorManager(conversations, request.repositoryDirectories, signal,
+              request.assignmentLockTiming,
               ...(request.githubAccount === undefined ? [] : [request.githubAccount])) };
           }
           if (request.kind === 'set_manager_github_account') return await withManagerLifecycleLock(conversations.routing.directory, request.managerId, signal, async (measureLifecycleWrite) => {

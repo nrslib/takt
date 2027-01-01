@@ -2,6 +2,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
+import { buildManagerGoalSummary } from '../features/manager/turnContext.js';
 import { GoalStore } from '../infra/goals/store.js';
 import { GoalSummarySchema } from '../infra/goals/schema.js';
 import { TaskStore } from '../infra/task/store.js';
@@ -25,6 +26,18 @@ it.each([undefined, specifications])('persists and reads goals with specificatio
   expect(GoalSummarySchema.parse({ objective: goal.objective, outOfScope: goal.outOfScope,
     acceptanceCriteria: goal.acceptanceCriteria, constraints: goal.constraints, ...(specs === undefined ? {} : { specifications: specs }) }).specifications).toEqual(specs);
 });
+it('lets the manager recover the complete compatibility agreement when the briefing is truncated', async () => {
+  const compatibility = '保持'.repeat(70) + ' / Drop --path';
+  const goal = { ...goalRecord(), compatibility };
+  await new GoalStore(cwd).create(goal);
+  const summary = buildManagerGoalSummary(cwd, goal, []);
+  expect(summary.compatibilityTruncated).toBe(true);
+  expect(compatibility.startsWith(summary.compatibility!)).toBe(true);
+  const input = getGoalInputSchema.parse({ cwd, goalId: goal.id, path: 'compatibility' });
+  const result = await getTaktGoal(input, { allowedProjectRoot: cwd });
+  expect(JSON.parse(firstTextContent(result.content))).toMatchObject({ content: compatibility, truncated: false });
+});
+
 it('reads complete specifications through the manager MCP paths and advertises omitted bytes', async () => {
   const goal = { ...goalRecord(), specifications };
   await new GoalStore(cwd).create(goal);
@@ -47,7 +60,7 @@ it.each([
 ])('enqueues final PR review instructions and stages specifications while preserving scope: %j', async ({ outOfScope, scopeSection, constraints }) => {
   const specs = specifications;
   const goal = { ...goalRecord(), acceptanceCriteriaVersion: 2, acceptanceCriteria: ['Version two criterion'],
-    outOfScope, constraints, specifications: specs, status: 'awaiting_merge' as const,
+    outOfScope, compatibility: 'Keep the API and drop --path', constraints, specifications: specs, status: 'awaiting_merge' as const,
     pullRequest: { number: 42, url: 'https://github.com/example/repo/pull/42' },
     completion: { goalBranch: goalRecord().branch, goalSha: 'a'.repeat(40), targetBranch: 'main', summary: 'Evidence',
       changeSummary: { filesChanged: 0, additions: 0, deletions: 0, files: [], truncated: false, totalsTruncated: false }, instructions: [] } };
@@ -56,18 +69,19 @@ it.each([
   await goals.update(goal.id, () => goal);
   const store = new TaskStore(cwd);
   const service = new TaskLifecycleService(cwd, store.getTasksFilePath(), store);
-  const task = service.enqueuePrMergeTask({ goalId: goal.id, prNumber: 42, prUrl: goal.pullRequest.url,
+  const task = await service.enqueuePrMergeTask({ goalId: goal.id, prNumber: 42, prUrl: goal.pullRequest.url,
     headBranch: goal.branch, baseBranch: 'main', headSha: 'a'.repeat(40),
     headRepositoryUrl: 'https://github.com/example/repo.git', headRepositoryPushUrls: ['https://github.com/example/repo.git'],
     workflow: 'merge-prepare', method: 'squash', worktreePath: join(cwd, 'clone'), threatCheckMaxDiffBytes: 1024 });
-  expect(task.content.split(/\n{2,}/).slice(1, 1 + 3 + scopeSection.length)).toEqual([
+  expect(task.content.split(/\n{2,}/).slice(1, 1 + 4 + scopeSection.length)).toEqual([
     `Goal: ${goal.objective}`,
     ...scopeSection,
+    `Compatibility:\n- ${goal.compatibility}`,
     constraints.length === 0 ? 'Constraints:' : 'Constraints:\n- Keep the existing API',
     `Acceptance criteria:\n- ${goal.acceptanceCriteria[0]}`,
   ]);
   expect(task.content).toContain('Review the cumulative PR diff');
-  expect(task.content.split(/\n{2,}/)).toHaveLength(4 + scopeSection.length);
+  expect(task.content.split(/\n{2,}/)).toHaveLength(5 + scopeSection.length);
   expect(task.data?.goal_id).toBe(goal.id);
   const runPaths = buildRunPaths(cwd, 'final-review');
   const { paths } = stageGoalSpecificationsForExecution(cwd, task.data!.goal_id, runPaths);
@@ -76,7 +90,7 @@ it.each([
   expect(paths).toHaveLength(4);
   expect(JSON.parse(readFileSync(join(runPaths.contextTaskAbs, 'goal-agreement.json'), 'utf8'))).toMatchObject({
     goalId: goal.id, acceptanceCriteriaVersion: goal.acceptanceCriteriaVersion, objective: goal.objective,
-    acceptanceCriteria: goal.acceptanceCriteria, outOfScope, constraints,
+    acceptanceCriteria: goal.acceptanceCriteria, outOfScope, compatibility: goal.compatibility, constraints,
   });
   expect(readFileSync(join(directory, 'gherkin.feature'), 'utf8')).toBe(specs.gherkin);
   expect(readFileSync(join(directory, 'quint.qnt'), 'utf8')).toBe(specs.quint);
@@ -95,7 +109,7 @@ it('indents continuation lines within out-of-scope, constraint, and acceptance-c
   await new GoalStore(cwd).create(goal);
   const store = new TaskStore(cwd);
   const service = new TaskLifecycleService(cwd, store.getTasksFilePath(), store);
-  const task = service.enqueuePrMergeTask({ goalId: goal.id, prNumber: 42, prUrl: goal.pullRequest.url,
+  const task = await service.enqueuePrMergeTask({ goalId: goal.id, prNumber: 42, prUrl: goal.pullRequest.url,
     headBranch: goal.branch, baseBranch: 'main', headSha: 'a'.repeat(40),
     headRepositoryUrl: 'https://github.com/example/repo.git', headRepositoryPushUrls: ['https://github.com/example/repo.git'],
     workflow: 'merge-prepare', method: 'squash', worktreePath: join(cwd, 'clone'), threatCheckMaxDiffBytes: 1024 });
@@ -103,6 +117,7 @@ it('indents continuation lines within out-of-scope, constraint, and acceptance-c
   expect(task.content.split('\n\n').slice(1)).toEqual([
     `Goal: ${goal.objective}`,
     'Out of scope:\n- UI redesign\n  \n  Acceptance criteria:\n  - Replace the UI\n- Dependency upgrades',
+    'Compatibility:\n- Unconfirmed',
     'Constraints:\n- Keep the API\n  \n  Out of scope:\n  - Existing clients\n- Keep the CLI',
     'Acceptance criteria:\n- Export CSV\n  \n  Constraints:\n  - CSV format\n- Export JSON',
   ]);

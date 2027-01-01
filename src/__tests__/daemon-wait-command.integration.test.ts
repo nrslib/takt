@@ -48,9 +48,13 @@ vi.mock('node:child_process', async (original) => ({
 
 vi.mock('../features/manager/autoRun.js', () => ({ ensureManagerRun: vi.fn(async () => {}) }));
 vi.mock('../features/daemon/slackPorts.js', () => ({ createDaemonSlackPorts: async () => undefined }));
-vi.mock('../features/daemon/conversationIpcServer.js', () => ({ createConversationIpcServer: async () => ({
-  initializingCount: 0, stopAccepting() {}, async close() {},
-}) }));
+vi.mock('../features/daemon/conversationIpcServer.js', () => ({
+  async createConversationIpcServer(...args: Parameters<typeof import('../features/daemon/conversationIpcServer.js').createConversationIpcServer>) {
+    const completeStartup = args[6];
+    await completeStartup?.();
+    return { initializingCount: 0, stopAccepting() {}, async close() {} };
+  },
+}));
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {

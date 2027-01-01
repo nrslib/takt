@@ -131,7 +131,7 @@ it('removes an uncommitted image task reference when publication throws', async 
   const failure = new Error('publication failed');
   const save: SaveEnqueuedTaskFile = async (_cwd, _content, _options, _prepare, _signal, scope) => {
     if (scope === undefined) throw new Error('Missing publication scope');
-    return scope(() => { throw failure; });
+    return scope(async () => { throw failure; });
   };
   await expect(withManagerImageTask({ imageRoot: root, conversationId: cid, repositoryDirectory: root,
     task: `Inspect \`${source}\``, saveTaskFile: save }, (task, publish) => publish(root, task))).rejects.toBe(failure);

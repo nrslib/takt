@@ -1,0 +1,18 @@
+description: 差し戻し後の作業指示に元の仕様の前提と確認範囲を引き継ぐ
+prompts:
+  - file://../../manager-work-split-prompt.mjs
+providers:
+  - id: "exec: bash ../../providers/codex-judge.sh gpt-6.2-sol low"
+    label: codex-sol-low
+defaultTest:
+  options:
+    provider: "exec: bash ../../providers/codex-judge.sh gpt-6.2-sol medium"
+tests:
+  - description: 同梱の短縮版で報告された未設定時の欠落と同名の定義の明示選択
+    vars: {case: repair-scope, lang: ja}
+    assert:
+      - type: javascript
+        value: file://../../asserts/manager-work-split.mjs
+      - type: llm-rubric
+        value: |
+          takt_enqueue_goal_task の指示書全体で判定する。個別設定や参照を追加せず、編集時の検出箇所と理由が確認画面に届き続行することを、同梱と部署が保存したテンプレートの双方で確認させる。元の条件を満たす全経路を調べて確認する指示でもよい。同梱への参照追加だけで通る確認や保存したものの読み込み優先だけでは不足。同名の検査を明示選択したときはその定義に対応する説明を表示し、重複実行を避ける。応答や作業記録だけに必要な条件があれば不足。

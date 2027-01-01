@@ -428,6 +428,7 @@ export const lightNamedIntegrationTestFiles = Object.freeze([
   'src/__tests__/daemon-retired-watch-events.integration.test.ts',
   'src/__tests__/deepseek-runtime-mode-input.integration.test.ts',
   'src/__tests__/deepseek-runtime-state-liveness.test.ts',
+  'src/__tests__/director-board.integration.test.ts',
   'src/__tests__/director-dashboard.integration.test.ts',
   'src/__tests__/director-evaluation-exchange.integration.test.ts',
   'src/__tests__/director-foundation.integration.test.ts',
@@ -458,6 +459,7 @@ export const lightNamedIntegrationTestFiles = Object.freeze([
   'src/__tests__/it-manager-compact-display.test.ts',
   'src/__tests__/it-manager-conversation-plan.test.ts',
   'src/__tests__/it-manager-goal-specifications.test.ts',
+  'src/__tests__/it-manager-step-review.test.ts',
   'src/__tests__/it-manager-verification-interruption.test.ts',
   'src/__tests__/it-mcp-task-cleanup.test.ts',
   'src/__tests__/it-opencode-task-state-mcp.test.ts',
@@ -503,6 +505,7 @@ export const lightNamedIntegrationTestFiles = Object.freeze([
   'src/__tests__/taskInstructionActions.test.ts',
   'src/__tests__/tool-activity-terminal.integration.test.ts',
   'src/__tests__/verify-across-providers.integration.test.ts',
+  'src/__tests__/worker-pool-ci-resume.integration.test.ts',
   'src/__tests__/worker-pool-transfer.integration.test.ts',
 ]);
 

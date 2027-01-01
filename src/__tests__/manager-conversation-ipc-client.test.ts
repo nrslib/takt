@@ -439,7 +439,7 @@ it('closes only the attachment and rejects pending requests without sending abor
   await expect(value.connect()).rejects.toThrow();
 });
 
-it('keeps an unanswered request pending until exactly five seconds despite unrelated output', async () => {
+it('keeps an unanswered submission pending through its deadline despite unrelated output', async () => {
   const value = client(); await value.connect(); submit = () => {};
   vi.useFakeTimers();
   let settled = false;
@@ -450,7 +450,7 @@ it('keeps an unanswered request pending until exactly five seconds despite unrel
   for await (const { frame } of conversationTransferFrames(record.id, version, 'output', (async function* () {
     yield { kind: 'notice', id: 'unrelated-notice', message: 'Daemon is still running' };
   })())) sockets[0]!.emit('data', encodeConversationFrame(frame));
-  await vi.advanceTimersByTimeAsync(999);
+  await vi.advanceTimersByTimeAsync(188_999);
   expect(settled).toBe(false);
   expect(value.getSnapshot().connection).toBe('connected');
   expect(sockets[0]!.destroyed).toBe(false);

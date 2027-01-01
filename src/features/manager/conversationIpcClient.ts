@@ -1,3 +1,4 @@
+import type { WebConversationHistory } from '../../shared/conversations/history.js';
 import { getGlobalConfigDir } from '../../infra/config/paths.js';
 import { resolveGitRepositoryDirectory } from '../../infra/task/repositoryDirectory.js';
 import { resolveCurrentManagerAssignment } from './assignment.js';
@@ -6,6 +7,7 @@ import { writeNewPrivateFile } from '../../infra/daemon/privateFile.js';
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Socket } from 'node:net';
+import { DAEMON_SAVE_WAIT_MS } from '../../core/daemon/io.js';
 import type { WebOperation } from '../../core/daemon/webOperation.js';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod/v4';
@@ -30,6 +32,28 @@ const submissionSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('error'), code: z.string(), message: z.string() }).strict(),
 ]);
 const REQUEST_TIMEOUT_MS = 5_000;
+// History preparation and the current event read can contend for the event lock separately.
+const SNAPSHOT_TIMEOUT_MS = 2 * DAEMON_SAVE_WAIT_MS + REQUEST_TIMEOUT_MS;
+
+function requestTimeoutMs(method: string): number | undefined {
+  switch (method) {
+    case 'open':
+      // A new conversation must be saved before its first snapshot can be read.
+      return DAEMON_SAVE_WAIT_MS + SNAPSHOT_TIMEOUT_MS;
+    case 'snapshot':
+      return SNAPSHOT_TIMEOUT_MS;
+    case 'submit':
+      // Image validation can acquire a lock before the event is admitted.
+      return 2 * DAEMON_SAVE_WAIT_MS + REQUEST_TIMEOUT_MS;
+    case 'image_input_directory':
+    case 'prepare_image':
+      // Image preparation waits for a response or disconnect.
+      return undefined;
+    default:
+      return REQUEST_TIMEOUT_MS;
+  }
+}
+
 export interface ConversationClientSnapshot {
   connection: 'connecting' | 'connected' | 'disconnected';
   readStatus: 'reading' | 'complete' | 'incomplete';
@@ -47,6 +71,7 @@ type ConversationIpcClientOptions = {
   connectDaemon?: (configDirectory: string) => Promise<Socket>;
   acceptLegacyProposals?: true;
   allowLegacyImageInput?: true;
+  webHistory?: WebConversationHistory;
 };
 
 export class ConversationIpcClient {
@@ -328,6 +353,8 @@ export class ConversationIpcClient {
     socket.resume();
     await this.requestRead('open', { ...resolved,
       ...(this.agentOverrides === undefined ? {} : { agentOverrides: this.agentOverrides }),
+      ...(this.features?.conversationModel === true ? { conversationModel: true } : {}),
+      ...(this.features?.webHistoryPages === true && this.options?.webHistory !== undefined ? { webHistory: this.options.webHistory } : {}),
       ...(this.features?.goalAgreementVersions === true && resolved.assignment.kind === 'daemon' ? { goalAgreementVersions: true } : {}),
     }, (value) => {
       const result = z.object({ attachmentId: z.uuid(), read: ConversationReadMetadataSchema }).strict().parse(value);
@@ -371,9 +398,9 @@ export class ConversationIpcClient {
     const bytes = encodeConversationFrame({ protocolVersion: 1, type: 'request', requestId, method, params });
     if (socket.writableLength + bytes.length > MAX_CONVERSATION_FRAME_BYTES) return Promise.reject(new Error('IPC output capacity exceeded'));
     return new Promise((resolve, reject) => {
-      // Both stages of image preparation wait for a response or the connection to close.
-      const timer = method === 'image_input_directory' || method === 'prepare_image' ? undefined
-        : setTimeout(() => this.disconnect(new Error('IPC request timed out')), REQUEST_TIMEOUT_MS);
+      const timeoutMs = requestTimeoutMs(method);
+      const timer = timeoutMs === undefined ? undefined
+        : setTimeout(() => this.disconnect(new Error('IPC request timed out')), timeoutMs);
       this.requests.set(requestId, { resolve: (value) => resolve(parse(value)), reject, timer });
       onSent?.();
       socket.write(bytes, (error) => { if (error && this.socket === socket) this.disconnect(error); });

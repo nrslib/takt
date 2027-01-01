@@ -2,14 +2,20 @@ import type { ManagerResultEvent } from './managerResult.js';
 import type { AcceptedEvent, Admission, ControlEvent, ControlReceipt, EventInput, TurnEvent } from './events.js';
 import type { DaemonStateRequest, DaemonStateReply } from './processProtocol.js';
 import type { ConversationSnapshot, RuntimeMessage, TurnIdentity, TurnOutcome, TurnResult, TurnStart } from './messages.js';
+import type { ConversationHistoryCursor, HistoryPageStatus, WebConversationHistory } from '../../shared/conversations/history.js';
 import type { ConversationProgress } from '../../shared/types/conversation-activity.js';
 
 /** A′ が提供し、D/C/E が受付・制御に使う。invalid な入力の検証は adapter が担う。 */
 export interface DaemonIngress {
   accept(input: EventInput): Promise<Admission>;
   control(event: ControlEvent): Promise<ControlReceipt>;
-  /** ツール履歴・発言・ターンの結果は、画面に送る読取（toolHistory: true）だけに含める。 */
-  snapshot(conversationId: string, request?: { toolHistory: boolean; capture?: (snapshot: ConversationSnapshot) => void }): Promise<ConversationSnapshot>;
+  snapshot(conversationId: string, request?: ConversationSnapshotRequest): Promise<ConversationSnapshot>;
+}
+
+export interface ConversationSnapshotRequest {
+  toolHistory: boolean;
+  webHistory?: WebConversationHistory;
+  capture?: (snapshot: ConversationSnapshot) => void;
 }
 
 /** A が B に保存させ、再起動時に A が未終了分だけ復元する。running は人の入力を中断し、other を再配信する。 */
@@ -34,8 +40,10 @@ export interface EventStore {
   saveResultAfterStartFailure(eventId: string, result: TurnResult): Promise<void>;
   // deferred はターンだけを終え、元イベントを queued に戻す。
   markSettled(eventId: string, result: TurnResult): Promise<void>;
-  restore(): Promise<{ lastAcceptedSequence: number; pending: AsyncIterable<StoredEvent> }>;
+  restore(recordProgress?: EventRestoreProgress): Promise<{ lastAcceptedSequence: number; pending: AsyncIterable<StoredEvent> }>;
 }
+
+export type EventRestoreProgress = () => Promise<void>;
 
 /** A のキュー実装を dispatcher が使う。add は保存前の順序予約、confirm は永続化完了。pending は保留以外の未終了分（実行中も含む）。 */
 export interface TurnQueues {
@@ -49,10 +57,17 @@ export interface TurnQueues {
   pending(conversationId: string): readonly AcceptedEvent[];
 }
 
+// 確定前の結果は apply が配送するため、読み取りでは settled の結果だけを返す。
+export type ConversationTurn = { operationId: string; message?: string; acceptedSequence: number; pending: boolean;
+  outcome?: TurnOutcome; retainResultAfterClear?: true; suppressProposalNotice?: true };
+
+export type ConversationTurnPage<T> = { status: HistoryPageStatus; entries: readonly T[]; hasOlder: boolean; clearedThrough?: number };
+
 export interface ConversationTurns {
-  // outcome は確定（settled）したターンだけに付ける。確定前の結果は apply が配送するため、読取が先回りして表示させない。
-  readTurns(conversationId: string): Promise<readonly { operationId: string; message?: string; acceptedSequence: number; pending: boolean;
-    outcome?: TurnOutcome; retainResultAfterClear?: true; suppressProposalNotice?: true }[]>;
+  readTurns(conversationId: string): Promise<readonly ConversationTurn[]>;
+  knownClearBoundary?(conversationId: string): number | undefined;
+  readTurnPage?<T>(conversationId: string, before: ConversationHistoryCursor | undefined,
+    reportedOperations: Pick<ReadonlySet<string>, 'has'>, entries: (turn: ConversationTurn, includeResult: boolean) => Promise<readonly T[]>): Promise<ConversationTurnPage<T>>;
 }
 
 /** 開始済みの Slack 投稿を、応答または失敗まで追跡する。 */
@@ -66,7 +81,7 @@ export interface ConversationOwner {
   deliverTurnNotifications?(result: TurnResult, trackSlackPost?: TrackSlackPost): Promise<void>;
   publishSettledResult?(result: TurnResult): Promise<void>;
   progress(turn: TurnIdentity, message: ConversationProgress, signal: AbortSignal): Promise<void>;
-  snapshot(conversationId: string, request: { toolHistory: boolean; capture?: (snapshot: ConversationSnapshot) => void }): Promise<ConversationSnapshot>;
+  snapshot(conversationId: string, request: ConversationSnapshotRequest): Promise<ConversationSnapshot>;
 }
 
 /** C が実装し、A′ が開始・中断を送る。start は待たず、終了は必ず bus.post(turn_finished) で通知する。 */

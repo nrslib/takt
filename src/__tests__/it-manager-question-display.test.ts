@@ -447,7 +447,7 @@ it.each(['enter', 'escape'] as const)('blocks inquiry entry during registration 
   const goal = { ...goalRecord(), questions: [question] };
   const { store, call, send } = await mountGoalControls('en', goal);
   const beforeAnswer = await store.get(goal.id);
-  const summary = { objective: 'Export data', outOfScope: [], acceptanceCriteria: ['Output saved'], constraints: [] };
+  const summary = { objective: 'Export data', compatibility: 'Keep existing output formats', outOfScope: [], acceptanceCriteria: ['Output saved'], constraints: [] };
   call.mockResolvedValueOnce({ persona: 'manager', status: 'done', timestamp: new Date(), content: '',
     structuredOutput: { message: 'Summary ready', summary, proposalAction: { kind: 'create' } } });
   await send('/make-goal');

@@ -8,6 +8,7 @@ const pending = { proposalId: '11111111-1111-4111-8111-111111111111', revision: 
 it('shows the assignment and required contents with three revision-bound buttons', () => {
   const messages = buildSlackGoalProposal('director-id', pending, 'en');
   expect(messages).toHaveLength(1);
+  expect(messages[0]!.text).toContain('Compatibility: Unconfirmed');
   for (const text of [pending.managerId, '/blog', 'Publish articles', 'Editing', 'List articles']) expect(messages[0]!.text).toContain(text);
   const actions = messages[0]!.blocks.find((block) => block.type === 'actions');
   expect(actions?.type).toBe('actions');
@@ -36,7 +37,7 @@ it.each(['ja', 'en'] as const)('shows the previous and proposed agreement with r
   const previous = { objective: 'Previous objective', outOfScope: ['Previous exclusion'],
     acceptanceCriteria: ['Previous criterion'], constraints: ['Previous constraint'],
     specifications: { gherkin: 'Feature: Previous specification', alloy: 'sig RemovedSpecification {}' } };
-  const proposal = { ...pending, summary: { objective: 'Revised objective', outOfScope: ['Revised exclusion'],
+  const proposal = { ...pending, summary: { objective: 'Revised objective', compatibility: 'Keep article URLs', outOfScope: ['Revised exclusion'],
     acceptanceCriteria: ['Revised criterion'], constraints: ['Revised constraint'],
     specifications: { gherkin: 'Feature: Revised specification', quint: 'module AddedSpecification {}' } },
     goalRevision: { goalId: '22222222-2222-4222-8222-222222222222', baseVersion: 1,
@@ -64,6 +65,7 @@ it.each(['ja', 'en'] as const)('shows the previous and proposed agreement with r
     ...proposal.summary.constraints, ...Object.values(proposal.summary.specifications)]) expect(compared.after).toContain(value);
   for (const value of [previous.objective, ...previous.outOfScope, ...previous.acceptanceCriteria,
     ...previous.constraints, ...Object.values(previous.specifications)]) expect(compared.before).toContain(value);
+  expect(compared.after).toContain(proposal.summary.compatibility);
   expect(compared.after).not.toContain(previous.objective);
   expect(compared.before).not.toContain(proposal.summary.objective);
   const changed = { ...proposal, goalRevision: { ...proposal.goalRevision, previous: { ...previous, objective: 'Only previous objective changes' } } };

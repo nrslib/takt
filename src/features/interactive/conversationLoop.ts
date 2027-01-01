@@ -44,6 +44,7 @@ import {
 } from './conversationLogMeta.js';
 import { resolvePreviousOrder } from './conversationPlan.js';
 import { prependInitialPromptContext, type InlineUtteranceSource } from './promptSections.js';
+import { prepareGoPrompt, readGoReply } from './grillSummary.js';
 import { UndeliveredMessages } from './undeliveredMessages.js';
 import type { PermissionMode } from '../../core/models/index.js';
 import { AGENT_FAILURE_CATEGORIES } from '../../shared/types/agent-failure.js';
@@ -708,7 +709,7 @@ export async function runConversationLoop(
             await refreshPromptConfiguration();
           }
           const userNote = match.text;
-          const summaryPrompt = strategy.summaryPromptBuilder
+          const baseSummaryPrompt = strategy.summaryPromptBuilder
             ? strategy.summaryPromptBuilder({
               history,
               hasSession: !!sessionId,
@@ -735,6 +736,7 @@ export async function runConversationLoop(
               activePromptConfiguration.formalSpecComments ?? true,
               userNote,
             );
+          const summaryPrompt = prepareGoPrompt(baseSummaryPrompt, ctx.personaName, ctx.lang);
           if (!summaryPrompt) {
             info(ui.noConversation);
             continue;
@@ -773,7 +775,13 @@ export async function runConversationLoop(
             blankLine();
             return buildResultWithAttachments({ action: 'cancel', task: '' });
           }
-          const task = summaryResult.content.trim();
+          const reply = readGoReply(summaryResult.content, ctx.personaName, userNote);
+          if (reply.question !== undefined) {
+            history.push(...reply.messages);
+            info(sanitizeTerminalText(reply.question));
+            continue;
+          }
+          const { task } = reply;
           const selectedAction = await handleSummaryAction(task, 'go', strategy.selectGoAction, true);
           if (selectedAction === null) {
             continue;

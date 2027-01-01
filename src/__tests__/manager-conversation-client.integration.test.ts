@@ -4,7 +4,7 @@ import { makeGoalRequest } from '../features/manager/goalProposalRequest.js';
 import { connectConversationIpc } from '../features/daemon/conversationReadiness.js';
 import { ConversationStateStore } from '../infra/daemon/conversationStateStore.js';
 import * as daemonFiles from '../infra/daemon/privateFile.js';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { appendFile } from 'node:fs/promises';
 import * as imageFiles from 'node:fs/promises';
@@ -28,6 +28,8 @@ import { ConversationIpcClient } from '../features/manager/conversationIpcClient
 import { FileEventStore } from '../infra/daemon/eventStore.js';
 import { EventRecordWriteSchema } from '../infra/daemon/eventRecord.js';
 import type { AcceptedEvent } from '../core/daemon/events.js';
+import { webOperationEventId } from '../core/daemon/webOperation.js';
+import { FileAsyncLock } from '../infra/daemon/lock.js';
 import type { TurnResult } from '../core/daemon/messages.js';
 import { ConversationTransferReceiver } from '../features/manager/conversationTransferReceiver.js';
 import * as frames from '../features/daemon/conversationFrames.js';
@@ -62,6 +64,7 @@ import { createManagerTurnExecutor } from '../features/manager/turnExecutor.js';
 import { makeProvider } from './test-helpers.js';
 import type { ProviderAgent } from '../infra/providers/types.js';
 import { deferred, humanTurnText } from './helpers/daemon-turn.js';
+import { whileDaemonSaveLockIsHeld } from './helpers/daemon-save-contention.js';
 import { measureWidth } from '../shared/utils/grapheme.js';
 import { stripAnsi } from '../shared/utils/text.js';
 import { createWorkspace, removeWorkspaceRepository } from '../infra/config/global/workspaceRegistry.js';
@@ -155,6 +158,130 @@ beforeEach(async () => {
 });
 afterEach(async () => { cleanup(); client.close(); await fixture.close(); await server.close(); vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 async function complete() { await vi.waitFor(() => expect(client.getSnapshot().readStatus).toBe('complete'), { timeout: 10_000 }); }
+
+function savedAdmissions() {
+  const eventDirectory = join(directory, 'daemon-events');
+  return readdirSync(eventDirectory).filter((file) => file.endsWith('.json'))
+    .map((file) => EventRecordWriteSchema.parse(JSON.parse(readFileSync(join(eventDirectory, file), 'utf8')) as unknown))
+    .map(({ event }) => event);
+}
+
+it.each([0, 6_000])('opens the original connection after a new conversation waits %i ms for its lock', async (holdMs) => {
+  const id = conversationId(assignment);
+  const path = join(directory, 'conversations', `${id}.json`);
+  rmSync(path);
+  await whileDaemonSaveLockIsHeld(`${path}.lock`, holdMs, () => client.connect());
+  await complete();
+  expect(client.getSnapshot()).toMatchObject({ connection: 'connected', state: { conversationId: id } });
+  expect((await fixture.store.read(id))?.record.id).toBe(id);
+});
+
+it.each([
+  { entry: 'Manager TUI', refresh: false }, { entry: 'Manager TUI', refresh: true },
+  { entry: 'Director Web', refresh: false }, { entry: 'Director Web', refresh: true },
+])('returns the original $entry admission after a 10 s event lock wait (refresh=$refresh)', async ({ entry, refresh }) => {
+  const webOperation = entry === 'Director Web' ? { id: randomUUID(), fingerprint: 'a'.repeat(64) } : undefined;
+  if (webOperation !== undefined) {
+    client.close();
+    client = new ConversationIpcClient({ kind: 'daemon' }, undefined, { reconnect: false, async connectDaemon() {
+      const socket = await connectConversationIpc(directory, owner, 'director');
+      if (socket === undefined) throw new Error('Director IPC readiness failed');
+      return socket;
+    } });
+  }
+  await client.connect(); await complete();
+  const onAccepted = vi.fn();
+  const eventDirectory = join(directory, 'daemon-events');
+  const { result: [accepted] } = await whileDaemonSaveLockIsHeld(join(eventDirectory, '.lock'), 10_000, async () => {
+    const submission = client.submit({ kind: 'message', text: 'Wait for the original admission' }, onAccepted, webOperation);
+    return Promise.all([submission, refresh ? client.refresh() : undefined]);
+  });
+  await complete();
+  await vi.waitFor(() => expect(client.snapshotInProgress).toBe(false));
+  expect(accepted).toMatchObject({ kind: 'accepted', operationId: expect.any(String) });
+  if (accepted.kind !== 'accepted') throw new Error('Missing admission');
+  expect(onAccepted).toHaveBeenCalledExactlyOnceWith(accepted.operationId, accepted.acceptedSequence);
+  const saved = savedAdmissions().filter((event) => event.operationId === accepted.operationId);
+  expect(saved).toHaveLength(1);
+  if (webOperation !== undefined) expect(saved[0]!.eventId).toBe(webOperationEventId(webOperation.id));
+});
+
+it.each((['open', 'image submission'] as const).flatMap((operation) => [
+  { operation, firstHoldMs: 4_000, eventHoldMs: 0 },
+  { operation, firstHoldMs: 0, eventHoldMs: 4_000 },
+  { operation, firstHoldMs: 4_000, eventHoldMs: 4_000 },
+]))('waits for $operation when locks hold $firstHoldMs and $eventHoldMs ms in sequence', async ({ operation, firstHoldMs, eventHoldMs }) => {
+  const id = conversationId(assignment);
+  const eventLockPath = join(directory, 'daemon-events', '.lock');
+  const statePath = join(directory, 'conversations', `${id}.json`);
+  let firstLockPath: string;
+  let request: () => Promise<unknown>;
+  if (operation === 'open') {
+    rmSync(statePath);
+    firstLockPath = `${statePath}.lock`;
+    request = () => client.connect();
+  } else {
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const temporary = createSessionImageAttachmentStore(repository);
+    await client.connect(); await complete();
+    const source = await temporary.saveImage(png, 'image/png');
+    const prepared = await client.prepareImage(source.tempPath).finally(() => temporary.cleanup());
+    firstLockPath = join(new ConversationImageStore(repository, id).directory, '.lock');
+    request = () => client.submit({ kind: 'message', text: 'Inspect ' + prepared.placeholder, imageAttachmentIds: [prepared.id] });
+  }
+
+  const lock = new FileAsyncLock();
+  const options = { signal: new AbortController().signal, timeoutMs: 5_000 };
+  const releaseFirst = await lock.acquire(firstLockPath, options);
+  const releaseEvent = await lock.acquire(eventLockPath, options);
+  const firstEntered = deferred<void>();
+  const eventEntered = deferred<void>();
+  const acquire = FileAsyncLock.prototype.acquire;
+  const entered = vi.spyOn(FileAsyncLock.prototype, 'acquire').mockImplementation(function (this: FileAsyncLock, path, options) {
+    if (path === firstLockPath) firstEntered.resolve();
+    if (path === eventLockPath) eventEntered.resolve();
+    return acquire.call(this, path, options);
+  });
+  let firstReleased = false;
+  let eventReleased = false;
+  try {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const response = request();
+    const responseBeforeLock = response.then(() => { throw new Error('Request finished before reaching the expected lock'); });
+    await Promise.race([firstEntered.promise, responseBeforeLock]);
+    await vi.advanceTimersByTimeAsync(firstHoldMs);
+    expect(entered.mock.calls.some(([path]) => path === eventLockPath)).toBe(false);
+    await releaseFirst();
+    firstReleased = true;
+    await Promise.race([eventEntered.promise, responseBeforeLock]);
+    if (operation === 'open') expect((await fixture.store.read(id))?.record.id).toBe(id);
+    else expect(savedAdmissions()).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(eventHoldMs);
+    await releaseEvent();
+    eventReleased = true;
+    if (operation === 'open') await response;
+    else {
+      const accepted = await response;
+      expect(accepted).toMatchObject({ kind: 'accepted', operationId: expect.any(String) });
+      expect(savedAdmissions()).toHaveLength(1);
+    }
+  } finally {
+    vi.useRealTimers();
+    entered.mockRestore();
+    if (!eventReleased) await releaseEvent();
+    if (!firstReleased) await releaseFirst();
+  }
+});
+
+it('receives the saving failure if all three admission trials time out', async () => {
+  await client.connect(); await complete();
+  const { result, times } = await whileDaemonSaveLockIsHeld(join(directory, 'daemon-events', '.lock'), 94_001,
+    () => client.submit({ kind: 'message', text: 'No admission reaches disk' }));
+  expect(times).toEqual([0, 31_000, 64_000]);
+  expect(result).toMatchObject({ kind: 'error', code: 'storage_error' });
+  expect(client.getSnapshot().connection).toBe('connected');
+  expect(savedAdmissions()).toHaveLength(0);
+});
 
 function useToolProvider(call: ProviderAgent['call']): void {
   const executor = createManagerTurnExecutor(repository, {

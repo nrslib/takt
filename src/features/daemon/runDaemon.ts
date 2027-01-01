@@ -7,7 +7,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { DaemonBus, DaemonResources, TurnRunner } from '../../core/daemon/ports.js';
-import { registerDaemonOwner, removeDaemonOwner, type DaemonOwner } from '../../infra/daemon/owner.js';
+import { finishDaemonStartup, recordDaemonStartupProgress, registerDaemonOwner, removeDaemonOwner, type DaemonOwner } from '../../infra/daemon/owner.js';
 import { readProcessOwner, AsyncProcess } from '../../infra/daemon/process.js';
 import { AsyncCommand } from '../../infra/daemon/command.js';
 import { FileEventStore } from '../../infra/daemon/eventStore.js';
@@ -59,8 +59,11 @@ export async function startDaemon(options: {
   signal: AbortSignal;
   runnerFactory?: (bus: DaemonBus) => TurnRunner;
   onRestart?: () => void;
+  initialStartup?: boolean;
 }) {
   const directory = options.configDirectory;
+  const recordStartupProgress = options.initialStartup
+    ? () => recordDaemonStartupProgress(directory, options.owner, options.signal) : undefined;
   const global = await globalDaemonConfiguration(directory);
   const routing = new DaemonRouting(directory);
   const eventStore = new FileEventStore(directory, routing);
@@ -196,14 +199,23 @@ export async function startDaemon(options: {
   try {
     options.signal.throwIfAborted();
     await reclaimConversationImageInputs(directory);
+    await recordStartupProgress?.();
     await retireLegacyPatrols(directory);
+    await recordStartupProgress?.();
     await conversations.ensure({ kind: 'daemon' });
-    for (const assignment of await routing.assignments()) await conversations.ensure(assignment);
-    await restoreLegacyConversations(conversations, eventStore);
-    const restored = await eventStore.restore();
+    await recordStartupProgress?.();
+    for (const assignment of await routing.assignments()) {
+      await conversations.ensure(assignment);
+      await recordStartupProgress?.();
+    }
+    await restoreLegacyConversations(conversations, eventStore, recordStartupProgress);
+    const restored = await eventStore.restore(recordStartupProgress);
+    await recordStartupProgress?.();
     options.signal.throwIfAborted();
     await dispatcher.restore(restored.lastAcceptedSequence, restored.pending);
+    await recordStartupProgress?.();
     await cleanupImages();
+    await recordStartupProgress?.();
     imageCleanup = startWatchLoop(5000, cleanupImages, reportDaemonError);
     tasks = new TaskDispatcher({ workers: [new BuiltinWorkerAdapter({ name: 'builtin', kind: 'builtin',
       concurrency: global.daemon?.builtin_worker?.concurrency })],
@@ -226,7 +238,9 @@ export async function startDaemon(options: {
       remoteWorkers = new RemoteWorkerRuntime({ directory, dispatcher: pool, version: options.owner.version, now: Date.now,
         credentials: global.daemon.remote_worker.credentials });
       await remoteWorkers.restore();
+      await recordStartupProgress?.();
       workerServer = await createWorkerServer({ ...global.daemon.remote_worker, runtime: remoteWorkers, onError: reportDaemonError });
+      await recordStartupProgress?.();
     }
     taskLoop = startWatchLoop(1_000, async () => {
       if (remoteWorkers === undefined) await pool.dispatch();
@@ -237,6 +251,7 @@ export async function startDaemon(options: {
       const assignment = routeAssignment(route);
       await conversations.ensure(assignment);
       const config = await readDaemonConfiguration(join(route.repositoryDirectory, '.takt', 'config.yaml'));
+      await recordStartupProgress?.();
       if (config.manager?.slack === undefined) continue;
       repositories.push({ repositoryDirectory: route.repositoryDirectory, async resolveAssignment() {
         const current = await routing.resolve({ kind: 'repository', repositoryDirectory: route.repositoryDirectory });
@@ -249,6 +264,11 @@ export async function startDaemon(options: {
     }
     const restartGeneration = randomUUID();
     const onRestart = options.onRestart;
+    const completeStartup = options.initialStartup ? async () => {
+      options.signal.throwIfAborted();
+      await finishDaemonStartup(directory, options.owner);
+      options.signal.throwIfAborted();
+    } : undefined;
     ipc = await createConversationIpcServer(directory, options.owner, input, isDaemonDebugLoggingEnabled(global.logging),
       async () => pool.inspectWorkers(remoteWorkers === undefined ? [] : await remoteWorkers.inspectWorkers()),
       onRestart === undefined ? undefined : {
@@ -264,7 +284,7 @@ export async function startDaemon(options: {
           onRestart();
           void close().catch(reportDaemonError);
         },
-      });
+      }, completeStartup);
     epicWatcher = startEpicWatcher(conversations, dispatcher, reportDaemonError);
     options.signal.throwIfAborted();
     const files = new DaemonPersistedFiles(directory);
@@ -380,11 +400,13 @@ export async function runDaemon(resident = false): Promise<void> {
   let cleanupSucceeded = true;
   const failures: unknown[] = [];
   try {
+    let initialStartup = true;
     while (!controller.signal.aborted) {
       let restart = false;
       daemon = await startDaemon({ configDirectory: directory, owner,
         tokens: appToken && botToken ? { appToken, botToken } : undefined, signal: controller.signal,
-        onRestart: () => { restart = true; } });
+        initialStartup, onRestart: () => { restart = true; } });
+      initialStartup = false;
       await logger.write('info', `Daemon started (${process.pid})${daemon.workerPort === undefined ? '' : `, worker port: ${daemon.workerPort}`}`);
       await Promise.race([stopped, daemon.stopped]);
       if (!restart || controller.signal.aborted) break;

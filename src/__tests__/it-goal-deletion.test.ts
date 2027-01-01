@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -39,6 +40,10 @@ import { goalId, goalRecord } from './helpers/goal-fixtures.js';
 import { whileDaemonSaveLockIsHeld } from './helpers/daemon-save-contention.js';
 import { deferred } from './helpers/controlledDaemon.js';
 import { DOWN, ENTER, GOAL_MENU, ManagerClientDouble, UP, waitFor } from './helpers/manager-tui-fixtures.js';
+
+vi.mock('node:fs', async (importOriginal) => ({
+  ...await importOriginal<typeof import('node:fs')>(),
+}));
 
 const lockWait = vi.hoisted(() => ({ before: undefined as (() => Promise<void>) | undefined }));
 // ロックを待つ間に別の操作が進む順序を、時間に頼らず再現するため、次に取るロックの前に一度だけ処理を挟む。
@@ -116,6 +121,63 @@ describe('deleteFinishedGoal', () => {
   function deletedGoalsDirectory(): string {
     return join(cwd, '.takt', 'tmp', 'deleted-goals');
   }
+
+  it.each([
+    { relativeLock: 'tasks.yaml.lock', heldFor: 10_000, exhausted: false },
+    { relativeLock: `goals/${goalId}/goal.json.lock`, heldFor: 10_000, exhausted: false },
+    { relativeLock: 'tasks.yaml.lock', heldFor: 94_000, exhausted: true },
+  ])('handles $heldFor ms of deletion contention on $relativeLock', async ({ relativeLock, heldFor, exhausted }) => {
+      await new GoalStore(cwd).create({ ...goalRecord(), status: 'completed', completion });
+      addGoalTask('selected-goal-task', goalId, 'completed');
+      saveManagerEvent(cwd, { kind: 'registered', goalId });
+      const lock = join(cwd, '.takt', relativeLock);
+      const tasksFile = new TaskStore(cwd).getTasksFilePath();
+      const originalYaml = readFileSync(tasksFile);
+      writeFileSync(lock, JSON.stringify({ pid: process.pid }), { flag: 'wx', mode: 0o600 });
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'performance'] });
+      const messages: string[] = [];
+      const restore = installDaemonErrorLog(async () => {}, async (message) => { messages.push(message); });
+      const entered = deferred<void>();
+      const link = fs.linkSync;
+      const linking = vi.spyOn(fs, 'linkSync').mockImplementation((source, target) => {
+        if (target === lock) entered.resolve();
+        return link(source, target);
+      });
+      const blocking = vi.spyOn(Atomics, 'wait').mockImplementation((_array, _index, _value, timeout) => {
+        vi.advanceTimersByTime(timeout ?? 0);
+        return 'timed-out';
+      });
+      try {
+        const deletion = deleteFinishedGoal(cwd, goalId, globalConfigDirectory(), undefined);
+        void deletion.then(() => entered.reject(new Error('Deletion did not acquire the target lock')), entered.reject);
+        await entered.promise;
+        await vi.advanceTimersByTimeAsync(heldFor);
+        expect(new GoalStore(cwd).find(goalId)).toBeDefined();
+        expect(readFileSync(tasksFile)).toEqual(originalYaml);
+        expect(readManagerEvents(cwd).map(({ event }) => event.goalId)).toEqual([goalId]);
+        if (exhausted) {
+          await expect(deletion).rejects.toThrow('I/O deadline exceeded');
+          expect(messages).toEqual([
+            'Daemon storage goal-store-delete attempt=1 outcome=retry lockWaitMs=30000 writeMs=0',
+            'Daemon storage goal-store-delete attempt=2 outcome=retry lockWaitMs=30000 writeMs=0',
+            'Daemon storage goal-store-delete attempt=3 outcome=exhausted lockWaitMs=30000 writeMs=0',
+          ]);
+          return;
+        }
+        rmSync(lock);
+        await deletion;
+        expect(new GoalStore(cwd).find(goalId)).toBeUndefined();
+        expect(taskNames()).toEqual([]);
+        expect(readManagerEvents(cwd)).toEqual([]);
+        expect(messages).toContainEqual(expect.stringMatching(/goal-store-delete attempt=1 outcome=saved lockWaitMs=10000 writeMs=\d+/u));
+      } finally {
+        restore();
+        linking.mockRestore();
+        blocking.mockRestore();
+        vi.useRealTimers();
+        rmSync(lock, { force: true });
+      }
+  });
 
   function taskNames(): string[] {
     return new TaskStore(cwd).read().tasks.map((task) => task.name);

@@ -18,7 +18,7 @@ import { sanitizeRemoteFailureReason } from '../../core/worker-pool/remoteFailur
 import { RemoteExecutionStore, remoteExecutionDirectory } from './remoteExecutionStore.js';
 import { RemoteExecutionControls } from './remoteExecutionControls.js';
 import { LiveInterventionFileStore } from '../workflow/live-intervention-store.js';
-import type { RemoteControl } from '../../core/worker-pool/remoteExecutionProtocol.js';
+import type { RemoteControl, RemoteStepCompleted } from '../../core/worker-pool/remoteExecutionProtocol.js';
 import type { RemoteArtifacts } from '../../core/worker-pool/remoteExecutionProtocol.js';
 import { REMOTE_CHUNK_BYTES } from '../../core/worker-pool/remoteExecutionProtocol.js';
 import { toLocalBranchRef } from '../../shared/utils/gitBranchValidation.js';
@@ -34,7 +34,9 @@ function remoteRecord(task: TaskRecord): RemoteTaskRecord | undefined {
 export class RemoteTaskLifecycle {
   constructor(private readonly cwd: string, private readonly store: TaskStore,
     private readonly prepareInput: (task: TaskRecord, executionId: string) => number,
-    private readonly withClaimPush: (push: (signal?: AbortSignal) => Promise<void>, deadlineAt: number | undefined) => Promise<void>) {}
+    private readonly withClaimPush: (push: (signal?: AbortSignal) => Promise<void>, deadlineAt: number | undefined) => Promise<void>,
+    private readonly isWaitingForCi?: (task: TaskRecord) => boolean,
+    private readonly reviewStep?: (task: TaskRecord, command: RemoteStepCompleted) => boolean) {}
 
   async origin(): Promise<string | undefined> {
     const result = await runGoalGit(this.cwd, ['config', '--get', 'remote.origin.url'], 16 * 1024, undefined, [0, 1]);
@@ -179,6 +181,10 @@ export class RemoteTaskLifecycle {
     }
     const store = new RemoteExecutionStore(this.cwd, request.assignment.executionId);
     const command = request.command;
+    if (command.kind === 'step-completed') {
+      const pending = this.reviewStep?.(task, command) ?? false;
+      return { kind: 'execution', response: { kind: command.kind, pending } };
+    }
     if (command.kind === 'credentials') throw new Error('Credentials are owned by the daemon');
     if (command.kind === 'input-manifest') return { kind: 'execution', response: { kind: command.kind, manifest: await store.inputManifest() } };
     if (command.kind === 'input-chunk') return { kind: 'execution', response: { kind: command.kind, data: await store.inputChunk(command.path, command.offset) } };
@@ -266,7 +272,8 @@ export class RemoteTaskLifecycle {
           const task = current.tasks.find((task) => task.name === request.taskName);
           if (task?.status !== 'pending' || task.goal_id !== record.goal_id || task.deletion !== undefined || task.merge_task === true
             || resumesLocalRun(task)
-            || current.tasks.filter((task) => task.status === 'running' && task.goal_id !== undefined).length >= resolveConcurrency()) return undefined;
+            || current.tasks.filter((task) => task.status === 'running' && task.goal_id !== undefined
+              && !this.isWaitingForCi?.(task)).length >= resolveConcurrency()) return undefined;
           const currentGoal = new GoalStore(this.cwd).getSync(task.goal_id!);
           if (isGoalPaused(currentGoal) || currentGoal.executionStatus === 'aborted') return undefined;
           if (currentGoal.acceptanceCriteriaVersion !== acceptanceCriteriaVersion) return undefined;

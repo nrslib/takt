@@ -14,6 +14,7 @@ vi.mock('../infra/task/repositoryDirectory.js', () => ({ resolveGitRepositoryDir
 vi.mock('../infra/daemon/privateFile.js', () => ({ writePrivateFile: doubles.write }));
 vi.mock('node:fs/promises', () => ({ readFile: doubles.read, readdir: doubles.entries }));
 const id = '550e8400-e29b-41d4-a716-446655440000';
+const timing = { attempt: 1, lockWaitMs: 100 };
 
 function missingWorkspaceFile(): Error & { code: string } {
   return Object.assign(new Error('Workspace file does not exist'), { code: 'ENOENT' });
@@ -42,7 +43,7 @@ it('reuses the saved UUID and repository order for the same set in reverse order
   const workspace = { id, name: 'apps', repositoryDirectories: ['/a', '/b'] };
   doubles.entries.mockResolvedValue([{ name: id, isDirectory: () => true }]);
   mockWorkspaceReads([workspace]);
-  expect(await getOrCreateWorkspaceForRepositories('/config', ['/b', '/a'], new AbortController().signal)).toEqual(workspace);
+  expect(await getOrCreateWorkspaceForRepositories('/config', ['/b', '/a'], new AbortController().signal, timing)).toEqual(workspace);
   expect(doubles.write).not.toHaveBeenCalled();
   expect(doubles.assignment).not.toHaveBeenCalled();
 });
@@ -50,15 +51,15 @@ it('reuses the saved UUID and repository order for the same set in reverse order
 it('rejects a partially overlapping repository set without publishing a workspace', async () => {
   doubles.entries.mockResolvedValue([{ name: id, isDirectory: () => true }]);
   mockWorkspaceReads([{ id, name: 'apps', repositoryDirectories: ['/a', '/b'] }]);
-  await expect(getOrCreateWorkspaceForRepositories('/config', ['/a', '/c'], new AbortController().signal)).rejects.toThrow(id);
+  await expect(getOrCreateWorkspaceForRepositories('/config', ['/a', '/c'], new AbortController().signal, timing)).rejects.toThrow(id);
   expect(doubles.write).not.toHaveBeenCalled();
 });
 
 it('retries workspace publication after failure and keeps the requested repository order', async () => {
   doubles.write.mockImplementationOnce(() => { throw new Error('save failed'); });
   const signal = new AbortController().signal;
-  await expect(getOrCreateWorkspaceForRepositories('/config', ['/b', '/a'], signal)).rejects.toThrow('save failed');
-  const saved = await getOrCreateWorkspaceForRepositories('/config', ['/b', '/a'], signal);
+  await expect(getOrCreateWorkspaceForRepositories('/config', ['/b', '/a'], signal, timing)).rejects.toThrow('save failed');
+  const saved = await getOrCreateWorkspaceForRepositories('/config', ['/b', '/a'], signal, timing);
   expect(saved.repositoryDirectories).toEqual(['/b', '/a']);
   expect(saved.name).toBe('b + a');
   expect(JSON.parse(doubles.write.mock.lastCall![1])).toEqual(saved);
@@ -69,7 +70,7 @@ it('awaits workspace publication and forwards its cancellation signal before ret
   doubles.write.mockReturnValueOnce(writing.promise);
   const signal = new AbortController().signal;
   let finished = false;
-  const publication = getOrCreateWorkspaceForRepositories('/config', ['/a', '/b'], signal)
+  const publication = getOrCreateWorkspaceForRepositories('/config', ['/a', '/b'], signal, timing)
     .then(workspace => { finished = true; return workspace; });
   await vi.waitFor(() => expect(doubles.write).toHaveBeenCalledOnce());
   expect(doubles.write.mock.lastCall![2]).toBe(signal);

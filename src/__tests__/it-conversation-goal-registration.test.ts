@@ -67,9 +67,9 @@ function observeManagerRegistration(managerId: string) {
     return release;
   });
   const original = privateSyncFiles.writePrivateFile;
-  const write = vi.spyOn(privateSyncFiles, 'writePrivateFile').mockImplementation((path, contents) => {
+  const write = vi.spyOn(privateSyncFiles, 'writePrivateFile').mockImplementation((path, ...args) => {
     if (path.includes('/.goal-registration-') && path.endsWith('/goal.json')) now += 2_000;
-    original(path, contents);
+    original(path, ...args);
   });
   const messages: string[] = [];
   const restore = installDaemonErrorLog(async () => {}, async (message) => {
@@ -285,7 +285,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 
-const revisedAgreement = { objective: 'Revised article delivery', outOfScope: ['Revised exclusions'],
+const revisedAgreement = { compatibility: 'Keep public URLs', objective: 'Revised article delivery', outOfScope: ['Revised exclusions'],
   acceptanceCriteria: ['Only public articles are delivered'], constraints: ['Preserve article URLs'],
   specifications: { gherkin: 'Feature: Revised delivery\n  Scenario: Public articles\n    Then only public articles are delivered\n' } };
 const revisionReason = 'The agreed audience and acceptance criteria changed';

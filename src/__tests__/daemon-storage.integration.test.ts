@@ -24,7 +24,7 @@ import { DaemonRouting } from '../features/daemon/routing.js';
 import type { ConversationInput, OutputVersion, PortOutput, SnapshotItem } from '../features/manager/conversationPort.js';
 import { orderSnapshotItems, snapshotItemKey } from '../features/manager/snapshotChanges.js';
 import type { ConversationToolEvent } from '../shared/types/conversation-activity.js';
-import { readDaemonOwner, registerDaemonOwner, removeDaemonOwner, writeDaemonOwner } from '../infra/daemon/owner.js';
+import { finishDaemonStartup, readDaemonOwner, readDaemonStartupDeadline, recordDaemonStartupProgress, registerDaemonOwner, removeDaemonOwner, writeDaemonOwner } from '../infra/daemon/owner.js';
 import { conversationIpcEndpoint, readDaemonIpcState, resolveDaemonConfigDirectory, writeDaemonIpcState } from '../infra/daemon/ipcEndpoint.js';
 import { DaemonLogger } from '../infra/daemon/logger.js';
 import { installDaemonErrorLog } from '../infra/daemon/diagnostics.js';
@@ -1047,6 +1047,31 @@ describe('durable daemon event storage', () => {
     expect((await reader.readDirectorDelegations(0, 9, undefined, signal())).totalCount).toBe(9);
     expect(retryOutsideLock).toBe(true);
     expect(await reader.readDirectorDelegation(requests[0]!.operationId, signal())).toMatchObject({ state: 'settled' });
+  });
+
+  it('reports recovery progress outside the event lock, including a batch without settled events', async () => {
+    const directory = await root();
+    const writer = new FileEventStore(directory);
+    const requests = Array.from({ length: 9 }, (_, index) => directorRequest(`history-${index}`, index + 1));
+    const fileKey = (input: AcceptedEvent) => createHash('sha256').update(input.eventId).digest('hex');
+    requests.sort((left, right) => fileKey(left).localeCompare(fileKey(right)));
+    const queued = requests.at(-1)!;
+    for (const request of requests) {
+      await writer.accept(request);
+      if (request !== queued) await settle(writer, request, { kind: 'interrupted' });
+    }
+
+    const recordProgress = vi.fn(async () => {
+      const release = await new FileAsyncLock().acquire(join(directory, 'daemon-events', '.lock'), { ...io(), failIfLocked: true });
+      await release();
+    });
+    const restored = await new FileEventStore(directory).restore(recordProgress);
+    expect(restored.lastAcceptedSequence).toBe(9);
+    expect(recordProgress).toHaveBeenCalledTimes(2);
+    const pending = [];
+    for await (const entry of restored.pending) pending.push(entry);
+    expect(pending).toEqual([{ state: 'queued', event: queued }]);
+    expect(recordProgress).toHaveBeenCalledTimes(11);
   });
 
   it('revalidates prefetched settled history after a same-name replacement', async () => {
@@ -2310,6 +2335,68 @@ describe('private asynchronous I/O and existing files', () => {
 
     expect(await registerDaemonOwner(directory, owner, io())).toBe(true);
     expect(await readDaemonOwner(directory)).toEqual(owner);
+  });
+
+  it('publishes startup state before its owner and retains the winner’s state across registration attempts', async () => {
+    const directory = await resolveDaemonConfigDirectory(await root());
+    const owner = { pid: process.pid, identity: { startTime: 'darwin-start-v2:1234' }, version: 'test', cliPath: '/cli' };
+    const contender = { ...owner, pid: owner.pid + 1 };
+    const publications: string[] = [];
+    injection.afterRename = (path) => { publications.push(path); };
+
+    expect(await registerDaemonOwner(directory, owner, io())).toBe(true);
+    expect(await registerDaemonOwner(directory, contender, io())).toBe(false);
+
+    expect(publications).toEqual([join(directory, 'daemon-startup.json'), join(directory, 'daemon.json')]);
+    expect(await readDaemonStartupDeadline(directory, owner)).toBeGreaterThan(Date.now());
+    expect(await readDaemonStartupDeadline(directory, contender)).toBeUndefined();
+    await expect(finishDaemonStartup(directory, contender)).rejects.toThrow();
+    expect(await readDaemonStartupDeadline(directory, owner)).toBeGreaterThan(Date.now());
+    await finishDaemonStartup(directory, owner);
+    expect(await readDaemonStartupDeadline(directory, owner)).toBeUndefined();
+    expect(await readDaemonOwner(directory)).toEqual(owner);
+  });
+
+  it('permits a later registration after startup state publication fails before owner publication', async () => {
+    const directory = await resolveDaemonConfigDirectory(await root());
+    const owner = { pid: process.pid, identity: { startTime: 'darwin-start-v2:1234' }, version: 'test', cliPath: '/cli' };
+    injection.renameFailure = true;
+
+    await expect(registerDaemonOwner(directory, owner, io())).rejects.toThrow('rename failed');
+    expect(await readDaemonStartupDeadline(directory, owner)).toBeUndefined();
+    expect(await readDaemonOwner(directory)).toBeUndefined();
+
+    expect(await registerDaemonOwner(directory, owner, io())).toBe(true);
+    expect(await readDaemonStartupDeadline(directory, owner)).toBeGreaterThan(Date.now());
+    expect(await readDaemonOwner(directory)).toEqual(owner);
+  });
+
+  it.each([7_000, 30_001])('retains a separate startup write deadline after a slow publication and save (%d ms)', async (nextWriteMs) => {
+    const directory = await resolveDaemonConfigDirectory(await root());
+    const owner = { pid: process.pid, identity: { startTime: 'darwin-start-v2:1234' }, version: 'test', cliPath: '/cli' };
+    expect(await registerDaemonOwner(directory, owner, io())).toBe(true);
+    const writePrivateFile = privateFiles.writePrivateFile;
+    let writeMs = 29_999;
+    vi.spyOn(privateFiles, 'writePrivateFile').mockImplementation((path, content, signal, options) => writePrivateFile(path, content, signal, {
+      ...options, beforePublish: async () => { await vi.advanceTimersByTimeAsync(writeMs); },
+    }));
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      await vi.advanceTimersByTimeAsync(93_000);
+      await recordDaemonStartupProgress(directory, owner, signal());
+      const previous = (await readDaemonStartupDeadline(directory, owner))!;
+
+      await vi.advanceTimersByTimeAsync(93_000);
+      writeMs = nextWriteMs;
+      const next = recordDaemonStartupProgress(directory, owner, signal());
+      if (nextWriteMs < 30_000) {
+        await next;
+        expect(await readDaemonStartupDeadline(directory, owner)).toBeGreaterThan(previous);
+      } else {
+        await expect(next).rejects.toMatchObject({ name: 'TimeoutError', message: 'I/O deadline exceeded' });
+        expect(await readDaemonStartupDeadline(directory, owner)).toBe(previous);
+      }
+    } finally { vi.useRealTimers(); }
   });
 
   it('roundtrips resident owner metadata through IPC storage', async () => {

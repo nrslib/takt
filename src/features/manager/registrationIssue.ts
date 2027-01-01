@@ -50,6 +50,7 @@ async function createTrackingIssue(input: TrackingIssueRegistration, managerId: 
     summary.objective,
     section('Acceptance criteria', summary.acceptanceCriteria),
     section('Out of scope', summary.outOfScope),
+    section('Compatibility', [summary.compatibility ?? 'Unconfirmed']),
     section('Constraints', summary.constraints),
   ].filter(Boolean).join('\n\n')));
   const attempt = { targetUrl: `${repository.webScheme}://${repository.webHost}/${repository.path}`, marker: `takt-goal-registration:${registrationId}` };

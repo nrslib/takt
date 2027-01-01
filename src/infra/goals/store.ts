@@ -10,15 +10,37 @@ import {
   writePrivateFile,
 } from '../../shared/utils/private-file.js';
 import { assertSafePath, lstatOrUndefined, inspectPrivateArtifactPath, assertAncestorIdentities, hasMatchingIdentity } from '../../shared/utils/private-path-identity.js';
-import { withFileLock } from '../fs/file-lock.js';
+import { acquireFileLock } from '../fs/file-lock.js';
+import { TaskStore, type LockedTaskStore } from '../task/store.js';
+import type { TasksFileData } from '../task/schema.js';
 import { GoalIdSchema, GoalRecordObjectSchema, GoalSchema, type Goal } from './schema.js';
-import { withGoalExecutionLock } from './execution-lock.js';
-import type { MeasureSaveWrite } from '../daemon/lock.js';
+import { withGoalExecutionLockAsync } from './execution-lock.js';
+import { FileAsyncLock, type DaemonSaveAttempt, type MeasureSaveWrite } from '../daemon/lock.js';
+import { reportDaemonError, withDaemonStorageDiagnostics } from '../daemon/diagnostics.js';
+import { getGlobalConfigDir } from '../config/paths.js';
+import { getErrorMessage } from '../../shared/utils/error.js';
 
 const GOAL_FILE_NAME = 'goal.json';
 const REGISTERED_INTEGRATION_BRANCH_FILE = 'registered-integration-branch.json';
 
 class InvalidGoalFileError extends Error {}
+
+export class GoalPublicationUnknownError extends Error {
+  constructor(error: unknown) {
+    super(getErrorMessage(error), { cause: error });
+  }
+}
+
+function confirmGoalPublication(filePath: string, contents: string, error: unknown): void {
+  let current: ReturnType<typeof readPrivateFileState>;
+  try {
+    current = readPrivateFileState(filePath);
+  } catch (readError) {
+    reportDaemonError(readError);
+    throw new GoalPublicationUnknownError(error);
+  }
+  if (!('content' in current) || current.content.toString('utf8') !== contents) throw error;
+}
 
 export interface GoalProjectionCacheEntry<T> { stat: Stats; value: T }
 
@@ -150,30 +172,89 @@ export class GoalStore {
   }
 
   async update(id: string, transform: (goal: Goal) => Goal, onSaved?: () => void,
-    measureWrite: MeasureSaveWrite = (write) => write()): Promise<Goal> {
+    measureWrite?: MeasureSaveWrite,
+    publication?: { signal?: AbortSignal; beforePublish?: () => void; verifyTasks?: (tasks: TasksFileData) => void }): Promise<Goal> {
     const filePath = this.filePath(id);
     assertSafePath(filePath, false);
-    return withFileLock(`${filePath}.lock`, () => withGoalExecutionLock(this.cwd, () => {
-      const goal = GoalSchema.parse(transform(this.getSync(id)));
-      if (goal.id !== id) throw new Error('Goal update cannot change its ID');
-      const contents = JSON.stringify(goal);
-      measureWrite(() => writePrivateFile(filePath, contents));
-      onSaved?.();
-      return goal;
-    }));
+    let prepared: { goal: Goal; contents: string } | undefined;
+    const apply = async (attempt: DaemonSaveAttempt) => {
+      const save = (verifyTasks?: () => void) => {
+        attempt.throwIfExpired();
+        if (prepared === undefined) {
+          const goal = GoalSchema.parse(transform(this.getSync(id)));
+          if (goal.id !== id) throw new Error('Goal update cannot change its ID');
+          prepared = { goal, contents: JSON.stringify(goal) };
+        }
+        const { goal, contents } = prepared;
+        attempt.throwIfExpired();
+        let publishing = false;
+        let published = false;
+        const write = () => writePrivateFile(filePath, contents, {
+          beforePublish: () => {
+            attempt.throwIfExpired();
+            verifyTasks?.();
+            publication?.beforePublish?.();
+            attempt.throwIfExpired();
+            publishing = true;
+          },
+          afterPublish: () => { published = true; },
+        });
+        try {
+          attempt.measureWrite(() => measureWrite === undefined ? write() : measureWrite(write));
+        } catch (error) {
+          if (!published) {
+            if (!publishing) throw error;
+            confirmGoalPublication(filePath, contents, error);
+          }
+          reportDaemonError(error);
+        }
+        attempt.markCommitted();
+        onSaved?.();
+        return goal;
+      };
+      const verifyTasks = publication?.verifyTasks;
+      const options = { signal: attempt.signal, reportCommittedReleaseFailure: reportDaemonError };
+      if (verifyTasks !== undefined) {
+        return new TaskStore(this.cwd).withSaveAttempt(attempt, (tasks) => save(() => verifyTasks(tasks.read())),
+          (action) => withGoalExecutionLockAsync(this.cwd, action, options));
+      }
+      const waitingSince = performance.now();
+      let acquiredExecution = false;
+      try {
+        return await withGoalExecutionLockAsync(this.cwd, () => {
+          acquiredExecution = true;
+          attempt.recordLockWait(performance.now() - waitingSince);
+          return save();
+        }, options);
+      } finally {
+        if (!acquiredExecution) attempt.recordLockWait(performance.now() - waitingSince);
+      }
+    };
+    return withDaemonStorageDiagnostics(getGlobalConfigDir, (diagnosticWriter) => new FileAsyncLock().save([`${filePath}.lock`], {
+      signal: publication?.signal ?? new AbortController().signal, operation: 'goal-store-update',
+      acquireFileLock, retryIo: true, diagnosticWriter,
+    }, apply));
   }
 
   /** Runs `beforeDelete` under the same locks as `update`; throw from it to keep the goal. */
-  async delete(id: string, beforeDelete: (goal: Goal) => void): Promise<void> {
+  async delete(id: string, beforeDelete: (goal: Goal, tasks: LockedTaskStore) => void, signal?: AbortSignal): Promise<void> {
     const filePath = this.filePath(id);
     assertSafePath(filePath, false);
     const removed = join(this.cwd, '.takt', 'tmp', 'deleted-goals', randomUUID());
-    withFileLock(`${filePath}.lock`, () => withGoalExecutionLock(this.cwd, () => {
-      beforeDelete(this.getSync(id));
+    const taskStore = new TaskStore(this.cwd);
+    const taskLock = taskStore.saveLockPath();
+    await withDaemonStorageDiagnostics(getGlobalConfigDir, (diagnosticWriter) => new FileAsyncLock().save([`${filePath}.lock`], {
+      signal: signal ?? new AbortController().signal, operation: 'goal-store-delete',
+      acquireFileLock, queueOnlyPaths: [taskLock], diagnosticWriter, recoverCommittedReleaseIo: true,
+    }, (attempt) => taskStore.withSaveAttempt(attempt, (tasks) => {
+      beforeDelete(this.getSync(id), tasks);
       ensurePrivateDirectory(dirname(removed));
       // 中身を消す途中で失敗しても一覧に半端なディレクトリを残さないよう、一覧の外へ一度で移してから消す。
       renameSync(dirname(filePath), removed);
-    }));
+      attempt.markCommitted();
+    }, (action) => withGoalExecutionLockAsync(this.cwd, action, {
+      signal: attempt.signal, reportCommittedReleaseFailure: reportDaemonError,
+    }), taskLock)));
     try {
       rmSync(removed, { recursive: true });
     } catch (error) {

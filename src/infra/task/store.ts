@@ -1,8 +1,9 @@
 import { realpathSync } from 'node:fs';
 import * as path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
-import { isRecordedProcessAlive, withFileLock, type FileLockAcquisitionErrorHandler } from '../fs/file-lock.js';
+import { FileLockContentionError, isRecordedProcessAlive, withFileLock, type FileLockAcquisitionErrorHandler } from '../fs/file-lock.js';
 import { TasksFileSchema, serializeTasksFileData, type TasksFileData } from './schema.js';
 import { normalizePersistedTasksFile } from './taskConfigSerialization.js';
 import { createLogger } from '../../shared/utils/index.js';
@@ -12,10 +13,23 @@ import {
   readPrivateFileState,
   writePrivateFileWithMode,
 } from '../../shared/utils/private-file.js';
-import type { MeasureSaveWrite } from '../daemon/lock.js';
+import { FileAsyncLock, type DaemonSaveAttempt, type MeasureSaveWrite } from '../daemon/lock.js';
+import { reportDaemonError, withDaemonStorageDiagnostics } from '../daemon/diagnostics.js';
+import { getGlobalConfigDir } from '../config/paths.js';
 
 const log = createLogger('task-store');
 const TASKS_FILE_NAME = 'tasks.yaml';
+const TASK_LOCK_RETRY_MS = 25;
+const taskLockBusy = Symbol('task lock busy');
+
+type TaskMutation = (current: TasksFileData) => TasksFileData | undefined;
+type TaskWriteOptions = { deletionId?: string; measureWrite?: MeasureSaveWrite };
+type TaskLockOptions = { onAcquisitionError?: FileLockAcquisitionErrorHandler };
+
+export interface LockedTaskStore {
+  read(): TasksFileData;
+  update(mutator: TaskMutation, options?: TaskWriteOptions): TasksFileData;
+}
 
 export class TaskStore {
   private readonly tasksFile: string;
@@ -39,19 +53,68 @@ export class TaskStore {
     return this.withLock((tasksFile) => this.readUnsafe(tasksFile));
   }
 
-  update(
-    mutator: (current: TasksFileData) => TasksFileData | undefined,
-    options?: { deletionId?: string; onAcquisitionError?: FileLockAcquisitionErrorHandler; measureWrite?: MeasureSaveWrite },
-  ): TasksFileData {
-    return this.withLock((tasksFile) => {
-      const current = this.clearStaleDeletions(this.readUnsafe(tasksFile));
-      const mutation = mutator(current);
-      if (mutation === undefined) return current;
-      const updated = TasksFileSchema.parse(mutation);
-      this.assertDeletionsUnchanged(current, updated, options?.deletionId);
-      this.writeUnsafe(tasksFile, updated, options?.measureWrite);
-      return updated;
-    }, options?.onAcquisitionError);
+  update(mutator: TaskMutation, options?: TaskWriteOptions & TaskLockOptions): TasksFileData {
+    return this.withLock((tasksFile) => this.updateLocked(tasksFile, mutator, options), options?.onAcquisitionError);
+  }
+
+  saveLockPath(): string {
+    return `${path.join(this.ensureTaskDirectory(), TASKS_FILE_NAME)}.lock`;
+  }
+
+  save<T>(signal: AbortSignal | undefined, action: (tasks: LockedTaskStore) => T,
+    withOuterLock?: (attempt: DaemonSaveAttempt, apply: () => T) => Promise<T>): Promise<T> {
+    const lockPath = this.saveLockPath();
+    return withDaemonStorageDiagnostics(getGlobalConfigDir, (diagnosticWriter) => new FileAsyncLock().save([], {
+      signal: signal ?? new AbortController().signal, operation: 'task-store', diagnosticWriter,
+      queueOnlyPaths: [lockPath],
+    }, (attempt) => this.withSaveAttempt(attempt, action,
+      withOuterLock === undefined ? undefined : (apply) => withOuterLock(attempt, apply), lockPath)));
+  }
+
+  async withSaveAttempt<T>(attempt: DaemonSaveAttempt, action: (tasks: LockedTaskStore) => T,
+    withOuterLock?: (apply: () => T) => Promise<T>, lockPath = this.saveLockPath()): Promise<T> {
+    const tasksFile = lockPath.slice(0, -'.lock'.length);
+    const started = performance.now();
+    let acquired = false;
+    const apply = () => withFileLock(lockPath, () => {
+      acquired = true;
+      attempt.recordLockWait(performance.now() - started);
+      attempt.throwIfExpired();
+      return action({
+        read: () => {
+          const state = this.readUnsafe(tasksFile);
+          attempt.throwIfExpired();
+          return state;
+        },
+        update: (mutator, options) => this.updateLocked(tasksFile, mutator, options, attempt),
+      });
+    }, {
+      failIfLocked: true,
+      onAcquisitionError: (error) => { throw error instanceof FileLockContentionError ? taskLockBusy : error; },
+      reportReleaseFailure: reportDaemonError,
+    });
+    try {
+      for (;;) {
+        attempt.throwIfExpired();
+        try { return withOuterLock === undefined ? apply() : await withOuterLock(apply); }
+        catch (error) { if (error !== taskLockBusy) throw error; }
+        // A synchronous user of the outer lock cannot wait for this process to release it.
+        try { await delay(TASK_LOCK_RETRY_MS, undefined, { signal: attempt.signal }); }
+        catch (error) { attempt.signal.throwIfAborted(); throw error; }
+      }
+    } finally {
+      if (!acquired) attempt.recordLockWait(performance.now() - started);
+    }
+  }
+
+  private updateLocked(tasksFile: string, mutator: TaskMutation, options?: TaskWriteOptions, attempt?: DaemonSaveAttempt): TasksFileData {
+    const current = this.clearStaleDeletions(this.readUnsafe(tasksFile));
+    const mutation = mutator(current);
+    if (mutation === undefined) return current;
+    const updated = TasksFileSchema.parse(mutation);
+    this.assertDeletionsUnchanged(current, updated, options?.deletionId);
+    this.writeUnsafe(tasksFile, updated, options?.measureWrite, attempt);
+    return updated;
   }
 
   private clearStaleDeletions(state: TasksFileData): TasksFileData {
@@ -119,9 +182,24 @@ export class TaskStore {
     }
   }
 
-  private writeUnsafe(tasksFile: string, state: TasksFileData, measureWrite: MeasureSaveWrite = (write) => write()): void {
+  private writeUnsafe(tasksFile: string, state: TasksFileData, measureWrite: MeasureSaveWrite = (write) => write(),
+    attempt?: DaemonSaveAttempt): void {
     const yaml = stringifyYaml(serializeTasksFileData(state));
-    measureWrite(() => writePrivateFileWithMode(tasksFile, yaml, 0o600));
+    let published = false;
+    const publication = attempt === undefined ? undefined : {
+      beforePublish: () => attempt.throwIfExpired(),
+      afterPublish: () => { published = true; attempt.markCommitted(); },
+    };
+    const publicationArgs: [] | [NonNullable<typeof publication>] = publication === undefined ? [] : [publication];
+    const write = () => measureWrite(() => writePrivateFileWithMode(tasksFile, yaml, 0o600, ...publicationArgs));
+    attempt?.throwIfExpired();
+    try {
+      if (attempt === undefined) write();
+      else attempt.measureWrite(write);
+    } catch (error) {
+      if (!published) throw error;
+      reportDaemonError(error);
+    }
   }
 
   private withLock<T>(fn: (tasksFile: string) => T, onAcquisitionError?: FileLockAcquisitionErrorHandler): T {

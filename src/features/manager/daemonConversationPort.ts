@@ -11,7 +11,7 @@ import { conversationId } from '../../infra/conversations/identity.js';
 import type { ConversationAssignment } from '../../infra/conversations/schema.js';
 import { ConversationError } from './conversationErrors.js';
 import { ConversationCommandSchema } from './conversationCommands.js';
-import type { ConversationDelivery, ConversationIpcInput, ConversationOpen, OutputVersion, PortOutput, SnapshotRead, SnapshotItem } from './conversationPort.js';
+import type { ConversationDelivery, ConversationIpcInput, ConversationOpen, OutputVersion, PortOutput, SnapshotRead } from './conversationPort.js';
 import { SnapshotChanges } from './snapshotChanges.js';
 import { requireProposal, proposalOperationError } from './conversationProposals.js';
 import { managerImageDirectory, type ManagerImageAttachments } from './imageAttachments.js';
@@ -117,7 +117,7 @@ export function createDaemonConversationInput(options: {
     if (attachment === undefined) throw new ConversationError('unavailable_attachment');
     return attachment;
   };
-  const project = (snapshot: Omit<SnapshotRead, 'items'> & { items: AsyncIterable<SnapshotItem & { recordedAt?: string }>; queuedMessageCount?: number },
+  const project = (snapshot: ConversationSnapshot,
     attachment: { input: ConversationOpen; changes: SnapshotChanges; startedAt: number }): SnapshotRead => {
     return attachment.changes.read(snapshot, (async function* () {
         for await (const item of snapshot.items) {
@@ -127,6 +127,12 @@ export function createDaemonConversationInput(options: {
             const { recordedAt, ...display } = item;
             if (attachment.input.assignment.kind !== 'daemon' && recordedAt !== undefined && Date.parse(recordedAt) < attachment.startedAt) continue;
             yield recordedAt === undefined ? display : { ...display, directorNotificationRecordedAt: recordedAt };
+          } else if (item.kind === 'assignment' && attachment.input.conversationModel === true) {
+            yield { ...item, modelOverrides: {
+              agent: snapshot.turnState.session.agentOverrides,
+              provider: process.env.TAKT_PROVIDER,
+              model: process.env.TAKT_MODEL,
+            } };
           } else if (item.kind === 'state') yield { ...item, state: { ...item.state, queuedMessageCount: snapshot.queuedMessageCount } };
           else yield item;
         }
@@ -135,7 +141,8 @@ export function createDaemonConversationInput(options: {
   const read = async (id: string, attachment: { input: ConversationOpen; changes: SnapshotChanges; startedAt: number },
     capture?: (read: SnapshotRead, snapshot: ConversationSnapshot) => void): Promise<SnapshotRead> => {
     let projected: SnapshotRead | undefined;
-    await options.ingress.snapshot(id, { toolHistory: attachment.input.binding.port === 'tui', capture(snapshot) {
+    const { binding, webHistory } = attachment.input;
+    await options.ingress.snapshot(id, { toolHistory: binding.port === 'tui' && webHistory === undefined, webHistory, capture(snapshot) {
       if (snapshot.conversationId !== id) { snapshot.cancel(); throw new ConversationError('invalid_assignment'); }
       projected = project(snapshot, attachment);
       capture?.(projected, snapshot);
@@ -166,7 +173,7 @@ export function createDaemonConversationInput(options: {
       const assignment = await options.resolveAssignment(request.assignment);
       if (conversationId(assignment) !== request.conversationId) throw new ConversationError('invalid_assignment');
       if (!accepting) throw new ConversationError('shutting_down');
-      const releaseHistory = assignment.kind !== 'daemon' && request.binding.port === 'tui'
+      const releaseHistory = assignment.kind !== 'daemon' && request.binding.port === 'tui' && request.webHistory === undefined
         ? options.historyRetention.retain(request.conversationId) : undefined;
       if (releaseHistory !== undefined) pendingHistoryReleases.add(releaseHistory);
       const attachment = { input: { ...request, assignment }, delivery, changes: new SnapshotChanges(), startedAt: Date.now(), validation: Promise.resolve(), releaseHistory };
@@ -256,8 +263,10 @@ export function createDaemonConversationInput(options: {
           return { kind: 'error', code: 'invalid_assignment', message: 'Conversation assignment changed' };
         }
         if (!accepting) return { kind: 'error', code: 'shutting_down', message: 'Daemon is stopping' };
+        const stateSnapshot = () => options.ingress.snapshot(id, request.directorWeb === true
+          ? { toolHistory: false, webHistory: { kind: 'state' } } : undefined);
         if (command.kind === 'abort_turn') {
-          const snapshot = await options.ingress.snapshot(id);
+          const snapshot = await stateSnapshot();
           try {
             if (command.generation === undefined || snapshot.operationId !== command.operationId || snapshot.generation !== command.generation) {
               throw new ConversationError('invalid_input');
@@ -284,7 +293,7 @@ export function createDaemonConversationInput(options: {
           return { kind: 'error', code: 'invalid_assignment', message: 'Conversation assignment changed' };
         }
         if (command.kind === 'approve_summary' || command.kind === 'dismiss_summary' || command.kind === 'verify_summary_quint') {
-          const snapshot = await options.ingress.snapshot(id);
+          const snapshot = await stateSnapshot();
           try {
             const state = snapshot.turnState;
             const registered = state.assignment.kind !== 'daemon' && command.kind === 'approve_summary' && !command.requirePending
@@ -320,6 +329,8 @@ export function createDaemonConversationInput(options: {
           admission = await accepted;
         }
         if (admission.kind === 'accepted') return admission;
+        if (admission.reason === 'conversation_busy') return { kind: 'error', code: admission.reason,
+          message: options.language === 'ja' ? '応答が終わってからクリアしてください。' : 'Wait for the response to finish before clearing context.' };
         if (admission.reason === 'verification_pending') throw new ConversationError(admission.reason);
         const codes = { capacity: 'queue_full', storage: 'storage_error', stopping: 'shutting_down', request_conflict: 'request_conflict' } as const;
         return { kind: 'error', code: codes[admission.reason], message: `Event rejected: ${admission.reason}` };
@@ -372,7 +383,8 @@ export function createDaemonConversationInput(options: {
       const value = output;
       await Promise.all(recipients.map(async (attachment) => {
         if (signal?.aborted) return;
-        if ((value.kind === 'tool_started' || value.kind === 'tool_output' || value.kind === 'tool_completed') && attachment.input.binding.port !== 'tui') return;
+        if ((value.kind === 'tool_started' || value.kind === 'tool_output' || value.kind === 'tool_completed')
+          && (attachment.input.binding.port !== 'tui' || attachment.input.webHistory !== undefined)) return;
         if (value.kind === 'turn_text') {
           if (attachment.input.binding.port === 'tui') await attachment.delivery.deliver(id, value, version, signal);
           return;

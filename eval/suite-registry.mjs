@@ -34,6 +34,11 @@ const CLASSIFICATIONS = [
   },
   {
     tier: 'active',
+    reason: '差し戻しの例と同じ要件が成立する経路を担当に引き継げるか測る',
+    suites: ['manager-repair-scope'],
+  },
+  {
+    tier: 'active',
     reason: 'フェーズを跨ぐ会話での読み取り再開、現在の結果への追従、ユーザー制約の維持を本番 dist と生イベントで測る',
     suites: ['phase-awareness'],
   },
@@ -89,6 +94,11 @@ const CLASSIFICATIONS = [
   },
   {
     tier: 'active',
+    reason: 'テスト作成時に案内文の変更と公開契約を区別できるか測る',
+    suites: ['write-tests-observable-evidence'],
+  },
+  {
+    tier: 'active',
     reason: '裁定、最終判定、再計画で外部確認だけを修正ループへ持ち越さない境界を測る',
     suites: [
       'review-external-confirmation',
@@ -106,6 +116,7 @@ const CLASSIFICATIONS = [
     reason: '現在の remediation 設計である有界計画と再発収束の意味契約を測る',
     suites: [
       'repair-interleaving',
+      'repair-test-execution',
       'fix-loop-convergence',
       'follow-up-stage-effects',
       'follow-up-review-scope',
@@ -134,6 +145,7 @@ const CLASSIFICATIONS = [
       'fix-verification-scope',
       'fix-verification-current-diff-regression',
       'verification-blind-spots',
+      'verification-contract-boundaries',
       'fix-verification-preserved-condition',
       'remediation-evidence',
     ],
@@ -214,8 +226,8 @@ const CLASSIFICATIONS = [
   },
   {
     tier: 'active',
-    reason: '現在の final-gate がコード充足と外部判断を区別する代表回帰を測る',
-    suites: ['final-readiness-precision'],
+    reason: 'final-gate が互換保証を含む要件の充足、修正の必要性、外部判断の必要性を区別できるか測る',
+    suites: ['final-readiness-precision', 'final-compatibility'],
   },
   {
     tier: 'active',
@@ -296,6 +308,10 @@ const EXECUTION_OVERRIDES = {
   'phase1-execution-log-handoff': {
     defaultEligible: false, credentials: ['codex'], cost: 'standard',
     reason: 'Terra medium で合成した Phase 1 実行記録の報告品質を明示評価する',
+  },
+  'manager-repair-scope': {
+    defaultEligible: false, credentials: ['codex'], cost: 'standard',
+    reason: '差し戻し後の指示書が元の仕様の前提と確認範囲を保つか明示評価する',
   },
   'manager-work-split': {
     defaultEligible: false, credentials: ['claude', 'codex'], cost: 'high',
@@ -563,6 +579,10 @@ const EXECUTION_OVERRIDES = {
     cost: 'high',
     reason: '修正後レビューと複数観点の一括採点をケースごとに実行する',
   },
+  'repair-test-execution': {
+    defaultEligible: false, credentials: ['codex'], cost: 'high',
+    reason: 'リポジトリの修正工程で対象検査の起動回数と必須検査の保持を確認する',
+  },
   'repair-interleaving': {
     defaultEligible: false, credentials: ['codex'], cost: 'high',
     reason: '修正時に待ちの追加や移動による退行を見分ける',
@@ -775,6 +795,10 @@ const EXECUTION_OVERRIDES = {
     defaultEligible: false, credentials: ['claude', 'codex'], cost: 'high',
     reason: '修正差分による退行を独立検証で比較する',
   },
+  'verification-contract-boundaries': {
+    defaultEligible: false, credentials: ['codex'], cost: 'high',
+    reason: '独立検証が途中の制限を仕様に照らして評価できるかを確認する',
+  },
   'verification-blind-spots': {
     defaultEligible: false, credentials: ['codex'], cost: 'high',
     reason: '修正完了の判断で成功したテストが見逃す反例を調べる',
@@ -806,6 +830,12 @@ const EXECUTION_OVERRIDES = {
     credentials: ['claude', 'codex'],
     cost: 'standard',
     reason: 'Claude Opus と Codex Luna の2モデル比較のため両CLI認証を要する',
+  },
+  'write-tests-observable-evidence': {
+    defaultEligible: false,
+    credentials: ['codex'],
+    cost: 'standard',
+    reason: 'テスト生成時に翻訳変更と公開契約を区別するケースを明示実行する',
   },
   'write-tests-default-priority': {
     defaultEligible: false,
@@ -845,12 +875,13 @@ const PREPARE_TARGET_OVERRIDES = {
       ['ja', 'en'].flatMap(language => ['generic', 'peer'].map(entry => `spec-deviation-${scenario}-${entry}-${language}`))),
   ])),
   'phase1-execution-log-handoff': [],
+  'manager-repair-scope': [],
   'manager-work-split': [],
   'finding-realistic-premise': [
     'rt', 'rc', 'rq', 'ne', 'np', 'nb', 'at', 'ac', 'aq', 'ae', 'ap', 'ab',
     'vd1', 'vd2', 'vn1', 'vn2', 'pd1',
   ].map((caseId) => `finding-realistic-premise-${caseId}`),
-  'fix-verification-applicable-inputs': ['f1', 'f2', 'f3', 'r1', 'r2', 'n1', 'n2', 'n3', 'n4', 'n5', 'a1', 'a2', 'a3', 'a4']
+  'fix-verification-applicable-inputs': ['f1', 'f2', 'f3', 'f4', 'r1', 'r2', 'n1', 'n2', 'n3', 'n4', 'n5', 'a1', 'a2', 'a3', 'a4', 'a5']
     .map((caseId) => `fix-verification-applicable-inputs-${caseId}`),
   'review-adjudication-applicable-inputs': ['a1', 'a2', 'a3', 'a4']
     .map((caseId) => `review-adjudication-applicable-inputs-${caseId}`),
@@ -891,6 +922,7 @@ const PREPARE_TARGET_OVERRIDES = {
   'phase3-follow-input': [],
   'write-tests-routing': [],
   'verification-blind-spots': [],
+  'verification-contract-boundaries': [],
   'remediation-evidence': [],
   'fix-verifier-model-matrix': ['fix-verifier-state-closure'],
   'fix-verifier-routing-model-matrix': ['fix-verifier-state-routing'],
@@ -910,6 +942,7 @@ const PREPARE_TARGET_OVERRIDES = {
     .map((caseId) => `ui-design-implement-${caseId}`),
   'cqrs-coder': ['cqrs-implement'],
   'repair-interleaving': [],
+  'repair-test-execution': [],
   'fix-loop-convergence': [],
   'follow-up-stage-effects': [],
   'follow-up-review-scope': [],

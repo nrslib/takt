@@ -155,7 +155,7 @@ describe('event driven daemon dispatcher', () => {
   });
   it.each([
     { kind: 'fire_director_manager' as const, managerId: `manager-${'a'.repeat(64)}` },
-    { kind: 'add_director_manager' as const, repositoryDirectories: ['/work/blog', '/work/infra'] },
+    { kind: 'add_director_manager' as const, repositoryDirectories: ['/work/blog', '/work/infra'], assignmentLockTiming: { attempt: 1, lockWaitMs: 0 } },
   ])('rejects $kind from a human command that is not a message without blocking other state requests', async (request) => {
     const h = await harness();
     await h.dispatcher.accept({ ...input('summary'), event: { kind: 'human_command',

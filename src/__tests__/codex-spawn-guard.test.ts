@@ -1053,6 +1053,45 @@ describe('codex-spawn-guard', () => {
     expect(JSON.parse(lines[0] as string)).toEqual({ a: 'abc\u2028def' });
   });
 
+  it.skipIf(process.platform === 'win32')('guards late stdin errors between Codex abort and close', async () => {
+    const controller = new AbortController();
+    const child = esmSpawn(makeFakeExecutable('codex', 'hang'), [], { signal: controller.signal });
+    const closed = waitForClose(child);
+    const onError = vi.fn();
+    child.once('error', onError);
+
+    controller.abort();
+    const brokenPipe = Object.assign(new Error('write EPIPE'), { code: 'EPIPE' });
+    try {
+      expect(onError).toHaveBeenCalledWith(expect.objectContaining({ code: 'ABORT_ERR' }));
+      expect(() => child.stdin.emit('error', brokenPipe)).not.toThrow();
+    } finally {
+      await closed;
+    }
+    expect(child.stdin.listenerCount('error')).toBe(0);
+  });
+
+  it.skipIf(process.platform === 'win32')('releases stream guards when the SDK clears child listeners on abort', async () => {
+    const { Codex } = await import('@openai/codex-sdk');
+    const controller = new AbortController();
+    const thread = new Codex({ codexPathOverride: makeFakeExecutable('codex', 'hang') }).startThread();
+    const streams: EventEmitter[] = [];
+    const closed: Promise<void>[] = [];
+    captureCodexSdkExec(controller.signal, (child) => {
+      for (const stream of [child.stdin, child.stdout, child.stderr]) {
+        if (!stream) throw new Error('Codex fixture must have piped stdio');
+        streams.push(stream);
+        closed.push(new Promise((resolve) => stream.once('close', resolve)));
+      }
+      queueMicrotask(() => controller.abort());
+    });
+
+    await expect(thread.run('x'.repeat(1024 * 1024), { signal: controller.signal }))
+      .rejects.toMatchObject({ code: 'ABORT_ERR' });
+    await Promise.all(closed);
+    expect(streams.map((stream) => stream.listenerCount('error'))).toEqual([0, 0, 0]);
+  });
+
   it.skipIf(process.platform === 'win32')('handles a real EPIPE and terminates a stuck Codex child', async () => {
     const child = childProcessModule.spawn(makeFakeExecutable('codex', 'hang'), [], spawnOptions());
     const stdin = child.stdin;

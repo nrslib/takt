@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { ConversationHistoryCursor, WebConversationHistory } from '../../shared/conversations/history.js';
 import { messageWithAttachment } from '../../shared/conversations/message-attachment.js';
 import { attachmentTitle, proposalHeader } from './director-view-data.js';
 import type { WebOperation } from '../../core/daemon/webOperation.js';
@@ -31,7 +32,7 @@ async function connectDirectorDaemon(configDirectory: string): Promise<Socket> {
   catch (error) { throw new DirectorDaemonConnectionError(CONNECTION_FAILED, { cause: error }); }
 }
 
-type DirectorSnapshot = ConversationClientSnapshot & { activity?: ConversationActivity; webOperationIds: boolean; quintProposalVerification: boolean; proposalIssueChoice: boolean; proposalDiscussion: boolean; directorGoalDeletion: boolean };
+type DirectorSnapshot = ConversationClientSnapshot & { activity?: ConversationActivity; webOperationIds: boolean; quintProposalVerification: boolean; proposalIssueChoice: boolean; proposalDiscussion: boolean; directorGoalDeletion: boolean; webHistoryPages: boolean };
 
 type ClientEntry = { client: ConversationIpcClient; users: number; timeout?: NodeJS.Timeout; read?: Promise<ConversationClientSnapshot> };
 
@@ -42,14 +43,30 @@ export class DirectorConversations {
   constructor(private readonly configDirectory: string) {}
 
   read(assignment: ConversationAssignment, freshness: 'shared' | 'fresh' = 'shared'): Promise<DirectorSnapshot> {
-    return this.use(assignment, async (entry) => {
-      const snapshot = freshness === 'fresh' ? await this.readAfterPending(entry) : await this.readEntry(entry);
-      this.confirmAssignment(snapshot, conversationId(assignment));
-      const { features } = entry.client;
-      return { ...snapshot, activity: entry.client.activityFor(snapshot), webOperationIds: features?.webOperationIds === true,
-        quintProposalVerification: features?.quintProposalVerification === true, proposalIssueChoice: features?.proposalIssueChoice === true,
-        proposalDiscussion: features?.proposalDiscussion === true, directorGoalDeletion: features?.directorGoalDeletion === true };
-    });
+    return this.use(assignment, (entry) => this.readDirectorSnapshot(entry, assignment, freshness));
+  }
+
+  readChat(assignment: ConversationAssignment, before: ConversationHistoryCursor | undefined): Promise<DirectorSnapshot> {
+    const temporary = before !== undefined;
+    const id = temporary ? randomUUID() : JSON.stringify(['chat', conversationId(assignment)]);
+    return this.use(assignment, (entry) => this.readDirectorSnapshot(entry, assignment, 'shared'),
+      id, undefined, temporary, { kind: 'page', before });
+  }
+
+  readLog(assignment: ConversationAssignment): Promise<DirectorSnapshot> {
+    return this.use(assignment, (entry) => this.readDirectorSnapshot(entry, assignment, 'shared'),
+      JSON.stringify(['log', conversationId(assignment)]), undefined, true, 'log');
+  }
+
+  private async readDirectorSnapshot(entry: ClientEntry, assignment: ConversationAssignment,
+    freshness: 'shared' | 'fresh'): Promise<DirectorSnapshot> {
+    const snapshot = freshness === 'fresh' ? await this.readAfterPending(entry) : await this.readEntry(entry);
+    this.confirmAssignment(snapshot, conversationId(assignment));
+    const { features } = entry.client;
+    return { ...snapshot, activity: entry.client.activityFor(snapshot), webOperationIds: features?.webOperationIds === true,
+      quintProposalVerification: features?.quintProposalVerification === true, proposalIssueChoice: features?.proposalIssueChoice === true,
+      proposalDiscussion: features?.proposalDiscussion === true, directorGoalDeletion: features?.directorGoalDeletion === true,
+      webHistoryPages: features?.webHistoryPages === true };
   }
 
   submit(assignment: ConversationAssignment, command: ConversationCommand, webOperation?: WebOperation, imageDelivery?: DirectorImageDelivery) {
@@ -139,8 +156,8 @@ export class DirectorConversations {
   }
 
   private async use<T>(assignment: ConversationAssignment, run: (entry: ClientEntry) => Promise<T>, id = conversationId(assignment),
-    overrides?: AssistantCliOverrides, closeAfterUse = false): Promise<T> {
-    const entry = this.acquire(assignment, id, overrides);
+    overrides?: AssistantCliOverrides, closeAfterUse = false, profile: WebConversationHistory | 'log' = { kind: 'state' }): Promise<T> {
+    const entry = this.acquire(assignment, id, overrides, profile);
     try {
       await entry.client.connect();
       return await run(entry);
@@ -159,7 +176,8 @@ export class DirectorConversations {
     }
   }
 
-  private acquire(assignment: ConversationAssignment, id: string, overrides?: AssistantCliOverrides): ClientEntry {
+  private acquire(assignment: ConversationAssignment, id: string, overrides: AssistantCliOverrides | undefined,
+    profile: WebConversationHistory | 'log'): ClientEntry {
     if (this.closed) throw new Error('Director dashboard is closed');
     const cached = this.clients.get(id);
     if (cached !== undefined) {
@@ -179,6 +197,7 @@ export class DirectorConversations {
         connectDaemon: connectDirectorDaemon,
         acceptLegacyProposals: true,
         allowLegacyImageInput: true,
+        webHistory: profile === 'log' ? undefined : profile,
       }),
       users: 1,
     };

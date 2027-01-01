@@ -78,7 +78,7 @@ export async function approveGoalRevision(conversations: DaemonConversations, in
   }
   const files = new DaemonPersistedFiles(conversations.routing.directory);
   // 更新に使う内容は保存済みの案だけから取得する。
-  const { objective, outOfScope, acceptanceCriteria, constraints, specifications } = pending.summary;
+  const agreement = goalAgreement(pending.summary);
   const reviseUnderAssignmentLock = (measureEpicWrite: MeasureSaveWrite = (write) => write()) =>
     withRepositoryAssignmentLocks(conversations.routing.directory, [repositoryDirectory], signal, async (measureAssignmentWrite) => {
       const identity = await conversations.routing.resolve({ kind: 'repository', repositoryDirectory });
@@ -92,8 +92,7 @@ export async function approveGoalRevision(conversations: DaemonConversations, in
       signal.throwIfAborted();
       return files.reviseGoal(repositoryDirectory, {
         proposalId, proposalRevision: revision, directorConversationId: turn.conversationId, managerId: managerConversationId,
-        goalRevision, agreement: { objective, outOfScope, acceptanceCriteria, constraints,
-          ...(specifications === undefined ? {} : { specifications }) }, approvedAt,
+        goalRevision, agreement, approvedAt,
       }, signal, (write) => measureEpicWrite(() => measureAssignmentWrite(write)));
     }, { daemonSave: true });
   // Workspace Epic locks precede repository assignment locks in workspace removal.

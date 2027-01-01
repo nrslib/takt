@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { GoalStore } from '../infra/goals/store.js';
 import { goalId, goalRecord } from './helpers/goal-fixtures.js';
 import type { Goal } from '../infra/goals/schema.js';
+import type { writePrivateFile } from '../shared/utils/private-file.js';
 
 const doubles = vi.hoisted(() => ({
   read: vi.fn(), write: vi.fn(), lstat: vi.fn(), readdir: vi.fn(),
@@ -12,13 +13,16 @@ const doubles = vi.hoisted(() => ({
   inspect: vi.fn(), ancestors: vi.fn(), opendir: vi.fn(),
   safe: vi.fn(), capture: vi.fn(), assertSnapshot: vi.fn(),
 }));
-vi.mock('node:fs/promises', () => ({ opendir: doubles.opendir }));
-vi.mock('node:fs', () => ({
+vi.mock('node:fs/promises', async (original) => ({ ...await original<typeof import('node:fs/promises')>(), opendir: doubles.opendir }));
+vi.mock('node:fs', async (original) => ({
+  ...await original<typeof import('node:fs')>(),
   mkdtempSync: doubles.mkdtemp, readdirSync: doubles.readdir, renameSync: doubles.rename,
   rmSync: doubles.remove, rmdirSync: doubles.rmdir,
 }));
-vi.mock('../infra/fs/file-lock.js', () => ({ withFileLock: (_path: string, action: () => unknown) => action() }));
-vi.mock('../infra/goals/execution-lock.js', () => ({ withGoalExecutionLock: (_cwd: string, action: () => unknown) => action() }));
+vi.mock('../infra/fs/file-lock.js', () => ({
+  acquireFileLock: async () => () => {},
+}));
+vi.mock('../infra/goals/execution-lock.js', () => ({ withGoalExecutionLockAsync: async (_cwd: string, action: () => unknown) => action() }));
 vi.mock('../shared/utils/private-file.js', () => ({
   readPrivateFileState: doubles.read, writePrivateFile: doubles.write, ensurePrivateDirectory: vi.fn(),
   capturePrivateDirectoryReadSnapshot: doubles.capture, assertPrivateDirectoryReadSnapshot: doubles.assertSnapshot,
@@ -37,6 +41,10 @@ describe('GoalStore validation and publication', () => {
     doubles.lstat.mockReturnValue({});
     doubles.read.mockReturnValue({ state: { exists: false } });
     doubles.mkdtemp.mockImplementation((prefix: string) => `${prefix}test`);
+    doubles.write.mockImplementation((_path: string, _content: string, publication?: Parameters<typeof writePrivateFile>[2]) => {
+      publication?.beforePublish();
+      publication?.afterPublish();
+    });
   });
   it('publishes the complete goal and registered destination together', async () => {
     const record = goalRecord();

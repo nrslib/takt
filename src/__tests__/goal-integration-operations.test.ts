@@ -47,7 +47,7 @@ it.each(['ja', 'en'])('passes human verification steps and resolved language %s 
   expect(doubles.complete).toHaveBeenCalledOnce();
   expect(doubles.complete.mock.calls[0]).toEqual(expect.arrayContaining([completion.humanChecks, language]));
 });
-beforeEach(() => { vi.resetAllMocks(); doubles.get.mockResolvedValue(goalRecord()); doubles.config.mockReturnValue({ mainMerge: 'approve', preserveGoalWorktree: false, policy }); doubles.resolve.mockReturnValue('ja'); doubles.merge.mockResolvedValue({ status: 'merged' }); doubles.complete.mockResolvedValue({ status: 'awaiting_merge' }); doubles.check.mockResolvedValue({ included: true }); });
+beforeEach(() => { vi.resetAllMocks(); doubles.get.mockResolvedValue(goalRecord()); doubles.config.mockReturnValue({ mainMerge: 'approve', preserveGoalWorktree: false, policy }); doubles.resolve.mockReturnValue('ja'); doubles.merge.mockResolvedValue({ status: 'merged', goal: goalRecord(), previousGoal: goalRecord() }); doubles.complete.mockResolvedValue({ status: 'awaiting_merge', goal: waitingGoal }); doubles.check.mockResolvedValue({ included: true }); });
 it.each(['paused', 'aborted'] as const)('rejects writes against a %s goal before invoking tools', async (executionStatus) => {
   doubles.get.mockResolvedValue({ ...goalRecord(), executionStatus });
   for (const result of [await mergeTaktGoalTask({ ...input, taskName: 'task', expectedSha: 'a'.repeat(40) }, {}, signal), await completeTaktGoal({ ...input, expectedSha: 'a'.repeat(40), summary: 'evidence' }, {}, signal), await checkTaktGoalCompletion(input, {}, signal), await reopenTaktGoal({ ...input, reason: '追加の修正' }, {}, signal), await updateTaktGoalBranches({ ...input, integrationBranch: 'integration/takt-mcp', reason: '宛先が変わったため' }, {}, signal)]) expect(result.isError).toBe(true);
@@ -110,15 +110,20 @@ it.each([false, true])('passes reviewed SHA, notification policy, cancellation, 
   await mergeTaktGoalTask({ ...input, taskName: 'task', expectedSha: 'a'.repeat(40) }, {}, signal);
   expect(doubles.merge).toHaveBeenCalledExactlyOnceWith(input.cwd, input.goalId, 'task', 'a'.repeat(40), signal, policy, 'ja', preserveGoalWorktree);
 });
-it('returns clone cleanup diagnostics without changing the successful MCP merge response', async () => {
+it('returns clone cleanup diagnostics and uses the integration snapshot for notification delivery', async () => {
   const sha = 'a'.repeat(40);
   const cleanupWarning = { path: '/takt-worktrees/task-clone', reason: 'permission denied' };
-  doubles.merge.mockResolvedValueOnce({ status: 'merged', sha, cleanupWarning, goal: goalRecord() });
+  const goal = goalRecord();
+  const previousGoal = { ...goal, notifications: [] };
+  doubles.merge.mockResolvedValueOnce({ status: 'merged', sha, cleanupWarning, goal, previousGoal });
 
   const result = await mergeTaktGoalTask({ ...input, taskName: 'task', expectedSha: sha }, {}, signal);
 
   expect(result.isError).toBeUndefined();
-  expect(JSON.parse(firstTextContent(result.content))).toMatchObject({ status: 'merged', sha, cleanupWarning });
+  const response = JSON.parse(firstTextContent(result.content));
+  expect(response).toMatchObject({ status: 'merged', sha, cleanupWarning });
+  expect(response).not.toHaveProperty('previousGoal');
+  expect(doubles.notify).toHaveBeenCalledExactlyOnceWith(input.cwd, previousGoal, goal, undefined);
 });
 it.each(['auto', 'approve'] as const)('uses the configured %s completion policy', async (mainMerge) => {
   doubles.config.mockReturnValue({ mainMerge, policy });
@@ -220,7 +225,8 @@ it.each(['merge', 'complete', 'check'] as const)('bounds %s results while retain
     changeSummary: { filesChanged: 0, additions: 0, deletions: 0, files: [], truncated: false, totalsTruncated: false } };
   const goal = { ...goalRecord(), status: 'awaiting_merge', completion,
     workLog: Array.from({ length: 200 }, () => ({ summary: '履歴'.repeat(20000) })) };
-  doubles[kind].mockResolvedValue({ status: kind === 'merge' ? 'merged' : 'awaiting_merge', included: false, sha: 'b'.repeat(40), completion, goal });
+  doubles[kind].mockResolvedValue({ status: kind === 'merge' ? 'merged' : 'awaiting_merge', included: false, sha: 'b'.repeat(40),
+    completion, goal, ...(kind === 'merge' ? { previousGoal: goal } : {}) });
   const result = kind === 'merge' ? await mergeTaktGoalTask({ ...input, taskName: 'task', expectedSha: 'a'.repeat(40) }, {}, signal)
     : kind === 'complete' ? await completeTaktGoal({ ...input, summary: 'evidence', expectedSha: 'a'.repeat(40) }, {}, signal)
       : await checkTaktGoalCompletion(input, {}, signal);

@@ -73,7 +73,7 @@ export async function withManagerImageTask<T>(input: {
         writePrivateImageCopy(input.repositoryDirectory, join(prepared.taskDir, metadataFile), contents);
       });
       writePrivateImageCopy(input.repositoryDirectory, join(prepared.taskDir, 'order.md'), Buffer.from(task));
-      return publish(prepared);
+      return await publish(prepared);
     } catch (error) {
       // Publication can succeed even when a later log/response fails. Reconcile against the authoritative task record.
       const published = await hasTaskDirectory(input.repositoryDirectory, prepared.taskDir);
