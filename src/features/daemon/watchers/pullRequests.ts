@@ -10,6 +10,7 @@ export interface PullRequestWatchTarget extends WatchTarget {
   repositoryDirectory: string;
   goalId: string;
   awaitingMerge: boolean;
+  pendingHead?: string;
   paused: boolean;
   goalFinished: boolean;
   number: number;
@@ -57,7 +58,10 @@ async function observeAssignedPullRequest(target: PullRequestWatchTarget, comman
       mismatch = 'Returned PR number or branches differ from the saved PR';
     }
     if (mismatch === undefined) {
-      if (!notify) return response.state === 'OPEN' ? ProjectSummaryHeadSchema.safeParse(response.headRefOid).data : undefined;
+      const head = ProjectSummaryHeadSchema.safeParse(response.headRefOid).data;
+      // An unassociated PR is evidence for this submission only after its reviewed HEAD becomes visible.
+      if (target.pendingHead !== undefined && head !== target.pendingHead) return undefined;
+      if (!notify) return response.state === 'OPEN' ? head : undefined;
       await observations.normal(target, 'pr_mismatch');
       if (response.state === 'OPEN') {
         await observations.normal(target, 'pr_changed');
@@ -67,7 +71,7 @@ async function observeAssignedPullRequest(target: PullRequestWatchTarget, comman
         } else if (response.mergeable === 'MERGEABLE') {
           await observations.normal(target, 'pr_conflicting');
         }
-        return ProjectSummaryHeadSchema.safeParse(response.headRefOid).data;
+        return head;
       }
       await observations.normal(target, 'pr_conflicting');
       await observations.abnormal(target, { ...observations.evidence(target), kind: 'pr_changed',

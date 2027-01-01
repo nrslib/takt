@@ -66,6 +66,7 @@ export interface SummaryPrTarget {
   readonly key: string;
   readonly repositoryUrl: string;
   readonly number: number;
+  readonly requireOpen?: true;
   readonly gitlab?: { readonly host: string; readonly repository: string };
 }
 
@@ -138,7 +139,7 @@ interface RemoteSummaryPr {
   readonly baseBranch: string;
 }
 const githubDetails = z.object({ url: z.string(), headRefOid: z.string(), baseRefOid: z.string(),
-  headRefName: z.string(), baseRefName: z.string() });
+  headRefName: z.string(), baseRefName: z.string(), state: z.enum(['OPEN', 'CLOSED', 'MERGED']).optional() });
 const gitlabDetails = z.object({ web_url: z.string(), iid: z.number(), source_branch: z.string(), target_branch: z.string(),
   sha: z.string(), diff_refs: z.object({ start_sha: z.string().nullish(), head_sha: z.string().nullish() }).nullish(),
   description: z.string().nullable() });
@@ -192,8 +193,9 @@ export async function inspectSummaryPr(cwd: string, target: SummaryPrTarget, sig
     return inspectGitLab(cwd, target, signal);
   }
   const info = githubDetails.parse(JSON.parse(await runPrCommand(['pr', 'view', target.url, '--json',
-    'url,headRefOid,baseRefOid,headRefName,baseRefName'], cwd, { signal })));
+    `url,headRefOid,baseRefOid,headRefName,baseRefName${target.requireOpen ? ',state' : ''}`], cwd, { signal })));
   if (summaryPrTarget(info.url).key !== target.key) throw new Error('GitHub pull request identity changed');
+  if (target.requireOpen && info.state !== 'OPEN') throw new Error('The recovered pull request is no longer open');
   return { head: requireSummaryCommit(info.headRefOid), base: requireSummaryCommit(info.baseRefOid),
     headBranch: info.headRefName, baseBranch: info.baseRefName };
 }

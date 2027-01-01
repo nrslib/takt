@@ -44,9 +44,11 @@ async function readStoredGoal(cwd: string, goalId: string): Promise<Goal> {
 
 async function readGoal(cwd: string, goalId: string): Promise<WatchGoal> {
   const goal = await readStoredGoal(cwd, goalId);
+  const { completion } = goal;
   const value: WatchGoal = { id: goal.id, questionRoute: goal.questionRoute, status: goal.status, executionStatus: goal.executionStatus,
     ...(goal.definitionHistory?.some((entry) => entry.notificationPending === true) ? { revisionPublicationPending: true as const } : {}),
-    pendingPullRequestBody: goal.completion?.pendingPullRequestBody,
+    pendingPullRequestBody: completion?.pendingPullRequestBody === undefined ? undefined
+      : { ...completion.pendingPullRequestBody, head: completion.goalSha },
     questions: goal.questions, pullRequest: goal.pullRequest, branch: goal.branch, integrationBranch: goal.integrationBranch,
     blockedNotifications: (goal.notifications ?? []).filter((entry) => entry.kind === 'blocked').map((entry) => entry.id).sort() };
 

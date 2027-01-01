@@ -75,6 +75,21 @@ describe('run report summary', () => {
     expect(summary?.reviewHistory).toEqual([`- ${history}`]);
   });
 
+  it('reads Grounds as requirement evidence and marks an empty cell unverified', () => {
+    const filename = 'review-resolution.md';
+    const content = [
+      '## Requirement Decision Grounds',
+      '| Subject | Status | Grounds |',
+      '| --- | --- | --- |',
+      '| Reliable output | satisfied | output fixture |',
+      '| Missing result | satisfied | |',
+    ].join('\n');
+    expect(readRunRequirementResults([{ filename, content }])).toEqual([
+      { criterion: 'Reliable output', result: `satisfied · output fixture · ${filename}` },
+      { criterion: 'Missing result', result: `Unverified · ${filename}` },
+    ]);
+  });
+
   it('extracts the natural-language review decision contract', () => {
     const summary = summarizeRunReports([{
       filename: 'review-resolution.md',

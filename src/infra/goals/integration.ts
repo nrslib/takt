@@ -27,7 +27,7 @@ import type { MainMergeMode } from '../../core/models/config-types.js';
 import { saveManagerEvent } from './events.js';
 import { synchronizeGoalBranch } from './branch-sync.js';
 import { getLabel } from '../../shared/i18n/index.js';
-import { readGoalPullRequestStatus } from './pull-request-status.js';
+import { goalPullRequestForStatus, readGoalPullRequestStatus } from './pull-request-status.js';
 import { withGoalAgreementLock } from './agreement-lock.js';
 import { needsRecoveredGoalPrSummary, preserveGoalRunReports, prSummaryUpdateOptions, refreshObservedGoalPrSummary,
   saveIntegratedGoalSummary, savePublishedPrSummary, type PrSummaryObservation } from '../pr-summary/service.js';
@@ -505,8 +505,8 @@ export async function completeGoal(
 
 export async function recoverObservedGoalPullRequest(
   cwd: string, goalId: string, observed: PrSummaryObservation, language: Language, signal: AbortSignal,
-  authorize: () => Promise<void>,
-): Promise<Goal | undefined> {
+  authorize: () => Promise<void>, notifications: GoalNotificationPolicy,
+): Promise<{ previous: Goal; current: Goal } | undefined> {
   const store = new GoalStore(cwd);
   const matches = (goal: Goal) => goal.status === 'awaiting_merge' && goal.executionStatus !== 'paused'
     && goal.executionStatus !== 'aborted' && goal.completion?.goalSha === observed.head
@@ -524,14 +524,19 @@ export async function recoverObservedGoalPullRequest(
     );
     if (failure !== undefined) throw failure;
     if (pullRequest === undefined) return undefined;
-    return store.update(goalId, (current) => {
+    await authorize();
+    const saved = await store.update(goalId, (current) => {
       signal.throwIfAborted();
       assertCompletionAllowed(current, goal);
       if (!matches(current)) throw new Error('Deferred PR body changed before recovery could be saved');
-      return { ...current, pullRequest, completion: {
+      const updated: Goal = { ...current, pullRequest, completion: {
         ...completion, pendingPullRequestBody: undefined, recoveredPullRequestBody: pullRequest,
       } };
+      return current.pullRequest === undefined ? appendGoalNotification(updated, {
+        kind: 'awaiting_merge', source: 'goal_pr_published', body: completion.summary,
+      }, notifications) : updated;
     }, undefined, signal);
+    return { previous: goal, current: saved };
   });
 }
 
@@ -619,11 +624,13 @@ export async function checkGoalCompletion(
   if (goal.completion === undefined) throw new Error('Goal is not awaiting a human merge');
   assertCompletionAllowed(goal, goal);
   const approvedSha = goal.completion.goalSha;
+  const pullRequest = goalPullRequestForStatus(goal);
   const prStatus = await readGoalPullRequestStatus(cwd, goal, signal);
   const mergedPr = prStatus?.status === 'available' && prStatus.pullRequest.state === 'MERGED'
     ? prStatus.pullRequest : undefined;
   if (goal.status === 'created' && mergedPr === undefined) throw new Error('Goal is not awaiting a human merge');
-  if (prStatus?.status === 'available' && prStatus.pullRequest.state === 'CLOSED') {
+  if ((goal.pullRequest === undefined && prStatus?.status === 'mismatch')
+    || (prStatus?.status === 'available' && prStatus.pullRequest.state === 'CLOSED')) {
     const current = store.getSync(goalId);
     assertCompletionUnchanged(current, goal);
     return { included: false, goal: current };
@@ -639,14 +646,15 @@ export async function checkGoalCompletion(
   const saved = await store.update(goalId, (current) => {
     signal?.throwIfAborted();
     assertCompletionAllowed(current, goal);
+    const currentPr = goalPullRequestForStatus(current);
     if (mergedPr !== undefined && (current.branch !== goal.branch
-      || current.pullRequest?.number !== goal.pullRequest?.number || current.pullRequest?.url !== goal.pullRequest?.url)) {
+      || currentPr?.number !== pullRequest?.number || currentPr?.url !== pullRequest?.url)) {
       throw new Error('Goal PR changed during the completion check. Use takt_check_goal_completion.');
     }
     const completion = { ...current.completion!, targetBranch: current.integrationBranch, targetSha,
       pendingPullRequestBody: undefined, recoveredPullRequestBody: undefined };
     return appendGoalNotification(withdrawPendingGoalQuestions({
-      ...current, status: 'completed', completion,
+      ...current, status: 'completed', completion, ...(mergedPr === undefined ? {} : { pullRequest: currentPr }),
     }, 'Goal was completed', new Date().toISOString()), { kind: 'completed', body: completion.summary }, notifications);
   });
   return { included: true, targetSha, goal: saved };

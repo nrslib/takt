@@ -23,6 +23,7 @@ import { createWorkspace } from '../infra/config/global/workspaceRegistry.js';
 import { EpicStore } from '../infra/epics/store.js';
 import { abortEpic, completeEpic, getEpic, recordEpicVerificationResult, startEpicVerification } from '../infra/epics/index.js';
 import { completedEpicGoal, epicRecord, verificationResultFor } from './helpers/epic-fixtures.js';
+import { observePullRequest, type PullRequestWatchTarget } from '../features/daemon/watchers/pullRequests.js';
 import { WatchObservations, type WatchRecord } from '../features/daemon/watchers/observations.js';
 import type { AcceptedEvent, EventInput } from '../core/daemon/events.js';
 import type { DaemonIngress } from '../core/daemon/ports.js';
@@ -78,6 +79,63 @@ async function watchSource(onError: (error: unknown) => void, stateChanges?: Wat
   source = new FileDaemonWatchSource(conversations, publish, onError, stateChanges);
   return { source, files: new DaemonPersistedFiles(globalDirectory) };
 }
+
+it('delivers observations for the verified pending PR without repeating a conflict after saving it', async () => {
+  const goal = goalRecord();
+  const pending = { number: 3, url: 'https://github.com/example/repo/pull/3' };
+  const head = 'a'.repeat(40);
+  const store = new GoalStore(directory);
+  await store.create({ ...goal, status: 'awaiting_merge',
+    completion: { goalBranch: goal.branch, targetBranch: goal.integrationBranch, goalSha: head, summary: 'Reviewed',
+      instructions: [], pendingPullRequestBody: pending,
+      changeSummary: { filesChanged: 0, additions: 0, deletions: 0, files: [], truncated: false, totalsTruncated: false } } });
+  const errors = vi.fn();
+  const { source: watched } = await watchSource(errors);
+  const [target] = await watched.pullRequests();
+  if (target === undefined) throw new Error('Expected a watch target for the pending PR');
+  const managerId = conversationId({ kind: 'repository', repositoryDirectory: directory });
+  const accept = vi.fn<DaemonIngress['accept']>().mockResolvedValue({
+    kind: 'accepted', eventId: 'test', operationId: 'test', acceptedSequence: 1,
+  });
+  const records = new Map<string, WatchRecord>();
+  const observations = new WatchObservations({
+    read: async (key) => records.get(key),
+    write: async (key, record) => { records.set(key, record); },
+  }, { accept }, Date.now);
+  const observe = (state: string, sha = head, url = pending.url, watchedTarget: PullRequestWatchTarget = target,
+    mergeable = 'MERGEABLE') => observePullRequest(watchedTarget, {
+    run: async () => ({ code: 0, signal: null, stderr: Buffer.alloc(0), truncated: false,
+      stdout: Buffer.from(JSON.stringify({ ...pending, url, state, headRefOid: sha, headRefName: goal.branch,
+        baseRefName: goal.integrationBranch, mergeable })) }),
+  }, observations, { signal: new AbortController().signal, timeoutMs: 1000 }, join(directory, 'global'));
+
+  await expect(observe('OPEN')).resolves.toBe(head);
+  await expect(observe('CLOSED', 'b'.repeat(40))).resolves.toBeUndefined();
+  await expect(observe('CLOSED', head, 'https://github.com/example/repo/pull/4')).resolves.toBeUndefined();
+  expect(accept.mock.calls.filter(([input]) => input.event.kind === 'watch_observation'
+    && input.event.observation.kind === 'pr_changed')).toEqual([]);
+  await expect(observe('CLOSED')).resolves.toBeUndefined();
+  await expect(observe('CLOSED')).resolves.toBeUndefined();
+  await expect(observe('MERGED')).resolves.toBeUndefined();
+  const changes = accept.mock.calls.flatMap(([input]) => input.event.kind === 'watch_observation'
+    && input.event.observation.kind === 'pr_changed' ? [input] : []);
+  expect(changes).toMatchObject(['CLOSED', 'MERGED'].map((state) => ({
+    conversationId: managerId, event: { kind: 'watch_observation', observation: { kind: 'pr_changed', state, goalId: goal.id, url: pending.url } },
+  })));
+
+  accept.mockClear();
+  await expect(observe('OPEN', head, pending.url, target, 'CONFLICTING')).resolves.toBe(head);
+  expect(accept).toHaveBeenCalledTimes(1);
+  expect(accept.mock.calls[0]![0]).toMatchObject({ conversationId: managerId,
+    event: { kind: 'watch_observation', observation: { kind: 'pr_conflicting', goalId: goal.id, url: pending.url } } });
+  await store.update(goal.id, (current) => ({ ...current, pullRequest: pending,
+    completion: { ...current.completion!, pendingPullRequestBody: undefined, recoveredPullRequestBody: pending } }));
+  const [savedTarget] = await watched.pullRequests();
+  if (savedTarget === undefined) throw new Error('Expected a watch target for the saved PR');
+  await expect(observe('OPEN', head, pending.url, savedTarget, 'CONFLICTING')).resolves.toBe(head);
+  expect(accept).toHaveBeenCalledTimes(1);
+  expect(errors).not.toHaveBeenCalled();
+});
 
 it.each([true, false])('detects the structural revision flag without returning agreement history (pending=%s)', async pending => {
   const goal = goalRecord();

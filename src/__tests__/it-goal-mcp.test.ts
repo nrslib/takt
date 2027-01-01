@@ -3099,7 +3099,7 @@ if (args[4] === 'url,headRefOid') {
               const command = prStatus.command.getMockImplementation()!;
               prStatus.command.mockImplementation(async (...args) => args[0][4]?.includes('isCrossRepository')
                 ? JSON.stringify({ url: pullRequest.url, headRefName: branch, baseRefName: 'main',
-                  headRefOid: prHeadSha, isCrossRepository: false, body: prs[0]!.body })
+                  headRefOid: prHeadSha, isCrossRepository: false, body: prs[0]!.body, state: 'OPEN' })
                 : command(...args));
               prHeadSha = sha;
               if (scenario === 'preparation retry') {
@@ -3112,7 +3112,8 @@ if (args[4] === 'url,headRefOid') {
                 const { recoverObservedGoalPullRequest } = await import('../infra/goals/integration.js');
                 const signal = new AbortController().signal;
                 const recover = (authorize = async () => {}) =>
-                  recoverObservedGoalPullRequest(cwd, goalId, observed, 'en', signal, authorize);
+                  recoverObservedGoalPullRequest(cwd, goalId, observed, 'en', signal, authorize,
+                    { completed: false, awaiting_merge: false, progress: false, blocked: false, custom: false, question: false });
                 const edits = () => prStatus.command.mock.calls.filter(([args]) => args[1] === 'edit');
                 prHeadSha = previousHead;
                 expect(await recover()).toBeUndefined();
@@ -3123,7 +3124,7 @@ if (args[4] === 'url,headRefOid') {
                   if (++checks === 2) throw new Error('Manager role no longer active');
                 })).rejects.toThrow('Manager role no longer active');
                 expect(edits()).toHaveLength(0);
-                expect(await recover()).toMatchObject({ pullRequest });
+                expect(await recover()).toMatchObject({ current: { pullRequest } });
                 expect(await recover()).toBeUndefined();
                 expect(edits()).toHaveLength(1);
               }

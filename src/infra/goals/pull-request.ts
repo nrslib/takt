@@ -42,6 +42,7 @@ const TAKT_BODY_END = '<!-- takt:goal-pr:end -->';
 const PullRequestBodySchema = z.object({ body: z.string() });
 const RepositoryPullRequestSchema = PullRequestBodySchema.extend({
   url: z.string(), headRefName: z.string(), baseRefName: z.string(), isCrossRepository: z.boolean(), headRefOid: z.string(),
+  state: z.enum(['OPEN', 'CLOSED', 'MERGED']).optional(),
 });
 type BodyUpdateDeferral = 'deadline' | 'unconfirmed';
 type PreparedGoalPullRequest = NonNullable<Goal['pullRequest']> & { bodyUpdateDeferred?: BodyUpdateDeferral };
@@ -239,17 +240,17 @@ function goalPrObservationTarget(
 
 async function confirmPushedGoalPullRequest(
   cwd: string, target: GitHubPullRequestTarget, goal: Goal, head: string, previousHead: string | undefined,
-  githubRepo: string | undefined, summaryEnabled: boolean, signal: AbortSignal | undefined,
+  githubRepo: string | undefined, summaryEnabled: boolean, signal: AbortSignal | undefined, requireOpen = false,
 ): Promise<{ body?: string } | BodyUpdateDeferral> {
   const provider = new GitHubProvider(target);
   const read = async (readSignal: AbortSignal | undefined) => {
     if (githubRepo !== undefined) {
       const output = await runPrCommand(['pr', 'view', target.url, '--json',
-        'url,headRefName,baseRefName,isCrossRepository,headRefOid,body'], cwd, { signal: readSignal });
+        `url,headRefName,baseRefName,isCrossRepository,headRefOid,body${requireOpen ? ',state' : ''}`], cwd, { signal: readSignal });
       const details = RepositoryPullRequestSchema.parse(JSON.parse(output));
       requireGoalPullRequestRepository(details.url, githubRepo, target.number);
       return { head: details.headRefOid, headBranch: details.headRefName, baseBranch: details.baseRefName,
-        sameRepository: !details.isCrossRepository, body: details.body };
+        sameRepository: !details.isCrossRepository, body: details.body, state: details.state };
     }
     const details = await provider.fetchPrDetails(target.number, cwd, readSignal);
     if (details.number !== target.number || details.prUrl !== target.url) {
@@ -271,7 +272,7 @@ async function confirmPushedGoalPullRequest(
   if (previousHead === undefined) {
     const observed = await readMatchingGoal(active);
     active.throwIfAborted();
-    return observed.head === head ? observed : 'unconfirmed';
+    return observed.head === head && (!requireOpen || observed.state === 'OPEN') ? observed : 'unconfirmed';
   }
 
   const observations = { previous: false, different: false };
@@ -325,7 +326,7 @@ export async function retryGoalPullRequestBody(
   let previous: string;
   let body: string;
   try {
-    const observed = await confirmPushedGoalPullRequest(cwd, target, goal, completion.goalSha, undefined, repo, true, signal);
+    const observed = await confirmPushedGoalPullRequest(cwd, target, goal, completion.goalSha, undefined, repo, true, signal, true);
     if (typeof observed === 'string') return false;
     if (observed.body === undefined) throw new Error('Verified PR body is unavailable');
     previous = observed.body;

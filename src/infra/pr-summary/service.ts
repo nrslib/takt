@@ -153,6 +153,7 @@ interface ObservedRefresh {
   readonly observation: PrSummaryObservation;
   readonly authorize: SummaryEditAuthorization;
   readonly initialSummary: boolean;
+  readonly requireOpen?: true;
 }
 
 async function observePublishedPr(
@@ -311,12 +312,13 @@ export async function refreshObservedGoalPrSummary(
     if (!matchesObservedGoalPr(goal, observed) || goal.completion?.pendingPullRequestBody !== undefined) return;
     const key = summaryKey('pr', summaryPrTarget(observed.url).key);
     const stored = await readPublishedSummaryMetadata(cwd, key, summarySignal(signal));
-    const initialSummary = stored === undefined && matchesRecoveredGoalPr(goal, observed);
+    const recovered = matchesRecoveredGoalPr(goal, observed);
+    const initialSummary = stored === undefined && recovered;
     if (!initialSummary && !shouldRefreshObservedSummary(stored, observed.head)) return;
     await publishPrSummary({ cwd, executionDirectory: cwd, goal, signal, url: observed.url,
       selection: { number: observed.number, publishedUrl: observed.url }, head: observed.head,
       headBranch: observed.headBranch, baseBranch: observed.baseBranch,
-      observedRefresh: { observation: observed, authorize, initialSummary } });
+      observedRefresh: { observation: observed, authorize, initialSummary, requireOpen: recovered ? true : undefined } });
   });
 }
 
@@ -452,7 +454,8 @@ async function publishPrSummary(
     const publishMode = config?.publish ?? 'text';
     if (input.previousHead !== undefined && input.previousHead === input.head) return;
     const signal = summarySignal(input.signal);
-    const target = verifySummaryPrTarget(cwd, input.url, input.selection ?? {});
+    const target = { ...verifySummaryPrTarget(cwd, input.url, input.selection ?? {}),
+      requireOpen: input.observedRefresh?.requireOpen };
     const head = input.head ?? await readSummaryHead(executionDirectory, signal);
     if (head === undefined || head === input.previousHead) return;
     const remote = await readPrHeadWithRetry((active) => inspectSummaryPr(cwd, target, active), {

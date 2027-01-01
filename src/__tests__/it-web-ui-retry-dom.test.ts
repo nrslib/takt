@@ -494,7 +494,7 @@ function createDocument() {
   const summaryDialog = document.addElement('#project-summaries', document.createElement('dialog'));
   for (const [selector, tag] of [
     ['#project-summaries-status', 'p'], ['#project-summaries-list', 'ul'],
-    ['#project-summary-page', 'iframe'], ['#project-summaries-more', 'button'],
+    ['#project-summary-status', 'p'], ['#project-summary-page', 'iframe'], ['#project-summaries-more', 'button'],
   ] as const) {
     const node = document.addElement(selector, document.createElement(tag));
     node.remove();
@@ -555,6 +555,7 @@ function retryChatSession() {
 }
 
 describe('Web UI Retry 本番 DOM 経路', () => {
+  let nextSummaryPage: Promise<void> | undefined;
   const requests: RequestRecord[] = [];
   let document: FakeDocument;
   let messageRequests = 0;
@@ -585,6 +586,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
 
   beforeEach(async () => {
     vi.resetModules();
+    nextSummaryPage = undefined;
     requests.length = 0;
     messageRequests = 0;
     goRequests = 0;
@@ -620,8 +622,10 @@ describe('Web UI Retry 本番 DOM 経路', () => {
         return jsonResponse({ pages: [{ key: 'first', title: 'First summary' }], next: 'first' });
       }
       if (path === '/api/summaries?project=project-1&after=first') {
+        await nextSummaryPage;
         return jsonResponse({ pages: [{ key: 'second', title: 'Second summary' }], next: null });
       }
+      if (path === '/api/summaries?project=project-1&key=first') return jsonResponse({ error: 'Unavailable' }, 503);
       if (path === '/api/projects') return jsonResponse({ projects: [], warnings: [] });
       if (path === '/api/tasks') {
         return jsonResponse({ tasks: [task], warnings: [] });
@@ -719,6 +723,26 @@ describe('Web UI Retry 本番 DOM 経路', () => {
     await flush();
     expect(list.children.map((item) => item.textContent)).toEqual(['First summary', 'Second summary']);
     expect(more.hidden).toBe(true);
+  });
+
+  it('keeps a summary detail error after the pending next page arrives', async () => {
+    document.nodes.get('#project')!.value = 'project-1';
+    const list = document.nodes.get('#project-summaries-list')!;
+    const dialog = document.nodes.get('#project-summaries')!;
+    let resolvePage!: () => void;
+    nextSummaryPage = new Promise<void>((resolve) => { resolvePage = resolve; });
+
+    document.nodes.get('#open-project-summaries')!.dispatchEvent('click');
+    await flush();
+    document.nodes.get('#project-summaries-more')!.dispatchEvent('click');
+    list.children[0]!.querySelector('button')!.dispatchEvent('click');
+    await flush();
+    expect(dialog.textContent).toMatch(/成果のまとめを読み込めませんでした|Could not load the result summary/u);
+
+    resolvePage();
+    await flush();
+    expect(list.children.map((item) => item.textContent)).toEqual(['First summary', 'Second summary']);
+    expect(dialog.textContent).toMatch(/成果のまとめを読み込めませんでした|Could not load the result summary/u);
   });
 
   it('leaves the task surface open when Escape dismisses the summary dialog', async () => {

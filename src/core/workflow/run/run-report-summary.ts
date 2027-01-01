@@ -437,7 +437,7 @@ export function readRunRequirementResults(
   if (header !== undefined) {
     const criterionColumn = findColumn(header, /要件|requirement|subject|対象/i);
     const resultColumn = findColumn(header, /充足|status|状態/i);
-    const evidenceColumn = findColumn(header, /根拠|証拠|evidence/i);
+    const evidenceColumn = findColumn(header, /根拠|証拠|evidence|grounds/i);
     if (criterionColumn >= 0 && resultColumn >= 0) {
       return rows.slice(headerIndex + 1).flatMap((row) => {
         const criterion = cleanCell(row[criterionColumn]);

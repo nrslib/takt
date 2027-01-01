@@ -342,7 +342,8 @@ function selectedProjectId() {
 }
 
 const summaryDialog = document.querySelector('#project-summaries');
-const summaryStatus = document.querySelector('#project-summaries-status');
+const summaryListStatus = document.querySelector('#project-summaries-status');
+const summaryPageStatus = document.querySelector('#project-summary-status');
 const summaryList = document.querySelector('#project-summaries-list');
 const summaryFrame = document.querySelector('#project-summary-page');
 const summaryMore = document.querySelector('#project-summaries-more');
@@ -355,6 +356,8 @@ summaryDialog.addEventListener('close', () => {
   summaryListing?.request.abort();
   summaryPageRequest?.abort();
   summaryListing = undefined;
+  summaryListStatus.textContent = '';
+  summaryPageStatus.textContent = '';
   summaryList.replaceChildren();
   summaryMedia.replaceChildren();
   summaryFrame.hidden = true;
@@ -368,23 +371,23 @@ async function showSummaryPage(project, key) {
   const { signal } = summaryPageRequest;
   summaryFrame.hidden = true;
   summaryMedia.replaceChildren();
-  summaryStatus.textContent = t('app.summaryLoading');
+  summaryPageStatus.textContent = t('app.summaryLoading');
   try {
     const { html, media } = await getSummaryPage(project, key, signal);
     if (signal.aborted) return;
     summaryFrame.srcdoc = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'">${html}`;
     summaryFrame.hidden = false;
     renderSummaryMedia(summaryMedia, media);
-    summaryStatus.textContent = '';
+    summaryPageStatus.textContent = '';
   } catch {
-    if (!signal.aborted) summaryStatus.textContent = t('app.summaryError');
+    if (!signal.aborted) summaryPageStatus.textContent = t('app.summaryError');
   }
 }
 
 async function loadSummaryPages(listing) {
   const { project, request: { signal } } = listing;
   summaryMore.disabled = true;
-  summaryStatus.textContent = t('app.summaryLoading');
+  summaryListStatus.textContent = t('app.summaryLoading');
   try {
     const { pages, next } = await getSummaryPages(project, signal, listing.next);
     if (signal.aborted) return;
@@ -399,9 +402,9 @@ async function loadSummaryPages(listing) {
       summaryList.append(item);
     }
     summaryMore.hidden = next === null;
-    summaryStatus.textContent = summaryList.children.length === 0 && next === null ? t('app.summaryEmpty') : '';
+    summaryListStatus.textContent = summaryList.children.length === 0 && next === null ? t('app.summaryEmpty') : '';
   } catch {
-    if (!signal.aborted) summaryStatus.textContent = t('app.summaryError');
+    if (!signal.aborted) summaryListStatus.textContent = t('app.summaryError');
   } finally {
     if (!signal.aborted) summaryMore.disabled = false;
   }

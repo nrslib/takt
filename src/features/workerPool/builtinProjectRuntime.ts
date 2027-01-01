@@ -10,7 +10,7 @@ import { invalidateGlobalConfigCache, resolveConfigValue, resolveWorkflowConfigV
 import { acquireProjectExecutionLock, getProjectExecutionOwner, ProjectExecutionAlreadyRunningError,
   type ProjectExecutionLock } from '../../infra/task/project-execution-lock.js';
 import { saveManagerEvent } from '../../infra/goals/events.js';
-import { publishGoalTaskCompletion, resolveManagerNotificationOptions } from '../manager/notifications.js';
+import { publishGoalTaskCompletion, resolveManagerNotificationOptions, sendSavedGoalNotifications } from '../manager/notifications.js';
 import { deliverSlackPrState } from '../manager/slackPrFailureDelivery.js';
 import { executeRunTaskAndCompleteWithDetails } from '../tasks/execute/runTaskExecution.js';
 import { CLAIM_RETRY_INTERVAL_MS, failInterruptedTasksWithGoalEvents } from '../tasks/execute/claimTasks.js';
@@ -233,11 +233,17 @@ export class BuiltinProjectRuntime implements WorkerProject {
     const directory = getGlobalConfigDir();
     const authorize = () => this.assertSummaryManager(directory, observation.managerId);
     await this.trackPreparation(this.withAssignedGithubAccount(async () => {
+      const { policy, webhookUrl } = resolveManagerNotificationOptions(this.cwd);
       const recovered = await recoverObservedGoalPullRequest(this.cwd, observation.goalId, observation,
-        resolveConfigValue(this.cwd, 'language'), signal, authorize);
-      if (recovered?.notifications?.some((notice) => notice.prFailure !== undefined)) {
-        const { webhookUrl } = resolveManagerNotificationOptions(this.cwd);
-        if (webhookUrl !== undefined) await deliverSlackPrState(this.cwd, observation.goalId, webhookUrl, null);
+        resolveConfigValue(this.cwd, 'language'), signal, authorize, policy);
+      if (recovered !== undefined && webhookUrl !== undefined) {
+        signal.throwIfAborted();
+        await authorize();
+        if (recovered.previous.pullRequest === undefined) {
+          await sendSavedGoalNotifications(this.cwd, recovered.previous, recovered.current, webhookUrl);
+        } else if (recovered.current.notifications?.some((notice) => notice.prFailure !== undefined)) {
+          await deliverSlackPrState(this.cwd, observation.goalId, webhookUrl, null);
+        }
       }
       await refreshObservedGoalPrSummary(this.cwd, observation.goalId, observation, signal, authorize);
     }, operationDeadline, signal, observation.managerId));

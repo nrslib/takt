@@ -27,7 +27,7 @@ import { DaemonPersistedFiles } from '../infra/daemon/persistedFiles.js';
 import * as privateFiles from '../infra/daemon/privateFile.js';
 import { initGitProvider } from '../infra/git/index.js';
 import { withGoalAgreementLock } from '../infra/goals/agreement-lock.js';
-import { completeGoal } from '../infra/goals/integration.js';
+import { checkGoalCompletion, completeGoal } from '../infra/goals/integration.js';
 import { goalAgreement } from '../infra/goals/revision.js';
 import { GoalStore } from '../infra/goals/store.js';
 import { runPrCommand } from '../infra/github/pr-command.js';
@@ -41,6 +41,7 @@ import { listSummaryPages, readSummaryMetadata, readSummaryPage, summaryKey } fr
 import { inspectSummaryPr, replacePublicSummary, summaryPrTarget, updatePublicSummary, verifySummaryPrTarget,
   type RunPublicationAttempt } from '../infra/pr-summary/target.js';
 import { createGitEnvironment } from '../infra/task/git-environment-settings.js';
+import * as slackWebhook from '../shared/utils/slackWebhook.js';
 import { TaskRunner } from '../infra/task/runner.js';
 import * as conflictResolver from '../infra/service/runSyncConflictResolver.js';
 import * as syncGit from '../infra/workflow/system/system-effect-git-helpers.js';
@@ -337,7 +338,7 @@ describe('publication of a non-goal PR result summary', () => {
         return '';
       }
       if (args[4] === 'body') return JSON.stringify({ body });
-      return JSON.stringify({ url, headRefOid: remoteHead, headRefName: 'feature', baseRefOid: base, baseRefName: 'main' });
+      return JSON.stringify({ url, headRefOid: remoteHead, headRefName: 'feature', baseRefOid: base, baseRefName: 'main', state: 'OPEN' });
     });
   });
 
@@ -2979,6 +2980,90 @@ describe('publication of a non-goal PR result summary', () => {
     } finally { await runtime.close(); }
   });
 
+  it.each([
+    ['first', 'OPEN', true, 1], ['saved', 'OPEN', true, 0], ['first', 'OPEN', false, 0],
+    ['first', 'CLOSED', true, 0], ['first', 'MERGED', true, 0], ['first', 'closes during summary', true, 1],
+    ['first', 'loses assignment', true, 0],
+  ] as const)('publishes a deferred %s PR with state %s and notifications=%s', async (publication, state, enabled, noticeCount) => {
+    await writeFile(join(cwd, '.takt', 'config.yaml'), `provider: mock\nmanager:\n  notifications:\n    awaiting_merge: ${enabled}\n`);
+    invalidateAllResolvedConfigCache();
+    const pullRequest = { number: 3, url };
+    const store = new GoalStore(cwd);
+    const goal = await store.create({
+      ...goalRecord(), branch: 'feature', status: 'awaiting_merge', ...(publication === 'saved' ? { pullRequest } : {}),
+      completion: { goalBranch: 'feature', targetBranch: 'main', goalSha: second, summary: 'Reviewed goal evidence',
+        humanChecks: 'Open the result', instructions: [], pendingPullRequestBody: pullRequest,
+        changeSummary: { filesChanged: 0, additions: 0, deletions: 0, files: [], truncated: false, totalsTruncated: false } },
+    });
+    remoteHead = second;
+    const managerId = conversationId({ kind: 'repository', repositoryDirectory: cwd });
+    const observation = { managerId, goalId: goal.id, ...pullRequest, head: second, headBranch: 'feature', baseBranch: 'main' };
+    vi.spyOn(slackWebhook, 'getSlackWebhookUrl').mockReturnValue('https://example.invalid/fixture-webhook');
+    const send = vi.spyOn(slackWebhook, 'sendSlackNotification').mockResolvedValue(undefined);
+    const run = vi.mocked(runPrCommand).getMockImplementation()!;
+    vi.mocked(runPrCommand).mockImplementation(async (...args) => {
+      if (args[0][4]?.includes('isCrossRepository')) {
+        return JSON.stringify({ url, headRefName: 'feature', baseRefName: 'main', headRefOid: remoteHead,
+          isCrossRepository: false, body, state: state === 'closes during summary' || state === 'loses assignment' ? 'OPEN' : state });
+      }
+      const output = await run(...args);
+      if (state === 'loses assignment' && args[0][1] === 'edit') {
+        await new DirectorManagerStateStore(getGlobalConfigDir()).setFired(managerId, true, new AbortController().signal);
+      }
+      return args[0][4]?.includes('baseRefOid') ? JSON.stringify({
+        ...JSON.parse(output), state: state === 'closes during summary' ? 'CLOSED' : state,
+      }) : output;
+    });
+    const runtime = new BuiltinProjectRuntime(cwd, vi.fn(), vi.fn());
+    try {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const refreshed = runtime.refreshPrSummary(observation, Date.now() + 30_000);
+        if (state === 'loses assignment') await expect(refreshed).rejects.toThrow();
+        else await refreshed;
+      }
+      const saved = await store.get(goal.id);
+      expect(saved.notifications?.filter(({ source }) => source === 'goal_pr_published') ?? []).toHaveLength(noticeCount);
+      expect(send).toHaveBeenCalledTimes(noticeCount);
+      if (noticeCount === 1) expect(send).toHaveBeenCalledWith('https://example.invalid/fixture-webhook', expect.stringContaining(url));
+      if (state === 'OPEN' || state === 'closes during summary') expect(saved.pullRequest).toEqual(pullRequest);
+      const edits = vi.mocked(runPrCommand).mock.calls.filter(([command]) => command[1] === 'edit');
+      if (state === 'closes during summary' || state === 'loses assignment') {
+        expect(await readSummaryMetadata(cwd, summaryKey('pr', url))).toBeUndefined();
+        expect(edits).toHaveLength(1);
+        if (state === 'loses assignment') expect(saved.completion?.pendingPullRequestBody).toEqual(pullRequest);
+      } else if (state !== 'OPEN') {
+        expect(saved.completion?.pendingPullRequestBody).toEqual(pullRequest);
+        expect(edits).toHaveLength(0);
+      }
+    } finally {
+      send.mockRestore();
+      vi.mocked(slackWebhook.getSlackWebhookUrl).mockRestore();
+      await runtime.close();
+    }
+  });
+
+  it.each(['MERGED', 'CLOSED'] as const)('checks a verified pending PR when it was already %s', async (state) => {
+    git(['remote', 'remove', 'origin']);
+    const pullRequest = { number: 3, url };
+    const goal = await new GoalStore(cwd).create({
+      ...goalRecord(), branch: 'feature', status: 'awaiting_merge',
+      completion: { goalBranch: 'feature', targetBranch: 'main', goalSha: second, summary: 'Reviewed goal evidence',
+        humanChecks: 'Open the result', instructions: [], pendingPullRequestBody: pullRequest,
+        changeSummary: { filesChanged: 0, additions: 0, deletions: 0, files: [], truncated: false, totalsTruncated: false } },
+    });
+    // The reported merge commit has no ancestry relationship to the reviewed PR commit.
+    vi.mocked(runPrCommand).mockResolvedValue(JSON.stringify({ ...pullRequest, headRefName: 'feature', baseRefName: 'main',
+      headRefOid: first, baseRefOid: base, mergeCommit: state === 'MERGED' ? { oid: base } : null, state }));
+    const notifications = { completed: false, awaiting_merge: false, progress: false, blocked: false, custom: false, question: false };
+    await expect(checkGoalCompletion(cwd, goal.id, undefined, notifications)).resolves.toMatchObject({ included: false });
+    expect(runPrCommand).toHaveBeenCalledOnce();
+    vi.mocked(runPrCommand).mockResolvedValue(JSON.stringify({ ...pullRequest, headRefName: 'feature', baseRefName: 'main',
+      headRefOid: second, baseRefOid: base, mergeCommit: state === 'MERGED' ? { oid: base } : null, state }));
+    const result = await checkGoalCompletion(cwd, goal.id, undefined, notifications);
+    expect(result).toMatchObject({ included: state === 'MERGED' });
+    expect(vi.mocked(runPrCommand).mock.calls.some(([command]) => command[1] === 'edit')).toBe(false);
+  });
+
   it.each(['observer', 'manual'] as const)('retries the first summary after a recovered PR body (%s)', async (entry) => {
     if (entry === 'manual') {
       const origin = join(cwd, '.takt', 'fixture-origin.git');
@@ -3001,7 +3086,7 @@ describe('publication of a non-goal PR result summary', () => {
     const key = summaryKey('pr', url);
     const run = vi.mocked(runPrCommand).getMockImplementation()!;
     vi.mocked(runPrCommand).mockImplementation(async (...args) => args[0][4]?.includes('isCrossRepository')
-      ? JSON.stringify({ url, headRefName: 'feature', baseRefName: 'main', headRefOid: remoteHead, isCrossRepository: false, body })
+      ? JSON.stringify({ url, headRefName: 'feature', baseRefName: 'main', headRefOid: remoteHead, isCrossRepository: false, body, state: 'OPEN' })
       : run(...args));
     const write = privateFiles.writePrivateFile;
     let rejected = 0;
