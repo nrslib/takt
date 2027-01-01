@@ -1351,7 +1351,11 @@ OpenCode 的远程 MCP 服务器只要有一个认证请求头从 `credentials.y
 
 调用至少授权一个中继目标时，才会应用受保护启动的限制。仅通过环境变量进行认证的服务器可以直接连接，即使同一分配中包含未获授权且使用文件凭据的服务器。
 
-此中继支持 OpenCode 2.0.18 和 2.2.5，并使用 TAKT 管理的配置。此启动方式不读取项目的 `opencode.json`，也无法使用其中配置的插件等扩展。若同时使用 OpenCode 全局配置或扩展、配置路径覆盖、本地 MCP 服务器或已保存的外部集成，TAKT 会在启动前拒绝并说明原因。无法检查保存的数据或确认旧版认证迁移完成时，TAKT 也会拒绝启动。中继也拒绝显式的 `type: sse`、含用户信息或片段的 URL、无效或重复的请求头，以及 `Content-Length` 和 `Accept` 等保留请求头。
+此中继支持 OpenCode 2.0.18 和 2.2.5。TAKT 检查 `OPENCODE_CONFIG_DIR` 中的 `opencode.json` 和 `opencode.jsonc` 后，将设置交给 OpenCode。提供商设置和已有的 MCP 定义仍然可用。目录的相对路径以启动 OpenCode 时的工作目录为基准，配置中的相对文件引用以原来的配置目录为基准。`model` 可以是 `provider/model` 格式的字符串，也可以是包含 `providerID` 和 `model` 的对象。TAKT 中显式指定的模型优先。`runtime.yaml` 和配置目录中定义的本地 MCP 服务器接收的 OpenCode 服务器密码和中继启动标记均为空值。
+
+如果配置目录中的 MCP 与已获授权的中继目标同名，则优先使用 `runtime.yaml` 中的定义。中继仅向 `runtime.yaml` 中配置的 HTTP(S) 目标发送来自凭据文件的认证请求头。
+
+如果配置目录中配置了在 OpenCode 进程内运行的插件、工具扩展或外部提供商软件包，TAKT 会拒绝启动。受保护启动时，OpenCode 会跳过项目配置。TAKT 也会在启动中继前拒绝 `OPENCODE_CONFIG`、`OPENCODE_CLI_CONFIG_CONTENT`、OpenCode 全局配置或扩展以及已保存的外部集成。无法检查保存的数据或确认旧版认证迁移完成时，TAKT 也会拒绝启动。中继拒绝显式的 `type: sse`、含用户信息或片段的 URL、无效或重复的请求头，以及 `Content-Length` 和 `Accept` 等保留请求头。
 
 `runtime.yaml` 的顶层 `mcp` 部分定义 MCP server，并将其分配给 agent。它与 `provider` 并列，也可以在没有 `provider` 部分时单独启用。此时 provider/model 仍通过旧版 `config.yaml` 解析，同时向 agent 提供 MCP server。
 

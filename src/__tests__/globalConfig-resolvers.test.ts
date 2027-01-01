@@ -136,7 +136,8 @@ describe('credential files in typed config resolution', () => {
 
     const messages = [...nodeWarning.mock.calls, ...consoleWarning.mock.calls].map((args) => args.map(String).join(' '));
     expect(messages.some((message) =>
-      message.includes('config.yaml') && message.includes(yamlKey) && message.includes('credentials.yaml'))).toBe(true);
+      message.includes('config.yaml') && message.includes(yamlKey) && message.includes('credentials.yaml')
+      && /next (?:release|version)/iu.test(message) && /error|reject/iu.test(message))).toBe(true);
     expect(messages.some((message) => message.includes(legacy))).toBe(false);
 
     rmSync(globalFile);

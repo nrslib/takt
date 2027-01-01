@@ -83,14 +83,14 @@ describe('runtime-provider loader — mcp merge (MCP-MERGE)', () => {
       }
     }
 
-    async function configuredSdkServer(server: Record<string, unknown>) {
+    async function configuredSdkServer(server: Record<string, unknown>, project?: string) {
       writeRuntimeYaml(projectDir, [JSON.stringify({
         version: 1,
         mcp: { defaults: { servers: ['auth'] }, servers: { auth: server } },
       })]);
       const runtime = resolveRuntimeProviderFile({ globalConfigDir: globalDir, projectConfigDir: projectDir });
       if (runtime?.mcp === undefined) throw new Error('Expected a loaded MCP section');
-      const resolved = resolveMcpAssignment(runtime.mcp, context);
+      const resolved = resolveMcpAssignment(runtime.mcp, context, project);
       const adapter = createClaudeSdkMcpAdapter();
       adapter.validate(resolved);
       const prepared = await adapter.prepare(resolved, { cwd: root });
@@ -223,6 +223,96 @@ describe('runtime-provider loader — mcp merge (MCP-MERGE)', () => {
       expect(JSON.stringify(await configuredSdkServer(server)) === JSON.stringify(server)).toBe(true);
       expectLiteralWarning('url.userinfo');
       expectLiteralWarning('url.token');
+    });
+
+    it.each([
+      ['fragment start', `https://example.invalid/mcp?view=compact#auth=${token}`, 'auth'],
+      ['fragment parameter', `https://example.invalid/mcp#view=compact&token=${token}`, 'token'],
+      ['fragment query', `https://example.invalid/mcp#section?token=${token}`, 'token'],
+      ['fragment value starting with a question mark', `https://example.invalid/mcp#auth=?${token}`, 'auth'],
+    ])('uses a legacy URL credential at the %s and warns about its key', async (_location, url, key) => {
+      const server = await configuredSdkServer({ type: 'http', url });
+
+      expect(server).toHaveProperty('url', url);
+      expectLiteralWarning(`url.${key}`);
+    });
+
+    it.each([
+      ['authentication follows a fragment section', `section?auth=fixture-first&secret=${token}`],
+      ['authentication contains another key-like string', `auth=?fixture-private-key=fixture-tail&secret=${token}`],
+    ])('warns only for independent fragment credentials when %s', async (_case, fragment) => {
+      const url = `https://example.invalid/mcp#${fragment}`;
+
+      expect(await configuredSdkServer({ type: 'http', url })).toHaveProperty('url', url);
+      const [warning] = warnings();
+      expect(warnings()).toHaveLength(1);
+      expect(warning).toContain('"mcp.servers.auth.url.auth", "mcp.servers.auth.url.secret"');
+      expect(warning).toContain('credentials.yaml');
+      expect(warning).toContain('next release');
+      for (const value of ['fixture-first', 'fixture-private-key', 'fixture-tail', token]) {
+        expect(warning).not.toContain(value);
+      }
+    });
+
+    it('preserves a URL with encoded delimiters and a fragment flag without a migration warning', async () => {
+      const url = `https://example.invalid/mcp%23auth%3D${token}#view=${token}&auth`;
+      const server = await configuredSdkServer({ type: 'http', url });
+
+      expect(server).toHaveProperty('url', url);
+      expect(warnings()).toHaveLength(0);
+    });
+
+    it.each([
+      ['environment', 'fixture-env-source', token, 'fixture-env-source'],
+      ['project', undefined, token, token],
+      ['global', undefined, undefined, 'fixture-global-source'],
+    ])('uses the %s credential in a query reference without a warning', async (_source, env, local, expected) => {
+      vi.stubEnv('MCP_TOKEN', env);
+      vi.stubEnv('TAKT_CONFIG_DIR', globalDir);
+      const project = join(root, 'project');
+      const localDir = join(project, '.takt');
+      mkdirSync(globalDir, { recursive: true });
+      mkdirSync(localDir, { recursive: true });
+      writeFileSync(join(globalDir, 'credentials.yaml'), 'mcp: { servers: { auth: { MCP_TOKEN: fixture-global-source } } }\n');
+      if (local !== undefined) {
+        writeFileSync(join(localDir, 'credentials.yaml'), `mcp: { servers: { auth: { MCP_TOKEN: ${local} } } }\n`);
+      }
+
+      const server = await configuredSdkServer({
+        type: 'http', url: 'https://example.invalid/mcp?auth=${MCP_TOKEN}',
+      }, project);
+
+      expect(server).toHaveProperty('url', `https://example.invalid/mcp?auth=${expected}`);
+      expect(warnings()).toHaveLength(0);
+    });
+
+    it('resolves an existing environment reference in a fragment without a warning', async () => {
+      vi.stubEnv('MCP_TOKEN', token);
+      const server = await configuredSdkServer({
+        type: 'http', url: 'https://example.invalid/mcp#section?token=${MCP_TOKEN}',
+      });
+
+      expect(server).toHaveProperty('url', `https://example.invalid/mcp#section?token=${token}`);
+      expect(warnings()).toHaveLength(0);
+    });
+
+    it.each([
+      'https://example.invalid/mcp#section?token=${MCP_TOKEN}',
+      'https://example.invalid/mcp#view=${MCP_TOKEN}',
+      'https://example.invalid/mcp#view=compact%26auth%3D${MCP_TOKEN}',
+    ])('rejects a file-backed fragment reference in %s', async (url) => {
+      vi.stubEnv('MCP_TOKEN', undefined);
+      vi.stubEnv('TAKT_CONFIG_DIR', globalDir);
+      const project = join(root, 'project');
+      const localDir = join(project, '.takt');
+      mkdirSync(localDir, { recursive: true });
+      writeFileSync(join(localDir, 'credentials.yaml'), `mcp: { servers: { auth: { MCP_TOKEN: ${token} } } }\n`);
+
+      const preparation = configuredSdkServer({ type: 'http', url }, project);
+
+      await expect(preparation).rejects.toThrow(/MCP_TOKEN/);
+      await expect(preparation).rejects.not.toThrow(token);
+      expect(warnings()).toHaveLength(0);
     });
 
     it('uses the environment, project, and global candidates in order for one header reference', async () => {

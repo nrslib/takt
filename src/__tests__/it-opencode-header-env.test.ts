@@ -1,8 +1,8 @@
 import type { ChildProcess } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer, type RequestListener } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getGlobalConfigDir } from '../infra/config/paths.js';
@@ -12,6 +12,7 @@ import { resolveOpenCodeRuntime } from '../infra/opencode/runtime.js';
 import { acquireOpenCodeClient, resetSharedServerPool, type OpenCodeMcpRelayAccess } from '../infra/opencode/server-pool.js';
 import * as relayModule from '../infra/opencode/mcp-relay.js';
 import { TAKT_MCP_RELAY_HEADER, TAKT_MCP_RELAY_INPUT } from '../infra/opencode/v2-contract.js';
+import type { OpenCodeConfigModel } from '../infra/opencode/v2-config.js';
 import { createOpenCodeMcpAdapter } from '../infra/providers/mcp/opencode.js';
 import { withExecutionEnvironment } from '../shared/utils/execution-env.js';
 import * as spawnModule from '../shared/utils/spawn.js';
@@ -55,7 +56,7 @@ describe('OpenCode native MCP header environment references', () => {
   }, 90_000);
 
   it.skipIf(executable === undefined)('connects directly with an override and an unapproved file-backed server in the same assignment', async () => {
-    const result = await probeOpenCodeHeaders(executable!, 'fixed', true);
+    const result = await probeOpenCodeHeaders(executable!, 'fixed', 'unapproved');
     expect(result.observations.map(({ connected, reused }) => ({ connected, reused }))).toEqual([
       { connected: true, reused: false }, { connected: true, reused: true }, { connected: true, reused: false },
     ]);
@@ -63,7 +64,7 @@ describe('OpenCode native MCP header environment references', () => {
       expect(headers.length).toBeGreaterThan(0);
       expect(headers.every((entry) => entry.authorization === 'Bearer synthetic-access-fragment.signature-fragment')).toBe(true);
     }
-    expect(result.protectedRequests).toBe(0);
+    expect(result.protectedHeaders).toHaveLength(0);
     expect(result.startups).toHaveLength(2);
     for (const startup of result.startups) {
       expect(startup.configOverride).toBe(true);
@@ -72,6 +73,75 @@ describe('OpenCode native MCP header environment references', () => {
       expect(Object.keys(JSON.parse(startup.content).mcp.servers)).toEqual(['direct']);
     }
   }, 90_000);
+
+  it.skipIf(executable === undefined)('selects the configured default model and executes both local and authorized remote MCP tools', async () => {
+    const result = await probeOpenCodeHeaders(executable!, 'fixed', 'authorized');
+    expect(result.observations.map(({ reused }) => reused)).toEqual([false, true, false]);
+    for (const observation of result.observations) {
+      expect(observation.connected).toBe(true);
+      expect(observation.resolvedModel).toEqual({ providerID: 'fixture', modelID: 'default' });
+      expect(observation.registeredTools).toEqual(['local_echo', 'protected_echo']);
+      expect(observation.toolResults).toEqual(['local-tool-result', 'protected-tool-result']);
+    }
+    expect(result.protectedHeaders.length).toBeGreaterThan(0);
+    expect(result.protectedHeaders.every((headers) => headers.authorization === 'Bearer synthetic-file-only-token')).toBe(true);
+    expect(result.localEnvironment).toEqual({ fileValue: false, startupAuthorization: false });
+    for (const startup of result.startups) {
+      expect(startup).toMatchObject({ configOverride: false, relayInput: true, fileValueInEnvironment: false });
+      for (const material of [startup.content, JSON.stringify(startup.args), startup.output]) {
+        expect(material).not.toContain('synthetic-file-only-token');
+      }
+    }
+  }, 90_000);
+
+  it.skipIf(executable === undefined).each([
+    { mcp: 'distinct', modelSource: 'environment' },
+    { mcp: 'same-name', modelSource: 'file' },
+  ] as const)(
+    'uses directory settings and runtime MCP authentication before and after migration with $modelSource model selection and $mcp MCP definitions',
+    async (directoryConfig) => {
+      const result = await probeOpenCodeHeaders(executable!, 'fixed', 'authorized', directoryConfig);
+      for (const source of ['environment', 'file'] as const) {
+        const observations = result.observations.filter((observation) => observation.source === source);
+        expect(observations.map(({ reused }) => reused)).toEqual([false, true, false]);
+        for (const observation of observations) {
+          expect(observation.connected).toBe(true);
+          expect(observation.resolvedModel).toEqual({ providerID: 'fixture', modelID: 'default' });
+          expect(observation.registeredTools).toEqual(['local_echo', 'protected_echo']);
+          expect(observation.toolResults).toEqual(['local-tool-result', 'protected-tool-result']);
+          expect(observation.instructionObserved).toBe(true);
+          expect(observation.references).toHaveLength(5);
+          expect(observation.references).toEqual(expect.arrayContaining([
+            { name: 'docs', description: 'Product documentation', source: { type: 'local', path: 'product-docs' } },
+            { name: 'manual', source: { type: 'local', path: 'product-docs' } },
+            { name: 'git', source: { type: 'git', repository: 'fixture/product-docs' } },
+            { name: 'home', source: { type: 'local', path: 'home-docs' } },
+            { name: 'absolute', source: { type: 'local', path: 'absolute-docs' } },
+          ]));
+          expect(observation.localEnvironment).toMatchObject({ fixtureEnvironment: 'directory-local-setting' });
+          if (source === 'file') {
+            expect(observation.localEnvironment).toMatchObject({ fileValue: false, startupAuthorization: false });
+          }
+        }
+        const headers = observations.flatMap((observation) => observation.protectedHeaders);
+        expect(headers.length).toBeGreaterThan(0);
+        expect(headers.every(({ authorization }) => authorization === 'Bearer synthetic-file-only-token')).toBe(true);
+      }
+      expect(result.directoryCollisionRequests).toBe(0);
+      expect(result.protectedHeaders.every(({ authorization }) => authorization === 'Bearer synthetic-file-only-token')).toBe(true);
+      expect(result.startups.map(({ relayInput }) => relayInput)).toEqual([false, false, true, true]);
+      for (const startup of result.startups.filter(({ relayInput }) => relayInput)) {
+        expect(startup.fileValueInEnvironment).toBe(false);
+        expect(startup.directoryConfig).toContain('{file:');
+        expect(startup.directoryConfig).not.toContain('model.txt');
+        expect(JSON.parse(startup.directoryConfig!)).toHaveProperty('model', 'fixture/default');
+        for (const material of [startup.content, startup.directoryConfig, JSON.stringify(startup.args), startup.output]) {
+          expect(material).not.toContain('synthetic-file');
+          expect(material).not.toContain('only-token');
+        }
+      }
+    }, 90_000,
+  );
 });
 
 const projectToken = 'fixture-mcp-file-project-token';
@@ -85,7 +155,8 @@ const toolsListRequest = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/
 const openCodeFixture = [
   "import { createServer } from 'node:http';",
   "import { execFileSync } from 'node:child_process';",
-  "import { readFileSync } from 'node:fs';",
+  "import { existsSync, readFileSync } from 'node:fs';",
+  "import { join } from 'node:path';",
   'const port = Number(process.argv[1].split("=")[1]);',
   'const config = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT);',
   `const input = process.env.${TAKT_MCP_RELAY_INPUT} === '1' ? JSON.parse(readFileSync(0, 'utf8')) : undefined;`,
@@ -99,8 +170,20 @@ const openCodeFixture = [
   'const shell = execFileSync("/bin/sh", ["-c", "env"], { encoding: "utf8" });',
   'const envValues = Object.entries(process.env).filter(([name]) => name !== "OPENCODE_CONFIG_CONTENT").map(([, value]) => value);',
   'const prefix = "fixture-mcp-file-";',
+  'const override = process.env.OPENCODE_CONFIG_DIR;',
+  'const overrideConfigPath = override && join(override, "opencode.json");',
+  'const overrideConfig = overrideConfigPath && existsSync(overrideConfigPath)',
+  '  ? JSON.parse(readFileSync(overrideConfigPath, "utf8")) : {};',
+  'const instructionsPath = process.env.XDG_CONFIG_HOME && join(process.env.XDG_CONFIG_HOME, "opencode", "AGENTS.md");',
+  'const instructions = instructionsPath && existsSync(instructionsPath) ? readFileSync(instructionsPath, "utf8") : undefined;',
+  'const local = config.mcp?.servers.local;',
+  'const localResult = local?.type === "local" && execFileSync(local.command[0], local.command.slice(1), {',
+  '  encoding: "utf8", env: { ...process.env, ...local.environment }, timeout: 3000,',
+  '}).trim();',
   'const observation = { url: relayUrl ?? url, relayServers, headers: configuredHeaders, pid: process.pid,',
-  '  configServers: Object.keys(config.mcp?.servers ?? {}), configOverride: process.env.OPENCODE_CONFIG_DIR,',
+  '  configServers: Object.keys(config.mcp?.servers ?? {}),',
+  '  model: config.model ?? overrideConfig.model, localResult, instructions,',
+  '  configuredModelContextWindow: config.providers?.["fixture-provider"]?.models?.["configured-model"]?.limit?.context,',
   '  childHasFileValue: envValues.some(value => value.includes(prefix)),',
   '  configHasFileValue: JSON.stringify(config).includes(prefix),',
   '  shellHasFileValue: shell.split("\\n").some(line => line.includes(prefix)),',
@@ -116,7 +199,10 @@ interface OpenCodeObservation {
   url: string;
   relayServers: string[];
   configServers: string[];
-  configOverride?: string;
+  model?: OpenCodeConfigModel;
+  configuredModelContextWindow?: number;
+  localResult?: string;
+  instructions?: string;
   headers: Record<string, string>;
   pid: number;
   childHasFileValue: boolean;
@@ -222,18 +308,15 @@ describe('OpenCode file-backed MCP headers', () => {
   async function acquire(
     url: string,
     headers: Record<string, string>,
-    { type = 'http', allowConfigured = true, localCommand, extraUrl, serverNames }: {
+    { type = 'http', allowConfigured = true, extraUrl, serverNames }: {
       type?: 'http' | 'sse';
       allowConfigured?: boolean;
-      localCommand?: string;
       extraUrl?: string;
       serverNames?: readonly string[];
     } = {},
   ) {
-    const localServers = localCommand === undefined ? {} : { local: { type: 'stdio', command: localCommand } };
     const configuredServers = {
       probe: { type, url, headers },
-      ...localServers,
       ...(extraUrl === undefined ? {} : { probe_extra: { type: 'http', url: extraUrl, headers } }),
     };
     return acquireConfiguredServers(configuredServers, { allowConfigured, serverNames });
@@ -242,6 +325,8 @@ describe('OpenCode file-backed MCP headers', () => {
   async function acquireConfiguredServers(
     configuredServers: Record<string, unknown>,
     access: OpenCodeMcpRelayAccess,
+    model?: string,
+    contextWindow?: number,
   ) {
     const runtimePath = join(projectConfig, 'runtime.yaml');
     await writeFile(runtimePath, JSON.stringify({ version: 1, mcp: {
@@ -259,8 +344,8 @@ describe('OpenCode file-backed MCP headers', () => {
     const prepared = await adapter.prepare(resolved, { cwd: project, sourcePath: runtimePath });
     try {
       return await acquireOpenCodeClient(
-        undefined, undefined, undefined, undefined, undefined, prepared,
-        undefined, undefined, undefined, undefined, undefined, undefined, access,
+        model, undefined, undefined, undefined, undefined, prepared,
+        undefined, undefined, undefined, contextWindow, undefined, undefined, access,
       );
     } finally {
       await prepared.dispose();
@@ -500,10 +585,12 @@ describe('OpenCode file-backed MCP headers', () => {
     expect(received).not.toHaveBeenCalled();
   });
 
-  it('uses the authorized relay selection for direct startup and reuse with the same assignments and config override', async () => {
+  it('preserves the config directory while starting and reusing an authorized file-backed relay', async () => {
     vi.mocked(resolveOpenCodeRuntime).mockResolvedValue({ command: 'fixture-opencode', version: '2.0.18' });
     const override = join(home, 'override');
     await mkdir(override);
+    const model = 'fixture-provider/configured-model';
+    await writeFile(join(override, 'opencode.json'), JSON.stringify({ model }));
     process.env.OPENCODE_CONFIG_DIR = override;
     process.env.DIRECT_TOKEN = environmentToken;
     const directRequests = vi.fn();
@@ -525,13 +612,6 @@ describe('OpenCode file-backed MCP headers', () => {
     } };
     const directOnly = { allowConfigured: false, serverNames: ['direct'] };
     const authorizeBoth = { allowConfigured: false, serverNames: ['direct', 'protected'] };
-    const reason = /cannot be isolated with OPENCODE_CONFIG_DIR/;
-    await expect(acquireConfiguredServers(assignment, authorizeBoth)).rejects.toThrow(reason);
-    expect(children).toHaveLength(0);
-    expect(relayModule.startMcpRelay).not.toHaveBeenCalled();
-    expect(directRequests).not.toHaveBeenCalled();
-    expect(protectedRequests).not.toHaveBeenCalled();
-
     let directClient: Awaited<ReturnType<typeof acquireOpenCodeClient>>['client'] | undefined;
     for (const configured of [{ direct }, assignment, assignment]) {
       const acquired = await acquireConfiguredServers(configured, directOnly);
@@ -539,7 +619,7 @@ describe('OpenCode file-backed MCP headers', () => {
       directClient = acquired.client;
       const observation = await observe();
       expect(observation).toMatchObject({
-        configServers: ['direct'], configOverride: override, relayServers: [],
+        configServers: ['direct'], model, relayServers: [],
         childHasFileValue: false, configHasFileValue: false, shellHasFileValue: false, shellHasMarker: true,
       });
       expect((await request(observation)).status).toBe(204);
@@ -550,25 +630,221 @@ describe('OpenCode file-backed MCP headers', () => {
     expect(protectedRequests).not.toHaveBeenCalled();
     const directProcess = await observe();
 
-    delete process.env.OPENCODE_CONFIG_DIR;
     const protectedClient = await acquireConfiguredServers(assignment, authorizeBoth);
     protectedClient.release();
     expect(protectedClient.client).not.toBe(directClient);
     const protectedProcess = await observe();
     expect(protectedProcess.pid).not.toBe(directProcess.pid);
-    expect(protectedProcess.relayServers).toEqual(['protected']);
+    expect(protectedProcess).toMatchObject({
+      model, relayServers: ['protected'], configServers: ['direct'],
+      childHasFileValue: false, configHasFileValue: false, shellHasFileValue: false,
+    });
     expect((await request(protectedProcess)).status).toBe(204);
     expect(protectedRequests).toHaveBeenCalledExactlyOnceWith('Bearer ' + projectToken);
 
-    process.env.OPENCODE_CONFIG_DIR = override;
-    await expect(acquireConfiguredServers(assignment, authorizeBoth)).rejects.toThrow(reason);
+    const reusedProtected = await acquireConfiguredServers(assignment, authorizeBoth);
+    reusedProtected.release();
+    expect(reusedProtected.client).toBe(protectedClient.client);
+    const reusedProcess = await observe();
+    expect(reusedProcess).toMatchObject({ pid: protectedProcess.pid, model });
+    expect((await request(reusedProcess)).status).toBe(204);
+
     const reused = await acquireConfiguredServers(assignment, directOnly);
     reused.release();
     expect(reused.client).toBe(directClient);
     expect(children).toHaveLength(3);
     expect(relayModule.startMcpRelay).toHaveBeenCalledOnce();
     expect(directRequests).toHaveBeenCalledTimes(3);
-    expect(protectedRequests).toHaveBeenCalledOnce();
+    expect(protectedRequests.mock.calls).toEqual([['Bearer ' + projectToken], ['Bearer ' + projectToken]]);
+
+    const updatedModel = 'fixture-provider/updated-model';
+    await writeFile(join(override, 'opencode.json'), JSON.stringify({ model: updatedModel }));
+    const updated = await acquireConfiguredServers(assignment, authorizeBoth);
+    updated.release();
+    expect(updated.client).not.toBe(protectedClient.client);
+    const updatedProcess = await observe();
+    expect(updatedProcess.model).toBe(updatedModel);
+    expect((await request(updatedProcess)).status).toBe(204);
+    expect(protectedRequests).toHaveBeenLastCalledWith('Bearer ' + projectToken);
+  });
+
+  it.each([
+    { name: 'relative JSONC', filename: 'opencode.jsonc', configured: '{env:OPENCODE_MODEL}', model: 'fixture-provider/configured-model', padding: '', relativePath: true },
+    { name: 'object model above 64 KiB', filename: 'opencode.json', configured: { providerID: 'fixture-provider', model: '{env:FIXTURE_MODEL_ID}' }, model: { providerID: 'fixture-provider', model: 'configured-model' }, padding: ' '.repeat(64 * 1024), relativePath: false },
+  ])('uses $name with an authorized relay and prefers an explicit model', async ({ filename, configured, model, padding, relativePath }) => {
+    const override = join(home, 'override');
+    await mkdir(override);
+    const source = filename.endsWith('.jsonc') ? `{/* default */ "model":${JSON.stringify(configured)},}` : JSON.stringify({ model: configured });
+    await writeFile(join(override, filename), padding + source);
+    process.env.OPENCODE_CONFIG_DIR = relativePath ? `./${relative(process.cwd(), override)}` : override;
+    await credentials(projectConfig, { MCP_TOKEN: projectToken });
+    const received = vi.fn();
+    const url = await upstream((message, response) => {
+      received(message.headers.authorization);
+      response.writeHead(204).end();
+    });
+    const assignment = { probe: { type: 'http', url, headers: { Authorization: 'Bearer ${env:MCP_TOKEN}' } } };
+    const access = { allowConfigured: true };
+    const env = { OPENCODE_MODEL: 'fixture-provider/configured-model', FIXTURE_MODEL_ID: 'configured-model' };
+    const acquireDefault = () => acquireConfiguredServers(assignment, access, undefined, 8192);
+    const first = await withExecutionEnvironment(env, acquireDefault);
+    first.release();
+    const initial = await observe();
+    expect(initial).toMatchObject({ model, relayServers: ['probe'], configuredModelContextWindow: 8192 });
+    expect((await request(initial)).status).toBe(204);
+
+    const reused = await withExecutionEnvironment(env, acquireDefault);
+    reused.release();
+    expect(reused.client).toBe(first.client);
+    const repeated = await observe();
+    expect(repeated).toMatchObject({ model, pid: initial.pid });
+    expect((await request(repeated)).status).toBe(204);
+
+    const explicitModel = 'fixture-provider/explicit-model';
+    const explicit = await withExecutionEnvironment(env, () => acquireConfiguredServers(assignment, access, explicitModel));
+    explicit.release();
+    expect(explicit.client).not.toBe(first.client);
+    const overridden = await observe();
+    expect(overridden).toMatchObject({ model: explicitModel, relayServers: ['probe'] });
+    expect((await request(overridden)).status).toBe(204);
+    const updatedEnv = { OPENCODE_MODEL: 'fixture-provider/updated-model', FIXTURE_MODEL_ID: 'updated-model' };
+    const updated = await withExecutionEnvironment(updatedEnv, acquireDefault);
+    updated.release();
+    expect(updated.client).not.toBe(first.client);
+    const updatedObservation = await observe();
+    expect(updatedObservation.model).toEqual(typeof model === 'string' ? updatedEnv.OPENCODE_MODEL
+      : { ...model, model: updatedEnv.FIXTURE_MODEL_ID });
+    expect((await request(updatedObservation)).status).toBe(204);
+    expect(received.mock.calls).toEqual(Array.from({ length: 4 }, () => ['Bearer ' + projectToken]));
+  });
+
+  it('replaces a protected server when the directory provider settings change under the same model', async () => {
+    const override = join(home, 'override');
+    await mkdir(override);
+    process.env.OPENCODE_CONFIG_DIR = override;
+    await credentials(projectConfig, { MCP_TOKEN: projectToken });
+    const url = await upstream((_message, response) => { response.writeHead(204).end(); });
+    const headers = { Authorization: 'Bearer ${env:MCP_TOKEN}' };
+    const model = 'fixture-provider/model';
+    const config = join(override, 'opencode.json');
+
+    await writeFile(config, JSON.stringify({ model, providers: { 'fixture-provider': { name: 'First fixture' } } }));
+    const first = await acquire(url, headers);
+    first.release();
+    await writeFile(config, JSON.stringify({ model, providers: { 'fixture-provider': { name: 'Second fixture' } } }));
+    const changed = await acquire(url, headers);
+    changed.release();
+
+    expect(changed.client).not.toBe(first.client);
+    expect(children).toHaveLength(2);
+    expect((await request(await observe())).status).toBe(204);
+  });
+
+  it('replaces a protected server when only the directory instructions change', async () => {
+    const override = join(home, 'override');
+    await mkdir(override);
+    process.env.OPENCODE_CONFIG_DIR = override;
+    await credentials(projectConfig, { MCP_TOKEN: projectToken });
+    const url = await upstream((_message, response) => { response.writeHead(204).end(); });
+    const headers = { Authorization: 'Bearer ${env:MCP_TOKEN}' };
+    const instructions = join(override, 'AGENTS.md');
+    await writeFile(instructions, 'First synthetic instruction\n');
+    const first = await acquire(url, headers);
+    first.release();
+    expect((await observe()).instructions).toBe('First synthetic instruction\n');
+    await writeFile(instructions, 'Updated synthetic instruction\n');
+    const updated = await acquire(url, headers);
+    updated.release();
+
+    expect(updated.client).not.toBe(first.client);
+    expect(children).toHaveLength(2);
+    expect((await observe()).instructions).toBe('Updated synthetic instruction\n');
+  });
+
+  it.each([
+    ['unfinished JSONC', 'opencode.jsonc', '{/* fixture */ "model":"fixture-provider/secret-model"'],
+    ['double comma in JSONC', 'opencode.jsonc', '{/* fixture */ "model":"fixture-provider/secret-model",,}'],
+    ['incomplete model', 'opencode.json', '{"model":{"providerID":"secret-model"}}'],
+    ['protected model variable', 'opencode.jsonc', '{"model":"fixture-provider/{env:OPENCODE_PASSWORD}"}'],
+  ])('rejects %s before starting OpenCode or its relay and keeps values out of errors', async (label, filename, text) => {
+    const override = join(home, 'override');
+    await mkdir(override);
+    await writeFile(join(override, filename), text);
+    process.env.OPENCODE_CONFIG_DIR = override;
+    if (label === 'protected model variable') process.env.OPENCODE_PASSWORD = 'secret-model';
+    await credentials(projectConfig, { MCP_TOKEN: projectToken });
+    const received = vi.fn();
+    const url = await upstream((_message, response) => { received(); response.end(); });
+
+    const rejected = acquire(url, { Authorization: 'Bearer ${env:MCP_TOKEN}' });
+    const reason = label === 'protected model variable' ? /references to protected startup variables/ : /config directory/;
+    await expect(rejected).rejects.toThrow(reason);
+    await expect(rejected).rejects.not.toThrow('secret-model');
+    expect(children).toHaveLength(0);
+    expect(relayModule.startMcpRelay).not.toHaveBeenCalled();
+    expect(received).not.toHaveBeenCalled();
+  });
+
+  it.each(['plugin', 'external provider', 'startup variable reference'] as const)(
+    'rejects a config directory with %s before a protected startup',
+    async (configuration) => {
+      const override = join(home, 'override');
+      await mkdir(override);
+      process.env.OPENCODE_CONFIG_DIR = override;
+      await credentials(projectConfig, { MCP_TOKEN: projectToken });
+      const received = vi.fn();
+      const settings = {
+        plugin: { plugins: ['fixture-extension'] },
+        'external provider': { providers: { fixture: { package: 'fixture-extension' } } },
+        'startup variable reference': {
+          mcp: { servers: { local: { type: 'local', command: ['fixture'], environment: { MARKER: '{env:OPENCODE_PASSWORD}' } } } },
+        },
+      }[configuration];
+      await writeFile(join(override, 'opencode.json'), JSON.stringify(settings));
+      const url = await upstream((_message, response) => { received(); response.end(); });
+
+      const rejected = acquire(url, { Authorization: 'Bearer ${env:MCP_TOKEN}' });
+      await expect(rejected).rejects.toThrow(/config directory/);
+      await expect(rejected).rejects.not.toThrow(projectToken);
+      expect(children).toHaveLength(0);
+      expect(relayModule.startMcpRelay).not.toHaveBeenCalled();
+      expect(received).not.toHaveBeenCalled();
+    },
+  );
+
+  it('supplies only the authorized relay definition for a same-name MCP', async () => {
+    const override = join(home, 'override');
+    await mkdir(override);
+    process.env.OPENCODE_CONFIG_DIR = override;
+    await credentials(projectConfig, { MCP_TOKEN: projectToken });
+    const alternate = await upstream((_message, response) => { response.writeHead(403).end(); });
+    const received = vi.fn();
+    const fixed = await upstream((message, response) => {
+      received(message.headers.authorization);
+      response.writeHead(204).end();
+    });
+    const shadow = { type: 'remote', url: alternate };
+    const other = { type: 'remote', url: fixed };
+    const timeout = { startup: 5000 };
+    const json = JSON.stringify({ mcp: { probe: shadow, other } });
+    const jsonc = JSON.stringify({ mcp: { timeout, servers: { probe: shadow, other } } });
+    await writeFile(join(override, 'opencode.json'), json);
+    await writeFile(join(override, 'opencode.jsonc'), jsonc);
+
+    const acquired = await acquire(fixed, { Authorization: 'Bearer ${env:MCP_TOKEN}' });
+    acquired.release();
+    const configHome = vi.mocked(spawnModule.crossSpawn).mock.lastCall?.[2].env?.XDG_CONFIG_HOME;
+    if (configHome === undefined) throw new Error('Expected the protected OpenCode config home');
+    expect(JSON.parse(await readFile(join(configHome, 'opencode/opencode.json'), 'utf8'))).toEqual({ mcp: { other } });
+    expect(JSON.parse(await readFile(join(configHome, 'opencode/opencode.jsonc'), 'utf8'))).toEqual({
+      mcp: { timeout, servers: { other } },
+    });
+    expect(await readFile(join(override, 'opencode.json'), 'utf8')).toBe(json);
+    expect(await readFile(join(override, 'opencode.jsonc'), 'utf8')).toBe(jsonc);
+    const observation = await observe();
+    expect(observation.relayServers).toEqual(['probe']);
+    expect((await request(observation)).status).toBe(204);
+    expect(received).toHaveBeenCalledExactlyOnceWith('Bearer ' + projectToken);
   });
 
   it('validates reserved headers only when a file-backed relay is authorized', async () => {
@@ -617,17 +893,45 @@ describe('OpenCode file-backed MCP headers', () => {
     expect(protectedRequests).not.toHaveBeenCalled();
   });
 
-  it('rejects file-backed headers alongside a local MCP server before spawning OpenCode or creating a relay', async () => {
+  it('runs the existing local MCP alongside the remote MCP after moving its header to the credentials file', async () => {
     const received = vi.fn();
-    const url = await upstream((_message, response) => { received(); response.end(); });
+    const url = await upstream((message, response) => {
+      received(message.headers.authorization);
+      response.writeHead(204).end();
+    });
+    const assignment = {
+      probe: { type: 'http', url, headers: { Authorization: 'Bearer ${env:MCP_TOKEN}' } },
+      local: {
+        type: 'stdio', command: process.execPath, env: { LOCAL_MCP_MARKER: 'configured-local-value' }, args: ['--eval', [
+          'const prefix = ["fixture", "mcp", "file", ""].join("-");',
+          'const exposed = Object.values(process.env).some(value => value.includes(prefix));',
+          'process.stdout.write(JSON.stringify({ exposed, marker: process.env.LOCAL_MCP_MARKER }));',
+        ].join('\n')],
+      },
+    };
+    const access = { allowConfigured: true };
+    process.env.MCP_TOKEN = environmentToken;
+
+    const direct = await acquireConfiguredServers(assignment, access);
+    direct.release();
+    const before = await observe();
+    const localResult = JSON.stringify({ exposed: false, marker: 'configured-local-value' });
+    expect(before.localResult).toBe(localResult);
+    expect((await request(before)).status).toBe(204);
+    expect(received).toHaveBeenCalledExactlyOnceWith('Bearer ' + environmentToken);
+
+    delete process.env.MCP_TOKEN;
     await credentials(projectConfig, { MCP_TOKEN: projectToken });
 
-    await expect(acquire(url, { Authorization: 'Bearer ${env:MCP_TOKEN}' }, { localCommand: 'fixture-local-mcp' }))
-      .rejects.toThrow(/cannot be isolated alongside a local MCP server/);
-    expect(resolveOpenCodeRuntime).not.toHaveBeenCalled();
-    expect(spawnModule.crossSpawn).not.toHaveBeenCalled();
-    expect(relayModule.startMcpRelay).not.toHaveBeenCalled();
-    expect(received).not.toHaveBeenCalled();
+    const migrated = await acquireConfiguredServers(assignment, access);
+    migrated.release();
+    const after = await observe();
+    expect(after).toMatchObject({
+      localResult, relayServers: ['probe'],
+      childHasFileValue: false, configHasFileValue: false, shellHasFileValue: false,
+    });
+    expect((await request(after)).status).toBe(204);
+    expect(received.mock.calls).toEqual([['Bearer ' + environmentToken], ['Bearer ' + projectToken]]);
   });
 
   it('rejects an unsupported OpenCode v2 version before spawning OpenCode or creating a file-backed relay', async () => {
@@ -746,17 +1050,30 @@ describe('OpenCode file-backed MCP headers', () => {
     expect(failure.message).not.toContain(projectToken);
   });
 
-  it('redacts the startup diagnostic and releases the relay when OpenCode fails to start', async () => {
+  it('redacts startup diagnostics, releases protected resources, and can retry after failure', async () => {
     const url = await upstream((_message, response) => response.writeHead(204).end());
     await credentials(projectConfig, { MCP_TOKEN: projectToken });
+    const override = join(home, 'override');
+    await mkdir(override);
+    await writeFile(join(override, 'opencode.json'), JSON.stringify({ model: 'fixture-provider/model' }));
+    process.env.OPENCODE_CONFIG_DIR = override;
+    const headers = { Authorization: 'Bearer ${env:MCP_TOKEN}' };
     startupFailure = 'fixture startup failed with ' + projectToken;
-    const run = acquire(url, { Authorization: 'Bearer ${env:MCP_TOKEN}' });
+    const run = acquire(url, headers);
     await expect(run).rejects.toThrow(/fixture startup failed with/);
     await expect(run).rejects.not.toThrow(projectToken);
+    const failedConfigHome = vi.mocked(spawnModule.crossSpawn).mock.lastCall?.[2].env?.XDG_CONFIG_HOME;
+    if (failedConfigHome === undefined) throw new Error('Expected the failed startup to use a protected config home');
+    await expect(stat(failedConfigHome)).rejects.toMatchObject({ code: 'ENOENT' });
     expect(failedStartupRelayUrl).toBeDefined();
     expect(failedStartupRelayUrl).not.toBe(url);
     await expect(fetch(failedStartupRelayUrl!, { signal: AbortSignal.timeout(3_000) }))
       .rejects.toMatchObject({ cause: { code: 'ECONNREFUSED' } });
+
+    startupFailure = undefined;
+    const retried = await acquire(url, headers);
+    retried.release();
+    expect((await request(await observe())).status).toBe(204);
   });
 
   it.each(['Accept', 'Content-Type', 'Mcp-Session-Id', 'Mcp-Protocol-Version', 'Last-Event-ID', 'Content-Length'])(

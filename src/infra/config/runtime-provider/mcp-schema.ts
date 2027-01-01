@@ -211,9 +211,9 @@ export function interpolateMcpEnv(
       env: interpolateRecord(server.env, env, fileValue),
     };
   } else {
-    const locations = mcpUrlCredentials(server.url, 'query');
-    const url = interpolateString(server.url, env, (name, offset) => locations.some(({ start, value }) =>
-      offset >= start && offset < start + value.length) ? fileValue(name) : undefined);
+    const locations = mcpUrlCredentials(server.url, 'interpolation');
+    const url = interpolateString(server.url, env, (name, offset) => locations.some(({ start, end }) =>
+      offset >= start && offset < end) ? fileValue(name) : undefined);
     const { headers, refs } = interpolateMcpHeaders(server.headers, env, (header, name, native) => {
       if (!isMcpCredentialKey(header) || fileCredentials === undefined) return undefined;
       const value = fileValue(name);
@@ -291,11 +291,14 @@ function redactMcpArgs(args: string[] | undefined): string[] | undefined {
 }
 
 function redactMcpUrl(url: string): string {
-  let safe = url;
-  for (const { start, value } of mcpUrlCredentials(url, 'query-and-fragment').reverse()) {
-    safe = safe.slice(0, start) + REDACTED + safe.slice(start + value.length);
+  let safe = '';
+  let offset = 0;
+  // Diagnostics recognize nested query keys without extending file interpolation.
+  for (const { start, end } of mcpUrlCredentials(url, 'redaction')) {
+    if (start >= offset) safe += url.slice(offset, start) + REDACTED;
+    offset = Math.max(offset, end);
   }
-  return safe;
+  return safe + url.slice(offset);
 }
 
 function redactRecord(

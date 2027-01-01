@@ -11,10 +11,10 @@ import { createLogger, getErrorMessage } from '../../shared/utils/index.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
 import { cleanupPendingModelSelectionSessions } from './model-selection-session-cleanup.js';
 import { getMcpRelayPlans, resolveMcpRelays, startMcpRelay } from './mcp-relay.js';
-import { assertProtectedMcpEnvironment, type ProtectedMcpStorage } from './protected-mcp-environment.js';
+import { assertProtectedMcpEnvironment, materializeProtectedMcpConfiguration, type ProtectedMcpEnvironment } from './protected-mcp-environment.js';
 import { startOpenCodeServer, type OpenCodeServerProcess, type OpenCodeServerStartOptions } from './server-process.js';
 import { openCodeRuntimeSelection, resolveOpenCodeRuntime } from './runtime.js';
-import { buildV2ServerConfig } from './v2-config.js';
+import { buildV2ServerConfig, type OpenCodeConfigModel } from './v2-config.js';
 import { normalizeOpenCodeExternalDirectories, normalizeOpenCodeWorkspaceDirectories } from './external-directories.js';
 import type { ManagedOpenCodeTransport, OpenCodeTransport } from './transport.js';
 import type { OpenCodeExecutionContext } from './execution-context.js';
@@ -100,7 +100,7 @@ function throwIfAborted(signal?: AbortSignal): void {
 }
 
 function buildSharedServerKey(
-  model: string | undefined,
+  model: OpenCodeConfigModel | undefined,
   apiKey: string | undefined,
   childProcessEnv: Readonly<Record<string, string>> | undefined,
   mcpIdentity: string | undefined,
@@ -156,7 +156,7 @@ function recordWorkspaceCloseFailure(entry: SharedServerEntry, error: unknown): 
   workspaceCloseFailures.set(ownerId, failures);
 }
 
-function reportServerCloseFailure(error: unknown, model: string | undefined): void {
+function reportServerCloseFailure(error: unknown, model: OpenCodeConfigModel | undefined): void {
   recordServerStopFailures(error);
   log.debug(`Failed to close OpenCode server: ${sanitizeSensitiveText(getErrorMessage(error))}`, { model });
 }
@@ -186,11 +186,11 @@ async function getFreePort(): Promise<number> {
 
 async function createSharedServer(
   key: string,
-  model: string | undefined,
+  model: OpenCodeConfigModel | undefined,
   apiKey: string | undefined,
   childProcessEnv: Readonly<Record<string, string>> | undefined,
   preparedMcp: Partial<PreparedProviderMcp> | undefined,
-  protection: { targets: ReturnType<typeof resolveMcpRelays>['targets']; storage: ProtectedMcpStorage } | undefined,
+  protection: (ReturnType<typeof resolveMcpRelays> & ProtectedMcpEnvironment) | undefined,
   skillsEnabled: boolean,
   externalDirectoryAllowlist: readonly string[],
   contextWindow: number | undefined,
@@ -212,6 +212,7 @@ async function createSharedServer(
     let protectedMcp: OpenCodeServerStartOptions['protectedMcp'];
     if (protection !== undefined) {
       configHome = await mkdtemp(join(tmpdir(), 'takt-opencode-mcp-config-'));
+      await materializeProtectedMcpConfiguration(configHome, protection.configuration);
       relay = await startMcpRelay(protection.targets);
       protectedMcp = { configHome, storage: protection.storage, input: relay.input };
     }
@@ -227,8 +228,8 @@ async function createSharedServer(
       executionEnvironmentSnapshot,
       ...(protectedMcp === undefined ? {} : { protectedMcp }),
       config: buildV2ServerConfig(
-        model, apiKey, pluginPath('v2-session'), serverConfig, skillsEnabled, externalDirectoryAllowlist, contextWindow, entry.workspaceAccess,
-        entry.readonlyDirectories,
+        model, apiKey, pluginPath('v2-session'), serverConfig, skillsEnabled, externalDirectoryAllowlist,
+        contextWindow, entry.workspaceAccess, entry.readonlyDirectories, protection !== undefined,
       ),
     }));
   } catch (startupError) {
@@ -322,17 +323,18 @@ export async function acquireOpenCodeClient(
     const relayPlans = getMcpRelayPlans(preparedMcp);
     const approvedNames = new Set(relayAccess?.serverNames);
     const selectedPlans = relayAccess?.allowConfigured === true ? relayPlans : relayPlans.filter((plan) => approvedNames.has(plan.name));
-    let protection: (ReturnType<typeof resolveMcpRelays> & { storage: ProtectedMcpStorage }) | undefined;
+    let protection: (ReturnType<typeof resolveMcpRelays> & ProtectedMcpEnvironment) | undefined;
     if (selectedPlans.length > 0) {
       const env = buildEnvWithNestedObservabilitySnapshot(process.env, childProcessEnv, executionEnvironmentSnapshot);
       const relays = resolveMcpRelays(selectedPlans, env);
-      const storage = await assertProtectedMcpEnvironment(env, preparedMcp?.serverConfig);
-      protection = { ...relays, storage };
+      protection = { ...relays, ...await assertProtectedMcpEnvironment(env, new Set(selectedPlans.map(({ name }) => name))) };
       throwIfAborted(abortSignal);
       throwIfForcedShutdownRequested();
     }
+    const effectiveModel = model ?? protection?.configuration?.model;
     const key = buildSharedServerKey(
-      model, apiKey, childProcessEnv, JSON.stringify([preparedMcp?.identity, protection?.identity, protection?.storage]), skillsEnabled,
+      effectiveModel, apiKey, childProcessEnv,
+      JSON.stringify([preparedMcp?.identity, protection?.identity, protection?.storage, protection?.configuration?.identity]), skillsEnabled,
       normalizedExternalDirectories, contextWindow,
       normalizedWorkspace,
       normalizedReadonlyDirectories,
@@ -360,7 +362,7 @@ export async function acquireOpenCodeClient(
       if (entry.server !== undefined) return await acquireSelectedServer(entry.server);
 
       const initPromise = createSharedServer(
-        key, model, apiKey, childProcessEnv, preparedMcp, protection, skillsEnabled,
+        key, effectiveModel, apiKey, childProcessEnv, preparedMcp, protection, skillsEnabled,
         normalizedExternalDirectories, contextWindow, entry, executionEnvironmentSnapshot,
       )
         .then((server) => {
