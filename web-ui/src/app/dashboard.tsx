@@ -67,7 +67,7 @@ export function DirectorDashboard() {
   const conversation = view.surface === 'conversation' ? view : view.surface === 'board' ? boardChat : null;
   const observingAgents = surface === 'agents';
   const managerDetail = goalsSelection?.kind === 'proposal' && goalsSelection.target !== DIRECTOR;
-  const { inventory, goal, goalMissing, target, scope: boardOrTargetScope, hasSnapshot, boardReadStatus, page, workers, feedback, inboxError, preparedNotices, boardProposals, managerProposals, operations, webOperationIds, goalExecutionAvailable, goalDeletionAvailable, refresh, refreshVersion }
+  const { inventory, goal, goalMissing, target, scope: boardOrTargetScope, hasSnapshot, boardReadStatus, page, workers, feedback, inboxError, preparedNotices, preparedNoticesReady, boardProposals, managerProposals, operations, webOperationIds, goalExecutionAvailable, goalDeletionAvailable, refresh, refreshVersion }
     = useDashboardData(conversation, observingAgents, view.surface === 'board', drawer === 'goals' || managerDetail);
   const inventoryAvailable = hasSnapshot && inboxError === undefined && !inventory.incomplete;
   const inquiryByGoal = new Map<string, Inquiry>();
@@ -94,7 +94,7 @@ export function DirectorDashboard() {
   const selectedInboxItem = inboxSelection === null ? null : resolveInboxItem(inboxSelection.item, inventory.inquiries, preparedNotices);
   const inboxToggleLabel = drawer === 'inbox' ? 'Inbox を閉じる' : 'Inbox を開く';
   const detailTitle = drawerTitle(drawer);
-  const banner = usePreparedNoticeBanner(preparedNotices, hasSnapshot, inboxOpen || layout.overlay && rightVisible);
+  const banner = usePreparedNoticeBanner(preparedNotices, preparedNoticesReady, inboxOpen || layout.overlay && rightVisible);
   const rightGoal = goalsSelection?.kind === 'goal' ? listedGoals.find(({ id }) => id === goalsSelection.id) : undefined;
   const proposalPanelVisible = goalsSelection?.kind === 'proposal';
   const proposalTarget = proposalPanelVisible ? goalsSelection.target : DIRECTOR;

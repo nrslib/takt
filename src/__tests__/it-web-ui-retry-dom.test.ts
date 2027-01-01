@@ -3512,6 +3512,7 @@ steps:
       let replyArrived = false;
       let cleared = false;
       let incomplete = false;
+      let historyStatus: NonNullable<DashboardState['conversation']>['historyStatus'];
       let rejectedClear = false;
       let unavailable = false;
       let afterClearLatest: number | null = null;
@@ -3549,7 +3550,8 @@ steps:
           messages[messages.length - 1] = { id: 'rejected-clear', sequence: first + 9, role: 'assistant', text: 'Clear rejected' };
         }
         const state: DashboardState = { inventory: { managers: [], goals: [], inquiries: [], running: false, incomplete: false },
-          conversation: { messages, next: cleared ? afterClearLatest !== null && cursor === null && !incomplete ? { sequence: afterClearLatest, reply: true } : null
+          conversation: { messages: historyStatus === undefined ? messages : [], historyStatus,
+            next: historyStatus !== undefined ? null : cleared ? afterClearLatest !== null && cursor === null && !incomplete ? { sequence: afterClearLatest, reply: true } : null
             : initialPage ? null : { sequence: first, reply: true },
             ...(cleared && !incomplete ? { clearedThrough: 60 } : {}), running: !cleared && nextLatest === 40, incomplete, proposals: [] } };
         return route.fulfill({ json: state });
@@ -3561,6 +3563,16 @@ steps:
       const message = (sequence: number) => log.getByText(`Message ${sequence}`, { exact: true });
       const refresh = () => page.locator('html').dispatchEvent('visibilitychange', { bubbles: true });
       await message(19).waitFor();
+      historyStatus = 'preparing';
+      await refresh();
+      await log.getByText('履歴を読み込み中', { exact: true }).waitFor();
+      expect(await message(19).count()).toBe(1);
+      historyStatus = 'unavailable';
+      await refresh();
+      await log.getByText('履歴を取得できません。', { exact: true }).waitFor();
+      expect(await message(19).count()).toBe(1);
+      historyStatus = undefined;
+      await refresh();
       const anchorY = async () => (await message(14).boundingBox())!.y - (await log.boundingBox())!.y;
       await log.evaluate((viewport: { scrollTop: number }, delta: number) => { viewport.scrollTop += delta; }, await anchorY() - 80);
       await page.getByRole('button', { name: '最新の発言へ戻る' }).waitFor();
@@ -3618,6 +3630,11 @@ steps:
       await vi.waitFor(() => expect(requests).toEqual([12, 40, 30]));
       await staleRequested;
       cleared = true;
+      historyStatus = 'preparing';
+      await refresh();
+      await log.getByText('履歴を読み込み中', { exact: true }).waitFor();
+      expect(await message(30).count()).toBe(0);
+      historyStatus = undefined;
       await refresh();
       await log.getByText('Conversation cleared.', { exact: true }).waitFor();
       expect(await log.getByText('/clear', { exact: true }).count()).toBe(1);
@@ -7501,7 +7518,7 @@ steps:
       const receipt = { target: 'director', operationId: randomUUID(), eventId: randomUUID(), status: 'pending' };
       let inquiries: DashboardState['inventory']['inquiries'] = [];
       let inventoryIncomplete = false;
-      let preparedNotices = [notice];
+      let preparedNotices: PreparedNotice[] | undefined;
       await page.route(/\/api\/director\/state(?:\?|$)/u, async (route) => {
         await initialState.promise;
         const target = new URL(route.request().url()).searchParams.get('target');
@@ -7540,16 +7557,20 @@ steps:
       await empty.waitFor();
       expect(await loading.count()).toBe(0);
       expect(await inbox.getByRole('listitem').count()).toBe(0);
+      preparedNotices = [notice];
+      inquiries = [question];
+      await page.locator('html').dispatchEvent('visibilitychange', { bubbles: true });
+      await inbox.getByTitle(question.body, { exact: true }).waitFor();
       await page.keyboard.press('Escape');
       await inbox.waitFor({ state: 'hidden' });
       expect(await banner.count()).toBe(0);
 
       await inboxButton.click();
-      await empty.waitFor();
+      await inbox.getByTitle(question.body, { exact: true }).waitFor();
       inquiries = [task, question];
       preparedNotices = [incoming, notice];
       await page.locator('html').dispatchEvent('visibilitychange', { bubbles: true });
-      await inbox.getByTitle(question.body, { exact: true }).waitFor();
+      await inbox.getByTitle(task.body, { exact: true }).waitFor();
       await page.clock.runFor(6_001);
       expect(await banner.count()).toBe(0);
       await page.keyboard.press('Escape');
