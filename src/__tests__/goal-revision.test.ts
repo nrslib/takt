@@ -20,6 +20,17 @@ it('extracts a detached agreement without goal identity, state or branch setting
   expect(original.acceptanceCriteria).not.toContain('local edit');
 });
 
+it('records the compatibility decision in the revised agreement and exposes the change independently', () => {
+  const previous = { ...original, compatibility: 'Accept --path' };
+  const request = input(previous);
+  const agreement = { ...goalAgreement(previous), compatibility: 'Reject --path' };
+  const saved = reviseGoalDefinition(previous, { ...request, agreement });
+  expect(goalAgreement(saved)).toEqual(agreement);
+  expect(goalAgreementChanges(request.goalRevision.previous, goalAgreement(saved))).toEqual([
+    { path: 'compatibility', previous: '"Accept --path"', proposed: '"Reject --path"', truncated: false },
+  ]);
+});
+
 it('compares changed fields and specification removal without reporting unchanged fields', () => {
   expect(goalAgreementChanges(goalAgreement(original), input().agreement)).toEqual(expect.arrayContaining([
     { path: 'objective', previous: JSON.stringify(original.objective), proposed: JSON.stringify(input().agreement.objective), truncated: false },

@@ -40,6 +40,7 @@ async function createRegisteredGoal(input: z.output<typeof reservedGoalInputSche
     ...(input.creationOrigin === 'director' ? { directorProposal: input.directorProposal } : {}),
     creationOrigin: input.creationOrigin, questionRoute: initialQuestionRoute(input.creationOrigin),
     id: input.id, createdAt: new Date().toISOString(), objective: input.objective, outOfScope: input.outOfScope,
+    ...(input.compatibility === undefined ? {} : { compatibility: input.compatibility }),
     acceptanceCriteria: input.acceptanceCriteria, constraints: input.constraints,
     ...(input.title === undefined ? {} : { title: input.title }),
     ...(input.specifications === undefined ? {} : { specifications: input.specifications }),
@@ -83,6 +84,7 @@ export async function registerReservedGoal(request: z.input<typeof reservedGoalI
       || JSON.stringify(existing.outOfScope) !== JSON.stringify(input.outOfScope)
       || JSON.stringify(existing.acceptanceCriteria) !== JSON.stringify(input.acceptanceCriteria)
       || JSON.stringify(existing.specifications) !== JSON.stringify(input.specifications)
+      || existing.compatibility !== input.compatibility
       || JSON.stringify(existing.constraints) !== JSON.stringify(input.constraints)
       || (input.startBranch !== undefined && existing.startBranch !== input.startBranch)
       || (input.integrationBranch !== undefined && existing.integrationBranch !== input.integrationBranch)) {

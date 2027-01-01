@@ -145,6 +145,10 @@ describe('readline /go action menu through the real selector', () => {
   ] as const;
 
   describe.each(['assistant', 'grill-me', 'persona'] as const)('non-TTY %s input', (mode) => {
+    function taskReply(task: string) {
+      return { content: mode === 'grill-me' ? `[TASK]\n${task}` : task };
+    }
+
     function startPipedConversation(dispatch: NonNullable<Parameters<typeof interactiveMode>[5]>['dispatch'], exclude = false) {
       const options = { dispatch, ...(exclude ? { excludeActions: ['create_issue'] as const } : {}) };
       return mode === 'persona'
@@ -168,7 +172,7 @@ describe('readline /go action menu through the real selector', () => {
 
     it.each(pipedCases)('$name', async ({ answers, action }) => {
       const input = pipe();
-      const capture = fixture.provider([{ content: 'Agreed task' }, { content: 'Continued answer' }]);
+      const capture = fixture.provider([taskReply('Agreed task'), { content: 'Continued answer' }]);
       const dispatch = vi.fn().mockResolvedValue({ kind: 'dispatched', notice: 'Action completed.' });
       input.end('/go build the task\n' + answers + (action === 'cancel' ? '' : '/cancel\n'));
       try {
@@ -192,7 +196,7 @@ describe('readline /go action menu through the real selector', () => {
 
     it('reads staged answers before EOF and dispatches only after confirmation', async () => {
       const input = pipe();
-      fixture.provider([{ content: 'Agreed task' }]);
+      fixture.provider([taskReply('Agreed task')]);
       const dispatch = vi.fn().mockResolvedValue({ kind: 'dispatched', notice: 'Issue created.' });
       const run = startPipedConversation(dispatch);
       input.write('/go build the task\n');
@@ -219,7 +223,7 @@ describe('readline /go action menu through the real selector', () => {
       { excludeIssue: true, cancelNumber: 4 },
     ])('returns from open-pipe menu Cancel $cancelNumber and preserves the next line', async ({ excludeIssue, cancelNumber }) => {
       const input = pipe();
-      const capture = fixture.provider([{ content: 'Agreed task' }, { content: 'Continued answer' }]);
+      const capture = fixture.provider([taskReply('Agreed task'), { content: 'Continued answer' }]);
       const dispatch = vi.fn();
       const run = startPipedConversation(dispatch, excludeIssue);
       void run.catch(() => undefined);
@@ -255,7 +259,7 @@ describe('readline /go action menu through the real selector', () => {
 
     it.each(['Y', 'n'])('passes later worktree answer %s to the existing confirmation', async (answer) => {
       const input = pipe();
-      fixture.provider([{ content: 'Agreed task' }]);
+      fixture.provider([taskReply('Agreed task')]);
       const worktree = vi.fn();
       const dispatch = vi.fn(async () => {
         worktree(await confirm('Create worktree?', false));
@@ -274,7 +278,7 @@ describe('readline /go action menu through the real selector', () => {
       { answers: '1\n', action: 'save_task' },
     ])('uses the displayed PR menu order for $action', async ({ answers, action }) => {
       const input = pipe();
-      fixture.provider([{ content: 'PR task' }]);
+      fixture.provider([taskReply('PR task')]);
       const dispatch = vi.fn().mockResolvedValue({ kind: 'dispatched', notice: 'Action completed.' });
       input.end('/go review the PR\n' + answers + '/cancel\n');
       const result = await startPipedConversation(dispatch, true);

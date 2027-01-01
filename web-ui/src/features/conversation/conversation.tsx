@@ -158,7 +158,7 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
         )}
       </header>
       <div className="conversation-content">
-        {visible && <ConversationFeed key={positionKey} name={name ?? 'Manager'} loaded={page !== null} board={goal !== null} feed={feed}
+        {visible && <ConversationFeed key={positionKey} name={name ?? 'Manager'} loaded={page !== null} historyStatus={page?.historyStatus} board={goal !== null} feed={feed}
           {...history} jump={latestJump} position={feedPositions.current.get(positionKey)} onPosition={(position) => {
             const saved = feedPositions.current;
             saved.delete(positionKey);

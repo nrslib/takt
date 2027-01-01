@@ -43,6 +43,7 @@ export function questionSummary(question: GoalQuestion) {
 export function goalSummary(goal: Goal, pullRequestState?: GoalPullRequestState) {
   // 巡回では状態・完成手順を先に返し、未回答質問と最近の作業記録を少数残す。
   const questions = goal.questions ?? [];
+  const compatibility = goal.compatibility === undefined ? undefined : truncateUtf8(goal.compatibility, 256);
   const pending = questions.filter((question) => question.status === 'pending');
   return {
     id: goal.id, creationOrigin: goal.creationOrigin, questionRoute: goal.questionRoute, status: goal.status, executionStatus: goal.executionStatus,
@@ -51,6 +52,7 @@ export function goalSummary(goal: Goal, pullRequestState?: GoalPullRequestState)
       ...goal.pullRequest, ...(pullRequestState === undefined ? {} : { state: pullRequestState }) } }),
     ...(goal.completion === undefined ? {} : { completion: completionSummary(goal.completion) }),
     ...(goal.title === undefined ? {} : { title: goal.title }),
+    ...(compatibility === undefined ? {} : { compatibility: compatibility.value, compatibilityTruncated: compatibility.value !== goal.compatibility }),
     objective: preview(goal.objective), acceptanceCriteriaVersion: goal.acceptanceCriteriaVersion,
     definitionRevisionCount: goal.definitionHistory?.length ?? 0,
     definitionHistoryRetrieval: 'Use takt_get_goal with path: definitionHistory to read previous agreements, reasons and approval times.',

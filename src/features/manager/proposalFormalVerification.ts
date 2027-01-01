@@ -56,7 +56,7 @@ function proposalRequirements(proposal: PendingSummary) {
   const { objective, acceptanceCriteria, outOfScope, constraints, specifications } = proposal.summary;
   return {
     repositoryDirectory: proposal.repositoryDirectory, objective, acceptanceCriteria, outOfScope, constraints,
-    gherkin: specifications?.gherkin,
+    compatibility: proposal.summary.compatibility, gherkin: specifications?.gherkin,
   };
 }
 

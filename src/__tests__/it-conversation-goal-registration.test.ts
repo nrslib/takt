@@ -253,7 +253,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 
-const revisedAgreement = { objective: 'Revised article delivery', outOfScope: ['Revised exclusions'],
+const revisedAgreement = { compatibility: 'Keep public URLs', objective: 'Revised article delivery', outOfScope: ['Revised exclusions'],
   acceptanceCriteria: ['Only public articles are delivered'], constraints: ['Preserve article URLs'],
   specifications: { gherkin: 'Feature: Revised delivery\n  Scenario: Public articles\n    Then only public articles are delivered\n' } };
 const revisionReason = 'The agreed audience and acceptance criteria changed';
