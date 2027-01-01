@@ -374,7 +374,7 @@ tui:
     extractRetryAgreement: "再投入についての合意を整理中..."
     reviseInstruction: "指示書を改訂中..."
     composeTell: "指示文を作成中..."
-    hint: "Enter: 送信  Shift+Enter: 改行  Tab: 補完  ↑↓: 行移動/履歴  Ctrl+C: 中止"
+    hint: "Enter: 送信  Shift+Enter: 改行  Tab: 補完  ↑↓: 行移動/履歴  Ctrl+C: 消去/終了"
     placeholder: "タスクを入力、/ でコマンド"
     queuedHint: "↑ でキューを編集"
     queuedMore: "他 {count} 件をキュー中"
@@ -482,8 +482,8 @@ director:
   standaloneInquiryReminder: "回答をお待ちしています。Web の Inbox または担当 Manager の TUI（Ctrl+R）から回答してください。"
   author: "Director"
   managerAuthor: "Manager"
-  inputHint: "Enter 送信  Ctrl+P ゴール案  Ctrl+R 問合せ{count}  Ctrl+G ゴール  Ctrl+L Mgr  Ctrl+O 履歴  Ctrl+C 終了"
-  compactInputHint: "↵ 送信  ^P 案  ^R 問合せ{count}  ^G ゴール  ^L Mgr  ^O 履歴  ^C 終了"
+  inputHint: "Enter 送信  Ctrl+P ゴール案  Ctrl+R 問合せ{count}  Ctrl+G ゴール  Ctrl+L Mgr  Ctrl+O 履歴  Ctrl+C 消去/終了"
+  compactInputHint: "↵ 送信  ^P 案  ^R 問合せ{count}  ^G ゴール  ^L Mgr  ^O 履歴  ^C 消去/終了"
   proposals:
     title: "ゴール案一覧"
     empty: "承認待ちのゴール案はありません。"
@@ -601,7 +601,7 @@ manager:
   assignmentHeading: "担当: {name}"
   assignmentHeadingMultiple: "担当: {name} ほか {count} 件"
   counts: "進行中 {goals} ／ マージ待ち {awaiting} ／ 未回答 {questions}"
-  inputHint: "Enter 送信  Shift+Enter 改行  Esc 中断  ^P ゴール案  ^R 問い合わせ  ^G ゴール  ^T Epic  ^C 終了"
+  inputHint: "Enter 送信  Shift+Enter 改行  Esc 中断  ^P ゴール案  ^R 問い合わせ  ^G ゴール  ^T Epic  ^C 消去/終了"
   epics:
     listTitle: "Epic 一覧"
     detailTitle: "Epic 詳細"

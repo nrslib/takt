@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, type TestContext } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import {
   chmodSync,
@@ -14,10 +14,10 @@ import {
 import { basename, isAbsolute, join, resolve, dirname, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
-import { createIsolatedEnv, updateIsolatedConfig, type IsolatedEnv } from '../helpers/isolated-env';
-import { createTestRepo, type TestRepo } from '../helpers/test-repo';
-import { formatTaktRunResult, runTakt } from '../helpers/takt-runner';
-import { startTaktPty, type TaktPtySession } from '../helpers/takt-pty-runner';
+import { createIsolatedEnv, updateIsolatedConfig, type IsolatedEnv } from '../helpers/isolated-env.js';
+import { createTestRepo, type TestRepo } from '../helpers/test-repo.js';
+import { formatTaktRunResult, runTakt } from '../helpers/takt-runner.js';
+import { startTaktPty, type TaktPtySession } from '../helpers/takt-pty-runner.js';
 import { REPORT_INTERNAL_NAMESPACE } from '../../src/core/models/reserved-report-names.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -39,7 +39,7 @@ const MODE_PROMPT = 'Select interactive mode';
 const WORKFLOW_PROMPT = 'Select workflow';
 // Both flows choose the workflow and the mode with the same readline selectors,
 // which mark the default row; only the Ink conversation advertises these keys.
-const TUI_HINT = 'Shift+Enter: newline';
+const TUI_HINT = '^C clear/exit';
 const CLASSIC_SELECTOR_MARKER = '(default)';
 const ACTION_PROMPT = 'What would you like to do?';
 const THINKING_MARKER = 'Thinking';
@@ -247,9 +247,9 @@ describe('E2E: Ink TUI', () => {
    */
   function hasCurrentPromptLine(screen: string, expected: string): boolean {
     const lines = screen.split('\n');
-    const promptBottom = lines.findLastIndex((line) => line.startsWith('╰'));
+    const promptBottom = lines.map((line) => line.startsWith('╰')).lastIndexOf(true);
     if (promptBottom < 0) return false;
-    const promptStart = lines.findLastIndex((line, index) => index < promptBottom && line.startsWith('│ ❯ '));
+    const promptStart = lines.slice(0, promptBottom).map((line) => line.startsWith('│ ❯ ')).lastIndexOf(true);
     if (promptStart < 0) return false;
     const promptLines = lines.slice(promptStart, promptBottom);
     return hasExactVisibleLine(promptLines.join('\n'), expected);
@@ -278,7 +278,7 @@ describe('E2E: Ink TUI', () => {
    */
   function hasBusyStatus(screen: string): boolean {
     const lines = screen.split('\n');
-    const promptBottom = lines.findLastIndex((line) => line.startsWith('╰'));
+    const promptBottom = lines.map((line) => line.startsWith('╰')).lastIndexOf(true);
     return promptBottom >= 0 && lines.slice(promptBottom + 1).some((line) => {
       const firstCharacter = line.trimStart().charAt(0);
       return firstCharacter !== '' && SPINNER_FRAMES.includes(firstCharacter);
@@ -405,6 +405,24 @@ describe('E2E: Ink TUI', () => {
     const screen = await tui.visibleScreen();
     expect(screen.join('\n')).toContain('│ ❯ ');
     expect(screen.join('\n')).toContain('╰');
+
+    tui.write(CTRL_C);
+    await expect(tui.waitForExit()).resolves.toBe(0);
+  }, 180_000);
+
+  it('should clear a typed draft on Ctrl+C and exit only when the input is empty', async () => {
+    const tui = start('tui-conversation.json', ['--workflow', WORKFLOW_PATH]);
+    await chooseHighlighted(tui, MODE_PROMPT);
+    await waitForConversationInput(tui);
+
+    tui.write('clear this draft first');
+    await tui.waitForScreen('the typed draft', (screen) => hasCurrentPromptLine(screen, '❯ clear this draft first'));
+    tui.write(CTRL_C);
+    await tui.waitForScreen('the draft cleared by Ctrl+C', (screen) => (
+      PROMPT_PLACEHOLDERS.some((placeholder) => screen.includes(placeholder))
+      && !screen.includes('clear this draft first')
+    ));
+    expect(tui.output()).not.toContain('TUI-ASSISTANT-REPLY-OK');
 
     tui.write(CTRL_C);
     await expect(tui.waitForExit()).resolves.toBe(0);
@@ -1158,9 +1176,10 @@ steps:
     await expect(tui.waitForExit()).resolves.toBe(0);
   }, 120_000);
 
-  it.each(['missing', 'unreadable'] as const)(
+  it.for(['missing', 'unreadable'] as const)(
     'should route a %s Doctor report through needs_fix before returning to the Maker TUI',
-    async (doctorState, context) => {
+    { timeout: 120_000 },
+    async (doctorState, context: TestContext) => {
       const scenarioPath = join(testRepo.path, `workflow-maker-doctor-${doctorState}.json`);
       writeFileSync(scenarioPath, JSON.stringify([
         { persona: 'interactive', status: 'done', content: 'TUI-MAKER-DOCTOR-REPLY' },
@@ -1266,7 +1285,6 @@ steps:
       await submitLine(tui, '/cancel');
       await expect(tui.waitForExit()).resolves.toBe(0);
     },
-    120_000,
   );
 
   it('should offer every interactive mode and cancel out of the selector', async () => {
@@ -1473,6 +1491,11 @@ steps:
     expect((await tui.visibleScreen()).join('\n')).toContain(`${draft}!`);
 
     tui.write(CTRL_C);
+    await tui.waitForScreen('the draft cleared by Ctrl+C', (screen) => (
+      PROMPT_PLACEHOLDERS.some((placeholder) => screen.includes(placeholder))
+      && !screen.includes(`${draft}!`)
+    ));
+    tui.write(CTRL_C);
     await expect(tui.waitForExit()).resolves.toBe(0);
     const transcript = (await tui.visibleTranscript()).join('\n');
     for (const entry of archive) {
@@ -1566,6 +1589,11 @@ steps:
       }
       expect(compactScreen(await tui.visibleScreen())).toContain('UNSENT_END_TOKEN');
     }
+    tui.write(CTRL_C);
+    await tui.waitForScreen('the draft cleared by Ctrl+C', (screen) => (
+      screen.includes(PLACEHOLDER)
+      && !compactScreen(screen.split('\n')).includes('UNSENT_END_TOKEN')
+    ));
     tui.write(CTRL_C);
     await expect(tui.waitForExit()).resolves.toBe(0);
     const afterExit = (await tui.visibleTranscript()).join('\n');
@@ -1683,6 +1711,11 @@ steps:
     tui.write(' amended');
     await tui.waitForOutput('queued line amended');
 
+    tui.write(CTRL_C);
+    await tui.waitForScreen('the draft cleared by Ctrl+C', (screen) => (
+      screen.includes(PLACEHOLDER)
+      && !screen.includes('queued line amended')
+    ));
     tui.write(CTRL_C);
     await expect(tui.waitForExit()).resolves.toBe(0);
   }, 240_000);
@@ -1872,6 +1905,11 @@ steps:
     expect(expanded.findIndex((line) => line.includes(TUI_HINT))).toBe(bottom + 2);
 
     tui.write(CTRL_C);
+    await tui.waitForScreen('the draft cleared by Ctrl+C', (screen) => (
+      screen.includes(PLACEHOLDER)
+      && !compactScreen(screen.split('\n')).includes('TAIL')
+    ));
+    tui.write(CTRL_C);
     await expect(tui.waitForExit()).resolves.toBe(0);
   }, 180_000);
 
@@ -1961,6 +1999,64 @@ steps:
     expect(duringMenu).not.toContain('╰');
 
     // Leaving the menu brings the conversation back.
+    tui.write(CTRL_C);
+    await expect(tui.waitForExit(60_000)).resolves.toBe(130);
+  }, 240_000);
+
+  it('should clear a /setup preset name on Ctrl+C and return to the menu on an empty Ctrl+C', async () => {
+    const tui = startTaktPty({
+      args: ['exec', 'backend'],
+      cwd: testRepo.path,
+      env: {
+        ...isolatedEnv.env,
+        TAKT_MOCK_SCENARIO: resolve(__dirname, '../fixtures/scenarios/exec-tui.json'),
+      },
+    });
+    session = tui;
+
+    await tui.waitForOutput(TUI_HINT);
+    await submitLine(tui, '/setup');
+    await waitForSelector(tui, 'Exec agents');
+
+    tui.write(ARROW_DOWN.repeat(5));
+    await tui.waitForScreen('Preset highlighted in the setup menu', (screen) => screen.includes('❯ Preset'));
+    tui.write(ENTER);
+    await tui.waitForScreen('the preset menu', (screen) => screen.includes('❯ Load preset'));
+    tui.write(ARROW_DOWN);
+    await tui.waitForScreen('Save current preset highlighted', (screen) => screen.includes('❯ Save current preset'));
+    tui.write(ENTER);
+    await waitForSelector(tui, 'Preset save scope');
+    await tui.waitForScreen('Project scope highlighted', (screen) => screen.includes('❯ Project'));
+    tui.write(ENTER);
+
+    const question = 'Preset name (custom):';
+    await tui.waitForScreen('the preset name prompt', (screen) => (
+      screen.includes(question) && screen.includes('Type your answer')
+    ));
+    tui.write('x');
+    await tui.waitForScreen('the preset prompt listening for keys', (screen) => screen.includes('❯ x'));
+    tui.write(BACKSPACE);
+    await tui.waitForScreen('the empty preset prompt', (screen) => screen.includes('Type your answer'));
+
+    tui.write('backend-review');
+    await tui.waitForScreen('the typed preset name', (screen) => screen.includes('backend-review'));
+    tui.write(CTRL_C);
+    await tui.waitForScreen('the preset name cleared by Ctrl+C', (screen) => (
+      screen.includes(question)
+      && screen.includes('Type your answer')
+      && !screen.includes('backend-review')
+    ));
+    const presetPath = join(testRepo.path, '.takt', 'exec', 'presets', 'backend-review.yaml');
+    expect(existsSync(presetPath)).toBe(false);
+
+    const menuOffset = tui.output().length;
+    tui.write(CTRL_C);
+    await waitForNewOutput(tui, menuOffset, 'Exec agents');
+    await tui.waitForScreen('the setup menu after cancelling the preset prompt', (screen) => (
+      screen.includes('Exec agents') && screen.includes('Assistant agent:')
+    ));
+    expect(existsSync(presetPath)).toBe(false);
+
     tui.write(CTRL_C);
     await expect(tui.waitForExit(60_000)).resolves.toBe(130);
   }, 240_000);

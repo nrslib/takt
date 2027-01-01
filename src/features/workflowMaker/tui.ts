@@ -19,7 +19,9 @@ import type { ConversationMessage } from '../interactive/interactiveApplication.
 import {
   cleanupImageAttachmentStore,
   cleanupImageAttachmentStoreOnProcessExit,
+  createSentImageAttachments,
   createSessionImageAttachmentStore,
+  type SentImageAttachments,
 } from '../interactive/imageAttachments.js';
 import type { InteractiveModeResult } from '../interactive/interactive.js';
 import type { PostSummaryAction } from '../interactive/interactive-summary.js';
@@ -172,7 +174,10 @@ async function selectWorkflowMakerBase(
   }
 }
 
-function createConversationFacade(current: () => TuiConversation): TuiConversation {
+function createConversationFacade(
+  current: () => TuiConversation,
+  sentImageAttachments: SentImageAttachments,
+): TuiConversation {
   return {
     get lang() {
       return current().lang;
@@ -189,10 +194,18 @@ function createConversationFacade(current: () => TuiConversation): TuiConversati
     resolveLocalCommand(text: string) {
       return current().resolveLocalCommand(text);
     },
+    selectImages(text: string) {
+      return current().selectImages(text);
+    },
+    withdrawImages(text: string, queued: readonly string[]) {
+      current().withdrawImages(text, queued);
+    },
     submit(input: TuiSubmitInput): Promise<TuiSubmission> {
+      sentImageAttachments.record(input.images ?? []);
       return current().submit(input);
     },
     createInstruction(input: TuiSubmitInput): Promise<TuiSubmission> {
+      sentImageAttachments.record(input.images ?? []);
       return current().createInstruction(input);
     },
     resumeSession(sessionId: string): Promise<string | undefined> {
@@ -235,6 +248,7 @@ export async function runWorkflowMakerTui(options: RunWorkflowMakerTuiOptions): 
   if (selectedBase === null) return;
 
   const attachmentStore = createSessionImageAttachmentStore(options.projectDir);
+  const sentImageAttachments = createSentImageAttachments(attachmentStore);
   const undeliveredMessages = new UndeliveredMessages();
   const releaseExitCleanup = cleanupImageAttachmentStoreOnProcessExit(attachmentStore);
   let pendingPlan: WorkflowMakerArtifactPlan | undefined;
@@ -246,6 +260,7 @@ export async function runWorkflowMakerTui(options: RunWorkflowMakerTuiOptions): 
       plan,
       sourceContext: buildSourceContext(selectedBase!),
       attachmentStore,
+      sentImageAttachments,
       undeliveredMessages,
       enableSettingsCommands: true,
       persistSession: false,
@@ -262,7 +277,7 @@ export async function runWorkflowMakerTui(options: RunWorkflowMakerTuiOptions): 
   };
 
   try {
-    const facade = createConversationFacade(() => currentConversation);
+    const facade = createConversationFacade(() => currentConversation, sentImageAttachments);
     await runTuiConversation({
       cwd: options.projectDir,
       lang,

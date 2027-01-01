@@ -27,8 +27,10 @@ import {
   ConversationView,
   type ConversationCarryOver,
   type ConversationExit,
+  type ConversationQueueEntry,
 } from './ConversationView.js';
 import type { EditorDraft } from './editorState.js';
+import { useClearedImageRest } from './useImagePaste.js';
 import { mountInk } from './inkMount.js';
 import type { TranscriptEntry } from './TranscriptEntryView.js';
 import { resolveUserMessageColors } from './terminalColors.js';
@@ -83,7 +85,11 @@ export interface TuiConversationRunOptions {
    * whatever was typed alongside the command. It answers with the line to greet
    * the session with, or with the result that ends the run.
    */
-  readonly onHandoff?: (id: TuiHandoffId, text: string) => Promise<TuiHandoffOutcome>;
+  readonly onHandoff?: (
+    id: TuiHandoffId,
+    text: string,
+    images?: readonly string[],
+  ) => Promise<TuiHandoffOutcome>;
   /** Reads a live workflow status while this view remains mounted. */
   readonly liveStatusReader?: () => string;
   readonly liveStatusRefreshIntervalMs?: number;
@@ -104,8 +110,10 @@ interface DispatchViewProps {
 
 function DispatchView({ placeholder, dispatch, settle, fail }: DispatchViewProps) {
   const started = useRef(false);
-  useInput(() => {
+  const clearedImageRest = useClearedImageRest();
+  useInput((input, key) => {
     // Dispatch owns neither commands nor drafts. Input is intentionally consumed.
+    clearedImageRest.read(input, key);
   });
   useEffect(() => {
     if (started.current) return;
@@ -126,7 +134,7 @@ export async function runTuiConversation(
   let history: readonly string[] = [];
   // Lines the user submitted while the last mount was busy and that its exit cut
   // short: they were sent, so they are carried over rather than dropped.
-  let queue: readonly string[] = [];
+  let queue: readonly ConversationQueueEntry[] = [];
   /**
    * The line the last mount was in the middle of. A selector or a hand-off can
    * come out of the queue while the user is still typing, and the words they
@@ -304,7 +312,7 @@ export async function runTuiConversation(
         if (onHandoff === undefined) {
           throw new Error(`No handler for the "${settled.exit.id}" hand-off`);
         }
-        const outcome = await onHandoff(settled.exit.id, settled.exit.text ?? '');
+        const outcome = await onHandoff(settled.exit.id, settled.exit.text ?? '', settled.exit.images);
         if (outcome.kind === 'finished') {
           return outcome.result;
         }

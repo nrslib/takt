@@ -13,6 +13,7 @@ import {
   createImagePasteHandler,
   resolvePromptImageAttachments,
   type ImageAttachmentStore,
+  type SentImageAttachments,
 } from '../interactive/imageAttachments.js';
 import type { PastedImage } from '../interactive/inlineImagePaste.js';
 import type { ConversationMessage } from '../interactive/interactive.js';
@@ -31,6 +32,7 @@ export const EXEC_GO_HANDOFF = 'exec-go';
 export interface ExecTuiConversationOptions {
   readonly cwd: string;
   readonly attachmentStore: ImageAttachmentStore;
+  readonly sentImageAttachments: SentImageAttachments;
   /** The session as it stands right now, which `/setup` can replace. */
   readonly session: () => ExecSessionContext;
   /** The system prompt for a clarifying turn. */
@@ -63,6 +65,14 @@ export function createExecTuiConversation(options: ExecTuiConversationOptions): 
       return matchSlashCommand(text.trim(), EXEC_CONVERSATION_COMMAND_AVAILABILITY) !== null;
     },
 
+    selectImages(text: string): readonly string[] {
+      return options.sentImageAttachments.select(text);
+    },
+
+    withdrawImages(text: string, queued: readonly string[]): void {
+      options.sentImageAttachments.withdraw(text, queued);
+    },
+
     resolveLocalCommand(text: string): TuiLocalCommand | null {
       const match = matchSlashCommand(text.trim(), EXEC_CONVERSATION_COMMAND_AVAILABILITY);
       if (!match) {
@@ -87,6 +97,7 @@ export function createExecTuiConversation(options: ExecTuiConversationOptions): 
 
     async submit(input: TuiSubmitInput): Promise<TuiSubmission> {
       const text = input.text.trim();
+      options.sentImageAttachments.record(input.images ?? []);
       const session = ctx();
       const delivery = undeliveredMessages.begin(text);
       const turn: TurnNotices = { notices: [] };
@@ -112,7 +123,7 @@ export function createExecTuiConversation(options: ExecTuiConversationOptions): 
           {
             imageAttachments: resolvePromptImageAttachments(
               delivery.prompt,
-              options.attachmentStore.listAttachments(),
+              options.sentImageAttachments.list(),
             ),
             abortSignal: input.abortSignal,
             onAbort,

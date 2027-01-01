@@ -16,6 +16,11 @@ vi.mock('../features/exec/assistantSession.js', () => ({
 import type { ConversationMessage } from '../features/interactive/interactive.js';
 import type { ExecSessionContext } from '../features/exec/assistantSession.js';
 import type { StreamCallback, StreamEvent } from '../shared/types/provider.js';
+import {
+  createSentImageAttachments,
+  type ImageAttachmentStore,
+  type InteractiveImageAttachment,
+} from '../features/interactive/imageAttachments.js';
 import { makeSessionContext } from './test-helpers.js';
 import {
   createExecTuiConversation,
@@ -36,23 +41,26 @@ function createSession(): ExecSessionContext {
   };
 }
 
-function createConversation() {
+function createConversation(attachments: readonly InteractiveImageAttachment[] = []) {
   const turns: RecordedTurn[] = [];
   const interruptedMessages: string[] = [];
+  const attachmentStore: ImageAttachmentStore = {
+    saveImage: vi.fn(),
+    listAttachments: () => [...attachments],
+    cleanup: vi.fn(),
+    seal: vi.fn(),
+  };
+  const sentImageAttachments = createSentImageAttachments(attachmentStore);
   const conversation = createExecTuiConversation({
     cwd: '/repo',
-    attachmentStore: {
-      saveImage: vi.fn(),
-      listAttachments: () => [],
-      cleanup: vi.fn(),
-      seal: vi.fn(),
-    },
+    attachmentStore,
+    sentImageAttachments,
     session: createSession,
     systemPrompt: () => 'clarify prompt',
     onTurn: (turn, sessionId) => turns.push({ turn, sessionId }),
     onInterruptedMessage: (content) => interruptedMessages.push(content),
   });
-  return { conversation, turns, interruptedMessages };
+  return { conversation, turns, interruptedMessages, attachmentStore, sentImageAttachments };
 }
 
 describe('exec conversation on the TUI', () => {
@@ -174,6 +182,40 @@ describe('exec conversation on the TUI', () => {
     expect(conversation.isCommandLine('/resume')).toBe(false);
     expect(conversation.isCommandLine('/issue #456')).toBe(false);
     expect(conversation.isCommandLine('/usr/local/bin is missing')).toBe(false);
+  });
+
+  it('should select stored images named by placeholder or temp path', () => {
+    const attachment = {
+      placeholder: '[Image #1]',
+      tempPath: '/tmp/exec-tui-conversation/image-1.png',
+      fileName: 'image-1.png',
+    };
+    const { conversation } = createConversation([attachment]);
+
+    expect(conversation.selectImages('use [Image #1]')).toEqual(['[Image #1]']);
+    expect(conversation.selectImages(`see ${attachment.tempPath}`)).toEqual(['[Image #1]']);
+    expect(conversation.selectImages('plain text')).toEqual([]);
+  });
+
+  it('should not select a withdrawn image by placeholder or temp path', () => {
+    const first = {
+      placeholder: '[Image #1]',
+      tempPath: '/tmp/exec-tui-conversation/image-1.png',
+      fileName: 'image-1.png',
+    };
+    const second = {
+      placeholder: '[Image #2]',
+      tempPath: '/tmp/exec-tui-conversation/image-2.png',
+      fileName: 'image-2.png',
+    };
+    const { conversation } = createConversation([first, second]);
+
+    conversation.withdrawImages(`use [Image #1] and ${second.tempPath}`, []);
+
+    expect(conversation.selectImages('use [Image #1]')).toEqual([]);
+    expect(conversation.selectImages(`see ${first.tempPath}`)).toEqual([]);
+    expect(conversation.selectImages('use [Image #2]')).toEqual([]);
+    expect(conversation.selectImages('plain text')).toEqual([]);
   });
 
   it('should report the reason a failed call gave and keep the run going', async () => {

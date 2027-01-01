@@ -5,10 +5,12 @@ import type { ConversationMessage } from '../interactive/interactive.js';
 import {
   cleanupImageAttachmentStore,
   cleanupImageAttachmentStoreOnProcessExit,
+  createSentImageAttachments,
   createSessionImageAttachmentStore,
   resolvePromptImageAttachments,
+  selectNamedImages,
   type InteractiveImageAttachment,
-  type ImageAttachmentStore,
+  type SentImageAttachments,
 } from '../interactive/imageAttachments.js';
 import { formatRunSessionForPrompt } from '../interactive/runSessionReader.js';
 import type { TaskExecutionOptions } from '../tasks/index.js';
@@ -88,14 +90,14 @@ async function runGoCommand(
   inlineText: string,
   ctx: ReturnType<typeof createExecSessionContext>,
   agentOverrides: TaskExecutionOptions | undefined,
-  attachmentStore: ImageAttachmentStore,
+  sentImageAttachments: SentImageAttachments,
 ): Promise<ReturnType<typeof createExecSessionContext>> {
   const summaryPrompt = buildTaskInstructionPrompt(history, ctx.sessionId !== undefined, inlineText);
   if (summaryPrompt === null) {
     info('Conversation or task text is required for /go.');
     return ctx;
   }
-  const savedAttachments = attachmentStore.listAttachments();
+  const savedAttachments = sentImageAttachments.list();
   const userAttachmentPrompt = buildUserControlledAttachmentPrompt(history, inlineText);
   const taskAttachments = selectReferencedTaskAttachments(userAttachmentPrompt, savedAttachments);
   const trustedImageAttachments = resolvePromptImageAttachments(userAttachmentPrompt, taskAttachments);
@@ -159,6 +161,7 @@ async function runExecConversation(
   let history: ConversationMessage[] = [];
   const undeliveredMessages = new UndeliveredMessages();
   const attachmentStore = createSessionImageAttachmentStore(cwd);
+  const sentImageAttachments = createSentImageAttachments(attachmentStore);
   // `/setup` opens readline selectors, and those end the process themselves when
   // the user interrupts them (`shared/prompt/select.ts` exits with 130). The run
   // never reaches its own teardown then, so the pasted images get a net that
@@ -187,6 +190,7 @@ async function runExecConversation(
       if (!trimmed) {
         continue;
       }
+      const selectedImages = selectNamedImages(attachmentStore, trimmed);
       const match = matchSlashCommand(trimmed, EXEC_CONVERSATION_COMMAND_AVAILABILITY);
       if (match?.command === SlashCommand.Setup) {
         // The same menu the TUI hands the terminal over for; running it from one
@@ -201,8 +205,9 @@ async function runExecConversation(
         return;
       }
       if (match?.command === SlashCommand.Go) {
+        sentImageAttachments.record(selectedImages);
         try {
-          ctx = await runGoCommand(cwd, currentRuntimeConfig, history, match.text, ctx, agentOverrides, attachmentStore);
+          ctx = await runGoCommand(cwd, currentRuntimeConfig, history, match.text, ctx, agentOverrides, sentImageAttachments);
         } catch (error) {
           info(sanitizeTerminalText(error instanceof Error ? error.message : String(error)));
         }
@@ -213,6 +218,7 @@ async function runExecConversation(
         continue;
       }
 
+      sentImageAttachments.record(selectedImages);
       const delivery = undeliveredMessages.begin(trimmed);
       const onAbort = (): void => {
         if (!delivery.interrupted) {
@@ -227,7 +233,7 @@ async function runExecConversation(
           delivery.prompt,
           loadTemplate('exec_assistant_clarify', ctx.lang),
           {
-            imageAttachments: resolvePromptImageAttachments(delivery.prompt, attachmentStore.listAttachments()),
+            imageAttachments: resolvePromptImageAttachments(delivery.prompt, sentImageAttachments.list()),
             onAbort,
             persistSession: () => !delivery.interrupted,
           },
@@ -263,6 +269,7 @@ async function runExecConversation(
     const conversation = createExecTuiConversation({
       cwd,
       attachmentStore,
+      sentImageAttachments,
       session: () => ctx,
       systemPrompt: () => loadTemplate('exec_assistant_clarify', ctx.lang),
       onInterruptedMessage: (message) => {
@@ -291,7 +298,7 @@ async function runExecConversation(
       // itself, through its own hand-off.
       chooseAction: () => Promise.resolve(null),
       continuePrompt: '',
-      onHandoff: async (id, goText) => {
+      onHandoff: async (id, goText, images) => {
         if (id === EXEC_SETUP_HANDOFF) {
           await applySetupMenu();
           return { kind: 'continue', notice: formatExecConfigSummary(currentRuntimeConfig) };
@@ -299,6 +306,7 @@ async function runExecConversation(
         if (id !== EXEC_GO_HANDOFF) {
           throw new Error(`Unknown exec hand-off: ${id}`);
         }
+        sentImageAttachments.record(images ?? []);
         try {
           ctx = await runGoCommand(
             cwd,
@@ -307,7 +315,7 @@ async function runExecConversation(
             goText,
             ctx,
             agentOverrides,
-            attachmentStore,
+            sentImageAttachments,
           );
         } catch (error) {
           info(sanitizeTerminalText(error instanceof Error ? error.message : String(error)));

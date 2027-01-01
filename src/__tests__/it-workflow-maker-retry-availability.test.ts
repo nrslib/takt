@@ -193,6 +193,59 @@ describe('Workflow Maker assistant retry command availability integration', () =
     },
   );
 
+  it('keeps a cleared image out of, and a sent image in, the conversation /workflow rebuilds', async () => {
+    projectDir = mkdtempSync(join(tmpdir(), 'takt-workflow-maker-images-'));
+    mkdirSync(join(projectDir, '.takt'), { recursive: true });
+    writeFileSync(join(projectDir, '.takt', 'config.yaml'), 'language: en\nprovider: mock\n');
+    mockPromptInput.mockResolvedValueOnce('first-base').mockResolvedValueOnce('next-base');
+    const providerState = createTestProvider();
+    mockGetProvider.mockReturnValue({ ...providerState.provider, supportsNativeImageInput: true });
+    const pastedImage = '\x1b]1337;File=inline=1:iVBORw0KGgo=\x07';
+    let mountCount = 0;
+    mockMountInk.mockImplementation(async (buildTree: MountTreeBuilder) => {
+      let settle!: (value: unknown) => void;
+      let fail!: (error: unknown) => void;
+      const settled = new Promise<unknown>((resolve, reject) => { settle = resolve; fail = reject; });
+      void settled.catch(() => undefined);
+      const app = render(buildTree({ settle, fail }));
+      const shows = (text: string): Promise<void> => vi.waitFor(() => expect(app.lastFrame() ?? '').toContain(text));
+      try {
+        await flushFrames();
+        if (mountCount++ === 0) {
+          app.stdin.write(pastedImage);
+          await shows('[Image #1]');
+          app.stdin.write(CTRL_C);
+          await vi.waitFor(() => expect(app.lastFrame() ?? '').not.toContain('[Image #1]'));
+          app.stdin.write(pastedImage);
+          await shows('[Image #2]');
+          app.stdin.write(ENTER);
+          await shows('Provider response 1');
+          app.stdin.write('/workflow');
+          await flushFrames();
+          app.stdin.write(ENTER);
+        } else {
+          app.stdin.write('compare [Image #1] and [Image #2]');
+          await flushFrames();
+          app.stdin.write(ENTER);
+          await shows('Provider response 2');
+          app.stdin.write(CTRL_C);
+        }
+        return await settled;
+      } finally {
+        app.unmount();
+      }
+    });
+    const stdoutWrite = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    try {
+      await runWorkflowMakerTui({ projectDir });
+    } finally {
+      stdoutWrite.mockRestore();
+    }
+
+    expect(providerState.calls.map(({ options }) => options.imageAttachments?.map(({ placeholder }) => placeholder)))
+      .toEqual([['[Image #2]'], ['[Image #2]']]);
+  });
+
   it.each([
     { lang: 'en', providerType: 'mock' },
     { lang: 'ja', providerType: 'copilot' },

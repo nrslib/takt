@@ -6,11 +6,13 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { SlashCommand } from '../shared/constants.js';
+import type { InteractiveImageAttachment } from '../features/interactive/imageAttachments.js';
 
-const { mockRunTuiConversation, mockCreateTuiConversation, sessionStoreCalls } = vi.hoisted(() => ({
+const { mockRunTuiConversation, mockCreateTuiConversation, sessionStoreCalls, sessionStoreAttachments } = vi.hoisted(() => ({
   mockRunTuiConversation: vi.fn(),
   mockCreateTuiConversation: vi.fn(),
   sessionStoreCalls: [] as unknown[][],
+  sessionStoreAttachments: [] as InteractiveImageAttachment[],
 }));
 
 vi.mock('../features/tui/conversationRunner.js', () => ({
@@ -29,7 +31,7 @@ vi.mock('../features/interactive/imageAttachments.js', async (importOriginal) =>
       sessionStoreCalls.push(args);
       return {
         saveImage: vi.fn(),
-        listAttachments: () => [],
+        listAttachments: () => [...sessionStoreAttachments],
         cleanup: vi.fn(),
         seal: vi.fn(),
       };
@@ -61,6 +63,7 @@ beforeEach(() => {
   // Module-scope state: a later assertion on `at(-1)` must not read a call some
   // earlier test made.
   sessionStoreCalls.length = 0;
+  sessionStoreAttachments.length = 0;
   vi.clearAllMocks();
 });
 
@@ -161,6 +164,203 @@ describe('runTuiTaskConversation', () => {
     });
 
     await runTuiTaskConversation({ cwd: '/repo', plan: createPlan({}) });
+  });
+
+  it('should keep the conversation command availability live through the task wrapper', async () => {
+    let availability: Record<string, unknown> = { enableRetryCommand: false };
+    mockCreateTuiConversation.mockReturnValue({
+      get commandAvailability() {
+        return availability;
+      },
+      submit: vi.fn().mockResolvedValue({ kind: 'assistant_response', content: 'ok' }),
+      createInstruction: vi.fn(),
+      resumeSession: vi.fn(async () => {
+        availability = { enableRetryCommand: true };
+        return undefined;
+      }),
+    });
+    mockRunTuiConversation.mockImplementation(async (options: {
+      conversation: {
+        readonly commandAvailability: Record<string, unknown>;
+        resumeSession: (sessionId: string) => Promise<string | undefined>;
+      };
+    }) => {
+      expect(options.conversation.commandAvailability).toEqual({ enableRetryCommand: false });
+      await options.conversation.resumeSession('session-1');
+      expect(options.conversation.commandAvailability).toEqual({ enableRetryCommand: true });
+      return { action: 'cancel', task: '' };
+    });
+
+    await runTuiTaskConversation({ cwd: '/repo', plan: createPlan({}) });
+  });
+
+  it('should delegate image selection to the conversation', async () => {
+    const selectImages = vi.fn((text: string) =>
+      text.includes('[Image #1]') ? ['[Image #1]'] : []);
+    mockCreateTuiConversation.mockReturnValue({
+      selectImages,
+      submit: vi.fn(),
+      createInstruction: vi.fn(),
+      resumeSession: vi.fn(),
+    });
+    mockRunTuiConversation.mockImplementation(async (options: {
+      conversation: { selectImages: (text: string) => readonly string[] };
+    }) => {
+      expect(options.conversation.selectImages('use [Image #1]')).toEqual(['[Image #1]']);
+      return { action: 'cancel', task: '' };
+    });
+
+    await runTuiTaskConversation({ cwd: '/repo', plan: createPlan({}) });
+
+    expect(selectImages).toHaveBeenCalledWith('use [Image #1]');
+  });
+
+  it('should delegate image withdrawal to the conversation', async () => {
+    const withdrawImages = vi.fn();
+    mockCreateTuiConversation.mockReturnValue({
+      withdrawImages,
+      submit: vi.fn(),
+      createInstruction: vi.fn(),
+      resumeSession: vi.fn(),
+    });
+    mockRunTuiConversation.mockImplementation(async (options: {
+      conversation: { withdrawImages: (text: string, queued: readonly string[]) => void };
+    }) => {
+      options.conversation.withdrawImages('use [Image #1]', ['[Image #2]']);
+      return { action: 'cancel', task: '' };
+    });
+
+    await runTuiTaskConversation({ cwd: '/repo', plan: createPlan({}) });
+
+    expect(withdrawImages).toHaveBeenCalledWith('use [Image #1]', ['[Image #2]']);
+  });
+
+  it('should give the summary confirmation and the result only the sent images', async () => {
+    sessionStoreAttachments.push(
+      { placeholder: '[Image #1]', tempPath: '/tmp/image-1.png', fileName: 'image-1.png' },
+      { placeholder: '[Image #2]', tempPath: '/tmp/image-2.png', fileName: 'image-2.png' },
+      { placeholder: '[Image #3]', tempPath: '/tmp/image-3.png', fileName: 'image-3.png' },
+    );
+    mockCreateTuiConversation.mockReturnValue({
+      submit: vi.fn().mockResolvedValue({ kind: 'assistant_response', content: 'ok' }),
+      createInstruction: vi.fn().mockResolvedValue({
+        kind: 'task_instruction', task: 'draft', origin: 'go', notices: [],
+      }),
+    });
+    const submitInput = (text: string, images?: readonly string[]) => ({
+      text,
+      ...(images === undefined ? {} : { images }),
+      abortSignal: new AbortController().signal,
+      onAssistantChunk: vi.fn(),
+    });
+    const normalizeSummaryTask = vi.fn((
+      task: string,
+      attachments: readonly InteractiveImageAttachment[],
+    ) => ({
+      task: `${task} [${attachments.map((attachment) => attachment.placeholder).join(', ')}]`,
+      attachments,
+    }));
+    const selectGoAction = vi.fn().mockResolvedValue('execute');
+    mockRunTuiConversation.mockImplementation(async (options: {
+      conversation: {
+        submit: (value: { text: string }) => Promise<unknown>;
+        createInstruction: (value: { text: string }) => Promise<unknown>;
+      };
+      chooseAction: (
+        task: string,
+        origin?: string,
+      ) => Promise<{ action: string; task: string } | null>;
+    }) => {
+      await options.conversation.submit(submitInput('use [Image #1]', ['[Image #1]']));
+      await options.conversation.createInstruction(submitInput('and [Image #3]', ['[Image #3]']));
+      const chosen = await options.chooseAction('revised order', 'go');
+      expect(chosen).toEqual({
+        action: 'execute',
+        task: 'revised order [[Image #1], [Image #3]]',
+      });
+      return { action: 'execute', task: chosen?.task ?? '' };
+    });
+
+    let result: Awaited<ReturnType<typeof runTuiTaskConversation>> | undefined;
+    try {
+      result = await runTuiTaskConversation({
+        cwd: '/repo',
+        plan: createPlan({ selectGoAction, normalizeSummaryTask }),
+      });
+      expect(normalizeSummaryTask).toHaveBeenCalledExactlyOnceWith('revised order', [
+        sessionStoreAttachments[0],
+        sessionStoreAttachments[2],
+      ]);
+      expect(selectGoAction).toHaveBeenCalledWith(
+        'revised order [[Image #1], [Image #3]]',
+        'en',
+      );
+      expect(result.attachments).toEqual([
+        sessionStoreAttachments[0],
+        sessionStoreAttachments[2],
+      ]);
+      expect(mockCreateTuiConversation).toHaveBeenCalledOnce();
+      const conversationOptions = mockCreateTuiConversation.mock.calls[0]?.[0] as {
+        sentImageAttachments?: { list(): readonly InteractiveImageAttachment[] };
+      } | undefined;
+      expect(conversationOptions?.sentImageAttachments).toBeDefined();
+      expect(conversationOptions?.sentImageAttachments?.list()).toEqual([
+        sessionStoreAttachments[0],
+        sessionStoreAttachments[2],
+      ]);
+    } finally {
+      result?.cleanupAttachments?.();
+    }
+  });
+
+  it('should not give the summary confirmation or result an image saved after its placeholder was sent', async () => {
+    mockCreateTuiConversation.mockReturnValue({
+      submit: vi.fn().mockResolvedValue({ kind: 'assistant_response', content: 'ok' }),
+      createInstruction: vi.fn(),
+    });
+    const submitInput = (text: string, images?: readonly string[]) => ({
+      text,
+      ...(images === undefined ? {} : { images }),
+      abortSignal: new AbortController().signal,
+      onAssistantChunk: vi.fn(),
+    });
+    const normalizeSummaryTask = vi.fn((
+      task: string,
+      attachments: readonly InteractiveImageAttachment[],
+    ) => ({ task, attachments }));
+    const selectGoAction = vi.fn().mockResolvedValue('execute');
+    mockRunTuiConversation.mockImplementation(async (options: {
+      conversation: {
+        submit: (value: { text: string }) => Promise<unknown>;
+      };
+      chooseAction: (
+        task: string,
+        origin?: string,
+      ) => Promise<{ action: string; task: string } | null>;
+    }) => {
+      await options.conversation.submit(submitInput('look at [Image #1] before any image is saved', []));
+      sessionStoreAttachments.push({
+        placeholder: '[Image #1]',
+        tempPath: '/tmp/image-1.png',
+        fileName: 'image-1.png',
+      });
+      const chosen = await options.chooseAction('revised order', 'go');
+      expect(chosen).toEqual({ action: 'execute', task: 'revised order' });
+      return { action: 'execute', task: chosen?.task ?? '' };
+    });
+
+    let result: Awaited<ReturnType<typeof runTuiTaskConversation>> | undefined;
+    try {
+      result = await runTuiTaskConversation({
+        cwd: '/repo',
+        plan: createPlan({ selectGoAction, normalizeSummaryTask }),
+      });
+      expect(normalizeSummaryTask).toHaveBeenCalledExactlyOnceWith('revised order', []);
+      expect(result.attachments).toBeUndefined();
+      expect(result.cleanupAttachments).toBeDefined();
+    } finally {
+      result?.cleanupAttachments?.();
+    }
   });
 });
 

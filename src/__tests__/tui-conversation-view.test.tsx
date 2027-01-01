@@ -9,6 +9,7 @@ import { sdkMessageToStreamEvent } from '../infra/claude/stream-converter.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ConversationView,
+  type ConversationCarryOver,
   type ConversationExit,
   type ConversationUiText,
   type ConversationViewProps,
@@ -47,7 +48,9 @@ import { dirname, join } from 'node:path';
 import {
   cleanupImageAttachmentStore,
   createImageAttachmentStore,
+  createSentImageAttachments,
   createSessionImageAttachmentStore,
+  type ImageAttachmentStore,
 } from '../features/interactive/imageAttachments.js';
 import { stripAnsi } from '../shared/utils/text.js';
 import { makeProvider } from './test-helpers.js';
@@ -380,7 +383,7 @@ describe('TUI skill input', () => {
     await flushFrames();
     app.stdin.write(TAB);
     await vi.waitFor(() => expect(app.lastFrame()).toContain('❯ /skill:claude:'));
-    app.stdin.write(CTRL_C);
+    app.stdin.write(CTRL_D);
     await vi.waitFor(() => expect(onExit).toHaveBeenCalled());
     expect(onExit.mock.calls[0]![1].draft?.text).toBe('/skill:claude:');
     expect(call).not.toHaveBeenCalled();
@@ -425,7 +428,7 @@ describe('TUI skill input', () => {
     await flushFrames();
     app.stdin.write(TAB);
     await vi.waitFor(() => expect(app.lastFrame()).toContain('❯ /skill:claude:review-helper'));
-    app.stdin.write(CTRL_C);
+    app.stdin.write(CTRL_D);
     await vi.waitFor(() => expect(onExit).toHaveBeenCalled());
     expect(onExit.mock.calls[0]![1].draft?.text).toBe('/skill:claude:review-helper');
   });
@@ -436,7 +439,7 @@ describe('TUI skill input', () => {
     await vi.waitFor(() => expect(frame(app)).toContain('.hidden'));
     app.stdin.write(TAB);
     await vi.waitFor(() => expect(app.lastFrame()).toContain('❯ /skill:claude:.hidden'));
-    app.stdin.write(CTRL_C);
+    app.stdin.write(CTRL_D);
     await vi.waitFor(() => expect(onExit).toHaveBeenCalled());
     expect(onExit.mock.calls[0]![1].draft?.text).toBe('/skill:claude:.hidden');
     expect(call).not.toHaveBeenCalled();
@@ -458,7 +461,7 @@ describe('TUI skill input', () => {
     expect(app.lastFrame()).toContain(`❯ ${text}`);
     expect(stripAnsi(app.lastFrame() ?? '')).not.toMatch(/^\s*[❯ ]+\s*\/skill:/mu);
     expect(onExit).not.toHaveBeenCalled();
-    app.stdin.write(CTRL_C);
+    app.stdin.write(CTRL_D);
     await vi.waitFor(() => expect(onExit).toHaveBeenCalled());
     expect(onExit.mock.calls[0]![1].draft?.text).toBe(text);
     expect(call).not.toHaveBeenCalled();
@@ -518,6 +521,44 @@ describe('TUI skill input', () => {
     await send(app);
     await vi.waitFor(() => expect(call).toHaveBeenCalledOnce());
     expect(call.mock.calls[0]![0]).toBe(text);
+  });
+
+  it('selects images from the typed line rather than from the expanded skill body', async () => {
+    writeSkill(roots.claude, 'review-helper', 'Skill body mentions [Image #1].');
+    store = createImageAttachmentStore({ tmpRoot: join(home, 'images'), sessionId: 'skill-image-body' });
+    await store.saveImage(Buffer.from([0x89, 0x50, 0x4e, 0x47]), 'image/png');
+    const conversation = createImageStoreConversation(store);
+    const text = '/skill:claude:review-helper';
+    const view = renderConversation(conversation, 'chat', vi.fn(), {
+      lang: 'ja',
+      enableSkillExpansion: true,
+      initialDraft: { text, cursor: text.length },
+    });
+    app = view;
+
+    await send(view);
+    await vi.waitFor(() => expect(conversation.submitCalls).toHaveLength(1));
+    expect(conversation.submitCalls[0]?.text).toContain('Skill body mentions [Image #1].');
+    expect(conversation.submitCalls[0]?.images).toEqual([]);
+  });
+
+  it('selects an image named on the typed skill line even though the body is expanded', async () => {
+    writeSkill(roots.claude, 'review-helper', 'Skill body mentions [Image #1].');
+    store = createImageAttachmentStore({ tmpRoot: join(home, 'images'), sessionId: 'skill-image-typed' });
+    await store.saveImage(Buffer.from([0x89, 0x50, 0x4e, 0x47]), 'image/png');
+    const conversation = createImageStoreConversation(store);
+    const text = '/skill:claude:review-helper [Image #1]';
+    const view = renderConversation(conversation, 'chat', vi.fn(), {
+      lang: 'ja',
+      enableSkillExpansion: true,
+      initialDraft: { text, cursor: text.length },
+    });
+    app = view;
+
+    await send(view);
+    await vi.waitFor(() => expect(conversation.submitCalls).toHaveLength(1));
+    expect(conversation.submitCalls[0]?.text).toContain('Skill body mentions [Image #1].');
+    expect(conversation.submitCalls[0]?.images).toEqual(['[Image #1]']);
   });
 
   it('does not send an interrupted skill after its pending file read completes', async () => {
@@ -591,6 +632,12 @@ const PASTED_IMAGE_PLACEHOLDER = '[Image #1]';
 const INLINE_IMAGE_DATA = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
 /** What a terminal writes onto stdin when a screenshot is pasted. */
 const INLINE_IMAGE_PASTE = `\x1b]1337;File=inline=1;name=shot.png;size=${INLINE_IMAGE_DATA.length}:${INLINE_IMAGE_DATA.toString('base64')}\x07`;
+
+/** Writes the start of an OSC 1337 image and stops before its data and terminator. */
+function writeIncompleteInlineImage(app: { stdin: { write: (chunk: string) => void } }): void {
+  app.stdin.write('\x1b]');
+  app.stdin.write('1337;File=inline=1;name=shot.png;size=4:');
+}
 
 const UI: ConversationUiText = {
   extendedThinking: 'Reasoning...',
@@ -681,6 +728,8 @@ interface ScriptedConversation extends TuiConversation {
 function createScriptedConversation(
   localCommands: ReadonlyMap<string, TuiLocalCommand>,
   commandAvailability: CommandAvailability,
+  selectImages: (text: string) => readonly string[] = () => [],
+  withdrawImages: (text: string, queued: readonly string[]) => void = () => {},
 ): ScriptedConversation {
   const submitCalls: TuiSubmitInput[] = [];
   const instructionCalls: TuiSubmitInput[] = [];
@@ -718,6 +767,9 @@ function createScriptedConversation(
     resumedSessions,
     sealCalls,
     savedImages,
+
+    selectImages,
+    withdrawImages,
 
     sealImages(): void {
       sealCalls.push(true);
@@ -764,13 +816,43 @@ function createScriptedConversation(
   };
 }
 
+function createImageStoreConversation(
+  store: ImageAttachmentStore,
+  options: {
+    readonly localCommands?: ReadonlyMap<string, TuiLocalCommand>;
+    readonly commandAvailability?: CommandAvailability;
+  } = {},
+) {
+  const sentImageAttachments = createSentImageAttachments(store);
+  const base = createScriptedConversation(
+    options.localCommands ?? NO_LOCAL_COMMANDS,
+    options.commandAvailability ?? NO_ORDER_COMMANDS,
+    (text) => sentImageAttachments.select(text),
+    (text, queued) => sentImageAttachments.withdraw(text, queued),
+  );
+  return {
+    ...base,
+    // The real conversations record what a line takes along as it goes out.
+    submit(input: TuiSubmitInput): Promise<TuiSubmission> {
+      sentImageAttachments.record(input.images ?? []);
+      return base.submit(input);
+    },
+    saveInlineImage: async (image: PastedImage): Promise<string> => {
+      const saved = await store.saveImage(image.data, image.mimeType);
+      return saved.placeholder;
+    },
+  };
+}
+
 interface RenderOverrides {
   readonly enableSkillExpansion?: boolean;
   readonly lang?: 'ja' | 'en';
   readonly autoSubmit?: boolean;
   readonly initialHistory?: readonly string[];
   readonly initialDraft?: EditorDraft;
-  readonly initialQueue?: readonly string[];
+  readonly initialQueue?: ConversationViewProps['initialQueue'];
+  /** Another key mounts a new view on the same terminal. */
+  readonly key?: string;
   readonly modelLabel?: () => string;
   readonly residentSession?: boolean;
   readonly liveStatusReader?: () => string;
@@ -778,14 +860,15 @@ interface RenderOverrides {
   readonly userMessageColors?: ConversationViewProps['userMessageColors'];
 }
 
-function renderConversation(
+function conversationElement(
   conversation: TuiConversation,
   submitMode: 'chat' | 'summarize',
   onExit: ConversationViewProps['onExit'],
   overrides: RenderOverrides = {},
 ) {
-  return render(
+  return (
     <ConversationView
+      key={overrides.key}
       {...(overrides.enableSkillExpansion === undefined ? {} : { enableSkillExpansion: overrides.enableSkillExpansion })}
       ui={UI}
       lang={overrides.lang ?? 'en'}
@@ -805,8 +888,12 @@ function renderConversation(
       liveStatusRefreshIntervalMs={overrides.liveStatusRefreshIntervalMs}
       modelLabel={overrides.modelLabel ?? (() => MODEL_LABEL)}
       onExit={onExit}
-    />,
+    />
   );
+}
+
+function renderConversation(...args: Parameters<typeof conversationElement>) {
+  return render(conversationElement(...args));
 }
 
 const USER_MESSAGE_BACKGROUND = '\x1b[48;2;66;69;75m';
@@ -4037,7 +4124,10 @@ describe('ConversationView', () => {
     await flushFrames();
     expect(conversation.savedImages).toHaveLength(1);
 
-    // Ending the run is what seals it.
+    // Clearing the image draft does not end the run; the next Ctrl+C does seal it.
+    resumed.stdin.write(CTRL_C);
+    await flushFrames();
+    expect(conversation.sealCalls, 'clearing the draft must not end the run').toEqual([]);
     resumed.stdin.write(CTRL_C);
     await flushFrames();
     expect(conversation.sealCalls.length).toBeGreaterThan(0);
@@ -4644,6 +4734,40 @@ describe('ConversationView', () => {
 
       app.unmount();
     });
+
+    it('should clear the draft on Ctrl+C while busy without aborting the response or dropping the queue', async () => {
+      const conversation = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
+      const onExit = vi.fn();
+      const app = renderConversation(conversation, 'chat', onExit);
+      await flushFrames();
+      await startBusyTurn(app);
+
+      app.stdin.write('queued one');
+      await flushFrames();
+      app.stdin.write(ENTER);
+      await flushFrames();
+      app.stdin.write('next draft');
+      await flushFrames();
+      expect(app.lastFrame() ?? '').toContain(visiblePromptLine('next draft'));
+
+      app.stdin.write(CTRL_C);
+      await flushFrames();
+
+      const frame = app.lastFrame() ?? '';
+      expect(frame).not.toContain('next draft');
+      expect(frame).toContain(UI.placeholder);
+      expect(frame).toContain('queued one');
+      expect(frame).toContain(UI.queuedHint);
+      expect(conversation.submitCalls[0]?.abortSignal.aborted).toBe(false);
+      expect(onExit).not.toHaveBeenCalled();
+
+      conversation.resolveWith({ kind: 'assistant_response', content: 'first answer' });
+      await flushFrames();
+      expect(conversation.submitCalls).toHaveLength(2);
+      expect(conversation.submitCalls[1]?.text).toBe('queued one');
+
+      app.unmount();
+    });
   });
 
   describe('interrupting with Esc', () => {
@@ -5234,13 +5358,13 @@ describe('ConversationView', () => {
     // `/go` drained first and hands the terminal over; the line behind it waits.
     expect(onExit).toHaveBeenCalledExactlyOnceWith(
       { kind: 'choose_action', task: 'do it' },
-      expect.objectContaining({ queue: ['after the go'] }),
+      expect.objectContaining({ queue: [{ text: 'after the go', images: [] }] }),
     );
     app.unmount();
 
     // The next mount sends it without another keystroke.
     const continued = renderConversation(conversation, 'chat', vi.fn(), {
-      initialQueue: ['after the go'],
+      initialQueue: [{ text: 'after the go', images: [] }],
     });
     await flushFrames();
     expect(conversation.submitCalls[1]?.text).toBe('after the go');
@@ -5260,7 +5384,7 @@ describe('ConversationView', () => {
     expect(frame).toContain(MODEL_LABEL);
     // One row of its own, below the key hints.
     const rows = frame.split('\n');
-    const hintRow = rows.findIndex((row) => row.includes('Enter: send'));
+    const hintRow = rows.findIndex((row) => row.includes('Enter send'));
     const modelRow = rows.findIndex((row) => row.includes(MODEL_LABEL));
     expect(modelRow).toBe(hintRow + 1);
 
@@ -5436,9 +5560,40 @@ describe('ConversationView', () => {
     // The marker column stands in for the speaker; there is no heading row.
     expect(frame).toContain('❯ seeded task');
     expect(frame).not.toContain('You');
-    expect(frame).toContain('Enter: send');
+    expect(frame).toContain('Enter send');
 
     app.unmount();
+  });
+
+  it('should show the complete English key hint within 80 columns', async () => {
+    const conversation = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
+    const stdout = new ResizableOutput(80, 20);
+    const terminal = new Terminal({ allowProposedApi: true, cols: 80, rows: 20, convertEol: true });
+    let app: ReturnType<typeof renderInk> | undefined;
+    try {
+      app = renderInk(<ConversationView
+        ui={UI} lang="en" conversation={conversation} userMessageColors={FALLBACK_USER_MESSAGE_COLORS}
+        initialEntries={INITIAL_ENTRIES}
+        submitMode="chat" autoSubmit={false} initialHistory={[]}
+        initialDraft={undefined}
+        initialQueue={[]} residentSession={false} modelLabel={() => MODEL_LABEL} onExit={() => undefined}
+      />, {
+        stdout: stdout as unknown as NodeJS.WriteStream, stderr: new PassThrough() as unknown as NodeJS.WriteStream,
+        stdin: createTestInput(), exitOnCtrlC: false, interactive: true, patchConsole: false,
+      });
+      await waitForOutput(stdout, (value) => stripAnsi(value).includes('Enter'), 'the key hint');
+      await app.waitUntilRenderFlush();
+      await writeTerminalFrames(terminal, stdout.frames);
+      const screen = getVisibleTerminalText(terminal, stdout.rows);
+      const hintRow = screen.split('\n').find((row) => row.includes('Enter')) ?? '';
+      expect(hintRow).toContain(UI.hint);
+      expect(stringWidth(hintRow.trimEnd())).toBeLessThanOrEqual(80);
+    } finally {
+      app?.unmount();
+      await app?.waitUntilExit();
+      app?.cleanup();
+      terminal.dispose();
+    }
   });
 
   it('should submit the draft on Enter and show the streamed tail while in flight', async () => {
@@ -5635,6 +5790,650 @@ describe('ConversationView', () => {
     expect(conversation.submitCalls).toHaveLength(0);
 
     app.unmount();
+  });
+
+  it('should clear the draft on Ctrl+C without exiting, submitting, or ending the screen', async () => {
+    const conversation = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
+    const onExit = vi.fn();
+    const app = renderConversation(conversation, 'chat', onExit);
+    await flushFrames();
+
+    app.stdin.write('half-written message');
+    await flushFrames();
+    expect(app.lastFrame() ?? '').toContain(visiblePromptLine('half-written message'));
+
+    app.stdin.write(CTRL_C);
+    await flushFrames();
+
+    const frame = app.lastFrame() ?? '';
+    expect(frame).not.toContain('half-written message');
+    expect(frame).toContain(UI.placeholder);
+    expect(onExit).not.toHaveBeenCalled();
+    expect(conversation.submitCalls).toHaveLength(0);
+
+    app.stdin.write('next message');
+    await flushFrames();
+    expect(app.lastFrame() ?? '').toContain(visiblePromptLine('next message'));
+    app.stdin.write(ENTER);
+    await flushFrames();
+    expect(conversation.submitCalls).toHaveLength(1);
+    expect(conversation.submitCalls[0]?.text).toBe('next message');
+
+    app.unmount();
+  });
+
+  it.each([
+    ['spaces only', '   '],
+    ['newline only', '\n'],
+    ['multiline', 'first line\nsecond line'],
+    ['image placeholder', PASTED_IMAGE_PLACEHOLDER],
+  ])('should clear %s as a non-empty draft on Ctrl+C without exiting', async (_name, draft) => {
+    const conversation = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
+    const onExit = vi.fn();
+    const app = renderConversation(conversation, 'chat', onExit, {
+      initialDraft: { text: draft, cursor: draft.length },
+    });
+    await flushFrames();
+    expect(app.lastFrame() ?? '').not.toContain(UI.placeholder);
+
+    app.stdin.write(CTRL_C);
+    await flushFrames();
+
+    expect(app.lastFrame() ?? '').toContain(UI.placeholder);
+    expect(onExit).not.toHaveBeenCalled();
+    expect(conversation.submitCalls).toHaveLength(0);
+    app.unmount();
+  });
+
+  it('should leave on the second Ctrl+C after clearing the draft and hand over no draft', async () => {
+    const conversation = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
+    const onExit = vi.fn();
+    const app = renderConversation(conversation, 'chat', onExit, { initialHistory: ['previous'] });
+    await flushFrames();
+
+    app.stdin.write('cleared draft');
+    await flushFrames();
+    app.stdin.write(CTRL_C);
+    await flushFrames();
+    expect(onExit).not.toHaveBeenCalled();
+    expect(app.lastFrame() ?? '').toContain(UI.placeholder);
+
+    app.stdin.write(CTRL_C);
+    await vi.waitFor(() => expect(onExit).toHaveBeenCalledOnce());
+    expect(onExit.mock.calls[0]![0]).toEqual({ kind: 'result', result: { action: 'cancel', task: '' } });
+    const handoff = onExit.mock.calls[0]![1];
+    expect(handoff.draft).toBeUndefined();
+    expect(handoff.history).toEqual(['previous']);
+    expect(conversation.submitCalls).toHaveLength(0);
+    app.unmount();
+  });
+
+  it('should exit immediately on Ctrl+C with a draft while a cancellation is in progress', async () => {
+    const conversation = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
+    const onExit = vi.fn();
+    const app = renderConversation(conversation, 'chat', onExit);
+    await flushFrames();
+
+    app.stdin.write('first question');
+    await flushFrames();
+    app.stdin.write(ENTER);
+    await flushFrames();
+    app.stdin.write('draft kept through cancel');
+    await flushFrames();
+    expect(app.lastFrame() ?? '').toContain(visiblePromptLine('draft kept through cancel'));
+
+    app.stdin.write(CTRL_D);
+    await flushFrames();
+    expect(onExit).not.toHaveBeenCalled();
+    expect(app.lastFrame() ?? '').toContain('draft kept through cancel');
+
+    app.stdin.write(CTRL_C);
+    await flushFrames();
+
+    expect(onExit).toHaveBeenCalledExactlyOnceWith(
+      { kind: 'result', result: { action: 'cancel', task: '' } },
+      expect.objectContaining({ history: expect.any(Array) }),
+    );
+    expect(conversation.submitCalls[0]?.abortSignal.aborted).toBe(true);
+    app.unmount();
+  });
+
+  it('should keep submission history after Ctrl+C clears the draft and close completions', async () => {
+    const conversation = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
+    const onExit = vi.fn();
+    const app = renderConversation(conversation, 'chat', onExit, { initialHistory: ['remembered'] });
+    await flushFrames();
+
+    app.stdin.write('/');
+    await flushFrames();
+    expect(app.lastFrame() ?? '').toContain('/cancel');
+
+    app.stdin.write(CTRL_C);
+    await flushFrames();
+    expect(app.lastFrame() ?? '').not.toContain('/cancel');
+    expect(app.lastFrame() ?? '').toContain(UI.placeholder);
+    expect(onExit).not.toHaveBeenCalled();
+
+    app.stdin.write(ARROW_UP);
+    await flushFrames();
+    expect(app.lastFrame() ?? '').toContain(visiblePromptLine('remembered'));
+    expect(conversation.submitCalls).toHaveLength(0);
+    app.unmount();
+  });
+
+  it('should clear a typed image draft on Ctrl+C and send no attachment on the next message', async () => {
+    const conversation = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
+    const app = renderConversation(conversation, 'chat', vi.fn());
+    await flushFrames();
+
+    app.stdin.write(INLINE_IMAGE_PASTE);
+    await flushFrames();
+    expect(conversation.savedImages).toHaveLength(1);
+    expect(app.lastFrame() ?? '').toContain(visiblePromptLine(PASTED_IMAGE_PLACEHOLDER));
+
+    app.stdin.write(CTRL_C);
+    await flushFrames();
+    expect(app.lastFrame() ?? '').not.toContain(PASTED_IMAGE_PLACEHOLDER);
+    expect(app.lastFrame() ?? '').toContain(UI.placeholder);
+
+    app.stdin.write('plain follow-up');
+    await flushFrames();
+    app.stdin.write(ENTER);
+    await flushFrames();
+    expect(conversation.submitCalls).toHaveLength(1);
+    expect(conversation.submitCalls[0]?.text).toBe('plain follow-up');
+    expect(conversation.submitCalls[0]?.text).not.toContain(PASTED_IMAGE_PLACEHOLDER);
+    app.unmount();
+  });
+
+  it('should not send a cleared image attachment to the provider on the next message', async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'takt-cv-image-clear-'));
+    const store = createImageAttachmentStore({ tmpRoot, sessionId: 'image-clear' });
+    const call = vi.fn<ProviderAgent['call']>().mockResolvedValue({
+      persona: 'interactive', status: 'done', content: 'answer', timestamp: new Date(),
+    });
+    const conversation = createTuiConversation({
+      cwd: tmpRoot,
+      plan: {
+        ctx: {
+          provider: makeProvider({ supportsNativeImageInput: true, setup: () => ({ call }) }),
+          providerType: 'mock', model: 'test-model', lang: 'en',
+          personaName: 'interactive', sessionId: undefined,
+        },
+        strategy: {
+          systemPrompt: 'system', formalSpec: false, modelCheckTimeoutSeconds: 300,
+          allowedTools: [], transformPrompt: (message: string) => message,
+          introMessage: 'Interactive mode',
+        },
+      },
+      attachmentStore: store,
+      persistSession: false,
+    });
+    const app = renderConversation(conversation, 'chat', vi.fn());
+    try {
+      await flushFrames();
+      app.stdin.write(INLINE_IMAGE_PASTE);
+      await flushFrames();
+      expect(app.lastFrame() ?? '').toContain(PASTED_IMAGE_PLACEHOLDER);
+
+      app.stdin.write(CTRL_C);
+      await flushFrames();
+      expect(app.lastFrame() ?? '').toContain(UI.placeholder);
+
+      app.stdin.write('plain follow-up');
+      await flushFrames();
+      app.stdin.write(ENTER);
+      await vi.waitFor(() => expect(call).toHaveBeenCalledOnce(), { timeout: 10_000 });
+      const prompt = call.mock.calls[0]?.[0] ?? '';
+      const attachments = call.mock.calls[0]?.[1]?.imageAttachments ?? [];
+      expect(prompt).not.toContain(PASTED_IMAGE_PLACEHOLDER);
+      expect(attachments).toEqual([]);
+    } finally {
+      app.unmount();
+      cleanupImageAttachmentStore(store);
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('should discard a pending image paste when Ctrl+C clears the draft', async () => {
+    let releaseSave!: (placeholder: string) => void;
+    const conversation = {
+      ...createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS),
+      saveInlineImage: () => new Promise<string>((resolve) => {
+        releaseSave = resolve;
+      }),
+    };
+    const onExit = vi.fn();
+    const app = renderConversation(conversation, 'chat', onExit);
+    await flushFrames();
+
+    app.stdin.write('draft');
+    await flushFrames();
+    app.stdin.write(INLINE_IMAGE_PASTE);
+    await flushFrames();
+    expect(app.lastFrame() ?? '').toContain(visiblePromptLine('draft'));
+
+    app.stdin.write(CTRL_C);
+    await flushFrames();
+    expect(onExit).not.toHaveBeenCalled();
+    expect(app.lastFrame() ?? '').toContain(UI.placeholder);
+
+    releaseSave(PASTED_IMAGE_PLACEHOLDER);
+    await flushFrames();
+    expect(app.lastFrame() ?? '').not.toContain(PASTED_IMAGE_PLACEHOLDER);
+    expect(app.lastFrame() ?? '').toContain(UI.placeholder);
+
+    app.stdin.write('next');
+    await flushFrames();
+    app.stdin.write(ENTER);
+    await flushFrames();
+    expect(conversation.submitCalls[0]?.text).toBe('next');
+    app.unmount();
+  });
+
+  it.each([1, 2])('should discard a split inline image continuation arriving in %i event(s) after Ctrl+C and send only later input', async (events) => {
+    const conversation = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
+    const onExit = vi.fn();
+    const app = renderConversation(conversation, 'chat', onExit);
+    try {
+      await flushFrames();
+      app.stdin.write('draft');
+      await flushFrames();
+      writeIncompleteInlineImage(app);
+      await flushFrames();
+      app.stdin.write(CTRL_C);
+      await flushFrames();
+      expect(app.lastFrame() ?? '').toContain(UI.placeholder);
+      expect(onExit).not.toHaveBeenCalled();
+
+      const continuation = 'iVBORw0KGgo=';
+      if (events === 1) {
+        app.stdin.write(continuation);
+      } else {
+        app.stdin.write(continuation.slice(0, 5));
+        await flushFrames();
+        app.stdin.write(continuation.slice(5));
+      }
+      await flushFrames();
+      app.stdin.write('\x07');
+      await flushFrames();
+
+      const frame = app.lastFrame() ?? '';
+      expect(frame).not.toContain('iVBOR');
+      expect(frame).not.toContain('w0KGgo=');
+      expect(frame).not.toContain(PASTED_IMAGE_PLACEHOLDER);
+      expect(frame).toContain(UI.placeholder);
+      expect(conversation.savedImages).toHaveLength(0);
+      expect(conversation.submitCalls).toHaveLength(0);
+      expect(onExit).not.toHaveBeenCalled();
+
+      app.stdin.write(ENTER);
+      await flushFrames();
+      expect(conversation.submitCalls).toHaveLength(0);
+
+      app.stdin.write('next message');
+      await flushFrames();
+      expect(app.lastFrame() ?? '').toContain(visiblePromptLine('next message'));
+      app.stdin.write(ENTER);
+      await flushFrames();
+      expect(conversation.submitCalls).toHaveLength(1);
+      expect(conversation.submitCalls[0]?.text).toBe('next message');
+      expect(onExit).not.toHaveBeenCalled();
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it('should discard an image header continuation with spaces and parentheses after Ctrl+C clears an interrupted image header', async () => {
+    const conversation = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
+    const onExit = vi.fn();
+    const app = renderConversation(conversation, 'chat', onExit);
+    try {
+      await flushFrames();
+      app.stdin.write('draft');
+      await flushFrames();
+      app.stdin.write('\x1b]');
+      app.stdin.write('1337;File=');
+      await flushFrames();
+      app.stdin.write(CTRL_C);
+      await flushFrames();
+      expect(app.lastFrame() ?? '').toContain(UI.placeholder);
+      expect(onExit).not.toHaveBeenCalled();
+
+      app.stdin.write('name=shot (1).png;size=8:iVBORw0KGgo=\x07');
+      await flushFrames();
+
+      const frame = app.lastFrame() ?? '';
+      expect(frame).toContain(UI.placeholder);
+      expect(frame).not.toContain('name=');
+      expect(frame).not.toContain('shot (1)');
+      expect(frame).not.toContain('iVBORw0KGgo');
+      expect(frame).not.toContain('size=8');
+      expect(conversation.savedImages).toHaveLength(0);
+      expect(conversation.submitCalls).toHaveLength(0);
+      expect(onExit).not.toHaveBeenCalled();
+
+      app.stdin.write('after');
+      await flushFrames();
+      expect(app.lastFrame() ?? '').toContain(visiblePromptLine('after'));
+      app.stdin.write(ENTER);
+      await flushFrames();
+      expect(conversation.submitCalls).toHaveLength(1);
+      expect(conversation.submitCalls[0]?.text).toBe('after');
+      expect(conversation.savedImages).toHaveLength(0);
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it('should discard a split image header continuation after Ctrl+C clears an interrupted image header and send only later input', async () => {
+    const conversation = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
+    const onExit = vi.fn();
+    const app = renderConversation(conversation, 'chat', onExit);
+    try {
+      await flushFrames();
+      app.stdin.write('draft');
+      await flushFrames();
+      app.stdin.write('\x1b]');
+      app.stdin.write('1337;File=inline=1;');
+      await flushFrames();
+      app.stdin.write(CTRL_C);
+      await flushFrames();
+      expect(app.lastFrame() ?? '').toContain(UI.placeholder);
+      expect(onExit).not.toHaveBeenCalled();
+
+      for (const fragment of ['name=shot (1', ').png:iVBO', 'Rw0KGgo\x07']) {
+        app.stdin.write(fragment);
+        await flushFrames();
+      }
+
+      const frame = app.lastFrame() ?? '';
+      expect(frame).toContain(UI.placeholder);
+      expect(frame).not.toContain('name=shot');
+      expect(frame).not.toContain('shot (1');
+      expect(frame).not.toContain(').png');
+      expect(frame).not.toContain('iVBO');
+      expect(frame).not.toContain('Rw0KGgo');
+      expect(frame).not.toContain(PASTED_IMAGE_PLACEHOLDER);
+      expect(conversation.savedImages).toHaveLength(0);
+      expect(conversation.submitCalls).toHaveLength(0);
+      expect(onExit).not.toHaveBeenCalled();
+
+      app.stdin.write('next message');
+      await flushFrames();
+      expect(app.lastFrame() ?? '').toContain(visiblePromptLine('next message'));
+      app.stdin.write(ENTER);
+      await flushFrames();
+      expect(conversation.submitCalls).toHaveLength(1);
+      expect(conversation.submitCalls[0]?.text).toBe('next message');
+      expect(conversation.savedImages).toHaveLength(0);
+      expect(onExit).not.toHaveBeenCalled();
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it('should accept an ordinary sentence after Ctrl+C clears an interrupted image draft that stopped inside a header parameter', async () => {
+    const conversation = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
+    const onExit = vi.fn();
+    const app = renderConversation(conversation, 'chat', onExit);
+    try {
+      await flushFrames();
+      app.stdin.write('draft');
+      await flushFrames();
+      app.stdin.write('\x1b]');
+      app.stdin.write('1337;File=inline=1;name=shot');
+      await flushFrames();
+      app.stdin.write(CTRL_C);
+      await flushFrames();
+      expect(app.lastFrame() ?? '').toContain(UI.placeholder);
+      expect(onExit).not.toHaveBeenCalled();
+
+      app.stdin.write('next message!');
+      await flushFrames();
+
+      expect(app.lastFrame() ?? '').toContain(visiblePromptLine('next message!'));
+      expect(conversation.submitCalls).toHaveLength(0);
+      expect(conversation.savedImages).toHaveLength(0);
+      expect(onExit).not.toHaveBeenCalled();
+      app.stdin.write(ENTER);
+      await flushFrames();
+      expect(conversation.submitCalls).toHaveLength(1);
+      expect(conversation.submitCalls[0]?.text).toBe('next message!');
+      expect(onExit).not.toHaveBeenCalled();
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it('should accept an ordinary ASCII sentence after Ctrl+C clears an interrupted image draft', async () => {
+    const conversation = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
+    const app = renderConversation(conversation, 'chat', vi.fn());
+    try {
+      await flushFrames();
+      app.stdin.write('draft');
+      await flushFrames();
+      writeIncompleteInlineImage(app);
+      await flushFrames();
+      app.stdin.write(CTRL_C);
+      await flushFrames();
+      expect(app.lastFrame() ?? '').toContain(UI.placeholder);
+
+      app.stdin.write('next message!');
+      await flushFrames();
+
+      expect(app.lastFrame() ?? '').toContain(visiblePromptLine('next message!'));
+      app.stdin.write(ENTER);
+      await flushFrames();
+      expect(conversation.submitCalls).toHaveLength(1);
+      expect(conversation.submitCalls[0]?.text).toBe('next message!');
+      expect(conversation.savedImages).toHaveLength(0);
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it('should accept text after an interrupted image terminator as ordinary draft input', async () => {
+    const conversation = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
+    const app = renderConversation(conversation, 'chat', vi.fn());
+    try {
+      await flushFrames();
+      app.stdin.write('draft');
+      await flushFrames();
+      writeIncompleteInlineImage(app);
+      await flushFrames();
+      app.stdin.write(CTRL_C);
+      await flushFrames();
+
+      app.stdin.write('iVBORw0KGgo=\x07after');
+      await flushFrames();
+
+      expect(app.lastFrame() ?? '').toContain(visiblePromptLine('after'));
+      expect(conversation.savedImages).toHaveLength(0);
+      app.stdin.write(ENTER);
+      await flushFrames();
+      expect(conversation.submitCalls).toHaveLength(1);
+      expect(conversation.submitCalls[0]?.text).toBe('after');
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it('should accept single-character inputs after an interrupted image and submit them', async () => {
+    const conversation = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
+    const app = renderConversation(conversation, 'chat', vi.fn());
+    try {
+      await flushFrames();
+      app.stdin.write('draft');
+      await flushFrames();
+      writeIncompleteInlineImage(app);
+      await flushFrames();
+      app.stdin.write(CTRL_C);
+      await flushFrames();
+
+      for (const character of ['a', 'b', 'c']) {
+        app.stdin.write(character);
+        await flushFrames();
+      }
+
+      expect(app.lastFrame() ?? '').toContain(visiblePromptLine('abc'));
+      app.stdin.write(ENTER);
+      await flushFrames();
+      expect(conversation.submitCalls).toHaveLength(1);
+      expect(conversation.submitCalls[0]?.text).toBe('abc');
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it('should accept Japanese input after an interrupted image and submit it', async () => {
+    const conversation = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
+    const app = renderConversation(conversation, 'chat', vi.fn());
+    try {
+      await flushFrames();
+      app.stdin.write('draft');
+      await flushFrames();
+      writeIncompleteInlineImage(app);
+      await flushFrames();
+      app.stdin.write(CTRL_C);
+      await flushFrames();
+
+      app.stdin.write('日本語');
+      await flushFrames();
+
+      expect(app.lastFrame() ?? '').toContain(visiblePromptLine('日本語'));
+      app.stdin.write(ENTER);
+      await flushFrames();
+      expect(conversation.submitCalls).toHaveLength(1);
+      expect(conversation.submitCalls[0]?.text).toBe('日本語');
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it('should start a new inline image when its opener arrives while discarding an interrupted image', async () => {
+    const conversation = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
+    const app = renderConversation(conversation, 'chat', vi.fn());
+    try {
+      await flushFrames();
+      app.stdin.write('draft');
+      await flushFrames();
+      writeIncompleteInlineImage(app);
+      await flushFrames();
+      app.stdin.write(CTRL_C);
+      await flushFrames();
+
+      app.stdin.write(INLINE_IMAGE_PASTE);
+      await flushFrames();
+
+      const frame = app.lastFrame() ?? '';
+      expect(conversation.savedImages).toHaveLength(1);
+      expect(conversation.savedImages[0]?.data.equals(INLINE_IMAGE_DATA)).toBe(true);
+      expect(frame).toContain(visiblePromptLine(PASTED_IMAGE_PLACEHOLDER));
+      expect(frame).not.toContain(']1337');
+      expect(frame).not.toContain('1337;File=');
+      app.stdin.write(ENTER);
+      await flushFrames();
+      expect(conversation.submitCalls).toHaveLength(1);
+      expect(conversation.submitCalls[0]?.text).toBe(PASTED_IMAGE_PLACEHOLDER);
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it.each([
+    ['an arrow key', ARROW_LEFT],
+    ['a Ctrl chord', CTRL_K],
+  ])('should keep discarding a cleared image after %s and accept what is typed next', async (_label, keySequence) => {
+    const conversation = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
+    const app = renderConversation(conversation, 'chat', vi.fn());
+    try {
+      await flushFrames();
+      app.stdin.write('draft');
+      await flushFrames();
+      writeIncompleteInlineImage(app);
+      await flushFrames();
+      app.stdin.write(CTRL_C);
+      await flushFrames();
+
+      app.stdin.write(keySequence);
+      await flushFrames();
+      app.stdin.write('iVBORw0KGgo=');
+      await flushFrames();
+
+      const afterContinuation = app.lastFrame() ?? '';
+      expect(afterContinuation).toContain(UI.placeholder);
+      expect(afterContinuation).not.toContain('iVBORw0KGgo=');
+
+      for (const character of 'next') {
+        app.stdin.write(character);
+        await flushFrames();
+      }
+
+      expect(app.lastFrame() ?? '').toContain(visiblePromptLine('next'));
+      app.stdin.write(ENTER);
+      await flushFrames();
+      expect(conversation.submitCalls).toHaveLength(1);
+      expect(conversation.submitCalls[0]?.text).toBe('next');
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it('should resume accepting input after a bracketed paste ends image discarding', async () => {
+    const conversation = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
+    const app = renderConversation(conversation, 'chat', vi.fn());
+    try {
+      await flushFrames();
+      app.stdin.write('draft');
+      await flushFrames();
+      writeIncompleteInlineImage(app);
+      await flushFrames();
+      app.stdin.write(CTRL_C);
+      await flushFrames();
+
+      app.stdin.write('\x1b[200~pasted\x1b[201~');
+      await flushFrames();
+      app.stdin.write(' more');
+      await flushFrames();
+
+      expect(app.lastFrame() ?? '').toContain(visiblePromptLine('pasted more'));
+      app.stdin.write(ENTER);
+      await flushFrames();
+      expect(conversation.submitCalls).toHaveLength(1);
+      expect(conversation.submitCalls[0]?.text).toBe('pasted more');
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it('should exit immediately on Ctrl+C while discarding an interrupted image and the draft is empty', async () => {
+    const conversation = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
+    const onExit = vi.fn();
+    const app = renderConversation(conversation, 'chat', onExit);
+    try {
+      await flushFrames();
+      app.stdin.write('draft');
+      await flushFrames();
+      writeIncompleteInlineImage(app);
+      await flushFrames();
+      app.stdin.write(CTRL_C);
+      await flushFrames();
+      expect(onExit).not.toHaveBeenCalled();
+      expect(app.lastFrame() ?? '').toContain(UI.placeholder);
+
+      app.stdin.write(CTRL_C);
+      await flushFrames();
+
+      expect(onExit).toHaveBeenCalledExactlyOnceWith(
+        { kind: 'result', result: { action: 'cancel', task: '' } },
+        expect.objectContaining({ history: expect.any(Array) }),
+      );
+      expect(conversation.submitCalls).toHaveLength(0);
+      expect(conversation.savedImages).toHaveLength(0);
+    } finally {
+      app.unmount();
+    }
   });
 
   it('should cancel on Ctrl+C while idle', async () => {
@@ -6641,6 +7440,801 @@ describe('ConversationView', () => {
   });
 });
 
+describe('ConversationView Enter-time image selection', () => {
+  function createTestImageStore(name: string) {
+    const tmpRoot = mkdtempSync(join(tmpdir(), `takt-cv-${name}-`));
+    const store = createImageAttachmentStore({ tmpRoot, sessionId: 'session-1' });
+    return {
+      store,
+      cleanup: () => {
+        cleanupImageAttachmentStore(store);
+        rmSync(tmpRoot, { recursive: true, force: true });
+      },
+    };
+  }
+
+  it('should select images once from the trimmed line when Enter is pressed', async () => {
+    const selectImages = vi.fn(() => []);
+    const conversation = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS, selectImages);
+    const app = renderConversation(conversation, 'chat', vi.fn());
+    try {
+      await flushFrames();
+      app.stdin.write('  use [Image #1]  ');
+      await flushFrames();
+      app.stdin.write(ENTER);
+      await flushFrames();
+
+      expect(selectImages).toHaveBeenCalledExactlyOnceWith('use [Image #1]');
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it('should carry the images selected when a handoff command was entered', async () => {
+    const { store, cleanup } = createTestImageStore('handoff-image');
+    const onExit = vi.fn();
+    const app = renderConversation(createImageStoreConversation(store, {
+      localCommands: new Map<string, TuiLocalCommand>([
+        ['/go [Image #1]', { kind: 'handoff', id: 'exec-go', text: '[Image #1]' }],
+      ]),
+    }), 'chat', onExit);
+    try {
+      await flushFrames();
+      await store.saveImage(PNG_BYTES, 'image/png');
+
+      app.stdin.write('/go [Image #1]');
+      await flushFrames();
+      app.stdin.write(ENTER);
+      await flushFrames();
+
+      expect(onExit).toHaveBeenCalledExactlyOnceWith(
+        { kind: 'handoff', id: 'exec-go', text: '[Image #1]', images: ['[Image #1]'] },
+        expect.objectContaining({ history: ['/go [Image #1]'], queue: [] }),
+      );
+    } finally {
+      app.unmount();
+      cleanup();
+    }
+  });
+
+  it('should keep the Enter-time images of a queued handoff command', async () => {
+    const { store, cleanup } = createTestImageStore('queued-handoff-image');
+    const conversation = createImageStoreConversation(store, {
+      localCommands: new Map<string, TuiLocalCommand>([
+        ['/go [Image #1]', { kind: 'handoff', id: 'exec-go', text: '[Image #1]' }],
+      ]),
+    });
+    const onExit = vi.fn();
+    const app = renderConversation(conversation, 'chat', onExit);
+    try {
+      await flushFrames();
+      app.stdin.write('first question');
+      await flushFrames();
+      app.stdin.write(ENTER);
+      await flushFrames();
+      await store.saveImage(PNG_BYTES, 'image/png');
+
+      app.stdin.write('/go [Image #1]');
+      await flushFrames();
+      app.stdin.write(ENTER);
+      await flushFrames();
+
+      conversation.resolveWith({ kind: 'assistant_response', content: 'first answer' });
+      await flushFrames();
+
+      expect(onExit).toHaveBeenCalledExactlyOnceWith(
+        { kind: 'handoff', id: 'exec-go', text: '[Image #1]', images: ['[Image #1]'] },
+        expect.objectContaining({ history: ['first question', '/go [Image #1]'], queue: [] }),
+      );
+    } finally {
+      app.unmount();
+      cleanup();
+    }
+  });
+
+  it('should send a queued line with the images selected when Enter was pressed, not images cleared later', async () => {
+    const { store, cleanup } = createTestImageStore('queue-cleared');
+    const conversation = createImageStoreConversation(store);
+    const app = renderConversation(conversation, 'chat', vi.fn());
+    try {
+      await flushFrames();
+      app.stdin.write('first question');
+      await flushFrames();
+      app.stdin.write(ENTER);
+      await flushFrames();
+
+      app.stdin.write('use [Image #1]');
+      await flushFrames();
+      app.stdin.write(ENTER);
+      await flushFrames();
+
+      app.stdin.write(INLINE_IMAGE_PASTE);
+      await vi.waitFor(() => expect(store.listAttachments()).toHaveLength(1));
+      await flushFrames();
+      app.stdin.write(CTRL_C);
+      await flushFrames();
+
+      conversation.resolveWith({ kind: 'assistant_response', content: 'first answer' });
+      await flushFrames();
+
+      expect(conversation.submitCalls[1]?.text).toBe('use [Image #1]');
+      expect(conversation.submitCalls[1]?.images).toEqual([]);
+    } finally {
+      app.unmount();
+      cleanup();
+    }
+  });
+
+  it('should combine queued lines while keeping only each line Enter-time images', async () => {
+    const { store, cleanup } = createTestImageStore('queue-combine');
+    const conversation = createImageStoreConversation(store);
+    const app = renderConversation(conversation, 'chat', vi.fn());
+    try {
+      await flushFrames();
+      app.stdin.write('first question');
+      await flushFrames();
+      app.stdin.write(ENTER);
+      await flushFrames();
+
+      app.stdin.write('use [Image #1]');
+      await flushFrames();
+      app.stdin.write(ENTER);
+      await flushFrames();
+
+      app.stdin.write(INLINE_IMAGE_PASTE);
+      await vi.waitFor(() => expect(store.listAttachments()).toHaveLength(1));
+      await flushFrames();
+      app.stdin.write(CTRL_C);
+      await flushFrames();
+
+      app.stdin.write(INLINE_IMAGE_PASTE);
+      await vi.waitFor(() => expect(store.listAttachments()).toHaveLength(2));
+      await flushFrames();
+      expect(app.lastFrame() ?? '').toContain(visiblePromptLine('[Image #2]'));
+      app.stdin.write(ENTER);
+      await flushFrames();
+
+      conversation.resolveWith({ kind: 'assistant_response', content: 'first answer' });
+      await flushFrames();
+
+      expect(conversation.submitCalls[1]?.text).toBe('use [Image #1]\n[Image #2]');
+      expect(conversation.submitCalls[1]?.images).toEqual(['[Image #2]']);
+    } finally {
+      app.unmount();
+      cleanup();
+    }
+  });
+
+  it('should keep the Enter-time images of a queued line across a remount', async () => {
+    const { store, cleanup } = createTestImageStore('queue-remount');
+    await store.saveImage(PNG_BYTES, 'image/png');
+    const onExit = vi.fn();
+    const conversation = createImageStoreConversation(store, {
+      localCommands: new Map<string, TuiLocalCommand>([
+        ['/go', { kind: 'handoff', id: 'exec-go' }],
+      ]),
+    });
+    const app = renderConversation(conversation, 'chat', onExit);
+    let continued: ReturnType<typeof renderConversation> | undefined;
+    try {
+      await flushFrames();
+      app.stdin.write('first question');
+      await flushFrames();
+      app.stdin.write(ENTER);
+      await flushFrames();
+
+      for (const line of ['/go', 'use [Image #1]']) {
+        app.stdin.write(line);
+        await flushFrames();
+        app.stdin.write(ENTER);
+        await flushFrames();
+      }
+
+      conversation.resolveWith({ kind: 'assistant_response', content: 'first answer' });
+      await flushFrames();
+
+      expect(onExit).toHaveBeenCalledExactlyOnceWith(
+        { kind: 'handoff', id: 'exec-go' },
+        expect.objectContaining({
+          queue: [{ text: 'use [Image #1]', images: ['[Image #1]'] }],
+        }),
+      );
+      const carried = onExit.mock.calls[0]?.[1] as ConversationCarryOver;
+      app.unmount();
+
+      const next = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS, () => []);
+      continued = renderConversation(next, 'chat', vi.fn(), { initialQueue: carried.queue });
+      await flushFrames();
+      expect(next.submitCalls[0]?.text).toBe('use [Image #1]');
+      expect(next.submitCalls[0]?.images).toEqual(['[Image #1]']);
+    } finally {
+      app.unmount();
+      continued?.unmount();
+      cleanup();
+    }
+  });
+
+  it('should select images again when a queued line is taken back and Enter is pressed again', async () => {
+    const { store, cleanup } = createTestImageStore('up-reselect');
+    const conversation = createImageStoreConversation(store);
+    const app = renderConversation(conversation, 'chat', vi.fn());
+    try {
+      await flushFrames();
+      app.stdin.write('first question');
+      await flushFrames();
+      app.stdin.write(ENTER);
+      await flushFrames();
+
+      app.stdin.write('use [Image #1]');
+      await flushFrames();
+      app.stdin.write(ENTER);
+      await flushFrames();
+      await store.saveImage(PNG_BYTES, 'image/png');
+
+      app.stdin.write(ARROW_UP);
+      await flushFrames();
+      expect(app.lastFrame() ?? '').toContain(visiblePromptLine('use [Image #1]'));
+      app.stdin.write(ENTER);
+      await flushFrames();
+
+      conversation.resolveWith({ kind: 'assistant_response', content: 'first answer' });
+      await flushFrames();
+
+      expect(conversation.submitCalls[1]?.text).toBe('use [Image #1]');
+      expect(conversation.submitCalls[1]?.images).toEqual(['[Image #1]']);
+    } finally {
+      app.unmount();
+      cleanup();
+    }
+  });
+
+  it('should not attach a cleared image when the recalled number is submitted', async () => {
+    const { store, cleanup } = createTestImageStore('recall-cleared');
+    const conversation = createImageStoreConversation(store);
+    const app = renderConversation(conversation, 'chat', vi.fn(), {
+      initialHistory: ['[Image #1]'],
+    });
+    try {
+      await flushFrames();
+      app.stdin.write(INLINE_IMAGE_PASTE);
+      await vi.waitFor(() => expect(store.listAttachments()).toHaveLength(1));
+      await flushFrames();
+      expect(app.lastFrame() ?? '').toContain(visiblePromptLine('[Image #1]'));
+
+      app.stdin.write(CTRL_C);
+      await flushFrames();
+      app.stdin.write(ARROW_UP);
+      await flushFrames();
+      expect(app.lastFrame() ?? '').toContain(visiblePromptLine('[Image #1]'));
+
+      app.stdin.write(ENTER);
+      await flushFrames();
+
+      expect(conversation.submitCalls[0]?.text).toBe('[Image #1]');
+      expect(conversation.submitCalls[0]?.images).toEqual([]);
+    } finally {
+      app.unmount();
+      cleanup();
+    }
+  });
+
+  it('should discard inline image data whose marker began before Ctrl+C cleared the draft', async () => {
+    const conversation = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
+    const onExit = vi.fn();
+    const app = renderConversation(conversation, 'chat', onExit);
+    try {
+      await flushFrames();
+      app.stdin.write('abc');
+      await flushFrames();
+      app.stdin.write('\x1b]');
+      await flushFrames();
+      app.stdin.write(CTRL_C);
+      await flushFrames();
+      expect(app.lastFrame() ?? '').toContain(UI.placeholder);
+      expect(onExit).not.toHaveBeenCalled();
+
+      app.stdin.write(`${INLINE_IMAGE_PASTE.slice(2)}hello`);
+      await flushFrames();
+
+      const frame = app.lastFrame() ?? '';
+      expect(frame).toContain(visiblePromptLine('hello'));
+      expect(frame).not.toContain('1337');
+      expect(conversation.savedImages).toHaveLength(0);
+      expect(conversation.submitCalls).toHaveLength(0);
+
+      app.stdin.write(ENTER);
+      await flushFrames();
+      expect(conversation.submitCalls).toHaveLength(1);
+      expect(conversation.submitCalls[0]?.text).toBe('hello');
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it('should not attach a cleared image named later by number or temp path', async () => {
+    const { store, cleanup } = createTestImageStore('cleared-named');
+    const conversation = createImageStoreConversation(store);
+    const app = renderConversation(conversation, 'chat', vi.fn());
+    try {
+      await flushFrames();
+      app.stdin.write(INLINE_IMAGE_PASTE);
+      await vi.waitFor(() => expect(store.listAttachments()).toHaveLength(1));
+      await flushFrames();
+      const attachment = store.listAttachments()[0]!;
+      expect(app.lastFrame() ?? '').toContain(visiblePromptLine('[Image #1]'));
+
+      app.stdin.write(CTRL_C);
+      await flushFrames();
+
+      app.stdin.write('use [Image #1]');
+      await flushFrames();
+      app.stdin.write(ENTER);
+      await flushFrames();
+      expect(conversation.submitCalls[0]?.text).toBe('use [Image #1]');
+      expect(conversation.submitCalls[0]?.images).toEqual([]);
+
+      conversation.resolveWith({ kind: 'assistant_response', content: 'answer' });
+      await flushFrames();
+
+      app.stdin.write(`see ${attachment.tempPath}`);
+      await flushFrames();
+      app.stdin.write(ENTER);
+      await flushFrames();
+      expect(conversation.submitCalls[1]?.text).toBe(`see ${attachment.tempPath}`);
+      expect(conversation.submitCalls[1]?.images).toEqual([]);
+    } finally {
+      app.unmount();
+      cleanup();
+    }
+  });
+
+  it('should not attach an image whose save finished after its draft was cleared', async () => {
+    const { store, cleanup } = createTestImageStore('cleared-saving');
+    const sentImageAttachments = createSentImageAttachments(store);
+    let started = false;
+    let releaseSave!: () => void;
+    const saveBlocked = new Promise<void>((resolve) => { releaseSave = resolve; });
+    const conversation = {
+      ...createScriptedConversation(
+        NO_LOCAL_COMMANDS,
+        NO_ORDER_COMMANDS,
+        (text) => sentImageAttachments.select(text),
+        (text, queued) => sentImageAttachments.withdraw(text, queued),
+      ),
+      saveInlineImage: async (image: PastedImage): Promise<string> => {
+        started = true;
+        await saveBlocked;
+        const saved = await store.saveImage(image.data, image.mimeType);
+        return saved.placeholder;
+      },
+    };
+    const app = renderConversation(conversation, 'chat', vi.fn());
+    try {
+      await flushFrames();
+      app.stdin.write('draft');
+      await flushFrames();
+      app.stdin.write(INLINE_IMAGE_PASTE);
+      await vi.waitFor(() => expect(started).toBe(true));
+
+      app.stdin.write(CTRL_C);
+      await flushFrames();
+      releaseSave();
+      await vi.waitFor(() => expect(store.listAttachments()).toHaveLength(1));
+      await flushFrames();
+
+      expect(app.lastFrame() ?? '').not.toContain(PASTED_IMAGE_PLACEHOLDER);
+      app.stdin.write('use [Image #1]');
+      await flushFrames();
+      app.stdin.write(ENTER);
+      await flushFrames();
+      expect(conversation.submitCalls[0]?.text).toBe('use [Image #1]');
+      expect(conversation.submitCalls[0]?.images).toEqual([]);
+    } finally {
+      releaseSave();
+      app.unmount();
+      cleanup();
+    }
+  });
+
+  it.each([
+    { label: 'by number', reference: (_path: string) => '[Image #1]' },
+    { label: 'by temp path', reference: (path: string) => path },
+  ])('should not attach an image $label after its queued line is taken back and cleared', async ({ reference }) => {
+    const { store, cleanup } = createTestImageStore('queued-back-cleared');
+    const conversation = createImageStoreConversation(store);
+    const app = renderConversation(conversation, 'chat', vi.fn());
+    try {
+      await flushFrames();
+      app.stdin.write('first question');
+      await flushFrames();
+      app.stdin.write(ENTER);
+      await flushFrames();
+      app.stdin.write(INLINE_IMAGE_PASTE);
+      await vi.waitFor(() => expect(store.listAttachments()).toHaveLength(1));
+      await flushFrames();
+      app.stdin.write(ENTER);
+      await flushFrames();
+
+      app.stdin.write(ARROW_UP);
+      await flushFrames();
+      expect(app.lastFrame() ?? '').toContain(visiblePromptLine('[Image #1]'));
+      app.stdin.write(CTRL_C);
+      await flushFrames();
+      app.stdin.write(`use ${reference(store.listAttachments()[0]!.tempPath)}`);
+      await flushFrames();
+      app.stdin.write(ENTER);
+      await flushFrames();
+      conversation.resolveWith({ kind: 'assistant_response', content: 'first answer' });
+      await flushFrames();
+
+      expect(conversation.submitCalls).toHaveLength(2);
+      expect(conversation.submitCalls[1]?.images).toEqual([]);
+    } finally {
+      app.unmount();
+      cleanup();
+    }
+  });
+
+  it('should keep an image another queued line named when a line taken back is cleared', async () => {
+    const { store, cleanup } = createTestImageStore('queued-shared');
+    const conversation = createImageStoreConversation(store);
+    const app = renderConversation(conversation, 'chat', vi.fn());
+    try {
+      await flushFrames();
+      app.stdin.write('first question');
+      await flushFrames();
+      app.stdin.write(ENTER);
+      await flushFrames();
+      app.stdin.write(INLINE_IMAGE_PASTE);
+      await vi.waitFor(() => expect(store.listAttachments()).toHaveLength(1));
+      await flushFrames();
+      app.stdin.write(ENTER);
+      await flushFrames();
+      app.stdin.write('again [Image #1]');
+      await flushFrames();
+      app.stdin.write(ENTER);
+      await flushFrames();
+
+      app.stdin.write(ARROW_UP);
+      await flushFrames();
+      expect(app.lastFrame() ?? '').toContain(visiblePromptLine('again [Image #1]'));
+      app.stdin.write(CTRL_C);
+      await flushFrames();
+      conversation.resolveWith({ kind: 'assistant_response', content: 'first answer' });
+      await flushFrames();
+      expect(conversation.submitCalls[1]?.images).toEqual(['[Image #1]']);
+
+      conversation.resolveWith({ kind: 'assistant_response', content: 'second answer' });
+      await flushFrames();
+      app.stdin.write('compare [Image #1]');
+      await flushFrames();
+      app.stdin.write(ENTER);
+      await flushFrames();
+      expect(conversation.submitCalls[2]?.images).toEqual(['[Image #1]']);
+    } finally {
+      app.unmount();
+      cleanup();
+    }
+  });
+
+  it('should keep the image of a queued line taken back unchanged after another draft naming it was cleared', async () => {
+    const { store, cleanup } = createTestImageStore('queued-back-after-clear');
+    const conversation = createImageStoreConversation(store);
+    const app = renderConversation(conversation, 'chat', vi.fn());
+    try {
+      await flushFrames();
+      app.stdin.write('first question');
+      await flushFrames();
+      app.stdin.write(ENTER);
+      await flushFrames();
+      app.stdin.write(INLINE_IMAGE_PASTE);
+      await vi.waitFor(() => expect(store.listAttachments()).toHaveLength(1));
+      await flushFrames();
+      app.stdin.write(ENTER);
+      await flushFrames();
+      app.stdin.write('draft [Image #1]');
+      await flushFrames();
+      app.stdin.write(CTRL_C);
+      await flushFrames();
+
+      app.stdin.write(ARROW_UP);
+      await flushFrames();
+      app.stdin.write(ENTER);
+      await flushFrames();
+      conversation.resolveWith({ kind: 'assistant_response', content: 'first answer' });
+      await flushFrames();
+      expect(conversation.submitCalls[1]?.text).toBe('[Image #1]');
+      expect(conversation.submitCalls[1]?.images).toEqual(['[Image #1]']);
+    } finally {
+      app.unmount();
+      cleanup();
+    }
+  });
+
+  it('should discard the rest of a cleared image that arrives while the run is being cancelled', async () => {
+    const conversation = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
+    const next = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
+    const app = renderConversation(conversation, 'chat', vi.fn());
+    try {
+      await flushFrames();
+      app.stdin.write('question');
+      await flushFrames();
+      app.stdin.write(ENTER);
+      await flushFrames();
+      app.stdin.write('draft');
+      await flushFrames();
+      writeIncompleteInlineImage(app);
+      await flushFrames();
+      app.stdin.write(CTRL_C);
+      await flushFrames();
+      app.stdin.write(CTRL_C);
+      await flushFrames();
+      app.stdin.write('iVBORw0KGgo=\x07');
+      await flushFrames();
+
+      // The end of that image was read, so a run of letters is a paste again.
+      app.rerender(conversationElement(next, 'chat', vi.fn(), { key: 'next' }));
+      await flushFrames();
+      const pasted = 'a'.repeat(200);
+      app.stdin.write(pasted);
+      await flushFrames();
+      app.stdin.write(ENTER);
+      await flushFrames();
+      expect(next.submitCalls[0]?.text).toBe(pasted);
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it('should keep a queued line image after a cleared draft names the same number', async () => {
+    const { store, cleanup } = createTestImageStore('queued-cleared-same');
+    const conversation = createImageStoreConversation(store);
+    const app = renderConversation(conversation, 'chat', vi.fn());
+    try {
+      await flushFrames();
+      app.stdin.write('first question');
+      await flushFrames();
+      app.stdin.write(ENTER);
+      await flushFrames();
+
+      app.stdin.write(INLINE_IMAGE_PASTE);
+      await vi.waitFor(() => expect(store.listAttachments()).toHaveLength(1));
+      await flushFrames();
+      app.stdin.write(ENTER);
+      await flushFrames();
+
+      app.stdin.write('draft [Image #1]');
+      await flushFrames();
+      app.stdin.write(CTRL_C);
+      await flushFrames();
+
+      conversation.resolveWith({ kind: 'assistant_response', content: 'first answer' });
+      await flushFrames();
+
+      expect(conversation.submitCalls[1]?.text).toBe('[Image #1]');
+      expect(conversation.submitCalls[1]?.images).toEqual(['[Image #1]']);
+    } finally {
+      app.unmount();
+      cleanup();
+    }
+  });
+
+  it('should keep an entered image attached when its history line is sent again after a cleared draft', async () => {
+    const { store, cleanup } = createTestImageStore('entered-history');
+    const conversation = createImageStoreConversation(store);
+    const app = renderConversation(conversation, 'chat', vi.fn());
+    try {
+      await flushFrames();
+      app.stdin.write(INLINE_IMAGE_PASTE);
+      await vi.waitFor(() => expect(store.listAttachments()).toHaveLength(1));
+      await flushFrames();
+      app.stdin.write(ENTER);
+      await flushFrames();
+      expect(conversation.submitCalls[0]?.images).toEqual(['[Image #1]']);
+
+      conversation.resolveWith({ kind: 'assistant_response', content: 'answer' });
+      await flushFrames();
+
+      app.stdin.write('[Image #1]');
+      await flushFrames();
+      app.stdin.write(CTRL_C);
+      await flushFrames();
+      app.stdin.write(ARROW_UP);
+      await flushFrames();
+      expect(app.lastFrame() ?? '').toContain(visiblePromptLine('[Image #1]'));
+
+      app.stdin.write(ENTER);
+      await flushFrames();
+      expect(conversation.submitCalls[1]?.text).toBe('[Image #1]');
+      expect(conversation.submitCalls[1]?.images).toEqual(['[Image #1]']);
+    } finally {
+      app.unmount();
+      cleanup();
+    }
+  });
+
+  it.each([
+    ['Ctrl+O', '\x0f'],
+    ['Ctrl+G', '\x07'],
+    ['PageUp', '\x1b[5~'],
+    ['Tab', '\t'],
+    ['left arrow', ARROW_LEFT],
+  ])('should keep discarding a cleared image after %s and not insert its data', async (_label, keySequence) => {
+    const conversation = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
+    const app = renderConversation(conversation, 'chat', vi.fn());
+    try {
+      await flushFrames();
+      app.stdin.write('draft');
+      await flushFrames();
+      writeIncompleteInlineImage(app);
+      await flushFrames();
+      app.stdin.write(CTRL_C);
+      await flushFrames();
+
+      app.stdin.write(keySequence);
+      await flushFrames();
+      app.stdin.write('iVBORw0KGgo=\x07');
+      await flushFrames();
+
+      const frame = app.lastFrame() ?? '';
+      expect(frame).toContain(UI.placeholder);
+      expect(frame).not.toContain('iVBORw0KGgo=');
+      expect(conversation.savedImages).toHaveLength(0);
+      expect(conversation.submitCalls).toHaveLength(0);
+
+      app.stdin.write('next');
+      await flushFrames();
+      expect(app.lastFrame() ?? '').toContain(visiblePromptLine('next'));
+      app.stdin.write(ENTER);
+      await flushFrames();
+      expect(conversation.submitCalls[0]?.text).toBe('next');
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it.each([
+    { label: 'inside the data', received: ['\x1b]', '1337;File=inline=1;name=shot.png;size=4:'], rest: ['iVBORw0KGgo=\x07'], typed: '' },
+    { label: 'inside the header', received: ['\x1b]', '1337;File=inline=1;na'], rest: ['me=shot.png;size=4:iVBORw0KGgo=\x07'], typed: '' },
+    { label: 'at the opener', received: ['\x1b]'], rest: ['1337;File=inline=1:iVBORw0KGgo=\x07'], typed: '' },
+    { label: 'inside the data, with text after the end', received: ['\x1b]', '1337;File=inline=1:'], rest: ['A'.repeat(512), 'AAAA\x07hello '], typed: 'hello ' },
+  ])('should keep discarding an image cleared $label across a hand-off', async ({ received, rest, typed }) => {
+    const onExit = vi.fn();
+    const app = renderConversation(createScriptedConversation(new Map<string, TuiLocalCommand>([
+      ['/setup', { kind: 'handoff', id: 'exec-setup' }],
+    ]), NO_ORDER_COMMANDS), 'chat', onExit);
+    const next = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
+    try {
+      await flushFrames();
+      app.stdin.write('draft');
+      await flushFrames();
+      for (const chunk of received) app.stdin.write(chunk);
+      await flushFrames();
+      app.stdin.write(CTRL_C);
+      await flushFrames();
+      for (const character of '/setup') app.stdin.write(character);
+      await flushFrames();
+      app.stdin.write(ENTER);
+      await flushFrames();
+      expect(onExit).toHaveBeenCalledExactlyOnceWith({ kind: 'handoff', id: 'exec-setup' }, expect.anything());
+
+      app.rerender(conversationElement(next, 'chat', vi.fn(), { key: 'next' }));
+      await flushFrames();
+      for (const chunk of rest) {
+        app.stdin.write(chunk);
+        await flushFrames();
+      }
+      app.stdin.write('next');
+      await flushFrames();
+      app.stdin.write(ENTER);
+      await flushFrames();
+      expect(next.submitCalls[0]?.text).toBe(`${typed}next`);
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it('should accept the text after a cleared image continuation when Ctrl+O is pressed mid-marker', async () => {
+    const conversation = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
+    const app = renderConversation(conversation, 'chat', vi.fn());
+    try {
+      await flushFrames();
+      app.stdin.write('draft');
+      await flushFrames();
+      app.stdin.write('\x1b]');
+      await flushFrames();
+      app.stdin.write(CTRL_C);
+      await flushFrames();
+      expect(app.lastFrame() ?? '').toContain(UI.placeholder);
+
+      app.stdin.write('\x0f');
+      await flushFrames();
+      app.stdin.write('1337;File=inline=1:AAAA\x07hello');
+      await flushFrames();
+
+      const frame = app.lastFrame() ?? '';
+      expect(frame).toContain(visiblePromptLine('hello'));
+      expect(frame).not.toContain('1337');
+      expect(conversation.savedImages).toHaveLength(0);
+
+      app.stdin.write(ENTER);
+      await flushFrames();
+      expect(conversation.submitCalls[0]?.text).toBe('hello');
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it('should withdraw a cleared draft image stashed behind history browsing', async () => {
+    const { store, cleanup } = createTestImageStore('stashed-cleared');
+    const conversation = createImageStoreConversation(store);
+    const app = renderConversation(conversation, 'chat', vi.fn(), {
+      initialHistory: ['previous'],
+    });
+    try {
+      await flushFrames();
+      app.stdin.write(INLINE_IMAGE_PASTE);
+      await vi.waitFor(() => expect(store.listAttachments()).toHaveLength(1));
+      await flushFrames();
+      expect(app.lastFrame() ?? '').toContain(visiblePromptLine(PASTED_IMAGE_PLACEHOLDER));
+
+      app.stdin.write(ARROW_UP);
+      await flushFrames();
+      expect(app.lastFrame() ?? '').toContain(visiblePromptLine('previous'));
+
+      app.stdin.write(CTRL_C);
+      await flushFrames();
+
+      app.stdin.write('use [Image #1]');
+      await flushFrames();
+      app.stdin.write(ENTER);
+      await flushFrames();
+      expect(conversation.submitCalls[0]?.text).toBe('use [Image #1]');
+      expect(conversation.submitCalls[0]?.images).toEqual([]);
+    } finally {
+      app.unmount();
+      cleanup();
+    }
+  });
+
+  it.each([
+    ['a single character', 'a', 'a'],
+    ['a bracketed paste', '\x1b[200~pasted\x1b[201~', 'pasted'],
+    ['Enter', ENTER, ''],
+  ])('should keep discarding a cleared image payload after %s', async (_label, input, expected) => {
+    const conversation = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
+    const app = renderConversation(conversation, 'chat', vi.fn());
+    try {
+      await flushFrames();
+      app.stdin.write('draft');
+      await flushFrames();
+      writeIncompleteInlineImage(app);
+      await flushFrames();
+      app.stdin.write(CTRL_C);
+      await flushFrames();
+
+      app.stdin.write(input);
+      await flushFrames();
+      app.stdin.write('iVBORw0KGgo=\x07');
+      await flushFrames();
+
+      const frame = app.lastFrame() ?? '';
+      expect(frame).toContain(expected === '' ? UI.placeholder : visiblePromptLine(expected));
+      expect(frame).not.toContain('iVBORw0KGgo=');
+      expect(conversation.savedImages).toHaveLength(0);
+
+      app.stdin.write('next');
+      await flushFrames();
+      app.stdin.write(ENTER);
+      await flushFrames();
+      expect(conversation.submitCalls).toHaveLength(1);
+      expect(conversation.submitCalls[0]?.text).toBe(`${expected}next`);
+    } finally {
+      app.unmount();
+    }
+  });
+});
+
 describe('TUI scrollback output', () => {
   it('should keep the terminal input cursor at the insertion point inside a Japanese draft', async () => {
     const conversation = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
@@ -7297,7 +8891,7 @@ describe('TUI scrollback output', () => {
       runFinished = true;
 
       expect(result).toMatchObject({ action: 'cancel', task: '' });
-      expect(onHandoff).toHaveBeenCalledExactlyOnceWith('tell', 'additional instruction');
+      expect(onHandoff).toHaveBeenCalledExactlyOnceWith('tell', 'additional instruction', undefined);
       expect(terminal.stdout.frames.join('')).not.toMatch(/\x1b\[(?:2|3)J/);
       expect(selectedActions).toEqual([{ task: 'unique-go-task', origin: 'go' }]);
       expect(dispatchedResults).toMatchObject([{ action: 'execute', task: 'unique-selected-task' }]);
