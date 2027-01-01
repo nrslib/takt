@@ -1,11 +1,15 @@
 import { randomUUID } from 'node:crypto';
-import { expect, it } from 'vitest';
+import * as files from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { expect, it, vi } from 'vitest';
 import { FileEventStore } from '../infra/daemon/eventStore.js';
 import { getGlobalConfigDir } from '../infra/config/paths.js';
 import { conversationId } from '../infra/conversations/identity.js';
 import type { AcceptedEvent } from '../core/daemon/events.js';
 import { DirectorRegistrationProgressSchema, type DirectorRegistrationProgress } from '../core/daemon/goalRegistration.js';
 import { goalInput } from './helpers/goal-fixtures.js';
+
+vi.mock('node:fs/promises', async (original) => ({ ...await original<typeof files>() }));
 
 function proposalEvent(): AcceptedEvent {
   const managerId = conversationId({ kind: 'repository', repositoryDirectory: '/repository' });
@@ -40,6 +44,35 @@ it('restores an undelivered approved proposal with its original operation identi
   expect(pending).toEqual([{ state: 'queued', event }]);
   expect(await new FileEventStore(directory).accept({ ...event, operationId: randomUUID(), acceptedSequence: 2 }))
     .toEqual({ kind: 'duplicate', event, state: 'queued' });
+});
+
+it('saves registration progress after a one-time EIO without rerunning the registration action', async () => {
+  const directory = getGlobalConfigDir();
+  const eventDirectory = join(directory, 'daemon-events');
+  const store = new FileEventStore(directory);
+  const event = proposalEvent();
+  const signal = new AbortController().signal;
+  await store.accept(event);
+  const progress: DirectorRegistrationProgress = { state: 'failed', goals: [], createdGoalIds: [], error: 'Manager disconnected' };
+  const reconcile = vi.fn(() => progress);
+  const failSync = vi.fn(async () => { throw Object.assign(new Error('Progress sync failed'), { code: 'EIO' }); });
+  const open = files.open;
+  const opened = vi.spyOn(files, 'open').mockImplementation(async (...args) => {
+    const file = await open(...args);
+    const [path, flags] = args;
+    if (flags === 'wx' && dirname(String(path)) === eventDirectory && String(path).endsWith('.tmp')
+      && failSync.mock.calls.length === 0) file.sync = failSync;
+    return file;
+  });
+
+  try {
+    await store.withDirectorRegistrationLock(event.operationId, signal, async (measureWrite) => {
+      await store.saveDirectorRegistration(event.operationId, reconcile(), measureWrite);
+    });
+  } finally { opened.mockRestore(); }
+  expect(failSync).toHaveBeenCalledOnce();
+  expect(reconcile).toHaveBeenCalledOnce();
+  expect(await new FileEventStore(directory).readDirectorRegistration(event.operationId, signal)).toEqual(progress);
 });
 
 it('preserves registration progress through start, result persistence and settlement', async () => {

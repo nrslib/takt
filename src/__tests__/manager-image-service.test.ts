@@ -1,19 +1,28 @@
 import { join, relative, resolve, sep } from 'node:path';
-import { beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { conversationId } from '../infra/conversations/identity.js';
 import { ManagerImageAttachments, managerImageDirectory, resolveManagerImages } from '../features/manager/imageAttachments.js';
 import type { ConversationImageMetadata } from '../infra/conversations/imageAttachments.js';
+import { FileAsyncLock, type DaemonSaveAttempt, type MeasureSaveWrite } from '../infra/daemon/lock.js';
+import type { writePrivateFile } from '../infra/daemon/privateFile.js';
 
 const state = vi.hoisted(() => ({
   metadata: { images: [], lastIndex: 0 } as ConversationImageMetadata,
   otherMetadata: new Map<string, ConversationImageMetadata>(),
-  read: vi.fn(), save: vi.fn(), write: vi.fn(), ignore: vi.fn(async () => undefined), unlink: vi.fn(), lstat: vi.fn(), ensure: vi.fn(),
+  read: vi.fn(), save: vi.fn(), write: vi.fn(), ignore: vi.fn<typeof writePrivateFile>().mockResolvedValue(undefined),
+  unlink: vi.fn(), lstat: vi.fn(), ensure: vi.fn(),
 }));
 vi.mock('node:fs/promises', () => ({ lstat: state.lstat, unlink: state.unlink }));
-vi.mock('../infra/daemon/privateFile.js', () => ({ readPrivateFile: state.read, writeNewPrivateFile: state.write, writePrivateFile: state.ignore }));
+vi.mock('../infra/daemon/privateFile.js', async (original) => ({
+  ...await original<typeof import('../infra/daemon/privateFile.js')>(),
+  readPrivateFile: state.read, writeNewPrivateFile: state.write, writePrivateFile: state.ignore,
+  preparePrivateFileWrite: (path: string, content: string, reportCommittedCleanupFailure: (error: unknown) => void) =>
+    (signal: AbortSignal) => state.ignore(path, content, signal, { reportCommittedCleanupFailure }),
+}));
 vi.mock('../features/manager/conversationErrors.js', () => ({ ConversationError: class extends Error {
   constructor(readonly code: string) { super(code); }
 } }));
+vi.mock('../infra/task/taskStateReader.js', () => ({ hasTaskDirectory: async () => false }));
 vi.mock('../infra/conversations/imageAttachments.js', async () => {
   const { join } = await import('node:path');
   return { ensureImageDirectory: state.ensure, ConversationImageStore: class {
@@ -23,14 +32,28 @@ vi.mock('../infra/conversations/imageAttachments.js', async () => {
       this.root = join(cwd, '.takt', 'manager-images'); this.directory = join(this.root, conversationId);
     }
     read() { return Promise.resolve(structuredClone(state.otherMetadata.get(this.conversationId) ?? state.metadata)); }
-    async save(value: ConversationImageMetadata) {
-      await state.save(value);
+    async save(value: ConversationImageMetadata, write: (action: (signal?: AbortSignal) => Promise<void>) => Promise<void>,
+      phase?: 'reservation' | 'final') {
+      await write(async (signal) => {
+        signal?.throwIfAborted();
+        await state.save(value);
+        if (phase !== 'final') signal?.throwIfAborted();
+      });
       if (state.otherMetadata.has(this.conversationId)) state.otherMetadata.set(this.conversationId, structuredClone(value));
       else state.metadata = structuredClone(value);
     }
+    async savePending(value: ConversationImageMetadata, attempt: DaemonSaveAttempt, phase: 'reservation' | 'final') {
+      await this.save(value, attempt.writePending, phase);
+      if (phase === 'final') attempt.markCommitted();
+    }
     path(name: string) { return join(this.directory, 'attachments', name); }
-    exclusive<T>(action: () => Promise<T>) { return action(); }
-    exclusiveWithAcquisitionTimeout<T>(action: () => Promise<T>) { return action(); }
+    exclusiveWithAcquisitionTimeout<T>(action: (measureWrite: MeasureSaveWrite) => Promise<T>, signal = new AbortController().signal) {
+      return new FileAsyncLock().save([this.directory], { signal, operation: 'image-attachments', acquisitionOnly: true },
+        ({ measureWrite }) => action(measureWrite));
+    }
+    exclusiveForSave<T>(action: (attempt: DaemonSaveAttempt) => Promise<T>, options?: { recoverCommittedReleaseIo?: true }) {
+      return new FileAsyncLock().save([this.directory], { signal: new AbortController().signal, operation: 'image-attachments', ...options }, action);
+    }
   } };
 });
 const cwd = resolve('/managed/repository');
@@ -40,13 +63,52 @@ const imageId = '22222222-2222-4222-8222-222222222222';
 const png = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
 const stored = () => ({ id: imageId, owner, placeholder: '[Image #1]', fileName: 'image-1.png' });
 const path = (name = 'image-1.png') => join(cwd, '.takt', 'manager-images', cid, 'attachments', name);
+const pause = (milliseconds: number) => new Promise<void>((resolve) => { setTimeout(resolve, milliseconds); });
 beforeEach(() => {
+  vi.spyOn(FileAsyncLock.prototype, 'acquire').mockResolvedValue(async () => {});
   vi.clearAllMocks(); state.metadata = { images: [], lastIndex: 0 };
   state.otherMetadata.clear();
   state.read.mockReset().mockResolvedValue(png); state.write.mockReset().mockResolvedValue(undefined);
   state.save.mockReset().mockResolvedValue(undefined); state.unlink.mockReset().mockResolvedValue(undefined);
   state.ensure.mockReset().mockImplementation(async (root: string, components: string[]) => join(root, ...components));
   state.lstat.mockReset().mockResolvedValue({ isDirectory: () => true, isSymbolicLink: () => false });
+});
+afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
+
+it.each([29_000, 31_000])('prepares one image when the first source read takes %i ms', async (duration) => {
+  vi.useFakeTimers();
+  state.read.mockImplementationOnce(async () => {
+    await pause(duration);
+    return png;
+  });
+  const service = new ManagerImageAttachments({ hasImageReference: async () => false });
+  const preparing = service.prepare(cwd, cid, owner, join(cwd, '.takt', 'tmp', 'images', 'image-1.png'));
+  await vi.advanceTimersByTimeAsync(duration);
+  if (duration === 31_000) {
+    expect(state.metadata).toEqual({ images: [], lastIndex: 0 });
+    expect(state.ignore).not.toHaveBeenCalled();
+    expect(state.write).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1_000);
+  }
+  expect((await preparing).placeholder).toBe('[Image #1]');
+  expect(state.metadata.images).toHaveLength(1);
+  expect(state.write).toHaveBeenCalledOnce();
+});
+
+it('retries number reservation under the same lock after its deadline', async () => {
+  vi.useFakeTimers();
+  state.save.mockImplementationOnce(() => pause(31_000));
+  const service = new ManagerImageAttachments({ hasImageReference: async () => false });
+  const preparing = service.prepare(cwd, cid, owner, join(cwd, '.takt', 'tmp', 'images', 'image-1.png'));
+  await vi.advanceTimersByTimeAsync(31_000);
+  expect(state.metadata).toEqual({ images: [], lastIndex: 0 });
+  expect(state.write).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect((await preparing).placeholder).toBe('[Image #1]');
+  expect(state.ignore).toHaveBeenCalledOnce();
+  expect(state.write).toHaveBeenCalledOnce();
+  expect(state.metadata.images).toHaveLength(1);
+  expect(state.save.mock.calls.slice(0, 2)).toEqual([[{ images: [], lastIndex: 1 }], [{ images: [], lastIndex: 1 }]]);
 });
 
 it('preserves repository and workspace image directories', async () => {
@@ -65,8 +127,9 @@ it('publishes a new image reference only after its bytes and metadata are saved'
   const references = { hasImageReference: vi.fn(async () => false) };
   const saved = await new ManagerImageAttachments(references).prepare(cwd, cid, owner, join(cwd, '.takt', 'tmp', 'images', 'source', 'attachments', 'image-1.png'));
   expect(saved).toEqual({ id: expect.any(String), placeholder: '[Image #1]', path: path() });
-  expect(state.write).toHaveBeenCalledExactlyOnceWith(path(), png);
-  expect(state.ignore).toHaveBeenCalledWith(join(cwd, '.takt', 'manager-images', cid, '.gitignore'), '*\n');
+  expect(state.write).toHaveBeenCalledExactlyOnceWith(path(), png, expect.any(AbortSignal));
+  expect(state.ignore).toHaveBeenCalledWith(join(cwd, '.takt', 'manager-images', cid, '.gitignore'), '*\n', expect.any(AbortSignal),
+    { reportCommittedCleanupFailure: expect.any(Function) });
   expect(state.save.mock.calls).toEqual([
     [{ images: [], lastIndex: 1 }],
     [{ images: [{ ...stored(), id: saved.id }], lastIndex: 1 }],
@@ -90,7 +153,7 @@ it('removes newly written bytes and keeps the reserved number when metadata publ
   state.save.mockResolvedValueOnce(undefined).mockRejectedValueOnce(failure);
   const images = new ManagerImageAttachments({ hasImageReference: async () => false });
   await expect(images.prepare(cwd, cid, owner, join(cwd, '.takt', 'tmp', 'images', 'source', 'image.png'))).rejects.toBe(failure);
-  expect(state.write).toHaveBeenCalledExactlyOnceWith(path(), png);
+  expect(state.write).toHaveBeenCalledExactlyOnceWith(path(), png, expect.any(AbortSignal));
   expect(state.unlink).toHaveBeenCalledExactlyOnceWith(path());
   expect(state.save.mock.calls).toEqual([
     [{ images: [], lastIndex: 1 }],
@@ -117,6 +180,53 @@ it('admits an image accepted earlier in the same conversation on a new connectio
   const images = new ManagerImageAttachments({ hasImageReference: async () => true });
   expect(await images.accept(cwd, cid, imageId, 'Inspect [Image #1]', [imageId], accept)).toEqual({ kind: 'accepted' });
   expect(accept).toHaveBeenCalledOnce();
+});
+
+it.each(['validation', 'admission'] as const)('hands off to image event admission once after slow %s', async (boundary) => {
+  vi.useFakeTimers();
+  state.metadata = { images: [stored()], lastIndex: 1 };
+  if (boundary === 'validation') state.read.mockImplementationOnce(async () => { await pause(31_000); return png; });
+  const accept = vi.fn(async () => {
+    if (boundary === 'admission') await pause(31_000);
+    return { kind: 'accepted' };
+  });
+  const service = new ManagerImageAttachments({ hasImageReference: async () => false });
+  const accepting = service.accept(cwd, cid, owner, '[Image #1]', [imageId], accept);
+  await vi.advanceTimersByTimeAsync(31_000);
+  if (boundary === 'validation') {
+    expect(accept).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1_000);
+  }
+  expect(await accepting).toEqual({ kind: 'accepted' });
+  expect(accept).toHaveBeenCalledOnce();
+});
+
+it.each(['before-deletion', 'after-deletion', 'missing-copy'] as const)('releases a workflow image with a slow step %s', async (boundary) => {
+  vi.useFakeTimers();
+  const taskDirectory = join(cwd, '.takt', 'tasks', 'finished-task');
+  const copy = join(taskDirectory, 'attachments', 'image-1.png');
+  state.metadata = { images: [stored()], lastIndex: 1,
+    workflows: [{ id: owner, repositoryDirectory: cwd, taskDirectory, imageIds: [imageId], copies: [] }] };
+  const directory = { isDirectory: () => true, isSymbolicLink: () => false };
+  if (boundary === 'before-deletion') {
+    state.lstat.mockImplementationOnce(async () => { await pause(31_000); return directory; });
+  } else if (boundary === 'missing-copy') {
+    state.unlink.mockRejectedValueOnce(Object.assign(new Error('missing'), { code: 'ENOENT' }));
+  }
+  const references = vi.fn(async () => false);
+  if (boundary !== 'before-deletion') references.mockImplementationOnce(async () => { await pause(31_000); return false; });
+  const releasing = new ManagerImageAttachments({ hasImageReference: references }).release(cwd, cid, owner);
+  await vi.advanceTimersByTimeAsync(31_000);
+  if (boundary !== 'after-deletion') {
+    expect(state.metadata.images).toEqual([stored()]);
+    expect(state.save).not.toHaveBeenCalled();
+    if (boundary === 'before-deletion') expect(state.unlink).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1_000);
+  }
+  await releasing;
+  expect(state.metadata).toEqual({ images: [], lastIndex: 1, workflows: [] });
+  expect(state.unlink.mock.calls).toEqual(boundary === 'missing-copy' ? [[copy], [copy], [path()]] : [[copy], [path()]]);
+  expect(state.save).toHaveBeenCalledTimes(2);
 });
 
 it('retains accepted and other-owner images while unpublishing and deleting only this connection unused image', async () => {
@@ -176,6 +286,28 @@ it('keeps connected drafts during cleanup and removes them after their owner dis
 
   await images.cleanup(cwd, cid, () => []);
   expect(state.metadata.images).toEqual([]);
+  expect(state.unlink.mock.calls).toEqual([[path()], [path('image-2.png')]]);
+});
+
+it('renews startup progress after each owner cleanup succeeds', async () => {
+  const other = { ...stored(), id: '33333333-3333-4333-8333-333333333333', owner: imageId,
+    placeholder: '[Image #2]', fileName: 'image-2.png' };
+  state.metadata = { images: [stored(), other], lastIndex: 2 };
+  const images = new ManagerImageAttachments({ hasImageReference: async () => false });
+  const remaining: string[][] = [];
+  let now = 0;
+  let deadline = 159_000;
+  const progress = async () => {
+    remaining.push(state.metadata.images.map((image) => image.id));
+    deadline = now + 159_000;
+  };
+  state.save.mockImplementation(async () => {
+    now += 40_000;
+    if (now >= deadline) throw new Error('Startup deadline reached during image cleanup');
+  });
+
+  await images.cleanup(cwd, cid, () => [], progress);
+  expect(remaining).toEqual([[other.id], []]);
   expect(state.unlink.mock.calls).toEqual([[path()], [path('image-2.png')]]);
 });
 

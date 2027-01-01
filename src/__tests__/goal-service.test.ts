@@ -66,7 +66,7 @@ describe('Goal registration service', () => {
     const goal = await registerReservedGoal(input);
 
     expect(goal).toMatchObject({ creationOrigin, questionRoute });
-    expect(doubles.create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ creationOrigin, questionRoute }));
+    expect(doubles.create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ creationOrigin, questionRoute }), undefined);
     if (creationOrigin === 'director') expect(goal.directorProposal).toEqual(directorProposal);
   });
 
@@ -227,7 +227,7 @@ describe('Goal registration service', () => {
     const controller = new AbortController();
     doubles.create.mockImplementationOnce(async () => { controller.abort(); });
     expect(await createGoal(request(), controller.signal)).toEqual(registeredRecord());
-    expect(saveManagerEvent).toHaveBeenCalledExactlyOnceWith(cwd, { kind: 'registered', goalId: goalRecord().id });
+    expect(saveManagerEvent).toHaveBeenCalledExactlyOnceWith(cwd, { kind: 'registered', goalId: goalRecord().id }, undefined);
     expect(doubles.removeBranch).not.toHaveBeenCalled();
   });
 });

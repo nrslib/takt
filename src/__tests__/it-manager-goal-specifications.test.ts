@@ -69,7 +69,7 @@ it.each([
   await goals.update(goal.id, () => goal);
   const store = new TaskStore(cwd);
   const service = new TaskLifecycleService(cwd, store.getTasksFilePath(), store);
-  const task = service.enqueuePrMergeTask({ goalId: goal.id, prNumber: 42, prUrl: goal.pullRequest.url,
+  const task = await service.enqueuePrMergeTask({ goalId: goal.id, prNumber: 42, prUrl: goal.pullRequest.url,
     headBranch: goal.branch, baseBranch: 'main', headSha: 'a'.repeat(40),
     headRepositoryUrl: 'https://github.com/example/repo.git', headRepositoryPushUrls: ['https://github.com/example/repo.git'],
     workflow: 'merge-prepare', method: 'squash', worktreePath: join(cwd, 'clone'), threatCheckMaxDiffBytes: 1024 });
@@ -109,7 +109,7 @@ it('indents continuation lines within out-of-scope, constraint, and acceptance-c
   await new GoalStore(cwd).create(goal);
   const store = new TaskStore(cwd);
   const service = new TaskLifecycleService(cwd, store.getTasksFilePath(), store);
-  const task = service.enqueuePrMergeTask({ goalId: goal.id, prNumber: 42, prUrl: goal.pullRequest.url,
+  const task = await service.enqueuePrMergeTask({ goalId: goal.id, prNumber: 42, prUrl: goal.pullRequest.url,
     headBranch: goal.branch, baseBranch: 'main', headSha: 'a'.repeat(40),
     headRepositoryUrl: 'https://github.com/example/repo.git', headRepositoryPushUrls: ['https://github.com/example/repo.git'],
     workflow: 'merge-prepare', method: 'squash', worktreePath: join(cwd, 'clone'), threatCheckMaxDiffBytes: 1024 });

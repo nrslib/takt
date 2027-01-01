@@ -65,12 +65,20 @@ import { readManagerEvents } from '../infra/goals/events.js';
 import { managerInboxTurnEvent } from '../features/daemon/inboxEvent.js';
 import { runWithWorkerPool } from '../features/tasks/execute/parallelExecution.js';
 import { completeGoal, getGoalTaskSource, integrateGoalTask } from '../infra/goals/integration.js';
+import * as goalGitMerge from '../infra/goals/merge-git.js';
 import { synchronizeGoalBranch } from '../infra/goals/branch-sync.js';
+import { setGoalExecutionStatus } from '../infra/goals/execution.js';
 import { normalizeWorkflowConfig } from '../infra/config/loaders/workflowParser.js';
 import { removeTaktGoalTask } from '../features/mcp/goalTaskRemovalOperations.js';
 import { GitHubProvider } from '../infra/github/GitHubProvider.js';
 import { invalidateAllResolvedConfigCache } from '../infra/config/index.js';
 import { deferred } from './helpers/controlledDaemon.js';
+import { FileAsyncLock } from '../infra/daemon/lock.js';
+import { installDaemonErrorLog } from '../infra/daemon/diagnostics.js';
+import { assertGoalAgreementLockPath } from '../infra/goals/goal-paths.js';
+import { acquireFileLock } from '../infra/fs/file-lock.js';
+import { withGoalExecutionLock } from '../infra/goals/execution-lock.js';
+import * as privateFiles from '../shared/utils/private-file.js';
 
 describe('Merge PR persistent clone ownership', () => {
   let root: string;
@@ -1312,7 +1320,7 @@ describe('Merge PR persistent clone ownership', () => {
   });
 
   describe('goal PR merge tasks through the daemon worker pool', () => {
-    async function queuedGoal(until: 'prepare' | 'merge', trailingSlash = false, workflow?: string) {
+    async function saveGoalWithPr(until: 'prepare' | 'merge', trailingSlash = false, workflow?: string, prNumber = 123) {
       mkdirSync(join(project, '.takt'), { recursive: true });
       writeFileSync(join(project, '.takt', 'config.yaml'), 'provider: mock\nbranch_name_strategy: romaji\nmanager:\n  auto_run: false\n'
         + (workflow ? `  final_review:\n    enabled: true\nmerge:\n  ${until === 'prepare' ? 'prepare_workflow' : 'workflow'}: ${workflow}\n` : ''));
@@ -1324,10 +1332,15 @@ describe('Merge PR persistent clone ownership', () => {
         completion: { goalBranch: 'feature/pr', goalSha: prHead, targetBranch: 'main', summary: 'verified', instructions: [],
           humanChecks: 'Read the result', changeSummary: { filesChanged: 2, additions: 2, deletions: 0,
             files: [], truncated: false, totalsTruncated: false } },
-        pullRequest: { number: 123, url: `https://github.com/org/repo/pull/123${trailingSlash ? '/' : ''}` } };
+        pullRequest: { number: prNumber, url: `https://github.com/org/repo/pull/${prNumber}${trailingSlash ? '/' : ''}` } };
       await new GoalStore(project).create(goal);
-      mocks.details.mockResolvedValue({ number: 123, headBranch: goal.branch, baseBranch: 'main', headSha: prHead,
+      mocks.details.mockResolvedValue({ number: prNumber, headBranch: goal.branch, baseBranch: 'main', headSha: prHead,
         headRepositoryUrl: fork, headRepositoryPushUrls: [fork], sameRepository: true });
+      return goal;
+    }
+
+    async function queuedGoal(until: 'prepare' | 'merge', trailingSlash = false, workflow?: string) {
+      const goal = await saveGoalWithPr(until, trailingSlash, workflow);
       const queued = await mergeGoalPr(project, goal, until, new AbortController().signal);
       expect(queued).toMatchObject({ status: 'pending', mergeTask: true, goalId: goal.id });
       expect(mocks.workflow).not.toHaveBeenCalled();
@@ -1335,6 +1348,149 @@ describe('Merge PR persistent clone ownership', () => {
       expect(runner.listTaskStateItems()[0]).toMatchObject({ mergeTask: true, goalId: goal.id, status: 'pending' });
       return { goal, runner, queued };
     }
+
+    async function contendForAgreement<T>(goalId: string, heldFor: number, backoff: number, start: (signal: AbortSignal) => Promise<T>,
+      beforeRelease?: (signal: AbortSignal) => Promise<void>) {
+      const path = await assertGoalAgreementLockPath(project, goalId);
+      const abort = new AbortController();
+      let unlock: (() => Promise<void>) | undefined = await new FileAsyncLock().acquire(path, {
+        signal: abort.signal, timeoutMs: 5_000,
+      });
+      const waiting = deferred<void>();
+      const acquire = FileAsyncLock.prototype.acquire;
+      const acquisition = vi.spyOn(FileAsyncLock.prototype, 'acquire').mockImplementation(function (this: FileAsyncLock, file, options) {
+        const pending = acquire.call(this, file, options);
+        if (file === path) waiting.resolve();
+        return pending;
+      });
+      const log = vi.fn(async (_message: string) => {});
+      const restoreLog = installDaemonErrorLog(log, log);
+      const finished = vi.fn();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+      const pending = start(abort.signal);
+      void pending.then(finished, finished);
+      try {
+        await Promise.race([waiting.promise, pending]);
+        if (heldFor === 94_000) {
+          await vi.advanceTimersByTimeAsync(93_999);
+          expect(finished).not.toHaveBeenCalled();
+          await vi.advanceTimersByTimeAsync(1);
+          await expect(pending).rejects.toMatchObject({ name: 'TimeoutError', message: 'I/O deadline exceeded' });
+          return { messages: log.mock.calls.flat() };
+        }
+
+        await vi.advanceTimersByTimeAsync(heldFor);
+        await beforeRelease?.(abort.signal);
+        await unlock();
+        unlock = undefined;
+        if (backoff > 0) {
+          const previousAttempts = heldFor === 30_000 ? 1 : 2;
+          await vi.advanceTimersByTimeAsync(backoff - 1);
+          expect(finished).not.toHaveBeenCalled();
+          expect(acquisition.mock.calls.filter(([file]) => file === path)).toHaveLength(previousAttempts);
+          await vi.advanceTimersByTimeAsync(1);
+        }
+        return { result: await pending, messages: log.mock.calls.flat() };
+      } finally {
+        abort.abort();
+        vi.useRealTimers();
+        acquisition.mockRestore();
+        restoreLog();
+        await unlock?.();
+        await pending.catch(() => undefined);
+      }
+    }
+
+    it.each([
+      { occupied: false, heldFor: 30_000, backoff: 1_000, expectedName: 'merge-pr-42' },
+      { occupied: true, heldFor: 30_000, backoff: 1_000, expectedName: 'merge-pr-42-1' },
+      { occupied: false, heldFor: 61_000, backoff: 3_000, expectedName: 'merge-pr-42' },
+    ])('enqueues $expectedName once after $heldFor ms of contention and $backoff ms of backoff', async ({ occupied, heldFor, backoff, expectedName }) => {
+      const goal = await saveGoalWithPr('prepare', false, undefined, 42);
+      if (occupied) {
+        await mergeGoalPr(project, goal, 'prepare', new AbortController().signal);
+        new TaskStore(project).update(({ tasks }) => ({ tasks: tasks.map((task) => ({ ...task, status: 'completed',
+          started_at: task.created_at, completed_at: new Date().toISOString(), completion: { success: true, interrupted: false } })) }));
+        mocks.details.mockClear();
+      }
+      const store = new TaskStore(project);
+      const existing = store.read().tasks;
+      const write = privateFiles.writePrivateFileWithMode;
+      vi.spyOn(privateFiles, 'writePrivateFileWithMode').mockImplementation((path, ...args) => {
+        if (path === store.getTasksFilePath()) vi.advanceTimersByTime(125);
+        write(path, ...args);
+      });
+      const { result, messages } = await contendForAgreement(goal.id, heldFor, backoff,
+        (signal) => mergeGoalPr(project, goal, 'prepare', signal));
+      expect(result).toMatchObject({ taskName: expectedName, goalId: goal.id, status: 'pending' });
+      expect(new TaskStore(project).read().tasks).toEqual([...existing,
+        expect.objectContaining({ name: expectedName, goal_id: goal.id, pr_number: 42, status: 'pending' })]);
+      expect(mocks.details).toHaveBeenCalledOnce();
+      expect(mocks.workflow).not.toHaveBeenCalled();
+      const attempts = heldFor === 30_000 ? 2 : 3;
+      expect(messages.filter((message) => message.includes('outcome=retry'))).toHaveLength(attempts - 1);
+      expect(messages).toContainEqual(expect.stringMatching(/attempt=1 outcome=retry lockWaitMs=30000 writeMs=0$/u));
+      expect(messages).toContainEqual(expect.stringContaining(`attempt=${attempts} outcome=saved lockWaitMs=0 writeMs=125`));
+    }, 10_000);
+
+    it('returns the deadline after three agreement lock attempts without enqueuing a PR task', async () => {
+      const goal = await saveGoalWithPr('prepare');
+      const { messages } = await contendForAgreement(goal.id, 94_000, 0,
+        (signal) => mergeGoalPr(project, goal, 'prepare', signal));
+      expect(new TaskStore(project).read().tasks).toEqual([]);
+      expect(mocks.details).toHaveBeenCalledOnce();
+      expect(messages.filter((message) => message.includes('outcome=retry'))).toHaveLength(2);
+      expect(messages).toContainEqual(expect.stringMatching(/attempt=3 outcome=exhausted lockWaitMs=30000 writeMs=0$/u));
+    }, 10_000);
+
+    it('keeps task publication order while retrying the inner PR task lock', async () => {
+      const goal = await saveGoalWithPr('prepare', false, undefined, 42);
+      const store = new TaskStore(project);
+      const runner = new TaskRunner(project);
+      const abort = new AbortController();
+      let release: (() => void) | undefined = await acquireFileLock(store.saveLockPath(), abort.signal);
+      const entered = deferred<void>();
+      const save = FileAsyncLock.prototype.save;
+      const saving = vi.spyOn(FileAsyncLock.prototype, 'save').mockImplementation(function (this: FileAsyncLock, paths, options, action) {
+        if (options.operation === 'task-store') entered.resolve();
+        return save.call(this, paths, options, action);
+      });
+      const messages: string[] = [];
+      const restore = installDaemonErrorLog(async () => {}, async (message) => { messages.push(message); });
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+      const first = mergeGoalPr(project, goal, 'prepare', abort.signal);
+      void first.then(() => entered.reject(new Error('PR task was published while its lock was held')), entered.reject);
+      let next: Promise<unknown> | undefined;
+      try {
+        await entered.promise;
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(existsSync(join(project, '.takt', 'goal-execution.lock'))).toBe(false);
+        await vi.advanceTimersByTimeAsync(20_000);
+        withGoalExecutionLock(project, () => expect(new GoalStore(project).getSync(goal.id).status).toBe('awaiting_merge'));
+        release();
+        release = undefined;
+        const later = vi.fn();
+        next = runner.addTaskForSave('later task', { slug: 'later-task' }, abort.signal);
+        void next.then(later, later);
+        await vi.advanceTimersByTimeAsync(999);
+        expect(later).not.toHaveBeenCalled();
+        expect(store.read().tasks).toEqual([]);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(await first).toMatchObject({ taskName: 'merge-pr-42', status: 'pending' });
+        await next;
+        expect(store.read().tasks.map(({ name }) => name)).toEqual(['merge-pr-42', 'later-task']);
+        expect(mocks.details).toHaveBeenCalledOnce();
+        expect(messages).toContainEqual('Daemon storage task-store attempt=1 outcome=retry lockWaitMs=30000 writeMs=0');
+        expect(messages).toContainEqual(expect.stringMatching(/task-store attempt=2 outcome=saved lockWaitMs=\d+ writeMs=\d+/u));
+      } finally {
+        abort.abort();
+        release?.();
+        vi.useRealTimers();
+        restore();
+        saving.mockRestore();
+        await Promise.allSettled([first, next]);
+      }
+    }, 10_000);
 
     it.each(['prepared', 'merged', 'deleted_head', 'unmerged', 'workflow_failed', 'both_failed', 'both_aborted', 'diverged', 'checked_out'] as const)(
       'delivers %s with the published head and safe branch synchronization', async (scenario) => {
@@ -2009,7 +2165,13 @@ describe('Merge PR persistent clone ownership', () => {
       expect((await new GoalStore(project).get(goal.id)).completion?.goalSha).toBe(prHead);
     });
 
-    it('integrates subsequent work on top of the published PR head', async () => {
+    it.each([
+      { heldFor: 10_000, backoff: 0, outcome: 'merged', stopped: undefined },
+      { heldFor: 30_000, backoff: 1_000, outcome: 'merged', stopped: undefined },
+      { heldFor: 94_000, backoff: 0, outcome: 'exhausted', stopped: undefined },
+      { heldFor: 10_000, backoff: 0, outcome: 'paused', stopped: 'paused' },
+      { heldFor: 10_000, backoff: 0, outcome: 'aborted', stopped: 'aborted' },
+    ] as const)('reports $outcome for subsequent work after $heldFor ms of agreement lock contention', async ({ heldFor, backoff, outcome, stopped }) => {
       const { goal, runner } = await queuedGoal('prepare');
       await new GoalStore(project).update(goal.id, (current) => ({ ...current, status: 'created' }));
       const author = join(root, 'author');
@@ -2022,12 +2184,55 @@ describe('Merge PR persistent clone ownership', () => {
       const task = runner.addTask('subsequent goal work', { goal_id: goal.id, goal_purpose: 'subsequent work', branch: 'task-result' });
       new TaskStore(project).update((current) => ({ tasks: current.tasks.map((item) => item.name === task.name
         ? { ...item, status: 'completed', started_at: new Date().toISOString(), completed_at: new Date().toISOString(), completion: { success: true, interrupted: false, branch: 'task-result', sha: taskSha } } : item) }));
-      expect(await integrateGoalTask(project, goal.id, task.name, taskSha, undefined,
-        { question: true, awaiting_merge: true, completed: true, progress: true, blocked: true, custom: true }, 'en', false)).toMatchObject({ status: 'merged' });
+      const before = await new GoalStore(project).get(goal.id);
+      const merge = vi.spyOn(goalGitMerge, 'mergeGoalBranch');
+      const write = privateFiles.writePrivateFile;
+      vi.spyOn(privateFiles, 'writePrivateFile').mockImplementation((path, ...args) => {
+        if (path === join(project, '.takt', 'goals', goal.id, 'goal.json')) vi.advanceTimersByTime(125);
+        write(path, ...args);
+      });
+      let stoppedGoal: Awaited<ReturnType<typeof setGoalExecutionStatus>> | undefined;
+      const { result, messages } = await contendForAgreement(goal.id, heldFor, backoff, async (signal) => {
+        const integration = integrateGoalTask(project, goal.id, task.name, taskSha, signal,
+          { question: true, awaiting_merge: true, completed: true, progress: true, blocked: true, custom: true }, 'en', false);
+        if (stopped === undefined) return integration;
+        await expect(integration).rejects.toThrow(`Goal is ${stopped}`);
+        return undefined;
+      }, stopped === undefined ? undefined : async (signal) => {
+        stoppedGoal = await setGoalExecutionStatus(project, goal.id, stopped, signal);
+      });
+      const saved = await new GoalStore(project).get(goal.id);
+      if (stopped !== undefined) {
+        expect(stoppedGoal).toMatchObject({ executionStatus: stopped });
+        expect(saved).toEqual(stoppedGoal);
+        expect(merge).not.toHaveBeenCalled();
+        expect(git(project, 'rev-parse', 'feature/pr')).toBe(prHead);
+        expect(git(fork, 'rev-parse', 'feature/pr')).toBe(remoteHead);
+        return;
+      }
+      if (outcome === 'exhausted') {
+        expect(merge).not.toHaveBeenCalled();
+        expect(saved).toEqual(before);
+        expect(git(project, 'rev-parse', 'feature/pr')).toBe(prHead);
+        expect(git(fork, 'rev-parse', 'feature/pr')).toBe(remoteHead);
+        expect(messages.filter((message) => message.includes('outcome=retry'))).toHaveLength(2);
+        expect(messages).toContainEqual(expect.stringMatching(/attempt=3 outcome=exhausted lockWaitMs=30000 writeMs=0$/u));
+        return;
+      }
+      expect(result).toMatchObject({ status: 'merged' });
+      expect(merge).toHaveBeenCalledOnce();
       const integrated = git(project, 'rev-parse', 'feature/pr');
       expect(git(project, 'merge-base', remoteHead, integrated)).toBe(remoteHead);
       expect(git(project, 'merge-base', taskSha, integrated)).toBe(taskSha);
-    });
+      expect(saved.workLog).toEqual([...before.workLog, expect.objectContaining({ summary: expect.stringContaining(taskSha) })]);
+      expect(saved.notifications).toEqual([...(before.notifications ?? []), expect.objectContaining({ kind: 'progress' })]);
+      if (backoff === 0) {
+        expect(messages).toContainEqual(expect.stringMatching(/attempt=1 outcome=saved lockWaitMs=10000 writeMs=125$/u));
+      } else {
+        expect(messages).toContainEqual(expect.stringMatching(/attempt=1 outcome=retry lockWaitMs=30000 writeMs=0$/u));
+        expect(messages).toContainEqual(expect.stringMatching(/attempt=2 outcome=saved lockWaitMs=0 writeMs=125$/u));
+      }
+    }, 10_000);
 
     it('preserves a locally advanced goal and reports its relationship to origin', async () => {
       const { goal } = await queuedGoal('prepare');

@@ -439,7 +439,7 @@ it('closes only the attachment and rejects pending requests without sending abor
   await expect(value.connect()).rejects.toThrow();
 });
 
-it('keeps an unanswered request pending until exactly five seconds despite unrelated output', async () => {
+it('keeps an unanswered submission pending through its deadline despite unrelated output', async () => {
   const value = client(); await value.connect(); submit = () => {};
   vi.useFakeTimers();
   let settled = false;
@@ -450,13 +450,57 @@ it('keeps an unanswered request pending until exactly five seconds despite unrel
   for await (const { frame } of conversationTransferFrames(record.id, version, 'output', (async function* () {
     yield { kind: 'notice', id: 'unrelated-notice', message: 'Daemon is still running' };
   })())) sockets[0]!.emit('data', encodeConversationFrame(frame));
-  await vi.advanceTimersByTimeAsync(999);
+  await vi.advanceTimersByTimeAsync(188_999);
   expect(settled).toBe(false);
   expect(value.getSnapshot().connection).toBe('connected');
   expect(sockets[0]!.destroyed).toBe(false);
   await vi.advanceTimersByTimeAsync(1); await result;
   expect(value.getSnapshot().connection).toBe('disconnected');
   expect(sockets[0]!.destroyed).toBe(true);
+});
+
+it('starts the response deadline after an earlier image submission and lets abort bypass the wait', async () => {
+  const value = client();
+  await value.connect();
+  vi.useFakeTimers();
+  const socket = sockets[0]!;
+  const sent = () => socket.requests.filter(({ method }) => method === 'submit');
+  submit = () => {};
+  const operations = [
+    value.submit({ kind: 'message', text: '[Image #1]', imageAttachmentIds: [randomUUID()] }),
+    value.submit({ kind: 'message', text: '[Image #2]', imageAttachmentIds: [randomUUID()] }),
+    value.submit({ kind: 'message', text: 'following text' }),
+  ];
+  const settled = Promise.allSettled(operations);
+  const abort = value.submit({ kind: 'abort_turn', operationId: randomUUID(), generation: 1 });
+  socket.response(sent().find(({ params }) => params.command?.kind === 'abort_turn')!, { kind: 'accepted', operationId: randomUUID() });
+  await expect(abort).resolves.toMatchObject({ kind: 'accepted' });
+  const messages = () => sent().flatMap((request) => request.params.command?.kind === 'message' ? [request] : []);
+  expect(messages()).toHaveLength(1);
+  for (const index of [0, 1, 2]) {
+    await vi.advanceTimersByTimeAsync(100_000);
+    expect(value.getSnapshot().connection).toBe('connected');
+    expect(messages()).toHaveLength(index + 1);
+    socket.response(messages()[index]!, { kind: 'accepted', operationId: randomUUID() });
+  }
+  expect(await settled).toEqual(Array(3).fill({
+    status: 'fulfilled', value: { kind: 'accepted', operationId: expect.any(String) },
+  }));
+});
+
+it('keeps text submissions in flight together when there is no image validation', async () => {
+  const value = client();
+  await value.connect();
+  const socket = sockets[0]!;
+  submit = () => {};
+  const first = value.submit({ kind: 'message', text: 'first text' });
+  const second = value.submit({ kind: 'message', text: 'second text' });
+  const messages = socket.requests.filter(({ method }) => method === 'submit');
+  expect(messages.map(({ params }) => params.command)).toEqual([
+    { kind: 'message', text: 'first text' }, { kind: 'message', text: 'second text' },
+  ]);
+  for (const message of messages) socket.response(message, { kind: 'accepted', operationId: randomUUID() });
+  await Promise.all([first, second]);
 });
 
 it('closes malformed submit responses and releases every pending request', async () => {

@@ -10,10 +10,10 @@ const LOCK_WAIT_MS = 5_000;
 const RETRY_MS = 25;
 
 export async function withManagerGithubAccountRecoveryGuard<T>(directory: string, signal: AbortSignal,
-  action: () => Promise<T>): Promise<T> {
+  action: () => Promise<T>, options?: { useSignalDeadline: true }): Promise<T> {
   const path = join(directory, managerGithubConfigRecoveryLockFilename);
   const content = Buffer.from(JSON.stringify({ pid: process.pid, token: randomUUID() }));
-  const deadline = Date.now() + LOCK_WAIT_MS;
+  const deadline = options?.useSignalDeadline === true ? undefined : Date.now() + LOCK_WAIT_MS;
   let descriptor;
   while (descriptor === undefined) {
     signal.throwIfAborted();
@@ -23,8 +23,9 @@ export async function withManagerGithubAccountRecoveryGuard<T>(directory: string
     });
     if (descriptor !== undefined) break;
     await recoverStaleGuard(path);
-    if (Date.now() >= deadline) throw new Error(`Timed out waiting for global config recovery guard: ${path}`);
-    await delay(RETRY_MS, undefined, { signal });
+    if (deadline !== undefined && Date.now() >= deadline) throw new Error(`Timed out waiting for global config recovery guard: ${path}`);
+    try { await delay(RETRY_MS, undefined, { signal }); }
+    catch (error) { signal.throwIfAborted(); throw error; }
   }
   try {
     await descriptor.writeFile(content);

@@ -10,6 +10,7 @@ import { conversationRecord, directorConversationRecord } from './helpers/conver
 import { deferred, turnStart } from './helpers/daemon-turn.js';
 
 const doubles = vi.hoisted(() => ({ add: vi.fn(), fire: vi.fn(), isFired: vi.fn() }));
+const assignmentLockTiming = { attempt: 2, lockWaitMs: 200 };
 vi.mock('../features/director/managerLifecycle.js', () => ({ addDirectorManager: doubles.add, fireDirectorManager: doubles.fire }));
 vi.mock('../infra/director/managerState.js', () => ({ DirectorManagerStateStore: class { isFired = doubles.isFired; } }));
 beforeEach(() => { vi.resetAllMocks(); doubles.isFired.mockResolvedValue(false); });
@@ -84,7 +85,8 @@ it('rechecks cancellation when a queued lifecycle request starts', async () => {
   await started.promise;
   const controller = new AbortController();
   const reason = new Error('interrupted');
-  const pending = expect(f.owner.handle(f.turn, { kind: 'add_director_manager', repositoryDirectories: ['/repo'] }, controller.signal)).rejects.toBe(reason);
+  const pending = expect(f.owner.handle(f.turn, { kind: 'add_director_manager', repositoryDirectories: ['/repo'], assignmentLockTiming },
+    controller.signal)).rejects.toBe(reason);
   controller.abort(reason);
   release.resolve();
   await fire;
@@ -95,9 +97,9 @@ it('rechecks cancellation when a queued lifecycle request starts', async () => {
 it('passes all repositories in one daemon lifecycle operation', async () => {
   const f = fixture();
   doubles.add.mockResolvedValue({ managerId: f.managerId });
-  expect(await f.owner.handle(f.turn, { kind: 'add_director_manager', repositoryDirectories: ['/repo', '/other'] }, f.signal))
+  expect(await f.owner.handle(f.turn, { kind: 'add_director_manager', repositoryDirectories: ['/repo', '/other'], assignmentLockTiming }, f.signal))
     .toEqual({ kind: 'director_manager_added', managerId: f.managerId });
-  expect(doubles.add).toHaveBeenCalledExactlyOnceWith(f.conversations, ['/repo', '/other'], f.signal);
+  expect(doubles.add).toHaveBeenCalledExactlyOnceWith(f.conversations, ['/repo', '/other'], f.signal, assignmentLockTiming);
 });
 
 it('admits a targeted workspace message with its repository and authorship intact', async () => {
