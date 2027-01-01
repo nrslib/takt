@@ -3,8 +3,24 @@ import { mkdtempSync, mkdirSync, existsSync, readFileSync, realpathSync, rmSync,
 import { createServer } from 'node:net';
 import { basename, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { prepareRuntimeEnvironment, resolveRuntimeConfig } from '../core/runtime/runtime-environment.js';
+
+const osState = vi.hoisted(() => ({
+  homeDir: undefined as string | undefined,
+  homeError: undefined as Error | undefined,
+}));
+
+vi.mock('node:os', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:os')>();
+  return {
+    ...actual,
+    homedir: () => {
+      if (osState.homeError !== undefined) throw osState.homeError;
+      return osState.homeDir ?? actual.homedir();
+    },
+  };
+});
 
 describe('prepareRuntimeEnvironment', () => {
   const tempDirs: string[] = [];
@@ -113,6 +129,8 @@ describe('prepareRuntimeEnvironment', () => {
   }
 
   afterEach(() => {
+    osState.homeDir = undefined;
+    osState.homeError = undefined;
     cleanupTestResources(removeDirectory);
   });
 
@@ -1030,6 +1048,94 @@ describe('prepareRuntimeEnvironment', () => {
     expect(result).toBeDefined();
     expect(result?.injectedEnv.OPENCODE_CONFIG_DIR).toBe(join('/custom/xdg', 'opencode'));
     expect(process.env['OPENCODE_CONFIG_DIR']).toBe(join('/custom/xdg', 'opencode'));
+  });
+
+  const openCodeConfigDirWithoutHomeCases: Array<{
+    label: string;
+    xdgConfigHome: string | undefined;
+  }> = [
+    { label: 'XDG_CONFIG_HOME is unset', xdgConfigHome: undefined },
+    { label: 'XDG_CONFIG_HOME is empty', xdgConfigHome: '' },
+  ];
+
+  it.each(openCodeConfigDirWithoutHomeCases)(
+    'should resolve the OpenCode config dir from the OS home when HOME is unset and $label',
+    ({ xdgConfigHome }) => {
+      const cwd = mkdtempSync(join(systemTmpDir, 'takt-runtime-env-'));
+      tempDirs.push(cwd);
+      osState.homeDir = '/os/home';
+      delete process.env['HOME'];
+      delete process.env['OPENCODE_CONFIG_DIR'];
+      setOptionalEnvironmentVariable('XDG_CONFIG_HOME', xdgConfigHome);
+      process.env['GH_CONFIG_DIR'] = '/custom/gh';
+      process.env['GLAB_CONFIG_DIR'] = '/custom/glab';
+      process.env['CURSOR_CONFIG_DIR'] = '/custom/cursor';
+      process.env['TAKT_DEVIN_CONFIG_DIR'] = '/custom/devin';
+
+      const result = prepareRuntimeEnvironmentForTest(cwd, { prepare: ['node'] });
+
+      const runtimeConfigDir = join(cwd, '.takt', '.runtime', 'config');
+      const expected = join('/os/home', '.config', 'opencode');
+      expect(result).toBeDefined();
+      expect(result?.injectedEnv.OPENCODE_CONFIG_DIR).toBe(expected);
+      expect(process.env['OPENCODE_CONFIG_DIR']).toBe(expected);
+      expect(result?.injectedEnv.XDG_CONFIG_HOME).toBe(runtimeConfigDir);
+      expect(process.env['XDG_CONFIG_HOME']).toBe(runtimeConfigDir);
+    },
+  );
+
+  it.each(openCodeConfigDirWithoutHomeCases)(
+    'should not set OPENCODE_CONFIG_DIR when HOME is empty and $label',
+    ({ xdgConfigHome }) => {
+      const cwd = mkdtempSync(join(systemTmpDir, 'takt-runtime-env-'));
+      tempDirs.push(cwd);
+      osState.homeDir = '/os/home';
+      process.env['HOME'] = '';
+      delete process.env['OPENCODE_CONFIG_DIR'];
+      setOptionalEnvironmentVariable('XDG_CONFIG_HOME', xdgConfigHome);
+      process.env['GH_CONFIG_DIR'] = '/custom/gh';
+      process.env['GLAB_CONFIG_DIR'] = '/custom/glab';
+      process.env['CURSOR_CONFIG_DIR'] = '/custom/cursor';
+      process.env['TAKT_DEVIN_CONFIG_DIR'] = '/custom/devin';
+
+      const result = prepareRuntimeEnvironmentForTest(cwd, { prepare: ['node'] });
+
+      expect(result).toBeDefined();
+      expect('OPENCODE_CONFIG_DIR' in result!.injectedEnv).toBe(false);
+      expect(process.env['OPENCODE_CONFIG_DIR']).toBeUndefined();
+      const envContent = readFileSync(join(cwd, '.takt', '.runtime', 'env.sh'), 'utf-8');
+      expect(envContent).not.toContain('OPENCODE_CONFIG_DIR');
+    },
+  );
+
+  it('should not fail runtime preparation when HOME is unset and the OS home is unavailable', () => {
+    const cwd = mkdtempSync(join(systemTmpDir, 'takt-runtime-env-'));
+    tempDirs.push(cwd);
+    osState.homeError = Object.assign(new Error('uv_os_homedir returned ENOENT'), {
+      name: 'SystemError',
+      code: 'ERR_SYSTEM_ERROR',
+    });
+    delete process.env['HOME'];
+    delete process.env['OPENCODE_CONFIG_DIR'];
+    delete process.env['XDG_CONFIG_HOME'];
+    process.env['GH_CONFIG_DIR'] = '/custom/gh';
+    process.env['GLAB_CONFIG_DIR'] = '/custom/glab';
+    process.env['CURSOR_CONFIG_DIR'] = '/custom/cursor';
+    process.env['TAKT_DEVIN_CONFIG_DIR'] = '/custom/devin';
+
+    const result = prepareRuntimeEnvironmentForTest(cwd, { prepare: ['node'] });
+
+    const runtimeConfigDir = join(cwd, '.takt', '.runtime', 'config');
+    expect(result).toBeDefined();
+    expect('OPENCODE_CONFIG_DIR' in result!.injectedEnv).toBe(false);
+    expect(process.env['OPENCODE_CONFIG_DIR']).toBeUndefined();
+    expect(result?.injectedEnv.XDG_CONFIG_HOME).toBe(runtimeConfigDir);
+    expect(result?.injectedEnv.GH_CONFIG_DIR).toBe('/custom/gh');
+    expect(result?.injectedEnv.GLAB_CONFIG_DIR).toBe('/custom/glab');
+    expect(result?.injectedEnv.CURSOR_CONFIG_DIR).toBe('/custom/cursor');
+    expect(result?.injectedEnv.TAKT_DEVIN_CONFIG_DIR).toBe('/custom/devin');
+    const envContent = readFileSync(join(cwd, '.takt', '.runtime', 'env.sh'), 'utf-8');
+    expect(envContent).not.toContain('OPENCODE_CONFIG_DIR');
   });
 
   it('should point OPENCODE_CONFIG_DIR at the user OpenCode config dir that defines a model', () => {
