@@ -78,6 +78,7 @@ export class ConversationIpcClient {
   private socket: Socket | undefined;
   private requests = new Map<string, Request>();
   private imagePreparations: Promise<void> | undefined;
+  private imageSubmission: Promise<void> | undefined;
   private listeners = new Set<() => void>();
   private outputs = new Set<(output: Output) => void>();
   private activity: Extract<Output, { kind: 'activity' }> | undefined;
@@ -186,16 +187,29 @@ export class ConversationIpcClient {
     });
   }
 
-  async submit(command: ConversationCommand, onAccepted?: (operationId: string, acceptedSequence?: number) => void,
+  submit(command: ConversationCommand, onAccepted?: (operationId: string, acceptedSequence?: number) => void,
     webOperation?: WebOperation): Promise<Submission> {
+    const sending = this.sendSubmission(command, onAccepted, webOperation);
+    if (command.kind === 'message' && (command.imageAttachmentIds?.length ?? 0) > 0) {
+      // Image validation holds the daemon's submission slot until admission has finished.
+      const image = sending.then(() => undefined, () => undefined);
+      this.imageSubmission = image;
+      void image.then(() => { if (this.imageSubmission === image) this.imageSubmission = undefined; });
+    }
+    return sending;
+  }
+
+  private async sendSubmission(command: ConversationCommand,
+    onAccepted: ((operationId: string, acceptedSequence?: number) => void) | undefined, webOperation: WebOperation | undefined,
+  ): Promise<Submission> {
     const { socket, attachmentId, resolved } = this;
     if (this.view.connection !== 'connected' || attachmentId === undefined || resolved === undefined) {
       return { kind: 'error', code: 'unavailable_attachment', message: 'Conversation is disconnected' };
     }
     const preparing = this.imagePreparations;
-    if (command.kind !== 'abort_turn' && preparing !== undefined) {
-      // The daemon waits for attachment validation before handling these submissions.
-      await preparing;
+    const submittingImage = this.imageSubmission;
+    if (command.kind !== 'abort_turn' && (preparing !== undefined || submittingImage !== undefined)) {
+      await Promise.all([preparing, submittingImage]);
       if (this.socket !== socket || this.attachmentId !== attachmentId) {
         return { kind: 'error', code: 'unavailable_attachment', message: 'Conversation is disconnected' };
       }
@@ -414,6 +428,7 @@ export class ConversationIpcClient {
     for (const pending of this.requests.values()) { clearTimeout(pending.timer); pending.reject(error); }
     this.requests.clear();
     this.imagePreparations = undefined;
+    this.imageSubmission = undefined;
     this.attachmentId = undefined;
     this.read = undefined;
     this.receiver?.disconnect();

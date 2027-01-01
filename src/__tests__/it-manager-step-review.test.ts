@@ -7,9 +7,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { deferred } from './helpers/daemon-turn.js';
 import { executeIsolatedStructuredInternalAgent } from '../agents/agent-usecases.js';
 import type { StepSource } from '../core/workflow/step-completion.js';
-import { bindManagerStepReview } from '../features/manager/stepReview.js';
+import { bindManagerStepReview, createStepReviewWarningRecorder } from '../features/manager/stepReview.js';
 import { GoalStore } from '../infra/goals/store.js';
 import { LiveInterventionFileStore } from '../infra/workflow/live-intervention-store.js';
+import * as privateFiles from '../shared/utils/private-file.js';
 import { runPrivateFileExclusiveAsync } from '../shared/utils/private-file-lock.js';
 import { sendStepCompletion } from '../features/workerPool/remoteTaskExecutor.js';
 import { RemoteStepReviews } from '../features/workerPool/remoteStepReviews.js';
@@ -385,6 +386,20 @@ describe('Manager step review', () => {
     });
     await done!;
     expect(goals.getSync(goalId).workLog[0]?.summary).toContain('implement');
+  });
+
+  it('does not save a retried warning after losing execution ownership', async () => {
+    const writes = vi.spyOn(privateFiles, 'writePrivateFile').mockImplementationOnce(() => {
+      assertExecutionCurrent.mockImplementation(() => { throw new Error('Task execution was superseded'); });
+      throw Object.assign(new Error('Temporary file write failed'), { code: 'EIO' });
+    });
+    const signal = new AbortController().signal;
+    const record = createStepReviewWarningRecorder({ projectCwd, goalId, runSlug: 'test-run', assertExecutionCurrent, signal });
+    try {
+      await record('warning for a superseded run', signal);
+      expect(writes).toHaveBeenCalledTimes(2);
+      expect(goals.getSync(goalId).workLog).toEqual([]);
+    } finally { writes.mockRestore(); }
   });
 
   it('bounds the final wait and discards a late response even when the provider ignores cancellation', async () => {

@@ -797,6 +797,14 @@ describe('withFileLock', () => {
     expect(vi.mocked(fs.unlinkSync).mock.calls.filter(([path]) => path === lockPath)).toHaveLength(1);
   });
 
+  it.each(['ENOSPC', 'EDQUOT'] as const)('preserves %s when failIfLocked finds no owner', (code) => {
+    const failure = injectCapacityErrors('open', code, () => true);
+    const action = vi.fn();
+    expect(() => withFileLock(lockPath, action, { failIfLocked: true })).toThrow(failure);
+    expect(vi.mocked(fs.openSync).mock.calls.filter(([, flags]) => flags === 'wx')).toHaveLength(2);
+    expect(action).not.toHaveBeenCalled();
+  });
+
   it('preserves the first ENOSPC when the lock is absent and capacity stays full', () => {
     const failure = Object.assign(new Error('disk full'), { code: 'ENOSPC' });
     const retryFailure = Object.assign(new Error('still full'), { code: 'ENOSPC' });

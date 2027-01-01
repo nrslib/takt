@@ -1,3 +1,6 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { syncBuiltinESMExports } from 'node:module';
+import fs from 'node:fs/promises';
 import { Client } from './helpers/conversation-ipc-client.js';
 import { snapshotItemKey } from '../features/manager/snapshotChanges.js';
 import type { SnapshotItem } from '../features/manager/conversationPort.js';
@@ -456,6 +459,16 @@ it.each([
   } finally { socket.destroy(); }
 }, 20_000);
 
+async function daemonOwnerAttempts(directory: string): Promise<string[]> {
+  const logs = await readdir(join(directory, 'daemon-logs'));
+  const messages = await Promise.all(logs.filter((name) => name.endsWith('.json')).map(async (name) =>
+    (JSON.parse(await readFile(join(directory, 'daemon-logs', name), 'utf8')) as { message: string }).message));
+  return messages.flatMap((message) => {
+    const attempt = /owner-register (attempt=\d outcome=\w+) lockWaitMs=\d+ writeMs=\d+/u.exec(message)?.[1];
+    return attempt === undefined ? [] : [attempt];
+  }).sort();
+}
+
 it('retries the real owner lock for both daemon entrypoints and stops after all three attempts expire', async () => {
   const root = getGlobalConfigDir();
   const cases = (['managed', 'resident'] as const).flatMap((mode) => [false, true].map((exhausted) => ({
@@ -481,7 +494,9 @@ it('retries the real owner lock for both daemon entrypoints and stops after all 
         expect(logs).toHaveLength(1);
         expect(await readFile(join(directory, 'logs', logs[0]!), 'utf8')).toContain('I/O deadline exceeded');
       } else {
-        await new Promise<void>((resolve) => setTimeout(resolve, 90_000));
+        await vi.waitFor(async () => {
+          expect(await daemonOwnerAttempts(directory)).toContain('attempt=2 outcome=retry');
+        }, { timeout: 90_000, interval: 250 });
         expect(await readDaemonOwner(directory)).toBeUndefined();
         await release();
         release = undefined;
@@ -494,12 +509,9 @@ it('retries the real owner lock for both daemon entrypoints and stops after all 
       }
 
       await vi.waitFor(async () => {
-        const logs = await readdir(join(directory, 'daemon-logs'));
-        const messages = await Promise.all(logs.map(async (name) =>
-          (JSON.parse(await readFile(join(directory, 'daemon-logs', name), 'utf8')) as { message: string }).message));
-        const attempts = messages.map((message) => /owner-register (attempt=\d outcome=\w+) lockWaitMs=\d+ writeMs=\d+/u.exec(message)?.[1])
-          .filter((attempt) => attempt !== undefined).sort();
-        expect(attempts).toEqual(['attempt=1 outcome=retry', 'attempt=2 outcome=retry', `attempt=3 outcome=${exhausted ? 'exhausted' : 'saved'}`]);
+        expect(await daemonOwnerAttempts(directory)).toEqual([
+          'attempt=1 outcome=retry', 'attempt=2 outcome=retry', `attempt=3 outcome=${exhausted ? 'exhausted' : 'saved'}`,
+        ]);
       });
     } finally {
       socket?.destroy();
@@ -520,7 +532,7 @@ it('retries the real owner lock for both daemon entrypoints and stops after all 
 }, 120_000);
 
 it.each(['managed', 'resident'] as const)('lets a second caller join the $mode daemon while the startup marker is active', async (mode) => {
-  const directory = getGlobalConfigDir();
+  const directory = await realpath(getGlobalConfigDir());
   const lock = new FileAsyncLock();
   let releaseEvents: (() => Promise<void>) | undefined = await lock.acquire(join(directory, 'daemon-events', '.lock'), io());
   const requests: Promise<import('node:net').Socket>[] = [];
@@ -551,11 +563,32 @@ it.each(['managed', 'resident'] as const)('lets a second caller join the $mode d
     expect(await readDaemonStartupDeadline(directory, owner)).toBeGreaterThan(Date.now());
     expect(await readDaemonIpcState(directory)).toBeUndefined();
 
-    observe((mode === 'managed' ? resident : managed)());
-    await new Promise<void>((resolve) => setTimeout(resolve, 6_000));
-    expect(completed).not.toHaveBeenCalled();
-    expect(await readDaemonIpcState(directory)).toBeUndefined();
-    expect(await isDaemonOwnerRunning(owner, io())).toBe(true);
+    const caller = new AsyncLocalStorage<{ reads: number }>();
+    const joiner = { reads: 0 };
+    const now = Date.now;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now() + ((caller.getStore()?.reads ?? 0) > 0 ? 6_000 : 0));
+    const open = fs.open;
+    const observeMarker = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+      const file = await open(...args);
+      if (caller.getStore() === joiner && args[0] === join(directory, 'daemon-startup.json')) {
+        const close = file.close.bind(file);
+        file.close = async () => { await close(); joiner.reads++; };
+      }
+      return file;
+    });
+    syncBuiltinESMExports();
+    try {
+      observe(caller.run(joiner, mode === 'managed' ? resident : managed));
+      // The second marker read follows a failed connection after the ordinary readiness deadline.
+      await vi.waitFor(() => expect(joiner.reads).toBeGreaterThanOrEqual(2));
+      expect(completed).not.toHaveBeenCalled();
+      expect(await readDaemonIpcState(directory)).toBeUndefined();
+      expect(await isDaemonOwnerRunning(owner, io())).toBe(true);
+    } finally {
+      clock.mockRestore();
+      observeMarker.mockRestore();
+      syncBuiltinESMExports();
+    }
 
     await releaseEvents();
     releaseEvents = undefined;

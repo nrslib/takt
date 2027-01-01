@@ -101,9 +101,11 @@ async function saveMerge<T>(cwd: string, targetBranch: string, targetSha: string
   } catch (error) {
     if (updated && !recorded && !isPublicationUnknown(error)) {
       try {
+        integration?.verifyCheckout();
         compareAndUpdateGoalBranch(cwd, targetBranch, targetSha, resultSha, env, ...integrationGuard);
       }
       catch (rollbackError) {
+        if (rollbackError instanceof GoalMergeTargetCheckedOut) throw error;
         const failure = safeExternalErrorMessage(error);
         const detail = failure === 'permission denied' ? 'insufficient permissions to write the completion record' : failure;
         throw new AggregateError([error, rollbackError], `Could not roll back ${targetBranch} from ${resultSha} to ${targetSha} after saving failed: ${detail}`);

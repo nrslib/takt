@@ -163,10 +163,10 @@ export async function startDaemon(options: {
     await conversations.ensure(assignment);
     return assignment;
   } });
-  const cleanupImages = async (): Promise<void> => {
+  const cleanupImages = async (recordProgress?: () => Promise<void>): Promise<void> => {
     for await (const record of store.iterate()) {
       const root = await managerImageDirectory(record.assignment, directory);
-      await images.cleanup(root, record.id, () => input.connectedImageOwners(record.id));
+      await images.cleanup(root, record.id, () => input.connectedImageOwners(record.id), recordProgress);
     }
   };
   let closing: Promise<void> | undefined;
@@ -214,9 +214,9 @@ export async function startDaemon(options: {
     options.signal.throwIfAborted();
     await dispatcher.restore(restored.lastAcceptedSequence, restored.pending);
     await recordStartupProgress?.();
-    await cleanupImages();
+    await cleanupImages(recordStartupProgress);
     await recordStartupProgress?.();
-    imageCleanup = startWatchLoop(5000, cleanupImages, reportDaemonError);
+    imageCleanup = startWatchLoop(5000, () => cleanupImages(), reportDaemonError);
     tasks = new TaskDispatcher({ workers: [new BuiltinWorkerAdapter({ name: 'builtin', kind: 'builtin',
       concurrency: global.daemon?.builtin_worker?.concurrency })],
       async projects() {

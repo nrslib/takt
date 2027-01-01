@@ -119,7 +119,7 @@ export function createDirectorSlackConversationPort(options: {
       // 早く届いた結果も登録先と照合し、自分の操作の結果だけ受付返信を待つ。
       const target = await registration;
       if (target?.operationId !== output.operationId) return { kind: 'delivered' };
-      await acknowledgement;
+      await (trackSlackPost?.(acknowledgement) ?? acknowledgement);
       if (targets.get(target.operationId) !== target) return { kind: 'delivered' };
       targets.delete(target.operationId);
       try {

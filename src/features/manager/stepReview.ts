@@ -67,10 +67,9 @@ export function createStepReviewWarningRecorder(context: WarningContext) {
   const { projectCwd, goalId, runSlug, assertExecutionCurrent } = context;
   return async (message: string, deadline = AbortSignal.timeout(5_000)) => {
     const signal = AbortSignal.any([context.signal, deadline]);
-    await new GoalStore(projectCwd).update(goalId, goal => {
-      assertExecutionCurrent();
-      return appendGoalWorkLog(goal, { summary: `[warning] ${runSlug}: ${message}` });
-    }, undefined, undefined, { signal }).catch(error => {
+    await new GoalStore(projectCwd).update(goalId,
+      goal => appendGoalWorkLog(goal, { summary: `[warning] ${runSlug}: ${message}` }),
+      undefined, undefined, { signal, beforePublish: assertExecutionCurrent }).catch(error => {
       log.warn('Unable to save step review warning', { error: safeExternalErrorMessage(error) });
     });
   };

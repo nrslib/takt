@@ -201,7 +201,9 @@ it.each([
   { boundary: 'body', existing: false, index: 5 },
   { boundary: 'body', existing: true, index: 6 },
   { boundary: 'metadata', existing: false, index: 5 },
-  { boundary: 'metadata directory sync', existing: false, index: 5 },
+  ...(process.platform === 'win32' ? [] : [
+    { boundary: 'metadata directory sync', existing: false, index: 5 },
+  ] as const),
 ] as const)('recovers from a $boundary timeout for image $index (existing image: $existing)', async ({ boundary, existing, index }) => {
   const f = await fixture();
   const owner = await f.open();
@@ -292,7 +294,7 @@ it.each([
   }
 }, 10_000);
 
-it.each(['succeeds', 'fails'] as const)('retains the published image when the last metadata sync %s after its deadline', async (outcome) => {
+it.skipIf(process.platform === 'win32').each(['succeeds', 'fails'] as const)('retains the published image when the last metadata sync %s after its deadline', async (outcome) => {
   const f = await fixture();
   const owner = await f.open();
   const store = new ConversationImageStore(f.root, id);

@@ -182,7 +182,9 @@ function recoverStaleLock(
   return unlinkSnapshot(lockPath, snapshot) ? 'removed' : 'changed';
 }
 
-function* acquireLock(lockPath: string, content: string, timeoutMs: number): Generator<number, AcquiredLock> {
+type LockWait = { delayMs: number; kind: 'contention' | 'capacity' };
+
+function* acquireLock(lockPath: string, content: string, timeoutMs: number): Generator<LockWait, AcquiredLock> {
   const deadline = Date.now() + timeoutMs;
   const abandoned = abandonedLocks.get(lockPath);
   if (abandoned !== undefined) {
@@ -201,7 +203,7 @@ function* acquireLock(lockPath: string, content: string, timeoutMs: number): Gen
     return Math.min(RETRY_MS, remaining);
   }
 
-  function* retryAfterCapacityError(error: unknown): Generator<number, boolean> {
+  function* retryAfterCapacityError(error: unknown): Generator<LockWait, boolean> {
     if (!hasCode(error, 'ENOSPC') && !hasCode(error, 'EDQUOT')) return false;
     const capacityError = staleLockCapacityError ?? error;
     let recovery: ReturnType<typeof recoverStaleLock>;
@@ -212,7 +214,7 @@ function* acquireLock(lockPath: string, content: string, timeoutMs: number): Gen
       throw capacityError;
     }
     if (recovery === 'live') {
-      yield waitForLock();
+      yield { delayMs: waitForLock(), kind: 'contention' };
       return true;
     }
     if (recovery === 'missing' || recovery === 'changed') {
@@ -220,14 +222,14 @@ function* acquireLock(lockPath: string, content: string, timeoutMs: number): Gen
         if (missingLockCapacityError !== undefined) throw missingLockCapacityError;
         missingLockCapacityError = capacityError;
       }
-      yield waitForLock(capacityError);
+      yield { delayMs: waitForLock(capacityError), kind: 'capacity' };
       if (Date.now() > deadline) throw capacityError;
       return true;
     }
     if (recovery === 'unrecovered') {
       if (recoveredOnFullDisk) throw capacityError;
       staleLockCapacityError ??= error;
-      yield waitForLock();
+      yield { delayMs: waitForLock(), kind: 'capacity' };
       return true;
     }
     recoveredOnFullDisk = true;
@@ -271,7 +273,7 @@ function* acquireLock(lockPath: string, content: string, timeoutMs: number): Gen
       try { unlinkSync(temporaryPath); } catch { /* the publish error is the one to report */ }
       if (!hasCode(error, 'EEXIST')) throw error;
       recoverStaleLock(lockPath, true, false);
-      yield waitForLock();
+      yield { delayMs: waitForLock(), kind: 'contention' };
       continue;
     }
     let leftoverTemporaryPath: string | undefined;
@@ -326,7 +328,7 @@ export async function acquireFileLock(lockPath: string, signal: AbortSignal, tim
   const acquiring = acquireLock(path, lockOwnerContent(), timeoutMs);
   let step = acquiring.next();
   while (!step.done) {
-    try { await delay(step.value, undefined, { signal }); }
+    try { await delay(step.value.delayMs, undefined, { signal }); }
     catch (error) { signal.throwIfAborted(); throw error; }
     signal.throwIfAborted();
     step = acquiring.next();
@@ -347,12 +349,14 @@ export function withFileLock<T>(
     const content = lockOwnerContent();
     let acquired: AcquiredLock;
     try {
-      const acquiring = acquireLock(resolvedPath, content, options?.failIfLocked === true ? Infinity : options?.timeoutMs ?? TIMEOUT_MS);
+      const acquiring = acquireLock(resolvedPath, content, options?.timeoutMs ?? TIMEOUT_MS);
       let step = acquiring.next();
       while (!step.done) {
-        if (options?.failIfLocked === true) throw new FileLockContentionError(`File lock is held: ${lockPath}`);
+        if (options?.failIfLocked === true && step.value.kind === 'contention') {
+          throw new FileLockContentionError(`File lock is held: ${lockPath}`);
+        }
         options?.onWait?.();
-        Atomics.wait(waitBuffer, 0, 0, step.value);
+        Atomics.wait(waitBuffer, 0, 0, step.value.delayMs);
         step = acquiring.next();
       }
       acquired = step.value;

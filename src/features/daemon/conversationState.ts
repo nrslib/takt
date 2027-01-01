@@ -8,7 +8,7 @@ import { isDirectorDelegation } from '../../core/daemon/managerResult.js';
 import { eventGoalReference, type TurnEvent } from '../../core/daemon/events.js';
 import { DaemonPersistedFiles } from '../../infra/daemon/persistedFiles.js';
 import { globalDaemonConfiguration, readDaemonConfiguration } from './configuration.js';
-import type { ConversationSnapshotRequest, ConversationTurn, ConversationTurns, ConversationOwner, TrackSlackPost } from '../../core/daemon/ports.js';
+import type { ConversationSnapshotRequest, ConversationTurn, ConversationTurns, ConversationOwner, EventRestoreProgress, TrackSlackPost } from '../../core/daemon/ports.js';
 import { conversationMessage, transcriptResultOf, usesProposalResultForTranscript, type ConversationSnapshot, type TurnIdentity, type TurnResult, type TurnStart } from '../../core/daemon/messages.js';
 import { ConversationStateStore } from '../../infra/daemon/conversationStateStore.js';
 import { DaemonDisplayFiles } from '../../infra/daemon/displayFiles.js';
@@ -135,7 +135,7 @@ export class DaemonConversations implements ConversationOwner {
     });
   }
 
-  notification(id: string, notice: Parameters<DaemonNotifications['save']>[0], signal: AbortSignal, duplicate?: 'match_content'): Promise<boolean> {
+  notification(id: string, notice: Parameters<DaemonNotifications['save']>[0], signal: AbortSignal, duplicate?: 'match_content', recordProgress?: EventRestoreProgress): Promise<boolean> {
     return this.ordered(id, () => this.saveAndEnqueueNotice(notice, signal, async (pending) => {
       const current = await readForSettlement(() => this.store.read(id));
       // director の通知は、会話が初めて開かれるより先に保存されることもある。
@@ -143,14 +143,15 @@ export class DaemonConversations implements ConversationOwner {
         void this.send(id, { kind: 'notice', id: pending.id, message: pending.message, directorNotice: directorNoticeAttribution(pending) },
           this.version(id, current?.state.revision ?? 0, pending.turnOperationId ?? null));
       };
-    }, duplicate));
+    }, duplicate, recordProgress));
   }
 
   /** Called inside the recipient's ordered operation. */
   private async saveAndEnqueueNotice(notice: Parameters<DaemonNotifications['save']>[0], signal: AbortSignal,
     prepare: Parameters<DaemonNotifications['enqueue']>[2],
-    duplicate?: 'match_content'): Promise<boolean> {
+    duplicate?: 'match_content', recordProgress?: EventRestoreProgress): Promise<boolean> {
     const saved = await this.notifications.save(notice, signal, duplicate, 'notice');
+    await recordProgress?.();
     await this.notifications.enqueue(notice, signal, prepare);
     return saved;
   }
@@ -292,13 +293,13 @@ export class DaemonConversations implements ConversationOwner {
     await delivery;
   }
 
-  async notifyResult(result: TurnResult): Promise<void> {
+  async notifyResult(result: TurnResult, recordProgress?: EventRestoreProgress): Promise<void> {
     const outcome = result.outcome;
     const message = outcome.kind === 'completed' && 'message' in outcome.result ? outcome.result.message
       : outcome.kind === 'failed' ? outcome.message : outcome.kind === 'interrupted' ? 'Manager turn interrupted' : 'Manager operation completed';
     const id = managerResultNotificationId(result.operationId);
     await this.notification(conversationId({ kind: 'daemon' }), { id,
-      message: `${result.conversationId} (${result.operationId}): ${message}` }, new AbortController().signal);
+      message: `${result.conversationId} (${result.operationId}): ${message}` }, new AbortController().signal, undefined, recordProgress);
   }
 
   async progress(turn: TurnIdentity, message: ConversationProgress, signal: AbortSignal): Promise<void> {

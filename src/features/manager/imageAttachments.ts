@@ -67,10 +67,14 @@ export async function resolveManagerImages(cwd: string, conversationId: string, 
 export class ManagerImageAttachments {
   constructor(private readonly references: ManagerImageReferences) {}
 
-  async cleanup(cwd: string, conversationId: string, connectedOwners: () => readonly string[]): Promise<void> {
+  async cleanup(cwd: string, conversationId: string, connectedOwners: () => readonly string[],
+    recordProgress?: () => Promise<void>): Promise<void> {
     const metadata = await new ConversationImageStore(cwd, conversationId).read();
     const owners = new Set([...metadata.images, ...metadata.deleting ?? []].map((image) => image.owner));
-    for (const owner of owners) await this.release(cwd, conversationId, owner, () => connectedOwners().includes(owner));
+    for (const owner of owners) {
+      await this.release(cwd, conversationId, owner, () => connectedOwners().includes(owner));
+      await recordProgress?.();
+    }
   }
 
   async prepare(cwd: string, conversationId: string, owner: string, sourcePath: string,

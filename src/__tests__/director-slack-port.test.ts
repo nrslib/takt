@@ -649,10 +649,13 @@ it.each(['unavailable', 'rejects'] as const)('unblocks a matching result after i
   });
   const receiving = port.receive(endpoint, 'status');
   let delivering: ReturnType<ConversationDelivery['deliver']> | undefined;
+  const tracked = vi.fn();
+  function trackSlackPost<T>(posting: Promise<T>): Promise<T> { tracked(); return posting; }
   try {
     await vi.waitFor(() => expect(client.postThreadMessage).toHaveBeenCalledOnce());
     const delivery = input.open.mock.calls[0]![1];
-    delivering = delivery.deliver(id, result(), version);
+    delivering = delivery.deliver(id, result(), version, undefined, trackSlackPost);
+    await vi.waitFor(() => expect(tracked).toHaveBeenCalledOnce());
     expect(client.postMessage).not.toHaveBeenCalled();
   } finally {
     failAcknowledgement();

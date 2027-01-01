@@ -115,7 +115,7 @@ export async function restoreLegacyConversations(conversations: DaemonConversati
       if (!isDirectorDelegation(canonical)) {
         await conversations.apply(result);
         await recordProgress?.();
-        await conversations.notifyResult(result);
+        await conversations.notifyResult(result, recordProgress);
         await recordProgress?.();
         await store.markSettled(id, result);
         await recordProgress?.();

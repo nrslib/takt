@@ -13,7 +13,7 @@ import { appendFile, mkdir, readFile, readdir, realpath, rename, rm, symlink, ut
 import { once } from 'node:events';
 import type { Server } from 'node:http';
 import type { Worker as ThreadWorker, WorkerOptions } from 'node:worker_threads';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
@@ -2183,7 +2183,7 @@ it.each(['current', 'baseline'] as const)('delivers a pasted image through the %
     expect(receivedImages.mock.calls).toEqual([[[clipboardPng]]]);
     expect(methods.filter((method) => method === 'image_input_directory' || method === 'prepare_image')).toEqual(
       peer === 'baseline' ? ['prepare_image'] : ['image_input_directory', 'prepare_image']);
-    expect(image.mock.calls[0]?.[0].sourcePath).toContain(peer === 'baseline' ? '.takt/tmp/images/' : 'conversation-image-inputs/');
+    expect(image.mock.calls[0]?.[0].sourcePath).toContain(peer === 'baseline' ? join('.takt', 'tmp', 'images') + sep : 'conversation-image-inputs' + sep);
   } finally { hello?.mockRestore(); wire.mockRestore(); image.mockRestore(); }
 });
 

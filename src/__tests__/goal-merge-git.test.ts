@@ -90,6 +90,20 @@ describe('isolated goal Git merge', () => {
     expect(doubles.updateRef).not.toHaveBeenCalled();
     expect(doubles.remove).toHaveBeenCalledWith('/temporary', { recursive: true, force: true });
   });
+  it('retains the integration ref when a checkout prevents rolling back a failed save', async () => {
+    const failure = new Error('Saving the completed goal failed');
+    const saving = mergeGoalBranch('/project', source, 'main', undefined, async (_sha, updateTarget) => {
+      updateTarget();
+      doubles.worktreesSync.mockReturnValue('worktree /later\0branch refs/heads/main\0\0');
+      throw failure;
+    }, integrationRef);
+
+    await expect(saving).rejects.toBe(failure);
+    expect(doubles.updateRef).toHaveBeenCalledOnce();
+    expect(doubles.writeRef).toHaveBeenCalledExactlyOnceWith('/project', integrationRef, merged, undefined, expect.anything());
+    expect(doubles.removeRef).not.toHaveBeenCalled();
+  });
+
   it('aborts conflicts, returns literal file names and removes the clone', async () => {
     doubles.run.mockImplementation(async (_cwd: string, args: string[]) => ({
       output: Buffer.from(args[0] === 'diff' ? 'file\tname\n.txt\0' : ''),

@@ -333,17 +333,19 @@ it.each(['goal', 'standalone', 'answered'] as const)('accounts for the actual wr
     const acquire = FileAsyncLock.prototype.acquire;
     const locks = vi.spyOn(FileAsyncLock.prototype, 'acquire').mockImplementation(async function (this: FileAsyncLock, path, options) {
       const release = await acquire.call(this, path, options);
-      if (path.endsWith(`/manager-locks/${f.managerId}.lock`) || path.endsWith(`/assignment-locks/${f.managerId}.lock`)) now += 4_000;
+      if (path.endsWith(join('manager-locks', f.managerId + '.lock')) || path.endsWith(join('assignment-locks', f.managerId + '.lock'))) now += 4_000;
       return release;
     });
+    const goalSuffix = join(goal.id, 'goal.json');
+    const inquirySuffix = join('inquiries', question.id + '.json');
     const originalGoalWrite = privateSyncFiles.writePrivateFile;
     const goalWrites = vi.spyOn(privateSyncFiles, 'writePrivateFile').mockImplementation((path, ...args) => {
-      if (path.endsWith(`/${goal.id}/goal.json`)) now += 2_000;
+      if (path.endsWith(goalSuffix)) now += 2_000;
       originalGoalWrite(path, ...args);
     });
     const originalInquiryWrite = atomicFiles.writeFileAtomic;
     const inquiryWrites = vi.spyOn(atomicFiles, 'writeFileAtomic').mockImplementation((path, ...args) => {
-      if (path.endsWith(`/inquiries/${question.id}.json`)) now += 2_000;
+      if (path.endsWith(inquirySuffix)) now += 2_000;
       originalInquiryWrite(path, ...args);
     });
     const messages: string[] = [];
@@ -353,8 +355,8 @@ it.each(['goal', 'standalone', 'answered'] as const)('accounts for the actual wr
       expect(decoded(await f.withdraw(operationId, target))).toMatchObject({ status });
       const saved = kind === 'goal' ? (await goals.get(goal.id)).questions?.[0] : await inquiries.get(question.id);
       expect(saved).toMatchObject({ id: question.id, status });
-      expect(goalWrites.mock.calls.filter(([path]) => path.endsWith('/goal.json'))).toHaveLength(kind === 'goal' ? 1 : 0);
-      expect(inquiryWrites.mock.calls.filter(([path]) => path.endsWith(`/inquiries/${question.id}.json`))).toHaveLength(kind === 'standalone' ? 1 : 0);
+      expect(goalWrites.mock.calls.filter(([path]) => path.endsWith(goalSuffix))).toHaveLength(kind === 'goal' ? 1 : 0);
+      expect(inquiryWrites.mock.calls.filter(([path]) => path.endsWith(inquirySuffix))).toHaveLength(kind === 'standalone' ? 1 : 0);
       expect(messages).toEqual(kind === 'answered' ? [] : Array(2).fill(
         'Daemon storage file-locks attempt=1 outcome=saved lockWaitMs=4000 writeMs=2000'));
     } finally {

@@ -2472,10 +2472,12 @@ it.each([
   { code: 'EIO', showInResult: false, syncFailures: 0 },
   { code: 'EAGAIN', showInResult: false, syncFailures: 0 },
   { code: 'EAGAIN', showInResult: true, syncFailures: 0 },
-  { code: 'EAGAIN', showInResult: false, syncFailures: 1 },
-  { code: 'EAGAIN', showInResult: true, syncFailures: 1 },
-  { code: 'EAGAIN', showInResult: false, syncFailures: 3 },
-  { code: 'EAGAIN', showInResult: true, syncFailures: 3 },
+  ...(process.platform === 'win32' ? [] : [
+    { code: 'EAGAIN', showInResult: false, syncFailures: 1 },
+    { code: 'EAGAIN', showInResult: true, syncFailures: 1 },
+    { code: 'EAGAIN', showInResult: false, syncFailures: 3 },
+    { code: 'EAGAIN', showInResult: true, syncFailures: 3 },
+  ] as const),
 ] as const)('settles a Director proposal after $code (result: $showInResult, sync failures: $syncFailures, stop: $stopAfterOutput, recovery deadline: $recoveryDeadline)', async (scenario) => {
   const { code, showInResult, syncFailures } = scenario;
   const stopAfterOutput = 'stopAfterOutput' in scenario;
@@ -3072,7 +3074,7 @@ it.each((['goal', 'assignment', 'epic listing', 'epic record'] as const).flatMap
   }
 }, 12_000);
 
-it.each([
+const directorNoticeFailures = [
   { failurePoint: 'before publication', registration: false, syncFailures: 0 },
   { failurePoint: 'after publication', registration: false, syncFailures: 0 },
   { failurePoint: 'during recipient read', registration: false, syncFailures: 0 },
@@ -3089,7 +3091,9 @@ it.each([
   { failurePoint: 'before dispatch', registration: false, syncFailures: 0 },
   { failurePoint: 'during dispatch sync', registration: false, syncFailures: 0 },
   { failurePoint: 'after dispatch record', registration: false, syncFailures: 0 },
-] as const)('handles Director notice failure $failurePoint (registration: $registration, sync failures: $syncFailures)',
+] as const;
+it.each(directorNoticeFailures.filter(({ failurePoint, syncFailures }) => process.platform !== 'win32'
+  || syncFailures === 0 && failurePoint !== 'during acceptance sync' && failurePoint !== 'during dispatch sync'))('handles Director notice failure $failurePoint (registration: $registration, sync failures: $syncFailures)',
   async ({ failurePoint, registration, syncFailures }) => {
   const deliver = vi.fn(async (_batch: readonly { id: string; message: string }[]) => {});
   vi.spyOn(slackPorts, 'createDaemonSlackPorts').mockResolvedValue({ listening: false, directorNotificationsEnabled: true, notifications: { deliver },

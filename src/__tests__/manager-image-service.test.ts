@@ -289,6 +289,28 @@ it('keeps connected drafts during cleanup and removes them after their owner dis
   expect(state.unlink.mock.calls).toEqual([[path()], [path('image-2.png')]]);
 });
 
+it('renews startup progress after each owner cleanup succeeds', async () => {
+  const other = { ...stored(), id: '33333333-3333-4333-8333-333333333333', owner: imageId,
+    placeholder: '[Image #2]', fileName: 'image-2.png' };
+  state.metadata = { images: [stored(), other], lastIndex: 2 };
+  const images = new ManagerImageAttachments({ hasImageReference: async () => false });
+  const remaining: string[][] = [];
+  let now = 0;
+  let deadline = 159_000;
+  const progress = async () => {
+    remaining.push(state.metadata.images.map((image) => image.id));
+    deadline = now + 159_000;
+  };
+  state.save.mockImplementation(async () => {
+    now += 40_000;
+    if (now >= deadline) throw new Error('Startup deadline reached during image cleanup');
+  });
+
+  await images.cleanup(cwd, cid, () => [], progress);
+  expect(remaining).toEqual([[other.id], []]);
+  expect(state.unlink.mock.calls).toEqual([[path()], [path('image-2.png')]]);
+});
+
 it('checks current connection owners after reading image metadata', async () => {
   state.metadata = { images: [stored()], lastIndex: 1 };
   const images = new ManagerImageAttachments({ hasImageReference: async () => false });
