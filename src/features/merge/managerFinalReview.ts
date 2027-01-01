@@ -15,6 +15,10 @@ import type { PrFinalReview, PrStatus } from '../../core/workflow/system/pr-exec
 import { acceptsPrStatus, isMergeStatePending, isPreparedPrMergeable } from '../../core/workflow/system/pr-ci-policy.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
 import { readPrivateFileState, writePrivateFile } from '../../shared/utils/private-file.js';
+import { loadTemplate } from '../../shared/prompts/index.js';
+import { sliceUtf8 } from '../../shared/utils/utf8.js';
+
+const MAX_VERIFICATION_SUMMARY_BYTES = 16 * 1024;
 
 const decisionSchema = z.object({
   decision: z.enum(['approve', 'reject', 'uncertain']),
@@ -30,11 +34,17 @@ function reviewPrompt(projectDir: string, config: ManagerFinalReviewConfig): str
     return content.trim();
   }
   return [
+    loadTemplate('parts/manager_final_review_boundary', context.lang).trim(),
     ...(config.persona ? [facet('personas', config.persona)] : []),
     ...(config.policy ?? []).map(name => facet('policies', name)),
     ...(config.knowledge ?? []).map(name => facet('knowledge', name)),
     facet('instructions', config.instruction ?? 'review-merge-quality'),
   ].join('\n\n');
+}
+
+function verificationSubmission(goal: Goal, head: string) {
+  const { completion } = goal;
+  return completion?.goalSha === head ? { goalSha: completion.goalSha, summary: completion.summary } : undefined;
 }
 
 interface ReviewOptions {
@@ -71,6 +81,7 @@ export function createManagerFinalReview(options: ReviewOptions): PrFinalReview 
     const { head, base } = await observeTarget(expectedHead);
     const goal = options.readGoal();
     const requirements = goalAgreement(goal);
+    const submission = verificationSubmission(goal, head);
     if (requirements.specifications) delete requirements.specifications.quintTrace;
     const prompt = reviewPrompt(projectCwd, options.config);
     const resolved = resolveNonWorkflowProviderModel(projectCwd, 'managerFinalReview');
@@ -79,7 +90,7 @@ export function createManagerFinalReview(options: ReviewOptions): PrFinalReview 
       : resolveNonWorkflowProviderOptions(projectCwd, undefined, undefined, resolved.provider);
     const resolution = { provider: resolved.provider, model: resolved.model, providerOptions: providerOptions ?? {} };
     const key = createHash('sha256').update(JSON.stringify({
-      goalId, prNumber, head, base, version: goal.acceptanceCriteriaVersion, requirements, prompt, resolution,
+      goalId, prNumber, head, base, version: goal.acceptanceCriteriaVersion, requirements, prompt, resolution, submission,
     })).digest('hex');
     const path = join(projectCwd, '.takt', 'goals', goalId, 'final-review.json');
     const previous = readPrivateFileState(path);
@@ -112,14 +123,22 @@ export function createManagerFinalReview(options: ReviewOptions): PrFinalReview 
         || !isDeepStrictEqual(goalAgreement(current), goalAgreement(goal))) {
         throw new Error('Goal agreement changed during manager final review');
       }
+      if (!isDeepStrictEqual(verificationSubmission(current, head), submission)) {
+        throw new Error('Goal verification evidence changed during manager final review');
+      }
       if (!approval) writePrivateFile(path, JSON.stringify({ key, head, ...decision }));
       return publish(head);
     });
 
     async function review() {
       const diff = (await git(['diff', '--no-ext-diff', '--no-textconv', base, head, '--'])).stdout;
+      let verificationEvidence: { goalSha: string; summary: string; truncated: boolean } | undefined;
+      if (submission !== undefined) {
+        const { content: summary, truncated } = sliceUtf8(sanitizeSensitiveText(submission.summary), 0, MAX_VERIFICATION_SUMMARY_BYTES);
+        verificationEvidence = { goalSha: submission.goalSha, summary, truncated };
+      }
       const response = await executeIsolatedStructuredInternalAgent(
-        prompt, JSON.stringify({ requirements, diff }), z.toJSONSchema(decisionSchema),
+        prompt, JSON.stringify({ requirements, diff, verificationEvidence }), z.toJSONSchema(decisionSchema),
         { cwd: projectCwd, projectCwd, agentName: 'manager-final-review', resolution, abortSignal },
       );
       abortSignal?.throwIfAborted();

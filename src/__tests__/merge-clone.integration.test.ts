@@ -8,6 +8,7 @@ import type { WorkflowExecutionEvent } from '../features/tasks/execute/types.js'
 import type { WorkflowResumePoint } from '../core/models/workflow-types.js';
 import type { runSyncConflictResolver } from '../infra/service/runSyncConflictResolver.js';
 import * as slackWebhook from '../shared/utils/slackWebhook.js';
+import { loadTemplate } from '../shared/prompts/index.js';
 import type { runCaccia } from '../features/caccia/index.js';
 
 const mocks = vi.hoisted(() => ({ details: vi.fn(), status: vi.fn(), workflow: vi.fn(), logError: vi.fn(), agent: vi.fn(), comment: vi.fn(), merge: vi.fn(), resolver: vi.fn(),
@@ -53,6 +54,7 @@ import { workflowAgent, finalReviewAgent } from './helpers/merge-agents.js';
 import { issueTellableRunningTask } from '../features/tasks/liveIntervention.js';
 import { WorkflowResultsStore } from '../core/workflow/run/workflow-results.js';
 import { buildRunPaths } from '../core/workflow/run/run-paths.js';
+import { loadRunSessionPage } from '../features/interactive/runSessionReader.js';
 import { LiveInterventionFileStore } from '../infra/workflow/live-intervention-store.js';
 import { stageTaskSpecForExecution } from '../features/tasks/execute/taskSpecContext.js';
 import { executeRunTaskAndCompleteWithDetails } from '../features/tasks/execute/runTaskExecution.js';
@@ -1336,6 +1338,64 @@ describe('Merge PR persistent clone ownership', () => {
       return { goal, runner, queued };
     }
 
+    it.each(['current', 'older', 'corrected'] as const)('hands submitted run report evidence to the final review: %s', async scenario => {
+      const { goal, runner } = await queuedGoal('prepare');
+      const language = scenario === 'current' ? 'ja' : 'en';
+      writeFileSync(join(project, '.takt', 'config.yaml'),
+        'provider: mock\nlanguage: ' + language + '\nmanager:\n  final_review:\n    enabled: true\n');
+      invalidateAllResolvedConfigCache();
+      const runSlug = 'accepted-verification';
+      const paths = buildRunPaths(project, runSlug);
+      mkdirSync(paths.reportsAbs, { recursive: true });
+      const reportName = 'verification.md';
+      const verified = 'Goal registered in the TUI and loaded after restart. The targeted test passed. Required CI was pending at submission.';
+      writeFileSync(join(paths.reportsAbs, reportName), verified);
+      writeFileSync(paths.metaAbs, JSON.stringify({
+        task: 'Verify goal persistence', workflow: 'implementation', runSlug, status: 'completed',
+        runRoot: paths.runRootRel, reportDirectory: paths.reportsRel,
+        contextDirectory: paths.contextRel, logsDirectory: paths.logsRel, startTime: new Date().toISOString(),
+      }));
+      const { report } = loadRunSessionPage(project, runSlug, { view: 'report', report: reportName, maxBytes: 1024 });
+      expect(report).toMatchObject({ content: verified });
+      const summary = 'Run ' + runSlug + '/' + reportName + ': ' + (report as { content: string }).content;
+      const store = new GoalStore(project);
+      const goalSha = scenario === 'older' ? baseHead : prHead;
+      await store.update(goal.id, current => ({
+        ...current, completion: { ...goal.completion, goalSha, summary },
+      }));
+      finalReviewAgent.mockResolvedValue({
+        persona: 'manager-final-review', status: 'done', content: '', timestamp: new Date(),
+        structuredOutput: { decision: 'approve', reason: 'Matches requirements' },
+      });
+      const corrected = 'Corrected run scope: ' + summary;
+      mocks.workflow.mockImplementation(async (request: WorkflowExecutionRequest) => {
+        if (scenario === 'corrected') {
+          await request.finalReview!.run(123, prHead, head => head);
+          await store.update(goal.id, current => ({ ...current, completion: { ...goal.completion, summary: corrected } }));
+        }
+        return { success: true, preparedPrHeadSha: prHead };
+      });
+
+      const task = runner.claimNextTasks(1)[0]!;
+      const result = await executePersistedPrMergeTask(task, runner, project, undefined, { outputMode: 'silent' });
+
+      expect(result).toMatchObject({ success: true, outcome: 'prepared' });
+      expect(finalReviewAgent).toHaveBeenCalledTimes(scenario === 'corrected' ? 2 : 1);
+      const [, input, options] = finalReviewAgent.mock.calls[0]!;
+      expect(options.internalSystemPrompt).toContain(loadTemplate('parts/manager_final_review_boundary', language).trim());
+      const firstInput = JSON.parse(input);
+      if (scenario === 'older') {
+        expect(firstInput).not.toHaveProperty('verificationEvidence');
+        return;
+      }
+      expect(firstInput).toMatchObject({ verificationEvidence: { goalSha: prHead, summary, truncated: false } });
+      if (scenario === 'corrected') {
+        expect(JSON.parse(finalReviewAgent.mock.calls[1]![1])).toMatchObject({
+          verificationEvidence: { goalSha: prHead, summary: corrected, truncated: false },
+        });
+      }
+    });
+
     it.each(['prepared', 'merged', 'deleted_head', 'unmerged', 'workflow_failed', 'both_failed', 'both_aborted', 'diverged', 'checked_out'] as const)(
       'delivers %s with the published head and safe branch synchronization', async (scenario) => {
         const until = scenario === 'merged' || scenario === 'deleted_head' || scenario === 'unmerged' ? 'merge' : 'prepare';
@@ -1516,7 +1576,7 @@ describe('Merge PR persistent clone ownership', () => {
       expect(comment).toHaveBeenCalledTimes(label === 'prepared' ? 0 : 1);
     });
 
-    it.each(['reject', 'custom_ci_pending', 'custom_ci_after_comment', 'failure_comment', 'agreement', 'base_branch', 'merge_base', 'ci', 'changes_requested'] as const)(
+    it.each(['reject', 'custom_ci_pending', 'custom_ci_after_comment', 'failure_comment', 'agreement', 'evidence', 'base_branch', 'merge_base', 'ci', 'changes_requested'] as const)(
       'revalidates the goal PR before a custom workflow publishes its final effect: %s', async scenario => {
         const preparing = scenario === 'reject' || scenario === 'failure_comment' || scenario.startsWith('custom_ci_');
         const workflow = join(project, 'publish.yaml');
@@ -1546,6 +1606,11 @@ describe('Merge PR persistent clone ownership', () => {
               ...current, objective: 'Updated objective', acceptanceCriteriaVersion: current.acceptanceCriteriaVersion + 1,
             }));
           }
+          if (scenario === 'evidence') {
+            await new GoalStore(project).update(goal.id, current => ({
+              ...current, completion: { ...goal.completion, summary: 'Verification corrected during review' },
+            }));
+          }
           if (scenario === 'base_branch') {
             const details = await mocks.details();
             mocks.details.mockResolvedValue({ ...details, baseBranch: 'release' });
@@ -1566,6 +1631,7 @@ describe('Merge PR persistent clone ownership', () => {
           expect(result.completion?.preparedPrHeadSha).toBeUndefined();
         } else {
           expect(result).toMatchObject({ success: false, outcome: 'unresolved' });
+          if (scenario === 'evidence') expect(result.completion?.failureReason).toContain('Goal verification evidence changed');
         }
         expect(finalReviewAgent).toHaveBeenCalledTimes(scenario === 'failure_comment' ? 0 : 1);
         expect(comment).toHaveBeenCalledTimes(scenario === 'failure_comment' || scenario === 'custom_ci_after_comment' ? 1 : 0);
@@ -1828,6 +1894,9 @@ describe('Merge PR persistent clone ownership', () => {
           requirements: { objective: goal.objective, acceptanceCriteria: goal.acceptanceCriteria,
             constraints: goal.constraints, outOfScope: goal.outOfScope },
           diff: git(fork, 'diff', `${baseHead}...${preparedHead}`) + '\n',
+          ...(goal.completion.goalSha === preparedHead && {
+            verificationEvidence: { goalSha: preparedHead, summary: goal.completion.summary, truncated: false },
+          }),
         });
         expect(options).toMatchObject({
           internalAgentName: 'manager-final-review', internalAgentIsolation: 'strict-readonly',
@@ -1835,6 +1904,7 @@ describe('Merge PR persistent clone ownership', () => {
         });
         expect(options.sessionId).toBeUndefined();
         if (customReview) {
+          expect(options.internalSystemPrompt).toContain(loadTemplate('parts/manager_final_review_boundary', 'en').trim());
           for (const kind of ['personas', 'policies', 'knowledge', 'instructions']) {
             expect(options.internalSystemPrompt).toContain(`Review fixture for ${kind}`);
           }
