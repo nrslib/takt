@@ -84,6 +84,7 @@ export interface WorkflowRule {
   appendix?: string;
   requiresUserInput?: boolean;
   interactiveOnly?: boolean;
+  optionalChildResult?: boolean;
   commandGates?: 'required' | 'skip';
 }
 
@@ -227,6 +228,8 @@ export interface WorkflowReportInput {
   fallbackFromStep?: string;
   selectLatest?: true;
   reports: readonly string[] | 'all';
+  /** Subset of reports selected only when the completed execution produced them. */
+  optionalReports?: readonly string[];
   optionalIfUnrun?: true;
   previousOnly?: true;
   history?: { previous: number };

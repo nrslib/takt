@@ -15,7 +15,7 @@ export function validateWorkflowCallRulesAgainstChildReturns(
 
   for (const [ruleIndex, rule] of (step.rules ?? []).entries()) {
     const terminalLabel = terminalLabelOf(rule.condition);
-    if (terminalLabel === undefined || !allowedConditions.has(terminalLabel)) {
+    if (terminalLabel === undefined || (!allowedConditions.has(terminalLabel) && !rule.optionalChildResult)) {
       const error = new Error(
         `workflow_call step "${step.name}" cannot route on unsupported child result "${formatWorkflowRuleCondition(rule.condition)}"`,
       );

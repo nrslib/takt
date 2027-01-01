@@ -2162,7 +2162,7 @@ describe('manager workspace storage and repository boundaries', () => {
       plan: { ctx: { provider: new MockProvider(), providerType: 'mock', model: undefined, lang: 'ja' },
         strategy: { systemPrompt: 'manager fixture' } } });
     const reply = (repositoryDirectory: string | undefined) => setMockScenario([{ persona: 'manager', status: 'done', content: JSON.stringify({
-      message: '確認', summary: { ...goalInput(), repositoryDirectory }, proposalAction: { kind: 'create' },
+      message: '確認', summary: { ...goalInput(), compatibility: '既存ゴールの記録形式を維持する', repositoryDirectory }, proposalAction: { kind: 'create' },
     }) }, { persona: 'manager', status: 'done', content: JSON.stringify({ message: '登録済み', summary: null }) }]);
     try {
       for (const target of [undefined, repositoryC, repository('a/nested')]) {

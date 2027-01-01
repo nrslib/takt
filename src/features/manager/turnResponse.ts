@@ -10,7 +10,7 @@ const repositoryDirectory = z.string().min(1).optional();
 const storedSummary = GoalSummarySchema.extend({ repositoryDirectory });
 function hasSafeSummaryDisplay(summary: z.infer<typeof storedSummary>): boolean {
   return [
-    summary.objective, ...summary.outOfScope, ...summary.acceptanceCriteria, ...summary.constraints,
+    summary.objective, summary.compatibility, ...summary.outOfScope, ...summary.acceptanceCriteria, ...summary.constraints,
     summary.specifications?.gherkin, summary.specifications?.quint, summary.specifications?.alloy,
     summary.title, summary.repositoryDirectory, summary.startBranch, summary.integrationBranch,
   ].every((value) => value === undefined || toDisplayText(value) === value);
@@ -18,7 +18,10 @@ function hasSafeSummaryDisplay(summary: z.infer<typeof storedSummary>): boolean 
 const summarySchema = storedSummary.refine(hasSafeSummaryDisplay, 'Summary contains unsafe display characters');
 const inputSummarySchema = GoalSummaryInputSchema.extend({ repositoryDirectory })
   .refine(hasSafeSummaryDisplay, 'Summary contains unsafe display characters');
-const responseSchema = z.object({ message: z.string().min(1), summary: inputSummarySchema.nullable() }).strict();
+const generatedSummary: z.ZodType<z.infer<typeof inputSummarySchema>> = inputSummarySchema.safeExtend({
+  compatibility: GoalSummaryInputSchema.shape.compatibility.unwrap(),
+});
+const responseSchema = z.object({ message: z.string().min(1), summary: generatedSummary.nullable() }).strict();
 
 export function validateManagerSummary(value: unknown) {
   return summarySchema.parse(value);
@@ -35,6 +38,7 @@ const codexOutputSchema = toStrictManagerOutputSchema(z.object({
     objective: z.string(),
     outOfScope: z.array(z.string()),
     acceptanceCriteria: z.array(z.string()),
+    compatibility: z.string(),
     constraints: z.array(z.string()),
     specifications: z.object({
       gherkin: z.string().nullable(), quint: z.string().nullable(), alloy: z.string().nullable(),
@@ -56,7 +60,7 @@ const codexResponseSchema = responseSchema.extend({
     if (summary.startBranch === null) delete summary.startBranch;
     if (summary.integrationBranch === null) delete summary.integrationBranch;
     return summary;
-  }, inputSummarySchema.nullable()),
+  }, generatedSummary.nullable()),
 });
 
 export function getManagerOutputSchema(providerType: ProviderType, proposalActions?: true): Record<string, unknown> {

@@ -77,7 +77,7 @@ export async function approveGoalRevision(conversations: DaemonConversations, in
   }
   const files = new DaemonPersistedFiles(conversations.routing.directory);
   // 更新に使う内容は保存済みの案だけから取得する。
-  const { objective, outOfScope, acceptanceCriteria, constraints, specifications } = pending.summary;
+  const agreement = goalAgreement(pending.summary);
   const reviseUnderAssignmentLock = () => withRepositoryAssignmentLocks(conversations.routing.directory, [repositoryDirectory], signal, async () => {
     const identity = await conversations.routing.resolve({ kind: 'repository', repositoryDirectory });
     if (conversationId(identity) !== managerConversationId
@@ -91,8 +91,7 @@ export async function approveGoalRevision(conversations: DaemonConversations, in
       signal.throwIfAborted();
       return files.reviseGoal(repositoryDirectory, {
         proposalId, proposalRevision: revision, directorConversationId: turn.conversationId, managerId: managerConversationId,
-        goalRevision, agreement: { objective, outOfScope, acceptanceCriteria, constraints,
-          ...(specifications === undefined ? {} : { specifications }) }, approvedAt,
+        goalRevision, agreement, approvedAt,
       }, signal);
     };
     return revise();

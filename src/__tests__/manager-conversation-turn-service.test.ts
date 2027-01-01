@@ -146,6 +146,29 @@ it.each(['none', 'present', 'unknown'] as const)('reconciles a legacy manager re
   expect(f.execute).not.toHaveBeenCalled();
 });
 
+it('rejects /clear without executing a pending registration recovery', async () => {
+  const f = fixture();
+  f.input.state.registrationRecovery = { goalId: randomUUID(), revision: 1, repositoryDirectory: '/repository',
+    summary: { objective: 'Reserved goal', outOfScope: [], acceptanceCriteria: ['Ready'], constraints: [] } };
+  f.input.event.event = humanMessage('/clear');
+  const outcome = await f.service.execute(f.input, f.io);
+  expect(outcome).toMatchObject({ kind: 'completed', result: { kind: 'error', code: 'registration_recovery' } });
+  expect(outcome.change).toBeUndefined();
+  expect(doubles.register).not.toHaveBeenCalled();
+  expect(doubles.notify).not.toHaveBeenCalled();
+  expect(doubles.autoRun).not.toHaveBeenCalled();
+});
+
+it('keeps existing interrupted input unchanged when a clear is cancelled', async () => {
+  const f = fixture();
+  f.input.state.interruptedMessage = 'previous request';
+  f.input.event.event = humanMessage('/clear');
+  f.controller.abort();
+  const outcome = await f.service.execute(f.input, f.io);
+  expect(outcome.kind).toBe('interrupted');
+  expect(outcome.change).toBeUndefined();
+});
+
 it('protects a legacy recovery from other operations and rejects an unassigned destination', async () => {
   const f = fixture();
   f.input.state.proposals = [];
@@ -275,7 +298,7 @@ it('rejects a generated revision proposal ID collision without overwriting the e
     vi.mocked(randomUUID).mockClear();
     return { ...parseDirectorResponse({ persona: 'director', status: 'done', content: '', timestamp: new Date(), structuredOutput: {
       message: 'Revision proposal', proposalAction: { kind: 'create_revision', goalId: goal.id, reason: 'Scope changed' },
-      summary: directorSummary('Revised objective'),
+      summary: { ...directorSummary('Revised objective'), compatibility: 'Keep public URLs' },
     } }, 'mock'), sessionId: 'director-session', assignment: undefined };
   });
   expect(await f.run(humanMessage('/make-goal', true))).toMatchObject({ result: { kind: 'error' } });
@@ -980,6 +1003,8 @@ it.each([false, true])('clears interrupted input references on /clear without in
     interruptedImageAttachmentIds: [] });
   expect(f.request).not.toHaveBeenCalled();
   expect(f.resolve).not.toHaveBeenCalled();
+  expect(doubles.autoRun).not.toHaveBeenCalled();
+  expect(doubles.notify).not.toHaveBeenCalled();
   expect(f.execute).not.toHaveBeenCalled();
 });
 
@@ -1145,7 +1170,7 @@ it.each([
 });
 
 describe('Manager TUI pending proposal actions', () => {
-  const summary = { objective: 'Export the agreed CSV', outOfScope: ['JSON export'],
+  const summary = { objective: 'Export the agreed CSV', compatibility: 'Keep column names', outOfScope: ['JSON export'],
     acceptanceCriteria: ['CSV follows the agreed columns'], constraints: [],
     specifications: { gherkin: 'Feature: CSV export\n  Scenario: Export agreed columns' } };
   const createOutput = () => ({ message: 'Proposal ready', summary, proposalAction: { kind: 'create' as const },

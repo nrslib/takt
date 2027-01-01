@@ -36,7 +36,7 @@ import type { OptionsBuilder } from './OptionsBuilder.js';
 interface WorkflowEngineStepCoordinatorDeps {
   persistResults?: () => void;
   beginReportExecution?: (step: WorkflowStep) => string | undefined;
-  finishReportExecution?: (id: string, completed: boolean) => void;
+  finishReportExecution?: (id: string, completed: boolean, reviewGatePending?: true) => void;
   config: {
     steps: WorkflowStep[];
   };
@@ -360,6 +360,7 @@ export class WorkflowEngineStepCoordinator {
     let result: StepRunResult;
     const reportExecution = this.deps.beginReportExecution?.(step);
     let completed = false;
+    let pendingReportGate: true | undefined;
     try {
       if (step.parallel && getAllParallelSubSteps(step.parallel).length > 0) {
         result = await this.deps.parallelRunner.runParallelStep(
@@ -443,10 +444,19 @@ export class WorkflowEngineStepCoordinator {
       completed = result.response.status === 'done'
         && result.response.beforeReportGateFailed !== true
         && result.response.parallelBeforeReportGateFailures === undefined;
-      return result;
+      if (reportExecution === undefined) return result;
+      if (completed && this.deps.getOptions().sharedRuntime?.reportExecutions?.reviewEvidenceEnabled
+        && step.qualityGates?.some(gate => typeof gate !== 'string' && gate.runAt === undefined)) {
+        pendingReportGate = true;
+      }
+      return {
+        ...result, reportExecutionId: reportExecution, ...(pendingReportGate === undefined ? {} : { pendingReportGate }),
+      };
     } finally {
       this.deps.persistResults?.();
-      if (reportExecution !== undefined) this.deps.finishReportExecution?.(reportExecution, completed);
+      if (reportExecution !== undefined) {
+        this.deps.finishReportExecution?.(reportExecution, completed, ...(pendingReportGate === true ? [pendingReportGate] as const : []));
+      }
     }
   }
 

@@ -31,12 +31,19 @@ export function useDialogBackdropDismiss(ref: RefObject<HTMLDialogElement | null
   }, [ref, enabled]);
 }
 
-export function ModalDialog({ title, onCancel, onBackdropDismiss, children, restoreFocusTo, fallbackFocus, shouldRestoreFocus, className, id }: {
+function focusIfAvailable(element: Element | null | undefined): boolean {
+  if (!(element instanceof HTMLElement) || !element.isConnected || element.matches(':disabled')) return false;
+  element.focus();
+  return element.ownerDocument.activeElement === element;
+}
+
+export function ModalDialog({ title, onCancel, onBackdropDismiss, children, restoreFocusTo, findReplacementFocus, fallbackFocus, shouldRestoreFocus, className, id }: {
   title: string;
   onCancel: () => void;
   onBackdropDismiss?: () => void;
   children: ReactNode;
   restoreFocusTo?: HTMLElement | null;
+  findReplacementFocus?: () => HTMLElement | null;
   fallbackFocus?: RefObject<HTMLElement | null>;
   shouldRestoreFocus?: () => boolean;
   id?: string;
@@ -45,7 +52,10 @@ export function ModalDialog({ title, onCancel, onBackdropDismiss, children, rest
   const titleId = useId();
   const ref = useRef<HTMLDialogElement>(null);
   useDialogBackdropDismiss(ref, onBackdropDismiss ?? onCancel);
-  const restoreOnClose = useEffectEvent(() => shouldRestoreFocus?.() !== false);
+  const restoreOnClose = useEffectEvent((origin: Element | null) => {
+    if (shouldRestoreFocus?.() === false || focusIfAvailable(origin) || focusIfAvailable(findReplacementFocus?.())) return;
+    fallbackFocus?.current?.focus();
+  });
 
   useLayoutEffect(() => {
     const dialog = ref.current;
@@ -57,12 +67,7 @@ export function ModalDialog({ title, onCancel, onBackdropDismiss, children, rest
       dialog.close();
       // Check whether the trigger still exists after React has committed the new screen.
       queueMicrotask(() => {
-        if (dialog.open || !restoreOnClose()) return;
-        if (origin instanceof HTMLElement && origin.isConnected && !origin.matches(':disabled')) {
-          origin.focus();
-          if (document.activeElement === origin) return;
-        }
-        fallbackFocus?.current?.focus();
+        if (!dialog.open) restoreOnClose(origin);
       });
     };
   }, [fallbackFocus, restoreFocusTo]);

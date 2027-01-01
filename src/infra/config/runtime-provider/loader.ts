@@ -140,12 +140,13 @@ function mergeRuntimeProviderFiles(
 export function mergeRuntimeProviderPolicies(
   global: RuntimeProviderFile | undefined,
   project: RuntimeProviderFile | undefined,
-): Pick<RuntimeProviderFile, 'companion' | 'loop_analysis'> {
+): Pick<RuntimeProviderFile, 'companion' | 'loop_analysis' | 'manager'> {
   const globalEnabled = global?.companion?.enabled;
   const projectEnabled = project?.companion?.enabled;
   const enabled = globalEnabled === undefined && projectEnabled === undefined
     ? undefined
     : globalEnabled !== false && projectEnabled !== false;
+  const manager = project?.manager ?? global?.manager;
   const loopAnalysis = project?.loop_analysis ?? global?.loop_analysis;
   const companion = global?.companion === undefined && project?.companion === undefined
     ? undefined
@@ -162,6 +163,7 @@ export function mergeRuntimeProviderPolicies(
       };
   return {
     ...(companion === undefined ? {} : { companion }),
+    ...(manager === undefined ? {} : { manager }),
     ...(loopAnalysis === undefined ? {} : { loop_analysis: loopAnalysis }),
   };
 }

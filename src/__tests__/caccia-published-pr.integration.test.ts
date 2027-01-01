@@ -67,6 +67,7 @@ fs.appendFileSync(state.log, JSON.stringify(args) + String.fromCharCode(10));
 const send = value => console.log(JSON.stringify(value));
 const save = () => fs.writeFileSync(path, JSON.stringify(state));
 if (args[0] === 'auth' || args[0] === '--version') process.exit(0);
+if (args[0] === 'run' && args[1] === 'list') { send([]); process.exit(0); }
 if (args[0] === 'pr' && args[1] === 'create') {
   console.log(state.url); process.exit(0);
 }

@@ -2,6 +2,7 @@ Turn the repairs and investigations assigned by the current review decision into
 
 If Unresolved Premises in review-resolution.md contains investigation items assigned to repair planning, distinguish established facts from unverified claims and plan concrete investigations to decide acceptance, followed by repair and verification according to their results. Preserve claims as unverified until investigated; if a requirement decision proves necessary, identify that decision.
 
+Before concluding that no repairs remain, check the latest decision, including any rejection by the final gate, against current code. Confirm that the required verification evidence covers that same state. Include work to resolve outstanding findings, contradictions, uncertainties or verification gaps even when no edit is needed. If nothing remains, document the evidence and explicitly state that no further repair, investigation or verification is needed.
 
 Do not edit source in this step. Use the current decision supplied below and the actual code as primary evidence, not Previous Response. If individual reviewer reports were supplied, consult them only to understand the cause, reproduction conditions, and acceptance criteria of concerns accepted by that decision.
 

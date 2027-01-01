@@ -9,6 +9,7 @@ import {
 } from './slashCommandRegistry.js';
 import { prependInitialPromptContext, type InlineUtteranceSource } from './promptSections.js';
 import { createOperationMessage, prependOperationResults } from './operationFeedback.js';
+import { prepareGoPrompt, readGoReply } from './grillSummary.js';
 import { UndeliveredMessages } from './undeliveredMessages.js';
 import {
   buildConversationSummaryPrompt,
@@ -698,7 +699,7 @@ export function createConversationSession(options: ConversationSessionOptions): 
     const resumedSessionNote = options.summarizeResumedSession === true && sessionId
       ? getLabel('interactive.noTranscript', ctx.lang)
       : undefined;
-    const summaryPrompt = options.strategy.summaryPromptBuilder
+    const baseSummaryPrompt = options.strategy.summaryPromptBuilder
       ? options.strategy.summaryPromptBuilder({
         history,
         hasSession: resumedSessionNote !== undefined,
@@ -730,6 +731,7 @@ export function createConversationSession(options: ConversationSessionOptions): 
         },
         formalSpecComments,
       );
+    const summaryPrompt = prepareGoPrompt(baseSummaryPrompt, ctx.personaName, ctx.lang);
     if (!summaryPrompt) {
       return { kind: 'error', code: 'no_conversation', message: 'No conversation to summarize' };
     }
@@ -772,13 +774,18 @@ export function createConversationSession(options: ConversationSessionOptions): 
     if (!result.success) {
       return { kind: 'error', code: 'provider_error', message: result.content };
     }
-    const task = result.content.trim();
-    if (!task) {
+    if (!result.content.trim()) {
       return { kind: 'error', code: 'task_text_required', message: 'Task text is required' };
+    }
+    const reply = readGoReply(result.content, ctx.personaName, userNote);
+    if (reply.question !== undefined) {
+      if (isCurrentTurn()) history = [...history, ...reply.messages];
+      return { kind: 'assistant_response', content: reply.question };
     }
     if (isCurrentTurn()) {
       consumeHandoffHistory(providerPrompt.handoffHistory);
     }
+    const { task } = reply;
     const workflowIdentifier = resolveWorkflowIdentifierFromUserInputs(history, userNote);
     return {
       kind: 'workflow_execution_requested',
