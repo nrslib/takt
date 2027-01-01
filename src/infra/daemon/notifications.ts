@@ -120,8 +120,8 @@ export class DaemonNotifications {
     }
   }
 
-  /** 本文を保持せずに参照できる表示用索引を、利用側の寿命で持つ。 */
-  createHistoryProjection<T>(project: (notice: Readonly<Notification>, recordedAt: string) => T | undefined): () => AsyncGenerator<T> {
+  /** 利用側の寿命で表示用索引を保持する。返却値はキャッシュと共有するため変更しない。 */
+  createHistoryProjection<T>(project: (notice: Readonly<Notification>, recordedAt: string) => T | undefined): () => AsyncGenerator<Readonly<T>> {
     const index = historyIndex(({ value, recordedAt }) => project(value, recordedAt));
     const refresh = () => this.refresh(index);
     return async function* () {

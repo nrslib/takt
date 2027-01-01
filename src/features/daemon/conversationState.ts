@@ -63,7 +63,7 @@ type WebHistoryNotice = { kind: 'prepared'; id: string; recordedAt: string } | {
 const directorId = conversationId({ kind: 'daemon' });
 
 export class DaemonConversations implements ConversationOwner {
-  private readonly webNotices: () => AsyncGenerator<WebHistoryNotice>;
+  private readonly webNotices: () => AsyncGenerator<Readonly<WebHistoryNotice>>;
   private readonly displayFiles = new DaemonDisplayFiles();
   private readonly sequences = new Map<string, number>();
   private readonly deliveries = new Set<Promise<void>>();
