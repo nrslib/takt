@@ -12,7 +12,7 @@ vi.mock('../infra/task/process.js', async (importOriginal) => ({
   getSelfProcessIdentity: vi.fn(), getProcessIdentity: vi.fn(), isProcessAlive: vi.fn(),
 }));
 
-import { acquireFileLock, withFileLock } from '../infra/fs/file-lock.js';
+import { acquireFileLock, FileLockContentionError, withFileLock } from '../infra/fs/file-lock.js';
 import { getProcessIdentity, getSelfProcessIdentity, isProcessAlive } from '../infra/task/process.js';
 
 const lockPath = resolve('test.lock');
@@ -795,6 +795,16 @@ describe('withFileLock', () => {
     expect(withFileLock(lockPath, () => content)).toBe(selfContent);
     expect(Date.now()).toBe(releaseAt);
     expect(vi.mocked(fs.unlinkSync).mock.calls.filter(([path]) => path === lockPath)).toHaveLength(1);
+  });
+
+  it.each(['ENOSPC', 'EDQUOT'] as const)('returns contention without waiting on a young existing lock after %s', (code) => {
+    content = '';
+    injectCapacityErrors('open', code, () => true);
+    const action = vi.fn();
+    expect(() => withFileLock(lockPath, action, { failIfLocked: true })).toThrow(FileLockContentionError);
+    expect(Atomics.wait).not.toHaveBeenCalled();
+    expect(content).toBe('');
+    expect(action).not.toHaveBeenCalled();
   });
 
   it.each(['ENOSPC', 'EDQUOT'] as const)('preserves %s when failIfLocked finds no owner', (code) => {

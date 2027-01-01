@@ -241,7 +241,10 @@ export function createManagerStepReview(
       if (issuedId === undefined) checkGoal(current);
       const record = issuedId === undefined ? summary : `[agreement v${goal.acceptanceCriteriaVersion}, instruction #${issuedId}] ${summary}`;
       return appendGoalWorkLog(current, { summary: record });
-    }, undefined, undefined, { signal: recordingSignal });
+    }, undefined, undefined, {
+      signal: recordingSignal,
+      beforePublish: issuedId === undefined ? () => checkGoal(goals.getSync(goalId)) : undefined,
+    });
   }
 
   async function drain() {

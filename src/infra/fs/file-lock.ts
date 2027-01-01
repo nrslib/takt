@@ -229,7 +229,7 @@ function* acquireLock(lockPath: string, content: string, timeoutMs: number): Gen
     if (recovery === 'unrecovered') {
       if (recoveredOnFullDisk) throw capacityError;
       staleLockCapacityError ??= error;
-      yield { delayMs: waitForLock(), kind: 'capacity' };
+      yield { delayMs: waitForLock(), kind: 'contention' };
       return true;
     }
     recoveredOnFullDisk = true;
