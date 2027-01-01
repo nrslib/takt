@@ -363,7 +363,8 @@ describe('daemon remote worker configuration', () => {
     });
   });
 
-  it.each(['example-org', '*', '*/app', 'example-org/app*', 'https://github.com/example-org/app', 'example-org/app.git'])(
+  it.each(['example-org', '*', '*/app', 'example-org/app*', 'https://github.com/example-org/app', 'example-org/app.git',
+    './example-org/app', '../*', 'example-org/./app', 'example-org/..'])(
     'rejects %s as a repository excluded from remote workers', async (pattern) => {
       const { loadGlobalConfig } = await import('../infra/config/global/globalConfig.js');
       writeFileSync(join(isolatedGlobalConfigDir, 'config.yaml'),

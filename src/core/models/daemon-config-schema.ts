@@ -14,7 +14,9 @@ export const ManagerIdSchema = z.string().regex(/^manager-[a-f0-9]{64}$/);
 
 const RemoteWorkerRepositoryPatternSchema = z.string().trim()
   .regex(/^[\w.-]+(?:\/[\w.-]+)*\/(?:\*|[\w.-]+)$/, 'Repositories require owner/repository or owner/*')
-  .refine((pattern) => !/\.git$/i.test(pattern), 'Repositories must not end with .git');
+  .refine((pattern) => !/\.git$/i.test(pattern), 'Repositories must not end with .git')
+  .refine((pattern) => !pattern.split('/').some((segment) => segment === '.' || segment === '..'),
+    'Repositories must not contain . or .. as a path segment');
 
 export const DaemonConfigSchema = z.object({
   manager_github_accounts: z.record(ManagerIdSchema, GithubAccountSchema).optional(),
