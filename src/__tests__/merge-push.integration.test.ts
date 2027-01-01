@@ -1,10 +1,11 @@
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer as createHttpServer } from 'node:http';
 import { connect, type AddressInfo, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDefaultSystemStepServices } from '../infra/workflow/system/DefaultSystemStepServices.js';
 import { commitAndPushEffect } from '../infra/workflow/system/system-pr-code-effects.js';
@@ -16,11 +17,15 @@ import { observeRemoteHeadBeforePush } from '../infra/goals/git-command.js';
 import { resolveMergeSettings, runMerge } from '../features/merge/index.js';
 import { initGitProvider } from '../infra/git/index.js';
 import { invalidateAllResolvedConfigCache } from '../infra/config/index.js';
-import { summaryKey } from '../infra/pr-summary/store.js';
+import { resolveManagerConfig } from '../infra/config/managerConfig.js';
+import { readSummaryPage, summaryKey } from '../infra/pr-summary/store.js';
 import { saveIntegratedGoalSummary, savePublishedPrSummary } from '../infra/pr-summary/service.js';
 import { collectSummaryContent } from '../infra/pr-summary/evidence.js';
 import { renderPublicSummary, renderSummaryHtml } from '../infra/pr-summary/content.js';
 import { GoalStore } from '../infra/goals/store.js';
+import { checkGoalCompletion, reopenGoal } from '../infra/goals/integration.js';
+import { readGoalPullRequestStatus } from '../infra/goals/pull-request-status.js';
+import { setGoalExecutionStatus } from '../infra/goals/execution.js';
 import { postExecutionFlow } from '../features/tasks/execute/postExecution.js';
 import { createPullRequestForTask } from '../features/tasks/list/taskPullRequestActions.js';
 import { GitHubProvider } from '../infra/github/GitHubProvider.js';
@@ -31,8 +36,22 @@ import * as prompts from '../shared/prompt/index.js';
 import { TaskStore } from '../infra/task/store.js';
 import { TaskRunner } from '../infra/task/runner.js';
 import { observeSummaryGitTrace } from './helpers/summary-git-trace.js';
+import { startDaemon } from '../features/daemon/runDaemon.js';
+import { createWebUiServer, listenWebUiServer } from '../features/web-ui/server.js';
+import { daemonEntryPath } from '../features/daemon/lifecycle.js';
+import * as watchDirectories from '../features/daemon/watchers/directories.js';
+import { withManagerGithubAccount } from '../features/manager/githubAccount.js';
+import { getGlobalConfigDir } from '../infra/config/paths.js';
+import { registerProject } from '../infra/config/global/projectRegistry.js';
+import { conversationId } from '../infra/conversations/identity.js';
+import { writeDaemonOwner } from '../infra/daemon/owner.js';
+import { getSelfProcessIdentity, isProcessAlive } from '../infra/task/process.js';
+import { packageVersion } from '../shared/package-info.js';
+import { ControlledTurnRunner } from './helpers/controlledDaemon.js';
+import { goalRecord } from './helpers/goal-fixtures.js';
 
 describe('PR correction commit and push', () => {
+  const htmlGeneration = crypto.randomUUID();
   let root: string;
   let project: string;
   let fork: string;
@@ -42,6 +61,9 @@ describe('PR correction commit and push', () => {
   let stopProxy: (() => Promise<void>) | undefined;
   function git(cwd: string, ...args: string[]) {
     return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  }
+  async function readPrHtml(cwd: string, url: string) {
+    return (await readSummaryPage(cwd, summaryKey('pr', url)))?.toString('utf8');
   }
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), 'takt-merge-push-'));
@@ -283,7 +305,7 @@ process.exit(spawnSync(${JSON.stringify(httpsPath)}, args, { stdio: 'inherit' })
     writeFileSync(join(project, '.takt', 'config.yaml'), `vcs_provider: ${provider}\n`);
     const bodyFile = join(root, 'body');
     writeFileSync(bodyFile, 'Keep the review note');
-    const page = join(project, '.takt', 'summaries', `${summaryKey('pr', prUrl)}.html`);
+    const page = join(project, '.takt', 'summaries', `${summaryKey('pr', prUrl)}.${htmlGeneration}.html`);
     if (closed) {
       mkdirSync(join(project, '.takt', 'summaries'));
       writeFileSync(page, 'Previous closed MR summary');
@@ -423,7 +445,7 @@ if (args[0] === 'pr' && args[1] === 'view') {
       expect(calls.filter(({ traceSuppressed }) => !traceSuppressed).map(({ operation }) => operation)).toEqual([]);
       for (const call of calls) expect(call).toMatchObject({ argsSafe: true, diagnosticsSafe: true, originResolved: true });
       expect(head()).not.toBe(originalHead);
-      expect(readFileSync(page, 'utf8')).toContain(head());
+      expect(await readPrHtml(project, prUrl)).toContain(head());
       expect(readFileSync(bodyFile, 'utf8')).toContain('<!-- takt:pr-summary:start -->');
       return;
     }
@@ -440,7 +462,7 @@ if (args[0] === 'pr' && args[1] === 'view') {
     expect(operations.filter((operation) => (operation as { args?: string[] }).args?.join(' ') === 'remote get-url origin'))
       .toHaveLength(forceOriginFallback ? 3 : 1);
     expect(head()).not.toBe(originalHead);
-    expect(readFileSync(join(project, '.takt', 'summaries', `${summaryKey('pr', prUrl)}.html`), 'utf8')).toContain(head());
+    expect(await readPrHtml(project, prUrl)).toContain(head());
     expect(readFileSync(bodyFile, 'utf8')).toContain('<!-- takt:pr-summary:start -->');
   });
 
@@ -469,12 +491,12 @@ if (args[0] === 'pr' && args[1] === 'view') {
     const previousHtml = 'Original MR summary';
     const storage = join(project, '.takt', 'summaries');
     const key = summaryKey('pr', mrUrl);
-    const page = join(storage, `${key}.html`);
+    const page = join(storage, `${key}.${htmlGeneration}.html`);
     const metadata = join(storage, `${key}.json`);
     writeFileSync(body, previousBody);
     writeFileSync(page, previousHtml, { mode: 0o600 });
     writeFileSync(join(storage, '.gitignore'), '*\n');
-    writeFileSync(metadata, JSON.stringify({ title: 'Existing MR', head: originalHead, published: true }), { mode: 0o600 });
+    writeFileSync(metadata, JSON.stringify({ title: 'Existing MR', head: originalHead, published: true, htmlGeneration }), { mode: 0o600 });
     const taskStore = new TaskStore(project);
     taskStore.update(() => ({ tasks: [{
       name: 'retry-mr', status: 'pr_failed', content: 'Publish the verified result', branch, base_branch: 'main',
@@ -574,8 +596,9 @@ console.log(JSON.stringify({ iid: 42, web_url: url, source_branch: ${JSON.string
       expect(observedResponses().at(-1)).toBe('put');
       expect(observedResponses().filter((value) => value === 'put')).toHaveLength(1);
       expect(readFileSync(body, 'utf8')).toContain('<!-- takt:pr-summary:start -->');
-      expect(readFileSync(page, 'utf8')).toContain(expected);
-      expect(readFileSync(page, 'utf8')).toContain('manual MR retry result');
+      const html = await readPrHtml(project, mrUrl);
+      expect(html).toContain(expected);
+      expect(html).toContain('manual MR retry result');
     }
   });
 
@@ -599,7 +622,7 @@ console.log(JSON.stringify({ iid: 42, web_url: url, source_branch: ${JSON.string
       let staleReads = 0;
       const denied = entry === 'effect with denied ref';
       const differentDestination = entry === 'task with another destination';
-      const page = join(project, '.takt', 'summaries', `${summaryKey('pr', prUrl)}.html`);
+      const page = join(project, '.takt', 'summaries', `${summaryKey('pr', prUrl)}.${htmlGeneration}.html`);
       if (denied) git(repository, 'config', 'http.uploadpack', 'false');
       if (denied || differentDestination) {
         mkdirSync(join(project, '.takt', 'summaries'), { recursive: true });
@@ -664,11 +687,373 @@ console.log(JSON.stringify({ iid: 42, web_url: url, source_branch: ${JSON.string
         expect(body).toBe('Keep the review note');
         return;
       }
-      expect(readFileSync(page, 'utf8')).toContain(head);
+      expect(await readPrHtml(project, prUrl)).toContain(head);
       expect(body).toContain('<!-- takt:pr-summary:start -->');
       expect(body).toContain('Keep the review note');
     },
   );
+
+  it.runIf(process.platform !== 'win32').each([
+    { status: 'created', executionStatus: 'active', reopenTiming: 'after fetch failure', rejectEdit: true, publish: 'text', interruptPublication: false },
+    { status: 'created', executionStatus: 'active', reopenTiming: 'before push', rejectEdit: false, publish: 'text', interruptPublication: false },
+    { status: 'created', executionStatus: 'paused', reopenTiming: 'before push', rejectEdit: false, publish: 'text', interruptPublication: false },
+    { status: 'awaiting_merge', executionStatus: 'active', reopenTiming: 'none', rejectEdit: false, publish: 'text', interruptPublication: false },
+    { status: 'awaiting_merge', executionStatus: 'paused', reopenTiming: 'none', rejectEdit: true, publish: 'text', interruptPublication: false },
+    { status: 'awaiting_merge', executionStatus: 'paused', reopenTiming: 'none', rejectEdit: true, publish: 'none', interruptPublication: false },
+    { status: 'awaiting_merge', executionStatus: 'paused', reopenTiming: 'none', rejectEdit: false, publish: 'text', interruptPublication: true },
+    { status: 'completed', executionStatus: 'active', reopenTiming: 'none', rejectEdit: false, publish: 'text', interruptPublication: false },
+    { status: 'awaiting_merge', executionStatus: 'aborted', reopenTiming: 'none', rejectEdit: true, publish: 'text', interruptPublication: false },
+  ] as const)('refreshes the same managed PR summary after a direct push (final status=$status, $executionStatus, reopen=$reopenTiming, $publish, interrupted=$interruptPublication)', async ({ status, executionStatus, reopenTiming, rejectEdit, publish, interruptPublication }) => {
+    const branch = 'feature/pr';
+    writeFileSync(join(clone, 'code.txt'), 'Initial goal change.\n');
+    git(clone, 'commit', '-am', 'Prepare the initial goal result');
+    const initialHead = git(clone, 'rev-parse', 'HEAD');
+    git(clone, 'push', 'origin', `HEAD:refs/heads/${branch}`);
+    const repoPath = 'example/project.git';
+    const repository = join(root, repoPath);
+    mkdirSync(join(root, 'example'));
+    git(root, 'clone', '--bare', fork, repository);
+    const port = await startGitServer(repoPath, repository);
+    const repositoryUrl = `https://localhost:${port}/${repoPath}`;
+    const credentialUrl = repositoryUrl.replace('https://', 'https://fixture:credential@');
+    git(project, 'remote', 'add', 'origin', credentialUrl);
+    vi.stubEnv('GH_REPO', undefined);
+    vi.stubEnv('GH_TOKEN', undefined);
+    vi.stubEnv('GITHUB_TOKEN', undefined);
+    vi.stubEnv('GH_ENTERPRISE_TOKEN', undefined);
+    vi.stubEnv('GITHUB_ENTERPRISE_TOKEN', undefined);
+    vi.stubEnv('TAKT_PROVIDER', 'mock');
+    const configDirectory = getGlobalConfigDir();
+    const managerId = conversationId({ kind: 'repository', repositoryDirectory: realpathSync(project) });
+    const account = 'summary-manager';
+    writeFileSync(join(configDirectory, 'config.yaml'), JSON.stringify({ provider: 'mock', daemon: {
+      builtin_worker: { concurrency: 0 }, manager_github_accounts: { [managerId]: account },
+    } }));
+    invalidateAllResolvedConfigCache();
+    git(project, 'fetch', fork, `refs/heads/${branch}:refs/heads/${branch}`);
+    git(project, 'config', '--add', 'remote.origin.fetch', `+refs/heads/${branch}:refs/heads/${branch}`);
+    const pullRequest = { number: 123, url: `https://localhost:${port}/example/project/pull/123` };
+    const criterion = 'Check the pushed result';
+    const store = new GoalStore(project);
+    const goal = await store.create({ ...goalRecord(), branch, acceptanceCriteria: [criterion], pullRequest, status: 'awaiting_merge',
+      completion: { goalBranch: branch, goalSha: initialHead, targetBranch: 'main', summary: 'Approved result', instructions: [],
+        changeSummary: { filesChanged: 1, additions: 1, deletions: 1, truncated: false, totalsTruncated: false,
+          files: [{ path: 'code.txt', additions: 1, deletions: 1 }] } } });
+    const originalBody = 'Keep the reviewer notes';
+    const bodyFile = join(root, 'pr-body');
+    const mergeableFile = join(root, 'pr-mergeable');
+    const callsFile = join(root, 'gh-calls');
+    const holdFile = join(root, 'hold-child-pr-view');
+    const rejectEditFile = join(root, 'reject-pr-edit');
+    const bin = join(root, 'bin');
+    mkdirSync(bin);
+    writeFileSync(bodyFile, originalBody);
+    writeFileSync(mergeableFile, 'MERGEABLE');
+    writeFileSync(callsFile, '');
+    writeFileSync(join(bin, 'gh'), `#!/usr/bin/env node
+const { appendFileSync, existsSync, readFileSync, writeFileSync } = require('node:fs');
+const { execFileSync } = require('node:child_process');
+const args = process.argv.slice(2);
+const bodyFile = ${JSON.stringify(bodyFile)};
+const holdFile = ${JSON.stringify(holdFile)};
+const rejectEditFile = ${JSON.stringify(rejectEditFile)};
+const token = 'fixture-summary-manager-token';
+if (JSON.stringify(args) === JSON.stringify(['auth', 'token', '--hostname', 'github.com', '--user', ${JSON.stringify(account)}])) {
+  console.log(token);
+  process.exit(0);
+}
+const [group, action, url, flag, value] = args;
+const managerAuthenticated = process.env.GH_TOKEN === token && process.env.GITHUB_TOKEN === token;
+if (group !== 'pr' || url !== ${JSON.stringify(pullRequest.url)}) process.exit(1);
+const headRefOid = execFileSync('git', ['rev-parse', ${JSON.stringify(`refs/heads/${branch}`)}], {
+  cwd: ${JSON.stringify(repository)}, encoding: 'utf8',
+}).trim();
+const mergeable = readFileSync(${JSON.stringify(mergeableFile)}, 'utf8');
+const blocked = action === 'view' && process.ppid !== ${process.pid} && existsSync(holdFile)
+  && readFileSync(holdFile, 'utf8') === headRefOid;
+appendFileSync(${JSON.stringify(callsFile)}, JSON.stringify({ action, headRefOid, managerAuthenticated, pid: process.pid, parentPid: process.ppid, blocked, mergeable }) + '\\n');
+if (!managerAuthenticated) process.exit(1);
+if (blocked) {
+  setTimeout(() => process.exit(1), 60_000);
+} else if (action === 'edit' && flag === '--body') {
+  if (existsSync(rejectEditFile)) process.exit(1);
+  writeFileSync(bodyFile, value);
+} else if (action === 'view' && flag === '--json') {
+  const baseRefOid = execFileSync('git', ['rev-parse', 'refs/heads/main'], {
+    cwd: ${JSON.stringify(repository)}, encoding: 'utf8',
+  }).trim();
+  const response = { ...${JSON.stringify(pullRequest)}, headRefOid, baseRefOid, mergeCommit: null,
+    headRefName: ${JSON.stringify(branch)}, baseRefName: 'main', state: 'OPEN',
+    mergeable, body: readFileSync(bodyFile, 'utf8') };
+  console.log(JSON.stringify(Object.fromEntries(value.split(',').map(field => [field, response[field]]))));
+} else {
+  process.exit(1);
+}
+`, { mode: 0o700 });
+    vi.stubEnv('PATH', `${bin}${delimiter}${process.env.PATH ?? ''}`);
+    const readBody = () => readFileSync(bodyFile, 'utf8');
+    const readGhCalls = (): { action: string; headRefOid: string; managerAuthenticated: boolean; pid: number; parentPid: number; blocked: boolean; mergeable: string }[] =>
+      readFileSync(callsFile, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
+    vi.spyOn(watchDirectories, 'startDirectoryWatcher').mockReturnValue({ wake() {}, async drain() {}, async close() {} });
+    await registerProject({ globalConfigDirectory: configDirectory, projectDirectory: project, command: 'manager', managerUsed: true });
+    const identity = getSelfProcessIdentity();
+    if (identity === undefined) throw new Error('Missing process identity');
+    const owner = { pid: process.pid, identity, version: packageVersion, cliPath: daemonEntryPath(), resident: true };
+    await writeDaemonOwner(configDirectory, owner);
+    await withManagerGithubAccount(configDirectory, managerId,
+      () => savePublishedPrSummary({ cwd: project, executionDirectory: project, url: pullRequest.url,
+        head: initialHead, headBranch: branch, baseBranch: 'main', goal }));
+    const turns = new ControlledTurnRunner();
+    const daemon = await startDaemon({ configDirectory, owner, tokens: undefined, signal: new AbortController().signal,
+      runnerFactory(bus) { turns.bus = bus; return turns; } });
+    let http: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    try {
+      await daemon.watchers.drain();
+      const key = summaryKey('pr', pullRequest.url);
+      const initialHtml = await readPrHtml(project, pullRequest.url);
+      const trailingNote = 'Keep the note below the summary';
+      if (publish === 'none') {
+        writeFileSync(bodyFile, `${readBody()}\n\n${trailingNote}`);
+        writeFileSync(join(project, '.takt', 'config.yaml'), 'pr_summary:\n  publish: none\n');
+      }
+      const initialBody = readBody();
+      expect(initialHtml).toContain(`Commit <code>${initialHead}</code>`);
+      expect(initialHtml).toContain('code.txt');
+      expect(initialBody).toContain(`${criterion} — Not verified by the available reports`);
+
+      http = await createWebUiServer({ globalConfigDirectory: configDirectory,
+        launch: async () => { throw new Error('Unexpected workflow launch'); } });
+      const web = await listenWebUiServer(http, 0);
+      const { token } = await (await fetch(`${web}/api/session`)).json() as { token: string };
+      const headers = { 'X-TAKT-Web-Token': token };
+      const response = await fetch(`${web}/api/director/state`, { headers });
+      expect(response.status).toBe(200);
+      const { inventory } = await response.json() as { inventory: { goals: { goalId: string; id: string }[] } };
+      const entry = inventory.goals.find(item => item.goalId === goal.id);
+      if (entry === undefined) throw new Error('The Director dashboard did not list the goal');
+      const query = new URLSearchParams({ goal: entry.id, acceptanceCriteriaVersion: String(goal.acceptanceCriteriaVersion) });
+      const readHtml = async () => {
+        const page = await fetch(`${web}/api/director/goal-summary?${query}`, { headers });
+        expect(page.status).toBe(200);
+        return (await page.json() as { html: string }).html;
+      };
+      expect(await readHtml()).toContain(`Commit <code>${initialHead}</code>`);
+
+      const humanChange = 'human-change.txt';
+      writeFileSync(join(clone, humanChange), 'Added by a direct push.\n');
+      git(clone, 'add', humanChange);
+      git(clone, 'commit', '-m', 'Push a change directly');
+      const head = git(clone, 'rev-parse', 'HEAD');
+      const tasks = new TaskRunner(project);
+      const queued = tasks.addTask('Check the pushed result', { workflow: 'default', worktree: false, goal_id: goal.id,
+        goal_purpose: 'Verify the goal result' });
+      expect(tasks.claimTask(queued.name, 'builtin').kind).toBe('claimed');
+      const task = tasks.updateRunningTaskExecution(queued.name, { runSlug: 'push-verification', branch });
+      const time = new Date().toISOString();
+      tasks.completeTask({ task, success: true, branch, completion: { success: true, interrupted: false, branch, sha: head },
+        response: '', executionLog: [], startedAt: time, completedAt: time });
+      const reports = join(project, '.takt', 'runs', 'push-verification', 'reports');
+      mkdirSync(reports, { recursive: true });
+      const result = 'Direct push verification passed';
+      writeFileSync(join(reports, 'summary.md'), `## 要件充足\n- ${criterion}：充足。${result}\n`);
+
+      const reopen = async () => {
+        const reopened = await reopenGoal(project, goal.id, 'Continue work in the existing PR', undefined);
+        expect(reopened).toMatchObject({ goal: { status: 'created', pullRequest } });
+      };
+      if (reopenTiming === 'before push') {
+        await reopen();
+        await withManagerGithubAccount(configDirectory, managerId, async () => {
+          expect(await readGoalPullRequestStatus(project, goal, undefined)).toMatchObject({ status: 'available',
+            pullRequest: { ...pullRequest, state: 'OPEN', headRefName: branch } });
+        });
+        expect(await readHtml()).toContain(`Commit <code>${initialHead}</code>`);
+        expect(readBody()).toBe(initialBody);
+      }
+      if (status === 'completed') {
+        git(clone, 'push', credentialUrl, `${initialHead}:refs/heads/main`);
+        await withManagerGithubAccount(configDirectory, managerId, async () => {
+          expect(await readGoalPullRequestStatus(project, goal, undefined)).toMatchObject({ status: 'available',
+            pullRequest: { state: 'OPEN', headRefName: branch, baseRefOid: initialHead } });
+          expect(await checkGoalCompletion(project, goal.id, undefined, resolveManagerConfig(project).notifications))
+            .toMatchObject({ included: true, targetSha: initialHead, goal: { status, executionStatus, pullRequest } });
+        });
+      } else if (executionStatus !== 'active') {
+        await expect(setGoalExecutionStatus(project, goal.id, executionStatus, new AbortController().signal))
+          .resolves.toMatchObject({ status, executionStatus, pullRequest });
+      }
+      const recoversFromFetchFailure = reopenTiming === 'after fetch failure';
+      const savedBeforePush = await store.get(goal.id);
+      expect(savedBeforePush).toMatchObject({ status: recoversFromFetchFailure ? 'awaiting_merge' : status, executionStatus, pullRequest });
+      const watchEventsSince = (start: number) => turns.calls.slice(start).map(call => call.input.event.event)
+        .filter(event => event.kind === 'watch_observation');
+      const expectedConflict = expect.objectContaining({
+        observation: expect.objectContaining({ kind: 'pr_conflicting', goalId: goal.id, url: pullRequest.url }),
+      });
+      const watchEventsBeforePush = turns.calls.length;
+      git(clone, 'push', credentialUrl, `HEAD:refs/heads/${branch}`);
+      expect(() => git(project, 'cat-file', '-e', `${head}^{commit}`)).toThrow();
+      writeFileSync(mergeableFile, 'CONFLICTING');
+      const poll = async () => {
+        daemon.watchers.changed();
+        await daemon.watchers.drain();
+        await daemon.dispatcher.drain();
+      };
+      if (recoversFromFetchFailure) {
+        const requestLog = join(root, 'request-log');
+        const beforeFailure = readFileSync(requestLog, 'utf8');
+        git(repository, 'config', 'http.uploadpack', 'false');
+        await poll();
+        expect(watchEventsSince(watchEventsBeforePush).filter(event => event.observation.kind === 'pr_conflicting'))
+          .toEqual([expectedConflict]);
+        expect(await readPrHtml(project, pullRequest.url)).toBe(initialHtml);
+        expect(readBody()).toBe(initialBody);
+        const deniedRequests = readFileSync(requestLog, 'utf8').slice(beforeFailure.length);
+        expect(deniedRequests.trim().split('\n').filter(Boolean).map(line => JSON.parse(line))).toContainEqual(
+          expect.objectContaining({ path: `/${repoPath}/info/refs`, authenticated: true }));
+        git(repository, 'config', 'http.uploadpack', 'true');
+        await reopen();
+      }
+      const watchEventsBeforePublication = recoversFromFetchFailure ? turns.calls.length : watchEventsBeforePush;
+
+      const edits = () => readGhCalls().filter(call => call.action === 'edit' && call.headRefOid === head);
+      const savedGoal = recoversFromFetchFailure ? await store.get(goal.id) : savedBeforePush;
+      const checkSavedResults = async () => {
+        expect(await store.get(goal.id)).toEqual(savedGoal);
+        expect(savedGoal).toMatchObject({ status, executionStatus, pullRequest, completion: { goalSha: initialHead } });
+        expect(tasks.listTaskStateItems().find(item => item.name === queued.name)?.completion)
+          .toMatchObject({ success: true, sha: head });
+      };
+      if (interruptPublication) {
+        const hook = join(root, 'pause-summary-publication.mjs');
+        const waiting = join(root, 'summary-publication-waiting');
+        writeFileSync(hook, `
+import { writeFileSync } from 'node:fs';
+import files from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
+import { setTimeout } from 'node:timers/promises';
+const rename = files.rename;
+files.rename = async (from, to) => {
+  await rename(from, to);
+  if (typeof to !== 'string' || !to.startsWith(${JSON.stringify(join(realpathSync(project), '.takt', 'summaries', `${key}.`))})
+    || !to.endsWith('.html')) return;
+  writeFileSync(${JSON.stringify(waiting)}, String(process.pid));
+  await setTimeout(60_000);
+};
+syncBuiltinESMExports();
+`);
+        const nodeOptions = process.env.NODE_OPTIONS;
+        vi.stubEnv('NODE_OPTIONS', `${nodeOptions ?? ''} --import ${JSON.stringify(pathToFileURL(hook).href)}`);
+        daemon.watchers.changed();
+        try {
+          await vi.waitFor(() => expect(existsSync(waiting)).toBe(true), { timeout: 25_000 });
+          const writer = Number(readFileSync(waiting, 'utf8'));
+          expect(Number.isSafeInteger(writer) && writer > 1 && writer !== process.pid).toBe(true);
+          process.kill(writer, 'SIGKILL');
+        } finally {
+          vi.stubEnv('NODE_OPTIONS', nodeOptions);
+          await daemon.watchers.drain();
+        }
+        expect(readBody()).toBe(initialBody);
+        await checkSavedResults();
+        const branchRef = `refs/heads/${branch}`;
+        git(clone, 'push', `--force-with-lease=${branchRef}:${head}`, credentialUrl, `${initialHead}:${branchRef}`);
+        await poll();
+
+        expect(await readHtml()).toContain(`Commit <code>${initialHead}</code>`);
+        expect(readBody()).toBe(initialBody);
+        git(clone, 'push', credentialUrl, `HEAD:${branchRef}`);
+        await poll();
+        expect(await readHtml()).toContain(`Commit <code>${head}</code>`);
+        const files = readdirSync(join(project, '.takt', 'summaries'))
+          .filter(name => name.startsWith(`${key}.`) && name.endsWith('.html'));
+        expect(files).toHaveLength(1);
+        expect(readBody()).toContain(result);
+        expect(edits()).toHaveLength(1);
+        await checkSavedResults();
+        return;
+      }
+      if (rejectEdit) {
+        writeFileSync(rejectEditFile, '');
+        await poll();
+        const htmlDuringEditFailure = await readHtml();
+        expect(htmlDuringEditFailure.match(/Commit <code>([a-f0-9]+)<\/code>/u)?.[1]).toBe(head);
+        expect(readBody()).toBe(initialBody);
+        expect(edits()).toHaveLength(1);
+        await checkSavedResults();
+        rmSync(rejectEditFile);
+      }
+
+      await poll();
+      const updatedHtml = await readHtml();
+      expect(updatedHtml.match(/Commit <code>([a-f0-9]+)<\/code>/u)?.[1]).toBe(head);
+      if (status !== 'completed') expect(updatedHtml).toContain('code.txt');
+      expect(updatedHtml).toContain(humanChange);
+      const updatedBody = readBody();
+      if (publish === 'none') {
+        expect(updatedBody).toBe(`${originalBody}\n\n\n\n${trailingNote}`);
+      } else {
+        expect(updatedBody.split('<!-- takt:pr-summary:start -->')).toEqual([
+          `${originalBody}\n\n`, expect.stringContaining(result),
+        ]);
+      }
+      const expectedEdits = rejectEdit ? 2 : 1;
+      expect(edits()).toHaveLength(expectedEdits);
+      expect(readGhCalls()).toContainEqual(expect.objectContaining({ action: 'view', headRefOid: head,
+        parentPid: process.pid, managerAuthenticated: true, mergeable: 'CONFLICTING' }));
+      for (const edit of edits()) {
+        expect(edit.managerAuthenticated).toBe(true);
+        expect(edit.parentPid).not.toBe(process.pid);
+      }
+      const bodyReads = () => readGhCalls().filter(call => call.action === 'view' && call.headRefOid === head
+        && call.parentPid !== process.pid).length;
+      const readsAfterPublication = bodyReads();
+      await poll();
+      expect(edits()).toHaveLength(expectedEdits);
+      expect(bodyReads()).toBe(readsAfterPublication);
+      expect(readBody()).toBe(updatedBody);
+      const watchEvents = watchEventsSince(watchEventsBeforePublication);
+      if (status === 'awaiting_merge' && executionStatus === 'active') {
+        expect(watchEvents.filter(event => event.observation.kind === 'pr_conflicting')).toEqual([expectedConflict]);
+      } else {
+        expect(watchEvents.filter(event => ['pr_conflicting', 'pr_changed', 'pr_mismatch', 'watch_failed']
+          .includes(event.observation.kind))).toEqual([]);
+      }
+      const files = readdirSync(join(project, '.takt', 'summaries'))
+        .filter(name => name.startsWith(`${key}.`) && name.endsWith('.html'));
+      expect(files).toHaveLength(1);
+      const path = `.takt/summaries/${files[0]}`;
+      expect(git(project, 'check-ignore', '--', path)).toBe(path);
+      expect(git(project, 'rev-parse', branch)).toBe(initialHead);
+      await checkSavedResults();
+
+      if (!recoversFromFetchFailure) return;
+
+      writeFileSync(join(clone, humanChange), 'Another change before shutdown.\n');
+      git(clone, 'commit', '-am', 'Advance the PR again');
+      const nextHead = git(clone, 'rev-parse', 'HEAD');
+      writeFileSync(holdFile, nextHead);
+      git(clone, 'push', credentialUrl, `HEAD:refs/heads/${branch}`);
+      daemon.watchers.changed();
+      const blockedCall = () => readGhCalls().find(call => call.blocked && call.headRefOid === nextHead);
+      await vi.waitFor(() => expect(blockedCall()).toBeDefined(), { timeout: 20_000 });
+      const blocked = blockedCall()!;
+      expect(blocked.managerAuthenticated).toBe(true);
+      expect(isProcessAlive(blocked.pid)).toBe(true);
+      await Promise.all([daemon.close(), vi.waitFor(() => {
+        expect(isProcessAlive(blocked.parentPid)).toBe(false);
+        expect(isProcessAlive(blocked.pid)).toBe(false);
+      }, { timeout: 8_000 })]);
+      expect(await readPrHtml(project, pullRequest.url)).toBe(updatedHtml);
+      expect(readBody()).toBe(updatedBody);
+    } finally {
+      if (http !== undefined) {
+        const server = http;
+        await new Promise<void>((resolve) => { server.close(() => resolve()); server.closeAllConnections(); });
+      }
+      await daemon.close();
+    }
+  });
 
   it.runIf(process.platform !== 'win32').each([true, false])(
     'uses separate HTTPS credentials and requires agreement across mirrored refs (%s)', async (sameHead) => {
@@ -752,7 +1137,7 @@ console.log(JSON.stringify({ iid: 42, web_url: url, source_branch: ${JSON.string
     const body = join(root, 'mr-body');
     const delayed = join(root, 'mr-first-post-push-response');
     mkdirSync(join(project, '.takt'));
-    const path = join(project, '.takt', 'summaries', `${summaryKey('pr', mrUrl)}.html`);
+    const path = join(project, '.takt', 'summaries', `${summaryKey('pr', mrUrl)}.${htmlGeneration}.html`);
     if (!matchesHead) {
       mkdirSync(join(project, '.takt', 'summaries'), { recursive: true });
       writeFileSync(path, 'Previous summary');
@@ -801,12 +1186,13 @@ console.log(JSON.stringify({ iid: 42, web_url: url, source_branch: ${JSON.string
     const pushed = git(repo, 'rev-parse', 'refs/heads/feature/pr');
     expect(pushed).not.toBe(originalHead);
     expect(readFileSync(delayed, 'utf8')).toBe(pushed);
-    const html = readFileSync(path, 'utf8');
     if (!matchesHead) {
-      expect(html).toBe('Previous summary');
+      expect(readFileSync(path, 'utf8')).toBe('Previous summary');
+      expect(await readPrHtml(project, mrUrl)).toBeUndefined();
       expect(existsSync(body)).toBe(false);
       return;
     }
+    const html = await readPrHtml(project, mrUrl);
     expect(html).toContain(pushed);
     expect(html).toContain('Finished GitLab MR');
     expect(readFileSync(body, 'utf8')).toContain('description=Keep this MR description');
@@ -814,7 +1200,7 @@ console.log(JSON.stringify({ iid: 42, web_url: url, source_branch: ${JSON.string
     rmSync(body);
     await finish();
     expect(git(repo, 'rev-parse', 'refs/heads/feature/pr')).toBe(pushed);
-    expect(readFileSync(path, 'utf8')).toBe(html);
+    expect(await readPrHtml(project, mrUrl)).toBe(html);
     expect(existsSync(body)).toBe(false);
   });
 
@@ -911,12 +1297,12 @@ if (process.argv[2] === 'get' && fields.has('username=' + process.env.MERGE_FIXT
     const body = join(root, 'pr-body');
     const key = summaryKey('pr', url);
     const storage = join(project, '.takt', 'summaries');
-    const page = join(storage, `${key}.html`);
+    const page = join(storage, `${key}.${htmlGeneration}.html`);
     if (rejected) {
       mkdirSync(storage, { recursive: true });
       writeFileSync(join(storage, '.gitignore'), '*\n');
       writeFileSync(page, 'Previous PR summary', { mode: 0o600 });
-      writeFileSync(join(storage, `${key}.json`), JSON.stringify({ title: 'Previous PR', head: originalHead, published: true }), { mode: 0o600 });
+      writeFileSync(join(storage, `${key}.json`), JSON.stringify({ title: 'Previous PR', head: originalHead, published: true, htmlGeneration }), { mode: 0o600 });
     }
     mkdirSync(bin);
     writeFileSync(join(bin, 'gh'), [
@@ -999,11 +1385,10 @@ if (process.argv[2] === 'get' && fields.has('username=' + process.env.MERGE_FIXT
     }
     if (matches && !rejected) {
       expect(git(clone, 'cat-file', '-t', targetBase)).toBe('commit');
-      expect(readFileSync(page, 'utf8')).toContain('PR-side verification');
+      expect(await readPrHtml(project, url)).toContain('PR-side verification');
       expect(readFileSync(body, 'utf8')).toContain('<!-- takt:pr-summary:start -->');
     } else {
-      if (rejected) expect(readFileSync(page, 'utf8')).toBe('Previous PR summary');
-      else expect(existsSync(page)).toBe(false);
+      expect(await readPrHtml(project, url)).toBe(rejected ? 'Previous PR summary' : undefined);
       expect(existsSync(body)).toBe(false);
     }
   });
@@ -1089,7 +1474,7 @@ if (process.argv[2] === 'get' && fields.has('username=' + process.env.MERGE_FIXT
           await savePublishedPrSummary({ cwd: owner, executionDirectory: clone, url, head, selection: { repo: 'github.com/example/summary-fixture' },
             run: { task: 'Verify the parent result' } });
           expect(published).toContain('<!-- takt:pr-summary:start -->');
-          expect(readFileSync(join(owner, '.takt', 'summaries', `${summaryKey('pr', url)}.html`), 'utf8')).toContain('Updated parent proof');
+          expect(await readPrHtml(owner, url)).toContain('Updated parent proof');
         }
       }
       expect(git(clone, 'cat-file', '-t', parent)).toBe('commit');

@@ -8,11 +8,12 @@ import type { RunReportForSummary } from '../../core/workflow/run/run-report-sum
 import { createLogger } from '../../shared/utils/index.js';
 import { resolveConfigValue, resolveConfigValueWithSource } from '../config/resolveConfigValue.js';
 import { withGoalAgreementLock } from '../goals/agreement-lock.js';
+import { isGoalFinished } from '../goals/activity.js';
 import { resolveGoalBranchSha } from '../goals/git-command.js';
 import { GoalStore } from '../goals/store.js';
 import type { Goal } from '../goals/schema.js';
 import { collectSummaryContent, readGoalWorktreeSummaryReports, readSummaryReports, restoreRunSummarySource, type RunSummarySource } from './evidence.js';
-import { buildSummaryGitEnvironment, ensureSummaryBase, hasSummaryCommit, readIntegratedGoalSummaryBase,
+import { buildSummaryGitEnvironment, ensureSummaryBranchCommit, hasSummaryCommit, readIntegratedGoalSummaryBase,
   readRunSummaryBase, readRunSummaryHead, readSummaryDiff, readSummaryHead, type RunSummaryBase, type SummaryDiff } from './git.js';
 import { readArtifactSummaryDiff, type SummaryArtifactFile } from './artifact-diff.js';
 import { captureSummaryMedia } from './capture.js';
@@ -212,6 +213,7 @@ interface PublishedSummaryInput {
   readonly run?: RunSummarySource;
   readonly preferredRun?: RunSummarySource;
   readonly signal?: AbortSignal;
+  readonly observedRefresh?: PrSummaryObservation;
 }
 
 interface ExpectedPrHead extends Partial<PrBranches> {
@@ -264,6 +266,35 @@ export async function readPrHeadWithRetry<T extends ObservedPrHead>(
 
 export async function savePublishedPrSummary(input: PublishedSummaryInput): Promise<void> {
   await publishPrSummary(input);
+}
+
+function matchesObservedGoalPr(goal: Goal, observed: PrSummaryObservation): boolean {
+  return goal.pullRequest?.url === observed.url && goal.pullRequest.number === observed.number
+    && goal.branch === observed.headBranch && goal.integrationBranch === observed.baseBranch;
+}
+
+function shouldRefreshObservedSummary(
+  stored: Awaited<ReturnType<typeof readPublishedSummaryMetadata>>, head: string,
+): boolean {
+  return stored !== undefined && (stored.head !== head || stored.bodyPublicationPending === true);
+}
+
+export async function refreshObservedGoalPrSummary(
+  cwd: string, goalId: string, observed: PrSummaryObservation, signal: AbortSignal,
+): Promise<void> {
+  await bestEffort('refresh-observed-pr', async () => {
+    const config = resolveConfigValue(cwd, 'prSummary');
+    if (config?.enabled === false || signal.aborted) return;
+    const goal = await new GoalStore(cwd).get(goalId);
+    if (!matchesObservedGoalPr(goal, observed)) return;
+    const key = summaryKey('pr', summaryPrTarget(observed.url).key);
+    const stored = await readPublishedSummaryMetadata(cwd, key, summarySignal(signal));
+    if (!shouldRefreshObservedSummary(stored, observed.head)) return;
+    await publishPrSummary({ cwd, executionDirectory: cwd, goal, signal, url: observed.url,
+      selection: { number: observed.number, publishedUrl: observed.url }, head: observed.head,
+      headBranch: observed.headBranch, baseBranch: observed.baseBranch,
+      observedRefresh: observed });
+  });
 }
 
 type WorkflowSummarySource = RunSummarySource & { readonly runDirectory: string; readonly reportDirectory: string };
@@ -319,18 +350,22 @@ function reportHash(content: string): string {
   return createHash('sha256').update(content).digest('hex');
 }
 
-async function matchesGoalPublication(cwd: string, goal: GoalPublicationIdentity, targetKey: string): Promise<boolean> {
+async function matchesGoalPublication(cwd: string, goal: GoalPublicationIdentity, targetKey: string,
+  observedRefresh?: PrSummaryObservation): Promise<boolean> {
   const saved = await new GoalStore(cwd).get(goal.id);
-  return saved.id === goal.id && saved.acceptanceCriteriaVersion === goal.acceptanceCriteriaVersion
-    && saved.pullRequest !== undefined && summaryPrTarget(saved.pullRequest.url).key === targetKey;
+  if (saved.id !== goal.id || saved.acceptanceCriteriaVersion !== goal.acceptanceCriteriaVersion) return false;
+  return observedRefresh === undefined
+    ? saved.pullRequest !== undefined && summaryPrTarget(saved.pullRequest.url).key === targetKey
+    : matchesObservedGoalPr(saved, observedRefresh);
 }
 
 function createPublicationAttemptRunner(
   cwd: string, goal: GoalPublicationIdentity | undefined, targetKey: string, signal: AbortSignal,
+  observedRefresh?: PrSummaryObservation,
 ): RunPublicationAttempt {
   if (goal === undefined) return (attempt) => attempt();
   return (attempt) => withGoalAgreementLock(cwd, goal.id, signal, async () => {
-    if (!await matchesGoalPublication(cwd, goal, targetKey)) throw new Error('Goal changed before summary publication');
+    if (!await matchesGoalPublication(cwd, goal, targetKey, observedRefresh)) throw new Error('Goal changed before summary publication');
     return attempt();
   }, 'summary-publication');
 }
@@ -388,6 +423,7 @@ async function publishPrSummary(
     const { cwd, executionDirectory } = input;
     const config = resolveConfigValue(cwd, 'prSummary');
     if (config?.enabled === false || input.signal?.aborted === true) return;
+    const publishMode = config?.publish ?? 'text';
     if (input.previousHead !== undefined && input.previousHead === input.head) return;
     const signal = summarySignal(input.signal);
     const target = verifySummaryPrTarget(cwd, input.url, input.selection ?? {});
@@ -410,6 +446,7 @@ async function publishPrSummary(
         return stored?.head === head && stored.runDirectory === workflow?.run.runDirectory
           && stored.reportDirectory === workflow?.run.reportDirectory;
       }
+      if (input.observedRefresh !== undefined) return shouldRefreshObservedSummary(stored, head);
       return input.previousHead === undefined || stored?.head !== head;
     };
     const previous = await readPublishedSummaryMetadata(cwd, key, signal);
@@ -427,7 +464,10 @@ async function publishPrSummary(
     let diff = snapshot?.head === remote.head && snapshot.base === remote.base ? snapshot.diff : undefined;
     if (diff === undefined) {
       if (snapshot !== undefined && !await hasSummaryCommit(executionDirectory, remote.head, signal)) return;
-      await ensureSummaryBase(cwd, executionDirectory, target.repositoryUrl, remote.baseBranch, remote.base, signal);
+      if (input.observedRefresh !== undefined) {
+        await ensureSummaryBranchCommit(cwd, executionDirectory, target.repositoryUrl, remote.headBranch, remote.head, signal);
+      }
+      await ensureSummaryBranchCommit(cwd, executionDirectory, target.repositoryUrl, remote.baseBranch, remote.base, signal);
       diff = await readSummaryDiff(executionDirectory, remote.base, remote.head, signal);
     }
     const capturedReports = workflowRun !== undefined && workflow?.trackFinalReports === true
@@ -439,25 +479,32 @@ async function publishPrSummary(
       ? await captureSummaryMedia({ project: cwd, directory: executionDirectory, commit: head, settings: captureSettings(cwd, config), signal: input.signal })
       : workflow?.retainedMedia;
     const html = renderSummaryHtml(content, media);
-    const text = renderPublicSummary(content, config?.publish ?? 'text');
+    const text = renderPublicSummary(content, publishMode);
+    const trackBodyPublication = target.gitlab === undefined && goal !== undefined
+      && (input.observedRefresh !== undefined || !isGoalFinished(goal));
+    const metadata = { title: (goal?.objective ?? run?.task ?? basename(target.url)).slice(0, 180),
+      head: remote.head, published: true as const, task: run?.task.slice(0, 8000),
+      runDirectory: run?.runDirectory, reportDirectory: run?.reportDirectory };
     // Capture may use its own full deadline. Reserve a fresh window for persistence and publication.
     const publicationSignal = media === undefined || finalReports !== undefined ? signal : summarySignal(input.signal);
     let published = false;
     let publishedImages: PublishedSummaryImages | undefined;
-    await runSummaryPublication(publicationSignal, (publication) => withSummaryPublication(cwd, key, publication, async (write) => {
+    await runSummaryPublication(publicationSignal, (publication) => withSummaryPublication(cwd, key, publication, async (write, writeMetadata) => {
       const current = await inspectSummaryPr(cwd, target, publication);
       if (current.head !== remote.head || current.base !== remote.base || current.headBranch !== remote.headBranch
         || current.baseBranch !== remote.baseBranch) throw new Error('Pull request changed during summary preparation');
       const stored = await readPublishedSummaryMetadata(cwd, key, publication);
       if (!shouldWrite(stored)) return;
-      if (goal !== undefined && !await matchesGoalPublication(cwd, goal, target.key)) {
+      if (goal !== undefined && !await matchesGoalPublication(cwd, goal, target.key, input.observedRefresh)) {
         throw new Error('Goal changed during summary preparation');
       }
-      await write(html, { title: (goal?.objective ?? run?.task ?? basename(target.url)).slice(0, 180),
-        head: remote.head, published: true, task: run?.task.slice(0, 8000), runDirectory: run?.runDirectory, reportDirectory: run?.reportDirectory });
-      const runAttempt = createPublicationAttemptRunner(cwd, goal, target.key, publication);
+      await write(html, { ...metadata, bodyPublicationPending: trackBodyPublication ? true : undefined });
+      const runAttempt = createPublicationAttemptRunner(cwd, goal, target.key, publication, input.observedRefresh);
       publishedImages = await updatePublicSummary(cwd, target, current, text, publication, runAttempt,
-        config?.publish === 'text_diagram_and_images' ? media?.screenshots : undefined, workflow?.retainedImages);
+        publishMode === 'text_diagram_and_images' ? media?.screenshots : undefined, workflow?.retainedImages);
+      if (trackBodyPublication && !publication.aborted) {
+        await bestEffort('record-pr-body-publication', () => writeMetadata(metadata));
+      }
       if (goal !== undefined) {
         await bestEffort('remove-pending-goal-summary', () => removePendingGoalSummary(cwd, goal.id, executionDirectory, remote.head, publication));
       }

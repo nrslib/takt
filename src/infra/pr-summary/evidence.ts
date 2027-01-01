@@ -11,7 +11,7 @@ import { buildRunPaths } from '../../core/workflow/run/run-paths.js';
 import { readRunRequirementResults, readRunTestResults, summarizeRunReports, type RunReportForSummary } from '../../core/workflow/run/run-report-summary.js';
 import { resolveNonWorkflowProviderModel } from '../config/nonWorkflowProvider.js';
 import { resolveNonWorkflowProviderOptions } from '../config/resolveConfigValue.js';
-import { hasCode, readPrivateFile } from '../daemon/privateFile.js';
+import { hasCode, PrivateFileCapacityError, readPrivateFile } from '../daemon/privateFile.js';
 import { isGoalCommitIncluded } from '../goals/git-command.js';
 import type { Goal } from '../goals/schema.js';
 import { TaskRunner } from '../task/runner.js';
@@ -28,7 +28,21 @@ export interface RunSummarySource {
 }
 
 const MAX_REPORT_BYTES = 128 * 1024;
+const MAX_COMBINED_REPORT_BYTES = 4 * 1024 * 1024;
 const MAX_REPORT_ENTRIES = 4096;
+interface ReportOmission {
+  readonly filename: string;
+  readonly reason: string;
+}
+
+interface ReportReadResult {
+  readonly reports: RunReportForSummary[];
+  readonly omissions: ReportOmission[];
+}
+
+interface IntegratedRunReports extends ReportReadResult {
+  readonly runSlug: string;
+}
 
 async function canonicalDirectory(path: string): Promise<string | undefined> {
   return realpath(path).catch((error: unknown) => {
@@ -66,12 +80,17 @@ export async function restoreRunSummarySource(
 }
 
 export async function readSummaryReports(root: string): Promise<RunReportForSummary[]> {
+  return (await readReportFiles(root, false)).reports;
+}
+
+async function readReportFiles(root: string, allowCapacityOmissions: boolean): Promise<ReportReadResult> {
+  const reports: RunReportForSummary[] = [];
+  const omissions: ReportOmission[] = [];
   const canonical = await realpath(root).catch((error: unknown) => {
     if (hasCode(error, 'ENOENT')) return undefined;
     throw error;
   });
-  if (canonical === undefined) return [];
-  const result: RunReportForSummary[] = [];
+  if (canonical === undefined) return { reports, omissions };
   const directories = [canonical];
   let seen = 0;
   let size = 0;
@@ -84,58 +103,73 @@ export async function readSummaryReports(root: string): Promise<RunReportForSumm
       const path = join(directory, entry.name);
       if (entry.isDirectory()) directories.push(path);
       else if (entry.isFile() && entry.name.endsWith('.md')) {
-        const content = await readPrivateFile(path, MAX_REPORT_BYTES);
+        const filename = relative(canonical, path).split(sep).join('/');
+        const content = await readPrivateFile(path, MAX_REPORT_BYTES).catch((error: unknown) => {
+          if (!allowCapacityOmissions || !(error instanceof PrivateFileCapacityError)) throw error;
+          omissions.push({ filename, reason: `exceeds the ${MAX_REPORT_BYTES / 1024} KiB per-file limit` });
+          return undefined;
+        });
         if (content === undefined) continue;
+        if (content.byteLength > MAX_COMBINED_REPORT_BYTES - size) {
+          if (!allowCapacityOmissions) throw new Error('Summary reports exceed their combined limit');
+          omissions.push({ filename, reason: `exceeds the ${MAX_COMBINED_REPORT_BYTES / (1024 * 1024)} MiB combined limit` });
+          continue;
+        }
         size += content.byteLength;
-        if (size > 4 * 1024 * 1024) throw new Error('Summary reports exceed their combined limit');
-        result.push({ filename: relative(canonical, path).split(sep).join('/'), content: content.toString('utf8') });
+        reports.push({ filename, content: content.toString('utf8') });
       }
     }
   }
-  return result;
+  return { reports, omissions };
 }
 
-async function readRepositoryRunReports(directory: string, runSlug: string): Promise<RunReportForSummary[]> {
-  if (!isValidReportDirName(runSlug)) return [];
+async function readRepositoryRunReports(
+  directory: string, runSlug: string, allowCapacityOmissions: boolean,
+): Promise<ReportReadResult> {
+  if (!isValidReportDirName(runSlug)) return { reports: [], omissions: [] };
   const root = buildRunPaths(await realpath(directory), runSlug).reportsAbs;
   const canonical = await realpath(root).catch((error: unknown) => {
     if (hasCode(error, 'ENOENT')) return undefined;
     throw error;
   });
-  if (canonical === undefined) return [];
+  if (canonical === undefined) return { reports: [], omissions: [] };
   if (canonical !== root) throw new Error('Unsafe goal run report directory');
-  return readSummaryReports(root);
+  return readReportFiles(root, allowCapacityOmissions);
 }
 
 export async function readGoalWorktreeSummaryReports(
   cwd: string, worktree: string, runSlug: string,
 ): Promise<RunReportForSummary[]> {
   if (checkRealPathBoundary(resolveCloneBaseDir(cwd), worktree, { rejectSamePath: true }) !== 'inside') return [];
-  return readRepositoryRunReports(worktree, runSlug);
+  return (await readRepositoryRunReports(worktree, runSlug, false)).reports;
 }
 
 async function integratedReports(
   cwd: string, executionDirectory: string, goal: Goal, head: string, signal: AbortSignal,
-): Promise<RunReportForSummary[][]> {
-  const groups: RunReportForSummary[][] = [];
+): Promise<IntegratedRunReports[]> {
+  const groups: IntegratedRunReports[] = [];
   for (const task of new TaskRunner(cwd).listTaskStateItems()) {
     const sha = task.completion?.sha;
     if (task.goalId !== goal.id || task.runSlug === undefined || sha === undefined
-      || task.mergeTask === true || task.remoteAssignment !== undefined) continue;
+      || task.mergeTask === true) continue;
+    const remote = task.remoteAssignment !== undefined;
+    if (remote && (task.status === 'running' || task.remoteArtifacts === undefined || task.remoteArtifacts.runSlug !== task.runSlug
+      || task.remoteArtifacts.branch !== task.completion?.branch || task.remoteArtifacts.sha !== sha)) continue;
     if (executionDirectory !== cwd && !await hasSummaryCommit(executionDirectory, sha, signal)
       && await hasSummaryCommit(cwd, sha, signal)) {
       await fetchSummaryCommit(cwd, executionDirectory, sha, signal);
     }
     const env = await buildSummaryGitEnvironment(executionDirectory, signal);
     if (!(await isGoalCommitIncluded(executionDirectory, sha, head, signal, env))) continue;
-    const reports = await readRepositoryRunReports(cwd, task.runSlug);
-    if (reports.length > 0) {
-      groups.push(reports);
-    } else {
-      const saved = await readSummaryReportSnapshot(cwd, goal.id, task.runSlug);
-      if (saved !== undefined) groups.push(saved);
+    const runSlug = task.runSlug;
+    const result = await readRepositoryRunReports(cwd, runSlug, remote);
+    if (result.reports.length > 0 || result.omissions.length > 0) groups.push({ runSlug, ...result });
+    else if (!remote) {
+      const saved = await readSummaryReportSnapshot(cwd, goal.id, runSlug);
+      if (saved !== undefined) groups.push({ runSlug, reports: saved, omissions: [] });
       else if (task.worktreePath !== undefined) {
-        groups.push(await readGoalWorktreeSummaryReports(cwd, task.worktreePath, task.runSlug));
+        const reports = await readGoalWorktreeSummaryReports(cwd, task.worktreePath, runSlug);
+        groups.push({ runSlug, reports, omissions: [] });
       }
     }
   }
@@ -211,19 +245,24 @@ export async function collectSummaryContent(
   run: RunSummarySource | undefined, signal: AbortSignal, capturedReports?: RunReportForSummary[],
 ): Promise<SummaryContent> {
   const context = await readRunContext(run);
-  let groups: RunReportForSummary[][] = [];
+  let integrated: IntegratedRunReports[] = [];
   const goal = goalSource?.goal;
   if (goalSource !== undefined) {
     if (head === undefined) throw new Error('Goal summary commit is unavailable');
-    groups = await integratedReports(cwd, goalSource.executionDirectory, goalSource.goal, head, signal);
+    integrated = await integratedReports(cwd, goalSource.executionDirectory, goalSource.goal, head, signal);
   }
   const runReports = capturedReports ?? (run?.reportDirectory === undefined ? [] : await readSummaryReports(run.reportDirectory));
-  if (runReports.length > 0) groups.push(runReports);
-  const reports = groups.flatMap((files) => {
-    const summary = summarizeRunReports(files);
-    return summary === null ? [] : [summary];
+  const groups: ReportReadResult[] = [...integrated];
+  if (runReports.length > 0) groups.push({ reports: runReports, omissions: [] });
+  const selections = groups.map(({ reports, omissions }) => {
+    const omittedFilenames = omissions.map(({ filename }) => filename);
+    return {
+      summary: summarizeRunReports(reports, omittedFilenames),
+      requirements: readRunRequirementResults(reports, omittedFilenames),
+    };
   });
-  const requirementGroups = groups.map(readRunRequirementResults);
+  const reports = selections.flatMap(({ summary }) => summary === null ? [] : [summary]);
+  const requirementGroups = selections.map(({ requirements }) => requirements);
   const criteria = goal === undefined ? requirementGroups.flat() : goal.acceptanceCriteria.map((criterion) => {
     const normalized = criterion.replace(/\s+/gu, ' ').trim();
     const results = requirementGroups.flatMap((group) => {
@@ -235,10 +274,14 @@ export async function collectSummaryContent(
   const objective = goal?.objective ?? context.order ?? run?.task;
   if (objective === undefined) throw new Error('Summary objective unavailable');
   // Show recorded evidence verbatim. A workflow conclusion isn't proof its tests ran.
-  const evidence = reports.flatMap((report) => report.reviewHistory);
+  const evidence = [
+    ...reports.flatMap((report) => report.reviewHistory),
+    ...integrated.flatMap(({ runSlug, omissions }) => omissions.map(({ filename, reason }) =>
+      `Skipped worker report ${runSlug}/${filename}: ${reason}`)),
+  ];
   if (run?.workflowMaker === true) evidence.push(...readWorkflowMakerEvidence(runReports));
   const tests = reports.flatMap((report) => report.unverifiedGates.map((line) => `Unverified: ${line}`));
-  const testLines = groups.flat().flatMap(readRunTestResults);
+  const testLines = groups.flatMap((group) => group.reports.flatMap(readRunTestResults));
   const input = { objective, criteria, head, diff, evidence,
     tests: [...new Set([...testLines, ...tests, ...(testLines.length === 0 ? ['No test result evidence recorded'] : [])])] };
   const review = await reviewSummary(cwd, input, signal).catch(() => 'AI review unavailable. Inspect the changed files and the recorded evidence.');

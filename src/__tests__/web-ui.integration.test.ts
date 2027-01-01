@@ -57,7 +57,7 @@ import {
   prepareWorkflowExecutionBundle,
   publishWorkflowExecutionBundle,
 } from '../features/tasks/execute/workflowExecutionBundle.js';
-import { summaryKey } from '../infra/pr-summary/store.js';
+import { readSummaryPage, summaryKey } from '../infra/pr-summary/store.js';
 import { initGitProvider } from '../infra/git/index.js';
 import { GitHubProvider } from '../infra/github/GitHubProvider.js';
 import * as prCommand from '../infra/github/pr-command.js';
@@ -2262,17 +2262,17 @@ describe('Web UI HTTP boundary', () => {
       if (record?.runId === undefined || record.worktreePath === undefined) throw new Error('Expected the recorded run and execution directory');
       if (autoPr) {
         const head = runFixtureGit(remote, ['rev-parse', `refs/heads/${branch}`]).trim();
-        const path = join(projectDirectory, '.takt', 'summaries', `${summaryKey('pr', url)}.html`);
+        const key = summaryKey('pr', url);
         if (publication === 'rejected') {
           expect(record).toMatchObject({ status: 'failed', failure: { code: 'pr_failed' } });
           expect(head).toBe(oldHead);
           expect(publishedBody).toBe(previousBody);
-          await expect(readFile(path)).rejects.toMatchObject({ code: 'ENOENT' });
+          expect(await readSummaryPage(projectDirectory, key)).toBeUndefined();
         } else {
           expect(record).toMatchObject({ status: 'completed', prUrl: url });
           expect(head).not.toBe(oldHead);
           expect(delayed).toBe(true);
-          const html = await readFile(path, 'utf8');
+          const html = (await readSummaryPage(projectDirectory, key))?.toString('utf8');
           for (const expected of [head, marker, evidence]) expect(html).toContain(expected);
           expect(publishedBody).toContain(evidence);
           expect(publishedBody).toContain('Keep this reviewer note.');
@@ -2364,7 +2364,7 @@ describe('Web UI HTTP boundary', () => {
         expect(await readFile(storage, 'utf8')).toBe('Summary storage blocked');
         await expect(readFile(bodyPath)).rejects.toMatchObject({ code: 'ENOENT' });
       } else {
-        const html = await readFile(join(storage, `${key}.html`), 'utf8');
+        const html = (await readSummaryPage(projectDirectory, key))?.toString('utf8');
         expect(html).toContain(head);
         expect(html).toContain('Central saved instruction');
         expect(html).toContain('Central report evidence');
@@ -2383,12 +2383,13 @@ describe('Web UI HTTP boundary', () => {
     const other = await registerProject({ globalConfigDirectory, projectDirectory: await createProject(), command: 'ui' });
     const key = summaryKey('run', 'run-with-summary');
     const prKey = summaryKey('pr', 'https://github.example.test/team/project/pull/3');
+    const htmlGeneration = crypto.randomUUID();
     const summaries = join(projectDirectory, '.takt', 'summaries');
     const html = summaryBrowserFixture();
     await mkdir(summaries, { recursive: true });
     await writeFile(join(summaries, `${key}.html`), html);
     await writeFile(join(summaries, `${key}.json`), JSON.stringify({ title: 'Local verification', head: 'a'.repeat(40) }));
-    await writeFile(join(summaries, `${prKey}.html`), html);
+    await writeFile(join(summaries, `${prKey}.${htmlGeneration}.html`), html);
     await writeFile(join(summaries, `${prKey}.json`), JSON.stringify({ title: 'Pending PR result', head: 'b'.repeat(40) }));
 
     const server = await createWebUiServer({ globalConfigDirectory, launch: async () => {
@@ -2403,7 +2404,7 @@ describe('Web UI HTTP boundary', () => {
     const options = { headers: { 'X-TAKT-Web-Token': token } };
     await expect((await fetch(pageUrl, options)).json()).resolves.toEqual({ pages: [{ key, title: 'Local verification' }] });
     expect((await fetch(`${pageUrl}&key=${prKey}`, options)).status).toBe(404);
-    await writeFile(join(summaries, `${prKey}.json`), JSON.stringify({ title: 'Published PR result', head: 'b'.repeat(40), published: true }));
+    await writeFile(join(summaries, `${prKey}.json`), JSON.stringify({ title: 'Published PR result', head: 'b'.repeat(40), published: true, htmlGeneration }));
     await expect((await fetch(pageUrl, options)).json()).resolves.toEqual({ pages: expect.arrayContaining([
       { key, title: 'Local verification' }, { key: prKey, title: 'Published PR result' },
     ]) });

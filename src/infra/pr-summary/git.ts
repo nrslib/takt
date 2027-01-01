@@ -89,10 +89,10 @@ export function fetchSummaryCommit(cwd: string, executionDirectory: string, comm
   });
 }
 
-export async function ensureSummaryBase(
-  cwd: string, executionDirectory: string, repositoryUrl: string, branch: string, base: string, signal: AbortSignal,
+export async function ensureSummaryBranchCommit(
+  cwd: string, executionDirectory: string, repositoryUrl: string, branch: string, sha: string, signal: AbortSignal,
 ): Promise<void> {
-  const commit = requireSummaryCommit(base);
+  const commit = requireSummaryCommit(sha);
   if (await hasSummaryCommit(executionDirectory, commit, signal)) return;
   if (cwd === executionDirectory || !await hasSummaryCommit(cwd, commit, signal)) {
     const expected = parseRemoteRepositoryUrl(repositoryUrl);
@@ -105,10 +105,10 @@ export async function ensureSummaryBase(
     const effectiveUrl = remote === 'origin' ? originUrl : await goalGitText(cwd, ['ls-remote', '--get-url', remote], signal, env);
     if (!matchesRepository(effectiveUrl, expected)) throw new Error('Summary fetch destination does not match the selected repository');
     const prepared = await prepareSummaryRemote(cwd, remote, effectiveUrl, env, signal);
-    await runGoalGit(cwd, [...prepared.gitConfigArgs, 'fetch', '--no-tags', '--no-recurse-submodules', '--no-write-fetch-head',
+    await runGoalGit(cwd, [...prepared.gitConfigArgs, 'fetch', '--no-tags', '--no-recurse-submodules', '--no-write-fetch-head', '--refmap=',
       prepared.remote, toLocalBranchRef(branch)], 4096, signal, [0], prepared.env);
   }
-  if (!await hasSummaryCommit(cwd, commit, signal)) throw new Error('Verified base commit is unavailable');
+  if (!await hasSummaryCommit(cwd, commit, signal)) throw new Error('Verified summary commit is unavailable');
   if (cwd !== executionDirectory) await fetchSummaryCommit(cwd, executionDirectory, commit, signal);
 }
 

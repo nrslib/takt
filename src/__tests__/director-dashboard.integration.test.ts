@@ -3202,10 +3202,11 @@ it('opens the saved PR summary from the authorized goal details and checks the a
   const pullRequest = { number: 42, url: 'https://github.example.test/team/project/pull/42' };
   const goal = await new GoalStore(repository).create({ ...goalRecord(), pullRequest });
   const key = summaryKey('pr', pullRequest.url);
+  const htmlGeneration = randomUUID();
   const directory = join(repository, '.takt', 'summaries');
   const html = summaryBrowserFixture();
   await mkdir(directory, { recursive: true });
-  await writeFile(join(directory, `${key}.html`), html);
+  await writeFile(join(directory, `${key}.${htmlGeneration}.html`), html);
   await writeFile(join(directory, `${key}.json`), JSON.stringify({ title: goal.objective, head: 'a'.repeat(40) }));
 
   const { inventory } = await json('state');
@@ -3214,7 +3215,7 @@ it('opens the saved PR summary from the authorized goal details and checks the a
   expect((await fetch(`${origin}/api/director/goal-summary?${params}`)).status).toBe(403);
   await expect((await api(`goal-specifications?${params}`)).json()).resolves.not.toHaveProperty('hasSummary');
   expect((await api(`goal-summary?${params}`)).status).toBe(404);
-  await writeFile(join(directory, `${key}.json`), JSON.stringify({ title: goal.objective, head: 'a'.repeat(40), published: true }));
+  await writeFile(join(directory, `${key}.json`), JSON.stringify({ title: goal.objective, head: 'a'.repeat(40), published: true, htmlGeneration }));
   await expect((await api(`goal-specifications?${params}`)).json()).resolves.toMatchObject({ hasSummary: true, pullRequest });
   await expect((await api(`goal-summary?${params}`)).json()).resolves.toEqual({
       html: expect.stringContaining('Verification complete'),

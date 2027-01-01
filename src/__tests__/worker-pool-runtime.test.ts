@@ -65,6 +65,16 @@ beforeEach(() => {
   doubles.remoteRecords.mockReturnValue([]);
 });
 
+it('declines PR summary refresh for a stale Manager assignment before resolving credentials', async () => {
+  const runtime = new BuiltinProjectRuntime('/project', vi.fn(), vi.fn());
+  try {
+    await expect(runtime.refreshPrSummary({ goalId: goalRecord().id, managerId: `manager-${'0'.repeat(64)}`,
+      url: 'https://github.com/team/project/pull/1', number: 1, headBranch: 'goal', baseBranch: 'main', head: 'a'.repeat(40),
+    }, Date.now() + 30_000)).rejects.toThrow('Manager assignment changed');
+    expect(withManagerGithubAccountAsync).not.toHaveBeenCalled();
+  } finally { await runtime.close(); }
+});
+
 it('reports eligible tasks without claiming them and preserves project concurrency', async () => {
   const runtime = new BuiltinProjectRuntime('/project', vi.fn(), vi.fn());
   try {

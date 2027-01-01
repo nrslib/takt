@@ -65,7 +65,7 @@ const run: RunWatchTarget = { ...base,
 };
 const launch: LaunchWatchTarget = { ...base, repositoryDirectory: '/repo', autoRun: true, runnablePending: true,
   owner: 'absent', launching: false, pendingSince: '2026-11-01T00:00:00.000Z' };
-const pr: PullRequestWatchTarget = { ...base, repositoryDirectory: '/repo', goalId: 'goal-1', awaitingMerge: true,
+const pr: PullRequestWatchTarget = { ...base, repositoryDirectory: '/repo', goalId: 'goal-1', awaitingMerge: true, paused: false, goalFinished: false,
   number: 9, url: 'https://github.com/owner/repo/pull/9', headBranch: 'goal', baseBranch: 'main' };
 const options = () => ({ signal: new AbortController().signal, timeoutMs: 5_000 });
 const observedKinds = (accepted: Map<string, EventInput>) => [...accepted.values()].map((input) => {
@@ -298,7 +298,7 @@ describe('保存済みPRの照会', () => {
     } });
     expect(command.run).toHaveBeenCalledTimes(3);
     expect(command.run).toHaveBeenCalledWith(expect.objectContaining({ executable: 'gh',
-      args: ['pr', 'view', pr.url, '--json', 'number,url,state,headRefName,baseRefName,mergeable'],
+      args: ['pr', 'view', pr.url, '--json', 'number,url,state,headRefName,baseRefName,mergeable,headRefOid'],
     }), expect.any(Object));
   });
 
@@ -377,7 +377,7 @@ describe('保存済みPRの照会', () => {
     await observePullRequest(pr, command, h.observations, io, '/config');
     expect(observedKinds(h.accepted)).toEqual(['pr_changed']);
     expect(command.run).toHaveBeenCalledWith(expect.objectContaining({ executable: 'gh',
-      args: ['pr', 'view', pr.url, '--json', 'number,url,state,headRefName,baseRefName,mergeable'],
+      args: ['pr', 'view', pr.url, '--json', 'number,url,state,headRefName,baseRefName,mergeable,headRefOid'],
       cwd: '/repo', maxOutputBytes: 16384 }), io);
   });
 
@@ -395,15 +395,26 @@ describe('保存済みPRの照会', () => {
       expect(h.accept).not.toHaveBeenCalled();
     });
 
-  it('awaiting_merge以外を照会せず、OPENは正常として回復する', async () => {
+  it('再開後のPRは新しい先端を返し、マージ待ちの通知は発行しない', async () => {
     const h = harness();
-    const command = commandWith(prResponse());
-    await observePullRequest({ ...pr, awaitingMerge: false }, command, h.observations, options(), '/config');
-    expect(command.run).not.toHaveBeenCalled();
+    const headRefOid = 'a'.repeat(40);
+    const reopened = { ...pr, awaitingMerge: false };
+    await expect(observePullRequest(reopened, commandWith({ ...prResponse('OPEN'), headRefOid, mergeable: 'CONFLICTING' }),
+      h.observations, options(), '/config')).resolves.toBe(headRefOid);
+    const command = commandWith({ ...prResponse(), headRefOid });
+    await expect(observePullRequest(reopened, command, h.observations, options(), '/config')).resolves.toBeUndefined();
+    expect(h.accepted.size).toBe(0);
     await observePullRequest(pr, command, h.observations, options(), '/config');
     await observePullRequest(pr, commandWith(prResponse('OPEN')), h.observations, options(), '/config');
     await observePullRequest(pr, command, h.observations, options(), '/config');
     expect(h.accepted.size).toBe(2);
+  });
+
+  it.each([undefined, 'invalid', null])('先端 SHA が %j でも PR の競合を通知する', async (headRefOid) => {
+    const h = harness();
+    const command = commandWith({ ...prResponse('OPEN'), mergeable: 'CONFLICTING', headRefOid });
+    await expect(observePullRequest(pr, command, h.observations, options(), '/config')).resolves.toBeUndefined();
+    expect(observedKinds(h.accepted)).toEqual(['pr_conflicting']);
   });
 
   it('照会完了時に取り消されていたら結果を発行しない', async () => {
@@ -543,7 +554,7 @@ it('組立済みの見張りは各周期で観測し、停止後には再開し�
   const source: DaemonWatchSource = { runs: vi.fn().mockResolvedValue([]), run: vi.fn(), pullRequests: vi.fn().mockResolvedValue([]),
     inquiries: vi.fn().mockResolvedValue(undefined), launches: vi.fn().mockResolvedValue([]), directories: vi.fn().mockResolvedValue([]) };
   const watchers = startDaemonWatchers({ configDirectory: '/config', source, processes: { inspect: vi.fn() }, commands: { run: vi.fn() }, records: h.records,
-    ingress: { accept: h.accept }, filesChanged: vi.fn(), now: Date.now, onError: vi.fn() });
+    ingress: { accept: h.accept }, refreshPrSummary: vi.fn(), filesChanged: vi.fn(), now: Date.now, onError: vi.fn() });
   await watchers.drain();
   expect(source.runs).toHaveBeenCalledTimes(1);
   await vi.advanceTimersByTimeAsync(15_000);
@@ -557,6 +568,49 @@ it('組立済みの見張りは各周期で観測し、停止後には再開し�
   expect(h.accept).not.toHaveBeenCalled();
 });
 
+it.each([{ paused: true }, { goalFinished: true }])('observes a PR for its summary without changing Manager notification records (%j)', async (state) => {
+  const h = harness();
+  let target = pr;
+  const head = 'a'.repeat(40);
+  const response = { ...prResponse('OPEN'), mergeable: 'CONFLICTING', headRefOid: head };
+  const commands = commandWith(response);
+  const onError = vi.fn();
+  const refreshPrSummary = vi.fn();
+  const writes = vi.spyOn(h.records, 'write');
+  const source: DaemonWatchSource = { runs: async () => [], run: vi.fn(), pullRequests: async () => [target],
+    inquiries: async () => {}, launches: async () => [], directories: async () => [] };
+  const watchers = startDaemonWatchers({ configDirectory: '/config', source, processes: { inspect: vi.fn() }, commands,
+    records: h.records, ingress: { accept: h.accept }, refreshPrSummary, filesChanged: vi.fn(), now: Date.now, onError });
+  const poll = async () => { watchers.changed(); await watchers.drain(); };
+  const unavailable = new GithubAccountUnavailableError('missing-account');
+  try {
+    await watchers.drain();
+    commands.run.mockRejectedValueOnce(unavailable);
+    await poll();
+    expect(observedKinds(h.accepted)).toEqual(['pr_conflicting', 'watch_failed']);
+
+    target = { ...pr, ...state };
+    writes.mockClear();
+    h.accept.mockClear();
+    onError.mockClear();
+    refreshPrSummary.mockClear();
+    const failed = new Error('PR request failed');
+    for (const error of [failed, failed, failed, unavailable]) {
+      commands.run.mockRejectedValueOnce(error);
+      await poll();
+      expect(onError).toHaveBeenLastCalledWith(target, error);
+    }
+    expect(onError).toHaveBeenCalledTimes(4);
+    expect(refreshPrSummary).not.toHaveBeenCalled();
+    await poll();
+    expect(refreshPrSummary).toHaveBeenCalledExactlyOnceWith(pr.repositoryDirectory,
+      { managerId: pr.conversationId, goalId: pr.goalId, number: pr.number, url: pr.url,
+        headBranch: pr.headBranch, baseBranch: pr.baseBranch, head }, expect.any(AbortSignal));
+    expect(h.accept).not.toHaveBeenCalled();
+    expect(writes).not.toHaveBeenCalled();
+  } finally { await watchers.close(); }
+});
+
 it('長く動く run でも時間による異常イベントを発行しない', async () => {
   const h = harness();
   const target = { ...run, startedAt: '2020-01-01T00:00:00.000Z' };
@@ -568,7 +622,7 @@ it('長く動く run でも時間による異常イベントを発行しない',
   const inspect = vi.fn(async () => ({ kind: 'alive' as const, owner: target.owner! }));
   const errors = vi.fn();
   const watchers = startDaemonWatchers({ configDirectory: '/config', source, processes: { inspect }, commands: { run: vi.fn() }, records: h.records,
-    ingress: { accept: h.accept }, filesChanged: vi.fn(), now: Date.now, onError: errors });
+    ingress: { accept: h.accept }, refreshPrSummary: vi.fn(), filesChanged: vi.fn(), now: Date.now, onError: errors });
   try {
     await watchers.drain();
     for (let day = 0; day < 3; day++) {
@@ -590,7 +644,8 @@ it('組立済みのrun監視が保存状態を再確認し、Ingressへ観測だ
     launches: vi.fn().mockResolvedValue([]), directories: vi.fn().mockResolvedValue([]) };
   const errors = vi.fn();
   const watchers = startDaemonWatchers({ configDirectory: '/config', source, processes: { inspect: vi.fn().mockResolvedValue({ kind: 'dead' }) },
-    commands: { run: vi.fn() }, records: h.records, ingress: { accept: h.accept }, filesChanged: vi.fn(), now: Date.now, onError: errors });
+    commands: { run: vi.fn() }, records: h.records, ingress: { accept: h.accept }, refreshPrSummary: vi.fn(),
+    filesChanged: vi.fn(), now: Date.now, onError: errors });
   await watchers.drain();
   expect(source.run).toHaveBeenCalledWith(run.targetId);
   expect(observedKinds(h.accepted)).toEqual(['run_process_lost']);

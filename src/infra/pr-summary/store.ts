@@ -1,17 +1,23 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { lstat, mkdir, readdir, realpath, unlink } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { z } from 'zod/v4';
+import { createLogger } from '../../shared/utils/index.js';
 import { FileAsyncLock } from '../daemon/lock.js';
-import { hasCode, readPrivateFile, writePrivateFile } from '../daemon/privateFile.js';
+import { hasCode, readPrivateFile, syncPrivateDirectory, writePrivateFile } from '../daemon/privateFile.js';
 import { isGoalCommitIncluded, runGoalGit } from '../goals/git-command.js';
 import { buildSummaryGitEnvironment } from './git.js';
 
 const KEY = /^(?:pr|run|goal)-[0-9a-f]{64}$/u;
 const SUMMARY_LIMIT = 32 * 1024 * 1024;
 const metadataSchema = z.object({ title: z.string(), head: z.string().optional(), published: z.literal(true).optional(),
-  task: z.string().optional(), runDirectory: z.string().optional(), reportDirectory: z.string().optional() });
+  task: z.string().optional(), runDirectory: z.string().optional(), reportDirectory: z.string().optional(),
+  bodyPublicationPending: z.literal(true).optional() });
 type SummaryMetadata = z.infer<typeof metadataSchema>;
+const generationSchema = z.uuid();
+const storedMetadataSchema = metadataSchema.extend({ htmlGeneration: generationSchema.optional() });
+type StoredSummaryMetadata = z.infer<typeof storedMetadataSchema>;
+const log = createLogger('pr-summary');
 
 export function summaryKey(kind: 'pr' | 'run' | 'goal', value: string): string {
   return `${kind}-${createHash('sha256').update(value).digest('hex')}`;
@@ -39,8 +45,9 @@ function summaryPath(root: string, key: string, extension: 'html' | 'json'): str
 }
 
 export async function readSummaryPage(cwd: string, key: string): Promise<Buffer | undefined> {
-  if (key.startsWith('pr-') && (await readSummaryMetadata(cwd, key))?.published !== true) return undefined;
-  return readPrivateFile(summaryPath(await directory(cwd), key, 'html'), SUMMARY_LIMIT);
+  const root = await directory(cwd);
+  if (key.startsWith('pr-')) return readPublishedPage(root, key, (path) => readPrivateFile(path, SUMMARY_LIMIT));
+  return readPrivateFile(summaryPath(root, key, 'html'), SUMMARY_LIMIT);
 }
 
 async function storedSummaryFile(path: string) {
@@ -51,20 +58,46 @@ async function storedSummaryFile(path: string) {
 }
 
 export async function hasPublishedSummaryPage(cwd: string, key: string): Promise<boolean> {
-  const metadata = await readSummaryMetadata(cwd, key);
-  if (metadata?.published !== true) return false;
-  const html = await storedSummaryFile(summaryPath(await directory(cwd), key, 'html'));
-  return html?.isFile() === true;
+  return (await readPublishedPage(await directory(cwd), key, () => true)) === true;
 }
 
 export async function readSummaryMetadata(cwd: string, key: string): Promise<SummaryMetadata | undefined> {
-  const content = await readPrivateFile(summaryPath(await directory(cwd), key, 'json'), 64 * 1024);
+  const root = await directory(cwd);
+  if (key.startsWith('pr-')) return readPublishedPage(root, key, (_path, metadata) => metadataSchema.parse(metadata));
+  const stored = await readStoredMetadata(root, key);
+  return stored === undefined ? undefined : metadataSchema.parse(stored);
+}
+
+async function readStoredMetadata(root: string, key: string): Promise<StoredSummaryMetadata | undefined> {
+  const content = await readPrivateFile(summaryPath(root, key, 'json'), 64 * 1024);
   if (content === undefined) return undefined;
-  const metadata = metadataSchema.parse(JSON.parse(content.toString('utf8')));
+  const metadata = storedMetadataSchema.parse(JSON.parse(content.toString('utf8')));
   if (metadata.head === undefined && (!key.startsWith('run-') || metadata.published === true)) {
     throw new Error('Published or goal summary commit is unavailable');
   }
   return metadata;
+}
+
+function publishedHtmlName(key: string, generation: string): string {
+  return `${key}.${generation}.html`;
+}
+
+async function readPublishedPage<T>(root: string, key: string,
+  read: (path: string, metadata: StoredSummaryMetadata) => T | undefined | Promise<T | undefined>,
+): Promise<T | undefined> {
+  let metadata = await readStoredMetadata(root, key);
+  while (metadata?.published === true && metadata.htmlGeneration !== undefined) {
+    const path = join(root, publishedHtmlName(key, metadata.htmlGeneration));
+    if ((await storedSummaryFile(path))?.isFile()) {
+      const result = await read(path, metadata);
+      if (result !== undefined) return result;
+    }
+    // A reader can lose the previous HTML to cleanup after reading its reference.
+    const latest = await readStoredMetadata(root, key);
+    if (latest?.htmlGeneration === metadata.htmlGeneration) return undefined;
+    metadata = latest;
+  }
+  return undefined;
 }
 
 export async function listSummaryPages(cwd: string): Promise<readonly { key: string; title: string }[]> {
@@ -75,12 +108,15 @@ export async function listSummaryPages(cwd: string): Promise<readonly { key: str
   });
   const pages: { key: string; title: string }[] = [];
   for (const file of files) {
-    if (!file.isFile() || !file.name.endsWith('.html')) continue;
+    if (!file.isFile() || !file.name.endsWith('.json')) continue;
     const key = file.name.slice(0, -5);
     if (!KEY.test(key)) continue;
-    const metadata = await readSummaryMetadata(cwd, key);
-    if (metadata !== undefined && (!key.startsWith('pr-') || metadata.published === true)) {
-      pages.push({ key, title: metadata.title });
+    if (key.startsWith('pr-')) {
+      const title = await readPublishedPage(root, key, (_path, metadata) => metadata.title);
+      if (title !== undefined) pages.push({ key, title });
+    } else if ((await storedSummaryFile(summaryPath(root, key, 'html')))?.isFile()) {
+      const metadata = await readStoredMetadata(root, key);
+      if (metadata !== undefined) pages.push({ key, title: metadata.title });
     }
   }
   return pages;
@@ -114,15 +150,16 @@ export async function readSummaryReportSnapshot(cwd: string, goalId: string, run
   return file === undefined ? undefined : reportSnapshot.parse(JSON.parse(file.toString('utf8')));
 }
 
-export async function readPublishedSummaryMetadata(cwd: string, key: string, signal: AbortSignal) {
+export async function readPublishedSummaryMetadata(cwd: string, key: string, signal: AbortSignal): Promise<SummaryMetadata | undefined> {
   const name = `${key}.json`;
   const root = await directory(cwd);
   const stat = await storedSummaryFile(summaryPath(root, key, 'json'));
   if (!stat?.isFile() || stat.nlink !== 1) return undefined;
   await assertIgnoredSummaryFile(cwd, name, signal);
-  const metadata = await readSummaryMetadata(cwd, key);
-  const html = await storedSummaryFile(summaryPath(root, key, 'html'));
-  return metadata?.published === true && html?.isFile() ? metadata : undefined;
+  return readPublishedPage(root, key, async (path, metadata) => {
+    await assertIgnoredSummaryFile(cwd, basename(path), signal);
+    return (await storedSummaryFile(path))?.isFile() ? metadataSchema.parse(metadata) : undefined;
+  });
 }
 
 export async function writeSummaryReportSnapshot(
@@ -137,20 +174,71 @@ export async function writeSummaryReportSnapshot(
   await writePrivateFile(join(root, filename), body, signal, { directoryExists: true });
 }
 
+async function removeUnreferencedPrPages(cwd: string, root: string, key: string, metadataSynced: boolean): Promise<void> {
+  if (await directory(cwd) !== root) throw new Error('Summary directory changed');
+  const committed = await readStoredMetadata(root, key);
+  // A failed directory sync can follow a successful metadata replacement.
+  if (!metadataSynced) await syncPrivateDirectory(root);
+  const current = committed?.htmlGeneration;
+  const prefix = `${key}.`;
+  for (const file of await readdir(root, { withFileTypes: true })) {
+    if (!file.isFile() || !file.name.startsWith(prefix) || !file.name.endsWith('.html')) continue;
+    const generation = file.name.slice(prefix.length, -5);
+    if (generation !== current && generationSchema.safeParse(generation).success) {
+      await unlink(join(root, file.name)).catch((error: unknown) => { if (!hasCode(error, 'ENOENT')) throw error; });
+    }
+  }
+}
+
 export async function withSummaryPublication(
   cwd: string, key: string, signal: AbortSignal,
-  publish: (write: (html: string, metadata: SummaryMetadata) => Promise<void>) => Promise<void>,
+  publish: (
+    write: (html: string, metadata: SummaryMetadata) => Promise<void>,
+    writeMetadata: (metadata: SummaryMetadata) => Promise<void>,
+  ) => Promise<void>,
 ): Promise<void> {
   const root = await ensureSummaryDirectory(cwd, signal);
   const htmlPath = summaryPath(root, key, 'html');
   const metadataPath = summaryPath(root, key, 'json');
+  const pr = key.startsWith('pr-');
   await new FileAsyncLock().exclusiveWithAcquisitionTimeout(join(root, `${key}.lock`), async () => {
-    await assertIgnoredSummaryFile(cwd, `${key}.html`, signal);
+    if (!pr) await assertIgnoredSummaryFile(cwd, `${key}.html`, signal);
     await assertIgnoredSummaryFile(cwd, `${key}.json`, signal);
+    const saveMetadata = async (metadata: StoredSummaryMetadata) => {
+      if (await directory(cwd) !== root) throw new Error('Summary directory changed');
+      await writePrivateFile(metadataPath, JSON.stringify(metadata), signal);
+    };
     await publish(async (html, metadata) => {
       if (Buffer.byteLength(html) > SUMMARY_LIMIT || await directory(cwd) !== root) throw new Error('Invalid summary publication');
-      await writePrivateFile(htmlPath, html, signal);
-      await writePrivateFile(metadataPath, JSON.stringify(metadata), signal);
+      if (!pr) {
+        await writePrivateFile(htmlPath, html, signal);
+        await saveMetadata(metadata);
+        return;
+      }
+      const htmlGeneration = randomUUID();
+      const filename = publishedHtmlName(key, htmlGeneration);
+      await assertIgnoredSummaryFile(cwd, filename, signal);
+      if (await directory(cwd) !== root) throw new Error('Summary directory changed');
+      let metadataSynced = false;
+      try {
+        await writePrivateFile(join(root, filename), html, signal);
+        await saveMetadata({ ...metadata, htmlGeneration });
+        metadataSynced = true;
+      } finally {
+        await removeUnreferencedPrPages(cwd, root, key, metadataSynced).catch((error: unknown) => {
+          log.warn('Unreferenced PR summary cleanup failed', { kind: error instanceof Error ? error.name : 'UnknownError' });
+        });
+      }
+    }, async (metadata) => {
+      if (!pr) {
+        await saveMetadata(metadata);
+        return;
+      }
+      const current = await readStoredMetadata(root, key);
+      if (current?.published !== true || current.htmlGeneration === undefined) {
+        throw new Error('Published PR summary generation is unavailable');
+      }
+      await saveMetadata({ ...metadata, htmlGeneration: current.htmlGeneration });
     });
   }, { signal, timeoutMs: 5000 });
 }

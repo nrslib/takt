@@ -3,7 +3,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import * as crypto from 'node:crypto';
 import { once } from 'node:events';
 import { createServer, request as httpRequest } from 'node:http';
-import { cp, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, delimiter, dirname, join, resolve } from 'node:path';
@@ -20,6 +20,7 @@ import { invalidateAllResolvedConfigCache, invalidateGlobalConfigCache } from '.
 import { conversationId } from '../infra/conversations/identity.js';
 import { FileAsyncLock } from '../infra/daemon/lock.js';
 import { DaemonPersistedFiles } from '../infra/daemon/persistedFiles.js';
+import * as privateFiles from '../infra/daemon/privateFile.js';
 import { initGitProvider } from '../infra/git/index.js';
 import { withGoalAgreementLock } from '../infra/goals/agreement-lock.js';
 import { completeGoal } from '../infra/goals/integration.js';
@@ -218,7 +219,9 @@ describe('publication of a non-goal PR result summary', () => {
     const pages = await listSummaryPages(cwd);
     expect(pages).toHaveLength(1);
     const key = pages[0]!.key;
-    return { key, html: await readFile(join(cwd, '.takt', 'summaries', `${key}.html`), 'utf8') };
+    const page = await readSummaryPage(cwd, key);
+    if (page === undefined) throw new Error('Missing saved summary');
+    return { key, html: page.toString('utf8') };
   }
 
   it.runIf(process.platform !== 'win32').each(['SYSTEM', 'GLOBAL'] as const)(
@@ -468,7 +471,10 @@ describe('publication of a non-goal PR result summary', () => {
         expect(close).toHaveBeenCalledOnce();
         expect(receivedImages).toEqual([RED_PIXEL_PNG]);
         expect(readSummaryPresentation(Buffer.from(initial.html)).media?.screenshots).toEqual([RED_PIXEL_PNG]);
-        expect(git(['check-ignore', '.takt/summaries/' + initial.key + '.html'])).not.toBe('');
+        const pages = (await readdir(join(cwd, '.takt', 'summaries')))
+          .filter(name => name.startsWith(`${initial.key}.`) && name.endsWith('.html'));
+        expect(pages).toHaveLength(1);
+        expect(git(['check-ignore', `.takt/summaries/${pages[0]}`])).not.toBe('');
         expect(await readFile(report, 'utf8')).toBe('Initial report\n');
         expect(body).toContain('assets/' + first);
         const initialBody = body;
@@ -1838,8 +1844,9 @@ describe('publication of a non-goal PR result summary', () => {
           if (mode === 'advanced head') await fixture.advanceHead();
           if (mode === 'revised goal') await expect(revise()).resolves.toMatchObject({ acceptanceCriteriaVersion: 2 });
           if (mode === 'other run') {
-            const metadata = await readSummaryMetadata(cwd, initial.key);
-            await writeFile(join(cwd, '.takt', 'summaries', initial.key + '.json'),
+            const path = join(cwd, '.takt', 'summaries', initial.key + '.json');
+            const metadata = JSON.parse(await readFile(path, 'utf8')) as Record<string, unknown>;
+            await writeFile(path,
               JSON.stringify({ ...metadata, runDirectory: join(fixture.fixture, 'runs', 'another') }));
           }
           if (pausedCommand !== undefined) {
@@ -2568,7 +2575,7 @@ describe('publication of a non-goal PR result summary', () => {
       .mockResolvedValue({ screenshots: images, recordings: { cli: recording }, skipped: [] });
     const runDirectory = join(fixture.fixture, 'runs', 'untracked-attachments');
     const workflow = createWorkflowPrSummary({ task: 'Review multiple PRs', runDirectory, reportDirectory: join(runDirectory, 'reports') }, false);
-    const pages = new Map<string, { path: string; html: string }>();
+    const pages = new Map<string, { key: string; html: string }>();
     try {
       for (const target of targets) {
         await workflow.publish({ cwd, executionDirectory: cwd, url: target, head: first, captureDiff: true });
@@ -2576,15 +2583,15 @@ describe('publication of a non-goal PR result summary', () => {
         expect(await readFile(failedReadsPath, 'utf8')).toBe('failed\n');
         expect(await readFile(bodyPath, 'utf8')).toContain('![Screenshot 2](./');
         const key = summaryKey('pr', summaryPrTarget(target).key);
-        const path = join(cwd, '.takt', 'summaries', key + '.html');
-        const html = await readFile(path, 'utf8');
-        expect(readSummaryPresentation(Buffer.from(html)).media).toEqual({ screenshots: images, recordings: { cli: recording } });
-        pages.set(target, { path, html });
+        const page = await readSummaryPage(cwd, key);
+        if (page === undefined) throw new Error('Missing saved summary');
+        expect(readSummaryPresentation(page).media).toEqual({ screenshots: images, recordings: { cli: recording } });
+        pages.set(target, { key, html: page.toString('utf8') });
         await rm(readFailurePath);
       }
       await workflow.finish();
-      for (const [target, { path, html }] of pages) {
-        expect(await readFile(path, 'utf8')).toBe(html);
+      for (const [target, { key, html }] of pages) {
+        expect((await readSummaryPage(cwd, key))?.toString('utf8')).toBe(html);
         const { bodyPath, requestsPath } = fixture.paths[target]!;
         const updated = await readFile(bodyPath, 'utf8');
         expect(updated).toContain('![Screenshot 1](https://github.com/user-attachments/assets/initial-1)');
@@ -2851,7 +2858,8 @@ describe('publication of a non-goal PR result summary', () => {
     const reportDirectory = join(foreignRun, 'reports');
     await mkdir(reportDirectory, { recursive: true });
     await writeFile(join(reportDirectory, 'summary.md'), '## Requirement Fulfillment\n- Fixture task — Fulfilled — Unrelated report');
-    const recorded = { title: 'Unrelated task', head: first, published: true, runDirectory: foreignRun, reportDirectory };
+    const saved = JSON.parse(await readFile(join(cwd, metadata), 'utf8')) as Record<string, unknown>;
+    const recorded = { ...saved, title: 'Unrelated task', runDirectory: foreignRun, reportDirectory };
     await writeFile(join(cwd, metadata), JSON.stringify(recorded));
     if (tracked) {
       const blob = git(['hash-object', '-w', '--stdin'], JSON.stringify(recorded));
@@ -2876,25 +2884,63 @@ describe('publication of a non-goal PR result summary', () => {
   it('leaves the previous metadata and PR body intact when HTML cannot be written and retries the same head', async () => {
     await publish(first);
     const key = summaryKey('pr', url);
-    const path = join(cwd, '.takt', 'summaries', `${key}.html`);
-    const backup = `${path}.backup`;
     const before = await savedPage();
     const previousBody = body;
-    await rename(path, backup);
-    await mkdir(path);
+    const write = privateFiles.writePrivateFile;
+    const failure = vi.spyOn(privateFiles, 'writePrivateFile').mockImplementation(async (...args) => {
+      const path = args[0];
+      if (basename(path).startsWith(`${key}.`) && path.endsWith('.html')) throw new Error('Fixture HTML write failure');
+      await write(...args);
+    });
     remoteHead = second;
-    await publish(second, first);
+    try { await publish(second, first); }
+    finally { failure.mockRestore(); }
     expect(await readSummaryMetadata(cwd, key)).toMatchObject({ head: first, published: true });
-    expect(await readFile(backup, 'utf8')).toBe(before.html);
+    expect(await savedPage()).toEqual(before);
     expect(body).toBe(previousBody);
 
-    await rm(path, { recursive: true });
-    await rename(backup, path);
     body = original;
     await publish(second, first);
     expect((await savedPage()).html).toContain(second);
     expect(await readSummaryMetadata(cwd, key)).toMatchObject({ head: second, published: true });
     expect(body).toContain(start);
+  });
+
+  it('keeps the referenced HTML if the metadata write reports a failure after replacement', async () => {
+    await publish(first);
+    const { key } = await savedPage();
+    const previousBody = body;
+    const write = privateFiles.writePrivateFile;
+    const failure = vi.spyOn(privateFiles, 'writePrivateFile').mockImplementation(async (...args) => {
+      await write(...args);
+      if (basename(args[0]) === `${key}.json`) throw new Error('Fixture sync failure after metadata replacement');
+    });
+    remoteHead = second;
+    try { await publish(second, first); }
+    finally { failure.mockRestore(); }
+    expect(await readSummaryMetadata(cwd, key)).toMatchObject({ head: second, published: true });
+    expect((await savedPage()).html).toContain(`Commit <code>${second}</code>`);
+    expect(body).toBe(previousBody);
+  });
+
+  it('resolves the current HTML if the previous generation is removed during a read', async () => {
+    await publish(first);
+    const { key } = await savedPage();
+    const read = privateFiles.readPrivateFile;
+    let advanced = false;
+    const replaceAfterRead = vi.spyOn(privateFiles, 'readPrivateFile').mockImplementation(async (...args) => {
+      const result = await read(...args);
+      if (!advanced && basename(args[0]) === `${key}.json`) {
+        advanced = true;
+        remoteHead = second;
+        await publish(second, first);
+      }
+      return result;
+    });
+    try {
+      expect((await readSummaryPage(cwd, key))?.toString('utf8')).toContain(`Commit <code>${second}</code>`);
+      expect(advanced).toBe(true);
+    } finally { replaceAfterRead.mockRestore(); }
   });
 
   it.each(['advanced', 'advanced without report', 'no conflict', 'conflict resolved', 'conflict unresolved', 'unchanged', 'rejected'] as const)('publishes only a successful sync which advances the remote: %s', async (outcome) => {
