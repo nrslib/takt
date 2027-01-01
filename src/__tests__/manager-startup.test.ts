@@ -164,7 +164,7 @@ describe('daemon manager runtime preparation', () => {
     doubles.preflight.mockImplementationOnce(async ({ outputSchema }) => {
       assertStrictStructuredOutputSchema(outputSchema);
       validateStructuredOutputAgainstSchema({ message: '確認', summary: {
-        title: null, objective: 'CSV出力', outOfScope: [], acceptanceCriteria: ['CSV取得'], repositoryDirectory: null,
+        title: null, objective: 'CSV出力', compatibility: '既存の列順を維持する', outOfScope: [], acceptanceCriteria: ['CSV取得'], repositoryDirectory: null,
         startBranch: null, integrationBranch: null, constraints: [], specifications: null,
       } }, outputSchema);
     });

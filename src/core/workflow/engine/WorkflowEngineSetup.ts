@@ -550,7 +550,7 @@ export function createWorkflowEngineServices(params: WorkflowEngineSetupParams):
         reportNames,
       );
     },
-    finishReportExecution: (id, completed) => params.sharedRuntime.reportExecutions!.finish(id, completed),
+    finishReportExecution: (...args) => params.sharedRuntime.reportExecutions!.finish(...args),
     carryReportsIntoActiveExecution: (subStep, parallelParentStepName, reportNames) => {
       const reportExecutions = params.sharedRuntime.reportExecutions!;
       const identity = buildParallelSubStepReportIdentity(subStep, parallelParentStepName);
@@ -723,6 +723,9 @@ export function createWorkflowEngineServices(params: WorkflowEngineSetupParams):
         resumeStepName,
         workflowStack,
       );
+      if (params.sharedRuntime.reportExecutions?.reviewEvidenceEnabled) {
+        params.emitEvent('step:reviewable', step, response, instruction, resumeStepName, workflowStack);
+      }
     },
     emitCollectedReports: () => {
       for (const {

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type Ref } from 'react';
 import type { Goal } from '../../../../src/features/web-ui/director-api.js';
 import { deriveGoalTitle } from '../../../../src/shared/utils/goal-title.js';
 import { RELEASE_UNCONFIRMED_LABEL } from '../../shared/acceptance.js';
@@ -156,9 +156,14 @@ export function useGoalDeletion(available: boolean, refresh: () => void, goals: 
     cancelConfirmation: () => setConfirmation(null) };
 }
 
-export function GoalDeletionCheckbox({ goal, deletion }: { goal: Goal; deletion: ReturnType<typeof useGoalDeletion> }) {
+export function GoalDeletionCheckbox({ goal, deletion, focus }: {
+  goal: Goal;
+  deletion: ReturnType<typeof useGoalDeletion>;
+  focus?: { key: string; ref: Ref<HTMLInputElement> };
+}) {
   if (!deletion.available || goal.deletionVersion === undefined) return null;
-  return <label className="goal-selection"><input type="checkbox" checked={deletion.selected.has(goal.id)} disabled={!deletion.canSelect(goal)}
+  return <label className="goal-selection"><input type="checkbox" ref={focus?.ref} data-focus-key={focus?.key}
+    checked={deletion.selected.has(goal.id)} disabled={!deletion.canSelect(goal)}
     onChange={() => deletion.toggle(goal)} aria-label={`${titleOf(goal)} · ${goal.repository} · ${goal.goalId} を削除対象に選択`} /></label>;
 }
 

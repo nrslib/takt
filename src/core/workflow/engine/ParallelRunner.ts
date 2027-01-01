@@ -14,6 +14,8 @@ import type {
   WorkflowMaxSteps,
   WorkflowResumePointEntry,
 } from '../../models/types.js';
+import type { InjectedReport } from '../instruction/prepared-instruction.js';
+import { stepReportExecutionArgs } from '../step-completion.js';
 import { isDynamicParallelSubSteps } from '../../models/types.js';
 import { runAgent } from '../../../agents/runner.js';
 import type { Phase1RecoveryContext } from '../../../shared/types/phase1-recovery.js';
@@ -343,7 +345,7 @@ export interface ParallelRunnerDeps {
   readonly emitEvent: (event: string, ...args: unknown[]) => void;
   readonly getWorkflowCallRunner?: () => WorkflowCallRunner;
   readonly beginReportExecution?: (step: WorkflowStep, parallelParentStepName: string) => string | undefined;
-  readonly finishReportExecution?: (id: string, completed: boolean) => void;
+  readonly finishReportExecution?: (id: string, completed: boolean, reviewGatePending?: true) => void;
   readonly carryReportsIntoActiveExecution?: (
     step: WorkflowStep,
     parallelParentStepName: string,
@@ -912,7 +914,9 @@ export class ParallelRunner {
           await semaphore.acquire();
         }
         let reportExecution: string | undefined;
+        let injectedReports: readonly InjectedReport[] | undefined;
         let completed = false;
+        let pendingReportGate: true | undefined;
         try {
           throwIfAbortRequested();
           reportExecution = this.deps.beginReportExecution?.(subStep, step.name);
@@ -995,6 +999,7 @@ export class ParallelRunner {
             { gateFailure },
             machineCheckEntry,
           );
+          injectedReports = subInstruction.declaredReports ?? [];
           const phase1Instruction = [subInstruction.text, resolveLiveInterventionPrompt(
             liveIntervention, liveDelivery, this.deps.engineOptions.language,
           )]
@@ -1703,8 +1708,16 @@ export class ParallelRunner {
             machineCheckAbortController?.abort();
           }
           completed = result.response.status === 'done' && result.response.beforeReportGateFailed !== true;
+          if (completed && result.qualityGateFailure === true
+            && this.deps.engineOptions.sharedRuntime?.reportExecutions?.reviewEvidenceEnabled) {
+            pendingReportGate = true;
+          }
           this.deps.emitEvent('parallel:step_complete', result.subStep, result.response, result.instruction,
-            step.name, this.deps.getCurrentWorkflowStack?.() ?? []);
+            step.name, this.deps.getCurrentWorkflowStack?.() ?? [],
+            ...(result.qualityGateFailure === true ? [] : stepReportExecutionArgs(
+              this.deps.engineOptions, reportExecution, injectedReports,
+              step.inputReports !== undefined || subStep.inputReports !== undefined,
+            )));
           return result;
         } catch (error) {
           if (error instanceof WorkflowCallAbortedError && error.failure.kind === 'machine_check') {
@@ -1713,7 +1726,9 @@ export class ParallelRunner {
           throw error;
         } finally {
           parallelLogger?.flushSubStep(subStep.name);
-          if (reportExecution !== undefined) this.deps.finishReportExecution?.(reportExecution, completed);
+          if (reportExecution !== undefined) {
+            this.deps.finishReportExecution?.(reportExecution, completed, ...(pendingReportGate === true ? [pendingReportGate] as const : []));
+          }
           if (semaphore) {
             semaphore.release();
           }

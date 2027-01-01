@@ -6,6 +6,7 @@ import type { DaemonDisplayFiles } from '../../infra/daemon/displayFiles.js';
 import { DirectorManagerStateStore } from '../../infra/director/managerState.js';
 import { isGoalFinished } from '../../infra/goals/activity.js';
 import type { Goal } from '../../infra/goals/schema.js';
+import { isStaleRunningTask } from '../../infra/task/process.js';
 import { readWatchTasks, type WatchTask } from '../../infra/task/taskStateReader.js';
 import { createLogger } from '../../shared/utils/debug.js';
 import { getErrorMessage } from '../../shared/utils/error.js';
@@ -21,20 +22,27 @@ import { resolveWatchTaskRunDirectory } from '../tasks/taskStateWorktreeOwnershi
 import type { BoardActivity, BoardTask } from './director-api.js';
 import { runningWorkerReference } from './director-workers.js';
 import { dashboardId, goalBoardState, type BoardGoalObservation, type DirectorGoal, type directorInventory } from './director-view-data.js';
-import { readLocalRunWorkflow } from './run-store.js';
+import { readLocalRunProgress } from './run-store.js';
 import { currentRepositoryOwners } from './director-repositories.js';
 
 const log = createLogger('web-ui:director');
 
-async function runWorkflow(repository: string, task: WatchTask): Promise<string | undefined> {
+function displayWorkflowName(rawName: string): string | undefined {
+  const name = stripAnsi(rawName).trim();
+  const isPath = win32.isAbsolute(name) || /^(?:[a-z]:|(?:\.{1,2}|~)[/\\])/iu.test(name);
+  return name === '' || name === '.' || name === '..' || isPath ? undefined : sanitizeSensitiveText(name);
+}
+
+async function taskProgress(repository: string, task: WatchTask): Promise<Pick<BoardTask, 'workflow' | 'currentStep'> | undefined> {
   if (task.status !== 'running' || task.run_slug === undefined) return undefined;
-  const remote = task.remote_assignment;
-  if (remote !== undefined && (remote.executionId !== task.execution_id || remote.leaseExpiresAt <= Date.now())) return undefined;
   try {
     const runDirectory = resolveWatchTaskRunDirectory(repository, task);
-    const name = stripAnsi(await readLocalRunWorkflow(runDirectory, task.run_slug)).trim();
-    const isPath = win32.isAbsolute(name) || /^(?:[a-z]:|(?:\.{1,2}|~)[/\\])/iu.test(name);
-    return name === '' || name === '.' || name === '..' || isPath ? undefined : sanitizeSensitiveText(name);
+    const { status, workflow, currentStep } = await readLocalRunProgress(runDirectory, task.run_slug);
+    const step = status === 'running' && currentStep !== undefined ? stripAnsi(currentStep).trim() : '';
+    return {
+      workflow: displayWorkflowName(workflow),
+      ...(step === '' ? {} : { currentStep: sanitizeSensitiveText(step) }),
+    };
   } catch (error) {
     if (!hasCode(error, 'ENOENT')) log.warn('Cannot read Board run metadata', { project: repository, reason: getErrorMessage(error) });
     return undefined;
@@ -45,17 +53,31 @@ async function boardTask(repository: string, task: WatchTask): Promise<BoardTask
   return {
     id: dashboardId(JSON.stringify([repository, task.name])),
     name: sanitizeSensitiveText(stripAnsi(task.name)),
-    workflow: await runWorkflow(repository, task),
+    ...await taskProgress(repository, task),
     run: runningWorkerReference(repository, task),
   };
 }
 
-async function goalActivity(repository: string, tasks: readonly WatchTask[]): Promise<BoardActivity> {
-  const running = tasks.filter(({ status }) => status === 'running');
+function isCurrentRunningTask(task: WatchTask, runningOwners: Map<string, boolean>): boolean {
+  const { remote_assignment: remote, execution_id, owner_pid, owner_start_time } = task;
+  if (remote !== undefined) return remote.executionId === execution_id && remote.leaseExpiresAt > Date.now();
+  if (owner_pid == null) return true;
+
+  const key = JSON.stringify([owner_pid, owner_start_time ?? null]);
+  const observed = runningOwners.get(key);
+  if (observed !== undefined) return observed;
+  const running = !isStaleRunningTask(owner_pid, owner_start_time ?? undefined);
+  runningOwners.set(key, running);
+  return running;
+}
+
+async function goalActivity(repository: string, tasks: readonly WatchTask[], runningOwners: Map<string, boolean>): Promise<BoardActivity> {
+  const recordedRunning = tasks.filter(({ status }) => status === 'running');
+  const running = recordedRunning.filter((task) => isCurrentRunningTask(task, runningOwners));
   const finishing = running.filter(({ merge_task }) => merge_task === true);
   const queued = tasks.filter(({ status }) => status === 'pending');
   const active = [...finishing, ...running.filter(({ merge_task }) => merge_task !== true), ...queued];
-  if (active.length === 0) return { status: 'waiting' };
+  if (active.length === 0) return { status: recordedRunning.length === 0 ? 'waiting' : 'unavailable' };
   return {
     status: finishing.length > 0 ? 'finishing' : running.length > 0 ? 'running' : 'queued',
     tasks: await Promise.all(active.map((task) => boardTask(repository, task))),
@@ -92,6 +114,7 @@ export async function observeBoardGoals({ goals, managers }: ReturnType<typeof d
     const routing = new DaemonRouting(directory);
     const owners = await currentRepositoryOwners(routing, (error) => { throw error; });
     const pending = new Map<DirectorGoal, BoardGoalObservation>();
+    const runningOwners = new Map<string, boolean>();
     for (const [repository, candidates] of groups) {
       const owner = owners.get(repository);
       if (owner === undefined) continue;
@@ -115,7 +138,7 @@ export async function observeBoardGoals({ goals, managers }: ReturnType<typeof d
             const state = goalBoardState(current, inquiries, await preparedPrNumber(directory, repository, goal, tasks), tasks);
             pending.set(item, { ...state, title, objective, executionStatus, acceptanceCriteriaVersion, inquiries,
               deletionVersion: goalDeletionVersion(item.managerId, repository, goal),
-              activity: state.lane === 'work' ? await goalActivity(repository, tasks) : undefined });
+              activity: state.lane === 'work' ? await goalActivity(repository, tasks, runningOwners) : undefined });
           } catch (error) {
             log.warn('Cannot read Board goal state', { project: repository, goal: item.goal.id, reason: getErrorMessage(error) });
           }

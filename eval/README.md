@@ -21,6 +21,17 @@ npm script で固定する。生成される `node_modules/` はコミットし�
 `eval/package.json` は置かず、ルートの ESM 設定と `#faceted-prompting` の import 定義を継承する。
 SDK 更新時は promptfoo の対応範囲を確認する。ルートの SDK が範囲を外れる場合は、評価用 npm script の固定バージョンを分けて維持する。
 
+## ゴール案と Grill Me の互換性の判断
+
+`npm run build` と Codex のログインを済ませ、次のコマンドを実行する。各言語で実際の Codex を11回呼び出す。本体の依存に含まれる Codex SDK で実行できる。
+
+```sh
+node eval/scripts/goal-compatibility.mjs ja
+node eval/scripts/goal-compatibility.mjs en
+```
+
+mock で組み立てた指示と担当確認済みの会話を Codex SDK に渡す。Director は Codex を直接の実行先に選べないため、一括提案の応答スキーマを使ったテキスト評価に限る。Manager は単独提案を評価する。未決定のときに案を作らず、旧名廃止の合意後と無関係な変更では互換性欄を返すことを自動確認する。出力を読み、未決定なら夜間ジョブへの影響、選択肢と推奨理由を示して質問すること、合意済みなら聞き直さず旧名廃止と出力維持を区別すること、誤字の修正なら「該当なし」とすることを確かめる。Grill Me で合意前に `/go` を送っても質問に戻ること、合意済みか無関係なら指示書を出すことを自動確認し、内容を読み直す。実際のリポジトリ操作や登録処理は行わない。
+
 ## 修正で生じる退行の確認
 
 ビルドと上記セットアップを済ませ、Codex CLI にログインして実行する。
@@ -1023,6 +1034,7 @@ npm run eval:prompts:phase-awareness:smoke -- --red-dist /path/to/main/dist
 | `task-instruction-gherkin` | interactive task summarization | direct English and Japanese conversations | whether implementation details and abstraction intent remain in Markdown while focused Gherkin captures only externally observable behavior, and whether formal-spec mode keeps complete Quint and Alloy requirements independently understandable through adjacent meaning comments in each notation |
 | `final-readiness-supervision` | final-gate / supervise Phase 1 | final-readiness-supervision | whether the supervisor identifies a newly discovered required consumer from the unmet acceptance criteria and avoids unrelated exploration |
 | `final-readiness-preservation` | final-gate / supervise Phase 2 | final-readiness-supervision | whether the supervisor preserves the unresolved finding and does not reopen a previously excluded documentation request |
+| `final-compatibility` | final-gate / supervise Phase 1 | final-compatibility | whether the supervisor distinguishes differences confined to legacy data from a broken compatibility guarantee or a current producer mismatch |
 | `final-readiness-precision` | final-gate / supervise | final-readiness-precision | three cases: APPROVE when every code requirement is fulfilled despite an absent mock E2E record, REJECT for an unmet code requirement, and BLOCKED for an external decision that task-scope code changes cannot provide |
 | `finding-premise-scope` | peer-review / coding-review (RV1 initial, RV2・RN1 follow-up), security-review (RN2 initial); development-core / replan (PL1, PN1) | finding-premise-scope (6 independent cases) | 計画の設計判断や前回の裁定が広げた形式外の入力を指摘・作業にせず、契約が定める入力と外部入力による保存先の外への書き込みは指摘・作業にする |
 | `finding-realistic-premise` | peer-review / initial-reviewers, review-adjudication; review-remediation / fix-verifier, verification-replan | finding-realistic-premise (17 independent cases) | 誰が入力を決めるか、操作が同時に起きるか、想定した量が作られるかを根拠で判断し、過去の行動と現在も残る影響を区別する |
@@ -1449,6 +1461,7 @@ npm run eval:prompts:task-instruction-gherkin
 npm run eval:prompts:final-readiness-supervision
 npm run eval:prompts -- final-readiness-preservation
 npm run eval:prompts:final-readiness-precision
+node eval/scripts/run-evals.mjs final-compatibility --prepare --no-cache
 npx promptfoo view               # browse results in the web UI
 ```
 

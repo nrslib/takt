@@ -62,7 +62,9 @@ takt_check_goal_completion は保存 PR の head/base とマージ状態を照�
 
 会話ごとの常駐子プロセスがターン準備、AI、MCP、業務操作を担当し、daemon が受付・保存・配送・監視を担当します。人の入力とその他のイベントは別々のキューに入り、次のターンでは人の入力が優先されます。各キューは受付順、同じ会話は直列です。中断時も待機入力は保存されます。
 
-保存される情報は objective、outOfScope、acceptanceCriteria、constraints、specifications、workLog、質問と回答です。takt_record_goal_work_log は会話からも記録でき、kind: patrol は点検の記録を表します。
+ゴールの要約で compatibilityTruncated が true のときは、方針を判断する前に takt_get_goal の path: compatibility で末尾まで読みます。
+
+保存される情報は objective、outOfScope、acceptanceCriteria、compatibility、constraints、specifications、workLog、質問と回答です。takt_record_goal_work_log は会話からも記録でき、kind: patrol は点検の記録を表します。
 
 人は TUI の Ctrl+R や Slack の問い合わせスレッドで回答し、回答の出所と型が保存されます。旧承認記録は過去の記録の参照・取り下げに使われます。完成・中止時は問い合わせが閉じ、一時停止時は保持されます。
 

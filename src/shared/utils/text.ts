@@ -39,6 +39,15 @@ export function stripAnsi(text: string): string {
   return text.replace(ANSI_PATTERN, '');
 }
 
+const ANSI_OR_WHITESPACE = new RegExp(`${ANSI_PATTERN.source}|\\s+`, 'y');
+
+export function hasTextAfterAnsi(text: string, start = 0): boolean {
+  let cursor = start;
+  ANSI_OR_WHITESPACE.lastIndex = start;
+  while (ANSI_OR_WHITESPACE.test(text)) cursor = ANSI_OR_WHITESPACE.lastIndex;
+  return cursor < text.length;
+}
+
 /**
  * Sanitize terminal-bound text by removing ANSI escapes and visualizing control characters.
  */

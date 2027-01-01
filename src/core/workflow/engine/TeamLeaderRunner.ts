@@ -1437,6 +1437,7 @@ export class TeamLeaderRunner {
 
     const result: StepRunResult = {
       response: aggregatedResponse,
+      declaredReports: preparedInstruction.declaredReports ?? [],
       instruction,
       providerInfo: leaderProviderInfo,
       ...(terminalOperation !== undefined ? { terminalOperation } : {}),

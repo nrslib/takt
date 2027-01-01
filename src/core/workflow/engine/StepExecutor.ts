@@ -321,6 +321,7 @@ export interface PreparedNormalStepExecution {
   readonly phase1Instruction: string;
   readonly instructionWithoutLiveIntervention: string;
   readonly injectedReports: readonly InjectedReport[];
+  readonly declaredReports?: readonly InjectedReport[];
   readonly requiredReferenceContents?: readonly string[];
   readonly reportInputs?: Phase1ReportInputs;
   readonly reviewScope: TaskReviewScope;
@@ -1345,6 +1346,7 @@ export class StepExecutor {
         ? instructionWithoutLiveIntervention
         : this.appendLiveInterventionInstruction(instructionWithoutLiveIntervention, liveInterventionDelivery),
       injectedReports: instruction.injectedReports,
+      declaredReports: instruction.declaredReports,
       requiredReferenceContents: instruction.requiredReferenceContents,
       reportInputs: instruction.reportInputs,
       reviewScope: instruction.reviewScope,
@@ -1834,7 +1836,7 @@ export class StepExecutor {
         })),
       );
     }
-    return { ...instruction, reviewScope };
+    return { ...instruction, reviewScope, declaredReports: declaredReportInputs.flatMap(({ reports }) => reports) };
   }
 
   savePhase1ExecutionLog(

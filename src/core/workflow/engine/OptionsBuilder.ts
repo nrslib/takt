@@ -940,7 +940,7 @@ export class OptionsBuilder {
       sanitizeObservabilityText: this.engineOptions.sanitizeObservabilityText,
       reportContentSanitizer: this.engineOptions.reportContentSanitizer,
       onReportPersisted: (name, content) => this.engineOptions.sharedRuntime?.reportExecutions?.capture(
-        resolveReportDirectory(this.getCwd(), this.getReportDir()), name, content,
+        resolveReportDirectory(this.getCwd(), this.getReportDir()), name, content, step.name,
       ),
       getCurrentWorkflowStack: this.getCurrentWorkflowStack,
       childProcessEnv: this.engineOptions.childProcessEnv,

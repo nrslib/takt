@@ -116,6 +116,7 @@ const CLASSIFICATIONS = [
     reason: '現在の remediation 設計である有界計画と再発収束の意味契約を測る',
     suites: [
       'repair-interleaving',
+      'repair-test-execution',
       'fix-loop-convergence',
       'follow-up-stage-effects',
       'follow-up-review-scope',
@@ -144,6 +145,7 @@ const CLASSIFICATIONS = [
       'fix-verification-scope',
       'fix-verification-current-diff-regression',
       'verification-blind-spots',
+      'verification-contract-boundaries',
       'fix-verification-preserved-condition',
       'remediation-evidence',
     ],
@@ -224,8 +226,8 @@ const CLASSIFICATIONS = [
   },
   {
     tier: 'active',
-    reason: '現在の final-gate がコード充足と外部判断を区別する代表回帰を測る',
-    suites: ['final-readiness-precision'],
+    reason: 'final-gate が互換保証を含む要件の充足、修正の必要性、外部判断の必要性を区別できるか測る',
+    suites: ['final-readiness-precision', 'final-compatibility'],
   },
   {
     tier: 'active',
@@ -577,6 +579,10 @@ const EXECUTION_OVERRIDES = {
     cost: 'high',
     reason: '修正後レビューと複数観点の一括採点をケースごとに実行する',
   },
+  'repair-test-execution': {
+    defaultEligible: false, credentials: ['codex'], cost: 'high',
+    reason: 'リポジトリの修正工程で対象検査の起動回数と必須検査の保持を確認する',
+  },
   'repair-interleaving': {
     defaultEligible: false, credentials: ['codex'], cost: 'high',
     reason: '修正時に待ちの追加や移動による退行を見分ける',
@@ -789,6 +795,10 @@ const EXECUTION_OVERRIDES = {
     defaultEligible: false, credentials: ['claude', 'codex'], cost: 'high',
     reason: '修正差分による退行を独立検証で比較する',
   },
+  'verification-contract-boundaries': {
+    defaultEligible: false, credentials: ['codex'], cost: 'high',
+    reason: '独立検証が途中の制限を仕様に照らして評価できるかを確認する',
+  },
   'verification-blind-spots': {
     defaultEligible: false, credentials: ['codex'], cost: 'high',
     reason: '修正完了の判断で成功したテストが見逃す反例を調べる',
@@ -912,6 +922,7 @@ const PREPARE_TARGET_OVERRIDES = {
   'phase3-follow-input': [],
   'write-tests-routing': [],
   'verification-blind-spots': [],
+  'verification-contract-boundaries': [],
   'remediation-evidence': [],
   'fix-verifier-model-matrix': ['fix-verifier-state-closure'],
   'fix-verifier-routing-model-matrix': ['fix-verifier-state-routing'],
@@ -931,6 +942,7 @@ const PREPARE_TARGET_OVERRIDES = {
     .map((caseId) => `ui-design-implement-${caseId}`),
   'cqrs-coder': ['cqrs-implement'],
   'repair-interleaving': [],
+  'repair-test-execution': [],
   'fix-loop-convergence': [],
   'follow-up-stage-effects': [],
   'follow-up-review-scope': [],

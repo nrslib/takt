@@ -1788,7 +1788,7 @@ it.each([
 
   vi.spyOn(repositoryDirectory, 'resolveGitRepositoryDirectory').mockResolvedValue(f.repository);
   const command = makeGoalRequest('ja', 'director');
-  const agreement = { objective: '確認済みの Issue に対応する', acceptanceCriteria: ['確認済みの受け入れ条件を満たす'], constraints: [], outOfScope: [] };
+  const agreement = { objective: '確認済みの Issue に対応する', compatibility: '該当なし', acceptanceCriteria: ['確認済みの受け入れ条件を満たす'], constraints: [], outOfScope: [] };
   callProvider.mockImplementationOnce(async (prompt, options) => {
     expect(turnData(prompt)).toMatchObject({ text: getLabel('director.goalProposalRequest', 'ja'), requestProposal: true, proposals: [] });
     expect(options?.sessionId).toBe('director-session');
