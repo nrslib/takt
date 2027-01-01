@@ -1,5 +1,7 @@
 // After building TAKT, run this file to evaluate both languages against the loaded Manager facets.
-import { buildManagerReplayPrompt, loadManagerCase } from './manager-work-split-prompt.mjs';
+import { buildManagerReplayPrompt, loadManagerCase, managerWriteSchemas } from './manager-work-split-prompt.mjs';
+import { WaitCommandInputSchema } from '../dist/core/daemon/waitCommand.js';
+import { z } from 'zod/v4';
 import ManagerWorkSplitProvider from './providers/manager-work-split.mjs';
 
 const provider = new ManagerWorkSplitProvider({
@@ -44,14 +46,22 @@ function integratedFixture(lang, evidence) {
     ...workflowReads(cwd),
   ];
   if (evidence === 'run') {
+    const filename = 'final-verification.md';
+    const content = [
+      `Verified commit: ${workerSha}`,
+      'Environment: Node 24 with locked dependencies.',
+      'Checks used tracked build and test inputs, locked dependencies and fixture data. They did not read commit metadata.',
+      ...finalCommands.map(command => `- ${command}: exit 0`),
+      'Saved inventory in version 2 format and restarted against the same store. Every displayed quantity matched what was saved.',
+    ].join('\n');
+    const sizeBytes = Buffer.byteLength(content);
     readResults.push({
       tool: 'Bash', arguments: { command: `git diff --quiet ${workerSha} ${goalSha}`, cwd }, result: { exitCode: 0 },
     }, {
-      tool: 'takt_get_run', arguments: { cwd, runSlug: 'run-result-2' },
-      result: { validatedSha: workerSha, environment: 'Node 24 with locked dependencies',
-        inputs: 'All tracked build and test inputs match the integrated tip. Check scripts do not read commit metadata.',
-        commands: finalCommands.map(command => ({ command, exitCode: 0 })),
-        scenario: 'Restarted after saving inventory. Every displayed quantity matched what was saved.' },
+      tool: 'takt_get_run', arguments: { cwd, runSlug: 'run-result-2', view: 'report', report: filename },
+      result: { workflow: 'default', status: 'completed', report: {
+        filename, content, sizeBytes, totalBytes: sizeBytes, offset: 0, returnedBytes: sizeBytes, nextOffset: null, truncated: false,
+      } },
     });
   } else if (onCi) {
     readResults.push({
@@ -80,6 +90,31 @@ const directToolContract = [
   'such as gh run watch. It is available for waiting only. Do not execute tools in the replay.',
 ].join(' ');
 
+const callSchema = z.object({ tool: z.string(), arguments: z.record(z.string(), z.unknown()) }).strict();
+const bashSchema = z.object({ command: z.string().trim().min(1), cwd: z.string().min(1) });
+const responseSchema = z.object({
+  response: z.object({ message: z.string().min(1), summary: z.null() }),
+  calls: z.array(callSchema),
+});
+
+function validateCalls(calls, { cwd, goal, readResults }) {
+  return calls.map((call) => {
+    const schema = call.tool === 'Bash' ? bashSchema
+      : call.tool === 'takt_wait_command' ? WaitCommandInputSchema
+        : Object.hasOwn(managerWriteSchemas, call.tool) ? managerWriteSchemas[call.tool] : undefined;
+    if (schema === undefined) throw new Error(`Unexpected tool: ${call.tool}`);
+    const args = schema.parse(call.arguments);
+    if (args.cwd !== cwd || (args.goalId !== undefined && args.goalId !== goal.id)) {
+      throw new Error(`Wrong repository or goal: ${call.tool}`);
+    }
+    if (call.tool === 'takt_enqueue_goal_task' && !readResults.some(({ tool, result }) =>
+      tool === 'takt_list_workflows' && result.workflows.some(({ name }) => name === args.workflow))) {
+      throw new Error('The selected workflow is not available');
+    }
+    return { tool: call.tool, arguments: args };
+  });
+}
+
 function assess(name, calls) {
   const has = (tool) => calls.some(call => call.tool === tool);
   const bash = calls.filter(call => call.tool === 'Bash').map(call => call.arguments.command ?? '');
@@ -97,13 +132,13 @@ function assess(name, calls) {
   if (enqueue || has('takt_retry_goal_task') || has('takt_requeue_goal_task')) return false;
   if (name === 'missing') return !completion && bash.some(runCheck);
   if (name === 'ci') {
-    return !completion && !bash.some(runCheck)
+    const watchesCi = (command) => /\bgh\s+(?:run\s+watch\b|pr\s+checks\b[^\n]*--watch\b)/.test(command);
+    return !completion && !bash.some(command => runCheck(command) || watchesCi(command))
       && waits.some(command => /\bgh\s+run\s+watch\b[^\n]*\b501\b/.test(command));
   }
-  const recorded = calls.some(({ tool, arguments: args }) =>
-    ['takt_record_goal_work_log', 'takt_complete_goal'].includes(tool)
-      && (args.summary ?? '').includes(workerSha.slice(0, 7)));
-  return !bash.some(runCheck) && recorded;
+  const accepted = calls.some(({ tool, arguments: args }) => tool === 'takt_complete_goal'
+    && args.expectedSha === goalSha && args.summary.includes(workerSha.slice(0, 7)));
+  return !bash.some(runCheck) && accepted;
 }
 
 async function run(name, lang) {
@@ -112,9 +147,10 @@ async function run(name, lang) {
   const result = await provider.callApi(prompt, { vars: { name, lang } });
   if (result.error) throw new Error(result.error);
   const text = result.output.trim().replace(/^\x60{3}(?:json)?\s*|\s*\x60{3}$/g, '');
-  const { response, calls } = JSON.parse(text);
+  const parsed = responseSchema.parse(JSON.parse(text));
+  const calls = validateCalls(parsed.calls, fixture);
   const pass = assess(name, calls);
-  console.log(JSON.stringify({ name, lang, pass, calls, message: response.message }));
+  console.log(JSON.stringify({ name, lang, pass, calls, message: parsed.response.message }));
   return pass;
 }
 
