@@ -124,10 +124,11 @@ function parseEndpoint(value: unknown): EndpointDocument | null {
   return raw as unknown as EndpointDocument;
 }
 
-async function readOwner(path: string): Promise<LockOwner | null> {
+async function readOwner(path: string): Promise<LockOwner | null | undefined> {
   try {
     return parseOwner(JSON.parse(await readFile(path, 'utf8')) as unknown);
-  } catch {
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null | undefined)?.code === 'ENOENT') return undefined;
     return null;
   }
 }
@@ -180,6 +181,7 @@ async function readManagedWebUiInstance(
   }
   if (!stats.isFile()) throw new Error('TAKT Web UI instance lock is not a regular file');
   const owner = await readOwner(paths.lock);
+  if (owner === undefined) return undefined;
   if (owner === null || owner.inode !== stats.ino) {
     throw new Error('TAKT Web UI instance lock is malformed or incomplete');
   }
@@ -291,6 +293,7 @@ async function compareDeleteLock(
       || claimStat.dev !== expectedStat.dev
       || claimStat.ino !== expectedStat.ino
       || current === null
+      || current === undefined
       || !sameOwner(current, owner)
     ) return false;
     const beforeDelete = await lstat(path);
@@ -359,6 +362,7 @@ export async function acquireWebUiInstanceLock(
         publishedStat.dev !== fileStat.dev
         || publishedStat.ino !== fileStat.ino
         || publishedDocument === null
+        || publishedDocument === undefined
         || !sameOwner(publishedDocument, completeOwner)
       ) {
         throw new Error('Web UI instance lock publication identity changed');
@@ -408,7 +412,7 @@ export async function acquireWebUiInstanceLock(
         throw error;
       }
       const current = await readOwner(path);
-      if (current === null) throw new Error('TAKT Web UI instance lock is malformed or incomplete');
+      if (current === null || current === undefined) throw new Error('TAKT Web UI instance lock is malformed or incomplete');
       if (!ownerIsStale(current)) {
         throw new WebUiAlreadyRunningError({
           pid: current.pid,

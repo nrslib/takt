@@ -1,3 +1,4 @@
+import type { WebConversationHistory } from '../../shared/conversations/history.js';
 import { getGlobalConfigDir } from '../../infra/config/paths.js';
 import { resolveGitRepositoryDirectory } from '../../infra/task/repositoryDirectory.js';
 import { resolveCurrentManagerAssignment } from './assignment.js';
@@ -44,6 +45,7 @@ type ConversationIpcClientOptions = {
   globalConfigDirectory?: string;
   connectDaemon?: (configDirectory: string) => Promise<Socket>;
   acceptLegacyProposals?: true;
+  webHistory?: WebConversationHistory;
 };
 
 export class ConversationIpcClient {
@@ -134,8 +136,9 @@ export class ConversationIpcClient {
   }
 
   unsupportedGoalProposal(command: ConversationCommand): Promise<Extract<Submission, { kind: 'error' }>> | undefined {
-    if (command.kind !== 'message' || command.goalProposalRequest === undefined || this.features?.goalProposalRequest === true
-      || this.configDirectory === undefined) return undefined;
+    if (command.kind !== 'message' || command.goalProposalRequest === undefined || this.configDirectory === undefined) return undefined;
+    if (this.features?.goalProposalRequest === true
+      && (command.goalRevisionTarget === undefined || this.features.goalRevisionTarget === true)) return undefined;
     return globalDaemonConfiguration(this.configDirectory).then(({ language = 'en' }) => ({
       kind: 'error', code: UNSUPPORTED_GOAL_PROPOSAL_REQUEST, message: getLabel('director.unsupportedGoalProposalRequest', language),
     }));
@@ -284,6 +287,7 @@ export class ConversationIpcClient {
       ...(features?.goalAgreementVersions === true && resolved.assignment.kind === 'daemon' ? { goalAgreementVersions: true } : {}),
       ...(features?.structuredGoalProposalEvents === true ? { structuredGoalProposalEvents: true } : {}),
       ...(features?.conversationModel === true ? { conversationModel: true } : {}),
+      ...(features?.webHistoryPages === true && this.options?.webHistory !== undefined ? { webHistory: this.options.webHistory } : {}),
     }, (value) => {
       const result = z.object({ attachmentId: z.uuid(), read: ConversationReadMetadataSchema }).strict().parse(value);
       this.attachmentId = result.attachmentId;

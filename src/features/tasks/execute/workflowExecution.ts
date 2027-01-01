@@ -677,7 +677,8 @@ async function executeWorkflowInternal(
       const detach = options.onStepCompleted && observeSteps(engine, options.onStepCompleted);
       const finishReview = options.goalId && liveIntervention && options.assertExecutionCurrent
         ? bindManagerStepReview(engine, {
-          projectCwd: options.projectCwd, goalId: options.goalId, task: options.taskSpec?.orderContent ?? task,
+          projectCwd: options.projectCwd, goalId: options.goalId, runSlug: bootstrap.runSlug,
+          task: options.taskSpec?.orderContent ?? task,
           live: liveIntervention, signal: executionControl.signal, assertExecutionCurrent: options.assertExecutionCurrent,
           warn: message => bootstrap.out.warn(message),
         })

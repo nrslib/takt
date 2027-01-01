@@ -1,4 +1,4 @@
-import { execFile as execFileCallback, type ExecFileOptionsWithStringEncoding } from 'node:child_process';
+import { execFile as execFileCallback } from 'node:child_process';
 import { promisify } from 'node:util';
 import { mkdir, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -15,24 +15,6 @@ import { resolveManagedNpmCommand } from './npm-command.js';
 const execFile = promisify(execFileCallback);
 const PLUGIN_DIRECTORY_PREFIX = 'takt-deepseek-plugin-';
 const ENTRYPOINT_EXTENSIONS = ['.mjs', '.js', '.cjs'];
-
-/** Wait for an aborted child to close before returning its execution error. */
-async function execFileAndWaitForClose(
-  file: string,
-  args: readonly string[],
-  options: ExecFileOptionsWithStringEncoding,
-): Promise<{ stdout: string; stderr: string }> {
-  const execution = execFile(file, args, options);
-  const closed = new Promise<void>((resolve) => {
-    execution.child.once('close', () => resolve());
-  });
-  try {
-    return await execution;
-  } catch (error) {
-    await closed;
-    throw error;
-  }
-}
 
 export type DeepSeekHarnessPluginFailureStage =
   | 'clone'
@@ -125,7 +107,7 @@ function nonInteractiveGitEnvironment(environment: NodeJS.ProcessEnv): NodeJS.Pr
 
 /** Execute a hook-free, non-interactive Git operation with cancellation and a fixed deadline. */
 async function runGit(args: string[], signal: AbortSignal | undefined, environment: NodeJS.ProcessEnv): Promise<void> {
-  await execFileAndWaitForClose('git', ['-c', `core.hooksPath=${gitNullDevice()}`, ...args], {
+  await execFile('git', ['-c', `core.hooksPath=${gitNullDevice()}`, ...args], {
     env: nonInteractiveGitEnvironment(environment),
     signal,
     timeout: 120_000,
@@ -138,7 +120,7 @@ async function resolveCommit(directory: string, ref: string, signal?: AbortSigna
   const candidates = [ref, `refs/remotes/origin/${ref}`];
   for (const candidate of candidates) {
     try {
-      const { stdout } = await execFileAndWaitForClose(
+      const { stdout } = await execFile(
         'git',
         ['-c', `core.hooksPath=${gitNullDevice()}`, '-C', directory, 'rev-parse', '--verify', '--end-of-options', `${candidate}^{commit}`],
         { env: nonInteractiveGitEnvironment(gitEnvironmentWithoutConfiguredFilters()), signal, timeout: 120_000, maxBuffer: 1024 * 1024 },
@@ -189,7 +171,7 @@ async function installDependencies(directory: string, signal?: AbortSignal): Pro
   }
   try {
     const npm = await resolveManagedNpmCommand();
-    await execFileAndWaitForClose(npm.command, [
+    await execFile(npm.command, [
       ...npm.argsPrefix,
       'install',
       '--ignore-scripts',

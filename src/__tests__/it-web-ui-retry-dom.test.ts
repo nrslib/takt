@@ -3514,6 +3514,7 @@ steps:
       let replyArrived = false;
       let cleared = false;
       let incomplete = false;
+      let historyStatus: NonNullable<DashboardState['conversation']>['historyStatus'];
       let rejectedClear = false;
       let unavailable = false;
       let afterClearLatest: number | null = null;
@@ -3551,7 +3552,8 @@ steps:
           messages[messages.length - 1] = { id: 'rejected-clear', sequence: first + 9, role: 'assistant', text: 'Clear rejected' };
         }
         const state: DashboardState = { inventory: { managers: [], goals: [], inquiries: [], running: false, incomplete: false },
-          conversation: { messages, next: cleared ? afterClearLatest !== null && cursor === null && !incomplete ? { sequence: afterClearLatest, reply: true } : null
+          conversation: { messages: historyStatus === undefined ? messages : [], historyStatus,
+            next: historyStatus !== undefined ? null : cleared ? afterClearLatest !== null && cursor === null && !incomplete ? { sequence: afterClearLatest, reply: true } : null
             : initialPage ? null : { sequence: first, reply: true },
             ...(cleared && !incomplete ? { clearedThrough: 60 } : {}), running: !cleared && nextLatest === 40, incomplete, proposals: [] } };
         return route.fulfill({ json: state });
@@ -3563,6 +3565,16 @@ steps:
       const message = (sequence: number) => log.getByText(`Message ${sequence}`, { exact: true });
       const refresh = () => page.locator('html').dispatchEvent('visibilitychange', { bubbles: true });
       await message(19).waitFor();
+      historyStatus = 'preparing';
+      await refresh();
+      await log.getByText('履歴を読み込み中', { exact: true }).waitFor();
+      expect(await message(19).count()).toBe(1);
+      historyStatus = 'unavailable';
+      await refresh();
+      await log.getByText('履歴を取得できません。', { exact: true }).waitFor();
+      expect(await message(19).count()).toBe(1);
+      historyStatus = undefined;
+      await refresh();
       const anchorY = async () => (await message(14).boundingBox())!.y - (await log.boundingBox())!.y;
       await log.evaluate((viewport: { scrollTop: number }, delta: number) => { viewport.scrollTop += delta; }, await anchorY() - 80);
       await page.getByRole('button', { name: '最新の発言へ戻る' }).waitFor();
@@ -3620,6 +3632,11 @@ steps:
       await vi.waitFor(() => expect(requests).toEqual([12, 40, 30]));
       await staleRequested;
       cleared = true;
+      historyStatus = 'preparing';
+      await refresh();
+      await log.getByText('履歴を読み込み中', { exact: true }).waitFor();
+      expect(await message(30).count()).toBe(0);
+      historyStatus = undefined;
       await refresh();
       await log.getByText('Conversation cleared.', { exact: true }).waitFor();
       expect(await log.getByText('/clear', { exact: true }).count()).toBe(1);
@@ -6152,6 +6169,97 @@ steps:
   }
 
   browserRegressionTest.each([
+    { audience: 'Director', selection: 'proposal', mode: 'single', retry: true },
+    { audience: 'Director', selection: 'goal', mode: 'single', retry: true },
+    { audience: 'Manager', selection: 'goal', mode: 'single', retry: false },
+    { audience: 'Director', selection: 'proposal', mode: 'batch', retry: false },
+  ] as const)('submits a $mode $audience creation from an attached $selection without a comment', async ({ audience, selection, mode, retry }) => {
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-attached-creation-'));
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let page: Page | undefined;
+    try {
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      page = await openBrowserPage({ viewport: { width: 1280, height: 800 } });
+      page.setDefaultTimeout(10_000);
+      await page.addInitScript(() => localStorage.setItem('takt.ui.locale', 'ja'));
+      const manager = { id: `manager-${'a'.repeat(64)}`, name: 'Reports', repositories: [{ id: 'repo', name: 'Reports' }] };
+      const goal: Goal = { id: 'b'.repeat(64), goalId: randomUUID(), managerId: manager.id, repository: 'Reports',
+        repositoryId: 'repo', title: 'Current delivery', objective: 'Deliver reports', lane: 'work', executionStatus: 'active' };
+      const proposal: Proposal = { proposalId: randomUUID(), revision: 2, title: 'Saved delivery', repository: 'Reports',
+        objective: 'Deliver daily reports', acceptanceCriteria: ['Reports are delivered'], outOfScope: [], constraints: [] };
+      const selected = selection === 'goal' ? goal : proposal;
+      const reference = selection === 'goal' ? { goal: goal.id }
+        : { proposalReference: { proposalId: proposal.proposalId, revision: proposal.revision } };
+      const goalProposalRequest = { mode };
+      const operation: HistoryEntry = { id: randomUUID(), sequence: 1, role: 'user', text: '', goalProposalRequest };
+      let currentProposal = proposal;
+      let accepted = false;
+      let attempts = 0;
+      await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
+        const state: DashboardState = { webOperationIds: true,
+          inventory: { managers: [manager], goals: [goal], inquiries: [], running: false, incomplete: false },
+          conversation: { messages: accepted ? [operation] : [], proposals: [currentProposal], proposalDiscussion: true,
+            next: null, running: false, incomplete: false } };
+        return route.fulfill({ json: state });
+      });
+      await page.route('**/api/director/commands', (route) => {
+        attempts++;
+        if (retry && attempts === 1) return route.abort('connectionreset');
+        accepted = true;
+        return route.fulfill({ status: 202, json: { operationId: operation.id } });
+      });
+
+      await page.goto(origin);
+      await page.getByRole('button', { name: 'Goals', exact: true }).click();
+      await page.getByRole('region', { name: 'Goals', exact: true }).getByTitle(selected.title!, { exact: true }).click();
+      await page.getByRole('dialog', { name: selection === 'goal' ? 'ゴールの詳細' : '登録案の詳細', exact: true })
+        .getByRole('button', { name: `${audience}と相談`, exact: true }).click();
+      await page.locator('#composer').getByRole('button', { name: 'ゴール案を作成', exact: true }).click();
+      const dialog = page.getByRole('dialog', { name: 'ゴール案を作成', exact: true });
+      await dialog.getByRole('radio', { name: mode === 'single' ? '1件作る' : 'まとめて新規作成', exact: true }).check();
+      const request = page.waitForRequest((input) => input.method() === 'POST' && input.url().endsWith('/api/director/commands'));
+      await dialog.getByRole('button', { name: '作成を依頼', exact: true }).click();
+      const command = (await request).postDataJSON();
+      expect(command).toMatchObject({ kind: 'create-proposal', ...goalProposalRequest, clientOperationId: expect.any(String),
+        ...(audience === 'Manager' ? { target: manager.id } : {}),
+        ...(mode === 'single' ? reference : {}) });
+      if (mode === 'batch') {
+        expect(command).not.toHaveProperty('goal');
+        expect(command).not.toHaveProperty('proposalReference');
+      }
+      expect(command).not.toHaveProperty('comment');
+
+      if (retry) {
+        const retryButton = dialog.getByRole('button', { name: '同じ作成依頼を再試行', exact: true });
+        await retryButton.waitFor();
+        if (selection === 'proposal') {
+          currentProposal = { ...proposal, revision: proposal.revision + 1 };
+          await page.locator('html').dispatchEvent('visibilitychange', { bubbles: true });
+          await page.locator('#composer .attachment-status').getByRole('status')
+            .filter({ hasText: '登録案が更新されました。' }).waitFor({ state: 'attached' });
+        }
+        const retryRequest = page.waitForRequest((input) => input.method() === 'POST' && input.url().endsWith('/api/director/commands'));
+        await retryButton.click();
+        expect((await retryRequest).postDataJSON()).toEqual(command);
+      }
+
+      const row = page.getByRole('log').locator(`article[data-message-key="${operation.id}:user"]`);
+      const heading = mode === 'single' ? 'ゴール案の作成（1件）' : 'ゴール案の作成（まとめて）';
+      for (const reload of [false, true]) {
+        if (reload) await page.reload();
+        await row.getByText(heading, { exact: true }).waitFor();
+        expect(await row.getAttribute('data-goal-proposal')).toBe('');
+        expect((await row.innerText()).split('\n').filter(Boolean)).toEqual([heading]);
+      }
+      expect(attempts).toBe(retry ? 2 : 1);
+    } finally {
+      await closeBrowserFixture(page, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  browserRegressionTest.each([
     ['Goals', 'Director'], ['Board', 'Director'], ['Board', 'Manager'], ['Notice banner', 'Director'],
     ['Proposal', 'Director'], ['Proposal', 'Manager'],
   ] as const)('shows attached proposal commands from %s in the %s history before and after reloading', async (surface, audience) => {
@@ -6342,6 +6450,34 @@ steps:
   }
 
   const attachedProposalPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a2ioAAAAASUVORK5CYII=';
+
+  browserRegressionTest('blocks single creation and sends an unscoped batch after the selected draft becomes stale', async () => {
+    await withAttachedProposalComposer('Director', async ({ page, updateProposal }) => {
+      const posts: unknown[] = [];
+      await page.route('**/api/director/commands', (route) => {
+        posts.push(route.request().postDataJSON());
+        return route.fulfill({ status: 202, json: { operationId: randomUUID() } });
+      });
+      const open = page.locator('#composer').getByRole('button', { name: 'ゴール案を作成', exact: true });
+      await open.waitFor();
+      expect(await open.isEnabled()).toBe(true);
+      await updateProposal('updated');
+      await open.click();
+      const dialog = page.getByRole('dialog', { name: 'ゴール案を作成', exact: true });
+      const single = dialog.getByRole('radio', { name: '1件作る', exact: true });
+      await single.check();
+      const submit = dialog.getByRole('button', { name: '作成を依頼', exact: true });
+      expect(await submit.isDisabled()).toBe(true);
+      expect(posts).toEqual([]);
+
+      await dialog.getByRole('radio', { name: 'まとめて新規作成', exact: true }).check();
+      expect(await submit.isEnabled()).toBe(true);
+      const response = page.waitForResponse((input) => input.url().endsWith('/api/director/commands') && input.status() === 202);
+      await submit.click();
+      await response;
+      expect(posts).toEqual([{ kind: 'create-proposal', mode: 'batch', clientOperationId: expect.any(String) }]);
+    });
+  });
 
   async function pasteAttachedProposalImage(page: Page) {
     await page.evaluate(`(() => {
@@ -7091,6 +7227,20 @@ steps:
         : board.locator('.goal-card-group').filter({ has: page.getByText(goal.title!, { exact: true }) });
       const remove = root.getByRole('button', { name: '削除', exact: true });
       expect(await remove.isDisabled()).toBe(true);
+      if (surface === 'Board' && failure) {
+        const queued = goals[1]!;
+        await row(queued).getByRole('checkbox').focus();
+        goals[1] = { ...queued, executionStatus: 'active',
+          activity: { status: 'running', tasks: [{ id: 'running-task', name: 'Running task' }] } };
+        await page.clock.runFor(4_000);
+        const runningLane = board.getByRole('region', { name: 'Running', exact: true });
+        await runningLane.getByRole('checkbox').and(page.locator(':focus')).waitFor();
+        goals[1] = { ...queued, deletionVersion: undefined };
+        await page.clock.runFor(4_000);
+        await board.getByRole('heading', { name: 'Board', exact: true }).and(page.locator(':focus')).waitFor();
+        goals[1] = queued;
+        await page.clock.runFor(4_000);
+      }
       for (const goal of selected) {
         await row(goal).waitFor();
         await row(goal).getByRole('checkbox', {
@@ -7188,7 +7338,7 @@ steps:
         'getComputedStyle(document.querySelector("#board .board-row .lanes")).gridTemplateColumns.split(" ").length',
       );
       await firstCard.waitFor();
-      expect(await laneCount()).toBe(4);
+      expect(await laneCount()).toBe(6);
       await firstCard.click();
       const goalPopup = page.getByRole('dialog', { name: 'ゴールの詳細', exact: true });
       await goalPopup.getByRole('heading', { name: first.title, exact: true }).waitFor();
@@ -7374,7 +7524,7 @@ steps:
       const lanes = board.locator('.lane-overview > section');
       await lanes.first().waitFor();
       expect(await Promise.all((await lanes.all()).map((lane) => lane.getAttribute('data-lane'))))
-        .toEqual(['proposals', 'work', 'merge', 'done']);
+        .toEqual(['proposals', 'queued', 'running', 'finishing', 'merge', 'done']);
       expect(await board.getByRole('heading', { name: /^Proposals/u }).count()).toBeGreaterThan(0);
       const goalCard = board.getByRole('button', { name: /Alpha ongoing goal/u });
       await goalCard.waitFor();
@@ -7402,6 +7552,17 @@ steps:
 
       const cardAnswer = board.getByRole('button', { name: '回答待ち', exact: true });
       const inbox = page.getByRole('region', { name: 'Inbox', exact: true });
+      const liveWork: Goal = { ...active, activity: { status: 'running', tasks: [{ id: 'active-run', name: 'Working task' }] } };
+      await cardAnswer.focus();
+      current = liveWork;
+      await page.clock.runFor(4_000);
+      const runningLane = board.getByRole('region', { name: 'Running', exact: true });
+      await runningLane.getByRole('button', { name: '回答待ち', exact: true }).and(page.locator(':focus')).waitFor();
+
+      current = active;
+      await page.clock.runFor(4_000);
+      await board.getByRole('region', { name: 'Queued', exact: true }).getByRole('button', { name: '回答待ち', exact: true })
+        .and(page.locator(':focus')).waitFor();
       await cardAnswer.press('Enter');
       expect(await page.locator('#surface').getAttribute('data-board-chat')).toBeNull();
       const selectedInquiry = page.getByRole('dialog', { name: '質問', exact: true });
@@ -7414,8 +7575,12 @@ steps:
       expect(await page.locator('#inbox').getByTitle(operation.body, { exact: true }).isVisible()).toBe(true);
       expect(await selectedInquiry.getByText('Original objective', { exact: true }).isVisible()).toBe(false);
       await answer.fill('Keep the answer draft');
+      current = liveWork;
+      await page.clock.runFor(4_000);
+      const runningAnswer = board.getByRole('region', { name: 'Running', exact: true }).getByRole('button', { name: '回答待ち', exact: true });
+      await board.locator('[data-lane="running"]').getByText('Working task', { exact: true }).waitFor();
       await page.keyboard.press('Escape');
-      await cardAnswer.and(page.locator(':focus')).waitFor();
+      await runningAnswer.and(page.locator(':focus')).waitFor();
       expect(await goalCard.getAttribute('aria-pressed')).toBe('false');
 
       await page.getByRole('button', { name: 'Inbox を開く', exact: true }).click();
@@ -7447,7 +7612,7 @@ steps:
       await page.getByRole('button', { name: /^Inbox を/u }).and(page.locator(':focus')).waitFor();
       expect(await composer.inputValue()).toBe('Keep the selected goal draft');
       expect(await conversationAnswer.count()).toBe(0);
-      current = { ...current, lane: 'merge', attentionReasons: ['answer', 'paused'] };
+      current = { ...current, lane: 'merge', activity: undefined, attentionReasons: ['answer', 'paused'] };
       await page.clock.runFor(4000);
       await mergeLane.getByRole('button', { name: /Alpha ongoing goal/u }).waitFor();
       expect(await goalCard.getAttribute('aria-pressed')).toBe('true');
@@ -8177,7 +8342,7 @@ steps:
       const receipt = { target: 'director', operationId: randomUUID(), eventId: randomUUID(), status: 'pending' };
       let inquiries: DashboardState['inventory']['inquiries'] = [];
       let inventoryIncomplete = false;
-      let preparedNotices = [notice];
+      let preparedNotices: PreparedNotice[] | undefined;
       await page.route(/\/api\/director\/state(?:\?|$)/u, async (route) => {
         await initialState.promise;
         const target = new URL(route.request().url()).searchParams.get('target');
@@ -8216,16 +8381,20 @@ steps:
       await empty.waitFor();
       expect(await loading.count()).toBe(0);
       expect(await inbox.getByRole('listitem').count()).toBe(0);
+      preparedNotices = [notice];
+      inquiries = [question];
+      await page.locator('html').dispatchEvent('visibilitychange', { bubbles: true });
+      await inbox.getByTitle(question.body, { exact: true }).waitFor();
       await page.keyboard.press('Escape');
       await inbox.waitFor({ state: 'hidden' });
       expect(await banner.count()).toBe(0);
 
       await inboxButton.click();
-      await empty.waitFor();
+      await inbox.getByTitle(question.body, { exact: true }).waitFor();
       inquiries = [task, question];
       preparedNotices = [incoming, notice];
       await page.locator('html').dispatchEvent('visibilitychange', { bubbles: true });
-      await inbox.getByTitle(question.body, { exact: true }).waitFor();
+      await inbox.getByTitle(task.body, { exact: true }).waitFor();
       await page.clock.runFor(6_001);
       expect(await banner.count()).toBe(0);
       await page.keyboard.press('Escape');

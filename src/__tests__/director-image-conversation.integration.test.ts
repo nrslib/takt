@@ -122,7 +122,7 @@ it.each(['single', 'batch'] as const)('delivers the image and $mode proposal met
   try {
     expect(await f.submit(opened.attachmentId, {
       kind: 'message', text: `Prepare the requested proposal.\n\n${image.placeholder}`, goalProposalRequest, requestProposal: true,
-      ...(mode === 'batch' ? { requestProposalBatch: true } : {}), imageAttachmentIds: [image.id],
+      ...(mode === 'batch' ? { requestProposalBatch: true } : { display: false }), imageAttachmentIds: [image.id],
     })).toMatchObject({ kind: 'accepted' });
     await f.daemon.settled();
     expect(f.call).toHaveBeenCalledOnce();
@@ -131,6 +131,16 @@ it.each(['single', 'batch'] as const)('delivers the image and $mode proposal met
     expect(JSON.parse(humanBody)).toMatchObject({ goalProposalRequest, requestProposal: true });
     expect(options.imageAttachments).toEqual([image]);
     expect(await readFile(image.path)).toEqual(png);
+    // The Web first page reads saved events instead of the full TUI history.
+    await vi.waitFor(async () => {
+      const page = await f.daemon.conversations.snapshot(id, { toolHistory: false, webHistory: { kind: 'page' } });
+      const entries = [];
+      for await (const entry of page.items) entries.push(entry);
+      page.complete();
+      expect(entries.find((entry) => entry.kind === 'user_message')).toMatchObject({
+        goalProposalRequest, proposalImages: [image.placeholder], ...(mode === 'single' ? { message: '' } : {}),
+      });
+    });
   } finally {
     f.temporary.cleanup();
   }

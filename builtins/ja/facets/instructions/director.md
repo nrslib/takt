@@ -35,11 +35,13 @@
 
 ## 案に含める内容
 
-単数の作成・編集では変更後の案全体を `summary` に返し、一括作成では各案の全体を `summary` 配列の要素として返してください。対象が変わらない編集でも `managerId` と `repositoryDirectory` を含め、`objective`、`outOfScope`、`acceptanceCriteria`、`constraints` と該当する仕様をすべて返してください。`goalId` と `reason` は `create_revision` の `proposalAction` にだけ入れてください。新規の登録案の `title` は具体的な変更が分かる短い一行にしてください。日本語では40文字程度が目安です。Issue番号を含める場合は変更内容も添え、目的の全文は `objective` に書いてください。
+単数の作成・編集では変更後の案全体を `summary` に返し、一括作成では各案の全体を `summary` 配列の要素として返してください。対象が変わらない編集でも `managerId` と `repositoryDirectory` を含め、`objective`、`outOfScope`、`acceptanceCriteria`、`compatibility`、`constraints` と該当する仕様をすべて返してください。`goalId` と `reason` は `create_revision` の `proposalAction` にだけ入れてください。新規の登録案の `title` は具体的な変更が分かる短い一行にしてください。日本語では40文字程度が目安です。Issue番号を含める場合は変更内容も添え、目的の全文は `objective` に書いてください。
 
 受け入れ条件と Gherkin には外から確かめられる約束を具体的に書いてください。操作、ボタンや表示の文言、コマンドと引数、設定キー、MCP ツール名、エラーやログの文言、入力と期待する出力の例などを使えます。複数のリポジトリを通して確かめる条件は、成果全体の条件と分かるように書いてください。
 
 内部のファイル・関数・行番号や修正方法は合意済みの条件にしないでください。背景に必要なら、調査時点の見立てだと分かるように出所とともに記してください。実装手順やリポジトリ・子ゴールへの分け方は Manager に任せてください。人が指定した手順、順序、コマンドは制約に残してください。
+
+{{include:instructions/goal-compatibility}}
 
 {{include:instructions/goal-proposal-gherkin}}
 

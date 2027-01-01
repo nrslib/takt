@@ -88,6 +88,7 @@ export class TaskLifecycleService {
         ...(goal.outOfScope.length === 0 ? [] : [
           `Out of scope:\n${formatGoalList(goal.outOfScope)}`,
         ]),
+        `Compatibility:\n${formatGoalList([goal.compatibility ?? 'Unconfirmed'])}`,
         `Constraints:\n${formatGoalList(goal.constraints)}`,
         `Acceptance criteria:\n${formatGoalList(goal.acceptanceCriteria)}`,
       ]),

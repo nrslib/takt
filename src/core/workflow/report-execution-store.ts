@@ -10,6 +10,11 @@ import { pinReportContent } from './report-writer.js';
 import { buildWorkflowCallNamespaceSegment, parseWorkflowCallNamespaceSegment } from './workflow-call-namespace.js';
 import { parseWorkflowExecutionIdentity, serializeWorkflowExecutionIdentity } from './workflow-execution-identity-codec.js';
 import type { InheritedReportProducer } from './workflow-resume-records.js';
+import type { InjectedReport } from './instruction/prepared-instruction.js';
+import type { StepReportEvidenceReader, StepReportExecution } from './step-completion.js';
+import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
+import { safeExternalErrorMessage } from '../../shared/utils/safeExternalErrorMessage.js';
+import { sliceUtf8, truncateUtf8 } from '../../shared/utils/utf8.js';
 
 const publicName = z.string().refine((value) => classifyReportRelativePath(value).kind === 'public');
 const versionPath = z.string().refine((value) => value.startsWith(`${REPORT_EXECUTIONS_DIRECTORY}/versions/`)
@@ -23,6 +28,7 @@ const executionSchema = z.object({
   sequence: z.number().int().positive(),
   completionOrder: z.number().int().positive().optional(),
   completed: z.boolean(),
+  reviewGatePending: z.literal(true).optional(),
   reports: z.record(publicName, versionPath.nullable()),
   reportHashes: z.record(publicName, z.string().regex(/^[a-f0-9]{64}$/)).optional(),
 }).strict();
@@ -31,6 +37,12 @@ const storeSchema = z.object({
   executions: z.array(executionSchema),
 }).strict();
 type ReportExecution = z.infer<typeof executionSchema>;
+type ReportIndex = z.infer<typeof storeSchema>;
+const MAX_REVIEW_VERSIONS = 128;
+const MAX_REPORTS_PER_COMPLETION = 4;
+const MAX_DECLARED_INPUTS = 4;
+const EXCERPT_BYTES = 4_096;
+const REPORT_OMISSION = '\n\n[… report excerpt …]\n\n';
 const log = createLogger('report-execution-store');
 
 function reportContentHash(content: string): string {
@@ -42,6 +54,55 @@ export interface ReportExecutionMetadata {
   readonly producer: string;
   readonly order: number;
   readonly completionOrder?: number;
+  readonly reviewGatePending?: true;
+}
+
+interface ReportExcerpt {
+  readonly report: string;
+  readonly execution: ReportExecutionMetadata;
+  readonly excerpt: string;
+  readonly truncated: boolean;
+}
+
+export interface StepReportEvidence {
+  readonly reportsAtCompletion: readonly ReportExcerpt[];
+  readonly reportsAtPreviousCompletion: readonly ReportExcerpt[];
+  readonly declaredInputs: readonly ReportExcerpt[];
+}
+
+export interface StepReportSelection {
+  readonly names: ReadonlySet<string>;
+  readonly reports: readonly ReportExcerpt[];
+}
+
+interface CapturedExcerpt {
+  readonly version: string;
+  readonly excerpt: string;
+  readonly truncated: boolean;
+}
+
+function excerptKey(executionId: string, name: string): string {
+  return `${executionId}/${name}`;
+}
+
+function excerptReport(content: string): Pick<ReportExcerpt, 'excerpt' | 'truncated'> {
+  const text = sanitizeSensitiveText(content);
+  const head = truncateUtf8(text, EXCERPT_BYTES);
+  if (head.value === text) return { excerpt: text, truncated: false };
+  const tailBytes = EXCERPT_BYTES / 4;
+  const headBytes = EXCERPT_BYTES - tailBytes - Buffer.byteLength(REPORT_OMISSION);
+  return {
+    excerpt: [truncateUtf8(text, headBytes).value, sliceUtf8(text, 0, tailBytes, true).content].join(REPORT_OMISSION),
+    truncated: true,
+  };
+}
+
+function boundedReport(name: string, execution: ReportExecutionMetadata, body: Pick<ReportExcerpt, 'excerpt' | 'truncated'>): ReportExcerpt {
+  return {
+    ...body,
+    report: truncateUtf8(sanitizeSensitiveText(name), 512).value,
+    execution: { ...execution, producer: truncateUtf8(sanitizeSensitiveText(execution.producer), 512).value },
+  };
 }
 
 function nextExecutionOrder(executions: readonly ReportExecution[]): number {
@@ -57,6 +118,7 @@ function reportExecutionMetadata(lineage: string, entry: ReportExecution): Repor
   return {
     id: `${lineage}/${entry.id}`, producer: entry.producer, order: entry.sequence,
     ...(entry.completionOrder === undefined ? {} : { completionOrder: entry.completionOrder }),
+    ...(entry.reviewGatePending === true ? { reviewGatePending: true } : {}),
   };
 }
 
@@ -72,6 +134,11 @@ function reportProducerPath(path: string): string {
 /** Durable execution identities and immutable bodies; latest participation indexes stay separate. */
 export class ReportExecutionStore {
   private readonly active = new Set<string>();
+  private reviewEvidence?: {
+    index?: ReportIndex;
+    excerpts: Map<string, CapturedExcerpt>;
+    selections: Map<string, StepReportSelection>;
+  };
   private readonly started = new Set<string>();
   private readonly inherited = new Map<string, Map<string, {
     savedIdentity: string;
@@ -169,7 +236,124 @@ export class ReportExecutionStore {
     return { path: report.publicPath, ...history, content: snapshot.content.toString('utf8') };
   }
 
-  private read(): z.infer<typeof storeSchema> | undefined {
+  get reviewEvidenceEnabled(): boolean {
+    return this.reviewEvidence !== undefined;
+  }
+
+  enableReviewEvidence(): StepReportEvidenceReader {
+    this.reviewEvidence ??= { excerpts: new Map(), selections: new Map() };
+    return execution => this.evidenceForCompletion(execution);
+  }
+
+  confirmReviewGate(id: string): void {
+    try {
+      this.update(state => {
+        const execution = state.executions.find(entry => entry.id === id);
+        if (execution === undefined) throw new Error(`Unknown report execution "${id}"`);
+        delete execution.reviewGatePending;
+      });
+    } catch (error) {
+      log.warn('Unable to confirm a report execution for step review', { error: safeExternalErrorMessage(error) });
+    }
+  }
+
+  prepareStepReportExecution(id: string | undefined, inputs: readonly InjectedReport[]): StepReportExecution {
+    const evidence = this.reviewEvidence;
+    if (evidence === undefined || inputs.length === 0) return { id };
+    try {
+      // select_latest can also supply a qualified reference to the superseded producer.
+      const selected = inputs.filter(input => input.scope === 'declared-producer'
+        && !input.reference.includes('/') && input.kind !== 'history');
+      const names = new Set(selected.map(input => input.reference));
+      const reports = [
+        ...selected.filter(input => !input.discovered),
+        ...selected.filter(input => input.discovered),
+      ].flatMap(input => {
+        if (input.legacyPublicBody || input.execution?.completionOrder === undefined
+          || input.origin?.completionOrder === undefined || input.execution.reviewGatePending === true
+          || input.origin.reviewGatePending === true) return [];
+        return [{ input, producer: input.origin }];
+      }).slice(0, MAX_DECLARED_INPUTS).map(({ input, producer }) => boundedReport(input.reference, producer, excerptReport(
+        input.path === undefined ? input.content : input.content.replaceAll(input.path, '[fixed report]'),
+      )));
+      const selectedInputs = { names, reports };
+      if (id !== undefined) {
+        evidence.selections.set(id, selectedInputs);
+        if (evidence.selections.size > MAX_REVIEW_VERSIONS) {
+          evidence.selections.delete(evidence.selections.keys().next().value!);
+        }
+      }
+      return { id, selectedInputs };
+    } catch (error) {
+      log.warn('Unable to retain declared report inputs for step review', { error: safeExternalErrorMessage(error) });
+      return { id };
+    }
+  }
+
+  private evidenceForCompletion({ id, selectedInputs }: StepReportExecution): StepReportEvidence | undefined {
+    const evidence = this.reviewEvidence;
+    if (evidence === undefined) return undefined;
+    const declaredInputs = selectedInputs?.reports ?? [];
+    if (id === undefined) {
+      return declaredInputs.length === 0 ? undefined
+        : { reportsAtCompletion: [], reportsAtPreviousCompletion: [], declaredInputs };
+    }
+    if (evidence.index === undefined) return undefined;
+    const { lineage, executions } = evidence.index;
+    const anchor = executions.find(entry => entry.id === id);
+    const scope = anchor === undefined ? undefined : parseWorkflowExecutionIdentity(anchor.identity);
+    if (anchor?.completionOrder === undefined || anchor.reviewGatePending === true || scope === undefined) return undefined;
+    const scopeKey = JSON.stringify(scope.calls);
+    const candidates = executions.filter(entry => {
+      if (entry.namespace !== anchor.namespace || entry.sequence > anchor.sequence) return false;
+      const identity = parseWorkflowExecutionIdentity(entry.identity);
+      if (identity?.workflow !== scope.workflow || JSON.stringify(identity.calls) !== scopeKey) return false;
+      if (identity.parallel_parent === undefined) return identity.step !== scope.parallel_parent;
+      return identity.parallel_parent === scope.parallel_parent && identity.step === scope.step;
+    }).reverse();
+    const toReport = (entry: ReportExecution, name: string, version: string): ReportExcerpt | undefined => {
+      const captured = evidence.excerpts.get(excerptKey(entry.id, name));
+      if (captured?.version !== version) return undefined;
+      const { excerpt, truncated } = captured;
+      return boundedReport(name, reportExecutionMetadata(lineage, entry), { excerpt, truncated });
+    };
+    const availableAt = (
+      { id: anchorId, sequence, completionOrder }: ReportExecution,
+      inputs?: StepReportSelection,
+    ): ReportExcerpt[] => {
+      if (completionOrder === undefined) return [];
+      const reports: ReportExcerpt[] = [];
+      const seen = new Set<string>();
+      for (const producer of candidates) {
+        if (producer.sequence > sequence) continue;
+        for (const [name, version] of Object.entries(producer.reports)) {
+          if (seen.has(name) || producer.id !== anchorId && inputs?.names.has(name)) continue;
+          seen.add(name);
+          if (version === null || producer.completionOrder === undefined || producer.reviewGatePending === true
+            || producer.completionOrder > completionOrder) continue;
+          const report = toReport(producer, name, version);
+          if (report !== undefined) reports.push(report);
+          if (reports.length >= MAX_REPORTS_PER_COMPLETION) return reports;
+        }
+      }
+      return reports;
+    };
+    const reportsAtCompletion = availableAt(anchor, selectedInputs);
+    // Call and parallel wrappers can index reports, but the leaf owns their publication.
+    const hasOwnReport = reportsAtCompletion.some(report => report.execution.order === anchor.sequence);
+    if (!hasOwnReport && declaredInputs.length === 0) return undefined;
+    const previous = candidates.find(entry => entry.id !== anchor.id && entry.identity === anchor.identity
+      && entry.reviewGatePending !== true && entry.completionOrder !== undefined && entry.completionOrder < anchor.sequence);
+    const previousInputs = previous === undefined ? undefined : evidence.selections.get(previous.id);
+    return {
+      reportsAtCompletion: hasOwnReport ? reportsAtCompletion : [],
+      reportsAtPreviousCompletion: hasOwnReport && previous !== undefined
+        ? [...(previousInputs?.reports ?? []), ...availableAt(previous, previousInputs)] : [],
+      declaredInputs,
+    };
+  }
+
+  private read(): ReportIndex | undefined {
     if (lstatOrUndefined(this.directory) === undefined) return undefined;
     const snapshot = readPrivateFileState(this.indexPath);
     return snapshot.state.exists && 'content' in snapshot
@@ -177,12 +361,13 @@ export class ReportExecutionStore {
       : undefined;
   }
 
-  private update<T>(change: (state: z.infer<typeof storeSchema>) => T): T {
+  private update<T>(change: (state: ReportIndex) => T): T {
     ensurePrivateDirectory(this.directory);
     return runPrivateFileExclusive(resolve(this.directory, 'index.lock'), () => {
       const state = this.read() ?? { lineage: randomUUID(), executions: [] };
       const result = change(state);
       writePrivateFile(this.indexPath, JSON.stringify(state));
+      if (this.reviewEvidence !== undefined) this.reviewEvidence.index = state;
       return result;
     });
   }
@@ -216,9 +401,9 @@ export class ReportExecutionStore {
     return id;
   }
 
-  capture(reportDir: string, reportName: string, content: string): void {
+  capture(reportDir: string, reportName: string, content: string, sourceStep?: string): void {
     if (classifyReportRelativePath(reportName).kind !== 'public') throw new Error(`Invalid report name: ${reportName}`);
-    this.update((state) => {
+    const captured = this.update((state) => {
       const matching = state.executions.filter((entry) => {
         if (!this.active.has(entry.id)) return false;
         const directory = resolve(this.reportsRoot, entry.namespace);
@@ -237,7 +422,24 @@ export class ReportExecutionStore {
         execution.reportHashes ??= {};
         execution.reportHashes[producerName] = contentSha256;
       }
+      if (this.reviewEvidence === undefined || sourceStep === undefined) return undefined;
+      const name = reportProducerPath(reportName);
+      const publishers = matching.filter(entry => entry.producer === sourceStep
+        && resolve(this.reportsRoot, entry.namespace) === resolve(reportDir)
+        && entry.reports[name] === path);
+      return publishers.length === 1 ? { version: path, key: excerptKey(publishers[0]!.id, name) } : undefined;
     });
+    if (captured !== undefined && this.reviewEvidence !== undefined) {
+      const { excerpts } = this.reviewEvidence;
+      try {
+        const excerpt = excerptReport(content);
+        excerpts.delete(captured.key);
+        excerpts.set(captured.key, { version: captured.version, ...excerpt });
+        if (excerpts.size > MAX_REVIEW_VERSIONS) excerpts.delete(excerpts.keys().next().value!);
+      } catch (error) {
+        log.warn('Unable to retain a report excerpt for step review', { error: safeExternalErrorMessage(error) });
+      }
+    }
   }
 
   /** Copies what a workflow_call wrote during the previous execution of `identity` into its active execution. */
@@ -263,13 +465,15 @@ export class ReportExecutionStore {
     });
   }
 
-  finish(id: string, completed: boolean): void {
+  finish(id: string, completed: boolean, reviewGatePending?: true): void {
     this.update((state) => {
       const execution = state.executions.find((entry) => entry.id === id);
       if (execution === undefined) throw new Error(`Unknown report execution "${id}"`);
       execution.completed = completed;
       if (completed) execution.completionOrder = nextExecutionOrder(state.executions);
       else delete execution.completionOrder;
+      if (completed && reviewGatePending === true) execution.reviewGatePending = true;
+      else delete execution.reviewGatePending;
     });
     this.active.delete(id);
   }

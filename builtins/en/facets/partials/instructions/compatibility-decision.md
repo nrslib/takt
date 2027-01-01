@@ -1,0 +1,3 @@
+- When a change affects existing usage or data, establish who could lose access to what behavior or data. Existing behavior or tests alone do not require legacy support.
+- If compatibility is undecided, show options specifying what to preserve and what to retire. Recommend one with a reason and ask the person to choose, one question at a time. Assume neither preservation nor removal while awaiting an answer.
+- Do not reopen settled decisions, including an explicit decision to drop support. Skip the question when compatibility is irrelevant.

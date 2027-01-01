@@ -1,11 +1,26 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WorkflowEngine } from '../core/workflow/index.js';
+import { REPORT_EXECUTIONS_DIRECTORY } from '../core/models/reserved-report-names.js';
+import { buildRunPaths } from '../core/workflow/run/run-paths.js';
+import type { WorkflowEvents } from '../core/workflow/types.js';
 import { loadWorkflowByIdentifier } from '../infra/config/loaders/workflowResolver.js';
 import { resolveWorkflowCallTarget } from '../infra/config/loaders/workflowCallResolver.js';
 import { resetScenario, setMockScenario } from '../infra/mock/index.js';
+import { executeIsolatedStructuredInternalAgent } from '../agents/agent-usecases.js';
+import { bindManagerStepReview } from '../features/manager/stepReview.js';
+import { GoalStore } from '../infra/goals/store.js';
+import { normalizeWorkflowConfig } from '../infra/config/loaders/workflowParser.js';
+import { LiveInterventionFileStore } from '../infra/workflow/live-intervention-store.js';
+import { goalId, goalRecord } from './helpers/goal-fixtures.js';
+
+vi.mock('../agents/agent-usecases.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../agents/agent-usecases.js')>(),
+  executeIsolatedStructuredInternalAgent: vi.fn(),
+}));
+
 
 // Facet selection is outside the report handoff contract; agent execution uses the real MockProvider.
 vi.mock('../agents/structured-caller/transport.js', async (importOriginal) => ({
@@ -289,5 +304,201 @@ describe('simple remediation report handoff through the mock provider', () => {
     expect(run.visited).toContain('review');
     expect(run.visited).toEqual(name === 'simple-mini'
       ? ['plan', 'implement', 'review'] : ['plan', 'write_tests', 'implement', 'review', 'supervise']);
+  });
+});
+
+
+describe('Manager review of repeated remediation', () => {
+  it('sees both attempts and the selected parent decision in reports when the verifier response is unchanged', async () => {
+    project = mkdtempSync(join(tmpdir(), 'takt-step-review-reports-'));
+    const directory = project;
+    mkdirSync(join(directory, '.takt'));
+    writeFileSync(join(directory, '.takt', 'config.yaml'), 'language: en\nprovider: mock\n');
+    await new GoalStore(directory).create(goalRecord());
+    const live = new LiveInterventionFileStore(directory, 'review-reports');
+    const judge = vi.mocked(executeIsolatedStructuredInternalAgent);
+    const gatesAtJudgment: boolean[] = [];
+    const firstGateRan = join(directory, 'first-gate-ran');
+    writeFileSync(join(directory, 'gate.mjs'), [
+      "import { existsSync, writeFileSync } from 'node:fs';",
+      "if (!existsSync('first-gate-ran')) { writeFileSync('first-gate-ran', 'yes'); process.exit(7); }",
+    ].join('\n'));
+    judge.mockReset().mockImplementation(async (_prompt, input) => {
+      const { steps } = JSON.parse(input) as { steps: { name: string; path: string[] }[] };
+      if (steps.some(step => step.name === 'apply' && step.path[0] === 'remediation')) {
+        gatesAtJudgment.push(existsSync(firstGateRan));
+      }
+      return {
+        persona: 'manager', status: 'done', content: '', timestamp: new Date(),
+        structuredOutput: { decision: 'continue', evidence: '', correction: '' },
+      };
+    });
+    const next = (step: string) => [{ condition: 'when(true)', next: step }];
+    const reporter = (name: string, report: string, rules: Array<{ condition: string; next: string }>) => ({
+      name, instruction: 'Perform the step', output_contracts: { report: [{ name: report, format: 'Report the evidence' }] },
+      rules,
+    });
+    const child = normalizeWorkflowConfig({
+      name: 'repair', subworkflow: { callable: true }, initial_step: 'plan', max_steps: 10,
+      steps: [
+        reporter('plan', 'plan.md', next('apply')),
+        {
+          ...reporter('apply', 'result.md', next('verify')),
+          quality_gates: [{ type: 'command', command: 'node gate.mjs' }],
+        },
+        {
+          ...reporter('verify', 'verification.md', [
+            { condition: 'Needs another attempt', next: 'plan' },
+            { condition: 'Verified', next: 'COMPLETE' },
+          ].map(rule => ({ ...rule, command_gates: 'skip' as const }))),
+          input_reports: [
+            { from_step: 'plan', reports: ['plan.md'] },
+            { from_step: 'apply', reports: ['result.md'] },
+          ],
+          quality_gates: [{ type: 'command', command: 'node absent-gate.mjs' }],
+        },
+      ],
+    }, directory, undefined, undefined, undefined, undefined, undefined, undefined, {
+      workflowCommandGatesPolicy: { customScripts: true },
+    });
+    const call = (name: string, nextStep: string) => ({
+      name, kind: 'workflow_call' as const, call: 'repair',
+      rules: [{ condition: 'COMPLETE', next: nextStep }],
+    });
+    const workflow = normalizeWorkflowConfig({
+      name: 'review', initial_step: 'decision', max_steps: 25,
+      steps: [
+        reporter('decision', 'decision.md', next('unrelated')),
+        call('unrelated', 'background'),
+        {
+          ...reporter('background', 'background-1.md', next('latest-decision')),
+          output_contracts: { report: Array.from({ length: 6 }, (_, index) => ({
+            name: `background-${index + 1}.md`, format: 'Report the observation',
+          })) },
+        },
+        reporter('latest-decision', 'decision.md', next('remediation')),
+        {
+          ...call('remediation', 'final-gate'),
+          input_reports: [{ from_step: 'decision', fallback_from_step: 'latest-decision',
+            select_latest: true, reports: ['decision.md'] }],
+        },
+        {
+          ...reporter('final-gate', 'final-gate.md', next('review-adjudication')),
+          input_reports: [{ from_step: 'remediation', reports: ['plan.md'] }],
+        },
+        {
+          ...reporter('review-adjudication', 'decision.md', next('COMPLETE')),
+          input_reports: [
+            { from_step: 'background', reports: 'all' },
+            { from_step: 'remediation', reports: ['plan.md', 'result.md', 'verification.md'] },
+          ],
+        },
+      ],
+    }, directory);
+    let attempt = 0;
+    let unrelated = false;
+    const engine = new WorkflowEngine(workflow, directory, 'Correct the acceptance condition', {
+      projectCwd: directory, provider: 'mock', language: 'en', reportDirName: 'review-reports',
+      workflowCallResolver: () => child,
+      structuredCaller: {
+        judgeStatus: vi.fn(async (instruction, _tagInstruction, _candidates, options) => {
+          options.onStructuredPromptResolved?.({ systemPrompt: 'conductor', userInstruction: instruction });
+          const candidateIndex = options.stepName === 'verify' && !unrelated && attempt < 3 ? 0 : 1;
+          return { candidateIndex, method: 'structured_output' as const };
+        }),
+        evaluateCondition: vi.fn(), decomposeTask: vi.fn(), requestMoreParts: vi.fn(),
+      },
+    });
+    const abortReasons: string[] = [];
+    const rawGateStates: boolean[] = [];
+    const rawPending: boolean[] = [];
+    const runs = buildRunPaths(directory, 'review-reports');
+    const readExecutions = () => (JSON.parse(readFileSync(join(runs.reportsRootAbs, REPORT_EXECUTIONS_DIRECTORY, 'index.json'), 'utf8')) as {
+      executions: Array<{ producer: string; reviewGatePending?: true }>;
+    }).executions;
+    engine.on('step:complete', (step, _response, _instruction, _resume, stack) => {
+      if (step.name === 'apply' && stack[0]?.step === 'remediation') {
+        rawGateStates.push(existsSync(firstGateRan));
+        rawPending.push(readExecutions().at(-1)?.reviewGatePending === true);
+      }
+    });
+    engine.on('workflow:abort', (_state, reason) => abortReasons.push(String(reason)));
+    const onStepStart: WorkflowEvents['step:start'] = (step, _iteration, _instruction, _provider, _workflow, _resume, _occurrence, stack) => {
+      if (step.kind === 'workflow_call') return;
+      unrelated = stack[0]?.step === 'unrelated';
+      if (step.name === 'plan') {
+        if (unrelated) writeFileSync(firstGateRan, 'unrelated');
+        else if (++attempt === 1) rmSync(firstGateRan, { force: true });
+      }
+      const reportByStep: Record<string, string> = {
+        decision: 'SUPERSEDED-DECISION',
+        'latest-decision': 'CONTROLLING-DECISION: reject all ambiguous input',
+        plan: `PLAN-${attempt}: still classify ambiguous input manually`,
+        apply: existsSync(firstGateRan) ? `RESULT-${attempt}: reported fixed with more examples` : 'REJECTED-AT-AFTER-REPORT-GATE',
+        background: 'DISCOVERED-REVIEW-REPORT',
+        'final-gate': 'GATE-DECISION',
+        'review-adjudication': 'FINAL-ADJUDICATION',
+        verify: `CHECK-${attempt}: ambiguous input still passes through the manual classifier`,
+      };
+      const report = unrelated ? 'UNRELATED-CALL-REPORT' : reportByStep[step.name];
+      if (report === undefined) throw new Error(`Missing mock report for ${step.name}`);
+      setMockScenario([
+        { status: 'done', content: 'Step finished.' },
+        ...Array.from({ length: 6 }, () => ({ status: 'done' as const, content: report })),
+      ]);
+    };
+    engine.on('step:start', onStepStart);
+    const finish = bindManagerStepReview(engine, {
+      projectCwd: directory, goalId, runSlug: 'review-reports', task: 'Correct the acceptance condition',
+      signal: new AbortController().signal, live, assertExecutionCurrent: vi.fn(), warn: vi.fn(),
+    });
+    try {
+      expect((await engine.run()).status, abortReasons.join('\n')).toBe('completed');
+    } finally {
+      await finish();
+    }
+    const inputs = judge.mock.calls.map(([, input]) => JSON.parse(input) as {
+      steps: Array<{ name: string; content: string; path: string[] }>;
+      reports?: Array<{ stepIndex: number; evidence: {
+        declaredInputs: Array<{ report: string; excerpt: string; execution: { producer: string } }>;
+        reportsAtPreviousCompletion: Array<{ report: string; excerpt: string; execution: { producer: string } }>;
+      } }>;
+    });
+    const observed = inputs.flatMap(({ steps, reports }) => steps.map((step, index) => ({
+      ...step, reportEvidence: reports?.find(report => report.stepIndex === index)?.evidence,
+    })));
+    const verifiers = observed.filter(step => step.name === 'verify' && step.path[0] === 'remediation');
+    expect(verifiers).toHaveLength(3);
+    expect(verifiers.map(step => step.content)).toEqual(Array(3).fill('Step finished.'));
+    const current = JSON.stringify(verifiers.at(-1));
+    expect(current).toContain('CONTROLLING-DECISION');
+    for (const index of [2, 3]) {
+      expect(current).toContain(`PLAN-${index}`);
+      expect(current).toContain(`RESULT-${index}`);
+      expect(current).toContain(`CHECK-${index}`);
+    }
+    for (const excluded of ['PLAN-1', 'RESULT-1', 'CHECK-1', 'SUPERSEDED-DECISION', 'UNRELATED-CALL-REPORT']) {
+      expect(current).not.toContain(excluded);
+    }
+    expect(JSON.stringify(verifiers[0])).not.toContain('CHECK-2');
+    const previousInputs = verifiers.at(-1)?.reportEvidence?.reportsAtPreviousCompletion;
+    expect(previousInputs).toEqual(expect.arrayContaining([
+      expect.objectContaining({ report: 'plan.md', excerpt: expect.stringContaining('PLAN-2') }),
+      expect.objectContaining({ report: 'result.md', excerpt: expect.stringContaining('RESULT-2') }),
+    ]));
+    expect(rawPending).toEqual([true, true, true, true]);
+    expect(readExecutions().filter(entry => entry.reviewGatePending).map(entry => entry.producer)).toEqual(['apply']);
+    expect(rawGateStates).toEqual([false, true, true, true]);
+    expect(gatesAtJudgment).toHaveLength(4);
+    expect(gatesAtJudgment.every(Boolean)).toBe(true);
+    expect(JSON.stringify(inputs)).not.toContain('REJECTED-AT-AFTER-REPORT-GATE');
+    expect(observed.find(step => step.name === 'final-gate')?.reportEvidence?.declaredInputs)
+      .toEqual([expect.objectContaining({
+        report: 'plan.md', excerpt: expect.stringContaining('PLAN-3'),
+        execution: expect.objectContaining({ producer: 'plan' }),
+      })]);
+    const adjudicationInputs = observed.find(step => step.name === 'review-adjudication')?.reportEvidence?.declaredInputs;
+    expect(adjudicationInputs?.slice(0, 3).map(({ report, execution }) => [report, execution.producer]))
+      .toEqual([['plan.md', 'plan'], ['result.md', 'apply'], ['verification.md', 'verify']]);
   });
 });

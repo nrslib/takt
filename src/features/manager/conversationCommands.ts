@@ -9,11 +9,16 @@ export { CLEAR_COMMAND } from '../../shared/conversations/commands.js';
 
 const id = z.uuid();
 const revision = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
+const directorGoalTarget = z.object({ managerId: z.string().regex(/^manager-[a-f0-9]{64}$/u),
+  repositoryDirectory: z.string().refine(isAbsolute), goalId: id }).strict();
 export const ConversationCommandSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('message'), text: z.string().min(1), display: z.boolean().optional(), requestProposal: z.boolean().optional(),
     requestProposalBatch: z.literal(true).optional(), goalProposalRequest: GoalProposalRequestSchema.optional(),
-    inheritAgentOverrides: z.literal(true).optional(), proposalReference: z.object({ proposalId: id, revision }).strict().optional(), imageAttachmentIds: z.array(id).refine((ids) => new Set(ids).size === ids.length).optional() }).strict()
+    inheritAgentOverrides: z.literal(true).optional(), proposalReference: z.object({ proposalId: id, revision }).strict().optional(),
+    goalRevisionTarget: directorGoalTarget.optional(), imageAttachmentIds: z.array(id).refine((ids) => new Set(ids).size === ids.length).optional() }).strict()
     .refine((command) => command.requestProposalBatch !== true || command.requestProposal === true && command.proposalReference === undefined)
+    .refine(({ goalRevisionTarget, goalProposalRequest, proposalReference }) => goalRevisionTarget === undefined
+      || goalProposalRequest?.mode === 'single' && proposalReference === undefined)
     .refine(({ goalProposalRequest, requestProposal, requestProposalBatch }) => goalProposalRequest === undefined
       || requestProposal === true && (goalProposalRequest.mode === 'batch') === (requestProposalBatch === true)),
   z.object({ kind: z.literal('approve_summary'), proposalId: id, revision, conversationId: ConversationIdSchema, requirePending: z.boolean().optional(), createIssue: z.boolean().optional() }).strict(),
@@ -35,8 +40,7 @@ export const ConversationCommandSchema = z.discriminatedUnion('kind', [
   }).strict()),
   z.object({ kind: z.literal('abort_goal'), goalId: id }).strict(),
   z.object({ kind: z.literal('delete_goal'), goalId: id, repositoryDirectory: z.string().refine(isAbsolute).optional() }).strict(),
-  z.object({ kind: z.literal('delete_director_goal'), target: z.object({ managerId: z.string().regex(/^manager-[a-f0-9]{64}$/u),
-    repositoryDirectory: z.string().refine(isAbsolute), goalId: id }).strict(),
+  z.object({ kind: z.literal('delete_director_goal'), target: directorGoalTarget,
     confirmation: z.string().regex(/^[a-f0-9]{64}$/u).optional() }).strict(),
   z.object({ kind: z.literal('abort_turn'), operationId: id, generation: revision.optional() }).strict(),
 ]);

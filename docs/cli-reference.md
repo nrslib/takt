@@ -103,7 +103,7 @@ Enter one of the following commands in the input box and press `Enter` to reques
 - `/make-goal [comment]` creates or updates one proposal. The comment applies to that proposal.
 - `/make-goals [comment]` creates a batch of new proposals. Manager follows the comment if provided, or creates proposals for all items agreed on in the conversation if you omit it.
 
-If you previously added a comment to `/make-goal` to request a batch, use `/make-goals` for that request. Each new proposal awaits individual approval before it is registered as a goal. If there is insufficient material, manager tells you so you can continue the conversation. Typing `/` in the input box offers `/make-goal`, `/make-goals`, `/verify`, and `/clear` as completion candidates. Press `Tab` to accept the selected candidate.
+In earlier versions, Director treated `/make-goal` with a comment as a batch request. Manager recognized only the exact `/make-goal` command without a comment and treated the form with a comment as an ordinary message. Use `/make-goals` to request a batch now. Each new proposal awaits individual approval before it is registered as a goal. If there is insufficient material, manager tells you so you can continue the conversation. Typing `/` in the input box offers `/make-goal`, `/make-goals`, `/verify`, and `/clear` as completion candidates. Press `Tab` to accept the selected candidate.
 
 Send `/clear` to start the conversation over. Manager's AI begins a new session and stops displaying earlier messages. Goals and proposals are kept. Input starting with `/` that does not match one of these commands is sent to manager as a regular message. Ordinary consultation does not create new proposals. See [Managing goals](./goal-management.md) for menu operations.
 

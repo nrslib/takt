@@ -174,8 +174,10 @@ export function attachConversationConnection(socket: Socket, service: Conversati
       if (request.method === 'open') {
         onInitializingChange(1);
         try {
-          const { goalAgreementVersions, structuredGoalProposalEvents, conversationModel, ...params } = request.params;
-          const input = directorWeb && conversationModel ? { ...params, conversationModel } : params;
+          const { goalAgreementVersions, structuredGoalProposalEvents, conversationModel, webHistory, ...params } = request.params;
+          if (webHistory !== undefined && !directorWeb) throw new ConversationError('invalid_input');
+          const input = { ...params, ...(directorWeb && conversationModel ? { conversationModel } : {}),
+            ...(webHistory === undefined ? {} : { webHistory }) };
           if (input.binding.port !== 'tui') throw new ConversationError('invalid_input');
           const attachment: Attachment = { kind: input.assignment.kind,
             goalAgreementVersions: directorWeb && goalAgreementVersions === true && input.assignment.kind === 'daemon',
@@ -259,10 +261,10 @@ export function attachConversationConnection(socket: Socket, service: Conversati
       const timing = startTiming(request, dispatchStartedAt);
       directorWeb = request.requestId === DIRECTOR_HELLO_ID;
       const restartGeneration = daemonRestart?.generation();
-      const features = { goalProposalRequest: true, inheritAgentOverrides: directorWeb, workerStatus: directorWeb && inspectWorkers !== undefined,
+      const features = { goalProposalRequest: true, goalRevisionTarget: true, inheritAgentOverrides: directorWeb, workerStatus: directorWeb && inspectWorkers !== undefined,
         ...(directorWeb ? { webOperationIds: true, quintProposalVerification: true, proposalIssueChoice: true, proposalDiscussion: true,
           directorGoalDeletion: true, directorProposalBatch: true, goalAgreementVersions: true, structuredGoalProposalEvents: true,
-          conversationModel: true,
+          conversationModel: true, webHistoryPages: true,
           ...(restartGeneration === undefined ? {} : { restartGeneration }) } : {}) };
       const result = { owner, features };
       respond({ protocolVersion: 1, type: 'response', requestId: request.requestId, result }, timing, false);

@@ -1,3 +1,4 @@
+import type { HistoryPageStatus, WebConversationHistory } from '../../shared/conversations/history.js';
 import type { ManagerImageAttachmentReference } from '../../shared/types/image-attachments.js';
 import type { Goal, GoalAnswerInput, GoalQuestion, ManagerGoalSummary } from '../../infra/goals/schema.js';
 import type { InquiryOwner } from '../../infra/goals/standalone-inquiries.js';
@@ -8,6 +9,7 @@ import type { EpicSnapshot } from '../../infra/epics/projection.js';
 import type { ManagerDisplayEvent } from './savedEvents.js';
 import type { ConversationActivity, ConversationText } from '../../shared/types/conversation-activity.js';
 import type { ToolActivityTurnState, ToolActivityEntry } from '../../shared/tool-activity/types.js';
+import type { ResponseToolPreview } from '../../shared/tool-activity/response-preview.js';
 import type { DirectorNoticeAttribution } from '../director/notificationDisplay.js';
 import type { GoalProposalRequest } from '../../shared/types/goal-proposal-request.js';
 
@@ -16,10 +18,12 @@ export type ConversationDisplayAssignment = ManagerAssignment | { readonly kind:
 export type ConversationModelOverrides = { agent?: AssistantCliOverrides; provider?: string; model?: string };
 
 export type ProposalReference = { proposalId: string; revision: number };
+type DirectorGoalTarget = { managerId: string; repositoryDirectory: string; goalId: string };
 
 export type ConversationCommand =
   | { kind: 'message'; text: string; display?: boolean; requestProposal?: boolean; requestProposalBatch?: true;
-      goalProposalRequest?: GoalProposalRequest; inheritAgentOverrides?: true; imageAttachmentIds?: string[]; proposalReference?: ProposalReference }
+      goalProposalRequest?: GoalProposalRequest; inheritAgentOverrides?: true; imageAttachmentIds?: string[];
+      proposalReference?: ProposalReference; goalRevisionTarget?: DirectorGoalTarget }
   | { kind: 'approve_summary'; proposalId: string; revision: number; conversationId: string; requirePending?: boolean; createIssue?: boolean }
   | { kind: 'verify_summary_quint'; proposalId: string; revision: number; conversationId: string; inheritAgentOverrides?: true }
   | { kind: 'dismiss_summary'; proposalId: string; revision: number; conversationId: string }
@@ -29,7 +33,7 @@ export type ConversationCommand =
   | { kind: 'pause_goal' | 'resume_goal'; goalId: string; repositoryDirectory?: string }
   | { kind: 'abort_goal'; goalId: string }
   | { kind: 'delete_goal'; goalId: string; repositoryDirectory?: string }
-  | { kind: 'delete_director_goal'; target: { managerId: string; repositoryDirectory: string; goalId: string }; confirmation?: string }
+  | { kind: 'delete_director_goal'; target: DirectorGoalTarget; confirmation?: string }
   | { kind: 'abort_turn'; operationId: string; generation?: number };
 export type QuestionTarget = { goalId: string; repositoryDirectory: string } | { goalId: null; owner: InquiryOwner };
 export interface ConversationState {
@@ -54,7 +58,10 @@ export type SnapshotValue =
   | { kind: 'state'; state: ConversationState }
   | { kind: 'tool_history'; history: ToolActivityTurnState; acceptedSequence?: number }
   | { kind: 'user_message'; operationId: string; message: string; acceptedSequence: number; pending: boolean; goalProposalRequest?: GoalProposalRequest; proposalImages?: readonly string[] }
-  | { kind: 'turn_result'; operationId: string; acceptedSequence: number; result: OperationResult }
+  | { kind: 'turn_result'; operationId: string; acceptedSequence: number; result: OperationResult; directorReport?: { body: string; context: string } }
+  | { kind: 'web_history'; interruptibleOperationId?: string; notificationStatus?: Exclude<HistoryPageStatus, 'ready'>;
+      page?: { status: HistoryPageStatus; clearedThrough?: number; hasOlder: boolean };
+      responseTools?: { operationId: string; generation: number; tools: ResponseToolPreview[] } }
   | { kind: 'assignment'; assignment: ConversationDisplayAssignment; modelOverrides?: ConversationModelOverrides }
   | { kind: 'goal'; goal: ConversationDisplayGoal }
   | { kind: 'director_manager'; manager: ManagerAssignment }
@@ -102,6 +109,7 @@ export interface ConversationDelivery {
 }
 export interface ConversationOpen {
   conversationModel?: true;
+  webHistory?: WebConversationHistory;
   conversationId: string;
   assignment: ConversationAssignment;
   binding: PortBinding;

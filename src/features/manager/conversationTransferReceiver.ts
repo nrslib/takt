@@ -12,6 +12,7 @@ import { GoalQuestionSchema, GoalRecordObjectSchema, GoalSchema } from '../../in
 import { TrackingIssueAttemptSchema } from '../../infra/goals/registration-issue-schema.js';
 import type { ConversationState, OutputVersion, PortOutput, SnapshotValue, SnapshotMode } from './conversationPort.js';
 import { directorManagerItemKey, snapshotItemKey } from './snapshotChanges.js';
+import { MAX_RESPONSE_TOOL_PREVIEWS, ResponseToolPreviewSchema } from '../../shared/tool-activity/response-preview.js';
 import { ToolActivityTurnStateSchema, ManagerToolActivityEntrySchema } from '../../shared/tool-activity/schema.js';
 import type { ConversationDisplayAssignment } from './conversationPort.js';
 import { DirectorNoticeAttributionSchema } from '../director/notificationDisplay.js';
@@ -100,7 +101,14 @@ const snapshotItemFor = (state: z.ZodType<ConversationState>) => z.discriminated
   z.object({ kind: z.literal('tool_history'), history: ToolActivityTurnStateSchema, acceptedSequence: sequence.optional() }).strict(),
   z.object({ kind: z.literal('user_message'), operationId: savedOperationId, message: z.string(), acceptedSequence: sequence, pending: z.boolean(),
     goalProposalRequest: GoalProposalRequestSchema.optional(), proposalImages: ProposalImagesSchema.optional() }).strict(),
-  z.object({ kind: z.literal('turn_result'), operationId: savedOperationId, acceptedSequence: sequence, result: operationResultSchema }).strict(),
+  z.object({ kind: z.literal('turn_result'), operationId: savedOperationId, acceptedSequence: sequence, result: operationResultSchema,
+    directorReport: z.object({ body: z.string(), context: z.string() }).strict().optional() }).strict(),
+  z.object({ kind: z.literal('web_history'), interruptibleOperationId: savedOperationId.optional(),
+    notificationStatus: z.enum(['preparing', 'unavailable']).optional(),
+    page: z.object({ status: z.enum(['preparing', 'unavailable', 'ready']),
+      clearedThrough: sequence.optional(), hasOlder: z.boolean() }).strict().optional(),
+    responseTools: z.object({ operationId: savedOperationId, generation: sequence,
+      tools: z.array(ResponseToolPreviewSchema).max(MAX_RESPONSE_TOOL_PREVIEWS) }).strict().optional() }).strict(),
   z.object({ kind: z.literal('state'), state }).strict(),
   z.object({ kind: z.literal('assignment'), assignment: displayAssignmentSchema,
     modelOverrides: z.object({ agent: ConversationAgentOverridesSchema.optional(), provider: z.string().optional(), model: z.string().optional() }).strict().optional() }).strict(),

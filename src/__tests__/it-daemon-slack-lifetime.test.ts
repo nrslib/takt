@@ -228,7 +228,7 @@ it('saves a Manager batch from a Slack thread and posts approvals for the new pr
   const store = new ConversationStateStore(directory);
   await store.create(existing);
   const summaries = ['Export scheduled reports', 'Search archived reports'].map((objective) => ({
-    objective, acceptanceCriteria: ['The report is available'], outOfScope: [], constraints: [],
+    objective, acceptanceCriteria: ['The report is available'], compatibility: 'Not applicable', outOfScope: [], constraints: [],
   }));
   const scenario = join(directory, 'batch-scenario.json');
   writeFileSync(scenario, JSON.stringify([{ persona: 'manager', content: '', structured_output: {

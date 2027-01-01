@@ -1,7 +1,7 @@
 import type { KnownBlock } from '@slack/types';
 import type { PendingSummary } from '../../infra/conversations/schema.js';
 import { getLabel } from '../../shared/i18n/index.js';
-import { formatSummaryList, formatGoalSpecifications, formatGoalRevision } from './summaryDisplay.js';
+import { formatCompatibility, formatSummaryList, formatGoalSpecifications, formatGoalRevision } from './summaryDisplay.js';
 import type { SlackClient, SlackThread } from '../../infra/slack/client.js';
 import type { ConversationCommand, ConversationInput, ConversationOpen, ConversationState } from './conversationPort.js';
 import { ConversationError } from './conversationErrors.js';
@@ -88,6 +88,7 @@ export function buildSlackGoalProposal(conversationId: string, pending: PendingS
     `${getLabel('manager.summary.objective', language)}:\n${summary.objective}`,
     `${getLabel('manager.summary.outOfScope', language)}:\n${formatSummaryList(summary.outOfScope, language)}`,
     `${getLabel('manager.summary.acceptanceCriteria', language)}:\n${formatSummaryList(summary.acceptanceCriteria, language)}`,
+    formatCompatibility(summary, language),
     `${getLabel('manager.summary.constraints', language)}:\n${formatSummaryList(summary.constraints, language)}`,
     ...formatGoalSpecifications(summary.specifications),
   ];

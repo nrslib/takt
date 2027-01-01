@@ -4,7 +4,7 @@ import { getManagerOutputSchema } from '../features/manager/turnResponse.js';
 import { assertStrictStructuredOutputSchema, validateStructuredOutputAgainstSchema } from '../core/workflow/engine/structured-output-schema-validator.js';
 
 const summary = { title: 'Article publication', managerId: `manager-${'a'.repeat(64)}`, repositoryDirectory: '/blog',
-  objective: 'Publish articles', outOfScope: ['Editing'], acceptanceCriteria: ['List articles'], constraints: [] };
+  objective: 'Publish articles', compatibility: 'Keep CSV headers, drop the old flag', outOfScope: ['Editing'], acceptanceCriteria: ['List articles'], constraints: [] };
 const response = { persona: 'director', status: 'done' as const, content: 'reply', timestamp: new Date() };
 
 it.each(['mock', 'codex'] as const)('requires an assignment in the %s output schema without modifying the manager schema', (provider) => {

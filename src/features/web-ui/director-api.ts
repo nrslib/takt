@@ -1,10 +1,11 @@
+import type { ConversationHistoryCursor, HistoryPageStatus } from '../../shared/conversations/history.js';
 import type { ConversationModel } from '../../shared/types/conversation-model.js';
 import type { ResolvedWorkflowDraftStep } from './workflow-draft-step.js';
 import { DIRECTOR_IMAGE_BASE64_LIMIT, DIRECTOR_IMAGE_COUNT_LIMIT, DIRECTOR_TEXT_LIMIT } from '../../shared/types/director-command-limits.js';
 import { z } from 'zod/v4';
 import { preparedNoticeId, type MessageAttachment } from '../../shared/conversations/message-attachment.js';
 import type { InspectedWorker } from '../../core/worker-pool/inspection.js';
-import type { ToolActivityStatus } from '../../shared/tool-activity/types.js';
+import type { ResponseToolPreview } from '../../shared/tool-activity/response-preview.js';
 import { GoalProposalModeSchema, type GoalProposalRequest } from '../../shared/types/goal-proposal-request.js';
 
 export const DIRECTOR_ID = 'director';
@@ -15,11 +16,12 @@ export const destination = z.union([z.literal(DIRECTOR_ID), managerDestination])
 export const revision = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const text = z.string().trim().min(1).max(DIRECTOR_TEXT_LIMIT);
 const clientOperationId = z.uuid().optional();
+const proposalReference = z.object({ proposalId: z.uuid(), revision }).strict().optional();
 const proposalDecision = z.object({ kind: z.literal('proposal'), target: destination, proposalId: z.uuid(), revision, clientOperationId }).strict();
 
 const messageCommand = z.object({
   kind: z.literal('message'), target: destination, goal: opaqueId.optional(), preparedNotice: preparedNoticeId.optional(),
-  proposalReference: z.object({ proposalId: z.uuid(), revision }).strict().optional(), text, clientOperationId,
+  proposalReference, text, clientOperationId,
 }).strict();
 
 function validMessageReference({ target, goal, proposalReference, preparedNotice }: z.output<typeof messageCommand>): boolean {
@@ -33,9 +35,15 @@ export const directorImageRequest = z.object({
 }).strict();
 export const directorImageCommand = messageCommand.extend({ text: z.string().trim().max(DIRECTOR_TEXT_LIMIT) }).refine(validMessageReference);
 
+const createProposalCommand = z.object({ kind: z.literal('create-proposal'), target: destination.optional(),
+  mode: GoalProposalModeSchema, comment: text.optional(), clientOperationId, goal: opaqueId.optional(), proposalReference }).strict();
+
 export const directorCommand = z.discriminatedUnion('kind', [
   messageCommand.refine(validMessageReference),
-  z.object({ kind: z.literal('create-proposal'), target: destination.optional(), mode: GoalProposalModeSchema, comment: text.optional(), clientOperationId }).strict(),
+  createProposalCommand.refine(({ mode, goal, proposalReference }) => {
+    if (goal !== undefined) return mode === 'single' && proposalReference === undefined;
+    return proposalReference === undefined || mode === 'single';
+  }),
   z.object({ kind: z.literal('inquiry'), inquiry: opaqueId, text: text.optional(), report: z.enum(['completed', 'unable']).optional(), clientOperationId }).strict(),
   z.object({ kind: z.literal('goal-execution'), goal: opaqueId, action: z.enum(['pause', 'resume']), clientOperationId }).strict(),
   z.object({ kind: z.literal('delete-goal'), goal: opaqueId, confirmation: opaqueId, clientOperationId }).strict(),
@@ -59,7 +67,7 @@ export type DirectorOperationResult = {
 
 type NamedItem = { id: string; name: string };
 export type BoardRun = { taskId: string; workerName: string };
-export type BoardTask = { id: string; name: string; workflow?: string; run?: BoardRun };
+export type BoardTask = { id: string; name: string; workflow?: string; currentStep?: string; run?: BoardRun };
 export type BoardActivity =
   | { status: 'running' | 'finishing' | 'queued'; tasks: readonly BoardTask[] }
   | { status: 'waiting' | 'unavailable' };
@@ -108,7 +116,7 @@ export type Inventory = {
 
 export type HistoryEntry = { id: string; sequence: number; role: 'user' | 'assistant'; text: string; speech?: true;
   operationNotice?: true; attachment?: MessageAttachment; goalProposalRequest?: GoalProposalRequest; proposalImages?: readonly string[] };
-export type HistoryCursor = { sequence: number; reply: boolean };
+export type HistoryCursor = ConversationHistoryCursor;
 export type Proposal = {
   proposalId: string;
   revision: number;
@@ -116,6 +124,7 @@ export type Proposal = {
   title: string;
   objective: string;
   acceptanceCriteria: readonly string[];
+  compatibility?: string;
   constraints: readonly string[];
   outOfScope: readonly string[];
   specifications?: DisplaySpecifications;
@@ -139,14 +148,7 @@ export type PreparedNotice = {
   pullRequest?: { url: string; number: number };
 };
 export type RunningResponse = { operationId: string; generation: number };
-export type ResponseToolActivity = {
-  id: string;
-  tool: string;
-  operation?: string;
-  status: ToolActivityStatus;
-  durationMs?: number;
-  preview?: string;
-};
+export type ResponseToolActivity = Omit<ResponseToolPreview, 'key'> & { id: string };
 export type ResponseProgress = {
   label?: string;
   tools: readonly ResponseToolActivity[];
@@ -157,6 +159,7 @@ export type ConversationPage = {
   messages: readonly HistoryEntry[];
   next: HistoryCursor | null;
   clearedThrough?: number;
+  historyStatus?: Exclude<HistoryPageStatus, 'ready'>;
   running: boolean;
   incomplete: boolean;
   queuedMessages?: number;

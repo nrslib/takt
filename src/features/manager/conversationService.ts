@@ -298,6 +298,9 @@ export function createConversationTurnService(configDirectory: string, runtime: 
           throw new ConversationError('registration_recovery');
         }
         const proposalReference = human && command.kind === 'message' ? command.proposalReference : undefined;
+        const goalRevisionTarget = command.kind === 'message' ? command.goalRevisionTarget : undefined;
+        if (goalRevisionTarget !== undefined && (!human || assignment.kind !== 'daemon' || input.event.source !== 'tui'
+          || event.speaker.namespace === 'agent')) throw new ConversationError('invalid_input');
         if (proposalReference !== undefined && (input.event.source !== 'tui' || !human || event.speaker.namespace === 'agent')) {
           throw new ConversationError('invalid_input');
         }
@@ -584,6 +587,10 @@ export function createConversationTurnService(configDirectory: string, runtime: 
                 ...(reopen === undefined ? {} : { reopenProposal: { proposalId: reopen.proposalId, revision: reopen.revision } }) };
               } else {
                 if (output.summary === null || action.kind !== 'revise' && !command.requestProposal) throw new ConversationError('invalid_input');
+                if (goalRevisionTarget !== undefined
+                  && (action.kind !== 'create_revision' || action.goalId !== goalRevisionTarget.goalId)) {
+                  throw new ConversationError('invalid_input');
+                }
                 const selected = action.kind === 'revise' ? requireProposal(state.current, action.proposalId, action.revision) : undefined;
                 if (assignment.kind !== 'daemon' && selected === undefined && proposals.length !== 0 && command.goalProposalRequest === undefined) throw new ConversationError('proposal_pending');
                 if (attachedProposal !== undefined && selected?.proposalId !== attachedProposal.proposalId) {
@@ -599,6 +606,8 @@ export function createConversationTurnService(configDirectory: string, runtime: 
                 const target = requested ?? (manager.kind === 'repository' ? manager.repositoryDirectory : undefined);
                 if (target === undefined) throw new ConversationError('invalid_assignment');
                 const repositoryDirectory = await resolveAssignedProjectRoot(target, manager);
+                if (goalRevisionTarget !== undefined && (managerId !== goalRevisionTarget.managerId
+                  || repositoryDirectory !== goalRevisionTarget.repositoryDirectory)) throw new ConversationError('invalid_assignment');
                 if (assignment.kind !== 'daemon' && (!latest.repositoryDirectories.includes(repositoryDirectory)
                   || attachedProposal !== undefined && repositoryDirectory !== attachedProposal.repositoryDirectory)) throw new ConversationError('invalid_assignment');
                 validateManagerProposal(content);

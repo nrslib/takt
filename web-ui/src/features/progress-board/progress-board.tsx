@@ -6,19 +6,22 @@ import { useFocusItem, useListFocus } from '../../shared/list-focus.js';
 import { markdownPreview } from '../../shared/markdown-view.js';
 import { GoalDeletionBatchActions, GoalDeletionCheckbox, type useGoalDeletion } from '../goal-controls/goal-deletion.js';
 
+type BoardGoalLane = Exclude<Goal['lane'], 'work'> | 'queued' | 'running' | 'finishing';
+
 const LANES = [
   ['proposals', 'Proposals'],
-  ['work', 'Active'],
+  ['queued', 'Queued'],
+  ['running', 'Running'],
+  ['finishing', 'Finishing'],
   ['merge', 'Awaiting merge'],
   ['done', 'Done'],
-] as const satisfies readonly (readonly [Goal['lane'] | 'proposals', string])[];
-const ACTIVITY_LABELS = {
-  running: 'Running',
-  finishing: 'Finishing',
-  queued: 'Queued',
-  waiting: 'Waiting',
-  unavailable: 'Status unavailable',
-} satisfies Record<BoardActivity['status'], string>;
+] as const satisfies readonly (readonly [BoardGoalLane | 'proposals', string])[];
+
+function goalLane(goal: Goal, activity: BoardActivity | undefined): BoardGoalLane {
+  if (goal.lane !== 'work') return goal.lane;
+  if (activity?.status === 'running' || activity?.status === 'finishing') return activity.status;
+  return 'queued';
+}
 const ATTENTION_BADGES = {
   paused: { label: 'Paused', symbol: 'Ⅱ' },
   failed: { label: 'Task failed', symbol: '!' },
@@ -126,20 +129,24 @@ function BoardLanes({ goals, proposals, showRepository = false, selected, readSt
   overview?: boolean;
   goalDeletion: ReturnType<typeof useGoalDeletion>;
 } & InquiryActions) {
+  const placements = goals.map((goal) => {
+    const activity = readStatus === 'unavailable' ? undefined : goal.activity;
+    return { goal, activity, lane: goalLane(goal, activity) };
+  });
   return (
     <div className={overview ? 'lanes lane-overview' : 'lanes'}>
       {LANES.map(([lane, title]) => {
-        const members = lane === 'proposals' ? proposals : goals.filter((goal) => goal.lane === lane);
+        const members = lane === 'proposals' ? proposals : placements.filter((placement) => placement.lane === lane);
         return (
           <section key={lane} data-lane={lane} aria-label={overview ? undefined : title}>
-            <h3 className="lane-heading">{title}<span className="small">{members.length}</span></h3>
+            <h3 className="lane-heading"><span className="lane-title">{title}</span><span className="small">{members.length}</span></h3>
             {!overview && members.map((member) => 'proposalId' in member
               ? <BoardProposalCard key={member.proposalId} proposal={member} showRepository={showRepository}
                   onSelect={onProposal} onFocusedRemoval={onFocusedRemoval} />
-              : <GoalCard key={member.id} goal={member} selected={member.id === selected} showRepository={showRepository}
+              : <GoalCard key={member.goal.id} goal={member.goal} activity={member.activity} selected={member.goal.id === selected} showRepository={showRepository}
                   goalDeletion={goalDeletion}
                   readStatus={readStatus} onSelect={onGoal} onRun={onRun} onFocusedRemoval={onFocusedRemoval}
-                  onAnswer={canAnswerGoal(member.id) ? onAnswerGoal : undefined} />)}
+                  onAnswer={canAnswerGoal(member.goal.id) ? onAnswerGoal : undefined} />)}
           </section>
         );
       })}
@@ -163,8 +170,18 @@ function BoardProposalCard({ proposal, showRepository, onSelect, onFocusedRemova
   );
 }
 
-function GoalCard({ goal, selected, showRepository, readStatus, onSelect, onRun, onFocusedRemoval, onAnswer, goalDeletion }: {
+function activityLabel(goal: Goal, activity: BoardActivity | undefined, readStatus: BoardReadStatus): string | undefined {
+  if (activity?.status === 'waiting') return 'Waiting';
+  if (activity?.status === 'unavailable') return 'Status unavailable';
+  if (activity === undefined && goal.lane === 'work' && goal.executionStatus === 'active') {
+    return readStatus === 'loading' ? 'Updating…' : 'Status unavailable';
+  }
+  return undefined;
+}
+
+function GoalCard({ goal, activity, selected, showRepository, readStatus, onSelect, onRun, onFocusedRemoval, onAnswer, goalDeletion }: {
   goal: Goal;
+  activity: BoardActivity | undefined;
   showRepository: boolean;
   selected: boolean;
   readStatus: BoardReadStatus;
@@ -175,14 +192,18 @@ function GoalCard({ goal, selected, showRepository, readStatus, onSelect, onRun,
   onFocusedRemoval: (key: string) => void;
 }) {
   const ref = useFocusItem(goal.id, onFocusedRemoval);
+  const answerKey = `answer:${goal.id}`;
+  const answerRef = useFocusItem(answerKey, onFocusedRemoval);
+  const deletionKey = `delete:${goal.id}`;
+  const deletionRef = useFocusItem(deletionKey, onFocusedRemoval);
   const preview = useMemo(() => markdownPreview(goal.title ?? deriveGoalTitle(goal.objective)), [goal.title, goal.objective]);
-  const activity = readStatus === 'unavailable' ? undefined : goal.activity;
+  const status = activityLabel(goal, activity, readStatus);
   const tasks = activity !== undefined && 'tasks' in activity ? activity.tasks : [];
   const badges = goal.attentionReasons?.filter((reason) => reason !== 'answer') ?? [];
   const awaitingAnswer = onAnswer !== undefined || goal.attentionReasons?.includes('answer');
   return (
     <div className="goal-card-group" data-selected={selected ? '' : undefined}>
-      <GoalDeletionCheckbox goal={goal} deletion={goalDeletion} />
+      <GoalDeletionCheckbox goal={goal} deletion={goalDeletion} focus={{ key: deletionKey, ref: deletionRef }} />
       <button ref={ref} className="goal-card" type="button" data-focus-key={goal.id} aria-pressed={selected} aria-haspopup="dialog"
         onClick={() => onSelect(goal, goal.id)}>
         <span className="goal-card-title">
@@ -198,16 +219,14 @@ function GoalCard({ goal, selected, showRepository, readStatus, onSelect, onRun,
           {showRepository && goal.repository}
           {goal.preparedPrNumber !== undefined && `${showRepository ? ' · ' : ''}PR #${goal.preparedPrNumber}`}
         </span>}
-        {(activity !== undefined || goal.lane === 'work' && goal.executionStatus === 'active')
-          && <span className="goal-activity-status small">{readStatus === 'loading' && activity === undefined
-            ? 'Updating…' : ACTIVITY_LABELS[activity?.status ?? 'unavailable']}</span>}
+        {status !== undefined && <span className="goal-activity-status small">{status}</span>}
       </button>
       {tasks.length > 0 && <ul className="board-card-tasks" aria-label="タスク">
         {tasks.map((task) => <BoardTaskRow key={task.id} task={task} onRun={onRun} onFocusedRemoval={onFocusedRemoval} />)}
       </ul>}
       {awaitingAnswer && (onAnswer === undefined
         ? <span className="goal-answer-label">回答待ち</span>
-        : <button className="goal-answer-label" type="button" aria-haspopup="dialog"
+        : <button className="goal-answer-label" ref={answerRef} data-focus-key={answerKey} type="button" aria-haspopup="dialog"
           onClick={(event) => onAnswer(goal.id, event.currentTarget)}>回答待ち</button>)}
     </div>
   );
@@ -218,7 +237,7 @@ function BoardTaskRow({ task, onRun, onFocusedRemoval }: {
   onRun: OpenRun;
   onFocusedRemoval: (key: string) => void;
 }) {
-  const { id, name, workflow, run } = task;
+  const { id, name, workflow, currentStep, run } = task;
   const key = `run:${id}`;
   const ref = useFocusItem(key, onFocusedRemoval);
   return <li className="small">
@@ -228,6 +247,7 @@ function BoardTaskRow({ task, onRun, onFocusedRemoval }: {
           aria-label={`${name} をAgentsで開く`} onClick={() => onRun(run)}>
           <span className="goal-task-name" title={name}>{name}</span><span aria-hidden="true">↗</span>
         </button>}
-    {workflow !== undefined && <span className="goal-workflow" title={workflow}>Workflow · {workflow}</span>}
+    {workflow !== undefined && <span className="goal-task-meta" title={workflow}>Workflow · {workflow}</span>}
+    {currentStep !== undefined && <span className="goal-task-meta" title={currentStep}>Step · {currentStep}</span>}
   </li>;
 }

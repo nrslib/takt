@@ -85,6 +85,9 @@ export function useComposer(scope: string | null, target: string | null, context
   const canSend = permitsSend(clearDelivery) && canCompose && (draft.text.trim() !== '' || draft.images.length !== 0);
   const canOpenProposal = allowMakeProposal && (conversationAvailable || proposalDelivery !== undefined);
   const canCreate = permitsSend(clearDelivery) && conversationAvailable && allowMakeProposal && permitsSend(proposalDelivery);
+  const proposalMode = proposalDraft.mode;
+  const canSendProposal = canCreate && proposalMode !== undefined
+    && (proposalMode === 'batch' || contextAvailability === 'available');
   const pendingDraft = delivery !== undefined && 'attempt' in delivery ? delivery.attempt.draft : undefined;
   const hasPendingImage = pendingDraft !== undefined && draft.images.some((image) => pendingDraft.images.includes(image));
   const conflictMessage = draftConflict?.scope !== scope ? undefined
@@ -137,7 +140,9 @@ export function useComposer(scope: string | null, target: string | null, context
     sending.current.add(key);
     record(key, { phase: 'sending', attempt });
     const initialCommand: ComposerCommand = attempt.proposal === true
-      ? { kind: 'create-proposal', mode: attempt.mode, ...(target === DIRECTOR ? {} : { target }), ...(draft.text.trim() === '' ? {} : { comment: draft.text.trim() }) }
+      ? { kind: 'create-proposal', mode: attempt.mode, ...(target === DIRECTOR ? {} : { target }),
+        ...(attempt.mode === 'single' ? { goal: context?.goal, proposalReference: context?.proposalReference } : {}),
+        ...(draft.text.trim() === '' ? {} : { comment: draft.text.trim() }) }
       : { kind: 'message', target, ...context, text: draft.text.trim() };
     const command = retry ?? prepareSubmission(initialCommand, operationIds);
     try {
@@ -286,7 +291,7 @@ export function useComposer(scope: string | null, target: string | null, context
     proposal: allowMakeProposal ? {
       ...proposalDraft,
       canOpen: canOpenProposal,
-      canSend: canCreate && proposalDraft.mode !== undefined,
+      canSend: canSendProposal,
       canEdit: canCreate,
       status: statusOf(proposalDelivery, true),
       pendingProposal,
@@ -297,8 +302,8 @@ export function useComposer(scope: string | null, target: string | null, context
       onMode(mode: ProposalMode) { updateProposalDraft({ ...proposalDraft, mode }); },
       onComment(comment: string) { updateProposalDraft({ ...proposalDraft, comment }); },
       onSend() {
-        if (canCreate && proposalDraft.open && target !== null && proposalDraft.mode !== undefined) {
-          void send({ key: proposalKey, target, draft: { text: proposalDraft.comment, images: [] }, proposal: true, mode: proposalDraft.mode });
+        if (canSendProposal && proposalDraft.open && target !== null) {
+          void send({ key: proposalKey, target, context, draft: { text: proposalDraft.comment, images: [] }, proposal: true, mode: proposalMode });
         }
       },
       onRecheck: recheckAction(proposalDelivery),

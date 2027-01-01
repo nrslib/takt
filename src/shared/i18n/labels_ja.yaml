@@ -661,7 +661,7 @@ manager:
   slackGoalDismiss: "登録せずに会話に戻る"
   summaryInputHint: "↑↓ 選択  Enter 決定  Esc 登録せずに会話に戻る  Ctrl+C 終了"
   summaryInputHintWorking: "↑↓ 選択  Enter 決定  Esc 処理を中断  Ctrl+C 終了"
-  goSummaryRequest: "現在の会話から、ゴール登録用の要約を作成してください。目的、範囲外、受け入れ条件、作業の制約を含む構造化応答の summary を返してください。材料が不足して要約できない場合は、理由を message で説明し、summary は null にしてください。"
+  goSummaryRequest: "現在の会話から、ゴール登録用の要約を作成してください。目的、範囲外、受け入れ条件、互換性の方針、作業の制約を含む構造化応答の summary を返してください。材料が不足して要約できない場合は、理由を message で説明し、summary は null にしてください。"
   goSummaryUnavailable: "材料が不足しているため、ゴールの登録案を作れませんでした。会話を続けてください。"
   summaryWorking: "ゴールの登録案を作っています"
   summary:
@@ -675,6 +675,8 @@ manager:
     detailsInTranscript: "上にスクロールすると案の全文を確認できます。"
     outOfScope: "範囲外"
     acceptanceCriteria: "受け入れ条件"
+    compatibility: "互換性"
+    unconfirmed: "未確認"
     constraints: "作業の制約"
     none: "なし"
     approve: "登録する"

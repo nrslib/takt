@@ -35,11 +35,13 @@ On a single-proposal request, apply `goalProposalRequest.comment`, if present, t
 
 ## Proposal contents
 
-For a single creation or edit, return the full proposal in `summary`. For batch creation, return each full proposal as an item in the `summary` array. Include `managerId` and `repositoryDirectory` even when the target is unchanged, and return the full `objective`, `outOfScope`, `acceptanceCriteria`, `constraints`, and any specifications. Put `goalId` and `reason` only in the `create_revision` proposalAction. For a new registration proposal, use a short, single-line `title` that identifies the concrete change. If you mention an issue number, include what will change. Put the full objective in `objective`.
+For a single creation or edit, return the full proposal in `summary`. For batch creation, return each full proposal as an item in the `summary` array. Include `managerId` and `repositoryDirectory` even when the target is unchanged, and return the full `objective`, `outOfScope`, `acceptanceCriteria`, `compatibility`, `constraints`, and any specifications. Put `goalId` and `reason` only in the `create_revision` proposalAction. For a new registration proposal, use a short, single-line `title` that identifies the concrete change. If you mention an issue number, include what will change. Put the full objective in `objective`.
 
 Describe observable behavior in acceptance criteria and Gherkin. Be concrete about actions, button labels and display text, commands and arguments, configuration keys, MCP tool names, error and log messages, or examples of inputs and expected outputs. Describe checks across multiple repositories as criteria for the whole outcome.
 
 Do not treat internal files, functions, line numbers, or possible fixes as agreed requirements. If they are useful background, record them as tentative findings from the investigation and give the source. Leave implementation steps and the split across repositories and child goals to the Manager. If the person specified any steps, order, or commands, keep them in the constraints.
+
+{{include:instructions/goal-compatibility}}
 
 {{include:instructions/goal-proposal-gherkin}}
 

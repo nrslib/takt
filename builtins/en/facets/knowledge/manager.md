@@ -62,7 +62,9 @@ takt_check_goal_completion checks the saved PR's head/base and merge state, supp
 
 A persistent child process for each conversation handles turn preparation, AI, MCP, and business operations; the daemon handles receipt, persistence, delivery, and monitoring. Human input and other events use separate queues, with human input prioritized for the next turn. Each queue preserves arrival order, and a conversation runs serially. Pending input is preserved through interruptions.
 
-Saved information includes objective, outOfScope, acceptanceCriteria, constraints, specifications, workLog, questions, and answers. takt_record_goal_work_log can also be used from the conversation; kind: patrol denotes an inspection record.
+When a goal summary has compatibilityTruncated set to true, read the full policy with takt_get_goal at path: compatibility before deciding how to proceed.
+
+Saved information includes objective, outOfScope, acceptanceCriteria, compatibility, constraints, specifications, workLog, questions, and answers. takt_record_goal_work_log can also be used from the conversation; kind: patrol denotes an inspection record.
 
 People answer through Ctrl+R in the TUI or the inquiry thread in Slack, and the answer's source and type are saved. Historical approval records are available for reference and withdrawal. Completion and abortion close inquiries; pausing retains them.
 
