@@ -20,10 +20,11 @@ export function DashboardInbox({ inquiries, available, status, answers, onOpen }
   </section>;
 }
 
-export function InboxDetail({ item, answers, opener, fallbackFocus, shouldRestoreFocus, onClose, onConsultNotice, onConsultInquiry, canConsultInquiry }: {
+export function InboxDetail({ item, answers, opener, findReplacementOpener, fallbackFocus, shouldRestoreFocus, onClose, onConsultNotice, onConsultInquiry, canConsultInquiry }: {
   item: InboxItem;
   answers: ReturnType<typeof useInquiryAnswers>;
   opener: HTMLButtonElement;
+  findReplacementOpener: () => HTMLButtonElement | null;
   fallbackFocus: RefObject<HTMLButtonElement | null>;
   shouldRestoreFocus: () => boolean;
   onClose: () => void;
@@ -34,7 +35,7 @@ export function InboxDetail({ item, answers, opener, fallbackFocus, shouldRestor
   const title = item.kind === 'inquiry' ? inquiryKindLabel(item.inquiry.kind) : item.notice.heading;
   const inquiry = item.kind === 'inquiry' ? answers.detail(item.inquiry) : undefined;
   return <ModalDialog title={title} className="detail-popup" onCancel={onClose}
-    restoreFocusTo={opener} fallbackFocus={fallbackFocus} shouldRestoreFocus={shouldRestoreFocus}>
+    restoreFocusTo={opener} findReplacementFocus={findReplacementOpener} fallbackFocus={fallbackFocus} shouldRestoreFocus={shouldRestoreFocus}>
     <button className="detail-popup-close" type="button" aria-label="詳細を閉じる" data-initial-focus onClick={onClose}>×</button>
     {item.kind === 'notice' ? <div className="prepared-notice-detail">
       <PreparedNoticeDetail notice={item.notice} />

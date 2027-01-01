@@ -1255,10 +1255,10 @@ it.each(['transferred', 'fired'] as const)('withholds a %s Board assignment when
       created_at: '2026-11-02T10:00:00Z', started_at: null, completed_at: null,
     }] }));
   }
-  const read = runStore.readLocalRunWorkflow;
+  const read = runStore.readLocalRunProgress;
   const resolved: string[] = [];
-  const metadata = vi.spyOn(runStore, 'readLocalRunWorkflow').mockImplementation(async (path, slug) => {
-    const workflow = await read(path, slug);
+  const metadata = vi.spyOn(runStore, 'readLocalRunProgress').mockImplementation(async (path, slug) => {
+    const progress = await read(path, slug);
     resolved.push(path);
     if (path === repository) {
       if (change === 'transferred') {
@@ -1267,7 +1267,7 @@ it.each(['transferred', 'fired'] as const)('withholds a %s Board assignment when
         await new DirectorManagerStateStore(directory).setFired(conversationId(manager(alternateRepository)), true, new AbortController().signal);
       }
     }
-    return workflow;
+    return progress;
   });
   try {
     const { inventory } = await json('state?board=1');
@@ -4172,7 +4172,7 @@ it('shows the Worker assignment and its validated live log, then releases the re
   await writeFile(taskFile, stringify({ tasks: [{ ...taskRecord, goal_id: goal.id }, enqueue] }));
   const board = (await json('state?board=1')).inventory.goals.find(({ goalId }) => goalId === goal.id);
   expect(board?.activity).toMatchObject({ status: 'running', tasks: [
-    { name: taskRecord.name, run: { taskId: selected, workerName: 'builtin' } }, { name: enqueue.name },
+    { name: taskRecord.name, currentStep: 'build', run: { taskId: selected, workerName: 'builtin' } }, { name: enqueue.name },
   ] });
   expect(board?.activity && 'tasks' in board.activity ? board.activity.tasks[1]?.run : null).toBeUndefined();
   expect(await json(`log?task=${selected}`)).toEqual({
@@ -4415,7 +4415,7 @@ it('links the active remote Board run and reads Worker logs only for the recorde
     });
     await writeFile(taskFile, stringify({ tasks: [{ ...running, remote_assignment: { ...assignment, leaseExpiresAt: 1 } }] }));
     const expired = (await json('state?board=1')).inventory.goals.find(({ goalId }) => goalId === goal.id)?.activity;
-    expect(expired && 'tasks' in expired ? expired.tasks[0]?.run : null).toBeUndefined();
+    expect(expired).toEqual({ status: 'unavailable' });
     expect(await json(`log?task=${workerTask?.id}`)).toEqual({ status: 'unavailable' });
   } finally { inspection.mockRestore(); }
   await writeFile(taskFile, stringify({ tasks: [task] }));

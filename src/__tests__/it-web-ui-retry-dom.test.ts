@@ -6669,7 +6669,7 @@ steps:
       const lanes = board.locator('.lane-overview > section');
       await lanes.first().waitFor();
       expect(await Promise.all((await lanes.all()).map((lane) => lane.getAttribute('data-lane'))))
-        .toEqual(['proposals', 'work', 'merge', 'done']);
+        .toEqual(['proposals', 'queued', 'running', 'finishing', 'merge', 'done']);
       expect(await board.getByRole('heading', { name: /^Proposals/u }).count()).toBeGreaterThan(0);
       const goalCard = board.getByRole('button', { name: /Alpha ongoing goal/u });
       await goalCard.waitFor();
@@ -6709,8 +6709,12 @@ steps:
       expect(await page.locator('#inbox').getByTitle(operation.body, { exact: true }).isVisible()).toBe(true);
       expect(await selectedInquiry.getByText('Original objective', { exact: true }).isVisible()).toBe(false);
       await answer.fill('Keep the answer draft');
+      current = { ...current, activity: { status: 'running', tasks: [{ id: 'active-run', name: 'Working task' }] } };
+      await page.clock.runFor(4_000);
+      const runningAnswer = board.getByRole('region', { name: 'Running', exact: true }).getByRole('button', { name: '回答待ち', exact: true });
+      await board.locator('[data-lane="running"]').getByText('Working task', { exact: true }).waitFor();
       await page.keyboard.press('Escape');
-      await cardAnswer.and(page.locator(':focus')).waitFor();
+      await runningAnswer.and(page.locator(':focus')).waitFor();
       expect(await goalCard.getAttribute('aria-pressed')).toBe('false');
 
       await page.getByRole('button', { name: 'Inbox を開く', exact: true }).click();
@@ -6742,7 +6746,7 @@ steps:
       await page.getByRole('button', { name: /^Inbox を/u }).and(page.locator(':focus')).waitFor();
       expect(await composer.inputValue()).toBe('Keep the selected goal draft');
       expect(await conversationAnswer.count()).toBe(0);
-      current = { ...current, lane: 'merge', attentionReasons: ['answer', 'paused'] };
+      current = { ...current, lane: 'merge', activity: undefined, attentionReasons: ['answer', 'paused'] };
       await page.clock.runFor(4000);
       await mergeLane.getByRole('button', { name: /Alpha ongoing goal/u }).waitFor();
       expect(await goalCard.getAttribute('aria-pressed')).toBe('true');

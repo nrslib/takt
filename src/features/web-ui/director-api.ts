@@ -58,7 +58,7 @@ export type DirectorOperationResult = {
 
 type NamedItem = { id: string; name: string };
 export type BoardRun = { taskId: string; workerName: string };
-export type BoardTask = { id: string; name: string; workflow?: string; run?: BoardRun };
+export type BoardTask = { id: string; name: string; workflow?: string; currentStep?: string; run?: BoardRun };
 export type BoardActivity =
   | { status: 'running' | 'finishing' | 'queued'; tasks: readonly BoardTask[] }
   | { status: 'waiting' | 'unavailable' };

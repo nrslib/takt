@@ -418,6 +418,12 @@ export function DirectorDashboard() {
     if (inquiry !== undefined) openInboxItem({ kind: 'inquiry', inquiry }, opener, !inboxOpen);
   }
 
+  function findBoardAnswerOpener(opener: HTMLButtonElement): HTMLButtonElement | null {
+    const goalId = opener.dataset.answerGoal;
+    return goalId === undefined ? null
+      : boardRows.current?.querySelector<HTMLButtonElement>(`button[data-answer-goal="${CSS.escape(goalId)}"]`) ?? null;
+  }
+
   function selectProposal(id: string) {
     if (target !== null) setProposalSelection({ target, id });
   }
@@ -548,6 +554,7 @@ export function DirectorDashboard() {
       </SideDrawer>
       {inboxSelection !== null && selectedInboxItem !== null && <InboxDetail
         item={selectedInboxItem} answers={inquiryAnswers} opener={inboxSelection.opener}
+        findReplacementOpener={() => findBoardAnswerOpener(inboxSelection.opener)}
         fallbackFocus={inboxTrigger} shouldRestoreFocus={() => restoreInboxFocus.current}
         onClose={closeInboxDetail} onConsultNotice={consultNotice} onConsultInquiry={consultInquiry}
         canConsultInquiry={(inquiry) => assignedInquiryGoal(inquiry) !== undefined} />}
