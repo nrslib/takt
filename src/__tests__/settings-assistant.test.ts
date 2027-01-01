@@ -24,7 +24,8 @@ describe('Settings chat text limit', () => {
 describe('saved settings consultation context', () => {
   it.each(['global', 'project'] as const)('keeps the other config values when the %s snapshot cannot be shared', (migrating) => {
     const snapshot = (content: string) => ({ content, revision: 'fixture' });
-    const legacy = snapshot('openai_api_key: fixture-hidden-key\nbase_branch: hidden-branch\n# fixture-hidden-comment\n');
+    const legacy = snapshot('openai_api_key: fixture-hidden-key\nbase_branch: hidden-branch\n'
+      + 'model: "[REDACTED:copy:0123456789abcdef01234567]"\n');
     const normal = snapshot('concurrency: 4\n');
     const available = migrating === 'global' ? 'project' : 'global';
     const scope = {
@@ -44,7 +45,7 @@ describe('saved settings consultation context', () => {
     expect(config).not.toHaveProperty(['fields', 'concurrency', migrating]);
     expect(config).not.toHaveProperty(['fields', 'concurrency', 'effective']);
     expect(config).not.toHaveProperty(['fields', 'base_branch']);
-    expect(JSON.stringify(config)).not.toMatch(/fixture-hidden-(?:key|comment)|hidden-branch/u);
+    expect(JSON.stringify(config)).not.toMatch(/fixture-hidden-key|hidden-branch/u);
   });
 });
 
@@ -222,17 +223,41 @@ describe('settings privacy', () => {
     'openai_api_key: |- # fixture-note\n  fixture-note\n',
     'openai_api_key: fixture-note # fixture-note\n',
     'openai_api_key: fixture-note\n... # fixture-note\n',
-  ])('requires migration before opening credential-bearing YAML with comments (%#)', (source) => {
-    expect(() => protectSettingsYaml(source, 'config.yaml')).toThrow(LegacySettingsMigrationError);
-    expect(() => restoreSettingsYaml(source, 'openai_api_key: "[REDACTED]"\n', 'config.yaml'))
-      .toThrow(LegacySettingsMigrationError);
+  ])('hides a credential copied into a comment and restores it once (%#)', (source) => {
+    const { content } = protectSettingsYaml(source, 'config.yaml');
+    expect(parse(content)).toEqual({ openai_api_key: '[REDACTED]' });
+    expect(content).not.toContain('fixture-note');
+    expect(restoreSettingsYaml(source, content, 'config.yaml')).toBe(source);
   });
 
-  it('requires migration before writing a block scalar with a newly added inline comment', () => {
+  it('rejects an ambiguous inline comment on a masked block scalar', () => {
     const source = 'openai_api_key: |-\n  fixture-block-value\nconcurrency: 2\n';
     const { content } = protectSettingsYaml(source, 'config.yaml');
     expect(() => restoreSettingsYaml(source, content.replace('"[REDACTED]"', '"[REDACTED]" # note'), 'config.yaml'))
-      .toThrow(LegacySettingsMigrationError);
+      .toThrow(ProtectedSettingsError);
+  });
+
+  it.each([
+    ['provider_routing', 'personas', 'coding'],
+    ['provider_routing', 'tags', 'coding'],
+    ['provider_routing', 'steps', 'build'],
+    ['persona_providers', 'coding'],
+    ['takt_providers', 'selector'],
+    ['auto_routing', 'candidates', 0],
+  ])('protects DeepSeek plugin settings at %j', (...prefix) => {
+    const secret = 'fixture-plugin-private';
+    const path = [...prefix, 'provider_options', 'deepseek_harness', 'plugins', 0, 'config'];
+    const doc = parseDocument('plugins: [{config: {label: ordinary-setting}}]\nconcurrency: 2\n');
+    doc.setIn(path, { label: secret });
+    const source = doc.toString();
+    const { content } = protectSettingsYaml(source, 'config.yaml');
+    const projected = parseDocument(content);
+    expect(projected.getIn(path)).toBe('[REDACTED]');
+    expect(projected.getIn(['plugins', 0, 'config', 'label'])).toBe('ordinary-setting');
+    expect(content).not.toContain(secret);
+    expect(redactSettingsDiagnostic(`Unexpected value ${secret}`, [['config.yaml', source]])).not.toContain(secret);
+    const edited = content.replace('concurrency: 2', 'concurrency: 3');
+    expect(restoreSettingsYaml(source, edited, 'config.yaml')).toBe(source.replace('concurrency: 2', 'concurrency: 3'));
   });
 
   it('requires reloading when the draft includes an unmasked value at a saved credential position', () => {
@@ -347,6 +372,241 @@ describe('settings privacy', () => {
     expect(settingsModelValues(source, 'runtime.yaml', new Set(['/private/alpha'])))
       .toEqual({ provider: { directories: { '/private/alpha': 'first' } } });
     expect(settingsModelValues(source, 'runtime.yaml', new Set())).toEqual({ provider: { directories: {} } });
+  });
+
+  it.each([
+    { command: 'node', args: ['mcp.js', '--mode', 'standard'], scriptIndex: 0, paths: ['mcp.js'] },
+    { command: 'node', args: ['./server.mjs', '--mode', 'mcp.js'], scriptIndex: 0, paths: ['./server.mjs'] },
+    { command: 'node', args: ['--import', 'tsx', 'mcp.js'], scriptIndex: 2, paths: ['mcp.js'] },
+    { command: 'node', args: ['--import=tsx', 'mcp.js'], scriptIndex: 1, paths: ['mcp.js'] },
+    { command: 'node', args: ['--import', 'tsx', '--', 'mcp.js'], scriptIndex: 3, paths: ['mcp.js'] },
+    {
+      command: 'node', args: ['--import=tsx', '--', 'mcp.js', '--mode', 'standard'],
+      scriptIndex: 2, paths: ['mcp.js'],
+    },
+    { command: 'node', args: ['--import=tsx', './server.ts', '--', 'mcp.js'], scriptIndex: 1, paths: ['./server.ts'] },
+    { command: '/opt/node/bin/node', args: ['mcp.js'], scriptIndex: 0, paths: ['/opt/node/bin/node', 'mcp.js'] },
+    {
+      command: '/opt/node/bin/node', args: ['--import', 'tsx', 'mcp.js', '--mode', 'standard'],
+      scriptIndex: 2, paths: ['/opt/node/bin/node', 'mcp.js'],
+    },
+    {
+      command: '/opt/node/bin/node', args: ['--import', 'tsx', './server.ts', '--mode', 'mcp.js'],
+      scriptIndex: 2, paths: ['/opt/node/bin/node', './server.ts'],
+    },
+  ])('lists the Node script path for $command $args and keeps ordinary arguments', ({ command, args, scriptIndex, paths }) => {
+    const source = `version: 1\nmcp: {servers: {demo: {command: ${JSON.stringify(command)}, args: ${JSON.stringify(args)}}}}\n`;
+    expect(listSettingsLocalPaths(parse(source), 'runtime.yaml')).toEqual(paths);
+    const projectedArgs = args.map((argument, index) => index === scriptIndex ? '[LOCAL PATH]' : argument);
+    expect(settingsModelValues(source, 'runtime.yaml', new Set()))
+      .toMatchObject({ mcp: { servers: { demo: { args: projectedArgs } } } });
+  });
+
+  it.each([
+    {
+      args: ['--experimental-default-type=module', 'mcp', '--mode', 'standard'],
+      paths: ['mcp'],
+      projectedArgs: ['--experimental-default-type=module', '[LOCAL PATH]', '--mode', 'standard'],
+    },
+    {
+      args: ['--experimental-default-type=module', '--', 'mcp'],
+      paths: ['mcp'],
+      projectedArgs: ['--experimental-default-type=module', '--', '[LOCAL PATH]'],
+    },
+    {
+      args: ['--experimental-default-type=module', './server.mjs', 'mcp', '--mode', 'standard'],
+      paths: ['./server.mjs'],
+      projectedArgs: ['--experimental-default-type=module', '[LOCAL PATH]', 'mcp', '--mode', 'standard'],
+    },
+    { args: ['mcp'], paths: ['mcp'], projectedArgs: ['[LOCAL PATH]'] },
+    {
+      args: ['--experimental-default-type=module', '@scope/mcp', '--mode', 'standard'],
+      paths: ['@scope/mcp'],
+      projectedArgs: ['--experimental-default-type=module', '[LOCAL PATH]', '--mode', 'standard'],
+    },
+    {
+      args: ['--experimental-default-type=module', '--', '@scope/mcp'],
+      paths: ['@scope/mcp'],
+      projectedArgs: ['--experimental-default-type=module', '--', '[LOCAL PATH]'],
+    },
+    {
+      args: ['--experimental-default-type=module', './server.mjs', '@scope/mcp', '--mode', 'standard'],
+      paths: ['./server.mjs'],
+      projectedArgs: ['--experimental-default-type=module', '[LOCAL PATH]', '@scope/mcp', '--mode', 'standard'],
+    },
+    {
+      args: ['--import=@scope/mcp', '@scope/mcp'],
+      paths: ['@scope/mcp'],
+      projectedArgs: ['--import=@scope/mcp', '[LOCAL PATH]'],
+    },
+    {
+      args: ['--entry-url', 'file:///example/project/entry.mjs', '@scope/package'],
+      paths: ['/example/project/entry.mjs'],
+      projectedArgs: ['--entry-url', 'file://[LOCAL PATH]', '@scope/package'],
+    },
+    {
+      args: ['prefix:entry.mjs', 'prefix:entry.mjs'],
+      paths: ['prefix:entry.mjs'],
+      projectedArgs: ['[LOCAL PATH]', 'prefix:entry.mjs'],
+    },
+    { args: ['inspect'], paths: [], projectedArgs: ['inspect'] },
+    { args: [''], paths: [], projectedArgs: [''] },
+    {
+      args: ['--require', './startup.cjs', '--import=tsx', '--', 'mcp.js', '--mode', 'standard'],
+      paths: ['./startup.cjs', 'mcp.js'],
+      projectedArgs: ['--require', '[LOCAL PATH]', '--import=tsx', '--', '[LOCAL PATH]', '--mode', 'standard'],
+    },
+    {
+      args: ['-r', './startup.cjs', '--import=tsx', 'mcp.js'],
+      paths: ['./startup.cjs', 'mcp.js'],
+      projectedArgs: ['-r', '[LOCAL PATH]', '--import=tsx', '[LOCAL PATH]'],
+    },
+    {
+      args: ['--require', './startup.cjs', '--import=tsx', './server.mjs', '--', 'mcp.js'],
+      paths: ['./startup.cjs', './server.mjs'],
+      projectedArgs: ['--require', '[LOCAL PATH]', '--import=tsx', '[LOCAL PATH]', '--', 'mcp.js'],
+    },
+    {
+      args: ['-C', 'development', 'mcp.js', '--mode', 'standard'],
+      paths: ['mcp.js'],
+      projectedArgs: ['-C', 'development', '[LOCAL PATH]', '--mode', 'standard'],
+    },
+    {
+      args: ['--conditions=development', 'mcp.js', '--mode', 'standard'],
+      paths: ['mcp.js'],
+      projectedArgs: ['--conditions=development', '[LOCAL PATH]', '--mode', 'standard'],
+    },
+    {
+      args: ['--conditions', 'development', 'mcp.js'],
+      paths: ['mcp.js'],
+      projectedArgs: ['--conditions', 'development', '[LOCAL PATH]'],
+    },
+    {
+      args: ['./server.mjs', '--conditions=development', 'mcp.js'],
+      paths: ['./server.mjs'],
+      projectedArgs: ['[LOCAL PATH]', '--conditions=development', 'mcp.js'],
+    },
+    {
+      args: ['--import', '/example/project/startup.mjs', './server.mjs'],
+      paths: ['/example/project/startup.mjs', './server.mjs'],
+      projectedArgs: ['--import', '[LOCAL PATH]', '[LOCAL PATH]'],
+    },
+    {
+      args: ['--import=/example/project/startup.mjs', './server.mjs'],
+      paths: ['/example/project/startup.mjs', './server.mjs'],
+      projectedArgs: ['--import=[LOCAL PATH]', '[LOCAL PATH]'],
+    },
+    {
+      args: ['--import=tsx', '--import=tsx/esm', './server.mjs', '--import=/example/project/startup.mjs'],
+      paths: ['./server.mjs'],
+      projectedArgs: ['--import=tsx', '--import=tsx/esm', '[LOCAL PATH]', '--import=/example/project/startup.mjs'],
+    },
+    {
+      args: ['--import=file:///private/project/startup.mjs', 'mcp.js'],
+      paths: ['/private/project/startup.mjs', 'mcp.js'],
+      projectedArgs: ['--import=file://[LOCAL PATH]', '[LOCAL PATH]'],
+    },
+    {
+      args: ['./server.mjs', '--import=file:///private/project/startup.mjs'],
+      paths: ['./server.mjs'],
+      projectedArgs: ['[LOCAL PATH]', '--import=file:///private/project/startup.mjs'],
+    },
+    {
+      args: ['--env-file=.env', 'mcp.js', '--mode', 'standard'],
+      paths: ['.env', 'mcp.js'],
+      projectedArgs: ['--env-file=[LOCAL PATH]', '[LOCAL PATH]', '--mode', 'standard'],
+    },
+    {
+      args: ['--env-file', '.env', '--import=tsx', 'mcp.js'],
+      paths: ['.env', 'mcp.js'],
+      projectedArgs: ['--env-file', '[LOCAL PATH]', '--import=tsx', '[LOCAL PATH]'],
+    },
+    {
+      args: ['--env-file-if-exists=env', 'mcp.js', '--env-file-if-exists', '.env.local'],
+      paths: ['env', 'mcp.js', '.env.local'],
+      projectedArgs: ['--env-file-if-exists=[LOCAL PATH]', '[LOCAL PATH]', '--env-file-if-exists', '[LOCAL PATH]'],
+    },
+    {
+      args: ['--env-file=env', 'mcp.js'],
+      paths: ['env', 'mcp.js'],
+      projectedArgs: ['--env-file=[LOCAL PATH]', '[LOCAL PATH]'],
+    },
+    {
+      args: ['./server.mjs', '--env-file=.env', 'mcp.js'],
+      paths: ['./server.mjs', '.env'],
+      projectedArgs: ['[LOCAL PATH]', '--env-file=[LOCAL PATH]', 'mcp.js'],
+    },
+    {
+      args: ['./server.mjs', '--', '--env-file=.env', 'mcp.js'],
+      paths: ['./server.mjs'],
+      projectedArgs: ['[LOCAL PATH]', '--', '--env-file=.env', 'mcp.js'],
+    },
+    {
+      args: ['--no-warnings', '--experimental-loader=file:///private/project/loader.mjs', 'mcp.js', '--mode', 'standard'],
+      paths: ['/private/project/loader.mjs', 'mcp.js'],
+      projectedArgs: ['--no-warnings', '--experimental-loader=file://[LOCAL PATH]', '[LOCAL PATH]', '--mode', 'standard'],
+    },
+    {
+      args: ['--loader', 'file:///private/project/loader.mjs', 'mcp.js'],
+      paths: ['/private/project/loader.mjs', 'mcp.js'],
+      projectedArgs: ['--loader', 'file://[LOCAL PATH]', '[LOCAL PATH]'],
+    },
+    {
+      args: ['--experimental-loader=tsx', '--loader', 'tsx/esm', 'mcp.js'],
+      paths: ['mcp.js'],
+      projectedArgs: ['--experimental-loader=tsx', '--loader', 'tsx/esm', '[LOCAL PATH]'],
+    },
+    {
+      args: ['./server.mjs', '--experimental-loader=file:///private/project/loader.mjs', 'mcp.js'],
+      paths: ['./server.mjs'],
+      projectedArgs: ['[LOCAL PATH]', '--experimental-loader=file:///private/project/loader.mjs', 'mcp.js'],
+    },
+    {
+      args: ['--redirect-warnings', 'warnings.js', '--conditions', 'site/development', 'mcp.js'],
+      paths: ['warnings.js', 'mcp.js'],
+      projectedArgs: ['--redirect-warnings', '[LOCAL PATH]', '--conditions', 'site/development', '[LOCAL PATH]'],
+    },
+    {
+      args: ['--permission', '--allow-fs-read=/example/private-mcp', '--allow-fs-write', '/example/private-state', 'mcp.js'],
+      paths: ['/example/private-mcp', '/example/private-state', 'mcp.js'],
+      projectedArgs: ['--permission', '--allow-fs-read=[LOCAL PATH]', '--allow-fs-write', '[LOCAL PATH]', '[LOCAL PATH]'],
+    },
+    {
+      args: ['--permission', '--allow-fs-read', '/example/with,comma', '--allow-fs-read=/example/second', '--allow-fs-write=/example/out', 'mcp.js'],
+      paths: ['/example/with,comma', '/example/second', '/example/out', 'mcp.js'],
+      projectedArgs: ['--permission', '--allow-fs-read', '[LOCAL PATH]', '--allow-fs-read=[LOCAL PATH]', '--allow-fs-write=[LOCAL PATH]', '[LOCAL PATH]'],
+    },
+    {
+      args: ['--inspect=localhost:9229', '--trace-events-enabled', 'mcp.js'],
+      paths: ['mcp.js'],
+      projectedArgs: ['--inspect=localhost:9229', '--trace-events-enabled', '[LOCAL PATH]'],
+    },
+    {
+      args: ['-pe', '1/2', 'mcp.js'],
+      paths: [],
+      projectedArgs: ['-pe', '1/2', 'mcp.js'],
+    },
+  ])('classifies local paths before and at the Node script in $args', ({ args, paths, projectedArgs }) => {
+    const source = `version: 1\nmcp: {servers: {demo: {command: node, args: ${JSON.stringify(args)}}}}\n`;
+    expect(listSettingsLocalPaths(parse(source), 'runtime.yaml')).toEqual(paths);
+    expect(settingsModelValues(source, 'runtime.yaml', new Set()))
+      .toMatchObject({ mcp: { servers: { demo: { args: projectedArgs } } } });
+    expect(settingsModelValues(source, 'runtime.yaml', new Set(paths)))
+      .toMatchObject({ mcp: { servers: { demo: { args } } } });
+  });
+
+  it('lists paths in stdio MCP args and leaves flags, URLs and package names alone', () => {
+    const args = ['./scripts/demo.mjs', 'C:\\scripts\\other.mjs', '--mode', 'standard', 'https://example.invalid/mcp', '@demo/mcp'];
+    const source = `version: 1\nmcp: {servers: {demo: {command: node, args: ${JSON.stringify(args)}}}}\n`;
+    const normal = args.slice(2);
+    expect(listSettingsLocalPaths(parse(source), 'runtime.yaml')).toEqual(args.slice(0, 2));
+    expect(settingsModelValues(source, 'runtime.yaml', new Set([args[0]!])))
+      .toMatchObject({ mcp: { servers: { demo: { args: [args[0], '[LOCAL PATH]', ...normal] } } } });
+    const stdinArgs = ['-', ...normal];
+    const ordinaryArgs = source.replace(JSON.stringify(args), JSON.stringify(stdinArgs));
+    expect(listSettingsLocalPaths(parse(ordinaryArgs), 'runtime.yaml')).toEqual([]);
+    expect(settingsModelValues(ordinaryArgs, 'runtime.yaml', new Set()))
+      .toMatchObject({ mcp: { servers: { demo: { args: stdinArgs } } } });
   });
 
   it('treats quality gate cwd values as private local paths unless explicitly shared', () => {

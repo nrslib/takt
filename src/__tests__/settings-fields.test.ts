@@ -33,7 +33,30 @@ describe('settings catalog help', () => {
       expect(Object.keys(example)).toEqual([name]);
       const schema = (schemas as Record<string, { safeParse(value: unknown): { success: boolean } }>)[name];
       expect(schema?.safeParse(example[name]).success, exampleYaml).toBe(true);
+      const translated = parse(english.exampleYaml ?? exampleYaml) as Record<string, unknown>;
+      expect(Object.keys(translated)).toEqual([name]);
+      expect(schema?.safeParse(translated[name]).success, english.exampleYaml ?? exampleYaml).toBe(true);
     }
+  });
+
+  it('translates only the prose in the auto-routing and Manager examples', () => {
+    const routing = settingsFieldCatalog('config.yaml', 'global').find(({ name }) => name === 'auto_routing')!;
+    const manager = settingsFieldCatalog('runtime.yaml', 'global').find(({ name }) => name === 'manager')!;
+    const japanese = /\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana}/u;
+    const jaRouting = parse(routing.exampleYaml);
+    const enRouting = parse(routing.english.exampleYaml!);
+    expect(jaRouting.auto_routing.candidates[0].description).toMatch(japanese);
+    expect(enRouting.auto_routing.candidates[0].description).not.toMatch(japanese);
+    expect(enRouting.auto_routing.candidates[0].description).toMatch(/[a-z]/iu);
+    enRouting.auto_routing.candidates[0].description = jaRouting.auto_routing.candidates[0].description;
+    expect(enRouting).toEqual(jaRouting);
+    const jaManager = parse(manager.exampleYaml);
+    const enManager = parse(manager.english.exampleYaml!);
+    expect(jaManager.manager.prompt.event['step-end']).toMatch(japanese);
+    expect(enManager.manager.prompt.event['step-end']).not.toMatch(japanese);
+    expect(enManager.manager.prompt.event['step-end']).toMatch(/[a-z]/iu);
+    enManager.manager.prompt.event['step-end'] = jaManager.manager.prompt.event['step-end'];
+    expect(enManager).toEqual(jaManager);
   });
 
   it('reports unset runtime defaults and keeps the example separate', () => {

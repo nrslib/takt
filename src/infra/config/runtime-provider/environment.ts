@@ -561,18 +561,7 @@ function resolveProfileProviderOptions(
   if (profile === undefined || profile.provider === undefined) {
     return undefined;
   }
-  const capabilityContext = profile.capabilitiesOriginProfile !== undefined
-    && resolutionContext !== undefined
-    && 'profileOrigins' in resolutionContext
-    ? resolveRuntimeProfileResourceContext(profile.capabilitiesOriginProfile, resolutionContext)
-    : resolutionContext;
-  const capabilityOptions = profile.capabilities === undefined
-    ? undefined
-    : resolveCapabilitySets(
-        profile.capabilities,
-        capabilityContext?.workflowDir ?? capabilityContext?.projectDir ?? '',
-        capabilityContext,
-      );
+  const capabilityOptions = resolveRuntimeProfileCapabilities(profile, resolutionContext);
   const contextWindowOptions: StepProviderOptions | undefined = profile.contextWindow === undefined
     ? undefined
     : profile.provider === 'codex'
@@ -584,6 +573,19 @@ function resolveProfileProviderOptions(
     ? resolutionContext.profileOrigins : undefined;
   const profileOptions = normalizeRuntimeProfileOptions(profileName, profile, profileOrigins);
   return mergeProviderOptions(capabilityOptions, profileOptions, contextWindowOptions);
+}
+
+/** Resolve capability sets relative to the profile that declared them, including after inheritance. */
+export function resolveRuntimeProfileCapabilities(
+  profile: FlatProfile, resolutionContext: FacetResolutionContext | RuntimeProviderResolutionContext | undefined,
+): StepProviderOptions | undefined {
+  if (profile.capabilities === undefined) return undefined;
+  const context = profile.capabilitiesOriginProfile !== undefined
+    && resolutionContext !== undefined
+    && 'profileOrigins' in resolutionContext
+    ? resolveRuntimeProfileResourceContext(profile.capabilitiesOriginProfile, resolutionContext)
+    : resolutionContext;
+  return resolveCapabilitySets(profile.capabilities, context?.workflowDir ?? context?.projectDir ?? '', context);
 }
 
 /** Validate and normalize explicit options without loading profile capabilities. */

@@ -59,7 +59,11 @@ function fieldsFor(file: SettingsYamlFile, scope: Scope): readonly SettingsField
       exampleYaml: stringify({ [name]: hints.example }).trimEnd(),
       defaultYaml: defaultValue === undefined ? undefined : stringify(defaultValue).trimEnd(),
       defaultNote: hints.defaultNote?.ja,
-      english: { description: hints.description.en, defaultNote: hints.defaultNote?.en },
+      english: {
+        description: hints.description.en,
+        defaultNote: hints.defaultNote?.en,
+        ...(hints.englishExample === undefined ? {} : { exampleYaml: stringify({ [name]: hints.englishExample }).trimEnd() }),
+      },
       kind,
       choices,
       minimum: field.minimum,

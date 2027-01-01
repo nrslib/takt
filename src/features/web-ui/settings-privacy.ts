@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { CST, isAlias, isMap, isNode, isPair, isScalar, isSeq, parseAllDocuments, Parser, visit, type Document, type Node } from 'yaml';
 import { RemoteCredentialsConfigSchema } from '../../core/models/daemon-config-schema.js';
 import { isSettingsLocalPathValue, settingsLocalPathPart, type SettingsPath, type SettingsYamlFile } from '../../core/models/settings-yaml.js';
@@ -30,11 +31,25 @@ function isMcpField(file: SettingsYamlFile, path: SettingsPath): boolean {
     : path.length === 3 && path[0] === 'mcp_servers';
 }
 
+function isConfigProviderOptionsPath(path: SettingsPath): boolean {
+  if (path.at(-1) !== 'provider_options') return false;
+  switch (path[0]) {
+    case 'provider_options': return path.length === 1;
+    case 'provider_routing':
+      return path.length === 4 && (path[1] === 'personas' || path[1] === 'tags' || path[1] === 'steps')
+        && typeof path[2] === 'string';
+    case 'persona_providers': return path.length === 3 && typeof path[1] === 'string';
+    case 'takt_providers': return path.length === 3 && path[1] === 'selector';
+    case 'auto_routing': return path.length === 4 && path[1] === 'candidates' && typeof path[2] === 'number';
+    default: return false;
+  }
+}
+
 function isConfigCredential(file: SettingsYamlFile, path: SettingsPath): boolean {
   const key = path.at(-1);
   if (key === 'config' && path.at(-3) === 'plugins' && typeof path.at(-2) === 'number') {
     return file === 'config.yaml'
-      ? path.length === 5 && path[0] === 'provider_options' && path[1] === 'deepseek_harness'
+      ? path.at(-4) === 'deepseek_harness' && isConfigProviderOptionsPath(path.slice(0, -4))
       : path.length === 7 && path[0] === 'provider' && path[1] === 'profiles' && path[3] === 'options';
   }
   return file === 'config.yaml' && path.length === 1 && typeof key === 'string' && credentialKeys.has(key);
@@ -47,6 +62,7 @@ interface SourceRange {
 }
 
 interface ProtectedSlot extends SourceRange {
+  readonly value: unknown;
   readonly masked: boolean;
   readonly logicalPaths: string;
   readonly argument?: string;
@@ -318,6 +334,7 @@ function inspectSettings(source: string, file: SettingsYamlFile, doc: SettingsDo
     const marker = copy ? (isCopyMarker ? scalar : copyMarker(path)) : REDACTED_VALUE;
     const slot: ProtectedSlot = {
       start: range[0], end: range[1], original: source.slice(range[0], range[1]),
+      value: isScalar(node) ? scalar : node.toJS(doc),
       marker, masked: scalar === marker, copy, logicalPaths: paths === undefined ? path : JSON.stringify([...paths].sort()),
       argument: argumentsByNode.get(node), sequence,
     };
@@ -329,7 +346,7 @@ function inspectSettings(source: string, file: SettingsYamlFile, doc: SettingsDo
     coveredThrough = range[1];
   }
   if ([...sensitive.keys()].some((node) => !physical.has(node))) throw new LegacySettingsMigrationError();
-  return { slots, copies, physical, sequenceByNode, credentials, hasNativeCredentials: sensitive.size > 0 };
+  return { slots, copies, physical, sequenceByNode, credentials };
 }
 
 function yamlComments(source: string): SourceRange[] {
@@ -370,21 +387,28 @@ function replaceSlots<T extends SourceRange>(source: string, slots: Iterable<T>,
   return parts.join('');
 }
 
+function privateYamlComments(comments: readonly SourceRange[], slots: ReadonlyMap<string, ProtectedSlot>, credentials: ReadonlySet<string>) {
+  const occupied = [...slots.values()];
+  // A block scalar's header and comments inside a protected collection travel with the value.
+  return comments.filter((comment) => scalarContainsCredential(comment.original, credentials)
+    && !occupied.some((slot) => slot.start <= comment.start && comment.end <= slot.end));
+}
+
 export function protectSettingsYaml(source: string, file: SettingsYamlFile, related = noCredentials) {
-  const { slots, credentials, hasNativeCredentials } = inspectSettings(source, file, parseSettingsYaml(source), related);
+  const { slots, credentials } = inspectSettings(source, file, parseSettingsYaml(source), related);
   if (credentials.size === 0 && slots.size === 0) return { content: source };
   const comments = yamlComments(source);
-  // A comment in a legacy document may duplicate a credential. Keep the raw
-  // document unavailable until migration without examining any comment text.
-  if (hasNativeCredentials && comments.length > 0) throw new LegacySettingsMigrationError();
-  const hiddenComments = comments.filter(({ original }) => scalarContainsCredential(original, credentials));
+  const hiddenComments = privateYamlComments(comments, slots, credentials);
   if (hiddenComments.length > 0 && comments.some(({ original }) => original === MASKED_COMMENT)) {
     throw new LegacySettingsMigrationError();
   }
-  const hiddenValues = replaceSlots(source, slots.values(), (slot) =>
-    JSON.stringify(slot.marker) + (slot.original.match(/\r?\n$/u)?.[0] ?? ''));
-  const content = hiddenComments.length === 0 ? hiddenValues : replaceSlots(hiddenValues,
-    yamlComments(hiddenValues).filter(({ original }) => scalarContainsCredential(original, credentials)), () => MASKED_COMMENT);
+  const replacements = [
+    ...Array.from(slots.values(), (slot) => ({
+      ...slot, text: JSON.stringify(slot.marker) + (slot.original.match(/\r?\n$/u)?.[0] ?? ''),
+    })),
+    ...hiddenComments.map((comment) => ({ ...comment, text: MASKED_COMMENT })),
+  ].sort((left, right) => left.start - right.start);
+  const content = replaceSlots(source, replacements, ({ text }) => text);
   try {
     const projected: unknown = parseSettingsYaml(content).toJS();
     if (scalarContainsCredential(content, credentials) || containsSettingsCredential(projected, credentials)) {
@@ -426,7 +450,7 @@ export function restoreSettingsYamlDraft(original: string, candidate: string, fi
         if (!markers.has(marker)) continue;
         const [start, end] = node.range;
         copies.set(marker, {
-          start, end, original: original.slice(start, end), masked: false,
+          start, end, original: original.slice(start, end), value: node.value, masked: false,
           logicalPaths: path, marker, copy: true, sequence: saved.sequenceByNode.get(node),
         });
         collectCredentialValue(node.value, credentials, new WeakSet<object>());
@@ -454,17 +478,15 @@ export function restoreSettingsYamlDraft(original: string, candidate: string, fi
   }
   const originalComments = yamlComments(original);
   const candidateComments = yamlComments(candidate);
-  if (saved.hasNativeCredentials && (originalComments.length > 0 || candidateComments.length > 0)) {
-    throw new LegacySettingsMigrationError();
-  }
+  const savedSlot = (path: string, slot: ProtectedSlot) => (slot.copy ? copies.get(slot.marker) : saved.slots.get(path))!;
   const restored: SourceRange[] = Array.from(edited.slots, ([path, slot]) => {
-    const { original } = (slot.copy ? copies.get(slot.marker) : saved.slots.get(path))!;
-    const newline = original.endsWith('\n') ? /^[ \t]*\r?\n/u.exec(candidate.slice(slot.end))?.[0] : undefined;
+    const { original } = savedSlot(path, slot);
+    const suffix = candidate.slice(slot.end);
+    if (/^[|>]/u.test(original) && /^[ \t]+#/u.test(suffix)) throw new ProtectedSettingsError();
+    const newline = original.endsWith('\n') ? /^[ \t]*\r?\n/u.exec(suffix)?.[0] : undefined;
     return { ...slot, end: slot.end + (newline?.length ?? 0), original };
   });
-  const occupied = [...saved.slots.values()];
-  const privateComments = originalComments.filter((comment) => scalarContainsCredential(comment.original, saved.credentials)
-    && !occupied.some((slot) => slot.start <= comment.start && comment.end <= slot.end));
+  const privateComments = privateYamlComments(originalComments, saved.slots, saved.credentials);
   if (privateComments.length > 0) {
     const markers = candidateComments.filter(({ original }) => original === MASKED_COMMENT);
     if (markers.length !== privateComments.length || originalComments.some(({ original }) => original === MASKED_COMMENT)) {
@@ -473,7 +495,24 @@ export function restoreSettingsYamlDraft(original: string, candidate: string, fi
     for (const [index, slot] of markers.entries()) restored.push({ ...slot, original: privateComments[index]!.original });
   }
   restored.sort((left, right) => left.start - right.start);
-  return { ok: true, content: replaceSlots(candidate, restored, ({ original }) => original), credentials };
+  const content = replaceSlots(candidate, restored, ({ original }) => original);
+  if (edited.slots.size > 0) {
+    try {
+      const verified = inspectSettings(content, file, parseSettingsYaml(content), credentials);
+      for (const [path, slot] of edited.slots) {
+        const previous = savedSlot(path, slot);
+        const current = verified.slots.get(path);
+        if (current === undefined || current.copy !== previous.copy
+          || !isDeepStrictEqual(current.value, previous.value)
+          || !slot.copy && current.logicalPaths !== previous.logicalPaths) {
+          throw new ProtectedSettingsError();
+        }
+      }
+    } catch {
+      throw new ProtectedSettingsError();
+    }
+  }
+  return { ok: true, content, credentials };
 }
 
 function collectCredentialValue(value: unknown, credentials: Set<string>, seen: WeakSet<object>): void {
@@ -529,8 +568,10 @@ export function settingsModelValues(source: string, file: SettingsYamlFile, shar
   const ancestors = new Set<object>();
   function project(input: unknown, path: SettingsPath, local: boolean): unknown {
     if (typeof input === 'string') {
-      const localPath = local ? input : settingsLocalPathPart(path, input, file);
-      return localPath && !sharedPaths.has(localPath) ? input.replace(localPath, LOCAL_PATH_MASK) : input;
+      const localPath = local ? { value: input, start: 0 } : settingsLocalPathPart(path, input, file, value);
+      if (!localPath?.value || sharedPaths.has(localPath.value)) return input;
+      const { start, value: privatePath } = localPath;
+      return input.slice(0, start) + LOCAL_PATH_MASK + input.slice(start + privatePath.length);
     }
     if (input === null || typeof input !== 'object') return input;
     if (ancestors.has(input)) throw new Error('Cyclic settings cannot be shared');

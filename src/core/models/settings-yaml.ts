@@ -1,5 +1,6 @@
 import { isMap, isScalar, type ParsedNode } from 'yaml';
 import { LOCAL_PATH_MASK, REDACTED_VALUE } from '../../shared/utils/redaction-markers.js';
+import { nodeArgumentLocalPath } from './node-cli-local-paths.js';
 
 export const MAX_SETTINGS_CHAT_TEXT = 4_000;
 export const MAX_SETTINGS_CHAT_HISTORY = 12;
@@ -101,7 +102,7 @@ export interface SettingsField {
 }
 
 export interface SettingsFieldCatalogEntry extends SettingsField {
-  readonly english: Pick<SettingsField, 'description' | 'defaultNote'>;
+  readonly english: Pick<SettingsField, 'description' | 'defaultNote'> & Partial<Pick<SettingsField, 'exampleYaml'>>;
 }
 
 export function settingsYamlMapping(node: ParsedNode | null) {
@@ -119,19 +120,41 @@ export function isSettingsLocalPathValue(key: string, value: unknown): boolean {
     || key === 'command' && typeof value === 'string' && /[/\\]/u.test(value);
 }
 
-/** Classify paths wrapped in a provider-specific value rather than named by a path key. */
-export function settingsLocalPathPart(path: SettingsPath, value: string, file: SettingsYamlFile): string | undefined {
-  if (typeof path.at(-1) !== 'number') return undefined;
-  if (file === 'config.yaml' && path.length === 3 && path[0] === 'assistant' && path[1] === 'init_files') return value;
+interface SettingsLocalPathPart {
+  readonly value: string;
+  readonly start: number;
+}
+
+const mcpNonLocalReference = /^(?:@|[a-z][a-z0-9+.-]*:)/iu;
+
+/** Locate paths whose fields do not identify them as paths. */
+export function settingsLocalPathPart(path: SettingsPath, value: string, file: SettingsYamlFile, settings: unknown): SettingsLocalPathPart | undefined {
+  const index = path.at(-1);
+  if (typeof index !== 'number') return undefined;
+  if (file === 'config.yaml' && path.length === 3 && path[0] === 'assistant' && path[1] === 'init_files') return { value, start: 0 };
+  if (file === 'runtime.yaml' && path.length === 5 && path[0] === 'mcp' && path[1] === 'servers' && path[3] === 'args') {
+    const serverName = path[2];
+    if (typeof serverName !== 'string') return undefined;
+    const runtime = settings as { mcp?: { servers?: Record<string, { command?: unknown; args?: unknown }> } } | null | undefined;
+    const server = runtime?.mcp?.servers?.[serverName];
+    if (typeof server?.command === 'string' && /(?:^|[/\\])node(?:\.exe)?$/u.test(server.command) && Array.isArray(server.args)) {
+      const localPath = nodeArgumentLocalPath(server.args, index);
+      if (localPath !== undefined) return localPath ?? undefined;
+    }
+    if (/^[a-z]:[/\\]/iu.test(value)) return { value, start: 0 };
+    if (mcpNonLocalReference.test(value)) return undefined;
+    return !value.startsWith('-') && /[/\\]/u.test(value) ? { value, start: 0 } : undefined;
+  }
   const runtimeOptions = file === 'runtime.yaml' && path[0] === 'provider' && path[1] === 'profiles' && path[3] === 'options';
   const configOptions = file === 'config.yaml' && path[0] === 'provider_options';
   if (path.at(-2) === 'extensions' && (runtimeOptions && path.length === 6 || configOptions && path[1] === 'pi' && path.length === 4)) {
     const source = value.trim();
-    return source.startsWith('npm:') || source.startsWith('git:') ? undefined : source;
+    return source.startsWith('npm:') || source.startsWith('git:') ? undefined : { value: source, start: value.indexOf(source) };
   }
   if (path.at(-3) === 'permissions' && path.at(-2) === 'deny'
     && (runtimeOptions && path.length === 7 || configOptions && path[1] === 'claude' && path.length === 5)) {
-    return /^(?:Read|Edit|Write|Glob|Grep)\((.+)\)$/u.exec(value)?.[1];
+    const matchedPath = /^(?:Read|Edit|Write|Glob|Grep)\((.+)\)$/u.exec(value)?.[1];
+    if (matchedPath !== undefined) return { value: matchedPath, start: value.indexOf('(') + 1 };
   }
   return undefined;
 }
@@ -140,7 +163,7 @@ export function listSettingsLocalPaths(value: unknown, file: SettingsYamlFile): 
   const paths = new Set<string>();
   function collect(input: unknown, path: SettingsPath, local: boolean): void {
     if (typeof input === 'string') {
-      const localPath = local ? input : settingsLocalPathPart(path, input, file);
+      const localPath = local ? input : settingsLocalPathPart(path, input, file, value)?.value;
       if (localPath) paths.add(localPath);
     }
     else if (Array.isArray(input)) input.forEach((item, index) => collect(item, [...path, index], local));

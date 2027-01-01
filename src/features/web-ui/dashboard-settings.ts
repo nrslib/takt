@@ -5,6 +5,7 @@ import { z } from 'zod/v4';
 import { resolveNonWorkflowProviderModelFromConfig } from '../../core/config/provider-resolution.js';
 import type { RoutingTier } from '../../core/models/config-types.js';
 import type { SettingsYamlEditorSnapshot } from '../../core/models/settings-yaml.js';
+import { validateProviderModelRequirements } from '../../core/workflow/provider-model-requirements.js';
 import { ProjectConcurrencySchema, readProjectConcurrency, saveProjectConcurrency } from '../../infra/config/project/concurrency.js';
 import { omitDeprecatedAssistantGherkin } from '../../infra/config/deprecatedAssistantConfig.js';
 import { MAX_SETTINGS_YAML_BYTES, parseSettingsYaml, readSettingsYaml, SettingsYamlConflict, SettingsYamlInputError, SettingsYamlSyntaxError,
@@ -17,7 +18,8 @@ import { withConfigSnapshot } from '../../infra/config/configSnapshot.js';
 import { parseRuntimeProviderFile, resolveRuntimeProviderCandidates, resolveRuntimeProviderLayers } from '../../infra/config/runtime-provider/loader.js';
 import { collectProjectLegacyProviderSignals } from '../../infra/config/runtime-provider/legacy-signals.js';
 import { determineProviderConfigMode, type LegacyProviderSignal } from '../../infra/config/runtime-provider/mode.js';
-import { initialAssignmentProfile, normalizeRuntimeProfileOptions } from '../../infra/config/runtime-provider/environment.js';
+import { initialAssignmentProfile, normalizeRuntimeProfileOptions, resolveRuntimeProfileCapabilities } from '../../infra/config/runtime-provider/environment.js';
+import { createRuntimeProviderResolutionContext, type RuntimeProviderResolutionContext } from '../../infra/config/runtime-provider/resolution-context.js';
 import { getEffectiveRuntimeProviderFile, hasActiveProviderContent, type RuntimeProviderFile, type RuntimeProviderSection } from '../../infra/config/runtime-provider/schema.js';
 import { RuntimeRoutingRuleError, flattenProfiles, requireRouterProfile, requireRoutingTier, validateInternalAgentAssignment, validatePoolFallback,
   validateRoutingTierConsistency, validateRuntimeProviderSection } from '../../infra/config/runtime-provider/policy.js';
@@ -221,17 +223,18 @@ async function validateSettingsCombination(directory: string, target: SettingsYa
       const project = readProjectConfigSource(getProjectConfigPath(projectCwd), configSource);
       const legacy = withConfigSnapshot({ projectDir: projectCwd, global: globalConfig.config, project: project.config,
         globalTrace: globalConfig.trace, projectTrace: project.trace }, () => collectProjectLegacyProviderSignals(projectCwd));
-      return { config: project.config, legacy };
+      return { ...project, legacy };
     });
   }
 
   function validateContext(globalRuntime: RuntimeProviderFile | undefined, project: RuntimeProviderFile | undefined,
     config: { global: ReturnType<typeof GlobalConfigManager.readSource>; project: ReturnType<typeof readProjectContext> } | undefined,
-    projectConfigDir: string, sources: typeof projectSource): void {
+    projectCwd: string, projectConfigDir: string, sources: typeof projectSource): void {
     const finalReview = config?.project.config.manager?.finalReview ?? config?.global.config.manager?.finalReview;
     const finalReviewEnabled = finalReview?.enabled === true;
     const finalReviewCandidates: (RuntimeProviderSection | undefined)[] = [];
     const displayName = (name: string) => diagnosticName(name, sources);
+    let capabilitiesNeedConfig = false;
     try {
       const validateMerged = runtimeEdit ? (merged: RuntimeProviderFile | undefined) => validateCompanionProfiles(merged, displayName) : undefined;
       const resolutions = runtimeEdit || finalReviewEnabled
@@ -242,13 +245,35 @@ async function validateSettingsCombination(directory: string, target: SettingsYa
         if (config !== undefined) assertCompatibleProviderMode(effective, config.project.legacy);
         if (finalReviewEnabled) finalReviewCandidates.push(effective?.provider);
         if (!runtimeEdit || effective?.provider === undefined) continue;
+        let capabilityContext: RuntimeProviderResolutionContext | undefined;
         // Each named selection is evaluated separately; validate only the selected fields here.
         validateRuntimeProviderSection({ ...effective.provider, assignments: undefined }, resolved.assignmentOrigins, (name, profile) => {
+          if (profile.model !== undefined) {
+            try { validateProviderModelRequirements(profile.provider, profile.model); }
+            catch {
+              const profileName = displayName(name);
+              throw new DashboardSettingsError(422, `プロファイル「${profileName}」の OpenCode モデルは provider/model 形式で指定してください。`,
+                undefined, { key: 'settings.invalidOpenCodeProfileModel', variables: { name: profileName } });
+            }
+          }
           try { normalizeRuntimeProfileOptions(name, profile, resolved.profileOrigins); }
           catch {
             const profileName = displayName(name);
             throw new DashboardSettingsError(422, `プロファイル「${profileName}」の options がプロバイダーの設定規則に適合しません。`,
               undefined, { key: 'settings.invalidProfileOptions', variables: { name: profileName } });
+          }
+          if (profile.capabilities === undefined) return;
+          if (config === undefined) {
+            capabilitiesNeedConfig = true;
+            return;
+          }
+          try {
+            capabilityContext ??= createRuntimeProviderResolutionContext(projectCwd, resolved.profileOrigins);
+            resolveRuntimeProfileCapabilities(profile, capabilityContext);
+          } catch {
+            const profileName = displayName(name);
+            throw new DashboardSettingsError(422, `プロファイル「${profileName}」の capabilities を解決できません。`,
+              undefined, { key: 'settings.invalidProfileCapabilities', variables: { name: profileName } });
           }
         });
         for (const [key, assignment] of Object.entries(effective.provider.targets?.internal_agents ?? {})) {
@@ -268,7 +293,12 @@ async function validateSettingsCombination(directory: string, target: SettingsYa
           }
         }
       }
-      if (config === undefined) return;
+      if (config === undefined) {
+        if (capabilitiesNeedConfig && changesProviderValidationInputs('runtime.yaml', original, source)) {
+          throwRelatedSyntaxError('config.yaml');
+        }
+        return;
+      }
       for (const section of finalReviewCandidates) {
         const provider = section !== undefined && hasActiveProviderContent(section)
           ? resolveManagerFinalReviewRuntimeProvider(section, displayName)
@@ -305,7 +335,16 @@ async function validateSettingsCombination(directory: string, target: SettingsYa
       // A project candidate can resolve its own directory assignments with project precedence.
       const validateProjectDirectories = runtimeEdit && target.scope === 'project' && hasDirectoryAssignments && !projectRuntimeUnavailable;
       if ((!globalRuntimeUnavailable && !projectRuntimeUnavailable) || validateProjectDirectories) {
-        validateContext(global, project, config, projectConfigDir, projectSources);
+        const validate = () => validateContext(global, project, config, projectCwd, projectConfigDir, projectSources);
+        if (config === undefined) {
+          validate();
+        } else {
+          withGlobalConfigDirOverride(directory, () => withConfigSnapshot({
+            projectDir: projectCwd,
+            global: config.global.config, project: config.project.config,
+            globalTrace: config.global.trace, projectTrace: config.project.trace,
+          }, validate));
+        }
       } else {
         const legacy = config?.project.legacy;
         if (legacy !== undefined) {
@@ -321,8 +360,7 @@ async function validateSettingsCombination(directory: string, target: SettingsYa
         if (dependsOnRuntime) throwRelatedSyntaxError('runtime.yaml');
       }
 
-      // Runtime resolution and reference checks are independent of config.yaml. Run them first
-      // so a definite reference error is not hidden by an unavailable config input.
+      // Check runtime references first so a definite error is not hidden by an unavailable config input.
       if (configUnavailable && (runtimeEdit
         ? hasActiveProviderContent(candidate?.provider) && changesProviderValidationInputs('runtime.yaml', original, source)
         : changesProviderValidationInputs('config.yaml', original, source))) {

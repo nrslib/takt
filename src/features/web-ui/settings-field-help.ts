@@ -6,13 +6,25 @@ interface LocalizedText {
 interface FieldHelp {
   readonly description: LocalizedText;
   readonly example: unknown;
+  readonly englishExample?: unknown;
   readonly defaultValue?: unknown;
   readonly defaultNote?: LocalizedText;
 }
 
 const key = 'YOUR_API_KEY';
 const disabled = { custom_scripts: false };
-const candidate = { name: 'coding', description: '実装とテスト', provider: 'codex', model: 'gpt-5.6-sol', routing_tier: 'medium' };
+function autoRoutingExample(description: string) {
+  const candidate = { name: 'coding', description, provider: 'codex', model: 'gpt-5.6-sol', routing_tier: 'medium' };
+  return {
+    strategy: 'balanced', router: { provider: 'codex', model: 'gpt-5.6-luna' },
+    candidates: [candidate], default_pool: 'general',
+    candidate_pools: { general: { candidates: [candidate.name], fallback: candidate.name } },
+  };
+}
+
+function managerExample(instruction: string) {
+  return { prompt: { event: { 'step-end': instruction } } };
+}
 
 export const configFieldHelp: Readonly<Record<string, FieldHelp>> = {
   manager: {
@@ -49,7 +61,8 @@ export const configFieldHelp: Readonly<Record<string, FieldHelp>> = {
       ja: '候補の AI をコストや性能に応じてステップごとに選びます。',
       en: 'Select an AI candidate for each step based on cost and performance.',
     },
-    example: { strategy: 'balanced', router: { provider: 'codex', model: 'gpt-5.6-luna' }, candidates: [candidate], default_pool: 'general', candidate_pools: { general: { candidates: ['coding'], fallback: 'coding' } } },
+    example: autoRoutingExample('実装とテスト'),
+    englishExample: autoRoutingExample('Implementation and testing'),
   },
   analytics: {
     description: {
@@ -554,7 +567,8 @@ export const runtimeFieldHelp: Readonly<Record<string, FieldHelp>> = {
       ja: 'ゴールタスクの各ステップ完了時に Manager が使う判定指示だけを差し替えます。通常の会話には影響しません。',
       en: 'Replace only the judgment instruction Manager uses at the end of each goal task step. This does not affect ordinary conversations.',
     },
-    example: { prompt: { event: { 'step-end': '合意と担当タスクからの明白な逸脱だけを根拠付きで是正してください。レビュー指摘の採否は再裁定しないでください。' } } },
+    example: managerExample('合意と担当タスクからの明白な逸脱だけを根拠付きで是正してください。レビュー指摘の採否は再裁定しないでください。'),
+    englishExample: managerExample('Correct clear departures from the agreement or assigned task and cite the evidence. Do not reconsider which review findings were accepted.'),
     defaultNote: { ja: 'facets/instructions/manager-step-review.md', en: 'facets/instructions/manager-step-review.md' },
   },
   provider: {

@@ -119,7 +119,7 @@ export function validatePoolFallback(poolName: string, candidates: readonly { pr
  */
 export function validateRuntimeProviderSection(
   section: RuntimeProviderSection, origins?: RuntimeProviderAssignmentOrigins,
-  validateOptions?: (name: string, profile: FlatProfile) => void,
+  validateProfile?: (name: string, profile: FlatProfile) => void,
 ): void {
   if (hasActiveProviderContent(section) && section.defaults === undefined) {
     throw new Error('runtime.yaml active provider section must specify `provider.defaults`');
@@ -131,7 +131,7 @@ export function validateRuntimeProviderSection(
 
   const flatProfiles = flattenProfiles(section.profiles ?? {});
   const poolNames = new Set(Object.keys(section.auto_routing?.pools ?? {}));
-  validateReferences(section, flatProfiles, poolNames, origins, validateOptions);
+  validateReferences(section, flatProfiles, poolNames, origins, validateProfile);
 }
 
 /** Resolve every `extends` chain into flat profiles; throw on cycles and unknown parents. */
@@ -192,9 +192,9 @@ function validateReferences(
   flatProfiles: Map<string, FlatProfile>,
   poolNames: Set<string>,
   origins?: RuntimeProviderAssignmentOrigins,
-  validateOptions?: (name: string, profile: FlatProfile) => void,
+  validateProfile?: (name: string, profile: FlatProfile) => void,
 ): void {
-  const optionsValidated = new Set<string>();
+  const validatedProfiles = new Set<string>();
   const assertProfile = (name: string, referencedBy: string): void => {
     const profile = flatProfiles.get(name);
     if (!profile) {
@@ -212,9 +212,9 @@ function validateReferences(
         throw new Error(`Profile "${name}" referenced by ${referencedBy}: ${(error as Error).message}`);
       }
     }
-    if (validateOptions !== undefined && !optionsValidated.has(name)) {
-      validateOptions(name, profile);
-      optionsValidated.add(name);
+    if (validateProfile !== undefined && !validatedProfiles.has(name)) {
+      validateProfile(name, profile);
+      validatedProfiles.add(name);
     }
   };
   const assertPool = (name: string, referencedBy: string): void => {

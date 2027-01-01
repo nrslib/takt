@@ -76,6 +76,23 @@ describe('Web UI i18n', () => {
     expect(settingsErrorMessage(migration, 'settings.loadFailed')).toContain('then reload the settings');
   });
 
+  it.each([
+    ['settings.invalidProfileCapabilities', 'capabilities'],
+    ['settings.invalidOpenCodeProfileModel', 'provider/model'],
+  ])('displays the profile name and configuration rule for %s in both languages', (key, rule) => {
+    const detail = { key, variables: { name: 'review-profile' } };
+    const cause = Object.assign(new Error('internal details'), { detail });
+    const japanese = settingsErrorMessage(cause, 'settings.saveFailed');
+    setLocale('en');
+    const english = settingsErrorMessage(cause, 'settings.saveFailed');
+    for (const message of [japanese, english]) {
+      expect(message).toContain('review-profile');
+      expect(message).toContain(rule);
+    }
+    expect(japanese).toMatch(/\p{Script=Hiragana}/u);
+    expect(english).not.toMatch(/\p{Script=Hiragana}/u);
+  });
+
   it('switches the translated label to English and persists the choice', () => {
     let stored = '';
     const storage = {

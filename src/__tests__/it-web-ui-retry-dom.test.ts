@@ -2649,6 +2649,65 @@ steps:
     }
   });
 
+  browserRegressionTest('translates the auto-routing and Manager YAML examples without editing the saved values', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-settings-examples-'));
+    const configPath = join(directory, 'config.yaml');
+    const runtimePath = join(directory, 'runtime.yaml');
+    const config = [
+      'auto_routing:',
+      '  strategy: balanced',
+      '  router: {provider: codex, model: gpt-5.6-luna}',
+      '  candidates:',
+      '    - {name: coding, description: 実装とテスト, provider: codex, model: gpt-5.6-sol, routing_tier: medium}',
+      '  default_pool: general',
+      '  candidate_pools: {general: {candidates: [coding], fallback: coding}}',
+      '',
+    ].join('\n');
+    const runtime = 'version: 1\n';
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let context: Awaited<ReturnType<Browser['newContext']>> | undefined;
+    try {
+      writeFileSync(configPath, config);
+      writeFileSync(runtimePath, runtime);
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      context = await (await getBrowser()).newContext();
+      const localePage = await context.newPage();
+      await localePage.goto(`${origin}/viewer`);
+      const english = localePage.getByRole('button', { name: '表示言語を英語に切り替え', exact: true });
+      const japanese = localePage.getByRole('button', { name: 'Switch display language to Japanese', exact: true });
+      const page = await context.newPage();
+      page.setDefaultTimeout(5_000);
+      await page.goto(origin);
+      await page.getByRole('button', { name: '設定', exact: true }).click();
+      const japaneseFields = page.getByRole('region', { name: '設定項目', exact: true });
+      await japaneseFields.getByLabel('auto_routing の操作', { exact: true }).click();
+      await japaneseFields.getByRole('button', { name: 'YAML を編集', exact: true }).click();
+      const japaneseEdit = page.getByRole('dialog', { name: 'auto_routing の YAML を編集', exact: true });
+      await japaneseEdit.locator('code').filter({ hasText: 'description: 実装とテスト' }).waitFor();
+      const draft = await japaneseEdit.getByRole('textbox', { name: '項目の YAML', exact: true }).inputValue();
+      await english.click();
+      const edit = page.getByRole('dialog', { name: 'Edit YAML for auto_routing', exact: true });
+      await edit.locator('code').filter({ hasText: 'description: Implementation and testing' }).filter({ hasText: 'name: coding' }).waitFor();
+      expect(await edit.getByRole('textbox', { name: 'Field YAML', exact: true }).inputValue()).toBe(draft);
+      await edit.getByRole('button', { name: 'Cancel', exact: true }).click();
+      await page.getByRole('button', { name: 'runtime.yaml', exact: true }).click();
+      const fields = page.getByRole('region', { name: 'Settings fields', exact: true });
+      await fields.getByText('Add unset fields', { exact: true }).click();
+      const manager = fields.getByRole('listitem').filter({ has: page.getByRole('button', { name: 'Add manager', exact: true }) });
+      await manager.locator('code').filter({ hasText: 'step-end:' }).filter({ hasText: 'Correct clear departures' }).waitFor();
+      await japanese.click();
+      const japaneseManager = japaneseFields.getByRole('listitem').filter({ has: page.getByRole('button', { name: 'manager を追加', exact: true }) });
+      await japaneseManager.locator('code').filter({ hasText: 'step-end:' }).filter({ hasText: '合意と担当タスクからの明白な逸脱' }).waitFor();
+      expect(readFileSync(configPath, 'utf8')).toBe(config);
+      expect(readFileSync(runtimePath, 'utf8')).toBe(runtime);
+    } finally {
+      await context?.close();
+      await closeBrowserFixture(undefined, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   browserRegressionTest('keeps the current target and YAML until discarding a settings draft', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-settings-'));
     const path = join(directory, 'config.yaml');
@@ -2875,10 +2934,10 @@ steps:
     const agent = vi.spyOn(agentUsecases, 'executeIsolatedStructuredInternalAgent').mockResolvedValue({
       persona: 'settings-editor', content: '', status: 'done', timestamp: new Date(),
       structuredOutput: { message: 'コーディングとレビューの割り当てを変更します。', changes: [
-        { ...target, op: 'add', path: ['provider', 'profiles', 'astra-medium'], value: astra },
-        { ...target, op: 'add', path: ['provider', 'profiles', 'sol-high'], value: sol },
-        { ...target, op: 'replace', path: ['provider', 'targets', 'tags', 'coding', 'profile'], value: 'astra-medium' },
-        { ...target, op: 'replace', path: ['provider', 'targets', 'tags', 'review', 'profile'], value: 'sol-high' },
+        { ...target, op: 'add', path: ['provider', 'profiles', 'astra-medium'], valueJson: JSON.stringify(astra) },
+        { ...target, op: 'add', path: ['provider', 'profiles', 'sol-high'], valueJson: JSON.stringify(sol) },
+        { ...target, op: 'replace', path: ['provider', 'targets', 'tags', 'coding', 'profile'], valueJson: '"astra-medium"' },
+        { ...target, op: 'replace', path: ['provider', 'targets', 'tags', 'review', 'profile'], valueJson: '"sol-high"' },
         { ...target, op: 'remove', path: ['loop_analysis', 'output'] },
       ] },
     });
@@ -2963,7 +3022,7 @@ steps:
       persona: 'settings-editor', content: '', status: 'done', timestamp: new Date(),
       structuredOutput: {
         message: `MCP の接続先を更新します。${configSecret} ${runtimeSecret}`,
-        changes: [{ scope: 'global', file: 'runtime.yaml', op: 'replace', path: ['mcp', 'servers', 'demo', 'url'], value: afterUrl }],
+        changes: [{ scope: 'global', file: 'runtime.yaml', op: 'replace', path: ['mcp', 'servers', 'demo', 'url'], valueJson: JSON.stringify(afterUrl) }],
       },
     }).mockResolvedValueOnce({
       persona: 'settings-editor', content: '', status: 'done', timestamp: new Date(),
@@ -3231,12 +3290,12 @@ steps:
       const oldResponseHandled = deferResponse();
       const agent = vi.spyOn(agentUsecases, 'executeIsolatedStructuredInternalAgent')
         .mockResolvedValueOnce(answer('モデルの変更を提案します。', [
-          { op: 'replace', scope: 'global', file: 'config.yaml', path: ['model'], value: 'public-model' },
+          { op: 'replace', scope: 'global', file: 'config.yaml', path: ['model'], valueJson: '"public-model"' },
         ]))
         .mockResolvedValueOnce({
           ...answer(outcome === 'model credential' ? `確認しました。OPENAI_API_KEY=${value}`
             : unsafeModelProposal ? `OPENAI_API_KEY=${outputValue}` : '確認しました。', unsafeModelProposal || cancelled
-            ? [{ op: 'replace', scope: 'global', file: 'config.yaml', path: ['model'], value: cancelled ? 'new-model' : outputValue }] : []),
+            ? [{ op: 'replace', scope: 'global', file: 'config.yaml', path: ['model'], valueJson: JSON.stringify(cancelled ? 'new-model' : outputValue) }] : []),
           status: failed ? 'error' : 'done',
         });
       try {
@@ -3467,7 +3526,7 @@ steps:
     const agent = vi.spyOn(agentUsecases, 'executeIsolatedStructuredInternalAgent').mockResolvedValue({
       persona: 'settings-editor', content: '', status: 'done', timestamp: new Date(),
       structuredOutput: { message: '作業先を変更します。', changes: [
-        { op: 'replace', scope: 'global', file: 'config.yaml', path: ['worktree_dir'], value: '/tmp/public' },
+        { op: 'replace', scope: 'global', file: 'config.yaml', path: ['worktree_dir'], valueJson: '"/tmp/public"' },
       ] },
     });
     try {
@@ -3612,7 +3671,7 @@ steps:
     }
   });
 
-  browserRegressionTest.each(['boundary', 'guidance', 'wrong target', 'save', 'batch failure', 'batch cancellation'] as const)(
+  browserRegressionTest.each(['boundary', 'guidance', 'wrong target', 'invalid JSON', 'save', 'batch failure', 'batch cancellation'] as const)(
     'handles model-triggered Settings history protection for %s', async (outcome) => {
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-settings-response-history-'));
     const path = join(directory, 'config.yaml');
@@ -3637,9 +3696,9 @@ steps:
       agent.mockResolvedValueOnce(answer(turn === 0 ? `最初の回答 ${value}`
         : turn === turnCount - 1 ? `直近の回答 ${value}` : `途中の回答 ${turn}`));
     }
-    const change = outcome === 'guidance' ? [{ op: 'add', scope: 'global', file: 'config.yaml', path: ['model'], value }]
-      : outcome === 'wrong target' ? [{ op: 'replace', scope: 'global', file: 'runtime.yaml', path: ['version'], value: 1 }]
-        : [{ op: 'replace', scope: 'global', file: 'config.yaml', path: ['concurrency'], value: 3 }];
+    const change = outcome === 'guidance' ? [{ op: 'add', scope: 'global', file: 'config.yaml', path: ['model'], valueJson: JSON.stringify(value) }]
+      : outcome === 'wrong target' ? [{ op: 'replace', scope: 'global', file: 'runtime.yaml', path: ['version'], valueJson: '1' }]
+        : [{ op: 'replace', scope: 'global', file: 'config.yaml', path: ['concurrency'], valueJson: outcome === 'invalid JSON' ? '{' : '3' }];
     agent.mockResolvedValueOnce(answer(`OPENAI_API_KEY=${value}`, change));
     try {
       writeFileSync(path, source);
@@ -3655,6 +3714,10 @@ steps:
         else if (modelStarted) {
           protectionBatches.push(body.historyToProtect.length);
           expect(body.history).toEqual([]);
+          if (outcome === 'invalid JSON' && protectionBatches.length === 1) {
+            held.release();
+            await release.promise;
+          }
           if (interrupted && protectionBatches.length === 2) {
             const protectedResponse = await route.fetch();
             expect(protectedResponse.status()).toBe(200);
@@ -3695,11 +3758,20 @@ steps:
         && response.request().postDataJSON()?.historyToProtect === undefined);
       await submit(question);
       const result = await modelResult;
-      expect(result.status()).toBe(outcome === 'wrong target' ? 422 : 200);
+      const expectedStatus = outcome === 'wrong target' ? 422 : outcome === 'invalid JSON' ? 502 : 200;
+      expect(result.status()).toBe(expectedStatus);
       expect(JSON.parse(agent.mock.calls[turnCount]![1]).history).toHaveLength(12);
       if (outcome === 'wrong target') {
         expect(await result.json()).toMatchObject({ detail: { key: 'settings.wrongTarget', reprotectHistory: true } });
         await chat.getByRole('alert').getByText('AI の変更案が現在の編集先と一致しません。').waitFor();
+      } else if (outcome === 'invalid JSON') {
+        expect(await result.json()).toMatchObject({ detail: { key: 'settings.chatFailed', reprotectHistory: true } });
+        await held.promise;
+        expect(await log.innerText()).not.toContain(value);
+        expect(await proposal.count()).toBe(0);
+        release.release();
+        await log.getByText('直近の回答 [REDACTED]', { exact: true }).waitFor();
+        await chat.getByRole('alert').waitFor();
       } else if (outcome === 'guidance') {
         expect(await result.json()).toMatchObject({ credentialGuidance: true, proposal: null, reprotectHistory: true });
         await log.getByText('認証情報は credentials.yaml または環境変数に設定してください。', { exact: true }).waitFor();
@@ -3742,7 +3814,7 @@ steps:
       for (const label of ['最初の質問', '最初の回答', '直近の質問', '直近の回答']) expect(visible).toContain(`${label} [REDACTED]`);
       if (!interrupted) expect(agent).toHaveBeenCalledTimes(turnCount + 1);
       if (outcome === 'boundary') expect(protectionBatches).toEqual([]);
-      if (outcome === 'guidance' || outcome === 'wrong target') {
+      if (outcome === 'guidance' || outcome === 'wrong target' || outcome === 'invalid JSON') {
         expect(await proposal.count()).toBe(0);
         expect(protectionBatches).toEqual(outcome === 'guidance' ? [2] : [12, 2]);
       }
@@ -3795,7 +3867,7 @@ steps:
       await release.promise;
       return answer(scenario === 'ordinary value' ? `モデル名は ${value}` : `OPENAI_API_KEY=${value}`,
         scenario === 'related without proposal' ? []
-          : [{ op: 'replace', scope: 'global', file: 'config.yaml', path: ['concurrency'], value: 4 }]);
+          : [{ op: 'replace', scope: 'global', file: 'config.yaml', path: ['concurrency'], valueJson: '4' }]);
     });
     try {
       writeFileSync(path, source);
@@ -3991,7 +4063,7 @@ steps:
       const answer = (message: string, concurrency?: number) => ({
         persona: 'settings-editor', content: '', status: 'done' as const, timestamp: new Date(),
         structuredOutput: { message, changes: concurrency === undefined ? []
-          : [{ op: 'replace', scope: 'global', file: 'config.yaml', path: ['concurrency'], value: concurrency }] },
+          : [{ op: 'replace', scope: 'global', file: 'config.yaml', path: ['concurrency'], valueJson: JSON.stringify(concurrency) }] },
       });
       const agent = vi.spyOn(agentUsecases, 'executeIsolatedStructuredInternalAgent')
         .mockResolvedValueOnce(answer(`最初の回答 ${value}`, 3))
@@ -4716,7 +4788,7 @@ steps:
     const agent = vi.spyOn(agentUsecases, 'executeIsolatedStructuredInternalAgent').mockResolvedValue({
       persona: 'settings-editor', content: '', status: 'done', timestamp: new Date(),
       structuredOutput: { message: 'Increase the concurrency limit.', changes: [
-        { scope: 'global', file: 'config.yaml', op: 'replace', path: ['concurrency'], value: 4 },
+        { scope: 'global', file: 'config.yaml', op: 'replace', path: ['concurrency'], valueJson: '4' },
       ] },
     });
     try {

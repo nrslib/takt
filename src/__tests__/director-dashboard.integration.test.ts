@@ -83,6 +83,8 @@ const settingsCodex = vi.hoisted(() => ({
   authenticate: vi.fn<(apiKey: string | undefined) => void>(),
   start: vi.fn<(options: { workingDirectory?: string }) => void>(),
   prompt: vi.fn<(input: unknown) => void>(),
+  outputSchema: vi.fn<(schema: unknown) => void>(),
+  answer: vi.fn((): unknown => ({ message: 'Settings read.', changes: [] })),
 }));
 vi.mock('../infra/managed-providers/loader.js', () => import('./helpers/managed-sdk.js'));
 vi.mock('@openai/codex-sdk', () => ({
@@ -92,13 +94,14 @@ vi.mock('@openai/codex-sdk', () => ({
     startThread(options: { workingDirectory?: string }) {
       settingsCodex.start(options);
       return {
-        runStreamed: async (input: unknown) => {
+        runStreamed: async (input: unknown, options: { outputSchema?: unknown }) => {
           settingsCodex.prompt(input);
+          settingsCodex.outputSchema(options.outputSchema);
           settingsCodex.authenticate(this.options.apiKey);
           async function* events() {
             yield { type: 'thread.started', thread_id: 'settings-test-thread' };
             yield { type: 'item.completed', item: {
-              id: 'answer', type: 'agent_message', text: JSON.stringify({ message: 'Settings read.', changes: [] }),
+              id: 'answer', type: 'agent_message', text: JSON.stringify(settingsCodex.answer()),
             } };
             yield { type: 'turn.completed', usage: { input_tokens: 1, output_tokens: 1 } };
           }
@@ -712,7 +715,7 @@ it.each([false, true])('uses the model response context to protect an accompanyi
   const settings = settingsClient('config.yaml');
   const agent = vi.spyOn(agentUsecases, 'executeIsolatedStructuredInternalAgent').mockResolvedValueOnce(settingsReply(
     credential ? `OPENAI_API_KEY=${value}` : `Use the model ${value}.`,
-    [{ op: 'replace', scope: 'global', file: 'config.yaml', path: ['model'], value }],
+    [{ op: 'replace', scope: 'global', file: 'config.yaml', path: ['model'], valueJson: JSON.stringify(value) }],
   ));
   try {
     const response = await settings.consult({ ...await settings.read(), message: 'Propose a model.' });
@@ -740,7 +743,7 @@ it('signals history protection when a Settings proposal is rejected after model 
   const conversationId = await settings.startConsultation();
   const agent = vi.spyOn(agentUsecases, 'executeIsolatedStructuredInternalAgent').mockResolvedValueOnce(settingsReply(
     `OPENAI_API_KEY=${value}`,
-    [{ op: 'add', scope: 'global', file: 'runtime.yaml', path: ['version'], value: 1 }],
+    [{ op: 'add', scope: 'global', file: 'runtime.yaml', path: ['version'], valueJson: '1' }],
   ));
   try {
     const request = { ...snapshot, conversationId, message: 'Review settings.' };
@@ -780,7 +783,7 @@ it.each(['target', 'related'] as const)('retains model-identified Settings secre
       started.resolve(undefined);
       await release.promise;
       return settingsReply(`OPENAI_API_KEY=${value}`,
-        [{ op: 'replace', scope: 'global', file: 'config.yaml', path: ['concurrency'], value: 4 }]);
+        [{ op: 'replace', scope: 'global', file: 'config.yaml', path: ['concurrency'], valueJson: '4' }]);
     })
     .mockResolvedValue(settingsReply('Current settings.'));
   try {
@@ -958,6 +961,72 @@ const settingsProposalSchema = z.object({
   proposal: z.object({ content: z.string(), changes: z.array(z.unknown()) }),
 });
 
+it('sends a closed Settings response schema to Codex and decodes proposals before previewing', async () => {
+  vi.stubEnv('OPENAI_API_KEY', 'fixture-codex-settings-key');
+  vi.stubEnv('CODEX_HOME', join(directory, 'codex-home'));
+  vi.stubEnv('TAKT_CODEX_CLI_PATH', process.execPath);
+  const listMcp = vi.spyOn(codexMcpList, 'runCodexMcpList').mockResolvedValue('[]');
+  settingsCodex.outputSchema.mockClear();
+  onTestFinished(() => {
+    listMcp.mockRestore();
+    settingsCodex.answer.mockReset();
+    settingsCodex.authenticate.mockClear();
+    settingsCodex.start.mockClear();
+    settingsCodex.prompt.mockClear();
+    settingsCodex.outputSchema.mockClear();
+  });
+  await writeFile(join(directory, 'config.yaml'), 'language: en\n');
+  const path = join(directory, 'runtime.yaml');
+  const source = 'version: 1\nprovider:\n  defaults: {profile: base}\n  profiles:\n    base: {provider: codex, model: base-model}\n';
+  await writeFile(path, source);
+  const settings = settingsClient('runtime.yaml');
+  const request = { ...await settings.read(), message: 'Explain the profiles and preview adding a review profile.' };
+  const profile = { provider: 'codex', options: { reasoning_effort: 'medium' } };
+  const addition = { scope: 'global', file: 'runtime.yaml', op: 'add', path: ['provider', 'profiles', 'review'] };
+  const baseModel = { scope: 'global', file: 'runtime.yaml', path: ['provider', 'profiles', 'base', 'model'] };
+  settingsCodex.answer
+    .mockReturnValueOnce({ message: 'Settings read.', changes: [] })
+    .mockReturnValueOnce({ message: 'Review profile.', changes: [{ ...addition, valueJson: JSON.stringify(profile) }] })
+    .mockReturnValueOnce({ message: 'Review profile.', changes: [{ ...addition, valueJson: '{"provider":"codex"' }] })
+    .mockReturnValueOnce({ message: 'Null value.', changes: [{ ...baseModel, op: 'replace', valueJson: 'null' }] })
+    .mockReturnValueOnce({ message: 'Remove model.', changes: [{ ...baseModel, op: 'remove' }] });
+
+  const explanation = await settings.consult(request);
+  expect(explanation.status).toBe(200);
+  await expect(explanation.json()).resolves.toMatchObject({ message: 'Settings read.', proposal: null });
+  const schema = settingsCodex.outputSchema.mock.lastCall?.[0];
+  function expectClosedObjects(node: unknown): void {
+    if (typeof node !== 'object' || node === null) return;
+    if ('type' in node && node.type === 'object') {
+      expect(node).toMatchObject({ type: 'object', additionalProperties: false });
+      expect(node).toHaveProperty('required', Object.keys(Reflect.get(node, 'properties')));
+    }
+    expect(node).not.toHaveProperty('oneOf');
+    Object.values(node).forEach(expectClosedObjects);
+  }
+  expect(schema).toMatchObject({ type: 'object', properties: { changes: { type: 'array' } } });
+  expectClosedObjects(schema);
+
+  const preview = await settings.consult(request);
+  expect(preview.status).toBe(200);
+  const { proposal } = settingsProposalSchema.parse(await preview.json());
+  expect(proposal.changes).toEqual([{ op: 'add', path: addition.path, after: profile }]);
+  expect(parseDocument(proposal.content).toJS().provider.profiles.review).toEqual(profile);
+  await expect(readFile(path, 'utf8')).resolves.toBe(source);
+
+  const invalid = await settings.consult(request);
+  expect(invalid.status).toBe(502);
+  await expect(invalid.json()).resolves.toMatchObject({ detail: { key: 'settings.chatFailed' } });
+  const nullModel = await settings.consult(request);
+  expect(nullModel.status).toBe(422);
+  await expect(nullModel.json()).resolves.toMatchObject({ detail: { key: 'settings.invalidSetting' } });
+  const removal = await settings.consult(request);
+  expect(removal.status).toBe(200);
+  expect(settingsProposalSchema.parse(await removal.json()).proposal.changes)
+    .toEqual([{ op: 'remove', path: baseModel.path, before: 'base-model' }]);
+  await expect(readFile(path, 'utf8')).resolves.toBe(source);
+});
+
 describe.each(['global', 'project'] as const)('settings proposals for YAML anchors in %s settings', (scope) => {
   async function writeSettings(file: 'config.yaml' | 'runtime.yaml', source: string) {
     const project = scope === 'project'
@@ -975,7 +1044,7 @@ describe.each(['global', 'project'] as const)('settings proposals for YAML ancho
     const snapshot = await settings.read();
     const field = ['concurrency'];
     const agent = vi.spyOn(agentUsecases, 'executeIsolatedStructuredInternalAgent').mockResolvedValueOnce(
-      settingsReply('Increase concurrency.', [{ scope, file: 'config.yaml', op: 'replace', path: field, value: 3 }]),
+      settingsReply('Increase concurrency.', [{ scope, file: 'config.yaml', op: 'replace', path: field, valueJson: '3' }]),
     );
     try {
       const response = await settings.consult({ ...snapshot, message: 'Set concurrency to three.' });
@@ -1006,8 +1075,8 @@ describe.each(['global', 'project'] as const)('settings proposals for YAML ancho
       '    personas: {coding: {profile: base}} # keep', '',
     ].join('\n');
     const edits = {
-      replace: { path: ['coding', 'profile'], value: 'review' },
-      add: { path: ['reviewing'], value: { profile: 'review' } },
+      replace: { path: ['coding', 'profile'], valueJson: '"review"' },
+      add: { path: ['reviewing'], valueJson: '{"profile":"review"}' },
       remove: { path: ['reviewing'] },
     };
     const edit = edits[operation];
@@ -1088,7 +1157,7 @@ describe.each(['global', 'project'] as const)('settings proposals for YAML ancho
   });
 });
 
-it('keeps project settings and protects unshared paths when the global config needs migration', async () => {
+it('keeps project settings and protects unshared paths when the global config cannot be protected', async () => {
   const project = await registerProject({ globalConfigDirectory: directory, projectDirectory: repository, command: 'ui' });
   const local = join(repository, '.takt');
   await mkdir(local, { recursive: true });
@@ -1097,6 +1166,7 @@ it('keeps project settings and protects unshared paths when the global config ne
   const privatePath = '/private/example-worktree';
   const legacy = `provider: mock\nconcurrency: 2\nopenai_api_key: fixture-legacy\nworktree_dir: ${privatePath}\n`;
   const comment = '# fixture-note\n';
+  const unavailable = legacy + comment + 'model: "[REDACTED:copy:0123456789abcdef01234567]"\n';
   const settings = settingsClient('runtime.yaml', project.id);
   const agent = vi.spyOn(agentUsecases, 'executeIsolatedStructuredInternalAgent').mockResolvedValue(settingsReply('Settings read.'));
   onTestFinished(() => { agent.mockRestore(); });
@@ -1121,7 +1191,7 @@ it('keeps project settings and protects unshared paths when the global config ne
   expect(available.message).not.toContain(privatePath);
   expect(available.history).toEqual(history.map(({ role, text }) => ({ role, text: text.replace(privatePath, '[REDACTED]') })));
 
-  await writeFile(globalPath, legacy + comment);
+  await writeFile(globalPath, unavailable);
   const unshared = await consult([]);
   const shared = await consult([privatePath]);
   expect.soft(unshared.savedSettings['config.yaml']).toMatchObject({ fields: { concurrency: { project: 4 } } });
@@ -1139,7 +1209,124 @@ it('keeps project settings and protects unshared paths when the global config ne
   expect(shared.message).toBe(message);
   expect(shared.history).toEqual(history);
   expect(agent).toHaveBeenCalledTimes(3);
-  await expect(readFile(globalPath, 'utf8')).resolves.toBe(legacy + comment);
+  await expect(readFile(globalPath, 'utf8')).resolves.toBe(unavailable);
+});
+
+it.each([
+  { savedPath: './scripts/demo.mjs', draftPath: '/private/demo/script.mjs', command: 'node', startupArgs: [], shareSaved: true },
+  { savedPath: 'mcp.js', draftPath: 'draft.mjs', command: 'node', startupArgs: [], shareSaved: true },
+  {
+    savedPath: 'saved-mcp.js', draftPath: 'draft-mcp.js', command: process.execPath,
+    startupArgs: ['--import', 'tsx'], shareSaved: false,
+  },
+  {
+    savedPath: 'saved-mcp.js', draftPath: 'draft-mcp.js', command: 'node',
+    startupArgs: ['--import=tsx', '--'], shareSaved: false,
+  },
+  {
+    savedPath: 'saved-mcp.js', draftPath: 'draft-mcp.js', command: 'node',
+    startupArgs: ['--import', 'tsx', '--'], shareSaved: false,
+  },
+])('sends MCP argument paths ($savedPath, $draftPath) only when shared with startup options $startupArgs', async ({
+  savedPath, draftPath, command, startupArgs, shareSaved,
+}) => {
+  await writeFile(join(directory, 'config.yaml'), 'provider: mock\n');
+  const path = join(directory, 'runtime.yaml');
+  const args = ['--mode', 'standard'];
+  const source = stringify({ version: 1, mcp: { servers: { demo: { command, args: [...startupArgs, savedPath, ...args] } } } });
+  await writeFile(path, source);
+  const settings = settingsClient('runtime.yaml');
+  const snapshot = await settings.read();
+  const agent = vi.spyOn(agentUsecases, 'executeIsolatedStructuredInternalAgent')
+    .mockResolvedValue(settingsReply('MCP settings read.'));
+  onTestFinished(() => { agent.mockRestore(); });
+  const text = `Explain ${savedPath} and ${draftPath}.`;
+  const conversationId = await settings.startConsultation();
+  const request = { ...snapshot, conversationId, content: source.replace(savedPath, draftPath),
+    message: text, history: [{ role: 'user' as const, text }] };
+  const selectedPaths = shareSaved ? [savedPath, draftPath] : [draftPath];
+  for (const sharedPaths of [[], selectedPaths, []]) {
+    const response = await settings.consult({ ...request, sharedPaths });
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({ proposal: null });
+    const prompt = JSON.parse(agent.mock.lastCall![1]);
+    const [saved, draft] = [savedPath, draftPath].map((path) => sharedPaths.includes(path) ? path : '[LOCAL PATH]');
+    expect(prompt.savedSettings['runtime.yaml'].fields.mcp.global.servers.demo.args).toEqual([...startupArgs, saved, ...args]);
+    expect(prompt.draft.mcp.servers.demo.args).toEqual([...startupArgs, draft, ...args]);
+    const [savedInText, draftInText] = [savedPath, draftPath].map((path) => sharedPaths.includes(path) ? path : '[REDACTED]');
+    const expectedText = `Explain ${savedInText} and ${draftInText}.`;
+    expect(prompt.message).toBe(expectedText);
+    expect(prompt.history).toEqual([{ role: 'user', text: expectedText }]);
+  }
+  await expect(readFile(path, 'utf8')).resolves.toBe(source);
+});
+
+it.each([
+  { flags: [], fileOption: '--import=', savedFile: '/example/project/startup.mjs', draftFile: './draft/loader.mjs', delimiter: ['--'] },
+  { flags: ['-C', 'development'], fileOption: '--import=file://', savedFile: '/example/project/startup.mjs', draftFile: '/example/draft/loader.mjs', delimiter: ['--'] },
+  { flags: ['--conditions=development'], fileOption: '--import=file://', savedFile: '/example/project/startup.mjs', draftFile: '/example/draft/loader.mjs', delimiter: ['--'] },
+  { flags: [], fileOption: '--env-file=', savedFile: '.env', draftFile: '.local-config', delimiter: ['--'] },
+  { flags: ['--no-warnings'], fileOption: '--experimental-loader=file://', savedFile: '/example/project/startup.mjs', draftFile: '/example/draft/loader.mjs', delimiter: [] },
+  {
+    flags: ['--experimental-default-type=module'], fileOption: '--experimental-loader=file://',
+    savedFile: '/example/project/startup.mjs', draftFile: '/example/draft/loader.mjs', delimiter: [],
+    savedScript: 'saved-entry', draftScript: 'draft-entry',
+  },
+  {
+    flags: ['--experimental-default-type=module'], fileOption: '--experimental-loader=file://',
+    savedFile: '/example/project/startup.mjs', draftFile: '/example/draft/loader.mjs', delimiter: [],
+    savedScript: '@scope/saved-entry', draftScript: '@scope/draft-entry',
+  },
+  {
+    flags: ['--entry-url'], fileOption: '--import=file://',
+    savedFile: '/example/project/startup.mjs', draftFile: '/example/draft/loader.mjs', delimiter: [],
+    scriptPrefix: 'file://', savedScript: '/example/project/saved-entry.mjs', draftScript: '/example/draft/draft-entry.mjs',
+  },
+])('only sends selected Node MCP file and script paths for case %# ($fileOption with flags $flags)', async ({
+  flags, fileOption, savedFile, draftFile, delimiter, savedScript = 'saved-entry.js', draftScript = 'draft-entry.mjs',
+  scriptPrefix = '',
+}) => {
+  await writeFile(join(directory, 'config.yaml'), 'provider: mock\n');
+  const path = join(directory, 'runtime.yaml');
+  const requirePath = './startup.cjs';
+  const args = (requireModule: string, file: string, script: string) =>
+    ['--require', requireModule, ...flags, '--import=tsx', `${fileOption}${file}`, ...delimiter, `${scriptPrefix}${script}`, '--mode', 'standard'];
+  const source = stringify({
+    version: 1, mcp: { servers: { demo: { command: 'node', args: args(requirePath, savedFile, savedScript) } } },
+  });
+  await writeFile(path, source);
+  const settings = settingsClient('runtime.yaml');
+  const snapshot = await settings.read();
+  const conversationId = await settings.startConsultation();
+  const agent = vi.spyOn(agentUsecases, 'executeIsolatedStructuredInternalAgent')
+    .mockResolvedValue(settingsReply('MCP settings read.'));
+  onTestFinished(() => { agent.mockRestore(); });
+
+  const describePaths = (savedPath: string, savedEntry: string, draftPath: string, draftEntry: string) =>
+    `Compare ${fileOption}${savedPath} and ${scriptPrefix}${savedEntry} with ${fileOption}${draftPath} and ${scriptPrefix}${draftEntry}.`;
+  const message = describePaths(savedFile, savedScript, draftFile, draftScript);
+  const request = {
+    ...snapshot, conversationId, content: source.replace(savedFile, draftFile).replace(savedScript, draftScript),
+    message, history: [{ role: 'user' as const, text: message }, { role: 'assistant' as const, text: message }],
+  };
+  const selections = [[], [savedScript], [draftScript], [savedFile], [draftFile, draftScript], [savedFile, savedScript], [savedFile, draftScript], []];
+  for (const sharedPaths of selections) {
+    const response = await settings.consult({ ...request, sharedPaths });
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({ proposal: null });
+    const prompt = JSON.parse(agent.mock.lastCall![1]);
+    const visible = (value: string, mask: string) => sharedPaths.includes(value) ? value : mask;
+    expect(prompt.savedSettings['runtime.yaml'].fields.mcp.global.servers.demo.args)
+      .toEqual(args('[LOCAL PATH]', visible(savedFile, '[LOCAL PATH]'), visible(savedScript, '[LOCAL PATH]')));
+    expect(prompt.draft.mcp.servers.demo.args)
+      .toEqual(args('[LOCAL PATH]', visible(draftFile, '[LOCAL PATH]'), visible(draftScript, '[LOCAL PATH]')));
+    const expectedText = describePaths(visible(savedFile, '[REDACTED]'), visible(savedScript, '[REDACTED]'),
+      visible(draftFile, '[REDACTED]'), visible(draftScript, '[REDACTED]'));
+    expect(prompt.message).toBe(expectedText);
+    expect(prompt.history).toEqual(request.history.map(({ role }) => ({ role, text: expectedText })));
+  }
+  expect(agent).toHaveBeenCalledTimes(selections.length);
+  await expect(readFile(path, 'utf8')).resolves.toBe(source);
 });
 
 it('stops a consultation safely if saved local paths cannot be collected', async () => {
@@ -1190,7 +1377,7 @@ it('keeps the project config schema check for a legacy provider key during consu
   await expect(readFile(path, 'utf8')).resolves.toBe(source);
 });
 
-it.each(['global', 'project'] as const)('keeps the other saved runtime when the %s runtime needs migration', async (migrating) => {
+it.each(['global', 'project'] as const)('keeps the other saved runtime when the %s runtime cannot be protected', async (migrating) => {
   const project = await registerProject({ globalConfigDirectory: directory, projectDirectory: repository, command: 'ui' });
   const local = join(repository, '.takt');
   await mkdir(local, { recursive: true });
@@ -1216,12 +1403,13 @@ it.each(['global', 'project'] as const)('keeps the other saved runtime when the 
 
   const normal = await consult(legacy);
   expect(normal.fields['companion.enabled']).toMatchObject({ [migrating]: true, [available]: false, effective: { value: false } });
-  const migration = await consult(legacy + '# fixture-runtime-note\n');
+  const migration = await consult(legacy.replace('headers: { Authorization:',
+    'headers: { Example: "[REDACTED:copy:0123456789abcdef01234567]", Authorization:'));
   expect(migration).toMatchObject({ fields: { companion: { [available]: { enabled: false } } } });
   expect(migration.fields.companion).toEqual({ [available]: { enabled: false } });
   expect(migration.fields['companion.enabled']).toBeUndefined();
   expect(migration.fields).not.toHaveProperty('mcp');
-  expect(JSON.stringify(migration)).not.toMatch(/fixture-runtime-(?:legacy|note)/u);
+  expect(JSON.stringify(migration)).not.toContain('fixture-runtime-legacy');
   expect(agent).toHaveBeenCalledTimes(2);
 });
 
@@ -1237,7 +1425,7 @@ it('uses saved and draft config values outside the former allowlist in a scalar 
     .mockImplementationOnce(async (_system, _prompt, _schema, options) => {
       expect(await readdir(options.cwd)).toEqual([]);
       return settingsReply('Change the base branch.', [
-        { scope: 'global', file: 'config.yaml', op: 'replace', path: ['base_branch'], value: 'proposed-branch' },
+        { scope: 'global', file: 'config.yaml', op: 'replace', path: ['base_branch'], valueJson: '"proposed-branch"' },
       ]);
     });
   try {
@@ -1264,8 +1452,8 @@ it('uses saved and draft config values outside the former allowlist in a scalar 
 
 it.each([
   ['an old scalar-only response', { scope: 'global', file: 'config.yaml', key: 'concurrency', value: 3 }],
-  ['a change targeting another scope', { scope: 'project', file: 'config.yaml', op: 'replace', path: ['concurrency'], value: 3 }],
-  ['an invalid value', { scope: 'global', file: 'config.yaml', op: 'replace', path: ['concurrency'], value: 11 }],
+  ['a change targeting another scope', { scope: 'project', file: 'config.yaml', op: 'replace', path: ['concurrency'], valueJson: '3' }],
+  ['an invalid value', { scope: 'global', file: 'config.yaml', op: 'replace', path: ['concurrency'], valueJson: '11' }],
 ] as const)('rejects %s from the Settings model', async (_case, change) => {
   const path = join(directory, 'config.yaml');
   const source = 'provider: mock\nconcurrency: 2\n';
@@ -1375,7 +1563,7 @@ it('reports the winning runtime policies and refuses changes targeting another f
   const agent = vi.spyOn(agentUsecases, 'executeIsolatedStructuredInternalAgent').mockResolvedValue({
     persona: 'settings-editor', content: '', status: 'done', timestamp: new Date(),
     structuredOutput: { message: '別のファイルで変更します。', changes: [
-      { scope: 'project', file: 'config.yaml', op: 'replace', path: ['companion', 'enabled'], value: true },
+      { scope: 'project', file: 'config.yaml', op: 'replace', path: ['companion', 'enabled'], valueJson: 'true' },
     ] },
   });
   try {
@@ -1409,7 +1597,7 @@ it('previews a missing project runtime file and rejects a revision changed durin
   }) });
   const answer = { persona: 'settings-editor', content: '', status: 'done' as const, timestamp: new Date(),
     structuredOutput: { message: '反復ループの分析を有効にします。',
-      changes: [{ scope: 'project', file: 'runtime.yaml', op: 'add', path: ['loop_analysis', 'enabled'], value: true }] } };
+      changes: [{ scope: 'project', file: 'runtime.yaml', op: 'add', path: ['loop_analysis', 'enabled'], valueJson: 'true' }] } };
   const external = 'version: 1\nloop_analysis:\n  enabled: false\n';
   const agent = vi.spyOn(agentUsecases, 'executeIsolatedStructuredInternalAgent').mockResolvedValueOnce(answer).mockResolvedValueOnce(answer)
     .mockImplementationOnce(async () => { await writeFile(path, external); return answer; });
@@ -1459,7 +1647,7 @@ it('updates only the requested nested tag and removes an optional field while pr
   const snapshot = await settings.read();
   const agent = vi.spyOn(agentUsecases, 'executeIsolatedStructuredInternalAgent').mockResolvedValueOnce(
     settingsReply('Use Astra for coding and remove the output override.', [
-      { scope: 'global', file: 'runtime.yaml', op: 'replace', path: ['provider', 'targets', 'tags', 'coding', 'profile'], value: 'astra-medium' },
+      { scope: 'global', file: 'runtime.yaml', op: 'replace', path: ['provider', 'targets', 'tags', 'coding', 'profile'], valueJson: '"astra-medium"' },
       { scope: 'global', file: 'runtime.yaml', op: 'remove', path: ['loop_analysis', 'output'] },
     ]),
   );
@@ -1494,8 +1682,8 @@ it('rejects a profile replacement that drops options and saves a targeted model 
   const snapshot = await settings.read();
   const patch = { scope: 'global', file: 'runtime.yaml', op: 'replace', path: ['provider', 'profiles', 'base'] };
   const agent = vi.spyOn(agentUsecases, 'executeIsolatedStructuredInternalAgent')
-    .mockResolvedValueOnce(settingsReply('Replace the profile.', [{ ...patch, value: { provider: 'codex', model: 'new' } }]))
-    .mockResolvedValueOnce(settingsReply('Keep the options.', [{ ...patch, path: [...patch.path, 'model'], value: 'new' }]))
+    .mockResolvedValueOnce(settingsReply('Replace the profile.', [{ ...patch, valueJson: JSON.stringify({ provider: 'codex', model: 'new' }) }]))
+    .mockResolvedValueOnce(settingsReply('Keep the options.', [{ ...patch, path: [...patch.path, 'model'], valueJson: '"new"' }]))
     .mockResolvedValueOnce(settingsReply('Remove the options.', [{ ...patch, op: 'remove', path: [...patch.path, 'options'] }]));
   try {
     const rejected = await settings.consult({ ...snapshot, message: 'Change the model.' });
@@ -1544,20 +1732,20 @@ it.each(['omit a candidate', 'swap a candidate', 'update the fallback', 'replace
     const scenarios = {
       'omit a candidate': {
         message: 'Change the fallback to sol-medium.',
-        edit: { op: 'replace', path: poolPath, value: { ...pool, candidates: candidates.slice(0, 2) } },
+        edit: { op: 'replace', path: poolPath, valueJson: JSON.stringify({ ...pool, candidates: candidates.slice(0, 2) }) },
       },
       'swap a candidate': {
         message: 'Change the fallback to sol-medium.',
-        edit: { op: 'replace', path: poolPath, value: { ...pool, candidates: replaced } },
+        edit: { op: 'replace', path: poolPath, valueJson: JSON.stringify({ ...pool, candidates: replaced }) },
       },
       'update the fallback': {
         message: 'Change the fallback to sol-medium.',
-        edit: { op: 'replace', path: [...poolPath, 'fallback_profile'], value: 'sol-medium' },
+        edit: { op: 'replace', path: [...poolPath, 'fallback_profile'], valueJson: '"sol-medium"' },
         savedPool: fallbackChange,
       },
       'replace a candidate': {
         message: 'Change the third candidate to router.',
-        edit: { op: 'replace', path: [...poolPath, 'candidates', 2, 'profile'], value: 'router' },
+        edit: { op: 'replace', path: [...poolPath, 'candidates', 2, 'profile'], valueJson: '"router"' },
         savedPool: { ...pool, candidates: replaced },
       },
       'remove a candidate': {
@@ -1605,8 +1793,8 @@ it('rejects changing the context window through its parent and accepts edits at 
   const contextWindowPath = [...profilePath, 'context_window'];
   const initialPath = [...contextWindowPath, 'initial'];
   const agent = vi.spyOn(agentUsecases, 'executeIsolatedStructuredInternalAgent')
-    .mockResolvedValueOnce(settingsReply('Replace the profile.', [{ ...target, path: profilePath, value: { ...profile, context_window: 400_000 } }]))
-    .mockResolvedValue(settingsReply('Update the initial value.', [{ ...target, path: initialPath, value: 400_000 }]));
+    .mockResolvedValueOnce(settingsReply('Replace the profile.', [{ ...target, path: profilePath, valueJson: JSON.stringify({ ...profile, context_window: 400_000 }) }]))
+    .mockResolvedValue(settingsReply('Update the initial value.', [{ ...target, path: initialPath, valueJson: '400000' }]));
   try {
     const message = 'Set the initial context window to 400000.';
     const rejected = await settings.consult({ ...snapshot, message });
@@ -1667,7 +1855,7 @@ it('rejects changing the context window through its parent and accepts edits at 
     expect(updated).toEqual({ ...profile, context_window: { initial: 400_000, auto_expand: true } });
 
     const current = await settings.read();
-    agent.mockResolvedValueOnce(settingsReply('Use a fixed context window.', [{ ...target, path: contextWindowPath, value: 400_000 }]));
+    agent.mockResolvedValueOnce(settingsReply('Use a fixed context window.', [{ ...target, path: contextWindowPath, valueJson: '400000' }]));
     const fixed = await settings.consult({ ...current, message: 'Use a fixed context window of 400000.' });
     expect(fixed.status).toBe(200);
     const fixedProposal = settingsProposalSchema.parse(await fixed.json()).proposal;
@@ -1684,7 +1872,7 @@ it('proposes edits inside the empty assignment name and refuses to replace a mis
   await writeFile(path, original);
   const settings = settingsClient('runtime.yaml');
   const snapshot = await settings.read();
-  const edit = { scope: 'global', file: 'runtime.yaml', op: 'replace', value: 'new' };
+  const edit = { scope: 'global', file: 'runtime.yaml', op: 'replace', valueJson: '"new"' };
   const pathToProfile = ['provider', 'assignments', '', 'defaults', 'profile'];
   const agent = vi.spyOn(agentUsecases, 'executeIsolatedStructuredInternalAgent')
     .mockResolvedValueOnce(settingsReply('Change the unnamed assignment.', [{ ...edit, path: pathToProfile }]))
@@ -1711,8 +1899,8 @@ it('refuses to add a profile over an existing profile of the same name', async (
   const snapshot = await settings.read();
   const agent = vi.spyOn(agentUsecases, 'executeIsolatedStructuredInternalAgent').mockResolvedValueOnce(
     settingsReply('Add Astra medium for coding.', [
-      { scope: 'global', file: 'runtime.yaml', op: 'add', path: ['provider', 'profiles', 'astra-medium'], value: { provider: 'mock', model: 'astra' } },
-      { scope: 'global', file: 'runtime.yaml', op: 'add', path: ['provider', 'targets', 'tags', 'coding'], value: { profile: 'astra-medium' } },
+      { scope: 'global', file: 'runtime.yaml', op: 'add', path: ['provider', 'profiles', 'astra-medium'], valueJson: JSON.stringify({ provider: 'mock', model: 'astra' }) },
+      { scope: 'global', file: 'runtime.yaml', op: 'add', path: ['provider', 'targets', 'tags', 'coding'], valueJson: JSON.stringify({ profile: 'astra-medium' }) },
     ]),
   );
   try {
@@ -1830,22 +2018,40 @@ describe.each(['global', 'project'] as const)('comments in %s settings YAML', (s
   });
 });
 
-it('guides migration when a legacy scalar with a header comment cannot be opened safely', async () => {
+it('consults and saves commented legacy settings while protecting the credential and its copies', async () => {
   const path = join(directory, 'config.yaml');
-  const source = 'openai_api_key: |- # fixture-note\n  fixture-note\nconcurrency: 2\n';
+  const secret = 'fixture-private-legacy';
+  const source = `provider: mock\nopenai_api_key: |- # ${secret}\n  ${secret}\n# saved note: ${secret}\n# parallelism\nconcurrency: 2\n`;
   await writeFile(path, source);
   const settings = settingsClient('config.yaml');
   const log = vi.spyOn(DebugLogger.getInstance(), 'writeLog');
+  const agent = vi.spyOn(agentUsecases, 'executeIsolatedStructuredInternalAgent').mockResolvedValueOnce(
+    settingsReply('Increase concurrency.', [
+      { scope: 'global', file: 'config.yaml', op: 'replace', path: ['concurrency'], valueJson: '3' },
+    ]),
+  );
   try {
-    const response = await settings.load();
-    expect(response.status).toBe(422);
+    const snapshot = await settings.read();
+    expect(snapshot.content).toContain('# [REDACTED]\n# parallelism\n');
+    const response = await settings.consult({ ...snapshot, message: 'Increase concurrency to 3.' });
+    expect(response.status).toBe(200);
     const body = await response.json();
-    expect(body).toMatchObject({ detail: { key: 'settings.credentialMigrationRequired' } });
-    expect(body).not.toHaveProperty('content');
-    expect(JSON.stringify(body)).not.toContain('fixture-note');
-    expect(JSON.stringify(log.mock.calls)).not.toContain('fixture-note');
+    const { proposal } = settingsProposalSchema.parse(body);
+    expect(proposal.changes).toEqual([{ op: 'replace', path: ['concurrency'], before: 2, after: 3 }]);
+    const prompt = JSON.parse(agent.mock.lastCall![1]);
+    expect(prompt.draft.openai_api_key).toBe('[REDACTED]');
     await expect(readFile(path, 'utf8')).resolves.toBe(source);
-  } finally { log.mockRestore(); }
+    const rejected = await settings.save({ ...snapshot, content: proposal.content.replace('# [REDACTED]\n', '') });
+    expect(rejected.status).toBe(422);
+    await expect(readFile(path, 'utf8')).resolves.toBe(source);
+    const saved = await settings.save({ ...snapshot, content: proposal.content });
+    expect(saved.status).toBe(200);
+    const savedBody = await saved.json();
+    await expect(readFile(path, 'utf8')).resolves.toBe(source.replace('concurrency: 2', 'concurrency: 3'));
+    for (const output of [snapshot, body, prompt, await rejected.json(), savedBody, log.mock.calls]) {
+      expect(JSON.stringify(output)).not.toContain(secret);
+    }
+  } finally { agent.mockRestore(); log.mockRestore(); }
 });
 
 it('does not open a settings YAML link to the dedicated credential file', async () => {
@@ -2035,8 +2241,8 @@ it('accepts a larger masked draft while enforcing the restored YAML limit on con
   const settingsPatch = { scope: 'global', file: 'config.yaml', op: 'replace', path: ['concurrency'] };
   const agent = vi.spyOn(agentUsecases, 'executeIsolatedStructuredInternalAgent')
     .mockResolvedValueOnce(settingsReply('Settings read.')).mockResolvedValueOnce(
-    settingsReply('Increase concurrency.', [{ ...settingsPatch, value: 3 }]),
-  ).mockResolvedValueOnce(settingsReply('Update the model.', [{ ...settingsPatch, op: 'add', path: ['model'], value: 'demo' }]));
+    settingsReply('Increase concurrency.', [{ ...settingsPatch, valueJson: '3' }]),
+  ).mockResolvedValueOnce(settingsReply('Update the model.', [{ ...settingsPatch, op: 'add', path: ['model'], valueJson: '"demo"' }]));
   try {
     const snapshot = await settings.read();
     expect(Buffer.byteLength(snapshot.content)).toBeGreaterThan(MAX_SETTINGS_YAML_BYTES);
@@ -2112,7 +2318,7 @@ it('keeps a legacy key masked through a settings proposal and restores it on exp
   const snapshot = await settings.read();
   const agent = vi.spyOn(agentUsecases, 'executeIsolatedStructuredInternalAgent').mockResolvedValueOnce(
     settingsReply('Increase concurrency.', [
-      { scope: 'global', file: 'config.yaml', op: 'replace', path: ['concurrency'], value: 3 },
+      { scope: 'global', file: 'config.yaml', op: 'replace', path: ['concurrency'], valueJson: '3' },
     ]),
   );
   try {
@@ -2162,15 +2368,19 @@ it('protects merged credentials in the settings response and model input and pre
   } finally { agent.mockRestore(); }
 });
 
-it.each(['config.yaml', 'runtime.yaml'] as const)('protects plugin config across the settings boundary for %s', async (file) => {
+it.each(['config.yaml', 'nested config.yaml', 'runtime.yaml'] as const)('protects plugin config across the settings boundary for %s', async (placement) => {
+  const file = placement === 'nested config.yaml' ? 'config.yaml' : placement;
   const path = join(directory, file);
   const plugin = { id: 'demo', source: 'npm:@sample/demo', config: { label: 'fixture-private-plugin', threshold: 731 } };
   const configFile = file === 'config.yaml';
+  const nested = placement === 'nested config.yaml';
   const pluginPath = configFile
-    ? ['provider_options', 'deepseek_harness', 'plugins', 0, 'config']
+    ? [...(nested ? ['provider_routing', 'steps', 'build'] : []), 'provider_options', 'deepseek_harness', 'plugins', 0, 'config']
     : ['provider', 'profiles', 'demo', 'options', 'plugins', 0, 'config'];
+  const providerOptions = { provider_options: { deepseek_harness: { plugins: [plugin] } } };
   const original = configFile
-    ? stringify({ provider: 'mock', language: 'ja', provider_options: { deepseek_harness: { plugins: [plugin] } } })
+    ? stringify({ provider: 'mock', language: 'ja',
+        ...(nested ? { provider_routing: { steps: { build: providerOptions } } } : providerOptions) })
     : stringify({ version: 1, loop_analysis: { enabled: true }, provider: { defaults: { profile: 'base' }, profiles: {
         base: { provider: 'mock' }, demo: { provider: 'deepseek-harness', options: { plugins: [plugin] } },
       } } });
@@ -2178,7 +2388,7 @@ it.each(['config.yaml', 'runtime.yaml'] as const)('protects plugin config across
   const settings = settingsClient(file);
   const log = vi.spyOn(DebugLogger.getInstance(), 'writeLog');
   const agent = vi.spyOn(agentUsecases, 'executeIsolatedStructuredInternalAgent').mockResolvedValueOnce(settingsReply('Plugin settings.', [
-    { scope: 'global', file, op: 'replace', path: pluginPath, value: { label: 'changed-private-plugin', threshold: 732 } },
+    { scope: 'global', file, op: 'replace', path: pluginPath, valueJson: JSON.stringify({ label: 'changed-private-plugin', threshold: 732 }) },
   ]));
   try {
     const snapshot = await settings.read();
@@ -2300,6 +2510,119 @@ it('rejects invalid effective runtime profile options and saves the correspondin
   await expect(rejected.json()).resolves.toMatchObject({ detail: { key: 'settings.invalidProfileOptions', variables: { name: 'active' } } });
   await expect(readFile(path, 'utf8')).resolves.toBe(original);
   const valid = invalid.replace('reasoning_effort: 3', 'reasoning_effort: medium');
+  expect((await settings.save({ ...snapshot, content: valid })).status).toBe(200);
+  await expect(readFile(path, 'utf8')).resolves.toBe(valid);
+});
+
+it.each(['project', 'global'] as const)('resolves inherited capabilities at their origin when saving %s runtime settings', async (scope) => {
+  const project = await registerProject({ globalConfigDirectory: directory, projectDirectory: repository, command: 'ui' });
+  const local = join(repository, '.takt');
+  const projectOptions = join(local, 'provider-options');
+  const globalOptions = join(directory, 'provider-options');
+  await mkdir(projectOptions, { recursive: true });
+  await mkdir(globalOptions, { recursive: true });
+  const globalRuntime = stringify({ version: 1, provider: {
+    defaults: { profile: 'base' },
+    profiles: { base: { provider: 'codex' }, shared: { extends: 'base', capabilities: 'review-tools' } },
+  } });
+  const projectRuntime = stringify({ version: 1, provider: {
+    ...(scope === 'project'
+      ? { defaults: { profile: 'review' } }
+      : { defaults: { profile: 'base' }, assignments: { audit: { defaults: { profile: 'review' } } } }),
+    profiles: {
+      review: { extends: 'shared' },
+      coding: { extends: 'base', capabilities: 'coding-tools' },
+    },
+    targets: { tags: { coding: { profile: 'coding' } } },
+  } });
+  await writeFile(join(directory, 'runtime.yaml'), globalRuntime);
+  await writeFile(join(local, 'runtime.yaml'), projectRuntime);
+  await writeFile(join(projectOptions, 'review-tools.yaml'), 'codex: {network_access: true}\n');
+  await writeFile(join(projectOptions, 'coding-tools.yaml'), 'codex: {network_access: false}\n');
+  const path = join(scope === 'project' ? local : directory, 'runtime.yaml');
+  const original = scope === 'project' ? projectRuntime : globalRuntime;
+  const settings = settingsClient('runtime.yaml', scope === 'project' ? project.id : undefined);
+  const snapshot = await settings.read();
+  const content = original + 'loop_analysis: {enabled: true}\n';
+  const rejected = await settings.save({ ...snapshot, content });
+  expect(rejected.status).toBe(422);
+  await expect(rejected.json()).resolves.toMatchObject({
+    detail: { key: 'settings.invalidProfileCapabilities', variables: { name: 'review' } },
+  });
+  await expect(readFile(path, 'utf8')).resolves.toBe(original);
+
+  await writeFile(join(globalOptions, 'review-tools.yaml'), 'codex: {network_access: false}\n');
+  expect((await settings.save({ ...snapshot, content })).status).toBe(200);
+  await expect(readFile(path, 'utf8')).resolves.toBe(content);
+});
+
+it.each([
+  { reference: 'router profile', routerProfile: 'review', extraCandidates: [] },
+  { reference: 'non-fallback pool candidate', routerProfile: 'base', extraCandidates: [{ profile: 'review', tier: 'high' }] },
+] as const)('resolves inherited capabilities for the $reference before saving project runtime settings', async ({
+  routerProfile, extraCandidates,
+}) => {
+  const project = await registerProject({ globalConfigDirectory: directory, projectDirectory: repository, command: 'ui' });
+  const local = join(repository, '.takt');
+  const projectOptions = join(local, 'provider-options');
+  const globalOptions = join(directory, 'provider-options');
+  await mkdir(projectOptions, { recursive: true });
+  await mkdir(globalOptions, { recursive: true });
+  await writeFile(join(directory, 'runtime.yaml'), stringify({ version: 1, provider: {
+    defaults: { profile: 'base' },
+    profiles: { base: { provider: 'codex' }, shared: { extends: 'base', capabilities: 'review-tools' } },
+  } }));
+  await writeFile(join(projectOptions, 'review-tools.yaml'), 'codex: {network_access: true}\n');
+  const path = join(local, 'runtime.yaml');
+  const original = Buffer.from('version: 1\n');
+  await writeFile(path, original);
+  const settings = settingsClient('runtime.yaml', project.id);
+  const snapshot = await settings.read();
+  const content = stringify({ version: 1, provider: {
+    defaults: { profile: 'base' },
+    profiles: { review: { extends: 'shared' } },
+    auto_routing: {
+      router_profile: routerProfile,
+      pools: { p: {
+        candidates: [{ profile: 'base', tier: 'low' }, ...extraCandidates],
+        fallback_profile: 'base',
+      } },
+    },
+  } });
+
+  const rejected = await settings.save({ ...snapshot, content });
+  expect(rejected.status).toBe(422);
+  await expect(rejected.json()).resolves.toMatchObject({
+    detail: { key: 'settings.invalidProfileCapabilities', variables: { name: 'review' } },
+  });
+  await expect(readFile(path)).resolves.toEqual(original);
+
+  await writeFile(join(globalOptions, 'review-tools.yaml'), 'codex: {network_access: false}\n');
+  expect((await settings.save({ ...snapshot, content })).status).toBe(200);
+  await expect(readFile(path, 'utf8')).resolves.toBe(content);
+});
+
+it.each([false, true])('checks explicit OpenCode model format before saving (inherited=%s)', async (inherited) => {
+  const path = join(directory, 'runtime.yaml');
+  const original = 'version: 1\n';
+  await writeFile(path, original);
+  const settings = settingsClient('runtime.yaml');
+  const snapshot = await settings.read();
+  const content = (model: string) => stringify({ version: 1, provider: {
+    defaults: { profile: inherited ? 'base' : 'open' },
+    profiles: { base: { provider: 'codex' }, open: { provider: 'opencode', model }, child: { extends: 'open' } },
+    ...(inherited ? { assignments: { audit: { defaults: { profile: 'child' } } } } : {}),
+  } });
+  const rejected = await settings.save({ ...snapshot, content: content('big-pickle') });
+  expect(rejected.status).toBe(422);
+  const body = await rejected.json();
+  expect(body).toMatchObject({
+    error: expect.stringContaining('provider/model'),
+    detail: { key: 'settings.invalidOpenCodeProfileModel', variables: { name: inherited ? 'child' : 'open' } },
+  });
+  expect(JSON.stringify(body)).not.toContain('big-pickle');
+  await expect(readFile(path, 'utf8')).resolves.toBe(original);
+  const valid = content('opencode/big-pickle');
   expect((await settings.save({ ...snapshot, content: valid })).status).toBe(200);
   await expect(readFile(path, 'utf8')).resolves.toBe(valid);
 });
@@ -3025,7 +3348,7 @@ it('rejects a Settings proposal and save when another file changes the scope rev
   const agent = vi.spyOn(agentUsecases, 'executeIsolatedStructuredInternalAgent').mockImplementationOnce(async () => {
     await writeFile(configPath, stringify({ provider: 'mock', concurrency: 3 }));
     return settingsReply('Disable loop analysis.', [{
-      scope: 'global', file: 'runtime.yaml', op: 'replace', path: ['loop_analysis', 'enabled'], value: false,
+      scope: 'global', file: 'runtime.yaml', op: 'replace', path: ['loop_analysis', 'enabled'], valueJson: 'false',
     }]);
   });
   try {
@@ -3083,7 +3406,7 @@ it('proposes and saves assignments to inherited global profiles from a project r
   const patch = { scope: 'project', file: 'runtime.yaml', op: 'replace', path: ['provider', 'targets', 'tags', 'coding', 'profile'] };
   const agent = vi.spyOn(agentUsecases, 'executeIsolatedStructuredInternalAgent').mockImplementationOnce(async (_system, prompt) => {
     const field = JSON.parse(prompt).savedSettings['runtime.yaml'].fields.provider;
-    return settingsReply('Assign coding to the second profile.', [{ ...patch, value: Object.keys(field.global.profiles)[1] }]);
+    return settingsReply('Assign coding to the second profile.', [{ ...patch, valueJson: JSON.stringify(Object.keys(field.global.profiles)[1]) }]);
   });
   try {
     const response = await settings.consult({ ...initial, message: 'Assign coding to the second profile.' });
@@ -3298,7 +3621,7 @@ it.each(['credential', 'related credential', 'comment'] as const)(
     const snapshot = await settings.read();
     const agent = vi.spyOn(agentUsecases, 'executeIsolatedStructuredInternalAgent')
       .mockResolvedValueOnce(settingsReply('Set concurrency to three.', [
-        { scope: 'global', file: 'config.yaml', op: 'replace', path: ['concurrency'], value: 3 },
+        { scope: 'global', file: 'config.yaml', op: 'replace', path: ['concurrency'], valueJson: '3' },
       ]));
     try {
       const draft = snapshot.content.replace('concurrency: 2', 'concurrency: 10');
@@ -3342,7 +3665,7 @@ it('keeps a credential from a related YAML file out of an otherwise ordinary pro
   const snapshot = await settings.read();
   const agent = vi.spyOn(agentUsecases, 'executeIsolatedStructuredInternalAgent')
     .mockResolvedValueOnce(settingsReply(`Switch the model to ${value}.`, [
-      { scope: 'global', file: 'config.yaml', op: 'replace', path: ['model'], value },
+      { scope: 'global', file: 'config.yaml', op: 'replace', path: ['model'], valueJson: JSON.stringify(value) },
     ]));
   try {
     const response = await settings.consult({ ...snapshot, message: 'Suggest another model.' });
@@ -3371,7 +3694,7 @@ it.each(['saved value', 'unsaved value', 'ordinary model name'] as const)(
       : `While checking OPENAI_API_KEY=${value}, explain how to set concurrency to three.`;
     const agent = vi.spyOn(agentUsecases, 'executeIsolatedStructuredInternalAgent')
       .mockResolvedValueOnce(settingsReply('This changes concurrency.', [
-        { scope: 'global', file: 'config.yaml', op: 'replace', path: ['concurrency'], value: 3 },
+        { scope: 'global', file: 'config.yaml', op: 'replace', path: ['concurrency'], valueJson: '3' },
       ]));
     try {
       const response = await settings.consult({ ...snapshot, content: draft, message });
@@ -3530,7 +3853,7 @@ it('protects the previous value in a replacement diff and retains its dedicated 
   const snapshot = await settings.read();
   const agent = vi.spyOn(agentUsecases, 'executeIsolatedStructuredInternalAgent')
     .mockResolvedValueOnce(settingsReply('Replace the current model.', [
-      { scope: 'global', file: 'config.yaml', op: 'replace', path: ['model'], value: 'public-model' },
+      { scope: 'global', file: 'config.yaml', op: 'replace', path: ['model'], valueJson: '"public-model"' },
     ]));
   try {
     const response = await settings.consult({ ...snapshot, message: 'Use public-model.' });
@@ -3583,7 +3906,7 @@ it('preserves a protected block scalar header across consultation and save', asy
   const snapshot = await settings.read();
   expect(snapshot.content).not.toContain(secret);
   const agent = vi.spyOn(agentUsecases, 'executeIsolatedStructuredInternalAgent').mockResolvedValueOnce(
-    settingsReply('Change concurrency.', [{ scope: 'global', file: 'config.yaml', op: 'replace', path: ['concurrency'], value: 3 }]),
+    settingsReply('Change concurrency.', [{ scope: 'global', file: 'config.yaml', op: 'replace', path: ['concurrency'], valueJson: '3' }]),
   );
   try {
     const response = await settings.consult({ ...snapshot, message: 'Set concurrency to three.' });
@@ -3607,7 +3930,7 @@ it.each(['add', 'remove'] as const)('restores a protected sequence item when a p
   const address = ['mcp', 'servers', 'demo', 'args'];
   const agent = vi.spyOn(agentUsecases, 'executeIsolatedStructuredInternalAgent').mockResolvedValueOnce(
     settingsReply('Update the leading argument.', [{ scope: 'global', file: 'runtime.yaml', op, path: [...address, 0],
-      ...(op === 'add' ? { value: '--first' } : {}) }]),
+      ...(op === 'add' ? { valueJson: '"--first"' } : {}) }]),
   );
   try {
     const response = await settings.consult({ ...snapshot, message: 'Update the leading argument.' });
@@ -3697,6 +4020,37 @@ it.each([
   }
   await expect(readFile(config, 'utf8')).resolves.toBe(malformed);
   await expect(readFile(runtime, 'utf8')).resolves.toBe(canSave ? content : original);
+});
+
+it('saves loop analysis but rejects profile changes that need malformed config to validate capabilities', async () => {
+  const runtime = join(directory, 'runtime.yaml');
+  const config = join(directory, 'config.yaml');
+  const malformed = 'concurrency: [open\n';
+  const provider = {
+    defaults: { profile: 'base' },
+    profiles: { base: { provider: 'codex', capabilities: 'review-tools' }, alternate: { extends: 'base' } },
+  };
+  const content = (profile: string, enabled: boolean) => stringify({
+    version: 1, provider: { ...provider, defaults: { profile } }, loop_analysis: { enabled },
+  });
+  const original = content('base', true);
+  await writeFile(config, malformed);
+  await writeFile(runtime, original);
+  const settings = settingsClient('runtime.yaml');
+  const snapshot = await settings.read();
+
+  const rejected = await settings.save({ ...snapshot, content: content('alternate', false) });
+  expect(rejected.status).toBe(422);
+  await expect(rejected.json()).resolves.toMatchObject({
+    detail: { key: 'settings.relatedInvalidYaml', variables: { file: 'config.yaml' } },
+  });
+  await expect(readFile(config, 'utf8')).resolves.toBe(malformed);
+  await expect(readFile(runtime, 'utf8')).resolves.toBe(original);
+
+  const independentEdit = content('base', false);
+  expect((await settings.save({ ...snapshot, content: independentEdit })).status).toBe(200);
+  await expect(readFile(config, 'utf8')).resolves.toBe(malformed);
+  await expect(readFile(runtime, 'utf8')).resolves.toBe(independentEdit);
 });
 
 it.each(['config.yaml', 'runtime.yaml'] as const)('repairs two malformed settings files starting with %s', async (first) => {
@@ -3882,7 +4236,7 @@ it.each(['token', 'label'])('protects MCP URL query spellings when the query nam
   await writeFile(path, original);
   const settings = settingsClient('runtime.yaml');
   const agent = vi.spyOn(agentUsecases, 'executeIsolatedStructuredInternalAgent').mockResolvedValue(settingsReply('Public model.',
-    [{ op: 'replace', scope: 'global', file: 'runtime.yaml', path: ['provider', 'profiles', 'base', 'model'], value: 'public-model' }]));
+    [{ op: 'replace', scope: 'global', file: 'runtime.yaml', path: ['provider', 'profiles', 'base', 'model'], valueJson: '"public-model"' }]));
   const debugLog = vi.spyOn(DebugLogger.getInstance(), 'writeLog');
   try {
     const snapshot = await settings.read();
@@ -4131,7 +4485,7 @@ it('withholds a model proposal that writes a credential inside a new settings su
   const agent = vi.spyOn(agentUsecases, 'executeIsolatedStructuredInternalAgent').mockResolvedValueOnce(
     settingsReply(`I will add ${secret} to config.yaml.`, [
       { scope: 'global', file: 'config.yaml', op: 'add', path: ['mcp_servers'],
-        value: { demo: { type: 'http', url: 'https://example.invalid/mcp', headers: { Authorization: `Bearer ${secret}` } } } },
+        valueJson: JSON.stringify({ demo: { type: 'http', url: 'https://example.invalid/mcp', headers: { Authorization: `Bearer ${secret}` } } }) },
     ]),
   );
   try {
@@ -4244,7 +4598,7 @@ it('reports inherited YAML merge values without allowing a Settings chat proposa
   const agent = vi.spyOn(agentUsecases, 'executeIsolatedStructuredInternalAgent')
     .mockResolvedValueOnce({ ...answer, structuredOutput: { message: 'コンパニオンレビューの設定について', changes: [] } })
     .mockResolvedValueOnce({ ...answer, structuredOutput: { message: '設定の変更案',
-      changes: [{ scope: 'global', file: 'runtime.yaml', op: 'replace', path: ['companion', 'enabled'], value: true }] } });
+      changes: [{ scope: 'global', file: 'runtime.yaml', op: 'replace', path: ['companion', 'enabled'], valueJson: 'true' }] } });
   try {
     const response = await send();
     expect(response.status).toBe(200);
