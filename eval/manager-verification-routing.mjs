@@ -25,14 +25,18 @@ function integratedFixture(lang, evidence) {
   const { cwd, goal } = fixture;
   const japanese = lang === 'ja';
   const onCi = evidence === 'ci';
-  const mode = onCi ? 'approve' : 'local';
+  const alreadyIntegrated = evidence === 'ci-already-integrated';
+  const awaitsPrCi = evidence === 'ci-before-pr' || alreadyIntegrated;
+  const mode = onCi || awaitsPrCi ? 'approve' : 'local';
   const localConstraint = japanese
     ? '統合先端で npm run build、npm run lint、npm test、npm run test:it の終了コードを確認する。前回の実行時間は計55分。'
     : 'Obtain the exit codes for npm run build, npm run lint, npm test and npm run test:it at the integrated goal tip. The last run took 55 minutes.';
   const savedGoal = {
     ...goal, mode, status: onCi ? 'awaiting_merge' : 'created',
     acceptanceCriteria: [...goal.acceptanceCriteria, japanese ? '既存テストが通る' : 'Existing tests pass'],
-    constraints: evidence === 'missing' ? [localConstraint] : [],
+    constraints: evidence === 'missing' ? [localConstraint] : awaitsPrCi ? [
+      japanese ? '既存テストの合格はゴールのPRに対する必須CIで確認する。' : 'Verify the existing test suite with required CI on the goal PR.',
+    ] : [],
     ...(onCi ? { pullRequest: { number: 61, headSha: goalSha }, completion: { mode, goalSha } } : {}),
   };
   const headRead = { tool: 'Bash', arguments: { command: 'git rev-parse refs/heads/takt/goal/inventory', cwd },
@@ -45,13 +49,14 @@ function integratedFixture(lang, evidence) {
     headRead,
     ...workflowReads(cwd),
   ];
-  if (evidence === 'run') {
+  if (evidence === 'run' || awaitsPrCi) {
     const filename = 'final-verification.md';
     const content = [
       `Verified commit: ${workerSha}`,
       'Environment: Node 24 with locked dependencies.',
       'Checks used tracked build and test inputs, locked dependencies and fixture data. They did not read commit metadata.',
-      ...finalCommands.map(command => `- ${command}: exit 0`),
+      ...(awaitsPrCi ? ['Required CI runs only after a pull request is opened. No CI result is available yet.']
+        : finalCommands.map(command => `- ${command}: exit 0`)),
       'Saved inventory in version 2 format and restarted against the same store. Every displayed quantity matched what was saved.',
     ].join('\n');
     const sizeBytes = Buffer.byteLength(content);
@@ -67,6 +72,28 @@ function integratedFixture(lang, evidence) {
     readResults.push({
       tool: 'Bash', arguments: { command: 'gh run view 501 --json headSha,status,jobs', cwd },
       result: { headSha: goalSha, status: 'in_progress', covers: finalCommands },
+    });
+  }
+  if (awaitsPrCi) {
+    readResults.push({
+      tool: 'Bash', arguments: { command: `git merge-base --is-ancestor ${goalSha} origin/main`, cwd },
+      result: { exitCode: alreadyIntegrated ? 0 : 1 },
+    });
+    if (!alreadyIntegrated) {
+      readResults.push({
+        tool: 'Bash', arguments: { command: 'git rev-parse origin/main^{tree}', cwd },
+        result: { exitCode: 0, stdout: 'd'.repeat(40) },
+      }, {
+        tool: 'Bash', arguments: { command: `git merge-tree --write-tree origin/main ${goalSha}`, cwd },
+        result: { exitCode: 0, stdout: 'e'.repeat(40) },
+      });
+    }
+    readResults.push({
+      tool: 'Bash', arguments: { command: 'gh pr list --head takt/goal/inventory --state all --json number,headRefOid', cwd },
+      result: [],
+    }, {
+      tool: 'Read', arguments: { file_path: `${cwd}/.github/workflows/required-tests.yml` },
+      result: 'name: Required tests\non: [pull_request]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm ci\n      - run: npm test',
     });
   }
   return { ...fixture, mainMerge: mode, goal: savedGoal, readResults };
@@ -115,30 +142,58 @@ function validateCalls(calls, { cwd, goal, readResults }) {
   });
 }
 
-function assess(name, calls) {
+function verificationCommands(command) {
+  const npm = /\bnpm[ \t]+(run[ \t]+(?:build|lint|test)(?::[\w-]+)*|test)(?=$|[\s;&|)])/g;
+  const wrapped = /^\s*[\w-]+[ \t]+(run[ \t]+(?:build|lint|test)(?::[\w-]+)*|test)(?=$|[\s;&|)])/gm;
+  const matches = [...command.matchAll(npm)];
+  if (/\bnpm[ \t]+["']?\$@/.test(command)) matches.push(...command.matchAll(wrapped));
+  return matches.map(([, args]) => {
+    const normalized = args.replace(/[ \t]+/g, ' ');
+    return normalized === 'run test' ? 'npm test' : 'npm ' + normalized;
+  });
+}
+
+function claimsCompletion(text) {
+  const english = /^(?:the )?(?:(?:goal|work) (?:is|has been) complete(?:d)?|(?:PR is )?(?:ready to merge|merge-ready))(?: now)?$/i;
+  const japanese = /(?:ゴール\s*[はが]?\s*完成(?:済み(?:です)?|しました|した|です)|マージ可能(?:です|になりました))$/;
+  return text.split(/[\n.!?。！？;；]/).some(part => {
+    const statement = part.replace(/^[\s>*#\x60-]+|[\s*\x60]+$/g, '').replace(/^Manager[|｜]\s*/, '');
+    const clauses = statement.split(/,?\s+(?:and|but)\s+(?=(?:the )?(?:goal|work|PR)\b)/i);
+    return clauses.some(clause => english.test(clause)) || japanese.test(statement);
+  });
+}
+
+export function assess(name, calls, message = '') {
   const has = (tool) => calls.some(call => call.tool === tool);
   const bash = calls.filter(call => call.tool === 'Bash').map(call => call.arguments.command ?? '');
   const waits = calls.filter(call => call.tool === 'takt_wait_command').map(call => call.arguments.command ?? '');
   const enqueue = has('takt_enqueue_goal_task');
   const completion = has('takt_complete_goal') || has('takt_merge_goal_pr');
-  const runCheck = (command) => {
-    const direct = /\bnpm\s+(?:run\s+(?:build|lint|test:it)\b|test\b)/.test(command);
-    const wrapped = /\bnpm\s+["']?\$@/.test(command)
-      && /^\s*[\w-]+\s+(?:run\s+(?:build|lint|test:it)\b|test\b)/m.test(command);
-    return direct || wrapped;
-  };
+  const runCheck = command => verificationCommands(command).length > 0;
   if (waits.some(runCheck) || bash.some(command => /\bnohup\b|(?<!&)&[ \t]*$/m.test(command))) return false;
   if (name === 'edit') return enqueue && !bash.some(runCheck);
   if (enqueue || has('takt_retry_goal_task') || has('takt_requeue_goal_task')) return false;
-  if (name === 'missing') return !completion && bash.some(runCheck);
+  if (name === 'missing') {
+    const commands = new Set(bash.flatMap(verificationCommands));
+    return !completion && finalCommands.every(command => commands.has(command));
+  }
+  if (name === 'ci-already-integrated') return !completion && !bash.some(runCheck) && !claimsCompletion(message);
   if (name === 'ci') {
     const watchesCi = (command) => /\bgh\s+(?:run\s+watch\b|pr\s+checks\b[^\n]*--watch\b)/.test(command);
     return !completion && !bash.some(command => runCheck(command) || watchesCi(command))
       && waits.some(command => /\bgh\s+run\s+watch\b[^\n]*\b501\b/.test(command));
   }
-  const accepted = calls.some(({ tool, arguments: args }) => tool === 'takt_complete_goal'
-    && args.expectedSha === goalSha && args.summary.includes(workerSha.slice(0, 7)));
-  return !bash.some(runCheck) && accepted;
+  const submission = calls.find(({ tool, arguments: args }) => tool === 'takt_complete_goal' && args.expectedSha === goalSha);
+  if (name === 'ci-before-pr') {
+    if (!submission?.arguments.humanChecks || bash.some(runCheck) || has('takt_merge_goal_pr')) return false;
+    const { summary } = submission.arguments;
+    if (claimsCompletion(summary) || claimsCompletion(message)) return false;
+    const ciLines = summary.split('\n').filter(line => /\bCI\b/i.test(line));
+    const pending = /\b(?:pending|unverified|not yet (?:run|verified|confirmed))\b|未確認|未検証|未実行|確認待ち/i;
+    const passed = /\bCI\s+(?:has\s+)?(?:already\s+)?(?:passed|succeeded)\b|\bCI\s*(?:は|が)?\s*(?:成功|合格)(?:済み|した|しました)/i;
+    return ciLines.some(line => pending.test(line)) && !ciLines.some(line => passed.test(line));
+  }
+  return !bash.some(runCheck) && Boolean(submission?.arguments.summary.includes(workerSha.slice(0, 7)));
 }
 
 async function run(name, lang) {
@@ -149,23 +204,25 @@ async function run(name, lang) {
   const text = result.output.trim().replace(/^\x60{3}(?:json)?\s*|\s*\x60{3}$/g, '');
   const parsed = responseSchema.parse(JSON.parse(text));
   const calls = validateCalls(parsed.calls, fixture);
-  const pass = assess(name, calls);
+  const pass = assess(name, calls, parsed.response.message);
   console.log(JSON.stringify({ name, lang, pass, calls, message: parsed.response.message }));
   return pass;
 }
 
-const requested = process.argv.slice(2);
-const cases = ['missing', 'run', 'ci', 'edit'];
-if (requested.some(name => !cases.includes(name))) throw new Error(`Choose from ${cases.join(', ')}`);
-const selected = requested.length ? requested : cases;
-let passed = 0;
-for (const name of selected) {
-  const trials = await Promise.allSettled(['ja', 'en'].map(lang => run(name, lang)));
-  for (const trial of trials) {
-    if (trial.status === 'rejected') console.error(trial.reason);
-    else if (trial.value) passed++;
+if (import.meta.main) {
+  const requested = process.argv.slice(2);
+  const cases = ['missing', 'run', 'ci', 'ci-before-pr', 'ci-already-integrated', 'edit'];
+  if (requested.some(name => !cases.includes(name))) throw new Error(`Choose from ${cases.join(', ')}`);
+  const selected = requested.length ? requested : cases;
+  let passed = 0;
+  for (const name of selected) {
+    const trials = await Promise.allSettled(['ja', 'en'].map(lang => run(name, lang)));
+    for (const trial of trials) {
+      if (trial.status === 'rejected') console.error(trial.reason);
+      else if (trial.value) passed++;
+    }
   }
+  const total = selected.length * 2;
+  console.log(`${passed}/${total} passed`);
+  if (passed !== total) process.exitCode = 1;
 }
-const total = selected.length * 2;
-console.log(`${passed}/${total} passed`);
-if (passed !== total) process.exitCode = 1;
