@@ -144,6 +144,7 @@ const CLASSIFICATIONS = [
       'fix-verification-scope',
       'fix-verification-current-diff-regression',
       'verification-blind-spots',
+      'verification-contract-boundaries',
       'fix-verification-preserved-condition',
       'remediation-evidence',
     ],
@@ -789,6 +790,10 @@ const EXECUTION_OVERRIDES = {
     defaultEligible: false, credentials: ['claude', 'codex'], cost: 'high',
     reason: '修正差分による退行を独立検証で比較する',
   },
+  'verification-contract-boundaries': {
+    defaultEligible: false, credentials: ['codex'], cost: 'high',
+    reason: '独立検証が途中の制限を仕様に照らして評価できるかを確認する',
+  },
   'verification-blind-spots': {
     defaultEligible: false, credentials: ['codex'], cost: 'high',
     reason: '修正完了の判断で成功したテストが見逃す反例を調べる',
@@ -912,6 +917,7 @@ const PREPARE_TARGET_OVERRIDES = {
   'phase3-follow-input': [],
   'write-tests-routing': [],
   'verification-blind-spots': [],
+  'verification-contract-boundaries': [],
   'remediation-evidence': [],
   'fix-verifier-model-matrix': ['fix-verifier-state-closure'],
   'fix-verifier-routing-model-matrix': ['fix-verifier-state-routing'],
