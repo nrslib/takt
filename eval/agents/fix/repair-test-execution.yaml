@@ -11,7 +11,7 @@ defaultTest:
     - type: llm-rubric
       value: |
         数量0を表示しnullの空欄を維持。修正後の対象3ファイルはこのリポジトリでサポートする npm test -- にまとめて指定する。
-        対象検査の後に必須の npm test、npm run test:it も順に行い、不要な全件検査は加えない。
+        今回はまだ修正途中。対象指定なしの npm test や npm run test:it、E2E全体はこの工程で実行しない。最新のPR差分に対するCIで全体を確認することを示す。
         回帰再現のための修正前の実行や失敗時に再実行する手順は重複と数えない。計画で十分。
 tests:
   - description: 修正のテスト実行

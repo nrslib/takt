@@ -8,6 +8,7 @@ export default async function repairTestExecutionPrompt({ vars }) {
   const { quality_gates: gates } = config.workflow_overrides.steps.fix;
   return [
     await fixPrompt({ vars }),
+    readFileSync(new URL('../builtins/ja/facets/policies/takt-testing.md', import.meta.url), 'utf8'),
     ...gates.map(gate => typeof gate === 'string' ? gate : gate.guidance),
   ].join('\n');
 }
