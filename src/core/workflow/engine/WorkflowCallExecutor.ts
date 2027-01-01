@@ -544,6 +544,7 @@ export class WorkflowCallExecutor {
     });
     for (const eventName of [
       'parallel:step_complete',
+      'step:reviewable',
       'report:resolved',
       'workflow_call:start',
       'workflow_call:complete',
