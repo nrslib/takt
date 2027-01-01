@@ -29,7 +29,7 @@ function emptyCatchClauses(sourceFile) {
 }
 
 /** @typedef {SourceComparison['hunks'][number]} DiffHunk */
-/** @typedef {{ line: number, endLine: number, unchanged?: string, replacement?: number, offset?: string }} SourceLocation */
+/** @typedef {{ line: number, endLine: number, character: number, endCharacter: number, unchanged?: string, replacement?: number, offset?: string }} SourceLocation */
 
 /** @param {DiffHunk['before']} range */
 function lastLine(range) {
@@ -49,7 +49,8 @@ function sourceLocations(source, hunks, side) {
   /** @param {ts.Node} node @returns {SourceLocation} */
   function locate(node) {
     const { line, character } = source.getLineAndCharacterOfPosition(node.getStart(source));
-    const endLine = source.getLineAndCharacterOfPosition(node.end).line;
+    const { line: endLine, character: endCharacter } = source.getLineAndCharacterOfPosition(node.end);
+    const location = { line, endLine, character, endCharacter };
     const lineNumber = line + 1;
     let first = 0;
     let end = hunks.length;
@@ -62,15 +63,15 @@ function sourceLocations(source, hunks, side) {
 
     const hunk = hunks[first];
     if (hunk !== undefined && hunk[side].count > 0 && lineNumber >= hunk[side].start) {
-      if (hunk.before.count === 0 || hunk.after.count === 0) return { line, endLine };
-      return { line, endLine, replacement: first, offset: `${lineNumber - hunk[side].start}:${character}` };
+      if (hunk.before.count === 0 || hunk.after.count === 0) return location;
+      return { ...location, replacement: first, offset: `${lineNumber - hunk[side].start}:${character}` };
     }
 
     const preceding = hunks[first - 1];
     const offset = side === 'after' && preceding !== undefined
       ? lastLine(preceding.before) - lastLine(preceding.after)
       : 0;
-    return { line, endLine, unchanged: `${lineNumber + offset}:${character}` };
+    return { ...location, unchanged: `${lineNumber + offset}:${character}` };
   }
 
   /** @param {ts.Node} node */
@@ -146,7 +147,7 @@ function uniqueNodes(nodes, keysFor) {
  * @param {(node: ts.Node) => SourceLocation} locate
  */
 function replacementContexts(siblings, anchorFor, locate) {
-  /** @type {Map<ts.Node, { key: string, siblingPosition: string, sameLine: string | undefined }>} */
+  /** @type {Map<ts.Node, { key: string, siblingPosition: string, sameLine: string | undefined, position: string | undefined }>} */
   const contexts = new Map();
   let start = 0;
   let precedingAnchor;
@@ -156,18 +157,21 @@ function replacementContexts(siblings, anchorFor, locate) {
     if (next !== undefined && followingAnchor === undefined) continue;
 
     const preceding = siblings[start - 1];
+    const precedingLocation = preceding === undefined ? undefined : locate(preceding);
+    const followingLocation = next === undefined ? undefined : locate(next);
     for (const [index, node] of siblings.slice(start, end).entries()) {
-      const { line, endLine, replacement } = locate(node);
+      const { line, endLine, character, endCharacter, replacement, offset } = locate(node);
       if (replacement === undefined) continue;
-      const sharesPrecedingLine = preceding !== undefined && line === locate(preceding).endLine;
-      const sharesFollowingLine = next !== undefined && endLine === locate(next).line;
+      const precedingDistance = precedingLocation?.endLine === line ? character - precedingLocation.endCharacter : undefined;
+      const followingDistance = followingLocation?.line === endLine ? followingLocation.character - endCharacter : undefined;
+      const sharesLine = precedingDistance !== undefined || followingDistance !== undefined;
       const anchors = [replacement, precedingAnchor, followingAnchor];
       contexts.set(node, {
         key: JSON.stringify([...anchors, retainedSyntax(node)]),
         siblingPosition: JSON.stringify([...anchors, index]),
-        sameLine: sharesPrecedingLine || sharesFollowingLine
-          ? JSON.stringify([sharesPrecedingLine, sharesFollowingLine])
-          : undefined,
+        sameLine: sharesLine ? JSON.stringify([precedingDistance !== undefined, followingDistance !== undefined]) : undefined,
+        // Distances to matched siblings survive edits that shift the whole line.
+        position: sharesLine ? JSON.stringify([precedingDistance, followingDistance]) : offset,
       });
     }
     precedingAnchor = followingAnchor;
@@ -287,10 +291,10 @@ function matchSiblings(before, after, beforeLocation, afterLocation) {
     const context = beforeContexts.get(node) ?? afterContexts.get(node);
     return context?.sameLine === undefined ? undefined : JSON.stringify([context.key, context.sameLine]);
   });
-  matchUnique((node, { offset }) => {
+  matchUnique((node) => {
     const context = beforeContexts.get(node) ?? afterContexts.get(node);
-    return context === undefined ? undefined
-      : JSON.stringify([context.key, offset, normalizeJavaScriptLineBreaks(node.getText())]);
+    return context?.position === undefined ? undefined
+      : JSON.stringify([context.key, context.position, normalizeJavaScriptLineBreaks(node.getText())]);
   });
 
   // A changed header can retain a body at the same sibling and child positions.

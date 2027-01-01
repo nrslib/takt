@@ -3574,6 +3574,13 @@ export function run(input: string, format?: string): void {
       findingLines: [1],
     },
     {
+      change: 'renaming the preceding declaration and adding an identical empty catch on the same line',
+      before: 'const a = 1; try { run(); } catch {}\n',
+      after: 'const longer = 1; try { run(); } catch {} try { run(); } catch {}\n',
+      status: 'FAIL',
+      findingLines: [1],
+    },
+    {
       change: 'appending an identical empty catch after changing an initializer to 10',
       before: 'const limit = 1; try { run(); } catch {}\n',
       after: 'const limit = 10; try { run(); } catch {}\ntry { run(); } catch {}\n',
