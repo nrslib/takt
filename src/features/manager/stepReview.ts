@@ -1,7 +1,7 @@
 import { aborted } from 'node:util';
 import { z } from 'zod';
 import { executeIsolatedStructuredInternalAgent } from '../../agents/agent-usecases.js';
-import { observeSteps, type CompletedStep, type StepSource } from '../../core/workflow/step-completion.js';
+import { observeSteps, type CompletedStep, type StepReportEvidenceReader, type StepReportExecution, type StepSource } from '../../core/workflow/step-completion.js';
 import { resolveConfigValue, resolveNonWorkflowProviderOptions } from '../../infra/config/index.js';
 import { getGlobalConfigDir, getProjectConfigDir } from '../../infra/config/paths.js';
 import { resolveInvocationRuntimeProviderFileWithOrigins } from '../../infra/config/runtime-provider/invocation.js';
@@ -12,12 +12,16 @@ import type { TaskExecutionOwnershipAssertion } from '../../infra/task/taskExecu
 import { LiveInterventionClosedError, type LiveInterventionFileStore } from '../../infra/workflow/live-intervention-store.js';
 import { createLogger } from '../../shared/utils/debug.js';
 import { safeExternalErrorMessage } from '../../shared/utils/safeExternalErrorMessage.js';
+import type { StepReportEvidence } from '../../core/workflow/report-execution-store.js';
+import { truncateUtf8 } from '../../shared/utils/utf8.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
 import { resolveAssistantProviderModel } from '../interactive/assistantConfig.js';
 
 const log = createLogger('manager-step-review');
 const FINISH_TIMEOUT_MS = 15_000;
 const WARNING_RESERVE_MS = 1_000;
+const MAX_REPORT_GROUPS = 4;
+const REPORT_EXCERPT_BUDGET = 48 * 1024;
 // Even after JSON escaping, 32 names of 512 characters fit in a 128 KiB work log entry.
 const NAMES_PER_WARNING = 32;
 const decisionSchema = z.object({
@@ -77,8 +81,8 @@ export function bindManagerStepReview(engine: StepSource, options: ReviewOptions
   const review = createManagerStepReview(options, (message, deadline) => {
     options.warn(message);
     return record(message, deadline);
-  });
-  const detach = observeSteps(engine, review.accept);
+  }, engine.enableReportReviewEvidence?.());
+  const detach = observeSteps(engine, review.accept, true);
   return () => {
     detach();
     return review.finish();
@@ -88,20 +92,23 @@ export function bindManagerStepReview(engine: StepSource, options: ReviewOptions
 export function createManagerStepReview(
   options: ReviewOptions,
   onJudgmentFailure: (message: string, deadline: AbortSignal) => Promise<void>,
+  readEvidence?: StepReportEvidenceReader,
 ) {
   const { projectCwd, goalId, live, task, assertExecutionCurrent, warn } = options;
   const goals = new GoalStore(projectCwd);
   const stop = new AbortController();
   const endJudgments = new AbortController();
   const signal = AbortSignal.any([options.signal, stop.signal]);
-  const pending: CompletedStep[] = [];
+  type PendingStep = { step: CompletedStep; execution?: StepReportExecution };
+  const pending: PendingStep[] = [];
   let active: Promise<void> | undefined;
   let config: ReturnType<typeof resolveReview> | undefined;
   let concern: z.infer<typeof decisionSchema> | undefined;
   let lastCorrection: string | undefined;
 
   async function review() {
-    const steps = pending.splice(0);
+    const completions = pending.splice(0);
+    const steps = completions.map(({ step }) => step);
     assertExecutionCurrent();
     const goal = goals.getSync(goalId);
     if (goal.executionStatus !== 'active' || goal.status === 'completed') return;
@@ -118,8 +125,44 @@ export function createManagerStepReview(
       if (!isCurrentGoal(current)) throw new Error('Step review superseded');
     };
     const { prompt, resolution } = config;
+    const reportGroups: { stepIndex: number; evidence: StepReportEvidence }[] = [];
+    let skippedReportCompletions = 0;
+    if (readEvidence !== undefined) {
+      // The asynchronous drain starts after any parallel branch has finalized its report execution.
+      for (let stepIndex = completions.length - 1; stepIndex >= 0; stepIndex--) {
+        const { execution } = completions[stepIndex]!;
+        if (execution === undefined) continue;
+        if (reportGroups.length >= MAX_REPORT_GROUPS) {
+          skippedReportCompletions++;
+          continue;
+        }
+        try {
+          const evidence = readEvidence(execution);
+          if (evidence !== undefined) reportGroups.push({ stepIndex, evidence });
+        } catch (error) {
+          log.warn('Manager step review report evidence unavailable', { error: safeExternalErrorMessage(error) });
+        }
+      }
+    }
+    const reportCount = reportGroups.reduce((count, { evidence }) => count
+      + evidence.reportsAtCompletion.length + evidence.reportsAtPreviousCompletion.length + evidence.declaredInputs.length, 0);
+    const excerptLimit = Math.floor(REPORT_EXCERPT_BUDGET / Math.max(reportCount, 1));
+    const limit = (reports: StepReportEvidence['reportsAtCompletion']) => reports.map(report => {
+      const excerpt = truncateUtf8(report.excerpt, excerptLimit).value;
+      return { ...report, excerpt, truncated: report.truncated || excerpt !== report.excerpt };
+    });
+    const reports = reportGroups.reverse().map(({ stepIndex, evidence }) => ({
+      stepIndex,
+      evidence: {
+        reportsAtCompletion: limit(evidence.reportsAtCompletion),
+        reportsAtPreviousCompletion: limit(evidence.reportsAtPreviousCompletion),
+        declaredInputs: limit(evidence.declaredInputs),
+      },
+    }));
     const input = JSON.stringify({
-      agreement, task, steps, concern, lastCorrection, latestInstruction: before.instructions.at(-1)?.content,
+      agreement, task, steps, ...(reports.length === 0 ? {} : { reports }),
+      ...(skippedReportCompletions === 0 ? {} : { skippedReportCompletions }),
+      concern, lastCorrection, latestInstruction: before.instructions.at(-1)?.content,
     });
     const judgeSignal = AbortSignal.any([abortSignal, endJudgments.signal]);
     const judge = async () => {
@@ -143,7 +186,7 @@ export function createManagerStepReview(
     }
     if (!decision) {
       if (!signal.aborted) {
-        if (endJudgments.signal.aborted) steps.push(...pending.splice(0));
+        if (endJudgments.signal.aborted) steps.push(...pending.splice(0).map(({ step }) => step));
         const reason = judgeSignal.aborted ? 'timed out' : 'failed';
         const deadline = AbortSignal.any([stop.signal, AbortSignal.timeout(FINISH_TIMEOUT_MS)]);
         for (let i = 0; i < steps.length && !deadline.aborted && !signal.aborted; i += NAMES_PER_WARNING) {
@@ -216,9 +259,9 @@ export function createManagerStepReview(
   }
 
   let closed = false;
-  function accept(step: CompletedStep) {
+  function accept(step: CompletedStep, execution?: StepReportExecution) {
     if (closed || signal.aborted) return;
-    pending.push(step);
+    pending.push({ step, execution });
     active ??= Promise.resolve().then(drain);
   }
   async function finish() {

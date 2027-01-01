@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { deferred } from './helpers/daemon-turn.js';
 import { executeIsolatedStructuredInternalAgent } from '../agents/agent-usecases.js';
+import type { StepSource } from '../core/workflow/step-completion.js';
 import { bindManagerStepReview } from '../features/manager/stepReview.js';
 import { GoalStore } from '../infra/goals/store.js';
 import { LiveInterventionFileStore } from '../infra/workflow/live-intervention-store.js';
@@ -66,6 +67,49 @@ describe('Manager step review', () => {
     expect(live.read().instructions).toHaveLength(1);
     expect(live.read().instructions[0]!.content).toContain('Remove integration');
     expect(goals.getSync(goalId).workLog[0]!.summary).toContain('Added GitHub integration');
+  });
+
+  it('keeps both parallel completions and their own report evidence in one judgment', async () => {
+    const source: EventEmitter & StepSource = Object.assign(engine, {
+      enableReportReviewEvidence: () => ({ id }: { id?: string }) => id === undefined ? undefined : {
+        reportsAtCompletion: [{
+          report: `${id}.md`, execution: { id, producer: id, order: 1, completionOrder: 2 },
+          excerpt: `Evidence for ${id}`, truncated: false,
+        }],
+        reportsAtPreviousCompletion: [],
+        declaredInputs: [],
+      },
+    });
+    judge.mockResolvedValue(aligned);
+    const finish = bindManagerStepReview(source, {
+      projectCwd, goalId, runSlug: 'test-run', task: 'read local goals', live, assertExecutionCurrent, warn,
+      signal: new AbortController().signal,
+    });
+    const branch = (name: string) => source.emit('parallel:step_complete', { name }, response, '', 'parallel', [], { id: name });
+    branch('alpha');
+    branch('beta');
+    await vi.waitFor(() => expect(judge).toHaveBeenCalledTimes(1));
+    branch('gamma');
+    await finish();
+
+    const [first, second] = judge.mock.calls.map(([, input]) => JSON.parse(input));
+    expect(first.steps.map((step: { name: string }) => step.name)).toEqual(['alpha', 'beta']);
+    expect(first.reports).toEqual(['alpha', 'beta'].map((producer, stepIndex) => ({
+      stepIndex,
+      evidence: {
+        reportsAtCompletion: [expect.objectContaining({
+          execution: expect.objectContaining({ producer }), excerpt: `Evidence for ${producer}`,
+        })],
+        reportsAtPreviousCompletion: [],
+        declaredInputs: [],
+      },
+    })));
+    expect(second.steps).toEqual([expect.objectContaining({ name: 'gamma' })]);
+    expect(second.reports).toEqual([expect.objectContaining({
+      stepIndex: 0, evidence: expect.objectContaining({
+        reportsAtCompletion: [expect.objectContaining({ excerpt: 'Evidence for gamma' })],
+      }),
+    })]);
   });
 
   it.each([

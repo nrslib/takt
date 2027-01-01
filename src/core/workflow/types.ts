@@ -174,6 +174,9 @@ export interface DelegatedAgentUsageResult {
 }
 
 export interface StepRunResult {
+  reportExecutionId?: string;
+  pendingReportGate?: true;
+  declaredReports?: readonly import('./instruction/prepared-instruction.js').InjectedReport[];
   response: AgentResponse;
   instruction: string;
   providerInfo?: StepProviderInfo;
@@ -360,7 +363,10 @@ export interface WorkflowEvents {
     stepIndex?: number,
     totalSteps?: number,
   ) => void;
-  'parallel:step_complete': WorkflowEvents['step:complete'];
+  'parallel:step_complete': WorkflowEvents['step:reviewable'];
+  'step:reviewable': (
+    ...args: [...Parameters<WorkflowEvents['step:complete']>, reportExecution?: import('./step-completion.js').StepReportExecution]
+  ) => void;
   'step:complete': (
     step: WorkflowStep,
     response: AgentResponse,
