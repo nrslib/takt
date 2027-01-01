@@ -7,6 +7,7 @@ import { stringify } from 'yaml';
 import { deferred } from './helpers/controlledDaemon.js';
 import { TaskDispatcher } from '../features/daemon/taskDispatcher.js';
 import { RemoteWorkerRuntime } from '../features/workerPool/remoteWorkerRuntime.js';
+import type { MeasureSaveWrite } from '../infra/daemon/lock.js';
 import type { RemoteCredentialsConfig } from '../core/models/daemon-config-schema.js';
 import { RemoteAssignmentSchema, WorkerRejectedError, WorkerRequestSchema, executionIdentity, sameExecution, type RemoteTaskRecord, type WorkerRegistration,
   type RemoteProjectRequest, type RemoteProjectReply, type WorkerRequest, type WorkerResponse } from '../core/worker-pool/remoteProtocol.js';
@@ -34,7 +35,7 @@ vi.mock('../infra/worker-pool/workerRegistry.js', () => ({ WORKER_PULL_RESPONSES
     doubles.events.push('list');
     return Promise.resolve([...doubles.workers.values()].filter((worker) => worker.registered).map((worker) => structuredClone(worker.registration)));
   }
-  async authorize<T>(token: string, action: (registration: WorkerRegistration) => Promise<T>) {
+  async authorize<T>(token: string, action: (registration: WorkerRegistration, measureWrite: MeasureSaveWrite) => Promise<T>) {
     const worker = doubles.workers.get(token);
     const name = worker?.registration.name ?? 'unregistered';
     doubles.events.push(`authorize:${name}`);
@@ -43,7 +44,7 @@ vi.mock('../infra/worker-pool/workerRegistry.js', () => ({ WORKER_PULL_RESPONSES
       doubles.events.push(`rejected:${name}`);
       throw new WorkerRejectedError('Worker registration was removed');
     }
-    return action(structuredClone(worker.registration));
+    return action(structuredClone(worker.registration), (write) => write());
   }
 } }));
 beforeEach(() => {

@@ -20,22 +20,22 @@ describe('daemon turn queues', () => {
     }
     const selected: string[] = [];
     for (let i = 0; i < 4; i++) {
-      const next = queue.peekNext(() => true)!;
+      const next = queue.peekNext(() => 'ready')!;
       selected.push(next.eventId); queue.markStarted(next.eventId); queue.remove(next.eventId);
     }
     expect(selected).toEqual(['3', '4', '1', '2']);
-    expect(queue.peekNext(() => true)).toBeUndefined();
+    expect(queue.peekNext(() => 'ready')).toBeUndefined();
   });
 
   it('does not let later persistence overtake the same conversation, but allows another human conversation', () => {
     const queue = createTurnQueues();
     for (const value of [event(1, 'human', 'a'), event(2, 'human', 'a'), event(3, 'human', 'b'), event(4, 'other', 'c')]) queue.add(value);
     for (const id of ['2', '3', '4']) queue.confirm(id);
-    expect(queue.peekNext(() => true)?.eventId).toBe('3');
+    expect(queue.peekNext(() => 'ready')?.eventId).toBe('3');
     queue.markStarted('3');
-    expect(queue.peekNext(() => true)).toBeUndefined();
+    expect(queue.peekNext(() => 'ready')).toBeUndefined();
     queue.confirm('1');
-    expect(queue.peekNext(() => true)?.eventId).toBe('1');
+    expect(queue.peekNext(() => 'ready')?.eventId).toBe('1');
   });
 
   it('selects humans, ordinary events, then patrols while preserving order within each group', () => {
@@ -47,7 +47,7 @@ describe('daemon turn queues', () => {
     }
     const selected: string[] = [];
     while (true) {
-      const next = queue.peekNext(() => true);
+      const next = queue.peekNext(() => 'ready');
       if (next === undefined) break;
       selected.push(next.eventId); queue.markStarted(next.eventId); queue.remove(next.eventId);
     }
@@ -60,19 +60,44 @@ describe('daemon turn queues', () => {
     queue.confirm('1');
     queue.add(event(2, 'other', 'busy'));
     if (state === 'busy') queue.confirm('2');
-    expect(queue.peekNext((id) => id !== 'busy')).toBeUndefined();
+    expect(queue.peekNext((id) => id === 'busy' ? 'busy' : 'ready')).toBeUndefined();
     queue.confirm('2');
-    expect(queue.peekNext(() => true)?.eventId).toBe('2');
+    expect(queue.peekNext(() => 'ready')?.eventId).toBe('2');
     queue.remove('2');
-    expect(queue.peekNext(() => true)?.eventId).toBe('1');
+    expect(queue.peekNext(() => 'ready')?.eventId).toBe('1');
   });
 
   it('blocks other events while a human waits for a busy conversation', () => {
     const queue = createTurnQueues();
     for (const value of [event(1, 'human', 'busy'), event(2, 'other', 'free')]) { queue.add(value); queue.confirm(value.eventId); }
-    expect(queue.peekNext((id) => id !== 'busy')).toBeUndefined();
+    expect(queue.peekNext((id) => id === 'busy' ? 'busy' : 'ready')).toBeUndefined();
     queue.remove('1');
-    expect(queue.peekNext((id) => id !== 'busy')?.eventId).toBe('2');
+    expect(queue.peekNext(() => 'ready')?.eventId).toBe('2');
+  });
+
+  it('selects a ready human ahead of an ordinary event when another conversation failed settlement', () => {
+    const queue = createTurnQueues();
+    for (const value of [event(1, 'human', 'failed'), event(2, 'other', 'ordinary'), event(3, 'human', 'human')]) {
+      queue.add(value);
+      queue.confirm(value.eventId);
+    }
+    const conversationState = (id: string) => id === 'failed' ? 'settlement_failed' : 'ready';
+    expect(queue.peekNext(conversationState)?.eventId).toBe('3');
+    queue.markStarted('3');
+    expect(queue.peekNext(conversationState)?.eventId).toBe('2');
+  });
+
+  it('selects a patrol once the conversation blocking it fails settlement', () => {
+    const queue = createTurnQueues();
+    const waiting = [event(1, 'human', 'blocked'), event(2, 'other', 'blocked')];
+    const patrol: AcceptedEvent = { ...event(3, 'other', 'free'), event: { kind: 'patrol', repositoryDirectory: '/repo', goalIds: ['goal'] } };
+    for (const value of [...waiting, patrol]) {
+      queue.add(value);
+      queue.confirm(value.eventId);
+    }
+    expect(queue.peekNext((id) => id === 'blocked' ? 'busy' : 'ready')).toBeUndefined();
+    expect(queue.peekNext((id) => id === 'blocked' ? 'settlement_failed' : 'ready')).toEqual(patrol);
+    expect(queue.pending('blocked')).toEqual(waiting);
   });
 
   it('holds deferred task results without blocking resume and releases only the matching goal and repository', () => {
@@ -87,13 +112,13 @@ describe('daemon turn queues', () => {
     const resumed: AcceptedEvent = { ...event(4, 'other', 'a'),
       event: { kind: 'goal_resumed', repositoryDirectory: '/repo', goalId: 'goal' } };
     queue.add(resumed); queue.confirm(resumed.eventId);
-    expect(queue.peekNext(() => true)).toEqual(resumed);
+    expect(queue.peekNext(() => 'ready')).toEqual(resumed);
     queue.remove(resumed.eventId);
     expect(queue.pending('a')).toEqual([]);
     queue.resumeGoal({ repositoryDirectory: '/repo', goalId: 'goal' });
-    expect(queue.peekNext(() => true)).toEqual(tasks[0]);
+    expect(queue.peekNext(() => 'ready')).toEqual(tasks[0]);
     queue.remove('1');
-    expect(queue.peekNext(() => true)).toBeUndefined();
+    expect(queue.peekNext(() => 'ready')).toBeUndefined();
     expect(queue.pending('a')).toEqual([]);
   });
 

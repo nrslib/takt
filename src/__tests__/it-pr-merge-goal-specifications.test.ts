@@ -83,7 +83,7 @@ it('delivers saved specifications to the reviewer when a queued finishing task r
       changeSummary: { filesChanged: 0, additions: 0, deletions: 0, files: [], truncated: false, totalsTruncated: false }, instructions: [] } };
   await new GoalStore(project).create(goal);
   const runner = new TaskRunner(project);
-  runner.enqueuePrMergeTask({ goalId: goal.id, prNumber: 42, prUrl: goal.pullRequest.url,
+  await runner.enqueuePrMergeTask({ goalId: goal.id, prNumber: 42, prUrl: goal.pullRequest.url,
     headBranch: goal.branch, baseBranch: 'main', headSha, headRepositoryUrl: repositoryUrl,
     headRepositoryPushUrls: [repositoryUrl], until: 'prepare', workflow: 'spec-review', method: 'squash',
     worktreePath: join(project, '.takt', 'worktrees', 'clone'), threatCheckMaxDiffBytes: 1024 });

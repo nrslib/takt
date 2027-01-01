@@ -4,6 +4,18 @@ type RequestOptions = { signal?: AbortSignal };
 type SessionRequest = { sessionID: string; directory: string };
 type Result<T> = { data?: T; error?: unknown };
 
+export class OpenCodeMcpConnectionError extends Error {
+  override readonly name = 'OpenCodeMcpConnectionError';
+}
+
+export class OpenCodeCancelledSessionCleanupError extends Error {
+  override readonly name = 'OpenCodeCancelledSessionCleanupError';
+
+  constructor() {
+    super('Failed to remove the cancelled OpenCode session');
+  }
+}
+
 export interface OpenCodeSdkState {
   readonly directory: string;
   readonly stale: boolean;
@@ -40,6 +52,7 @@ export interface OpenCodeTransport {
       variant?: string;
       allowConfiguredMcpTools?: boolean;
       allowedMcpServers?: readonly string[];
+      allowedMcpToolServers?: readonly string[];
       externalDirectoryAllowlist?: readonly string[];
       readonlyDirectories?: readonly string[];
       workspaceAccess?: OpenCodeWorkspaceAccess;

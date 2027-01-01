@@ -1,5 +1,17 @@
 export const TAKT_V2_PLUGIN_ID = 'takt.session';
 export const TAKT_V2_METADATA_KEY = 'takt';
+export const TAKT_MCP_RELAY_INPUT = 'TAKT_OPENCODE_MCP_RELAY_INPUT';
+export const TAKT_MCP_RELAY_HEADER = 'x-takt-mcp-relay';
+export const PROTECTED_MCP_LOCAL_ENVIRONMENT = {
+  OPENCODE_PASSWORD: '',
+  OPENCODE_SERVER_PASSWORD: '',
+  [TAKT_MCP_RELAY_INPUT]: '',
+} as const;
+
+export interface OpenCodeMcpRelayInput {
+  token: string;
+  servers: Readonly<Record<string, string>>;
+}
 
 export function toV2ToolName(name: string): string {
   switch (name) {

@@ -129,6 +129,11 @@ function getWorkflowRunExecutor(engine: WorkflowEngine): () => Promise<WorkflowR
 
 export class WorkflowEngine extends EventEmitter {
   readonly openCodeExternalDirectories: readonly string[];
+
+  enableReportReviewEvidence(): import('../step-completion.js').StepReportEvidenceReader {
+    return this.sharedRuntime.reportExecutions!.enableReviewEvidence();
+  }
+
   private reportExecutionResumePending = true;
   private state: WorkflowState;
   private config: WorkflowConfig;
@@ -227,6 +232,7 @@ export class WorkflowEngine extends EventEmitter {
       ? options.autoRoutingEstimator
       : options.autoRoutingEstimator ?? createWorkRequirementEstimator({
         cwd,
+        projectCwd: options.projectCwd,
         provider: effectiveAutoRouting.router.provider,
         model: effectiveAutoRouting.router.model,
         providerOptions: effectiveAutoRouting.router.providerOptions,
@@ -479,7 +485,7 @@ export class WorkflowEngine extends EventEmitter {
           step.name, this.runPaths.reportsAbs, names, resume,
         );
       },
-      finishReportExecution: (id, completed) => this.sharedRuntime.reportExecutions!.finish(id, completed),
+      finishReportExecution: (...args) => this.sharedRuntime.reportExecutions!.finish(...args),
       config: this.config,
       state: this.state,
       task: this.task,

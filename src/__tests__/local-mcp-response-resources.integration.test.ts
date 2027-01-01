@@ -260,7 +260,7 @@ it('keeps acquisition ownership separate between two HTTP responses for the same
       const { index } = input.parse(message.params?.arguments);
       await retain(directory, async () => {
         events.push(`attempt-${index}`); if (index === 2) secondAttempt.resolve();
-        const release = await acquireRepositoryAssignmentLocks(directory, [directory], signal);
+        const { release } = await acquireRepositoryAssignmentLocks(directory, [directory], signal);
         return async () => { await release(); events.push(`released-${index}`); };
       });
     });

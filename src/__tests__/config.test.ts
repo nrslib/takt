@@ -218,6 +218,32 @@ describe('daemon builtin worker configuration', () => {
     expect(maximumActive).toBe(1);
   });
 
+  it('uses the save attempt cancellation for a live recovery guard after the generic wait limit', async () => {
+    const { withManagerGithubAccountRecoveryGuard } = await import('../infra/config/global/managerGithubAccountsRecovery.js');
+    const { managerGithubConfigRecoveryLockFilename } = await import('../infra/config/global/managerGithubAccountConfig.js');
+    const path = join(isolatedGlobalConfigDir, managerGithubConfigRecoveryLockFilename);
+    const content = JSON.stringify({ pid: process.pid, token: 'live-guard' });
+    writeFileSync(path, content);
+    const attempt = new AbortController();
+    const expired = new DOMException('I/O deadline exceeded', 'TimeoutError');
+    let now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const originalKill = process.kill.bind(process);
+    const ownerCheck = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+      if (pid !== process.pid || signal !== 0) return originalKill(pid, signal);
+      now += 30_000;
+      attempt.abort(expired);
+      return true;
+    });
+    const recover = vi.fn(async () => undefined);
+    try {
+      await expect(withManagerGithubAccountRecoveryGuard(isolatedGlobalConfigDir, attempt.signal, recover,
+        { useSignalDeadline: true })).rejects.toBe(expired);
+      expect(recover).not.toHaveBeenCalled();
+      expect(readFileSync(path, 'utf8')).toBe(content);
+    } finally { ownerCheck.mockRestore(); clock.mockRestore(); }
+  });
+
   it.each(['sync', 'async'] as const)('recovers a recovery guard left by a dead process (%s)', async (mode) => {
     const { managerGithubConfigRecoveryLockFilename } = await import('../infra/config/global/managerGithubAccountConfig.js');
     const guardPath = join(isolatedGlobalConfigDir, managerGithubConfigRecoveryLockFilename);

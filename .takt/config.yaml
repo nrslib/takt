@@ -53,8 +53,9 @@ workflow_overrides:
             - npm test -- src/__tests__/releaseVerificationWiring.test.ts
           guidance: >-
             This gate fulfills the repository's standalone integration-test classification check.
-            The wrapper runs npm test -- src/__tests__/releaseVerificationWiring.test.ts
-            by itself when integration tests or classification inputs, including related npm scripts, change against HEAD.
+            The wrapper runs src/__tests__/releaseVerificationWiring.test.ts by itself when integration tests
+            or classification inputs change against HEAD. Changes to classification inputs, including related
+            npm scripts, use npm test. Other integration-test changes use the same classified runner directly.
             Run the other affected test files as targeted tests, including each added or
             changed heavy IT. If classification fails, use the private log to diagnose the problem.
         - *changed-build

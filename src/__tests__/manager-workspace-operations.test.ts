@@ -1,5 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { addManagerRepository } from '../features/manager/workspaceOperations.js';
+import type { MeasureSaveWrite } from '../infra/daemon/lock.js';
 
 const { events, createWorkspaceWithLocksHeld, withAssignmentLocks, withAccountMove } = vi.hoisted(() => ({
   events: [] as string[],
@@ -7,6 +8,7 @@ const { events, createWorkspaceWithLocksHeld, withAssignmentLocks, withAccountMo
   withAssignmentLocks: vi.fn(),
   withAccountMove: vi.fn(),
 }));
+const measureWrite: MeasureSaveWrite = (write) => write();
 
 vi.mock('../infra/config/global/workspaceRegistry.js', () => ({
   addWorkspaceRepository: vi.fn(),
@@ -36,11 +38,11 @@ beforeEach(() => {
   });
   withAssignmentLocks.mockImplementation(async (_directory, _repositories, _signal, action) => {
     events.push('assignment lock');
-    return action();
+    return action(measureWrite);
   });
   withAccountMove.mockImplementation(async (_directory, _source, _target, _signal, action) => {
     events.push('account lock');
-    return action();
+    return action(measureWrite);
   });
 });
 
@@ -49,7 +51,9 @@ it('takes repository assignment locks before moving the account into the workspa
     '/repo-b', '/config');
 
   expect(events).toEqual(['assignment lock', 'account lock', 'publish']);
-  expect(withAssignmentLocks).toHaveBeenCalledWith('/config', ['/repo-a', '/repo-b'], expect.any(AbortSignal), expect.any(Function));
-  expect(withAccountMove).toHaveBeenCalledWith('/config', 'manager-source', 'manager-target', expect.any(AbortSignal), expect.any(Function), expect.any(Function));
+  expect(withAssignmentLocks).toHaveBeenCalledWith('/config', ['/repo-a', '/repo-b'], expect.any(AbortSignal), expect.any(Function), { daemonSave: true });
+  expect(withAccountMove).toHaveBeenCalledWith('/config', 'manager-source', 'manager-target',
+    expect.any(AbortSignal), expect.any(Function), expect.any(Function), measureWrite);
+  expect(createWorkspaceWithLocksHeld).toHaveBeenCalledWith(expect.objectContaining({ measureWrite }));
   expect(workspace).toMatchObject({ name: 'repo-a + repo-b', repositoryDirectories: ['/repo-a', '/repo-b'] });
 });

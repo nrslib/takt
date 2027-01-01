@@ -34,16 +34,22 @@ export interface EventStore {
   markStarted(eventId: string, turn: TurnIdentity): Promise<void>;
   // apply の前に結果を durable にし、再起動時も provider を呼び直さない。
   saveResult(eventId: string, result: TurnResult): Promise<void>;
+  // 開始保存に失敗したときは、同じ世代の開始記録が公開済みの場合だけ結果を保存する。
+  saveResultIfStarted(eventId: string, result: TurnResult): Promise<boolean>;
+  // 開始保存の期限が尽きたターンの失敗結果を、ストレージ復旧後に queued または running から保存する。
+  saveResultAfterStartFailure(eventId: string, result: TurnResult): Promise<void>;
   // deferred はターンだけを終え、元イベントを queued に戻す。
   markSettled(eventId: string, result: TurnResult): Promise<void>;
-  restore(): Promise<{ lastAcceptedSequence: number; pending: AsyncIterable<StoredEvent> }>;
+  restore(recordProgress?: EventRestoreProgress): Promise<{ lastAcceptedSequence: number; pending: AsyncIterable<StoredEvent> }>;
 }
+
+export type EventRestoreProgress = () => Promise<void>;
 
 /** A のキュー実装を dispatcher が使う。add は保存前の順序予約、confirm は永続化完了。pending は保留以外の未終了分（実行中も含む）。 */
 export interface TurnQueues {
   add(event: AcceptedEvent): void;
   confirm(eventId: string): void;
-  peekNext(canStart: (conversationId: string) => boolean): AcceptedEvent | undefined;
+  peekNext(conversationState: (conversationId: string) => 'ready' | 'busy' | 'settlement_failed'): AcceptedEvent | undefined;
   markStarted(eventId: string): void;
   defer(eventId: string): void;
   resumeGoal(target: { repositoryDirectory: string; goalId: string } | { conversationId: string; goalId: string }): void;
@@ -64,12 +70,16 @@ export interface ConversationTurns {
     reportedOperations: Pick<ReadonlySet<string>, 'has'>, entries: (turn: ConversationTurn, includeResult: boolean) => Promise<readonly T[]>): Promise<ConversationTurnPage<T>>;
 }
 
+/** 開始済みの Slack 投稿を、応答または失敗まで追跡する。 */
+export type TrackSlackPost = <T>(response: Promise<T>) => Promise<T>;
+
 /** daemon の保存所有者。apply は turn と change.operationId で冪等にする。 */
 export interface ConversationOwner {
   begin(turn: TurnIdentity, event: TurnEvent): Promise<void>;
   inquiry(notice: import('./messages.js').InquiryNotice): Promise<void>;
-  apply(result: TurnResult): Promise<void>;
-  deliverSettledResult?(result: TurnResult): Promise<void>;
+  apply(result: TurnResult, trackSlackPost?: TrackSlackPost): Promise<void>;
+  deliverTurnNotifications?(result: TurnResult, trackSlackPost?: TrackSlackPost): Promise<void>;
+  publishSettledResult?(result: TurnResult): Promise<void>;
   progress(turn: TurnIdentity, message: ConversationProgress, signal: AbortSignal): Promise<void>;
   snapshot(conversationId: string, request: ConversationSnapshotRequest): Promise<ConversationSnapshot>;
 }
@@ -105,7 +115,7 @@ export interface DaemonResources {
   close(): Promise<void>;
 }
 
-/** A が保存失敗を作り、組立側がログと保存回復後の retryStorage 呼出しに使う。 */
+/** A が保存失敗を作り、組立側がログに記録する。 */
 export interface DispatchFailure {
   phase: 'accept' | 'start' | 'settle' | 'progress';
   event: AcceptedEvent;

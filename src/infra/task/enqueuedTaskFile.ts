@@ -72,17 +72,20 @@ export async function saveEnqueuedTaskFile(
   });
   throwIfTaskSaveAborted(abortSignal);
   const summary = firstLine(taskContent);
-  const publish = (preparedSpec: PreparedEnqueuedTaskSpec) => {
+  const publish = async (preparedSpec: PreparedEnqueuedTaskSpec) => {
     let created;
     try {
       throwIfTaskSaveAborted(abortSignal);
-      created = runner.addTask(taskContent, {
+      const record = {
         ...config,
         task_dir: preparedSpec.taskDirRelative,
         slug,
         summary,
         deduplicateActiveTargets: options?.deduplicateActiveTargets,
-      });
+      };
+      created = config.goal_id === undefined
+        ? runner.addTask(taskContent, record)
+        : await runner.addTaskForSave(taskContent, record, abortSignal);
     } catch (error) {
       if (publicationScope === undefined) cleanupTaskSpecDirectory(preparedSpec.taskDir);
       throw error;

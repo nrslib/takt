@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, readdirSync, writeFileSync, existsSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { expect, it, vi } from 'vitest';
@@ -25,8 +25,113 @@ import { ConversationImageStore } from '../infra/conversations/imageAttachments.
 import { createWorkspace } from '../infra/config/global/workspaceRegistry.js';
 import { removeManagerRepository } from '../features/manager/workspaceOperations.js';
 import { FileEventStore } from '../infra/daemon/eventStore.js';
+import { FileAsyncLock } from '../infra/daemon/lock.js';
+import { registerProject } from '../infra/config/global/projectRegistry.js';
+import { TaskStore } from '../infra/task/store.js';
+import { ConversationIpcClient } from '../features/manager/conversationIpcClient.js';
+import { createSessionImageAttachmentStore } from '../features/interactive/imageAttachments.js';
+import { TAKT_MANAGER_MCP_SERVER_NAME } from '../features/manager/managerMcp.js';
+import { readImageSaveDiagnostics, writeImageSaveProbe } from './helpers/image-save-diagnostics.js';
 
 const lifecycle = await import(pathToFileURL(join(process.cwd(), 'dist/features/daemon/lifecycle.js')).href) as typeof import('../features/daemon/lifecycle.js');
+
+it.each(['quiet', 'metadata', 'task-metadata', 'copy', 'read', 'retry', 'copy-error', 'log-error'] as const)(
+  'reports image task publication from the real Manager turn child (%s)', async (probe) => {
+    const fixture = managerDaemonFixture('en', []);
+    const assignment = { kind: 'repository' as const, repositoryDirectory: fixture.repository };
+    const id = conversationId(assignment);
+    const images = new ConversationImageStore(fixture.repository, id);
+    const client = new ConversationIpcClient(assignment, { provider: 'mock' }, {
+      reconnect: false, globalConfigDirectory: fixture.directory,
+      connectDaemon: (configDirectory) => lifecycle.ensureDaemon({ retainConnection: true, configDirectory }),
+    });
+    const temporary = createSessionImageAttachmentStore(fixture.repository);
+    let unlock: (() => Promise<void>) | undefined;
+    try {
+      await registerProject({ globalConfigDirectory: fixture.directory, projectDirectory: fixture.repository, command: 'manager', managerUsed: true });
+      const goal = await new GoalStore(fixture.repository).create(goalRecord());
+      execFileSync('git', ['update-ref', `refs/heads/${goal.branch}`, 'HEAD'], { cwd: fixture.repository, stdio: 'pipe' });
+      mkdirSync(join(fixture.repository, '.takt', 'workflows'), { recursive: true });
+      writeFileSync(join(fixture.repository, '.takt', 'config.yaml'),
+        'provider: mock\nmanager:\n  auto_run: false\n  workflows: [inspect-image]\nbranch_name_strategy: romaji\n');
+      writeFileSync(join(fixture.repository, '.takt', 'workflows', 'inspect-image.yaml'),
+        'name: inspect-image\ninitial_step: inspect\nsteps:\n  - name: inspect\n    persona: coder\n    instruction: "{task}"\n    rules:\n      - condition: "when(true)"\n        next: COMPLETE\n');
+      const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('private test image')]);
+      const expectedImage = images.path('image-1.png');
+      const preload = writeImageSaveProbe(fixture.directory, 'daemon-turn', probe, expectedImage);
+      appendFileSync(join(fixture.directory, 'observe.mjs'), `\nimport ${JSON.stringify(preload)};\n`);
+      writeFileSync(join(fixture.directory, 'scenario.json'), JSON.stringify([{
+        persona: 'manager', content: '', structured_output: { message: 'Registered image task', summary: null },
+        mcp_tool_calls: [{ server: TAKT_MANAGER_MCP_SERVER_NAME, tool: 'takt_enqueue_goal_task', arguments: {
+          cwd: fixture.repository, goalId: goal.id, purpose: 'Inspect screenshot', workflow: 'inspect-image',
+          task: `Inspect private task body \`${expectedImage}\``,
+        } }],
+      }]));
+      await fixture.startDaemon(true);
+      await client.connect();
+      const source = await temporary.saveImage(png, 'image/png');
+      const image = await client.prepareImage(source.tempPath);
+      expect(image.path).toBe(expectedImage);
+      const admission = await client.submit({ kind: 'message', text: `Inspect ${image.placeholder}`, imageAttachmentIds: [image.id] });
+      if (admission.kind !== 'accepted') throw new Error(`Image message was not accepted (${admission.kind})`);
+      if (probe === 'retry') unlock = await new FileAsyncLock().acquire(join(images.directory, '.lock'), {
+        signal: new AbortController().signal, timeoutMs: 5_000,
+      });
+      fixture.release();
+      if (unlock !== undefined) {
+        await vi.waitFor(() => expect(readImageSaveDiagnostics(fixture.directory)).toEqual([
+          expect.stringMatching(/attempt=1 outcome=retry lockWaitMs=30000 writeMs=0$/u),
+        ]), { timeout: 15_000 });
+        await unlock();
+        unlock = undefined;
+      }
+      const events = new FileEventStore(fixture.directory);
+      await vi.waitFor(async () => expect((await events.readTurns(id)).find(({ operationId }) =>
+        operationId === admission.operationId)?.outcome).toMatchObject({
+        kind: 'completed', result: { kind: probe === 'copy-error' ? 'error' : 'reply' },
+      }),
+      { timeout: 15_000 });
+      const tasks = new TaskStore(fixture.repository).read().tasks;
+      const references = (await images.read()).workflows ?? [];
+      if (probe === 'copy-error') {
+        expect(tasks).toEqual([]);
+        expect(references).toEqual([]);
+        const taskDirectory = join(fixture.repository, '.takt', 'tasks');
+        expect(existsSync(taskDirectory) ? readdirSync(taskDirectory) : []).toEqual([]);
+      } else {
+        expect(tasks).toHaveLength(1);
+        expect(references).toHaveLength(1);
+        expect(references[0]?.imageIds).toEqual([image.id]);
+        expect(readFileSync(join(fixture.repository, tasks[0]!.task_dir!, 'attachments', 'image-1.png'))).toEqual(png);
+        expect((await new GoalStore(fixture.repository).get(goal.id)).workLog).toHaveLength(1);
+      }
+      client.close();
+      expect((await fixture.runCli(['daemon', 'stop'])).code).toBe(0);
+      const messages = readImageSaveDiagnostics(fixture.directory);
+      if (probe === 'retry') {
+        expect(messages).toEqual([
+          expect.stringMatching(/attempt=1 outcome=retry lockWaitMs=30000 writeMs=0$/u),
+          expect.stringMatching(/attempt=2 outcome=saved lockWaitMs=0 writeMs=0$/u),
+        ]);
+      } else if (probe === 'quiet' || probe === 'read' || probe === 'log-error') {
+        expect(messages).toEqual([]);
+        if (probe === 'log-error') expect(existsSync(join(fixture.directory, 'image-save-log-failed'))).toBe(true);
+      } else {
+        const outcome = probe === 'copy-error' ? 'failed' : 'saved';
+        expect(messages).toEqual([expect.stringMatching(new RegExp(`attempt=1 outcome=${outcome} lockWaitMs=0 writeMs=6000$`, 'u'))]);
+      }
+      for (const message of messages) {
+        expect(message).not.toContain('private test image');
+        expect(message).not.toContain('private task body');
+        expect(message).not.toContain(fixture.repository);
+      }
+    } finally {
+      await unlock?.();
+      client.close();
+      await fixture.cleanup();
+      temporary.cleanup();
+    }
+  }, 60_000);
 
 it('reuses the same resident daemon for a conversation after idle startup and keeps it alive after TUI exit', async () => {
   const fixture = managerDaemonFixture('en', ['Resident conversation completed']);
