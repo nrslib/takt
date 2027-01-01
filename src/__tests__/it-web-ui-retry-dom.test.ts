@@ -556,6 +556,12 @@ function retryChatSession() {
 
 describe('Web UI Retry 本番 DOM 経路', () => {
   let nextSummaryPage: Promise<void> | undefined;
+  let workflowCatalogGate: Promise<void> | undefined;
+  let summaryProjectAvailable: boolean;
+  const summaryWorkflowCatalog: WebWorkflowCatalog = {
+    categories: [{ id: 'default', label: 'Default', workflows: [{ id: 'default', description: 'Summary verification', source: 'builtin' }] }],
+    warnings: [],
+  };
   const requests: RequestRecord[] = [];
   let document: FakeDocument;
   let messageRequests = 0;
@@ -587,6 +593,8 @@ describe('Web UI Retry 本番 DOM 経路', () => {
   beforeEach(async () => {
     vi.resetModules();
     nextSummaryPage = undefined;
+    workflowCatalogGate = undefined;
+    summaryProjectAvailable = false;
     requests.length = 0;
     messageRequests = 0;
     goRequests = 0;
@@ -626,7 +634,14 @@ describe('Web UI Retry 本番 DOM 経路', () => {
         return jsonResponse({ pages: [{ key: 'second', title: 'Second summary' }], next: null });
       }
       if (path === '/api/summaries?project=project-1&key=first') return jsonResponse({ error: 'Unavailable' }, 503);
-      if (path === '/api/projects') return jsonResponse({ projects: [], warnings: [] });
+      if (path === '/api/projects') return jsonResponse({
+        projects: summaryProjectAvailable ? [{ id: 'project-1', displayName: 'Project', projectDirectory: '/project', available: true }] : [],
+        warnings: [],
+      });
+      if (path === '/api/workflows?project=project-1') {
+        await workflowCatalogGate;
+        return jsonResponse(summaryWorkflowCatalog);
+      }
       if (path === '/api/tasks') {
         return jsonResponse({ tasks: [task], warnings: [] });
       }
@@ -709,7 +724,25 @@ describe('Web UI Retry 本番 DOM 経路', () => {
   });
 
   it('loads summary pages only when requested and appends the next page', async () => {
-    document.nodes.get('#project')!.value = 'project-1';
+    const project = document.nodes.get('#project')!;
+    const workspace = document.nodes.get('#execution-context')!;
+    summaryProjectAvailable = true;
+    document.nodes.get('#refresh-button')!.dispatchEvent('click');
+    await flush();
+    expect(project.options.map(({ value }) => value)).toContain('project-1');
+    document.nodes.get('#new-task-button')!.dispatchEvent('click');
+    expect(document.nodes.get('#chat-surface')?.dataset.transition).toBe('entered');
+    expect(workspace.open).toBe(true);
+    const catalog = deferResponse();
+    workflowCatalogGate = catalog.promise;
+    project.value = 'project-1';
+    project.dispatchEvent('change');
+    expect(document.nodes.get('#workflow')?.disabled).toBe(true);
+    catalog.release();
+    await flush();
+    expect(document.nodes.get('#workflow')).toMatchObject({ value: 'default', disabled: false });
+    expect(workspace.open).toBe(true);
+    expect(requests.some(({ path }) => path.startsWith('/api/summaries?'))).toBe(false);
     const list = document.nodes.get('#project-summaries-list')!;
     const more = document.nodes.get('#project-summaries-more')!;
 
@@ -907,15 +940,22 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       writeFileSync(join(summaries, `${key}.html`), html);
       writeFileSync(join(summaries, `${key}.json`), JSON.stringify({ title: summaryTitle }));
 
-      server = await createWebUiServer({ globalConfigDirectory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      server = await createWebUiServer({
+        globalConfigDirectory,
+        launch: async () => { throw new Error('Unexpected task launch'); },
+        getWorkflowCatalog: () => summaryWorkflowCatalog,
+      });
       const origin = await listenWebUiServer(server, 0);
       page = await openBrowserPage({ viewport: { width: 1280, height: 800 } });
       page.setDefaultTimeout(7_000);
       if (surface === 'Viewer') {
         await verifySummaryWithBrowser(page, origin, '/viewer', async (viewer) => {
+          await viewer.locator(`#project option[value="${project.id}"]`).waitFor({ state: 'attached' });
           await viewer.locator('#new-task-button').click();
-          await viewer.locator('#project').selectOption(project.id);
-          await viewer.locator('#open-project-summaries').click();
+          const workspace = viewer.locator('#chat-surface[data-transition="entered"] #execution-context[open]');
+          await workspace.locator('#project').selectOption(project.id);
+          await workspace.locator('#workflow:enabled option[value="default"]').waitFor({ state: 'attached' });
+          await workspace.locator('#open-project-summaries').click();
           await viewer.getByRole('button', { name: summaryTitle, exact: true }).click();
         }, '#project-summary-page');
       } else {
