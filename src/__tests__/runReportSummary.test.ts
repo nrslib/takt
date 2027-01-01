@@ -76,43 +76,54 @@ describe('run report summary', () => {
   });
 
   it.each([
-    ['Requirement Decision Grounds', 'Subject', 'Status', 'Grounds', 'satisfied', 'not verified',
-      'Not verified because CI was unavailable', 'Not verified (CI was unavailable). Retry once CI runs.',
-      'Test confirms the `not verified` label', '`not verified` appears in the passing snapshot', 'Not verified label is displayed',
-      'Not verified, CI was unavailable'],
-    ['要件との照合', '対象', '状態', '根拠', '充足', '未確認：実行環境が必要',
-      '未確認（実行環境なし）', '未確認（実行環境なし）。次回CIで実行する。',
-      'テストで「未確認」の表示を確認', '「未確認」の表示をスナップショットで確認',
-      '未確認（状態ラベル）が表示されることを snapshot.test.ts:10 で確認', '未確認、実行環境なし'],
-  ])('requires verification evidence in the %s table', (
-    section, subject, status, grounds, satisfied, unverified, withReason, withFollowUp, verified, quoted, leadingLabel, commaReason,
-  ) => {
+    { section: 'Requirement Decision Grounds', subject: 'Subject', status: 'Status', grounds: 'Grounds', satisfied: 'satisfied',
+      verified: [
+        ['Reliable output', 'Test confirms the `not verified` label'],
+        ['Verified label', '`not verified` appears in the passing snapshot'],
+        ['Leading label', 'Not verified label is displayed'],
+        ['Identifier', 'unverified.test.ts:10 asserts the displayed status'],
+      ],
+      unverified: [
+        ['Missing result', ''],
+        ['Explicitly unverified', 'not verified'],
+        ['Unavailable verification', 'Not verified because CI was unavailable'],
+        ['Follow-up after declaration', 'Not verified (CI was unavailable). Retry once CI runs.'],
+        ['Comma before reason', 'Not verified, CI was unavailable'],
+        ['Alternative reason', 'Not verified due to unavailable CI'],
+        ['Continuation after reason', 'Not verified (CI was unavailable) pending a retry'],
+      ] },
+    { section: '要件との照合', subject: '対象', status: '状態', grounds: '根拠', satisfied: '充足',
+      verified: [
+        ['Reliable output', 'テストで「未確認」の表示を確認'],
+        ['Verified label', '「未確認」の表示をスナップショットで確認'],
+        ['Leading label', '未確認（状態ラベル）が表示されることを snapshot.test.ts:10 で確認'],
+        ['Compound word', '未確認項目の表示をテストで確認'],
+      ],
+      unverified: [
+        ['Missing result', ''],
+        ['Explicitly unverified', '未確認：実行環境が必要'],
+        ['Unavailable verification', '未確認（実行環境なし）'],
+        ['Follow-up after declaration', '未確認（実行環境なし）。次回CIで実行する。'],
+        ['Comma before reason', '未確認、実行環境なし'],
+        ['Alternative reason', '未確認のためCIは実行せず'],
+        ['Continuation after reason', '未確認（実行環境なし）につき保留'],
+      ] },
+  ] as const)('requires verification evidence in the $section table', ({ section, subject, status, grounds, satisfied, verified, unverified }) => {
     const filename = 'review-resolution.md';
     const content = [
       `## ${section}`,
       `| ${subject} | ${status} | ${grounds} |`,
       '| --- | --- | --- |',
-      `| Reliable output | ${satisfied} | ${verified} |`,
-      `| Verified label | ${satisfied} | ${quoted} |`,
-      `| Leading label | ${satisfied} | ${leadingLabel} |`,
-      `| Missing result | ${satisfied} | |`,
-      `| Explicitly unverified | ${satisfied} | ${unverified} |`,
-      `| Unavailable verification | ${satisfied} | ${withReason} |`,
-      `| Follow-up after declaration | ${satisfied} | ${withFollowUp} |`,
-      `| Comma before reason | ${satisfied} | ${commaReason} |`,
+      ...[...verified, ...unverified].map(([criterion, evidence]) => `| ${criterion} | ${satisfied} | ${evidence} |`),
     ].join('\n');
     const reports = [{ filename, content }];
     expect.soft(readRunRequirementResults(reports)).toEqual([
-      { criterion: 'Reliable output', result: `${satisfied} · ${verified} · ${filename}` },
-      { criterion: 'Verified label', result: `${satisfied} · ${quoted} · ${filename}` },
-      { criterion: 'Leading label', result: `${satisfied} · ${leadingLabel} · ${filename}` },
-      { criterion: 'Missing result', result: `Unverified · ${filename}` },
-      { criterion: 'Explicitly unverified', result: `Unverified · ${unverified} · ${filename}` },
-      { criterion: 'Unavailable verification', result: `Unverified · ${withReason} · ${filename}` },
-      { criterion: 'Follow-up after declaration', result: `Unverified · ${withFollowUp} · ${filename}` },
-      { criterion: 'Comma before reason', result: `Unverified · ${commaReason} · ${filename}` },
+      ...verified.map(([criterion, evidence]) => ({ criterion, result: `${satisfied} · ${evidence} · ${filename}` })),
+      ...unverified.map(([criterion, evidence]) => ({
+        criterion, result: evidence === '' ? `Unverified · ${filename}` : `Unverified · ${evidence} · ${filename}`,
+      })),
     ]);
-    expect(summarizeRunReports(reports)?.fulfilledRequirements).toEqual(['Reliable output', 'Verified label', 'Leading label']);
+    expect(summarizeRunReports(reports)?.fulfilledRequirements).toEqual(verified.map(([criterion]) => criterion));
     const statusOnly = [`## ${section}`, `| ${subject} | ${status} |`, '| --- | --- |', `| Reported result | ${satisfied} |`].join('\n');
     expect(summarizeRunReports([{ filename, content: statusOnly }])?.fulfilledRequirements).toEqual(['Reported result']);
   });

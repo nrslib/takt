@@ -238,11 +238,11 @@ function cleanCell(value: string | undefined): string {
 }
 
 function hasRequirementEvidence(evidence: string): boolean {
-  const continuation = /^(?:not verified|unverified|未確認)(.*)$/iu.exec(evidence)?.[1];
-  if (continuation === undefined) return evidence !== '';
-  const introducesReason = /^(?:\s*[:：,、]|\s+because(?=\s|$))/iu.test(continuation);
-  const endsDeclaration = /^\s*(?:\([^()]*\)|（[^（）]*）)?\s*(?:$|。|\.(?=\s|$))/u.test(continuation);
-  return !introducesReason && !endsDeclaration;
+  // Japanese particles may directly follow the status, while compound words and identifiers are evidence text.
+  const leadingStatus = /^(?:未確認(?=\p{Script=Hiragana})|(?:not verified|unverified|未確認)(?![\p{L}\p{M}\p{N}_]|[./-][\p{L}\p{N}]))/iu.exec(evidence)?.[0];
+  if (leadingStatus === undefined) return evidence !== '';
+  const continuation = evidence.slice(leadingStatus.length);
+  return /^(?:\s+labels?\b|\s*(?:の\s*)?ラベル|\s*(?:\([^()]*ラベル\)|（[^（）]*ラベル）)\s*[はがをの])/iu.test(continuation);
 }
 
 function fulfilledRequirements(lines: readonly string[]): string[] {
