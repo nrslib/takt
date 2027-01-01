@@ -387,6 +387,65 @@ describe('machine check evidence persistence', () => {
     });
   });
 
+  it.each(['PASS', 'FAIL', 'NOT_APPLICABLE', 'ERROR', 'legacy'] as const)(
+    'uses the latest eligible default result after restoring a %s attempt',
+    (latestStatus) => {
+      const projectRoot = project();
+      const runRoot = join(projectRoot, 'run');
+      const paths = { projectRoot, runRoot };
+      const uses = 'ai-antipattern/empty-catch';
+      const history: MachineCheckEvidence[] = [];
+      const write = (attempt: MachineCheckEvidence) => {
+        reserveMachineCheckAttempt({ ...paths, ...attempt });
+        history.push(writeMachineCheckEvidence({
+          ...paths,
+          reservedStepName: attempt.stepName,
+          evidence: attempt,
+          executor: { type: 'builtin', check: 'empty_catch' },
+          cwd: projectRoot,
+          history,
+        }));
+      };
+      const status = latestStatus === 'legacy' ? 'FAIL' : latestStatus;
+      if (latestStatus !== 'legacy') {
+        write({ ...evidence('earlier-edit', 1, 'FAIL'), uses, enforcement: 'advisory', appliedByDefault: true });
+      }
+      const findings = status === 'FAIL' ? [{ path: 'input.ts', line: 2, message: 'Empty catch block' }] : [];
+      write({
+        ...evidence('latest-edit', 2, status, 2),
+        uses,
+        enforcement: 'advisory',
+        findings,
+        ...(latestStatus === 'legacy' ? {} : { appliedByDefault: true }),
+      });
+
+      const restored: MachineCheckEvidence[] = [];
+      restoreMachineCheckEvidenceHistory({ ...paths, isChildWorkflow: false }, restored);
+      const instruction = new InstructionBuilder(
+        makeStep('review', { edit: false }),
+        makeInstructionContext({ machineCheckEntrySequence: 3, machineCheckEvidence: restored }),
+      ).build();
+
+      if (latestStatus !== 'legacy' && (status === 'PASS' || status === 'FAIL')) {
+        const resultPath = history.at(-1)!.resultPath;
+        expect(resultPath).toBeDefined();
+        expect(JSON.parse(readFileSync(join(projectRoot, resultPath!), 'utf8'))).toMatchObject({ status, findings });
+        const results = parseMachineCheckReviewResults(instruction);
+        expect(results).toMatchObject({
+          current_results: [],
+          upstream_results: [{
+            check_id: uses, status, latest_result: { stepName: 'latest-edit', resultPath, findings },
+          }],
+          previous_results: [],
+        });
+        expect(results).not.toHaveProperty('upstream_results.0.latest_result.appliedByDefault');
+        expect(results).not.toHaveProperty('upstream_results.0.verified_current_source');
+      } else {
+        expect(findMachineCheckReviewResultsBlock(instruction)).toBeUndefined();
+      }
+    },
+  );
+
   it('publishes only references to existing regular files of the expected kind after resume', () => {
     const projectRoot = project();
     const runRoot = join(projectRoot, 'run');

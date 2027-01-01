@@ -355,6 +355,26 @@ describe('machine check reviewer results', () => {
     ]);
   });
 
+  it('reports the empty catch check as not run without attaching detector guidance', () => {
+    const checkId = 'ai-antipattern/empty-catch';
+    writeFileSync(join(projectDir, 'review.md'), `{{machine_check:${checkId}}}\n`);
+    const workflow = normalizeWorkflowConfig({
+      name: 'review-workflow',
+      steps: [{ name: 'review', edit: false, instruction: 'Review the source.', policy: './review.md' }],
+    }, projectDir);
+
+    const instruction = new InstructionBuilder(
+      workflow.steps[0]!, makeInstructionContext({ stepIteration: 1, machineCheckEntrySequence: 1 }),
+    ).build();
+
+    const evidence = reviewerView(instruction);
+    expect(evidence.current_results).toMatchObject([{ check_id: checkId, status: 'NOT_RUN', attempts: [] }]);
+    expect(evidence).not.toHaveProperty('upstream_results');
+    const guidanceIds = [...instruction.matchAll(/^### [^\r\n]+ \((?:upstream_results|current_results|policy_reference)\): ([^\r\n]+)\r?$/gm)]
+      .map(([, id]) => id);
+    expect(guidanceIds).not.toContain(checkId);
+  });
+
   it('uses the Phase 1 effective policy directives in the report built from the original step', () => {
     const fixedId = 'custom/fixed';
     const selectedId = 'custom/check';

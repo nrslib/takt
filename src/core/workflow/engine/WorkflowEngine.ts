@@ -293,6 +293,7 @@ export class WorkflowEngine extends EventEmitter {
       runRoot: runPaths.runRootAbs,
       projectRoot: cwd,
       isChildWorkflow: (this.options.resumeStackPrefix?.length ?? 0) > 0,
+      guidanceByDefinition: this.options.machineCheckGuidanceByDefinition,
     }, machineCheckEvidence);
     this.sharedRuntime.machineCheckAttempts.restoreArtifactSequences(
       machineCheckEvidence,
