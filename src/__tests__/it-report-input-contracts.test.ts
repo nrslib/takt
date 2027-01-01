@@ -1100,6 +1100,31 @@ describe('report execution versions', () => {
     expect(JSON.stringify(evidence)).not.toContain('UNSELECTED-PLAN');
   });
 
+  it('finds the previous verified attempt across unfinished and late-completing attempts', () => {
+    const evidenceFor = store.enableReviewEvidence();
+    const identity = buildWorkflowStepParticipationIdentity('workflow', 'verify', []);
+    const publish = (content: string) => {
+      const id = store.begin(identity, 'verify', root, ['verification.md']);
+      store.capture(root, 'verification.md', content, 'verify');
+      return id;
+    };
+    const previous = publish('PREVIOUS-VERIFICATION');
+    store.finish(previous, true);
+    store.finish(publish('INTERRUPTED-VERIFICATION'), false);
+    const overlapping = publish('LATE-VERIFICATION');
+    const current = publish('CURRENT-VERIFICATION');
+    store.finish(current, true);
+
+    const precedingReports = () => evidenceFor({ id: current })?.reportsAtPreviousCompletion;
+    const expected = [expect.objectContaining({
+      excerpt: 'PREVIOUS-VERIFICATION',
+      execution: expect.objectContaining({ id: expect.stringContaining(previous) }),
+    })];
+    expect(precedingReports()).toEqual(expected);
+    store.finish(overlapping, true);
+    expect(precedingReports()).toEqual(expected);
+  });
+
   it('gives a parallel branch its own evidence and completed upstream context without sibling reports', () => {
     const evidenceFor = store.enableReviewEvidence();
     const add = (step: string, report: string, scope?: string) =>

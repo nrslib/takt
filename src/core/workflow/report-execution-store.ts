@@ -343,12 +343,11 @@ export class ReportExecutionStore {
     const hasOwnReport = reportsAtCompletion.some(report => report.execution.order === anchor.sequence);
     if (!hasOwnReport && declaredInputs.length === 0) return undefined;
     const previous = candidates.find(entry => entry.id !== anchor.id && entry.identity === anchor.identity
-      && entry.reviewGatePending !== true);
+      && entry.reviewGatePending !== true && entry.completionOrder !== undefined && entry.completionOrder < anchor.sequence);
     const previousInputs = previous === undefined ? undefined : evidence.selections.get(previous.id);
     return {
       reportsAtCompletion: hasOwnReport ? reportsAtCompletion : [],
-      reportsAtPreviousCompletion: hasOwnReport && previous?.completionOrder !== undefined
-        && previous.completionOrder < anchor.sequence
+      reportsAtPreviousCompletion: hasOwnReport && previous !== undefined
         ? [...(previousInputs?.reports ?? []), ...availableAt(previous, previousInputs)] : [],
       declaredInputs,
     };
