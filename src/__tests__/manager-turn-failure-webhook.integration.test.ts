@@ -6,17 +6,24 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { sendSavedGoalNotifications } from '../features/manager/notifications.js';
 import type { Goal } from '../infra/goals/schema.js';
 import { deliverSlackPrState } from '../features/manager/slackPrFailureDelivery.js';
+import { FileAsyncLock } from '../infra/daemon/lock.js';
 import { notifyManagerTurnFailure } from '../features/manager/turnFailureNotification.js';
 import { notifyTaktGoal } from '../features/mcp/goalNotificationOperations.js';
 import { invalidateGlobalConfigCache } from '../infra/config/global/globalConfig.js';
 import { GoalStore } from '../infra/goals/store.js';
 import { getLabel } from '../shared/i18n/index.js';
 import { goalRecord } from './helpers/goal-fixtures.js';
+import { deferred } from './helpers/daemon-turn.js';
 
 const webhookUrl = 'https://example.test/notify';
 const reason = 'failed <@U012AB3CD> <!channel> <!here> <!everyone> <!subteam^S0123|team> <https://example.test/path?q=1&x=2|details>';
 let cwd: string;
 let fetchMock: ReturnType<typeof vi.fn<typeof fetch>>;
+
+function receiptPath(goalId: string): string {
+  const key = createHash('sha256').update(JSON.stringify([goalId, webhookUrl])).digest('hex');
+  return join(cwd, '.takt', 'manager-slack', `${key}.json`);
+}
 
 beforeEach(() => {
   cwd = realpathSync(mkdtempSync(join(tmpdir(), 'takt-failure-webhook-')));
@@ -138,13 +145,66 @@ it('suppresses only the last successfully posted PR failure and sends it again a
   expect(fetchMock).toHaveBeenCalledTimes(6);
 });
 
+it('stops waiting for the Slack receipt lock without posting or changing the receipt on cancellation', async () => {
+  const previous: Goal = { ...goalRecord(), status: 'awaiting_merge' };
+  const current: Goal = { ...previous, pullRequest: { number: 1, url: 'https://github.com/example/repo/pull/1' },
+    notifications: [{ id: randomUUID(), recordedAt: new Date().toISOString(), kind: 'awaiting_merge',
+      source: 'goal_pr_published', body: 'Published the change' }] };
+  const path = receiptPath(previous.id);
+  const release = await new FileAsyncLock().acquire(`${path}.lock`, { signal: new AbortController().signal, timeoutMs: 1_000 });
+  const oldReceipt = JSON.stringify({ fingerprint: 'a'.repeat(64) });
+  writeFileSync(path, oldReceipt);
+  const controller = new AbortController();
+  const settled = vi.fn();
+  const sending = sendSavedGoalNotifications(cwd, previous, current, webhookUrl, false, controller.signal).then(settled);
+  try {
+    controller.abort();
+    await vi.waitFor(() => expect(settled).toHaveBeenCalledOnce(), { timeout: 500 });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(readFileSync(path, 'utf8')).toBe(oldReceipt);
+  } finally {
+    await release();
+    await sending;
+  }
+});
+
+it('cancels an in-flight PR failure webhook without creating a delivery receipt', async () => {
+  const previous = goalRecord();
+  const fingerprint = 'a'.repeat(64);
+  const current: Goal = { ...previous, notifications: [{ id: randomUUID(), recordedAt: new Date().toISOString(),
+    kind: 'blocked', body: 'Unable to publish', prFailure: { operation: 'create', cause: 'repository_unavailable', fingerprint } }] };
+  const controller = new AbortController();
+  const request = deferred<AbortSignal>();
+  const response = deferred<Response>();
+  fetchMock.mockImplementationOnce(async (_url, options) => {
+    const signal = options!.signal!;
+    signal.addEventListener('abort', () => response.reject(signal.reason), { once: true });
+    request.resolve(signal);
+    return response.promise;
+  });
+  const sending = sendSavedGoalNotifications(cwd, previous, current, webhookUrl, false, controller.signal);
+  try {
+    const signal = await request.promise;
+    controller.abort();
+    expect(signal.aborted).toBe(true);
+    await sending;
+    expect(() => readFileSync(receiptPath(previous.id), 'utf8')).toThrow(expect.objectContaining({ code: 'ENOENT' }));
+    await sendSavedGoalNotifications(cwd, previous, current, webhookUrl);
+    await sendSavedGoalNotifications(cwd, previous, current, webhookUrl);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(readFileSync(receiptPath(previous.id), 'utf8'))).toEqual({ fingerprint });
+  } finally {
+    response.resolve(new Response('ok'));
+    await sending;
+  }
+});
+
 it.each(['invalid JSON', 'incorrect fields', 'oversized', 'unexpected file type'] as const)(
   'writes a valid Slack receipt only when its existing contents are corrupt (%s)', async (kind) => {
     const { id } = goalRecord();
-    const key = createHash('sha256').update(JSON.stringify([id, webhookUrl])).digest('hex');
     const directory = join(cwd, '.takt', 'manager-slack');
     mkdirSync(directory);
-    const path = join(directory, key + '.json');
+    const path = receiptPath(id);
     if (kind === 'unexpected file type') mkdirSync(path);
     else writeFileSync(path, kind === 'invalid JSON' ? '{' : kind === 'oversized' ? 'x'.repeat(4097) : '{"other":null}');
     const failure = { fingerprint: 'a'.repeat(64), message: 'PR operation failed' };

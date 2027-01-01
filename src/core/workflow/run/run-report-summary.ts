@@ -118,6 +118,7 @@ const REPORT_SECTIONS: Record<ReportContract, ReportSections> = {
 };
 
 const FULFILLED_STATUS = /^(?:充足|fulfilled|satisfied)$/i;
+const REQUIREMENT_EVIDENCE_COLUMN = /根拠|証拠|evidence|grounds/i;
 const UNRESOLVED_STATUS = /(?:未解決|未解消|未確認|未対応|修正する|今回の修正対象にする|同じ問題へ統合|環境上確認不能|外部確認待ち|unresolved|open|actionable|unverified|repair|merge into same problem|cannot verify in this environment|awaiting external confirmation)/i;
 
 interface FenceMarker {
@@ -236,6 +237,10 @@ function cleanCell(value: string | undefined): string {
   return value?.replace(/\s+/g, ' ').trim() ?? '';
 }
 
+function hasRequirementEvidence(evidence: string): boolean {
+  return evidence !== '' && !/^(?:not verified|unverified|未確認)(?:$|[\s:：,、。(（]|\.(?:$|\s))/iu.test(evidence);
+}
+
 function fulfilledRequirements(lines: readonly string[]): string[] {
   const rows = parseTableRows(lines);
   const headerIndex = findHeaderIndex(rows, /要件|requirement|subject|対象/i);
@@ -243,10 +248,12 @@ function fulfilledRequirements(lines: readonly string[]): string[] {
     const header = rows[headerIndex]!;
     const requirementColumn = findColumn(header, /要件|requirement|subject|対象/i);
     const statusColumn = findColumn(header, /充足|status|状態/i);
+    const evidenceColumn = findColumn(header, REQUIREMENT_EVIDENCE_COLUMN);
     if (requirementColumn >= 0 && statusColumn >= 0) {
       return rows
         .slice(headerIndex + 1)
-        .filter((row) => FULFILLED_STATUS.test(cleanCell(row[statusColumn])))
+        .filter((row) => FULFILLED_STATUS.test(cleanCell(row[statusColumn]))
+          && (evidenceColumn < 0 || hasRequirementEvidence(cleanCell(row[evidenceColumn]))))
         .map((row) => cleanCell(row[requirementColumn]))
         .filter((value) => value.length > 0);
     }
@@ -437,14 +444,14 @@ export function readRunRequirementResults(
   if (header !== undefined) {
     const criterionColumn = findColumn(header, /要件|requirement|subject|対象/i);
     const resultColumn = findColumn(header, /充足|status|状態/i);
-    const evidenceColumn = findColumn(header, /根拠|証拠|evidence|grounds/i);
+    const evidenceColumn = findColumn(header, REQUIREMENT_EVIDENCE_COLUMN);
     if (criterionColumn >= 0 && resultColumn >= 0) {
       return rows.slice(headerIndex + 1).flatMap((row) => {
         const criterion = cleanCell(row[criterionColumn]);
         if (criterion.length === 0) return [];
         const status = cleanCell(row[resultColumn]);
         const evidence = cleanCell(row[evidenceColumn]);
-        return [{ criterion, result: [status && evidence ? status : 'Unverified', evidence, report.filename].filter(Boolean).join(' · ') }];
+        return [{ criterion, result: [status && hasRequirementEvidence(evidence) ? status : 'Unverified', evidence, report.filename].filter(Boolean).join(' · ') }];
       });
     }
   }

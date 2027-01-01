@@ -240,9 +240,9 @@ export class BuiltinProjectRuntime implements WorkerProject {
         signal.throwIfAborted();
         await authorize();
         if (recovered.previous.pullRequest === undefined) {
-          await sendSavedGoalNotifications(this.cwd, recovered.previous, recovered.current, webhookUrl);
+          await sendSavedGoalNotifications(this.cwd, recovered.previous, recovered.current, webhookUrl, false, signal);
         } else if (recovered.current.notifications?.some((notice) => notice.prFailure !== undefined)) {
-          await deliverSlackPrState(this.cwd, observation.goalId, webhookUrl, null);
+          await deliverSlackPrState(this.cwd, observation.goalId, webhookUrl, null, signal);
         }
       }
       await refreshObservedGoalPrSummary(this.cwd, observation.goalId, observation, signal, authorize);

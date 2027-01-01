@@ -75,19 +75,34 @@ describe('run report summary', () => {
     expect(summary?.reviewHistory).toEqual([`- ${history}`]);
   });
 
-  it('reads Grounds as requirement evidence and marks an empty cell unverified', () => {
+  it.each([
+    ['Requirement Decision Grounds', 'Subject', 'Status', 'Grounds', 'satisfied', 'not verified',
+      'Not verified because CI was unavailable', 'Test confirms the `not verified` label', '`not verified` appears in the passing snapshot'],
+    ['要件との照合', '対象', '状態', '根拠', '充足', '未確認：実行環境が必要',
+      '未確認（実行環境なし）', 'テストで「未確認」の表示を確認', '「未確認」の表示をスナップショットで確認'],
+  ])('requires verification evidence in the %s table', (section, subject, status, grounds, satisfied, unverified, withReason, verified, quoted) => {
     const filename = 'review-resolution.md';
     const content = [
-      '## Requirement Decision Grounds',
-      '| Subject | Status | Grounds |',
+      `## ${section}`,
+      `| ${subject} | ${status} | ${grounds} |`,
       '| --- | --- | --- |',
-      '| Reliable output | satisfied | output fixture |',
-      '| Missing result | satisfied | |',
+      `| Reliable output | ${satisfied} | ${verified} |`,
+      `| Verified label | ${satisfied} | ${quoted} |`,
+      `| Missing result | ${satisfied} | |`,
+      `| Explicitly unverified | ${satisfied} | ${unverified} |`,
+      `| Unavailable verification | ${satisfied} | ${withReason} |`,
     ].join('\n');
-    expect(readRunRequirementResults([{ filename, content }])).toEqual([
-      { criterion: 'Reliable output', result: `satisfied · output fixture · ${filename}` },
+    const reports = [{ filename, content }];
+    expect(readRunRequirementResults(reports)).toEqual([
+      { criterion: 'Reliable output', result: `${satisfied} · ${verified} · ${filename}` },
+      { criterion: 'Verified label', result: `${satisfied} · ${quoted} · ${filename}` },
       { criterion: 'Missing result', result: `Unverified · ${filename}` },
+      { criterion: 'Explicitly unverified', result: `Unverified · ${unverified} · ${filename}` },
+      { criterion: 'Unavailable verification', result: `Unverified · ${withReason} · ${filename}` },
     ]);
+    expect(summarizeRunReports(reports)?.fulfilledRequirements).toEqual(['Reliable output', 'Verified label']);
+    const statusOnly = [`## ${section}`, `| ${subject} | ${status} |`, '| --- | --- |', `| Reported result | ${satisfied} |`].join('\n');
+    expect(summarizeRunReports([{ filename, content: statusOnly }])?.fulfilledRequirements).toEqual(['Reported result']);
   });
 
   it('extracts the natural-language review decision contract', () => {

@@ -29,13 +29,14 @@ async function readReceipt(path: string): Promise<string | null | undefined> {
 }
 
 export async function deliverSlackPrState(cwd: string, goalId: string, webhookUrl: string,
-  failure: { fingerprint: string; message: string } | null): Promise<void> {
+  failure: { fingerprint: string; message: string } | null, signal: AbortSignal = new AbortController().signal): Promise<void> {
   const key = createHash('sha256').update(JSON.stringify([goalId, webhookUrl])).digest('hex');
   const path = join(cwd, '.takt', 'manager-slack', `${key}.json`);
   let attempted = false;
   try {
     await lock.exclusiveWithAcquisitionTimeout(`${path}.lock`, async () => {
       const last = await readReceipt(path);
+      signal.throwIfAborted();
       if (last === undefined) log.error('Repairing invalid Slack PR failure receipt', { goalId });
       if (failure === null) {
         if (last !== null) await writePrivateFile(path, JSON.stringify({ fingerprint: null }));
@@ -45,12 +46,13 @@ export async function deliverSlackPrState(cwd: string, goalId: string, webhookUr
       // Invalidate the previous failure before a different one is attempted, even if Slack is unavailable.
       if (last !== null) await writePrivateFile(path, JSON.stringify({ fingerprint: null }));
       attempted = true;
-      if (await sendSlackNotificationWithStatus(webhookUrl, failure.message)) {
+      if (await sendSlackNotificationWithStatus(webhookUrl, failure.message, signal)) {
         await writePrivateFile(path, JSON.stringify({ fingerprint: failure.fingerprint }));
       }
-    }, { signal: new AbortController().signal, timeoutMs: 12_000 });
+    }, { signal, timeoutMs: 12_000 });
   } catch (error) {
+    if (signal.aborted) return;
     log.error('Could not record Slack PR failure delivery', { goalId, error: getErrorMessage(error) });
-    if (!attempted && failure !== null) await sendSlackNotification(webhookUrl, failure.message);
+    if (!attempted && failure !== null) await sendSlackNotification(webhookUrl, failure.message, signal);
   }
 }
