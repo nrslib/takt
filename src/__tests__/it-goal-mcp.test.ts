@@ -2119,8 +2119,7 @@ describe('goal PR publication and merge through manager MCP', () => {
       invalidateGlobalConfigCache();
     });
 
-    async function savedSummary() {
-      const key = summaryKey('pr', summaryPrTarget(pullRequest.url).key);
+    async function savedSummary(key = summaryKey('pr', summaryPrTarget(pullRequest.url).key)) {
       const page = await readSummaryPage(cwd, key);
       if (page === undefined) throw new Error('Expected the saved summary page');
       const metadata = await readSummaryMetadata(cwd, key);
@@ -2615,7 +2614,9 @@ if (process.argv[2] === 'get' && fields.has('protocol=http') && fields.has('host
       if (next === 'ABORT') {
         expect(existsSync(directory)).toBe(false);
       } else {
-        const { html } = await savedSummary();
+        const runSlug = runner.listTaskStateItems().find(({ name }) => name === queued.name)?.runSlug;
+        if (runSlug === undefined) throw new Error('Expected the completed task run slug');
+        const { html } = await savedSummary(summaryKey('run', runSlug));
         expect(html).toContain(before);
         expect(html).toContain('tracked.txt');
         expect(html).toContain('Still present only in the working copy');
@@ -2651,7 +2652,8 @@ if (process.argv[2] === 'get' && fields.has('protocol=http') && fields.has('host
       if (blocked) {
         expect(readFileSync(directory, 'utf8')).toBe('blocks summary storage');
       } else {
-        const { html } = await savedSummary();
+        if (task?.runSlug === undefined) throw new Error('Expected the completed task run slug');
+        const { html } = await savedSummary(summaryKey('run', task.runSlug));
         expect(html).toContain(git(task!.worktreePath!, ['rev-parse', 'HEAD']));
         expect(html).toContain('clone-result.txt');
         expect(html).toContain('Result written inside the clone');

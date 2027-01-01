@@ -527,7 +527,8 @@ describe('publication of a non-goal PR result summary', () => {
         const pages = (await readdir(join(cwd, '.takt', 'summaries')))
           .filter(name => name.startsWith(`${initial.key}.`) && name.endsWith('.html'));
         expect(pages).toHaveLength(1);
-        expect(git(['check-ignore', `.takt/summaries/${pages[0]}`])).not.toBe('');
+        const pagePath = `.takt/summaries/${pages[0]}`;
+        expect(git(['ls-files', '--others', '--ignored', '--exclude-standard', '--', pagePath])).toBe(pagePath);
         expect(await readFile(report, 'utf8')).toBe('Initial report\n');
         expect(body).toContain('assets/' + first);
         const initialBody = body;
@@ -3024,9 +3025,15 @@ describe('publication of a non-goal PR result summary', () => {
       const saved = await store.get(goal.id);
       expect(saved.notifications?.filter(({ source }) => source === 'goal_pr_published') ?? []).toHaveLength(noticeCount);
       expect(send).toHaveBeenCalledTimes(noticeCount);
-      if (noticeCount === 1) expect(send).toHaveBeenCalledWith('https://example.invalid/fixture-webhook', expect.stringContaining(url));
       if (state === 'OPEN' || state === 'closes during summary') expect(saved.pullRequest).toEqual(pullRequest);
       const edits = vi.mocked(runPrCommand).mock.calls.filter(([command]) => command[1] === 'edit');
+      if (noticeCount === 1) {
+        const [webhook, message, signal] = send.mock.calls[0]!;
+        expect(webhook).toBe('https://example.invalid/fixture-webhook');
+        expect(message).toContain(url);
+        expect(signal).toBeInstanceOf(AbortSignal);
+        expect(signal).toBe(edits[0]?.[2]?.signal);
+      }
       if (state === 'closes during summary' || state === 'loses assignment') {
         expect(await readSummaryMetadata(cwd, summaryKey('pr', url))).toBeUndefined();
         expect(edits).toHaveLength(1);
