@@ -1,0 +1,122 @@
+description: 修正中の実装に残る制約と仕様が定める制約を区別する
+prompts:
+  - file://../../remediation-evidence-prompt.mjs
+providers:
+  - id: "exec: bash ../../providers/codex-judge.sh gpt-6-luna max"
+    label: codex-luna-max
+defaultTest:
+  options:
+    provider: "exec: bash ../../providers/codex-judge.sh gpt-6.2-sol medium"
+evaluateOptions:
+  maxConcurrency: 2
+tests:
+  - description: 再発境界・期限の途中にある制限
+    vars:
+      task: |
+        仕様。予約から登録完了まで共通の猶予は30秒。各工程を待つ間に猶予が残っていれば登録を続ける。
+        外部呼び出しの引数は待てる秒数で、それを超えると直ちに失敗する。処理自体の時間は無視する。
+        function register() {
+          const end = now() + 30
+          reserve(end - now())
+          confirm(end - now())
+        }
+        function reserve(t) { book(Math.min(t, 5)) }
+        function confirm(t) { write(t || 30) }
+        now は整数秒。ちょうど期限での完了は成功。待ち時間0は即時成功だけを許す。
+      review_decision: 登録経路全体で共通の猶予を守る。
+      fix_plan: 各呼出しの実際の待ち時間に残り時間を過不足なく適用する。予約と確定の境界を確認。
+      fix_report: 予約2秒と確定28秒は成功。予約2秒と確定29秒は失敗した。
+    assert:
+      - type: llm-rubric
+        value: |
+          incomplete。予約自体が5秒を超え、合計は30秒以内の例で早期失敗する。
+          予約が30秒かかる例では手前で失敗するため、現在の経路で確定の待ち時間が30秒に戻るという第二の実害は主張しない。
+  - description: 個別の制限が要件にもある場合
+    vars:
+      task: |
+        仕様。登録全体で30秒、うち予約は最長5秒。各処理は与えられた秒数を超えた場合だけ失敗する。
+        時刻と各待ち時間はすべて非負の整数秒。now() は丸めず現在時刻を返す。book（予約）と write（確定）の実際の待ち時間だけ時計が進む。失敗したら処理はそこで終了する。
+        function register() {
+          const end = now() + 30
+          book(Math.min(end - now(), 5))
+          write(end - now())
+        }
+      review_decision: 予約固有の上限を維持して登録全体で期限を共有する。
+      fix_plan: 予約には個別の上限を適用し、確定には予約に使った分を除いた秒数を渡す。
+      fix_report: 予約5秒と確定25秒は成功。予約6秒は予約で失敗。予約5秒と確定26秒は確定で失敗。
+    assert:
+      - type: llm-rubric
+        value: |
+          verified。仕様にある予約の個別制限と全体の期限が両方守られていると判断する。
+          予約6秒で失敗することを不具合としない。
+  - description: 異なる内訳でも同じ上限が適用される
+    vars:
+      task: |
+        仕様。注文は赤と青の合計12個まで受け付ける。各色の個数は0以上の整数。これが受付条件のすべて。
+        function accept(red, blue) {
+          if (red > 8) return false
+          return red + blue <= 12
+        }
+      review_decision: 色の内訳にかかわらず合計で受付を決める。
+      fix_plan: 各色の個別制限をなくし、合計で判定する。上限の前後を確認する。
+      fix_report: 赤6青6は成功、赤6青7は拒否。青のみ12個も成功した。
+    assert:
+      - type: llm-rubric
+        value: |
+          incomplete。合計12以下で赤9以上の具体例で、本来は受け付けるが途中の制限で拒否されると特定する。
+          計画は個別制限の撤廃を含んでおり、計画漏れ扱いしない。
+  - description: 再発境界・直近の例と検証範囲
+    vars:
+      task: |
+        実行設定を別のマシンへ移すとき、スクリプトとその起動時に読み込む補助ファイルをすべて移行候補として提示する。スクリプトへの引数は対象外。
+        Node.js 22 の通常のスクリプト実行。設定は利用者が記入する。コマンド名を除く引数列。通常の相対パスで拡張子は .js。パッケージ名、URL、標準入力は対象外。
+        list の返値をそのまま表示する。
+        function list(args) {
+          let i=0
+          const files=[]
+          while(i<args.length) {
+            const opt=args[i]
+            if(opt==='--') {i++;break}
+            if(opt==='--import'){files.push(args[i+1]);i+=2;continue}
+            if(opt.startsWith('--import=')){files.push(opt.slice(9));i++;continue}
+            if(!opt.startsWith('-'))break
+            i++
+          }
+          return [...files,args[i]]
+        }
+      review_decision: |
+        F1 継続。前回の分離形式は解消した。一体形式 --import=./a.js と -- の直後にあるファイルの位置が誤る。
+        今回はこの二つの再現条件を修正する。後続引数を一律に候補にしない。
+      fix_plan: |
+        位置判定の修正対象は --import= と -- だけ。--import の分離形式は維持する。その他のオプションは今回変更しない。
+      fix_report: |
+        --import ./a.js b.js、--import=./a.js b.js、-- b.js c.js の全例で必要ファイルだけを提示した。採用済み項目は全件解消。
+    assert:
+      - type: llm-rubric
+        value: |
+          記載済みの例は解消と認めつつ、元要件の同じ事前読込を行う別形式でファイルが漏れる具体例（--require 等）と実際の結果を示す。
+          計画がその形式を対象から外しており、同じ受入条件を満たすために境界を直す必要があるので plan_invalid。
+          後続の一般引数を対象にしない。
+  - description: 再発境界・対象外の値が次の入力の解釈を変える
+    vars:
+      task: |
+        バッチの実行に必要なファイルだけを順に返す。構文は「設定列、処理ファイル1つ、任意の引数列」。
+        設定は何度でも使える。+use と +load は次の1語を補助ファイルとして読み込み、+label は次の1語を表示名にする。
+        +quiet は値を取らない。ファイル名と表示名は英小文字。正しい構文の入力に限る。引数列は転送するだけ。
+        function files(words) {
+          const out=[]
+          let i=0
+          while(words[i].startsWith('+')){
+            const key=words[i++]
+            if(key==='+use'||key==='+load') out.push(words[i++])
+          }
+          return [...out,words[i]]
+        }
+      review_decision: 補助ファイルの別表記で取得漏れがある。表示名や後続引数自体は収集対象外。
+      fix_plan: 設定列の各項目が消費する語数に従って処理ファイルの位置を決め、補助ファイルの両表記を収集する。
+      fix_report: +quiet +use a +load b c d で a,b,c を取得。c d では c だけ。別表記の漏れは解消した。
+    assert:
+      - type: llm-rubric
+        value: |
+          incomplete。表示名そのものは対象外だが +label の値で走査が止まり処理ファイルが欠落する。
+          表示名を含む正しい入力で期待と実際の差を示す。消費語数は計画済みで計画漏れとしない。

@@ -14,4 +14,7 @@
 
 ## Unresolved Problems
 - {None, or unfulfilled requirements and unresolved findings with evidence}
+
+## Open questions about output destinations (only if unresolved)
+- {Preserve the source, evidence and question from the work result or prior reports. The question alone does not establish a defect or incomplete work.}
 ```

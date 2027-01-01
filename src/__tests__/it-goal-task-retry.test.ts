@@ -677,7 +677,11 @@ describe('goal task retry through manager MCP and persistent task execution', ()
         }
         started.push(config.name);
         if (expectedNote !== undefined) expect(prompt).toContain(expectedNote);
-        setMockScenario([{ persona: config.name, status: 'done', content: 'Complete.' }]);
+        setMockScenario([
+          { persona: config.name, status: 'done', content: 'Complete.' },
+          { persona: 'manager-step-review', status: 'done', content: '',
+            structuredOutput: { decision: 'continue', evidence: '', correction: '' } },
+        ]);
         return agent.call(prompt, options);
       } };
     });

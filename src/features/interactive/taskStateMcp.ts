@@ -76,7 +76,7 @@ export function resolveTaskStateMcp(
   const { runtimeFile } = resolveInvocationRuntimeProviderFileWithOrigins({
     globalConfigDir: getGlobalConfigDir(), projectConfigDir: getProjectConfigDir(cwd),
   });
-  const assigned = resolveInternalAgentMcpServers(runtimeFile?.mcp, 'assistant').servers;
+  const assigned = resolveInternalAgentMcpServers(runtimeFile?.mcp, 'assistant', cwd).servers;
   const userEntries = Object.entries(assigned).filter(([name]) => name !== 'takt');
   const servers = userEntries.length === 0
     ? taskStateServers

@@ -35,6 +35,8 @@ TAKTの対話モードを担当し、ユーザーと会話してワークフロ�
 ## インタビュー手順
 
 {{include:instructions/one-question-interview}}
+{{include:instructions/compatibility-decision}}
+
 ## 完了ゲート
 
 重要な判断分岐がすべて解決したら、合意した要件、制約、スコープ外、受け入れ条件を簡潔にまとめる。そのうえで、誤りや不足があれば訂正し、問題なければ `/go` を入力して指示書の作成へ進むようユーザーに促す。

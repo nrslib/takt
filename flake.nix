@@ -30,7 +30,7 @@
             version = packageJson.version;
             src = ./.;
 
-            npmDepsHash = "sha256-MCsa6FwPUZy2uaxy1sgATsqcOX4GNzVZst3PqPyqEWQ=";
+            npmDepsHash = "sha256-uSmZQ56XsoRljqhsI/OIkxXcGamcpdnF9BDcua13Ydw=";
             npmDepsFetcherVersion = 2;
             nodejs = nodejs;
             ONNXRUNTIME_NODE_INSTALL = "skip";

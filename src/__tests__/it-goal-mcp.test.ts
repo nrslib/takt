@@ -67,7 +67,8 @@ import { saveProjectConfig, loadProjectConfig } from '../infra/config/project/pr
 import * as managerMcp from '../features/manager/managerMcp.js';
 import * as turnFailureNotification from '../features/manager/turnFailureNotification.js';
 import { MockProvider } from '../infra/providers/mock.js';
-import { listSummaryPages, readSummaryPage, readSummaryReportSnapshot, summaryKey } from '../infra/pr-summary/store.js';
+import { listSummaryPages, readSummaryMetadata, readSummaryPage, readSummaryReportSnapshot, summaryKey } from '../infra/pr-summary/store.js';
+import { summaryPrTarget } from '../infra/pr-summary/target.js';
 import { commitAndPushEffect } from '../infra/workflow/system/system-pr-code-effects.js';
 import { createPrCloneGitOperations } from '../infra/workflow/system/pr-clone-git.js';
 import { buildSafeGitEnvironment } from '../infra/task/git-environment.js';
@@ -2110,17 +2111,14 @@ describe('goal PR publication and merge through manager MCP', () => {
       invalidateGlobalConfigCache();
     });
 
-    function summaryPages() {
-      expect(existsSync(directory), 'The goal PR must have a local summary directory').toBe(true);
-      return readdirSync(directory, { recursive: true, encoding: 'utf8' })
-        .filter((file) => file.endsWith('.html')).map((file) => join(directory, file));
-    }
-
-    function savedSummary() {
-      const pages = summaryPages();
+    async function savedSummary() {
+      const pages = await listSummaryPages(cwd);
       expect(pages).toHaveLength(1);
-      const path = pages[0]!;
-      return { path, html: readFileSync(path, 'utf8') };
+      const { key } = pages[0]!;
+      const page = await readSummaryPage(cwd, key);
+      if (page === undefined) throw new Error('Expected the saved summary page');
+      const metadata = await readSummaryMetadata(cwd, key);
+      return { key, html: page.toString('utf8'), head: metadata?.head };
     }
 
     function fixtureGoalHttpsObservation(repository: string, ref: string, transportLog: string, options: {
@@ -2366,11 +2364,15 @@ if (process.argv[2] === 'get' && fields.has('protocol=http') && fields.has('host
 
       await withServer(cwd, 'manager', createGoalPr);
 
-      const { path, html } = savedSummary();
+      const { key, html } = await savedSummary();
+      expect(key).toBe(summaryKey('pr', summaryPrTarget(pullRequest.url).key));
       expect(html).toContain(sha);
       expect(html).toContain('goal-result.txt');
       expect(html).toContain('later-verification.txt');
       expect(existsSync(join(directory, '.gitignore'))).toBe(true);
+      const files = readdirSync(directory).filter((file) => file.endsWith('.html'));
+      expect(files).toHaveLength(1);
+      const path = join(directory, files[0]!);
       expect(git(cwd, ['check-ignore', '--', path])).toBe(path);
     });
 
@@ -2386,7 +2388,7 @@ if (process.argv[2] === 'get' && fields.has('protocol=http') && fields.has('host
         vi.stubEnv('GIT_COMMITTER_DATE', '2026-10-04T14:44:00Z');
         await withServer(cwd, 'manager', async (client) => {
           await createGoalPr(client);
-          const published = savedSummary();
+          const published = await savedSummary();
           const previousBody = prs[0]!.body;
           const previousHead = sha;
           const reopened = await client.callTool({ name: 'takt_reopen_goal', arguments: { cwd, goalId, reason: '追加作業' } });
@@ -2439,7 +2441,8 @@ if (process.argv[2] === 'get' && fields.has('protocol=http') && fields.has('host
           expect((await listSummaryPages(cwd)).map(({ key }) => key)).toContain(pendingKey);
           const pending = await readSummaryPage(cwd, pendingKey);
           for (const value of [`<code>${sha}</code>`, 'integrated.txt', criterionRow]) expect(pending?.toString()).toContain(value);
-          expect(readFileSync(published.path, 'utf8')).toBe(published.html);
+          expect((await readSummaryPage(cwd, published.key))?.toString('utf8')).toBe(published.html);
+          expect(await readSummaryMetadata(cwd, published.key)).toMatchObject({ head: previousHead });
           expect(prs[0]!.body).toBe(previousBody);
           expect(git(remote, ['rev-parse', branch])).toBe(previousHead);
           expect((await integrate()).isError).toBeUndefined();
@@ -2462,14 +2465,15 @@ if (process.argv[2] === 'get' && fields.has('protocol=http') && fields.has('host
           expect(git(remote, ['rev-parse', branch])).toBe(sha);
           if (publication === 'converges') {
             expect(await readSummaryPage(cwd, pendingKey)).toBeUndefined();
-            const updated = savedSummary();
-            expect(updated.path).toBe(published.path);
+            const updated = await savedSummary();
+            expect(updated).toMatchObject({ key: published.key, head: sha });
             expect(updated.html).toContain(`<code>${sha}</code>`);
             expect(updated.html).toContain(criterionRow);
             expect(publishedSummary().split('\n')).toContain(`- ${criterion} — ${criterionResult}`);
           } else {
             expect(await readSummaryPage(cwd, pendingKey)).toEqual(pending);
-            expect(readFileSync(published.path, 'utf8')).toBe(published.html);
+            expect((await readSummaryPage(cwd, published.key))?.toString('utf8')).toBe(published.html);
+            expect(await readSummaryMetadata(cwd, published.key)).toMatchObject({ head: previousHead });
             expect(prs[0]!.body).toBe(previousBody);
           }
         });
@@ -2479,7 +2483,7 @@ if (process.argv[2] === 'get' && fields.has('protocol=http') && fields.has('host
     it('keeps separate HTML files for the same PR number in different repositories', async () => {
       await withServer(cwd, 'manager', async (client) => {
         await createGoalPr(client);
-        const first = savedSummary();
+        const first = await savedSummary();
 
         const nextGoal = { ...goalRecord(), id: '550e8400-e29b-41d4-a716-446655440001',
           objective: 'Second repository verification', branch: 'takt/second-repository' };
@@ -2516,12 +2520,11 @@ if (process.argv[2] === 'get' && fields.has('protocol=http') && fields.has('host
 
         expect(result.isError, firstTextContent(result.content)).toBeUndefined();
         expect(await new GoalStore(cwd).get(nextGoal.id)).toMatchObject({ pullRequest: nextPr });
-        const pages = summaryPages();
-        expect(pages).toHaveLength(2);
-        expect(pages).toContain(first.path);
-        expect(readFileSync(first.path, 'utf8')).toBe(first.html);
-        const second = pages.find((path) => path !== first.path)!;
-        expect(readFileSync(second, 'utf8')).toContain(nextSha);
+        const second = summaryKey('pr', summaryPrTarget(nextPr.url).key);
+        expect((await listSummaryPages(cwd)).map(({ key }) => key).sort()).toEqual([first.key, second].sort());
+        expect((await readSummaryPage(cwd, first.key))?.toString('utf8')).toBe(first.html);
+        expect((await readSummaryPage(cwd, second))?.toString('utf8')).toContain(nextSha);
+        expect(await readSummaryMetadata(cwd, second)).toMatchObject({ head: nextSha });
       });
     });
     it('honors project YAML disabling the summary despite global enablement', async () => {
@@ -2565,7 +2568,7 @@ if (process.argv[2] === 'get' && fields.has('protocol=http') && fields.has('host
         name: 'pr-summary',
         systemPrompt: expect.stringMatching(/never include secrets, credentials or personal information/iu),
       }));
-      expect(savedSummary().html).toContain('Review');
+      expect((await savedSummary()).html).toContain('Review');
     });
 
     it('keeps the goal completion and its created PR when summary storage fails', async () => {
@@ -2606,7 +2609,7 @@ if (process.argv[2] === 'get' && fields.has('protocol=http') && fields.has('host
       if (next === 'ABORT') {
         expect(existsSync(directory)).toBe(false);
       } else {
-        const { html } = savedSummary();
+        const { html } = await savedSummary();
         expect(html).toContain(before);
         expect(html).toContain('tracked.txt');
         expect(html).toContain('Still present only in the working copy');
@@ -2642,7 +2645,7 @@ if (process.argv[2] === 'get' && fields.has('protocol=http') && fields.has('host
       if (blocked) {
         expect(readFileSync(directory, 'utf8')).toBe('blocks summary storage');
       } else {
-        const { html } = savedSummary();
+        const { html } = await savedSummary();
         expect(html).toContain(git(task!.worktreePath!, ['rev-parse', 'HEAD']));
         expect(html).toContain('clone-result.txt');
         expect(html).toContain('Result written inside the clone');
@@ -2655,7 +2658,7 @@ if (process.argv[2] === 'get' && fields.has('protocol=http') && fields.has('host
 
       await withServer(cwd, 'manager', createGoalPr);
 
-      const { html } = savedSummary();
+      const { html } = await savedSummary();
       const svg = html.match(/<svg\b[^>]*>[\s\S]*?<\/svg>/u)?.[0];
       expect(svg).toMatch(/Draft ready[\s\S]*Publish draft[\s\S]*Result visible/u);
     });
@@ -2672,7 +2675,7 @@ if (process.argv[2] === 'get' && fields.has('protocol=http') && fields.has('host
       try {
         await withServer(cwd, 'manager', createGoalPr);
         expect(await new GoalStore(cwd).get(goalId)).toMatchObject({ status: 'awaiting_merge', pullRequest });
-        const { html } = savedSummary();
+        const { html } = await savedSummary();
         expect(html).toContain(sha);
         expect(html).toContain(installed ? 'Chromium is unavailable' : 'Playwright is unavailable.');
         expect(capture).toHaveBeenCalledOnce();
@@ -2703,7 +2706,7 @@ if (process.argv[2] === 'get' && fields.has('protocol=http') && fields.has('host
 
       await withServer(cwd, 'manager', createGoalPr);
 
-      const criteriaTable = savedSummary().html.match(/<table>[\s\S]*?<\/table>/u)?.[0];
+      const criteriaTable = (await savedSummary()).html.match(/<table>[\s\S]*?<\/table>/u)?.[0];
       for (const output of [criteriaTable, publishedSummary()]) {
         expect(output).toContain('充足 · HTMLに results.txt を確認 · summary.md');
         expect(output).toContain('Not verified by the available reports');
@@ -2719,7 +2722,7 @@ if (process.argv[2] === 'get' && fields.has('protocol=http') && fields.has('host
 
       await withServer(cwd, 'manager', createGoalPr);
 
-      const svg = savedSummary().html.match(/<svg\b[^>]*>[\s\S]*?<\/svg>/u)?.[0];
+      const svg = (await savedSummary()).html.match(/<svg\b[^>]*>[\s\S]*?<\/svg>/u)?.[0];
       expect(svg).toMatch(/Draft ready[\s\S]*Result visible/u);
       expect(svg).not.toMatch(/Example\s+only|Comment\s+only/iu);
     });
@@ -2730,7 +2733,7 @@ if (process.argv[2] === 'get' && fields.has('protocol=http') && fields.has('host
 
       await withServer(cwd, 'manager', createGoalPr);
 
-      for (const [svg] of savedSummary().html.matchAll(/<svg\b[^>]*>[\s\S]*?<\/svg>/gu)) {
+      for (const [svg] of (await savedSummary()).html.matchAll(/<svg\b[^>]*>[\s\S]*?<\/svg>/gu)) {
         expect(svg).not.toMatch(/Invalid\s+source\s+label|Example\s+only/iu);
       }
     });
@@ -2746,7 +2749,7 @@ if (process.argv[2] === 'get' && fields.has('protocol=http') && fields.has('host
 
       await withServer(cwd, 'manager', createGoalPr);
 
-      const { html } = savedSummary();
+      const { html } = await savedSummary();
       expect(html).toMatch(/<svg\b/u);
       expect(html).toContain('Draft ready');
       expect(html).toContain(fakeSecret);
@@ -2770,7 +2773,7 @@ if (process.argv[2] === 'get' && fields.has('protocol=http') && fields.has('host
 
       await withServer(cwd, 'manager', createGoalPr);
 
-      const { html } = savedSummary();
+      const { html } = await savedSummary();
       expect(html).toContain(known);
       expect(html).toContain(formatted);
       const diagram = publishedSummary().match(/(?:`{3,}|~{3,})[ \t]*mermaid\b[^\n]*\n([\s\S]+?)\n[ \t]*(?:`{3,}|~{3,})/iu)?.[1];
@@ -2779,9 +2782,9 @@ if (process.argv[2] === 'get' && fields.has('protocol=http') && fields.has('host
       expect(diagram).not.toContain(formatted);
     });
 
-    it('updates the same HTML and replaces the PR summary after a finishing push', async () => {
+    it('updates the same public summary and replaces the PR body section after a finishing push', async () => {
       await withServer(cwd, 'manager', createGoalPr);
-      const before = savedSummary();
+      const before = await savedSummary();
       expect(before.html).toContain(sha);
       expect(publishedSummary()).toContain(criterion);
       const note = 'Reviewer note to keep verbatim.  ';
@@ -2816,8 +2819,8 @@ if (process.argv[2] === 'get' && fields.has('protocol=http') && fields.has('host
 
       expect(prHeadSha).not.toBe(sha);
       expect(result).toMatchObject({ success: true, headSha: prHeadSha });
-      const updated = savedSummary();
-      expect(updated.path).toBe(before.path);
+      const updated = await savedSummary();
+      expect(updated).toMatchObject({ key: before.key, head: prHeadSha });
       expect(updated.html).toContain(prHeadSha);
       expect(updated.html).toContain('finishing-result.txt');
       const publication = publishedSummary();
@@ -2831,7 +2834,7 @@ if (process.argv[2] === 'get' && fields.has('protocol=http') && fields.has('host
       writeFileSync(join(clone, 'finishing-result.txt'), 'Unpublished verification evidence\n');
       expect(await finish(updatedHead, async () => { throw new Error('Fixture push was rejected'); })).toMatchObject({ success: false });
       expect(git(remote, ['rev-parse', `refs/heads/${branch}`])).toBe(updatedHead);
-      expect(savedSummary()).toEqual(updated);
+      expect(await savedSummary()).toEqual(updated);
       expect(publishedSummary()).toBe(publication);
       expect(prStatus.command.mock.calls.filter(([args]) => args[1] === 'edit')).toEqual([]);
 
@@ -2840,7 +2843,7 @@ if (process.argv[2] === 'get' && fields.has('protocol=http') && fields.has('host
       failBodyEdit = true;
       expect(await finish(updatedHead, push)).toMatchObject({ success: true, headSha: prHeadSha });
       expect(prHeadSha).not.toBe(updatedHead);
-      expect(savedSummary().html).toContain(prHeadSha);
+      expect((await savedSummary()).html).toContain(prHeadSha);
       expect(publishedSummary()).toBe(outdatedPublication);
       expect(prStatus.command.mock.calls.filter(([args]) => args[1] === 'edit')).toHaveLength(1);
     });
@@ -2850,7 +2853,7 @@ if (process.argv[2] === 'get' && fields.has('protocol=http') && fields.has('host
       ['unpublished retry', false], ['unpublished retry', true],
     ] as const)('uses the actual remote head before a %s (push rejected: %s)', async (scenario, rejected) => {
       await withServer(cwd, 'manager', createGoalPr);
-      const before = savedSummary();
+      const before = await savedSummary();
       const clone = join(cwd, '.takt', 'finishing-clone');
       git(cwd, ['clone', '--branch', branch, remote, clone]);
       git(clone, ['config', 'user.name', 'Goal Test']);
@@ -2877,7 +2880,7 @@ if (process.argv[2] === 'get' && fields.has('protocol=http') && fields.has('host
       if (scenario === 'continuous push') {
         expect(await finish()).toMatchObject({ success: true });
         previousHead = git(remote, ['rev-parse', `refs/heads/${branch}`]);
-        expect(savedSummary().html).toContain(previousHead);
+        expect((await savedSummary()).html).toContain(previousHead);
       } else {
         git(clone, ['add', 'first-finishing-result.txt']);
         git(clone, ['commit', '-m', 'Retain an unpublished result']);
@@ -2892,7 +2895,7 @@ if (process.argv[2] === 'get' && fields.has('protocol=http') && fields.has('host
       const note = 'Reviewer note for the next push.  ';
       prs[0]!.body = prs[0]!.body.replace(publishedSummary(), 'Outdated summary for the previous push') + `\n\n${note}`;
       if (scenario === 'continuous push') writeFileSync(join(clone, 'second-finishing-result.txt'), 'Second finishing result\n');
-      const unchangedSummary = savedSummary();
+      const unchangedSummary = await savedSummary();
       const unchangedBody = prs[0]!.body;
       if (rejected) {
         mkdirSync(join(remote, 'hooks'), { recursive: true });
@@ -2905,7 +2908,7 @@ if (process.argv[2] === 'get' && fields.has('protocol=http') && fields.has('host
         expect(result).toMatchObject({ success: false });
         expect(head).toBe(previousHead);
         expect(git(clone, ['rev-parse', 'HEAD'])).not.toBe(head);
-        expect(savedSummary()).toEqual(unchangedSummary);
+        expect(await savedSummary()).toEqual(unchangedSummary);
         expect(prs[0]!.body).toBe(unchangedBody);
         return;
       }
@@ -2913,8 +2916,8 @@ if (process.argv[2] === 'get' && fields.has('protocol=http') && fields.has('host
       expect(head).not.toBe(previousHead);
       if (scenario === 'unpublished retry') expect(head).toBe(context.headSha);
       expect(delayed).toBe(true);
-      expect(savedSummary()).toMatchObject({ path: before.path, html: expect.stringContaining(head) });
-      expect(savedSummary().html).toContain(scenario === 'continuous push' ? 'second-finishing-result.txt' : 'first-finishing-result.txt');
+      expect(await savedSummary()).toMatchObject({ key: before.key, head: head, html: expect.stringContaining(head) });
+      expect((await savedSummary()).html).toContain(scenario === 'continuous push' ? 'second-finishing-result.txt' : 'first-finishing-result.txt');
       expect(publishedSummary()).toContain(criterion);
       expect(prs[0]!.body).toContain(note);
     });
@@ -2953,7 +2956,7 @@ if (process.argv[2] === 'get' && fields.has('protocol=http') && fields.has('host
           failBodyEdit = false;
         }
         const sent = vi.spyOn(goalNotifications, 'sendSavedGoalNotifications').mockResolvedValue();
-        const before = savedSummary();
+        const before = await savedSummary();
         const previousHead = sha;
         prs[0]!.body = prs[0]!.body.replace(publishedSummary(), 'Outdated goal summary');
         const previousBody = prs[0]!.body;
@@ -3065,7 +3068,7 @@ if (args[4] === 'url,headRefOid') {
         if (checksReconciliation) expect(sent.mock.calls[0]![4]).toBe(response === 'old head' ? true : undefined);
         if (!succeeds) {
           expect(prStatus.command.mock.calls.filter(([args]) => args[1] === 'edit')).toEqual([]);
-          expect(savedSummary()).toEqual(before);
+          expect(await savedSummary()).toEqual(before);
           expect(prs[0]!.body).toBe(previousBody);
           const saved = await new GoalStore(cwd).get(goalId);
           expect(saved).toMatchObject({ pullRequest });
@@ -3085,8 +3088,8 @@ if (args[4] === 'url,headRefOid') {
           return;
         }
         expect(await new GoalStore(cwd).get(goalId)).toMatchObject({ status: 'awaiting_merge', pullRequest, completion: { goalSha: sha } });
-        expect(savedSummary()).toMatchObject({ path: before.path, html: expect.stringContaining(sha) });
-        expect(savedSummary().html).toContain('new-result.txt');
+        expect(await savedSummary()).toMatchObject({ key: before.key, head: sha, html: expect.stringContaining(sha) });
+        expect((await savedSummary()).html).toContain('new-result.txt');
         expect(publishedSummary()).toContain(criterion);
         expect(prs[0]!.body).not.toContain('Outdated goal summary');
       });
@@ -3124,7 +3127,7 @@ if (args[4] === 'url,headRefOid') {
           : scenario.startsWith('username-other:') ? 'other' : 'matching';
         const refUnavailable = response.startsWith('ref unavailable');
         const mismatchedCandidate = response === 'different pre-push PR';
-        const oldHtml = savedSummary();
+        const oldHtml = await savedSummary();
         const oldHead = sha;
         const oldSummary = 'Previous summary';
         prs[0]!.body = prs[0]!.body.replace(publishedSummary(), oldSummary);
@@ -3266,11 +3269,11 @@ process.exit(spawnSync(service, [remote], { stdio: 'inherit' }).status ?? 1);
         const edits = prStatus.command.mock.calls.filter(([args]) => args[1] === 'edit');
         if (response === 'converges' || response === 'ref unavailable with current SHA') {
           expect(edits.map(([args]) => args[2])).toEqual([pullRequest.url, pullRequest.url]);
-          expect(savedSummary().html).toContain(sha);
-          expect(savedSummary().html).toContain('updated.txt');
+          expect((await savedSummary()).html).toContain(sha);
+          expect((await savedSummary()).html).toContain('updated.txt');
           expect(publishedSummary()).toContain(criterion);
         } else {
-          expect(savedSummary()).toEqual(oldHtml);
+          expect(await savedSummary()).toEqual(oldHtml);
           if (response === 'publication deadline') {
             expect(edits.map(([args]) => args[2])).toEqual([pullRequest.url]);
             expect(publishedSummary()).toBe(oldSummary);
@@ -3290,7 +3293,7 @@ process.exit(spawnSync(service, [remote], { stdio: 'inherit' }).status ?? 1);
     ] as const)('handles a goal %s with %s PR details', async (scenario, response) => {
       await withServer(cwd, 'manager', async (client) => {
         await createGoalPr(client);
-        const before = savedSummary();
+        const before = await savedSummary();
         const oldHead = sha;
         const note = 'Review notes outside of the summary.  ';
         prs[0]!.body = prs[0]!.body.replace(publishedSummary(), 'Outdated goal summary') + `\n\n${note}`;
@@ -3344,13 +3347,13 @@ process.exit(spawnSync(service, [remote], { stdio: 'inherit' }).status ?? 1);
         expect(prs[0]!.body).toContain(note);
         if (response !== 'delayed') {
           expect(delayedReads).toBe(response === 'deadline' ? 2 : 1);
-          expect(savedSummary()).toEqual(before);
+          expect(await savedSummary()).toEqual(before);
           expect(publishedSummary()).toContain('Outdated goal summary');
           return;
         }
         expect(delayedReads).toBe(1);
-        expect(savedSummary()).toMatchObject({ path: before.path, html: expect.stringContaining(sha) });
-        expect(savedSummary().html).toContain('goal-update.txt');
+        expect(await savedSummary()).toMatchObject({ key: before.key, head: sha, html: expect.stringContaining(sha) });
+        expect((await savedSummary()).html).toContain('goal-update.txt');
         expect(publishedSummary()).toContain(criterion);
       });
     });
@@ -3378,7 +3381,7 @@ process.exit(spawnSync(service, [remote], { stdio: 'inherit' }).status ?? 1);
 
       await withServer(cwd, 'manager', createGoalPr);
 
-      expect(savedSummary().html).toContain(sha);
+      expect((await savedSummary()).html).toContain(sha);
       expect(prs[0]!.body.slice(prs[0]!.body.indexOf(fence))).toBe(fence);
     });
   });

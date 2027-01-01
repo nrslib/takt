@@ -366,7 +366,8 @@ function confirmedGitHubAttachmentWrite(error: unknown, target: SummaryPrTarget)
 
 type AttachmentFinalization = ConfirmedSummaryImages | PartialSummaryImages;
 type AttachmentAttemptResult = AttachmentFinalization | 'retry';
-export type RunPublicationAttempt = <T>(attempt: () => Promise<T>) => Promise<T>;
+export type SummaryEditAuthorization = () => Promise<void>;
+export type RunPublicationAttempt = <T>(attempt: (authorize?: SummaryEditAuthorization) => Promise<T>) => Promise<T>;
 
 export async function completePartialGitHubAttachment(
   cwd: string, target: SummaryPrTarget, partial: PartialSummaryImages, signal: AbortSignal,
@@ -375,7 +376,7 @@ export async function completePartialGitHubAttachment(
   if (target.gitlab !== undefined || target.key !== partial.target) return partial;
   try {
     while (!signal.aborted) {
-      const result = await runAttempt<AttachmentAttemptResult>(async () => {
+      const result = await runAttempt<AttachmentAttemptResult>(async (authorize) => {
         let body: string;
         try {
           body = await readSummaryBody(cwd, target, signal);
@@ -386,7 +387,7 @@ export async function completePartialGitHubAttachment(
         if (references === undefined) return partial;
         const publication = publishedImageResults(target, partial, partial.digests, references);
         await writePublicSummary(cwd, target, partial,
-          [partial.text, ...publication.images.map(({ reference }) => reference)].join('\n\n'), body, signal);
+          [partial.text, ...publication.images.map(({ reference }) => reference)].join('\n\n'), body, signal, authorize);
         return publication;
       });
       if (result !== 'retry') return result;
@@ -404,7 +405,7 @@ async function publishGitHubImages(
   retained: PublishedSummaryImages | undefined,
 ): Promise<PublishedSummaryImages> {
   const workingDirectories = [cwd, await realpath(cwd)];
-  const initial = await runAttempt(async () => {
+  const initial = await runAttempt(async (authorize) => {
     const body = await readSummaryBody(cwd, target, signal);
     const files = githubAttachmentPaths(temporary, workingDirectories, replacePublicSummary(body, text), screenshots.length);
     for (const [index, image] of screenshots.entries()) await writeFile(files[index]!, image, { mode: 0o600 });
@@ -414,6 +415,8 @@ async function publishGitHubImages(
     await writeFile(bodyFile, replacePublicSummary(body, [text, ...relativeReferences].join('\n\n')), { mode: 0o600 });
     await verifyPublicationHead(cwd, target, observed, signal);
     const attachments = files.flatMap((file) => ['--attach', file]);
+    await authorize?.();
+    signal.throwIfAborted();
     let result: 'succeeded' | 'partial' | 'failed' = 'succeeded';
     try {
       await runPrCommand(['pr', 'edit', target.url, '--body-file', bodyFile, ...attachments], cwd,
@@ -432,7 +435,7 @@ async function publishGitHubImages(
     }, signal, runAttempt);
   }
   if (initial.result === 'failed') {
-    return runAttempt(async () => {
+    return runAttempt(async (authorize) => {
       const body = await readSummaryBody(cwd, target, signal);
       const current = managedImageReferences(body, 'github', text, initial.relativeReferences);
       const fresh = new Map<number, string>();
@@ -447,7 +450,7 @@ async function publishGitHubImages(
         }
       }
       const publication = publishedImageResults(target, observed, digests, fresh, previous);
-      await writePublicSummary(cwd, target, observed, summaryWithImageLinks(text, publication), body, signal);
+      await writePublicSummary(cwd, target, observed, summaryWithImageLinks(text, publication), body, signal, authorize);
       return publication;
     });
   }
@@ -477,11 +480,11 @@ async function publishWithImages(
     const files = screenshots.map((_, index) => join(temporary, 'takt-screenshot-' + (index + 1) + '.png'));
     for (const [index, image] of screenshots.entries()) await writeFile(files[index]!, image, { mode: 0o600 });
     const fresh = await uploadGitLabImages(cwd, target, observed, signal, files);
-    return await runAttempt(async () => {
+    return await runAttempt(async (authorize) => {
       const body = await readSummaryBody(cwd, target, signal);
       const previous = retainedImageReferences(retained, target, observed, digests, body);
       const publication = publishedImageResults(target, observed, digests, fresh, previous);
-      await writePublicSummary(cwd, target, observed, summaryWithImageLinks(text, publication), body, signal);
+      await writePublicSummary(cwd, target, observed, summaryWithImageLinks(text, publication), body, signal, authorize);
       return publication;
     });
   } finally {
@@ -518,10 +521,13 @@ function githubAttachmentPaths(directory: string, workingDirectories: readonly s
 
 async function writePublicSummary(
   cwd: string, target: SummaryPrTarget, observed: RemoteSummaryPr, text: string | undefined, previous: string, signal: AbortSignal,
+  authorize: SummaryEditAuthorization | undefined,
 ): Promise<void> {
   const body = replacePublicSummary(previous, text);
   if (body === previous) return;
   await verifyPublicationHead(cwd, target, observed, signal);
+  await authorize?.();
+  signal.throwIfAborted();
   if (target.gitlab !== undefined) {
     await gitlab(cwd, target, signal, 'merge-request', ['--method', 'PUT', '--raw-field', 'description=' + body]);
   } else {
@@ -537,9 +543,9 @@ export async function updatePublicSummary(
   if (text !== undefined && images.length > 0) {
     return publishWithImages(cwd, target, observed, text, images, signal, runAttempt, retained);
   }
-  await runAttempt(async () => {
+  await runAttempt(async (authorize) => {
     const previous = await readSummaryBody(cwd, target, signal);
-    await writePublicSummary(cwd, target, observed, text, previous, signal);
+    await writePublicSummary(cwd, target, observed, text, previous, signal, authorize);
   });
   return undefined;
 }

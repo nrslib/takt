@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createInterface } from 'node:readline';
 import { PassThrough } from 'node:stream';
 import type { TellableRunningTask } from '../features/tasks/liveIntervention.js';
+import { getLabel } from '../shared/i18n/index.js';
 import { getDisplayWidth } from '../shared/utils/text.js';
 import { makeSessionContext } from './test-helpers.js';
 
@@ -85,6 +86,7 @@ const alternateTarget = {
 } as unknown as TellableRunningTask;
 
 describe('runTellCommand', () => {
+  const exclusionHeading = getLabel('tui.errors.tellExcluded', 'en', { tasks: '' }).trim();
   let savedStdinIsTTY: boolean | undefined;
   let savedStdoutIsTTY: boolean | undefined;
   let savedStdoutColumns: number | undefined;
@@ -146,7 +148,7 @@ describe('runTellCommand', () => {
       history: [],
     });
 
-    expect(notice).toContain('interactive terminal');
+    expect(notice).toBe(getLabel('tui.errors.tellRequiresTty', 'en'));
     expect(mockCallAIWithRetry).not.toHaveBeenCalled();
     expect(mockInspectTellableRunningTasks).not.toHaveBeenCalled();
     expect(mockSelectOption).not.toHaveBeenCalled();
@@ -170,7 +172,7 @@ describe('runTellCommand', () => {
 
     expect(mockConfirmWithCancel).toHaveBeenCalledOnce();
     expect(mockIssueTellableRunningTask).not.toHaveBeenCalled();
-    expect(notice).toContain('was not sent');
+    expect(notice).toBe(getLabel('tui.errors.tellCancelled', 'en'));
     expect(mockCallAIWithRetry).toHaveBeenCalledOnce();
   });
 
@@ -184,8 +186,7 @@ describe('runTellCommand', () => {
       history: [],
     });
 
-    expect(notice).toContain('/tell');
-    expect(notice).toContain('TTY');
+    expect(notice).toBe(getLabel('tui.errors.tellRequiresTty', 'ja'));
     expect(mockInspectTellableRunningTasks).not.toHaveBeenCalled();
     expect(mockIssueTellableRunningTask).not.toHaveBeenCalled();
   });
@@ -202,7 +203,7 @@ describe('runTellCommand', () => {
 
     expect(mockSelectOption).not.toHaveBeenCalled();
     expect(mockSelectOptionWithDefault).not.toHaveBeenCalled();
-    expect(mockConfirmWithCancel).toHaveBeenCalledWith(expect.not.stringContaining('Running tasks excluded from /tell'));
+    expect(mockConfirmWithCancel).toHaveBeenCalledWith(expect.not.stringContaining(exclusionHeading));
     expect(mockConfirmWithCancel).toHaveBeenCalledWith(expect.stringContaining('Current step: implement'));
     expect(mockIssueTellableRunningTask).toHaveBeenCalledWith(
       '/project',
@@ -353,7 +354,7 @@ describe('runTellCommand', () => {
     const notice = await runTellCommand({ cwd: '/project', lang: 'en', inlineText: 'Update this.', history: [], sessionContext: makeSessionContext() });
     expect(notice).toContain('provider unavailable');
     if (hasExcluded) expect(notice).toContain('local-task: not a worktree clone');
-    else expect(notice).not.toContain('Running tasks excluded from /tell');
+    else expect(notice).not.toContain(exclusionHeading);
     expect(mockSelectOption).not.toHaveBeenCalled();
     expect(mockSelectOptionWithDefault).not.toHaveBeenCalled();
     expect(mockConfirmWithCancel).not.toHaveBeenCalled();
@@ -367,7 +368,7 @@ describe('runTellCommand', () => {
     const notice = await runTellCommand({ cwd: '/project', lang: 'en', inlineText: 'Update payments.', history: [], sessionContext: makeSessionContext() });
     expect(notice).toContain('generated');
     if (hasExcluded) expect(notice).toContain('local-task: not a worktree clone');
-    else expect(notice).not.toContain('Running tasks excluded from /tell');
+    else expect(notice).not.toContain(exclusionHeading);
     expect(mockSelectOption).not.toHaveBeenCalled();
     expect(mockSelectOptionWithDefault).not.toHaveBeenCalled();
     expect(mockConfirmWithCancel).not.toHaveBeenCalled();
@@ -474,8 +475,7 @@ describe('runTellCommand', () => {
       });
 
       expect(notice).toContain(reason);
-      expect(notice).toMatch(lang === 'en' ? /failed to select/i : /送信先選択に失敗/);
-      expect(notice).toMatch(lang === 'en' ? /no instruction was sent/i : /送信されていません/);
+      expect(notice).toBe(getLabel('tui.errors.tellSelectionFailed', lang, { error: reason }));
       expect(selector).toHaveBeenCalledTimes(1);
       expect(mockCallAIWithRetry).toHaveBeenCalledTimes(2);
       expect(mockConfirmWithCancel).not.toHaveBeenCalled();
@@ -500,7 +500,7 @@ describe('runTellCommand', () => {
       expect(mockConfirmWithCancel).toHaveBeenCalledWith(expect.stringContaining(target.runSlug));
       expect(mockConfirmWithCancel).toHaveBeenCalledWith(expect.stringContaining('Generated standalone instruction.'));
       expect(notice).toContain('confirmation unavailable');
-      expect(notice).toMatch(lang === 'en' ? /was not sent/i : /送信されませんでした/);
+      expect(notice).toBe(getLabel('tui.errors.tellStale', lang, { error: 'confirmation unavailable' }));
       expect(mockIssueTellableRunningTask).not.toHaveBeenCalled();
     });
   });
@@ -539,7 +539,7 @@ describe('runTellCommand', () => {
       ...(preferred ? { preferredRunSlug: target.runSlug } : {}),
     });
 
-    expect(notice).toContain('was not sent');
+    expect(notice).toBe(getLabel('tui.errors.tellCancelled', 'en'));
     expect(mockCallAIWithRetry).toHaveBeenCalledTimes(2);
     expect(mockConfirmWithCancel).not.toHaveBeenCalled();
     expect(mockIssueTellableRunningTask).not.toHaveBeenCalled();
@@ -618,7 +618,7 @@ describe('runTellCommand', () => {
     expect(mockCallAIWithRetry).toHaveBeenCalledTimes(3);
     const [prompt, options] = mockSelectOption.mock.calls[0]!;
     expect(String(prompt)).toMatch(reason);
-    expect(String(prompt)).not.toContain('Running tasks excluded from /tell');
+    expect(String(prompt)).not.toContain(exclusionHeading);
     expect(options).toEqual(expect.arrayContaining([expect.objectContaining({ value: alternateTarget.runSlug })]));
     expect(mockConfirmWithCancel).toHaveBeenCalledWith(expect.stringContaining('payments-run'));
     expect(mockIssueTellableRunningTask).toHaveBeenCalledWith('/project', alternateTarget.runSlug, 'Generated standalone instruction.');
@@ -682,8 +682,8 @@ describe('runTellCommand', () => {
 
     const prompt = String(mockSelectOption.mock.calls[0]?.[0]);
     expect(prompt).toContain('target unavailable');
-    expect(prompt).toContain('Select the running task');
-    expect(prompt).not.toContain('Running tasks excluded from /tell');
+    expect(prompt).toContain(getLabel('tui.tell.selectPrompt', 'en'));
+    expect(prompt).not.toContain('excluded-0');
     const headerRows = 2 + [...prompt.split('\n'), '  (↑↓ to move, Enter to select)']
       .reduce((rows, line) => rows + Math.max(1, Math.ceil(terminalTextWidth(line) / 80)), 0);
     expect(headerRows + 7).toBeLessThanOrEqual(12);
@@ -738,7 +738,7 @@ describe('runTellCommand', () => {
     expect(mockSelectOption).toHaveBeenCalledOnce();
     expect(String(mockSelectOption.mock.calls[0]?.[0])).not.toContain('local-task: not a worktree clone');
     expect(mockConfirmWithCancel).toHaveBeenCalledWith(expect.stringContaining('local-task: not a worktree clone'));
-    expect(notice).toContain('was not sent');
+    expect(notice).toBe(getLabel('tui.errors.tellCancelled', 'en'));
     expect(mockIssueTellableRunningTask).not.toHaveBeenCalled();
   });
 
@@ -841,7 +841,7 @@ describe('runTellCommand', () => {
     expect(mockConfirmWithCancel).toHaveBeenCalledWith(expect.stringContaining('local-task: not a worktree clone'));
     expect(mockConfirmWithCancel).toHaveBeenCalledWith(expect.stringContaining(target.runSlug));
     expect(mockIssueTellableRunningTask).not.toHaveBeenCalled();
-    expect(notice).toContain('was not sent');
+    expect(notice).toBe(getLabel('tui.errors.tellCancelled', 'en'));
   });
 
   it('shows excluded tasks before confirming an AI-selected target', async () => {
@@ -898,50 +898,23 @@ describe('runTellCommand', () => {
       sessionContext: makeSessionContext(),
     });
 
-    expect(notice).toContain('No running worktree-clone task');
+    expect(notice).toContain(getLabel('tui.errors.tellNoCandidates', 'en'));
     expect(notice).toContain('local-task: not a worktree clone');
     expect(mockIssueTellableRunningTask).not.toHaveBeenCalled();
   });
 
-  it('reports no candidates for a bare /tell without resolving content', async () => {
+  it.each(['bare', 'history'])('reports no candidates before resolving a %s /tell instruction', async (source) => {
     mockInspectTellableRunningTasks.mockReturnValue({ tasks: [], excluded: [] });
 
     const notice = await runTellCommand({
       cwd: '/project',
       lang: 'en',
       inlineText: '',
-      history: [],
+      history: source === 'bare' ? [] : [{ role: 'user', content: 'Discuss the change.' }],
+      sessionContext: source === 'bare' ? undefined : makeSessionContext(),
     });
 
-    expect(notice).toContain('No running worktree-clone task');
-    expect(notice).not.toContain('Running tasks excluded from /tell');
-    expect(mockInspectTellableRunningTasks).toHaveBeenCalledWith('/project');
-    expect(mockCallAIWithRetry).not.toHaveBeenCalled();
-    expect(mockSelectOption).not.toHaveBeenCalled();
-    expect(mockSelectOptionWithDefault).not.toHaveBeenCalled();
-    expect(mockConfirmWithCancel).not.toHaveBeenCalled();
-    expect(mockIssueTellableRunningTask).not.toHaveBeenCalled();
-  });
-
-  it('reports no candidates before provider generation', async () => {
-    mockInspectTellableRunningTasks.mockReturnValue({ tasks: [], excluded: [] });
-
-    const notice = await runTellCommand({
-      cwd: '/project',
-      lang: 'en',
-      inlineText: '',
-      history: [{ role: 'user', content: 'Discuss the change.' }],
-      sessionContext: {
-        provider: {} as never,
-        providerType: 'mock',
-        model: 'mock-model',
-        lang: 'en',
-        personaName: 'assistant',
-        sessionId: undefined,
-      },
-    });
-
-    expect(notice).toContain('No running worktree-clone task');
+    expect(notice).toBe(getLabel('tui.errors.tellNoCandidates', 'en'));
     expect(mockInspectTellableRunningTasks).toHaveBeenCalledWith('/project');
     expect(mockCallAIWithRetry).not.toHaveBeenCalled();
     expect(mockSelectOption).not.toHaveBeenCalled();

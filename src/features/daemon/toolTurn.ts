@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { TurnIdentity } from '../../core/daemon/messages.js';
 import { MAX_TOOL_DESCRIPTION_LENGTH, type ConversationActivity, type ConversationToolEvent } from '../../shared/types/conversation-activity.js';
 import type { ToolActivityEntry, ToolActivityTurnState } from '../../shared/tool-activity/types.js';
+import { previewResponseTool, selectRecentResponseTools } from '../../shared/tool-activity/response-preview.js';
 import type { PortOutput } from '../manager/conversationPort.js';
 import {
   createBoundedSensitiveValues, createSensitiveTextStreamRedactor, sanitizeSensitiveValueWithKnownValues, type SensitiveTextStreamRedactor,
@@ -97,6 +98,13 @@ export class ToolTurn {
       : sanitizeNormalizedToolResultText(activity.description, normalized)
         .slice(0, MAX_TOOL_DESCRIPTION_LENGTH).replace(/[\uD800-\uDBFF]$/u, '');
     return { kind: 'tool', tool, ...(description === undefined || description === '' ? {} : { description }) };
+  }
+
+  responseToolPreviews() {
+    const entries = [...this.completed, ...Array.from(this.active.values(), ({ entry }) => entry)];
+    const tools = selectRecentResponseTools(entries).map((entry) =>
+      previewResponseTool(entry.status === 'running' ? { ...entry, output: '' } : entry));
+    return { operationId: this.turn.operationId, generation: this.turn.generation, tools };
   }
 
   snapshot(): ToolActivityTurnState {

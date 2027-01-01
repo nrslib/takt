@@ -31,6 +31,7 @@ export interface InjectedReport {
   readonly path?: string;
   /** A current host snapshot of a public report from a run without execution-version records. */
   readonly legacyPublicBody?: true;
+  readonly discovered?: true;
   readonly history?: string;
   readonly kind?: 'history';
   readonly reference: string;
@@ -69,6 +70,7 @@ export interface PreparedInstruction {
 
 /** A step's instruction with the review scope it was built from, so later identity uses that same scope. */
 export interface PreparedStepInstruction extends PreparedInstruction {
+  readonly declaredReports?: readonly InjectedReport[];
   readonly reviewScope: TaskReviewScope;
 }
 

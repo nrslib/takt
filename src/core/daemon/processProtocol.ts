@@ -95,7 +95,7 @@ const operationResult = z.discriminatedUnion('kind', [
 const outcome = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('deferred') }).strict(),
   z.object({ kind: z.literal('completed'), result: operationResult, change: change.optional(),
-    proposalEvent: z.object({ proposals: z.array(PendingSummarySchema), message: text.min(1) }).strict().optional() }).strict(),
+    proposalEvent: z.object({ proposals: z.array(PendingSummarySchema), message: text.min(1), redisplay: z.literal(true).optional() }).strict().optional() }).strict(),
   z.object({ kind: z.literal('failed'), message: text, change: change.optional() }).strict(),
   z.object({ kind: z.literal('interrupted'), message: text.optional(), change: change.optional() }).strict(),
 ]) satisfies z.ZodType<TurnOutcome>;
@@ -119,7 +119,7 @@ const stateRequest = z.discriminatedUnion('kind', [
 ]);
 const admission = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('accepted'), eventId: id, operationId: id, acceptedSequence: version.refine((v) => v > 0), queuedMessageCount: version.refine((v) => v > 0).optional(), terminalReplay: z.literal(true).optional() }).strict(),
-  z.object({ kind: z.literal('rejected'), reason: z.enum(['capacity', 'storage', 'stopping', 'request_conflict', 'verification_pending']) }).strict(),
+  z.object({ kind: z.literal('rejected'), reason: z.enum(['capacity', 'storage', 'stopping', 'request_conflict', 'verification_pending', 'conversation_busy']) }).strict(),
 ]);
 const stateReply = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('goal_revised'), goalId: z.uuid(), version: version.refine((value) => value > 0), notificationPending: z.boolean() }).strict(),

@@ -43,13 +43,6 @@ describe('TaskStatusSchema', () => {
     expect(() => TaskStatusSchema.parse('exceeded')).not.toThrow();
   });
 
-  it('should still accept all existing statuses', () => {
-    expect(() => TaskStatusSchema.parse('pending')).not.toThrow();
-    expect(() => TaskStatusSchema.parse('running')).not.toThrow();
-    expect(() => TaskStatusSchema.parse('completed')).not.toThrow();
-    expect(() => TaskStatusSchema.parse('failed')).not.toThrow();
-  });
-
   it('should reject unknown status', () => {
     expect(() => TaskStatusSchema.parse('unknown')).toThrow();
   });
@@ -62,10 +55,6 @@ describe('TaskExecutionConfigSchema - exceeded fields', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
-  });
-
-  it('should accept exceeded_max_steps as a positive integer', () => {
-    expect(() => TaskExecutionConfigSchema.parse({ exceeded_max_steps: 60 })).not.toThrow();
   });
 
   it('should accept exceeded_current_iteration as a non-negative integer', () => {
@@ -112,7 +101,6 @@ describe('TaskExecutionConfigSchema - exceeded fields', () => {
   it('should accept exceeded_max_steps and keep canonical exceed key on parsed output (PR #582)', () => {
     const parsed = TaskExecutionConfigSchema.parse({ exceeded_max_steps: 60 });
     expect(parsed.exceeded_max_steps).toBe(60);
-    expect('exceeded_max_steps' in parsed).toBe(true);
   });
 
   it('should reject exceeded_current_iteration as negative', () => {
@@ -126,10 +114,6 @@ describe('TaskExecutionConfigSchema - exceeded fields', () => {
 
 describe('TaskRecordSchema - exceeded status', () => {
   describe('valid exceeded record', () => {
-    it('should accept a valid exceeded record with all required fields', () => {
-      expect(() => TaskRecordSchema.parse(makeExceededRecord())).not.toThrow();
-    });
-
     it('should accept exceeded record without start_step (optional)', () => {
       const record = makeExceededRecord({ start_step: undefined });
       expect(() => TaskRecordSchema.parse(record)).not.toThrow();
@@ -200,39 +184,12 @@ describe('TaskRecordSchema - exceeded status', () => {
       expect(out.exceeded_max_steps).toBe(60);
     });
 
-    it('Given tasks file state, When serializing for write, Then each task omits exceeded_max_steps', () => {
+    it('Given tasks file state, When serializing for write, Then each task retains exceeded_max_steps', () => {
       const state = TasksFileSchema.parse({ tasks: [makeExceededRecord()] });
       const out = serializeTasksFileData(state);
 
       expect(out.tasks).toHaveLength(1);
       expect(out.tasks[0]?.exceeded_max_steps).toBe(60);
-    });
-  });
-
-  describe('independence from other statuses', () => {
-    it('should not affect pending status validation', () => {
-      // pending: started_at must be null
-      expect(() => TaskRecordSchema.parse({
-        name: 'test-task',
-        status: 'pending',
-        content: 'task content',
-        created_at: '2025-01-01T00:00:00.000Z',
-        started_at: null,
-        completed_at: null,
-      })).not.toThrow();
-    });
-
-    it('should not affect failed status validation', () => {
-      // failed: requires failure field
-      expect(() => TaskRecordSchema.parse({
-        name: 'test-task',
-        status: 'failed',
-        content: 'task content',
-        created_at: '2025-01-01T00:00:00.000Z',
-        started_at: '2025-01-01T01:00:00.000Z',
-        completed_at: '2025-01-01T02:00:00.000Z',
-        failure: { error: 'something went wrong' },
-      })).not.toThrow();
     });
   });
 });

@@ -146,7 +146,7 @@ async function executeTaskAndCompleteWithDetailsInScope(
         taskPrefix: parallelOptions?.taskPrefix,
         taskColorIndex: parallelOptions?.taskColorIndex,
         taskDisplayLabel: parallelOptions?.taskDisplayLabel,
-      });
+      }, parallelOptions?.ciSlot);
       return { success: result.success,
         ...(result.completion === undefined ? {} : {
           completion: result.completion, runSlug: result.runSlug, failureReason: result.completion.failureReason,

@@ -49,7 +49,7 @@
 ```
 
 - Record every submitted finding ID exactly once in Decision for Each Finding
-- Include rows from Non-Finding Concerns (Unverified Scope in testing-review) in the report only when their Classification column is plan-caveat-carry-forward. Omit explanations of all other rows from the report
+- For Non-Finding Concerns (Unverified Scope in testing-review), adjudicate plan-caveat-carry-forward rows and preserve the source, evidence, and question of each `output-privacy-question` in the Decision Summary. Do not count these questions as findings, repairs, or reasons to replan. Omit all other rows
 - Record problems accepted through adjudication in Problems to Repair. Do not copy an item from history as an accepted problem merely because it appears there
 - Omit Problems to Repair when no repair is required
 - Carry the source, reason, and applicable scope of each entry in the supplied previous decision's Guarantees Not Adopted into this section even when the latest review does not resubmit that guarantee. Identify the decision maker from the recorded source; inclusion in a previous adjudication alone does not make it a human decision. Also record supplied human decisions and guarantees or methods declined in this adjudication. If revising an entry, state the changed requirement, new concrete evidence defeating its premise, or the new case's relationship to its applicable scope. Omit this section when no such decision is supplied or made. Another run can carry it forward only if this report is supplied as an input

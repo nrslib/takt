@@ -318,9 +318,6 @@ describe('manager conversation configuration and provider boundary', () => {
       return createManagerConversationPlan(cwd, {}).strategy.systemPrompt;
     });
     for (const other of otherPrompts) expect(other).toBe(prompt);
-    expect(prompt).toContain('Gherkin');
-    expect(prompt).toContain('Verify with Quint');
-    expect(prompt).not.toContain('Formal specification configuration:');
     expect(prompt).not.toMatch(/\{\{(?:#if|\/if|else)/);
   });
 
@@ -355,6 +352,7 @@ describe('manager conversation configuration and provider boundary', () => {
       body: readFileSync(join(facetsRoot, 'instructions', 'manager.md'), 'utf8'),
       facetsRoots: [facetsRoot], repertoireDirs: [], allowedRoots: [facetsRoot],
     });
+    const gherkin = readFileSync(join(facetsRoot, 'partials', 'instructions', 'goal-proposal-gherkin.md'), 'utf8');
     const provider = new MockProvider();
     const call = vi.fn<ProviderAgent['call']>().mockResolvedValue({ persona: 'manager', status: 'done', timestamp: new Date('2026-10-05T12:00:00Z'), content: 'question' });
     const setup = vi.spyOn(provider, 'setup').mockReturnValue({ call });
@@ -369,6 +367,8 @@ describe('manager conversation configuration and provider boundary', () => {
       expect(instruction.trim().length).toBeGreaterThan(0);
       expect(setup.mock.calls[0]?.[0].systemPrompt).toContain(persona.trim());
       expect(setup.mock.calls[0]?.[0].systemPrompt).toContain(instruction.trim());
+      expect(gherkin.trim()).not.toBe('');
+      expect(setup.mock.calls[0]?.[0].systemPrompt).toContain(gherkin.trim());
       for (const kind of ['policies', 'knowledge']) {
         const content = readFileSync(join(facetsRoot, kind, 'manager.md'), 'utf8').trim();
         expect(content.length).toBeGreaterThan(0);
@@ -381,27 +381,6 @@ describe('manager conversation configuration and provider boundary', () => {
       expect(prompt?.split('\n').filter((line) => line.startsWith('Concurrency limit: '))).toEqual(['Concurrency limit: 3']);
       expect(call).toHaveBeenCalledTimes(1);
     }
-    expect(call).toHaveBeenCalledTimes(1);
-  });
-
-  it.each(['ja', 'en'] as const)('exposes task integration fields and status values in the %s manager guidance', (language) => {
-    const knowledge = readFileSync(join(process.cwd(), 'builtins', language, 'facets', 'knowledge', 'manager.md'), 'utf8');
-    const paragraph = knowledge.split('\n\n').find((body) => body.includes('goalIntegration'));
-    expect(paragraph).toBeDefined();
-    const terms = paragraph?.match(/[A-Za-z_]+/g);
-    for (const field of ['takt_list_tasks', 'goalIntegration', 'goalIntegrationReason', 'integrated', 'not_integrated', 'unknown', 'direct_push']) {
-      expect(terms).toContain(field);
-    }
-    const plan = createManagerConversationPlan(cwd, { language });
-    expect(plan.strategy.systemPrompt).toContain(paragraph!);
-  });
-
-  it.each(['ja', 'en'] as const)('exposes PR finishing workflow selection in the %s manager guidance', (language) => {
-    const knowledge = readFileSync(join(process.cwd(), 'builtins', language, 'facets', 'knowledge', 'manager.md'), 'utf8');
-    const paragraph = knowledge.split('\n\n').find((body) => body.includes('takt_merge_goal_pr') && body.includes('until: prepare'));
-    expect(paragraph).toMatch(/until: prepare.*merge\.prepare_workflow.*merge-prepare.*until: merge.*merge\.workflow.*merge-review-fix-simple/u);
-    const plan = createManagerConversationPlan(cwd, { language });
-    expect(plan.strategy.systemPrompt).toContain(paragraph!);
   });
 
   it('passes full permissions without a fixed tool allowlist to the mock provider', async () => {

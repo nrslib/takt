@@ -64,6 +64,9 @@ import * as providers from '../infra/providers/index.js';
 import type { ProviderAgent } from '../infra/providers/types.js';
 import { makeProvider } from './test-helpers.js';
 import { firstTextContent } from './helpers/mcp-content.js';
+import { makeGoalRequest } from '../features/manager/goalProposalRequest.js';
+import * as repositoryDirectory from '../infra/task/repositoryDirectory.js';
+import { getLabel } from '../shared/i18n/index.js';
 
 const turnData = (prompt: string) => JSON.parse(prompt.slice(prompt.lastIndexOf('\n\n') + 2));
 const ipc = vi.hoisted(() => ({ initializingCount: 0 }));
@@ -880,6 +883,24 @@ it.each(['interrupt', 'shutdown'] as const)('persists interrupted manager contex
   expect((await new ConversationStateStore(f.directory).read(f.id))?.state).toMatchObject({ interruptedMessage: null });
 });
 
+it('preserves the session and interrupted input when shutdown interrupts /clear without a child result', async () => {
+  const interruptedImageAttachmentIds = [randomUUID()];
+  const f = await fixture(async (directory, repository) => {
+    await mkdir(join(directory, 'conversations'), { recursive: true });
+    await writeFile(join(directory, 'conversations', `${conversationId({ kind: 'repository', repositoryDirectory: repository })}.json`),
+      JSON.stringify({ ...conversationRecord(repository), interruptedMessage: 'Earlier', interruptedImageAttachmentIds }));
+  });
+  accepted(await f.post('/clear'));
+  await f.runner.started(1);
+  await f.close();
+
+  expect((await new ConversationStateStore(f.directory).read(f.id))?.state).toMatchObject({
+    session: { sessionId: 'provider-session' }, interruptedMessage: 'Earlier', interruptedImageAttachmentIds,
+  });
+  const turns = await new FileEventStore(f.directory).readTurns(f.id);
+  expect(turns).toContainEqual(expect.objectContaining({ message: '/clear', outcome: expect.objectContaining({ kind: 'interrupted' }) }));
+});
+
 it.each([
   { source: 'human' as const, invalidated: false },
   { source: 'human' as const, invalidated: true },
@@ -1006,14 +1027,14 @@ it('keeps a committed session invalidation when shutdown interrupts its reply to
         const reply = await f.dispatcher.request(message.turn, message.request, new AbortController().signal);
         const invalidation = message.request.kind === 'save_conversation' && message.request.change.session?.sessionId === null;
         if (invalidation) {
-          expect(reply).toMatchObject({ kind: 'state_saved', version: 3 });
+          expect(reply).toMatchObject({ kind: 'state_saved', version: 2 });
           committed.resolve();
           await releaseReply.promise;
         }
         await runtime.receive({ ...envelope, kind: 'daemon_reply', turn: message.turn, requestId: message.requestId, reply });
         if (invalidation) replied.resolve();
       } else if (message.kind === 'turn_finished') {
-        expect(message.outcome).toMatchObject({ kind: 'interrupted', change: { expectedVersion: 2,
+        expect(message.outcome).toMatchObject({ kind: 'interrupted', change: { expectedVersion: 1,
           interruptedMessage: 'interrupted during invalidation' } });
         await f.runner.finish(active, message.outcome);
       }
@@ -1041,7 +1062,8 @@ it('keeps a committed session invalidation when shutdown interrupts its reply to
   if (committedError !== undefined) throw committedError;
   await replied.promise;
   expect((await new ConversationStateStore(f.directory).read(f.id))?.state).toMatchObject({
-    version: 4, session: { sessionId: null }, interruptedMessage: 'interrupted during invalidation',
+    version: 3, session: { sessionId: null }, interruptedMessage: 'interrupted during invalidation',
+    proposals: conversationRecord(f.repository).proposals,
   });
   const restarted = await fixture();
   const child = await conversationProcess(restarted, execute);
@@ -1635,10 +1657,14 @@ it.each([
   expect(f.runner.calls).toHaveLength(3);
 });
 
-it.each([false, true])('reads the complete saved result before its event turn (interrupt the event turn: %s)', async (interrupt) => {
+it.each([
+  { interrupt: false, next: 'saves a proposal on the next explicit request' },
+  { interrupt: true, next: 'can still read the result after interruption' },
+])('reads the complete saved result before its event turn and $next', async ({ interrupt }) => {
   const f = await fixture(async (directory) => { await writeFile(join(directory, 'config.yaml'), 'provider: mock\nlanguage: ja\n'); });
   const assignment = { kind: 'daemon' as const };
   const director = conversationId(assignment);
+  const store = new ConversationStateStore(f.directory);
   const followUp = '何か結果は届いた？';
   const reply = `#2043 の調査結果\n${'調査記録'.repeat(90)}\n#2053 の調査結果\n${'確認した受け入れ条件'.repeat(90)}\n以上が2件です。`;
   const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
@@ -1694,12 +1720,14 @@ it.each([false, true])('reads the complete saved result before its event turn (i
   const first = await f.runner.started(1);
   const request = '最近の Issue を調べて、対応するべき候補を教えてください。';
   const receipt = await f.dispatcher.request(first.turn, { kind: 'accept_director_message', conversationId: f.id,
-    eventId: 'investigate', requestId: 'investigate', text: request, origin: 'human', occurredAt: '2026-11-03T00:00:00Z' }, first.signal);
+    eventId: 'investigate', requestId: 'investigate', text: request, origin: 'director', occurredAt: '2026-11-03T00:00:00Z' }, first.signal);
   if (receipt.kind !== 'event_accepted') throw new Error('Expected manager acceptance');
   accepted(receipt.admission);
   const { operationId } = receipt.admission;
   await f.runner.finish(first);
   const manager = await f.runner.started(2);
+  expect(manager.input.event.event).toMatchObject({ kind: 'director_message', text: request, origin: 'director' });
+  expect((await store.read(director))?.record.proposals).toEqual([]);
 
   const applying = deferred<void>();
   const apply = deferred<void>();
@@ -1740,9 +1768,13 @@ it.each([false, true])('reads the complete saved result before its event turn (i
 
   const outcome = await executeDirector(delivery);
   expect(turnData(callProvider.mock.calls[1]![0])).toEqual({ kind: 'manager_result', operationId, managerId: f.id, outcome: 'completed' });
+  expect(callProvider.mock.calls[1]![1]?.outputSchema).toMatchObject({ properties: {
+    summary: { type: 'null' }, proposalAction: { type: 'null' },
+  } });
   expect(outcome).toMatchObject({ kind: 'completed', result: { kind: 'notice', message: '' } });
   await f.runner.finish(delivery, outcome);
   expect(await f.conversations.notifications.read(`result-${operationId}`)).toBeUndefined();
+  expect((await store.read(director))?.record.proposals).toEqual([]);
 
   const snapshot = await f.dispatcher.snapshot(director, { toolHistory: true });
   try {
@@ -1753,6 +1785,31 @@ it.each([false, true])('reads the complete saved result before its event turn (i
     expect(entries).toMatchObject([{ tool: 'mcp__takt_director__takt_get_director_history',
       status: 'success', transcriptSummaryOnly: true, result: reply }]);
   } finally { snapshot.cancel(); }
+
+  vi.spyOn(repositoryDirectory, 'resolveGitRepositoryDirectory').mockResolvedValue(f.repository);
+  const command = makeGoalRequest('ja', 'director');
+  const agreement = { objective: '確認済みの Issue に対応する', compatibility: '該当なし', acceptanceCriteria: ['確認済みの受け入れ条件を満たす'], constraints: [], outOfScope: [] };
+  callProvider.mockImplementationOnce(async (prompt, options) => {
+    expect(turnData(prompt)).toMatchObject({ text: getLabel('director.goalProposalRequest', 'ja'), requestProposal: true, proposals: [] });
+    expect(options?.sessionId).toBe('director-session');
+    return { persona: 'director', status: 'done', content: '', sessionId: 'director-session', timestamp: new Date(), structuredOutput: {
+      message: '調査結果に基づく案を用意しました。', proposalAction: { kind: 'create' },
+      summary: { ...agreement, managerId: f.id, repositoryDirectory: f.repository },
+    } };
+  });
+  accepted(await f.dispatcher.accept({ ...input('create-proposal-after-result', director),
+    event: { kind: 'human_command', command, speaker: { namespace: 'test', id: 'person' } } }));
+  const proposalTurn = await f.runner.started(5);
+  expect(proposalTurn.turn.conversationId).toBe(director);
+  const proposed = await executeDirector(proposalTurn);
+  expect(proposed).toMatchObject({ kind: 'completed', proposalEvent: { proposals: [expect.objectContaining({
+    managerId: f.id, repositoryDirectory: f.repository, summary: agreement,
+  })] } });
+  await f.runner.finish(proposalTurn, proposed);
+  await f.dispatcher.drain();
+  expect((await store.read(director))?.record).toMatchObject({ approvals: [], proposals: [expect.objectContaining({
+    managerId: f.id, repositoryDirectory: f.repository, summary: agreement,
+  })] });
 });
 
 it('processes a director message and records the error when result candidates cannot be read', async () => {
@@ -2733,7 +2790,7 @@ it.each(['verified', 'no-ci', 'skip-ci', 'empty-ci', 'offline', 'missing-account
       mergeOutcome: 'prepared' as const, preparedPrHeadSha: preparedHead };
     const pullRequest = { number: 313, url: 'https://github.com/example/repository/pull/313' };
     const goal: Goal = { ...base, status: 'awaiting_merge', objective: 'Ship the configuration change', pullRequest, completion: {
-      goalBranch: base.branch, goalSha: preparedHead, targetBranch: base.integrationBranch, summary: 'Update the timeout',
+      goalBranch: base.branch, goalSha: condition === 'verified' ? 'a'.repeat(40) : preparedHead, targetBranch: base.integrationBranch, summary: 'Update the timeout',
       changeSummary: { filesChanged: 0, additions: 0, deletions: 0, files: [], truncated: false, totalsTruncated: false }, instructions: [],
     } };
     const observed = { kind: 'observed' as const, state: condition === 'closed' ? 'CLOSED' as const : 'OPEN' as const,
@@ -2776,7 +2833,7 @@ it.each(['verified', 'no-ci', 'skip-ci', 'empty-ci', 'offline', 'missing-account
       merge_task: true, merge_until: 'prepare', pr_url: pullRequest.url, pr_number: pullRequest.number, completion: result,
       content: 'Prepare PR #313', source: 'pr_review', worktree: true, worktree_path: join(f.repository, 'clone'),
       merge_method: 'squash', merge_head_repository_url: 'git@github.com:example/repository.git',
-      merge_head_repository_push_urls: ['git@github.com:example/repository.git'], merge_initial_head_sha: preparedHead,
+      merge_head_repository_push_urls: ['git@github.com:example/repository.git'], merge_initial_head_sha: condition === 'verified' ? 'b'.repeat(40) : preparedHead,
       merge_threat_check_max_diff_bytes: 1000, merge_clone_prepared: true,
       status: 'completed', created_at: '2026-11-30T00:00:00Z', started_at: '2026-11-30T00:00:01Z', completed_at: '2026-11-30T00:00:10Z',
     };

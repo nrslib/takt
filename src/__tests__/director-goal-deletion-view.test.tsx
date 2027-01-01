@@ -28,7 +28,7 @@ async function openGoals(...goals: GoalItem[]) {
   const app = render(createElement(DirectorView, { client, lang: 'en', startedAt: Date.now(), onExit: vi.fn() }));
   await waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.inputHint', 'en', { count: '' })));
   app.stdin.write(GOAL_MENU);
-  await waitFor(() => expect(app.lastFrame()).toContain(goals[0]!.goal.objective));
+  await waitFor(() => expect(app.lastFrame()).toContain(goals[0]!.goal.objective.slice(0, 32)));
   return { client, app };
 }
 
@@ -144,10 +144,12 @@ it.each([
   { status: 'created' as const, executionStatus: 'active' as const },
   { status: 'created' as const, executionStatus: 'paused' as const },
   { status: 'awaiting_merge' as const, executionStatus: 'active' as const, awaitingHumanMerge: true },
-])('offers detail and no deletion for an unfinished goal ($status/$executionStatus)', async (state) => {
+])('offers detail and bulk selection without single deletion for an unfinished goal ($status/$executionStatus)', async (state) => {
   const { client, app } = await openGoals(goal('/projects/live-repo', state));
-  expect(app.lastFrame()).not.toContain(label('deleteHint'));
+  expect(app.lastFrame()).not.toContain(`${label('listHint')} / ${label('deleteHint')}`);
+  expect(app.lastFrame()).toContain(getLabel('manager.goalBatchSelectHint', 'en', { count: '0' }));
   app.stdin.write('d');
+  expect(app.lastFrame()).not.toContain(confirmation);
   app.stdin.write(ENTER);
   await waitFor(() => expect(app.lastFrame()).toContain(goalId));
   expect(client.commands()).toEqual([]);
@@ -193,4 +195,229 @@ it('recovers the deletion rejection by operation ID after reconnecting', async (
     expect(frame).not.toContain(label('deleteWaiting'));
   });
   expect(client.commands()).toHaveLength(1);
+});
+
+async function selectBatch(app: Awaited<ReturnType<typeof openGoals>>['app'], count: number): Promise<void> {
+  for (let index = 0; index < count; index++) {
+    if (index > 0) app.stdin.write(DOWN);
+    app.stdin.write(' ');
+  }
+  app.stdin.write('d');
+  await waitFor(() => expect(app.lastFrame()).toContain(confirmation));
+}
+
+it('keeps conversation input available after closing a goal list with marked goals', async () => {
+  const { client, app } = await openGoals(goal('/projects/selected'));
+  app.stdin.write(' ');
+  app.stdin.write(ESC);
+  app.stdin.write('d');
+  app.stdin.write('raft');
+  await waitFor(() => {
+    expect(app.lastFrame()).toContain('draft');
+    expect(app.lastFrame()).not.toContain(confirmation);
+  });
+  expect(client.commands()).toEqual([]);
+  app.stdin.write(GOAL_MENU);
+  app.stdin.write('d');
+  await waitFor(() => expect(app.lastFrame()).toContain(confirmation));
+  expect(client.commands()).toEqual([]);
+});
+
+it('routes conversation input after closing the goal list while batch deletion is waiting', async () => {
+  const { client, app } = await openGoals(goal('/projects/selected'));
+  app.stdin.write(' ');
+  app.stdin.write('d');
+  await waitFor(() => expect(app.lastFrame()).toContain(confirmation));
+  app.stdin.write(DOWN);
+  app.stdin.write(ENTER);
+  await waitFor(() => expect(client.commands()).toHaveLength(1));
+
+  app.stdin.write(ESC);
+  await waitFor(() => expect(app.lastFrame()).not.toContain('Goals · 1'));
+  app.stdin.write('d');
+  app.stdin.write('raft');
+  app.stdin.write(ENTER);
+  await waitFor(() => expect(client.commands()).toContainEqual({ kind: 'message', text: 'draft' }));
+});
+
+it('reserves notification rows around a long batch confirmation', async () => {
+  const items = Array.from({ length: 5 }, (_, index) => goal(`/projects/${'long-repository-path-'.repeat(2)}${index}`,
+    { objective: `Goal ${index} ${'long objective '.repeat(3)}` }));
+  const { client, app } = await openGoals(...items);
+  Object.defineProperties(app.stdout, {
+    columns: { configurable: true, value: 48 },
+    rows: { configurable: true, value: 24 },
+  });
+  app.stdout.emit('resize');
+  for (let index = 0; index < items.length; index++) {
+    if (index > 0) app.stdin.write(DOWN);
+    app.stdin.write(' ');
+  }
+  app.stdin.write('d');
+  await waitFor(() => expect(app.lastFrame()).toContain(confirmation));
+  const error = `Unable to refresh the current goal inventory: ${'details '.repeat(16)}`;
+  client.change({ connection: 'disconnected', readStatus: 'incomplete', error });
+  await waitFor(() => {
+    const frame = stripAnsi(app.lastFrame()!);
+    const compact = (text: string): string => text.replace(/\s+/gu, '');
+    expect(frame.split('\n').length).toBeLessThanOrEqual(24);
+    expect(compact(frame)).toContain(compact(getLabel('manager.conversation.disconnected', 'en')));
+    expect(compact(frame)).toContain(compact(getLabel('manager.conversation.incomplete', 'en')));
+    expect(compact(frame)).toContain(compact(error));
+    expect(compact(frame)).toContain('long-repository-path');
+  });
+});
+
+it('retains marked goals across list pages and confirms targets from both pages', async () => {
+  const items = Array.from({ length: 14 }, (_, index) => goal(`/projects/page-${index}`, { objective: `Goal on page ${index}` }));
+  const { client, app } = await openGoals(...items);
+  app.stdin.write(' ');
+  app.stdin.write('\x1b[6~');
+  await waitFor(() => expect(app.lastFrame()).not.toContain(items[0]!.goal.objective));
+  app.stdin.write(' ');
+  app.stdin.write('d');
+  await waitFor(() => {
+    expect(app.lastFrame()).toContain(confirmation);
+    expect(app.lastFrame()).toContain(items[0]!.goal.repositoryDirectory);
+    expect(app.lastFrame()).toContain(items[6]!.goal.repositoryDirectory);
+  });
+  app.stdin.write(ESC);
+  expect(client.commands()).toEqual([]);
+});
+
+it.each([false, true])('deletes the confirmed selection and keeps unselected goals (deselect middle=%s)', async (deselect) => {
+  const items = ['Alpha', 'Beta', 'Gamma', 'Unselected'].map((name, index) => goal(`/projects/${name.toLowerCase()}`, {
+    id: `550e8400-e29b-41d4-a716-44665544000${index}`, objective: `${name} objective`,
+  }));
+  const { client, app } = await openGoals(...items);
+  app.stdin.write(' ');
+  app.stdin.write(DOWN);
+  app.stdin.write(' ');
+  if (deselect) app.stdin.write(' ');
+  app.stdin.write(DOWN);
+  app.stdin.write(' ');
+  app.stdin.write(DOWN);
+  app.stdin.write('d');
+  const selected = deselect ? [items[0]!, items[2]!] : items.slice(0, 3);
+  await waitFor(() => {
+    expect(app.lastFrame()).toContain(confirmation);
+    for (const item of selected) {
+      expect(app.lastFrame()).toContain(item.goal.objective);
+      expect(app.lastFrame()).toContain(item.goal.repositoryDirectory);
+      expect(app.lastFrame()).toContain(item.goal.id);
+    }
+  });
+  expect(app.lastFrame()).not.toContain(items[3]!.goal.objective);
+  if (deselect) expect(app.lastFrame()).not.toContain(items[1]!.goal.objective);
+  expect(client.commands()).toEqual([]);
+  app.stdin.write(DOWN);
+  app.stdin.write(ENTER);
+  app.stdin.write(ENTER);
+  for (const [index, item] of selected.entries()) {
+    await waitFor(() => expect(client.commands().length).toBeGreaterThan(index));
+    const receipt = await client.submit.mock.results[index]!.value;
+    if (receipt.kind !== 'accepted') throw new Error('Expected accepted deletion');
+    client.output({ kind: 'result', operationId: receipt.operationId, result: { kind: 'notice',
+      message: getLabel('manager.goalDeleted', 'en', { goalId: item.goal.id }) } });
+  }
+  await waitFor(() => expect(client.commands()).toEqual(selected.map(({ goal, managerId }) => ({
+    kind: 'delete_director_goal', target: { managerId, repositoryDirectory: goal.repositoryDirectory, goalId: goal.id },
+  }))));
+  const remaining = items.filter((item) => !selected.includes(item));
+  client.change({ items: remaining });
+  await waitFor(() => {
+    const inventory = app.lastFrame()!.slice(app.lastFrame()!.lastIndexOf(label('goals')));
+    for (const item of remaining) expect(inventory).toContain(item.goal.objective);
+    for (const item of selected) expect(inventory).not.toContain(item.goal.objective);
+  });
+});
+
+it.each([ENTER, ESC])('sends no deletion when the batch confirmation is cancelled with %j', async (cancel) => {
+  const items = [goal('/projects/first'), goal('/projects/second', { status: 'created', executionStatus: 'paused' })];
+  const { client, app } = await openGoals(...items);
+  await selectBatch(app, 2);
+  expect(app.lastFrame()).toContain(items[0]!.goal.repositoryDirectory);
+  expect(app.lastFrame()).toContain(items[1]!.goal.repositoryDirectory);
+  expect(client.commands()).toEqual([]);
+  app.stdin.write(cancel);
+  await waitFor(() => expect(app.lastFrame()).toContain(label('goals')));
+  expect(client.commands()).toEqual([]);
+});
+
+it('keeps the failed target and its reason while deleting later selected goals', async () => {
+  const items = ['first', 'blocked', 'last'].map((name) => goal(`/projects/${name}`, { objective: `${name} objective`,
+    ...(name === 'blocked' ? { status: 'created', executionStatus: 'paused' } : {}) }));
+  const unselected = goal('/projects/unselected');
+  const { client, app } = await openGoals(...items, unselected);
+  await selectBatch(app, 3);
+  app.stdin.write(DOWN);
+  app.stdin.write(ENTER);
+  const reason = 'Only a completed or aborted goal can be deleted';
+  for (let index = 0; index < items.length; index++) {
+    await waitFor(() => expect(client.commands().length).toBeGreaterThan(index));
+    const receipt = await client.submit.mock.results[index]!.value;
+    if (receipt.kind !== 'accepted') throw new Error('Expected accepted deletion');
+    client.output({ kind: 'result', operationId: receipt.operationId, result: index === 1
+      ? { kind: 'error', code: 'operation_failed', message: reason }
+      : { kind: 'notice', message: getLabel('manager.goalDeleted', 'en', { goalId }) } });
+  }
+  client.change({ items: [items[1]!, unselected] });
+  await waitFor(() => {
+    expect(app.lastFrame()).toContain(reason);
+    expect(app.lastFrame()).toContain('blocked');
+    expect(app.lastFrame()).toContain('unselected');
+  });
+  expect(client.commands()).toEqual(items.map(({ goal, managerId }) => ({ kind: 'delete_director_goal',
+    target: { goalId: goal.id, repositoryDirectory: goal.repositoryDirectory, managerId } })));
+});
+
+it('continues with the next target after a submission is rejected', async () => {
+  const items = [goal('/projects/rejected'), goal('/projects/accepted')];
+  const { client, app } = await openGoals(...items);
+  const reason = 'Deletion request was rejected';
+  client.submit.mockResolvedValueOnce({ kind: 'error', code: 'invalid_input', message: reason });
+  await selectBatch(app, 2);
+  app.stdin.write(DOWN);
+  app.stdin.write(ENTER);
+  await waitFor(() => expect(client.commands()).toHaveLength(2));
+  const operationId = await client.operation();
+  client.output({ kind: 'result', operationId, result: { kind: 'notice',
+    message: getLabel('manager.goalDeleted', 'en', { goalId }) } });
+  await waitFor(() => {
+    expect(app.lastFrame()).toContain(reason);
+    expect(app.lastFrame()).toContain('rejected');
+  });
+  expect(client.commands()).toEqual(items.map(({ goal, managerId }) => ({ kind: 'delete_director_goal',
+    target: { goalId: goal.id, repositoryDirectory: goal.repositoryDirectory, managerId } })));
+});
+
+it('recovers batch results by operation ID after reconnecting without repeating requests or reasons', async () => {
+  const items = [goal('/projects/first'), goal('/projects/second')];
+  const { client, app } = await openGoals(...items);
+  await selectBatch(app, 2);
+  app.stdin.write(DOWN);
+  app.stdin.write(ENTER);
+  const saved: Extract<SnapshotDisplayItem, { kind: 'turn_result' }>[] = [];
+  const reason = 'Referenced by Epic retained-release';
+  for (let index = 0; index < items.length; index++) {
+    await waitFor(() => expect(client.commands().length).toBeGreaterThan(index));
+    const receipt = await client.submit.mock.results[index]!.value;
+    if (receipt.kind !== 'accepted') throw new Error('Expected accepted deletion');
+    client.change({ connection: 'disconnected', readStatus: 'incomplete' });
+    const result = index === 0 ? { kind: 'error' as const, code: 'operation_failed' as const, message: reason }
+      : { kind: 'notice' as const, message: getLabel('manager.goalDeleted', 'en', { goalId }) };
+    saved.push({ kind: 'turn_result', operationId: receipt.operationId, acceptedSequence: index + 2, result });
+    client.change({ connection: 'connected', readStatus: 'complete', items: [...items,
+      { kind: 'turn_result', operationId: '550e8400-e29b-41d4-a716-446655440099', acceptedSequence: 1,
+        result: { kind: 'notice', message: 'Unrelated operation completed' } }, ...saved] });
+    if (index === 0) await waitFor(() => expect(app.lastFrame()).toContain(reason));
+    client.output({ kind: 'result', operationId: receipt.operationId, result });
+  }
+  client.change({ items: [items[0]!, ...saved] });
+  await waitFor(() => {
+    expect(app.lastFrame()!.split(reason)).toHaveLength(2);
+    expect(app.lastFrame()).toContain('/projects/first');
+  });
+  expect(client.commands()).toEqual(items.map(({ goal, managerId }) => ({ kind: 'delete_director_goal',
+    target: { goalId: goal.id, repositoryDirectory: goal.repositoryDirectory, managerId } })));
 });

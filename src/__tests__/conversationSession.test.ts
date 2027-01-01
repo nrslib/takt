@@ -1422,6 +1422,47 @@ describe('conversation session application API', () => {
     }));
   });
 
+  it('retains handoff history after a Grill Me question until a regular reply succeeds', async () => {
+    const session = createConversationSession({
+      cwd: '/repo', ctx: makeSessionContext({ personaName: 'grill-me-interactive' }),
+      formalSpec: false, modelCheckTimeoutSeconds: 300,
+      handoffHistory: [{ role: 'user', content: 'Rename --legacy to --new' }],
+      strategy: { modelCheckTimeoutSeconds: 300, systemPrompt: 'Interview', allowedTools: [], transformPrompt: (text) => text },
+    });
+    mockCallAIWithRetry.mockResolvedValueOnce({ result: { success: true, content: 'Keep the alias?' } })
+      .mockResolvedValueOnce({ result: { success: false, content: 'Unavailable' } });
+    await session.handleUserMessage({ text: '/go' });
+    await session.handleUserMessage({ text: 'Drop it' });
+    await session.handleUserMessage({ text: 'Drop it' });
+    await session.handleUserMessage({ text: 'Next topic' });
+    for (const call of mockCallAIWithRetry.mock.calls.slice(0, 3)) {
+      expect(call[0]).toContain('User: Rename --legacy to --new');
+    }
+    expect(mockCallAIWithRetry.mock.calls[3]?.[0]).not.toContain('Rename --legacy to --new');
+  });
+
+  it('keeps a Grill Me decision in the conversation until a task is ready', async () => {
+    const session = createConversationSession({
+      cwd: '/repo', ctx: makeSessionContext({ personaName: 'grill-me-interactive' }),
+      formalSpec: false, modelCheckTimeoutSeconds: 300,
+      strategy: { modelCheckTimeoutSeconds: 300, systemPrompt: 'Interview', allowedTools: [], transformPrompt: (text) => text },
+    });
+    mockCallAIWithRetry.mockResolvedValueOnce({ result: { success: true, content: 'Keep the alias?' } });
+    expect(await session.handleUserMessage({ text: '/go rename the flag' })).toMatchObject({
+      kind: 'assistant_response', content: 'Keep the alias?',
+    });
+    expect(session.getLatestAssistantMessage()).toBeNull();
+    await session.handleUserMessage({ text: 'Drop it' });
+    expect(mockCallAIWithRetry.mock.calls[1]?.[0]).toContain('rename the flag');
+    expect(mockCallAIWithRetry.mock.calls[1]?.[0]).toContain('Keep the alias?');
+    mockCallAIWithRetry.mockResolvedValueOnce({ result: { success: true, content: '[TASK]\nRemove the old flag' } });
+    expect(await session.createTaskInstruction({ userNote: '' })).toMatchObject({
+      kind: 'workflow_execution_requested', task: 'Remove the old flag',
+      interactiveMetadata: { task: 'Remove the old flag' },
+    });
+    expect(mockBuildSummaryPrompt.mock.calls[1]?.[0]).toContainEqual({ role: 'user', content: 'rename the flag', operationResult: true });
+  });
+
   it('should summarize conversation on /go and return a structured execution request', async () => {
     const session = createSession();
     await session.handleUserMessage({ text: 'implement ACP support' });

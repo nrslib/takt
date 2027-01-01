@@ -20,7 +20,7 @@ import { captureSummaryMedia } from './capture.js';
 import type { SummaryMedia } from './media.js';
 import { renderPublicSummary, renderSummaryHtml } from './content.js';
 import { completePartialGitHubAttachment, inspectSummaryPr, SummaryDiffPending, summaryPrTarget, updatePublicSummary, verifySummaryPrTarget,
-  type RunPublicationAttempt, type SummaryPrSelection, type PublishedSummaryImages } from './target.js';
+  type RunPublicationAttempt, type SummaryEditAuthorization, type SummaryPrSelection, type PublishedSummaryImages } from './target.js';
 import { runSummaryPublication } from './publication-lifecycle.js';
 import { readPublishedSummaryMetadata, removePendingGoalSummary, summaryKey, withSummaryPublication, writeSummaryReportSnapshot } from './store.js';
 
@@ -149,6 +149,11 @@ interface PullRequestIdentity {
 
 export type PrSummaryObservation = PullRequestIdentity & ObservedPrHead;
 
+interface ObservedRefresh {
+  readonly observation: PrSummaryObservation;
+  readonly authorize: SummaryEditAuthorization;
+}
+
 async function observePublishedPr(
   cwd: string, url: string, selection: SummaryPrSelection, signal: AbortSignal,
 ): Promise<ObservedPrHead> {
@@ -213,7 +218,7 @@ interface PublishedSummaryInput {
   readonly run?: RunSummarySource;
   readonly preferredRun?: RunSummarySource;
   readonly signal?: AbortSignal;
-  readonly observedRefresh?: PrSummaryObservation;
+  readonly observedRefresh?: ObservedRefresh;
 }
 
 interface ExpectedPrHead extends Partial<PrBranches> {
@@ -280,7 +285,7 @@ function shouldRefreshObservedSummary(
 }
 
 export async function refreshObservedGoalPrSummary(
-  cwd: string, goalId: string, observed: PrSummaryObservation, signal: AbortSignal,
+  cwd: string, goalId: string, observed: PrSummaryObservation, signal: AbortSignal, authorize: SummaryEditAuthorization,
 ): Promise<void> {
   await bestEffort('refresh-observed-pr', async () => {
     const config = resolveConfigValue(cwd, 'prSummary');
@@ -293,7 +298,7 @@ export async function refreshObservedGoalPrSummary(
     await publishPrSummary({ cwd, executionDirectory: cwd, goal, signal, url: observed.url,
       selection: { number: observed.number, publishedUrl: observed.url }, head: observed.head,
       headBranch: observed.headBranch, baseBranch: observed.baseBranch,
-      observedRefresh: observed });
+      observedRefresh: { observation: observed, authorize } });
   });
 }
 
@@ -351,22 +356,22 @@ function reportHash(content: string): string {
 }
 
 async function matchesGoalPublication(cwd: string, goal: GoalPublicationIdentity, targetKey: string,
-  observedRefresh?: PrSummaryObservation): Promise<boolean> {
+  observedRefresh?: ObservedRefresh): Promise<boolean> {
   const saved = await new GoalStore(cwd).get(goal.id);
   if (saved.id !== goal.id || saved.acceptanceCriteriaVersion !== goal.acceptanceCriteriaVersion) return false;
   return observedRefresh === undefined
     ? saved.pullRequest !== undefined && summaryPrTarget(saved.pullRequest.url).key === targetKey
-    : matchesObservedGoalPr(saved, observedRefresh);
+    : matchesObservedGoalPr(saved, observedRefresh.observation);
 }
 
 function createPublicationAttemptRunner(
   cwd: string, goal: GoalPublicationIdentity | undefined, targetKey: string, signal: AbortSignal,
-  observedRefresh?: PrSummaryObservation,
+  observedRefresh?: ObservedRefresh,
 ): RunPublicationAttempt {
   if (goal === undefined) return (attempt) => attempt();
   return (attempt) => withGoalAgreementLock(cwd, goal.id, signal, async () => {
     if (!await matchesGoalPublication(cwd, goal, targetKey, observedRefresh)) throw new Error('Goal changed before summary publication');
-    return attempt();
+    return attempt(observedRefresh?.authorize);
   }, 'summary-publication');
 }
 
@@ -498,6 +503,7 @@ async function publishPrSummary(
       if (goal !== undefined && !await matchesGoalPublication(cwd, goal, target.key, input.observedRefresh)) {
         throw new Error('Goal changed during summary preparation');
       }
+      await input.observedRefresh?.authorize();
       await write(html, { ...metadata, bodyPublicationPending: trackBodyPublication ? true : undefined });
       const runAttempt = createPublicationAttemptRunner(cwd, goal, target.key, publication, input.observedRefresh);
       publishedImages = await updatePublicSummary(cwd, target, current, text, publication, runAttempt,

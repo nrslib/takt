@@ -63,7 +63,7 @@ if (args[0] === 'auth' && args[1] === 'token') {
   if (process.env.GH_TOKEN || process.env.GITHUB_TOKEN) process.exit(90);
   if (args.at(-1) === 'missing') { process.stderr.write('untrusted-fixture-diagnostic'); process.exit(1); }
   if (args.at(-1) === 'slow-account') {
-    require('node:fs').writeFileSync(${JSON.stringify(join(root, 'slow-lookup'))}, '');
+    require('node:fs').writeFileSync(${JSON.stringify(join(root, 'slow-lookup'))}, String(process.pid));
     process.on('SIGTERM', () => {});
     setTimeout(() => process.stdout.write('fixture-slow-account-value'), 16_000);
     return;
@@ -186,6 +186,26 @@ async function createFixtureWorkerGoal() {
     'name: held\nsteps:\n  - name: hold\n    persona: coder\n    instruction: "{task}"\n    rules:\n      - condition: when(true)\n        next: COMPLETE\n');
   return goal;
 }
+
+it('closes a PR summary worker and its running credential subprocess', async () => {
+  const goal = await createFixtureWorkerGoal();
+  assignFixtureAccount('slow-account');
+  const host = new BuiltinProjectHost(root, getGlobalConfigDir(), vi.fn());
+  const refresh = expect(host.refreshPrSummary({ goalId: goal.id, number: 9, url: 'https://github.com/example/project/pull/9',
+    managerId: conversationId({ kind: 'repository', repositoryDirectory: root }),
+    head: fixtureGit('rev-parse', 'HEAD'), headBranch: goal.branch, baseBranch: 'main',
+  })).rejects.toBeInstanceOf(Error);
+  try {
+    const marker = join(root, 'slow-lookup');
+    await vi.waitFor(() => expect(existsSync(marker)).toBe(true), { timeout: 15_000 });
+    const pid = Number(readFileSync(marker, 'utf8'));
+    expect(pid).toBeGreaterThan(0);
+    expect(() => process.kill(pid, 0)).not.toThrow();
+    await host.close();
+    await refresh;
+    expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }));
+  } finally { await host.close(); }
+}, 30_000);
 
 it('answers IPC during a stalled account lookup and lets the running sibling complete after preparation fails', async () => {
   const goal = await createFixtureWorkerGoal();

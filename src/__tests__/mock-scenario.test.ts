@@ -14,6 +14,7 @@ import {
   resetScenario,
   type ScenarioEntry,
 } from '../infra/mock/index.js';
+import { MockProvider } from '../infra/providers/mock.js';
 import { callMock } from '../infra/mock/client.js';
 import { STATUS_VALUES } from '../core/models/status.js';
 import { REPORT_INTERNAL_NAMESPACE } from '../core/models/reserved-report-names.js';
@@ -498,6 +499,20 @@ describe('scenario file conditions', () => {
 describe('setMockScenario / getScenarioQueue / resetScenario', () => {
   afterEach(() => {
     resetScenario();
+  });
+
+  it('reserves generic responses for the workflow and final review when step checks run asynchronously', async () => {
+    const provider = new MockProvider();
+    const step = provider.setupIsolatedStructured({ name: 'manager-step-review' });
+    const final = provider.setupIsolatedStructured({ name: 'manager-final-review' });
+    const options = { cwd: process.cwd(), outputSchema: { type: 'object' } };
+    setMockScenario([
+      { status: 'done', content: 'PR review', structuredOutput: { decision: 'reject', reason: 'Missing requirement' } },
+      { persona: 'manager-step-review', status: 'done', content: '', structuredOutput: { decision: 'continue' } },
+    ]);
+    expect((await step.call('first', options)).structuredOutput).toEqual({ decision: 'continue' });
+    await step.call('second', options);
+    expect((await final.call('review', options)).structuredOutput).toMatchObject({ decision: 'reject' });
   });
 
   it('should set and retrieve scenario queue', () => {

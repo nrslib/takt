@@ -484,9 +484,10 @@ it('looks up only unassigned GitHub items through read-only queries', async () =
   expect(decoded(await lookup(pr, 'reviews'))).toMatchObject({ kind: 'reviews', result: { number: 13, headRefOid: head, reviewDecision: 'CHANGES_REQUESTED' } });
   run.mockResolvedValueOnce(JSON.stringify({ number: 13, url: pr, headRefOid: head, state: 'OPEN', mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN',
     reviewDecision: null, statusCheckRollup: [{ __typename: 'CheckRun', name: 'CI', status: 'COMPLETED', conclusion: 'SUCCESS' }] }));
+  run.mockResolvedValueOnce('[]');
   expect(decoded(await lookup(pr, 'ci'))).toMatchObject({ kind: 'ci', url: pr, result: { headSha: head, ci: { finished: true, passed: true } } });
   expect(run.mock.calls.slice(1).map(([args]) => args.slice(0, 4))).toEqual([
-    ['pr', 'view', pr, '--json'], ['pr', 'view', pr, '--json'],
+    ['pr', 'view', pr, '--json'], ['pr', 'view', pr, '--json'], ['run', 'list', '--commit', head],
   ]);
 });
 
@@ -957,7 +958,7 @@ it('reads human answered history through director tools with question paging and
   expect(readFileSync(file, 'utf8')).toBe(saved);
 });
 
-it.each(['ja', 'en'] as const)('assembles the current %s director instructions and policy into the system prompt', (language) => {
+it.each(['ja', 'en'] as const)('assembles the %s director instructions, policy, and shared Gherkin guidance into the system prompt', (language) => {
   writeFileSync(join(directory, 'config.yaml'), `provider: mock\nlanguage: ${language}\n`);
   invalidateGlobalConfigCache(); invalidateAllResolvedConfigCache();
   const plan = createDirectorConversationPlan(directory, {});
@@ -965,12 +966,18 @@ it.each(['ja', 'en'] as const)('assembles the current %s director instructions a
   const instructionSource = resolveFacetByNameWithSource('director', 'instructions', context);
   const instructions = instructionSource === undefined ? undefined
     : resolveRefToContent('director', { director: instructionSource }, directory, 'instructions', context);
-  const policy = resolveFacetByName('director', 'policies', context);
-  expect(instructions).toBeDefined();
-  expect(policy).toBeDefined();
+  expect(instructions?.trim()).toBeTruthy();
   expect(plan.systemPrompt).toContain(instructions!.trim());
-  expect(plan.systemPrompt).toContain(policy!.trim());
+  for (const kind of ['policies', 'knowledge'] as const) {
+    const facet = resolveFacetByName('director', kind, context)?.trim();
+    expect(facet).toBeTruthy();
+    expect(plan.systemPrompt).toContain(facet);
+  }
   expect(plan.ctx.lang).toBe(language);
+
+  const gherkin = readFileSync(join(process.cwd(), 'builtins', language, 'facets', 'partials', 'instructions', 'goal-proposal-gherkin.md'), 'utf8');
+  expect(gherkin.trim()).not.toBe('');
+  expect(plan.systemPrompt).toContain(gherkin.trim());
 });
 
 it('uses global assistant settings and runtime profiles and rejects providers without strict tool support', () => {

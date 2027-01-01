@@ -1,3 +1,5 @@
+import { PrCiWaitQueue } from './prCiWaitQueue.js';
+import { RemoteStepReviews } from './remoteStepReviews.js';
 import { TaskRunner } from '../../infra/task/runner.js';
 import { TaskStore } from '../../infra/task/store.js';
 import { GoalStore } from '../../infra/goals/store.js';
@@ -34,6 +36,7 @@ import { prepareRemoteExecutionInput } from './remoteExecutionInput.js';
 import { resolveCurrentManagerAssignment } from '../manager/assignment.js';
 import { withManagerGithubAccountAsync } from '../manager/githubAccount.js';
 import { conversationId } from '../../infra/conversations/identity.js';
+import { DirectorManagerStateStore } from '../../infra/director/managerState.js';
 import { getGlobalConfigDir } from '../../infra/config/paths.js';
 import { GithubAccountUnavailableError } from '../../infra/github/account-context.js';
 import { executionEnvironmentSecrets, withExecutionEnvironmentRefresher } from '../../shared/utils/execution-env.js';
@@ -46,6 +49,8 @@ const PROJECT_REQUEST_REPLY_MARGIN_MS = 5_000;
 const PROJECT_SUBPROCESS_REPLY_MARGIN_MS = process.platform === 'win32' ? 12_000 : PROJECT_REQUEST_REPLY_MARGIN_MS;
 
 export class BuiltinProjectRuntime implements WorkerProject {
+  private readonly ciWait = new PrCiWaitQueue();
+  private inspectedCiResumes: readonly string[] = [];
   private readonly runner: TaskRunner;
   private readonly store: TaskStore;
   private config: { concurrency: number; ignoreExceed: boolean } | undefined;
@@ -57,6 +62,7 @@ export class BuiltinProjectRuntime implements WorkerProject {
   private preparationFailure: unknown;
   private preparationStopRequested = false;
   private claimRetryAt: number | undefined;
+  private readonly reviews: RemoteStepReviews;
   private readonly remoteTasks: RemoteTaskLifecycle;
   private readonly builtinResumeWarned = new Set<string>();
 
@@ -68,11 +74,14 @@ export class BuiltinProjectRuntime implements WorkerProject {
       }
       throw error;
     };
-    this.runner = new TaskRunner(cwd, { goalTasksOnly: true, onAcquisitionError });
+    this.runner = new TaskRunner(cwd, { goalTasksOnly: true, onAcquisitionError, isWaitingForCi: this.ciWait.isWaiting });
     this.store = new TaskStore(cwd, onAcquisitionError);
+    this.reviews = new RemoteStepReviews(cwd, this.store, this.controller.signal);
     this.remoteTasks = new RemoteTaskLifecycle(cwd, this.store,
       (task, executionId) => prepareRemoteExecutionInput(cwd, task, executionId),
-      (push, deadlineAt) => this.pushRemoteClaimBase(push, deadlineAt));
+      (push, deadlineAt) => this.pushRemoteClaimBase(push, deadlineAt),
+      this.ciWait.isWaiting,
+      (task, command) => this.reviews.receive(task, command));
   }
 
   private resolveConfig(): { concurrency: number; ignoreExceed: boolean } {
@@ -115,8 +124,10 @@ export class BuiltinProjectRuntime implements WorkerProject {
       const owner = getProjectExecutionOwner(this.cwd);
       const available = autoRun && this.preparationFailure === undefined
         && (owner === undefined || owner.pid === process.pid);
-      const tasks = this.store.read().tasks.filter((task) => {
-        if (!autoRun || task.status !== 'pending' || task.goal_id === undefined || task.deletion !== undefined) return false;
+      const records = this.store.read().tasks;
+      this.ciWait.reconcile(records);
+      const tasks = records.filter((task) => {
+        if (!available || task.status !== 'pending' || task.goal_id === undefined || task.deletion !== undefined) return false;
         try {
           const goal = new GoalStore(this.cwd).getSync(task.goal_id);
           if (isGoalPaused(goal) || goal.executionStatus === 'aborted') return false;
@@ -126,9 +137,10 @@ export class BuiltinProjectRuntime implements WorkerProject {
           return false;
         }
       });
+      const { ciWaiting, ready } = this.ciWait.snapshot();
       if (this.config === undefined || (tasks.length > 0 && this.active.size === 0 && this.starting.size === 0)) {
         this.resolveConfig();
-      } else if (tasks.length > 0) {
+      } else if (tasks.length > 0 || ready.length > 0) {
         this.config.concurrency = this.refreshConcurrency();
       }
       const origin = this.remoteEnabled ? await this.remoteTasks.origin() : undefined;
@@ -138,14 +150,17 @@ export class BuiltinProjectRuntime implements WorkerProject {
         this.lock = acquireProjectExecutionLock(this.cwd, 'run');
         this.lock.updateState('running');
       }
-      return { concurrency: this.config!.concurrency, available,
+      this.inspectedCiResumes = ready;
+      return { concurrency: this.config!.concurrency, available: available || ready.length > 0,
+        ...(ciWaiting.length === 0 ? {} : { ciWaiting }),
         ...(remoteRecords.length === 0 ? {} : { remoteRecords }),
-        tasks: tasks.map((task) => ({ taskName: task.name, mergeTask: task.merge_task === true,
+        tasks: [...ready.map(taskName => ({ taskName, mergeTask: true })),
+          ...tasks.map((task) => ({ taskName: task.name, mergeTask: task.merge_task === true,
           ...(resumesLocalRun(task) ? { builtinOnly: true } : {}),
           ...(task.remote_assignment === undefined ? {} : { remoteOnly: true,
             ...(task.remote_assignment.retryReservation ? { retryWorker: task.remote_assignment.workerName,
               retryReady: task.remote_assignment.retryReady === true } : {}) }),
-          ...(origin === undefined ? {} : { origin }) })),
+          ...(origin === undefined ? {} : { origin }) }))],
       };
     } catch (error) { return this.acquisitionFailed(error); }
   }
@@ -192,6 +207,9 @@ export class BuiltinProjectRuntime implements WorkerProject {
     }
     try {
       const result = await this.remoteTasks.request(request, () => this.refreshConcurrency(), deadlineAt);
+      if (result.kind === 'updated' && result.record && result.record.status !== 'running') {
+        this.reviews.remove(result.record.assignment.executionId);
+      }
       if (result.kind === 'unreadable') {
         this.saveCompletion(this.runner.failUnreadableGoalTask(result.taskName));
         return { kind: 'claim', assignment: null };
@@ -210,8 +228,10 @@ export class BuiltinProjectRuntime implements WorkerProject {
     const remaining = operationDeadline - Date.now();
     if (remaining <= 0) throw new Error('PR summary refresh deadline expired');
     const signal = AbortSignal.any([this.controller.signal, AbortSignal.timeout(remaining)]);
+    const directory = getGlobalConfigDir();
+    const authorize = () => this.assertSummaryManager(directory, observation.managerId);
     await this.trackPreparation(this.withAssignedGithubAccount(
-      () => refreshObservedGoalPrSummary(this.cwd, observation.goalId, observation, signal),
+      () => refreshObservedGoalPrSummary(this.cwd, observation.goalId, observation, signal, authorize),
       operationDeadline, signal, observation.managerId));
   }
 
@@ -237,14 +257,23 @@ export class BuiltinProjectRuntime implements WorkerProject {
     }
   }
 
+  private async currentManagerId(directory: string): Promise<string> {
+    const assignment = await resolveCurrentManagerAssignment({ kind: 'repository', repositoryDirectory: this.cwd }, directory);
+    return conversationId(assignment);
+  }
+
+  private async assertSummaryManager(directory: string, managerId: string): Promise<void> {
+    if (await this.currentManagerId(directory) !== managerId) throw new Error('Manager assignment changed before PR summary refresh');
+    if (await new DirectorManagerStateStore(directory).isFired(managerId)) throw new Error('Manager was removed before PR summary refresh');
+  }
+
   private async withAssignedGithubAccount<T>(action: () => Promise<T>, latestLookupAt: number | undefined,
     operationSignal?: AbortSignal, expectedManagerId?: string): Promise<T> {
     const signal = operationSignal === undefined ? this.controller.signal : AbortSignal.any([this.controller.signal, operationSignal]);
     signal.throwIfAborted();
     const directory = getGlobalConfigDir();
-    const assignment = await resolveCurrentManagerAssignment({ kind: 'repository', repositoryDirectory: this.cwd }, directory);
-    const managerId = conversationId(assignment);
-    if (expectedManagerId !== undefined && managerId !== expectedManagerId) throw new Error('Manager assignment changed before PR summary refresh');
+    if (expectedManagerId !== undefined) await this.assertSummaryManager(directory, expectedManagerId);
+    const managerId = expectedManagerId ?? await this.currentManagerId(directory);
     const lookupLimit = Date.now() + GITHUB_ACCOUNT_LOOKUP_LIMIT_MS;
     const lookupDeadline = latestLookupAt === undefined ? lookupLimit : Math.min(lookupLimit, latestLookupAt);
     return withManagerGithubAccountAsync(directory, managerId, action, signal, lookupDeadline);
@@ -278,7 +307,15 @@ export class BuiltinProjectRuntime implements WorkerProject {
   }
 
   private async startTask(taskName: string, workerName: string, deadlineAt: number | undefined): Promise<ProjectStartResult> {
-    if (this.controller.signal.aborted || !resolveManagerConfig(this.cwd).autoRun) return { kind: 'declined' };
+    if (this.controller.signal.aborted) return { kind: 'declined' };
+    // A resume selected before a completion notification cannot claim a newly queued retry.
+    if (this.inspectedCiResumes.includes(taskName) || this.ciWait.has(taskName)) {
+      try {
+        return this.ciWait.resume(taskName, this.store.read().tasks, this.refreshConcurrency())
+          ? { kind: 'started' } : { kind: 'declined' };
+      } catch (error) { return this.acquisitionFailed(error); }
+    }
+    if (!resolveManagerConfig(this.cwd).autoRun) return { kind: 'declined' };
     if (this.preparationFailure !== undefined) return this.preparationFailed(this.preparationFailure);
     const retry = this.retryPending();
     if (retry !== undefined) return retry;
@@ -335,13 +372,16 @@ export class BuiltinProjectRuntime implements WorkerProject {
       return { kind: 'declined' };
     }
     const task = claim.task;
+    const ciSlot = task.data?.merge_task && task.executionId ? this.ciWait.slot(taskName, task.executionId) : undefined;
+    const abortSignal = ciSlot ? AbortSignal.any([this.controller.signal, ciSlot.signal]) : this.controller.signal;
     let settled = false;
     const execution = withExecutionEnvironmentRefresher(
       (action, signal) => this.withAssignedGithubAccount(action, undefined, signal),
       () => executeRunTaskAndCompleteWithDetails(task, this.runner, this.cwd, undefined,
-        { abortSignal: this.controller.signal, outputMode: 'silent' },
+        { abortSignal, outputMode: 'silent', ...(ciSlot ? { ciSlot } : {}) },
         ignoreExceed ? { ignoreIterationLimit: true } : undefined),
     ).then((result) => {
+        ciSlot?.signal.throwIfAborted();
         if (result.completion === undefined || result.runSlug === undefined) throw new Error('Goal task result was not saved');
         void publishGoalTaskCompletion(this.cwd, this.runner, task, goalId, result.runSlug, result.completion, this.controller.signal);
         settled = true;
@@ -352,6 +392,7 @@ export class BuiltinProjectRuntime implements WorkerProject {
       })
       .finally(() => {
         if (!settled) this.controller.abort();
+        if (task.executionId) this.ciWait.finish(taskName, task.executionId);
         this.active.delete(execution);
         this.releaseIdleLock();
         if (settled && ![...this.active.values()].includes(taskName)) this.finished(taskName);

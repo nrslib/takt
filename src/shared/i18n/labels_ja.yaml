@@ -601,7 +601,7 @@ manager:
   assignmentHeading: "担当: {name}"
   assignmentHeadingMultiple: "担当: {name} ほか {count} 件"
   counts: "進行中 {goals} ／ マージ待ち {awaiting} ／ 未回答 {questions}"
-  inputHint: "Enter 送信  Shift+Enter 改行  Esc 中断  ^R 問い合わせ  ^G ゴール  ^T Epic  ^C 終了"
+  inputHint: "Enter 送信  Shift+Enter 改行  Esc 中断  ^P ゴール案  ^R 問い合わせ  ^G ゴール  ^T Epic  ^C 終了"
   epics:
     listTitle: "Epic 一覧"
     detailTitle: "Epic 詳細"
@@ -650,7 +650,7 @@ manager:
   slackGoalDismiss: "登録せずに会話に戻る"
   summaryInputHint: "↑↓ 選択  Enter 決定  Esc 登録せずに会話に戻る  Ctrl+C 終了"
   summaryInputHintWorking: "↑↓ 選択  Enter 決定  Esc 処理を中断  Ctrl+C 終了"
-  goSummaryRequest: "現在の会話から、ゴール登録用の要約を作成してください。目的、範囲外、受け入れ条件、作業の制約を含む構造化応答の summary を返してください。材料が不足して要約できない場合は、理由を message で説明し、summary は null にしてください。"
+  goSummaryRequest: "現在の会話から、ゴール登録用の要約を作成してください。目的、範囲外、受け入れ条件、互換性の方針、作業の制約を含む構造化応答の summary を返してください。材料が不足して要約できない場合は、理由を message で説明し、summary は null にしてください。"
   goSummaryUnavailable: "材料が不足しているため、ゴールの登録案を作れませんでした。会話を続けてください。"
   summaryWorking: "ゴールの登録案を作っています"
   summary:
@@ -664,6 +664,8 @@ manager:
     detailsInTranscript: "上にスクロールすると案の全文を確認できます。"
     outOfScope: "範囲外"
     acceptanceCriteria: "受け入れ条件"
+    compatibility: "互換性"
+    unconfirmed: "未確認"
     constraints: "作業の制約"
     none: "なし"
     approve: "登録する"
@@ -673,8 +675,8 @@ manager:
     issueHint: "↑↓ 選択  Enter 決定  Esc 登録案に戻る"
     issueCancel: "登録案に戻る"
     issueCancelled: "登録案から操作を続けられます。"
-    continue: "登録せずに会話に戻る"
-    dismissHint: "「登録せずに会話に戻る」を選ぶか修正内容を直接入力すると、登録案を取り下げます。"
+    continue: "登録案を取り下げる"
+    dismissHint: "Esc や通常入力では案を保持します。Ctrl+P で再表示できます。"
   inputUnavailableDuringAbort: "中止の確認中は文字を入力できません。確認を終えてから入力してください。"
   inputUnavailableDuringDelete: "削除の確認中は文字を入力できません。確認を終えてから入力してください。"
   conversationFailureNotification: |-
@@ -696,6 +698,8 @@ manager:
     abort: "中止"
     delete: "削除"
   selectionHint: "↑↓ 選択 / Enter 決定 / Esc 閉じる"
+  goalBatchSelectHint: "Space 選択・解除 / D 選んだゴールを削除（{count}件）"
+  goalBatchConfirmHint: "↑ 取り消し / ↓ 削除 / Enter 決定 / Esc 戻る / PgUp PgDn 対象一覧"
   selectionEmpty:
     repository: "担当のリポジトリはありません。"
     answer: "未回答の問い合わせはありません。"

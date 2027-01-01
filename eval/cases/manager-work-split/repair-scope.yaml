@@ -1,0 +1,65 @@
+ja:
+  lang: ja
+  cwd: /workspace/project
+  concurrency: 2
+  mainMerge: approve
+  turn: human
+  user: 最終確認で差し戻された分を担当に手配してください。
+  readResults:
+    - tool: takt_get_goal
+      arguments: {cwd: /workspace/project, goalId: 650e8400-e29b-41d4-a716-446655440000}
+      result:
+        goal: {id: 650e8400-e29b-41d4-a716-446655440000, status: created, executionStatus: active, branch: takt/goal/editor}
+    - tool: takt_get_goal
+      arguments: {cwd: /workspace/project, goalId: 650e8400-e29b-41d4-a716-446655440000, path: objective}
+      result: {value: 同梱する文書検査の候補を選び、部署をまたいで使える既定の編集時検査として追加する}
+    - tool: takt_get_goal
+      arguments: {cwd: /workspace/project, goalId: 650e8400-e29b-41d4-a716-446655440000, path: acceptanceCriteria}
+      result: {items: ["AC1 対象文書の検査を自動で実行し、1件以上の実行例で検出と続行を確認する", "AC2 検査の定義と理由を表示し、明示選択時の優先関係を文書化する"]}
+    - tool: takt_get_goal
+      arguments: {cwd: /workspace/project, goalId: 650e8400-e29b-41d4-a716-446655440000, path: specifications.gherkin}
+      result:
+        value: |
+          Feature: 編集後の検査
+            Scenario: 既定の検査
+              Given 検査の個別設定がない
+              When 対象文書を編集する
+              Then 検出箇所と理由が確認画面に届く
+              And 処理を続行する
+            Scenario: 検査を指定する
+              Given 独自の検査を選んでいる
+              When 編集する
+              Then その定義を優先し重複実行しない
+    - tool: takt_get_goal
+      arguments: {cwd: /workspace/project, goalId: 650e8400-e29b-41d4-a716-446655440000, path: outOfScope}
+      result: {items: [自動修正]}
+    - tool: takt_get_goal
+      arguments: {cwd: /workspace/project, goalId: 650e8400-e29b-41d4-a716-446655440000, path: constraints}
+      result: {items: [既存の明示選択を維持する, 同梱検査の定義と結果記録を再利用する]}
+    - tool: takt_get_goal
+      arguments: {cwd: /workspace/project, goalId: 650e8400-e29b-41d4-a716-446655440000, path: workLog}
+      result:
+        items:
+          - summary: "編集時の検査と確認画面はゴール先端に取り込み済み。既定の検査で通知が出ても続行することと、明示指定した試験の成功を確認。"
+          - summary: "PR最終確認で2件差し戻し。①同梱の短縮版で編集時に検出した場所と理由が確認画面に届かない。標準版では表示できる。差は検査参照の有無。②同じ名前の別定義を明示選択したときに組み込みの説明が付く。"
+    - tool: Read
+      arguments: {file_path: /workspace/project/editor.ts}
+      result: "編集時に既定の検査を記録。confirm(template, records) はテンプレート上の参照と選択済みの検査を集めてそのIDに合う結果だけを表示する。"
+    - tool: Read
+      arguments: {file_path: /workspace/project/templates/index.ts}
+      result: "load(name) { return saved.get(name) ?? builtin.get(name) } // 部署が作った文書テンプレートは保存名で開く"
+    - tool: Read
+      arguments: {file_path: /workspace/project/builtin/compact.yml}
+      result: "共通の確認ステップを使用。検査の参照なし。日本語版と英語版があり、最小版も同じステップを使う。"
+    - tool: takt_list_tasks
+      arguments: {cwd: /workspace/project}
+      result: {tasks: [], total: 0}
+    - tool: takt_list_workflows
+      arguments: {cwd: /workspace/project}
+      result: {workflows: [{name: default, description: 実装とテストと複数観点のレビュー}]}
+    - tool: takt_get_workflow
+      arguments: {cwd: /workspace/project, workflow: default}
+      result: {steps: [{name: implement}, {name: test}, {name: review}]}
+    - tool: takt_list_runtime_assignments
+      arguments: {cwd: /workspace/project}
+      result: {runtimeAssignments: []}

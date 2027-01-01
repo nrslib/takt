@@ -26,6 +26,7 @@ const commonInputs = [
   'scripts/npm-invocation.mjs',
 ];
 const markdownView = 'web-ui/public/markdown-view.js';
+const speechInput = 'web-ui/public/speech-input.js';
 const buildInputs = [
   'tsconfig.opencode-probe.json',
   'scripts/bundle-director.mjs',
@@ -44,9 +45,12 @@ const buildInputs = [
   'web-ui/public/task-action-ui.js',
   markdownView,
   'web-ui/public/markdown-view.d.ts',
+  speechInput,
+  'web-ui/public/speech-input.d.ts',
 ];
 const lintInputs = [
   markdownView,
+  speechInput,
   ':(glob)eslint.config.*',
   'scripts/daemon-reachability.mjs',
   'scripts/daemon-lint-rules.mjs',

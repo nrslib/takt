@@ -85,8 +85,8 @@ export function managerDaemonFixture(language: 'ja' | 'en', replies?: readonly s
   const toolGate = join(directory, 'provider-use-tool');
   const useTool = (): void => { writeFileSync(toolGate, 'tool'); };
   const scenario = join(directory, 'scenario.json');
-  const summary = { objective: 'Export CSV from the daemon', outOfScope: ['Remote upload'],
-    acceptanceCriteria: ['CSV is available'], constraints: ['Keep the existing format'] };
+  const summary: ManagerGoalSummary = { objective: 'Export CSV from the daemon', outOfScope: ['Remote upload'],
+    acceptanceCriteria: ['CSV is available'], compatibility: 'Preserve CSV column order', constraints: ['Keep the existing format'] };
   const responses = replies === undefined
     ? Array.from({ length: 8 }, () => ({ message: 'The daemon completed this request.', summary: { ...summary, repositoryDirectory: repository } }))
     : replies.map((message) => ({ message, summary: null }));
@@ -240,6 +240,14 @@ MockProvider.prototype.setup = function(config) {
     }
     const result = await agent.call(prompt, options);
     record({ event: 'provider_complete', agent: config.name });
+    if (config.name === 'manager' && Array.isArray(options.outputSchema?.required) && options.outputSchema.required.includes('proposalAction')) {
+      const input = JSON.parse(prompt.split('\\n').findLast((line) => line.startsWith('{"speaker":')));
+      const summary = input.requestProposal === true ? result.structuredOutput.summary : null;
+      const pending = input.proposals[0];
+      return { ...result, structuredOutput: { ...result.structuredOutput, summary,
+        proposalAction: summary === null ? null : pending === undefined ? { kind: 'create' }
+          : { kind: 'revise', proposalId: pending.proposalId, revision: pending.revision } } };
+    }
     return result;
   } };
 };

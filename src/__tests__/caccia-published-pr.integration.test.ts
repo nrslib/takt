@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -52,6 +52,8 @@ import { getLabel } from '../shared/i18n/index.js';
 import { stripAnsi } from '../shared/utils/text.js';
 import { GoalStore } from '../infra/goals/store.js';
 import { goalRecord } from './helpers/goal-fixtures.js';
+import { listSummaryPages, readSummaryMetadata, readSummaryPage, summaryKey } from '../infra/pr-summary/store.js';
+import { summaryPrTarget } from '../infra/pr-summary/target.js';
 
 const fakeGlab = `#!/usr/bin/env node
 import fs from 'node:fs';
@@ -79,6 +81,7 @@ fs.appendFileSync(state.log, JSON.stringify(args) + String.fromCharCode(10));
 const send = value => console.log(JSON.stringify(value));
 const save = () => fs.writeFileSync(path, JSON.stringify(state));
 if (args[0] === 'auth' || args[0] === '--version') process.exit(0);
+if (args[0] === 'run' && args[1] === 'list') { send([]); process.exit(0); }
 if (args[0] === 'pr' && args[1] === 'create') {
   if (state.rejectCreate) process.exit(1);
   if (state.observeSummary) { state.existing = true; state.body = args[args.indexOf('--body') + 1]; save(); }
@@ -311,16 +314,18 @@ describe('Published PR identity through production Caccia', () => {
     return git(worktree, 'rev-parse', 'HEAD');
   }
 
-  function readSummaryArtifact(head: string, files: readonly string[]) {
-    const directory = join(project, '.takt', 'summaries');
-    const pages = readdirSync(directory).filter((file) => file.endsWith('.html'));
-    expect(pages).toHaveLength(1);
-    const html = readFileSync(join(directory, pages[0]!), 'utf8');
+  async function readSummaryArtifact(head: string, files: readonly string[]) {
+    const state = JSON.parse(readFileSync(statePath, 'utf8')) as { url: string; body: string };
+    const key = summaryKey('pr', summaryPrTarget(state.url).key);
+    expect((await listSummaryPages(project)).map((page) => page.key)).toEqual([key]);
+    expect(await readSummaryMetadata(project, key)).toMatchObject({ published: true, head });
+    const page = await readSummaryPage(project, key);
+    if (page === undefined) throw new Error('Expected the published summary page');
+    const html = page.toString('utf8');
     expect(html).toContain(head);
     for (const file of files) expect(html).toContain(file);
-    const state = JSON.parse(readFileSync(statePath, 'utf8')) as { body: string };
     expect(state.body.match(/<!-- takt:pr-summary:start -->/gu)).toHaveLength(1);
-    return { path: pages[0], html, body: state.body };
+    return { key, html, body: state.body };
   }
 
   function markPublishedSummaryOutdated() {
@@ -349,11 +354,11 @@ describe('Published PR identity through production Caccia', () => {
     }
 
     await publishResult();
-    const first = readSummaryArtifact(head, ['earlier-result.txt', 'latest-result.txt']);
+    const first = await readSummaryArtifact(head, ['earlier-result.txt', 'latest-result.txt']);
     expect(first.html).toContain('No test result evidence recorded');
     if (entry === 'automatic') {
       await publishResult();
-      expect(readSummaryArtifact(head, ['earlier-result.txt', 'latest-result.txt']).path).toBe(first.path);
+      expect((await readSummaryArtifact(head, ['earlier-result.txt', 'latest-result.txt'])).key).toBe(first.key);
     }
     expect(requests().filter((args) => args[0] === 'pr' && args[1] === 'create')).toHaveLength(1);
     expect(requests().filter((args) => args[0] === 'pr' && args[1] === 'edit').every((args) => args[2] === url)).toBe(true);
@@ -411,7 +416,7 @@ describe('Published PR identity through production Caccia', () => {
       prContext: { source: 'pr_review', prNumber: 123, headBranch: 'feature/pr', baseBranch: 'main', baseBranchSource: 'pull_request' } });
 
     expect(result).toEqual({});
-    const artifact = readSummaryArtifact(head, ['review-original.txt', 'review-updated.txt']);
+    const artifact = await readSummaryArtifact(head, ['review-original.txt', 'review-updated.txt']);
     for (const output of [artifact.html, artifact.body]) {
       expect(output).toContain(matches ? integratedEvidence : reviewEvidence);
       expect(output).not.toContain(matches ? reviewEvidence : integratedEvidence);
@@ -424,7 +429,7 @@ describe('Published PR identity through production Caccia', () => {
     const oldHead = await advanceBranch(project, 'automatic-original.txt');
     git(project, 'push', remote, 'HEAD:refs/heads/feature/pr');
     expect(await publish('pipeline')).toBe(0);
-    const before = readSummaryArtifact(oldHead, ['automatic-original.txt']);
+    const before = await readSummaryArtifact(oldHead, ['automatic-original.txt']);
     markPublishedSummaryOutdated();
     const head = await advanceBranch(project, 'automatic-update.txt');
     const state = JSON.parse(readFileSync(statePath, 'utf8'));
@@ -449,12 +454,12 @@ describe('Published PR identity through production Caccia', () => {
     expect(requests().filter((args) => args[1] === 'create')).toHaveLength(1);
     expect(requests().some((args) => args[1] === 'comment' && args[2] === (scenario === 'same PR' ? '123' : '124'))).toBe(true);
     if (scenario === 'different PR') {
-      const unchanged = readSummaryArtifact(oldHead, ['automatic-original.txt']);
+      const unchanged = await readSummaryArtifact(oldHead, ['automatic-original.txt']);
       expect(unchanged.html).toBe(before.html);
       expect(unchanged.body).toContain('Outdated published result');
     } else {
-      const updated = readSummaryArtifact(head, ['automatic-original.txt', 'automatic-update.txt']);
-      expect(updated.path).toBe(before.path);
+      const updated = await readSummaryArtifact(head, ['automatic-original.txt', 'automatic-update.txt']);
+      expect(updated.key).toBe(before.key);
       expect(updated.body).not.toContain('Outdated published result');
     }
   });
@@ -481,7 +486,7 @@ describe('Published PR identity through production Caccia', () => {
       throw new Error('Fixture publication state not saved');
     });
     expect(await createPullRequestForTask(project, failed)).toBe(false);
-    const first = readSummaryArtifact(originalHead, ['earlier-manual.txt', 'latest-manual.txt']);
+    const first = await readSummaryArtifact(originalHead, ['earlier-manual.txt', 'latest-manual.txt']);
     const retry = runner.listAllTaskItems().find(({ name }) => name === record.name)!;
     expect(retry.kind).toBe('pr_failed');
     const advanced = scenario !== 'unchanged';
@@ -510,20 +515,20 @@ describe('Published PR identity through production Caccia', () => {
     expect(git(root, '--git-dir', source!, 'rev-parse', 'refs/heads/feature/pr')).toBe(head);
     expect(requests().filter((args) => args[0] === 'pr' && args[1] === 'create')).toHaveLength(1);
     if (scenario === 'different PR' || scenario === 'summary unavailable') {
-      expect(readSummaryArtifact(originalHead, ['latest-manual.txt']).html).toBe(first.html);
+      expect((await readSummaryArtifact(originalHead, ['latest-manual.txt'])).html).toBe(first.html);
       expect(requests().filter((args) => args[1] === 'edit')).toHaveLength(1);
       if (scenario === 'different PR') {
         expect(requests().filter((args) => args[1] === 'view' && args[2] === otherUrl)).toHaveLength(1);
       }
     } else {
       const files = advanced ? ['earlier-manual.txt', 'latest-manual.txt', 'retry-result.txt'] : ['earlier-manual.txt', 'latest-manual.txt'];
-      const updated = readSummaryArtifact(head, files);
-      expect(updated.path).toBe(first.path);
+      const updated = await readSummaryArtifact(head, files);
+      expect(updated.key).toBe(first.key);
       expect(updated.body).toBe(first.body);
     }
   });
 
-  it.each(['linked', 'standalone'] as const)('updates the same HTML and PR summary after a delayed %s Caccia push', async (entry) => {
+  it.each(['linked', 'standalone'] as const)('updates the same public summary after a delayed %s Caccia push', async (entry) => {
     const url = summaryFixture(entry === 'linked');
     const originalHead = await advanceBranch(project, 'published-result.txt');
     git(project, 'push', remotes.source!, 'HEAD:refs/heads/feature/pr');
@@ -539,10 +544,10 @@ describe('Published PR identity through production Caccia', () => {
       ? publish('pipeline')
       : runCaccia({ entry, prNumber: 123, projectCwd: project,
         settings: resolveCacciaSettings(resolveConfigValue(project, 'caccia')) }).then((result) => result.exitCode);
-    let original: ReturnType<typeof readSummaryArtifact>;
+    let original: Awaited<ReturnType<typeof readSummaryArtifact>>;
     try {
       await Promise.race([started, publishing.then(() => { throw new Error('Publication ended before Caccia'); })]);
-      original = readSummaryArtifact(originalHead, ['published-result.txt']);
+      original = await readSummaryArtifact(originalHead, ['published-result.txt']);
       markPublishedSummaryOutdated();
       const state = JSON.parse(readFileSync(statePath, 'utf8'));
       writeFileSync(statePath, JSON.stringify({ ...state, originalHead, delayOnce: true,
@@ -554,8 +559,8 @@ describe('Published PR identity through production Caccia', () => {
     expect(await publishing).toBe(0);
     const fixedHead = git(root, '--git-dir', remotes.source!, 'rev-parse', 'refs/heads/feature/pr');
     expect(fixedHead).not.toBe(originalHead);
-    const updated = readSummaryArtifact(fixedHead, ['published-result.txt', 'fixed.txt']);
-    expect(updated.path).toBe(original.path);
+    const updated = await readSummaryArtifact(fixedHead, ['published-result.txt', 'fixed.txt']);
+    expect(updated.key).toBe(original.key);
     expect(updated.body).toBe(original.body);
     const state = JSON.parse(readFileSync(statePath, 'utf8'));
     expect(state.delayOnce).toBe(false);
@@ -570,7 +575,7 @@ describe('Published PR identity through production Caccia', () => {
       const originalHead = await advanceBranch(project, 'published-result.txt');
       git(project, 'push', remotes.source!, 'HEAD:refs/heads/feature/pr');
       expect(await publish('pipeline')).toBe(0);
-      const original = readSummaryArtifact(originalHead, ['published-result.txt']);
+      const original = await readSummaryArtifact(originalHead, ['published-result.txt']);
       markPublishedSummaryOutdated();
       const outdatedBody = (JSON.parse(readFileSync(statePath, 'utf8')) as { body: string }).body;
       scopeSummaryRemoteRewriteToCacciaClone();
@@ -634,11 +639,11 @@ describe('Published PR identity through production Caccia', () => {
         expect(() => git(project, 'cat-file', '-e', `${head}^{commit}`)).toThrow();
       }
       if (scenario === 'missing candidate') {
-        const artifact = readSummaryArtifact(originalHead, ['published-result.txt']);
+        const artifact = await readSummaryArtifact(originalHead, ['published-result.txt']);
         expect(artifact).toEqual({ ...original, body: outdatedBody });
       } else {
-        const artifact = readSummaryArtifact(head, ['published-result.txt', 'fixed.txt']);
-        expect(artifact.path).toBe(original.path);
+        const artifact = await readSummaryArtifact(head, ['published-result.txt', 'fixed.txt']);
+        expect(artifact.key).toBe(original.key);
         expect(artifact.html).toContain(goal.objective);
         for (const content of [artifact.html, artifact.body]) {
           expect(content).toContain(criterion);
@@ -659,7 +664,7 @@ describe('Published PR identity through production Caccia', () => {
     const originalHead = await advanceBranch(project, 'published-result.txt');
     git(project, 'push', remotes.source!, 'HEAD:refs/heads/feature/pr');
     expect(await publish('pipeline')).toBe(0);
-    const original = readSummaryArtifact(originalHead, ['published-result.txt']);
+    const original = await readSummaryArtifact(originalHead, ['published-result.txt']);
 
     const deadline = reason === 'deadline';
     const reportedHeadAfterFix = deadline ? originalHead : git(project, 'rev-parse', 'HEAD^');
@@ -687,7 +692,7 @@ describe('Published PR identity through production Caccia', () => {
     await expect(execution).rejects.toThrow(deadline ? /Timed out waiting/u : /head changed/u);
 
     expect(git(root, '--git-dir', remotes.source!, 'rev-parse', 'refs/heads/feature/pr')).not.toBe(originalHead);
-    expect(readSummaryArtifact(originalHead, ['published-result.txt'])).toEqual(original);
+    expect(await readSummaryArtifact(originalHead, ['published-result.txt'])).toEqual(original);
     expect(JSON.parse(readFileSync(statePath, 'utf8')).resolved).toEqual([]);
     expect(requests().filter((args) => args[0] === 'pr' && args[1] === 'edit').map((args) => args[2])).toEqual([url]);
   });
@@ -707,10 +712,10 @@ describe('Published PR identity through production Caccia', () => {
     vi.mocked(runWorkflow).mockResolvedValueOnce({ success: true, workflowHasCaccia: false,
       runDirectory: previousRun, reportDirectory: previousReports });
     expect(await publish('pipeline')).toBe(0);
-    const original = readSummaryArtifact(originalHead, ['original-manual-result.txt']);
+    const original = await readSummaryArtifact(originalHead, ['original-manual-result.txt']);
     expect(original.body).toContain('Evidence from the previous run');
     markPublishedSummaryOutdated();
-    const before = readSummaryArtifact(originalHead, ['original-manual-result.txt']);
+    const before = await readSummaryArtifact(originalHead, ['original-manual-result.txt']);
 
     const clone = join(root, 'takt-worktrees', 'manual-finish');
     const identityUrl = useDetailApi ? 'https://github.com/acme/source.git' : `file://${remote}`;
@@ -804,15 +809,15 @@ describe('Published PR identity through production Caccia', () => {
     if (useDetailApi) expect(JSON.parse(readFileSync(statePath, 'utf8')).detailLagHead).toBeUndefined();
     else expect(postPushReads).toBe(immediate || scenario === 'different branch' ? 1 : 2);
     if (!confirmed || scenario === 'disabled' || scenario === 'summary unavailable') {
-      expect(readSummaryArtifact(originalHead, ['original-manual-result.txt'])).toEqual(before);
+      expect(await readSummaryArtifact(originalHead, ['original-manual-result.txt'])).toEqual(before);
       expect(requests().filter((args) => args[0] === 'pr' && args[1] === 'edit').map((args) => args[2])).toEqual([url]);
       return;
     }
     if (scenario === 'delayed') {
       expect(JSON.parse(readFileSync(statePath, 'utf8')).delaySummaryOnce).toBe(false);
     }
-    const updated = readSummaryArtifact(updatedHead, ['original-manual-result.txt', 'manual-finishing-result.txt']);
-    expect(updated.path).toBe(original.path);
+    const updated = await readSummaryArtifact(updatedHead, ['original-manual-result.txt', 'manual-finishing-result.txt']);
+    expect(updated.key).toBe(original.key);
     expect(updated.html).toContain(objective);
     if (scenario === 'immediate') {
       expect(updated.html).toContain(`充足 · ${evidence}`);
@@ -824,7 +829,7 @@ describe('Published PR identity through production Caccia', () => {
     expect(updated.body).not.toContain('Evidence from the previous run');
     if (scenario === 'immediate') {
       expect(await createPullRequestForTask(project, failed)).toBe(true);
-      expect(readSummaryArtifact(updatedHead, ['original-manual-result.txt', 'manual-finishing-result.txt'])).toEqual(updated);
+      expect(await readSummaryArtifact(updatedHead, ['original-manual-result.txt', 'manual-finishing-result.txt'])).toEqual(updated);
     }
     expect(requests().filter((args) => args[0] === 'pr' && args[1] === 'edit').map((args) => args[2])).toEqual([url, url]);
   });

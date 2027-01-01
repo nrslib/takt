@@ -7,5 +7,9 @@ Procedure:
 4. trace changed values, state, types, schemas, resolvers, normalizers, adapters, and shared helpers through their real entries and consumers
 5. for side effects and state changes, inspect the normal, failure, interruption, and cleanup paths that exist in the changed contract
 
+{{include:instructions/initial-coding-review}}
+{{include:instructions/coding-review-counterexamples}}
 {{include:instructions/review-investigation-discipline}}
 {{include:instructions/review-path-check}}
+
+{{include:instructions/review-output-privacy}}

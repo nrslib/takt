@@ -16,6 +16,10 @@ import { postExecutionFlow } from '../features/tasks/execute/postExecution.js';
 import { executeDirectWorkflowWithSummary } from '../features/tasks/execute/directRunSummary.js';
 import { executeTaskAndCompleteWithDetails } from '../features/tasks/execute/taskExecution.js';
 import { runWorkflowExecution } from '../features/tasks/execute/workflowExecutionApi.js';
+import { BuiltinProjectRuntime } from '../features/workerPool/builtinProjectRuntime.js';
+import { getGlobalConfigDir } from '../infra/config/paths.js';
+import { DirectorManagerStateStore } from '../infra/director/managerState.js';
+import { goalRecord } from './helpers/goal-fixtures.js';
 import { invalidateAllResolvedConfigCache, invalidateGlobalConfigCache } from '../infra/config/index.js';
 import { conversationId } from '../infra/conversations/identity.js';
 import { FileAsyncLock } from '../infra/daemon/lock.js';
@@ -2879,6 +2883,46 @@ describe('publication of a non-goal PR result summary', () => {
     expect(html).toContain(tracked ? first : second);
     expect(html).not.toContain('Unrelated report');
     if (observed !== undefined) expect(observed()).toContain('check-ignore');
+  });
+
+  it.each([false, true])('publishes an observed head only while the Manager remains assigned (fired: %s)', async (fired) => {
+    const goal = await new GoalStore(cwd).create({
+      ...goalRecord(), branch: 'feature', pullRequest: { number: 3, url },
+    });
+    await publish(first);
+    const before = await savedPage();
+    remoteHead = second;
+    body = original;
+    const managerId = conversationId({ kind: 'repository', repositoryDirectory: cwd });
+    const managers = new DirectorManagerStateStore(getGlobalConfigDir());
+    const run = vi.mocked(runPrCommand).getMockImplementation()!;
+    let readBody = false;
+    let verifiedAfterBody = false;
+    vi.mocked(runPrCommand).mockImplementation(async (...args) => {
+      const [command] = args;
+      if (command[1] === 'view') {
+        if (command[4] === 'body') readBody = true;
+        else if (readBody && !verifiedAfterBody) {
+          verifiedAfterBody = true;
+          if (fired) await managers.setFired(managerId, true, new AbortController().signal);
+        }
+      }
+      return run(...args);
+    });
+    const runtime = new BuiltinProjectRuntime(cwd, vi.fn(), vi.fn());
+    vi.mocked(runPrCommand).mockClear();
+    try {
+      await runtime.refreshPrSummary({ managerId, goalId: goal.id, number: 3, url, head: second,
+        headBranch: 'feature', baseBranch: 'main' }, Date.now() + 30_000);
+      expect(verifiedAfterBody).toBe(true);
+      const edits = vi.mocked(runPrCommand).mock.calls.filter(([command]) => command[1] === 'edit');
+      expect(edits).toHaveLength(fired ? 0 : 1);
+      if (fired) expect(body).toBe(original);
+      else {
+        expect(body).toContain(start);
+        expect(await readSummaryMetadata(cwd, before.key)).toMatchObject({ head: second });
+      }
+    } finally { await runtime.close(); }
   });
 
   it('leaves the previous metadata and PR body intact when HTML cannot be written and retries the same head', async () => {

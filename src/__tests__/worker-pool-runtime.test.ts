@@ -1,69 +1,17 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { conversationId } from '../infra/conversations/identity.js';
+import { DirectorManagerStateStore } from '../infra/director/managerState.js';
+import { goalRecord } from './helpers/goal-fixtures.js';
+import { expect, it, vi } from 'vitest';
+import { doubles, prepareMergeRetry } from './helpers/worker-pool-runtime-fixture.js';
 import { BuiltinProjectRuntime } from '../features/workerPool/builtinProjectRuntime.js';
 import { toTaskInfo, toTaskState } from '../infra/task/mapper.js';
-import { GoalSchema } from '../infra/goals/schema.js';
 import { deferred } from './helpers/controlledDaemon.js';
-import { goalRecord } from './helpers/goal-fixtures.js';
 import { PrivateFileLockAcquisitionError } from '../shared/utils/private-file-lock.js';
 import { ProjectExecutionAlreadyRunningError } from '../infra/task/project-execution-lock.js';
 import { withManagerGithubAccountAsync } from '../features/manager/githubAccount.js';
 import { GithubAccountUnavailableError } from '../infra/github/account-context.js';
 import { executionEnvironment, withExecutionEnvironment, withRefreshedExecutionEnvironment } from '../shared/utils/execution-env.js';
 import { TaskExecutionSupersededError } from '../infra/task/taskExecutionOwnership.js';
-
-const doubles = vi.hoisted(() => ({
-  records: vi.fn(), claim: vi.fn(), recheck: vi.fn(), waiting: vi.fn(), goal: vi.fn(), config: vi.fn(),
-  owner: vi.fn(), acquire: vi.fn(), release: vi.fn(), state: vi.fn(), preflight: vi.fn(), execute: vi.fn(), event: vi.fn(),
-  terminate: vi.fn(), cleanup: vi.fn(),
-  workflowConfig: vi.fn(), remoteOrigin: vi.fn(), remoteRecords: vi.fn(), remoteRequest: vi.fn(),
-}));
-vi.mock('../infra/task/remoteTaskLifecycle.js', () => ({ RemoteTaskLifecycle: class {
-  origin = doubles.remoteOrigin; records = doubles.remoteRecords; request = doubles.remoteRequest;
-} }));
-vi.mock('../infra/task/runner.js', () => ({ TaskRunner: class {
-  claimTask = doubles.claim;
-  failUnreadableGoalTask = doubles.recheck;
-  setPendingWaitingReason = doubles.waiting;
-  getTasksFilePath() { return '/project/.takt/tasks.yaml'; }
-} }));
-vi.mock('../infra/task/store.js', () => ({ TaskStore: class { read() { return { tasks: doubles.records() }; } } }));
-vi.mock('../infra/goals/store.js', () => ({ GoalStore: class { getSync = doubles.goal; } }));
-vi.mock('../infra/config/index.js', () => ({ invalidateGlobalConfigCache: vi.fn(), resolveWorkflowConfigValues: doubles.workflowConfig }));
-vi.mock('../infra/config/managerConfig.js', () => ({ resolveManagerConfig: doubles.config }));
-vi.mock('../features/manager/githubAccount.js', () => ({ withManagerGithubAccountAsync: vi.fn() }));
-vi.mock('../infra/config/global/workspaceRegistry.js', async (original) => ({
-  ...await original<typeof import('../infra/config/global/workspaceRegistry.js')>(),
-  findWorkspaceForRepository: async () => undefined,
-}));
-vi.mock('../infra/task/project-execution-lock.js', () => ({ acquireProjectExecutionLock: doubles.acquire,
-  getProjectExecutionOwner: doubles.owner, ProjectExecutionAlreadyRunningError: class extends Error {},
-}));
-vi.mock('../features/tasks/execute/claimTasks.js', () => ({ CLAIM_RETRY_INTERVAL_MS: 5000, failInterruptedTasksWithGoalEvents: vi.fn() }));
-vi.mock('../features/tasks/execute/providerPreflight.js', () => ({ checkQueuedTaskProviders: doubles.preflight }));
-vi.mock('../features/tasks/execute/runTaskExecution.js', () => ({ executeRunTaskAndCompleteWithDetails: doubles.execute }));
-vi.mock('../infra/goals/events.js', () => ({ saveManagerEvent: doubles.event }));
-vi.mock('../shared/utils/spawn.js', async (original) => ({
-  ...await original<typeof import('../shared/utils/spawn.js')>(), terminateManagedProcesses: doubles.terminate,
-}));
-vi.mock('../infra/opencode/server-pool.js', async (original) => ({
-  ...await original<typeof import('../infra/opencode/server-pool.js')>(), prepareSharedServerPoolForForcedShutdown: doubles.cleanup,
-}));
-
-beforeEach(() => {
-  vi.resetAllMocks();
-  vi.mocked(withManagerGithubAccountAsync).mockImplementation(async (_directory, _managerId, action) => action());
-  doubles.preflight.mockResolvedValue(undefined);
-  doubles.terminate.mockResolvedValue(undefined);
-  doubles.cleanup.mockResolvedValue(undefined);
-  doubles.config.mockReturnValue({ autoRun: true });
-  doubles.workflowConfig.mockReturnValue({ concurrency: 3, ignoreExceed: false });
-  doubles.goal.mockReturnValue(GoalSchema.parse(goalRecord()));
-  doubles.records.mockReturnValue([{ name: 'a', status: 'pending', content: 'work', goal_id: goalRecord().id,
-    created_at: new Date().toISOString(), started_at: null, completed_at: null, worktree: false }]);
-  doubles.acquire.mockReturnValue({ release: doubles.release, updateState: doubles.state });
-  doubles.remoteOrigin.mockResolvedValue('https://example.test/repo.git');
-  doubles.remoteRecords.mockReturnValue([]);
-});
 
 it('declines PR summary refresh for a stale Manager assignment before resolving credentials', async () => {
   const runtime = new BuiltinProjectRuntime('/project', vi.fn(), vi.fn());
@@ -73,6 +21,23 @@ it('declines PR summary refresh for a stale Manager assignment before resolving 
     }, Date.now() + 30_000)).rejects.toThrow('Manager assignment changed');
     expect(withManagerGithubAccountAsync).not.toHaveBeenCalled();
   } finally { await runtime.close(); }
+});
+
+it('declines PR summary refresh for a fired Manager before resolving credentials', async () => {
+  const cwd = '/project';
+  const managerId = conversationId({ kind: 'repository', repositoryDirectory: cwd });
+  const fired = vi.spyOn(DirectorManagerStateStore.prototype, 'isFired').mockResolvedValue(true);
+  const runtime = new BuiltinProjectRuntime(cwd, vi.fn(), vi.fn());
+  try {
+    await expect(runtime.refreshPrSummary({ goalId: goalRecord().id, managerId,
+      url: 'https://github.com/team/project/pull/1', number: 1, headBranch: 'goal', baseBranch: 'main', head: 'a'.repeat(40),
+    }, Date.now() + 30_000)).rejects.toThrow('Manager was removed');
+    expect(fired).toHaveBeenCalledExactlyOnceWith(managerId);
+    expect(withManagerGithubAccountAsync).not.toHaveBeenCalled();
+  } finally {
+    fired.mockRestore();
+    await runtime.close();
+  }
 });
 
 it('reports eligible tasks without claiming them and preserves project concurrency', async () => {
@@ -319,6 +284,7 @@ it('keeps the worker available when a superseded execution settles beside its re
   const runtime = new BuiltinProjectRuntime('/project', finished, fatal);
   try {
     expect(await runtime.start('a', 'builtin')).toEqual({ kind: 'started' });
+    expect(await runtime.inspect()).toMatchObject({ tasks: [{ taskName: 'a' }] });
     expect(await runtime.start('a', 'builtin')).toEqual({ kind: 'started' });
     old.reject(new TaskExecutionSupersededError('old-execution'));
     await new Promise<void>((resolve) => setImmediate(resolve));
@@ -328,7 +294,43 @@ it('keeps the worker available when a superseded execution settles beside its re
     current.resolve({ runSlug: 'new-run', completion: { success: true, interrupted: false } });
     await vi.waitFor(() => expect(finished).toHaveBeenCalledExactlyOnceWith('a'));
   } finally {
+    if (doubles.execute.mock.calls.length > 0) old.reject(new TaskExecutionSupersededError('old-execution'));
     current.resolve({ runSlug: 'new-run', completion: { success: true, interrupted: false } });
+    await runtime.close();
+  }
+});
+
+it.each(['polling', 'ready', 'before-resume'] as const)('CI待機中に再投入したタスクの旧実行だけを中断する (%s)', async (phase) => {
+  const { pending, running } = prepareMergeRetry();
+  const current = deferred<{ runSlug: string; completion: { success: boolean; interrupted: boolean } }>();
+  doubles.execute.mockImplementationOnce(async (_task, _runner, _cwd, _options, { ciSlot, abortSignal }) => {
+    ciSlot.release();
+    if (phase !== 'polling') await ciSlot.acquire(abortSignal);
+    else await new Promise<void>(resolve => abortSignal.addEventListener('abort', () => resolve(), { once: true }));
+    if (abortSignal.reason instanceof TaskExecutionSupersededError) throw abortSignal.reason;
+    return { runSlug: 'old', completion: { success: false, interrupted: true } };
+  }).mockReturnValueOnce(current.promise);
+  const fatal = vi.fn();
+  const runtime = new BuiltinProjectRuntime('/project', vi.fn(), fatal);
+  try {
+    expect(await runtime.start('a', 'builtin')).toEqual({ kind: 'started' });
+    const previous = doubles.execute.mock.calls[0]![4].abortSignal;
+    doubles.records.mockReturnValue([running('old')]);
+    expect(await runtime.inspect()).toMatchObject({ ciWaiting: ['a'] });
+    doubles.records.mockReturnValue([pending]);
+    if (phase === 'before-resume') {
+      expect(await runtime.start('a', 'builtin')).toEqual({ kind: 'declined' });
+      expect(doubles.claim).toHaveBeenCalledOnce();
+    }
+    expect(await runtime.inspect()).toEqual({ available: true, concurrency: 3, tasks: [{ taskName: 'a', mergeTask: true }] });
+    expect(previous.reason).toBeInstanceOf(TaskExecutionSupersededError);
+    expect(await runtime.start('a', 'builtin')).toEqual({ kind: 'started' });
+    expect(doubles.execute).toHaveBeenCalledTimes(2);
+    expect(doubles.execute.mock.calls[1]![4].abortSignal.aborted).toBe(false);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(fatal).not.toHaveBeenCalled();
+  } finally {
+    current.resolve({ runSlug: 'retry', completion: { success: true, interrupted: false } });
     await runtime.close();
   }
 });

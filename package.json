@@ -1,6 +1,6 @@
 {
   "name": "takt",
-  "version": "0.82.0",
+  "version": "0.83.0",
   "description": "Workflow control for AI coding agents",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -26,7 +26,7 @@
     "prewatch": "npm run patch:dependencies",
     "sync:nix-deps": "node scripts/sync-nix-deps.mjs",
     "analyze:usage": "node dist/commands/analyze-usage.js",
-    "eval:prompts:setup": "npm install --prefix eval --no-save --package-lock=false @openai/codex-sdk@0.164.0",
+    "eval:prompts:setup": "npm install --prefix eval --no-save --package-lock=false @openai/codex-sdk@0.164.0 quickjs-wasi@3.6.2",
     "eval:prompts:prepare": "node eval/scripts/prepare.mjs",
     "eval:prompts:manager-work-split": "node --test eval/manager-work-split-config.test.mjs eval/providers/manager-work-split-execution.test.mjs eval/asserts/manager-work-split-execution.test.mjs eval/asserts/manager-work-split.test.mjs eval/manager-work-split-prompt.test.mjs eval/manager-work-split-reads.test.mjs eval/providers/manager-work-split.test.mjs eval/manager-work-split-offline.test.mjs eval/suite-registry.test.mjs && node eval/scripts/run-evals.mjs manager-work-split --no-cache --repeat 3",
     "eval:prompts:report-history-inputs:contracts": "node --test eval/scenarios/report-history-inputs/public-artifacts.test.mjs",
@@ -34,6 +34,8 @@
     "eval:prompts:merge-ci-recovery": "npm run eval:prompts:merge-ci-recovery:contracts && node eval/scripts/run-evals.mjs merge-ci-investigation merge-ci-review --prepare --no-cache --repeat 3",
     "eval:prompts:frontend-mediator-review": "node eval/scripts/run-evals.mjs --prepare frontend-mediator-review --no-cache",
     "eval:prompts:frontend-mediator-coder": "node eval/scripts/run-evals.mjs --prepare frontend-mediator-coder --no-cache",
+    "eval:prompts:ui-design-implement:contracts": "node --test eval/asserts/ui-design-implement.test.mjs eval/asserts/ui-design-fixture-contracts.test.mjs eval/providers/ui-design-coder.test.mjs eval/scripts/compare-facets.test.mjs eval/suite-registry.test.mjs",
+    "eval:prompts:ui-design-implement": "npm run eval:prompts:ui-design-implement:contracts && node eval/scripts/run-evals.mjs --prepare ui-design-implement --no-cache",
     "eval:prompts:interactive-topic-boundary": "node --import tsx --test eval/asserts/interactive-topic-boundary.test.mjs eval/suite-registry.test.mjs && node eval/scripts/run-evals.mjs interactive-topic-boundary --no-cache --repeat 3",
     "eval:prompts:db-pagination:contracts": "node --test eval/asserts/db-pagination-fixture.test.mjs eval/asserts/db-pagination-implement.test.mjs eval/providers/pagination-skill-isolation.test.mjs eval/suite-registry.test.mjs",
     "eval:prompts:db-pagination": "npm run eval:prompts:db-pagination:contracts && node eval/scripts/run-evals.mjs --prepare db-pagination db-pagination-adjudication db-pagination-implement --no-cache",
@@ -98,7 +100,7 @@
     "eval:director:fire": "node --import tsx src/__tests__/helpers/director-fire-evaluation.ts",
     "eval:director:selection": "node --import tsx src/__tests__/helpers/director-selection-evaluation.ts",
     "eval:director:spec-question": "node --import tsx src/__tests__/helpers/director-spec-question-evaluation.ts",
-    "test": "npm run test:type-contracts && npm run test:deepseek-harness:types && node scripts/run-npm-test.mjs",
+    "test": "npm run test:type-contracts && npm run test:deepseek-harness:types && npm run test:types && node scripts/run-npm-test.mjs",
     "pretest": "npm run patch:dependencies",
     "test:type-contracts": "tsc --noEmit -p tsconfig.type-contracts.json",
     "test:deepseek-harness:types": "npm ci --prefix managed/deepseek-harness --ignore-scripts && tsc -p scripts/tsconfig.deepseek-sdk.json",
@@ -143,7 +145,7 @@
     "test:e2e:codex": "npm run test:e2e:provider:codex",
     "test:e2e:opencode": "npm run test:e2e:provider:opencode",
     "test:e2e:cursor": "npm run test:e2e:provider:cursor",
-    "lint": "eslint src/ web-ui/src/ web-ui/public/markdown-view.js",
+    "lint": "eslint src/ web-ui/src/ web-ui/public/markdown-view.js web-ui/public/speech-input.js",
     "check:release": "node scripts/run-release-check.mjs",
     "prepublishOnly": "npm run lint && npm run build",
     "probe:codex-permission-resume": "tsx tools/codex-probe/permission-resume.ts",
@@ -246,7 +248,7 @@
     "cross-spawn": "7.1.2",
     "ink": "7.1.1",
     "marked": "18.0.11",
-    "minimatch": "11.0.9",
+    "minimatch": "11.0.13",
     "pele": "1.13.0",
     "react": "19.2.8",
     "semver": "^7.8.5",
@@ -285,8 +287,8 @@
     "@anthropic-ai/claude-agent-sdk": "0.3.300",
     "@openai/codex-sdk": "0.172.0",
     "@opencode/client": "2.2.5",
-    "@earendil-works/pi-ai": "1.10.0",
-    "@earendil-works/pi-coding-agent": "1.10.0"
+    "@earendil-works/pi-ai": "1.11.0",
+    "@earendil-works/pi-coding-agent": "1.11.0"
   },
   "bundleDependencies": [
     "@modelcontextprotocol/sdk",
@@ -299,11 +301,11 @@
     "@informalsystems/quint": {
       "tar": "8.1.2"
     },
-    "@earendil-works/pi-agent-core": "1.10.0",
-    "@earendil-works/pi-codemode": "1.10.0",
-    "@earendil-works/pi-mcp": "1.10.0",
-    "@earendil-works/pi-telemetry": "1.10.0",
-    "@earendil-works/pi-tui": "1.10.0",
+    "@earendil-works/pi-agent-core": "1.11.0",
+    "@earendil-works/pi-codemode": "1.11.0",
+    "@earendil-works/pi-mcp": "1.11.0",
+    "@earendil-works/pi-telemetry": "1.11.0",
+    "@earendil-works/pi-tui": "1.11.0",
     "@earendil-works/pi-coding-agent": {
       "undici": "8.12.4"
     },
@@ -313,8 +315,8 @@
     "hono": "^4.12.25",
     "vite": "6.4.5",
     "esbuild": "0.28.1",
-    "adm-zip": "^0.6.1",
-    "minimatch": "11.0.9",
+    "adm-zip": "0.6.1",
+    "minimatch": "11.0.13",
     "glob": "14.0.3",
     "zod": "4.6.7",
     "get-uri": {

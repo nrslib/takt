@@ -9,11 +9,16 @@ export type ManagerSelectionCommand = 'answer' | 'goal';
 export const MANAGER_SELECTION_PAGE_SIZE = 10;
 export type ManagerSelection = { start: number } & (
   | { kind: 'answer'; candidates: readonly PendingQuestion[]; index: number }
-  | { kind: 'goal'; candidates: readonly ManagerDisplayGoal[]; index: number }
+  | { kind: 'goal'; candidates: readonly ManagerDisplayGoal[]; index: number; marked: readonly string[] }
   | { kind: 'action'; target: ManagerDisplayGoal; candidates: readonly GoalOperation[]; index: number });
 export type ManagerSelectedTarget =
   | { kind: 'answer'; target: PendingQuestion; onCancel: () => void }
+  | { kind: 'delete_batch'; targets: readonly ManagerDisplayGoal[] }
   | { kind: GoalOperation; target: ManagerDisplayGoal };
+
+export function managerGoalKey(goal: ManagerDisplayGoal): string {
+  return JSON.stringify([goal.repositoryDirectory, goal.id]);
+}
 
 export function isGoalSelectionCandidate(kind: GoalOperation, goal: ManagerDisplayGoal): boolean {
   if (kind === 'delete') return isGoalFinished(goal);
@@ -49,7 +54,7 @@ export function useManagerSelection() {
     } else {
       const candidates = goalCandidates(snapshot.goals);
       if (candidates.length === 0) { update(null); return false; }
-      update({ kind, candidates, index: 0, start: 0 });
+      update({ kind, candidates, index: 0, start: 0, marked: [] });
     }
     return true;
   };
@@ -59,7 +64,7 @@ export function useManagerSelection() {
     const target = current.current;
     if (target === null) return;
     if (target.kind === 'action') {
-      const goal = snapshot.goals.find((goal) => goal.id === target.target.id);
+      const goal = snapshot.goals.find((goal) => managerGoalKey(goal) === managerGoalKey(target.target));
       if (goal === undefined || goal.executionStatus !== target.target.executionStatus
         || isGoalFinished(goal) !== isGoalFinished(target.target)) update(null);
       else update({ ...target, target: goal });
@@ -75,18 +80,25 @@ export function useManagerSelection() {
         === JSON.stringify(selected.goalId === null ? selected.owner : [selected.repositoryDirectory, selected.goalId]));
     } else if (target.kind === 'goal') {
       const selected = target.candidates[target.index]!;
-      retained = goalCandidates(snapshot.goals).findIndex((goal) => goal.id === selected.id);
+      retained = goalCandidates(snapshot.goals).findIndex((goal) => managerGoalKey(goal) === managerGoalKey(selected));
     }
     const index = retained < 0 ? Math.min(target.index, candidates.length - 1) : retained;
     const start = Math.min(index, Math.max(target.start, index - MANAGER_SELECTION_PAGE_SIZE + 1));
     if (target.kind === 'answer') update({ ...target, index, start, candidates: snapshot.questions });
-    else update({ ...target, index, start, candidates: goalCandidates(snapshot.goals) });
+    else update({ ...target, index, start, candidates: goalCandidates(snapshot.goals),
+      marked: target.marked.filter((key) => snapshot.goals.some((goal) => managerGoalKey(goal) === key)) });
   };
-  const handleInput = (key: Key, onSelect: (target: ManagerSelectedTarget) => void): void => {
+  const handleInput = (input: string, key: Key, onSelect: (target: ManagerSelectedTarget) => void): void => {
     const target = current.current;
     if (target === null) return;
     if (key.escape) update(null);
-    else if (key.upArrow || key.downArrow) {
+    else if (target.kind === 'goal' && !key.ctrl && !key.meta && input === ' ') {
+      const goal = target.candidates[target.index]!;
+      const id = managerGoalKey(goal);
+      update({ ...target, marked: target.marked.includes(id) ? target.marked.filter((key) => key !== id) : [...target.marked, id] });
+    } else if (target.kind === 'goal' && !key.ctrl && !key.meta && input.toLowerCase() === 'd' && target.marked.length > 0) {
+      onSelect({ kind: 'delete_batch', targets: target.candidates.filter((goal) => target.marked.includes(managerGoalKey(goal))) });
+    } else if (key.upArrow || key.downArrow) {
       const index = Math.max(0, Math.min(target.candidates.length - 1,
         target.index + (key.upArrow ? -1 : 1)));
       const start = index < target.start ? index : Math.max(target.start, index - MANAGER_SELECTION_PAGE_SIZE + 1);

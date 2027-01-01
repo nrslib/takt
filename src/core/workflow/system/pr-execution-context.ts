@@ -60,9 +60,22 @@ export interface PrDetails extends Omit<PrExecutionContext, 'prNumber' | 'review
   readonly sameRepository: boolean;
 }
 
+export interface PrFinalReview {
+  readonly onPreparationComment?: (head: string, rerun?: PrCiRerun) => void;
+  run<T>(pr: number, expectedHead: string | undefined, publish: (head: string) => T,
+    fetchStatus?: () => Promise<PrStatus>): Promise<T>;
+}
+
+export interface PrCiSlot {
+  release(): void;
+  acquire(signal: AbortSignal): Promise<void>;
+}
+
 export interface PrMergeOptions {
+  readonly ciSlot?: PrCiSlot;
   readonly cacciaExecutionSource?: 'merge' | 'from_pr';
   readonly cacciaPushedHead?: CacciaPushedHead;
+  readonly finalReview?: PrFinalReview;
   readonly prMergePushRecorder?: PrMergePushRecorder;
   readonly prExecutionContext?: PrExecutionContext;
   readonly mergeMethod?: MergeMethod;

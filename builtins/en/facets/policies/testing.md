@@ -1,6 +1,10 @@
 # Testing Policy
 
-With all five evidence conditions: changed observable behavior needs minimal tests for regressions existing tests miss; fixes need tests detecting pre-fix failure.
+When writing or reviewing tests, start with the primary behavior users or callers observe after the change. Preserve explicit verification requirements, regression cases that expose confirmed bugs, and coverage of serious failures.
+
+- Select cases by likelihood and impact. Use representatives for inputs that follow the same rule and yield equivalent results. Focus on boundaries that change outcomes and combinations where conditions interact to change an important outcome. For independent conditions handled by a shared rule, representative coverage is sufficient. Being able to imagine a rewrite that breaks an untested combination does not justify another test.
+- Apply the guidance below selectively. Stop when existing evidence is sufficient. Use the five conditions below to decide whether to require a test.
+- Use minimal data and verify expected outcomes or relationships that must hold across inputs. Avoid duplicating production decision logic in tests or pinning wording and internal steps outside the contract.
 
 ## Principles
 
@@ -18,7 +22,9 @@ With all five evidence conditions: changed observable behavior needs minimal tes
 | Verify negative contracts at observable units | Do not pass prohibition, rejection, non-inheritance, or unsupported cases by exact-string absence alone |
 | Mock contract fidelity | Keep external SDK/API mocks aligned with real contracts and do not freeze wrong assumptions in tests |
 
-Delete existing tests that pin only internal structure instead of replacing them with another internal-structure assertion. Limit this check to existing tests that import, invoke, or directly reference the changed contract owner; do not exclude them by filename or claimed purpose, and do not expand the check into repository-wide cleanup of unrelated tests. Add a replacement only when a real external contract or regression risk exists, and verify the observable behavior. Exact strings remain appropriate when the string itself is a public contract such as CLI output, a protocol value, or a published error code.
+Before adding tests, inspect existing coverage in scope and identify which behavior each failing check would show to be broken. Consolidate checks that catch the same failure under the same conditions. Remove checks that pin only implementation details or cannot be linked to a regression. Preserve independent guarantees. Do not optimize for test count or clean up unrelated tests.
+
+Do not freeze noncontractual wording through full text, fragments, synonym lists, or regular expressions. When removing an unnecessary check, do not replace it with a presence, type, or length check outside the contract. Do not infer behavior by matching source text. Verify exact wording where it is itself contractual. Check actual output for required information and prohibited disclosures, preserving those guarantees when removing wording checks.
 
 A test may be required only when all five conditions can be shown:
 
@@ -43,7 +49,7 @@ Determine the verification obligation for the owner and condition of the contrac
 | Contract changes through consolidation or abstraction | When existing evidence cannot detect regressions in equivalent branches, verify representative behavior at the contract owner |
 | Parser or configuration boundary changes | Verify only input classes relevant to the changed contract and not detected by existing tests |
 | Build (type check) | Build must succeed. REJECT if it fails |
-| Edge cases / boundary values | Test recommended (Warning) |
+| Edge cases / boundary values | Use representatives at important boundaries that change outcomes |
 
 ## Test Priority
 
@@ -158,7 +164,6 @@ When adding or changing a config value, runtime-selected capability, backend, op
 
 | Criteria | Verdict |
 |----------|---------|
-| Only the happy path for a new option is verified | Warning |
 | Requirement-relevant branches among unset, set, invalid value, inherited, non-inherited, override, and unsupported target are not verified | REJECT |
 | A user-facing display or validation entry is not verified to follow the same contract as the primary execution path | REJECT |
 | A test only checks displayed values without verifying they match the resolution input used during execution | REJECT |
@@ -169,7 +174,7 @@ When adding or changing a config value, runtime-selected capability, backend, op
 ## Testing Negative, Non-Inheritance, and Rejection Contracts
 
 Tests for prohibition, rejection, non-inheritance, unsupported targets, and isolation must not rely only on a specific string being absent from the whole output.
-Extract observable units such as output lines, records, fields, or call arguments, then verify each forbidden value cannot leak through order, case, whitespace, delimiter, or partial-match differences.
+Trace real inputs and transformations. Choose observations such as output lines, fields, or call arguments that detect partial or reformatted disclosures. Varying only the forbidden input while holding other conditions fixed can establish that it does not affect the output. If the contract also prohibits state changes or external calls, verify those effects independently. Require another check only for a concrete contract violation existing tests miss.
 
 | Criteria | Verdict |
 |----------|---------|
@@ -251,7 +256,6 @@ When introducing or changing major third-party UI components such as data grids,
 
 - Prefer unit tests for logic, integration tests for boundaries
 - Do not overuse E2E tests for what unit tests can cover
-- If new logic only has E2E tests, propose adding unit tests
 
 ### Choosing Integration Tests
 
@@ -274,7 +278,6 @@ Verify data flow coupling that unit tests alone cannot cover.
 | Mocking the internal implementation of the test target (testing implementation, not behavior) | REJECT |
 | Sharing and mutating fixtures between tests | REJECT. Loss of test independence |
 | Mock return values diverging from actual types | Warning. Use type-safe mocks |
-| Only testing happy paths without boundary values | Warning |
 
 ## E2E Test Criteria
 
@@ -287,7 +290,6 @@ Design E2E tests from the entry points users actually use. Use code-level entry 
 | Mocking the core logic under test | REJECT. Defeats the purpose of E2E |
 | Using fixed sleep for timing synchronization | REJECT. Use state-based waits |
 | Sharing state between tests | Warning. Test independence is compromised |
-| Only testing happy paths without error flows | Warning |
 | Writing E2E tests for logic that unit tests can cover | Warning |
 
 ## Test Environment Isolation

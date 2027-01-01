@@ -1,6 +1,7 @@
 ## このターンの入力
 
 {{#if human_command}}このターンは人の発言から始まりました。発言者と本文を示します。本人の依頼と引用を分けて読み、対象に沿って反映します。{{/if}}
+{{#if managerProposalActions}}この Manager 会話では保存済みのゴール案を扱います。通常の相談は proposalAction: null、summary: null を返してください。明示した作成要求（requestProposal: true）では、保存済み案がなければ {"kind":"create"} と summary を返します。案がある場合は {"kind":"revise","proposalId":"保存済みのID","revision":1} の revision に実際の保存済み版を指定し、編集後の summary 全体を返します。通常の相談中に案の編集を依頼された場合も同じ revise 操作を使います。再表示には {"kind":"redisplay"} と summary: null を使います。対象は現在の Manager の担当リポジトリに限り、workspace Manager は担当内の repositoryDirectory を1つ選んでください。担当者は現在の Manager です。create_batch と create_revision は使いません。通常の相談では保存済み案を保持します。作成・編集・再表示は承認や登録ではありません。登録には人による別の承認操作が必要です。{{/if}}
 {{#if directorProposalBatch}}このターンは人が明示したゴール案の一括作成です。指定された対象ごとの新規案を `summary` の配列に入れ、`proposalAction` は `{"kind":"create_batch"}` にします。以前の調査は会話または保存済み履歴で確かめ、対象が不明なら案を作らず尋ねてください。{{/if}}
 {{#if proposalDiscussion}}人が attachedProposal の案 ID と版を指定して話しています。その登録案について答え、他の案には反映しないでください。この添付は登録や承認の操作ではありません。{{/if}}
 {{#if inquiry_answered}}このターンは保存した質問への人の回答から始まりました。配送はイベントや director を経由しています。質問と回答を対応させ、人の判断を対象の作業に反映します。goalId が null の場合はゴールに属さない質問です。{{/if}}

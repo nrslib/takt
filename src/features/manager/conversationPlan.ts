@@ -74,7 +74,7 @@ function buildManagerConversationPlan(
   const { runtimeFile } = resolveInvocationRuntimeProviderFileWithOrigins({
     globalConfigDir: getGlobalConfigDir(), projectConfigDir: getProjectConfigDir(cwd),
   });
-  const { servers } = resolveInternalAgentMcpServers(runtimeFile?.mcp, 'manager');
+  const { servers } = resolveInternalAgentMcpServers(runtimeFile?.mcp, 'manager', cwd);
   const persona = resolveFacetByName('manager', 'personas', context);
   const policy = resolveFacetByName('manager', 'policies', context);
   const knowledge = resolveFacetByName('manager', 'knowledge', context);

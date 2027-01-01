@@ -24,6 +24,7 @@ import {
 import { createExecutionView } from './execution-view.js';
 import { subscribeRun, subscribeTasks } from './live-stream.js';
 import { renderMarkdown } from './markdown-view.js';
+import { createSpeechInput } from './speech-input.js';
 import {
   buildTaskActionDialogModel,
   taskActionGoState,
@@ -71,6 +72,8 @@ const elements = {
   chatTaskActionOptions: document.querySelector('#chat-task-action-options'),
   chatTitle: document.querySelector('#chat-title'),
   chatMessage: document.querySelector('#chat-message'),
+  chatVoiceButton: document.querySelector('#chat-voice-button'),
+  chatVoiceStatus: document.querySelector('#chat-voice-status'),
   chatMode: document.querySelector('#chat-mode'),
   chatNewButton: document.querySelector('#chat-new-button'),
   chatSendButton: document.querySelector('#chat-send-button'),
@@ -149,6 +152,23 @@ let executionEnabled = false;
 let chatOperationInProgress = false;
 let chatMessageRevision = 0;
 let chatStatusDescriptor = null;
+let speechListening = false;
+let speechError = null;
+const speechInput = createSpeechInput({
+  onTranscript(text) {
+    if (!canUseSpeechInput()) return;
+    elements.chatMessage.value += text;
+    handleChatMessageInput();
+  },
+  onListeningChange(listening) {
+    speechListening = listening;
+    syncSpeechControls();
+  },
+  onError(error) {
+    speechError = error;
+    syncSpeechControls();
+  },
+});
 const taskActionsInFlight = new Set();
 let taskActionDialogSequence = 0;
 let executionSettings = {
@@ -584,6 +604,25 @@ function syncChatControls() {
   if (retryOptionSelect !== null) {
     retryOptionSelect.disabled = retryOptionSelectDisabled(taskActionState);
   }
+  syncSpeechControls();
+}
+
+function canUseSpeechInput() {
+  return screenMode === 'task' && taskSurfaceOpen && !elements.chatMessage.disabled && !chatOperationInProgress;
+}
+
+function syncSpeechControls() {
+  const disabled = !canUseSpeechInput();
+  if (disabled) speechInput.abort();
+  elements.chatVoiceButton.hidden = !speechInput.supported;
+  elements.chatVoiceButton.disabled = disabled;
+  const label = t(speechListening ? 'speech.stop' : 'speech.start');
+  elements.chatVoiceButton.textContent = label;
+  elements.chatVoiceButton.setAttribute('aria-label', label);
+  elements.chatVoiceButton.setAttribute('aria-pressed', String(speechListening));
+  elements.chatVoiceStatus.textContent = speechError !== null
+    ? t(speechError === 'not-allowed' ? 'speech.permission' : 'speech.failed')
+    : speechListening ? t('speech.listening') : '';
 }
 
 function setExecutionEnabled(enabled) {
@@ -918,6 +957,7 @@ function finishChatThinking(completed) {
 }
 
 function resetChatSession() {
+  speechInput.abort();
   chatSession = null;
   taskActionSurface = null;
   elements.chatSessionMeta.textContent = t('app.startConversation');
@@ -965,6 +1005,7 @@ function taskActionTask() {
 }
 
 function openTaskActionConversation(task, session) {
+  speechInput.abort();
   const model = taskActionSurfaceModel(session, task);
   if (model === null) throw new Error('Task action conversation is missing its task reference');
   taskActionSurface = {
@@ -1231,6 +1272,7 @@ function setTaskSurfaceOpen(open) {
   elements.chatSurface.setAttribute('aria-hidden', String(!open));
   elements.chatSurface.inert = !open;
   elements.chatCollapseButton.setAttribute('aria-expanded', String(open));
+  syncSpeechControls();
 }
 
 function setScreen(nextScreen) {
@@ -1241,6 +1283,7 @@ function setScreen(nextScreen) {
   if (screenTransitionTimer !== null) window.clearTimeout(screenTransitionTimer);
   screenTransitionTimer = null;
   screenMode = nextScreen;
+  syncSpeechControls();
   const isTaskScreen = nextScreen === 'task';
   elements.viewerNav.classList.toggle('nav-button-active', !isTaskScreen);
   elements.viewerNav.setAttribute('aria-current', isTaskScreen ? 'false' : 'page');
@@ -1341,6 +1384,7 @@ function describeChatSettingsChange(previous, next) {
 }
 
 async function reconfigureActiveChatSession() {
+  speechInput.abort();
   updateExecutionContextSummary();
   if (chatSession === null) return;
   if (taskActionSurface !== null) return;
@@ -1427,6 +1471,7 @@ function isHttpConflict(error) {
 async function submitChat(event) {
   event.preventDefault();
   if (elements.chatSendButton.disabled) return;
+  speechInput.abort();
   const text = elements.chatMessage.value.trim();
   if (text === '') {
     setChatStatusMessage(EMPTY_CHAT_MESSAGE_KEY);
@@ -2163,6 +2208,7 @@ elements.languageToggle.addEventListener('click', () => {
   setLocale(getLocale() === 'ja' ? 'en' : 'ja');
 });
 subscribeLocaleChange(() => {
+  syncSpeechControls();
   applyTranslations();
   updateLanguageToggle();
   updateExecutionContextSummary();
@@ -2176,4 +2222,12 @@ subscribeLocaleChange(() => {
 });
 applyTranslations();
 updateLanguageToggle();
+elements.chatVoiceButton.addEventListener('click', () => {
+  if (!canUseSpeechInput()) return;
+  speechError = null;
+  if (speechListening) speechInput.stop();
+  else speechInput.start(getLocale());
+  syncSpeechControls();
+});
+window.addEventListener('pagehide', () => speechInput.abort());
 void initialize();

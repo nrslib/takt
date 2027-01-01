@@ -568,7 +568,9 @@ callable workflow をネストする場合、pool を選ぶのは、その pool 
 
 #### external pool
 
-workflow は inline 定義の代わりに `uses` で名前付き外部 pool resource を参照できます。外部 pool は自己完結しており、候補の facet 参照は pool ファイル自身の `policies` / `knowledge` section map のみで解決し、相対 path は pool ファイル基準です。外部 pool は caller workflow の同名 alias を暗黙に capture せず、caller から pool の候補や section map を merge/override できません。
+workflow は inline 定義の代わりに `uses` で名前付き外部 pool を参照できます。候補のファセット参照には pool 自身の `policies` / `knowledge` マッピングを優先します。マッピングや候補に記述した相対パスは pool ファイルのディレクトリを基準に解決します。マッピングのない名前は `facet-pools/` を含むリソースルートの `facets/policies/<name>.md` または `facets/knowledge/<name>.md` を参照します。たとえば `.takt/facet-pools/` 内の pool で policy の名前だけを指定すると `.takt/facets/policies/` を参照します。
+
+該当するファイルが見つからなければ読み込みに失敗します。探索は選択した pool のリソースルート内に限られます。呼び出し元のエイリアスや候補、マッピングは引き継ぎません。ファセットの `{extends:...}` は同じディレクトリの親ファイルを参照します。`{{include:...}}` は同じ pool のリソースルートから部分ファイルを読み込みます。
 
 ```yaml
 facet_pools:
@@ -593,14 +595,6 @@ steps:
 参照先 `facet-pools/implementation-fix.yaml` は1つの pool resource を定義します。
 
 ```yaml
-policies:
-  transaction-correctness: ../facets/policies/transaction-correctness.md
-  backward-compatibility: ../facets/policies/backward-compatibility.md
-
-knowledge:
-  backend-api: ../facets/knowledge/backend-api.md
-  database-transaction: ../facets/knowledge/database-transaction.md
-
 candidates:
   - id: backend
     description: API、repository、server-side 実装を扱う
@@ -851,7 +845,25 @@ step が別の workflow を名前で呼び出します。子 workflow は同じ 
 
 呼ばれる側の workflow は `subworkflow.params` を宣言することで、親から `args` 経由で `impl_knowledge` や `fix_knowledge` などの値を受け取って動作を変えられます。step 定義の重複を避けられます。`subworkflow` の宣言については [Workflow レベルの設定](#workflow-レベルの設定) を参照してください。
 
-`workflow_call` の rules に書けるのは `COMPLETE`、`ABORT`、または子が宣言する semantic return label だけです。子 workflow は `subworkflow.returns` にラベルを列挙し（例: `returns: [approved, needs_fix]`、予約結果の `COMPLETE` / `ABORT` は列挙できません）、子 step の rule は `next:` の代わりに `return:` でラベルを返してサブワークフローを終了します。親の rules は上の例の `approved` / `needs_fix` のように、そのラベルでルーティングします。
+既定で `workflow_call` の rules に書けるのは `COMPLETE`、`ABORT`、または子が宣言する semantic return label だけです。子 workflow は `subworkflow.returns` にラベルを列挙し（例: `returns: [approved, needs_fix]`、予約結果の `COMPLETE` / `ABORT` は列挙できません）、子 step の rule は `next:` の代わりに `return:` でラベルを返してサブワークフローを終了します。親の rules は上の例の `approved` / `needs_fix` のように、そのラベルでルーティングします。
+
+呼び出し先によって返せるラベルが異なる場合は、親の該当ルールに `optional_child_result: true` を指定できます。そのラベルを宣言しない子でも読み込めます。子が未宣言のラベルを返すことはできません。
+
+**旧版から取り出した `peer-review` の移行**
+
+`takt eject` で保存した親は自動更新されません。旧版の親から新しい `development-remediation` 系の子を呼ぶと、子が `no_fix` を返した時点で一致するルールがなく停止します。`COMPLETE` のルールでは受け取れません。
+
+プロジェクトまたはグローバルの `peer-review.yaml` で次の箇所を現行の組み込み定義に合わせてください。
+
+1. `remediation` の既存の `rules` に次のルールを追加します。修正後の `COMPLETE` は引き続き `reviewers` に進めます。
+2. `final-gate` の `input_reports` に `remediation` の `fix-plan.md` を追加し、初回の直接遷移にも対応するため `optional_if_unrun: true` を指定します。
+3. `loop_monitors` に `remediation` と `final-gate` の往復を監視する定義を追加します。
+
+```yaml
+- condition: no_fix
+  optional_child_result: true
+  next: final-gate
+```
 
 子 workflow が反復上限、`ABORT` への遷移、`blocked`、実行エラーなどで停止し、親に一致する `ABORT` rule がない場合は、子の停止理由と失敗元 step を保持して親も停止します。反復上限などの停止理由は `rule_no_match` に置き換わりません。その他の子の失敗では、一致する `ABORT` rule があれば、その明示的な分岐に従います。required machine check の ABORT は例外で、親の rule を評価する前に `machine_check` kind と最終の構造化証跡を必ず親へ伝播します。一方、中断は親自身への中断として処理され、停止種別は `interrupt` のまま、記録される step は親の実行中の step になります。中断は `ABORT` rule より優先されます。`uses:` で展開された `workflow_call` や parallel 内の呼び出しにも同じ扱いが適用されます。
 
@@ -1026,9 +1038,24 @@ agent step、`workflow_call`、parallel の親・子 step は同じ workflow 内
     結果: {report:fix-report.md}
 ```
 
-`reports: all` は指定した step の完了済み実行から全レポートを選びます。選択された並列レビュアーや入れ子の呼び出しで作成された報告も対象です。ファイル名を列挙した場合は一致する公開レポートだけを選び、欠落や重複があれば失敗します。`{report:filename}` は選択した本文をその位置に展開します。入力側や祖先に同名のレポートがあっても宣言した生成元の本文を使います。`reports: all` が同名の報告を複数選ぶ場合、その名前の `{report:filename}` は曖昧として失敗します。構文で参照しなかった選択済みの報告は agent の Phase 1 指示の末尾へ追加します。選択名は宣言した生成元をまたいで一意でなければなりません。`reports: all` と任意の未実行生成元も含め、placeholder がなくても doctor とランタイムは曖昧な宣言を拒否します。`workflow_call` は入れ子の呼び出し先まで同じ入力を渡します。parallel の親にある宣言は子にも適用されますが、子自身の宣言があればそちらを使います。報告がない場合や呼び出しが未完了の場合、近隣のディレクトリから探さずに失敗します。実行前の経路から入力側へ進む場合に限り `optional_if_unrun: true` を指定してください。入力元の実行前も出力契約にある報告名は予約され、同名の無関係なローカル・祖先の報告にはフォールバックしません。入力元が開始した後は報告が必須です。
+`reports: all` は指定した step の完了済み実行から全レポートを選びます。選択された並列レビュアーや入れ子の呼び出しで作成された報告も対象です。ファイル名を列挙した場合は一致する公開レポートだけを選び、必須の報告が欠けている場合や名前が重複する場合は失敗します。`{report:filename}` は選択した本文をその位置に展開します。入力側や祖先に同名のレポートがあっても宣言した生成元の本文を使います。`reports: all` が同名の報告を複数選ぶ場合、その名前の `{report:filename}` は曖昧として失敗します。構文で参照しなかった選択済みの報告は agent の Phase 1 指示の末尾へ追加します。選択名は宣言した生成元をまたいで一意でなければなりません。`reports: all` と任意の未実行生成元も含め、placeholder がなくても doctor とランタイムは曖昧な宣言を拒否します。`workflow_call` は入れ子の呼び出し先まで同じ入力を渡します。parallel の親にある宣言は子にも適用されますが、子自身の宣言があればそちらを使います。報告がない場合や呼び出しが未完了の場合、近隣のディレクトリから探さずに失敗します。実行前の経路から入力側へ進む場合に限り `optional_if_unrun: true` を指定してください。入力元の実行前も出力契約にある報告名は予約され、同名の無関係なローカル・祖先の報告にはフォールバックしません。入力元が開始した後は `optional_if_unrun` を適用しません。
+
+次の例では裁定を必須とし、同じ完了実行で計画を作成したときだけ計画も渡します。計画がない場合も名前を予約し、ローカルや親の同名報告は使いません。実行した工程の報告が欠落した場合や同名の生成元が複数ある場合は失敗します。`reports` に文字列で指定した報告は必須です。任意の報告だけを `name` と `optional: true` で指定します。`previous_only` と `select_latest` では必須の報告名を使います。
+
+```yaml
+input_reports:
+  from_step: remediation
+  reports:
+    - review-resolution.md
+    - name: fix-plan.md
+      optional: true
+```
 
 `fallback_from_step` は `from_step` が未実行の場合だけ、同じ報告契約を持つ別の step の完了版を選びます。主生成元が開始した後の未完了や欠落は失敗として扱います。`previous_only: true` と自己 step の `from_step` を組み合わせると、今回の実行前に完了した最新のレポートを選びます。前回版がなければ未供給と表示します。`previous_only` には報告名を列挙し、`fallback_from_step` と `optional_if_unrun` は併用しません。
+
+`select_latest: true` を指定すると、`from_step` と `fallback_from_step` のうち最後に開始したステップのレポートを使います。その実行が未完了ならエラーになります。両ステップが直接出力するレポート名を明示してください。`optional_if_unrun` と `previous_only` は併用できません。 後から実行した `fallback_from_step` のレポートを選んだ場合も、`from_step` の直近の実行が完了していれば、その判断を `生成元名/レポート名` で併記します。
+
+実行順の記録がない旧版のrunは元の定義で再開するか、レポートを生成するステップからやり直してください。
 
 複数の生成元は空でない配列で宣言できます。既存の単一オブジェクト形も使用できます。`optional_if_unrun` と `history` は要素ごとに適用します。
 
@@ -1409,7 +1436,7 @@ fork の脅威検査は merge コマンドが本体 workflow の前に実行し�
 
 `takt merge` の既定である `merge-review-fix-simple` は、PR とベースブランチを同期します。競合のない同期ではフルレビューを呼ばずpushへ進み、AIで競合を解消した場合は初回・再同期とも `review-fix-simple` を実行します。情報収集後は1体の読み取り専用レビュアーが変更に応じたファセットで確認します。指摘は別ステップで裁定し、修正計画・修正・完了検証を経て再レビューします。レビュー経路では要件の最終確認まで行い、その後は共通経路で変更を push し、Caccia 効果が返す head の CI と GitHub のレビュー・マージ可能状態を確認してマージします。子 workflow の失敗ではマージせず、結果を PR にコメントします。CI失敗では後述の回復処理へ進みます。並列の専門レビューを使う場合は `merge-review-fix` を選べます。
 
-`merge-prepare` と `merge-review-fix-simple` の同期後レビューはPRの累積差分全体とベースブランチの追加変更を確認します。修正するのは衝突解消の誤りと、両側の変更の組み合わせで生じた不具合だけです。非競合ファイルの不具合も対象に含みます。同期と無関係な既存問題は理由を記録して持ち越し、修正計画・修正・最終確認での差し戻しにはつなげません。競合のない同期でのレビュー省略と通常開発のレビュー・裁定基準は維持します。
+`merge-prepare` と `merge-review-fix-simple` の同期後レビューはPRの累積差分全体とベース側の追加変更を調べます。競合解消の誤りや両側の変更を組み合わせて生じた不具合は、非競合ファイルも含めて修正します。ゴールの受入条件・制約やPR全体の修正依頼に照らし、PRで生じた退行や実装漏れがあれば、同期前からの問題も同じ修正計画に含めます。同期だけに修正を限定した場合や、ゴールもPR全体の修正依頼もない場合は同期による破損だけを直します。対象外の問題は理由を記録して持ち越します。競合のない同期では引き続きレビューを省略します。
 
 ### CI成功済みPRのレビュー
 

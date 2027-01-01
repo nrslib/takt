@@ -61,7 +61,7 @@ async function fixture({ createIssue = false, distinctEpicRepositories = false }
     directorConversationId: conversationId({ kind: 'daemon' }), revision: 4, managerId, repositoryDirectory: repositories[0]!,
     ...(createIssue ? { createIssue: true as const } : {}),
     summary: { title: '記事の一覧と取得', objective: '記事一覧と取得 API', acceptanceCriteria: ['記事一覧を表示できる', 'API から記事を取得できる'],
-      constraints: ['既存 API を維持する'], outOfScope: ['記事編集'],
+      compatibility: '既存 API を維持する', constraints: [], outOfScope: ['記事編集'],
       specifications: { gherkin: 'Feature: 記事一覧\n  Scenario: 一覧を取得する\n    Then 公開記事だけを返す' },
       startBranch: 'main', integrationBranch: 'main' },
   } };
@@ -196,6 +196,7 @@ it('manager registers an Epic and repository goals covering every approved crite
   const progress = (await f.progress())!;
   expect(progress).toMatchObject({ state: 'completed', decision: f.epicDecision });
   const epic = await new EpicStore(f.directory, f.workspace.id).get(progress.epicId!);
+  expect(epic.members.map((member) => member.repositoryDirectory).sort()).toEqual([...f.repositories].sort());
   expect(epic.members).toEqual(progress.goals.map((goal) => ({ repositoryDirectory: goal.repositoryDirectory, goalId: goal.id })));
   expect(epic.acceptanceCriteria.map((criterion) => criterion.description)).toEqual(f.context.proposal.summary.acceptanceCriteria);
   expect(JSON.parse(epic.changes[0]!.reason).proposal).toEqual(f.context.proposal);

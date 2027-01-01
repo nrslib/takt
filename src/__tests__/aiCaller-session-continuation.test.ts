@@ -7,6 +7,9 @@ import { DeepSeekHarnessProvider } from '../infra/providers/deepseek-harness.js'
 import { callAIWithRetry } from '../features/interactive/aiCaller.js';
 import { createAssistantConversationPlan, createPersonaConversationPlan } from '../features/interactive/conversationPlan.js';
 import { makeProvider, makeSessionContext } from './test-helpers.js';
+import { recordMcpExecutionCredentials } from '../infra/config/runtime-provider/mcp-credentials.js';
+import * as mcpAdapters from '../infra/providers/mcp/index.js';
+import { DebugLogger } from '../shared/utils/debug.js';
 
 const deepSeekClientCall = vi.hoisted(() => vi.fn());
 
@@ -17,6 +20,36 @@ vi.mock('../infra/deepseek-harness/index.js', () => ({
 const SESSION_CONTINUATION_DIAGNOSTIC = 'DeepSeek Harness cannot continue this session after runtime replacement or teardown; start a new TAKT session or run.';
 
 describe('interactive session continuation refusal', () => {
+  it.each([false, true])('redacts MCP diagnostics from a direct assistant call (retry=%s)', async (retry) => {
+    const secret = 'fixture-assistant-mcp-credential';
+    const server = { type: 'http' as const, url: 'https://example.invalid/mcp', headers: { Authorization: secret } };
+    recordMcpExecutionCredentials(server, {}, [secret]);
+    const adapter = vi.spyOn(mcpAdapters, 'createMcpAdapter').mockReturnValue({
+      validate: vi.fn(), prepare: async () => ({ dispose: async () => {} }),
+      classifyFailure: () => ({ category: 'provider_error' }),
+    });
+    const log = vi.spyOn(DebugLogger.prototype, 'writeLog').mockImplementation(() => {});
+    const onStream = vi.fn();
+    const providerCall = vi.fn<ProviderAgent['call']>().mockImplementation(async (_prompt, options) => {
+      options.onStream?.({ type: 'error', data: { message: `MCP diagnostic ${secret}` } });
+      if (!retry || options.sessionId === undefined) throw new Error(`MCP failed ${secret}`);
+      return { persona: 'assistant', status: 'error', content: '', error: `Stale session ${secret}`, timestamp: new Date() };
+    });
+    try {
+      const result = await callAIWithRetry('Ask', 'system', undefined, '/workspace', makeSessionContext({
+        provider: makeProvider({ setup: () => ({ call: providerCall }) }), providerType: 'claude-sdk',
+        sessionId: retry ? 'stale-session' : undefined, mcpServers: { context: server },
+      }), { outputMode: 'silent', persistSession: false, onStream });
+      expect(providerCall).toHaveBeenCalledTimes(retry ? 2 : 1);
+      expect(onStream).toHaveBeenCalledTimes(retry ? 2 : 1);
+      expect(result.error).toContain('MCP failed [REDACTED]');
+      expect(JSON.stringify([onStream.mock.calls, log.mock.calls, result]).includes(secret)).toBe(false);
+    } finally {
+      log.mockRestore();
+      adapter.mockRestore();
+    }
+  });
+
   it('does not retry without the persisted session after a DeepSeek continuation refusal', async () => {
     const refusal: AgentResponse = {
       persona: 'interactive',
@@ -266,14 +299,17 @@ describe('interactive session continuation refusal', () => {
     expect(result.result).toMatchObject({ success: true, content: 'mock DeepSeek response' });
   });
 
-  it('does not drop an explicit per-call DeepSeek permission constraint', async () => {
+  it('passes an explicit per-call DeepSeek permission constraint to the client', async () => {
     vi.clearAllMocks();
+    deepSeekClientCall.mockResolvedValue({
+      persona: 'interactive', status: 'done', content: 'mock DeepSeek response', timestamp: new Date(),
+    });
     const result = await callAIWithRetry('read only', 'system', undefined, '/workspace', makeSessionContext({
       provider: new DeepSeekHarnessProvider(), providerType: 'deepseek-harness',
     }), { outputMode: 'silent', permissionMode: 'readonly' });
-    expect(deepSeekClientCall).not.toHaveBeenCalled();
-    expect(result.result?.success).toBe(false);
-    expect(result.result?.content).toContain('permission');
+    expect(deepSeekClientCall).toHaveBeenCalledOnce();
+    expect(deepSeekClientCall.mock.calls[0]?.[2].permissionMode).toBe('read-only');
+    expect(result.result?.success).toBe(true);
   });
 
   it('preserves an explicit empty persona allowlist through plan and caller before SDK startup', async () => {
@@ -289,14 +325,14 @@ describe('interactive session continuation refusal', () => {
     expect(deepSeekClientCall).not.toHaveBeenCalled();
   });
 
-  it('does not retry a DeepSeek constraint refusal and can reuse the still-live session on a normal turn', async () => {
+  it('does not retry a DeepSeek allowedTools refusal and can reuse the still-live session on a normal turn', async () => {
     vi.clearAllMocks();
     const context = makeSessionContext({
       provider: new DeepSeekHarnessProvider(), providerType: 'deepseek-harness', sessionId: 'live-session',
     });
     const setup = vi.spyOn(context.provider, 'setup');
-    const refusal = await callAIWithRetry('read only', 'system', undefined, '/workspace', context,
-      { outputMode: 'silent', permissionMode: 'readonly' });
+    const refusal = await callAIWithRetry('read only', 'system', ['Read'], '/workspace', context,
+      { outputMode: 'silent' });
     expect(setup).toHaveBeenCalledOnce();
     expect(refusal.sessionId).toBe('live-session');
     expect(refusal.result?.success).toBe(false);

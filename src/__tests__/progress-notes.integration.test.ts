@@ -403,7 +403,7 @@ describe('progress notes across provider attempts', () => {
     expect(calls).toBe(3);
   });
 
-  it('does not invent automatic recovery on real unsupported adapters, and keeps DeepSeek readonly fail-closed', async () => {
+  it('does not invent automatic recovery on real unsupported adapters, and allows DeepSeek readonly with progress notes', async () => {
     const actual = await vi.importActual<typeof import('../infra/providers/index.js')>('../infra/providers/index.js');
     const { PROVIDER_TYPES } = await import('../shared/types/provider.js');
     for (const name of PROVIDER_TYPES) {
@@ -411,12 +411,16 @@ describe('progress notes across provider attempts', () => {
       expect(typeof agent.recoverFromCompaction).toBe(['codex', 'pi', 'opencode'].includes(name) ? 'function' : 'undefined');
     }
     providerMock.mockReturnValue(actual.getProvider('deepseek-harness'));
+    clientMock.mockImplementation(async (_name: string, _prompt: string, callOptions: ProviderCallOptions) => {
+      leaveNote(callOptions);
+      return response('done');
+    });
     const result = await runAgent(undefined, originalInstruction, { ...options, resolvedProvider: 'deepseek-harness' });
-    expect(result.status).toBe('error');
-    expect(result.failureCategory).toBe('provider_error');
-    expect(clientMock).not.toHaveBeenCalled();
+    expect(result.status).toBe('done');
+    expect(clientMock).toHaveBeenCalledOnce();
+    expect((clientMock.mock.calls[0]?.[2] as ProviderCallOptions).permissionMode).toBe('read-only');
     const { store } = await ProgressNotesStore.create(cwd, context, originalInstruction);
-    expect(store.read()).toBeUndefined();
+    expect(store.read()).toContain(progress);
   });
 
   it('keeps one log across repeated same-session continuations and compaction without replacing the short request', async () => {

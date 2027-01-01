@@ -3,13 +3,59 @@ import { assertStrictStructuredOutputSchema, validateStructuredOutputAgainstSche
 import { getManagerOutputSchema, parseManagerResponse } from '../features/manager/turnResponse.js';
 import type { AgentResponse } from '../core/models/response.js';
 
-const summary = { objective: 'CSVを出力する', outOfScope: ['JSON出力'],
+const summary = { objective: 'CSVを出力する', compatibility: 'Keep CSV headers, drop the old flag', outOfScope: ['JSON出力'],
   acceptanceCriteria: ['CSVを取得できる'], constraints: ['git commit 禁止'] };
 function response(value: unknown, content?: string): AgentResponse {
   return { persona: 'manager', status: 'done', timestamp: new Date(),
     content: content ?? JSON.stringify(value), structuredOutput: value as AgentResponse['structuredOutput'] };
 }
 const parse = (value: unknown, provider: 'mock' | 'codex', content?: string) => parseManagerResponse(response(value, content), provider);
+
+describe.each(['mock', 'codex'] as const)('Manager conversation proposal actions with %s', (provider) => {
+  const proposalId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  it.each([{ kind: 'create' }, { kind: 'revise', proposalId, revision: 2 }])('accepts $kind with a complete summary', (proposalAction) => {
+    const value = { message: 'Proposal ready', summary, proposalAction };
+    expect(parseManagerResponse(response(value), provider, true)).toEqual(value);
+    expect(parseManagerResponse(response(undefined, JSON.stringify(value)), provider, true)).toEqual(value);
+  });
+
+  it.each([null, { kind: 'redisplay' }])('keeps discussion and redisplay separate from creation: %j', (proposalAction) => {
+    const value = { message: 'Discuss the saved proposal', summary: null, proposalAction };
+    expect(parseManagerResponse(response(value), provider, true)).toEqual(value);
+    expect(() => parseManagerResponse(response({ ...value, summary }), provider, true)).toThrow();
+  });
+
+  it.each([{ kind: 'create_batch' }, { kind: 'create_revision', goalId: proposalId, reason: 'change' },
+    { kind: 'revise', proposalId, revision: 0 }, { kind: 'revise', proposalId: 'other', revision: 2 }])(
+    'rejects unsupported or invalid actions: %j', (proposalAction) => {
+      expect(() => parseManagerResponse(response({ message: 'Invalid', summary, proposalAction }), provider, true)).toThrow();
+    });
+
+  it('preserves the legacy response contract for Slack and event turns', () => {
+    expect(parse({ message: 'Legacy', summary }, provider)).toEqual({ message: 'Legacy', summary });
+    expect(() => parse({ message: 'Legacy', summary, proposalAction: { kind: 'create' } }, provider)).toThrow();
+    expect(getManagerOutputSchema(provider)).not.toHaveProperty('properties.proposalAction');
+    expect(() => parseManagerResponse(response({ message: 'Missing action', summary }), provider, true)).toThrow();
+  });
+
+  it('requires a compatibility decision for each new proposal', () => {
+    const wire = { ...summary, repositoryDirectory: null, title: null, specifications: null, startBranch: null, integrationBranch: null };
+    const draft = provider === 'codex' ? wire : summary;
+    const schema = getManagerOutputSchema(provider);
+    const reply = { message: 'Review', summary: draft };
+    expect(() => validateStructuredOutputAgainstSchema(reply, schema)).not.toThrow();
+    const { compatibility: _missing, ...incomplete } = draft;
+    expect(() => validateStructuredOutputAgainstSchema({ ...reply, summary: incomplete }, schema)).toThrow();
+    expect(() => parse({ ...reply, summary: { ...draft, compatibility: '   ' } }, provider)).toThrow();
+  });
+
+  it('emits an action schema accepted by the provider validation', () => {
+    const schema = getManagerOutputSchema(provider, true);
+    if (provider === 'codex') expect(() => assertStrictStructuredOutputSchema(schema)).not.toThrow();
+    expect(() => validateStructuredOutputAgainstSchema({ message: 'Discuss', summary: null, proposalAction: null }, schema)).not.toThrow();
+    expect(() => validateStructuredOutputAgainstSchema({ message: 'Show', summary: null, proposalAction: { kind: 'redisplay' } }, schema)).not.toThrow();
+  });
+});
 
 describe.each(['mock', 'codex'] as const)('manager response normalization with %s', (provider) => {
   it.each(['通常の返事です。', '[進捗] 調査を続けます。', '  \n[進捗] 調査を続けます。\n\t ',
@@ -49,7 +95,7 @@ describe.each(['mock', 'codex'] as const)('manager response normalization with %
 
   it.each(['structuredOutput', 'content'] as const)('rejects unsafe summaries from %s without modifying their strings', (format) => {
     for (const invalid of [
-      { ...summary, objective: 'CSV\u0000出力' }, { ...summary, objective: '\u001b[31mCSVを出力する\u001b[0m' },
+      { ...summary, compatibility: 'CSV\u0000出力' }, { ...summary, objective: 'CSV\u0000出力' }, { ...summary, objective: '\u001b[31mCSVを出力する\u001b[0m' },
       { ...summary, objective: 'CSV\u001b]0;title\u0007出力' }, { ...summary, objective: 'CSV\u0085出力' },
       { ...summary, outOfScope: ['JSON出力', '通知\u0007'] }, { ...summary, acceptanceCriteria: ['CSVを取得できる', '列名\u001b['] },
       { ...summary, startBranch: 'release\u0085' }, { ...summary, integrationBranch: 'main\u0085' },

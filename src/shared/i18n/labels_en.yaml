@@ -601,7 +601,7 @@ manager:
   assignmentHeading: "Assignment: {name}"
   assignmentHeadingMultiple: "Assignment: {name} + {count} more"
   counts: "Ongoing {goals} / Awaiting merge {awaiting} / Pending {questions}"
-  inputHint: "Enter Send  Shift+Enter Newline  Esc Interrupt  ^R Inquiries  ^G Goals  ^T Epics  ^C Exit"
+  inputHint: "Enter Send  Shift+Enter Newline  Esc Interrupt  ^P Proposals  ^R Inquiries  ^G Goals  ^T Epics  ^C Exit"
   epics:
     listTitle: "Epics"
     detailTitle: "Epic details"
@@ -650,7 +650,7 @@ manager:
   slackGoalDismiss: "Return to conversation without registering"
   summaryInputHint: "↑↓ Choose  Enter Confirm  Esc Return without registering  Ctrl+C Exit"
   summaryInputHintWorking: "↑↓ Choose  Enter Confirm  Esc Interrupt  Ctrl+C Exit"
-  goSummaryRequest: "Summarize the current conversation for goal registration. Return the objective, out-of-scope items, acceptance criteria, and work constraints in the structured response's summary. If there is insufficient material to summarize, explain why in message and return summary: null."
+  goSummaryRequest: "Summarize the current conversation for goal registration. Return the objective, out-of-scope items, acceptance criteria, compatibility policy, and work constraints in the structured response's summary. If there is insufficient material to summarize, explain why in message and return summary: null."
   goSummaryUnavailable: "There is not enough information to prepare a goal proposal. Please continue the conversation."
   summaryWorking: "Preparing a goal proposal"
   summary:
@@ -664,6 +664,8 @@ manager:
     detailsInTranscript: "Scroll up to read the full proposal."
     outOfScope: "Out of scope"
     acceptanceCriteria: "Acceptance criteria"
+    compatibility: "Compatibility"
+    unconfirmed: "Unconfirmed"
     constraints: "Work constraints"
     none: "None"
     approve: "Register goal"
@@ -673,8 +675,8 @@ manager:
     issueHint: "↑↓ Select  Enter Confirm  Esc Return to proposal"
     issueCancel: "Return to proposal"
     issueCancelled: "Continue from the goal proposal."
-    continue: "Return to conversation without registering"
-    dismissHint: "Choosing “Return to conversation without registering” or typing changes dismisses the proposal."
+    continue: "Dismiss this proposal"
+    dismissHint: "Esc or typing keeps the proposal. Ctrl+P shows it again."
   inputUnavailableDuringAbort: "Cannot enter input during abort confirmation. Finish the confirmation before typing."
   inputUnavailableDuringDelete: "Cannot enter input during delete confirmation. Finish the confirmation before typing."
   conversationFailureNotification: |-
@@ -696,6 +698,8 @@ manager:
     abort: "Abort"
     delete: "Delete"
   selectionHint: "↑↓ Choose / Enter Select / Esc Close"
+  goalBatchSelectHint: "Space Select/unselect / D Delete selected ({count})"
+  goalBatchConfirmHint: "↑ Cancel / ↓ Delete / Enter Select / Esc Back / PgUp PgDn Targets"
   selectionEmpty:
     repository: "No assigned repositories."
     answer: "No pending inquiries to answer."

@@ -568,6 +568,61 @@ it('組立済みの見張りは各周期で観測し、停止後には再開し�
   expect(h.accept).not.toHaveBeenCalled();
 });
 
+it('delivers another goal notification during summary refresh and drains the active refresh on close', async () => {
+  const h = harness();
+  const other = { ...pr, targetId: 'pr-2', goalId: 'goal-2', number: 10, url: 'https://github.com/owner/repo/pull/10' };
+  const firstHead = 'a'.repeat(40);
+  const nextHead = 'b'.repeat(40);
+  let observedHead = firstHead;
+  const first = deferred<void>();
+  const second = deferred<void>();
+  const refreshes: { head: string; signal: AbortSignal }[] = [];
+  const refreshPrSummary: Parameters<typeof startDaemonWatchers>[0]['refreshPrSummary'] = async (_cwd, observation, signal) => {
+    refreshes.push({ head: observation.head, signal });
+    await (observation.head === firstHead ? first.promise : second.promise);
+  };
+  const commands = { run: (request: Parameters<CommandPort['run']>[0], options: Parameters<CommandPort['run']>[1]) =>
+    (request.args.includes(other.url)
+      ? commandWith({ ...prResponse('MERGED'), number: other.number, url: other.url })
+      : commandWith({ ...prResponse('OPEN'), headRefOid: observedHead }))
+      .run(request, options) };
+  const source: DaemonWatchSource = { runs: async () => [], run: vi.fn(), pullRequests: async () => [pr, other],
+    inquiries: async () => {}, launches: async () => [], directories: async () => [] };
+  const watchers = startDaemonWatchers({ configDirectory: '/config', source, processes: { inspect: vi.fn() }, commands,
+    records: h.records, ingress: { accept: h.accept }, refreshPrSummary, filesChanged: vi.fn(), now: Date.now, onError: vi.fn() });
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(refreshes.map(({ head }) => head)).toEqual([firstHead]);
+    expect([...h.accepted.values()]).toMatchObject([
+      { event: { observation: { kind: 'pr_changed', goalId: other.goalId, state: 'MERGED' } } },
+    ]);
+    watchers.changed();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(refreshes.map(({ head }) => head)).toEqual([firstHead]);
+    observedHead = nextHead;
+    watchers.changed();
+    await vi.advanceTimersByTimeAsync(0);
+    first.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(refreshes.map(({ head }) => head)).toEqual([firstHead, nextHead]);
+    observedHead = 'c'.repeat(40);
+    watchers.changed();
+    await vi.advanceTimersByTimeAsync(0);
+    const closed = vi.fn();
+    const closing = watchers.close().then(closed);
+    expect(refreshes[1]?.signal.aborted).toBe(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(closed).not.toHaveBeenCalled();
+    second.resolve();
+    await closing;
+    expect(refreshes.map(({ head }) => head)).toEqual([firstHead, nextHead]);
+  } finally {
+    first.resolve();
+    second.resolve();
+    await watchers.close();
+  }
+});
+
 it.each([{ paused: true }, { goalFinished: true }])('observes a PR for its summary without changing Manager notification records (%j)', async (state) => {
   const h = harness();
   let target = pr;

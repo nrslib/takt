@@ -109,8 +109,9 @@ function countSites(sites: readonly ExitSite[]): Map<string, number> {
 }
 
 function sourceFiles(): string[] {
-  return execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z', '--',
-    'src/*.ts', 'src/*.tsx', 'src/*.mjs'], { encoding: 'utf8' })
+  return execFileSync('git', [
+    'ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', 'src/*.ts', 'src/*.tsx', 'src/*.mjs',
+  ], { encoding: 'utf8' })
     .split('\0')
     .filter((file) => file !== '' && !file.startsWith('src/__tests__/') && existsSync(file));
 }

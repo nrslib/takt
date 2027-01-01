@@ -37,6 +37,7 @@ export const ProjectReplySchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('remote'), id: z.string(), result: RemoteProjectReplySchema }).strict(),
   z.object({ kind: z.literal('pr_summary_processed'), id: z.string() }).strict(),
   z.object({ kind: z.literal('snapshot'), id: z.string(), work: z.object({
+    ciWaiting: z.array(z.string().min(1)).optional(),
     concurrency: z.number().int().positive(), available: z.boolean(),
     tasks: z.array(z.object({ taskName: z.string(), mergeTask: z.boolean(), origin: z.string().min(1).optional(),
       retryWorker: z.string().optional(), retryReady: z.boolean().optional(), remoteOnly: z.boolean().optional(),

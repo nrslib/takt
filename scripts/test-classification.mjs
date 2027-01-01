@@ -143,6 +143,7 @@ export const auditedIntegrationBoundaryTestFiles = Object.freeze([
   'src/__tests__/it-update-notifier-sigint.test.ts',
   // Launches a real Chrome/Chromium child process for browser layout assertions.
   'src/__tests__/it-web-ui-retry-dom.test.ts',
+  'src/__tests__/it-web-ui-voice-input.test.ts',
   'src/__tests__/kiro-config.test.ts',
   'src/__tests__/machine-check-engine.test.ts',
   'src/__tests__/manager-slack-conversation.integration.test.ts',
@@ -382,6 +383,7 @@ export const fileSystemIntegrationTestFiles = Object.freeze([
   'src/__tests__/web-ui-directory-browser.test.ts',
   'src/__tests__/web-ui-launcher.test.ts',
   'src/__tests__/web-ui-project-registry.test.ts',
+  'src/__tests__/worker-pool-remote-runtime.test.ts',
   'src/__tests__/workflow-init.test.ts',
   'src/__tests__/workflow-inspect.test.ts',
   'src/__tests__/workflowExecution-ask-user-question.test.ts',
@@ -426,6 +428,7 @@ export const lightNamedIntegrationTestFiles = Object.freeze([
   'src/__tests__/daemon-retired-watch-events.integration.test.ts',
   'src/__tests__/deepseek-runtime-mode-input.integration.test.ts',
   'src/__tests__/deepseek-runtime-state-liveness.test.ts',
+  'src/__tests__/director-board.integration.test.ts',
   'src/__tests__/director-dashboard.integration.test.ts',
   'src/__tests__/director-evaluation-exchange.integration.test.ts',
   'src/__tests__/director-foundation.integration.test.ts',
@@ -456,6 +459,7 @@ export const lightNamedIntegrationTestFiles = Object.freeze([
   'src/__tests__/it-manager-compact-display.test.ts',
   'src/__tests__/it-manager-conversation-plan.test.ts',
   'src/__tests__/it-manager-goal-specifications.test.ts',
+  'src/__tests__/it-manager-step-review.test.ts',
   'src/__tests__/it-manager-verification-interruption.test.ts',
   'src/__tests__/it-mcp-task-cleanup.test.ts',
   'src/__tests__/it-opencode-task-state-mcp.test.ts',
@@ -501,6 +505,7 @@ export const lightNamedIntegrationTestFiles = Object.freeze([
   'src/__tests__/taskInstructionActions.test.ts',
   'src/__tests__/tool-activity-terminal.integration.test.ts',
   'src/__tests__/verify-across-providers.integration.test.ts',
+  'src/__tests__/worker-pool-ci-resume.integration.test.ts',
   'src/__tests__/worker-pool-transfer.integration.test.ts',
 ]);
 
@@ -512,6 +517,8 @@ export const lightIntegrationTestFiles = Object.freeze([
 ]);
 
 export const heavyParallelIntegrationTestFiles = Object.freeze([
+  // Starts real child processes to observe cross-process lock mutual exclusion.
+  'src/__tests__/deepseek-runtime-state-lock-reclaim.test.ts',
   'src/__tests__/epic-lock.integration.test.ts',
   'src/__tests__/goal-revision-paths.integration.test.ts',
   'src/__tests__/it-simple-remediation-reports.test.ts',
@@ -529,6 +536,7 @@ export const heavyParallelIntegrationTestFiles = Object.freeze([
   'src/__tests__/it-cli-react-production.test.ts',
   'src/__tests__/it-goal-task-pause-retry.test.ts',
   'src/__tests__/it-daemon-worktree-run-log.test.ts',
+  'src/__tests__/it-web-ui-exit-log.test.ts',
   ...legacyParallelIntegrationTestFiles,
   ...auditedIntegrationBoundaryTestFiles,
   // Measured slow suites dominate the serial light gate; CI shards this gate.
