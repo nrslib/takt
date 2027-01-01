@@ -27,7 +27,11 @@ workflow_overrides:
           covers:
             - npm run lint
           guidance: Applies when lint inputs change against HEAD.
-        - "Identify the specific test files covering the code you changed and run them as whole files (e.g. `npm test -- src/__tests__/<name>.test.ts`; integration test files work the same way). Do not filter to individual test cases. If no covering test files exist, state that explicitly in your report. All must pass"
+        - &targeted-tests >-
+          Run all whole test files covering your changes together in one `npm test -- <file1> <file2> ...` invocation.
+          The runner routes unit and integration files automatically. Split only for required isolation,
+          different execution conditions or mandatory standalone checks. Do not filter individual cases.
+          All must pass. If no covering files exist, report that explicitly.
         - "Run `npm test` after completing edits and verify the fast unit gate passes"
         - "Run `npm run test:it` after the unit gate and verify the light integration gate passes"
         - "Besides the required `npm test`, `npm run test:it`, the specific covering test files above, and checks explicitly required by the user request or accepted plan, do not run unrelated full suites or whole test groups. Run an affected broader group only when you changed test infrastructure itself (vitest configs, test runner scripts, shared fixtures/setup), or re-run the exact failing command when fixing a failure reported from a quality gate or final-gate run. Run test commands sequentially and do not duplicate overlapping runs"
@@ -36,7 +40,7 @@ workflow_overrides:
       quality_gates:
         - *changed-build
         - *changed-lint
-        - "Identify the specific test files covering the code you changed and run them as whole files (e.g. `npm test -- src/__tests__/<name>.test.ts`; integration test files work the same way). Do not filter to individual test cases. If no covering test files exist, state that explicitly in your report. All must pass"
+        - *targeted-tests
         - "Run `npm test` after completing edits and verify the fast unit gate passes"
         - "Run `npm run test:it` after the unit gate and verify the light integration gate passes"
         - "Besides the required `npm test`, `npm run test:it`, the specific covering test files above, and checks explicitly required by the user request or accepted plan, do not run unrelated full suites or whole test groups. Run an affected broader group only when you changed test infrastructure itself (vitest configs, test runner scripts, shared fixtures/setup), or re-run the exact failing command when fixing a failure reported from a quality gate or final-gate run. Run test commands sequentially and do not duplicate overlapping runs"
@@ -59,7 +63,7 @@ workflow_overrides:
             changed heavy IT. If classification fails, use the private log to diagnose the problem.
         - *changed-build
         - *changed-lint
-        - "Identify the specific test files covering the code you changed and run them as whole files (e.g. `npm test -- src/__tests__/<name>.test.ts`; integration test files work the same way). Do not filter to individual test cases. If no covering test files exist, state that explicitly in your report. All must pass"
+        - *targeted-tests
         - "Run `npm test` after completing edits and verify the fast unit gate passes"
         - "Run `npm run test:it` after the unit gate and verify the light integration gate passes"
         - "Besides the required `npm test`, `npm run test:it`, the specific covering test files above, and checks explicitly required by the user request or accepted plan, do not run unrelated full suites or whole test groups. Run an affected broader group only when you changed test infrastructure itself (vitest configs, test runner scripts, shared fixtures/setup), or re-run the exact failing command when fixing a failure reported from a quality gate or final-gate run. Run test commands sequentially and do not duplicate overlapping runs"
@@ -73,7 +77,7 @@ workflow_overrides:
       quality_gates:
         - *changed-build
         - *changed-lint
-        - "Identify the specific test files covering the code you changed and run them as whole files (e.g. `npm test -- src/__tests__/<name>.test.ts`; integration test files work the same way). Do not filter to individual test cases. If no covering test files exist, state that explicitly in your report. All must pass"
+        - *targeted-tests
         - "Run `npm test` after completing edits and verify the fast unit gate passes"
         - "Run `npm run test:it` after the unit gate and verify the light integration gate passes"
         - "Besides the required `npm test`, `npm run test:it`, the specific covering test files above, and checks explicitly required by the user request or accepted plan, do not run unrelated full suites or whole test groups. Run an affected broader group only when you changed test infrastructure itself (vitest configs, test runner scripts, shared fixtures/setup), or re-run the exact failing command when fixing a failure reported from a quality gate or final-gate run. Run test commands sequentially and do not duplicate overlapping runs"

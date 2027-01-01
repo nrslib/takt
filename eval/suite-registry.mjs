@@ -116,6 +116,7 @@ const CLASSIFICATIONS = [
     reason: '現在の remediation 設計である有界計画と再発収束の意味契約を測る',
     suites: [
       'repair-interleaving',
+      'repair-test-execution',
       'fix-loop-convergence',
       'follow-up-stage-effects',
       'follow-up-review-scope',
@@ -577,6 +578,10 @@ const EXECUTION_OVERRIDES = {
     cost: 'high',
     reason: '修正後レビューと複数観点の一括採点をケースごとに実行する',
   },
+  'repair-test-execution': {
+    defaultEligible: false, credentials: ['codex'], cost: 'high',
+    reason: 'リポジトリの修正工程で対象検査の起動回数と必須検査の保持を確認する',
+  },
   'repair-interleaving': {
     defaultEligible: false, credentials: ['codex'], cost: 'high',
     reason: '修正時に待ちの追加や移動による退行を見分ける',
@@ -931,6 +936,7 @@ const PREPARE_TARGET_OVERRIDES = {
     .map((caseId) => `ui-design-implement-${caseId}`),
   'cqrs-coder': ['cqrs-implement'],
   'repair-interleaving': [],
+  'repair-test-execution': [],
   'fix-loop-convergence': [],
   'follow-up-stage-effects': [],
   'follow-up-review-scope': [],
