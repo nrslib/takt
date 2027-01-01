@@ -106,7 +106,7 @@ export function createManagerStepReview(
     const goal = goals.getSync(goalId);
     if (goal.executionStatus !== 'active' || goal.status === 'completed') return;
     const { objective, outOfScope, acceptanceCriteria, constraints } = goal;
-    const agreement = { objective, outOfScope, acceptanceCriteria, constraints };
+    const agreement = { objective, outOfScope, acceptanceCriteria, constraints, compatibility: goal.compatibility };
     const before = live.read();
     config ??= resolveReview(projectCwd);
     const abortSignal = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);

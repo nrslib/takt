@@ -27,11 +27,11 @@ This project uses TypeScript ESM on Node `>=22.22.0`. Use 2-space indentation an
 
 ## Testing Guidelines
 
-Use Vitest for unit, integration, and E2E coverage. Add or update tests for behavior changes. Keep test names explicit, for example `should reject removed legacy workflow alias`. Run `npm test` during development and `npm run test:it` when implementation is complete. Run the classification contract by itself after adding or changing an IT, and run every added or changed heavy IT as a targeted test. Use `npm run test:e2e:smoke` for E2E verification during development.
+Use Vitest for unit, integration, and E2E coverage. Add or update tests for behavior changes. Keep test names explicit, for example `should reject removed legacy workflow alias`. Run targeted files during implementation and review iterations. At final verification require the full unit and light IT results for the latest PR commit from CI. Without PR CI, run `npm test` then `npm run test:it` locally on the final changes. Run the classification contract by itself after adding or changing an IT, and run every added or changed heavy IT as a targeted test. Use `npm run test:e2e:smoke` for E2E verification during development.
 
 ## Commit & Pull Request Guidelines
 
-Recent history uses concise Conventional Commit-style messages such as `fix: ...`, `docs: ...`, and scoped variants like `chore(ci): ...`; PR merge commits may include issue numbers like `(#726)`. Keep commits small and focused. PRs should describe purpose, major changes, test results, and linked issues. Before submitting, run `npm run build`, `npm run lint`, and `npm test`, then include the TAKT review summary when required by `CONTRIBUTING.md`.
+Recent history uses concise Conventional Commit-style messages such as `fix: ...`, `docs: ...`, and scoped variants like `chore(ci): ...`; PR merge commits may include issue numbers like `(#726)`. Keep commits small and focused. PRs should describe purpose, major changes, test results, and linked issues. Before submitting, run `npm run build`, `npm run lint`, and the targeted tests, then include the TAKT review summary when required by `CONTRIBUTING.md`.
 
 ## Security & Configuration Tips
 

@@ -1,3 +1,4 @@
+import type { WebConversationHistory } from '../../shared/conversations/history.js';
 import { getGlobalConfigDir } from '../../infra/config/paths.js';
 import { resolveGitRepositoryDirectory } from '../../infra/task/repositoryDirectory.js';
 import { resolveCurrentManagerAssignment } from './assignment.js';
@@ -41,6 +42,7 @@ type ConversationIpcClientOptions = {
   globalConfigDirectory?: string;
   connectDaemon?: (configDirectory: string) => Promise<Socket>;
   acceptLegacyProposals?: true;
+  webHistory?: WebConversationHistory;
 };
 
 export class ConversationIpcClient {
@@ -268,6 +270,7 @@ export class ConversationIpcClient {
     await this.requestRead('open', { ...resolved,
       ...(this.agentOverrides === undefined ? {} : { agentOverrides: this.agentOverrides }),
       ...(this.features?.conversationModel === true ? { conversationModel: true } : {}),
+      ...(this.features?.webHistoryPages === true && this.options?.webHistory !== undefined ? { webHistory: this.options.webHistory } : {}),
       ...(this.features?.goalAgreementVersions === true && resolved.assignment.kind === 'daemon' ? { goalAgreementVersions: true } : {}),
     }, (value) => {
       const result = z.object({ attachmentId: z.uuid(), read: ConversationReadMetadataSchema }).strict().parse(value);

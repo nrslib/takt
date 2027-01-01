@@ -461,15 +461,10 @@ export function createTuiConversation(options: TuiConversationOptions): TuiConve
       } finally {
         turnEnded = true;
       }
+      if (result.kind === 'assistant_response') return { kind: result.kind, content: result.content, notices };
       return result.kind === 'workflow_execution_requested'
         ? { kind: 'task_instruction', task: result.task, origin: 'go', notices }
-        : {
-          kind: 'error',
-          message: result.kind === 'error'
-            ? describeSessionError(result.code, result.message, ctx.lang)
-            : result.content,
-          notices,
-        };
+        : { kind: 'error', message: describeSessionError(result.code, result.message, ctx.lang), notices };
     },
 
     async resumeSession(sessionId: string): Promise<string | undefined> {

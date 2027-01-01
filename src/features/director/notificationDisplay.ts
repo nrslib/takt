@@ -1,5 +1,8 @@
 import { basename } from 'node:path';
 import { z } from 'zod/v4';
+import { hasTextAfterAnsi, stripAnsi } from '../../shared/utils/text.js';
+import { toSingleLineText } from '../../shared/utils/displayText.js';
+import { conversationId } from '../../infra/conversations/identity.js';
 import { managerResultOperationId, type DirectorNotificationSubject } from '../../infra/daemon/notifications.js';
 
 type NotificationTarget = NonNullable<DirectorNotificationSubject['target']>;
@@ -37,4 +40,35 @@ export function directorNoticeAttribution(notice: {
     return { author: 'manager' };
   }
   return notice.turnOperationId === undefined && notice.conversationId !== undefined ? { author: 'system' } : { author: 'director' };
+}
+
+export interface DirectorReport {
+  body: string;
+  context: string;
+}
+
+type ReportNotice = Parameters<typeof directorNoticeAttribution>[0] & { proposalEvent?: unknown };
+const directorId = conversationId({ kind: 'daemon' });
+
+export function directorReportOperationId(notice: Omit<ReportNotice, 'message' | 'subject'>): string | undefined {
+  if (!managerResultOperationId(notice.id) || notice.proposalEvent !== undefined
+    || (notice.conversationId ?? directorId) !== directorId) return undefined;
+  return notice.turnOperationId;
+}
+
+function prefixLength(attribution: DirectorNoticeAttribution): number {
+  return 'prefixLength' in attribution ? attribution.prefixLength : 0;
+}
+
+export function hasDirectorReportText(notice: ReportNotice): boolean {
+  const attribution = directorNoticeAttribution(notice);
+  return attribution.author === 'director' && hasTextAfterAnsi(notice.message, prefixLength(attribution));
+}
+
+export function directorReportFromNotice(notice: ReportNotice, attribution = directorNoticeAttribution(notice)): DirectorReport | undefined {
+  if (directorReportOperationId(notice) === undefined || attribution.author !== 'director') return undefined;
+  const body = stripAnsi(notice.message.slice(prefixLength(attribution))).trim();
+  if (body === '') return undefined;
+  const context = 'context' in attribution ? toSingleLineText(attribution.context) : '';
+  return { body, context };
 }

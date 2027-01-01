@@ -176,7 +176,7 @@ it.each([false, true].flatMap((native) => ['overflow', 'rejected resume'].map((f
 it.each(['structuredOutput', 'content'] as const)('returns the selected manager and complete proposal from %s', async (source) => {
   const f = fixture();
   const summary = { managerId: `manager-${'b'.repeat(64)}`, repositoryDirectory: '/blog',
-    objective: '記事一覧を追加する', outOfScope: ['記事の編集'], acceptanceCriteria: ['公開記事を一覧できる'], constraints: [] };
+    objective: '記事一覧を追加する', compatibility: '既存の記事URLを維持する', outOfScope: ['記事の編集'], acceptanceCriteria: ['公開記事を一覧できる'], constraints: [] };
   const output = { message: 'ブログの担当に任せます', summary, proposalAction: { kind: 'create' } };
   f.call.mockResolvedValueOnce({ ...success, ...(source === 'content'
     ? { content: JSON.stringify(output) } : { structuredOutput: output }) });
@@ -197,7 +197,7 @@ it.each(['The manager started work.', ''])('passes the event response %j through
   const f = fixture();
   const output = { message, summary: null, proposalAction: null };
   const proposal = { managerId: `manager-${'b'.repeat(64)}`, repositoryDirectory: '/blog',
-    objective: 'Publish articles', outOfScope: [], acceptanceCriteria: ['List articles'], constraints: [] };
+    objective: 'Publish articles', compatibility: 'Keep article URLs', outOfScope: [], acceptanceCriteria: ['List articles'], constraints: [] };
   f.call.mockResolvedValueOnce({ ...success, structuredOutput: output });
 
   expect(await f.executor.execute({ ...f.input, eventTurn: true })).toMatchObject(output);
@@ -209,7 +209,7 @@ it.each(['The manager started work.', ''])('passes the event response %j through
 it('rejects a registration proposal without its selected manager', async () => {
   const f = fixture();
   f.call.mockResolvedValueOnce({ ...success, structuredOutput: { proposalAction: { kind: 'create' }, message: '登録案', summary: {
-    repositoryDirectory: '/blog', objective: '記事一覧', outOfScope: [], acceptanceCriteria: ['一覧できる'], constraints: [],
+    repositoryDirectory: '/blog', objective: '記事一覧', compatibility: '既存の記事URLを維持する', outOfScope: [], acceptanceCriteria: ['一覧できる'], constraints: [],
   } } });
   await expect(f.executor.execute(f.input)).rejects.toThrow();
   expect(f.dispose).toHaveBeenCalledOnce();

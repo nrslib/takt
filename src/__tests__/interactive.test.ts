@@ -447,8 +447,8 @@ describe('interactiveMode', () => {
   });
 
   it('should return action=execute on /go after a Grill Me conversation', async () => {
-    setupRawStdin(toRawInputs(['design an approval flow', '/go']));
-    setupMockProvider(['Which roles may approve?', 'Require explicit approval from repository maintainers.']);
+    setupRawStdin(toRawInputs(['design an approval flow', '/go', '/cancel']));
+    setupMockProvider(['Which roles may approve?', '[TASK]\nRequire explicit approval from repository maintainers.']);
 
     const result = await interactiveMode('/project', undefined, undefined, undefined, undefined, {
       assistantMode: 'grill-me',
@@ -569,14 +569,15 @@ describe('interactiveMode', () => {
       '**task-author**: past task instructions',
       '**latest-author**: latest comment',
     ].join('\n');
-    setupRawStdin(toRawInputs(['/go']));
-    const { provider, capture } = createMockProvider(['Clarify the complete issue context.']);
+    setupRawStdin(toRawInputs(['/go', '/cancel']));
+    const { provider, capture } = createMockProvider(['[TASK]\nClarify the complete issue context.']);
     mockGetProvider.mockReturnValue(provider as ReturnType<typeof getProvider>);
 
-    await interactiveMode('/project', { sourceContext }, undefined, undefined, undefined, {
+    const result = await interactiveMode('/project', { sourceContext }, undefined, undefined, undefined, {
       assistantMode: 'grill-me',
     });
 
+    expect(result).toMatchObject({ action: 'execute', task: 'Clarify the complete issue context.' });
     expect(capture.prompts[0]).toEqual(expect.stringContaining('Issue body for the current task'));
     expect(capture.prompts[0]).toEqual(expect.stringContaining('first comment'));
     expect(capture.prompts[0]).toEqual(expect.stringContaining('past task instructions'));
