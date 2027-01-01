@@ -131,6 +131,33 @@ export function mergeBranch(projectDir: string, target: BranchActionTarget): boo
   }
 }
 
+/**
+ * squash merge では元のコミットが HEAD の祖先にならないため、ブランチをマージしても HEAD の内容が変わらないかで判定する。
+ * 競合した場合は git がエラー終了するので、取り込み済みとは扱わない。
+ */
+function isSquashMerged(projectDir: string, branch: string): boolean {
+  const git = (...args: string[]): string =>
+    execFileSync('git', args, { cwd: projectDir, encoding: 'utf-8', stdio: 'pipe' }).trim();
+  try {
+    return git('merge-tree', '--write-tree', 'HEAD', `refs/heads/${branch}`) === git('rev-parse', 'HEAD^{tree}');
+  } catch (err) {
+    log.debug('Could not determine whether the branch was squash merged', { branch, error: getErrorMessage(err) });
+    return false;
+  }
+}
+
+function deleteMergedBranch(projectDir: string, branch: string, allowSquashMerged: boolean): void {
+  const remove = (flag: '-d' | '-D'): void => {
+    execFileSync('git', ['branch', flag, branch], { cwd: projectDir, encoding: 'utf-8', stdio: 'pipe' });
+  };
+  try {
+    remove('-d');
+  } catch (err) {
+    if (!allowSquashMerged || !isSquashMerged(projectDir, branch)) throw err;
+    remove('-D');
+  }
+}
+
 export interface DeleteBranchOptions { quiet?: boolean; resume?: boolean; requireCleanupSuccess?: boolean }
 
 export function deleteBranch(projectDir: string, target: BranchActionTarget, options?: DeleteBranchOptions): boolean {
@@ -160,11 +187,7 @@ export function deleteBranch(projectDir: string, target: BranchActionTarget, opt
       ], { cwd: projectDir, encoding: 'utf-8', stdio: 'pipe' }).split('\n').includes(`refs/heads/${branch}`);
       if (branchExists) {
         try {
-          execFileSync('git', ['branch', '-d', branch], {
-            cwd: projectDir,
-            encoding: 'utf-8',
-            stdio: 'pipe',
-          });
+          deleteMergedBranch(projectDir, branch, options?.requireCleanupSuccess !== true);
         } catch (err) {
           if (options?.quiet !== true) warn(`Could not delete branch ${branch}. You may delete it manually.`);
           log.error('Failed to delete clone task branch', {

@@ -76,7 +76,7 @@ function setupRepoFixture(): RepoFixture {
   execFileSync('git', ['init', rootDir, '--initial-branch=main'], { stdio: 'pipe' });
   git(rootDir, ['config', 'user.email', 'test@example.com']);
   git(rootDir, ['config', 'user.name', 'Test User']);
-  writeFileSync(join(rootDir, 'README.md'), '# root\n', 'utf-8');
+  writeFileSync(join(rootDir, 'README.md'), '# root\n\nintro\n', 'utf-8');
   execFileSync('git', ['add', 'README.md'], { cwd: rootDir, stdio: 'pipe' });
   execFileSync('git', ['commit', '-m', 'init'], { cwd: rootDir, stdio: 'pipe' });
 
@@ -353,6 +353,45 @@ describe('branch deletion', () => {
       expect(git(fixture.rootDir, ['rev-parse', recordedBranch])).toBe(originalHead);
       expect(mockWarn).toHaveBeenCalledWith(expect.stringContaining(recordedBranch));
     }
+    expect(mockError).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['squash merged', true],
+    ['squash merged, then main moved on', true],
+    ['squash merged after main changed a nearby line', true],
+    ['squash merged, then the branch gained a commit', false],
+    ['squash merged, then the branch changed only whitespace', false],
+  ] as const)('deletes the root branch only when all of its changes are in HEAD (%s)', async (scenario, deleted) => {
+    if (scenario === 'squash merged after main changed a nearby line') {
+      writeFileSync(join(fixture.worktreeDir, 'README.md'), '# root\n\nintro by task\n');
+      writeFileSync(join(fixture.rootDir, 'README.md'), '# root by main\n\nintro\n');
+      git(fixture.rootDir, ['commit', '-am', 'change the title']);
+    }
+    const published = await autoCommitAndPush(fixture.worktreeDir, 'update slides deck', fixture.rootDir, fixture.branch);
+    expect(published.success).toBe(true);
+    git(fixture.rootDir, ['merge', '--squash', fixture.branch]);
+    git(fixture.rootDir, ['commit', '-m', 'squash merge']);
+    if (scenario === 'squash merged, then main moved on') {
+      git(fixture.rootDir, ['commit', '--allow-empty', '-m', 'later work']);
+    }
+    if (scenario === 'squash merged, then the branch changed only whitespace') {
+      writeFileSync(join(fixture.worktreeDir, 'slides', 'deck.md'), '    # slides\n');
+      expect((await autoCommitAndPush(fixture.worktreeDir, 'indent the heading', fixture.rootDir, fixture.branch)).success).toBe(true);
+    }
+    if (scenario === 'squash merged, then the branch gained a commit') {
+      writeFileSync(join(fixture.worktreeDir, 'later.txt'), 'unmerged\n');
+      expect((await autoCommitAndPush(fixture.worktreeDir, 'add later work', fixture.rootDir, fixture.branch)).success).toBe(true);
+    }
+    saveCompletedTaskResources(fixture);
+    const task = new TaskRunner(fixture.rootDir).listAllTaskItems()[0]!;
+
+    expect(deleteTaskResources(task)).toBe(true);
+
+    expect(git(fixture.rootDir, ['for-each-ref', '--format=%(refname)', `refs/heads/${fixture.branch}`]))
+      .toBe(deleted ? '' : `refs/heads/${fixture.branch}`);
+    if (deleted) expect(mockWarn).not.toHaveBeenCalled();
+    else expect(mockWarn).toHaveBeenCalledWith(expect.stringContaining(fixture.branch));
     expect(mockError).not.toHaveBeenCalled();
   });
 
