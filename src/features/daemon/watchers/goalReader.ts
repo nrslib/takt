@@ -3,6 +3,7 @@ import type { Goal } from '../../../infra/goals/schema.js';
 import { WATCH_INTERVALS } from './loop.js';
 
 export type WatchGoal = Pick<Goal, 'id' | 'questionRoute' | 'status' | 'executionStatus' | 'questions' | 'pullRequest' | 'branch' | 'integrationBranch'> & {
+  pendingPullRequestBody?: Goal['pullRequest'];
   blockedNotifications: string[];
   revisionPublicationPending?: true;
 };

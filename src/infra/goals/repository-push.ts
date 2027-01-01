@@ -250,8 +250,8 @@ export async function prepareRepositoryGoalPrPush(
 
 export async function pushGoalPrCloneHead(
   options: PrClonePushOptions, identity: GoalPrClonePushIdentity, refspec: string, onPushSucceeded?: () => void,
-  observePreviousHead?: (head: string) => void,
-): Promise<void> {
+  pushOptions?: { readonly observePreviousHead: boolean },
+): Promise<string | undefined> {
   if (refspec !== `HEAD:${toLocalBranchRef(identity.headBranch)}`
     || options.headRepositoryUrl !== identity.headRepositoryUrl
     || options.headRepositoryPushUrls.length !== 1
@@ -263,12 +263,12 @@ export async function pushGoalPrCloneHead(
   const fetchUrl = await readRepositoryGoalPrFetchUrl(identity.projectCwd, env, signal);
   const push = await prepareRepositoryGoalPrPush(identity.projectCwd, fetchUrl, identity.account, env, signal, identity);
   try {
-    if (observePreviousHead !== undefined) {
-      const head = await observeRepositoryGoalPrHead(options.cwd, push, toLocalBranchRef(identity.headBranch), signal);
-      if (head !== undefined) observePreviousHead(head);
-    }
+    const previousHead = pushOptions?.observePreviousHead === true
+      ? await observeRepositoryGoalPrHead(options.cwd, push, toLocalBranchRef(identity.headBranch), signal)
+      : undefined;
     await runGoalGit(options.cwd, [...push.args, '--', push.remote, refspec], 4096, signal, [0], push.env);
     onPushSucceeded?.();
+    return previousHead;
   } finally {
     await push.close();
   }

@@ -647,11 +647,10 @@ console.log(JSON.stringify({ iid: 42, web_url: url, source_branch: ${JSON.string
         const reviewed = await createPrCloneGitOperations({
           cwd: clone, headRepositoryUrl: url.href, headRepositoryPushUrls: [url.href], baseRepositoryUrl: project,
         });
-        const observed = vi.fn();
-        await reviewed.operations.push(`HEAD:${ref}`, observed);
-        expect(observed).toHaveBeenCalledExactlyOnceWith(originalHead);
+        const previousHead = await reviewed.operations.push(`HEAD:${ref}`, { observePreviousHead: true });
+        expect(previousHead).toBe(originalHead);
         await savePublishedPrSummary({ cwd: project, executionDirectory: clone, url: prUrl,
-          head: git(clone, 'rev-parse', 'HEAD'), previousHead: observed.mock.calls[0]![0],
+          head: git(clone, 'rev-parse', 'HEAD'), previousHead: previousHead ?? undefined,
           waitForPreviousHead: true, headBranch: 'feature/pr', baseBranch: 'main',
           run: { task: 'Authenticated review' } });
       } else if (entry === 'effect' || denied) {
@@ -1076,11 +1075,9 @@ syncBuiltinESMExports();
       const evidence = observeHttpsArguments(credentials.flatMap(({ username, password }) => [username, password]));
       const reviewed = await createPrCloneGitOperations({ cwd: clone, headRepositoryUrl: urls[0]!,
         headRepositoryPushUrls: urls, baseRepositoryUrl: project });
-      const observed = vi.fn();
       const ref = 'refs/heads/feature/pr';
-      await reviewed.operations.push(`HEAD:${ref}`, observed);
-      if (sameHead) expect(observed).toHaveBeenCalledExactlyOnceWith(mirrorHead);
-      else expect(observed).not.toHaveBeenCalled();
+      const previousHead = await reviewed.operations.push(`HEAD:${ref}`, { observePreviousHead: true });
+      expect(previousHead).toBe(sameHead ? mirrorHead : undefined);
       expect(evidence()).toEqual(credentials.flatMap(({ path }) => [
         { process: 'https', argsSafe: true, path: `/${path}` },
         { process: 'git', argsSafe: true, diagnosticsSafe: true, ref },

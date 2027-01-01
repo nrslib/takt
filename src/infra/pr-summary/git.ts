@@ -42,6 +42,13 @@ function matchesRepository(url: string, expected: RemoteRepository): boolean {
 async function prepareSummaryRemote(
   cwd: string, remote: string, effectiveUrl: string, env: NodeJS.ProcessEnv, signal: AbortSignal,
 ) {
+  if (/^http:\/\//iu.test(effectiveUrl)) {
+    const url = URL.parse(effectiveUrl);
+    if (url === null) throw new Error('Invalid summary HTTP remote');
+    if (url.username !== '' || url.password !== '') {
+      throw new Error('Use HTTPS for summary remotes containing credentials');
+    }
+  }
   if (!/^https:\/\//iu.test(effectiveUrl)) return { remote, gitConfigArgs: [], env };
   const prepared = prepareGitRemote(effectiveUrl, env, true);
   if (prepared === undefined) throw new Error('Invalid summary HTTPS remote');
@@ -124,21 +131,15 @@ export async function readSummaryDiff(
     return result.output.toString('utf8').split('\0').filter(Boolean);
   };
   const diff = ['diff', '--no-ext-diff', '--no-textconv', '--no-renames'];
-  const comparisons = head === undefined ? [['--cached', base], []] : [[
+  const comparison = head === undefined ? [base] : [
     requireSummaryCommit((await git(['merge-base', base, head], 256)).output.toString('utf8').trim()), head,
-  ]];
-  const lists = await Promise.all(comparisons.map((args) => git([...diff, '--name-only', '-z', ...args, '--'])));
-  const files = lists.flatMap(names);
+  ];
+  const files = names(await git([...diff, '--name-only', '-z', ...comparison, '--']));
   const untracked = head === undefined ? names(await git(['ls-files', '-z', '--others', '--exclude-standard'])) : [];
-  let excerptTruncated = false;
-  let remaining = SUMMARY_PATCH_LIMIT;
-  const patches: Buffer[] = [];
-  for (const args of comparisons) {
-    const patch = await git([...diff, ...args, '--'], remaining);
-    excerptTruncated ||= patch.truncated;
-    remaining -= patch.output.byteLength;
-    patches.push(patch.output);
-  }
+  const trackedPatch = await git([...diff, ...comparison, '--'], SUMMARY_PATCH_LIMIT);
+  let excerptTruncated = trackedPatch.truncated;
+  let remaining = SUMMARY_PATCH_LIMIT - trackedPatch.output.byteLength;
+  const patches = [trackedPatch.output];
   // The full inventory remains available even if excerpts for untracked files are omitted.
   const untrackedLimit = 32;
   excerptTruncated ||= untracked.length > untrackedLimit;

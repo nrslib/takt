@@ -50,9 +50,10 @@ export async function commitAndPushEffect(
     const refspec = `HEAD:${ref}`;
     let previousHead: string | undefined;
     if (options.prGitOperations) {
-      const observationArgs: [] | [(head: string) => void] =
-        summaryUrl === undefined ? [] : [(head) => { previousHead = head; }];
-      await options.prGitOperations.push(refspec, ...observationArgs);
+      const pushedFrom = summaryUrl === undefined
+        ? await options.prGitOperations.push(refspec)
+        : await options.prGitOperations.push(refspec, { observePreviousHead: true });
+      previousHead = pushedFrom ?? undefined;
     } else {
       const urls = context.headRepositoryPushUrls;
       if (urls.length === 0 || urls.some((url) => !isAbsolute(url)

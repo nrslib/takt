@@ -672,7 +672,7 @@ pr_summary:
   custom_scripts: true
   publish: text_diagram_and_images
   screenshot:
-    command: { executable: npm, args: [run, preview] }
+    command: { executable: sh, args: [scripts/preview-for-summary.sh] }
     ready_url: http://127.0.0.1:4173/
     pages:
       - url: http://127.0.0.1:4173/
@@ -681,6 +681,17 @@ pr_summary:
     cli: { executable: node, args: [examples/cli-demo.mjs] }
     tui: { executable: node, args: [examples/tui-demo.mjs] }
 ```
+
+For PR captures, TAKT creates a fresh detached worktree. It does not inherit untracked dependencies or build output. Commit a script such as `scripts/preview-for-summary.sh` that prepares the checkout and starts the preview. The example uses npm `build` and `preview` scripts.
+
+```sh
+set -e
+npm ci
+npm run build
+exec npm run preview
+```
+
+Preparation time counts toward the 20-second readiness limit.
 
 Screenshots require Playwright and Chromium. TAKT uses the system tools `ps` and `lsof` to verify that the ready URL and page connections lead to the app it started. It skips screenshots if it cannot verify the connections. TAKT waits for `ready_url`, covers every configured `mask` before saving the PNG, and stops the app afterward. Recordings require asciinema 3 and a demo command that finishes on its own. Download the local `.cast` file and replay it with `asciinema play`. Missing tools and capture failures are reported in the saved summary. Capture and recording use a restricted child environment with a temporary home directory.
 

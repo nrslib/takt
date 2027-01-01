@@ -42,7 +42,7 @@ export async function goalWrite(
     const { pullRequestBodyUpdateDeferred, ...result } = await action(options);
     const current = await store.get(input.goalId);
     const prBodyFailed = tool === 'complete' && typeof result.pullRequestBodyError === 'string';
-    const previousPr = previous.pullRequest;
+    const previousPr = previous.completion?.pendingPullRequestBody ?? previous.pullRequest;
     const reconciledPr = tool === 'complete' && !prBodyFailed && pullRequestBodyUpdateDeferred !== true
       && result.status === 'awaiting_merge' && current.status === 'awaiting_merge'
       && previousPr !== undefined && current.pullRequest?.number === previousPr.number
@@ -50,6 +50,10 @@ export async function goalWrite(
       && previous.notifications?.some((notice) => notice.prFailure !== undefined);
     await sendSavedGoalNotifications(input.cwd, previous, current, options.webhookUrl,
       ...(reconciledPr ? [true] as const : [] as const));
-    return jsonResult(result, prBodyFailed);
+    return jsonResult(pullRequestBodyUpdateDeferred === true ? {
+      ...result,
+      pullRequestBodyUpdateDeferred: true,
+      pullRequestBodyUpdateGuidance: 'When the PR shows the reviewed HEAD, call takt_complete_goal again with the same expectedSha.',
+    } : result, prBodyFailed);
   } catch (error) { return errorResult(errorContext, error); }
 }

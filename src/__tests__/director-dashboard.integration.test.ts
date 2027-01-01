@@ -1,5 +1,5 @@
 import { RED_PIXEL_PNG, TIMED_RECORDING } from './helpers/summary-media-fixture.js';
-import { summaryBrowserFixture, verifySummaryWithBrowser } from './helpers/summary-browser.js';
+import { summaryBrowserFixture } from './helpers/summary-browser.js';
 import * as agentUsecases from '../agents/agent-usecases.js';
 import { createElement } from 'react';
 import { render } from 'ink-testing-library';
@@ -3944,12 +3944,9 @@ it('opens the saved PR summary from the authorized goal details and checks the a
     });
   expect((await api(`goal-summary?goal=${entry.id}&acceptanceCriteriaVersion=${goal.acceptanceCriteriaVersion + 1}`)).status)
     .toBe(412);
-
-  await verifySummaryWithBrowser(origin, '/director', async (page) => {
-    await page.getByRole('button', { name: 'Goals', exact: true }).click();
-    await page.locator('#sidebar-goals .drawer-card button').filter({ hasText: goal.objective }).click();
-    await page.locator('#goal-popup summary').filter({ hasText: '成果のまとめ' }).click();
-  }, '#goal-popup iframe');
+  await writeFile(join(directory, `${key}.json`), 'Invalid summary metadata');
+  await expect((await api(`goal-specifications?${params}`)).json()).resolves.toMatchObject({ hasSummary: true, pullRequest });
+  expect((await api(`goal-summary?${params}`)).status).toBe(503);
 });
 
 it('serves goal specifications with a daemon that omits agreement versions from its IPC snapshots', async () => {

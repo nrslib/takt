@@ -21,6 +21,7 @@ interface BrowserSession {
 
 const SCREENSHOT_TIMEOUT = 20_000;
 const RECORDING_TIMEOUT = 15_000;
+let captureShutdownStarted = false;
 const activeCaptures = new Map<AbortController, Promise<SummaryMedia>>();
 
 function interruptSummaryCaptures(): void {
@@ -28,6 +29,7 @@ function interruptSummaryCaptures(): void {
 }
 
 export async function stopSummaryCaptures(): Promise<void> {
+  captureShutdownStarted = true;
   interruptSummaryCaptures();
   await Promise.allSettled(activeCaptures.values());
 }
@@ -99,6 +101,7 @@ async function workerMessage(worker: ManagedProcess, signal: AbortSignal): Promi
 
 async function openProjectBrowser(project: string, proxy: string, env: NodeJS.ProcessEnv, lifetime: AbortSignal): Promise<BrowserSession> {
   const script = fileURLToPath(new URL('./capture-browser-worker.js', import.meta.url));
+  lifetime.throwIfAborted();
   const worker = spawnManagedProcess(process.execPath, [script, project, proxy], {
     env: { ...env, PLAYWRIGHT_BROWSERS_PATH: projectBrowserCache() }, stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
   }, undefined);
@@ -137,6 +140,7 @@ async function openBrowser(project: string, proxy: string, env: NodeJS.ProcessEn
     if (error instanceof Error && 'code' in error && error.code === 'ERR_MODULE_NOT_FOUND') return undefined;
     throw new Error(playwrightUnavailable);
   });
+  signal.throwIfAborted();
   if (playwright === undefined) return openProjectBrowser(project, proxy, env, signal);
   const browser = await launchCaptureBrowser(playwright.chromium, proxy, env).catch(() => { throw new Error(browserUnavailable); });
   return { capture: (pages, active) => takeScreenshots(browser, pages, active), close: () => browser.close() };
@@ -149,6 +153,7 @@ async function captureScreenshots(
 ): Promise<{ screenshots: string[]; skipped?: string }> {
   const controller = new AbortController();
   const lifetime = AbortSignal.any([controller.signal, signal]);
+  lifetime.throwIfAborted();
   let app: ManagedProcess | undefined;
   const proxy = await createCaptureProxy(() => app?.child.pid, settings.pages.map(({ url }) => new URL(url)), lifetime);
   let browser: BrowserSession | undefined;
@@ -219,6 +224,7 @@ async function captureRecording(
   directory: string, command: PrSummaryCommand, output: string, env: NodeJS.ProcessEnv, signal: AbortSignal,
 ): Promise<string> {
   const active = AbortSignal.any([signal, AbortSignal.timeout(RECORDING_TIMEOUT)]);
+  active.throwIfAborted();
   const recorder = spawnManagedProcess('asciinema', [
     'rec', '--headless', '--return', '--output-format', 'asciicast-v2', '-c', recordingCommand(command), output,
   ],
@@ -259,6 +265,7 @@ async function captureInDirectory(
 async function collect(input: ActiveCapture, settings: PrSummaryConfig): Promise<SummaryMedia> {
   const temporary = await mkdtemp(join(tmpdir(), 'takt-summary-capture-'));
   try {
+    input.signal.throwIfAborted();
     if (input.commit === undefined) return await captureInDirectory(input, input.directory, temporary, settings);
     const worktree = join(temporary, 'checkout');
     const env = await buildSummaryGitEnvironment(input.directory, input.signal);
@@ -279,6 +286,7 @@ async function collect(input: ActiveCapture, settings: PrSummaryConfig): Promise
 }
 
 export async function captureSummaryMedia(input: CaptureRequest): Promise<SummaryMedia | undefined> {
+  if (captureShutdownStarted || input.signal?.aborted) return undefined;
   const settings = input.settings;
   if (settings === undefined || (settings.screenshot === undefined
     && settings.recording?.cli === undefined && settings.recording?.tui === undefined)) return undefined;

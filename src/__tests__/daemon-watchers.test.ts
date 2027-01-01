@@ -623,6 +623,29 @@ it('delivers another goal notification during summary refresh and drains the act
   }
 });
 
+it('checks active merges even while a full page of historical pull requests is waiting', async () => {
+  const h = harness();
+  const history = Array.from({ length: 128 }, (_, index) =>
+    ({ ...pr, targetId: `history-${index}`, awaitingMerge: false, goalFinished: true }));
+  const blocked = deferred<void>();
+  const commands = { run: async (request: Parameters<CommandPort['run']>[0], options: Parameters<CommandPort['run']>[1]) => {
+    if (request.cwd === '/history') await blocked.promise;
+    return commandWith(prResponse('MERGED')).run(request, options);
+  } };
+  const source: DaemonWatchSource = { runs: async () => [], run: vi.fn(), inquiries: async () => {},
+    pullRequests: async () => [...history.map((target) => ({ ...target, repositoryDirectory: '/history' })), pr],
+    launches: async () => [], directories: async () => [] };
+  const watchers = startDaemonWatchers({ configDirectory: '/config', source, processes: { inspect: vi.fn() }, commands,
+    records: h.records, ingress: { accept: h.accept }, refreshPrSummary: vi.fn(), filesChanged: vi.fn(), now: Date.now, onError: vi.fn() });
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(observedKinds(h.accepted)).toEqual(['pr_changed']);
+  } finally {
+    blocked.resolve();
+    await watchers.close();
+  }
+});
+
 it.each([{ paused: true }, { goalFinished: true }])('observes a PR for its summary without changing Manager notification records (%j)', async (state) => {
   const h = harness();
   let target = pr;

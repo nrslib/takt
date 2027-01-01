@@ -100,17 +100,26 @@ async function readPublishedPage<T>(root: string, key: string,
   return undefined;
 }
 
-export async function listSummaryPages(cwd: string): Promise<readonly { key: string; title: string }[]> {
+export const MAX_SUMMARY_PAGE_SIZE = 50;
+
+export async function listSummaryPages(cwd: string, { after, limit = MAX_SUMMARY_PAGE_SIZE }: {
+  readonly after?: string;
+  readonly limit?: number;
+} = {}): Promise<{ pages: { key: string; title: string }[]; next: string | null }> {
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_SUMMARY_PAGE_SIZE
+    || (after !== undefined && !KEY.test(after))) throw new Error('Invalid summary page range');
   const root = await directory(cwd);
   const files = await readdir(root, { withFileTypes: true }).catch((error: unknown) => {
     if (hasCode(error, 'ENOENT')) return [];
     throw error;
   });
-  const pages: { key: string; title: string }[] = [];
-  for (const file of files) {
-    if (!file.isFile() || !file.name.endsWith('.json')) continue;
+  const keys = files.flatMap((file) => {
     const key = file.name.slice(0, -5);
-    if (!KEY.test(key)) continue;
+    return file.isFile() && file.name.endsWith('.json') && KEY.test(key) && (after === undefined || key > after) ? [key] : [];
+  }).sort();
+  const window = keys.slice(0, limit);
+  const pages: { key: string; title: string }[] = [];
+  for (const key of window) {
     if (key.startsWith('pr-')) {
       const title = await readPublishedPage(root, key, (_path, metadata) => metadata.title);
       if (title !== undefined) pages.push({ key, title });
@@ -119,7 +128,7 @@ export async function listSummaryPages(cwd: string): Promise<readonly { key: str
       if (metadata !== undefined) pages.push({ key, title: metadata.title });
     }
   }
-  return pages;
+  return { pages, next: keys.length > limit ? window.at(-1)! : null };
 }
 
 async function ensureSummaryDirectory(cwd: string, signal: AbortSignal): Promise<string> {

@@ -106,11 +106,19 @@ export function startDaemonWatchers(dependencies: {
   register('process', WATCH_INTERVALS.process, () => dependencies.source.runs(), (checks, target, signal) =>
     checks.check(target, () => checks.process(target, dependencies.processes,
       { signal, timeoutMs: WATCH_INTERVALS.process }, () => dependencies.source.run(target.targetId))));
-  register('pr', WATCH_INTERVALS.long, () => dependencies.source.pullRequests(), (checks, target, signal) => checks.check(target, async () => {
+  // Keep history observation from occupying the notification loop's polling slots.
+  const awaitsMergeNotification = (target: PullRequestWatchTarget) => target.awaitingMerge && !target.paused && !target.goalFinished;
+  const observePr = (checks: WatchChecks, target: PullRequestWatchTarget, signal: AbortSignal) => checks.check(target, async () => {
     const head = await observePullRequest(target, dependencies.commands, observations,
       { signal, timeoutMs: WATCH_INTERVALS.long }, dependencies.configDirectory);
     if (!signal.aborted) summaries.observe(target, head);
-  }, !target.paused && !target.goalFinished));
+  }, !target.paused && !target.goalFinished);
+  let prTargets: Promise<readonly PullRequestWatchTarget[]> | undefined;
+  const readPrTargets = () => prTargets ??= dependencies.source.pullRequests().finally(() => { prTargets = undefined; });
+  for (const notify of [true, false]) {
+    register('pr', WATCH_INTERVALS.long, async () =>
+      (await readPrTargets()).filter((target) => awaitsMergeNotification(target) === notify), observePr);
+  }
   loops.push(startWatchLoop(WATCH_INTERVALS.files, () => dependencies.source.inquiries(),
     (error) => dependencies.onError(null, error)));
   register('launch', WATCH_INTERVALS.launch, () => dependencies.source.launches(), (checks, target) =>

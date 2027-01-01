@@ -33,12 +33,14 @@ import { GoalStore } from '../infra/goals/store.js';
 import { runPrCommand } from '../infra/github/pr-command.js';
 import { resetScenario, setMockScenario } from '../infra/mock/index.js';
 import { beginRunSummary, createWorkflowPrSummary, saveCompletedArtifactRunSummary, saveCompletedRunSummary, saveIntegratedGoalSummary, savePublishedPrSummary } from '../infra/pr-summary/service.js';
+import { buildSummaryGitEnvironment, readIntegratedGoalSummaryBase, readSummaryDiff } from '../infra/pr-summary/git.js';
 import { readSummaryPresentation } from '../infra/pr-summary/media.js';
 import { captureSummaryMedia } from '../infra/pr-summary/capture.js';
 import { RED_PIXEL_PNG, GREEN_PIXEL_PNG } from './helpers/summary-media-fixture.js';
 import { listSummaryPages, readSummaryMetadata, readSummaryPage, summaryKey } from '../infra/pr-summary/store.js';
 import { inspectSummaryPr, replacePublicSummary, summaryPrTarget, updatePublicSummary, verifySummaryPrTarget,
   type RunPublicationAttempt } from '../infra/pr-summary/target.js';
+import { createGitEnvironment } from '../infra/task/git-environment-settings.js';
 import { TaskRunner } from '../infra/task/runner.js';
 import * as conflictResolver from '../infra/service/runSyncConflictResolver.js';
 import * as syncGit from '../infra/workflow/system/system-effect-git-helpers.js';
@@ -207,9 +209,15 @@ describe('publication of a non-goal PR result summary', () => {
   let rejectEdit: boolean;
 
   function git(args: string[], input?: string): string {
+    const env = createGitEnvironment(false);
+    for (const key of Object.keys(env)) {
+      if (['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE',
+        'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_QUARANTINE_PATH', 'GIT_SHALLOW_FILE',
+        'GIT_NAMESPACE'].includes(key.toUpperCase())) delete env[key];
+    }
     return execFileSync('git', args, {
       cwd, encoding: 'utf8', input, stdio: ['pipe', 'pipe', 'pipe'],
-      env: { ...process.env, GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.test',
+      env: { ...env, GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.test',
         GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.test' },
     }).trim();
   }
@@ -220,13 +228,53 @@ describe('publication of a non-goal PR result summary', () => {
   }
 
   async function savedPage() {
-    const pages = await listSummaryPages(cwd);
+    const { pages } = await listSummaryPages(cwd);
     expect(pages).toHaveLength(1);
     const key = pages[0]!.key;
     const page = await readSummaryPage(cwd, key);
     if (page === undefined) throw new Error('Missing saved summary');
     return { key, html: page.toString('utf8') };
   }
+
+  it('keeps fixture Git initialization and writes in the selected temporary directory', async () => {
+    const directory = join(cwd, 'another-fixture');
+    const outside = join(cwd, 'unused-override');
+    await mkdir(directory);
+    for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY',
+      'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE', 'GIT_SHALLOW_FILE']) vi.stubEnv(key, outside);
+    git(['-C', directory, 'init', '-q', '-b', 'main']);
+    git(['-C', directory, 'hash-object', '-w', '--stdin'], 'fixture data');
+    expect(git(['-C', directory, 'rev-parse', '--show-toplevel'])).toBe(await realpath(directory));
+    await expect(lstat(outside)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('excludes staged work undone in the working tree and retains untracked files', async () => {
+    const path = join(cwd, 'staged-then-undone.txt');
+    await writeFile(path, 'base\n');
+    git(['add', 'staged-then-undone.txt']);
+    git(['commit', '-m', 'Track base content']);
+    const head = git(['rev-parse', 'HEAD']);
+    await writeFile(path, 'staged\n');
+    git(['add', 'staged-then-undone.txt']);
+    await writeFile(path, 'base\n');
+    await writeFile(join(cwd, 'new-evidence.txt'), 'untracked\n');
+
+    const diff = await readSummaryDiff(cwd, head, undefined, new AbortController().signal);
+    expect(diff.files).not.toContain('staged-then-undone.txt');
+    expect(diff.files).toContain('new-evidence.txt');
+    expect(diff.untracked).toContain('new-evidence.txt');
+    expect(diff.excerpt).toContain('untracked');
+  });
+
+  it('rejects credential-bearing HTTP without invoking the transport', async () => {
+    const signal = new AbortController().signal;
+    const env = await buildSummaryGitEnvironment(cwd, signal);
+    env.GIT_ALLOW_PROTOCOL = '';
+    git(['remote', 'set-url', 'origin', 'http://placeholder@summary.invalid/example/fixture.git']);
+
+    await expect(readIntegratedGoalSummaryBase(cwd, 'main', signal, env))
+      .rejects.toThrow('Use HTTPS for summary remotes containing credentials');
+  });
 
   it.runIf(process.platform !== 'win32').each(['SYSTEM', 'GLOBAL'] as const)(
     'suppresses %s Git tracing while reading a local base and saving the summary', async (scope) => {
@@ -447,7 +495,7 @@ describe('publication of a non-goal PR result summary', () => {
         } else if (condition !== 'port occupied') await expect(lstat(marker)).rejects.toMatchObject({ code: 'ENOENT' });
 
         if (condition === 'cancelled') {
-          expect(await listSummaryPages(cwd)).toEqual([]);
+          expect(await listSummaryPages(cwd)).toEqual({ pages: [], next: null });
           expect(body).toBe(original);
           return;
         }
@@ -1049,7 +1097,7 @@ describe('publication of a non-goal PR result summary', () => {
 
       expect(result.success).toBe(true);
       expect(saved.status).toBe('completed');
-      const pages = await listSummaryPages(project);
+      const { pages } = await listSummaryPages(project);
       if (state === 'disabled' || state === 'broken HEAD') {
         expect(pages).toEqual([]);
         if (state === 'broken HEAD') expect(await readFile(logFile, 'utf8')).toContain('resolve-run-base');
@@ -1098,7 +1146,13 @@ describe('publication of a non-goal PR result summary', () => {
     git(['symbolic-ref', 'HEAD', 'refs/heads/unborn']);
     const secondKey = await publishArtifact('artifact-b');
     expect(secondKey).not.toBe(firstKey);
-    expect((await listSummaryPages(cwd)).map(({ key }) => key).sort()).toEqual([firstKey, secondKey].sort());
+    const [earlier, later] = [firstKey, secondKey].sort();
+    const firstList = await listSummaryPages(cwd, { limit: 1 });
+    expect(firstList).toMatchObject({ pages: [{ key: earlier }], next: earlier });
+    expect(await listSummaryPages(cwd, { after: firstList.next!, limit: 1 }))
+      .toMatchObject({ pages: [{ key: later }], next: null });
+    await expect(listSummaryPages(cwd, { limit: 0 })).rejects.toThrow('Invalid summary page range');
+    await expect(listSummaryPages(cwd, { limit: 51 })).rejects.toThrow('Invalid summary page range');
     expect(await readSummaryMetadata(cwd, secondKey)).toEqual({ title: 'Review an artifact' });
     const secondHtml = (await readSummaryPage(cwd, secondKey))?.toString('utf8');
     expect(secondHtml).toContain('Commit unavailable');
@@ -1133,7 +1187,7 @@ describe('publication of a non-goal PR result summary', () => {
     await saveCompletedArtifactRunSummary({ cwd, artifactRoot, runDirectory, reportDirectory,
       baseline: [], task: 'Review the current artifact' });
 
-    expect(await listSummaryPages(cwd)).toEqual([]);
+    expect(await listSummaryPages(cwd)).toEqual({ pages: [], next: null });
     expect(executeIsolatedStructuredInternalAgent).not.toHaveBeenCalled();
   });
 
@@ -2786,7 +2840,7 @@ describe('publication of a non-goal PR result summary', () => {
     vi.stubEnv('GITLAB_HOST', 'https://gitlab.example.test:8080');
 
     await savePublishedPrSummary({ cwd, executionDirectory: cwd, url: mrUrl, head: first });
-    expect(await listSummaryPages(cwd)).toEqual([]);
+    expect(await listSummaryPages(cwd)).toEqual({ pages: [], next: null });
     await expect(readFile(join(cwd, '.takt', 'mr-requested'))).rejects.toMatchObject({ code: 'ENOENT' });
 
     vi.stubEnv('GITLAB_HOST', origin);
@@ -2794,7 +2848,7 @@ describe('publication of a non-goal PR result summary', () => {
     await savePublishedPrSummary({ cwd, executionDirectory: cwd, url: mrUrl, head: first,
       signal: AbortSignal.timeout(1500), selection: { number: 3 } });
     expect((await readFile(join(cwd, '.takt', 'mr-requests'), 'utf8')).trim().split('\n')).toHaveLength(1);
-    expect(await listSummaryPages(cwd)).toEqual([]);
+    expect(await listSummaryPages(cwd)).toEqual({ pages: [], next: null });
     vi.stubEnv('TAKT_TEST_WRONG_IID', undefined);
     vi.stubEnv('TAKT_TEST_PENDING_MR', 'yes');
     const controller = new AbortController();
@@ -2809,7 +2863,7 @@ describe('publication of a non-goal PR result summary', () => {
       controller.abort();
       await pendingSummary;
     }
-    expect(await listSummaryPages(cwd)).toEqual([]);
+    expect(await listSummaryPages(cwd)).toEqual({ pages: [], next: null });
     await expect(readFile(join(cwd, '.takt', 'mr-description'))).rejects.toMatchObject({ code: 'ENOENT' });
     vi.stubEnv('TAKT_TEST_PENDING_MR', undefined);
     await savePublishedPrSummary({ cwd, executionDirectory: cwd, url: mrUrl, head: first,
@@ -2851,7 +2905,7 @@ describe('publication of a non-goal PR result summary', () => {
   ])('rejects a mismatched response URL before a summary lookup: %s', async (responseUrl) => {
     await savePublishedPrSummary({ cwd, executionDirectory: cwd, url: responseUrl, head: first, selection: { number: 3 } });
     expect(runPrCommand).not.toHaveBeenCalled();
-    expect(await listSummaryPages(cwd)).toEqual([]);
+    expect(await listSummaryPages(cwd)).toEqual({ pages: [], next: null });
   });
 
   it.each([true, false])('limits saved evidence to the authorized run (tracked metadata: %s)', async (tracked) => {
@@ -2923,6 +2977,65 @@ describe('publication of a non-goal PR result summary', () => {
         expect(await readSummaryMetadata(cwd, before.key)).toMatchObject({ head: second });
       }
     } finally { await runtime.close(); }
+  });
+
+  it.each(['observer', 'manual'] as const)('retries the first summary after a recovered PR body (%s)', async (entry) => {
+    if (entry === 'manual') {
+      const origin = join(cwd, '.takt', 'fixture-origin.git');
+      git(['init', '--bare', origin]);
+      git(['remote', 'set-url', 'origin', origin]);
+      git(['push', 'origin', 'refs/heads/main', 'refs/heads/feature']);
+    }
+    const retryCompletion = () => completeGoal(cwd, goalRecord().id, second, 'Retry saved evidence', 'approve', undefined,
+      { completed: false, awaiting_merge: false, progress: false, blocked: false, custom: false, question: false }, undefined, 'en');
+    const pullRequest = { number: 3, url };
+    const goal = await new GoalStore(cwd).create({
+      ...goalRecord(), branch: 'feature', status: 'awaiting_merge', pullRequest,
+      completion: { goalBranch: 'feature', targetBranch: 'main', goalSha: second, summary: 'Reviewed goal evidence',
+        humanChecks: 'Open the result', instructions: [], pendingPullRequestBody: pullRequest,
+        changeSummary: { filesChanged: 0, additions: 0, deletions: 0, files: [], truncated: false, totalsTruncated: false } },
+    });
+    remoteHead = second;
+    const managerId = conversationId({ kind: 'repository', repositoryDirectory: cwd });
+    const observation = { managerId, goalId: goal.id, ...pullRequest, head: second, headBranch: 'feature', baseBranch: 'main' };
+    const key = summaryKey('pr', url);
+    const run = vi.mocked(runPrCommand).getMockImplementation()!;
+    vi.mocked(runPrCommand).mockImplementation(async (...args) => args[0][4]?.includes('isCrossRepository')
+      ? JSON.stringify({ url, headRefName: 'feature', baseRefName: 'main', headRefOid: remoteHead, isCrossRepository: false, body })
+      : run(...args));
+    const write = privateFiles.writePrivateFile;
+    let rejected = 0;
+    const failedWrite = vi.spyOn(privateFiles, 'writePrivateFile').mockImplementation(async (...args) => {
+      if (basename(args[0]) === `${key}.json` && rejected++ === 0) throw new Error('Fixture metadata write failure');
+      await write(...args);
+    });
+    const edits = () => vi.mocked(runPrCommand).mock.calls.filter(([command]) => command[1] === 'edit');
+    const firstWorker = new BuiltinProjectRuntime(cwd, vi.fn(), vi.fn());
+    try {
+      if (entry === 'manual') expect(await retryCompletion()).toMatchObject({ status: 'awaiting_merge' });
+      else await firstWorker.refreshPrSummary(observation, Date.now() + 30_000);
+      expect(rejected).toBe(1);
+      expect(await readSummaryMetadata(cwd, key)).toBeUndefined();
+      expect(body).toContain('Reviewed goal evidence');
+      expect(edits()).toHaveLength(1);
+    } finally {
+      failedWrite.mockRestore();
+      await firstWorker.close();
+    }
+
+    const nextWorker = new BuiltinProjectRuntime(cwd, vi.fn(), vi.fn());
+    try {
+      await nextWorker.refreshPrSummary({ ...observation, head: first }, Date.now() + 30_000);
+      expect(edits()).toHaveLength(1);
+      if (entry === 'manual') expect(await retryCompletion()).toMatchObject({ status: 'awaiting_merge' });
+      else await nextWorker.refreshPrSummary(observation, Date.now() + 30_000);
+      expect(await readSummaryMetadata(cwd, key)).toMatchObject({ head: second, published: true });
+      expect(body).toContain(start);
+      expect(edits()).toHaveLength(2);
+      expect(vi.mocked(runPrCommand).mock.calls.filter(([command]) => command[4]?.includes('isCrossRepository'))).toHaveLength(1);
+      await nextWorker.refreshPrSummary(observation, Date.now() + 30_000);
+      expect(edits()).toHaveLength(2);
+    } finally { await nextWorker.close(); }
   });
 
   it('leaves the previous metadata and PR body intact when HTML cannot be written and retries the same head', async () => {
@@ -3301,4 +3414,16 @@ describe('publication of a non-goal PR result summary', () => {
     expect(JSON.parse(warning![1]!)).toEqual({ operation: 'save-pr', kind: 'Error' });
     expect(persisted).not.toContain(bodyMarker);
   });
+});
+
+it('refuses new evidence collection after shutdown begins', async () => {
+  const { captureSummaryMedia, stopSummaryCaptures } = await import('../infra/pr-summary/capture.js');
+  const stopping = stopSummaryCaptures();
+  await expect(captureSummaryMedia({
+    project: join(tmpdir(), 'unused-summary-project'),
+    directory: join(tmpdir(), 'unused-summary-checkout'),
+    commit: 'invalid-fixture-commit',
+    settings: { custom_scripts: true, recording: { cli: { executable: 'unused-summary-command' } } },
+  })).resolves.toBeUndefined();
+  await stopping;
 });

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   formatRunReportSummary,
   readRunRequirementResults,
+  readRunTestResults,
   summarizeRunReports,
 } from '../core/workflow/run/run-report-summary.js';
 
@@ -40,6 +41,14 @@ describe('run report summary', () => {
       reviewHistory: [`| finding-for-${requirement} | Unresolved | observed |`],
       unverifiedGates: [`- ${gate}`],
     });
+  });
+
+  it('keeps colons in test commands when extracting listed results', () => {
+    expect(readRunTestResults({
+      filename: 'verification.md',
+      content: '## 検証結果\n- npm run test:unit — 成功\n- npm test: exit code: 0\n- npm run test:passed — Failed',
+    })).toEqual(['verification.md: npm run test:unit: 成功', 'verification.md: npm test: exit code: 0',
+      'verification.md: npm run test:passed: Failed']);
   });
 
   it('extracts review-decision requirement status and history', () => {

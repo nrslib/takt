@@ -152,6 +152,7 @@ export type PrSummaryObservation = PullRequestIdentity & ObservedPrHead;
 interface ObservedRefresh {
   readonly observation: PrSummaryObservation;
   readonly authorize: SummaryEditAuthorization;
+  readonly initialSummary: boolean;
 }
 
 async function observePublishedPr(
@@ -278,6 +279,22 @@ function matchesObservedGoalPr(goal: Goal, observed: PrSummaryObservation): bool
     && goal.branch === observed.headBranch && goal.integrationBranch === observed.baseBranch;
 }
 
+function matchesRecoveredGoalPr(goal: Goal, observed: PrSummaryObservation): boolean {
+  return goal.status === 'awaiting_merge' && goal.executionStatus === 'active'
+    && goal.completion?.goalSha === observed.head && goal.completion.pendingPullRequestBody === undefined
+    && goal.completion.recoveredPullRequestBody?.number === observed.number
+    && goal.completion.recoveredPullRequestBody.url === observed.url && matchesObservedGoalPr(goal, observed);
+}
+
+export async function needsRecoveredGoalPrSummary(
+  cwd: string, goal: Goal, observed: PrSummaryObservation, signal: AbortSignal | undefined,
+): Promise<boolean> {
+  if (!matchesRecoveredGoalPr(goal, observed) || resolveConfigValue(cwd, 'prSummary')?.enabled === false) return false;
+  const key = summaryKey('pr', summaryPrTarget(observed.url).key);
+  const stored = await bestEffort('read-recovered-pr-summary', () => readPublishedSummaryMetadata(cwd, key, summarySignal(signal)));
+  return stored === undefined || shouldRefreshObservedSummary(stored, observed.head);
+}
+
 function shouldRefreshObservedSummary(
   stored: Awaited<ReturnType<typeof readPublishedSummaryMetadata>>, head: string,
 ): boolean {
@@ -291,14 +308,15 @@ export async function refreshObservedGoalPrSummary(
     const config = resolveConfigValue(cwd, 'prSummary');
     if (config?.enabled === false || signal.aborted) return;
     const goal = await new GoalStore(cwd).get(goalId);
-    if (!matchesObservedGoalPr(goal, observed)) return;
+    if (!matchesObservedGoalPr(goal, observed) || goal.completion?.pendingPullRequestBody !== undefined) return;
     const key = summaryKey('pr', summaryPrTarget(observed.url).key);
     const stored = await readPublishedSummaryMetadata(cwd, key, summarySignal(signal));
-    if (!shouldRefreshObservedSummary(stored, observed.head)) return;
+    const initialSummary = stored === undefined && matchesRecoveredGoalPr(goal, observed);
+    if (!initialSummary && !shouldRefreshObservedSummary(stored, observed.head)) return;
     await publishPrSummary({ cwd, executionDirectory: cwd, goal, signal, url: observed.url,
       selection: { number: observed.number, publishedUrl: observed.url }, head: observed.head,
       headBranch: observed.headBranch, baseBranch: observed.baseBranch,
-      observedRefresh: { observation: observed, authorize } });
+      observedRefresh: { observation: observed, authorize, initialSummary } });
   });
 }
 
@@ -358,10 +376,13 @@ function reportHash(content: string): string {
 async function matchesGoalPublication(cwd: string, goal: GoalPublicationIdentity, targetKey: string,
   observedRefresh?: ObservedRefresh): Promise<boolean> {
   const saved = await new GoalStore(cwd).get(goal.id);
-  if (saved.id !== goal.id || saved.acceptanceCriteriaVersion !== goal.acceptanceCriteriaVersion) return false;
+  if (saved.id !== goal.id || saved.acceptanceCriteriaVersion !== goal.acceptanceCriteriaVersion
+    || saved.completion?.pendingPullRequestBody !== undefined) return false;
   return observedRefresh === undefined
     ? saved.pullRequest !== undefined && summaryPrTarget(saved.pullRequest.url).key === targetKey
-    : matchesObservedGoalPr(saved, observedRefresh.observation);
+    : observedRefresh.initialSummary
+      ? matchesRecoveredGoalPr(saved, observedRefresh.observation)
+      : matchesObservedGoalPr(saved, observedRefresh.observation);
 }
 
 function createPublicationAttemptRunner(
@@ -451,7 +472,9 @@ async function publishPrSummary(
         return stored?.head === head && stored.runDirectory === workflow?.run.runDirectory
           && stored.reportDirectory === workflow?.run.reportDirectory;
       }
-      if (input.observedRefresh !== undefined) return shouldRefreshObservedSummary(stored, head);
+      if (input.observedRefresh !== undefined) {
+        return (input.observedRefresh.initialSummary && stored === undefined) || shouldRefreshObservedSummary(stored, head);
+      }
       return input.previousHead === undefined || stored?.head !== head;
     };
     const previous = await readPublishedSummaryMetadata(cwd, key, signal);
@@ -546,7 +569,7 @@ export async function preserveGoalRunReports(
 }
 
 export async function saveIntegratedGoalSummary(
-  cwd: string, goal: Goal, previousHead: string, head: string, signal?: AbortSignal,
+  cwd: string, goal: Goal, previousHead: string, head: string, signal?: AbortSignal, options?: { readonly base: string },
 ): Promise<void> {
   if (previousHead === head) return;
   await bestEffort('save-goal', async () => {
@@ -554,7 +577,7 @@ export async function saveIntegratedGoalSummary(
     if (settings?.enabled === false) return;
     const active = summarySignal(signal);
     const env = await buildSummaryGitEnvironment(cwd, active);
-    const base = await readIntegratedGoalSummaryBase(cwd, goal.integrationBranch, active, env);
+    const base = options?.base ?? await readIntegratedGoalSummaryBase(cwd, goal.integrationBranch, active, env);
     const diff = await readSummaryDiff(cwd, base, head, active);
     const content = await collectSummaryContent(cwd, head, diff, { goal, executionDirectory: cwd }, undefined, active);
     const media = await captureSummaryMedia({ project: cwd, directory: cwd, commit: head, settings: captureSettings(cwd, settings), signal });
@@ -564,6 +587,7 @@ export async function saveIntegratedGoalSummary(
     await withSummaryPublication(cwd, key, publication, async (write) => {
       const current = await new GoalStore(cwd).get(goal.id);
       if (current.acceptanceCriteriaVersion !== goal.acceptanceCriteriaVersion
+        || (options !== undefined && (current.completion?.pendingPullRequestBody === undefined || current.completion.goalSha !== head))
         || current.pullRequest?.url !== goal.pullRequest?.url
         || await resolveGoalBranchSha(cwd, goal.branch, publication, env) !== head) return;
       await write(html, { title: goal.objective.slice(0, 180), head });

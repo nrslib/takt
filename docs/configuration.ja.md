@@ -668,7 +668,7 @@ pr_summary:
   custom_scripts: true
   publish: text_diagram_and_images
   screenshot:
-    command: { executable: npm, args: [run, preview] }
+    command: { executable: sh, args: [scripts/preview-for-summary.sh] }
     ready_url: http://127.0.0.1:4173/
     pages:
       - url: http://127.0.0.1:4173/
@@ -677,6 +677,17 @@ pr_summary:
     cli: { executable: node, args: [examples/cli-demo.mjs] }
     tui: { executable: node, args: [examples/tui-demo.mjs] }
 ```
+
+PR の撮影時は、照合済みコミットから新しい detached worktree を作成します。元の作業コピーにある Git 管理外の依存関係やビルド成果物は引き継がれません。依存関係を準備してプレビューを起動するスクリプトをコミットし、上の設定から指定してください。次の例は npm の `build` と `preview` スクリプトを使います。
+
+```sh
+set -e
+npm ci
+npm run build
+exec npm run preview
+```
+
+依存関係の準備とビルドも20秒の起動待ち時間に含まれます。
 
 撮影には Playwright と Chromium が必要です。TAKT はシステムの `ps` と `lsof` を使って、準備確認 URL と撮影ページの接続先が起動したアプリであることを照合します。照合できない場合は理由を記録して撮影を省略します。`ready_url` の応答を待ち、`mask` で指定した要素を覆って PNG に保存し、アプリを停止します。録画には asciinema 3 と自動で終了するデモコマンドが必要です。手元の `.cast` ファイルは `asciinema play` で再生できます。ツール不足や収集の失敗は保存したまとめに表示されます。起動コマンドには環境を限定し、一時ホームディレクトリを渡します。
 

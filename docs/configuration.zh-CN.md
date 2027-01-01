@@ -604,7 +604,7 @@ pr_summary:
   custom_scripts: true
   publish: text_diagram_and_images
   screenshot:
-    command: { executable: npm, args: [run, preview] }
+    command: { executable: sh, args: [scripts/preview-for-summary.sh] }
     ready_url: http://127.0.0.1:4173/
     pages:
       - url: http://127.0.0.1:4173/
@@ -613,6 +613,17 @@ pr_summary:
     cli: { executable: node, args: [examples/cli-demo.mjs] }
     tui: { executable: node, args: [examples/tui-demo.mjs] }
 ```
+
+采集 PR 截图时，TAKT 会从已验证的提交创建新的分离 worktree。原工作副本中未纳入 Git 的依赖和构建产物不会被继承。请提交一个负责准备依赖并启动预览的脚本，并在上面的配置中指定它。下例使用 npm 的 `build` 和 `preview` 脚本。
+
+```sh
+set -e
+npm ci
+npm run build
+exec npm run preview
+```
+
+准备依赖和构建所需的时间也计入 20 秒的就绪等待期限。
 
 截图需要 Playwright 和 Chromium。TAKT 使用系统工具 `ps` 和 `lsof` 确认就绪检查和页面的连接来自本次启动的应用。无法确认时会跳过截图并记录原因。TAKT 等待 `ready_url` 响应，遮盖 `mask` 指定的元素后保存 PNG，并停止应用。录制需要 asciinema 3 和能够自动结束的演示命令。下载本地 `.cast` 文件后，可以用 `asciinema play` 播放。工具缺失和采集失败会显示在保存的摘要中。采集命令使用受限环境和临时主目录。
 

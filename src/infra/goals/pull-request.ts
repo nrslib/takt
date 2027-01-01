@@ -298,6 +298,47 @@ async function confirmPushedGoalPullRequest(
   }
 }
 
+async function editGoalPullRequestBody(cwd: string, url: string, body: string, signal: AbortSignal | undefined) {
+  signal?.throwIfAborted();
+  try {
+    await runPrCommand(['pr', 'edit', url, '--body', body], cwd, { signal });
+  } catch (error) {
+    signal?.throwIfAborted();
+    const stderr = error instanceof Error && 'stderr' in error && typeof error.stderr === 'string' ? error.stderr.trim() : '';
+    const diagnostic = stderr === '' ? 'No diagnostic from GitHub CLI' : safeExternalErrorMessage(stderr);
+    throw new GoalPullRequestUnavailableError('Goal PR body update failed: ' + diagnostic, 'body', diagnostic);
+  }
+  signal?.throwIfAborted();
+}
+
+export async function retryGoalPullRequestBody(
+  cwd: string, goal: Goal, completion: NonNullable<Goal['completion']>, language: Language,
+  signal: AbortSignal | undefined, assertCurrent: () => Promise<void>,
+): Promise<boolean> {
+  const pending = completion.pendingPullRequestBody;
+  const target = goalPrObservationTarget(pending, goal.pullRequest, undefined);
+  if (!target || completion.humanChecks === undefined) {
+    throw new GoalPullRequestUnavailableError('The deferred PR body does not match the saved completion', 'body');
+  }
+  const repo = `${new URL(target.url).host}/${target.owner}/${target.repo}`;
+  await assertCurrent();
+  let previous: string;
+  let body: string;
+  try {
+    const observed = await confirmPushedGoalPullRequest(cwd, target, goal, completion.goalSha, undefined, repo, true, signal);
+    if (typeof observed === 'string') return false;
+    if (observed.body === undefined) throw new Error('Verified PR body is unavailable');
+    previous = observed.body;
+    body = replaceGoalPullRequestBody(previous, buildGoalPullRequestBody(goal, completion, completion.humanChecks, language));
+  } catch (error) {
+    signal?.throwIfAborted();
+    throw new GoalPullRequestUnavailableError(`Goal PR body read failed: ${safeExternalErrorMessage(error)}`, 'body');
+  }
+  await assertCurrent();
+  if (body !== previous) await editGoalPullRequestBody(cwd, target.url, body, signal);
+  return true;
+}
+
 async function createOrUpdateGoalPullRequest(
   cwd: string, goal: Goal, completion: NonNullable<Goal['completion']>, humanChecks: string,
   language: Language, signal: AbortSignal | undefined, assertCurrent: () => Promise<void>, githubRepo: string | undefined,
@@ -357,15 +398,7 @@ async function createOrUpdateGoalPullRequest(
       }
       return { ...existing, bodyUpdateDeferred: update };
     }
-    try {
-      await runPrCommand(['pr', 'edit', target?.url ?? existing.url, '--body', update.body], cwd, { signal });
-    } catch (error) {
-      signal?.throwIfAborted();
-      const stderr = error instanceof Error && 'stderr' in error && typeof error.stderr === 'string' ? error.stderr.trim() : '';
-      const diagnostic = stderr === '' ? 'No diagnostic from GitHub CLI' : safeExternalErrorMessage(stderr);
-      throw new GoalPullRequestUnavailableError('Goal PR body update failed: ' + diagnostic, 'body', diagnostic);
-    }
-    signal?.throwIfAborted();
+    await editGoalPullRequestBody(cwd, target?.url ?? existing.url, update.body, signal);
     return target === undefined ? existing : { number: target.number, url: target.url };
   }
   const body = buildGoalPullRequestBody(goal, completion, humanChecks, language);

@@ -1,5 +1,5 @@
 import { readSummaryPresentation } from '../../infra/pr-summary/media.js';
-import { listSummaryPages, readSummaryPage } from '../../infra/pr-summary/store.js';
+import { listSummaryPages, MAX_SUMMARY_PAGE_SIZE, readSummaryPage } from '../../infra/pr-summary/store.js';
 import { DIRECTOR_COMMAND_BYTE_LIMIT, DIRECTOR_IMAGE_REQUEST_BYTE_LIMIT } from '../../shared/types/director-command-limits.js';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, watch, type FSWatcher } from 'node:fs';
@@ -981,7 +981,15 @@ export async function createWebUiServer(options: {
         const { canonicalDirectory } = await resolveProject(options.globalConfigDirectory, projectIdFromQuery(url));
         const key = url.searchParams.get('key');
         if (key === null) {
-          sendJson(response, 200, { pages: await listSummaryPages(canonicalDirectory) });
+          const after = url.searchParams.get('after') ?? undefined;
+          const rawLimit = url.searchParams.get('limit');
+          const limit = rawLimit === null ? MAX_SUMMARY_PAGE_SIZE : Number(rawLimit);
+          if ((rawLimit !== null && !/^\d+$/u.test(rawLimit))
+            || !Number.isSafeInteger(limit) || limit < 1 || limit > MAX_SUMMARY_PAGE_SIZE
+            || (after !== undefined && !/^(?:pr|run|goal)-[0-9a-f]{64}$/u.test(after))) {
+            throw new HttpError(400, 'Invalid summary page range');
+          }
+          sendJson(response, 200, await listSummaryPages(canonicalDirectory, { after, limit }));
         } else {
           if (!/^(?:pr|run|goal)-[0-9a-f]{64}$/u.test(key)) throw new HttpError(404, 'Summary not found');
           const page = await readSummaryPage(canonicalDirectory, key);

@@ -459,7 +459,8 @@ export class DirectorDashboard {
     const details = displaySavedGoalDetails(record);
     const key = this.goalSummaryKey(details.pullRequest?.url);
     if (key === undefined) return details;
-    const hasSummary = await hasPublishedSummaryPage(cwd, key).catch(() => false);
+    // Let the summary endpoint report read errors while keeping the link and goal details available.
+    const hasSummary = await hasPublishedSummaryPage(cwd, key).catch(() => true);
     return hasSummary ? { ...details, hasSummary: true } : details;
   }
 

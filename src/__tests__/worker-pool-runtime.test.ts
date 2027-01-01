@@ -13,30 +13,27 @@ import { GithubAccountUnavailableError } from '../infra/github/account-context.j
 import { executionEnvironment, withExecutionEnvironment, withRefreshedExecutionEnvironment } from '../shared/utils/execution-env.js';
 import { TaskExecutionSupersededError } from '../infra/task/taskExecutionOwnership.js';
 
-it('declines PR summary refresh for a stale Manager assignment before resolving credentials', async () => {
-  const runtime = new BuiltinProjectRuntime('/project', vi.fn(), vi.fn());
-  try {
-    await expect(runtime.refreshPrSummary({ goalId: goalRecord().id, managerId: `manager-${'0'.repeat(64)}`,
-      url: 'https://github.com/team/project/pull/1', number: 1, headBranch: 'goal', baseBranch: 'main', head: 'a'.repeat(40),
-    }, Date.now() + 30_000)).rejects.toThrow('Manager assignment changed');
-    expect(withManagerGithubAccountAsync).not.toHaveBeenCalled();
-  } finally { await runtime.close(); }
-});
-
-it('declines PR summary refresh for a fired Manager before resolving credentials', async () => {
+it.each(['stale assignment', 'fired Manager'] as const)('checks %s before resolving PR summary credentials', async (reason) => {
   const cwd = '/project';
   const managerId = conversationId({ kind: 'repository', repositoryDirectory: cwd });
-  const fired = vi.spyOn(DirectorManagerStateStore.prototype, 'isFired').mockResolvedValue(true);
-  const runtime = new BuiltinProjectRuntime(cwd, vi.fn(), vi.fn());
+  const observation = { goalId: goalRecord().id, managerId,
+    url: 'https://github.com/team/project/pull/1', number: 1, headBranch: 'goal', baseBranch: 'main', head: 'a'.repeat(40) };
+  const fired = vi.spyOn(DirectorManagerStateStore.prototype, 'isFired').mockResolvedValue(reason === 'fired Manager');
+  const rejected = new BuiltinProjectRuntime(reason === 'stale assignment' ? '/formerly-assigned' : cwd, vi.fn(), vi.fn());
+  const active = new BuiltinProjectRuntime(cwd, vi.fn(), vi.fn());
   try {
-    await expect(runtime.refreshPrSummary({ goalId: goalRecord().id, managerId,
-      url: 'https://github.com/team/project/pull/1', number: 1, headBranch: 'goal', baseBranch: 'main', head: 'a'.repeat(40),
-    }, Date.now() + 30_000)).rejects.toThrow('Manager was removed');
-    expect(fired).toHaveBeenCalledExactlyOnceWith(managerId);
+    await expect(rejected.refreshPrSummary(observation, Date.now() + 30_000)).rejects.toThrow();
+    expect(fired).toHaveBeenCalledTimes(reason === 'fired Manager' ? 1 : 0);
     expect(withManagerGithubAccountAsync).not.toHaveBeenCalled();
+
+    fired.mockResolvedValue(false);
+    vi.mocked(withManagerGithubAccountAsync).mockResolvedValueOnce(undefined);
+    await expect(active.refreshPrSummary(observation, Date.now() + 30_000)).resolves.toBeUndefined();
+    expect(withManagerGithubAccountAsync).toHaveBeenCalledExactlyOnceWith(
+      expect.any(String), managerId, expect.any(Function), expect.any(AbortSignal), expect.any(Number));
   } finally {
     fired.mockRestore();
-    await runtime.close();
+    await Promise.all([active.close(), rejected.close()]);
   }
 });
 

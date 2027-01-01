@@ -145,11 +145,13 @@ export class FileDaemonWatchSource implements DaemonWatchSource {
     for await (const project of this.projects()) {
       try {
         for await (const goal of readWatchGoals(project.repositoryDirectory, this.onError, this.goalReader)) {
-          if (goal.pullRequest === undefined) continue;
-          targets.push({ targetId: digest([project.repositoryDirectory, goal.id]), generation: digest(goal.pullRequest), conversationId: project.conversationId,
-            repositoryDirectory: project.repositoryDirectory, goalId: goal.id, awaitingMerge: goal.status === 'awaiting_merge',
+          const pullRequest = goal.pullRequest ?? (goal.status === 'awaiting_merge' ? goal.pendingPullRequestBody : undefined);
+          if (pullRequest === undefined) continue;
+          targets.push({ targetId: digest([project.repositoryDirectory, goal.id]), generation: digest(pullRequest), conversationId: project.conversationId,
+            repositoryDirectory: project.repositoryDirectory, goalId: goal.id,
+            awaitingMerge: goal.status === 'awaiting_merge' && goal.pullRequest !== undefined,
             paused: goal.executionStatus === 'paused', goalFinished: isGoalFinished(goal),
-            ...goal.pullRequest, headBranch: goal.branch, baseBranch: goal.integrationBranch });
+            ...pullRequest, headBranch: goal.branch, baseBranch: goal.integrationBranch });
         }
       } catch (error) { this.onError(error); }
     }

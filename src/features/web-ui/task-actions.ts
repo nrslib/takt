@@ -33,7 +33,6 @@ import { savePublishedPrSummary } from '../../infra/pr-summary/service.js';
 import { readRunDetail } from './run-store.js';
 import type { TaskListItem } from '../../infra/task/types.js';
 import { assertValidLocalBranchName } from '../../shared/utils/gitBranchValidation.js';
-import { createLogger } from '../../shared/utils/index.js';
 import type {
   WebChatSessionDescription,
   WebTaskActionClaim,
@@ -481,10 +480,8 @@ async function readCentralTaskRun(
   try {
     return await readRunDetail(repository.paths, runId);
   } catch (error) {
-    if (!isMissing(error)) {
-      createLogger('web-ui-task-actions').warn('PR run evidence unavailable', { kind: error instanceof Error ? error.name : 'UnknownError' });
-    }
-    return null;
+    if (isMissing(error)) return null;
+    throw error;
   }
 }
 

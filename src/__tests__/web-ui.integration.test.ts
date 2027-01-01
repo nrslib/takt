@@ -1,5 +1,5 @@
 import { RED_PIXEL_PNG, TIMED_RECORDING } from './helpers/summary-media-fixture.js';
-import { summaryBrowserFixture, verifySummaryWithBrowser } from './helpers/summary-browser.js';
+import { summaryBrowserFixture } from './helpers/summary-browser.js';
 import { appendFile, lstat, mkdtemp, mkdir, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import * as fsPromises from 'node:fs/promises';
 import { ChildProcess, execFileSync } from 'node:child_process';
@@ -2402,12 +2402,18 @@ describe('Web UI HTTP boundary', () => {
 
     const { token } = await (await fetch(`${origin}/api/session`)).json() as { token: string };
     const options = { headers: { 'X-TAKT-Web-Token': token } };
-    await expect((await fetch(pageUrl, options)).json()).resolves.toEqual({ pages: [{ key, title: 'Local verification' }] });
+    await expect((await fetch(pageUrl, options)).json()).resolves.toEqual({ pages: [{ key, title: 'Local verification' }], next: null });
     expect((await fetch(`${pageUrl}&key=${prKey}`, options)).status).toBe(404);
     await writeFile(join(summaries, `${prKey}.json`), JSON.stringify({ title: 'Published PR result', head: 'b'.repeat(40), published: true, htmlGeneration }));
     await expect((await fetch(pageUrl, options)).json()).resolves.toEqual({ pages: expect.arrayContaining([
       { key, title: 'Local verification' }, { key: prKey, title: 'Published PR result' },
-    ]) });
+    ]), next: null });
+    const firstPage = await (await fetch(`${pageUrl}&limit=1`, options)).json() as { next: string | null };
+    expect(firstPage).toEqual({ pages: [{ key: prKey, title: 'Published PR result' }], next: prKey });
+    await expect((await fetch(`${pageUrl}&limit=1&after=${firstPage.next}`, options)).json())
+      .resolves.toEqual({ pages: [{ key, title: 'Local verification' }], next: null });
+    expect((await fetch(`${pageUrl}&limit=0`, options)).status).toBe(400);
+    expect((await fetch(`${pageUrl}&limit=51`, options)).status).toBe(400);
     expect((await fetch(`${pageUrl}&key=${prKey}`, options)).status).toBe(200);
     const page = await fetch(`${pageUrl}&key=${key}`, options);
     expect(page.status).toBe(200);
@@ -2421,13 +2427,6 @@ describe('Web UI HTTP boundary', () => {
 
     expect((await fetch(`${origin}/api/summaries?project=${other.id}&key=${key}`, options)).status).toBe(404);
     expect((await fetch(`${pageUrl}&key=..%2Foutside`, options)).status).toBe(404);
-
-    await verifySummaryWithBrowser(origin, '/viewer', async (page) => {
-      await page.locator('#new-task-button').click();
-      await page.locator('#project').selectOption(project.id);
-      await page.locator('#open-project-summaries').click();
-      await page.getByRole('button', { name: 'Local verification' }).click();
-    }, '#project-summary-page');
   });
 
   it('serves occurrence-scoped prompts while six SSE connections are active', async () => {

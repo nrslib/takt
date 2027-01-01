@@ -480,9 +480,14 @@ export function readRunTestResults(report: RunReportForSummary): string[] {
     }
   }
   for (const line of lines) {
-    const item = /^\s*[-*+]\s+(.+?)\s*[—–:：]\s*(.+)$/u.exec(line);
-    if (item !== null && TEST_COMMAND.test(item[1]!) && TEST_RESULT.test(item[2]!)) {
-      results.push(`${report.filename}: ${item[1]}: ${item[2]}`);
+    const item = /^\s*[-*+]\s+(.+)$/u.exec(line)?.[1];
+    if (item === undefined) continue;
+    for (const separator of [...item.matchAll(/[—–:：]/gu)].reverse()) {
+      const status = item.slice(separator.index + separator[0].length).trimStart();
+      if (!TEST_RESULT.test(status)) continue;
+      const command = item.slice(0, separator.index).trimEnd();
+      if (TEST_COMMAND.test(command)) results.push(`${report.filename}: ${command}: ${status}`);
+      break;
     }
   }
   return results;

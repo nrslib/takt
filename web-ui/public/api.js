@@ -169,8 +169,10 @@ export function getGoalSummary(goal, acceptanceCriteriaVersion, signal) {
   return sessionQuery(`/api/director/goal-summary?${query}`, signal);
 }
 
-export function getSummaryPages(project, signal) {
-  return sessionQuery(`/api/summaries?${new URLSearchParams({ project })}`, signal);
+export function getSummaryPages(project, signal, after) {
+  const query = new URLSearchParams({ project });
+  if (after != null) query.set('after', after);
+  return sessionQuery(`/api/summaries?${query}`, signal);
 }
 
 export function getSummaryPage(project, key, signal) {

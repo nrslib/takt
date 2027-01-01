@@ -345,58 +345,78 @@ const summaryDialog = document.querySelector('#project-summaries');
 const summaryStatus = document.querySelector('#project-summaries-status');
 const summaryList = document.querySelector('#project-summaries-list');
 const summaryFrame = document.querySelector('#project-summary-page');
+const summaryMore = document.querySelector('#project-summaries-more');
 const summaryMedia = document.createElement('div');
 summaryMedia.className = 'summary-media';
 summaryFrame.after(summaryMedia);
-let summaryRequest;
+let summaryListing;
+let summaryPageRequest;
 summaryDialog.addEventListener('close', () => {
-  summaryRequest?.abort();
+  summaryListing?.request.abort();
+  summaryPageRequest?.abort();
+  summaryListing = undefined;
   summaryList.replaceChildren();
   summaryMedia.replaceChildren();
   summaryFrame.hidden = true;
   summaryFrame.removeAttribute('srcdoc');
+  summaryMore.hidden = true;
 });
 
-document.querySelector('#open-project-summaries').addEventListener('click', async () => {
-  const project = selectedProjectId();
-  if (project === '') return;
-  summaryRequest = new AbortController();
-  const { signal } = summaryRequest;
+async function showSummaryPage(project, key) {
+  summaryPageRequest?.abort();
+  summaryPageRequest = new AbortController();
+  const { signal } = summaryPageRequest;
+  summaryFrame.hidden = true;
+  summaryMedia.replaceChildren();
   summaryStatus.textContent = t('app.summaryLoading');
-  summaryDialog.showModal();
   try {
-    const { pages } = await getSummaryPages(project, signal);
+    const { html, media } = await getSummaryPage(project, key, signal);
     if (signal.aborted) return;
-    summaryStatus.textContent = pages.length === 0 ? t('app.summaryEmpty') : '';
+    summaryFrame.srcdoc = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'">${html}`;
+    summaryFrame.hidden = false;
+    renderSummaryMedia(summaryMedia, media);
+    summaryStatus.textContent = '';
+  } catch {
+    if (!signal.aborted) summaryStatus.textContent = t('app.summaryError');
+  }
+}
+
+async function loadSummaryPages(listing) {
+  const { project, request: { signal } } = listing;
+  summaryMore.disabled = true;
+  summaryStatus.textContent = t('app.summaryLoading');
+  try {
+    const { pages, next } = await getSummaryPages(project, signal, listing.next);
+    if (signal.aborted) return;
+    listing.next = next;
     for (const { key, title } of pages) {
       const item = document.createElement('li');
       const button = document.createElement('button');
       button.type = 'button';
       button.textContent = title;
-      button.addEventListener('click', async () => {
-        summaryRequest.abort();
-        summaryRequest = new AbortController();
-        const { signal } = summaryRequest;
-        summaryFrame.hidden = true;
-        summaryMedia.replaceChildren();
-        summaryStatus.textContent = t('app.summaryLoading');
-        try {
-          const { html, media } = await getSummaryPage(project, key, signal);
-          if (signal.aborted) return;
-          summaryFrame.srcdoc = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'">${html}`;
-          summaryFrame.hidden = false;
-          renderSummaryMedia(summaryMedia, media);
-          summaryStatus.textContent = '';
-        } catch {
-          if (!signal.aborted) summaryStatus.textContent = t('app.summaryError');
-        }
-      });
+      button.addEventListener('click', () => showSummaryPage(project, key));
       item.append(button);
       summaryList.append(item);
     }
+    summaryMore.hidden = next === null;
+    summaryStatus.textContent = summaryList.children.length === 0 && next === null ? t('app.summaryEmpty') : '';
   } catch {
     if (!signal.aborted) summaryStatus.textContent = t('app.summaryError');
+  } finally {
+    if (!signal.aborted) summaryMore.disabled = false;
   }
+}
+
+summaryMore.addEventListener('click', () => {
+  if (summaryListing?.next != null) void loadSummaryPages(summaryListing);
+});
+
+document.querySelector('#open-project-summaries').addEventListener('click', () => {
+  const project = selectedProjectId();
+  if (project === '') return;
+  summaryListing = { project, request: new AbortController(), next: null };
+  summaryDialog.showModal();
+  void loadSummaryPages(summaryListing);
 });
 
 function workflowCatalogReady(projectId = selectedProjectId()) {
@@ -2054,7 +2074,7 @@ document.addEventListener('pointerdown', closeExecutionContextFromOutside, true)
 document.addEventListener('click', closeExecutionContextFromOutside, true);
 
 document.addEventListener('keydown', (event) => {
-  if (event.key !== 'Escape') return;
+  if (event.key !== 'Escape' || summaryDialog.open) return;
   if (screenMode === 'task' && taskSurfaceOpen) {
     event.preventDefault();
     closeTaskSurface();

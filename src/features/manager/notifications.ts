@@ -38,10 +38,11 @@ export async function sendSavedGoalNotifications(
   const sent = new Set(previous.notifications?.map((notification) => notification.id));
   const notices = (current.notifications ?? []).filter((notice) => !sent.has(notice.id));
   const hasFailure = notices.some((notice) => notice.prFailure !== undefined);
+  const changedPr = previous.pullRequest?.url !== current.pullRequest?.url && current.pullRequest !== undefined;
   if (previous.status === 'awaiting_merge' && current.status !== 'awaiting_merge'
-    || previous.pullRequest?.url !== current.pullRequest?.url && current.pullRequest !== undefined && !hasFailure
-    || notices.some((notice) => notice.source === 'goal_pr_published')
-    || reconciledPr && !hasFailure) {
+    || current.completion?.pendingPullRequestBody === undefined && (
+      changedPr && !hasFailure || notices.some((notice) => notice.source === 'goal_pr_published') || reconciledPr && !hasFailure
+    )) {
     await deliverSlackPrState(cwd, current.id, webhookUrl, null);
   }
   const existingPr = current.pullRequest !== undefined && previous.pullRequest?.url === current.pullRequest.url;

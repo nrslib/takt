@@ -42,6 +42,7 @@ interface ReportReadResult {
 
 interface IntegratedRunReports extends ReportReadResult {
   readonly runSlug: string;
+  readonly commitUnavailable?: true;
 }
 
 async function canonicalDirectory(path: string): Promise<string | undefined> {
@@ -155,13 +156,16 @@ async function integratedReports(
     const remote = task.remoteAssignment !== undefined;
     if (remote && (task.status === 'running' || task.remoteArtifacts === undefined || task.remoteArtifacts.runSlug !== task.runSlug
       || task.remoteArtifacts.branch !== task.completion?.branch || task.remoteArtifacts.sha !== sha)) continue;
-    if (executionDirectory !== cwd && !await hasSummaryCommit(executionDirectory, sha, signal)
-      && await hasSummaryCommit(cwd, sha, signal)) {
+    const runSlug = task.runSlug;
+    if (!await hasSummaryCommit(executionDirectory, sha, signal)) {
+      if (executionDirectory === cwd || !await hasSummaryCommit(cwd, sha, signal)) {
+        groups.push({ runSlug, reports: [], omissions: [], commitUnavailable: true });
+        continue;
+      }
       await fetchSummaryCommit(cwd, executionDirectory, sha, signal);
     }
     const env = await buildSummaryGitEnvironment(executionDirectory, signal);
     if (!(await isGoalCommitIncluded(executionDirectory, sha, head, signal, env))) continue;
-    const runSlug = task.runSlug;
     const result = await readRepositoryRunReports(cwd, runSlug, remote);
     if (result.reports.length > 0 || result.omissions.length > 0) groups.push({ runSlug, ...result });
     else if (!remote) {
@@ -276,8 +280,9 @@ export async function collectSummaryContent(
   // Show recorded evidence verbatim. A workflow conclusion isn't proof its tests ran.
   const evidence = [
     ...reports.flatMap((report) => report.reviewHistory),
-    ...integrated.flatMap(({ runSlug, omissions }) => omissions.map(({ filename, reason }) =>
-      `Skipped worker report ${runSlug}/${filename}: ${reason}`)),
+    ...integrated.flatMap(({ runSlug, omissions, commitUnavailable }) => commitUnavailable
+      ? [`Could not verify whether run ${runSlug} was integrated: recorded commit is unavailable`]
+      : omissions.map(({ filename, reason }) => `Skipped worker report ${runSlug}/${filename}: ${reason}`)),
   ];
   if (run?.workflowMaker === true) evidence.push(...readWorkflowMakerEvidence(runReports));
   const tests = reports.flatMap((report) => report.unverifiedGates.map((line) => `Unverified: ${line}`));

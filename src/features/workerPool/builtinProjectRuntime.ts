@@ -6,11 +6,12 @@ import { GoalStore } from '../../infra/goals/store.js';
 import { toTaskInfo } from '../../infra/task/mapper.js';
 import { isGoalPaused } from '../../infra/goals/state.js';
 import { resolveManagerConfig } from '../../infra/config/managerConfig.js';
-import { invalidateGlobalConfigCache, resolveWorkflowConfigValues } from '../../infra/config/index.js';
+import { invalidateGlobalConfigCache, resolveConfigValue, resolveWorkflowConfigValues } from '../../infra/config/index.js';
 import { acquireProjectExecutionLock, getProjectExecutionOwner, ProjectExecutionAlreadyRunningError,
   type ProjectExecutionLock } from '../../infra/task/project-execution-lock.js';
 import { saveManagerEvent } from '../../infra/goals/events.js';
-import { publishGoalTaskCompletion } from '../manager/notifications.js';
+import { publishGoalTaskCompletion, resolveManagerNotificationOptions } from '../manager/notifications.js';
+import { deliverSlackPrState } from '../manager/slackPrFailureDelivery.js';
 import { executeRunTaskAndCompleteWithDetails } from '../tasks/execute/runTaskExecution.js';
 import { CLAIM_RETRY_INTERVAL_MS, failInterruptedTasksWithGoalEvents } from '../tasks/execute/claimTasks.js';
 import { checkQueuedTaskProviders } from '../tasks/execute/providerPreflight.js';
@@ -31,6 +32,7 @@ import { sanitizeTerminalText } from '../../shared/utils/text.js';
 import { initGitProvider } from '../../infra/git/index.js';
 import type { RemoteProjectRequest, RemoteProjectReply } from '../../core/worker-pool/remoteProtocol.js';
 import type { ProjectSummaryRefresh } from '../../core/worker-pool/projectProtocol.js';
+import { recoverObservedGoalPullRequest } from '../../infra/goals/integration.js';
 import { refreshObservedGoalPrSummary } from '../../infra/pr-summary/service.js';
 import { prepareRemoteExecutionInput } from './remoteExecutionInput.js';
 import { resolveCurrentManagerAssignment } from '../manager/assignment.js';
@@ -230,9 +232,15 @@ export class BuiltinProjectRuntime implements WorkerProject {
     const signal = AbortSignal.any([this.controller.signal, AbortSignal.timeout(remaining)]);
     const directory = getGlobalConfigDir();
     const authorize = () => this.assertSummaryManager(directory, observation.managerId);
-    await this.trackPreparation(this.withAssignedGithubAccount(
-      () => refreshObservedGoalPrSummary(this.cwd, observation.goalId, observation, signal, authorize),
-      operationDeadline, signal, observation.managerId));
+    await this.trackPreparation(this.withAssignedGithubAccount(async () => {
+      const recovered = await recoverObservedGoalPullRequest(this.cwd, observation.goalId, observation,
+        resolveConfigValue(this.cwd, 'language'), signal, authorize);
+      if (recovered?.notifications?.some((notice) => notice.prFailure !== undefined)) {
+        const { webhookUrl } = resolveManagerNotificationOptions(this.cwd);
+        if (webhookUrl !== undefined) await deliverSlackPrState(this.cwd, observation.goalId, webhookUrl, null);
+      }
+      await refreshObservedGoalPrSummary(this.cwd, observation.goalId, observation, signal, authorize);
+    }, operationDeadline, signal, observation.managerId));
   }
 
   private trackPreparation<T>(operation: Promise<T>): Promise<T> {

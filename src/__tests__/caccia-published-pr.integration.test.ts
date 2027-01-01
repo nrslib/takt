@@ -317,7 +317,7 @@ describe('Published PR identity through production Caccia', () => {
   async function readSummaryArtifact(head: string, files: readonly string[]) {
     const state = JSON.parse(readFileSync(statePath, 'utf8')) as { url: string; body: string };
     const key = summaryKey('pr', summaryPrTarget(state.url).key);
-    expect((await listSummaryPages(project)).map((page) => page.key)).toEqual([key]);
+    expect((await listSummaryPages(project)).pages.map((page) => page.key)).toEqual([key]);
     expect(await readSummaryMetadata(project, key)).toMatchObject({ published: true, head });
     const page = await readSummaryPage(project, key);
     if (page === undefined) throw new Error('Expected the published summary page');

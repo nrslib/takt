@@ -1152,6 +1152,13 @@ describe('local goal integration and inspection through manager MCP', () => {
       `| ${criterion} | Fulfilled | Evidence from unmerged run |`,
       '', '- npm test -- unmerged.test.ts: passed',
     ].join('\n'));
+    const listTaskStateItems = TaskRunner.prototype.listTaskStateItems;
+    vi.spyOn(TaskRunner.prototype, 'listTaskStateItems').mockImplementation(function (this: TaskRunner) {
+      const tasks = listTaskStateItems.call(this);
+      const source = tasks.find((task) => task.name === unmerged.taskName);
+      if (source?.completion === undefined) return tasks;
+      return [...tasks, { ...source, runSlug: 'missing-commit', completion: { ...source.completion, sha: 'e'.repeat(40) } }];
+    });
     const summaries = join(cwd, '.takt', 'summaries');
     const capture = vi.spyOn(captureModule, 'captureSummaryMedia').mockImplementation(projectBrowserUnavailable(cwd, installed));
 
@@ -1182,6 +1189,7 @@ describe('local goal integration and inspection through manager MCP', () => {
       expect(capture).toHaveBeenCalledTimes(2);
       expect(before).not.toContain('Evidence from unmerged run');
       expect(before).not.toContain('unmerged.test.ts');
+      expect(before).toContain('Could not verify whether run missing-commit was integrated: recorded commit is unavailable');
 
       const repeated = await call(client, mergeTool, { taskName: second.taskName, expectedSha: second.sha });
       expect(repeated.isError, firstTextContent(repeated.content)).toBeUndefined();
@@ -2112,9 +2120,7 @@ describe('goal PR publication and merge through manager MCP', () => {
     });
 
     async function savedSummary() {
-      const pages = await listSummaryPages(cwd);
-      expect(pages).toHaveLength(1);
-      const { key } = pages[0]!;
+      const key = summaryKey('pr', summaryPrTarget(pullRequest.url).key);
       const page = await readSummaryPage(cwd, key);
       if (page === undefined) throw new Error('Expected the saved summary page');
       const metadata = await readSummaryMetadata(cwd, key);
@@ -2438,7 +2444,7 @@ if (process.argv[2] === 'get' && fields.has('protocol=http') && fields.has('host
           expect(sha).not.toBe(previousHead);
           expect(git(cwd, ['rev-parse', `${sha}^2`])).toBe(taskHead);
           const pendingKey = summaryKey('goal', goalId);
-          expect((await listSummaryPages(cwd)).map(({ key }) => key)).toContain(pendingKey);
+          expect((await listSummaryPages(cwd)).pages.map(({ key }) => key)).toContain(pendingKey);
           const pending = await readSummaryPage(cwd, pendingKey);
           for (const value of [`<code>${sha}</code>`, 'integrated.txt', criterionRow]) expect(pending?.toString()).toContain(value);
           expect((await readSummaryPage(cwd, published.key))?.toString('utf8')).toBe(published.html);
@@ -2521,7 +2527,7 @@ if (process.argv[2] === 'get' && fields.has('protocol=http') && fields.has('host
         expect(result.isError, firstTextContent(result.content)).toBeUndefined();
         expect(await new GoalStore(cwd).get(nextGoal.id)).toMatchObject({ pullRequest: nextPr });
         const second = summaryKey('pr', summaryPrTarget(nextPr.url).key);
-        expect((await listSummaryPages(cwd)).map(({ key }) => key).sort()).toEqual([first.key, second].sort());
+        expect((await listSummaryPages(cwd)).pages.map(({ key }) => key).sort()).toEqual([first.key, second].sort());
         expect((await readSummaryPage(cwd, first.key))?.toString('utf8')).toBe(first.html);
         expect((await readSummaryPage(cwd, second))?.toString('utf8')).toContain(nextSha);
         expect(await readSummaryMetadata(cwd, second)).toMatchObject({ head: nextSha });
@@ -2800,7 +2806,7 @@ if (process.argv[2] === 'get' && fields.has('protocol=http') && fields.has('host
       git(clone, ['config', 'user.name', 'Goal Test']);
       git(clone, ['config', 'user.email', 'goal@example.test']);
       writeFileSync(join(clone, 'finishing-result.txt'), 'New verification evidence\n');
-      const finish = (headSha: string, push: (refspec: string, observe?: (head: string) => void) => Promise<void>) => commitAndPushEffect({
+      const finish = (headSha: string, push: NonNullable<Parameters<typeof commitAndPushEffect>[0]['prGitOperations']>['push']) => commitAndPushEffect({
         cwd: clone, projectCwd: cwd, task: 'Finish the goal PR',
         prExecutionContext: { prNumber: pullRequest.number, prUrl: pullRequest.url, headBranch: branch,
           baseBranch: 'main', headSha, headRepositoryUrl: remote, headRepositoryPushUrls: [remote] },
@@ -2809,10 +2815,11 @@ if (process.argv[2] === 'get' && fields.has('protocol=http') && fields.has('host
           push,
         },
       }, { pr: pullRequest.number });
-      const push = async (refspec: string, observe?: (head: string) => void) => {
-        observe?.(git(remote, ['rev-parse', `refs/heads/${branch}`]));
+      const push = async (refspec: string, options?: { observePreviousHead: boolean }) => {
+        const previous = options?.observePreviousHead ? git(remote, ['rev-parse', `refs/heads/${branch}`]) : undefined;
         git(clone, ['push', 'origin', refspec]);
         prHeadSha = git(remote, ['rev-parse', `refs/heads/${branch}`]);
+        return previous;
       };
 
       const result = await finish(sha, push);
@@ -3020,7 +3027,8 @@ if (args[4] === 'url,headRefOid') {
         const deadline = new AbortController();
         const timeout = AbortSignal.timeout.bind(AbortSignal);
         if (expires) {
-          vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => ms === 90_000 ? deadline.signal : timeout(ms));
+          vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) =>
+            ms === 90_000 && !deadline.signal.aborted ? deadline.signal : timeout(ms));
         }
         let detailReads = 0;
         vi.mocked(githubPr.fetchPrDetails).mockImplementation(async (...args) => {
@@ -3077,12 +3085,49 @@ if (args[4] === 'url,headRefOid') {
             const responseBody = JSON.parse(firstTextContent(result.content));
             expect(responseBody).toMatchObject({ status: 'awaiting_merge', completion: { goalSha: sha }, goal: { pullRequest } });
             expect(responseBody).not.toHaveProperty('pullRequestBodyError');
-            expect(responseBody).not.toHaveProperty('pullRequestBodyUpdateDeferred');
+            expect(responseBody).toMatchObject({ pullRequestBodyUpdateDeferred: true,
+              completion: { pendingPullRequestBody: pullRequest } });
+            expect((await readSummaryMetadata(cwd, summaryKey('goal', goalId)))?.head).toBe(sha);
             expect(vi.mocked(saveManagerEvent).mock.calls.some(([, event]) => event.kind === 'pr_failed')).toBe(false);
             expect(prStatus.command.mock.calls.some(([args]) => args[1] === 'view' && args[4] === 'body')).toBe(false);
             expect(prStatus.command.mock.calls.filter(([args]) => args[1] === 'view' && args[4]?.includes('baseRefOid'))).toHaveLength(1);
             if (scenario === 'preparation retry') {
               expect(saved.notifications?.at(-1)).toMatchObject({ kind: 'awaiting_merge', source: 'goal_pr_published' });
+            }
+            if (response === 'deadline') {
+              const observed = { ...pullRequest, head: sha, headBranch: branch, baseBranch: 'main' };
+              const command = prStatus.command.getMockImplementation()!;
+              prStatus.command.mockImplementation(async (...args) => args[0][4]?.includes('isCrossRepository')
+                ? JSON.stringify({ url: pullRequest.url, headRefName: branch, baseRefName: 'main',
+                  headRefOid: prHeadSha, isCrossRepository: false, body: prs[0]!.body })
+                : command(...args));
+              prHeadSha = sha;
+              if (scenario === 'preparation retry') {
+                const pushCount = gitCommands.mock.calls.filter(([, [command]]) => command === 'push').length;
+                const recovered = await complete(client, { humanChecks: undefined });
+                expect(recovered.isError, firstTextContent(recovered.content)).toBeUndefined();
+                expect(JSON.parse(firstTextContent(recovered.content))).not.toHaveProperty('pullRequestBodyUpdateDeferred');
+                expect(gitCommands.mock.calls.filter(([, [command]]) => command === 'push')).toHaveLength(pushCount);
+              } else {
+                const { recoverObservedGoalPullRequest } = await import('../infra/goals/integration.js');
+                const signal = new AbortController().signal;
+                const recover = (authorize = async () => {}) =>
+                  recoverObservedGoalPullRequest(cwd, goalId, observed, 'en', signal, authorize);
+                const edits = () => prStatus.command.mock.calls.filter(([args]) => args[1] === 'edit');
+                prHeadSha = previousHead;
+                expect(await recover()).toBeUndefined();
+                expect(edits()).toHaveLength(0);
+                prHeadSha = sha;
+                let checks = 0;
+                await expect(recover(async () => {
+                  if (++checks === 2) throw new Error('Manager role no longer active');
+                })).rejects.toThrow('Manager role no longer active');
+                expect(edits()).toHaveLength(0);
+                expect(await recover()).toMatchObject({ pullRequest });
+                expect(await recover()).toBeUndefined();
+                expect(edits()).toHaveLength(1);
+              }
+              expect((await new GoalStore(cwd).get(goalId)).completion?.pendingPullRequestBody).toBeUndefined();
             }
           }
           return;
@@ -3349,6 +3394,7 @@ process.exit(spawnSync(service, [remote], { stdio: 'inherit' }).status ?? 1);
           expect(delayedReads).toBe(response === 'deadline' ? 2 : 1);
           expect(await savedSummary()).toEqual(before);
           expect(publishedSummary()).toContain('Outdated goal summary');
+
           return;
         }
         expect(delayedReads).toBe(1);
@@ -6084,7 +6130,7 @@ describe('local goal task execution through manager MCP', () => {
       expect(await executeAndCompleteTask(task, runner, cwd, { provider: 'mock' }, { outputMode: 'silent' })).toBe(completed);
       const result = runner.listTaskStateItems().find(({ name }) => name === task.name)!;
       const key = summaryKey('run', result.runSlug!);
-      const pages = await listSummaryPages(cwd);
+      const { pages } = await listSummaryPages(cwd);
       const page = await readSummaryPage(cwd, key);
       if (completed) {
         expect(result).toMatchObject({ status: 'completed', completion: { success: true } });

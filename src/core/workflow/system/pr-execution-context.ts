@@ -95,5 +95,5 @@ export interface CacciaPushedHead {
 
 export interface PrGitOperations {
   fetch(remote: 'origin' | 'base', refspec: string): Promise<void>;
-  push(refspec: string, observePreviousHead?: (head: string) => void): Promise<void>;
+  push(refspec: string, options?: { readonly observePreviousHead: boolean }): Promise<string | void>;
 }
