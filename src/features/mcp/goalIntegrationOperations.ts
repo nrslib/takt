@@ -4,22 +4,28 @@ import { ensureManagerRun } from '../manager/autoRun.js';
 import { appendGoalWorkLog } from '../../infra/goals/workLog.js';
 import { mergeGoalPr } from '../manager/mergeGoalPr.js';
 import { GoalStore } from '../../infra/goals/store.js';
+import type { Goal } from '../../infra/goals/schema.js';
 import type { McpOperationDependencies } from './operations.js';
 import { goalWrite } from './goalWrite.js';
 import { integrationSummary } from './goalResponse.js';
 import type { CompleteGoalInput, GoalIdentityInput, MergeGoalTaskInput, MergeGoalPrInput, ReopenGoalInput, UpdateGoalBranchesInput } from './schemas.js';
 
+function presentGoalIntegration(result: Record<string, unknown> & { goal: Goal }) {
+  return { response: integrationSummary(result), savedGoal: result.goal };
+}
+
 export function mergeTaktGoalTask(input: MergeGoalTaskInput, deps: McpOperationDependencies, signal: AbortSignal) {
-  return goalWrite(input, deps, signal, async ({ policy, preserveGoalWorktree }) => integrationSummary(await integrateGoalTask(
+  return goalWrite(input, deps, signal, ({ policy, preserveGoalWorktree }) => integrateGoalTask(
     input.cwd, input.goalId, input.taskName, input.expectedSha, signal, policy, resolveConfigValue(input.cwd, 'language'), preserveGoalWorktree,
-  )), 'Goal integration failed', 'integrate');
+  ), 'Goal integration failed', 'integrate', ({ previousGoal, ...result }) => ({
+    ...presentGoalIntegration(result), previousGoal,
+  }));
 }
 
 export function completeTaktGoal(input: CompleteGoalInput, deps: McpOperationDependencies, signal: AbortSignal) {
-  return goalWrite(input, deps, signal, async ({ policy, mainMerge }) => {
-    return integrationSummary(await completeGoal(input.cwd, input.goalId, input.expectedSha, input.summary, mainMerge, signal, policy,
-      input.humanChecks, resolveConfigValue(input.cwd, 'language')));
-  }, 'Goal integration failed', 'complete');
+  return goalWrite(input, deps, signal, ({ policy, mainMerge }) => completeGoal(
+    input.cwd, input.goalId, input.expectedSha, input.summary, mainMerge, signal, policy, input.humanChecks, resolveConfigValue(input.cwd, 'language'),
+  ), 'Goal integration failed', 'complete', presentGoalIntegration);
 }
 
 export async function mergeTaktGoalPr(input: MergeGoalPrInput, deps: McpOperationDependencies, signal: AbortSignal) {

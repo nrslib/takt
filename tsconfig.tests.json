@@ -9,8 +9,11 @@
   "extends": "./tsconfig.json",
   "compilerOptions": {
     "allowJs": true,
+    // The classification gate repeats the test type check after development tests.
+    "incremental": true,
     "noEmit": true,
-    "rootDir": "."
+    "rootDir": ".",
+    "tsBuildInfoFile": ".tmp/tsconfig.tests.tsbuildinfo"
   },
   "files": [
     "builtins/checks/ai-antipattern/redundant-optional-call/scripts/js/check.mjs"
@@ -32,6 +35,7 @@
     "e2e/specs/workflow-selection-branches.e2e.ts",
     "eval/asserts/manager-work-split-execution.test.mjs",
     "eval/asserts/manager-work-split.test.mjs",
+    "eval/manager-verification-routing.test.mjs",
     "eval/manager-work-split-config.test.mjs",
     "eval/manager-work-split-offline.test.mjs",
     "eval/manager-work-split-prompt.test.mjs",
@@ -237,6 +241,7 @@
     "src/__tests__/direct-run-nested-resume.integration.test.ts",
     "src/__tests__/directInstructMode.test.ts",
     "src/__tests__/directRunResume.test.ts",
+    "src/__tests__/director-board.integration.test.ts",
     "src/__tests__/director-dashboard.integration.test.ts",
     "src/__tests__/director-evaluation-exchange.integration.test.ts",
     "src/__tests__/director-foundation.integration.test.ts",
@@ -412,6 +417,7 @@
     "src/__tests__/helpers/manager-approval.ts",
     "src/__tests__/helpers/manager-daemon-tui.ts",
     "src/__tests__/helpers/manager-lifecycle-child.ts",
+    "src/__tests__/helpers/manager-mcp-save-probe.ts",
     "src/__tests__/helpers/manager-mcp.ts",
     "src/__tests__/helpers/manager-tui-fixtures.ts",
     "src/__tests__/helpers/manager-tui-input.ts",
@@ -483,6 +489,7 @@
     "src/__tests__/it-goal-task-retry.test.ts",
     "src/__tests__/it-goal-task-stop.test.ts",
     "src/__tests__/it-handoff-progress.test.ts",
+    "src/__tests__/it-image-save-diagnostics.test.ts",
     "src/__tests__/it-interactive-esc-menu-routes.test.ts",
     "src/__tests__/it-interactive-pr-command-permission.test.ts",
     "src/__tests__/it-interactive-routes.test.ts",
@@ -504,6 +511,7 @@
     "src/__tests__/it-manager-goal-specifications.test.ts",
     "src/__tests__/it-manager-inbox.test.ts",
     "src/__tests__/it-manager-mcp-connection.test.ts",
+    "src/__tests__/it-manager-mcp-save-diagnostics.test.ts",
     "src/__tests__/it-manager-question-display.test.ts",
     "src/__tests__/it-manager-startup-logging.test.ts",
     "src/__tests__/it-manager-step-review.test.ts",
@@ -686,6 +694,7 @@
     "src/__tests__/merge-caccia.test.ts",
     "src/__tests__/merge-cli.test.ts",
     "src/__tests__/merge-clone.integration.test.ts",
+    "src/__tests__/merge-head.test.ts",
     "src/__tests__/merge-linked.test.ts",
     "src/__tests__/merge-method-propagation.integration.test.ts",
     "src/__tests__/merge-method.test.ts",
@@ -995,6 +1004,8 @@
     "src/__tests__/web-composer.test.ts",
     "src/__tests__/web-gherkin-lines.test.ts",
     "src/__tests__/web-goal-deletion-batch.test.tsx",
+    "src/__tests__/web-modal-focus.test.ts",
+    "src/__tests__/web-progress-board.test.tsx",
     "src/__tests__/web-ui-chat.test.ts",
     "src/__tests__/web-ui-directory-browser.test.ts",
     "src/__tests__/web-ui-execution-model.test.ts",

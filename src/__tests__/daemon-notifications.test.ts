@@ -1,9 +1,16 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { Dir, Dirent } from 'node:fs';
-import { mkdtemp, opendir, readdir, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, opendir, readdir, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import * as files from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DaemonConversations } from '../features/daemon/conversationState.js';
+import { restoreLegacyConversations } from '../features/daemon/inbox.js';
+import { DaemonRouting } from '../features/daemon/routing.js';
+import { ConversationStateStore } from '../infra/daemon/conversationStateStore.js';
+import { FileEventStore } from '../infra/daemon/eventStore.js';
+import { conversationRecord } from './helpers/conversation-fixtures.js';
 import { DaemonNotifications } from '../infra/daemon/notifications.js';
 import { readEntirePrivateFile } from '../infra/daemon/privateFile.js';
 
@@ -39,6 +46,62 @@ describe('DaemonNotifications', () => {
 
   afterEach(async () => {
     await rm(root, { recursive: true, force: true });
+  });
+
+  it('renews startup progress between restoring a result notification and enqueuing it', async () => {
+    const events = new FileEventStore(root);
+    const store = new ConversationStateStore(root);
+    const notifications = new DaemonNotifications(root);
+    const conversations = new DaemonConversations(store, new DaemonRouting(root), notifications, async () => {}, vi.fn(), events);
+    const record = conversationRecord(join(root, 'repository'));
+    const operationId = randomUUID();
+    record.running = { operationId, kind: 'message', owner: { pid: 123, identity: { startTime: 'old' } } };
+    await mkdir(join(root, 'repository'));
+    await mkdir(join(root, 'conversations'));
+    await writeFile(join(root, 'conversations', record.id + '.json'), JSON.stringify(record));
+    await conversations.ensure({ kind: 'daemon' });
+
+    let now = 0;
+    let deadline = 159_000;
+    const progress = vi.fn(async () => {
+      if (now >= deadline) throw new Error('Startup deadline reached');
+      deadline = now + 159_000;
+    });
+    const save = notifications.save.bind(notifications);
+    const enqueue = notifications.enqueue.bind(notifications);
+    vi.spyOn(notifications, 'save').mockImplementation(async (...args) => {
+      const saved = await save(...args);
+      now += 100_000;
+      return saved;
+    });
+    vi.spyOn(notifications, 'enqueue').mockImplementation(async (...args) => {
+      now += 100_000;
+      if (now >= deadline) throw new Error('Startup deadline reached during notification enqueue');
+      return enqueue(...args);
+    });
+
+    await restoreLegacyConversations(conversations, events, progress);
+    expect(await notifications.read('result-' + operationId)).toMatchObject({ id: 'result-' + operationId });
+    expect((await store.read(record.id))?.record.running).toBeNull();
+    expect(await events.readTurns(record.id)).toMatchObject([{ operationId, pending: false }]);
+  });
+
+  it('replays saved proposals after the durable notification handoff or history-only save', async () => {
+    const notifications = new DaemonNotifications(root);
+    const proposal = { id: 'individual-proposal', message: 'A proposal', proposalEvent: { proposals: [] } };
+    const history = { ...proposal, id: 'history-only-proposal' };
+    await notifications.save(proposal, signal, undefined, 'notice');
+    await notifications.save(history, signal, undefined, 'history');
+
+    expect(await notifications.canReplayProposal(proposal.id)).toBe(false);
+    expect(await notifications.canReplayProposal(history.id)).toBe(true);
+    const send = vi.fn();
+    await notifications.enqueue(proposal, signal, () => send);
+
+    const restored = new DaemonNotifications(root);
+    expect(await restored.canReplayProposal(proposal.id)).toBe(true);
+    await restored.enqueue(proposal, signal, () => send);
+    expect(send).toHaveBeenCalledOnce();
   });
 
   it('does not read notification files again when the directory is unchanged', async () => {
@@ -100,6 +163,28 @@ describe('DaemonNotifications', () => {
 
     expect(await notifications.save({ id: 'second', message: 'two', subject: { key: 'goal', state: 'done' } }, signal)).toBe(false);
     expect((await readdir(directory)).filter((name) => name.endsWith('.json'))).toEqual([fileName('first')]);
+  });
+
+  it('retries a pre-write metadata EIO and still recognizes the saved duplicate', async () => {
+    const notifications = new DaemonNotifications(root);
+    const notification = { id: 'first', message: 'one' };
+    await expect(notifications.save(notification, signal)).resolves.toBe(true);
+    const path = join(directory, fileName(notification.id));
+    const lstat = files.lstat;
+    let reads = 0;
+    const metadata = vi.spyOn(files, 'lstat').mockImplementation(async (candidate, options) => {
+      if (candidate === path && options?.bigint === true && ++reads === 1) {
+        throw Object.assign(new Error('Cannot check saved notification'), { code: 'EIO' });
+      }
+      return lstat(candidate, options);
+    });
+    try {
+      await expect(notifications.save(notification, signal)).resolves.toBe(false);
+      expect(reads).toBe(2);
+    } finally {
+      metadata.mockRestore();
+    }
+    await expect(collect(notifications)).resolves.toEqual([notification]);
   });
 
   it('recreates the directory when it is removed after earlier reads', async () => {

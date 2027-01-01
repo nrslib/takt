@@ -12,6 +12,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Keep tasks from selected repositories off remote workers with `daemon.remote_worker.exclude_repositories`.
 
+### Fixed
+
+- Keep file-backed OpenCode remote MCP credentials inside TAKT and route authorized requests through a loopback relay.
+
 ## [0.83.0] - 2026-12-28
 
 ### Added

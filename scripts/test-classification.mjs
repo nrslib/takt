@@ -428,6 +428,7 @@ export const lightNamedIntegrationTestFiles = Object.freeze([
   'src/__tests__/daemon-retired-watch-events.integration.test.ts',
   'src/__tests__/deepseek-runtime-mode-input.integration.test.ts',
   'src/__tests__/deepseek-runtime-state-liveness.test.ts',
+  'src/__tests__/director-board.integration.test.ts',
   'src/__tests__/director-dashboard.integration.test.ts',
   'src/__tests__/director-evaluation-exchange.integration.test.ts',
   'src/__tests__/director-foundation.integration.test.ts',
@@ -516,6 +517,8 @@ export const lightIntegrationTestFiles = Object.freeze([
 ]);
 
 export const heavyParallelIntegrationTestFiles = Object.freeze([
+  'src/__tests__/it-image-save-diagnostics.test.ts',
+  'src/__tests__/it-manager-mcp-save-diagnostics.test.ts',
   // Starts real child processes to observe cross-process lock mutual exclusion.
   'src/__tests__/deepseek-runtime-state-lock-reclaim.test.ts',
   'src/__tests__/epic-lock.integration.test.ts',

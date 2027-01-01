@@ -132,10 +132,17 @@ describe('daemon turn process protocol', () => {
     }
   });
 
-  it('roundtrips one manager request containing all repository paths', () => {
-    const message = { ...request, request: { kind: 'add_director_manager', repositoryDirectories: ['/work/a', '/work/b'] } };
+  it('roundtrips one manager request containing all repository paths and lock timing', () => {
+    const managerRequest = { kind: 'add_director_manager', repositoryDirectories: ['/work/a', '/work/b'],
+      assignmentLockTiming: { attempt: 2, lockWaitMs: 123.5 } };
+    const message = { ...request, request: managerRequest };
     expect(parseTurnProcessMessage(JSON.parse(JSON.stringify(message)), common.launchId)).toEqual(message);
-    expect(() => parseTurnProcessMessage({ ...request, request: { kind: 'add_director_manager', repositoryDirectory: '/work/a' } }, common.launchId)).toThrow();
+    expect(() => parseTurnProcessMessage({ ...message, request: { kind: 'add_director_manager', repositoryDirectory: '/work/a',
+      assignmentLockTiming: managerRequest.assignmentLockTiming } }, common.launchId)).toThrow();
+    for (const assignmentLockTiming of [undefined, { attempt: 1, lockWaitMs: -1 }, { attempt: 1, lockWaitMs: Infinity },
+      { attempt: 0, lockWaitMs: 0 }, { attempt: 1.5, lockWaitMs: 0 }]) {
+      expect(() => parseTurnProcessMessage({ ...message, request: { ...managerRequest, assignmentLockTiming } }, common.launchId)).toThrow();
+    }
   });
 
   it('preserves a targeted director message through request, event storage and manager process delivery', () => {

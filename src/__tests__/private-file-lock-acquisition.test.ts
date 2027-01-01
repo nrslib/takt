@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 const write = vi.hoisted(() => vi.fn());
@@ -93,6 +94,33 @@ describe('private lock acquisition failures', () => {
     await expect(runPrivateFileExclusiveAsync(lock, action, { timeoutMs: 0 })).rejects.toThrow('Timed out');
     expect(readFileSync(lock, 'utf8')).toBe(replacement);
     expect(action).not.toHaveBeenCalled();
+  });
+
+  it('keeps a replacement owner when retrying release after a committed write', async () => {
+    const actual = await vi.importActual<typeof import('../shared/utils/private-file.js')>('../shared/utils/private-file.js');
+    write.mockImplementation(actual.writeNewPrivateFileWithMode);
+    const directory = mkdtempSync(join(tmpdir(), 'takt-private-lock-'));
+    directories.push(directory);
+    const lock = join(directory, 'lock');
+    const replacement = JSON.stringify({ pid: process.pid, token: 'replacement-holder' });
+    const remove = fs.unlinkSync;
+    let releaseAttempts = 0;
+    vi.spyOn(fs, 'unlinkSync').mockImplementation((path) => {
+      if (path !== lock) return remove(path);
+      if (++releaseAttempts !== 1) return remove(path);
+      remove(lock);
+      writeFileSync(lock, replacement, { flag: 'wx' });
+      throw Object.assign(new Error('Fixture first release failed'), { code: 'EIO' });
+    });
+    const action = vi.fn(() => 42);
+    const reportCommittedReleaseFailure = vi.fn();
+
+    await expect(runPrivateFileExclusiveAsync(lock, action, { reportCommittedReleaseFailure })).resolves.toBe(42);
+
+    expect(releaseAttempts).toBe(1);
+    expect(readFileSync(lock, 'utf8')).toBe(replacement);
+    expect(reportCommittedReleaseFailure).toHaveBeenCalledOnce();
+    expect(action).toHaveBeenCalledOnce();
   });
 
   it('propagates permission failures while inspecting a contended lock', async () => {

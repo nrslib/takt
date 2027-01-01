@@ -2,8 +2,9 @@ import { lstat, mkdir } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
 import { z } from 'zod/v4';
 import { ConversationIdSchema } from './schema.js';
-import { FileAsyncLock } from '../daemon/lock.js';
-import { readEntirePrivateFile, ensurePrivateDirectory, writePrivateFile } from '../daemon/privateFile.js';
+import { FileAsyncLock, type DaemonSaveAttempt, type MeasureSaveWrite } from '../daemon/lock.js';
+import { reportDaemonError, type DiagnosticWriter } from '../daemon/diagnostics.js';
+import { readEntirePrivateFile, ensurePrivateDirectory, preparePrivateFileWrite, writePrivateFile } from '../daemon/privateFile.js';
 
 const image = z.object({ id: z.uuid(), owner: z.uuid(), placeholder: z.string().regex(/^\[Image #[1-9]\d*\]$/),
   fileName: z.string().regex(/^image-[1-9]\d*\.(png|jpg|gif|webp)$/) }).strict();
@@ -37,19 +38,26 @@ export async function ensureImageDirectory(root: string, components: readonly st
 export class ConversationImageStore {
   readonly root: string;
   readonly directory: string;
+  private readonly metadataPath: string;
   private readonly lock = new FileAsyncLock();
   constructor(readonly cwd: string, readonly conversationId: string) {
     ConversationIdSchema.parse(conversationId);
     this.root = join(cwd, '.takt', 'manager-images');
     this.directory = join(this.root, conversationId);
+    this.metadataPath = join(this.directory, 'images.json');
   }
-  async exclusive<T>(action: () => Promise<T>): Promise<T> {
+  async exclusiveWithAcquisitionTimeout<T>(action: (measureWrite: MeasureSaveWrite) => Promise<T>,
+    signal: AbortSignal = new AbortController().signal, diagnosticWriter?: DiagnosticWriter): Promise<T> {
     await ensureImageDirectory(this.cwd, ['.takt', 'manager-images', this.conversationId]);
-    return this.lock.exclusive(join(this.directory, '.lock'), action, { signal: new AbortController().signal, timeoutMs: 5000 });
+    return this.lock.save([join(this.directory, '.lock')],
+      { signal, operation: 'image-attachments', acquisitionOnly: true,
+        ...(diagnosticWriter === undefined ? {} : { diagnosticWriter }) }, ({ measureWrite }) => action(measureWrite));
   }
-  async exclusiveWithAcquisitionTimeout<T>(action: () => Promise<T>): Promise<T> {
+  async exclusiveForSave<T>(action: (attempt: DaemonSaveAttempt) => Promise<T>,
+    options?: { diagnosticWriter?: DiagnosticWriter; recoverCommittedReleaseIo?: true }): Promise<T> {
     await ensureImageDirectory(this.cwd, ['.takt', 'manager-images', this.conversationId]);
-    return this.lock.exclusiveWithAcquisitionTimeout(join(this.directory, '.lock'), action, { signal: new AbortController().signal, timeoutMs: 5000 });
+    return this.lock.save([join(this.directory, '.lock')],
+      { signal: new AbortController().signal, operation: 'image-attachments', ...options }, action);
   }
   async read(): Promise<ConversationImageMetadata> {
     let directory = resolve(this.cwd);
@@ -63,11 +71,22 @@ export class ConversationImageStore {
       }
       if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('Unsafe image directory');
     }
-    const content = await readEntirePrivateFile(join(this.directory, 'images.json'));
+    const content = await readEntirePrivateFile(this.metadataPath);
     return content === undefined ? { images: [], lastIndex: 0 } : metadata.parse(JSON.parse(content.toString('utf8')));
   }
-  async save(value: ConversationImageMetadata): Promise<void> {
-    await writePrivateFile(join(this.directory, 'images.json'), JSON.stringify(metadata.parse(value)));
+  async save(value: ConversationImageMetadata, write: (action: (signal?: AbortSignal) => Promise<void>) => Promise<void>): Promise<void> {
+    const content = JSON.stringify(metadata.parse(value));
+    await write((signal) => writePrivateFile(this.metadataPath, content, signal,
+      { reportCommittedCleanupFailure: reportDaemonError }));
+  }
+  async savePending(value: ConversationImageMetadata, attempt: DaemonSaveAttempt, phase: 'reservation' | 'final'): Promise<void> {
+    const content = JSON.stringify(metadata.parse(value));
+    const publish = preparePrivateFileWrite(this.metadataPath, content, reportDaemonError);
+    await attempt.writePending(async (signal) => {
+      await publish(signal);
+      if (phase === 'reservation') signal.throwIfAborted();
+    });
+    if (phase === 'final') attempt.markCommitted();
   }
   path(fileName: string): string {
     image.shape.fileName.parse(fileName);

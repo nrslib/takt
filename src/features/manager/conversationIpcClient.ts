@@ -1,8 +1,13 @@
+import type { WebConversationHistory } from '../../shared/conversations/history.js';
 import { getGlobalConfigDir } from '../../infra/config/paths.js';
 import { resolveGitRepositoryDirectory } from '../../infra/task/repositoryDirectory.js';
 import { resolveCurrentManagerAssignment } from './assignment.js';
-import { managerImageDirectory } from './imageAttachments.js';
+import { managerImageDirectory, readTemporaryManagerImage } from './imageAttachments.js';
+import { writeNewPrivateFile } from '../../infra/daemon/privateFile.js';
+import { rm } from 'node:fs/promises';
+import { join } from 'node:path';
 import type { Socket } from 'node:net';
+import { DAEMON_SAVE_WAIT_MS } from '../../core/daemon/io.js';
 import type { WebOperation } from '../../core/daemon/webOperation.js';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod/v4';
@@ -17,6 +22,7 @@ import { snapshotItemKey, orderSnapshotItems, type SnapshotDisplayItem } from '.
 import { ConversationReadMetadataSchema, ConversationTransferReceiver } from './conversationTransferReceiver.js';
 import type { AssistantCliOverrides } from '../../core/config/provider-resolution.js';
 import { WorkerPoolInspectionSchema, type WorkerPoolInspection } from '../../core/worker-pool/inspection.js';
+import type { ManagerImageAttachmentReference } from '../../shared/types/image-attachments.js';
 
 const responseSchema = z.object({ protocolVersion: z.literal(1), type: z.literal('response'), requestId: z.string(),
   result: z.unknown().optional(), error: z.object({ kind: z.literal('error'), code: z.string(), message: z.string() }).strict().optional() }).strict()
@@ -25,6 +31,29 @@ const submissionSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('accepted'), operationId: z.uuid(), eventId: z.string().min(1).max(128).optional(), acceptedSequence: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(), queuedMessageCount: z.number().int().positive().optional(), terminalReplay: z.literal(true).optional() }).strict(),
   z.object({ kind: z.literal('error'), code: z.string(), message: z.string() }).strict(),
 ]);
+const REQUEST_TIMEOUT_MS = 5_000;
+// History preparation and the current event read can contend for the event lock separately.
+const SNAPSHOT_TIMEOUT_MS = 2 * DAEMON_SAVE_WAIT_MS + REQUEST_TIMEOUT_MS;
+
+function requestTimeoutMs(method: string): number | undefined {
+  switch (method) {
+    case 'open':
+      // A new conversation must be saved before its first snapshot can be read.
+      return DAEMON_SAVE_WAIT_MS + SNAPSHOT_TIMEOUT_MS;
+    case 'snapshot':
+      return SNAPSHOT_TIMEOUT_MS;
+    case 'submit':
+      // Image validation can acquire a lock before the event is admitted.
+      return 2 * DAEMON_SAVE_WAIT_MS + REQUEST_TIMEOUT_MS;
+    case 'image_input_directory':
+    case 'prepare_image':
+      // Image preparation waits for a response or disconnect.
+      return undefined;
+    default:
+      return REQUEST_TIMEOUT_MS;
+  }
+}
+
 export interface ConversationClientSnapshot {
   connection: 'connecting' | 'connected' | 'disconnected';
   readStatus: 'reading' | 'complete' | 'incomplete';
@@ -33,7 +62,7 @@ export interface ConversationClientSnapshot {
   error: string | null;
 }
 type Output = Exclude<PortOutput, { kind: 'snapshot' }>;
-type Request = { resolve(value: unknown): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> };
+type Request = { resolve(value: unknown): void; reject(error: Error): void; timer?: ReturnType<typeof setTimeout> };
 type ActiveRead = { transferId?: string; response?: Promise<void>; responsePending?: boolean };
 type ConversationIpcClientOptions = {
   port?: ConversationPort<ConversationAssignment>;
@@ -41,11 +70,15 @@ type ConversationIpcClientOptions = {
   globalConfigDirectory?: string;
   connectDaemon?: (configDirectory: string) => Promise<Socket>;
   acceptLegacyProposals?: true;
+  allowLegacyImageInput?: true;
+  webHistory?: WebConversationHistory;
 };
 
 export class ConversationIpcClient {
   private socket: Socket | undefined;
   private requests = new Map<string, Request>();
+  private imagePreparations: Promise<void> | undefined;
+  private imageSubmission: Promise<void> | undefined;
   private listeners = new Set<() => void>();
   private outputs = new Set<(output: Output) => void>();
   private activity: Extract<Output, { kind: 'activity' }> | undefined;
@@ -102,19 +135,86 @@ export class ConversationIpcClient {
     return managerImageDirectory(this.resolved.assignment, this.configDirectory);
   }
 
-  async prepareImage(sourcePath: string): Promise<import('../../shared/types/image-attachments.js').ManagerImageAttachmentReference> {
-    if (this.view.connection !== 'connected' || this.attachmentId === undefined) throw new Error('Conversation is disconnected');
-    return this.request('prepare_image', { attachmentId: this.attachmentId, sourcePath }, (value) => z.object({
-      id: z.uuid(), placeholder: z.string().regex(/^\[Image #[1-9]\d*\]$/), path: z.string().min(1),
-    }).strict().parse(value));
+  async prepareImage(sourcePath: string, signal?: AbortSignal): Promise<ManagerImageAttachmentReference> {
+    const { socket, attachmentId } = this;
+    if (this.view.connection !== 'connected' || socket === undefined || attachmentId === undefined) {
+      throw new Error('Conversation is disconnected');
+    }
+    signal?.throwIfAborted();
+    const handOff = this.options?.allowLegacyImageInput !== true || conversationFeatures(socket)?.imageInputHandoff === true;
+    const checkWaiting = () => {
+      signal?.throwIfAborted();
+      if (this.socket !== socket || this.attachmentId !== attachmentId || socket.destroyed) {
+        throw new Error('Conversation is disconnected');
+      }
+    };
+    return new Promise((resolve, reject) => {
+      const abortWaiting = () => {
+        signal?.removeEventListener('abort', abortWaiting);
+        reject(signal?.reason);
+      };
+      signal?.addEventListener('abort', abortWaiting, { once: true });
+      const pending = (this.imagePreparations ?? Promise.resolve()).then(async () => {
+        checkWaiting();
+        let staged: string | undefined;
+        if (handOff) {
+          const directory = await this.request('image_input_directory', { attachmentId }, (value) =>
+            z.object({ path: z.string().min(1) }).strict().parse(value).path);
+          checkWaiting();
+          const data = await readTemporaryManagerImage(await this.getImageDirectory(), sourcePath);
+          checkWaiting();
+          const input = join(directory, randomUUID());
+          await writeNewPrivateFile(input, data, signal);
+          staged = input;
+        }
+        let sent = false;
+        try {
+          checkWaiting();
+          signal?.removeEventListener('abort', abortWaiting);
+          return await this.request('prepare_image', { attachmentId, sourcePath: staged ?? sourcePath }, (value) => z.object({
+            id: z.uuid(), placeholder: z.string().regex(/^\[Image #[1-9]\d*\]$/), path: z.string().min(1),
+          }).strict().parse(value), () => { sent = true; });
+        } finally {
+          if (staged !== undefined && !sent) await rm(staged, { force: true });
+        }
+      });
+      // Cancelling a caller must not let a later request overtake work already sent.
+      const queued = pending.finally(() => signal?.removeEventListener('abort', abortWaiting)).then(resolve, reject);
+      this.imagePreparations = queued;
+      void queued.then(() => {
+        if (this.imagePreparations === queued) this.imagePreparations = undefined;
+      });
+    });
   }
 
-  async submit(command: ConversationCommand, onAccepted?: (operationId: string, acceptedSequence?: number) => void,
+  submit(command: ConversationCommand, onAccepted?: (operationId: string, acceptedSequence?: number) => void,
     webOperation?: WebOperation): Promise<Submission> {
-    if (this.view.connection !== 'connected' || this.attachmentId === undefined || this.resolved === undefined) {
+    const sending = this.sendSubmission(command, onAccepted, webOperation);
+    if (command.kind === 'message' && (command.imageAttachmentIds?.length ?? 0) > 0) {
+      // Image validation holds the daemon's submission slot until admission has finished.
+      const image = sending.then(() => undefined, () => undefined);
+      this.imageSubmission = image;
+      void image.then(() => { if (this.imageSubmission === image) this.imageSubmission = undefined; });
+    }
+    return sending;
+  }
+
+  private async sendSubmission(command: ConversationCommand,
+    onAccepted: ((operationId: string, acceptedSequence?: number) => void) | undefined, webOperation: WebOperation | undefined,
+  ): Promise<Submission> {
+    const { socket, attachmentId, resolved } = this;
+    if (this.view.connection !== 'connected' || attachmentId === undefined || resolved === undefined) {
       return { kind: 'error', code: 'unavailable_attachment', message: 'Conversation is disconnected' };
     }
-    const result = await this.request('submit', { attachmentId: this.attachmentId, speaker: this.resolved.speaker, command, ...(webOperation === undefined ? {} : { webOperation }) }, (value) => {
+    const preparing = this.imagePreparations;
+    const submittingImage = this.imageSubmission;
+    if (command.kind !== 'abort_turn' && (preparing !== undefined || submittingImage !== undefined)) {
+      await Promise.all([preparing, submittingImage]);
+      if (this.socket !== socket || this.attachmentId !== attachmentId) {
+        return { kind: 'error', code: 'unavailable_attachment', message: 'Conversation is disconnected' };
+      }
+    }
+    const result = await this.request('submit', { attachmentId, speaker: resolved.speaker, command, ...(webOperation === undefined ? {} : { webOperation }) }, (value) => {
       const submission = submissionSchema.parse(value);
       // 後続の result が同じ socket chunk に入っていても、先に要求と対応付ける。
       if (submission.kind === 'accepted') onAccepted?.(submission.operationId, submission.acceptedSequence);
@@ -268,6 +368,7 @@ export class ConversationIpcClient {
     await this.requestRead('open', { ...resolved,
       ...(this.agentOverrides === undefined ? {} : { agentOverrides: this.agentOverrides }),
       ...(this.features?.conversationModel === true ? { conversationModel: true } : {}),
+      ...(this.features?.webHistoryPages === true && this.options?.webHistory !== undefined ? { webHistory: this.options.webHistory } : {}),
       ...(this.features?.goalAgreementVersions === true && resolved.assignment.kind === 'daemon' ? { goalAgreementVersions: true } : {}),
     }, (value) => {
       const result = z.object({ attachmentId: z.uuid(), read: ConversationReadMetadataSchema }).strict().parse(value);
@@ -304,16 +405,19 @@ export class ConversationIpcClient {
     return read.response;
   }
 
-  private request<T>(method: string, params: unknown, parse: (value: unknown) => T): Promise<T> {
+  private request<T>(method: string, params: unknown, parse: (value: unknown) => T, onSent?: () => void): Promise<T> {
     const socket = this.socket;
     if (socket === undefined || socket.destroyed) return Promise.reject(new Error('Conversation is disconnected'));
     const requestId = randomUUID();
     const bytes = encodeConversationFrame({ protocolVersion: 1, type: 'request', requestId, method, params });
     if (socket.writableLength + bytes.length > MAX_CONVERSATION_FRAME_BYTES) return Promise.reject(new Error('IPC output capacity exceeded'));
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { this.disconnect(new Error('IPC request timed out')); socket.destroy(); }, 5_000);
+      const timeoutMs = requestTimeoutMs(method);
+      const timer = timeoutMs === undefined ? undefined
+        : setTimeout(() => this.disconnect(new Error('IPC request timed out')), timeoutMs);
       this.requests.set(requestId, { resolve: (value) => resolve(parse(value)), reject, timer });
-      socket.write(bytes, (error) => { if (error) { this.disconnect(error); socket.destroy(); } });
+      onSent?.();
+      socket.write(bytes, (error) => { if (error && this.socket === socket) this.disconnect(error); });
     });
   }
 
@@ -323,6 +427,8 @@ export class ConversationIpcClient {
     socket?.destroy();
     for (const pending of this.requests.values()) { clearTimeout(pending.timer); pending.reject(error); }
     this.requests.clear();
+    this.imagePreparations = undefined;
+    this.imageSubmission = undefined;
     this.attachmentId = undefined;
     this.read = undefined;
     this.receiver?.disconnect();

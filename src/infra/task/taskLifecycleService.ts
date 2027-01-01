@@ -2,7 +2,7 @@ import { TaskRecordSchema, type TaskFileData, type TaskRecord, type TaskFailure 
 import type { TaskInfo, TaskResult, TaskState } from './types.js';
 import { resolveTaskContent, toTaskInfo, toTaskState } from './mapper.js';
 import { cleanupTaskSpecDirectory, prepareTaskSpecDirectory, type PreparedTaskSpecDirectory } from './enqueueService.js';
-import { TaskStore } from './store.js';
+import { TaskStore, type LockedTaskStore } from './store.js';
 import { goalPreparationHistory } from './goalPreparation.js';
 import { firstLine, nowIso } from './naming.js';
 import { slugify } from '../../shared/utils/slug.js';
@@ -21,9 +21,11 @@ import { getErrorMessage } from '../../shared/utils/error.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
 import { parseGitHubPullRequestTarget } from '../github/pull-request-target.js';
 import type { Goal } from '../goals/schema.js';
+import type { MeasureSaveWrite } from '../daemon/lock.js';
 import { GoalStore } from '../goals/store.js';
 import { isGoalPaused } from '../goals/state.js';
-import { withGoalExecutionLock } from '../goals/execution-lock.js';
+import { withGoalExecutionLock, withGoalExecutionLockAsync } from '../goals/execution-lock.js';
+import { reportDaemonError } from '../daemon/diagnostics.js';
 import type { MergeMethod } from '../../core/models/config-types.js';
 import type { PrExecutionContext } from '../../core/workflow/system/pr-execution-context.js';
 import { getSelfTaskProcessIdentity, getTaskProcessIdentity } from './taskProcessIdentity.js';
@@ -39,6 +41,15 @@ export interface PrMergeTaskInput {
   threatCheckMaxDiffBytes: number;
   concurrency?: number;
 }
+
+export type NewTaskOptions = Omit<TaskFileData, 'task'> & {
+  content_file?: string;
+  task_dir?: string;
+  worktree_path?: string;
+  slug?: string;
+  summary?: string;
+  deduplicateActiveTargets?: boolean;
+};
 
 export class TaskClaimLockAcquisitionError extends Error {}
 
@@ -62,11 +73,12 @@ export class TaskLifecycleService {
   ) {}
 
   startPrMergeTask(input: PrMergeTaskInput & { parentTaskName?: string }): TaskInfo {
-    return this.createPrMergeTask(input, 'running');
+    return this.createPrMergeTask(this.store, input, 'running');
   }
 
-  enqueuePrMergeTask(input: PrMergeTaskInput & { goalId: string }): TaskInfo {
-    return withGoalExecutionLock(this.projectDir, () => {
+  enqueuePrMergeTask(input: PrMergeTaskInput & { goalId: string }, signal?: AbortSignal,
+    measureWrite?: MeasureSaveWrite): Promise<TaskInfo> {
+    return this.store.save(signal, (tasks) => {
       const goal = new GoalStore(this.projectDir).getSync(input.goalId);
       if (isGoalPaused(goal) || goal.executionStatus === 'aborted' || goal.status !== 'awaiting_merge'
         || goal.pullRequest?.number !== input.prNumber || input.prUrl === undefined
@@ -74,12 +86,16 @@ export class TaskLifecycleService {
         || goal.branch !== input.headBranch || goal.integrationBranch !== input.baseBranch) {
         throw new Error('Goal is no longer available for this PR merge task');
       }
-      return this.createPrMergeTask(input, 'pending', goal);
-    });
+      return this.createPrMergeTask(tasks, input, 'pending', goal, measureWrite);
+    }, (attempt, apply) => withGoalExecutionLockAsync(this.projectDir, apply, {
+      signal: attempt.signal, reportCommittedReleaseFailure: reportDaemonError,
+    }));
   }
 
   private createPrMergeTask(
-    input: PrMergeTaskInput & { parentTaskName?: string; goalId?: string }, status: 'pending' | 'running', goal?: Goal,
+    store: LockedTaskStore, input: PrMergeTaskInput & { parentTaskName?: string; goalId?: string },
+    status: 'pending' | 'running', goal?: Goal,
+    measureWrite?: MeasureSaveWrite,
   ): TaskInfo {
     const content = [
       `Evaluate pull request #${input.prNumber} using this workflow. Review the cumulative PR diff and record the outcome on the PR.`,
@@ -88,12 +104,13 @@ export class TaskLifecycleService {
         ...(goal.outOfScope.length === 0 ? [] : [
           `Out of scope:\n${formatGoalList(goal.outOfScope)}`,
         ]),
+        `Compatibility:\n${formatGoalList([goal.compatibility ?? 'Unconfirmed'])}`,
         `Constraints:\n${formatGoalList(goal.constraints)}`,
         `Acceptance criteria:\n${formatGoalList(goal.acceptanceCriteria)}`,
       ]),
     ].join('\n\n');
     const ownerStartTime = getSelfTaskProcessIdentity()?.startTime ?? null;
-    const state = this.store.update((current) => {
+    const state = store.update((current) => {
       const parent = input.parentTaskName === undefined ? undefined
         : current.tasks.find((task) => task.name === input.parentTaskName);
       if (input.parentTaskName !== undefined && (parent?.status !== 'running'
@@ -136,7 +153,7 @@ export class TaskLifecycleService {
       );
       if (conflict) throw conflict;
       return { tasks: [...current.tasks, record] };
-    });
+    }, { measureWrite });
     return toTaskInfo(this.projectDir, this.tasksFile, state.tasks[state.tasks.length - 1]!);
   }
 
@@ -218,19 +235,17 @@ export class TaskLifecycleService {
     });
   }
 
-  addTask(
-    content: string,
-    options?: Omit<TaskFileData, 'task'> & {
-      content_file?: string;
-      task_dir?: string;
-      worktree_path?: string;
-      slug?: string;
-      summary?: string;
-      deduplicateActiveTargets?: boolean;
-    },
-  ): TaskInfo {
+  addTask(content: string, options?: NewTaskOptions): TaskInfo {
+    return this.addTaskToStore(this.store, content, options);
+  }
+
+  addTaskForSave(content: string, options: NewTaskOptions, signal: AbortSignal | undefined): Promise<TaskInfo> {
+    return this.store.save(signal, (tasks) => this.addTaskToStore(tasks, content, options));
+  }
+
+  private addTaskToStore(store: LockedTaskStore, content: string, options?: NewTaskOptions): TaskInfo {
     const { deduplicateActiveTargets, ...recordOptions } = options ?? {};
-    const state = this.store.update((current) => {
+    const state = store.update((current) => {
       const slug = options?.slug ?? slugify(firstLine(content));
       const name = generateTaskName(slug, current.tasks.map((task) => task.name));
       const contentValue = options?.task_dir ? undefined : content;

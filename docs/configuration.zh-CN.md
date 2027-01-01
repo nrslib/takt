@@ -1350,6 +1350,16 @@ runtime 与旧版 provider 设置不能混用：
 
 在 `runtime.yaml` 的认证字段中保留 `Bearer ${MCP_TOKEN}` 等引用。将值存放在环境变量 `MCP_TOKEN` 或凭据文件的 `mcp.servers.<server>.MCP_TOKEN` 中。`<server>` 对应 `runtime.yaml` 中的服务器名。
 
+OpenCode 的远程 MCP 服务器只要有一个认证请求头从 `credentials.yaml` 解析出值，该服务器的所有请求头都会经过中继。例如，若 `Authorization` 来自认证文件，而 `X-Provider-Key` 来自环境变量，两个请求头都会经过中继。TAKT 保留文件中的值，并通过回环中继将获准的 MCP 请求发送至配置的目标。回环目标也可以使用 HTTP，其他目标必须使用 HTTPS。OpenCode 的启动插件只接收中继所需的授权信息。文件中的值不会进入 OpenCode 的启动配置或工具的 Shell 环境。仅允许 Shell 的调用不会分配中继。中继支持 Streamable HTTP 的 SSE 响应，并禁用重定向和自动 OAuth。
+
+调用至少授权一个中继目标时，才会应用受保护启动的限制。仅通过环境变量进行认证的服务器可以直接连接，即使同一分配中包含未获授权且使用文件凭据的服务器。
+
+此中继支持 OpenCode 2.0.18 和 2.2.5。TAKT 检查 `OPENCODE_CONFIG_DIR` 中的 `opencode.json` 和 `opencode.jsonc` 后，将设置交给 OpenCode。提供商设置和已有的 MCP 定义仍然可用。目录的相对路径以启动 OpenCode 时的工作目录为基准，配置中的相对文件引用以原来的配置目录为基准。`model` 可以是 `provider/model` 格式的字符串，也可以是包含 `providerID` 和 `model` 的对象。TAKT 中显式指定的模型优先。`runtime.yaml` 和配置目录中定义的本地 MCP 服务器接收的 OpenCode 服务器密码和中继启动标记均为空值。
+
+如果配置目录中的 MCP 与已获授权的中继目标同名，则优先使用 `runtime.yaml` 中的定义。中继仅向 `runtime.yaml` 中配置的 HTTP(S) 目标发送来自凭据文件的认证请求头。
+
+如果配置目录中配置了在 OpenCode 进程内运行的插件、工具扩展或外部提供商软件包，TAKT 会拒绝启动。受保护启动时，OpenCode 会跳过项目配置。TAKT 也会在启动中继前拒绝 `OPENCODE_CONFIG`、`OPENCODE_CLI_CONFIG_CONTENT`、OpenCode 全局配置或扩展以及已保存的外部集成。无法检查保存的数据或确认旧版认证迁移完成时，TAKT 也会拒绝启动。中继拒绝显式的 `type: sse`、含用户信息或片段的 URL、无效或重复的请求头，以及 `Content-Length` 和 `Accept` 等保留请求头。
+
 `runtime.yaml` 的顶层 `mcp` 部分定义 MCP server，并将其分配给 agent。它与 `provider` 并列，也可以在没有 `provider` 部分时单独启用。此时 provider/model 仍通过旧版 `config.yaml` 解析，同时向 agent 提供 MCP server。
 
 ### 配置示例
@@ -1470,15 +1480,15 @@ mcp:
 | Provider / 执行方式 | Runtime header 变量引用 |
 |---------------------|-------------------------|
 | Codex，包括仅使用 MCP 的执行（已验证 CLI 0.162.1） | 支持：`Authorization: "Bearer ${env:X}"` 使用 `bearer_token_env_var`；整个 header 值为 `${env:X}` 时使用 `env_http_headers`。 |
-| OpenCode v2（已验证 CLI 2.0.18） | 支持：在 `OPENCODE_CONFIG_CONTENT` 中转换为 `{env:X}`，可包含周围文本。 |
+| OpenCode v2 | 认证请求头仅来自环境变量的服务器在 `OPENCODE_CONFIG_CONTENT` 中使用 `{env:X}` 并直接连接。若已授权的服务器至少有一个认证请求头来自文件，该服务器的所有请求头都经过中继，并应用受保护启动的限制。 |
 | Claude SDK / Headless / Terminal | TAKT 的 inline/file/terminal 执行方式尚未验证，受影响的 server 会被排除。 |
 | Cursor / Copilot / 其他 provider | 尚未验证，受影响的 server 会被排除。 |
 
 Codex 无法表达 `Token ${env:X}` 等其他周围文本，也无法在一个 header 中使用多个引用。TAKT 会显示包含 provider、server 和原因的警告，并在本次执行中排除整个 server。未验证的 provider 也遵循此规则。其他 server 和后续 workflow step 继续执行。TAKT 不会回退到明文；需要立即插值时请显式使用 `${NAME}`。变量未定义时，会在排除警告或 provider 启动前失败，不支持该引用的 provider 也一样。已定义但为空的变量可以使用。`${env:NAME}` 在 URL 或 stdio 字段中没有新增含义；`${NAME}` 插值生成的文本也不会被再次解释为 provider 变量引用。
 
-Codex 通过 `shell_environment_policy.filters` 自动从 AI 工具的 shell 中排除被引用的变量，同时保留通常的 PATH 设置。若引用的是 PATH，不会将其重新复制到 shell 配置中。普通执行和仅使用 MCP 的执行都适用。TAKT 不会为其他 provider 提供相同的 shell 排除控制；OpenCode 的 shell 工具仍可能继承这些变量。
+Codex 通过 `shell_environment_policy.filters` 自动从 AI 工具的 shell 中排除被引用的变量，同时保留通常的 PATH 设置。若引用的是 PATH，不会将其重新复制到 shell 配置中。普通执行和仅使用 MCP 的执行都适用。TAKT 不会为其他 provider 提供相同的 shell 排除控制；OpenCode 的 Shell 工具仍可能继承仅使用环境变量直接连接时引用的变量。
 
-使用 `${NAME}` 时，当前会复制到的启动材料包括：Codex 和 Claude SDK 的 argv，Claude Headless/Terminal、Cursor、Copilot 的临时文件，以及 OpenCode 的 `OPENCODE_CONFIG_CONTENT` JSON。`${env:NAME}` 在上述受支持方式中可避免这些复制，但不会从 provider 自身进程环境中移除值。
+使用 `${NAME}` 时，当前会复制到的启动材料包括：Codex 和 Claude SDK 的 argv，Claude Headless/Terminal、Cursor、Copilot 的临时文件，以及 OpenCode 仅使用环境变量直接连接时的 `OPENCODE_CONFIG_CONTENT` JSON。`${env:NAME}` 在上述受支持方式中可避免这些复制，但不会从 provider 自身进程环境中移除值。
 
 ### Provider 支持的 transport
 

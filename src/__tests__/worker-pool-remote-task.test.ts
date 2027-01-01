@@ -32,7 +32,9 @@ vi.mock('../infra/task/remoteExecutionStore.js', async (original) => ({
 }));
 vi.mock('../infra/goals/store.js', () => ({ GoalStore: class { getSync = doubles.goal; update = doubles.updateGoal; } }));
 vi.mock('../infra/goals/agreement-lock.js', () => ({ withGoalAgreementLock: async (_cwd: string, _goalId: string,
-  signal: AbortSignal | undefined, action: () => Promise<unknown>) => { await doubles.lockWait(signal); return action(); } }));
+  signal: AbortSignal | undefined, action: (measureWrite: import('../infra/daemon/lock.js').MeasureSaveWrite) => Promise<unknown>) => {
+  await doubles.lockWait(signal); return action((write) => write());
+} }));
 vi.mock('../infra/goals/execution-lock.js', () => ({ withGoalExecutionLock: (_cwd: string, action: () => unknown) => action() }));
 vi.mock('../infra/goals/events.js', () => ({ saveManagerEvent: doubles.event }));
 vi.mock('../infra/workflow/live-intervention-store.js', () => ({ LiveInterventionFileStore: class {

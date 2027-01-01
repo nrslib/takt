@@ -1,20 +1,73 @@
 import { plainConversationMessage } from '../../shared/conversations/message-attachment.js';
 import { randomUUID } from 'node:crypto';
+import { lstat, mkdir, opendir, rm } from 'node:fs/promises';
+import { basename, join } from 'node:path';
+import { z } from 'zod/v4';
 import { webOperationEventIdFromRequest } from '../../core/daemon/webOperation.js';
 import type { Admission } from '../../core/daemon/events.js';
-import type { DaemonIngress } from '../../core/daemon/ports.js';
+import type { DaemonIngress, TrackSlackPost } from '../../core/daemon/ports.js';
 import type { ConversationSnapshot } from '../../core/daemon/messages.js';
 import { conversationId } from '../../infra/conversations/identity.js';
 import type { ConversationAssignment } from '../../infra/conversations/schema.js';
 import { ConversationError } from './conversationErrors.js';
 import { ConversationCommandSchema } from './conversationCommands.js';
-import type { ConversationDelivery, ConversationInput, ConversationOpen, OutputVersion, PortOutput, SnapshotRead } from './conversationPort.js';
+import type { ConversationDelivery, ConversationIpcInput, ConversationOpen, OutputVersion, PortOutput, SnapshotRead } from './conversationPort.js';
 import { SnapshotChanges } from './snapshotChanges.js';
 import { requireProposal, proposalOperationError } from './conversationProposals.js';
 import { managerImageDirectory, type ManagerImageAttachments } from './imageAttachments.js';
+import { ensureImageDirectory } from '../../infra/conversations/imageAttachments.js';
+import { hasCode } from '../../infra/daemon/privateFile.js';
 
 interface ConversationHistoryRetention {
   retain(conversationId: string): () => void;
+}
+
+const IMAGE_INPUTS_DIRECTORY = 'conversation-image-inputs';
+const attachmentIdSchema = z.uuidv4();
+
+async function removeImageInputDirectory(directory: string): Promise<void> {
+  const options = { recursive: true, force: true };
+  try { await rm(directory, options); }
+  catch (error) {
+    if (!hasCode(error, 'EIO')) throw error;
+    await rm(directory, options);
+  }
+}
+
+async function* scanImageInputDirectories(root: string): AsyncGenerator<string, void> {
+  const info = await lstat(root).catch((error: unknown) => {
+    if (hasCode(error, 'ENOENT')) return undefined;
+    throw error;
+  });
+  if (info === undefined || !info.isDirectory()) return;
+
+  for await (const entry of await opendir(root)) {
+    if (entry.isDirectory() && attachmentIdSchema.safeParse(entry.name).success) {
+      yield join(root, entry.name);
+    }
+  }
+}
+
+/** Run before publishing IPC, while no attachment can be using a staging directory. */
+export async function reclaimConversationImageInputs(configDirectory: string): Promise<void> {
+  const root = join(configDirectory, IMAGE_INPUTS_DIRECTORY);
+  for (let attempt = 0; ; attempt++) {
+    const directories = scanImageInputDirectories(root);
+    try {
+      for (;;) {
+        let entry;
+        try { entry = await directories.next(); }
+        catch (error) {
+          if (attempt !== 0 || !hasCode(error, 'EIO')) throw error;
+          break;
+        }
+        if (entry.done) return;
+        await removeImageInputDirectory(entry.value);
+      }
+    } finally {
+      await directories.return();
+    }
+  }
 }
 
 /** 配送先の解決は登録済みの routing 情報で行い、業務 Store を読まない。 */
@@ -27,7 +80,10 @@ export function createDaemonConversationInput(options: {
   onImageCleanupError(error: unknown): void;
   resolveAssignment(selected: ConversationAssignment): Promise<ConversationAssignment>;
 }) {
-  const attachments = new Map<string, { input: ConversationOpen; delivery: ConversationDelivery; changes: SnapshotChanges; startedAt: number; validation: Promise<void>; releaseHistory: (() => void) | undefined; hasImages?: boolean; activitySequence?: number }>();
+  const attachments = new Map<string, {
+    input: ConversationOpen; delivery: ConversationDelivery; changes: SnapshotChanges; startedAt: number; validation: Promise<void>;
+    releaseHistory: (() => void) | undefined; imageInputDirectory?: Promise<string>; hasImages?: boolean; activitySequence?: number;
+  }>();
   const pendingHistoryReleases = new Set<() => void>();
   const activities = new Map<string, { output: Extract<PortOutput, { kind: 'activity' }>; version: OutputVersion }>();
   const cleanup = new Set<Promise<void>>();
@@ -36,11 +92,19 @@ export function createDaemonConversationInput(options: {
     const attachment = attachments.get(id);
     attachments.delete(id);
     attachment?.releaseHistory?.();
-    if (attachment === undefined || !attachment.hasImages) return;
+    if (attachment === undefined || !attachment.hasImages && attachment.imageInputDirectory === undefined) return;
     const completion = (async () => {
       await attachment.validation;
-      const cwd = await managerImageDirectory(attachment.input.assignment, options.configDirectory);
-      await options.images.release(cwd, attachment.input.conversationId, id);
+      try {
+        if (attachment.hasImages) {
+          const cwd = await managerImageDirectory(attachment.input.assignment, options.configDirectory);
+          await options.images.release(cwd, attachment.input.conversationId, id);
+        }
+      } finally {
+        // An IPC disconnect can overtake directory creation or an admitted image request.
+        const directory = await attachment.imageInputDirectory?.catch(() => undefined);
+        if (directory !== undefined) await removeImageInputDirectory(directory);
+      }
     })();
     cleanup.add(completion);
     void completion.catch((error: unknown) => { cleanupErrors.push(error); options.onImageCleanupError(error); })
@@ -77,7 +141,8 @@ export function createDaemonConversationInput(options: {
   const read = async (id: string, attachment: { input: ConversationOpen; changes: SnapshotChanges; startedAt: number },
     capture?: (read: SnapshotRead, snapshot: ConversationSnapshot) => void): Promise<SnapshotRead> => {
     let projected: SnapshotRead | undefined;
-    await options.ingress.snapshot(id, { toolHistory: attachment.input.binding.port === 'tui', capture(snapshot) {
+    const { binding, webHistory } = attachment.input;
+    await options.ingress.snapshot(id, { toolHistory: binding.port === 'tui' && webHistory === undefined, webHistory, capture(snapshot) {
       if (snapshot.conversationId !== id) { snapshot.cancel(); throw new ConversationError('invalid_assignment'); }
       projected = project(snapshot, attachment);
       capture?.(projected, snapshot);
@@ -100,7 +165,7 @@ export function createDaemonConversationInput(options: {
         .catch(() => { detach(attachmentId); });
     } };
   };
-  const input: ConversationInput = {
+  const input: ConversationIpcInput = {
     async open(request, delivery, enqueueSnapshot) {
       if (!accepting) throw new ConversationError('shutting_down');
       request = structuredClone(request);
@@ -108,7 +173,7 @@ export function createDaemonConversationInput(options: {
       const assignment = await options.resolveAssignment(request.assignment);
       if (conversationId(assignment) !== request.conversationId) throw new ConversationError('invalid_assignment');
       if (!accepting) throw new ConversationError('shutting_down');
-      const releaseHistory = assignment.kind !== 'daemon' && request.binding.port === 'tui'
+      const releaseHistory = assignment.kind !== 'daemon' && request.binding.port === 'tui' && request.webHistory === undefined
         ? options.historyRetention.retain(request.conversationId) : undefined;
       if (releaseHistory !== undefined) pendingHistoryReleases.add(releaseHistory);
       const attachment = { input: { ...request, assignment }, delivery, changes: new SnapshotChanges(), startedAt: Date.now(), validation: Promise.resolve(), releaseHistory };
@@ -130,6 +195,23 @@ export function createDaemonConversationInput(options: {
         throw error;
       }
     },
+    async openImageInputDirectory(attachmentId) {
+      const attachment = attached(attachmentId);
+      if (!accepting || attachment.input.binding.port !== 'tui') throw new ConversationError('invalid_input');
+      if (attachment.imageInputDirectory !== undefined) return attachment.imageInputDirectory;
+      const creation = (async () => {
+        const root = await ensureImageDirectory(options.configDirectory, [IMAGE_INPUTS_DIRECTORY]);
+        const directory = join(root, attachmentId);
+        await mkdir(directory, { mode: 0o700 });
+        return directory;
+      })();
+      attachment.imageInputDirectory = creation;
+      try { return await creation; }
+      catch (error) {
+        if (attachment.imageInputDirectory === creation) delete attachment.imageInputDirectory;
+        throw error;
+      }
+    },
     async prepareImage(request) {
       const attachment = attached(request.attachmentId);
       if (!accepting || attachment.input.binding.port !== 'tui') throw new ConversationError('invalid_input');
@@ -138,13 +220,27 @@ export function createDaemonConversationInput(options: {
       let finish!: () => void;
       attachment.validation = new Promise<void>((resolve) => { finish = resolve; });
       await previous;
+      let handedOff: string | undefined;
       try {
         if (!accepting || attachments.get(request.attachmentId) !== attachment) throw new ConversationError('unavailable_attachment');
+        let source: [] | [{ configDirectory: string; directory: string }] = [];
+        if (request.handedOff === true) {
+          const directory = await attachment.imageInputDirectory;
+          if (directory === undefined || request.sourcePath !== join(directory, basename(request.sourcePath))
+            || request.sourcePath === directory) throw new ConversationError('invalid_input');
+          handedOff = request.sourcePath;
+          source = [{ configDirectory: options.configDirectory, directory }];
+        }
         const assignment = await options.resolveAssignment(attachment.input.assignment);
         if (conversationId(assignment) !== attachment.input.conversationId) throw new ConversationError('invalid_assignment');
         const cwd = await managerImageDirectory(assignment, options.configDirectory);
-        return await options.images.prepare(cwd, attachment.input.conversationId, request.attachmentId, request.sourcePath);
-      } finally { finish(); }
+        return await options.images.prepare(cwd, attachment.input.conversationId, request.attachmentId, request.sourcePath, ...source);
+      } finally {
+        try {
+          if (handedOff !== undefined) await rm(handedOff, { force: true });
+        } catch (error) { options.onImageCleanupError(error); }
+        finally { finish(); }
+      }
     },
     async submit(request) {
       if (!accepting) return { kind: 'error', code: 'shutting_down', message: 'Daemon is stopping' };
@@ -167,8 +263,10 @@ export function createDaemonConversationInput(options: {
           return { kind: 'error', code: 'invalid_assignment', message: 'Conversation assignment changed' };
         }
         if (!accepting) return { kind: 'error', code: 'shutting_down', message: 'Daemon is stopping' };
+        const stateSnapshot = () => options.ingress.snapshot(id, request.directorWeb === true
+          ? { toolHistory: false, webHistory: { kind: 'state' } } : undefined);
         if (command.kind === 'abort_turn') {
-          const snapshot = await options.ingress.snapshot(id);
+          const snapshot = await stateSnapshot();
           try {
             if (command.generation === undefined || snapshot.operationId !== command.operationId || snapshot.generation !== command.generation) {
               throw new ConversationError('invalid_input');
@@ -195,7 +293,7 @@ export function createDaemonConversationInput(options: {
           return { kind: 'error', code: 'invalid_assignment', message: 'Conversation assignment changed' };
         }
         if (command.kind === 'approve_summary' || command.kind === 'dismiss_summary' || command.kind === 'verify_summary_quint') {
-          const snapshot = await options.ingress.snapshot(id);
+          const snapshot = await stateSnapshot();
           try {
             const state = snapshot.turnState;
             const registered = state.assignment.kind !== 'daemon' && command.kind === 'approve_summary' && !command.requirePending
@@ -256,7 +354,7 @@ export function createDaemonConversationInput(options: {
     connectedPorts(id: string): string[] {
       return [...new Set([...attachments.values()].filter(({ input }) => input.conversationId === id).map(({ input }) => input.binding.port))];
     },
-    async deliver(id: string, output: PortOutput, version: OutputVersion, signal?: AbortSignal): Promise<void> {
+    async deliver(id: string, output: PortOutput, version: OutputVersion, signal?: AbortSignal, trackSlackPost?: TrackSlackPost): Promise<void> {
       if (signal?.aborted) return;
       if (output.kind === 'inquiry' && (output.question.status !== 'pending' || output.question.recipient !== 'human')) return;
       if (output.kind === 'activity') {
@@ -285,7 +383,8 @@ export function createDaemonConversationInput(options: {
       const value = output;
       await Promise.all(recipients.map(async (attachment) => {
         if (signal?.aborted) return;
-        if ((value.kind === 'tool_started' || value.kind === 'tool_output' || value.kind === 'tool_completed') && attachment.input.binding.port !== 'tui') return;
+        if ((value.kind === 'tool_started' || value.kind === 'tool_output' || value.kind === 'tool_completed')
+          && (attachment.input.binding.port !== 'tui' || attachment.input.webHistory !== undefined)) return;
         if (value.kind === 'turn_text') {
           if (attachment.input.binding.port === 'tui') await attachment.delivery.deliver(id, value, version, signal);
           return;
@@ -294,7 +393,9 @@ export function createDaemonConversationInput(options: {
           if (attachment.input.binding.port !== 'tui') return;
           attachment.activitySequence = version.stateSequence;
         }
-        await attachment.delivery.deliver(id, value, version);
+        const options: [signal?: AbortSignal, trackSlackPost?: TrackSlackPost] = trackSlackPost !== undefined && attachment.input.binding.port === 'slack'
+          ? [undefined, trackSlackPost] : [];
+        await attachment.delivery.deliver(id, value, version, ...options);
       }));
     },
     stopAccepting() { accepting = false; },

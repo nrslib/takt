@@ -3,7 +3,7 @@ import { isAbsolute, join } from 'node:path';
 import { z } from 'zod/v4';
 import { ManagerConversationAssignmentSchema } from '../conversations/schema.js';
 import { GoalIdSchema } from '../goals/schema.js';
-import { readPrivateFile, writePrivateFile } from '../daemon/privateFile.js';
+import { readPrivateFile } from '../daemon/privateFile.js';
 import { FileAsyncLock } from '../daemon/lock.js';
 
 const targetSchema = z.union([
@@ -39,7 +39,7 @@ export class SlackInquiryBindings {
 
   async save(value: SlackInquiryBinding): Promise<void> {
     const binding = bindingSchema.parse(value);
-    await new FileAsyncLock().exclusive(`${this.path}.lock`, async () => {
+    await new FileAsyncLock().save([`${this.path}.lock`], { signal: new AbortController().signal, operation: 'slack-inquiry-binding' }, async (attempt) => {
       const bindings = await this.read();
       const key = slackInquiryKey(binding.target, binding.questionId);
       if (bindings.some((entry) => entry.channelId === binding.channelId
@@ -48,8 +48,8 @@ export class SlackInquiryBindings {
       }
       const content = JSON.stringify([...bindings, binding]);
       if (Buffer.byteLength(content) > 1024 * 1024) throw new Error('Slack inquiry bindings exceed storage capacity');
-      await writePrivateFile(this.path, content);
-    }, { signal: new AbortController().signal, timeoutMs: 5000 });
+      await attempt.writeFile(this.path, content);
+    });
   }
 
   private async read(): Promise<SlackInquiryBinding[]> {

@@ -3,6 +3,7 @@ import { parseStructuredOutput } from '../../shared/utils/index.js';
 import { buildRateLimitedResponseFields, classifyRateLimitError } from '../rate-limit/detection.js';
 import { findRateLimitNoticeInStdout, type StreamJsonStdoutResult } from './stream-json-lines.js';
 import { isClaudeSessionMissing } from '../claude/session-resume.js';
+import { redactExecutionSecrets } from '../../shared/utils/execution-secrets.js';
 
 type ClaudeHeadlessResponseInput = {
   agentName: string;
@@ -15,7 +16,7 @@ type ClaudeHeadlessResponseInput = {
 };
 
 function buildNoContentMessage(stdout: string, stderr: string): string {
-  const hint = stderr.trim() || stdout.trim().slice(0, 500) || 'no parseable stream-json output';
+  const hint = stderr.trim() || redactExecutionSecrets(stdout.trim()).slice(0, 500) || 'no parseable stream-json output';
   return `Claude CLI returned no assistant text. ${hint}`;
 }
 

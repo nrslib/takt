@@ -85,6 +85,7 @@ function proposalFields(summary: ManagerGoalSummary) {
     text('summary.objective', summary.objective),
     list('summary.outOfScope', summary.outOfScope),
     list('summary.acceptanceCriteria', summary.acceptanceCriteria),
+    ...optional('summary.compatibility', summary.compatibility),
     list('summary.constraints', summary.constraints),
     ...optional('summary.specifications.gherkin', specifications.gherkin),
     ...optional('summary.specifications.quint', specifications.quint),

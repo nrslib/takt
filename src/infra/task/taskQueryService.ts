@@ -65,6 +65,14 @@ export class TaskQueryService {
     return state.tasks.map((task) => toTaskState(this.tasksFile, task));
   }
 
+  async readTaskSnapshotForSave(signal: AbortSignal | undefined, includeOrders: boolean): Promise<{ states: TaskState[]; items: TaskListItem[] }> {
+    const { tasks } = await this.store.save(signal, (store) => store.read());
+    return {
+      states: tasks.map((task) => toTaskState(this.tasksFile, task)),
+      items: includeOrders ? tasks.map((task) => toTaskListItem(this.projectDir, this.tasksFile, task)) : [],
+    };
+  }
+
   hasPreparedPrHead(target: PreparedPrHead): boolean {
     const pr = parseGitHubPullRequestTarget(target.prUrl);
     return this.store.read().tasks.some((task) => {

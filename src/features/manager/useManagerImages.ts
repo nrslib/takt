@@ -48,10 +48,10 @@ export function useManagerImages(input: {
     if (stopped.current) throw new Error('Image input stopped');
     return store;
   };
-  const prepare = async (store: ImageAttachmentStore, client: typeof input.client, placeholder: string): Promise<string> => {
+  const prepare = async (store: ImageAttachmentStore, client: typeof input.client, placeholder: string, signal: AbortSignal): Promise<string> => {
     const source = store.listAttachments().find((image) => image.placeholder === placeholder);
     if (source === undefined) throw new Error('Missing pasted image');
-    const image = await client.prepareImage(source.tempPath);
+    const image = await client.prepareImage(source.tempPath, signal);
     if (!stopped.current) images.current.set(image.placeholder, { image, source, epoch: epoch.current });
     return image.placeholder;
   };
@@ -61,12 +61,12 @@ export function useManagerImages(input: {
       async pasteClipboardImage(signal) {
         const client = latest.current.client;
         const store = await getStore(client);
-        return prepare(store, client, await createClipboardImagePasteHandler(store)(signal));
+        return prepare(store, client, await createClipboardImagePasteHandler(store)(signal), signal);
       },
-      async saveInlineImage(image) {
+      async saveInlineImage(image, signal) {
         const client = latest.current.client;
         const store = await getStore(client);
-        return prepare(store, client, await createImagePasteHandler(store)(image));
+        return prepare(store, client, await createImagePasteHandler(store)(image), signal);
       },
       sealImages,
     },
@@ -101,6 +101,7 @@ export function useManagerImages(input: {
       const replacements = new Map<string, string>();
       const ids = new Set<string>();
       for (const { placeholder } of referenced) {
+        if (stopped.current) break; // ManagerView discards the submission on exit.
         const entry = images.current.get(placeholder)!;
         if (entry.epoch !== epoch.current) {
           entry.image = await latest.current.client.prepareImage(entry.source.tempPath);

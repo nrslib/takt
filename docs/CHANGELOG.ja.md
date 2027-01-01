@@ -12,6 +12,10 @@
 
 - `daemon.remote_worker.exclude_repositories` で、リモート worker にタスクを割り当てないリポジトリを指定できるようになりました。
 
+### 修正
+
+- `credentials.yaml` 由来の OpenCode リモート MCP 認証情報を TAKT 内に保持し、許可されたリクエストをループバック中継するようにしました。
+
 ## [0.83.0] - 2026-12-28
 
 ### 追加

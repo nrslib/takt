@@ -292,9 +292,13 @@ export function resolveDeclaredReportInputs(
     const source = context.workflow.steps.find((step) => step.name === declaration.fromStep);
     return source?.kind === 'workflow_call' && !hasSourceExecutionEvidence(source, context);
   });
-  const inputs = reportInputEntries(consumer.inputReports).map((entry, index) =>
-    entry.selectLatest ? resolveLatestReports(consumer, context, entry, names[index]!)
-      : resolveReportInputEntry(consumer, context, entry, names[index]!));
+  const inputs = reportInputEntries(consumer.inputReports).map((entry, index) => {
+    const input = entry.selectLatest ? resolveLatestReports(consumer, context, entry, names[index]!)
+      : resolveReportInputEntry(consumer, context, entry, names[index]!);
+    return entry.reports === 'all'
+      ? { ...input, reports: input.reports.map(report => ({ ...report, discovered: true as const })) }
+      : input;
+  });
   const unavailable = inputs.flatMap((input) => input.unavailable ?? []);
   return {
     declaredNames: inputs.flatMap((input) => input.declaredNames),

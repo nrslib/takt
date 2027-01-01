@@ -1,13 +1,16 @@
+import type { HistoryPageStatus, WebConversationHistory } from '../../shared/conversations/history.js';
 import type { ManagerImageAttachmentReference } from '../../shared/types/image-attachments.js';
 import type { Goal, GoalAnswerInput, GoalQuestion, ManagerGoalSummary } from '../../infra/goals/schema.js';
 import type { InquiryOwner } from '../../infra/goals/standalone-inquiries.js';
 import type { ConversationActor, ConversationAssignment, ConversationRecord, PortBinding } from '../../infra/conversations/schema.js';
 import type { AssistantCliOverrides } from '../../core/config/provider-resolution.js';
+import type { TrackSlackPost } from '../../core/daemon/ports.js';
 import type { ManagerAssignment } from './startupResolution.js';
 import type { EpicSnapshot } from '../../infra/epics/projection.js';
 import type { ManagerDisplayEvent } from './savedEvents.js';
 import type { ConversationActivity, ConversationText } from '../../shared/types/conversation-activity.js';
 import type { ToolActivityTurnState, ToolActivityEntry } from '../../shared/tool-activity/types.js';
+import type { ResponseToolPreview } from '../../shared/tool-activity/response-preview.js';
 import type { DirectorNoticeAttribution } from '../director/notificationDisplay.js';
 
 export type ConversationDisplayAssignment = ManagerAssignment | { readonly kind: 'daemon'; readonly repositoryDirectories: readonly string[] };
@@ -52,7 +55,10 @@ export type SnapshotValue =
   | { kind: 'state'; state: ConversationState }
   | { kind: 'tool_history'; history: ToolActivityTurnState; acceptedSequence?: number }
   | { kind: 'user_message'; operationId: string; message: string; acceptedSequence: number; pending: boolean }
-  | { kind: 'turn_result'; operationId: string; acceptedSequence: number; result: OperationResult }
+  | { kind: 'turn_result'; operationId: string; acceptedSequence: number; result: OperationResult; directorReport?: { body: string; context: string } }
+  | { kind: 'web_history'; interruptibleOperationId?: string; notificationStatus?: Exclude<HistoryPageStatus, 'ready'>;
+      page?: { status: HistoryPageStatus; clearedThrough?: number; hasOlder: boolean };
+      responseTools?: { operationId: string; generation: number; tools: ResponseToolPreview[] } }
   | { kind: 'assignment'; assignment: ConversationDisplayAssignment; modelOverrides?: ConversationModelOverrides }
   | { kind: 'goal'; goal: ConversationDisplayGoal }
   | { kind: 'director_manager'; manager: ManagerAssignment }
@@ -95,11 +101,12 @@ export type PortOutput =
   | { kind: 'inquiry'; target: QuestionTarget; question: GoalQuestion }
   | { kind: 'result'; operationId: string; result: OperationResult; reopenProposal?: { proposalId: string; revision: number } };
 export interface ConversationDelivery {
-  deliver(conversationId: string, output: PortOutput, version: OutputVersion, signal?: AbortSignal): Promise<
+  deliver(conversationId: string, output: PortOutput, version: OutputVersion, signal?: AbortSignal, trackSlackPost?: TrackSlackPost): Promise<
     { kind: 'delivered' } | { kind: 'unavailable'; reason: string }>;
 }
 export interface ConversationOpen {
   conversationModel?: true;
+  webHistory?: WebConversationHistory;
   conversationId: string;
   assignment: ConversationAssignment;
   binding: PortBinding;
@@ -109,9 +116,12 @@ export interface ConversationOpen {
 export interface ConversationInput {
   open(input: ConversationOpen, delivery: ConversationDelivery, enqueueSnapshot?: (read: SnapshotRead, attachmentId: string) => void): Promise<{ attachmentId: string; read: SnapshotRead }>;
   submit(input: { attachmentId: string; requestId: string; speaker: ConversationActor; command: ConversationCommand; directorWeb?: true }): Promise<Submission>;
-  prepareImage(input: { attachmentId: string; sourcePath: string }): Promise<ManagerImageAttachmentReference>;
+  prepareImage(input: { attachmentId: string; sourcePath: string; handedOff?: true }): Promise<ManagerImageAttachmentReference>;
   snapshot(attachmentId: string, options?: { enqueueSnapshot?: (read: SnapshotRead) => void }): Promise<SnapshotRead>;
   detach(attachmentId: string): void;
+}
+export interface ConversationIpcInput extends ConversationInput {
+  openImageInputDirectory(attachmentId: string): Promise<string>;
 }
 export interface ConversationPort<Endpoint> {
   resolve(endpoint: Endpoint): Promise<ConversationOpen>;

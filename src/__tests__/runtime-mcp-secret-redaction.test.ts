@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 // New module under test (implemented in the following `implement` step).
 import {
   interpolateMcpEnv,
@@ -101,6 +101,60 @@ describe('redactMcpServerForLog (MCP-ENV secret redaction)', () => {
 
     expect(stdio.args).toEqual(['--key', '<redacted>', '-u<redacted>']);
     expect(http.url).toBe('https://example.invalid/mcp?access_token=<redacted>&view=compact');
+  });
+
+  it.each(['fixture-fragment-credential', 'fixture-before?fixture-after'])(
+    'redacts the full URL fragment credential %s from logs and identities', (credential) => {
+      const server = {
+        type: 'http',
+        url: `https://example.invalid/mcp#auth=${credential}&view=compact`,
+      } as const;
+      const safeUrl = 'https://example.invalid/mcp#auth=<redacted>&view=compact';
+
+      const logged = redactMcpServerForLog(server);
+      const identity = buildMcpServerIdentity('remote', server);
+
+      expect(logged.url).toBe(safeUrl);
+      expect(identity).toContain(safeUrl);
+      expect(identity).not.toContain(credential);
+    },
+  );
+
+  it.each([
+    ['view=compact?auth=fixture-token', 'view=compact?auth=<redacted>'],
+    ['view=compact%3Fauth%3Dlabel', 'view=compact%3Fauth%3Dlabel'],
+  ])('safely represents a nested query field %s in logs and identities', (query, safeQuery) => {
+    const url = `https://example.invalid/mcp?${query}&other=keep`;
+    const safeUrl = `https://example.invalid/mcp?${safeQuery}&other=keep`;
+    const server = { type: 'http', url } as const;
+
+    expect(redactMcpServerForLog(server).url).toBe(safeUrl);
+    expect(buildMcpServerIdentity('remote', server)).toBe(buildMcpServerIdentity('remote', { ...server, url: safeUrl }));
+  });
+
+  it('does not enable file references in nested query fields recognized only for diagnostics', () => {
+    const resolve = vi.fn(() => 'fixture-file-credential');
+    expect(() => interpolateMcpEnv({
+      type: 'http',
+      url: 'https://example.invalid/mcp?view=compact?auth=${MCP_TOKEN}',
+    }, {}, { serverName: 'remote', resolve })).toThrow('undefined environment variable "MCP_TOKEN"');
+    expect(resolve).not.toHaveBeenCalled();
+  });
+
+  it('keeps a file-backed query and an environment-backed fragment credential out of diagnostics', () => {
+    const resolve = vi.fn(() => 'fixture-query-only');
+    const resolved = interpolateMcpEnv({
+      type: 'http',
+      url: 'https://example.invalid/mcp?auth=${MCP_QUERY_CREDENTIAL}#auth=${MCP_FRAGMENT_CREDENTIAL}',
+    }, { MCP_FRAGMENT_CREDENTIAL: 'fixture-fragment-only' }, { serverName: 'remote', resolve });
+
+    expect(resolve).toHaveBeenCalledExactlyOnceWith('MCP_QUERY_CREDENTIAL');
+    expect('url' in resolved && resolved.url === 'https://example.invalid/mcp?auth=fixture-query-only#auth=fixture-fragment-only').toBe(true);
+    const logged = redactMcpServerForLog(resolved);
+    const identity = buildMcpServerIdentity('remote', resolved);
+    expect(logged.url).toBe('https://example.invalid/mcp?auth=<redacted>#auth=<redacted>');
+    expect(identity).not.toContain('fixture-query-only');
+    expect(identity).not.toContain('fixture-fragment-only');
   });
 
   it.each(['x', 'fixture-long-userinfo-value'])('redacts URL userinfo with query-like text (%#) and preserves the actual URL', (value) => {
