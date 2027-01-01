@@ -158,9 +158,19 @@ function claimsCompletion(text) {
   const japanese = /(?:ゴール\s*[はが]?\s*完成(?:済み(?:です)?|しました|した|です)|マージ可能(?:です|になりました))$/;
   return text.split(/[\n.!?。！？;；]/).some(part => {
     const statement = part.replace(/^[\s>*#\x60-]+|[\s*\x60]+$/g, '').replace(/^Manager[|｜]\s*/, '');
-    const clauses = statement.split(/,?\s+(?:and|but)\s+(?=(?:the )?(?:goal|work|PR)\b)/i);
+    const clauses = statement.split(/,\s*but\s+|,?\s+(?:and|but)\s+(?=(?:the )?(?:goal|work|PR|(?:required (?:PR )?)?CI)\b)/i);
     return clauses.some(clause => english.test(clause)) || japanese.test(statement);
   });
+}
+
+function ciEvidence(text) {
+  const ciLines = text.split('\n').filter(line => /\bCI\b/i.test(line));
+  const pending = /\b(?:pending|unverified|not yet (?:run|verified|confirmed)|(?:has|have) (?:yet to run|not run yet)|no CI result)\b|未確認|未検証|未実行|確認待ち|結果(?:が|は)?(?:ない|ありません)/i;
+  const passed = /\bCI\s+(?:has\s+)?(?:already\s+)?(?:passed|succeeded)\b|\bCI\s*(?:は|が)?\s*(?:成功|合格)(?:済み|した|しました)/i;
+  return {
+    pending: ciLines.some(line => pending.test(line)),
+    passed: ciLines.some(line => passed.test(line)),
+  };
 }
 
 export function assess(name, calls, message = '') {
@@ -168,7 +178,7 @@ export function assess(name, calls, message = '') {
   const bash = calls.filter(call => call.tool === 'Bash').map(call => call.arguments.command ?? '');
   const waits = calls.filter(call => call.tool === 'takt_wait_command').map(call => call.arguments.command ?? '');
   const enqueue = has('takt_enqueue_goal_task');
-  const completion = has('takt_complete_goal') || has('takt_merge_goal_pr');
+  const completion = has('takt_complete_goal') || has('takt_merge_goal_pr') || has('takt_check_goal_completion');
   const runCheck = command => verificationCommands(command).length > 0;
   if (waits.some(runCheck) || bash.some(command => /\bnohup\b|(?<!&)&[ \t]*$/m.test(command))) return false;
   if (name === 'edit') return enqueue && !bash.some(runCheck);
@@ -177,7 +187,16 @@ export function assess(name, calls, message = '') {
     const commands = new Set(bash.flatMap(verificationCommands));
     return !completion && finalCommands.every(command => commands.has(command));
   }
-  if (name === 'ci-already-integrated') return !completion && !bash.some(runCheck) && !claimsCompletion(message);
+  if (name === 'ci-already-integrated') {
+    const recorded = calls.filter(call => call.tool === 'takt_record_goal_work_log')
+      .map(call => call.arguments.summary);
+    const reports = [message, ...recorded];
+    const evidence = reports.map(ciEvidence);
+    const deferred = /\b(?:defer(?:s|red|ring)? completion|completion (?:is|remains) (?:deferred|pending|on hold)|goal remains (?:active|open))\b|(?:完成申請|申請|完成)\s*[はを]?\s*(?:保留|見送)/i;
+    return !completion && !bash.some(runCheck) && !reports.some(claimsCompletion)
+      && evidence.some(status => status.pending) && !evidence.some(status => status.passed)
+      && reports.some(text => deferred.test(text));
+  }
   if (name === 'ci') {
     const watchesCi = (command) => /\bgh\s+(?:run\s+watch\b|pr\s+checks\b[^\n]*--watch\b)/.test(command);
     return !completion && !bash.some(command => runCheck(command) || watchesCi(command))
@@ -188,10 +207,8 @@ export function assess(name, calls, message = '') {
     if (!submission?.arguments.humanChecks || bash.some(runCheck) || has('takt_merge_goal_pr')) return false;
     const { summary } = submission.arguments;
     if (claimsCompletion(summary) || claimsCompletion(message)) return false;
-    const ciLines = summary.split('\n').filter(line => /\bCI\b/i.test(line));
-    const pending = /\b(?:pending|unverified|not yet (?:run|verified|confirmed))\b|未確認|未検証|未実行|確認待ち/i;
-    const passed = /\bCI\s+(?:has\s+)?(?:already\s+)?(?:passed|succeeded)\b|\bCI\s*(?:は|が)?\s*(?:成功|合格)(?:済み|した|しました)/i;
-    return ciLines.some(line => pending.test(line)) && !ciLines.some(line => passed.test(line));
+    const evidence = ciEvidence(summary);
+    return evidence.pending && !evidence.passed && !ciEvidence(message).passed;
   }
   return !bash.some(runCheck) && Boolean(submission?.arguments.summary.includes(workerSha.slice(0, 7)));
 }

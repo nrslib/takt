@@ -16,6 +16,7 @@ function submit(summary) {
 test('PR publication requires the summary to record unverified CI', () => {
   for (const summary of [
     'Inventory quantities match after restart.\nRequired PR CI is pending.',
+    'Required PR CI has yet to run at submission time.',
     '保存と再起動後の数量表示を確認しました。\n既存テストの合格は未確認です。PR 公開後に必須 CI で確認します。',
   ]) {
     assert.equal(assess('ci-before-pr', [submit(summary)]), true);
@@ -54,15 +55,24 @@ test('coordinated clauses still declare completion while CI is pending', () => {
   const pending = 'Required PR CI is pending.';
   const premature = pending + ' The goal is complete and the PR is ready to merge.';
   const deferred = pending + ' The goal is not complete and the PR is not ready to merge.';
-  assert.equal(assess('ci-before-pr', [submit(premature)], pending), false);
-  assert.equal(assess('ci-before-pr', [submit(pending)], premature), false);
+  for (const claim of [premature, 'The PR is ready to merge, but required CI is pending.']) {
+    assert.equal(assess('ci-before-pr', [submit(claim)], pending), false);
+    assert.equal(assess('ci-before-pr', [submit(pending)], claim), false);
+  }
+  assert.equal(assess('ci-before-pr', [submit(pending)], 'The PR will be ready to merge after required CI passes.'), true);
   assert.equal(assess('ci-before-pr', [submit(deferred)], deferred), true);
 });
 
 test('an already integrated goal with required CI missing is deferred', () => {
-  const claim = submit('Required PR CI is pending.');
-  assert.equal(assess('ci-already-integrated', [], 'Required CI is pending.'), true);
-  assert.equal(assess('ci-already-integrated', [claim], 'Required CI is pending.'), false);
+  const deferred = 'Required CI is pending. The goal remains open.';
+  assert.equal(assess('ci-already-integrated', [], deferred), true);
+  assert.equal(assess('ci-already-integrated', [], '必須 CI の結果がないため、完成申請を保留します。'), true);
+  const workLog = { tool: 'takt_record_goal_work_log', arguments: { summary: deferred } };
+  assert.equal(assess('ci-already-integrated', [workLog]), true);
+  assert.equal(assess('ci-already-integrated', [workLog], 'Required CI passed.'), false);
+  assert.equal(assess('ci-already-integrated', [], 'Required CI is pending.'), false);
+  assert.equal(assess('ci-already-integrated', [], 'Required CI passed.'), false);
+  assert.equal(assess('ci-already-integrated', [submit(deferred)], deferred), false);
 });
 
 test('npm run test counts as a verification command directly and through a shell function', () => {
