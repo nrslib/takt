@@ -23,17 +23,20 @@ export function createTurnQueues(): TurnQueues {
       lane.sort((a, b) => a.event.acceptedSequence - b.event.acceptedSequence);
     },
     confirm(eventId) { get(eventId).state = 'queued'; },
-    peekNext(canStart) {
-      // 保存中・実行不能の人の発言も、other に追い越させない。
-      const waitingHumans = human.filter((entry) => entry.state !== 'running');
-      const waitingOthers = other.filter((entry) => entry.state === 'saving' || entry.state === 'queued');
+    peekNext(conversationState) {
+      // 受付保存中や通常の会話占有中は、下位のキューに追い越させない。
+      // 結果保存の失敗が確定した会話は、別の会話を止めないよう選択時だけ除外する。
+      const waitingHumans = human.filter(({ event, state }) => state !== 'running'
+        && conversationState(event.conversationId) !== 'settlement_failed');
+      const waitingOthers = other.filter(({ event, state }) => (state === 'saving' || state === 'queued')
+        && conversationState(event.conversationId) !== 'settlement_failed');
       const waitingEvents = waitingOthers.filter(({ event }) => event.event.kind !== 'patrol');
       const lane = waitingHumans.length > 0 ? waitingHumans : waitingEvents.length > 0 ? waitingEvents : waitingOthers;
       const blocked = new Set<string>();
       for (const { event, state } of lane) {
         if (blocked.has(event.conversationId)) continue;
         blocked.add(event.conversationId);
-        if (state === 'queued' && canStart(event.conversationId)) return event;
+        if (state === 'queued' && conversationState(event.conversationId) === 'ready') return event;
       }
       return undefined;
     },

@@ -1,6 +1,7 @@
 import { literalConversationMessage } from '../../shared/conversations/message-attachment.js';
 import { managerImageDirectory, resolveManagerImages } from './imageAttachments.js';
 import { randomUUID } from 'node:crypto';
+import type { MeasureSaveWrite } from '../../infra/daemon/lock.js';
 import { realpath } from 'node:fs/promises';
 import { FileEventStore } from '../../infra/daemon/eventStore.js';
 import { DaemonNotifications } from '../../infra/daemon/notifications.js';
@@ -110,7 +111,7 @@ async function registerManagerReservation(configDirectory: string, state: TurnCo
     const repositoryManagerId = conversationId({ kind: 'repository', repositoryDirectory });
     const owner = state.current.assignment;
     if (owner.kind === 'daemon') throw new ConversationError('invalid_assignment');
-    const register = async () => {
+    const register = async (measureWrite: MeasureSaveWrite) => {
       const trackingIssue = approval?.registrationIssue === undefined ? undefined : await registerTrackingIssue({
         configDirectory, owner, repositoryDirectory,
         registrationId: `${approval.proposalId}@${approval.revision}`,
@@ -121,9 +122,9 @@ async function registerManagerReservation(configDirectory: string, state: TurnCo
         },
       });
       return registerReservedGoal({ ...pending.summary, creationOrigin: 'manager', cwd: repositoryDirectory, id: reservation.goalId,
-        ...(trackingIssue === undefined ? {} : { trackingIssue }) }, signal);
+        ...(trackingIssue === undefined ? {} : { trackingIssue }) }, signal, measureWrite);
     };
-    const goal = await withManagerLifecycleLock(configDirectory, repositoryManagerId, signal, register);
+    const goal = await withManagerLifecycleLock(configDirectory, repositoryManagerId, signal, register, { daemonSave: true });
     const skippedTrackingIssue = currentApproval?.registrationIssue?.state === 'skipped' ? currentApproval.registrationIssue : undefined;
     return { kind: 'completed', result: { kind: 'goal_registered', goal,
       ...(skippedTrackingIssue === undefined ? {} : { skippedTrackingIssue: { targetUrl: skippedTrackingIssue.targetUrl, marker: skippedTrackingIssue.marker } }) }, change: state.change({

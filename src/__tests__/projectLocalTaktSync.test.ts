@@ -65,7 +65,7 @@ afterEach(() => {
 });
 
 describe('project initialization Git visibility', () => {
-  it.each(['default', 'existing'] as const)('ignores credentials and leaves the sample trackable with %s ignore rules', (setup) => {
+  it.each(['default', 'existing', 'trailing-tab'] as const)('ignores credentials and leaves the sample trackable with %s ignore rules', (setup) => {
     const project = createTempDir('takt-project-credentials-git-');
     git(project, ['init', '--quiet']);
     const credentials = '.takt/credentials.yaml';
@@ -75,6 +75,9 @@ describe('project initialization Git visibility', () => {
       mkdirSync(join(project, '.takt'));
       writeFileSync(join(project, '.takt', '.gitignore'), '/user-cache\n');
       writeFileSync(join(project, cache), 'ignored fixture\n');
+    } else if (setup === 'trailing-tab') {
+      mkdirSync(join(project, '.takt'));
+      writeFileSync(join(project, '.takt', '.gitignore'), '!/credentials.sample.yaml\n/credentials.yaml\t\n');
     }
 
     initProjectDirs(project);

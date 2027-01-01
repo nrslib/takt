@@ -12,7 +12,7 @@ import { z } from 'zod/v4';
 
 // The request ID is opaque to older daemons, which answer with the original owner-only response.
 export const DIRECTOR_HELLO_ID = 'director-readiness';
-const featureSchema = z.object({ inheritAgentOverrides: z.boolean(), workerStatus: z.boolean(), webOperationIds: z.literal(true).optional(),
+const featureSchema = z.object({ inheritAgentOverrides: z.boolean(), workerStatus: z.boolean(), webOperationIds: z.literal(true).optional(), imageInputHandoff: z.literal(true).optional(),
   quintProposalVerification: z.literal(true).optional(), proposalIssueChoice: z.literal(true).optional(), proposalDiscussion: z.literal(true).optional(), directorGoalDeletion: z.literal(true).optional(),
   directorProposalBatch: z.literal(true).optional(), goalProposalRequest: z.literal(true).optional(), goalRevisionTarget: z.literal(true).optional(),
   goalAgreementVersions: z.literal(true).optional(), structuredGoalProposalEvents: z.literal(true).optional(),

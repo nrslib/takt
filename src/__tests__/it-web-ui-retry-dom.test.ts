@@ -4426,6 +4426,16 @@ steps:
       await page.emulateMedia({ reducedMotion: 'reduce' });
       expect(await page.evaluate("getComputedStyle(document.querySelector('.goals-drawer')).transitionDuration")).toBe('0s');
       await composer.fill('Keep the layout draft');
+      const scrollPosition = await log.evaluate((element) => {
+        const viewport = element as typeof element & EventTarget & { scrollHeight: number; clientHeight: number; scrollTop: number };
+        const maxScroll = viewport.scrollHeight - viewport.clientHeight;
+        viewport.scrollTop = Math.floor(maxScroll / 2);
+        viewport.dispatchEvent(new Event('scroll', { bubbles: true }));
+        return { maxScroll, top: viewport.scrollTop };
+      });
+      expect(scrollPosition.maxScroll).toBeGreaterThan(24);
+      expect(scrollPosition.top).toBeGreaterThan(1);
+      expect(scrollPosition.maxScroll - scrollPosition.top).toBeGreaterThan(12);
       const distanceFromLatest = await page.evaluate(`(() => {
         const viewport = document.querySelector('#messages');
         if (viewport === null) throw new Error('Conversation log not found');

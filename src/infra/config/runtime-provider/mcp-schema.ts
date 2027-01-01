@@ -191,6 +191,7 @@ export function interpolateMcpEnv(
   const safeSource = existingSafeSource ?? buildMcpServerLogSafeSource(server);
   const nativeEnv: Record<string, string> = {};
   const values: string[] = [];
+  let hasFileHeader = false;
   const fileValue = (name: string): string | undefined => {
     const value = fileCredentials?.resolve(name);
     if (value !== undefined) values.push(value);
@@ -210,13 +211,15 @@ export function interpolateMcpEnv(
       env: interpolateRecord(server.env, env, fileValue),
     };
   } else {
-    const locations = mcpUrlCredentials(server.url);
-    const url = interpolateString(server.url, env, (name, offset) => locations.some(({ start, value }) =>
-      offset >= start && offset < start + value.length) ? fileValue(name) : undefined);
+    const locations = mcpUrlCredentials(server.url, 'interpolation');
+    const url = interpolateString(server.url, env, (name, offset) => locations.some(({ start, end }) =>
+      offset >= start && offset < end) ? fileValue(name) : undefined);
     const { headers, refs } = interpolateMcpHeaders(server.headers, env, (header, name, native) => {
       if (!isMcpCredentialKey(header) || fileCredentials === undefined) return undefined;
       const value = fileValue(name);
-      if (value === undefined || !native) return value;
+      if (value === undefined) return undefined;
+      hasFileHeader = true;
+      if (!native) return value;
       const base = `TAKT_MCP_CREDENTIAL_${Buffer.from(fileCredentials.serverName).toString('hex')}_${Buffer.from(name).toString('hex')}`;
       let alias = base;
       for (let suffix = 1; Object.hasOwn(env, alias); suffix++) alias = `${base}_${suffix}`;
@@ -228,7 +231,7 @@ export function interpolateMcpEnv(
   const result = existingSafeSource !== undefined || hasEnvironmentReference(server)
     ? attachMcpServerSafeSource(resolvedServer, safeSource)
     : resolvedServer;
-  recordMcpExecutionCredentials(result, nativeEnv, values);
+  recordMcpExecutionCredentials(result, { nativeEnv, values, hasFileHeader });
   return result;
 }
 
@@ -288,11 +291,14 @@ function redactMcpArgs(args: string[] | undefined): string[] | undefined {
 }
 
 function redactMcpUrl(url: string): string {
-  let safe = url;
-  for (const { start, value } of mcpUrlCredentials(url).reverse()) {
-    safe = safe.slice(0, start) + REDACTED + safe.slice(start + value.length);
+  let safe = '';
+  let offset = 0;
+  // Diagnostics recognize nested query keys without extending file interpolation.
+  for (const { start, end } of mcpUrlCredentials(url, 'redaction')) {
+    if (start >= offset) safe += url.slice(offset, start) + REDACTED;
+    offset = Math.max(offset, end);
   }
-  return safe;
+  return safe + url.slice(offset);
 }
 
 function redactRecord(

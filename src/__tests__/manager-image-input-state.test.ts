@@ -48,11 +48,15 @@ const create = () => useManagerImages({ lang: 'en', enabled: true, connection: '
     getSnapshot: () => ({ connection: doubles.connection, readStatus: 'complete', state: null, items: [], error: null }),
     subscribe: (listener) => { doubles.listener = listener; return () => { doubles.listener = undefined; }; } },
   insert: doubles.insert, notice: doubles.notice });
+const pasteInline = (signal = new AbortController().signal) => doubles.pasteInput!.sink.saveInlineImage({
+  data: Buffer.from('png'), mimeType: 'image/png',
+}, signal);
 
 it('prepares the shared store image and maps its returned placeholder to its persistent image ID', async () => {
   const images = create();
-  expect(await doubles.pasteInput!.sink.saveInlineImage({ data: Buffer.from('png'), mimeType: 'image/png' })).toBe(image.placeholder);
-  expect(doubles.prepare).toHaveBeenCalledExactlyOnceWith(stored.tempPath);
+  const { signal } = new AbortController();
+  expect(await pasteInline(signal)).toBe(image.placeholder);
+  expect(doubles.prepare).toHaveBeenCalledExactlyOnceWith(stored.tempPath, signal);
   expect(doubles.createStore).toHaveBeenCalledExactlyOnceWith('/repo');
   expect(doubles.ensure).toHaveBeenCalledExactlyOnceWith('/repo', ['.takt', 'tmp', 'images']);
   expect(doubles.ensure.mock.invocationCallOrder[0]).toBeLessThan(doubles.save.mock.invocationCallOrder[0]!);
@@ -66,7 +70,7 @@ it('reprepares a draft after a rapid disconnect and reconnect without an interve
   const subscribe = doubles.effect.mock.calls[0]![0] as () => () => void;
   const unsubscribe = subscribe();
   try {
-    await doubles.pasteInput!.sink.saveInlineImage({ data: Buffer.from('png'), mimeType: 'image/png' });
+    await pasteInline();
     doubles.connection = 'disconnected'; doubles.listener!();
     doubles.connection = 'connected'; doubles.listener!();
     const resumed = { id: '22222222-2222-4222-8222-222222222222', placeholder: '[Image #8]', path: '/persistent/image-8.png' };
@@ -81,7 +85,7 @@ it('resolves both the original and reassigned image numbers after reconnect with
   const images = create();
   const unsubscribe = (doubles.effect.mock.calls[0]![0] as () => () => void)();
   try {
-    await doubles.pasteInput!.sink.saveInlineImage({ data: Buffer.from('png'), mimeType: 'image/png' });
+    await pasteInline();
     doubles.connection = 'disconnected'; doubles.listener!();
     doubles.connection = 'connected'; doubles.listener!();
     const resumed = { id: '22222222-2222-4222-8222-222222222222', placeholder: '[Image #8]', path: '/persistent/image-8.png' };
@@ -113,9 +117,9 @@ it.each(['root', 'directory'] as const)('waits for %s initialization during stop
   const initialization = deferred<string>();
   (stage === 'root' ? doubles.root : doubles.ensure).mockReturnValueOnce(initialization.promise);
   const images = create();
-  const saving = doubles.pasteInput!.sink.saveInlineImage({ data: Buffer.from('png'), mimeType: 'image/png' });
-  const outcome = expect(saving).rejects.toThrow();
   const controller = new AbortController();
+  const saving = pasteInline(controller.signal);
+  const outcome = expect(saving).rejects.toThrow();
   const completion = saving.then(() => {}, () => {});
   doubles.pasteInput!.track({ controller, completion });
   await vi.waitFor(() => expect(stage === 'root' ? doubles.root : doubles.ensure).toHaveBeenCalledOnce());
@@ -137,11 +141,11 @@ it.each(['root', 'directory'] as const)('waits for %s initialization during stop
 it('shares initialization for the same root and retries it after a storage failure', async () => {
   const images = create();
   doubles.ensure.mockRejectedValueOnce(new Error('Unsafe image directory'));
-  await expect(doubles.pasteInput!.sink.saveInlineImage({ data: Buffer.from('png'), mimeType: 'image/png' })).rejects.toThrow();
+  await expect(pasteInline()).rejects.toThrow();
   expect(doubles.save).not.toHaveBeenCalled();
   expect(doubles.prepare).not.toHaveBeenCalled();
   await Promise.all([
-    doubles.pasteInput!.sink.saveInlineImage({ data: Buffer.from('png'), mimeType: 'image/png' }),
+    pasteInline(),
     doubles.pasteInput!.sink.pasteClipboardImage(new AbortController().signal),
   ]);
   expect(doubles.createStore).toHaveBeenCalledExactlyOnceWith('/repo');
@@ -158,13 +162,13 @@ it('keeps each save associated with its acquired store when assignment roots cha
       listAttachments: () => [source], cleanup: vi.fn(), seal: doubles.seal };
   });
   const images = create();
-  const firstSave = doubles.pasteInput!.sink.saveInlineImage({ data: Buffer.from('png'), mimeType: 'image/png' });
+  const firstSave = pasteInline();
   await vi.waitFor(() => expect(doubles.createStore).toHaveBeenCalledWith('/first'));
-  await doubles.pasteInput!.sink.saveInlineImage({ data: Buffer.from('png'), mimeType: 'image/png' });
-  expect(doubles.prepare).toHaveBeenCalledExactlyOnceWith('/second/image-1.png');
+  await pasteInline();
+  expect(doubles.prepare).toHaveBeenCalledExactlyOnceWith('/second/image-1.png', expect.any(AbortSignal));
   first.resolve({ ...stored, tempPath: '/first/image-1.png' });
   await firstSave;
-  expect(doubles.prepare.mock.calls).toEqual([['/second/image-1.png'], ['/first/image-1.png']]);
+  expect(doubles.prepare.mock.calls).toEqual([['/second/image-1.png', expect.any(AbortSignal)], ['/first/image-1.png', expect.any(AbortSignal)]]);
   await images.stop();
   expect(doubles.seal).toHaveBeenCalledTimes(2);
   expect(doubles.cleanup).toHaveBeenCalledTimes(2);
@@ -182,7 +186,7 @@ it('defers input until tracked image preparation completes', async () => {
 
 it('seals and aborts tracked work before cleaning up, and ignores late insertions after stop', async () => {
   const images = create();
-  await doubles.pasteInput!.sink.saveInlineImage({ data: Buffer.from('png'), mimeType: 'image/png' });
+  await pasteInline();
   let finish!: () => void;
   const controller = new AbortController(); const completion = new Promise<void>((resolve) => { finish = resolve; });
   doubles.pasteInput!.track({ controller, completion });

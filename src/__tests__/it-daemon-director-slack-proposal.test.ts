@@ -127,25 +127,35 @@ async function fixture(managerDecision?: 'goal' | 'return') {
       };
     },
   };
-  let daemon = await startDaemon(options);
-  cleanups.push(() => daemon.close());
-  // 自動見回りを止め、人の操作で発生した出来事だけを観測する。
-  await daemon.watchers.drain();
-  await daemon.watchers.close();
+  async function start() {
+    const instance = await startDaemon(options);
+    cleanups.push(instance.close);
+    // 自動見回りを止め、人の操作で発生した出来事だけを観測する。
+    await instance.watchers.drain();
+    await instance.watchers.close();
+    return instance;
+  }
+  let daemon = await start();
   const outputs: PortOutput[] = [];
   const delivery = { async deliver(_id: string, output: PortOutput) { outputs.push(output); return { kind: 'delivered' as const }; } };
   const selected = await createTuiConversationPort(directory, delivery).resolve({ kind: 'daemon' });
   let opened = await daemon.input.open(selected, delivery);
   opened.read.cancel();
-  async function settled() {
-    do {
-      await daemon.dispatcher.drain();
-      await Promise.all([...operations]);
-    } while (daemon.dispatcher.activeTurnCount > 0);
-    await daemon.conversations.close();
+  async function drain() {
+    await daemon.dispatcher.drain();
+    await Promise.all([...operations]);
     expect(failures).toEqual([]);
   }
-  return { ...daemon, directory, repository: root, managerId, client, posts, execute, store, outputs, results, errors, settled,
+  async function settled() {
+    do { await drain(); } while (daemon.dispatcher.activeTurnCount > 0);
+    await daemon.conversations.close();
+  }
+  async function resume() {
+    daemon = await start();
+    opened = await daemon.input.open(selected, delivery);
+    opened.read.cancel();
+  }
+  return { directory, repository: root, managerId, client, posts, execute, store, outputs, results, errors, drain, settled, resume,
     submit: (command: ConversationCommand) => daemon.input.submit({ attachmentId: opened.attachmentId,
       requestId: randomUUID(), speaker: selected.speaker, command }),
     state: async () => (await store.read(id))!.state,
@@ -163,14 +173,16 @@ async function fixture(managerDecision?: 'goal' | 'return') {
     async restart() {
       await settled();
       await daemon.close();
-      daemon = await startDaemon(options);
-      await daemon.watchers.drain();
-      await daemon.watchers.close();
-      opened = await daemon.input.open(selected, delivery);
-      opened.read.cancel();
+      cleanups.splice(cleanups.indexOf(daemon.close), 1);
+      await resume();
       await settled();
     },
-    async replay(result: TurnResult) { await daemon.conversations.apply(result); await settled(); },
+    async stopWithUnsettledTurn() {
+      await expect(daemon.close()).rejects.toMatchObject({
+        errors: [{ errors: [{ message: 'Unsettled turns remain at shutdown' }] }],
+      });
+      cleanups.splice(cleanups.indexOf(daemon.close), 1);
+    },
     async notices() {
       const values = [];
       for await (const value of new DaemonNotifications(directory).iterate()) values.push(value);
@@ -391,6 +403,28 @@ it('continues daemon startup when one saved proposal delivery cannot be read', a
   await expect(f.restart()).resolves.toBeUndefined();
 });
 
+it.each([false, true])('does not retry a saved sending proposal after restart (accepted=%s)', async (accepted) => {
+  const f = await fixture();
+  const pending = await propose(f, 'Proposal to test interrupted delivery');
+  const notice = { id: `proposal-${randomUUID()}`, conversationId: id, message: '承認待ちの登録案です',
+    proposalEvent: { proposals: [pending] } };
+  await new DaemonNotifications(f.directory).save(notice, new AbortController().signal);
+  const fragment = buildSlackGoalProposal(id, pending, 'ja', getLabel('director.dismissProposal', 'ja'))[0]!;
+  const deliveries = new ProposalDeliveries(f.directory);
+  const before = { requests: f.client.postMessage.mock.calls.length, accepted: f.posts.size };
+  expect((await deliveries.begin(JSON.stringify([notice.id, 0]), JSON.stringify(fragment), 'C0DIR')).state).toBe('started');
+  if (accepted) await f.client.postMessage('C0DIR', fragment.text, fragment.blocks);
+  const stopped = { requests: f.client.postMessage.mock.calls.length, accepted: f.posts.size };
+  expect(stopped.requests - before.requests).toBe(accepted ? 1 : 0);
+  expect(stopped.accepted - before.accepted).toBe(accepted ? 1 : 0);
+
+  await f.restart();
+
+  expect(f.client.postMessage).toHaveBeenCalledTimes(stopped.requests);
+  expect(f.posts.size).toBe(stopped.accepted);
+  expect((await f.notices()).filter(({ id }) => id === notice.id)).toHaveLength(1);
+});
+
 it.each([true, false])('replays only definitely rejected proposal posts after restart (rejected=%s)', async (rejected) => {
   const f = await fixture();
   f.client.postMessage.mockResolvedValueOnce({ kind: 'unavailable', reason: 'Slack inquiry unavailable',
@@ -421,10 +455,13 @@ async function proposals(f: Fixture): Promise<Proposal[]> {
   expect(state).toHaveProperty('proposals', expect.any(Array));
   return (state as { proposals: Proposal[] }).proposals;
 }
-async function propose(f: Fixture, objective: string) {
+function submitProposal(f: Fixture, objective: string) {
   f.execute.mockImplementationOnce(async () => ({ proposalAction: { kind: 'create' }, message: '登録案を確認してください',
     summary: { ...summary, objective, managerId: f.managerId, repositoryDirectory: f.repository }, sessionId: undefined, assignment: undefined }));
-  expect(await f.submit(makeGoalRequest('ja', 'director'))).toMatchObject({ kind: 'accepted' });
+  return f.submit(makeGoalRequest('ja', 'director'));
+}
+async function propose(f: Fixture, objective: string) {
+  expect(await submitProposal(f, objective)).toMatchObject({ kind: 'accepted' });
   await f.settled();
   const created = (await proposals(f)).find((value) => value.summary.objective === objective);
   expect(created).toMatchObject({ proposalId: expect.any(String), revision: 1 });
@@ -673,19 +710,52 @@ it('does not redisplay proposals from quoted action examples when the structured
   expect(await f.notices()).toEqual(notices);
 });
 
-it('does not create another proposal event or Slack post when a saved result is replayed after daemon restart', async () => {
+it('settles a restored proposal turn after restart without repeating an accepted Slack post', async () => {
   const f = await fixture();
-  const a = await propose(f, '案 A');
-  const result = structuredClone(f.results.find((result) => result.conversationId === id)!);
+  const markSettled = FileEventStore.prototype.markSettled;
+  const failure = new Error('Injected failure settling the posted Director proposal');
+  const settlement = vi.spyOn(FileEventStore.prototype, 'markSettled').mockImplementation(async function (this: FileEventStore, eventId, result) {
+    if (result.conversationId === id && result.event.event.kind === 'human_command'
+      && result.outcome.kind === 'completed' && result.outcome.proposalEvent !== undefined) throw failure;
+    await markSettled.call(this, eventId, result);
+  });
+
+  const receipt = await submitProposal(f, '案 A');
+  if (receipt.kind !== 'accepted') throw new Error(`Expected the proposal turn to be accepted, got ${receipt.kind}`);
+  const { eventId, operationId, acceptedSequence } = receipt;
+  await f.drain();
+  expect(settlement).toHaveBeenCalledWith(eventId, expect.objectContaining({ operationId }));
+  expect(f.errors).toContain(`Daemon settle failed: ${failure.message}`);
+  const pendingProposals = await proposals(f);
+  expect(pendingProposals).toMatchObject([{ proposalId: expect.any(String), revision: 1, summary: { objective: '案 A' } }]);
   const saved = await f.notices();
-  expect(saved.length).toBeGreaterThan(0);
-  const before = structuredClone(f.posts);
-  await f.restart();
-  await f.replay(result);
-  expect(await proposals(f)).toEqual([a]);
-  expect(await f.notices()).toEqual(saved);
-  expect(f.posts).toEqual(before);
+  expect(saved).toMatchObject([{ conversationId: id, turnOperationId: operationId, proposalEvent: { proposals: pendingProposals } }]);
+  expect(f.client.postMessage).toHaveBeenCalledExactlyOnceWith('C0DIR', expect.any(String), expect.any(Array));
+  expect(f.posts.size).toBe(1);
   expect(proposalPosts(f)).toHaveLength(1);
+  const acceptedPosts = structuredClone(f.posts);
+  const attempts = f.client.postMessage.mock.calls.length;
+
+  await f.stopWithUnsettledTurn();
+  const store = new FileEventStore(f.directory);
+  const pending = [];
+  for await (const record of (await store.restore()).pending) pending.push(record);
+  expect(pending).toMatchObject([{ state: 'settling', event: { eventId, operationId }, result: { operationId } }]);
+  const [record] = pending;
+  if (record?.state !== 'settling' || record.result.outcome.kind !== 'completed') throw new Error('Expected a saved proposal result');
+  settlement.mockRestore();
+
+  const deliverTurnBatch = vi.spyOn(DaemonNotifications.prototype, 'deliverTurnBatch');
+  await f.resume();
+  await f.drain();
+
+  expect(deliverTurnBatch).toHaveBeenCalledWith(operationId, saved, expect.any(Function));
+  expect(await store.readTurns(id)).toEqual([{ operationId, acceptedSequence, pending: false, outcome: record.result.outcome }]);
+  expect(f.execute).toHaveBeenCalledOnce();
+  expect(await proposals(f)).toEqual(pendingProposals);
+  expect(await f.notices()).toEqual(saved);
+  expect(f.client.postMessage.mock.calls.slice(attempts)).toEqual([]);
+  expect(f.posts).toEqual(acceptedPosts);
   expect(f.client.updateMessage).not.toHaveBeenCalled();
 });
 

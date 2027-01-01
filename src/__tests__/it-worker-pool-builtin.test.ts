@@ -111,7 +111,7 @@ it.each([false, true])('keeps mergeTask=%s pending and exposes its waiting reaso
         } },
     } : record);
     const runner = new TaskRunner(project);
-    const task = mergeTask ? runner.enqueuePrMergeTask({ goalId: goal.id, prNumber: 42, prUrl,
+    const task = mergeTask ? await runner.enqueuePrMergeTask({ goalId: goal.id, prNumber: 42, prUrl,
       headBranch: goal.branch, baseBranch: goal.integrationBranch, headSha,
       headRepositoryUrl: project, headRepositoryPushUrls: [project],
       method: 'squash', workflow: 'merge-review-fix-simple',

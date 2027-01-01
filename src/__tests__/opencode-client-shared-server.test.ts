@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { resetDebugLogger, setVerboseConsole } from '../shared/utils/index.js';
+import { OpenCodeMcpConnectionError } from '../infra/opencode/transport.js';
 import { createOpenCodeServerStartMock } from './helpers/opencode-server-process-test-helpers.js';
 import {
   MockEventStream,
@@ -875,6 +876,47 @@ describe('OpenCodeClient shared server', () => {
       ]]);
     },
   );
+
+  it('keeps a sibling session running when an MCP connection fails before prompt submission', async () => {
+    const { OpenCodeClient } = await import('../infra/opencode/client.js');
+    const siblingIdle = deferred<void>();
+    const close = vi.fn();
+    const abort = vi.fn().mockRejectedValue(new Error('fixture abort failed'));
+    const promptAsync = vi.fn(async ({ sessionID }: { sessionID: string }) => {
+      if (sessionID === 'failed') throw new OpenCodeMcpConnectionError('OpenCode v2 MCP server probe is failed');
+    });
+    const subscribe = vi.fn(async ({ sessionID }: { sessionID: string }, { signal }: { signal: AbortSignal }) => ({
+      stream: (async function* () {
+        if (sessionID === 'sibling') {
+          await siblingIdle.promise;
+          yield sessionIdle(sessionID);
+        } else {
+          await new Promise<void>((resolve) => {
+            if (signal.aborted) resolve();
+            else signal.addEventListener('abort', () => resolve(), { once: true });
+          });
+        }
+      })(),
+    }));
+    createOpencodeMock.mockResolvedValue({
+      client: { session: { promptAsync, abort }, event: { subscribe }, permission: { reply: vi.fn() } },
+      server: { close },
+    });
+    const client = new OpenCodeClient();
+    const options = { cwd: '/tmp', model: 'opencode/big-pickle' };
+    const sibling = client.call('coder', 'sibling', { ...options, sessionId: 'sibling' });
+    try {
+      await vi.waitFor(() => expect(promptAsync).toHaveBeenCalledOnce());
+      const failed = await client.call('coder', 'failed MCP', { ...options, sessionId: 'failed' });
+      expect(failed).toMatchObject({ status: 'error', content: expect.stringContaining('MCP server probe is failed') });
+      expect(abort).not.toHaveBeenCalled();
+      expect(close).not.toHaveBeenCalled();
+      expect(createOpencodeMock).toHaveBeenCalledOnce();
+    } finally {
+      siblingIdle.resolve();
+    }
+    expect(await sibling).toMatchObject({ status: 'done' });
+  });
 
   it('should fail active sibling and queued follow-up calls when a shared server is invalidated', async () => {
     const { OpenCodeClient } = await import('../infra/opencode/client.js');

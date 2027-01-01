@@ -34,6 +34,7 @@ const WORK_REQUIREMENT_ESTIMATOR_TIMEOUT_MS = 30_000;
 
 export interface WorkRequirementEstimatorOptions {
   cwd: string;
+  projectCwd?: string;
   provider: AutoRoutingConfig['router']['provider'];
   model: AutoRoutingConfig['router']['model'];
   providerOptions?: StepProviderOptions;
@@ -154,6 +155,7 @@ export function createWorkRequirementEstimator(options: WorkRequirementEstimator
             name: 'auto-router',
             persona: 'auto-router',
             cwd: options.cwd,
+            projectCwd: options.projectCwd,
             resolution: {
               provider: options.provider,
               model: options.model,

@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { tmpdir } from 'node:os';
 import { parse as parseYaml } from 'yaml';
+import type { EnqueuedTaskPublicationScope } from '../infra/task/enqueueService.js';
 
 const {
   mockCreateIssue,
@@ -151,13 +152,13 @@ afterEach(() => {
 describe('saveTaskFile', () => {
   it.each([false, true])('prepares before entering the publication scope and respects pre-publication abort (%s)', async (aborted) => {
     const controller = new AbortController();
-    const scope = vi.fn(async (publish: (prepared: ReturnType<typeof prepareTaskSpecDirectory>) => { taskName: string; tasksFile: string }) => {
+    const scope = vi.fn<EnqueuedTaskPublicationScope>(async (publish) => {
       expect(mockSummarizeTaskName).toHaveBeenCalledOnce();
       expectNoTaskArtifacts(testDir);
       const prepared = prepareTaskSpecDirectory(testDir, 'Scoped task');
       try {
         if (aborted) controller.abort();
-        return publish(prepared);
+        return await publish(prepared);
       } finally {
         if (!await hasTaskDirectory(testDir, prepared.taskDir)) {
           cleanupTaskSpecDirectory(prepared.taskDir);

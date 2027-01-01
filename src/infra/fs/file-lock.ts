@@ -4,6 +4,7 @@ import {
   type Dir, type Stats,
 } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import {
   getProcessIdentity, getSelfProcessIdentity, hasProcessIdentityMismatch, isProcessAlive, sameProcessIdentity,
   type ProcessIdentity,
@@ -14,6 +15,7 @@ const TIMEOUT_MS = 5_000;
 const STALE_MS = 30_000;
 const waitBuffer = new Int32Array(new SharedArrayBuffer(4));
 const heldLocks = new Set<string>();
+const abandonedLocks = new Map<string, LockSnapshot>();
 
 const TEMPORARY_SUFFIX_PATTERN = /^(\d+)\.[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.tmp$/;
 
@@ -33,6 +35,8 @@ interface AcquiredLock {
 }
 
 export type FileLockAcquisitionErrorHandler = (error: unknown) => never;
+
+export class FileLockContentionError extends Error {}
 
 function hasCode(error: unknown, code: string): boolean {
   return error instanceof Error && 'code' in error && error.code === code;
@@ -178,22 +182,28 @@ function recoverStaleLock(
   return unlinkSnapshot(lockPath, snapshot) ? 'removed' : 'changed';
 }
 
-function acquireLock(lockPath: string, content: string, timeoutMs: number, onWait?: () => void): AcquiredLock {
+type LockWait = { delayMs: number; kind: 'contention' | 'capacity' };
+
+function* acquireLock(lockPath: string, content: string, timeoutMs: number): Generator<LockWait, AcquiredLock> {
   const deadline = Date.now() + timeoutMs;
+  const abandoned = abandonedLocks.get(lockPath);
+  if (abandoned !== undefined) {
+    unlinkSnapshot(lockPath, abandoned);
+    abandonedLocks.delete(lockPath);
+  }
   let recoveredOnFullDisk = false;
   let missingLockCapacityError: unknown;
   let staleLockCapacityError: unknown;
-  function waitForLock(timeoutError?: unknown): void {
+  function waitForLock(timeoutError?: unknown): number {
     const remaining = deadline - Date.now();
     if (remaining <= 0) {
       if (staleLockCapacityError !== undefined) throw staleLockCapacityError;
       throw timeoutError ?? new Error(`File lock: timed out waiting for lock: ${lockPath}`);
     }
-    onWait?.();
-    Atomics.wait(waitBuffer, 0, 0, Math.min(RETRY_MS, remaining));
+    return Math.min(RETRY_MS, remaining);
   }
 
-  function retryAfterCapacityError(error: unknown): boolean {
+  function* retryAfterCapacityError(error: unknown): Generator<LockWait, boolean> {
     if (!hasCode(error, 'ENOSPC') && !hasCode(error, 'EDQUOT')) return false;
     const capacityError = staleLockCapacityError ?? error;
     let recovery: ReturnType<typeof recoverStaleLock>;
@@ -204,7 +214,7 @@ function acquireLock(lockPath: string, content: string, timeoutMs: number, onWai
       throw capacityError;
     }
     if (recovery === 'live') {
-      waitForLock();
+      yield { delayMs: waitForLock(), kind: 'contention' };
       return true;
     }
     if (recovery === 'missing' || recovery === 'changed') {
@@ -212,14 +222,14 @@ function acquireLock(lockPath: string, content: string, timeoutMs: number, onWai
         if (missingLockCapacityError !== undefined) throw missingLockCapacityError;
         missingLockCapacityError = capacityError;
       }
-      waitForLock(capacityError);
+      yield { delayMs: waitForLock(capacityError), kind: 'capacity' };
       if (Date.now() > deadline) throw capacityError;
       return true;
     }
     if (recovery === 'unrecovered') {
       if (recoveredOnFullDisk) throw capacityError;
       staleLockCapacityError ??= error;
-      waitForLock();
+      yield { delayMs: waitForLock(), kind: 'contention' };
       return true;
     }
     recoveredOnFullDisk = true;
@@ -233,7 +243,7 @@ function acquireLock(lockPath: string, content: string, timeoutMs: number, onWai
     try {
       descriptor = openSync(temporaryPath, 'wx', 0o600);
     } catch (error) {
-      if (retryAfterCapacityError(error)) continue;
+      if (yield* retryAfterCapacityError(error)) continue;
       throw error;
     }
     let snapshot: LockSnapshot;
@@ -246,7 +256,7 @@ function acquireLock(lockPath: string, content: string, timeoutMs: number, onWai
       let cleanedUp = true;
       try { closeSync(descriptor); } catch { cleanedUp = false; }
       try { unlinkSync(temporaryPath); } catch { cleanedUp = false; }
-      if (writingOwner && cleanedUp && retryAfterCapacityError(error)) continue;
+      if (writingOwner && cleanedUp && (yield* retryAfterCapacityError(error))) continue;
       throw error;
     }
     try {
@@ -263,7 +273,7 @@ function acquireLock(lockPath: string, content: string, timeoutMs: number, onWai
       try { unlinkSync(temporaryPath); } catch { /* the publish error is the one to report */ }
       if (!hasCode(error, 'EEXIST')) throw error;
       recoverStaleLock(lockPath, true, false);
-      waitForLock();
+      yield { delayMs: waitForLock(), kind: 'contention' };
       continue;
     }
     let leftoverTemporaryPath: string | undefined;
@@ -282,35 +292,92 @@ export function isRecordedProcessAlive(pid: number, processIdentity: ProcessIden
     && !hasProcessIdentityMismatch(processIdentity, getProcessIdentity(pid));
 }
 
+function lockOwnerContent(): string {
+  return JSON.stringify({ pid: process.pid, processIdentity: getSelfProcessIdentity() });
+}
+
+function releaseLock(path: string, acquired: AcquiredLock): void {
+  if (acquired.leftoverTemporaryPath !== undefined) {
+    try { unlinkSnapshot(acquired.leftoverTemporaryPath, acquired.snapshot); }
+    catch { /* Canonical lock release still needs to run. */ }
+  }
+  unlinkSnapshot(path, acquired.snapshot);
+  reclaimStaleTemporaryFiles(path);
+}
+
+function isTransientReleaseError(error: unknown): boolean {
+  return hasCode(error, 'EIO') || hasCode(error, 'EAGAIN');
+}
+
+function releaseOwnedLock(path: string, acquired: AcquiredLock, retryOnIoError: boolean): void {
+  try { releaseLock(path, acquired); }
+  catch (error) {
+    if (!retryOnIoError || !isTransientReleaseError(error)) throw error;
+    try { releaseLock(path, acquired); }
+    catch (retryError) {
+      if (isTransientReleaseError(retryError)) abandonedLocks.set(path, acquired.snapshot);
+      throw retryError;
+    }
+  }
+}
+
+/** Wait for the same owner-record lock without blocking the process that releases it. */
+export async function acquireFileLock(lockPath: string, signal: AbortSignal, timeoutMs = Infinity): Promise<(retryOnIoError?: boolean) => void> {
+  const path = resolve(lockPath);
+  signal.throwIfAborted();
+  const acquiring = acquireLock(path, lockOwnerContent(), timeoutMs);
+  let step = acquiring.next();
+  while (!step.done) {
+    try { await delay(step.value.delayMs, undefined, { signal }); }
+    catch (error) { signal.throwIfAborted(); throw error; }
+    signal.throwIfAborted();
+    step = acquiring.next();
+  }
+  const acquired = step.value;
+  return (retryOnIoError = false) => releaseOwnedLock(path, acquired, retryOnIoError);
+}
+
 export function withFileLock<T>(
   lockPath: string, action: () => T,
-  options?: { timeoutMs?: number; onWait?: () => void; onAcquisitionError?: FileLockAcquisitionErrorHandler },
+  options?: { timeoutMs?: number; failIfLocked?: true; onWait?: () => void;
+    onAcquisitionError?: FileLockAcquisitionErrorHandler; reportReleaseFailure?: (error: unknown) => void },
 ): T {
   const resolvedPath = resolve(lockPath);
   if (heldLocks.has(resolvedPath)) throw new Error(`File lock: reentrant lock detected: ${lockPath}`);
   heldLocks.add(resolvedPath);
   try {
-    const content = JSON.stringify({ pid: process.pid, processIdentity: getSelfProcessIdentity() });
+    const content = lockOwnerContent();
     let acquired: AcquiredLock;
     try {
-      acquired = acquireLock(resolvedPath, content, options?.timeoutMs ?? TIMEOUT_MS, options?.onWait);
+      const acquiring = acquireLock(resolvedPath, content, options?.timeoutMs ?? TIMEOUT_MS);
+      let step = acquiring.next();
+      while (!step.done) {
+        if (options?.failIfLocked === true && step.value.kind === 'contention') {
+          throw new FileLockContentionError(`File lock is held: ${lockPath}`);
+        }
+        options?.onWait?.();
+        Atomics.wait(waitBuffer, 0, 0, step.value.delayMs);
+        step = acquiring.next();
+      }
+      acquired = step.value;
     } catch (error) {
       if (options?.onAcquisitionError) options.onAcquisitionError(error);
       throw error;
     }
+    let result: T;
     try {
-      return action();
-    } finally {
-      if (acquired.leftoverTemporaryPath !== undefined) {
-        try {
-          unlinkSnapshot(acquired.leftoverTemporaryPath, acquired.snapshot);
-        } catch {
-          // Do not mask an action error or prevent canonical lock release.
-        }
-      }
-      unlinkSnapshot(resolvedPath, acquired.snapshot);
-      reclaimStaleTemporaryFiles(resolvedPath);
+      result = action();
+    } catch (error) {
+      releaseOwnedLock(resolvedPath, acquired, false);
+      throw error;
     }
+    const report = options?.reportReleaseFailure;
+    try { releaseOwnedLock(resolvedPath, acquired, report !== undefined); }
+    catch (error) {
+      if (report === undefined) throw error;
+      report(error);
+    }
+    return result;
   } finally {
     heldLocks.delete(resolvedPath);
   }

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { conversationId } from '../../infra/conversations/identity.js';
 import type { SlackClient, SlackThread } from '../../infra/slack/client.js';
 import type { Language } from '../../core/models/types.js';
+import type { TrackSlackPost } from '../../core/daemon/ports.js';
 import { getLabel } from '../../shared/i18n/index.js';
 import { reportDaemonError } from '../../infra/daemon/diagnostics.js';
 import { ConversationError } from '../manager/conversationErrors.js';
@@ -22,6 +23,7 @@ import type { SlackDeliveryResult } from '../../infra/slack/client.js';
 
 interface DirectorSlackEndpoint extends SlackThread { teamId: string; userId: string; messageTs?: string }
 type ReplyTarget = 'channel' | SlackThread;
+type RegisteredReply = { operationId: string; replyTarget: ReplyTarget; attachmentId: string };
 
 function safeSlackText(text: string, language: Language): string {
   return containsSlackPrBodyCommand(text) ? getLabel('manager.slack.failureDetailOmitted', language)
@@ -41,7 +43,7 @@ export function createDirectorSlackConversationPort(options: {
   const id = conversationId(assignment);
   const bindings = new SlackInquiryBindings(options.configDirectory, id);
   const inquiryDelivery = createSlackInquiryDelivery({ ...options, bindings, source: 'Director' });
-  const targets = new Map<string, { replyTarget: ReplyTarget; attachmentId: string }>();
+  const targets = new Map<string, RegisteredReply>();
   const attachments = new Set<string>();
   const admissions = new Set<Promise<void>>();
   const postings = new Set<Promise<unknown>>();
@@ -69,7 +71,7 @@ export function createDirectorSlackConversationPort(options: {
   const detach = (attachmentId: string): void => {
     if (attachments.delete(attachmentId)) options.input.detach(attachmentId);
   };
-  const postReply = async (target: ReplyTarget, status: string, message: string, offerProposal = false) => {
+  const postReply = async (target: ReplyTarget, status: string, message: string, offerProposal = false, trackSlackPost?: TrackSlackPost) => {
     const heading = getLabel(`director.slackStatuses.${status}`, options.language);
     const text = escapeSlackMentions(safeSlackText(message, options.language));
     if (text === '') return { kind: 'delivered' as const };
@@ -81,7 +83,7 @@ export function createDirectorSlackConversationPort(options: {
       ? options.client.postMessage(options.channelId, fallback, blocks ?? [])
       : options.client.postThreadMessage({ channelId: target.channelId, parentTs: target.parentTs }, fallback, blocks);
     postings.add(sending);
-    try { return await sending; }
+    try { return await (trackSlackPost?.(sending) ?? sending); }
     finally { postings.delete(sending); }
   };
   const port: ConversationPort<DirectorSlackEndpoint> = {
@@ -105,24 +107,26 @@ export function createDirectorSlackConversationPort(options: {
   };
   const receiveMessage = async (endpoint: DirectorSlackEndpoint, command: ConversationCommand, requestId: string, replyTarget: ReplyTarget): Promise<void> => {
     let attachmentId: string | undefined;
-    let operationId: string | undefined;
-    let admitted!: () => void;
-    const admission = new Promise<void>((resolve) => { admitted = resolve; });
+    let resolveRegistration!: (target?: RegisteredReply) => void;
+    const registration = new Promise<RegisteredReply | undefined>((resolve) => { resolveRegistration = resolve; });
+    let finishAcknowledgement!: () => void;
+    const acknowledgement = new Promise<void>((resolve) => { finishAcknowledgement = resolve; });
     const delivery: ConversationDelivery = { async deliver(...args) {
-      const [currentId, output, version] = args;
+      const [currentId, output, version, , trackSlackPost] = args;
       if (output.kind === 'pending') return { kind: 'delivered' };
       if (output.kind !== 'result') return port.delivery.deliver(...args);
-      // submit の完了前に届く結果も、その操作の返信先へ対応付ける。
-      await admission;
-      if (currentId !== id || version.operationId !== output.operationId || output.operationId !== operationId) return { kind: 'delivered' };
-      const target = targets.get(output.operationId);
-      if (target === undefined) return { kind: 'delivered' };
-      targets.delete(output.operationId);
+      if (currentId !== id || version.operationId !== output.operationId) return { kind: 'delivered' };
+      // 早く届いた結果も登録先と照合し、自分の操作の結果だけ受付返信を待つ。
+      const target = await registration;
+      if (target?.operationId !== output.operationId) return { kind: 'delivered' };
+      await (trackSlackPost?.(acknowledgement) ?? acknowledgement);
+      if (targets.get(target.operationId) !== target) return { kind: 'delivered' };
+      targets.delete(target.operationId);
       try {
         const offerProposal = target.replyTarget === 'channel' && output.result.kind === 'reply'
           && command.kind === 'message' && command.requestProposal !== true;
         return output.result.kind === 'goal_registered' || output.result.kind === 'goal_handed_off' ? { kind: 'delivered' }
-          : await postReply(target.replyTarget, output.result.kind === 'error' ? 'error' : 'result', output.result.message, offerProposal);
+          : await postReply(target.replyTarget, output.result.kind === 'error' ? 'error' : 'result', output.result.message, offerProposal, trackSlackPost);
       } finally { detach(target.attachmentId); }
     } };
     try {
@@ -137,19 +141,22 @@ export function createDirectorSlackConversationPort(options: {
         command });
       if (submission.kind === 'accepted') {
         if (submission.terminalReplay === true || targets.has(submission.operationId)) return;
-        operationId = submission.operationId;
-        targets.set(operationId, { replyTarget, attachmentId });
+        const target = { operationId: submission.operationId, replyTarget, attachmentId };
+        targets.set(target.operationId, target);
         attachmentId = undefined;
-        await postReply(endpoint, 'accepted', getLabel('director.slackAcceptance', options.language, { id: submission.operationId }));
+        resolveRegistration(target);
+        await postReply(endpoint, 'accepted', getLabel('director.slackAcceptance', options.language, { id: target.operationId }));
       } else {
-        const message = submission.message;
-        await postReply(endpoint, 'error', message);
+        resolveRegistration();
+        await postReply(endpoint, 'error', submission.message);
       }
     } catch (error) {
+      resolveRegistration();
       const code = error instanceof ConversationError ? error.code : 'operation_failed';
       await postReply(endpoint, 'error', getLabel(`manager.conversation.${code}`, options.language));
     } finally {
-      admitted();
+      resolveRegistration();
+      finishAcknowledgement();
       if (attachmentId !== undefined) detach(attachmentId);
     }
   };
@@ -211,7 +218,7 @@ export function createDirectorSlackConversationPort(options: {
     return receiveMessage(endpoint, { kind: 'answer_question', target: binding.target, questionId: binding.questionId, answer: action.answer, source: 'slack' }, requestId, endpoint);
   };
   const notifications: DirectorNotificationDelivery = {
-    async deliver(batch) {
+    async deliver(batch, trackSlackPost) {
       if (closed || batch.length === 0) return;
       const heading = getLabel('director.slackStatuses.notice', options.language);
       const sending = (async () => {
@@ -220,7 +227,8 @@ export function createDirectorSlackConversationPort(options: {
         const post = async (): Promise<void> => {
           if (messages.length === 0) return;
           const blocks = [statusBlock(heading), ...messages.map(markdownBlock)];
-          const result = await options.client.postMessage(options.channelId, [heading, ...messages].join('\n\n'), blocks);
+          const response = options.client.postMessage(options.channelId, [heading, ...messages].join('\n\n'), blocks);
+          const result = await (trackSlackPost?.(response) ?? response);
           if (result.kind === 'unavailable') reportDaemonError('Cannot post director Slack notifications');
           messages = [];
           chars = 0;
@@ -253,7 +261,8 @@ export function createDirectorSlackConversationPort(options: {
                 const saved: unknown = JSON.parse(attempt.content);
                 if (typeof saved !== 'object' || saved === null || !('text' in saved) || typeof saved.text !== 'string'
                   || !('blocks' in saved) || !Array.isArray(saved.blocks)) throw new Error('Invalid saved Slack proposal payload');
-                const delivered = await options.client.postMessage(attempt.target, saved.text, saved.blocks as KnownBlock[]);
+                const response = options.client.postMessage(attempt.target, saved.text, saved.blocks as KnownBlock[]);
+                const delivered = await (trackSlackPost?.(response) ?? response);
                 if (delivered.kind === 'unavailable') {
                   if (delivered.rejection !== undefined) {
                     await proposalDeliveries.reject(attempt.key, delivered.rejection);

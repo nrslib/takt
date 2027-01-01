@@ -18,7 +18,7 @@ import { once } from 'node:events';
 import type { Server } from 'node:http';
 import type { Socket } from 'node:net';
 import type { Worker as ThreadWorker, WorkerOptions } from 'node:worker_threads';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
@@ -1162,18 +1162,25 @@ it('opens Director by default, serves Viewer and protects Director APIs with the
   })).status).toBe(403);
 });
 
-it('keeps a running owner with unavailable IPC and attaches when that owner becomes ready again', async () => {
-  await json('state');
-  await ipc.close();
+it.each(['missing', 'expired', 'stale identity'] as const)(
+  'keeps a running owner with unavailable IPC and a %s startup record, then reattaches after IPC recovery', async (record) => {
+    await json('state');
+    await ipc.close();
+    if (record !== 'missing') {
+      const identity = record === 'stale identity' ? { startTime: `${owner.identity.startTime}-previous` } : owner.identity;
+      const expiresAt = Date.now() + (record === 'expired' ? -1 : 300_000);
+      await writeFile(join(directory, 'daemon-startup.json'), JSON.stringify({ pid: owner.pid, identity, expiresAt }));
+    }
 
-  const unavailable = await api('state');
-  expect(unavailable.status).toBe(503);
-  expect(await unavailable.json()).toEqual({ error: expect.stringContaining('再試行') });
-  expect(await readDaemonOwner(directory)).toEqual(owner);
+    const unavailable = await api('state');
+    expect(unavailable.status).toBe(503);
+    expect(await unavailable.json()).toEqual({ error: expect.stringContaining('再試行') });
+    expect(await readDaemonOwner(directory)).toEqual(owner);
 
-  ipc = await createConversationIpcServer(directory, owner, fixture.input);
-  expect((await json('state')).inventory.incomplete).toBe(false);
-});
+    ipc = await createConversationIpcServer(directory, owner, fixture.input);
+    expect((await json('state')).inventory.incomplete).toBe(false);
+  },
+);
 
 async function saveBoardRun(root: string, runSlug: string, workflow: string): Promise<string> {
   const path = join(root, '.takt', 'runs', runSlug);
@@ -1331,7 +1338,7 @@ it.each(['initial clone', 'retry', 'retry after resubmission'] as const)('tracks
   const store = new TaskStore(repository);
   const service = new TaskLifecycleService(repository, store.getTasksFilePath(), store);
   const remote = 'https://github.com/example/fixture.git';
-  const queued = service.enqueuePrMergeTask({
+  const queued = await service.enqueuePrMergeTask({
     goalId: goal.id, prNumber: pullRequest.number, prUrl: pullRequest.url, headBranch: goal.branch,
     baseBranch: goal.integrationBranch, headSha: 'b'.repeat(40), headRepositoryUrl: remote,
     headRepositoryPushUrls: [remote], workflow: 'merge-prepare', until: 'prepare', method: 'squash',
@@ -1397,12 +1404,12 @@ it.each(['prepared', 'failed after push'] as const)('keeps the next preparation 
         : { status: 'failed' as const, merge_pushed_head_sha: head, failure: { error: 'CI failed' } }),
     }) }));
   };
-  const first = enqueue(completion.goalSha);
+  const first = await enqueue(completion.goalSha);
   const pushed = 'b'.repeat(40);
   finish(first.name, pushed, outcome === 'prepared');
   const displayed = async () => (await json('state')).inventory.goals.find(({ goalId }) => goalId === goal.id);
   expect((await displayed())?.lane).toBe(outcome === 'prepared' ? 'merge' : 'work');
-  const second = enqueue(pushed);
+  const second = await enqueue(pushed);
   finish(second.name, 'c'.repeat(40), true);
   expect(await displayed()).toMatchObject({ lane: 'merge', preparedPrNumber: 7 });
 
@@ -3055,16 +3062,31 @@ it.each(['history', 'live'] as const)('keeps the running IPC v1 Web dashboard co
   expect(liveSockets()).toEqual(upgradedSockets);
 });
 
-it('prepares a pasted image on an IPC peer without the newer Web receipt capability', async () => {
-  const hello = useLegacyHello();
+it.each(['current', 'baseline'] as const)('delivers a pasted image through the %s daemon', async (peer) => {
+  const hello = peer === 'baseline' ? useLegacyHello() : undefined;
+  const methods: string[] = [];
+  const [helloRequest, ...requests] = ConversationRequestSchema.options;
+  const baseline = z.discriminatedUnion('method', [helloRequest,
+    ...requests.filter((entry) => entry.shape.method.value !== 'image_input_directory')]);
+  const parse = peer === 'baseline' ? baseline.parse.bind(baseline) : ConversationRequestSchema.parse.bind(ConversationRequestSchema);
+  const wire = vi.spyOn(ConversationRequestSchema, 'parse').mockImplementation((input, options) => {
+    if (typeof input === 'object' && input !== null && 'method' in input && typeof input.method === 'string') methods.push(input.method);
+    return parse(input, options);
+  });
+  const prepare = fixture.input.prepareImage.bind(fixture.input);
+  const image = vi.spyOn(fixture.input, 'prepareImage').mockImplementation((input) => {
+    return prepare(peer === 'baseline' ? { attachmentId: input.attachmentId, sourcePath: input.sourcePath } : input);
+  });
   try {
     const response = await api('image-message', { images: [clipboardPng.toString('base64')],
       command: { kind: 'message', target: 'director', text: '' } });
     expect(response.status, await response.clone().text()).toBe(202);
     await fixture.settled();
     expect(receivedImages.mock.calls).toEqual([[[clipboardPng]]]);
-    expect((await json('state?target=director')).webOperationIds).toBeUndefined();
-  } finally { hello.mockRestore(); }
+    expect(methods.filter((method) => method === 'image_input_directory' || method === 'prepare_image')).toEqual(
+      peer === 'baseline' ? ['prepare_image'] : ['image_input_directory', 'prepare_image']);
+    expect(image.mock.calls[0]?.[0].sourcePath).toContain(peer === 'baseline' ? join('.takt', 'tmp', 'images') + sep : 'conversation-image-inputs' + sep);
+  } finally { hello?.mockRestore(); wire.mockRestore(); image.mockRestore(); }
 });
 
 it('waits for legacy queued turns before sending once with saved overrides and skips unsupported Worker requests', async () => {

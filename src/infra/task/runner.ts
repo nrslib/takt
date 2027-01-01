@@ -2,7 +2,7 @@ import type { TaskFileData, TaskFailure, TaskRecord } from './schema.js';
 import type { TaskInfo, TaskResult, TaskListItem, TaskState } from './types.js';
 import type { TaskStatus } from './schema.js';
 import { TaskStore } from './store.js';
-import { TaskLifecycleService, type PrMergeTaskInput, type TaskClaimResult } from './taskLifecycleService.js';
+import { TaskLifecycleService, type NewTaskOptions, type PrMergeTaskInput, type TaskClaimResult } from './taskLifecycleService.js';
 import { TaskQueryService, type PreparedPrHead } from './taskQueryService.js';
 import { TaskDeletionService, type TaskDeletionCleanup } from './taskDeletionService.js';
 import { TaskExceedService, type ExceedTaskOptions, type RequeueExceededTaskOptions } from './taskExceedService.js';
@@ -14,6 +14,7 @@ import {
 } from './taskRetryService.js';
 import type { PrExecutionContext } from '../../core/workflow/system/pr-execution-context.js';
 import type { FileLockAcquisitionErrorHandler } from '../fs/file-lock.js';
+import type { MeasureSaveWrite } from '../daemon/lock.js';
 
 export type { TaskInfo, TaskResult, TaskListItem, TaskState };
 
@@ -66,26 +67,21 @@ export class TaskRunner {
     return this.tasksFile;
   }
 
-  addTask(
-    content: string,
-    options?: Omit<TaskFileData, 'task'> & {
-      content_file?: string;
-      task_dir?: string;
-      worktree_path?: string;
-      slug?: string;
-      summary?: string;
-      deduplicateActiveTargets?: boolean;
-    },
-  ): TaskInfo {
+  addTask(content: string, options?: NewTaskOptions): TaskInfo {
     return this.lifecycle.addTask(content, options);
+  }
+
+  addTaskForSave(content: string, options: NewTaskOptions, signal: AbortSignal | undefined): Promise<TaskInfo> {
+    return this.lifecycle.addTaskForSave(content, options, signal);
   }
 
   startPrMergeTask(input: PrMergeTaskInput & { parentTaskName?: string }): TaskInfo {
     return this.lifecycle.startPrMergeTask(input);
   }
 
-  enqueuePrMergeTask(input: PrMergeTaskInput & { goalId: string }): TaskInfo {
-    return this.lifecycle.enqueuePrMergeTask(input);
+  enqueuePrMergeTask(input: PrMergeTaskInput & { goalId: string }, signal?: AbortSignal,
+    measureWrite?: MeasureSaveWrite): Promise<TaskInfo> {
+    return this.lifecycle.enqueuePrMergeTask(input, signal, measureWrite);
   }
 
   clearCompletedPrMergeWorktree(taskName: string): void {
@@ -188,6 +184,10 @@ export class TaskRunner {
     return this.query.listTaskStateItems();
   }
 
+  readTaskSnapshotForSave(signal: AbortSignal | undefined, includeOrders: boolean) {
+    return this.query.readTaskSnapshotForSave(signal, includeOrders);
+  }
+
   hasPreparedPrHead(target: PreparedPrHead): boolean {
     return this.query.hasPreparedPrHead(target);
   }
@@ -245,8 +245,8 @@ export class TaskRunner {
     return this.deletion.deleteTaskWithCleanup(name, kind, cleanup);
   }
 
-  deleteFinishedGoalTasks(goalId: string): void {
-    this.deletion.deleteFinishedGoalTasks(goalId);
+  deleteFinishedGoalTasks(goalId: string, measureWrite?: MeasureSaveWrite): void {
+    this.deletion.deleteFinishedGoalTasks(goalId, measureWrite);
   }
 
   exceedTask(taskName: string, options: ExceedTaskOptions): void {

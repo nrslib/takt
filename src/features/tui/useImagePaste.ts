@@ -67,7 +67,7 @@ export async function drainPendingWork(pending: Set<PendingWork>): Promise<void>
 
 export interface ImagePasteSink {
   pasteClipboardImage(abortSignal: AbortSignal): Promise<string>;
-  saveInlineImage(image: PastedImage): Promise<string>;
+  saveInlineImage(image: PastedImage, abortSignal: AbortSignal): Promise<string>;
   /** Refuse further images: the run ended and its temp files are being cleaned up. */
   sealImages(): void;
 }
@@ -166,7 +166,7 @@ export function useImagePaste({
         return read.outcome.consumed ?? true;
       case 'image': {
         const { image, rest } = read.outcome;
-        savePlaceholder(() => sink.saveInlineImage(image), rest);
+        savePlaceholder((abortSignal) => sink.saveInlineImage(image, abortSignal), rest);
         return true;
       }
       case 'passthrough':

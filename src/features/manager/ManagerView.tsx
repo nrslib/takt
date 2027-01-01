@@ -96,6 +96,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   const selected = useRef(false);
   const mounted = useRef(true);
   const exiting = useRef(false);
+  const clientClosedOnExit = useRef<typeof client | null>(null);
   const displayed = useRef(new Set<string>());
   const displayedMessages = useRef(new Set<string>());
   const displayedResults = useRef(new Set<string>());
@@ -421,7 +422,13 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
         void client.refresh().catch((error: unknown) => append(getErrorMessage(error)));
       }
     }, refreshIntervalMs);
-    return () => { mounted.current = false; clearInterval(timer); unsubscribeState(); unsubscribe(); client.close(); };
+    return () => {
+      mounted.current = false;
+      clearInterval(timer);
+      unsubscribeState();
+      unsubscribe();
+      if (clientClosedOnExit.current !== client) client.close();
+    };
   }, [client]);
   const submitProposal = async (decision: { kind: 'approve_summary'; createIssue: boolean } | { kind: 'verify_summary_quint' | 'dismiss_summary' },
     target: PendingSummary): Promise<void> => {
@@ -625,7 +632,12 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   useManagerInput({
     exiting, active, isRegistering, savingAnswer, editorRef: discussion !== null ? discussionEditorRef : answerTarget !== null ? answerEditorRef : editorRef,
     edit: discussion !== null ? editDiscussion : answerTarget !== null ? editAnswer : edit, submit, images, currentHandlers: currentInputHandlers,
-    onExit: () => { void images.stop().then(onExit); }, contentWidth, canApprove,
+    onExit: () => {
+      const stopping = images.stop();
+      clientClosedOnExit.current = client;
+      client.close();
+      void stopping.then(onExit);
+    }, contentWidth, canApprove,
     abortTurn: () => {
       const running = latest.current.state?.running;
       if (running?.kind !== 'verify_summary_quint') setPending(null);
