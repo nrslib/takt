@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { lstat, mkdir, realpath } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
-import { parseDocument } from 'yaml';
+import { isScalar, parseDocument } from 'yaml';
 import { settingsYamlMapping, type SettingsYamlFile, type SettingsYamlSnapshot } from '../../core/models/settings-yaml.js';
 import { withFileLocks } from '../daemon/fileLocks.js';
 import { hasCode, readPrivateFile, writePrivateFile } from '../daemon/privateFile.js';
@@ -56,15 +56,16 @@ export async function readSettingsYaml(settings: SettingsYamlTarget): Promise<Se
   return (await readSettingsYamlSource(await realpath(settings.directory), settings)).config;
 }
 
-export function parseSettingsYaml(content: string, options?: { keepSourceTokens: boolean }) {
+export function parseSettingsYaml(content: string, options?: { keepSourceTokens?: boolean; file?: SettingsYamlFile }) {
   // The YAML parser suppresses MULTIPLE_DOCS when logLevel is silent.
-  const document = parseDocument(content, { ...options, logLevel: 'error' });
+  const document = parseDocument(content, { keepSourceTokens: options?.keepSourceTokens, logLevel: 'error' });
   const error = document.errors[0];
   if (error !== undefined) {
     const line = error.linePos?.[0]?.line;
     throw new SettingsYamlSyntaxError(line === undefined ? 'YAML の構文を確認してください。' : `YAML の ${line} 行目付近に構文エラーがあります。`);
   }
-  if (settingsYamlMapping(document.contents) === undefined) {
+  const runtimeNull = options?.file === 'runtime.yaml' && isScalar(document.contents) && document.contents.value === null;
+  if (!runtimeNull && settingsYamlMapping(document.contents) === undefined) {
     throw new SettingsYamlInputError('YAML の最上位には設定項目を並べてください。');
   }
   return document;

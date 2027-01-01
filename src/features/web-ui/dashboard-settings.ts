@@ -111,7 +111,7 @@ export function settingsDraftReloadRequired(): DashboardSettingsError {
 
 export function validateDashboardSettingsYaml(target: SettingsYamlTarget, content: string): RuntimeProviderFile | undefined {
   let value: Record<string, unknown> | null;
-  try { value = parseSettingsYaml(content).toJS(); }
+  try { value = parseSettingsYaml(content, { file: target.file }).toJS(); }
   catch (cause) {
     const message = cause instanceof Error && cause.message.startsWith('YAML の') ? cause.message : 'YAML の構造を確認してください。';
     throw new DashboardSettingsError(422, message, { cause });
@@ -157,7 +157,7 @@ export async function saveDashboardSettingsYaml(directory: string, target: Setti
       const scope = await readSettingsScope(directory, target, current);
       if (scope.legacyRevisions.includes(revision)) throw settingsDraftReloadRequired();
       if (scope.revision !== revision) throw new SettingsYamlConflict('Settings scope changed');
-      try { parseSettingsYaml(content); }
+      try { parseSettingsYaml(content, { file: target.file }); }
       catch { throw new DashboardSettingsError(422, 'YAML の構文を確認してください。', undefined, { key: 'settings.invalidYaml' }); }
       const credentials = settingsCredentialValues(settingsScopeSources(scope));
       const recovering = hasSettingsYamlSyntaxError(current.content);
@@ -332,9 +332,7 @@ async function validateSettingsCombination(directory: string, target: SettingsYa
         config = { global: globalConfig, project: readProjectContext(projectCwd, projectSources.config, globalConfig) };
       }
 
-      // A project candidate can resolve its own directory assignments with project precedence.
-      const validateProjectDirectories = runtimeEdit && target.scope === 'project' && hasDirectoryAssignments && !projectRuntimeUnavailable;
-      if ((!globalRuntimeUnavailable && !projectRuntimeUnavailable) || validateProjectDirectories) {
+      if (!globalRuntimeUnavailable && !projectRuntimeUnavailable) {
         const validate = () => validateContext(global, project, config, projectCwd, projectConfigDir, projectSources);
         if (config === undefined) {
           validate();
@@ -393,7 +391,7 @@ function changesProviderValidationInputs(file: SettingsYamlTarget['file'], origi
     ? new Set(['concurrency', 'task_poll_interval_ms', 'interactive_preview_steps', 'minimal_output',
       'notification_sound', 'notification_sound_events', 'worktree_dir'])
     : new Set(['version', 'loop_analysis']);
-  const providerInputs = (source: string) => Object.fromEntries(Object.entries(parseSettingsYaml(source).toJS() ?? {})
+  const providerInputs = (source: string) => Object.fromEntries(Object.entries(parseSettingsYaml(source, { file }).toJS() ?? {})
     .filter(([key]) => !independent.has(key)));
   return !isDeepStrictEqual(original === undefined ? {} : providerInputs(original), providerInputs(candidate));
 }

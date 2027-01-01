@@ -1,5 +1,5 @@
 import { Document, isMap, isNode, isScalar, isSeq, stringify, visit, type Alias, type Node, type YAMLMap, type YAMLSeq } from 'yaml';
-import type { SettingsChange, SettingsPatch, SettingsPatchValue, SettingsPath } from '../../core/models/settings-yaml.js';
+import type { SettingsChange, SettingsPatch, SettingsPatchValue, SettingsPath, SettingsYamlFile } from '../../core/models/settings-yaml.js';
 import { parseSettingsYaml } from '../../infra/config/settingsYaml.js';
 
 type Draft = ReturnType<typeof parseSettingsYaml>;
@@ -170,8 +170,8 @@ function assertPreservesDescendants(before: SettingsPatchValue, after: SettingsP
 }
 
 /** Apply one operation using the parsed node positions so surrounding YAML is kept verbatim. */
-export function applySettingsYamlPatch(source: string, change: SettingsPatch): { content: string; change: SettingsChange } {
-  const draft = parseSettingsYaml(source, { keepSourceTokens: true });
+export function applySettingsYamlPatch(source: string, change: SettingsPatch, file?: SettingsYamlFile): { content: string; change: SettingsChange } {
+  const draft = parseSettingsYaml(source, { keepSourceTokens: true, file });
   const { path, op } = change;
   const aliasesByTarget = new Map<Node, Alias[]>();
   visit(draft, { Alias(_key, alias) {
@@ -185,8 +185,10 @@ export function applySettingsYamlPatch(source: string, change: SettingsPatch): {
   for (const [depth, key] of path.entries()) {
     const leaf = depth === path.length - 1;
     if (!isMap(node) && !isSeq(node)) {
-      if (depth === 0 && (node === null || isScalar(node) && node.source === '') && op === 'add') {
-        return { content: insertEntry(source, draft, undefined, mappingEntry(path, change.value)), change: { op, path, after: change.value } };
+      if (depth === 0 && (node === null || isScalar(node) && node.value === null) && op === 'add') {
+        const entry = mappingEntry(path, change.value);
+        const content = node === null || node.source === '' ? insertEntry(source, draft, undefined, entry) : replaceValue(source, node, entry, path);
+        return { content, change: { op, path, after: change.value } };
       }
       throw new SettingsPatchError(path);
     }

@@ -125,6 +125,20 @@ interface SettingsLocalPathPart {
   readonly start: number;
 }
 
+export function isConfigProviderOptionsPath(path: SettingsPath): boolean {
+  if (path.at(-1) !== 'provider_options') return false;
+  switch (path[0]) {
+    case 'provider_options': return path.length === 1;
+    case 'provider_routing':
+      return path.length === 4 && (path[1] === 'personas' || path[1] === 'tags' || path[1] === 'steps')
+        && typeof path[2] === 'string';
+    case 'persona_providers': return path.length === 3 && typeof path[1] === 'string';
+    case 'takt_providers': return path.length === 3 && path[1] === 'selector';
+    case 'auto_routing': return path.length === 4 && path[1] === 'candidates' && typeof path[2] === 'number';
+    default: return false;
+  }
+}
+
 const mcpNonLocalReference = /^(?:@|[a-z][a-z0-9+.-]*:)/iu;
 
 /** Locate paths whose fields do not identify them as paths. */
@@ -146,13 +160,14 @@ export function settingsLocalPathPart(path: SettingsPath, value: string, file: S
     return !value.startsWith('-') && /[/\\]/u.test(value) ? { value, start: 0 } : undefined;
   }
   const runtimeOptions = file === 'runtime.yaml' && path[0] === 'provider' && path[1] === 'profiles' && path[3] === 'options';
-  const configOptions = file === 'config.yaml' && path[0] === 'provider_options';
-  if (path.at(-2) === 'extensions' && (runtimeOptions && path.length === 6 || configOptions && path[1] === 'pi' && path.length === 4)) {
+  const configExtension = file === 'config.yaml' && path.at(-3) === 'pi' && isConfigProviderOptionsPath(path.slice(0, -3));
+  if (path.at(-2) === 'extensions' && (runtimeOptions && path.length === 6 || configExtension)) {
     const source = value.trim();
     return source.startsWith('npm:') || source.startsWith('git:') ? undefined : { value: source, start: value.indexOf(source) };
   }
+  const configDeny = file === 'config.yaml' && path.at(-4) === 'claude' && isConfigProviderOptionsPath(path.slice(0, -4));
   if (path.at(-3) === 'permissions' && path.at(-2) === 'deny'
-    && (runtimeOptions && path.length === 7 || configOptions && path[1] === 'claude' && path.length === 5)) {
+    && (runtimeOptions && path.length === 7 || configDeny)) {
     const matchedPath = /^(?:Read|Edit|Write|Glob|Grep)\((.+)\)$/u.exec(value)?.[1];
     if (matchedPath !== undefined) return { value: matchedPath, start: value.indexOf('(') + 1 };
   }
@@ -161,19 +176,25 @@ export function settingsLocalPathPart(path: SettingsPath, value: string, file: S
 
 export function listSettingsLocalPaths(value: unknown, file: SettingsYamlFile): string[] {
   const paths = new Set<string>();
+  const ancestors = new Set<object>();
   function collect(input: unknown, path: SettingsPath, local: boolean): void {
     if (typeof input === 'string') {
       const localPath = local ? input : settingsLocalPathPart(path, input, file, value)?.value;
       if (localPath) paths.add(localPath);
+      return;
     }
-    else if (Array.isArray(input)) input.forEach((item, index) => collect(item, [...path, index], local));
-    else if (input !== null && typeof input === 'object') {
+    if (input === null || typeof input !== 'object') return;
+    if (ancestors.has(input)) throw new Error('Cyclic settings cannot be shared');
+    ancestors.add(input);
+    if (Array.isArray(input)) input.forEach((item, index) => collect(item, [...path, index], local));
+    else {
       const directories = file === 'runtime.yaml' && path.length === 2 && path[0] === 'provider' && path[1] === 'directories';
       for (const [key, item] of Object.entries(input)) {
         if (directories) paths.add(key);
         else collect(item, [...path, key], local || isSettingsLocalPathValue(key, item));
       }
     }
+    ancestors.delete(input);
   }
   collect(value, [], false);
   return [...paths];

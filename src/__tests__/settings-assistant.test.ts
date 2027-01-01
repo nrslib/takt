@@ -343,6 +343,52 @@ describe('settings privacy', () => {
     expect(parseSettingsYaml('').contents).toBeNull();
   });
 
+  it('uses an explicit null runtime as empty settings during consultation', () => {
+    const runtime = 'null # defaults\n';
+    expect(settingsCredentialValues([
+      ['config.yaml', 'openai_api_key: synthetic-keep\n'], ['runtime.yaml', runtime],
+    ])).toEqual(new Set(['synthetic-keep']));
+    expect(settingsModelValues(runtime, 'runtime.yaml', new Set())).toBeNull();
+    const proposal = applySettingsYamlPatch(runtime, { op: 'add', path: ['companion', 'enabled'], value: false }, 'runtime.yaml');
+    expect(restoreSettingsYaml(runtime, proposal.content, 'runtime.yaml')).toBe(proposal.content);
+    expect(parse(proposal.content)).toEqual({ companion: { enabled: false } });
+    expect(proposal.content).toContain('# defaults');
+  });
+
+  it.each([false, true])('bounds repeated harmless YAML references during credential collection (partial: %s)', (partial) => {
+    const source = (repeats: number) => [
+      'labels: &labels [plain, sample]', 'samples:', ...Array.from({ length: repeats }, () => '  - *labels'),
+      ...(partial ? ['unrelated: [open'] : []),
+    ].join('\n');
+    expect(settingsCredentialValues([['config.yaml', source(2)]])).toEqual(new Set());
+    expect(() => settingsCredentialValues([['config.yaml', source(101)]])).toThrow();
+  });
+
+  it('masks copies of an unshared local path in values and keys', () => {
+    const path = '/fixture/working-tree';
+    const source = `worktree_dir: ${path}\nmodel: ${path}\ncopies: { "prefix:${path}": "suffix ${path}" }\n`;
+    expect(settingsModelValues(source, 'config.yaml', new Set())).toEqual({
+      worktree_dir: '[LOCAL PATH]', model: '[LOCAL PATH]', copies: { 'prefix:[LOCAL PATH]': 'suffix [LOCAL PATH]' },
+    });
+    expect(settingsModelValues(source, 'config.yaml', new Set([path]))).toEqual(parse(source));
+  });
+
+  it('protects Pi extensions and Claude deny paths in legacy provider routing options', () => {
+    const path = '/fixture/local-extension.ts';
+    const deny = '/fixture/deny-source.ts';
+    const source = `provider_routing:
+  tags:
+    code: { provider: pi, provider_options: { pi: { extensions: ["${path}", "npm:fixture"] } } }
+  personas:
+    review: { provider: claude, provider_options: { claude: { permissions: { deny: ["Read(${deny})"] } } } }
+`;
+    expect(listSettingsLocalPaths(parse(source), 'config.yaml')).toEqual([path, deny]);
+    expect(settingsModelValues(source, 'config.yaml', new Set())).toEqual(
+      parse(source.replace(path, '[LOCAL PATH]').replace(deny, '[LOCAL PATH]')),
+    );
+    expect(settingsModelValues(source, 'config.yaml', new Set([path, deny]))).toEqual(parse(source));
+  });
+
   it('keeps copies of a credential from a malformed sibling out of YAML and restores the original comment', () => {
     const secret = 'fixture-broken-sibling-private';
     const malformed = `openai_api_key: ${secret}\nmodel: *missing\nworktree_dir: [open\n`;
@@ -372,6 +418,11 @@ describe('settings privacy', () => {
     expect(settingsModelValues(source, 'runtime.yaml', new Set(['/private/alpha'])))
       .toEqual({ provider: { directories: { '/private/alpha': 'first' } } });
     expect(settingsModelValues(source, 'runtime.yaml', new Set())).toEqual({ provider: { directories: {} } });
+  });
+
+  it('rejects a cycle within an explicitly shared directory value', () => {
+    const source = 'provider: { directories: { "/fixture/alpha": &cycle [*cycle] } }\n';
+    expect(() => projectModelValues(source, 'runtime.yaml', new Set(['/fixture/alpha']))).toThrow('Cyclic settings cannot be shared');
   });
 
   it.each([
@@ -435,9 +486,9 @@ describe('settings privacy', () => {
       projectedArgs: ['--experimental-default-type=module', '[LOCAL PATH]', '@scope/mcp', '--mode', 'standard'],
     },
     {
-      args: ['--import=@scope/mcp', '@scope/mcp'],
+      args: ['--import=@scope/setup', '--import=@scope/mcp', '@scope/mcp'],
       paths: ['@scope/mcp'],
-      projectedArgs: ['--import=@scope/mcp', '[LOCAL PATH]'],
+      projectedArgs: ['--import=@scope/setup', '--import=[LOCAL PATH]', '[LOCAL PATH]'],
     },
     {
       args: ['--entry-url', 'file:///example/project/entry.mjs', '@scope/package'],
@@ -447,7 +498,7 @@ describe('settings privacy', () => {
     {
       args: ['prefix:entry.mjs', 'prefix:entry.mjs'],
       paths: ['prefix:entry.mjs'],
-      projectedArgs: ['[LOCAL PATH]', 'prefix:entry.mjs'],
+      projectedArgs: ['[LOCAL PATH]', '[LOCAL PATH]'],
     },
     { args: ['inspect'], paths: [], projectedArgs: ['inspect'] },
     { args: [''], paths: [], projectedArgs: [''] },
@@ -575,6 +626,16 @@ describe('settings privacy', () => {
       args: ['--permission', '--allow-fs-read', '/example/with,comma', '--allow-fs-read=/example/second', '--allow-fs-write=/example/out', 'mcp.js'],
       paths: ['/example/with,comma', '/example/second', '/example/out', 'mcp.js'],
       projectedArgs: ['--permission', '--allow-fs-read', '[LOCAL PATH]', '--allow-fs-read=[LOCAL PATH]', '--allow-fs-write=[LOCAL PATH]', '[LOCAL PATH]'],
+    },
+    {
+      args: ['--report-filename=/fixture/diagnostic.json', 'mcp.js'],
+      paths: ['/fixture/diagnostic.json', 'mcp.js'],
+      projectedArgs: ['--report-filename=[LOCAL PATH]', '[LOCAL PATH]'],
+    },
+    {
+      args: ['--report-filename', 'diagnostic.json', 'mcp.js'],
+      paths: ['diagnostic.json', 'mcp.js'],
+      projectedArgs: ['--report-filename', '[LOCAL PATH]', '[LOCAL PATH]'],
     },
     {
       args: ['--inspect=localhost:9229', '--trace-events-enabled', 'mcp.js'],

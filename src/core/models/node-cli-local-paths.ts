@@ -21,6 +21,7 @@ const fileOptions = new Set([
   '--openssl-config',
   '--redirect-warnings',
   '--report-dir',
+  '--report-filename',
   '--snapshot-blob',
   '--tls-keylog',
   '--trace-event-file-pattern',

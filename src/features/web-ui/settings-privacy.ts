@@ -2,12 +2,12 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { CST, isAlias, isMap, isNode, isPair, isScalar, isSeq, parseAllDocuments, Parser, visit, type Document, type Node } from 'yaml';
 import { RemoteCredentialsConfigSchema } from '../../core/models/daemon-config-schema.js';
-import { isSettingsLocalPathValue, settingsLocalPathPart, type SettingsPath, type SettingsYamlFile } from '../../core/models/settings-yaml.js';
+import { isConfigProviderOptionsPath, isSettingsLocalPathValue, listSettingsLocalPaths, settingsLocalPathPart, type SettingsPath, type SettingsYamlFile } from '../../core/models/settings-yaml.js';
 import { PROVIDER_CREDENTIAL_FIELDS } from '../../infra/config/credentials.js';
 import { isMcpCredentialKey, mcpCredentialArguments, mcpUrlCredentials } from '../../infra/config/runtime-provider/mcp-credential-fields.js';
 import { hasMcpCredentialLiteral, mcpCredentialArgumentLiteral } from '../../infra/config/runtime-provider/mcp-credentials.js';
-import { parseSettingsYaml, SettingsYamlInputError, SettingsYamlSyntaxError } from '../../infra/config/settingsYaml.js';
-import { addSensitiveValue, maskKnownSensitiveValues, REDACTED_VALUE } from '../../shared/utils/sensitive-text.js';
+import { MAX_SETTINGS_YAML_BYTES, parseSettingsYaml, SettingsYamlInputError, SettingsYamlSyntaxError } from '../../infra/config/settingsYaml.js';
+import { addSensitiveValue, maskKnownSensitiveValues, maskSensitiveRanges, REDACTED_VALUE, substringSensitiveRanges } from '../../shared/utils/sensitive-text.js';
 import { LOCAL_PATH_MASK } from '../../shared/utils/redaction-markers.js';
 
 const credentialKeys = new Set<string>(Object.values(PROVIDER_CREDENTIAL_FIELDS).map(([key]) => key));
@@ -20,6 +20,7 @@ const COPY_MARKER_PATTERN = /^\[REDACTED:copy:[a-f0-9]{24}\]$/u;
 const copyMarker = (path: string) => `${COPY_MARKER_PREFIX}${createHash('sha256').update(path).digest('hex').slice(0, 24)}]`;
 export const MAX_SETTINGS_MASK_BYTES = JSON.stringify(copyMarker('')).length;
 const noCredentials: ReadonlySet<string> = new Set();
+const MAX_CREDENTIAL_NODE_VISITS = 100;
 
 function matchesPath(path: SettingsPath, expected: readonly string[]): boolean {
   return path.length === expected.length && expected.every((key, index) => path[index] === key);
@@ -29,20 +30,6 @@ function isMcpField(file: SettingsYamlFile, path: SettingsPath): boolean {
   return file === 'runtime.yaml'
     ? path.length === 4 && path[0] === 'mcp' && path[1] === 'servers'
     : path.length === 3 && path[0] === 'mcp_servers';
-}
-
-function isConfigProviderOptionsPath(path: SettingsPath): boolean {
-  if (path.at(-1) !== 'provider_options') return false;
-  switch (path[0]) {
-    case 'provider_options': return path.length === 1;
-    case 'provider_routing':
-      return path.length === 4 && (path[1] === 'personas' || path[1] === 'tags' || path[1] === 'steps')
-        && typeof path[2] === 'string';
-    case 'persona_providers': return path.length === 3 && typeof path[1] === 'string';
-    case 'takt_providers': return path.length === 3 && path[1] === 'selector';
-    case 'auto_routing': return path.length === 4 && path[1] === 'candidates' && typeof path[2] === 'number';
-    default: return false;
-  }
 }
 
 function isConfigCredential(file: SettingsYamlFile, path: SettingsPath): boolean {
@@ -141,12 +128,26 @@ function readSettingsValue(doc: SettingsDocument, mergeEnabled: boolean): unknow
 
 type SettingsDocument = Document.Parsed;
 
-function resolveNode(doc: SettingsDocument, node: Node): Node | undefined {
-  return isAlias(node) ? node.resolve(doc) : node;
+function settingsNodeResolver(doc: SettingsDocument) {
+  const anchors = new Map<string, Node>();
+  const aliases = new Map<Node, Node>();
+  visit(doc, {
+    Node(_key, node) {
+      if (isAlias(node)) {
+        const anchor = anchors.get(node.source);
+        if (anchor !== undefined) aliases.set(node, anchor);
+      } else if (node.anchor !== undefined) {
+        anchors.set(node.anchor, node);
+      }
+    },
+  });
+  return (node: Node): Node | undefined => isAlias(node) ? aliases.get(node) : node;
 }
 
-function keyName(doc: SettingsDocument, key: unknown) {
-  const resolved = isNode(key) ? resolveNode(doc, key) : key;
+type ResolveSettingsNode = ReturnType<typeof settingsNodeResolver>;
+
+function keyName(resolve: ResolveSettingsNode, key: unknown) {
+  const resolved = isNode(key) ? resolve(key) : key;
   if (isScalar(resolved) && typeof resolved.value !== 'object') return String(resolved.value);
   if (resolved === null || isScalar(resolved) && resolved.value === null) return '';
   return undefined;
@@ -156,7 +157,7 @@ function hasMergeKeys(doc: SettingsDocument) {
   return doc.schema.tags.some((tag) => tag.tag === 'tag:yaml.org,2002:merge' && tag.default);
 }
 
-function findCredentialNodes(doc: SettingsDocument, file: SettingsYamlFile, savedArgument?: (node: Node) => string | undefined) {
+function findCredentialNodes(doc: SettingsDocument, file: SettingsYamlFile, resolve: ResolveSettingsNode, savedArgument?: (node: Node) => string | undefined) {
   const mergeEnabled = hasMergeKeys(doc);
   const sensitive = new Map<Node, Set<string>>();
   const argumentsByNode = new Map<Node, string>();
@@ -168,10 +169,22 @@ function findCredentialNodes(doc: SettingsDocument, file: SettingsYamlFile, save
     sensitive.set(node, paths);
   }
 
+  // Budget logical traversal by the existing file limit and cap repeat visits to any physical node.
+  let visitsRemaining = MAX_SETTINGS_YAML_BYTES;
+  const visitsByNode = new Map<Node, number>();
+  function countVisit(node: Node): void {
+    const visits = (visitsByNode.get(node) ?? 0) + 1;
+    if (--visitsRemaining < 0 || visits > MAX_CREDENTIAL_NODE_VISITS) {
+      throw new SettingsYamlInputError('YAML の設定項目またはエイリアス参照が多すぎます。');
+    }
+    visitsByNode.set(node, visits);
+  }
+
   const ancestors = new Set<Node>();
   function visitLogical(node: Node, path: SettingsPath): void {
-    const resolved = resolveNode(doc, node);
+    const resolved = resolve(node);
     if (resolved === undefined) return;
+    countVisit(resolved);
     const scalar = isScalar(resolved) ? resolved.value : undefined;
     if (isScalar(resolved) && (scalar == null || typeof scalar === 'string' && scalar.trim() === '')) return;
     const string = typeof scalar === 'string' ? scalar : undefined;
@@ -203,18 +216,18 @@ function findCredentialNodes(doc: SettingsDocument, file: SettingsYamlFile, save
       for (const [index, { key, value: child }] of resolved.items.entries()) {
         if (!isNode(child)) continue;
         if (isMergeKey(key, mergeEnabled)) {
-          const source = resolveNode(doc, child);
+          const source = resolve(child);
           // Shadowed merge values are still present in the raw editor.
           for (const entry of isSeq(source) ? source.items : [source]) {
             if (isNode(entry)) visitLogical(entry, path);
           }
         } else {
-          visitLogical(child, [...path, keyName(doc, key) ?? -index - 1]);
+          visitLogical(child, [...path, keyName(resolve, key) ?? -index - 1]);
         }
       }
     } else if (isSeq(resolved)) {
       if (field === 'args' && isMcpField(file, path)) {
-        const items = resolved.items.map((item) => isNode(item) ? resolveNode(doc, item) : undefined);
+        const items = resolved.items.map((item) => isNode(item) ? resolve(item) : undefined);
         const args = items.map((item) => {
           if (!isScalar(item) || typeof item.value !== 'string') return '';
           if (item.value !== REDACTED_VALUE) return item.value;
@@ -237,24 +250,27 @@ function findCredentialNodes(doc: SettingsDocument, file: SettingsYamlFile, save
   }
 
   if (isNode(doc.contents)) visitLogical(doc.contents, []);
-  return { sensitive, argumentsByNode, diagnosticParts };
+  return { sensitive, argumentsByNode, diagnosticParts, countVisit, resolve };
 }
 
 function collectSettingsCredentialNodes(doc: SettingsDocument, nodes: ReturnType<typeof findCredentialNodes>, credentials: Set<string>) {
+  const seen = new Set<Node>();
   for (const node of nodes.sensitive.keys()) {
     if (doc.errors.length === 0) {
       collectCredentialValue(node.toJS(doc), credentials, new WeakSet<object>());
     } else {
       // A partial document can retain useful scalars even when an alias cannot be resolved.
-      const seen = new Set<Node>();
       const collect = (_key: unknown, child: unknown) => {
-        if (!isNode(child) || seen.has(child)) return;
+        if (!isNode(child)) return;
+        if (seen.has(child)) return visit.SKIP;
         seen.add(child);
+        nodes.countVisit(child);
         if (isScalar(child)) collectCredentialValue(child.value, credentials, new WeakSet<object>());
         if (isAlias(child)) {
-          const resolved = child.resolve(doc);
+          const resolved = nodes.resolve(child);
           if (resolved !== undefined) visit(resolved, collect);
         }
+        return undefined;
       };
       visit(node, collect);
     }
@@ -275,6 +291,7 @@ function inspectSettings(source: string, file: SettingsYamlFile, doc: SettingsDo
   }
   const mergeEnabled = hasMergeKeys(doc);
   readSettingsValue(doc, mergeEnabled);
+  const resolve = settingsNodeResolver(doc);
   const physical = new Map<Node, string>();
   const sequenceByNode = new Map<Node, string>();
   function locate(node: Node, path: SettingsPath): void {
@@ -285,7 +302,7 @@ function inspectSettings(source: string, file: SettingsYamlFile, doc: SettingsDo
       for (const [index, { key, value: child }] of node.items.entries()) {
         if (!isNode(child)) continue;
         // Merge sources have positions in the raw editor, apart from their effective paths.
-        const part = isMergeKey(key, mergeEnabled) ? mergeIndex++ : keyName(doc, key) ?? -index - 1;
+        const part = isMergeKey(key, mergeEnabled) ? mergeIndex++ : keyName(resolve, key) ?? -index - 1;
         locate(child, [...path, part]);
       }
     } else if (isSeq(node)) {
@@ -297,7 +314,7 @@ function inspectSettings(source: string, file: SettingsYamlFile, doc: SettingsDo
     }
   }
   if (isNode(doc.contents)) locate(doc.contents, []);
-  const nodes = findCredentialNodes(doc, file, saved === undefined ? undefined : (node) => {
+  const nodes = findCredentialNodes(doc, file, resolve, saved === undefined ? undefined : (node) => {
     const path = physical.get(node);
     return path === undefined ? undefined : saved.slots.get(path)?.argument;
   });
@@ -395,7 +412,7 @@ function privateYamlComments(comments: readonly SourceRange[], slots: ReadonlyMa
 }
 
 export function protectSettingsYaml(source: string, file: SettingsYamlFile, related = noCredentials) {
-  const { slots, credentials } = inspectSettings(source, file, parseSettingsYaml(source), related);
+  const { slots, credentials } = inspectSettings(source, file, parseSettingsYaml(source, { file }), related);
   if (credentials.size === 0 && slots.size === 0) return { content: source };
   const comments = yamlComments(source);
   const hiddenComments = privateYamlComments(comments, slots, credentials);
@@ -410,7 +427,7 @@ export function protectSettingsYaml(source: string, file: SettingsYamlFile, rela
   ].sort((left, right) => left.start - right.start);
   const content = replaceSlots(source, replacements, ({ text }) => text);
   try {
-    const projected: unknown = parseSettingsYaml(content).toJS();
+    const projected: unknown = parseSettingsYaml(content, { file }).toJS();
     if (scalarContainsCredential(content, credentials) || containsSettingsCredential(projected, credentials)) {
       throw new LegacySettingsMigrationError();
     }
@@ -429,12 +446,12 @@ export function restoreSettingsYaml(original: string, candidate: string, file: S
 
 export function restoreSettingsYamlDraft(original: string, candidate: string, file: SettingsYamlFile, related = noCredentials):
   { ok: true; content: string; credentials: ReadonlySet<string> } | { ok: false; error: SettingsYamlInputError } {
-  const saved = inspectSettings(original, file, parseSettingsYaml(original), related);
+  const saved = inspectSettings(original, file, parseSettingsYaml(original, { file }), related);
   const copies = new Map(saved.copies);
   const credentials = new Set(saved.credentials);
   let edited: ReturnType<typeof inspectSettings>;
   try {
-    const document = parseSettingsYaml(candidate);
+    const document = parseSettingsYaml(candidate, { file });
     const markers = new Set<string>();
     visit(document, {
       Scalar(_key, { value }) {
@@ -498,7 +515,7 @@ export function restoreSettingsYamlDraft(original: string, candidate: string, fi
   const content = replaceSlots(candidate, restored, ({ original }) => original);
   if (edited.slots.size > 0) {
     try {
-      const verified = inspectSettings(content, file, parseSettingsYaml(content), credentials);
+      const verified = inspectSettings(content, file, parseSettingsYaml(content, { file }), credentials);
       for (const [path, slot] of edited.slots) {
         const previous = savedSlot(path, slot);
         const current = verified.slots.get(path);
@@ -547,12 +564,12 @@ export function settingsCredentialValues(sources: readonly (readonly [SettingsYa
   const values = new Set<string>();
   for (const [file, source] of sources) {
     let documents: readonly SettingsDocument[];
-    try { documents = [parseSettingsYaml(source)]; }
+    try { documents = [parseSettingsYaml(source, { file })]; }
     catch (error) {
       if (!(error instanceof SettingsYamlSyntaxError)) throw error;
       documents = parseAllDocuments(source, { logLevel: 'error' });
     }
-    for (const doc of documents) collectSettingsCredentialNodes(doc, findCredentialNodes(doc, file), values);
+    for (const doc of documents) collectSettingsCredentialNodes(doc, findCredentialNodes(doc, file, settingsNodeResolver(doc)), values);
   }
   return values;
 }
@@ -563,15 +580,32 @@ export function redactSettingsDiagnostic(text: string, sources: readonly (readon
   catch { return REDACTED_VALUE; }
 }
 
+export function settingsLocalPathMask(privatePaths: ReadonlySet<string>, sharedPaths: ReadonlySet<string>) {
+  const pathsWithSeparators = [...privatePaths].filter((path) => /[/\\]/u.test(path));
+  return (text: string, key: boolean): string => {
+    if (sharedPaths.has(text)) return text;
+    // Bare filenames can coincide with option names and schema keys. Mask whole values and path-shaped keys.
+    if (privatePaths.has(text) && (!key || /[./\\]/u.test(text))) return LOCAL_PATH_MASK;
+    const ranges = substringSensitiveRanges(text, pathsWithSeparators);
+    if (ranges.length === 0) return text;
+    const shared = substringSensitiveRanges(text, sharedPaths);
+    return maskSensitiveRanges(text, ranges.filter((range) =>
+      !shared.some(({ start, end }) => start <= range.start && end >= range.end)), LOCAL_PATH_MASK);
+  };
+}
+
 export function settingsModelValues(source: string, file: SettingsYamlFile, sharedPaths: ReadonlySet<string>) {
-  const value: unknown = parseSettingsYaml(source).toJS();
+  const value: unknown = parseSettingsYaml(source, { file }).toJS();
+  const privatePaths = new Set(listSettingsLocalPaths(value, file).filter((path) => !sharedPaths.has(path)));
+  const mask = settingsLocalPathMask(privatePaths, sharedPaths);
   const ancestors = new Set<object>();
+
   function project(input: unknown, path: SettingsPath, local: boolean): unknown {
     if (typeof input === 'string') {
-      const localPath = local ? { value: input, start: 0 } : settingsLocalPathPart(path, input, file, value);
-      if (!localPath?.value || sharedPaths.has(localPath.value)) return input;
-      const { start, value: privatePath } = localPath;
-      return input.slice(0, start) + LOCAL_PATH_MASK + input.slice(start + privatePath.length);
+      const part = local ? { value: input, start: 0 } : settingsLocalPathPart(path, input, file, value);
+      if (!part?.value) return mask(input, false);
+      if (sharedPaths.has(part.value)) return input;
+      return input.slice(0, part.start) + LOCAL_PATH_MASK + input.slice(part.start + part.value.length);
     }
     if (input === null || typeof input !== 'object') return input;
     if (ancestors.has(input)) throw new Error('Cyclic settings cannot be shared');
@@ -579,8 +613,8 @@ export function settingsModelValues(source: string, file: SettingsYamlFile, shar
     const directories = file === 'runtime.yaml' && matchesPath(path, directoriesPath);
     const projected = Array.isArray(input) ? input.map((item, index) => project(item, [...path, index], local))
       : Object.fromEntries(Object.entries(input)
-        .filter(([key]) => !directories || sharedPaths.has(key))
-        .map(([key, item]) => [key, project(item, [...path, key], !directories && (local || isSettingsLocalPathValue(key, item)))]));
+      .filter(([key]) => !directories || sharedPaths.has(key))
+      .map(([key, item]) => [mask(key, true), project(item, [...path, key], !directories && (local || isSettingsLocalPathValue(key, item)))]));
     ancestors.delete(input);
     return projected;
   }

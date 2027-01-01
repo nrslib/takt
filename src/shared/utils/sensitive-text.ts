@@ -395,11 +395,11 @@ function mergedRanges(ranges: readonly SensitiveRange[]): SensitiveRange[] {
   return merged;
 }
 
-export function maskSensitiveRanges(text: string, ranges: readonly SensitiveRange[]): string {
+export function maskSensitiveRanges(text: string, ranges: readonly SensitiveRange[], replacement = REDACTED_VALUE): string {
   const parts: string[] = [];
   let copied = 0;
   for (const range of mergedRanges(ranges)) {
-    parts.push(text.slice(copied, range.start), REDACTED_VALUE);
+    parts.push(text.slice(copied, range.start), replacement);
     copied = range.end;
   }
   parts.push(text.slice(copied));

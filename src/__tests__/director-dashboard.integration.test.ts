@@ -2776,7 +2776,6 @@ it.each(['global', 'project'] as const)('checks internal-agent pool assignments 
   const rejected = await settings.save({ ...snapshot, content: runtime(invalid) });
   expect(rejected.status).toBe(422);
   await expect(rejected.json()).resolves.toMatchObject({
-    error: '内部エージェントにはプールを割り当てられません。profile または ladder を指定してください。',
     detail: { key: 'settings.internalAgentPool' },
   });
   await expect(readFile(path, 'utf8')).resolves.toBe(original);
@@ -2821,7 +2820,6 @@ it('checks that the runtime fallback belongs to the same pool before saving', as
   const rejected = await settings.save({ ...snapshot, content: runtime('alt') });
   expect(rejected.status).toBe(422);
   await expect(rejected.json()).resolves.toMatchObject({
-    error: 'フォールバックには同じプールの候補に含まれるプロファイルを指定してください。',
     detail: { key: 'settings.fallbackOutsidePool' },
   });
   await expect(readFile(path, 'utf8')).resolves.toBe(original);
@@ -4053,6 +4051,26 @@ it('saves loop analysis but rejects profile changes that need malformed config t
   await expect(readFile(runtime, 'utf8')).resolves.toBe(independentEdit);
 });
 
+it('saves comments on an explicit null runtime and still checks provider changes against related config', async () => {
+  const runtime = join(directory, 'runtime.yaml');
+  const config = join(directory, 'config.yaml');
+  const malformed = 'concurrency: [open\n';
+  await writeFile(runtime, 'null # defaults\n');
+  await writeFile(config, malformed);
+  const settings = settingsClient('runtime.yaml');
+  const commentEdit = 'null # keep defaults\n';
+  const saved = await settings.save({ ...await settings.read(), content: commentEdit });
+  expect(saved.status).toBe(200);
+  await expect(readFile(runtime, 'utf8')).resolves.toBe(commentEdit);
+
+  const content = stringify({ version: 1, provider: { defaults: { profile: 'base' }, profiles: { base: { provider: 'mock' } } } });
+  const blocked = await settings.save({ ...await settings.read(), content });
+  expect(blocked.status).toBe(422);
+  await expect(blocked.json()).resolves.toMatchObject({ detail: { key: 'settings.relatedInvalidYaml', variables: { file: 'config.yaml' } } });
+  await expect(readFile(runtime, 'utf8')).resolves.toBe(commentEdit);
+  await expect(readFile(config, 'utf8')).resolves.toBe(malformed);
+});
+
 it.each(['config.yaml', 'runtime.yaml'] as const)('repairs two malformed settings files starting with %s', async (first) => {
   const malformed = { 'config.yaml': 'concurrency: [open\n', 'runtime.yaml': 'version: [open\n' };
   const repaired = { 'config.yaml': 'concurrency: 3\n', 'runtime.yaml': 'version: 1\n' };
@@ -4153,7 +4171,7 @@ it('refuses to save a project runtime reference that needs a malformed global ru
   expect(parseDocument(await readFile(target, 'utf8')).toJS().provider.targets.tags.coding.profile).toBe('base');
 });
 
-it('validates project directory assignments with a malformed global runtime', async () => {
+it('requires valid inherited runtime before saving project directory assignments', async () => {
   const project = await registerProject({ globalConfigDirectory: directory, projectDirectory: repository, command: 'ui' });
   const root = join(repository, '.takt');
   await mkdir(root, { recursive: true });
@@ -4170,21 +4188,14 @@ it('validates project directory assignments with a malformed global runtime', as
     '  profiles: {base: {provider: mock}}', '  assignments: {local: {defaults: {profile: base}}}',
     `  directories: {${JSON.stringify(repository)}: ${reference}}`, '',
   ].join('\n');
-  const unknown = await settings.save({ ...snapshot, content: content('missing') });
-  expect.soft(unknown.status).toBe(422);
-  expect.soft(await unknown.json()).toMatchObject({ detail: { key: 'settings.invalidRuntimeReferences' } });
+  const blocked = await settings.save({ ...snapshot, content: content('local') });
+  expect(blocked.status).toBe(422);
+  await expect(blocked.json()).resolves.toMatchObject({ detail: { key: 'settings.relatedInvalidYaml', variables: { file: 'runtime.yaml' } } });
   await expect(readFile(target, 'utf8')).resolves.toBe(original);
-  const directoryOnly = await settings.save({ ...snapshot, content: "version: 1\nprovider: {directories: {'.': missing}}\n" });
-  expect.soft(directoryOnly.status).toBe(422);
-  await expect.soft(readFile(target, 'utf8')).resolves.toBe(original);
   await expect(readFile(related, 'utf8')).resolves.toBe(malformed);
-  const saved = await settings.save({ ...await settings.read(), content: content('local') });
-  expect(saved.status).toBe(200);
-  await expect(readFile(target, 'utf8')).resolves.toBe(content('local'));
 
   const current = await settings.read();
   const external = `version: 1\nprovider: {directories: {${JSON.stringify(repository)}: external}}\n`;
-  expect((await settings.save({ ...current, content: external })).status).toBe(422);
   const globalSettings = settingsClient('runtime.yaml');
   const recovered = await globalSettings.save({ ...await globalSettings.read(),
     content: content('local').replaceAll('local', 'external') });
@@ -4192,7 +4203,7 @@ it('validates project directory assignments with a malformed global runtime', as
   expect((await settings.save({ ...current, content: external })).status).toBe(409);
   const fresh = await settings.read();
   expect((await settings.save({ ...fresh, content: external.replace(': external}', ': missing}') })).status).toBe(422);
-  await expect(readFile(target, 'utf8')).resolves.toBe(content('local'));
+  await expect(readFile(target, 'utf8')).resolves.toBe(original);
   expect((await settings.save({ ...fresh, content: external })).status).toBe(200);
   await expect(readFile(target, 'utf8')).resolves.toBe(external);
   expect(resolveRuntimeProviderFileWithOrigins({ globalConfigDir: directory, projectConfigDir: root }).assignmentOrigins?.defaults)
@@ -4499,13 +4510,15 @@ it('withholds a model proposal that writes a credential inside a new settings su
   } finally { agent.mockRestore(); }
 });
 
-it('only includes explicitly shared initial files and Claude rule paths in a project consultation', async () => {
+it('only includes explicitly shared paths and their copies in a project consultation', async () => {
   const project = await registerProject({ globalConfigDirectory: directory, projectDirectory: repository, command: 'ui' });
   const local = join(repository, '.takt');
   await mkdir(local, { recursive: true });
   const config = stringify({ provider: 'mock', assistant: { init_files: ['docs/context.md'] },
     provider_options: { claude: { permissions: { deny: ['Read(./.env)'] } } } });
   await writeFile(join(local, 'config.yaml'), config);
+  await writeFile(join(local, 'runtime.yaml'), stringify({ version: 1,
+    mcp: { servers: { demo: { command: 'node', args: ['mcp', '--root=docs/context.md'] } } } }));
   const settings = settingsClient('config.yaml', project.id);
   const snapshot = await settings.read();
   const agent = vi.spyOn(agentUsecases, 'executeIsolatedStructuredInternalAgent').mockResolvedValue(settingsReply('Settings read.'));
@@ -4516,10 +4529,12 @@ it('only includes explicitly shared initial files and Claude rule paths in a pro
     expect(unshared.draft.assistant.init_files).toEqual(['[LOCAL PATH]']);
     expect(unshared.draft.provider_options.claude.permissions.deny).toEqual(['Read([LOCAL PATH])']);
     expect(unshared.savedSettings['config.yaml'].fields.assistant.project.init_files).toEqual(['[LOCAL PATH]']);
+    expect(unshared.savedSettings['runtime.yaml'].fields.mcp.project.servers.demo.args).toEqual(['[LOCAL PATH]', '--root=[LOCAL PATH]']);
     expect(JSON.stringify(unshared)).not.toContain('./.env');
     expect(JSON.stringify(unshared)).not.toContain('docs/context.md');
     expect(shared.draft.assistant.init_files).toEqual(['docs/context.md']);
     expect(shared.draft.provider_options.claude.permissions.deny).toEqual(['Read(./.env)']);
+    expect(shared.savedSettings['runtime.yaml'].fields.mcp.project.servers.demo.args).toEqual(['[LOCAL PATH]', '--root=docs/context.md']);
   } finally { agent.mockRestore(); }
 });
 

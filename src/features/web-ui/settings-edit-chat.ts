@@ -21,7 +21,7 @@ import { resolveEditorChatProvider } from './editor-chat-provider.js';
 import { savedSettingsContext } from './settings-chat-context.js';
 import { settingsFields } from './settings-fields.js';
 import { containsSettingsCredential, LegacySettingsMigrationError, protectSettingsYaml, ProtectedSettingsError, restoreSettingsYaml,
-  restoreSettingsYamlDraft, settingsCredentialValues, settingsModelValues, UnmaskedSettingsDraftError } from './settings-privacy.js';
+  restoreSettingsYamlDraft, settingsCredentialValues, settingsLocalPathMask, settingsModelValues, UnmaskedSettingsDraftError } from './settings-privacy.js';
 import { readSettingsScope, settingsScopeSources } from './settings-scope.js';
 import { applySettingsYamlPatch, SettingsPatchError } from './settings-yaml-patch.js';
 
@@ -85,13 +85,17 @@ function decodeSettingsChanges(changes: z.infer<typeof replySchema>['changes']):
   }
 }
 
-function protectSettingValues<T>(value: T, credentials: ReadonlySet<string>): T {
-  if (typeof value === 'string') return maskKnownSensitiveValues(value, credentials) as T;
+function protectSettingValues<T>(value: T, credentials: ReadonlySet<string>, maskPaths?: ReturnType<typeof settingsLocalPathMask>): T {
+  function maskText(text: string, key: boolean): string {
+    const safe = maskKnownSensitiveValues(text, credentials);
+    return maskPaths?.(safe, key) ?? safe;
+  }
+  if (typeof value === 'string') return maskText(value, false) as T;
   if ((typeof value === 'number' || typeof value === 'boolean') && credentials.has(String(value))) return REDACTED_VALUE as T;
-  if (Array.isArray(value)) return value.map((item) => protectSettingValues(item, credentials)) as T;
+  if (Array.isArray(value)) return value.map((item) => protectSettingValues(item, credentials, maskPaths)) as T;
   if (value === null || typeof value !== 'object') return value;
   return Object.fromEntries(Object.entries(value).map(([key, child]) => [
-    maskKnownSensitiveValues(key, credentials), protectSettingValues(child, credentials),
+    maskText(key, true), protectSettingValues(child, credentials, maskPaths),
   ])) as T;
 }
 
@@ -193,7 +197,7 @@ async function consultSettings(directory: string, target: SettingsYamlTarget, bo
   try {
     credentials = settingsCredentialValues(scopes);
     for (const [file, source] of scopes) {
-      listSettingsLocalPaths(parseSettingsYaml(source).toJS(), file).forEach(registerPath);
+      listSettingsLocalPaths(parseSettingsYaml(source, { file }).toJS(), file).forEach(registerPath);
     }
   } catch { throw settingsChatConfigFailed(); }
   const textCredentials = new Set(credentials);
@@ -263,7 +267,7 @@ async function consultSettings(directory: string, target: SettingsYamlTarget, bo
       throw new DashboardSettingsError(413, 'YAML の下書きが大きすぎます。', undefined, { key: 'settings.draftLimit' });
     }
     for (const value of restoration.credentials) textCredentials.add(value);
-    listSettingsLocalPaths(parseSettingsYaml(restored).toJS(), target.file).forEach(registerPath);
+    listSettingsLocalPaths(parseSettingsYaml(restored, { file: target.file }).toJS(), target.file).forEach(registerPath);
     if (historyToProtect !== undefined) {
       // Re-editing can lead to a new turn without the current path selection.
       const safeUserMessage = limitSettingsChatText(maskChatText(message, [...privatePaths, ...presentSharedPaths]));
@@ -282,8 +286,8 @@ async function consultSettings(directory: string, target: SettingsYamlTarget, bo
   let savedContext: ReturnType<typeof savedSettingsContext>;
   let draft: unknown;
   try {
-    savedContext = savedSettingsContext(directory, target, scope, sharedPaths, credentials);
-    draft = settingsModelValues(protectedDraft.content, target.file, sharedPaths);
+    savedContext = savedSettingsContext(directory, target, scope, presentSharedPaths, credentials);
+    draft = settingsModelValues(protectedDraft.content, target.file, presentSharedPaths);
   } catch {
     signal.throwIfAborted();
     throw settingsChatConfigFailed();
@@ -315,9 +319,11 @@ async function consultSettings(directory: string, target: SettingsYamlTarget, bo
     const cwd = await mkdtemp(join(tmpdir(), 'takt-settings-chat-'));
     try {
       updateTextCredentials();
+      const maskPaths = settingsLocalPathMask(privatePaths, presentSharedPaths);
       const prompt = JSON.stringify({
         file: target.file, scope: target.scope, guide: settingsFields(target.file, target.scope),
-        draft: protectSettingValues(draft, textCredentials), savedSettings: protectSettingValues(savedSettings, textCredentials),
+        draft: protectSettingValues(draft, textCredentials, maskPaths),
+        savedSettings: protectSettingValues(savedSettings, textCredentials, maskPaths),
         message: redact(message), history: safeTurns(history),
       });
       const result = await executeIsolatedStructuredInternalAgent(systemPrompt, prompt, outputSchema, {
@@ -396,7 +402,7 @@ async function checkConsultedFile(target: SettingsYamlTarget, revision: string) 
 async function readConsultationScope(directory: string, target: SettingsYamlTarget, snapshot: Awaited<ReturnType<typeof readSettingsYaml>>,
   revision: string, signal: AbortSignal) {
   const scope = await readSettingsScope(directory, target, snapshot).then((scope) => {
-    for (const [, content] of settingsScopeSources(scope)) parseSettingsYaml(content).toJS();
+    for (const [file, content] of settingsScopeSources(scope)) parseSettingsYaml(content, { file }).toJS();
     return scope;
   }).catch(() => {
     signal.throwIfAborted();
@@ -414,7 +420,7 @@ function buildProposal(draft: string, original: string, target: SettingsYamlTarg
   const changes: SettingsChange[] = [];
   const knownPaths = new Set<string>();
   let content = draft;
-  const originalNode = parseSettingsYaml(draft).contents;
+  const originalNode = parseSettingsYaml(draft, { file: target.file }).contents;
   const emptyRuntime = target.file === 'runtime.yaml' && (!isMap(originalNode) || originalNode.items.length === 0);
   try {
     for (const patch of patches) {
@@ -425,7 +431,7 @@ function buildProposal(draft: string, original: string, target: SettingsYamlTarg
       const key = JSON.stringify(path);
       if (knownPaths.has(key)) throw new SettingsPatchError(path);
       knownPaths.add(key);
-      const applied = applySettingsYamlPatch(content, patch);
+      const applied = applySettingsYamlPatch(content, patch, file);
       if (content !== applied.content) {
         content = applied.content;
         changes.push(applied.change);
