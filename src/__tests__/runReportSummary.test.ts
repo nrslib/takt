@@ -77,10 +77,16 @@ describe('run report summary', () => {
 
   it.each([
     ['Requirement Decision Grounds', 'Subject', 'Status', 'Grounds', 'satisfied', 'not verified',
-      'Not verified because CI was unavailable', 'Test confirms the `not verified` label', '`not verified` appears in the passing snapshot'],
+      'Not verified because CI was unavailable', 'Not verified (CI was unavailable). Retry once CI runs.',
+      'Test confirms the `not verified` label', '`not verified` appears in the passing snapshot', 'Not verified label is displayed',
+      'Not verified, CI was unavailable'],
     ['要件との照合', '対象', '状態', '根拠', '充足', '未確認：実行環境が必要',
-      '未確認（実行環境なし）', 'テストで「未確認」の表示を確認', '「未確認」の表示をスナップショットで確認'],
-  ])('requires verification evidence in the %s table', (section, subject, status, grounds, satisfied, unverified, withReason, verified, quoted) => {
+      '未確認（実行環境なし）', '未確認（実行環境なし）。次回CIで実行する。',
+      'テストで「未確認」の表示を確認', '「未確認」の表示をスナップショットで確認',
+      '未確認（状態ラベル）が表示されることを snapshot.test.ts:10 で確認', '未確認、実行環境なし'],
+  ])('requires verification evidence in the %s table', (
+    section, subject, status, grounds, satisfied, unverified, withReason, withFollowUp, verified, quoted, leadingLabel, commaReason,
+  ) => {
     const filename = 'review-resolution.md';
     const content = [
       `## ${section}`,
@@ -88,19 +94,25 @@ describe('run report summary', () => {
       '| --- | --- | --- |',
       `| Reliable output | ${satisfied} | ${verified} |`,
       `| Verified label | ${satisfied} | ${quoted} |`,
+      `| Leading label | ${satisfied} | ${leadingLabel} |`,
       `| Missing result | ${satisfied} | |`,
       `| Explicitly unverified | ${satisfied} | ${unverified} |`,
       `| Unavailable verification | ${satisfied} | ${withReason} |`,
+      `| Follow-up after declaration | ${satisfied} | ${withFollowUp} |`,
+      `| Comma before reason | ${satisfied} | ${commaReason} |`,
     ].join('\n');
     const reports = [{ filename, content }];
-    expect(readRunRequirementResults(reports)).toEqual([
+    expect.soft(readRunRequirementResults(reports)).toEqual([
       { criterion: 'Reliable output', result: `${satisfied} · ${verified} · ${filename}` },
       { criterion: 'Verified label', result: `${satisfied} · ${quoted} · ${filename}` },
+      { criterion: 'Leading label', result: `${satisfied} · ${leadingLabel} · ${filename}` },
       { criterion: 'Missing result', result: `Unverified · ${filename}` },
       { criterion: 'Explicitly unverified', result: `Unverified · ${unverified} · ${filename}` },
       { criterion: 'Unavailable verification', result: `Unverified · ${withReason} · ${filename}` },
+      { criterion: 'Follow-up after declaration', result: `Unverified · ${withFollowUp} · ${filename}` },
+      { criterion: 'Comma before reason', result: `Unverified · ${commaReason} · ${filename}` },
     ]);
-    expect(summarizeRunReports(reports)?.fulfilledRequirements).toEqual(['Reliable output', 'Verified label']);
+    expect(summarizeRunReports(reports)?.fulfilledRequirements).toEqual(['Reliable output', 'Verified label', 'Leading label']);
     const statusOnly = [`## ${section}`, `| ${subject} | ${status} |`, '| --- | --- |', `| Reported result | ${satisfied} |`].join('\n');
     expect(summarizeRunReports([{ filename, content: statusOnly }])?.fulfilledRequirements).toEqual(['Reported result']);
   });

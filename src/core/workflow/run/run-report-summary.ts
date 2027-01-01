@@ -238,7 +238,11 @@ function cleanCell(value: string | undefined): string {
 }
 
 function hasRequirementEvidence(evidence: string): boolean {
-  return evidence !== '' && !/^(?:not verified|unverified|未確認)(?:$|[\s:：,、。(（]|\.(?:$|\s))/iu.test(evidence);
+  const continuation = /^(?:not verified|unverified|未確認)(.*)$/iu.exec(evidence)?.[1];
+  if (continuation === undefined) return evidence !== '';
+  const introducesReason = /^(?:\s*[:：,、]|\s+because(?=\s|$))/iu.test(continuation);
+  const endsDeclaration = /^\s*(?:\([^()]*\)|（[^（）]*）)?\s*(?:$|。|\.(?=\s|$))/u.test(continuation);
+  return !introducesReason && !endsDeclaration;
 }
 
 function fulfilledRequirements(lines: readonly string[]): string[] {
