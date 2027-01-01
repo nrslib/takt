@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createWorkspace, readWorkspace, removeWorkspaceRepository,
@@ -13,6 +13,10 @@ import {
   replaceEpicMember, startEpicVerification, updateEpicDefinition,
 } from '../infra/epics/index.js';
 import { GoalStore } from '../infra/goals/store.js';
+import { FileAsyncLock } from '../infra/daemon/lock.js';
+import { installDaemonErrorLog } from '../infra/daemon/diagnostics.js';
+import * as daemonFiles from '../infra/daemon/privateFile.js';
+import * as privateFiles from '../shared/utils/private-file.js';
 import { GitHubProvider } from '../infra/github/GitHubProvider.js';
 import { GitLabProvider } from '../infra/gitlab/GitLabProvider.js';
 import { addManagerRepository, removeManagerRepository } from '../features/manager/workspaceOperations.js';
@@ -138,6 +142,77 @@ describe('workspace Epic service and lifecycle', () => {
 
   afterAll(() => {
     if (template !== undefined) rmSync(template.directory, { recursive: true, force: true });
+  });
+
+  it.each([3_000, 4_000])('measures Epic creation and accumulates verification writes after %i ms of lock wait', async (waitMs) => {
+    let now = 0;
+    const messages: string[] = [];
+    const restore = installDaemonErrorLog(async () => {}, async (message) => { messages.push(message); });
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    const acquire = FileAsyncLock.prototype.acquire;
+    vi.spyOn(FileAsyncLock.prototype, 'acquire').mockImplementation(async function (this: FileAsyncLock, path, options) {
+      const release = await acquire.call(this, path, options);
+      if (basename(path) === 'epics.lock') now += waitMs;
+      return release;
+    });
+    const create = privateFiles.writeNewPrivateFileWithMode;
+    vi.spyOn(privateFiles, 'writeNewPrivateFileWithMode').mockImplementation((path, ...args) => {
+      if (basename(path) === 'epic.json') now += 2_000;
+      create(path, ...args);
+    });
+    const save = privateFiles.writePrivateFile;
+    const writes = vi.spyOn(privateFiles, 'writePrivateFile').mockImplementation((path, ...args) => {
+      if (basename(path) === 'epic.json') now += 1_000;
+      save(path, ...args);
+    });
+    const diagnostic = 'Daemon storage exclusive attempt=1 outcome=saved lockWaitMs=4000 writeMs=2000';
+    try {
+      const created = await createEpic({ ...owner(), ...epicDefinition(), reason: 'Measure creation' });
+      expect(await getEpic({ ...owner(), epicId: created.id })).toEqual(created);
+      expect(messages.splice(0)).toEqual(waitMs === 4_000 ? [diagnostic] : []);
+      await addFirstMember();
+      expect(messages.splice(0)).toEqual([]);
+      const before = writes.mock.calls.length;
+      await updateEpicDefinition({ ...context(), changes: { objective: epicDefinition().objective }, reason: 'No change' });
+      expect(writes.mock.calls).toHaveLength(before);
+      expect(messages.splice(0)).toEqual([]);
+      const run = await startEpicVerification(context());
+      expect(writes.mock.calls.slice(before).filter(([path]) => basename(path) === 'epic.json')).toHaveLength(2);
+      expect((await read()).verificationRuns).toContainEqual(expect.objectContaining({ id: run.id }));
+      expect(messages).toEqual(waitMs === 4_000 ? [diagnostic] : []);
+    } finally { restore(); }
+  });
+
+  it('measures the workspace replacement under the Epic lock and skips a rejected removal', async () => {
+    const unfinished = { ...goalRecord(), id: secondGoalId };
+    await new GoalStore(repositoryA).create(unfinished);
+    const path = join(globalConfigDirectory, 'workspaces', workspaceId, 'workspace.json');
+    const before = readFileSync(path);
+    let now = 0;
+    const messages: string[] = [];
+    const restore = installDaemonErrorLog(async () => {}, async (message) => { messages.push(message); });
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    const acquire = FileAsyncLock.prototype.acquire;
+    vi.spyOn(FileAsyncLock.prototype, 'acquire').mockImplementation(async function (this: FileAsyncLock, file, options) {
+      const release = await acquire.call(this, file, options);
+      if (basename(file) === 'epics.lock') now += 4_000;
+      return release;
+    });
+    const write = daemonFiles.writePrivateFile;
+    const writes = vi.spyOn(daemonFiles, 'writePrivateFile').mockImplementation(async (file, ...args) => {
+      if (file === path) now += 2_000;
+      await write(file, ...args);
+    });
+    try {
+      await expect(removeManagerRepository(assignment, repositoryA, globalConfigDirectory)).rejects.toThrow(/unfinished goals/);
+      expect(readFileSync(path)).toEqual(before);
+      expect(messages).toEqual([]);
+      const saved = await removeManagerRepository(assignment, repositoryB, globalConfigDirectory);
+      expect(saved.repositoryDirectories).toEqual([repositoryA]);
+      expect(await readWorkspace(globalConfigDirectory, workspaceId)).toEqual(saved);
+      expect(writes.mock.calls.filter(([file]) => file === path)).toHaveLength(1);
+      expect(messages).toEqual(['Daemon storage exclusive attempt=1 outcome=saved lockWaitMs=4000 writeMs=2000']);
+    } finally { restore(); }
   });
 
   it('saves distinct Epic IDs and reloads both definitions through the public service', async () => {

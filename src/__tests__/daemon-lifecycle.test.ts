@@ -1,17 +1,19 @@
 import { EventEmitter } from 'node:events';
 import { mkdir, rm, symlink, writeFile } from 'node:fs/promises';
+import * as files from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { daemonEntryPath, ensureDaemon, runDaemonForeground, stopDaemon } from '../features/daemon/lifecycle.js';
+import { connectOrStartIndependentDaemon, daemonEntryPath, ensureDaemon, runDaemonForeground, stopDaemon } from '../features/daemon/lifecycle.js';
 import type { DaemonOwner } from '../infra/daemon/owner.js';
 import { packageVersion } from '../shared/package-info.js';
 import { withExecutionEnvironment } from '../shared/utils/execution-env.js';
 import { enterCentralExecution } from '../shared/utils/child-process-env.js';
+import { FileAsyncLock } from '../infra/daemon/lock.js';
 
 const doubles = vi.hoisted(() => ({
   read: vi.fn(), running: vi.fn(), remove: vi.fn(), spawn: vi.fn(),
   open: vi.fn(), close: vi.fn(), delay: vi.fn(), directory: vi.fn(),
-  ready: vi.fn(), entry: vi.fn<() => string | undefined>(),
+  ready: vi.fn(), startupDeadline: vi.fn(), entry: vi.fn<() => string | undefined>(),
 }));
 vi.mock('node:url', async (original) => {
   const actual = await original<typeof import('node:url')>();
@@ -21,11 +23,14 @@ vi.mock('../infra/daemon/ipcEndpoint.js', () => ({ resolveDaemonConfigDirectory:
 vi.mock('../features/daemon/conversationReadiness.js', () => ({ connectConversationIpc: doubles.ready }));
 vi.mock('../infra/daemon/owner.js', () => ({
   readDaemonOwner: doubles.read, isDaemonOwnerRunning: doubles.running, removeDaemonOwner: doubles.remove,
+  readDaemonStartupDeadline: doubles.startupDeadline,
 }));
 vi.mock('node:child_process', () => ({ spawn: doubles.spawn }));
 vi.mock('node:fs/promises', async (original) => ({ ...await original<typeof import('node:fs/promises')>(), open: doubles.open }));
 vi.mock('node:timers/promises', () => ({ setTimeout: doubles.delay }));
-vi.mock('../infra/daemon/privateFile.js', () => ({ ensurePrivateDirectory: doubles.directory }));
+vi.mock('../infra/daemon/privateFile.js', async (original) => ({
+  ...await original<typeof import('../infra/daemon/privateFile.js')>(), ensurePrivateDirectory: doubles.directory,
+}));
 vi.mock('../shared/utils/cli-invocation.js', () => ({ resolveCliInvocation: () => ({ cliPath: daemonEntryPath(), args: [daemonEntryPath()] }) }));
 
 const owner: DaemonOwner = {
@@ -33,19 +38,21 @@ const owner: DaemonOwner = {
 };
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 let socket: { destroy: ReturnType<typeof vi.fn> };
-let child: EventEmitter & { pid: number; exitCode: number | null; signalCode: string | null; unref: ReturnType<typeof vi.fn> };
+let child: EventEmitter & { pid: number; exitCode: number | null; signalCode: string | null; unref: ReturnType<typeof vi.fn>; kill: ReturnType<typeof vi.fn> };
 
 beforeEach(() => {
   vi.restoreAllMocks();
   vi.clearAllMocks();
   doubles.read.mockReset().mockReturnValue(undefined);
+  doubles.startupDeadline.mockReset().mockResolvedValue(undefined);
+  doubles.remove.mockReset();
   doubles.entry.mockReset();
   doubles.running.mockReset().mockReturnValue(true);
   socket = { destroy: vi.fn() };
   doubles.ready.mockReset().mockResolvedValue(socket);
   doubles.open.mockResolvedValue({ fd: 42, close: doubles.close });
   doubles.delay.mockReset().mockResolvedValue(undefined);
-  child = Object.assign(new EventEmitter(), { pid: owner.pid, exitCode: null, signalCode: null, unref: vi.fn() });
+  child = Object.assign(new EventEmitter(), { pid: owner.pid, exitCode: null, signalCode: null, unref: vi.fn(), kill: vi.fn() });
   doubles.spawn.mockReset().mockImplementation(() => {
     queueMicrotask(() => { doubles.read.mockReturnValue(owner); child.emit('spawn'); });
     return child;
@@ -148,6 +155,112 @@ it('waits for authenticated IPC readiness even when the matching owner is alread
   expect(doubles.spawn).not.toHaveBeenCalled();
 });
 
+const startupEntrypoints = [
+  { mode: 'managed', open: (directory: string) => ensureDaemon({ retainConnection: true, configDirectory: directory }), hello: [] },
+  { mode: 'resident', open: connectOrStartIndependentDaemon, hello: ['director'] },
+];
+
+it.each(startupEntrypoints.flatMap((entry) => [100_000, 110_000].map((readyAt) => ({ ...entry, readyAt }))))(
+  '$mode start with registration at 90 seconds waits for IPC at $readyAt ms', async ({ open, hello, readyAt }) => {
+    let now = 0;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    doubles.delay.mockImplementation(async (ms: number) => { now += ms; });
+    doubles.read.mockImplementation(() => now < 90_000 ? undefined : owner);
+    doubles.startupDeadline.mockResolvedValue(500_000);
+    doubles.spawn.mockImplementation(() => {
+      queueMicrotask(() => child.emit('spawn'));
+      return child;
+    });
+    let firstProbe: number | undefined;
+    doubles.ready.mockImplementation(async () => {
+      firstProbe ??= now;
+      return now >= readyAt ? socket : undefined;
+    });
+
+    await expect(open(process.env.TAKT_CONFIG_DIR!)).resolves.toBe(socket);
+
+    expect(firstProbe).toBe(90_000);
+    expect(now).toBe(readyAt);
+    expect(doubles.ready).toHaveBeenLastCalledWith(process.env.TAKT_CONFIG_DIR, owner, ...hello);
+    expect(doubles.startupDeadline).toHaveBeenLastCalledWith(process.env.TAKT_CONFIG_DIR, owner);
+    expect(doubles.spawn).toHaveBeenCalledOnce();
+    expect(child.kill).not.toHaveBeenCalled();
+  },
+);
+
+it.each(startupEntrypoints.flatMap((entry) => [4_000, 6_000].map((readyAt) => ({ ...entry, readyAt }))))(
+  '$mode attachment waits for initializing owner IPC at $readyAt ms', async ({ open, hello, readyAt }) => {
+    let now = 0;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    doubles.delay.mockImplementation(async (ms: number) => { now += ms; });
+    doubles.read.mockReturnValue(owner);
+    doubles.startupDeadline.mockResolvedValue(10_000);
+    doubles.ready.mockImplementation(async () => now >= readyAt ? socket : undefined);
+
+    await expect(open(process.env.TAKT_CONFIG_DIR!)).resolves.toBe(socket);
+
+    expect(now).toBe(readyAt);
+    expect(doubles.ready).toHaveBeenLastCalledWith(process.env.TAKT_CONFIG_DIR, owner, ...hello);
+    expect(doubles.spawn).not.toHaveBeenCalled();
+    expect(doubles.remove).not.toHaveBeenCalled();
+  },
+);
+
+it.each(startupEntrypoints.flatMap((entry) => [true, false].map((alreadyRegistered) => ({ ...entry, alreadyRegistered }))))(
+  '$mode follows progress until IPC is ready beyond the original deadline (registered=$alreadyRegistered)', async ({ open, alreadyRegistered }) => {
+    let now = 0;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    doubles.delay.mockImplementation(async (ms: number) => { now += ms; });
+    if (alreadyRegistered) doubles.read.mockReturnValue(owner);
+    doubles.startupDeadline.mockImplementation(async () => {
+      if (now < 145_000) return 159_000;
+      if (now < 262_000) return 274_000;
+      if (now < 380_000) return 391_000;
+      return now < 435_000 ? 509_000 : undefined;
+    });
+    doubles.ready.mockImplementation(async () => now >= 435_000 ? socket : undefined);
+
+    await expect(open(process.env.TAKT_CONFIG_DIR!)).resolves.toBe(socket);
+
+    expect(now).toBe(435_000);
+    expect(child.kill).not.toHaveBeenCalled();
+    expect(doubles.spawn).toHaveBeenCalledTimes(alreadyRegistered ? 0 : 1);
+  },
+);
+
+it.each(startupEntrypoints.flatMap((entry) => [true, false].map((alreadyRegistered) => ({ ...entry, alreadyRegistered }))))(
+  '$mode fails after the last progress deadline if recovery stalls (registered=$alreadyRegistered)', async ({ open, alreadyRegistered }) => {
+    let now = 0;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    doubles.delay.mockImplementation(async (ms: number) => { now += ms; });
+    if (alreadyRegistered) doubles.read.mockReturnValue(owner);
+    doubles.startupDeadline.mockImplementation(async () => now < 145_000 ? 159_000 : now < 274_000 ? 274_000 : undefined);
+    doubles.ready.mockResolvedValue(undefined);
+
+    await expect(open(process.env.TAKT_CONFIG_DIR!)).rejects.toThrow();
+
+    expect(now).toBe(274_000);
+    expect(child.kill).toHaveBeenCalledTimes(alreadyRegistered ? 0 : 1);
+    expect(doubles.remove).not.toHaveBeenCalled();
+  },
+);
+
+it.each(startupEntrypoints)('limits a $mode attachment without startup evidence to five seconds', async ({ open }) => {
+  let now = 0;
+  vi.spyOn(Date, 'now').mockImplementation(() => now);
+  const kill = vi.spyOn(process, 'kill').mockReturnValue(true);
+  doubles.delay.mockImplementation(async (ms: number) => { now += ms; });
+  doubles.read.mockReturnValue(owner);
+  doubles.ready.mockResolvedValue(undefined);
+
+  await expect(open(process.env.TAKT_CONFIG_DIR!)).rejects.toThrow();
+
+  expect(now).toBe(5_000);
+  expect(kill).not.toHaveBeenCalled();
+  expect(doubles.remove).not.toHaveBeenCalled();
+  expect(doubles.spawn).not.toHaveBeenCalled();
+});
+
 it('starts detached and confirms its own owner record before returning', async () => {
   let recorded = false;
   doubles.read.mockImplementation(() => recorded ? owner : undefined);
@@ -240,11 +353,36 @@ it('bounds IPC readiness waiting for the winning daemon after its own child exit
 
   await expect(ensureDaemon()).rejects.toThrow();
 
-  expect(now).toBe(5_000);
+  expect(now).toBe(104_000);
   expect(doubles.ready).toHaveBeenCalledWith(process.env.TAKT_CONFIG_DIR, winner);
   expect(doubles.spawn).toHaveBeenCalledOnce();
   expect(doubles.remove).not.toHaveBeenCalled();
   expect(doubles.close).toHaveBeenCalledExactlyOnceWith();
+});
+
+it('keeps the first startup deadline when its child exits and a different owner appears', async () => {
+  const winner = { ...owner, pid: owner.pid + 1 };
+  let now = 0;
+  vi.spyOn(Date, 'now').mockImplementation(() => now);
+  doubles.delay.mockImplementation(async (ms: number) => {
+    now += ms;
+    if (now >= 110_000) child.exitCode = 0;
+  });
+  doubles.running.mockImplementation((candidate: DaemonOwner) => candidate.pid === winner.pid || now < 110_000);
+  doubles.spawn.mockImplementation(() => {
+    queueMicrotask(() => { doubles.read.mockImplementation(() => now >= 110_000 ? winner : owner); child.emit('spawn'); });
+    return child;
+  });
+  doubles.startupDeadline.mockImplementation(async (_directory, candidate: DaemonOwner) => candidate.pid === owner.pid ? 112_000 : 500_000);
+  doubles.ready.mockImplementation(async (_directory, candidate: DaemonOwner) =>
+    candidate.pid === winner.pid && now >= 113_000 ? socket : undefined);
+
+  await expect(ensureDaemon()).rejects.toThrow();
+
+  expect(now).toBe(112_000);
+  expect(doubles.ready).toHaveBeenLastCalledWith(process.env.TAKT_CONFIG_DIR, winner);
+  expect(child.kill).not.toHaveBeenCalled();
+  expect(doubles.remove).not.toHaveBeenCalled();
 });
 
 it.each([{ version: 'old-version' }, { cliPath: '/old/cli.js' }])('stops the old daemon before replacing a differing owner: %j', async (difference) => {
@@ -252,13 +390,19 @@ it.each([{ version: 'old-version' }, { cliPath: '/old/cli.js' }])('stops the old
   doubles.entry.mockReturnValue(entry('takt-custom-a'));
   const old = { ...owner, cliPath: entry('takt-custom-a'), ...difference, pid: 1234 };
   doubles.read.mockReturnValue(old);
-  let oldRunning = true;
-  doubles.running.mockImplementation((candidate: DaemonOwner) => candidate.pid !== old.pid || oldRunning);
-  const kill = vi.spyOn(process, 'kill').mockImplementation(() => { oldRunning = false; return true; });
+  let now = 0;
+  vi.spyOn(Date, 'now').mockImplementation(() => now);
+  doubles.running.mockImplementation((candidate: DaemonOwner) => candidate.pid !== old.pid || now < 31_000);
+  doubles.delay.mockImplementation(async (ms: number) => {
+    expect(doubles.spawn).not.toHaveBeenCalled();
+    now += ms;
+  });
+  const kill = vi.spyOn(process, 'kill').mockReturnValue(true);
   await ensureDaemon();
+  expect(now).toBe(31_000);
   expect(kill).toHaveBeenCalledExactlyOnceWith(old.pid, 'SIGTERM');
   expect(kill.mock.invocationCallOrder[0]).toBeLessThan(doubles.spawn.mock.invocationCallOrder[0]!);
-  expect(doubles.remove).toHaveBeenCalledWith(process.env.TAKT_CONFIG_DIR, old, expect.objectContaining({ timeoutMs: 5000 }));
+  expect(doubles.remove).toHaveBeenCalledWith(process.env.TAKT_CONFIG_DIR, old, expect.any(AbortSignal));
   expect(doubles.spawn).toHaveBeenCalledOnce();
 });
 
@@ -416,6 +560,47 @@ it('does not signal an absent or dead owner', async () => {
   expect(doubles.remove).toHaveBeenCalledOnce();
 });
 
+it.each(['stop', 'reconnect', 'mismatched', 'connected'] as const)(
+  'persists owner removal diagnostics through the CLI lifecycle (%s)', async (mode) => {
+    const directory = process.env.TAKT_CONFIG_DIR!;
+    const logs = join(directory, 'daemon-logs');
+    const path = join(directory, 'daemon.json');
+    const saved = mode === 'mismatched' ? { ...owner, identity: { startTime: 'replacement' } } : owner;
+    await mkdir(logs, { recursive: true });
+    await writeFile(path, JSON.stringify(saved), { mode: 0o600 });
+    const actualOwner = await vi.importActual<typeof import('../infra/daemon/owner.js')>('../infra/daemon/owner.js');
+    const actualFs = await vi.importActual<typeof files>('node:fs/promises');
+    doubles.open.mockImplementation((...args: Parameters<typeof files.open>) =>
+      String(args[0]).includes('daemon-start-') ? Promise.resolve({ fd: 42, close: doubles.close }) : actualFs.open(...args));
+    doubles.read.mockReturnValue(owner);
+    doubles.remove.mockImplementation(actualOwner.removeDaemonOwner);
+    vi.spyOn(FileAsyncLock.prototype, 'acquire').mockResolvedValue(async () => {});
+    let elapsed = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => elapsed);
+    vi.spyOn(files, 'unlink').mockImplementation(async (target) => {
+      await actualFs.unlink(target);
+      if (target === path) elapsed += 6_000;
+    });
+    if (mode === 'stop' || mode === 'mismatched') {
+      doubles.running.mockResolvedValue(false);
+      await stopDaemon();
+    } else {
+      if (mode === 'reconnect') doubles.running.mockResolvedValueOnce(true).mockResolvedValueOnce(false).mockResolvedValueOnce(false);
+      await ensureDaemon();
+      expect(socket.destroy).toHaveBeenCalledOnce();
+    }
+    const messages = await Promise.all((await files.readdir(logs)).filter((file) => file.endsWith('.json')).map(async (file) =>
+      (JSON.parse(await files.readFile(join(logs, file), 'utf8')) as { message: string }).message));
+    if (mode === 'stop' || mode === 'reconnect') {
+      await expect(files.readFile(path)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(messages).toEqual(['Daemon storage owner-remove attempt=1 outcome=saved lockWaitMs=0 writeMs=6000']);
+    } else {
+      expect(JSON.parse(await files.readFile(path, 'utf8'))).toEqual(saved);
+      expect(messages).toEqual([]);
+    }
+  },
+);
+
 it('propagates spawn failure and closes the log descriptor', async () => {
   const failure = new Error('spawn failed');
   doubles.spawn.mockImplementation(() => {
@@ -435,14 +620,24 @@ it('rejects startup when the child exits without an owner record', async () => {
   expect(doubles.close).toHaveBeenCalledWith();
 });
 
-it.each(['start', 'stop'] as const)('keeps waiting bounded when %s cannot be confirmed', async (operation) => {
+it.each([
+  { operation: 'registration', deadline: 104_000 },
+  { operation: 'initialization', deadline: 411_000 },
+  { operation: 'stop', deadline: 218_000 },
+])('keeps waiting bounded when $operation cannot be confirmed', async ({ operation, deadline }) => {
   let now = 0;
   vi.spyOn(Date, 'now').mockImplementation(() => now);
   doubles.delay.mockImplementation(async (ms: number) => { now += ms; });
   const kill = vi.spyOn(process, 'kill').mockReturnValue(true);
-  if (operation === 'start') {
-    doubles.spawn.mockImplementation(() => { queueMicrotask(() => child.emit('spawn')); return child; });
+  if (operation !== 'stop') {
+    if (operation === 'registration') {
+      doubles.spawn.mockImplementation(() => { queueMicrotask(() => child.emit('spawn')); return child; });
+    } else {
+      doubles.startupDeadline.mockResolvedValue(deadline);
+      doubles.ready.mockResolvedValue(undefined);
+    }
     await expect(ensureDaemon()).rejects.toThrow();
+    expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGTERM');
     expect(doubles.close).toHaveBeenCalledWith();
   } else {
     doubles.read.mockReturnValue(owner);
@@ -450,7 +645,7 @@ it.each(['start', 'stop'] as const)('keeps waiting bounded when %s cannot be con
     expect(kill).toHaveBeenCalledOnce();
     expect(doubles.remove).not.toHaveBeenCalled();
   }
-  expect(now).toBe(operation === 'start' ? 5_000 : 30_000);
+  expect(now).toBe(deadline);
 });
 
 it('allows child shutdown grace, forced termination and cleanup before confirming stop', async () => {

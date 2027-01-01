@@ -10,6 +10,7 @@ import {
   type OpenCodeCompactSessionOptions,
 } from '../opencode/index.js';
 import { keepsOpenCodeAllowedToolWithoutEdit, toOpenCodeMcpToolName } from '../opencode/allowedTools.js';
+import { parseMcpToolName } from './mcp/tool-name.js';
 import { createCompactionAssessor, resumeCompactedSession } from './compaction-recovery.js';
 import { resolveOpenCodeAllowedPermissions } from '../opencode/types.js';
 import { resolveOpenCodeRuntime } from '../opencode/runtime.js';
@@ -70,9 +71,14 @@ function toOpenCodeOptions(options: ProviderCallOptions): OpenCodeCallOptions {
     return true;
   });
   const conversationMcp = options.preparedMcp?.conversationMcpPermissions;
-  const allowedMcpTools = (strictTools ?? conversationMcp?.tools)
+  const trustedMcpTools = strictTools ?? conversationMcp?.tools;
+  const allowedMcpTools = trustedMcpTools
     ?.map(toOpenCodeMcpToolName)
     .filter((tool): tool is string => tool !== undefined);
+  const allowedMcpToolServers = trustedMcpTools?.flatMap((tool) => {
+    const parsed = parseMcpToolName(tool.trim());
+    return parsed !== undefined && toOpenCodeMcpToolName(tool) !== undefined ? [parsed.serverName] : [];
+  });
   const allowedMcpServers = strictTools === undefined ? conversationMcp?.serverNames : undefined;
   if (options.imageAttachments && options.imageAttachments.length > 0) {
     log.info('OpenCode provider does not support imageAttachments; ignoring');
@@ -97,6 +103,7 @@ function toOpenCodeOptions(options: ProviderCallOptions): OpenCodeCallOptions {
     allowedTools: openCodeAllowedTools,
     ...(strictTools === undefined ? {} : { strictToolAllowlist: strictTools }),
     ...(allowedMcpTools === undefined ? {} : { allowedMcpTools }),
+    ...(allowedMcpToolServers === undefined ? {} : { allowedMcpToolServers }),
     ...(allowedMcpServers === undefined ? {} : { allowedMcpServers }),
     permissionMode: options.permissionMode,
     internalAgentIsolation: options.internalAgentIsolation,

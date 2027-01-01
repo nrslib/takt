@@ -6,11 +6,23 @@ import { isMcpCredentialKey, mcpCredentialArguments, mcpUrlCredentials } from '.
 const executionCredentials = new WeakMap<McpServerConfig, {
   nativeEnv: Record<string, string>;
   values: readonly string[];
+  hasFileHeader: boolean;
 }>();
 const AUTHORIZATION_HEADER = /^(?:proxy-)?authorization$/iu;
 
-export function recordMcpExecutionCredentials(server: McpServerConfig, nativeEnv: Record<string, string>, values: readonly string[]): void {
-  if (values.length > 0) executionCredentials.set(server, { nativeEnv, values });
+export function recordMcpExecutionCredentials(
+  server: McpServerConfig,
+  credentials: { nativeEnv: Record<string, string>; values: readonly string[]; hasFileHeader: boolean },
+): void {
+  if (credentials.values.length > 0) executionCredentials.set(server, credentials);
+}
+
+export function getMcpFileHeaderCredentials(server: McpServerConfig): {
+  nativeEnv: Readonly<Record<string, string>>;
+  values: readonly string[];
+} | undefined {
+  const credentials = executionCredentials.get(server);
+  return credentials?.hasFileHeader ? credentials : undefined;
 }
 
 export function mcpExecutionCredentials(servers: Record<string, McpServerConfig>): {
@@ -76,7 +88,8 @@ export function warnLegacyRuntimeCredentials(path: string, servers: Record<strin
         record(`${prefix}.headers.${key}`, value);
       }
     }
-    for (const { value, key } of mcpUrlCredentials(server.url)) {
+    for (const { start, end, key } of mcpUrlCredentials(server.url, 'warning')) {
+      const value = server.url.slice(start, end);
       if (containsLiteral(value)) record(`${prefix}.url.${key}`, value);
     }
   }

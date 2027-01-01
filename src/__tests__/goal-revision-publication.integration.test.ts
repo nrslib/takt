@@ -14,10 +14,10 @@ import { conversationId } from '../infra/conversations/identity.js';
 import { goalRecord } from './helpers/goal-fixtures.js';
 import { deferred } from './helpers/daemon-turn.js';
 
-const external = vi.hoisted(() => ({ sha: vi.fn(), command: vi.fn(), find: vi.fn(), create: vi.fn() }));
+const external = vi.hoisted(() => ({ sha: vi.fn(), refSha: vi.fn(), command: vi.fn(), find: vi.fn(), create: vi.fn() }));
 vi.mock('../infra/goals/branch-sync.js', () => ({ synchronizeGoalBranch: vi.fn(async () => {}) }));
 vi.mock('../infra/goals/git-command.js', async original => ({ ...await original<typeof import('../infra/goals/git-command.js')>(),
-  resolveGoalBranchSha: external.sha, fetchGoalIntegrationBranchSha: vi.fn(async () => 'b'.repeat(40)),
+  resolveGoalBranchSha: external.sha, readGoalRefShaSync: external.refSha, fetchGoalIntegrationBranchSha: vi.fn(async () => 'b'.repeat(40)),
   goalGitText: vi.fn(async () => ''),
   isGoalContentIncluded: vi.fn(async () => false), runGoalGit: vi.fn(async () => '') }));
 vi.mock('../infra/goals/diff-summary.js', () => ({ GOAL_DIFF_MAX_FILES: 50, readGoalDiffSummary: vi.fn(async () => ({
@@ -139,7 +139,14 @@ it.each(['failure', 'abort'] as const)('releases the PR lock after %s and retain
 
 it.each(['after release', 'before release'] as const)('completes and deletes a finished goal when deletion is %s', async timing => {
   await setup('create');
-  vi.mocked(isGoalContentIncluded).mockResolvedValueOnce(true);
+  const targetSha = 'b'.repeat(40);
+  external.sha.mockImplementation(async (_cwd, branch) => branch === 'main' ? targetSha : sha);
+  external.refSha.mockImplementation((_cwd, ref) => {
+    if (ref === 'refs/heads/main') return targetSha;
+    if (ref === 'refs/heads/' + goalRecord().branch) return sha;
+    throw new Error('Unexpected completion ref: ' + ref);
+  });
+  vi.mocked(isGoalContentIncluded).mockResolvedValue(true);
   const saved = deferred<void>();
   const resume = deferred<void>();
   const update = GoalStore.prototype.update;
@@ -149,15 +156,12 @@ it.each(['after release', 'before release'] as const)('completes and deletes a f
     return goal;
   });
   const completing = complete();
-  const result = Promise.allSettled([completing]);
-  await saved.promise;
-  expect((await store.get(goalRecord().id)).status).toBe('completed');
   try {
+    await Promise.race([saved.promise, completing.then(() => { throw new Error('Completion returned before saving the goal'); })]);
+    expect((await store.get(goalRecord().id)).status).toBe('completed');
     if (timing === 'before release') await deleteFinishedGoal(cwd, goalRecord().id, getGlobalConfigDir(), undefined);
   } finally { resume.resolve(); }
-  const [completion] = await result;
-  if (completion!.status === 'rejected') throw completion!.reason;
-  expect(completion!.value).toMatchObject({ status: 'merged' });
+  await expect(completing).resolves.toMatchObject({ status: 'merged', sha: targetSha });
   if (timing === 'after release') await deleteFinishedGoal(cwd, goalRecord().id, getGlobalConfigDir(), undefined);
   expect(await files.readGoal(cwd, goalRecord().id)).toBeUndefined();
 });

@@ -404,10 +404,13 @@ describe('settings privacy', () => {
     expect(containsSettingsCredential({ model: ['ordinary'] }, credentials)).toBe(false);
   });
 
-  it('masks a legacy credential from a diagnostic while preserving ordinary terms', () => {
+  it.each([
+    ['?token=fixture-url-value', 'fixture-url-value'],
+    ['?view=compact?auth=fixture%20url-value?detail', 'fixture url-value?detail'],
+  ])('masks a legacy credential from a diagnostic while preserving ordinary terms (%s)', (query, credential) => {
     const global = 'openai_api_key: fixture-config-value\nmodel: ordinary\n';
-    const runtime = 'mcp: {servers: {demo: {url: "https://example.invalid/mcp?token=fixture-url-value"}}}\n';
-    expect(redactSettingsDiagnostic('unknown: fixture-config-value fixture-url-value token=ordinary', [
+    const runtime = `mcp: {servers: {demo: {url: "https://example.invalid/mcp${query}"}}}\n`;
+    expect(redactSettingsDiagnostic(`unknown: fixture-config-value ${credential} token=ordinary`, [
       ['config.yaml', global], ['runtime.yaml', runtime],
     ])).toBe('unknown: [REDACTED] [REDACTED] token=ordinary');
   });

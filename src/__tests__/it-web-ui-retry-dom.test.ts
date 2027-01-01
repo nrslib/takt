@@ -6839,7 +6839,17 @@ steps:
       await page.emulateMedia({ reducedMotion: 'reduce' });
       expect(await page.evaluate("getComputedStyle(document.querySelector('.goals-drawer')).transitionDuration")).toBe('0s');
       await composer.fill('Keep the layout draft');
-      const scrollPosition = await page.evaluate<{ top: number; fromLatest: number }>(`(() => {
+      const scrollPosition = await log.evaluate((element) => {
+        const viewport = element as typeof element & EventTarget & { scrollHeight: number; clientHeight: number; scrollTop: number };
+        const maxScroll = viewport.scrollHeight - viewport.clientHeight;
+        viewport.scrollTop = Math.floor(maxScroll / 2);
+        viewport.dispatchEvent(new Event('scroll', { bubbles: true }));
+        return { maxScroll, top: viewport.scrollTop };
+      });
+      expect(scrollPosition.maxScroll).toBeGreaterThan(24);
+      expect(scrollPosition.top).toBeGreaterThan(1);
+      expect(scrollPosition.maxScroll - scrollPosition.top).toBeGreaterThan(12);
+      const offsetFromLatest = await page.evaluate<{ top: number; fromLatest: number }>(`(() => {
         const viewport = document.querySelector('#messages');
         if (viewport === null) throw new Error('Conversation log not found');
         viewport.scrollTop = Math.max(0, viewport.scrollHeight - viewport.clientHeight - 100);
@@ -6849,8 +6859,8 @@ steps:
           fromLatest: viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight,
         };
       })()`);
-      expect(scrollPosition.top).toBeGreaterThan(12);
-      expect(scrollPosition.fromLatest).toBeGreaterThan(12);
+      expect(offsetFromLatest.top).toBeGreaterThan(12);
+      expect(offsetFromLatest.fromLatest).toBeGreaterThan(12);
       await page.getByRole('button', { name: '最新の発言へ戻る' }).waitFor();
       const surfaceBeforeCollapse = (await surface.boundingBox())!.width;
       const scrollBeforeCollapse = await log.evaluate((element) => 'scrollTop' in element ? element.scrollTop : null);

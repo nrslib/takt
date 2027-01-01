@@ -140,27 +140,55 @@ export function isMcpCredentialArgument(argument: string): boolean {
 
 interface McpUrlCredential {
   readonly start: number;
-  readonly value: string;
+  readonly end: number;
   readonly key: string;
-  readonly decodedValue?: string;
 }
 
-export function mcpUrlCredentials(url: string): McpUrlCredential[] {
+type McpUrlCredentialPurpose = 'interpolation' | 'warning' | 'redaction';
+
+function collectMcpUrlCredentials(
+  url: string,
+  start: number,
+  end: number,
+  scan: 'field' | 'nested' | 'first-credential',
+  credentials: McpUrlCredential[],
+): void {
+  const pattern = scan === 'field' ? /^([^=]+)=/gu : /(?:^|[?#])([^=?#]+)=/gu;
+  let offset = start;
+  for (const field of url.slice(start, end).split('&')) {
+    for (const match of field.matchAll(pattern)) {
+      const key = new URLSearchParams(`${match[1]}=`).keys().next().value;
+      if (key !== undefined && isMcpCredentialKey(key)) {
+        credentials.push({
+          start: offset + match.index + match[0].length,
+          // A raw question mark can occur in a credential value.
+          end: offset + field.length,
+          key,
+        });
+        if (scan === 'first-credential') break;
+      }
+    }
+    offset += field.length + 1;
+  }
+}
+
+export function mcpUrlCredentials(url: string, purpose: McpUrlCredentialPurpose): McpUrlCredential[] {
   const credentials: McpUrlCredential[] = [];
   const authority = /^[^/?#]*:\/\/([^/?#]*)/.exec(url)?.[0];
   const schemeEnd = url.indexOf('://') + 3;
   const at = authority?.lastIndexOf('@') ?? -1;
   if (at >= schemeEnd) {
-    credentials.push({ start: schemeEnd, value: url.slice(schemeEnd, at), key: 'userinfo' });
+    credentials.push({ start: schemeEnd, end: at, key: 'userinfo' });
   }
   const authorityEnd = authority?.length ?? 0;
-  for (const match of url.slice(authorityEnd).matchAll(/[?&#]([^=&#?]+)=([^&#?]*)/gu)) {
-    const entry = new URLSearchParams(match[0].slice(1)).entries().next().value;
-    const value = match[2]!;
-    if (entry !== undefined && isMcpCredentialKey(entry[0])) {
-      const [key, decodedValue] = entry;
-      credentials.push({ start: authorityEnd + match.index + match[0].length - value.length, value, key, decodedValue });
-    }
+  const queryStart = url.indexOf('?', authorityEnd);
+  const fragmentStart = url.indexOf('#', authorityEnd);
+  const scan = purpose === 'interpolation' ? 'field' : purpose === 'warning' ? 'first-credential' : 'nested';
+  if (queryStart !== -1 && (fragmentStart === -1 || queryStart < fragmentStart)) {
+    collectMcpUrlCredentials(url, queryStart + 1, fragmentStart === -1 ? url.length : fragmentStart, scan, credentials);
+  }
+  if (purpose !== 'interpolation' && fragmentStart !== -1) {
+    collectMcpUrlCredentials(url, fragmentStart + 1, url.length, scan, credentials);
   }
   return credentials;
 }

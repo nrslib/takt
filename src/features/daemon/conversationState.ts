@@ -8,11 +8,12 @@ import { isDirectorDelegation } from '../../core/daemon/managerResult.js';
 import { eventGoalReference, type TurnEvent } from '../../core/daemon/events.js';
 import { DaemonPersistedFiles } from '../../infra/daemon/persistedFiles.js';
 import { globalDaemonConfiguration, readDaemonConfiguration } from './configuration.js';
-import type { ConversationSnapshotRequest, ConversationTurn, ConversationTurns, ConversationOwner } from '../../core/daemon/ports.js';
+import type { ConversationSnapshotRequest, ConversationTurn, ConversationTurns, ConversationOwner, EventRestoreProgress, TrackSlackPost } from '../../core/daemon/ports.js';
 import { conversationMessage, transcriptResultOf, usesProposalResultForTranscript, type ConversationSnapshot, type TurnIdentity, type TurnResult, type TurnStart } from '../../core/daemon/messages.js';
 import { ConversationStateStore } from '../../infra/daemon/conversationStateStore.js';
 import { DaemonDisplayFiles } from '../../infra/daemon/displayFiles.js';
 import { DaemonNotifications, managerResultNotificationId, type NotificationHistoryProjection } from '../../infra/daemon/notifications.js';
+import { readForSettlement } from '../../infra/daemon/io.js';
 import { conversationId } from '../../infra/conversations/identity.js';
 import type { ConversationAssignment } from '../../infra/conversations/schema.js';
 import type { ConversationState, OutputVersion, PortOutput, SnapshotItem } from '../manager/conversationPort.js';
@@ -59,6 +60,9 @@ interface RunningTurn {
   tools?: ToolTurn;
 }
 
+type ConversationOutputDelivery = (
+  id: string, output: PortOutput, version: OutputVersion, signal?: AbortSignal, trackSlackPost?: TrackSlackPost,
+) => Promise<void>;
 type WebHistoryNotice = { kind: 'prepared'; id: string; recordedAt: string } | { kind: 'report'; id: string; operationId: string };
 const directorId = conversationId({ kind: 'daemon' });
 
@@ -74,9 +78,10 @@ export class DaemonConversations implements ConversationOwner {
 
   constructor(readonly store: ConversationStateStore, readonly routing: DaemonRouting,
     readonly notifications: DaemonNotifications,
-    private readonly deliver: (id: string, output: PortOutput, version: OutputVersion, signal?: AbortSignal) => Promise<void>,
+    private readonly deliver: ConversationOutputDelivery,
     private readonly onError: (error: unknown) => void,
-    private readonly turns: ConversationTurns) {
+    private readonly turns: ConversationTurns,
+    private readonly deliverDirectorResultNotifications?: (result: TurnResult, trackSlackPost?: TrackSlackPost) => Promise<void>) {
     this.webNotices = notifications.createHistoryProjection<WebHistoryNotice>((saved, recordedAt) => {
       if ((saved.conversationId ?? directorId) !== directorId) return undefined;
       if (isPreparedGoalPrNotice(saved.id) && hasPreparedGoalPrNoticeHeading(saved.message)) {
@@ -114,8 +119,8 @@ export class DaemonConversations implements ConversationOwner {
     return result;
   }
 
-  send(id: string, output: PortOutput, version: OutputVersion): Promise<void> {
-    const pending = this.deliver(id, output, version);
+  send(...args: Parameters<ConversationOutputDelivery>): Promise<void> {
+    const pending = this.deliver(...args);
     this.deliveries.add(pending);
     return pending.then(() => { this.deliveries.delete(pending); }, (error: unknown) => {
       this.deliveries.delete(pending); this.onError(error);
@@ -130,17 +135,25 @@ export class DaemonConversations implements ConversationOwner {
     });
   }
 
-  notification(id: string, notice: Parameters<DaemonNotifications['save']>[0], signal: AbortSignal, duplicate?: 'match_content'): Promise<boolean> {
-    return this.ordered(id, async () => {
-      const saved = await this.notifications.save(notice, signal, duplicate);
-      if (saved) {
-        const current = await this.store.read(id);
-        // director の通知は、会話が初めて開かれるより先に保存されることもある。
-        void this.send(id, { kind: 'notice', id: notice.id, message: notice.message, directorNotice: directorNoticeAttribution(notice) },
-          this.version(id, current?.state.revision ?? 0, notice.turnOperationId ?? null));
-      }
-      return saved;
-    });
+  notification(id: string, notice: Parameters<DaemonNotifications['save']>[0], signal: AbortSignal, duplicate?: 'match_content', recordProgress?: EventRestoreProgress): Promise<boolean> {
+    return this.ordered(id, () => this.saveAndEnqueueNotice(notice, signal, async (pending) => {
+      const current = await readForSettlement(() => this.store.read(id));
+      // director の通知は、会話が初めて開かれるより先に保存されることもある。
+      return () => {
+        void this.send(id, { kind: 'notice', id: pending.id, message: pending.message, directorNotice: directorNoticeAttribution(pending) },
+          this.version(id, current?.state.revision ?? 0, pending.turnOperationId ?? null));
+      };
+    }, duplicate, recordProgress));
+  }
+
+  /** Called inside the recipient's ordered operation. */
+  private async saveAndEnqueueNotice(notice: Parameters<DaemonNotifications['save']>[0], signal: AbortSignal,
+    prepare: Parameters<DaemonNotifications['enqueue']>[2],
+    duplicate?: 'match_content', recordProgress?: EventRestoreProgress): Promise<boolean> {
+    const saved = await this.notifications.save(notice, signal, duplicate, 'notice');
+    await recordProgress?.();
+    await this.notifications.enqueue(notice, signal, prepare);
+    return saved;
   }
 
   begin(turn: TurnIdentity, event: TurnEvent): Promise<void> {
@@ -165,17 +178,19 @@ export class DaemonConversations implements ConversationOwner {
     });
   }
 
-  async apply(result: TurnResult): Promise<void> {
-    const { current } = await this.ordered(result.conversationId, async () => {
-      await this.store.apply(result);
-      this.running.delete(result.conversationId);
-      const current = await this.store.read(result.conversationId);
+  async apply(result: TurnResult, trackSlackPost?: TrackSlackPost): Promise<void> {
+    await this.ordered(result.conversationId, () => this.store.apply(result));
+    // Finish the fallible notification writes before queuing the terminal output.
+    await this.notifyDirectorOfTurn(result);
+    const { current, delivery } = await this.ordered(result.conversationId, async () => {
+      const current = await readForSettlement(() => this.store.read(result.conversationId));
       if (current === undefined) throw new Error('Missing result conversation');
       const event = result.event.event;
       if (event.kind === 'epic_verification_result' || event.kind === 'epic_completed') {
-        if (current.state.assignment.kind !== 'workspace' || current.state.assignment.workspaceId !== event.workspaceId
-          || !await this.routing.permits(current.state.assignment, result.conversationId)) throw new Error('Epic event outside assignment');
-        const epic = await new DaemonEpicFiles(this.routing.directory).get(event.workspaceId, event.epicId);
+        const assignment = current.state.assignment;
+        if (assignment.kind !== 'workspace' || assignment.workspaceId !== event.workspaceId
+          || !await readForSettlement(() => this.routing.permits(assignment, result.conversationId))) throw new Error('Epic event outside assignment');
+        const epic = await readForSettlement(() => new DaemonEpicFiles(this.routing.directory).get(event.workspaceId, event.epicId));
         const id = epicEventId(event);
         if (result.outcome.kind === 'completed' && epicEvents(epic).some((candidate) => candidate.eventId === id)) {
           const run = epic.verificationRuns.find((entry) => entry.id === event.runId)!;
@@ -183,25 +198,32 @@ export class DaemonConversations implements ConversationOwner {
             message: `Epic ${epic.id} revision ${event.revision}: ${event.kind === 'epic_completed' ? 'completed' : `verification ${run.result!.outcome}`} (${event.runId})` }, new AbortController().signal);
         }
       }
-      if (result.outcome.kind === 'interrupted') this.interrupted.add(result.conversationId);
-      else this.interrupted.delete(result.conversationId);
       const outcome = result.outcome;
       if (current.state.assignment.kind === 'daemon' && outcome.kind === 'completed' && outcome.proposalEvent !== undefined) {
         const notice = { id: proposalNoticeId(result.operationId), conversationId: result.conversationId,
           turnOperationId: result.operationId, message: outcome.proposalEvent.message,
           proposalEvent: { proposals: outcome.proposalEvent.proposals } };
-        const saved = await this.notifications.save(notice, new AbortController().signal);
-        if (saved && !usesProposalResultForTranscript(outcome)) {
-          void this.send(result.conversationId, { kind: 'notice', id: notice.id, message: notice.message },
-            this.version(result.conversationId, current.state.revision, result.operationId));
+        const signal = new AbortController().signal;
+        if (usesProposalResultForTranscript(outcome)) await this.notifications.save(notice, signal, undefined, 'history');
+        else {
+          await this.saveAndEnqueueNotice(notice, signal, (pending) => () => {
+            void this.send(result.conversationId, { kind: 'notice', id: pending.id, message: pending.message },
+              this.version(result.conversationId, current.state.revision, result.operationId));
+          });
         }
       }
+      this.running.delete(result.conversationId);
+      if (outcome.kind === 'interrupted') this.interrupted.add(result.conversationId);
+      else this.interrupted.delete(result.conversationId);
       void this.send(result.conversationId, { kind: 'pending', state: { conversationId: result.conversationId, assignment: current.state.assignment,
         revision: current.state.revision, proposals: current.state.proposals, approvals: current.state.approvals, running: null,
         interrupted: outcome.kind === 'interrupted' } }, this.version(result.conversationId, current.state.revision, result.operationId));
-      if (event.kind !== 'manager_result') void this.sendResult(result, current.state.revision);
-      return { current };
+      const delivery = event.kind === 'manager_result' ? undefined : this.sendResult(result, current.state.revision, trackSlackPost);
+      return { current, delivery };
     });
+    if (delivery !== undefined && current.state.assignment.kind === 'daemon' && this.deliverDirectorResultNotifications !== undefined) {
+      await delivery;
+    }
     if (result.outcome.kind === 'failed' && current.state.assignment.kind !== 'daemon') {
       try {
         const reference = eventGoalReference(result.event.event);
@@ -217,16 +239,20 @@ export class DaemonConversations implements ConversationOwner {
         }
       } catch (error) { this.onError(error); }
     }
-    const registration = result.event.event.kind === 'director_message' ? result.event.event.registration : undefined;
-    if (registration !== undefined && result.outcome.kind !== 'deferred') {
-      const outcome = result.outcome;
+  }
+
+  private async notifyDirectorOfTurn(result: TurnResult): Promise<void> {
+    const { outcome, event: { event } } = result;
+    if (outcome.kind === 'deferred' || event.kind !== 'director_message') return;
+    const { registration } = event;
+    if (registration !== undefined) {
       const reason = outcome.kind === 'failed' ? outcome.message : outcome.kind === 'interrupted' ? 'Registration interrupted'
         : outcome.result.kind === 'error' ? outcome.result.message : 'Manager finished without registering or returning the proposal';
       const progress = await recoverDirectorRegistration(this.routing.directory,
         { operationId: result.operationId, proposal: registration }, reason, new AbortController().signal);
       if (progress.state !== 'returned') {
         const ids = [...progress.createdGoalIds, ...(progress.epicId === undefined ? [] : [progress.epicId])].join(', ');
-        const language = (await globalDaemonConfiguration(this.routing.directory)).language ?? 'en';
+        const language = (await readForSettlement(() => globalDaemonConfiguration(this.routing.directory))).language ?? 'en';
         const failureReason = progress.registrationIssue?.state === 'started'
           ? formatUnconfirmedIssue(progress.registrationIssue, language) : progress.error ?? reason;
         const message = progress.state === 'failed'
@@ -238,37 +264,42 @@ export class DaemonConversations implements ConversationOwner {
           { id: `director-registration-${result.operationId}`, message: message + issue }, new AbortController().signal);
       }
     }
-    if (result.outcome.kind !== 'deferred' && result.event.event.kind === 'director_message' && !isDirectorDelegation(result.event)) {
-      await this.notifyResult(result);
-    }
+    if (!isDirectorDelegation(result.event)) await this.notifyResult(result);
   }
 
-  private sendResult(result: TurnResult, revision: number): Promise<void> | undefined {
+  private sendResult(result: TurnResult, revision: number, trackSlackPost?: TrackSlackPost): Promise<void> | undefined {
     if (result.outcome.kind === 'deferred') return undefined;
     const proposal = result.outcome.kind === 'completed' && result.outcome.proposalEvent?.redisplay === true
       ? result.outcome.proposalEvent.proposals[0] : undefined;
+    const options: [signal?: AbortSignal, trackSlackPost?: TrackSlackPost] = trackSlackPost === undefined ? [] : [undefined, trackSlackPost];
     return this.send(result.conversationId, { kind: 'result', operationId: result.operationId,
       result: transcriptResultOf(result.outcome),
       ...(proposal === undefined ? {} : { reopenProposal: { proposalId: proposal.proposalId, revision: proposal.revision } }),
-    }, this.version(result.conversationId, revision, result.operationId));
+    }, this.version(result.conversationId, revision, result.operationId), ...options);
   }
 
-  async deliverSettledResult(result: TurnResult): Promise<void> {
+  async deliverTurnNotifications(result: TurnResult, trackSlackPost?: TrackSlackPost): Promise<void> {
+    if (result.conversationId === conversationId({ kind: 'daemon' }) && result.outcome.kind !== 'deferred') {
+      await this.deliverDirectorResultNotifications?.(result, trackSlackPost);
+    }
+  }
+
+  async publishSettledResult(result: TurnResult): Promise<void> {
     const { delivery } = await this.ordered(result.conversationId, async () => {
-      const current = await this.store.read(result.conversationId);
+      const current = await readForSettlement(() => this.store.read(result.conversationId));
       if (current === undefined) throw new Error('Missing result conversation');
       return { delivery: this.sendResult(result, current.state.revision) };
     });
     await delivery;
   }
 
-  async notifyResult(result: TurnResult): Promise<void> {
+  async notifyResult(result: TurnResult, recordProgress?: EventRestoreProgress): Promise<void> {
     const outcome = result.outcome;
     const message = outcome.kind === 'completed' && 'message' in outcome.result ? outcome.result.message
       : outcome.kind === 'failed' ? outcome.message : outcome.kind === 'interrupted' ? 'Manager turn interrupted' : 'Manager operation completed';
     const id = managerResultNotificationId(result.operationId);
     await this.notification(conversationId({ kind: 'daemon' }), { id,
-      message: `${result.conversationId} (${result.operationId}): ${message}` }, new AbortController().signal);
+      message: `${result.conversationId} (${result.operationId}): ${message}` }, new AbortController().signal, undefined, recordProgress);
   }
 
   async progress(turn: TurnIdentity, message: ConversationProgress, signal: AbortSignal): Promise<void> {

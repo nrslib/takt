@@ -192,10 +192,14 @@ function findCredentialNodes(doc: SettingsDocument, file: SettingsYamlFile, reso
     const container = path.slice(0, -1);
     const header = container.at(-1) === 'headers';
     if (field === 'url' && isMcpField(file, path) && string !== undefined) {
-      const literals = mcpUrlCredentials(string).filter(({ value }) => hasMcpCredentialLiteral(value));
+      const literals = mcpUrlCredentials(string, 'redaction').flatMap(({ key, start, end }) => {
+        const value = string.slice(start, end);
+        if (!hasMcpCredentialLiteral(value)) return [];
+        const decoded = key === 'userinfo' ? value : new URLSearchParams(`value=${value}`).get('value')!;
+        return decoded === value ? [{ key, value }] : [{ key, value }, { key, value: decoded }];
+      });
       if (string === REDACTED_VALUE || literals.length > 0) {
-        diagnosticParts.set(resolved, literals.flatMap(({ key, value, decodedValue }) =>
-          decodedValue === undefined || decodedValue === value ? [{ key, value }] : [{ key, value }, { key, value: decodedValue }]));
+        diagnosticParts.set(resolved, literals);
         mark(resolved, path);
         return;
       }

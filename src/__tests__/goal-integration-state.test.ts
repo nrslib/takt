@@ -16,7 +16,8 @@ import type { Goal,GoalQuestion } from '../infra/goals/schema.js';
 import { goalRecord } from './helpers/goal-fixtures.js';
 import { goalAgreement, reviseGoalDefinition } from '../infra/goals/revision.js';
 import { conversationId } from '../infra/conversations/identity.js';
-const doubles = vi.hoisted(() => ({ get: vi.fn(), getSync: vi.fn(), registeredTarget: vi.fn(), list: vi.fn(), update: vi.fn(), tasks: vi.fn(), merge: vi.fn(), localMerge: vi.fn(), sha: vi.fn(), remoteSha: vi.fn(), gitText: vi.fn(), included: vi.fn(), contentIncluded: vi.fn(), worktrees: vi.fn(), diff: vi.fn(), environment: vi.fn(), gitSync: vi.fn(), hasMergeBase: vi.fn(), gitProcess: vi.fn() }));
+import type { TaskState } from '../infra/task/types.js';
+const doubles = vi.hoisted(() => ({ get: vi.fn(), getSync: vi.fn(), registeredTarget: vi.fn(), list: vi.fn(), update: vi.fn(), tasks: vi.fn(), merge: vi.fn(), resume: vi.fn(), localMerge: vi.fn(), sha: vi.fn(), remoteSha: vi.fn(), gitText: vi.fn(), included: vi.fn(), contentIncluded: vi.fn(), worktrees: vi.fn(), diff: vi.fn(), environment: vi.fn(), gitSync: vi.fn(), hasMergeBase: vi.fn(), gitProcess: vi.fn() }));
 const agreement = vi.hoisted(() => ({ lock: vi.fn() }));
 const goalOrigin = vi.hoisted(() => ({ has: vi.fn() }));
 vi.mock('../shared/utils/spawn.js', () => ({ spawnManagedProcess: doubles.gitProcess }));
@@ -40,8 +41,23 @@ vi.mock('../infra/goals/standalone-inquiries.js', () => ({ StandaloneInquiryStor
 vi.mock('node:child_process', async (original) => ({ ...await original<typeof import('node:child_process')>(), spawnSync: doubles.gitSync }));
 vi.mock('../infra/task/git-environment.js', () => ({ buildSafeGitEnvironment: doubles.environment }));
 vi.mock('../infra/goals/store.js', () => ({ GoalStore: class { get = doubles.get; getSync = doubles.getSync; readRegisteredIntegrationBranch = doubles.registeredTarget; list = doubles.list; update = doubles.update; } }));
-vi.mock('../infra/task/runner.js', () => ({ TaskRunner: class { listTaskStateItems = doubles.tasks; } }));
-vi.mock('../infra/goals/merge-git.js', () => ({ mergeGoalBranch: doubles.merge, mergeGoalShaIntoLocalTarget: doubles.localMerge, targetWorktrees: doubles.worktrees }));
+vi.mock('../infra/task/runner.js', () => ({ TaskRunner: class {
+  listTaskStateItems = doubles.tasks;
+  async readTaskSnapshotForSave() { return { states: doubles.tasks(), items: [] }; }
+} }));
+function taskRecords() {
+  return { tasks: (doubles.tasks() as TaskState[]).map(({ name, goalId, mergeTask, status }) =>
+    ({ name, goal_id: goalId, merge_task: mergeTask, status })) };
+}
+vi.mock('../infra/task/store.js', () => ({ TaskStore: class {
+  async save(_signal: AbortSignal | undefined, action: (store: { read: typeof taskRecords }) => unknown) {
+    return action({ read: taskRecords });
+  }
+} }));
+vi.mock('../infra/goals/merge-git.js', () => ({
+  mergeGoalBranch: doubles.merge, mergeGoalShaIntoLocalTarget: doubles.localMerge,
+  resumeGoalBranchMerge: doubles.resume, targetWorktrees: doubles.worktrees,
+}));
 vi.mock('../infra/goals/git-command.js', async (original) => ({
   ...await original<typeof import('../infra/goals/git-command.js')>(),
   resolveGoalBranchSha: doubles.sha, isGoalCommitIncluded: doubles.included, isGoalContentIncluded: doubles.contentIncluded,
@@ -94,6 +110,8 @@ function completionInquiries(): GoalQuestion[] {
   ];
 }
 let goal: Goal;
+let sourceRefSha: string;
+let localTargetRefSha: string;
 function syncGitResult(args: string[], target: string, included: boolean) {
   const tree = 'f'.repeat(40);
   let output: string;
@@ -113,7 +131,10 @@ function syncGitResult(args: string[], target: string, included: boolean) {
 }
 beforeEach(() => {
   vi.resetAllMocks(); goal = goalRecord();
-  agreement.lock.mockImplementation(async (_cwd: string, _id: string, _signal: AbortSignal | undefined, action: () => Promise<unknown>) => action());
+  sourceRefSha = sourceSha;
+  localTargetRefSha = sourceSha;
+  agreement.lock.mockImplementation(async (_cwd: string, _id: string, _signal: AbortSignal | undefined,
+    action: (measureWrite: import('../infra/daemon/lock.js').MeasureSaveWrite) => Promise<unknown>) => action((write) => write()));
   goalOrigin.has.mockResolvedValue(false);
   doubles.hasMergeBase.mockResolvedValue(true);
   clones.load.mockReturnValue({ clonePath: '/takt-worktrees/task-clone' });
@@ -124,15 +145,31 @@ beforeEach(() => {
   doubles.getSync.mockImplementation(() => structuredClone(goal));
   doubles.registeredTarget.mockReturnValue(goal.integrationBranch);
   doubles.list.mockImplementation(async () => ({ goals: [goal], errors: [] }));
-  doubles.update.mockImplementation(async (_id: string, transform: (current: Goal) => Goal) => { goal = transform(goal); return structuredClone(goal); });
+  doubles.update.mockImplementation(async (_id: string, transform: (current: Goal) => Goal, onSaved?: () => void,
+    _measureWrite?: unknown, publication?: { beforePublish?: () => void; verifyTasks?: (tasks: ReturnType<typeof taskRecords>) => void }) => {
+    const saved = transform(goal);
+    if (publication?.verifyTasks !== undefined) publication.verifyTasks(taskRecords());
+    publication?.beforePublish?.();
+    goal = saved;
+    onSaved?.();
+    return structuredClone(goal);
+  });
   doubles.tasks.mockReturnValue([{ name: 'task', goalId: goal.id, goalPurpose: '入力を検証する', status: 'completed', branch: 'takt/result', completion: { branch: 'takt/result' } }]);
   doubles.sha.mockResolvedValue(sourceSha); doubles.included.mockResolvedValue(false); doubles.contentIncluded.mockResolvedValue(false);
   doubles.remoteSha.mockImplementation((...args: unknown[]) => doubles.sha(...args));
   doubles.gitText.mockResolvedValue('');
-  doubles.merge.mockResolvedValue({ status: 'merged', sha: targetSha }); doubles.worktrees.mockResolvedValue([]);
+  doubles.merge.mockImplementation(async (_cwd, _source, _target, _signal, save) => ({
+    status: 'merged', sha: targetSha, saved: await save(targetSha, vi.fn(), vi.fn()),
+  }));
+  doubles.worktrees.mockResolvedValue([]);
   doubles.diff.mockResolvedValue({ filesChanged: 1, additions: 2, deletions: 1, files: [], truncated: false, totalsTruncated: false });
   doubles.environment.mockResolvedValue({});
-  doubles.gitSync.mockImplementation((_command: string, args: string[]) => syncGitResult(args, targetSha, false));
+  doubles.gitSync.mockImplementation((_command: string, args: string[]) => {
+    const ref = args.at(-1);
+    if (ref === `refs/heads/${goal.branch}`) return syncGitResult(args, sourceRefSha, false);
+    if (ref === `refs/heads/${goal.integrationBranch}`) return syncGitResult(args, localTargetRefSha, false);
+    return syncGitResult(args, targetSha, false);
+  });
 });
 afterEach(() => vi.useRealTimers());
 
@@ -358,6 +395,7 @@ describe('completion target before PR publication', () => {
   beforeEach(() => {
     doubles.gitText.mockResolvedValue('backup\norigin');
     doubles.sha.mockImplementation(async (_cwd: string, branch: string) => branch === goal.branch ? sourceSha : localSha);
+    localTargetRefSha = localSha;
     doubles.remoteSha.mockResolvedValue(targetSha);
     doubles.gitProcess.mockImplementation((_command: string, args: string[]) => {
       expect(args.slice(4)).toEqual(['ls-remote', '--exit-code', '--heads', 'origin', `refs/heads/${goal.integrationBranch}`]);
@@ -370,7 +408,7 @@ describe('completion target before PR publication', () => {
 
     const result = await completeGoal('/project', goal.id, sourceSha, 'evidence', 'approve', undefined, policy, 'Check', 'ja');
 
-    expect(doubles.contentIncluded).toHaveBeenCalledExactlyOnceWith('/project', sourceSha, localSha, undefined);
+    expect(doubles.contentIncluded).toHaveBeenLastCalledWith('/project', sourceSha, localSha, undefined);
     expect(doubles.diff).toHaveBeenCalledExactlyOnceWith('/project', targetSha, sourceSha, 50, undefined);
     expect(result).toMatchObject({ goal: { status: included ? 'completed' : 'awaiting_merge' } });
     if (included) {
@@ -527,13 +565,14 @@ it.each(['check', 'complete', 'reopen'] as const)('preserves the goal when fetch
 it('integrates reviewed task work and records it only in the shared work log', async () => {
   doubles.contentIncluded.mockResolvedValue(true);
   expect(await integrateGoalTask('/project', goal.id, 'task', sourceSha, undefined, policy, 'ja', false)).toMatchObject({ status: 'merged', sha: targetSha });
-  expect(doubles.merge).toHaveBeenCalledExactlyOnceWith('/project', sourceSha, goal.branch, undefined);
+  expect(doubles.merge).toHaveBeenCalledExactlyOnceWith('/project', sourceSha, goal.branch, undefined,
+    expect.any(Function), expect.stringMatching(/^refs\/takt\/goal-integration\//u));
   expect(goal.workLog).toEqual([expect.objectContaining({ summary: expect.stringContaining('task') })]);
   expect(goal.notifications).toEqual([expect.objectContaining({ kind: 'progress' })]);
   expect(clones.cleanup).toHaveBeenCalledExactlyOnceWith('/project', 'takt/result', { throwOnError: true });
   expect(doubles.update.mock.invocationCallOrder[0]).toBeLessThan(clones.cleanup.mock.invocationCallOrder[0]!);
 });
-it('cleans the clone without duplicating integration when Git already contains a result whose recording failed', async () => {
+it('preserves the existing response when Git already contains a reviewed result', async () => {
   doubles.update.mockRejectedValueOnce(new Error('save failed'));
   await expect(integrateGoalTask('/project', goal.id, 'task', sourceSha, undefined, policy, 'ja', false)).rejects.toThrow();
   expect(clones.cleanup).not.toHaveBeenCalled();
@@ -542,6 +581,19 @@ it('cleans the clone without duplicating integration when Git already contains a
   expect(doubles.merge).toHaveBeenCalledOnce();
   expect(doubles.update).toHaveBeenCalledOnce();
   expect(clones.cleanup).toHaveBeenCalledExactlyOnceWith('/project', 'takt/result', { throwOnError: true });
+});
+it('resumes the same record operation when Git finds inclusion during the merge', async () => {
+  const previous = structuredClone(goal);
+  doubles.merge.mockResolvedValue({ status: 'included', sha: targetSha });
+  doubles.resume.mockImplementationOnce(async (_cwd, _branch, _sha, _ref, _signal, save) => save(vi.fn()));
+
+  const result = await integrateGoalTask('/project', goal.id, 'task', sourceSha, undefined, policy, 'en', false);
+
+  expect(result).toMatchObject({ status: 'merged', sha: targetSha, goal, previousGoal: previous });
+  expect(doubles.resume).toHaveBeenCalledExactlyOnceWith('/project', goal.branch, targetSha,
+    doubles.merge.mock.calls[0]![5], undefined, expect.any(Function));
+  expect(goal.workLog).toHaveLength(1);
+  expect(goal.notifications).toHaveLength(1);
 });
 it.each(['changed SHA', 'different goal', 'still running', 'still pending'])('rejects %s before changing Git', async (condition) => {
   if (condition === 'changed SHA') doubles.sha.mockResolvedValue(targetSha);
@@ -592,6 +644,22 @@ it.each([false, true])('returns the merged result and clone cleanup failure with
   expect(clones.cleanup).toHaveBeenCalledExactlyOnceWith('/project', 'takt/result', { throwOnError: true });
   expect(goal.workLog).toHaveLength(included ? 0 : 1);
 });
+it('returns the saved integration when the task lookup for clone cleanup expires', async () => {
+  const task = doubles.tasks()[0];
+  doubles.tasks.mockReturnValueOnce([task]).mockImplementationOnce(() => {
+    throw new DOMException('I/O deadline exceeded', 'TimeoutError');
+  });
+
+  const result = await integrateGoalTask('/project', goal.id, 'task', sourceSha, undefined, policy, 'en', false);
+
+  expect(result).toMatchObject({
+    status: 'merged', goal,
+    cleanupWarning: { path: '/takt-worktrees/task-clone', reason: 'I/O deadline exceeded' },
+  });
+  expect(goal.workLog).toHaveLength(1);
+  expect(goal.notifications).toHaveLength(1);
+  expect(clones.cleanup).not.toHaveBeenCalled();
+});
 it('does not clean the task clone when the Git merge throws', async () => {
   const failure = new Error('merge failed');
   doubles.merge.mockRejectedValueOnce(failure);
@@ -603,9 +671,9 @@ it('does not clean the task clone when the Git merge throws', async () => {
 });
 it('preserves the clone if the task resumes before integration finishes', async () => {
   const task = doubles.tasks()[0];
-  doubles.merge.mockImplementationOnce(async () => {
+  doubles.merge.mockImplementationOnce(async (_cwd, _source, _target, _signal, save) => {
     doubles.tasks.mockReturnValue([{ ...task, status: 'running' }]);
-    return { status: 'merged', sha: targetSha };
+    return { status: 'merged', sha: targetSha, saved: await save(targetSha, vi.fn(), vi.fn()) };
   });
 
   expect(await integrateGoalTask('/project', goal.id, 'task', sourceSha, undefined, policy, 'ja', false)).toMatchObject({ status: 'merged' });
@@ -638,12 +706,84 @@ it('waits for the target branch to contain the saved goal SHA before completing'
 });
 it('recognizes included content without ancestry in a checked-out target without changing Git', async () => {
   doubles.contentIncluded.mockResolvedValue(true);
-  doubles.sha.mockResolvedValueOnce(sourceSha).mockResolvedValueOnce(targetSha);
+  doubles.sha.mockImplementation(async (_cwd: string, branch: string) => branch === goal.branch ? sourceSha : targetSha);
+  localTargetRefSha = targetSha;
   await completeGoal('/project', goal.id, sourceSha, 'evidence', 'approve', undefined, policy, 'Check the result', 'ja');
   expect(goal).toMatchObject({ status: 'completed', completion: { goalSha: sourceSha, targetSha } });
   expect(goal.notifications).toEqual([expect.objectContaining({ kind: 'completed', body: 'evidence' })]);
   expect(doubles.merge).not.toHaveBeenCalled();
   expect(doubles.worktrees).not.toHaveBeenCalled();
+});
+
+it.each([
+  'loss of inclusion', 'target lookup failure', 'changed goal tip',
+] as const)('preserves the goal after %s during the agreement lock wait', async (condition) => {
+  const movedTarget = 'd'.repeat(40);
+  const before = structuredClone(goal);
+  doubles.contentIncluded.mockImplementation(async (_cwd: string, _source: string, target: string) => target === targetSha);
+  doubles.sha.mockImplementation(async (_cwd: string, branch: string) => branch === goal.branch ? sourceSha : targetSha);
+  agreement.lock.mockImplementationOnce(async (_cwd, _id, _signal, action) => {
+    doubles.sha.mockImplementation(async (_cwd: string, branch: string) => {
+      if (branch === goal.branch) return condition === 'changed goal tip' ? movedTarget : sourceSha;
+      if (condition === 'target lookup failure') throw new Error('target lookup failed');
+      return movedTarget;
+    });
+    return action((write: () => unknown) => write());
+  });
+
+  await expect(completeGoal('/project', goal.id, sourceSha, 'evidence', 'approve', undefined, policy, 'Check', 'en')).rejects.toThrow();
+  if (condition === 'loss of inclusion') {
+    expect(doubles.contentIncluded).toHaveBeenLastCalledWith('/project', sourceSha, movedTarget, undefined);
+  }
+  expect(goal).toEqual(before);
+  expect(doubles.update).not.toHaveBeenCalled();
+  expect(prepareGoalPullRequest).not.toHaveBeenCalled();
+});
+
+it('preserves a replacement PR saved while included completion waits to write', async () => {
+  await completeGoal('/project', goal.id, sourceSha, 'evidence', 'approve', undefined, policy, 'Check', 'en');
+  doubles.remoteSha.mockResolvedValue(targetSha);
+  doubles.contentIncluded.mockResolvedValue(true);
+  const changed = { ...goal, pullRequest: { number: 1951, url: 'https://example.test/pr/1951' } };
+  const update = doubles.update.getMockImplementation()!;
+  doubles.update.mockImplementationOnce((...args) => {
+    goal = changed;
+    return update(...args);
+  });
+
+  await expect(completeGoal('/project', goal.id, sourceSha, 'evidence', 'approve', undefined, policy, 'Check', 'en'))
+    .rejects.toThrow('Goal completion target changed before saving');
+  expect(goal).toEqual(changed);
+});
+it.each([
+  ['agreement version', { acceptanceCriteriaVersion: 2 }],
+  ['goal status', { status: 'created' }],
+  ['approved SHA', { completion: { goalSha: 'c'.repeat(40) } }],
+  ['PR number', { pullRequest: { number: 2, url: 'https://example.test/pr/1' } }],
+  ['PR URL', { pullRequest: { number: 1, url: 'https://example.test/pr/2' } }],
+] as const)('preserves a changed %s after waiting for the agreement lock', async (_condition, change) => {
+  const completion = {
+    goalBranch: goal.branch, goalSha: sourceSha, targetBranch: goal.integrationBranch,
+    summary: 'Previous evidence', instructions: [], changeSummary: await doubles.diff(),
+  };
+  goal = {
+    ...goal, status: 'awaiting_merge', pullRequest: { number: 1, url: 'https://example.test/pr/1' },
+    completion,
+  };
+  doubles.contentIncluded.mockResolvedValue(true);
+  doubles.remoteSha.mockResolvedValue(targetSha);
+  const updated = {
+    ...goal, ...change, completion: { ...completion, ...('completion' in change ? change.completion : {}) },
+  };
+  agreement.lock.mockImplementationOnce(async (_cwd, _id, _signal, action) => {
+    goal = updated;
+    return action((write: () => unknown) => write());
+  });
+
+  await expect(completeGoal('/project', goal.id, sourceSha, 'evidence', 'approve', undefined, policy, 'Check', 'en')).rejects.toThrow();
+  expect(goal).toEqual(updated);
+  expect(doubles.update).not.toHaveBeenCalled();
+  expect(prepareGoalPullRequest).not.toHaveBeenCalled();
 });
 it.each([
   { replaceApproval: false, includedOnRetry: false },
@@ -711,6 +851,7 @@ it.each([
       await completeGoal('/project', goal.id, sourceSha, 'evidence', 'approve', undefined, policy, 'Check the result', 'ja');
     }
     doubles.sha.mockImplementation(async (_cwd: string, branch: string) => branch === goal.branch ? sourceSha : targetSha);
+    localTargetRefSha = targetSha;
     doubles.contentIncluded.mockResolvedValue(path === 'included');
     doubles.contentIncluded.mockClear();
     doubles.update.mockClear();
@@ -739,6 +880,7 @@ it.each([
     if (replaceApproval) {
       const updatedSha = 'c'.repeat(40);
       doubles.sha.mockImplementation(async (_cwd: string, branch: string) => branch === goal.branch ? updatedSha : targetSha);
+      sourceRefSha = updatedSha;
       doubles.contentIncluded.mockResolvedValue(completedReplacement);
       await completeGoal('/project', goal.id, updatedSha, 'updated evidence', 'approve', undefined, policy, 'Check the result', 'ja');
       expect(goal).toMatchObject({ status: completedReplacement ? 'completed' : 'awaiting_merge', completion: {
@@ -879,6 +1021,7 @@ it.each(['auto merge', 'included content', 'completion check'] as const)(
     const before = structuredClone(goal);
     doubles.update.mockClear();
     doubles.sha.mockImplementation(async (_cwd: string, branch: string) => branch === goal.branch ? sourceSha : targetSha);
+    localTargetRefSha = targetSha;
     doubles.contentIncluded.mockResolvedValue(true);
 
     const result = path === 'completion check' ? await checkGoalCompletion('/project', goal.id, undefined, policy)
@@ -1352,7 +1495,7 @@ it.each(['read', 'update'] as const)('retains the PR and records every body %s f
     expect(goal.notifications).toEqual(blocked
       ? [...previous.notifications!, expect.objectContaining({ kind: 'blocked', severity: 'error', body: expect.stringContaining(failure) })]
       : previous.notifications);
-    expect(saveManagerEvent).toHaveBeenLastCalledWith('/project', { kind: 'pr_failed', goalId: goal.id, expectedSha: sourceSha, reason: failure });
+    expect(saveManagerEvent).toHaveBeenLastCalledWith('/project', { kind: 'pr_failed', goalId: goal.id, expectedSha: sourceSha, reason: failure }, expect.any(Function));
   }
   expect(saveManagerEvent).toHaveBeenCalledTimes(2);
 });
@@ -1377,7 +1520,7 @@ it.each([
   expect(prepareGoalPullRequest).toHaveBeenCalledTimes(2);
   expect(goal.workLog).toHaveLength(2);
   expect(saveManagerEvent).toHaveBeenCalledTimes(2);
-  expect(saveManagerEvent).toHaveBeenLastCalledWith('/project', { kind: 'pr_failed', goalId: goal.id, expectedSha: sourceSha, reason: failure });
+  expect(saveManagerEvent).toHaveBeenLastCalledWith('/project', { kind: 'pr_failed', goalId: goal.id, expectedSha: sourceSha, reason: failure }, expect.any(Function));
 });
 
 it.each([false, true])('respects disabled blocked notifications while retaining PR failure evidence (saved PR: %s)', async (withPr) => {
@@ -1386,7 +1529,7 @@ it.each([false, true])('respects disabled blocked notifications while retaining 
   await completeGoal('/project', goal.id, sourceSha, 'evidence', 'approve', undefined, { ...policy, blocked: false }, 'Check', 'ja');
   expect(goal.pullRequest).toBeUndefined();
   expect(goal.notifications?.map((notification) => notification.kind)).toEqual(['awaiting_merge']);
-  expect(vi.mocked(saveManagerEvent)).toHaveBeenLastCalledWith('/project', expect.objectContaining({ kind: 'pr_failed', expectedSha: sourceSha, reason: expect.stringContaining('commit_refs') }));
+  expect(vi.mocked(saveManagerEvent)).toHaveBeenLastCalledWith('/project', expect.objectContaining({ kind: 'pr_failed', expectedSha: sourceSha, reason: expect.stringContaining('commit_refs') }), expect.any(Function));
   expect(goal.workLog.at(-1)?.summary).toContain('commit_refs');
 });
 
@@ -1474,7 +1617,7 @@ it('records failed pushes of a newly reviewed SHA and restores the existing PR o
   expect(result).toMatchObject({ status: 'awaiting_merge', goal: { pullRequest: undefined, completion: { goalSha: nextSha } } });
   expect(goal.pullRequest).toBeUndefined();
   expect(goal.status).toBe('awaiting_merge');
-  expect(vi.mocked(saveManagerEvent)).toHaveBeenLastCalledWith('/project', expect.objectContaining({ kind: 'pr_failed', expectedSha: nextSha, reason: expect.stringContaining('commit_refs') }));
+  expect(vi.mocked(saveManagerEvent)).toHaveBeenLastCalledWith('/project', expect.objectContaining({ kind: 'pr_failed', expectedSha: nextSha, reason: expect.stringContaining('commit_refs') }), expect.any(Function));
   expect(goal.workLog.at(-1)?.summary).toContain('commit_refs');
   expect(goal.notifications?.filter((notice) => notice.kind === 'blocked')).toEqual([
     expect.objectContaining({ id: goal.workLog.at(-1)!.id, severity: 'error' }),
@@ -1687,6 +1830,47 @@ describe('branch and local completion guards', () => {
     });
   }
 
+  it('pushes under the same agreement lock if origin appears while waiting', async () => {
+    branchGit();
+    goalOrigin.has.mockResolvedValue(false);
+    doubles.gitSync.mockImplementation((_command: string, args: string[]) => syncGitResult(args, sourceSha, false));
+    let lock: true | undefined;
+    agreement.lock.mockImplementation(async (_cwd, _id, _signal, action, retry) => {
+      goalOrigin.has.mockResolvedValue(true);
+      lock = retry;
+      try { return await action((write: () => unknown) => write()); }
+      finally { lock = undefined; }
+    });
+    const git = publication.git.getMockImplementation()!;
+    publication.git.mockImplementation(async (...args) => {
+      if (args[1][0] === 'push') {
+        expect(lock).toBe(true);
+        expect(agreement.lock).toHaveBeenCalledOnce();
+      }
+      return git(...args);
+    });
+    await expect(completeGoal('/project', goal.id, sourceSha, 'evidence', 'branch', undefined, policy, undefined, 'en'))
+      .resolves.toMatchObject({ status: 'completed' });
+    expect(agreement.lock.mock.calls.map((args) => args[4])).toEqual([true]);
+    expect(publication.git.mock.calls.filter(([, args]) => args[0] === 'push')).toHaveLength(1);
+  });
+
+  it('completes in branch mode if the active PR merge task finishes before the agreement lock is acquired', async () => {
+    branchGit();
+    goalOrigin.has.mockResolvedValue(false);
+    doubles.gitSync.mockImplementation((_command: string, args: string[]) => syncGitResult(args, sourceSha, false));
+    const task = { name: 'merge-pr-1950', goalId: goal.id, mergeTask: true, status: 'running' };
+    doubles.tasks.mockReturnValue([task]);
+    agreement.lock.mockImplementationOnce(async (_cwd, _id, _signal, action) => {
+      doubles.tasks.mockReturnValue([{ ...task, status: 'completed' }]);
+      return action((write: () => unknown) => write());
+    });
+
+    await expect(completeGoal('/project', goal.id, sourceSha, 'evidence', 'branch', undefined, policy, undefined, 'en'))
+      .resolves.toMatchObject({ status: 'completed', goal: { status: 'completed' } });
+    expect(publication.git.mock.calls.some(([, args]) => args[0] === 'push')).toBe(false);
+  });
+
   it.each([true, false])('returns the sanitized push failure reason in blocked responses when blocked notifications are %s', async (blocked) => {
     branchGit(sourceSha, new Error('remote push rejected'));
     goalOrigin.has.mockResolvedValue(true);
@@ -1806,14 +1990,15 @@ describe('branch and local completion guards', () => {
   it('holds the goal agreement lock while integrating a task', async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
-    agreement.lock.mockImplementation(async (_cwd: string, _id: string, _signal: AbortSignal | undefined, action: () => Promise<unknown>) => {
+    agreement.lock.mockImplementation(async (_cwd: string, _id: string, _signal: AbortSignal | undefined,
+      action: (measureWrite: import('../infra/daemon/lock.js').MeasureSaveWrite) => Promise<unknown>) => {
       await gate;
-      return action();
+      return action((write) => write());
     });
 
     const pending = integrateGoalTask('/project', goal.id, 'task', sourceSha, undefined, policy, 'ja', false);
     await vi.waitFor(() => expect(agreement.lock).toHaveBeenCalled());
-    expect(agreement.lock).toHaveBeenCalledWith('/project', goal.id, undefined, expect.any(Function));
+    expect(agreement.lock).toHaveBeenCalledWith('/project', goal.id, undefined, expect.any(Function), true);
     expect(doubles.merge).not.toHaveBeenCalled();
     expect(doubles.update).not.toHaveBeenCalled();
     release();

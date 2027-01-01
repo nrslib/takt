@@ -164,13 +164,14 @@ export async function isGoalContentIncluded(
 }
 
 function runGoalGitSync(
-  cwd: string, args: readonly string[], env: NodeJS.ProcessEnv, acceptedCodes: readonly number[],
+  cwd: string, args: readonly string[], env: NodeJS.ProcessEnv, acceptedCodes: readonly number[], input?: string,
 ) {
   const result = spawnSync('git', [
     '-c', 'commit.gpgSign=false', '-c', 'merge.gpgSign=false', ...args,
   ], {
     cwd, env,
-    encoding: 'buffer', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: CONTENT_OUTPUT_LIMIT,
+    encoding: 'buffer', input: input === undefined ? undefined : Buffer.from(input),
+    stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], maxBuffer: CONTENT_OUTPUT_LIMIT,
   });
   if (result.error !== undefined) throw result.error;
   if (result.signal !== null || result.status === null || !acceptedCodes.includes(result.status)) {
@@ -189,8 +190,45 @@ function runGoalGitSync(
   return result;
 }
 
-export function compareAndUpdateGoalBranch(cwd: string, branch: string, sha: string, previousSha: string, env: NodeJS.ProcessEnv): void {
-  runGoalGitSync(cwd, ['update-ref', '--no-deref', toLocalBranchRef(branch), sha, previousSha], env, [0]);
+export function compareAndUpdateGoalBranch(
+  cwd: string, branch: string, sha: string, previousSha: string, env: NodeJS.ProcessEnv,
+  integrationRef?: { name: string; sha: string },
+): void {
+  const ref = toLocalBranchRef(branch);
+  if (integrationRef === undefined) {
+    runGoalGitSync(cwd, ['update-ref', '--no-deref', ref, sha, previousSha], env, [0]);
+    return;
+  }
+  runGoalGitSync(cwd, ['update-ref', '--no-deref', '--stdin'], env, [0],
+    `verify ${integrationRef.name} ${integrationRef.sha}\nupdate ${ref} ${sha} ${previousSha}\n`);
+}
+
+export function compareAndWriteGoalIntegrationRef(
+  cwd: string, ref: string, sha: string, previousSha: string | undefined, env: NodeJS.ProcessEnv,
+): void {
+  const expectedSha = previousSha ?? '0'.repeat(sha.length);
+  runGoalGitSync(cwd, ['update-ref', '--no-deref', ref, sha, expectedSha], env, [0]);
+}
+
+export async function readGoalIntegrationRef(
+  cwd: string, ref: string, signal: AbortSignal | undefined, env: NodeJS.ProcessEnv,
+): Promise<string | undefined> {
+  const output = await goalGitText(cwd, ['for-each-ref', '--format=%(refname) %(objectname)', ref], signal, env);
+  const entry = output.split('\n').find((line) => line.startsWith(`${ref} `));
+  return entry === undefined ? undefined : parseObjectId(entry.slice(ref.length + 1));
+}
+
+export function removeGoalIntegrationRef(cwd: string, ref: string, sha: string, env: NodeJS.ProcessEnv): void {
+  runGoalGitSync(cwd, ['update-ref', '--no-deref', '-d', ref, sha], env, [0]);
+}
+
+export function readGoalWorktreePorcelainSync(cwd: string, env: NodeJS.ProcessEnv): string {
+  return runGoalGitSync(cwd, ['worktree', 'list', '--porcelain', '-z'], env, [0]).stdout.toString('utf8');
+}
+
+export function readGoalRefShaSync(cwd: string, ref: string, env: NodeJS.ProcessEnv): string {
+  const result = runGoalGitSync(cwd, ['rev-parse', '--verify', ref], env, [0]);
+  return parseObjectId(result.stdout.toString('utf8'));
 }
 
 export function resolveGoalBranchShaSync(cwd: string, branch: string, env: NodeJS.ProcessEnv): string {

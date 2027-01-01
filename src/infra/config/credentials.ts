@@ -22,7 +22,7 @@ type CredentialPath = readonly string[];
 export const MAX_CREDENTIAL_BYTES = 256 * 1024;
 
 export function parseCredentialAwareYaml(source: string, path: string): unknown {
-  const document = parseDocument(source, { logLevel: 'silent' });
+  const document = parseDocument(source, { logLevel: 'error' });
   const error = document.errors[0];
   if (error !== undefined) {
     const position = error.linePos?.[0];

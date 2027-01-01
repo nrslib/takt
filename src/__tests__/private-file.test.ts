@@ -183,4 +183,19 @@ describe('direct private file persistence', () => {
     expect(await operation).toBe(42);
     expect(existsSync(lock)).toBe(false);
   });
+
+  it('releases an asynchronously acquired lock before the next synchronous user runs', async () => {
+    const { directory } = fixture();
+    const lock = join(directory, 'lock');
+    const next = Promise.resolve().then(() => {
+      expect(existsSync(lock)).toBe(false);
+      return runPrivateFileExclusive(lock, () => 'next');
+    });
+    const first = runPrivateFileExclusiveAsync(lock, () => {
+      expect(existsSync(lock)).toBe(true);
+      return 'first';
+    });
+
+    expect(await Promise.all([first, next])).toEqual(['first', 'next']);
+  });
 });

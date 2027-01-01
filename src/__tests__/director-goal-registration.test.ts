@@ -142,7 +142,7 @@ it('hands off only the saved current director proposal with a stable admission i
 });
 
 it('recovers an unconfirmed manager turn as a saved failure without creating artifacts', async () => {
-  vi.spyOn(FileEventStore.prototype, 'withDirectorRegistrationLock').mockImplementation(async (_id, _signal, action) => action());
+  vi.spyOn(FileEventStore.prototype, 'withDirectorRegistrationLock').mockImplementation(async (_id, _signal, action) => action((write) => write()));
   vi.spyOn(FileEventStore.prototype, 'readDirectorDelegationEvent').mockResolvedValue(approvedEvent());
   vi.spyOn(FileEventStore.prototype, 'readDirectorRegistration').mockResolvedValue(undefined);
   vi.spyOn(ConversationStateStore.prototype, 'read').mockResolvedValue(undefined);
@@ -150,11 +150,11 @@ it('recovers an unconfirmed manager turn as a saved failure without creating art
   const context = { operationId: 'approved-operation', proposal };
   const result = await recoverDirectorRegistration('/unused', context, 'manager disconnected', new AbortController().signal);
   expect(result).toMatchObject({ state: 'failed', createdGoalIds: [], error: 'manager disconnected' });
-  expect(save).toHaveBeenCalledExactlyOnceWith(context.operationId, result);
+  expect(save).toHaveBeenCalledExactlyOnceWith(context.operationId, result, expect.any(Function));
 });
 
 it.each(['completed', 'failed', 'returned'] as const)('preserves a terminal %s registration result during recovery', async (state) => {
-  vi.spyOn(FileEventStore.prototype, 'withDirectorRegistrationLock').mockImplementation(async (_id, _signal, action) => action());
+  vi.spyOn(FileEventStore.prototype, 'withDirectorRegistrationLock').mockImplementation(async (_id, _signal, action) => action((write) => write()));
   vi.spyOn(FileEventStore.prototype, 'readDirectorDelegationEvent').mockResolvedValue(approvedEvent());
   const previous = DirectorRegistrationProgressSchema.parse({ state, goals: [], createdGoalIds: [],
     ...(state === 'returned' ? { decision: { kind: 'return', reason: '担当外のリポジトリが必要です' } } : {}) });

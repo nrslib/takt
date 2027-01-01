@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import { dirname, join } from 'node:path';
+import * as files from 'node:fs/promises';
 import { accepted, deferred, harness, input, MemoryEventStore, ControlledTurnRunner, turnState } from './helpers/controlledDaemon.js';
 import { createDaemonDispatcher } from '../features/daemon/dispatcher.js';
 import type { TurnIdentity, TurnResult } from '../core/daemon/messages.js';
@@ -7,11 +9,16 @@ import { parseDaemonProcessMessage, TURN_PROTOCOL_VERSION } from '../core/daemon
 import { conversationId } from '../infra/conversations/identity.js';
 import type { AcceptedEvent, TurnEvent } from '../core/daemon/events.js';
 import { FileEventStore } from '../infra/daemon/eventStore.js';
+import { FileAsyncLock } from '../infra/daemon/lock.js';
+import { installDaemonErrorLog } from '../infra/daemon/diagnostics.js';
+import { DaemonStorageDeadlineError } from '../infra/daemon/io.js';
 import { getGlobalConfigDir } from '../infra/config/paths.js';
 import type { EventStore } from '../core/daemon/ports.js';
 import type { ConversationProgress } from '../shared/types/conversation-activity.js';
 
 const interrupt = (turn: TurnIdentity) => ({ kind: 'interrupt' as const, ...turn });
+
+vi.mock('node:fs/promises', async (original) => ({ ...await original<typeof files>() }));
 
 async function storedDispatcher(h: Awaited<ReturnType<typeof harness>>, store: EventStore) {
   const runner = new ControlledTurnRunner();
@@ -21,6 +28,17 @@ async function storedDispatcher(h: Awaited<ReturnType<typeof harness>>, store: E
   });
   runner.bus = dispatcher;
   return { dispatcher, runner };
+}
+
+async function stopAfterStorageFault(dispatcher: Awaited<ReturnType<typeof createDaemonDispatcher>>) {
+  await dispatcher.control({ kind: 'stop' }).catch((error: unknown) => {
+    // Preserve the test assertion when the injected failure leaves an active turn behind.
+    if (error instanceof AggregateError && error.errors.length === 1) {
+      const cause: unknown = error.errors[0];
+      if (cause instanceof Error && cause.message === 'Unsettled turns remain at shutdown') return;
+    }
+    throw error;
+  });
 }
 
 const repositoryGoal = { repositoryDirectory: '/project', goalId: '650e8400-e29b-41d4-a716-446655440001' };
@@ -137,7 +155,7 @@ describe('event driven daemon dispatcher', () => {
   });
   it.each([
     { kind: 'fire_director_manager' as const, managerId: `manager-${'a'.repeat(64)}` },
-    { kind: 'add_director_manager' as const, repositoryDirectories: ['/work/blog', '/work/infra'] },
+    { kind: 'add_director_manager' as const, repositoryDirectories: ['/work/blog', '/work/infra'], assignmentLockTiming: { attempt: 1, lockWaitMs: 0 } },
   ])('rejects $kind from a human command that is not a message without blocking other state requests', async (request) => {
     const h = await harness();
     await h.dispatcher.accept({ ...input('summary'), event: { kind: 'human_command',
@@ -557,11 +575,7 @@ describe('event driven daemon dispatcher', () => {
     };
     await h.dispatcher.post({ kind: 'turn_finished', turn: { ...t1.turn, generation: t1.turn.generation + 1 }, outcome: { kind: 'interrupted', change } });
     expect(h.owner.apply).not.toHaveBeenCalled();
-    h.store.beforeResult = async () => { throw new Error('storage unavailable'); };
     await h.runner.finish(t1, { kind: 'interrupted', change });
-    expect(h.runner.calls).toHaveLength(1);
-    h.store.beforeResult = async () => {};
-    await h.dispatcher.retryStorage();
     const t2 = await h.runner.started(2);
     const interruptedChange = { ...change, interruptedMessage: 'T1' };
     expect(h.applied.get(t1.turn.operationId)?.outcome).toEqual({ kind: 'interrupted', change: interruptedChange });
@@ -609,12 +623,11 @@ describe('event driven daemon dispatcher', () => {
     expect(await h.dispatcher.accept(input('H1'))).toEqual({ kind: 'rejected', reason: 'storage' });
     expect(h.store.records.size).toBe(0);
     h.store.afterAccept = async () => {};
-    await h.dispatcher.retryStorage();
     await h.dispatcher.drain();
     expect(h.runner.calls).toHaveLength(0);
     accepted(await h.dispatcher.accept(input('resent-H1')));
     await h.runner.finish(await h.runner.started(1));
-    await h.dispatcher.retryStorage();
+    await h.dispatcher.drain();
     expect(h.runner.calls.map((call) => call.input.event.eventId)).toEqual(['resent-H1']);
     expect(h.store.records.has('H1')).toBe(false);
   });
@@ -734,10 +747,10 @@ describe('event driven daemon dispatcher', () => {
     await h.runner.finish(second);
     h.store.beforeAccept = async () => {};
     h.store.afterAccept = async () => {};
-    await h.dispatcher.retryStorage();
+    await h.dispatcher.drain();
     accepted(await h.dispatcher.accept(input('resent-H1')));
     await h.runner.finish(await h.runner.started(2));
-    await h.dispatcher.retryStorage();
+    await h.dispatcher.drain();
     expect(h.runner.calls.map((call) => call.input.event.eventId)).toEqual(['H2', 'resent-H1']);
     expect(h.store.records.has('H1')).toBe(false);
     const runner = new ControlledTurnRunner();
@@ -750,21 +763,16 @@ describe('event driven daemon dispatcher', () => {
     expect(runner.calls).toHaveLength(0);
   });
 
-  it('settles a failed start without calling its provider and preserves later messages', async () => {
+  it('keeps an unpublished start queued without calling its provider or writing the start again', async () => {
     const h = await harness();
-    h.store.beforeStart = async () => { throw new Error('start storage'); };
+    h.store.beforeStart = vi.fn().mockRejectedValueOnce(new Error('start storage')).mockResolvedValue(undefined);
     await h.dispatcher.accept(input('H1'));
-    await h.dispatcher.drain();
-    await h.dispatcher.accept(input('H2'));
     await h.dispatcher.drain();
     expect(h.runner.calls).toHaveLength(0);
     expect(h.owner.snapshot).not.toHaveBeenCalled();
     expect(h.store.records.get('H1')?.state).toBe('queued');
-    h.store.beforeStart = async () => {};
-    await h.dispatcher.retryStorage();
-    await h.runner.finish(await h.runner.started(1));
-    expect(h.store.records.get('H1')).toMatchObject({ state: 'settled', result: { outcome: { kind: 'failed' } } });
-    expect(h.runner.calls.map((call) => call.input.event.eventId)).toEqual(['H2']);
+    expect(h.store.markStarted.mock.calls.map(([id, turn]) => [id, turn.generation])).toEqual([['H1', 1]]);
+    expect(h.store.saveResult).not.toHaveBeenCalled();
     expect(h.failures).toHaveBeenCalledWith(expect.objectContaining({ phase: 'start' }));
   });
 
@@ -776,39 +784,684 @@ describe('event driven daemon dispatcher', () => {
     const next = await h.runner.started(1);
     expect(next.input.event.eventId).toBe('H2');
     expect(h.store.records.get('H1')).toMatchObject({ state: 'settled', result: { generation: 1, outcome: { kind: 'failed' } } });
-    expect(h.store.markStarted.mock.calls.filter(([id]) => id === 'H1').map(([, turn]) => turn.generation)).toEqual([1, 1]);
+    expect(h.store.markStarted.mock.calls.filter(([id]) => id === 'H1').map(([, turn]) => turn.generation)).toEqual([1]);
     await h.runner.finish(next);
   });
 
-  it.each(['checkpoint', 'apply', 'event-store'] as const)('retries only result persistence after %s failure and keeps later admissions', async (phase) => {
+  const startSaveBoundaries = process.platform === 'win32' ? ['before'] as const : ['before', 'after'] as const;
+  it.each(startSaveBoundaries)('runs the turn after a one-time start save EIO %s publication', async (boundary) => {
+    const directory = getGlobalConfigDir();
+    const eventDirectory = join(directory, 'daemon-events');
+    const store = new FileEventStore(directory);
     const h = await harness();
-    const originalApply = h.owner.apply;
-    if (phase === 'apply') h.owner.apply = vi.fn(async () => { throw new Error('apply storage'); });
-    else if (phase === 'checkpoint') h.store.beforeResult = async () => { throw new Error('result storage'); };
-    else h.store.beforeSettle = async () => { throw new Error('event storage'); };
+    const { dispatcher, runner } = await storedDispatcher(h, store);
+    const failure = Object.assign(new Error('Start sync failed'), { code: 'EIO' });
+    const failedSync = vi.fn(async () => { throw failure; });
+    const directorySynced = vi.fn();
+    const published = vi.fn();
+    const markStarted = store.markStarted.bind(store);
+    const start = vi.spyOn(store, 'markStarted').mockImplementation(async (...args) => {
+      const open = files.open;
+      const rename = files.rename;
+      const renamed = vi.spyOn(files, 'rename').mockImplementation(async (from, to) => {
+        await rename(from, to);
+        if (dirname(String(to)) === eventDirectory) published();
+      });
+      const opened = vi.spyOn(files, 'open').mockImplementation(async (...parameters) => {
+        const handle = await open(...parameters);
+        const [path, flags] = parameters;
+        const isDirectorySync = path === eventDirectory && flags === 'r';
+        const isTemporary = dirname(String(path)) === eventDirectory && flags === 'wx' && String(path).endsWith('.tmp');
+        if ((boundary === 'before' ? isTemporary : isDirectorySync) && failedSync.mock.calls.length === 0) {
+          handle.sync = failedSync;
+        } else if (isDirectorySync) {
+          const sync = handle.sync.bind(handle);
+          handle.sync = async () => { await sync(); directorySynced(); };
+        }
+        return handle;
+      });
+      try { await markStarted(...args); } finally { opened.mockRestore(); renamed.mockRestore(); }
+    });
+    try {
+      const event = input('start-io-failure');
+      const admission = await dispatcher.accept(event);
+      accepted(admission);
+      await dispatcher.drain();
+      expect(failedSync).toHaveBeenCalledOnce();
+      expect(runner.calls.map(({ turn }) => turn.operationId)).toEqual([admission.operationId]);
+      expect(published).toHaveBeenCalledOnce();
+      if (boundary === 'after') expect(directorySynced).toHaveBeenCalled();
+      const running = await runner.started(1);
+      await runner.finish(running);
+      expect(runner.committed).toEqual([running.turn]);
+    } finally { start.mockRestore(); await stopAfterStorageFault(dispatcher); }
+  }, 10_000);
+
+  it('does not restart an initial start save after its deadline is exhausted', async () => {
+    const h = await harness();
+    const directory = getGlobalConfigDir();
+    const store = new FileEventStore(directory);
+    const { dispatcher, runner } = await storedDispatcher(h, store);
+    const allowStart = deferred<void>();
+    vi.spyOn(h.owner, 'begin').mockImplementation(() => allowStart.promise);
+    const starting = deferred<void>();
+    const markStarted = store.markStarted.bind(store);
+    const starts = vi.spyOn(store, 'markStarted').mockImplementation((...args) => {
+      const result = markStarted(...args);
+      starting.resolve();
+      return result;
+    });
+    const saveResult = vi.spyOn(store, 'saveResult');
+    accepted(await dispatcher.accept(input('start-deadline')));
+    const unlock = await new FileAsyncLock().acquire(join(directory, 'daemon-events', '.lock'), {
+      signal: new AbortController().signal, timeoutMs: 5_000,
+    });
+    vi.useFakeTimers();
+    try {
+      allowStart.resolve();
+      await starting.promise;
+      await vi.advanceTimersByTimeAsync(94_000);
+    } finally {
+      await unlock();
+      vi.useRealTimers();
+    }
+    await dispatcher.drain();
+    expect(h.failures).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      phase: 'start', error: expect.objectContaining({ name: 'TimeoutError', message: 'I/O deadline exceeded' }),
+    }));
+    expect(starts).toHaveBeenCalledExactlyOnceWith('start-deadline', expect.objectContaining({ generation: 1 }));
+    expect(saveResult).not.toHaveBeenCalled();
+    expect(runner.calls).toEqual([]);
+  }, 10_000);
+
+  it.each(['before', 'after'] as const)('settles a failed start when the next message was saved %s the start failure', async (admissionTiming) => {
+    const h = await harness();
+    const directory = getGlobalConfigDir();
+    const eventDirectory = join(directory, 'daemon-events');
+    const store = new FileEventStore(directory);
+    const { dispatcher, runner } = await storedDispatcher(h, store);
+    const first = input('failed-start');
+    const next = input('next-message', first.conversationId);
+    const allowStart = deferred<void>();
+    const starting = deferred<void>();
+    const startFinished = deferred<void>();
+    const retryingWrite = deferred<void>();
+    const begin = h.owner.begin.bind(h.owner);
+    const beginSpy = vi.spyOn(h.owner, 'begin').mockImplementationOnce(async (...args) => {
+      await begin(...args);
+      await allowStart.promise;
+    });
+    const failSync = vi.fn(async () => { throw Object.assign(new Error('Start sync failed'), { code: 'EIO' }); });
+    const restoreLog = installDaemonErrorLog(async () => {}, async (message) => {
+      if (message.includes('attempt=2 outcome=retry')) retryingWrite.resolve();
+    });
+    const markStarted = store.markStarted.bind(store);
+    const starts = vi.spyOn(store, 'markStarted').mockImplementationOnce(async (...args) => {
+      const open = files.open;
+      const opened = vi.spyOn(files, 'open').mockImplementation(async (path, flags, mode) => {
+        const handle = await open(path, flags, mode);
+        if (flags === 'wx' && dirname(String(path)) === eventDirectory && String(path).endsWith('.tmp')) handle.sync = failSync;
+        return handle;
+      });
+      try {
+        const saving = markStarted(...args);
+        starting.resolve();
+        await saving;
+      } finally {
+        opened.mockRestore();
+        startFinished.resolve();
+      }
+    });
+
+    try {
+      const firstAdmission = await dispatcher.accept(first);
+      accepted(firstAdmission);
+      const queuedAdmission = admissionTiming === 'before' ? await dispatcher.accept(next) : undefined;
+      if (queuedAdmission !== undefined) accepted(queuedAdmission);
+      const unlock = await new FileAsyncLock().acquire(join(eventDirectory, '.lock'), {
+        signal: new AbortController().signal, timeoutMs: 5_000,
+      });
+      vi.useFakeTimers();
+      try {
+        try {
+          allowStart.resolve();
+          await starting.promise;
+          await vi.advanceTimersByTimeAsync(30_000);
+          expect(failSync).not.toHaveBeenCalled();
+        } finally { await unlock(); }
+        await vi.advanceTimersByTimeAsync(1_000);
+        await retryingWrite.promise;
+        await vi.advanceTimersByTimeAsync(3_000);
+        await startFinished.promise;
+      } finally { vi.useRealTimers(); }
+      const nextAdmission = queuedAdmission ?? await dispatcher.accept(next);
+      accepted(nextAdmission);
+      await dispatcher.drain();
+
+      expect(failSync).toHaveBeenCalledTimes(2);
+      expect(runner.calls.map(({ input: { event } }) => event.eventId), 'The next message was accepted but did not run').toEqual([next.eventId]);
+      expect(h.failures).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        phase: 'start', error: expect.objectContaining({ name: 'TimeoutError', message: 'I/O deadline exceeded' }),
+      }));
+      expect(starts.mock.calls.filter(([id]) => id === first.eventId)).toHaveLength(1);
+      await runner.finish(await runner.started(1));
+      await dispatcher.drain();
+
+      expect(await new FileEventStore(directory).readTurns(first.conversationId)).toEqual([
+        { operationId: firstAdmission.operationId, acceptedSequence: firstAdmission.acceptedSequence, pending: false,
+          message: first.eventId, outcome: expect.objectContaining({ kind: 'failed' }) },
+        { operationId: nextAdmission.operationId, acceptedSequence: nextAdmission.acceptedSequence, pending: false,
+          message: next.eventId, outcome: { kind: 'completed', result: { kind: 'reply', message: next.eventId } } },
+      ]);
+    } finally {
+      restoreLog();
+      starts.mockRestore();
+      beginSpy.mockRestore();
+      allowStart.resolve();
+      await stopAfterStorageFault(dispatcher);
+    }
+  }, 10_000);
+
+  it('keeps a delegated result admission deadline terminal during settlement', async () => {
+    const h = await harness();
+    const directory = getGlobalConfigDir();
+    const store = new FileEventStore(directory);
+    const { dispatcher, runner } = await storedDispatcher(h, store);
+    const admitted = await dispatcher.accept({ ...input('delegated-result'), source: 'director', event: {
+      kind: 'director_message', origin: 'human', directorConversationId: conversationId({ kind: 'daemon' }), text: 'Inspect',
+    } });
+    accepted(admitted);
+    const turn = await runner.started(1);
+    const eventId = `manager-result-${turn.turn.operationId}`;
+    const publishing = deferred<void>();
+    const acceptEvent = store.accept.bind(store);
+    const admissions = vi.spyOn(store, 'accept').mockImplementation((event) => {
+      const result = acceptEvent(event);
+      if (event.eventId === eventId) publishing.resolve();
+      return result;
+    });
+    const apply = h.owner.apply;
+    let unlock: (() => Promise<void>) | undefined;
+    h.owner.apply = async (result) => {
+      await apply(result);
+      unlock ??= await new FileAsyncLock().acquire(join(directory, 'daemon-events', '.lock'), {
+        signal: new AbortController().signal, timeoutMs: 5_000,
+      });
+    };
+    vi.useFakeTimers();
+    try {
+      const finish = runner.finish(turn);
+      await publishing.promise;
+      await vi.advanceTimersByTimeAsync(94_000);
+      await finish;
+    } finally {
+      await unlock?.();
+      h.owner.apply = apply;
+      vi.useRealTimers();
+    }
+    await dispatcher.drain();
+    const deadline = h.failures.mock.calls.find(([failure]) => failure.phase === 'accept')?.[0].error;
+    expect(deadline).toMatchObject({ name: 'TimeoutError', message: 'I/O deadline exceeded' });
+    expect(h.failures).toHaveBeenCalledWith(expect.objectContaining({ phase: 'settle', error: deadline }));
+    expect(admissions.mock.calls.filter(([event]) => event.eventId === eventId)).toHaveLength(1);
+    expect(runner.committed).toEqual([]);
+  }, 10_000);
+
+  it.each(['checkpoint', 'apply', 'event-store'] as const)('keeps later admissions queued after %s exhausts the storage deadline', async (phase) => {
+    const h = await harness();
+    const exhausted = async () => { throw new DaemonStorageDeadlineError(new DOMException('I/O deadline exceeded', 'TimeoutError')); };
+    if (phase === 'apply') h.owner.apply = vi.fn(exhausted);
+    else if (phase === 'checkpoint') h.store.beforeResult = exhausted;
+    else h.store.beforeSettle = exhausted;
     await h.dispatcher.accept(input('T1'));
     const t1 = await h.runner.started(1);
     await h.runner.finish(t1);
-    await h.dispatcher.accept(input('H1'));
-    await h.dispatcher.accept(input('H2'));
+    accepted(await h.dispatcher.accept(input('H1')));
+    accepted(await h.dispatcher.accept(input('H2')));
+    await h.dispatcher.drain();
     expect(h.runner.calls).toHaveLength(1);
     expect(h.runner.committed).toEqual([]);
-    h.owner.apply = originalApply;
-    h.store.beforeResult = async () => {};
-    h.store.beforeSettle = async () => {};
-    await Promise.all([h.dispatcher.retryStorage(), h.dispatcher.retryStorage()]);
-    expect(h.runner.committed).toEqual([t1.turn]);
-    await h.runner.finish(await h.runner.started(2));
-    expect((await h.runner.started(3)).input.event.eventId).toBe('H2');
-    expect(h.runner.calls.filter((call) => call.input.event.eventId === 'T1')).toHaveLength(1);
-    expect(h.applied.size).toBe(2);
+    expect(h.store.saveResult).toHaveBeenCalledOnce();
+    expect(h.store.records.get('H1')?.state).toBe('queued');
+    expect(h.store.records.get('H2')?.state).toBe('queued');
   });
 
-  it('settles an interrupted start as interrupted even if its start write later fails', async () => {
+  it.each([
+    { kind: 'watch_observation', observation: { kind: 'pr_changed', ...repositoryGoal, url: 'https://example.com/pr/1', state: 'MERGED',
+      targetId: 'pr', generation: 'watch-1', observedAt: '2026-11-03T00:00:00Z' } },
+    { kind: 'patrol', repositoryDirectory: repositoryGoal.repositoryDirectory, goalIds: [repositoryGoal.goalId] },
+  ] satisfies TurnEvent[])('starts and settles $kind in another conversation after result storage fails', async (event) => {
+    const h = await harness();
+    const directory = getGlobalConfigDir();
+    const store = new FileEventStore(directory);
+    const { dispatcher, runner } = await storedDispatcher(h, store);
+    const first = input('failed-result', 'conversation-a');
+    const followup = input('waiting-human', first.conversationId);
+    const independent = { ...input('independent-event', 'conversation-b'),
+      source: event.kind === 'patrol' ? 'daemon' as const : 'watcher' as const, event };
+    const storageError = new DaemonStorageDeadlineError(new DOMException('I/O deadline exceeded', 'TimeoutError'));
+    const saves = vi.spyOn(store, 'saveResult').mockRejectedValueOnce(storageError);
+
+    try {
+      accepted(await dispatcher.accept(first));
+      await runner.finish(await runner.started(1));
+      await dispatcher.drain();
+      expect(h.failures).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ phase: 'settle', error: storageError }));
+
+      const queued = await dispatcher.accept(followup);
+      accepted(queued);
+      if (event.kind === 'patrol') {
+        accepted(await dispatcher.accept(input('waiting-ordinary-event', first.conversationId, 'other')));
+      }
+      const admitted = await dispatcher.accept(independent);
+      accepted(admitted);
+      await dispatcher.drain();
+
+      expect(runner.calls.map(({ input: { event } }) => event.eventId), 'Only the independent event should start after the failed turn')
+        .toEqual([first.eventId, independent.eventId]);
+      await runner.finish(await runner.started(2));
+      await dispatcher.drain();
+
+      const reader = new FileEventStore(directory);
+      expect(await reader.readTurns(independent.conversationId)).toEqual([{
+        operationId: admitted.operationId, acceptedSequence: admitted.acceptedSequence, pending: false,
+        outcome: { kind: 'completed', result: { kind: 'reply', message: independent.eventId } },
+      }]);
+      expect(await reader.readTurns(first.conversationId)).toContainEqual({
+        operationId: queued.operationId, acceptedSequence: queued.acceptedSequence, pending: true, message: followup.eventId,
+      });
+      expect(saves.mock.calls.map(([eventId]) => eventId)).toEqual([first.eventId, independent.eventId]);
+    } finally {
+      saves.mockRestore();
+      await stopAfterStorageFault(dispatcher);
+    }
+  });
+
+  it.each([
+    { phase: 'save', delayIndependent: false },
+    { phase: 'apply', delayIndependent: false },
+    { phase: 'finalize', delayIndependent: false },
+    { phase: 'save', delayIndependent: true },
+  ] as const)('bounds turn recovery after a $phase failure (delayed independent start: $delayIndependent)', async ({ phase, delayIndependent }) => {
+    const h = await harness();
+    const directory = getGlobalConfigDir();
+    const store = new FileEventStore(directory);
+    const { dispatcher, runner } = await storedDispatcher(h, store);
+    const first = input('first-turn', 'conversation-a');
+    const next = input('next-turn', first.conversationId);
+    const independent = input('independent-turn', 'conversation-b');
+    const retryGate = deferred<void>();
+    const independentStartGate = deferred<void>();
+    const failed = deferred<void>();
+    const storageError = Object.assign(new Error('Storage temporarily unavailable'), { code: 'EAGAIN' });
+    const saveResult = store.saveResult.bind(store);
+    const saves = vi.spyOn(store, 'saveResult');
+    const applies = vi.mocked(h.owner.apply);
+    const finalizes = vi.spyOn(store, 'markSettled');
+    if (phase === 'save') {
+      saves.mockImplementationOnce(async () => { failed.resolve(); throw storageError; });
+      saves.mockImplementation(async (eventId, result) => {
+        if (eventId === first.eventId) await retryGate.promise;
+        await saveResult(eventId, result);
+      });
+    } else if (phase === 'apply') {
+      applies.mockRejectedValueOnce(storageError);
+    } else {
+      finalizes.mockRejectedValueOnce(storageError);
+    }
+    const previousCommits: TurnIdentity[][] = [];
+    const start = runner.start.bind(runner);
+    const starts = vi.spyOn(runner, 'start').mockImplementation((value, signal) => {
+      if (value.event.eventId === next.eventId) previousCommits.push([...runner.committed]);
+      start(value, signal);
+    });
+    const markStarted = store.markStarted.bind(store);
+    const startWrites = vi.spyOn(store, 'markStarted').mockImplementation(async (eventId, turn) => {
+      if (delayIndependent && eventId === independent.eventId) await independentStartGate.promise;
+      return markStarted(eventId, turn);
+    });
+
+    try {
+      const firstAdmission = await dispatcher.accept(first);
+      accepted(firstAdmission);
+      const firstRun = await runner.started(1);
+      const nextAdmission = await dispatcher.accept(next);
+      accepted(nextAdmission);
+      const finish = runner.finish(firstRun);
+      if (phase === 'save') {
+        await failed.promise;
+        accepted(await dispatcher.accept(independent));
+        const independentStarted = vi.waitFor(() => {
+          const call = runner.calls.find(({ input: { event } }) => event.eventId === independent.eventId);
+          if (call === undefined) throw new Error('The independent turn has not started');
+          return call;
+        }, { timeout: 3_000 });
+        if (delayIndependent) {
+          await expect(independentStarted).rejects.toThrow('The independent turn has not started');
+          expect(runner.committed).toEqual([]);
+          return;
+        }
+        const independentRun = await independentStarted;
+        await runner.finish(independentRun);
+        expect(runner.committed).toEqual([independentRun.turn]);
+        expect(await new FileEventStore(directory).readTurns(independent.conversationId)).toEqual([expect.objectContaining({
+          operationId: independentRun.turn.operationId, pending: false, outcome: { kind: 'completed', result: { kind: 'reply', message: independent.eventId } },
+        })]);
+        retryGate.resolve();
+      }
+      await finish;
+      await vi.waitFor(() => expect(runner.calls.at(-1)?.input.event.eventId).toBe(next.eventId), { timeout: 3_000 });
+      await runner.finish(runner.calls.at(-1)!);
+      await dispatcher.drain();
+
+      expect(runner.calls.filter(({ turn }) => turn.conversationId === first.conversationId)
+        .map(({ input: { event } }) => event.eventId)).toEqual([first.eventId, next.eventId]);
+      expect(previousCommits).toEqual([expect.arrayContaining([firstRun.turn])]);
+      expect(runner.committed.filter((turn) => turn.operationId === firstAdmission.operationId)).toEqual([firstRun.turn]);
+      expect(saves.mock.calls.filter(([id]) => id === first.eventId)).toHaveLength(phase === 'save' ? 2 : 1);
+      expect(applies.mock.calls.filter(([result]) => result.operationId === firstAdmission.operationId)).toHaveLength(phase === 'apply' ? 2 : 1);
+      expect(finalizes.mock.calls.filter(([id]) => id === first.eventId)).toHaveLength(phase === 'finalize' ? 2 : 1);
+      expect(await new FileEventStore(directory).readTurns(first.conversationId)).toEqual([
+        { operationId: firstAdmission.operationId, acceptedSequence: firstAdmission.acceptedSequence, pending: false,
+          message: first.eventId, outcome: { kind: 'completed', result: { kind: 'reply', message: first.eventId } } },
+        { operationId: nextAdmission.operationId, acceptedSequence: nextAdmission.acceptedSequence, pending: false,
+          message: next.eventId, outcome: { kind: 'completed', result: { kind: 'reply', message: next.eventId } } },
+      ]);
+    } finally {
+      retryGate.resolve();
+      independentStartGate.resolve();
+      startWrites.mockRestore();
+      starts.mockRestore();
+      finalizes.mockRestore();
+      saves.mockRestore();
+      await stopAfterStorageFault(dispatcher);
+      if (delayIndependent) expect(runner.closed).toBe(true);
+    }
+  }, 10_000);
+
+  it.each(['before publication', 'after publication'] as const)('delivers one Director result after its admission fails %s', async (failurePoint) => {
+    const h = await harness();
+    const directory = getGlobalConfigDir();
+    const store = new FileEventStore(directory);
+    const { dispatcher, runner } = await storedDispatcher(h, store);
+    const directorId = conversationId({ kind: 'daemon' });
+    const admission = await dispatcher.accept({ ...input('delegated-work'), source: 'director', event: {
+      kind: 'director_message', origin: 'human', directorConversationId: directorId, text: 'Inspect',
+    } });
+    accepted(admission);
+    const active = await runner.started(1);
+    const resultEventId = `manager-result-${admission.operationId}`;
+    const fail = vi.fn(() => { throw Object.assign(new Error('Result admission acknowledgement failed'), { code: 'EAGAIN' }); });
+    const accept = store.accept.bind(store);
+    let published: AcceptedEvent | undefined;
+    const admissions = vi.spyOn(store, 'accept').mockImplementation(async (event) => {
+      if (event.eventId !== resultEventId || fail.mock.calls.length > 0) return accept(event);
+      if (failurePoint === 'after publication') {
+        await accept(event);
+        published = event;
+      }
+      return fail();
+    });
+
+    try {
+      await runner.finish(active);
+      expect(fail).toHaveBeenCalledOnce();
+      await vi.waitFor(() => expect(runner.committed).toContainEqual(active.turn), { timeout: 3_000 });
+      await dispatcher.drain();
+      const restored = await new FileEventStore(directory).restore();
+      const directorEvents = [];
+      for await (const record of restored.pending) {
+        if (record.event.conversationId === directorId) directorEvents.push(record.event);
+      }
+      expect(directorEvents).toEqual([expect.objectContaining({ eventId: resultEventId, event: {
+        kind: 'manager_result', managerId: active.turn.conversationId, operationId: admission.operationId, outcome: 'completed',
+      } })]);
+      if (failurePoint === 'after publication') expect(directorEvents).toEqual([published]);
+      expect(vi.mocked(h.owner.apply).mock.calls.filter(([result]) => result.operationId === admission.operationId)).toHaveLength(1);
+      expect(runner.calls.map(({ input: { event } }) => event.eventId)).toEqual(['delegated-work', resultEventId]);
+    } finally {
+      admissions.mockRestore();
+      await stopAfterStorageFault(dispatcher);
+    }
+  }, 10_000);
+
+  it('cancels a settlement retry that has not started when the daemon stops', async () => {
+    const h = await harness();
+    accepted(await h.dispatcher.accept(input('stopping-turn')));
+    const active = await h.runner.started(1);
+    h.store.saveResult.mockRejectedValueOnce(Object.assign(new Error('Storage temporarily unavailable'), { code: 'EAGAIN' }));
+    vi.useFakeTimers();
+    try {
+      const finish = h.runner.finish(active);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.failures).toHaveBeenCalledOnce();
+      await stopAfterStorageFault(h.dispatcher);
+      await finish;
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(h.store.saveResult).toHaveBeenCalledTimes(1);
+      expect(h.runner.committed).toEqual([]);
+      expect(h.store.records.get('stopping-turn')?.state).toBe('running');
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('accepts and saves both turns after a one-time EIO releasing the first admission lock', async () => {
+    const h = await harness();
+    const directory = getGlobalConfigDir();
+    const eventDirectory = join(directory, 'daemon-events');
+    const lockPath = join(eventDirectory, '.lock');
+    const store = new FileEventStore(directory);
+    const { dispatcher, runner } = await storedDispatcher(h, store);
+    const first = input('first-turn');
+    const next = input('next-turn', first.conversationId);
+    const open = files.open;
+    const rename = files.rename;
+    const unlink = files.unlink;
+    let published = false;
+    let synchronized = false;
+    const failedRelease = vi.fn(async () => { throw Object.assign(new Error('Admission lock release failed'), { code: 'EIO' }); });
+    const publishedSpy = vi.spyOn(files, 'rename').mockImplementation(async (...args) => {
+      await rename(...args);
+      if (dirname(String(args[1])) === eventDirectory) published = true;
+    });
+    const opened = vi.spyOn(files, 'open').mockImplementation(async (...args) => {
+      const handle = await open(...args);
+      if (args[0] === eventDirectory && args[1] === 'r' && published) {
+        const sync = handle.sync.bind(handle);
+        handle.sync = async () => { await sync(); synchronized = true; };
+      }
+      return handle;
+    });
+    const unlinked = vi.spyOn(files, 'unlink').mockImplementation(async (path) => {
+      if (path === lockPath && published && (synchronized || process.platform === 'win32') && failedRelease.mock.calls.length === 0) {
+        return failedRelease();
+      }
+      return unlink(path);
+    });
+
+    try {
+      const firstAdmission = await dispatcher.accept(first);
+      expect(failedRelease).toHaveBeenCalledOnce();
+      accepted(firstAdmission);
+      const running = await runner.started(1);
+      const nextAdmission = await dispatcher.accept(next);
+      accepted(nextAdmission);
+      await runner.finish(running);
+      await runner.finish(await runner.started(2));
+      await dispatcher.drain();
+
+      expect(runner.calls.map(({ input: { event } }) => event.eventId)).toEqual([first.eventId, next.eventId]);
+      expect(await new FileEventStore(directory).readTurns(first.conversationId)).toEqual([
+        { operationId: firstAdmission.operationId, acceptedSequence: firstAdmission.acceptedSequence, pending: false,
+          message: first.eventId, outcome: { kind: 'completed', result: { kind: 'reply', message: first.eventId } } },
+        { operationId: nextAdmission.operationId, acceptedSequence: nextAdmission.acceptedSequence, pending: false,
+          message: next.eventId, outcome: { kind: 'completed', result: { kind: 'reply', message: next.eventId } } },
+      ]);
+    } finally {
+      unlinked.mockRestore();
+      opened.mockRestore();
+      publishedSpy.mockRestore();
+      await stopAfterStorageFault(dispatcher);
+    }
+  }, 10_000);
+
+  it.each(['settling', 'settled'] as const)('releases the event lock after one EAGAIN following %s publication', async (state) => {
+    const h = await harness();
+    const directory = getGlobalConfigDir();
+    const eventDirectory = join(directory, 'daemon-events');
+    const lockPath = join(eventDirectory, '.lock');
+    const store = new FileEventStore(directory);
+    const { dispatcher, runner } = await storedDispatcher(h, store);
+    const first = input('release-one', 'conversation-a');
+    const second = input('release-two', 'conversation-b');
+    const open = files.open;
+    const rename = files.rename;
+    const unlink = files.unlink;
+    const publications = vi.fn();
+    const failRelease = vi.fn(() => { throw Object.assign(new Error('Event lock temporarily unavailable'), { code: 'EAGAIN' }); });
+    let synchronized = false;
+    const renamed = vi.spyOn(files, 'rename').mockImplementation(async (source, target) => {
+      await rename(source, target);
+      if (dirname(String(target)) !== eventDirectory) return;
+      const record = JSON.parse(await files.readFile(target, 'utf8')) as { state?: string; event?: { eventId?: string } };
+      if (record.state === state && record.event?.eventId === first.eventId) publications();
+    });
+    const opened = vi.spyOn(files, 'open').mockImplementation(async (...args) => {
+      const handle = await open(...args);
+      if (args[0] === eventDirectory && args[1] === 'r' && publications.mock.calls.length === 1) {
+        const sync = handle.sync.bind(handle);
+        handle.sync = async () => { await sync(); synchronized = true; };
+      }
+      return handle;
+    });
+    const unlinked = vi.spyOn(files, 'unlink').mockImplementation(async (path) => {
+      if (path === lockPath && publications.mock.calls.length === 1 && (synchronized || process.platform === 'win32')
+        && failRelease.mock.calls.length === 0) failRelease();
+      await unlink(path);
+    });
+
+    try {
+      const firstAdmission = await dispatcher.accept(first);
+      accepted(firstAdmission);
+      const firstRun = await runner.started(1);
+      const finish = runner.finish(firstRun);
+      await vi.waitFor(() => expect(runner.committed).toEqual([firstRun.turn]), { timeout: 3_000 });
+      await finish;
+      expect(failRelease).toHaveBeenCalledOnce();
+      expect(publications).toHaveBeenCalledOnce();
+      const secondAdmission = await dispatcher.accept(second);
+      accepted(secondAdmission);
+      await runner.finish(await runner.started(2));
+      await dispatcher.drain();
+      expect(runner.committed).toEqual(runner.calls.map(({ turn }) => turn));
+      const restored = new FileEventStore(directory);
+      for (const [event, admission] of [[first, firstAdmission], [second, secondAdmission]] as const) {
+        expect(await restored.readTurns(event.conversationId)).toEqual([expect.objectContaining({
+          operationId: admission.operationId, acceptedSequence: admission.acceptedSequence, pending: false,
+          outcome: { kind: 'completed', result: { kind: 'reply', message: event.eventId } },
+        })]);
+      }
+    } finally {
+      unlinked.mockRestore();
+      opened.mockRestore();
+      renamed.mockRestore();
+      await stopAfterStorageFault(dispatcher);
+    }
+  }, 10_000);
+
+  it('executes and saves the next turn in the same conversation after a one-time result save EIO', async () => {
+    const h = await harness();
+    const directory = getGlobalConfigDir();
+    const eventDirectory = join(directory, 'daemon-events');
+    const { dispatcher, runner } = await storedDispatcher(h, new FileEventStore(directory));
+    const first = input('first-turn');
+    const next = input('next-turn', first.conversationId);
+    const failSync = vi.fn(async () => { throw Object.assign(new Error('Result sync failed'), { code: 'EIO' }); });
+    const log = vi.fn(async (_message: string) => {});
+    const restoreLog = installDaemonErrorLog(log, log);
+
+    try {
+      const firstAdmission = await dispatcher.accept(first);
+      accepted(firstAdmission);
+      const running = await runner.started(1);
+      const open = files.open;
+      const opened = vi.spyOn(files, 'open').mockImplementation(async (...args) => {
+        const handle = await open(...args);
+        const [path, flags] = args;
+        if (flags === 'wx' && dirname(String(path)) === eventDirectory && String(path).endsWith('.tmp')
+          && failSync.mock.calls.length === 0) handle.sync = failSync;
+        return handle;
+      });
+      try { await runner.finish(running); } finally { opened.mockRestore(); }
+      expect(failSync).toHaveBeenCalledOnce();
+
+      const nextAdmission = await dispatcher.accept(next);
+      accepted(nextAdmission);
+      await dispatcher.drain();
+      expect(runner.calls.map(({ input: { event } }) => event.eventId), 'The next turn was accepted but did not run')
+        .toEqual([first.eventId, next.eventId]);
+      await runner.finish(await runner.started(2));
+      await dispatcher.drain();
+
+      expect(await new FileEventStore(directory).readTurns(first.conversationId)).toEqual([
+        { operationId: firstAdmission.operationId, acceptedSequence: firstAdmission.acceptedSequence, pending: false,
+          message: first.eventId, outcome: { kind: 'completed', result: { kind: 'reply', message: first.eventId } } },
+        { operationId: nextAdmission.operationId, acceptedSequence: nextAdmission.acceptedSequence, pending: false,
+          message: next.eventId, outcome: { kind: 'completed', result: { kind: 'reply', message: next.eventId } } },
+      ]);
+      expect(log.mock.calls.flat()).toContainEqual(expect.stringMatching(/\boutcome=retry\b.*\blockWaitMs=\d+\b.*\bwriteMs=\d+\b/));
+    } finally {
+      restoreLog();
+      await stopAfterStorageFault(dispatcher);
+    }
+  }, 10_000);
+
+  it('leaves settlement failed after the save deadline is exhausted', async () => {
+    const h = await harness();
+    const directory = getGlobalConfigDir();
+    const store = new FileEventStore(directory);
+    const { dispatcher, runner } = await storedDispatcher(h, store);
+    accepted(await dispatcher.accept(input('settlement-deadline')));
+    const active = await runner.started(1);
+    const unlock = await new FileAsyncLock().acquire(join(directory, 'daemon-events', '.lock'), {
+      signal: new AbortController().signal, timeoutMs: 5_000,
+    });
+    const started = deferred<void>();
+    const markStarted = store.markStarted.bind(store);
+    const startSaves = vi.spyOn(store, 'markStarted').mockImplementation((...args) => {
+      const saving = markStarted(...args);
+      started.resolve();
+      return saving;
+    });
+    vi.useFakeTimers();
+
+    try {
+      const finish = runner.finish(active);
+      try {
+        await started.promise;
+        await vi.advanceTimersByTimeAsync(94_000);
+      } finally { await unlock(); }
+      await finish;
+      await dispatcher.drain();
+      expect(h.failures).toHaveBeenCalledWith(expect.objectContaining({
+        phase: 'settle', error: expect.objectContaining({ name: 'TimeoutError', message: 'I/O deadline exceeded' }),
+      }));
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      await dispatcher.drain();
+      expect(startSaves).toHaveBeenCalledExactlyOnceWith('settlement-deadline', active.turn);
+      expect(runner.committed).toEqual([]);
+      expect(h.owner.apply).not.toHaveBeenCalled();
+    } finally {
+      startSaves.mockRestore();
+      vi.useRealTimers();
+    }
+  }, 10_000);
+
+  it('keeps an interrupted start queued when its start write fails before publication', async () => {
     const h = await harness();
     const entered = deferred<void>();
     const write = deferred<void>();
-    h.store.beforeStart = async () => { entered.resolve(); await write.promise; };
+    h.store.beforeStart = vi.fn().mockImplementationOnce(async () => { entered.resolve(); await write.promise; }).mockResolvedValue(undefined);
     const admission = await h.dispatcher.accept(input('T1'));
     accepted(admission);
     await entered.promise;
@@ -817,11 +1470,10 @@ describe('event driven daemon dispatcher', () => {
     expect(await h.dispatcher.control(interrupt(turn))).toEqual({ kind: 'interrupted' });
     write.reject(new Error('disk failure'));
     await h.dispatcher.drain();
-    h.store.beforeStart = async () => {};
-    await h.dispatcher.retryStorage();
-    await h.dispatcher.drain();
     expect(h.runner.calls).toHaveLength(0);
-    expect(h.store.records.get('T1')).toMatchObject({ state: 'settled', result: { outcome: { kind: 'interrupted' } } });
+    expect(h.store.records.get('T1')?.state).toBe('queued');
+    expect(h.store.markStarted).toHaveBeenCalledExactlyOnceWith('T1', turn);
+    expect(h.store.saveResult).not.toHaveBeenCalled();
   });
 
   it('aborts outstanding state requests at shutdown and waits for their cleanup', async () => {
@@ -921,7 +1573,7 @@ describe('event driven daemon dispatcher', () => {
     await h.dispatcher.accept(input('H1'));
     h.store.beforeResult = async () => { order.push('result-save'); };
     const finishing = h.runner.finish(t1);
-    const retrying = h.dispatcher.retryStorage();
+    const drained = h.dispatcher.drain();
     expect(requestSignal.aborted).toBe(true);
     expect(otherSignal.aborted).toBe(false);
     expect(t1.signal.aborted).toBe(false);
@@ -931,7 +1583,7 @@ describe('event driven daemon dispatcher', () => {
     expect(await h.dispatcher.request(t1.turn, { kind: 'save_conversation', change }, t1.signal)).toMatchObject({ code: 'stale_turn' });
     release.resolve();
     await checkedReply;
-    await Promise.all([finishing, retrying]);
+    await Promise.all([finishing, drained]);
     const next = await h.runner.started(3);
     expect(next.input.event.eventId).toBe('H1');
     expect(next.input.state.version).toBe(state === 'committed' ? 1 : 0);
@@ -1041,11 +1693,10 @@ describe('event driven daemon dispatcher', () => {
     expect(await h.dispatcher.snapshot('conversation')).toMatchObject({ operationId: null, generation: null });
   });
 
-  it('saves provider failure once and does not automatically rerun it on storage recovery', async () => {
+  it('saves provider failure once', async () => {
     const h = await harness();
     await h.dispatcher.accept(input('T1'));
     await h.runner.finish(await h.runner.started(1), { kind: 'failed', message: 'provider error' });
-    await h.dispatcher.retryStorage();
     await h.dispatcher.drain();
     expect(h.runner.calls).toHaveLength(1);
     expect(h.store.records.get('T1')).toMatchObject({ state: 'settled', result: { outcome: { kind: 'failed' } } });
@@ -1128,12 +1779,12 @@ describe('event driven daemon dispatcher', () => {
   it('reports shutdown failure when result persistence fails, retaining its result', async () => {
     const h = await harness();
     await h.dispatcher.accept(input('T1'));
-    await h.runner.started(1);
+    const turn = await h.runner.started(1);
     h.store.beforeSettle = async () => { throw new Error('disk unavailable'); };
     await expect(h.dispatcher.control({ kind: 'stop' })).rejects.toBeInstanceOf(AggregateError);
-    h.store.beforeSettle = async () => {};
-    await h.dispatcher.retryStorage();
-    expect(h.store.records.get('T1')?.state).toBe('settled');
+    expect(h.store.records.get('T1')).toMatchObject({ state: 'settling', result: { ...turn.turn, outcome: { kind: 'interrupted' } } });
+    expect(h.store.markSettled).toHaveBeenCalledOnce();
+    expect(h.runner.committed).toEqual([]);
     expect(h.runner.calls).toHaveLength(1);
   });
 
@@ -1156,46 +1807,6 @@ describe('event driven daemon dispatcher', () => {
     expect(h.runner.calls).toHaveLength(0);
     expect(h.runner.closed).toBe(true);
     expect(h.resources.close).toHaveBeenCalledTimes(1);
-  });
-
-  it('waits for a result save already being retried when shutdown begins', async () => {
-    const h = await harness();
-    await h.dispatcher.accept(input('T1'));
-    h.store.beforeResult = async () => { throw new Error('storage unavailable'); };
-    await h.runner.finish(await h.runner.started(1));
-    const entered = deferred<void>();
-    const save = deferred<void>();
-    h.store.beforeResult = async () => { entered.resolve(); await save.promise; };
-    const retry = h.dispatcher.retryStorage();
-    await entered.promise;
-    const stop = h.dispatcher.control({ kind: 'stop' });
-    save.resolve();
-    await retry;
-    expect(await stop).toEqual({ kind: 'stopped' });
-    expect(h.store.records.get('T1')?.state).toBe('settled');
-    expect(h.runner.calls).toHaveLength(1);
-  });
-
-  it('defers a storage retry arriving during resource closure until shutdown has completed', async () => {
-    const h = await harness();
-    await h.dispatcher.accept(input('T1'));
-    await h.runner.started(1);
-    h.store.beforeResult = async () => { throw new Error('storage unavailable'); };
-    const closing = deferred<void>();
-    const closed = deferred<void>();
-    h.resources.close.mockImplementation(async () => { closing.resolve(); await closed.promise; });
-    const stop = h.dispatcher.control({ kind: 'stop' });
-    const failedStop = expect(stop).rejects.toBeInstanceOf(AggregateError);
-    await closing.promise;
-    h.store.beforeResult = async () => {};
-    const retry = h.dispatcher.retryStorage();
-    expect(h.store.saveResult).toHaveBeenCalledTimes(1);
-    expect(h.store.records.get('T1')?.state).toBe('running');
-    closed.resolve();
-    await failedStop;
-    await retry;
-    expect(h.store.records.get('T1')?.state).toBe('settled');
-    expect(h.runner.calls).toHaveLength(1);
   });
 
   it('rejects capacity before persistence and keeps previously accepted messages', async () => {
