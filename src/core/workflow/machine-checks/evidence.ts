@@ -152,7 +152,8 @@ function sanitizeEvidence(
   verificationRoot?: string,
 ): MachineCheckEvidence {
   const { uses, displayUses: savedDisplayUses, artifactCheckId, inputPath, resultPath, stdoutPath, stderrPath,
-    summaryPath, sourceFingerprint, sourceExtensions, definitionGuidance, appliedByDefault, ...details } = evidence;
+    summaryPath, sourceFingerprint, sourceFingerprintUsesTaskDiff, sourceExtensions,
+    definitionGuidance, appliedByDefault, ...details } = evidence;
   const displayUses = savedDisplayUses ?? machineCheckDisplayId(uses);
   const alias = isMachineCheckOpaqueId(displayUses) ? displayUses : undefined;
   const secrets = evidenceSecrets(uses, displayUses);
@@ -174,7 +175,11 @@ function sanitizeEvidence(
     ...(visibility === 'internal' && appliedByDefault !== undefined ? { appliedByDefault } : {}),
     ...(visibility === 'internal' && definitionGuidance !== undefined ? { definitionGuidance } : {}),
     ...(visibility === 'internal' && evidence.status === 'PASS' && sourceFingerprint !== undefined
-      ? { sourceFingerprint, ...(sourceExtensions === undefined ? {} : { sourceExtensions }) }
+      ? {
+          sourceFingerprint,
+          ...(sourceFingerprintUsesTaskDiff === true ? { sourceFingerprintUsesTaskDiff } : {}),
+          ...(sourceExtensions === undefined ? {} : { sourceExtensions }),
+        }
       : {}),
     ...Object.fromEntries(Object.entries(references).filter(([key, path]) => path !== undefined || Object.hasOwn(evidence, key))),
   };
@@ -582,6 +587,7 @@ const MachineCheckSummaryAttemptSchema = z.object({
   started_at: z.string(),
   completed_at: z.string(),
   source_fingerprint: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+  source_fingerprint_uses_task_diff: z.literal(true).optional(),
   source_extensions: z.array(z.string().regex(/^\.[a-z][a-z0-9]*$/)).min(1).optional(),
   definition_guidance_id: MachineCheckFingerprintSchema.optional(),
   findings: z.array(z.object({
@@ -630,6 +636,7 @@ function toSummaryAttempt(evidence: MachineCheckEvidence): MachineCheckSummaryAt
     started_at: attempt.startedAt,
     completed_at: attempt.completedAt,
     ...(attempt.sourceFingerprint === undefined ? {} : { source_fingerprint: attempt.sourceFingerprint }),
+    ...(attempt.sourceFingerprintUsesTaskDiff === true ? { source_fingerprint_uses_task_diff: true as const } : {}),
     ...(attempt.sourceExtensions === undefined ? {} : { source_extensions: [...attempt.sourceExtensions] }),
     ...(attempt.definitionGuidance === undefined ? {} : { definition_guidance_id: [...attempt.definitionGuidance.fingerprint] }),
     findings: attempt.findings.map((finding) => ({ ...finding })),
@@ -695,6 +702,7 @@ function parseMachineCheckEvidenceHistory(snapshot: PrivateFileReadSnapshot, inp
     startedAt: attempt.started_at,
     completedAt: attempt.completed_at,
     ...(attempt.source_fingerprint === undefined ? {} : { sourceFingerprint: attempt.source_fingerprint }),
+    ...(attempt.source_fingerprint_uses_task_diff === true ? { sourceFingerprintUsesTaskDiff: true as const } : {}),
     ...(attempt.source_extensions === undefined ? {} : { sourceExtensions: attempt.source_extensions }),
     ...(attempt.definition_guidance_id === undefined ? {} : {
       definitionGuidance: {

@@ -296,13 +296,13 @@ function readPhase2Prompt(path: string): string {
   return prompts[0]!.prompt;
 }
 
-function writePlainWorkflow(): string {
+function writePlainWorkflow(editDeclaration = 'edit: true'): string {
   const workflowPath = join(repo.path, 'plain.yaml');
   writeFileSync(workflowPath, `
 name: plain
 steps:
   - name: implement
-    edit: true
+    ${editDeclaration}
     instruction: Implement the change.
     rules: [{condition: when(true), next: COMPLETE}]
 `);
@@ -582,30 +582,54 @@ steps:
   });
 
   it.each([
-    { mode: 'agent', editorFields: 'edit: true' },
-    { mode: 'Team Leader', editorFields: `persona: team-leader
-    team_leader:
-      max_parts: 1
-      part_persona: coder
-      part_edit: true` },
-  ])('passes the default advisory finding from an editing $mode to an unconfigured review and completes the workflow', ({
-    mode, editorFields,
+    { editor: 'agent', editing: 'edit: true', reviewing: 'edit: false' },
+    { editor: 'Team Leader', editing: 'part_edit: true', reviewing: 'edit: false' },
+    { editor: 'agent', editing: 'required_permission_mode: edit', reviewing: 'required_permission_mode: readonly' },
+    { editor: 'Team Leader', editing: 'part_permission_mode: edit', reviewing: 'required_permission_mode: readonly' },
+    {
+      editor: 'agent', editing: 'required_permission_mode: edit', reviewing: 'required_permission_mode: readonly',
+      comparison: {
+        before: 'const low = 1; try { run(); } catch {} const high = 3;\n',
+        after: 'const low = 2; try { run(); } catch {} const high = 4;\n',
+        status: 'PASS', findingLines: [],
+      },
+    },
+    {
+      editor: 'agent', editing: 'required_permission_mode: edit', reviewing: 'required_permission_mode: readonly',
+      comparison: {
+        before: 'try { run(); } catch {}\nconst limit = 1;\n',
+        after: 'try { run(); } catch {}\nconst limit = 2;\ntry { runOther(); } catch {}\n',
+        status: 'FAIL', findingLines: [3],
+      },
+    },
+  ])('passes default check evidence from $editor with $editing to $reviewing and completes (case %#)', ({
+    editor, editing, reviewing, comparison,
   }) => {
     const path = join(repo.path, 'review.yaml');
     const reviewInstruction = 'Review the change.';
     const reviewReportFormat = 'Summarize the findings from the default machine check.';
+    const editorFields = editor === 'Team Leader' ? `persona: team-leader
+    team_leader:
+      max_parts: 1
+      part_persona: coder
+      ${editing}` : `persona: coder\n    ${editing}`;
+    const usesPermissionMode = reviewing === 'required_permission_mode: readonly';
+    if (usesPermissionMode) {
+      updateIsolatedConfig(isolatedEnv.taktDir, {
+        provider_profiles: { mock: { default_permission_mode: 'readonly' } },
+      });
+    }
+    writeFileSync(join(repo.path, 'reviewer.md'), 'Review the source using the supplied machine check evidence.\n');
     writeFileSync(path, `
 name: review-default-check
-personas:
-  reviewer: Review the source using the supplied machine check evidence.
 steps:
   - name: implement
     ${editorFields}
     instruction: Implement the change.
     rules: [{condition: when(true), next: review}]
   - name: review
-    persona: reviewer
-    edit: false
+    persona: ./reviewer.md
+    ${reviewing}
     instruction: ${reviewInstruction}
     output_contracts:
       report:
@@ -613,18 +637,27 @@ steps:
           format: ${reviewReportFormat}
     rules: [{condition: when(true), next: COMPLETE}]
 `);
+    const sourcePath = 'input.ts';
+    const source = comparison?.after ?? emptyCatchSource;
+    if (comparison !== undefined) {
+      writeFileSync(join(repo.path, sourcePath), comparison.before);
+      const gitOptions = { cwd: repo.path, env: isolatedEnv.env, stdio: 'pipe' as const };
+      execFileSync('git', ['-c', 'core.autocrlf=false', 'add', sourcePath], gitOptions);
+      execFileSync('git', ['commit', '-qm', 'seed comparison source'], gitOptions);
+      expect(execFileSync('git', ['show', `HEAD:${sourcePath}`], gitOptions).toString('utf8')).toBe(comparison.before);
+    }
     const probe = installCompilerLoadProbe();
     const edit: ScenarioEntry = {
       content: 'Implemented the change.',
-      file_writes: [{ path: 'changed.ts', content: emptyCatchSource }],
+      file_writes: [{ path: sourcePath, content: source }],
     };
-    const scenario: ScenarioEntry[] = mode === 'Team Leader'
+    const scenario: ScenarioEntry[] = editor === 'Team Leader'
       ? [
           {
             persona: 'team-leader',
             content: 'Plan the source edit.',
             structured_output: {
-              parts: [{ id: 'source', title: 'Edit the source', instruction: 'Write changed.ts.' }],
+              parts: [{ id: 'source', title: 'Edit the source', instruction: `Write ${sourcePath}.` }],
             },
           },
           {
@@ -635,27 +668,40 @@ steps:
           { ...edit, persona: 'coder' },
         ]
       : [edit];
+    const callLogPath = join(isolatedEnv.taktDir, 'machine-check-calls.jsonl');
     const { result, promptLogPath } = runWorkflow(path, [
       ...scenario,
       { content: 'Reviewed the change.' },
       { content: 'Reported the review.' },
-    ], probe.env);
+    ], { ...probe.env, TAKT_MOCK_CALL_LOG: callLogPath });
 
     expect(result.exitCode, formatTaktRunResult(result)).toBe(0);
+    expect(readFileSync(join(repo.path, sourcePath), 'utf8')).toBe(source);
     const metadata = JSON.parse(readFileSync(join(runDirectory(), 'meta.json'), 'utf8')) as RunMetadata;
     expect(metadata.status).toBe('completed');
+    if (usesPermissionMode) {
+      const starts = readFileSync(callLogPath, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as {
+        event: string; personaName: string; permissionMode: string;
+      }).filter(({ event }) => event === 'start');
+      expect(starts.filter(({ personaName }) => personaName === 'coder')).toMatchObject([{ permissionMode: 'edit' }]);
+      expect(starts.find(({ personaName }) => personaName === 'reviewer')).toMatchObject({ permissionMode: 'readonly' });
+    }
+    const status = comparison?.status ?? 'FAIL';
+    const findings = (comparison?.findingLines ?? [2]).map((line) => ({
+      path: sourcePath, line, message: expect.stringMatching(emptyCatchReason),
+    }));
     const attempts = readSummary().attempts;
-    expect(attempts).toMatchObject([
-      { check_id: emptyCatchCheckId, step: 'implement', status: 'FAIL', enforcement: 'advisory', attempt: 1, exhausted: false },
+    expect.soft(attempts).toMatchObject([
+      { check_id: emptyCatchCheckId, step: 'implement', status, enforcement: 'advisory', attempt: 1, exhausted: false },
     ]);
     const checkResult = JSON.parse(readFileSync(join(repo.path, attempts[0]!.result), 'utf8')) as {
       findings: MachineCheckFinding[];
     };
-    expect(checkResult).toMatchObject({
+    expect.soft(checkResult).toMatchObject({
       check_id: emptyCatchCheckId,
       step: 'implement',
-      status: 'FAIL',
-      findings: [{ path: 'changed.ts', line: 2, message: expect.stringMatching(emptyCatchReason) }],
+      status,
+      findings,
     });
     expect(probe.readLoadCount()).toBe(1);
     const prompts = readPrompts(promptLogPath);
@@ -671,7 +717,7 @@ steps:
         current_step: 'review',
         upstream_results: [{
           check_id: emptyCatchCheckId,
-          status: 'FAIL',
+          status,
           latest_result: {
             stepName: 'implement', findings: checkResult.findings, resultPath: attempts[0]!.result,
           },
@@ -816,10 +862,10 @@ steps:
     },
   );
 
-  it('records the default check as not applicable for a Python-only change without loading TypeScript', () => {
+  it('records the default check as not applicable for a Python-only change with an edit permission floor', () => {
     const probe = installCompilerLoadProbe();
     const source = 'try:\n    run()\nexcept Exception:\n    pass\n';
-    const { result } = runWorkflow(writePlainWorkflow(), [{
+    const { result } = runWorkflow(writePlainWorkflow('required_permission_mode: edit'), [{
       content: 'Implemented the change.',
       file_writes: [{ path: 'changed.py', content: source }],
     }], probe.env);
@@ -860,7 +906,7 @@ steps:
     expect(checkResult).toMatchObject({ status: 'PASS', findings: [] });
   });
 
-  it('uses the explicit project settings for the default check exactly once', () => {
+  it.each(['edit: true', 'required_permission_mode: edit'])('uses the explicit project settings exactly once with %s', (editDeclaration) => {
     const configDir = join(repo.path, '.takt');
     mkdirSync(configDir, { recursive: true });
     writeFileSync(join(configDir, 'config.yaml'), `
@@ -871,7 +917,7 @@ workflow_overrides:
       max_attempts: 1
       on_exhausted: continue
 `);
-    const { result } = runWorkflow(writePlainWorkflow(), [{
+    const { result } = runWorkflow(writePlainWorkflow(editDeclaration), [{
       content: 'Implemented the change.',
       file_writes: [{ path: 'changed.ts', content: emptyCatchSource }],
     }]);

@@ -867,6 +867,37 @@ steps:
     writeFileSync(overriddenPath, readFileSync(directPath, 'utf8').replace('    machine_checks: [{uses: ai-antipattern/redundant-optional-call}]\n', ''));
     expect(() => loadWorkflowFromFile(overriddenPath, root)).toThrow('machine_checks is not supported');
   });
+
+  it('registers the default check for dynamic parallel children with an edit permission floor', () => {
+    const root = createProject();
+    const path = join(root, '.takt', 'workflows', 'parallel-dynamic.yaml');
+    writeFileSync(path, `
+name: dynamic-parallel-default-check
+steps:
+  - name: work
+    parallel:
+      fixed:
+        - name: implement
+          required_permission_mode: edit
+          instruction: Edit the source.
+          rules: [{condition: done}]
+      pool:
+        - name: revise
+          description: Update the source when revisions are needed.
+          required_permission_mode: edit
+          instruction: Revise the source.
+          rules: [{condition: done}]
+    rules: [{condition: all("done"), next: COMPLETE}]
+`);
+
+    const [parent] = loadWorkflowFromFile(path, root).steps;
+
+    expect(parent?.machineChecks).toBeUndefined();
+    expect(parent?.parallel).toMatchObject({
+      fixed: [{ name: 'implement', machineChecks: [{ uses: emptyCatchCheckId, enforcement: 'advisory' }] }],
+      pool: [{ name: 'revise', machineChecks: [{ uses: emptyCatchCheckId, enforcement: 'advisory' }] }],
+    });
+  });
 });
 
 describe('machine check override and fragment resolution', () => {
@@ -946,6 +977,55 @@ workflow_overrides:
       path: ['steps', 0, 'machine_checks', 0],
       message: expect.stringContaining(`duplicate machine check "${emptyCatchCheckId}" after applying overrides (first declared in project workflow_overrides.machine_checks.0)`),
     }));
+  });
+
+  it.each([
+    { partPermission: 'inherited', partModeField: '', expected: [emptyCatchCheckId] },
+    { partPermission: 'readonly override', partModeField: '      part_permission_mode: readonly\n', expected: [] },
+  ])('resolves the Team Leader default with a parent edit permission floor and $partPermission', ({
+    partModeField, expected,
+  }) => {
+    const root = createProject();
+    writeFileSync(join(root, '.takt', 'config.yaml'), `
+workflow_overrides:
+  machine_checks_edit_only: true
+  machine_checks: [{uses: ai-antipattern/redundant-optional-call}]
+`);
+    const path = join(root, '.takt', 'workflows', 'team.yaml');
+    writeFileSync(path, `
+name: team-permission-check
+steps:
+  - name: implement
+    required_permission_mode: edit
+    instruction: Edit the source
+    team_leader:
+      max_parts: 1
+${partModeField}    rules: [{condition: when(true), next: COMPLETE}]
+`);
+
+    const [step] = loadWorkflowFromFile(path, root).steps;
+
+    expect(step?.name).toBe('implement');
+    expect(step?.machineChecks?.map(({ uses }) => uses) ?? []).toEqual(expected);
+  });
+
+  it('does not register a default check when edit is explicitly disabled with an edit permission floor', () => {
+    const root = createProject();
+    const path = join(root, '.takt', 'workflows', 'readonly-step.yaml');
+    writeFileSync(path, `
+name: readonly-step
+steps:
+  - name: inspect
+    edit: false
+    required_permission_mode: edit
+    instruction: Inspect the source
+    rules: [{condition: when(true), next: COMPLETE}]
+`);
+
+    const [step] = loadWorkflowFromFile(path, root).steps;
+
+    expect(step?.name).toBe('inspect');
+    expect(step?.machineChecks ?? []).toEqual([]);
   });
 
   it.each(['global', 'project', 'workflow'] as const)('uses a single explicit %s binding for the default check', (source) => {

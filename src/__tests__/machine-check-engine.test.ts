@@ -2761,7 +2761,11 @@ console.log('Python executor inspected source.py');
     },
   );
 
-  it('shares a default machine check finding with an unconfigured review only after the join', async () => {
+  it.each([
+    { editing: 'edit: true', reviewing: 'edit: false' },
+    { editing: 'edit: true', reviewing: 'required_permission_mode: readonly' },
+    { editing: 'required_permission_mode: edit', reviewing: 'required_permission_mode: readonly' },
+  ])('shares a finding from a parallel child with $editing only after the join for $reviewing', async ({ editing, reviewing }) => {
     const workflowPath = join(cwd, 'workflow.yaml');
     writeFileSync(join(cwd, 'input.ts'), 'try { run() } catch {}\n');
     writeFileSync(workflowPath, `
@@ -2771,16 +2775,16 @@ steps:
     concurrency: 1
     parallel:
       - name: implement
-        edit: true
+        ${editing}
         instruction: Edit the source.
         rules: [{condition: done}]
       - name: branch-review
-        edit: false
+        ${reviewing}
         instruction: Review the branch.
         rules: [{condition: done}]
     rules: [{condition: all("done"), next: joined-review}]
   - name: joined-review
-    edit: false
+    ${reviewing}
     instruction: Review the joined changes.
     rules: [{condition: done, next: COMPLETE}]
 `);
@@ -2794,7 +2798,7 @@ steps:
 
     expect((await engine.run()).status, lastAbortReason).toBe('completed');
     const { attempts } = readSummary();
-    expect(attempts).toMatchObject([{ step: 'implement', status: 'FAIL' }]);
+    expect(attempts).toMatchObject([{ check_id: 'ai-antipattern/empty-catch', step: 'implement', status: 'FAIL' }]);
     const prompts = vi.mocked(runAgent).mock.calls.map(([, prompt]) => prompt);
     expect(prompts).toHaveLength(3);
     expect(prompts[1]).toContain('Review the branch.');
@@ -3342,6 +3346,406 @@ export function run(input: string, format?: string): void {
       { step: 'reimplement', check_id: 'ai-antipattern/redundant-optional-call', status: 'FAIL', enforcement: 'advisory' },
       { step: 'reimplement', check_id: 'ai-antipattern/empty-catch', status: 'FAIL', enforcement: 'advisory' },
     ]);
+  });
+
+  it.each([
+    {
+      change: 'removing the block comment around an empty catch',
+      before: '/*\ntry { run() } catch {}\n*/\n',
+      after: 'try { run() } catch {}\n',
+      status: 'FAIL',
+      findingLines: [1],
+    },
+    {
+      change: 'adding a line outside a block comment that contains an empty catch example',
+      before: '/*\ntry { run() } catch {}\n*/\n',
+      after: '/*\ntry { run() } catch {}\n*/\nconst limit = 2;\n',
+      status: 'PASS',
+      findingLines: [],
+    },
+    {
+      change: 'reattaching an unchanged catch line to a new try',
+      before: 'try {\n  oldWork();\n} catch {}\n',
+      after: 'try {\n  oldWork();\n} finally {\n  cleanup();\n}\ntry {\n  newWork();\n} catch {}\n',
+      status: 'FAIL',
+      findingLines: [8],
+    },
+    {
+      change: 'an unrelated insertion before an existing empty catch',
+      before: 'try { run() } catch {}\n',
+      after: 'const limit = 2;\ntry { run() } catch {}\n',
+      status: 'PASS',
+      findingLines: [],
+    },
+    {
+      change: 'changing only a constant on the line before an existing try',
+      before: 'export const limit = 1;\ntry {\n  run();\n} catch {}\n',
+      after: 'export const limit = 2;\ntry {\n  run();\n} catch {}\n',
+      status: 'PASS',
+      findingLines: [],
+    },
+    {
+      change: 'changing only a constant on the same line as an existing try',
+      before: 'export const limit = 1; try {\n  run();\n} catch {}\n',
+      after: 'export const limit = 2; try {\n  run();\n} catch {}\n',
+      status: 'PASS',
+      findingLines: [],
+    },
+    {
+      change: 'changing only the preceding constant on a line with an empty catch',
+      before: "const low = 1; try { JSON.parse('0'); } catch {} const high = 3;\n",
+      after: "const low = 2; try { JSON.parse('0'); } catch {} const high = 3;\n",
+      status: 'PASS',
+      findingLines: [],
+    },
+    {
+      change: 'changing constants on both sides of an empty catch on the same line',
+      before: "const low = 1; try { JSON.parse('0'); } catch {} const high = 3;\n",
+      after: "const low = 2; try { JSON.parse('0'); } catch {} const high = 4;\n",
+      status: 'PASS',
+      findingLines: [],
+    },
+    {
+      change: 'swapping constant values around an otherwise unchanged try/catch',
+      before: 'const low = 1; try { run(); } catch {} const high = 2;\n',
+      after: 'const low = 2; try { run(); } catch {} const high = 1;\n',
+      status: 'PASS',
+      findingLines: [],
+    },
+    {
+      change: 'changing a constant on the try line with a CRLF base and LF current source',
+      before: 'export const limit = 1; try {\r\n  run();\r\n} catch {}\r\n',
+      after: 'export const limit = 2; try {\n  run();\n} catch {}\n',
+      status: 'PASS',
+      findingLines: [],
+    },
+    {
+      change: 'adding a catch after a valid comparison source with an existing catch',
+      before: 'try {\n  run();\n} catch {}\nconst limit = 1;\n',
+      after: 'try {\n  run();\n} catch {}\nconst limit = 2;\ntry { runOther(); } catch {}\n',
+      status: 'FAIL',
+      findingLines: [5],
+    },
+    {
+      change: 'adding a catch next to an unchanged try/catch within a replacement hunk',
+      before: 'try { oldWork(); } catch {} const limit = 3;\n',
+      after: 'try { oldWork(); } catch {} try { newWork();\n} catch {} const limit = 3;\n',
+      status: 'FAIL',
+      findingLines: [2],
+    },
+    {
+      change: 'adding a catch while fixing a separate syntax error in the comparison source',
+      before: 'try {\n  run();\n} catch {}\nconst limit = ;\n',
+      after: 'try {\n  run();\n} catch {}\nconst limit = 2;\ntry { runOther(); } catch {}\n',
+      status: 'FAIL',
+      findingLines: [5],
+    },
+    {
+      change: 'repairing a syntax error inside the owner of an empty catch',
+      before: 'try {\n  run( ;\n} catch {}\n',
+      after: 'try {\n  run();\n} catch {}\n',
+      status: 'FAIL',
+      findingLines: [3],
+    },
+    {
+      change: 'introducing a syntax error in the current source',
+      before: 'try {\n  run();\n} catch {}\nconst limit = ;\n',
+      after: 'try {\n  run();\n} catch {}\nconst limit = 2;\ntry { runOther(); } catch {\n',
+      status: 'ERROR',
+      findingLines: [],
+    },
+    {
+      change: 'deleting the last comment from a multiline catch',
+      before: 'try { run() } catch {\n  // best effort\n}\n',
+      after: 'try { run() } catch {\n}\n',
+      status: 'FAIL',
+      findingLines: [1],
+    },
+    {
+      change: 'moving a try/catch after other declarations',
+      before: 'try { run() } catch {}\nconst limit = 2;\nconst mode = "safe";\nconst enabled = true;\n',
+      after: 'const limit = 2;\nconst mode = "safe";\nconst enabled = true;\ntry { run() } catch {}\n',
+      status: 'FAIL',
+      findingLines: [4],
+    },
+    {
+      change: 'moving a try/catch past a declaration within the same line',
+      before: 'try { run(); } catch {} const limit = 2;\n',
+      after: 'const limit = 2; try { run(); } catch {}\n',
+      status: 'FAIL',
+      findingLines: [1],
+    },
+    {
+      change: 'swapping signed initializers on either side of the existing catch',
+      before: 'const low = -1; try { run(); } catch {} const high = +2;\n',
+      after: 'const low = +2; try { run(); } catch {} const high = -1;\n',
+      status: 'PASS',
+      findingLines: [],
+    },
+    {
+      change: 'reusing a signed initializer in a different declaration',
+      before: 'const low = 0; try { run(); } catch {} const high = -1;\n',
+      after: 'const low = -1; try { run(); } catch {} const high = 2;\n',
+      status: 'PASS',
+      findingLines: [],
+    },
+    {
+      change: 'adding an empty catch with the same try body inside a new block',
+      before: 'try { run(); } catch {} const limit = 1;\n',
+      after: 'try { run(); } catch {}\nif (retry) { try { run(); } catch {} }\nconst limit = 1;\n',
+      status: 'FAIL',
+      findingLines: [2],
+    },
+    {
+      change: 'adding a try/finally with the same try body on the same line',
+      before: 'try { run(); } catch {}\n',
+      after: 'try { run(); } catch {} try { run(); } finally { cleanup(); }\n',
+      status: 'PASS',
+      findingLines: [],
+    },
+    {
+      change: 'adding an identical empty catch in the same statement list',
+      before: 'try { run(); } catch {}\n',
+      after: 'try { run(); } catch {} try { run(); } catch {}\n',
+      status: 'FAIL',
+      findingLines: [1],
+    },
+    {
+      change: 'adding a function with a non-empty catch and the same try body',
+      before: 'function original() { try { work(); } catch {} }\n',
+      after: 'function original() { try { work(); } catch {} } function added() { try { work(); } catch { recover(); } }\n',
+      status: 'PASS',
+      findingLines: [],
+    },
+    {
+      change: 'moving a catch past a renamed declaration on the same line',
+      before: 'try { run(); } catch {} const limit = 2;\n',
+      after: 'const threshold = 3; try { run(); } catch {}\n',
+      status: 'FAIL',
+      findingLines: [1],
+    },
+    {
+      change: 'moving a catch into another function',
+      before: 'function first() { beforeFirst();\n  try { run(); } catch {}\n}\nfunction second() { beforeSecond(); }\n',
+      after: 'function first() { beforeFirst(); }\nfunction second() { beforeSecond();\n  try { run(); } catch {}\n}\n',
+      status: 'FAIL',
+      findingLines: [3],
+    },
+    {
+      change: 'moving a catch outside its enclosing block',
+      before: 'if (enabled) { try { run(); } catch {} }\n',
+      after: 'if (enabled) {} try { run(); } catch {}\n',
+      status: 'FAIL',
+      findingLines: [1],
+    },
+    {
+      change: 'changing initializers inside array callbacks',
+      before: 'const handlers = [\n  () => { const low = 1; try { readLow(low); } catch {} },\n  () => { const high = 3; try { readHigh(high); } catch {} },\n];\n',
+      after: 'const handlers = [\n  () => { const low = 2; try { readLow(low); } catch {} },\n  () => { const high = 4; try { readHigh(high); } catch {} },\n];\n',
+      status: 'PASS',
+      findingLines: [],
+    },
+    {
+      change: 'changing initializers around two identical try statements on the same line',
+      before: 'const low = 1; try { run(); } catch {} try { run(); } catch {} const high = 3;\n',
+      after: 'const low = 10; try { run(); } catch {} try { run(); } catch {} const high = 4;\n',
+      status: 'PASS',
+      findingLines: [],
+    },
+    {
+      change: 'renaming a binding in an enclosing condition on the same line',
+      before: 'const enabled = true; if (enabled) { try { run(); } catch {} }\n',
+      after: 'const isEnabled = true; if (isEnabled) { try { run(); } catch {} }\n',
+      status: 'PASS',
+      findingLines: [],
+    },
+    {
+      change: 'changing initializers inside sibling if statements with the same condition',
+      before: 'if (enabled) { const low = 1; try { run(); } catch {} }\nif (enabled) { const high = 2; work(); }\n',
+      after: 'if (enabled) { const low = 3; try { run(); } catch {} }\nif (enabled) { const high = 4; work(); }\n',
+      status: 'PASS',
+      findingLines: [],
+    },
+    {
+      change: 'inserting an identical empty catch before a statement with edited call arguments',
+      before: 'prepare(); try { run(); } catch {} finish();\n',
+      after: 'try { run(); } catch {}\nprepare(1); try { run(); } catch {} finish();\n',
+      status: 'FAIL',
+      findingLines: [1],
+    },
+    {
+      change: 'appending an identical empty catch after changing an initializer to 10',
+      before: 'const limit = 1; try { run(); } catch {}\n',
+      after: 'const limit = 10; try { run(); } catch {}\ntry { run(); } catch {}\n',
+      status: 'FAIL',
+      findingLines: [2],
+    },
+    {
+      change: 'appending an identical empty catch after changing an initializer to 100',
+      before: 'const limit = 1; try { run(); } catch {}\n',
+      after: 'const limit = 100; try { run(); } catch {}\ntry { run(); } catch {}\n',
+      status: 'FAIL',
+      findingLines: [2],
+    },
+    {
+      change: 'moving a catch past a renamed declaration changed to let',
+      before: 'try { run(); } catch {} const limit = 2;\n',
+      after: 'let threshold = 3; try { run(); } catch {}\n',
+      status: 'FAIL',
+      findingLines: [1],
+    },
+    {
+      change: 'moving a catch past a declaration with an added binding',
+      before: 'try { run(); } catch {} const limit = 2;\n',
+      after: 'const limit = 3, enabled = true; try { run(); } catch {}\n',
+      status: 'FAIL',
+      findingLines: [1],
+    },
+    {
+      change: 'appending a nonempty catch with the same try body',
+      before: 'try { run(); } catch {}\n',
+      after: 'try { run(); } catch {} try { run(); } catch { recover(); }\n',
+      status: 'PASS',
+      findingLines: [],
+    },
+  ])('records $status for $change', async ({ before, after, status, findingLines }) => {
+    vi.stubEnv('GIT_DIFF_OPTS', '--unified=99');
+    const file = 'input.ts';
+    writeFileSync(join(cwd, file), before);
+    git('-c', 'core.autocrlf=false', 'add', file);
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'seed catch fixture');
+    expect(git('show', `HEAD:${file}`)).toBe(before);
+    const workflowPath = join(cwd, 'workflow.yaml');
+    writeFileSync(workflowPath, `
+name: empty-catch-diff
+steps:
+  - name: edit
+    required_permission_mode: edit
+    instruction: Edit the source.
+    output_contracts:
+      report: [{name: edit.md, format: Describe the edit.}]
+    rules: [{condition: done, next: review}]
+  - name: review
+    required_permission_mode: readonly
+    instruction: Review the change.
+    rules: [{condition: done, next: COMPLETE}]
+`);
+    engine = new WorkflowEngine(loadWorkflowFromFile(workflowPath, cwd), cwd, 'Edit and review the source', {
+      projectCwd: cwd,
+      provider: 'mock',
+      reportDirName: 'machine-checks',
+    });
+    engine.on('workflow:abort', (_state, reason) => { lastAbortReason = String(reason); });
+    engine.on('step:start', (step) => {
+      if (step.name === 'edit') writeFileSync(join(cwd, file), after);
+    });
+    mockRuleEvaluation.mockReturnValue({ index: 0, method: 'auto_select' });
+
+    expect((await engine.run()).status, lastAbortReason).toBe('completed');
+    const { attempts } = readSummary();
+    const checkId = 'ai-antipattern/empty-catch';
+    expect(attempts).toMatchObject([{ check_id: checkId, step: 'edit', status, enforcement: 'advisory', attempt: 1 }]);
+    const resultPath = attempts[0]!.result;
+    const findings = findingLines.map((line) => ({ path: file, line, message: expect.stringMatching(/empty catch/i) }));
+    const result = readResult(resultPath);
+    expect(result).toMatchObject({ status, findings });
+    const [, review] = vi.mocked(runAgent).mock.calls.map(([, prompt]) => prompt);
+    if (status === 'ERROR') {
+      expect(result).toMatchObject({ error: { message: expect.stringMatching(/parse.*input\.ts/i) } });
+      expect(findMachineCheckReviewResultsBlock(review!)).toBeUndefined();
+    } else {
+      expect(instructionReviewView(review!).upstream_results).toMatchObject([{
+        check_id: checkId,
+        status,
+        latest_result: { stepName: 'edit', resultPath, findings: result.findings },
+      }]);
+    }
+  });
+
+  it('reports PR-introduced empty catches at their positions after local edits', async () => {
+    const file = 'input.ts';
+    const base = 'try { legacy() } catch {}\nexport const value = 1;\n';
+    const addedCatch = 'try { updated() } catch {}\n';
+    writeFileSync(join(cwd, file), base);
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qam', 'seed PR base');
+    git('checkout', '-qb', 'feature');
+    writeFileSync(join(cwd, file), `${base}${addedCatch}`);
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qam', 'add PR catch');
+    writeFileSync(join(cwd, file), `// Local edit\n${base}${addedCatch}`);
+    const check = new MachineCheckRegistry({ projectRoot: cwd, customCommandsAllowed: false }).resolve({
+      uses: 'ai-antipattern/empty-catch', enforcement: 'advisory',
+    });
+    const getReviewScope = reviewScope.createTaskReviewScopeResolver({
+      getCwd: () => cwd,
+      getPrContext: () => ({
+        source: 'pr_review', prNumber: 1, baseBranch: 'main', headBranch: 'feature',
+        baseBranchSource: 'pull_request', baseDiffRef: 'refs/heads/main', headDiffRef: 'refs/heads/feature',
+      }),
+    });
+    const runRoot = join(cwd, '.takt', 'runs', 'machine-checks');
+    const attempts = new MachineCheckAttemptTracker();
+    const result = await runMachineChecks({
+      machineChecks: [check], projectRoot: cwd, runRoot, getReviewScope, attempts,
+      entry: attempts.beginStep('edit', 'edit'), evidenceHistory: [],
+    });
+
+    expect(result).toMatchObject({ ok: true, evidence: [{ status: 'FAIL' }] });
+    const [attempt] = readSummary().attempts;
+    expect(readResult(attempt!.result)).toMatchObject({
+      findings: [{ path: file, line: 4, message: expect.stringMatching(/empty catch/i) }],
+    });
+  });
+
+  it.each(['source', 'comparison base'] as const)('keeps the required empty catch pass as history when the %s changes', async (change) => {
+    const path = join(cwd, 'input.ts');
+    const existingCatch = 'try { run() } catch {}\n';
+    const unchangedSource = `export const value = 2;\n${existingCatch}`;
+    if (change === 'comparison base') {
+      writeFileSync(path, `export const value = 1;\n${existingCatch}`);
+      git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qam', 'seed comparison base');
+      writeFileSync(path, unchangedSource);
+    }
+    const check = new MachineCheckRegistry({ projectRoot: cwd, customCommandsAllowed: false }).resolve({
+      uses: 'ai-antipattern/empty-catch', enforcement: 'required',
+    });
+    const policy = { content: 'Review the check result.', machineCheckIds: [check.uses] };
+    const steps = [
+      makeStep('check', { edit: true, machineChecks: [check], rules: [makeRule('done', 'review-before')] }),
+      makeStep('review-before', { edit: false, policyContents: [policy], rules: [makeRule('done', 'revise')] }),
+      makeStep('revise', { edit: true, rules: [makeRule('done', 'review-after')] }),
+      makeStep('review-after', { edit: false, policyContents: [policy], rules: [makeRule('done', 'COMPLETE')] }),
+    ];
+    engine = new WorkflowEngine({
+      name: 'empty-catch-source-freshness', initialStep: 'check', maxSteps: 4, steps,
+    }, cwd, 'Implement and review', { projectCwd: cwd, provider: 'mock', reportDirName: 'machine-checks' });
+    engine.on('step:start', (step) => {
+      if (step.name !== 'revise') return;
+      if (change === 'comparison base') {
+        writeFileSync(path, 'export const value = 1;\n');
+        git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qam', 'advance comparison base');
+        writeFileSync(path, unchangedSource);
+      } else {
+        writeFileSync(path, existingCatch, { flag: 'a' });
+      }
+    });
+    mockRuleEvaluation.mockReturnValue({ index: 0, method: 'auto_select' });
+
+    expect((await engine.run()).status).toBe('completed');
+    const { attempts } = readSummary();
+    expect(attempts).toMatchObject([{ check_id: check.uses, status: 'PASS' }]);
+    expect(readMachineCheckEvidenceHistory({ runRoot: join(cwd, '.takt', 'runs', 'machine-checks'), projectRoot: cwd }))
+      .toMatchObject([{ status: 'PASS', sourceFingerprintUsesTaskDiff: true }]);
+    const [, before, , after] = vi.mocked(runAgent).mock.calls.map(([, prompt]) => prompt);
+    const initialResult = instructionReviewView(before!).upstream_results?.[0];
+    const historicalResult = instructionReviewView(after!).upstream_results?.[0];
+    expect(initialResult).toMatchObject({
+      check_id: check.uses, status: 'PASS', verified_current_source: true,
+      latest_result: { resultPath: attempts[0]!.result },
+    });
+    expect(historicalResult).toMatchObject({
+      check_id: check.uses, status: 'PASS', latest_result: { resultPath: attempts[0]!.result },
+    });
+    expect(historicalResult).not.toHaveProperty('verified_current_source');
   });
 
   it('passes the required builtin AST check with a source-suffixed gitlink directory', async () => {

@@ -2,7 +2,8 @@ import type { MachineCheckEvidence, WorkflowStep } from '../../models/types.js';
 import type { MachineCheckGuidance } from '../../models/machine-check-types.js';
 import { isNormalOrTeamLeaderWorkflowStep } from '../../models/workflow-types.js';
 import { sanitizeSensitiveText } from '../../../shared/utils/sensitiveText.js';
-import type { TaskReviewScope } from '../review-scope.js';
+import { resolveTaskReviewComparison, type TaskReviewScope } from '../review-scope.js';
+import { declaredStepEdit } from '../permission-profile-resolution.js';
 import { sanitizeMachineCheckEvidence } from './evidence.js';
 import { indexMachineCheckIdsByFullFingerprint, isMachineCheckOpaqueId, machineCheckDisplayId, machineCheckEvidenceId, machineCheckOpaqueId } from './attempts.js';
 import { fingerprintMachineCheckSources, JAVASCRIPT_SOURCE_EXTENSIONS } from './source-fingerprint.js';
@@ -43,7 +44,7 @@ function checkedSourceFingerprint(attempt: MachineCheckEvidence | undefined): st
   return attempt?.status === 'PASS' && attempt.enforcement === 'required' ? attempt.sourceFingerprint : undefined;
 }
 
-function reviewSourceFingerprint(scope: TaskReviewScope | undefined, extensions?: readonly string[]): string | undefined {
+function reviewSourceFingerprint(scope: TaskReviewScope | undefined, attempt: MachineCheckEvidence): string | undefined {
   if (scope?.kind !== 'collected') return undefined;
   const { source } = scope;
   if (source.kind === 'pull_request' ? source.diffRange === undefined : source.baseRange.kind === 'unresolved') {
@@ -51,7 +52,10 @@ function reviewSourceFingerprint(scope: TaskReviewScope | undefined, extensions?
   }
   try {
     // Older attempts recorded fingerprints for JS/TS without listing their extensions.
-    return fingerprintMachineCheckSources(scope, extensions === undefined ? JAVASCRIPT_SOURCE_EXTENSIONS : new Set(extensions));
+    const { sourceExtensions, sourceFingerprintUsesTaskDiff } = attempt;
+    const extensions = sourceExtensions === undefined ? JAVASCRIPT_SOURCE_EXTENSIONS : new Set(sourceExtensions);
+    const comparisonBase = sourceFingerprintUsesTaskDiff === true ? resolveTaskReviewComparison(scope).baseCommit : undefined;
+    return fingerprintMachineCheckSources(scope, extensions, { comparisonBase });
   } catch {
     // Files that cannot be read contribute no proof of current coverage.
     return undefined;
@@ -104,7 +108,7 @@ export function prepareMachineCheckReviewResults(input: MachineCheckReviewInput)
     ...(teamPart?.parentMachineCheckIds ?? []),
   ];
   const checkIds = new Set([...directiveChecks, ...boundChecks]);
-  const includeDefaultChecks = input.step.edit === false;
+  const includeDefaultChecks = declaredStepEdit(input.step.edit, input.step.requiredPermissionMode) === false;
   if (checkIds.size === 0 && !includeDefaultChecks) {
     return { text: '', verifiedUpstreamExtensions, upstreamGuidance, upstreamCheckIds };
   }
@@ -154,9 +158,9 @@ export function prepareMachineCheckReviewResults(input: MachineCheckReviewInput)
   }
   const fingerprints = new Map<string, string | undefined>();
   const fingerprintFor = (attempt: MachineCheckEvidence | undefined): string | undefined => {
-    if (checkedSourceFingerprint(attempt) === undefined) return undefined;
-    const key = JSON.stringify(attempt?.sourceExtensions ?? null);
-    if (!fingerprints.has(key)) fingerprints.set(key, reviewSourceFingerprint(input.reviewScope, attempt?.sourceExtensions));
+    if (attempt === undefined || checkedSourceFingerprint(attempt) === undefined) return undefined;
+    const key = JSON.stringify([attempt.sourceExtensions ?? null, attempt.sourceFingerprintUsesTaskDiff === true]);
+    if (!fingerprints.has(key)) fingerprints.set(key, reviewSourceFingerprint(input.reviewScope, attempt));
     return fingerprints.get(key);
   };
   const displayCheckId = input.displayCheckId ?? machineCheckDisplayResolver(input.evidence);
@@ -165,7 +169,7 @@ export function prepareMachineCheckReviewResults(input: MachineCheckReviewInput)
     const latest = attempts.at(-1);
     const result = summarizeCheck(displayCheckId(checkId), attempts, fingerprintFor(latest));
     if (latest?.definitionGuidance !== undefined) upstreamGuidance.set(checkId, latest.definitionGuidance.content);
-    if (input.step.edit === false && !boundChecks.includes(checkId) && result.verified_current_source === true
+    if (includeDefaultChecks && !boundChecks.includes(checkId) && result.verified_current_source === true
       && result.latest_result?.inputPath !== undefined && result.latest_result.resultPath !== undefined) {
       const extensions = latest?.sourceExtensions;
       if (extensions !== undefined) verifiedUpstreamExtensions.set(checkId, extensions);

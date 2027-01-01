@@ -132,6 +132,8 @@ export interface MachineCheckEvidence {
   };
   /** Internal fingerprint of the sources read for a required builtin PASS. */
   readonly sourceFingerprint?: string;
+  /** The fingerprint also binds the comparison tree used by a diff-sensitive builtin. */
+  readonly sourceFingerprintUsesTaskDiff?: true;
   /** File extensions bound to the executor that produced this fingerprint. */
   readonly sourceExtensions?: readonly string[];
   readonly reason?: string;

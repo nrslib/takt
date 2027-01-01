@@ -52,6 +52,7 @@ import type { McpServerConfig } from '../../../core/models/index.js';
 import { isWorkflowParamReference } from './workflowCallableParamRef.js';
 import { normalizeMachineChecks, normalizeQualityGates } from '../configNormalizers.js';
 import { withWorkflowConfigErrorPath as withWorkflowStepErrorPath } from '../../../core/workflow/workflow-config-error.js';
+import { declaredStepEdit } from '../../../core/workflow/permission-profile-resolution.js';
 
 function normalizeCompletionRetry(
   step: z.input<typeof WorkflowStepRawSchema>,
@@ -481,7 +482,10 @@ export function normalizeStepFromRaw(
     workflowChecks: normalizeMachineChecks(step.machine_checks),
     workflowChecksPath: machineChecksPath,
     edit: step.edit,
-    includeDefaultEditCheck: step.edit === true || step.team_leader?.part_edit === true,
+    includeDefaultEditCheck: step.edit === true || declaredStepEdit(
+      step.team_leader?.part_edit ?? step.edit,
+      step.team_leader?.part_permission_mode ?? step.required_permission_mode,
+    ) === true,
     inheritCommonChecks,
     projectOverrides,
     globalOverrides,

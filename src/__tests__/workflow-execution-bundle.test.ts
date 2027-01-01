@@ -31,6 +31,7 @@ import { runMachineChecks } from '../core/workflow/machine-checks/runner.js';
 import { restoreMachineCheckEvidenceHistory } from '../core/workflow/machine-checks/evidence.js';
 import { collectMachineCheckDefinitionGuidance } from '../core/workflow/machine-checks/guidance.js';
 import { InstructionBuilder } from '../core/workflow/instruction/InstructionBuilder.js';
+import { createTaskReviewScopeResolver } from '../core/workflow/review-scope.js';
 import type { MachineCheckEvidence } from '../core/models/machine-check-types.js';
 import { parseMachineCheckReviewResults } from './helpers/machine-check-review-results.js';
 import { makeInstructionContext } from './test-helpers.js';
@@ -316,6 +317,7 @@ defaults: {scope: task_diff}
   it('restores upstream guidance from the saved execution bundle for the selected attempt', async () => {
     const root = mkdtempSync(join(tmpdir(), 'takt-bundle-check-guidance-'));
     roots.push(root);
+    execFileSync('git', ['init', '--quiet', '--initial-branch=main'], { cwd: root });
     const uses = 'ai-antipattern/empty-catch';
     const checkDir = join(root, '.takt', 'checks', uses);
     const common = 'Saved common guidance.';
@@ -351,16 +353,13 @@ defaults: {scope: task_diff, enforcement: advisory}
     writeFileSync(join(root, 'change.ts'), 'try { run(); } catch {}\n');
     const attempts = new MachineCheckAttemptTracker();
     const liveEvidence: MachineCheckEvidence[] = [];
-    const reviewScope = {
-      kind: 'collected', repositoryRoot: root, paths: ['change.ts'],
-      source: { kind: 'working_tree', baseRange: { kind: 'base_branch_head' } },
-    } as const;
+    const getReviewScope = createTaskReviewScopeResolver({ getCwd: () => root, getPrContext: () => undefined });
     const result = await runMachineChecks({
       machineChecks: initial.rootWorkflow.steps[0]!.machineChecks!,
       projectRoot: root,
       runRoot: paths.runRootAbs,
       entry: attempts.beginStep('edit', 'check-guidance'),
-      getReviewScope: () => reviewScope,
+      getReviewScope,
       attempts,
       evidenceHistory: liveEvidence,
     });
@@ -376,7 +375,9 @@ defaults: {scope: task_diff, enforcement: advisory}
     restoreMachineCheckEvidenceHistory(restoreOptions, restoredEvidence);
     const reviewPrompt = (evidence: readonly MachineCheckEvidence[]) => new InstructionBuilder(
       saved.rootWorkflow.steps[1]!,
-      makeInstructionContext({ language: 'en', reviewScope, machineCheckEntrySequence: 2, machineCheckEvidence: evidence }),
+      makeInstructionContext({
+        language: 'en', reviewScope: getReviewScope(), machineCheckEntrySequence: 2, machineCheckEvidence: evidence,
+      }),
     ).build();
     const livePrompt = reviewPrompt(liveEvidence);
     const restoredPrompt = reviewPrompt(restoredEvidence);
