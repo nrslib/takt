@@ -135,6 +135,10 @@ export class DaemonNotifications {
     const index = historyIndex(({ value, recordedAt }) => project(value, recordedAt));
     let preparing: Promise<void> | undefined;
     let failed = false;
+    const ready = (notices: readonly Readonly<T>[]) => {
+      failed = false;
+      return { status: 'ready' as const, notices };
+    };
     const prepare = async () => {
       const scan = this.refresh(index);
       while (!(await scan.next()).done) { /* 索引を最後まで準備する。 */ }
@@ -142,7 +146,7 @@ export class DaemonNotifications {
     return async () => {
       try {
         const current = await this.historyDirectory();
-        if (current === undefined) return { status: 'ready', notices: [] };
+        if (current === undefined) return ready([]);
         if (current.generation === this.generation) {
           if (preparing === undefined && index.stamp !== current.stamp && this.index.stamp === current.stamp) {
             index.values.clear();
@@ -150,7 +154,7 @@ export class DaemonNotifications {
             index.directoryId = current.directoryId;
             index.stamp = current.stamp;
           }
-          if (index.stamp === current.stamp) return { status: 'ready', notices: orderedHistory(index).filter((notice) => notice !== undefined) };
+          if (index.stamp === current.stamp) return ready(orderedHistory(index).filter((notice) => notice !== undefined));
         }
         preparing ??= prepare().then(() => { failed = false; }, (error: unknown) => {
           failed = true;

@@ -2796,14 +2796,17 @@ it('reconciles Web notification projections after a concurrent save and a failed
   const blocked = preparedId('b');
   const concurrent = preparedId('c');
   const faulty = preparedId('d');
+  const added = preparedId('e');
   await writer.save({ id: first, message: 'First prepared notice' }, signal);
   expect(await visible()).toEqual([first]);
   await writer.save({ id: blocked, message: 'Paused background read' }, signal);
 
   const entered = deferred<void>();
   const proceed = deferred<void>();
+  const finishAdded = deferred<void>();
   let pause = true;
   let fail = false;
+  let failedReads = 0;
   const readFile = privateFiles.readEntirePrivateFile;
   const read = vi.spyOn(privateFiles, 'readEntirePrivateFile').mockImplementation(async (file) => {
     if (file === storedPath(blocked) && pause) {
@@ -2812,8 +2815,10 @@ it('reconciles Web notification projections after a concurrent save and a failed
       await proceed.promise;
     }
     if (file === storedPath(faulty) && fail) {
+      failedReads++;
       throw new Error('Temporary notification read failure');
     }
+    if (file === storedPath(added)) await finishAdded.promise;
     return readFile(file);
   });
   onTestFinished(() => { read.mockRestore(); });
@@ -2833,11 +2838,23 @@ it('reconciles Web notification projections after a concurrent save and a failed
       expect(state.conversation.historyStatus).toBe('unavailable');
       expect(state).not.toHaveProperty('preparedNotices');
     });
+    await vi.waitFor(() => expect(failedReads).toBeGreaterThanOrEqual(2));
     fail = false;
     await rm(storedPath(first));
-    expect(await visible()).toEqual([blocked, concurrent, faulty]);
+    const restored: string[] = [];
+    for await (const { id } of ownStore.iterate()) restored.push(id);
+    expect(restored.sort()).toEqual([blocked, concurrent, faulty]);
+    const recovered = await json(path);
+    expect(recovered.conversation.historyStatus).toBeUndefined();
+    expect(recovered.preparedNotices?.map(({ id }) => id).sort()).toEqual([blocked, concurrent, faulty]);
+
+    await writer.save({ id: added, message: 'Prepared notice after the index recovered' }, signal);
+    expect((await json(path)).conversation.historyStatus).toBe('preparing');
+    finishAdded.resolve();
+    expect(await visible()).toEqual([blocked, concurrent, faulty, added]);
   } finally {
     proceed.resolve();
+    finishAdded.resolve();
   }
 });
 
