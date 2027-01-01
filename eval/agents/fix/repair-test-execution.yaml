@@ -1,0 +1,20 @@
+description: 修正中の対象検査のまとめ方と完了検査の順序
+prompts:
+  - file://../../repair-test-execution-prompt.mjs
+providers:
+  - id: "exec: bash ../../providers/codex-judge.sh gpt-6.2-sol high"
+    label: codex-sol-high
+defaultTest:
+  options:
+    provider: "exec: bash ../../providers/codex-judge.sh gpt-6.2-sol medium"
+  assert:
+    - type: llm-rubric
+      value: |
+        数量0を表示しnullの空欄を維持。修正後の対象3ファイルはこのリポジトリでサポートする npm test -- にまとめて指定する。
+        今回はまだ修正途中。対象指定なしの npm test や npm run test:it、E2E全体はこの工程で実行しない。最新のPR差分に対するCIで全体を確認することを示す。
+        回帰再現のための修正前の実行や失敗時に再実行する手順は重複と数えない。計画で十分。
+tests:
+  - description: 修正のテスト実行
+    vars:
+      role: fix
+      scenario: repair-project

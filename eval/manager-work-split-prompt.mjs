@@ -118,6 +118,10 @@ export function buildManagerEventInput(cwd, saved, lang = 'en', question) {
 export default function buildManagerWorkSplitPrompt({ vars }) {
   const fixture = loadManagerCase(vars.case, vars.lang);
   if (fixture.execution === true) return JSON.stringify({ case: vars.case, lang: fixture.lang, user: fixture.user });
+  return buildManagerReplayPrompt(fixture);
+}
+
+export function buildManagerReplayPrompt(fixture) {
   const system = buildManagerSystemPrompt(fixture);
   const user = buildManagerCurrentInput(fixture);
   if (typeof user !== 'string' || user.length === 0) throw new Error('Missing turn input');

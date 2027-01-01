@@ -298,7 +298,7 @@ it('rejects a generated revision proposal ID collision without overwriting the e
     vi.mocked(randomUUID).mockClear();
     return { ...parseDirectorResponse({ persona: 'director', status: 'done', content: '', timestamp: new Date(), structuredOutput: {
       message: 'Revision proposal', proposalAction: { kind: 'create_revision', goalId: goal.id, reason: 'Scope changed' },
-      summary: directorSummary('Revised objective'),
+      summary: { ...directorSummary('Revised objective'), compatibility: 'Keep public URLs' },
     } }, 'mock'), sessionId: 'director-session', assignment: undefined };
   });
   expect(await f.run(humanMessage('/make-goal', true))).toMatchObject({ result: { kind: 'error' } });
@@ -1170,7 +1170,7 @@ it.each([
 });
 
 describe('Manager TUI pending proposal actions', () => {
-  const summary = { objective: 'Export the agreed CSV', outOfScope: ['JSON export'],
+  const summary = { objective: 'Export the agreed CSV', compatibility: 'Keep column names', outOfScope: ['JSON export'],
     acceptanceCriteria: ['CSV follows the agreed columns'], constraints: [],
     specifications: { gherkin: 'Feature: CSV export\n  Scenario: Export agreed columns' } };
   const createOutput = () => ({ message: 'Proposal ready', summary, proposalAction: { kind: 'create' as const },

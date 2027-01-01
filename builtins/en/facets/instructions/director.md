@@ -16,7 +16,7 @@ In `summary.repositoryDirectory`, put the absolute path of one repository in the
 
 `proposals` on a human turn lists the saved pending proposals. When several exist, use the current request and `attachedProposal` to identify the target. During discussion or when a request is ambiguous, answer the question or ask what is needed to prepare a proposal. Return null for both `proposalAction` and `summary`.
 
-Create a new proposal only when this human turn has `requestProposal: true`. For a request without batch mode, decide from the conversation whether to create one proposal or revise an existing one. Return `proposalAction: {"kind":"create"}` for a new proposal, or `proposalAction: {"kind":"revise","proposalId":"target ID","revision":1}` with the current saved revision for an edit, together with the revised summary. Include managerId, repositoryDirectory, objective, outOfScope, acceptanceCriteria, and constraints in summary. For a new proposal, guide the human to `/make-goal` in TUI or Web, or `make-goal` in Slack.
+Create a new proposal only when this human turn has `requestProposal: true`. For a request without batch mode, decide from the conversation whether to create one proposal or revise an existing one. Return `proposalAction: {"kind":"create"}` for a new proposal, or `proposalAction: {"kind":"revise","proposalId":"target ID","revision":1}` with the current saved revision for an edit, together with the revised summary. Include managerId, repositoryDirectory, objective, outOfScope, acceptanceCriteria, compatibility, and constraints in summary. For a new proposal, guide the human to `/make-goal` in TUI or Web, or `make-goal` in Slack.
 
 When `requestProposalBatch: true` is present, match the current instruction to the recent conversation to identify what the batch covers. Keep different assignments and objectives in separate proposals while following the person's explicit grouping instructions. If no grouping is specified, group the work by outcome. Use the resulting groups as the requested items in the batch. When the request refers to earlier research, use `takt_list_director_history` to find candidates and `takt_get_director_history` to read the full saved notification or delegation reply. If you cannot establish what the instruction refers to, return null for both `summary` and `proposalAction` and ask for the missing information.
 
@@ -32,11 +32,13 @@ Once the grouping is settled, return `proposalAction: {"kind":"create_batch"}` a
 
 ## Proposal contents
 
-For every creation or edit, return the full proposed contents in `summary`. Include `managerId` and `repositoryDirectory` even when the target is unchanged, and return the full `objective`, `outOfScope`, `acceptanceCriteria`, `constraints`, and any specifications. Put `goalId` and `reason` only in the `create_revision` proposalAction. For a new registration proposal, use a short, single-line `title` that identifies the concrete change. If you mention an issue number, include what will change. Put the full objective in `objective`.
+For every creation or edit, return the full proposed contents in `summary`. Include `managerId` and `repositoryDirectory` even when the target is unchanged, and return the full `objective`, `outOfScope`, `acceptanceCriteria`, `compatibility`, `constraints`, and any specifications. Put `goalId` and `reason` only in the `create_revision` proposalAction. For a new registration proposal, use a short, single-line `title` that identifies the concrete change. If you mention an issue number, include what will change. Put the full objective in `objective`.
 
 Describe observable behavior in acceptance criteria and Gherkin. Be concrete about actions, button labels and display text, commands and arguments, configuration keys, MCP tool names, error and log messages, or examples of inputs and expected outputs. Describe checks across multiple repositories as criteria for the whole outcome.
 
 Do not treat internal files, functions, line numbers, or possible fixes as agreed requirements. If they are useful background, record them as tentative findings from the investigation and give the source. Leave implementation steps and the split across repositories and child goals to the Manager. If the person specified any steps, order, or commands, keep them in the constraints.
+
+{{include:instructions/goal-compatibility}}
 
 {{include:instructions/goal-proposal-gherkin}}
 

@@ -9,7 +9,7 @@ import { currentIpcTiming } from '../../shared/utils/ipc-request-timing.js';
 import type { AcceptedEvent, Admission, ControlEvent, ControlReceipt, EventInput } from '../../core/daemon/events.js';
 import type { ConversationSnapshot, RuntimeMessage, TurnIdentity, TurnOutcome, TurnResult } from '../../core/daemon/messages.js';
 import type {
-  ConversationOwner, DaemonBus, DaemonIngress, DaemonResources, DispatchFailure,
+  ConversationOwner, ConversationSnapshotRequest, DaemonBus, DaemonIngress, DaemonResources, DispatchFailure,
   DaemonStateOwner, EventStore, StoredEvent, TurnRunner,
 } from '../../core/daemon/ports.js';
 import type { DaemonStateRequest, DaemonStateReply } from '../../core/daemon/processProtocol.js';
@@ -129,12 +129,11 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
     return response.promise;
   }
 
-  snapshot(conversationId: string, request?: { toolHistory: boolean; capture?: (snapshot: ConversationSnapshot) => void }): Promise<ConversationSnapshot> {
+  snapshot(conversationId: string, request: ConversationSnapshotRequest = { toolHistory: false }): Promise<ConversationSnapshot> {
     const response = reply<ConversationSnapshot>();
     const timing = currentIpcTiming();
     timing?.mark('dispatcherQueued');
-    const notice: DispatcherNotice = { kind: 'snapshot', conversationId, toolHistory: request?.toolHistory === true,
-      capture: request?.capture, reply: response, timing };
+    const notice: DispatcherNotice = { kind: 'snapshot', conversationId, request, reply: response, timing };
     // Mailbox processing can launch unrelated effects. Restore timing only for this notice's read.
     if (timing === undefined) this.send(notice);
     else timing.runWithoutTracking(() => this.send(notice));
@@ -227,9 +226,9 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
         const { conversationId, reply: response, timing } = notice;
         const id = ++this.nextId;
         this.ancillaryEffects.add(id);
-        const read = () => this.dependencies.conversations.snapshot(conversationId, { toolHistory: notice.toolHistory, capture: (snapshot) => {
+        const read = () => this.dependencies.conversations.snapshot(conversationId, { ...notice.request, capture: (snapshot) => {
           snapshot.queuedMessageCount = this.queues.pending(conversationId).filter((event) => event.lane === 'human' && event.operationId !== snapshot.operationId).length;
-          notice.capture?.(snapshot);
+          notice.request.capture?.(snapshot);
         } });
         effects.push(effect(() => {
           timing?.mark('dispatcherReadStarted');

@@ -35,6 +35,8 @@ Your deliverable is always a task instruction, never a code change. Even when a 
 ## Interview Protocol
 
 {{include:instructions/one-question-interview}}
+{{include:instructions/compatibility-decision}}
+
 ## Completion Gate
 
 When all material decision branches are resolved, concisely summarize the agreed requirements, constraints, out-of-scope items, and acceptance criteria. Then ask the user to correct anything missing or inaccurate, or enter `/go` to create the task instruction if the shared understanding is correct.
