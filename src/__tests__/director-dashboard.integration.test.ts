@@ -1117,14 +1117,16 @@ async function json(path: string): Promise<unknown> {
   return response.json();
 }
 
-async function readyDirectorNoticeState() {
+async function readyConversationState(target = 'director', withNotices = false) {
   return vi.waitFor(async () => {
-    const state = await json('state?target=director');
+    const state = await json(`state?target=${target}`);
     expect(state.conversation.historyStatus).toBeUndefined();
-    expect(state.preparedNotices).toBeDefined();
+    if (withNotices) expect(state.preparedNotices).toBeDefined();
     return state;
   });
 }
+
+function readyDirectorNoticeState() { return readyConversationState('director', true); }
 
 async function openTui(assignment: Parameters<typeof conversationId>[0], overrides?: AssistantCliOverrides) {
   const tui = new ConversationIpcClient(assignment, overrides, { reconnect: false });
@@ -1903,7 +1905,7 @@ async function expectSavedProposalRequest({ target, key, operationId, clientOper
   const turns = (await events.readTurns(key)).filter((turn) => turn.operationId === operationId);
   expect(turns).toHaveLength(1);
   expect(turns[0]?.goalProposalRequest).toStrictEqual(request);
-  const { conversation } = await json(`state?target=${target}`);
+  const { conversation } = await readyConversationState(target);
   const entry = conversation.messages.find(({ id, role }) => id === operationId && role === 'user');
   expect(entry).toMatchObject({ text: '', ...(image ? { proposalImages: ['[Image #1]'] } : {}) });
   expect(entry?.goalProposalRequest).toStrictEqual(request);
@@ -2005,7 +2007,7 @@ it.each([
   const receipt = z.object({ operationId: z.uuid() }).parse(await received.json());
   await fixture.settled();
   expect(directorHumanTurn(lastPrompt).goalProposalRequest).toBeUndefined();
-  const history = (await json(`state?target=${target}`)).conversation.messages.find(({ id, role }) => id === receipt.operationId && role === 'user');
+  const history = (await readyConversationState(target)).conversation.messages.find(({ id, role }) => id === receipt.operationId && role === 'user');
   expect(history).toMatchObject({ text, attachment });
   expect(history?.goalProposalRequest).toBeUndefined();
 });
@@ -2660,7 +2662,7 @@ it.each([
   const turn = directorHumanTurn(lastPrompt);
   expect(turn.requestProposal).toBe(true);
   expect(turn.requestProposalBatch).toBe(batch ? true : undefined);
-  const { conversation } = await json('state?target=director');
+  const { conversation } = await readyConversationState();
   expect(conversation.proposals.map(({ objective }) => objective)).toEqual(batch ? agreed : agreed.slice(0, 1));
   expect(new Set(conversation.proposals.map(({ proposalId }) => proposalId)).size).toBe(batch ? 2 : 1);
   expect(conversation.messages).toContainEqual(expect.objectContaining({ id: operationId, role: 'assistant', text: message }));
@@ -3008,8 +3010,12 @@ it.each(['history', 'live'] as const)('keeps the running IPC v1 Web dashboard co
   const { operationId } = await modern.sendImageMessage({ command: { kind: 'message', target, text: `/make-goals ${comment}` },
     images: [clipboardPng.toString('base64')] });
   await fixture.settled();
-  const current = (await modern.read(query)).conversation;
-  expect(current?.messages).toContainEqual(expect.objectContaining({ id: operationId, role: 'user', text: '', goalProposalRequest, proposalImages }));
+  const current = await vi.waitFor(async () => {
+    const { conversation } = await modern.read(query);
+    expect(conversation?.historyStatus).toBeUndefined();
+    expect(conversation?.messages).toContainEqual(expect.objectContaining({ id: operationId, role: 'user', text: '', goalProposalRequest, proposalImages }));
+    return conversation;
+  });
   expect(items).toContainEqual(expect.objectContaining({ legacy: false, conversationId: id, transfer: expect.objectContaining({ purpose: 'output' }),
     item: expect.objectContaining({ kind: 'user_message', operationId, goalProposalRequest, proposalImages }) }));
 
@@ -3028,11 +3034,15 @@ it.each(['history', 'live'] as const)('keeps the running IPC v1 Web dashboard co
     transfer: expect.objectContaining({ purpose: 'snapshot', mode: path === 'history' ? 'initial' : 'delta' }),
     item: expect.objectContaining({ kind: 'user_message', operationId, message: '' }) }));
   expect(restored.messages).not.toContainEqual(expect.objectContaining({ id: operationId, role: 'user', text: expect.stringMatching(/\S/u) }));
-  expect(previousSockets.every((socket) => socket.destroyed)).toBe(true);
-  const upgradedSockets = [...legacySockets].filter((socket) => !previousSockets.includes(socket));
-  expect(upgradedSockets.length).toBeGreaterThan(0);
+  await vi.waitFor(() => expect(previousSockets.every((socket) => socket.destroyed)).toBe(true));
+  const liveSockets = () => [...legacySockets].filter((socket) => !socket.destroyed);
+  const upgradedReads = liveSockets();
+  expect(upgradedReads.length).toBeGreaterThan(0);
   const after = 'Read after proposal operation';
   const ordinaryId = await sendOrdinary(after);
+  // History reads reconnect independently. The first send attaches the submit client to the replacement.
+  const upgradedSockets = liveSockets();
+  expect(upgradedSockets).toEqual([...upgradedReads, expect.anything()]);
   const continued = await legacyState();
   expect(continued.messages).toEqual(expect.arrayContaining([
     expect.objectContaining({ id: ordinaryId, role: 'user', text: after }), reply(after),
@@ -3042,7 +3052,7 @@ it.each(['history', 'live'] as const)('keeps the running IPC v1 Web dashboard co
   expect(items).toContainEqual(expect.objectContaining({ legacy: true, conversationId: id,
     transfer: expect.objectContaining({ purpose: 'output' }), item: expect.objectContaining({ kind: 'result', operationId: ordinaryId,
       result: { kind: 'reply', message: `応答 ${after}` } }) }));
-  expect([...legacySockets].filter((socket) => !socket.destroyed)).toEqual(upgradedSockets);
+  expect(liveSockets()).toEqual(upgradedSockets);
 });
 
 it('prepares a pasted image on an IPC peer without the newer Web receipt capability', async () => {
@@ -4981,7 +4991,7 @@ it.each(['Director', 'Manager'] as const)('revises only the selected $0 draft fr
     await fixture.settled();
     expect(directorHumanTurn(lastPrompt)).toMatchObject({ goalProposalRequest: request, attachedProposal: proposalReference });
 
-    const { conversation } = await json(`state?target=${target}`);
+    const { conversation } = await readyConversationState(target);
     expect(conversation.proposals).toEqual([other, expect.objectContaining({
       proposalId: chosen.proposalId, revision: revision + 1, objective: changed.objective,
     })]);
@@ -5025,6 +5035,9 @@ it('rejects a registered goal rewrite before submitting to a daemon without that
   expect(rejected.status, await rejected.clone().text()).toBe(409);
   expect(await rejected.json()).toMatchObject({ code: 'unsupported_goal_proposal_request' });
   expect(submitFrames()).toEqual([]);
+  // The initial chat read and the command's inventory lookup use separate clients.
+  const commandClientConnected = helloCount();
+  expect(commandClientConnected).toBe(connected + 1);
 
   const ordinary = await api('commands', { kind: 'message', target: 'director', text: 'Continue the conversation' });
   expect(ordinary.status, await ordinary.clone().text()).toBe(202);
@@ -5039,7 +5052,7 @@ it('rejects a registered goal rewrite before submitting to a daemon without that
   const requests = submitFrames();
   expect(requests).toHaveLength(2);
   expect(requests[1]).toMatchObject({ params: { command: { goalProposalRequest: { mode: 'single' } } } });
-  expect(helloCount()).toBe(connected);
+  expect(helloCount()).toBe(commandClientConnected);
 });
 
 it.each([undefined, 'Limit the scope to CSV'] as const)(
@@ -5069,7 +5082,7 @@ it.each([undefined, 'Limit the scope to CSV'] as const)(
       goalRevision: expect.objectContaining({ goalId: original.id }),
     })]);
     expect(await store.get(original.id)).toEqual(original);
-    const { conversation } = await json('state?target=director');
+    const { conversation } = await readyConversationState();
     const operation = conversation.messages.find(({ id, role }) => id === operationId && role === 'user');
     expect(operation?.text).toBe('');
     expect(operation?.goalProposalRequest).toStrictEqual(request);
