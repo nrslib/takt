@@ -10,7 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
-- Choose one Director or Manager goal proposal or a batch of new proposals in the Web dialog. `/make-goal [comment]` now requests one proposal, even with a comment. Use `/make-goals [comment]` for the batch behavior previously triggered by adding a comment to `/make-goal`.
+- Choose one Director or Manager goal proposal or a batch of new proposals in the Web dialog. `/make-goal [comment]` now requests one proposal, and `/make-goals [comment]` requests a batch of new proposals. Previously, adding a comment to `/make-goal` requested a batch in Director and was treated as a regular message in Manager.
 
 ## [0.83.0] - 2026-12-28
 

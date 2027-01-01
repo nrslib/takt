@@ -324,6 +324,59 @@ it('posts a proposal once when another Slack attachment receives the same update
   expect(client.postThreadMessage).toHaveBeenCalledTimes(3);
   await port.close();
 });
+
+it.each(['matching', 'stale revision', 'different operation', 'different conversation', 'late pending'] as const)(
+  'uses the completed turn to redisplay a saved Slack proposal (%s)', async (scenario) => {
+    const { port, input, client } = fixture();
+    vi.mocked(input.open).mockResolvedValue({ attachmentId: 'attachment', read: read() });
+    vi.mocked(input.submit).mockResolvedValue({ kind: 'accepted', operationId: 'operation' });
+    const record = conversationRecord('/canonical');
+    const earlier = record.proposals[0]!;
+    const selected = { ...earlier, proposalId: randomUUID(), revision: earlier.revision + 1,
+      summary: { ...earlier.summary, objective: 'Selected saved proposal' } };
+    const { proposalId, revision } = selected;
+    const state = { conversationId: record.id, assignment: record.assignment,
+      revision, proposals: [earlier, selected], approvals: [], running: null, interrupted: false };
+    const version = { revision, stateSequence: 1, operationId: 'operation' };
+    const pending = { kind: 'pending' as const, state: scenario === 'different conversation'
+      ? { ...state, conversationId: conversationId({ kind: 'repository', repositoryDirectory: '/other' }) } : state };
+    const result = { kind: 'result' as const, operationId: 'operation',
+      result: { kind: 'reply' as const, message: 'The saved proposal is ready.' },
+      reopenProposal: { proposalId, revision: scenario === 'stale revision' ? revision - 1 : revision } };
+    try {
+      await port.receive(endpoint, '/make-goal');
+      const post = vi.mocked(client.postThreadMessage);
+      post.mockClear();
+      const delivery = vi.mocked(input.open).mock.calls[0]![1];
+      const running = { kind: 'message' as const, operationId: version.operationId, generation: 1 };
+      await delivery.deliver(record.id, { kind: 'running', state: { ...state, running } }, version);
+      const deliverPending = () => delivery.deliver(record.id, pending,
+        { ...version, stateSequence: 2, operationId: scenario === 'different operation' ? 'earlier-operation' : version.operationId });
+      if (scenario !== 'late pending') await deliverPending();
+      const terminalVersion = { ...version, stateSequence: 3 };
+      await delivery.deliver(record.id, result, terminalVersion);
+      if (scenario === 'late pending') await deliverPending();
+      await delivery.deliver(record.id, result, terminalVersion);
+
+      expect(post.mock.calls.map(([thread]) => thread)).toEqual(scenario === 'matching' ? [endpoint, endpoint] : [endpoint]);
+      expect(post.mock.calls.at(-1)?.[1]).toBe(result.result.message);
+      if (scenario === 'matching') {
+        const [, text, blocks] = post.mock.calls[0]!;
+        expect(text).toContain(selected.summary.objective);
+        expect(text).not.toContain(earlier.summary.objective);
+        const actions = blocks?.find((block) => block.type === 'actions');
+        const approve = actions?.type === 'actions' && actions.elements.find((element) =>
+          element.type === 'button' && element.action_id === SLACK_GOAL_APPROVE);
+        expect(approve && approve.type === 'button' && parseSlackGoalProposal(approve.value ?? '')).toEqual({
+          conversationId: record.id, proposalId, revision,
+        });
+      }
+      expect(input.submit).toHaveBeenCalledOnce();
+      expect(input.detach).toHaveBeenCalledExactlyOnceWith('attachment');
+    } finally { await port.close(); }
+  },
+);
+
 it('resolves the current assignment and preserves Slack binding and speaker namespaces', async () => {
   const { port } = fixture();
   const resolved = await port.resolve(endpoint);

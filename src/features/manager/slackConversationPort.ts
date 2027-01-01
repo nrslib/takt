@@ -33,6 +33,7 @@ export function createSlackConversationPort(options: {
   const targets = new Map<string, { endpoint: SlackEndpoint; attachmentId: string; conversationId: string;
     proposalMode: GoalProposalRequest['mode'] | undefined; beforeRevision?: number;
     batchPosting?: Promise<SlackDeliveryResult>; batchReplyStarted?: true;
+    redisplay?: { revision: number; stateSequence: number; proposals: readonly PendingSummary[] };
     verification?: { proposalId: string; revision: number }; verifiedProposal?: PendingSummary }>();
   const attachments = new Set<string>();
   const bindings = new SlackInquiryBindings(options.configDirectory, options.repositoryDirectory);
@@ -130,6 +131,7 @@ export function createSlackConversationPort(options: {
             || output.state.conversationId !== currentConversationId) return { kind: 'delivered' };
           if (output.kind === 'running') {
             target.beforeRevision = output.state.revision;
+            if (target.redisplay !== undefined && target.redisplay.stateSequence < version.stateSequence) delete target.redisplay;
             return { kind: 'delivered' };
           }
           if (target.verification !== undefined) {
@@ -145,6 +147,10 @@ export function createSlackConversationPort(options: {
             target.batchPosting ??= Promise.resolve().then(() =>
               postProposals(target.endpoint, currentConversationId, output.state.proposals, beforeRevision));
             return target.batchPosting;
+          }
+          if (beforeRevision === version.revision && output.state.revision === version.revision
+            && (target.redisplay === undefined || target.redisplay.stateSequence < version.stateSequence)) {
+            target.redisplay = { revision: version.revision, stateSequence: version.stateSequence, proposals: output.state.proposals };
           }
           const posted = await postProposals(target.endpoint, currentConversationId, output.state.proposals, beforeRevision);
           if (posted.kind === 'unavailable') {
@@ -168,9 +174,18 @@ export function createSlackConversationPort(options: {
           if (target.batchPosting !== undefined && (await target.batchPosting).kind === 'unavailable') {
             return await options.client.postThreadMessage(target.endpoint, getLabel('manager.slack.batchApprovalDeliveryFailed', options.language));
           }
-          if (output.result.kind === 'reply' && target.verifiedProposal !== undefined) {
-            const posted = await postProposal(target.endpoint, currentConversationId, target.verifiedProposal);
-            if (posted.kind !== 'delivered') return posted;
+          if (output.result.kind === 'reply') {
+            const { reopenProposal } = output;
+            const { redisplay } = target;
+            const reopened = reopenProposal !== undefined && redisplay !== undefined
+              && redisplay.revision === version.revision && redisplay.stateSequence < version.stateSequence
+              ? redisplay.proposals.find(({ proposalId, revision }) =>
+                proposalId === reopenProposal.proposalId && revision === reopenProposal.revision) : undefined;
+            const proposal = target.verifiedProposal ?? reopened;
+            if (proposal !== undefined) {
+              const posted = await postProposal(target.endpoint, currentConversationId, proposal);
+              if (posted.kind !== 'delivered') return posted;
+            }
           }
           if (output.result.kind === 'goal_registered') {
             const goal = output.result.goal;

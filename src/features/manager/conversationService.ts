@@ -537,7 +537,8 @@ export function createConversationTurnService(configDirectory: string, runtime: 
             io.signal.throwIfAborted();
             const latest = assignment.kind === 'daemon' ? assignment
               : await resolveCurrentManagerAssignment(identityOf(assignment), configDirectory);
-            if (conversationId(identityOf(latest)) !== input.turn.conversationId) {
+            const sameAssignment = conversationId(identityOf(latest)) === input.turn.conversationId;
+            if (!sameAssignment) {
               io.progress(getLabel('manager.conversation.assignment_changed', language));
               if (managerProposalBatch) throw new ConversationError('invalid_assignment');
             }
@@ -581,7 +582,12 @@ export function createConversationTurnService(configDirectory: string, runtime: 
             } else if (human && (assignment.kind === 'daemon' || managerProposalActions) && action != null) {
               if (action.kind === 'redisplay') {
                 if (output.summary !== null) throw new ConversationError('invalid_input');
-                const reopen = managerTuiHumanInput ? attachedProposal ?? proposals[0] : undefined;
+                const [first] = proposals;
+                let reopen: PendingSummary | undefined;
+                if (managerTuiHumanInput) reopen = attachedProposal ?? first;
+                else if (sameAssignment && input.event.source === 'slack' && command.goalProposalRequest?.mode === 'single'
+                  && proposals.length === 1 && first !== undefined && latest.repositoryDirectories.includes(first.repositoryDirectory)
+                  && (first.managerId === undefined || first.managerId === input.turn.conversationId)) reopen = first;
                 proposalEvent = { proposals, message: proposals.length === 0 ? output.message
                   : proposals.map((value) => `${value.proposalId} (v${value.revision}): ${value.summary.objective}`).join('\n'),
                 ...(reopen === undefined ? {} : { reopenProposal: { proposalId: reopen.proposalId, revision: reopen.revision } }) };

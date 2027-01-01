@@ -1172,6 +1172,32 @@ it.each([
   expect(doubles.register).not.toHaveBeenCalled();
 });
 
+it.each([1, 2])('identifies a redisplayed Slack proposal only when %i saved proposals give an unambiguous target', async (count) => {
+  const f = fixture();
+  const summary = { objective: 'Export CSV', outOfScope: [], acceptanceCriteria: ['Export is ready'], constraints: [] };
+  const proposals = Array.from({ length: count }, (_, index) => ({
+    proposalId: randomUUID(), revision: index + 1, repositoryDirectory: '/repository', summary,
+  }));
+  f.input.state.revision = count;
+  f.input.state.proposals = proposals;
+  f.input.event.source = 'slack';
+  f.input.event.event = { kind: 'human_command', speaker: { namespace: 'slack-user', id: 'operator' }, command: {
+    kind: 'message', text: 'Show the saved proposal', requestProposal: true, goalProposalRequest: { mode: 'single' },
+  } };
+  f.execute.mockResolvedValueOnce({ message: 'Proposal redisplayed', sessionId: 'session-after', assignment: undefined,
+    summary: null, proposalAction: { kind: 'redisplay' } });
+
+  const outcome = await f.service.execute(f.input, f.io);
+
+  expect(outcome).toMatchObject({ kind: 'completed', result: { kind: 'reply' }, proposalEvent: { proposals } });
+  if (outcome.kind !== 'completed') throw new Error('Expected redisplay to complete');
+  const [pending] = proposals;
+  expect(outcome.proposalEvent?.reopenProposal).toEqual(count === 1
+    ? { proposalId: pending!.proposalId, revision: pending!.revision } : undefined);
+  expect(outcome.change?.proposal).toBeUndefined();
+  expect(doubles.register).not.toHaveBeenCalled();
+});
+
 describe('Manager TUI pending proposal actions', () => {
   const summary = { objective: 'Export the agreed CSV', compatibility: 'Keep column names', outOfScope: ['JSON export'],
     acceptanceCriteria: ['CSV follows the agreed columns'], constraints: [],
