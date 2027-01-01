@@ -1,4 +1,5 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -197,11 +198,13 @@ const replaceWithDescendantSpawningBusiness = `data:text/javascript,${encodeURIC
 function isProcessRunning(pid: number): boolean {
   try {
     process.kill(pid, 0);
-    return true;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false;
     throw error;
   }
+  // init のないコンテナなどでは、止まった孤児が回収されずゾンビとして残り、kill(pid, 0) は成功し続ける。
+  // コンテナの ps は -p を受け付けないことがあるため /proc を読む。/proc がない OS では kill の結果だけで判断する。
+  try { return !/\) Z /.test(readFileSync(`/proc/${pid}/stat`, 'utf8')); } catch { return true; }
 }
 
 function killQuietly(target: number): void {
@@ -214,18 +217,23 @@ function killQuietly(target: number): void {
 
 it.skipIf(windows).each([
   // 期限切れの exit(1) の直前にグループへ SIGTERM を送る。直す前は子が残る。
-  { name: 'the turn ignores abort and the deadline fires', abort: 'ignore', dropsSigtermListeners: false, timesOut: true },
+  { name: 'the turn ignores abort and the deadline fires', abort: 'ignore', dropsSigtermListeners: false, ignoresSigterm: false, timesOut: true },
   // 後片付けが shutdown_complete を送れずに期限より前に exit(1) する。期限切れのときだけ送る形では子が残る。
-  { name: 'the turn honors abort but cleanup fails before the deadline', abort: 'honor', dropsSigtermListeners: false, timesOut: false },
+  { name: 'the turn honors abort but cleanup fails before the deadline', abort: 'honor', dropsSigtermListeners: false, ignoresSigterm: false, timesOut: false },
   // SDK が SIGTERM のリスナーを外していても、自分に届く SIGTERM でシグナル終了にならない（終了コード 1 のまま）。
-  { name: 'the turn ignores abort after its SIGTERM listeners were removed', abort: 'ignore', dropsSigtermListeners: true, timesOut: true },
-] as const)('signals its own process group before exiting when the parent is gone and $name', async ({ abort, dropsSigtermListeners, timesOut }) => {
+  { name: 'the turn ignores abort after its SIGTERM listeners were removed', abort: 'ignore', dropsSigtermListeners: true, ignoresSigterm: false, timesOut: true },
+  // SIGTERM で終わらずグループへ送り直す子も、ターン用プロセスが先に終わった後に SIGKILL で止まる。直す前は子が残る。
+  { name: 'a descendant ignores SIGTERM', abort: 'honor', dropsSigtermListeners: false, ignoresSigterm: true, timesOut: false },
+  // PATH に sleep がなくても SIGKILL は届く。直す前は子が残る。
+  { name: 'PATH has no sleep for the last SIGKILL', abort: 'honor', dropsSigtermListeners: false, ignoresSigterm: true, timesOut: false, path: '/nonexistent' },
+] as const)('signals its own process group before exiting when the parent is gone and $name', async ({ abort, dropsSigtermListeners, ignoresSigterm, timesOut, path }) => {
   const configDirectory = await mkdtemp(join(tmpdir(), 'takt-turn-child-'));
   const child = spawn(process.execPath, ['--import', tsxLoader, '--import', replaceWithDescendantSpawningBusiness,
     fileURLToPath(new URL('../app/daemon-turn/index.ts', import.meta.url))], {
     cwd: configDirectory, detached: true, stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
     env: { ...process.env, HOME: configDirectory, TAKT_CONFIG_DIR: configDirectory, TAKT_SLACK_APP_TOKEN: undefined, TAKT_SLACK_BOT_TOKEN: undefined,
-      TAKT_TEST_TURN_ABORT: abort, TAKT_TEST_TURN_DROPS_SIGTERM_LISTENERS: dropsSigtermListeners ? '1' : '0' },
+      TAKT_TEST_TURN_ABORT: abort, TAKT_TEST_TURN_DROPS_SIGTERM_LISTENERS: dropsSigtermListeners ? '1' : '0',
+      TAKT_TEST_TURN_CHILD_IGNORES_SIGTERM: ignoresSigterm ? '1' : '0', PATH: path ?? process.env.PATH },
   });
   let stderr = '';
   child.stderr?.on('data', (chunk: Buffer) => { if (stderr.length < 8192) stderr += chunk.toString(); });
@@ -279,7 +287,7 @@ it.skipIf(windows).each([
     if (timesOut) expect(stderr).toContain('Turn process cleanup timed out');
     else expect(stderr).not.toContain('Turn process cleanup timed out');
     const reportedDescendant = descendant;
-    await vi.waitFor(() => { expect(isProcessRunning(reportedDescendant)).toBe(false); }, { timeout: 3_000, interval: 50 });
+    await vi.waitFor(() => { expect(isProcessRunning(reportedDescendant)).toBe(false); }, { timeout: 10_000, interval: 50 });
   } finally {
     if (child.exitCode === null && child.signalCode === null) { child.kill('SIGKILL'); await exit; }
     if (child.pid !== undefined) killQuietly(-child.pid);
