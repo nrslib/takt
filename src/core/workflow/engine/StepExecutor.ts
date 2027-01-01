@@ -812,6 +812,7 @@ export class StepExecutor {
         );
         const followUpInstruction = this.appendLiveInterventionInstruction(phase1RecoveryInstruction, undefined);
         const recovery = await runPhase1WithEmptyRecovery({
+          abortSignal: attempt.options.abortSignal,
           workflowMeta: attempt.options.workflowMeta,
           language: attempt.options.language,
           instruction: followUpInstruction,
@@ -2208,6 +2209,7 @@ export class StepExecutor {
     let phase1Result: Awaited<ReturnType<typeof runPhase1WithEmptyRecovery>>;
     try {
       phase1Result = await runPhase1WithEmptyRecovery({
+        abortSignal: agentOptions.abortSignal,
         workflowMeta: agentOptions.workflowMeta,
         language: agentOptions.language,
         instruction: phase1Instruction,
@@ -2468,6 +2470,7 @@ export class StepExecutor {
             resumeRefusalOnly: true,
             instruction: liveRecoveryInstruction,
             initialSessionId: sessionId,
+            resolveSessionId,
             validateResumeRefusalRetry: (response) => this.validateResumeRefusalRetry(
               executableStep, response, executionRuntime,
             ),
@@ -2496,6 +2499,7 @@ export class StepExecutor {
                     progressNotesInstruction: phase1Instruction,
                     progressNotesRecoveryInstruction: liveRecoveryInstruction,
                     sessionId,
+                    validateSessionForDispatch: attempt.validateSessionForDispatch,
                     sessionRetryPolicy: phase1SessionRetryPolicy(attempt),
                     onPromptResolved,
                     onStream: (event) => {
@@ -2512,6 +2516,7 @@ export class StepExecutor {
                   liveAttempt.recoveryContext,
                 ),
                 onPhaseStart: this.deps.onPhaseStart,
+                onPhaseCancelled: this.deps.onPhaseComplete,
                 onPhaseComplete: this.deps.onPhaseComplete,
                 failurePersona: executableStep.persona ?? executableStep.name,
                 recordFailure: () => this.deps.recordSynthesizedAgentUsage(
@@ -2679,6 +2684,7 @@ export class StepExecutor {
             return created;
           };
           const retryResponse = await runPhase1WithEmptyRecovery({
+            abortSignal: agentOptions.abortSignal,
             workflowMeta: agentOptions.workflowMeta,
             language: agentOptions.language,
             instruction: retryRecoveryInstruction,

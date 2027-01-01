@@ -78,7 +78,7 @@ interface Phase1AttemptOutcome {
 
 type FinalizePhase1Response = (response: AgentResponse) => Phase1AttemptOutcome;
 
-interface Phase1EmptyRecoverySettings extends Pick<RunAgentOptions, 'workflowMeta' | 'language'> {
+interface Phase1EmptyRecoverySettings extends Pick<RunAgentOptions, 'workflowMeta' | 'language' | 'abortSignal'> {
   readonly resumeRefusalOnly?: true;
   readonly instruction: string;
   readonly initialSessionId: string | undefined;
@@ -318,12 +318,12 @@ function isEmptyPhase1Response(response: AgentResponse): boolean {
 }
 
 /** Allow a fresh retry only for provider errors that are not rate limits, aborts or session resume failures. */
-function isProviderErrorEligibleForFreshRetry(response: AgentResponse): boolean {
-  return response.status === 'error'
+function isProviderErrorEligibleForFreshRetry(response: AgentResponse, abortSignal: AbortSignal | undefined): boolean {
+  return abortSignal?.aborted !== true
+    && response.status === 'error'
     && response.sessionFailureReason !== 'new_session_id_collision'
     && response.errorKind !== 'rate_limit'
     && response.failureCategory !== AGENT_FAILURE_CATEGORIES.EXTERNAL_ABORT
-    && response.failureCategory !== AGENT_FAILURE_CATEGORIES.PART_TIMEOUT
     && !isSessionResumeFailureCategory(response.failureCategory);
 }
 
@@ -524,9 +524,8 @@ export async function runPhase1WithEmptyRecovery(
 
   const finish = (current: { attempt: Phase1Attempt; response: AgentResponse }): Phase1EmptyRecoveryResult => {
     const isRefusalRetry = current.attempt.reason === 'resume_refusal_fresh';
-    const freshRetryFailed = current.attempt.freshRetryReason !== undefined && (isRefusalRetry
-      ? resumeRecoveryFailed
-      : !resumeRecoveryFailed && current.response.status === 'error');
+    const freshRetryFailed = current.attempt.freshRetryReason !== undefined
+      && (resumeRecoveryFailed || current.response.status === 'error');
     if (isRefusalRetry) options.recordAttemptResult?.(current.response);
     return {
       response: current.response,
@@ -552,7 +551,7 @@ export async function runPhase1WithEmptyRecovery(
   if (current.attempt.reason === 'resume_refusal_fresh') return finish(current);
 
   if (
-    isProviderErrorEligibleForFreshRetry(current.response)
+    isProviderErrorEligibleForFreshRetry(current.response, options.abortSignal)
     && executionCount < MAX_PHASE1_EXECUTIONS
   ) {
     current = await recoverFresh(current, 'provider_error_fresh', options.initialSessionId);
@@ -583,7 +582,7 @@ export async function runPhase1WithEmptyRecovery(
 
   if (!isEmptyPhase1Response(current.response)) {
     const isContinuation = current.attempt.reason === 'empty_continuation';
-    const canRetry = isProviderErrorEligibleForFreshRetry(current.response);
+    const canRetry = isProviderErrorEligibleForFreshRetry(current.response, options.abortSignal);
     const retryInFreshSession = current.attempt.reason === 'empty_fresh'
       || (isContinuation && current.response.failureCategory === AGENT_FAILURE_CATEGORIES.PROVIDER_STREAM_PARSE_ERROR);
     if (retryInFreshSession && canRetry && executionCount < MAX_PHASE1_EXECUTIONS) {

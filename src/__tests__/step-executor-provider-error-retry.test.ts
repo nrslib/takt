@@ -10,6 +10,7 @@ import { StepExecutor, type StepExecutorDeps } from '../core/workflow/engine/Ste
 import { createStructuredOutputNormalizerRegistry } from '../core/workflow/engine/structured-output-normalizer.js';
 import { WorkflowEngine } from '../core/workflow/index.js';
 import { loadPersonaSessions, savePersonaSessions, updatePersonaSession } from '../infra/config/index.js';
+import { LiveInterventionFileStore } from '../infra/workflow/live-intervention-store.js';
 import { normalizeRule } from '../infra/config/loaders/workflowRuleNormalizer.js';
 import { AGENT_FAILURE_CATEGORIES } from '../shared/types/agent-failure.js';
 import { DebugLogger } from '../shared/utils/debug.js';
@@ -134,6 +135,34 @@ describe('StepExecutor provider error fresh retry', () => {
 
   afterEach(() => {
     rmSync(cwd, { recursive: true, force: true });
+  });
+
+  it('keeps a live instruction pending until dispatch after the shared session is discarded', async () => {
+    const store = new LiveInterventionFileStore(cwd, 'test-run');
+    const sessionId = 'session-1';
+    let discarded = false;
+    const attempts: Array<string | undefined> = [];
+    const sent: Array<string | undefined> = [];
+    vi.mocked(runAgent).mockImplementation(async (_persona, instruction, options) => {
+      attempts.push(options.sessionId);
+      options.onPromptResolved?.({ systemPrompt: 'system', userInstruction: instruction });
+      if (attempts.length === 2) discarded = true;
+      if (attempts.length > 1) expect(store.read().pending).toBe(1);
+      options.validateSessionForDispatch?.(options.sessionId);
+      sent.push(options.sessionId);
+      options.onDispatch?.(options.permissionMode);
+      if (attempts.length === 1) await store.issue('Review the changed result');
+      return { persona: 'reviewer', status: 'done', content: 'Review done', timestamp: new Date(), sessionId: options.sessionId };
+    });
+
+    const result = await new StepExecutor({ ...makeNormalDeps(cwd, runPaths), liveIntervention: store,
+      isSessionDiscarded: (_key, id) => id === sessionId && discarded })
+      .runNormalStep(makeStep({ name: 'review', persona: 'reviewer', session: 'continue' }), makeState(), 'task', 1, vi.fn());
+
+    expect(result.response.status).toBe('done');
+    expect(attempts).toEqual([sessionId, sessionId, undefined]);
+    expect(sent).toEqual([sessionId, undefined]);
+    expect(store.read()).toMatchObject({ pending: 0, deliveredSameSession: 1 });
   });
 
   it('includes recovery information for an internal fresh step that bypasses runAgent', async () => {

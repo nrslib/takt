@@ -1248,6 +1248,7 @@ describe('ParallelRunner live intervention integration', () => {
       { entry, trigger: 'empty', outcome: 'empty', pending: true },
     ] as const),
     { entry: 'completion', trigger: 'empty', outcome: 'empty', pending: false },
+    { entry: 'initial', trigger: 'fresh continuation', outcome: 'refusal', pending: true },
     ...(['initial', 'completion'] as const).flatMap((entry) => [
       { entry, trigger: 'fresh continuation', outcome: 'error', pending: true },
       { entry, trigger: 'fresh continuation', outcome: 'done', pending: true },
@@ -1302,6 +1303,8 @@ describe('ParallelRunner live intervention integration', () => {
         if (pending) await store.issue(intervention);
         if (outcome === 'done') return makeResponse({ content: 'Recovered review', sessionId: continuedFreshSession });
         if (outcome === 'exception') throw new Error(freshFailure);
+        if (outcome === 'refusal') return makeResponse({ status: 'error', content: '', sessionId: undefined,
+          error: refusal, failureCategory: 'session_continuation_unsupported' });
         return outcome === 'empty'
           ? makeResponse({ content: '', sessionId: undefined })
           : makeResponse({ status: 'error', content: '', sessionId: undefined, error: freshFailure });
@@ -1353,7 +1356,8 @@ describe('ParallelRunner live intervention integration', () => {
     }
     const failure = state.stepOutputs.get(review.name);
     expect(failure).toMatchObject({ status: 'error', error: expect.any(String) });
-    expect(failure?.error).not.toBe(refusal);
+    if (outcome === 'refusal') expect(failure?.error).toBe(refusal);
+    else expect(failure?.error).not.toBe(refusal);
     if (outcome === 'error') expect(failure?.error).toBe(freshFailure);
     if (outcome === 'empty') expect(failure?.error).toBe('Phase 1 returned empty output');
     expect(state.stepOutputs.get(reviewers.name)).toMatchObject({ status: 'error', error: failure?.error });
@@ -1478,6 +1482,7 @@ describe('ParallelRunner live intervention integration', () => {
 
   it.each([
     'none', 'sibling', 'gate', 'parent judgment', 'child', 'child with return', 'child with auto-selected label', 'child with new review',
+    'fallback', 'child fallback',
   ] as const)(
     'handles a failed fresh retry after selecting the earlier successful response (%s)', async (interventionAt) => {
       const store = new LiveInterventionFileStore(projectCwd, REPORT_DIR);
@@ -1490,6 +1495,7 @@ describe('ParallelRunner live intervention integration', () => {
       const error = 'Fresh review failed';
       const hasNewChildReview = interventionAt === 'child with new review';
       const usesChild = interventionAt.startsWith('child');
+      const fallback = interventionAt.endsWith('fallback');
       const childReturnsVerdict = interventionAt === 'child with return';
       const childPostprocessRules = childReturnsVerdict
         ? [{ condition: makeRule('when(true)', 'COMPLETE').condition, returnValue: 'approved' }]
@@ -1539,14 +1545,17 @@ describe('ParallelRunner live intervention integration', () => {
       };
       const reviewers = makeStep('reviewers', {
         concurrency: 3,
-        parallel: [usesChild ? childCall : review, makeStep('sibling', { rules }), makeStep('waiting', { rules })],
-        rules: interventionAt === 'parent judgment'
+        parallel: [usesChild ? childCall : review,
+          makeStep('sibling', { rules, ...(fallback ? { provider: 'claude', model: 'sonnet' } : {}) }),
+          makeStep('waiting', { rules })],
+        rules: interventionAt === 'parent judgment' || fallback
           ? [makeRule('approved', 'COMPLETE'), makeRule('rejected', 'ABORT')]
           : [makeRule('all("approved")', 'COMPLETE')],
       });
       let interventionIssued = false;
+      let siblingCalls = 0;
       vi.mocked(runStatusJudgmentPhase).mockImplementation(async (step) => {
-        if (interventionAt === 'parent judgment' && step.name === 'reviewers' && !interventionIssued) {
+        if ((interventionAt === 'parent judgment' || fallback) && step.name === 'reviewers' && !interventionIssued) {
           interventionIssued = true;
           await store.issue(instruction);
         }
@@ -1562,7 +1571,11 @@ describe('ParallelRunner live intervention integration', () => {
           await releaseWaiting.promise;
           return makeResponse({ content: 'Waiting sibling approved' });
         }
-        if (persona === '../personas/sibling.md') return makeResponse({ content: 'Sibling approved' });
+        if (persona === '../personas/sibling.md') {
+          if (fallback && ++siblingCalls === 1) return makeResponse({ status: 'rate_limited', content: '',
+            error: 'Rate limited', errorKind: 'rate_limit' });
+          return makeResponse({ content: 'Sibling approved' });
+        }
         if (persona === '../personas/new-review.md') return makeResponse({ content: 'The independent review approved' });
         reviewSessions.push(options.sessionId);
         if (reviewSessions.length === 2) {
@@ -1576,6 +1589,7 @@ describe('ParallelRunner live intervention integration', () => {
       }, projectCwd, 'test task', {
         ...createEngineOptions(projectCwd, store), model: 'test',
         workflowCallResolver: () => child,
+        ...(fallback ? { rateLimitFallback: { switchChain: [{ provider: 'codex', model: 'gpt-5' }] } } : {}),
       });
       const callsCompleted = vi.fn();
       engine.on('workflow_call:complete', callsCompleted);
@@ -1593,7 +1607,7 @@ describe('ParallelRunner live intervention integration', () => {
           await vi.waitFor(() => expect(existsSync(gateStarted)).toBe(true));
           await store.issue(instruction);
           writeFileSync(gateRelease, 'ready');
-        } else if (interventionAt === 'sibling' || usesChild) {
+        } else if (interventionAt === 'sibling' || (usesChild && !fallback)) {
           await selectedSuccess.promise;
           await store.issue(instruction);
         }
@@ -1610,7 +1624,8 @@ describe('ParallelRunner live intervention integration', () => {
         }
         expect.soft(reviewSessions).toEqual([undefined, 'review-session', undefined]);
         for (const sibling of ['sibling', 'waiting']) {
-          expect.soft(vi.mocked(runAgent).mock.calls.filter(([persona]) => persona === `../personas/${sibling}.md`)).toHaveLength(1);
+          expect.soft(vi.mocked(runAgent).mock.calls.filter(([persona]) => persona === `../personas/${sibling}.md`))
+            .toHaveLength(fallback && sibling === 'sibling' ? 2 : 1);
           expect.soft(state.stepOutputs.get(sibling)?.status).toBe('done');
         }
         if (interventionAt === 'none') {

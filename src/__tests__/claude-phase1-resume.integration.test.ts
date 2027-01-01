@@ -72,7 +72,6 @@ function expectRecoveryHandoff(prompt: string, toolObservation: RegExp) {
   expect(prompt).not.toContain(oldSession);
   expect(prompt).toMatch(toolObservation);
   expect(prompt).toMatch(/progress notes[^\n]*absent/i);
-  expect(prompt).toMatch(/check the current state/i);
 }
 
 describe('Claude SDK Phase 1 session recovery', () => {

@@ -742,7 +742,7 @@ const RETRY_ATTEMPT = { retry: true, promptDispatched: false } as const;
 type OpenCodeAttemptResult = AgentResponse | {
   readonly retry: true;
   readonly promptDispatched: boolean;
-  readonly rateLimitBeforeRetry?: AgentResponse;
+  readonly dispatchedFailure?: AgentResponse;
 };
 
 export class OpenCodeAttemptRunner {
@@ -975,7 +975,7 @@ export class OpenCodeAttemptRunner {
         toolGuardRecovery: createToolGuardRecoveryState(activeGuardSuite.policy.toolGuard.editCorrectionLimit),
         maxAttempts: OPENCODE_RETRY_MAX_ATTEMPTS,
       };
-      let rateLimitBeforeRetry: AgentResponse | undefined;
+      let dispatchedFailureBeforeRetry: AgentResponse | undefined;
       for (let attempt = 1; attempt <= callState.maxAttempts; attempt++) {
         guardedOptions.onActivity?.({ kind: 'attempt_started' });
         const result = await this.runAttempt(
@@ -987,12 +987,10 @@ export class OpenCodeAttemptRunner {
           activeGuardSuite,
           callState,
           executionContext,
-          rateLimitBeforeRetry,
+          dispatchedFailureBeforeRetry,
         );
         if (!('retry' in result)) return result;
-        rateLimitBeforeRetry = result.promptDispatched
-          ? result.rateLimitBeforeRetry
-          : rateLimitBeforeRetry;
+        if (result.promptDispatched) dispatchedFailureBeforeRetry = result.dispatchedFailure;
       }
       throw new Error('Unreachable: OpenCode retry loop exhausted without returning');
     } finally {
@@ -1011,7 +1009,7 @@ export class OpenCodeAttemptRunner {
   guardSuite: OpenCodeGuardSuite,
   callState: OpenCodeCallState,
   executionContext: OpenCodeExecutionContext,
-  rateLimitBeforeRetry: AgentResponse | undefined,
+  dispatchedFailureBeforeRetry: AgentResponse | undefined,
   ): Promise<OpenCodeAttemptResult> {
   const streamAbortController = new AbortController();
   let timeoutMessage = OPENCODE_STREAM_ABORTED_MESSAGE;
@@ -1122,6 +1120,10 @@ export class OpenCodeAttemptRunner {
     invalidationError: OpenCodeSharedServerInvalidationError,
   ): AgentResponse => buildAttemptErrorResponse(invalidationError);
 
+  const retryAfterFailure = (failure: AgentResponse): OpenCodeAttemptResult => promptDispatched
+    ? { retry: true, promptDispatched: true, dispatchedFailure: failure }
+    : RETRY_ATTEMPT;
+
   const combineAttemptAndCleanupErrors = (attemptError: unknown, cleanupError: unknown): AggregateError => {
     return new AggregateError(
       [attemptError, cleanupError],
@@ -1172,16 +1174,9 @@ export class OpenCodeAttemptRunner {
       await this.waitForRetryDelay(attempt, options.abortSignal);
       throwIfCallAborted();
       throwIfServerInvalidated();
-      if (!promptDispatched || failedSessionId === undefined) {
-        return promptDispatched ? { retry: true, promptDispatched: true } : RETRY_ATTEMPT;
-      }
-      return {
-        retry: true,
-        promptDispatched: true,
-        rateLimitBeforeRetry: this.buildRateLimitedResponse(
-          agentType, failedSessionId, sanitizeAttemptError(message), attempt - 1,
-        ),
-      };
+      return retryAfterFailure(this.buildRateLimitedResponse(
+        agentType, failedSessionId, sanitizeAttemptError(message), attempt - 1,
+      ));
     }
     const response = this.buildRateLimitedResponse(agentType, failedSessionId,
       sanitizeAttemptError(message), attempt - 1);
@@ -2161,7 +2156,7 @@ export class OpenCodeAttemptRunner {
         await this.waitForRetryDelay(attempt, options.abortSignal);
         throwIfCallAborted();
         throwIfServerInvalidated();
-        return promptDispatched ? { retry: true, promptDispatched: true } : RETRY_ATTEMPT;
+        return retryAfterFailure(buildAttemptErrorResponse(message));
       }
 
       if (callState.toolGuardRecovery.freshSessionUsed) {
@@ -2249,11 +2244,11 @@ export class OpenCodeAttemptRunner {
   } catch (error) {
     const discarded = sessionDispatchError ?? error;
     if (discarded instanceof SessionDiscardedBeforeDispatch) {
-      if (!promptDispatched && rateLimitBeforeRetry?.sessionId === discarded.sessionId) {
-        const message = rateLimitBeforeRetry.error ?? rateLimitBeforeRetry.content;
+      if (!promptDispatched && dispatchedFailureBeforeRetry?.sessionId === discarded.sessionId) {
+        const message = dispatchedFailureBeforeRetry.error ?? dispatchedFailureBeforeRetry.content;
         pendingCompletion = { reason: 'error', detail: message };
         scheduleResultEmission(false, message, discarded.sessionId);
-        return rateLimitBeforeRetry;
+        return dispatchedFailureBeforeRetry;
       }
       throw discarded;
     }
@@ -2328,7 +2323,7 @@ export class OpenCodeAttemptRunner {
       if (invalidationAfterRetryDelay !== undefined) {
         return buildServerInvalidationResponse(invalidationAfterRetryDelay);
       }
-      return promptDispatched ? { retry: true, promptDispatched: true } : RETRY_ATTEMPT;
+      return retryAfterFailure(buildAttemptErrorResponse(errorMessage));
     }
 
     if (sessionId) {

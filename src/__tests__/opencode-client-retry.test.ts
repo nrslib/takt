@@ -165,7 +165,7 @@ function successfulSessionAbort() {
   return vi.fn().mockResolvedValue({ data: true });
 }
 
-function rateLimitPlan(message: string): RunPlan {
+function rateLimitPlan(message: string): Extract<RunPlan, { type: 'events' }> {
   return { type: 'events', events: [{ type: 'session.error', properties: {
     sessionID: 'session-1', error: { name: 'APIError', data: { message } },
   } }] };
@@ -530,10 +530,17 @@ describe('OpenCodeClient retry', () => {
     expect(onStream.mock.calls.filter(([event]) => event.type === 'result')).toHaveLength(1);
   });
 
-  it('未送信の購読再試行を挟んでも保持した429応答を返す', async () => {
+  it.each([
+    { error: 'HTTP 429: rate limit exceeded', status: 'rate_limited' },
+    { error: 'fetch failed', status: 'error' },
+  ] as const)('未送信の購読再試行を挟んでも送信済みの$status応答を返す', async ({ error, status }) => {
     vi.useFakeTimers();
-    const rateLimitError = 'HTTP 429: rate limit exceeded';
-    runPlans = [rateLimitPlan(rateLimitError), successfulRetryPlan()];
+    const first = rateLimitPlan(error);
+    if (status === 'error') first.events.unshift({ type: 'message.part.updated', properties: { part: {
+      id: 'read-part', sessionID: 'session-1', type: 'tool', callID: 'read-call', tool: 'read',
+      state: { status: 'running', input: { filePath: './fixture.txt' } },
+    } } });
+    runPlans = [first, successfulRetryPlan()];
     const { promptAsync, subscribe } = installOpenCodeMock();
     const defaultSubscribe = subscribe.getMockImplementation();
     if (defaultSubscribe === undefined) throw new Error('OpenCode subscribe mock is not installed');
@@ -559,20 +566,39 @@ describe('OpenCodeClient retry', () => {
       dispatch.onPromptDispatch?.();
     });
 
+    const onStream = vi.fn();
     const pending = new OpenCodeClient().call('coder', 'prompt', {
-      cwd: '/tmp', model: 'opencode/big-pickle', sessionDispatchGuard,
+      cwd: '/tmp', model: 'opencode/big-pickle', sessionDispatchGuard, onStream,
     });
+    const outcome = Promise.allSettled([pending]);
     await vi.advanceTimersByTimeAsync(750);
-
-    await expect(pending).resolves.toMatchObject({
-      status: 'rate_limited',
-      error: rateLimitError,
-      errorKind: 'rate_limit',
-      sessionId: 'session-1',
-    });
+    expect(await outcome).toMatchObject([{ status: 'fulfilled', value: {
+      status, error, sessionId: 'session-1', ...(status === 'rate_limited' ? { errorKind: 'rate_limit' } : {}),
+    } }]);
+    if (status === 'error') {
+      expect(onStream.mock.calls.filter(([event]) => event.type === 'tool_use')).toEqual([
+        [expect.objectContaining({ data: expect.objectContaining({ tool: 'read' }) })],
+      ]);
+    }
     expect(subscribe).toHaveBeenCalledTimes(2);
     expect(promptAsync).toHaveBeenCalledOnce();
     expect(markDispatched).toHaveBeenCalledOnce();
+  });
+
+  it('propagates a discarded session when no prompt has been dispatched', async () => {
+    const { promptAsync } = installOpenCodeMock();
+    const sessionId = 'session-1';
+    const markDispatched = vi.fn();
+    const pending = new OpenCodeClient().call('coder', 'prompt', {
+      cwd: '/tmp', model: 'opencode/big-pickle', sessionId,
+      sessionDispatchGuard: {
+        validate: () => { throw new SessionDiscardedBeforeDispatch(sessionId); },
+        markDispatched,
+      },
+    });
+    await expect(pending).rejects.toBeInstanceOf(SessionDiscardedBeforeDispatch);
+    expect(promptAsync).not.toHaveBeenCalled();
+    expect(markDispatched).not.toHaveBeenCalled();
   });
 
   it.each(['pending', 'running', 'completed'] as const)(

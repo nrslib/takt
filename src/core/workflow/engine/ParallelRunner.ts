@@ -749,6 +749,11 @@ export class ParallelRunner {
       const result = reusableConclusions.get(subStep.name);
       return result === undefined ? [] : [[subStep.name, result] as const];
     }));
+    for (const [name, result] of reusedResults) {
+      if (result.deferredFreshRetryFailure !== undefined) {
+        deferredFreshRetryFailures.set(name, result.deferredFreshRetryFailure);
+      }
+    }
     const agentSubSteps = subSteps.filter(isAgentParallelSubStep)
       .filter((subStep) => !reusedResults.has(subStep.name));
     const configuredProviderInfoByStep = new Map(agentSubSteps.map((subStep) => {
@@ -1158,6 +1163,7 @@ export class ParallelRunner {
         abortSignal?.throwIfAborted();
         phase1ProviderInfoByStep.set(subStep.name, subPm);
         const phase1Result = await runPhase1WithEmptyRecovery({
+          abortSignal: agentCallOptions.abortSignal,
           workflowMeta: agentOptions.workflowMeta,
           language: agentOptions.language,
           instruction: phase1RecoveryInstruction,
@@ -1362,6 +1368,7 @@ export class ParallelRunner {
                 return created;
               };
               const retry = await runPhase1WithEmptyRecovery({
+                abortSignal: agentCallOptions.abortSignal,
                 workflowMeta: agentOptions.workflowMeta,
                 language: agentOptions.language,
                 instruction: retryRecoveryInstruction,
@@ -1764,6 +1771,7 @@ export class ParallelRunner {
           instruction: phase1Instruction,
           providerInfo: subPm,
           durationMs: Math.max(0, finalResponse.timestamp.getTime() - startedAt),
+          deferredFreshRetryFailure: deferredFreshRetryFailures.get(subStep.name),
           writtenReportNames,
         };
             },
