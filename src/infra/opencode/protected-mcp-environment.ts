@@ -12,6 +12,7 @@ const configFiles = ['opencode.json', 'opencode.jsonc'] as const;
 const instructionsFile = 'AGENTS.md';
 const environmentReference = /\{env:([^}]+)\}/gu;
 const fileReference = /\{file:([^}]+)\}/gu;
+const fileReferenceWithEnvironment = /\{file:((?:\{env:[^}]+\}|[^}])+)\}/gu;
 const extensionDirectories = ['plugin', 'plugins', 'tool', 'tools'];
 const configurationDirectories = ['agent', 'agents', 'command', 'commands', 'skill', 'skills'];
 const protectedConfig = z.looseObject({
@@ -131,15 +132,19 @@ function rebaseConfigFilePath(directory: string, path: string): string {
   return isAbsolute(path) || path.startsWith('~/') ? path : resolve(directory, path);
 }
 
+function substituteEnvironment(value: string, env: NodeJS.ProcessEnv): string {
+  return value.replace(environmentReference, (_, name: string) => {
+    assertUnprotectedEnvironmentReference(name);
+    return Object.hasOwn(env, name) ? env[name] ?? '' : '';
+  });
+}
+
 async function resolveModelReferences(
   directory: string, home: string, value: unknown, env: NodeJS.ProcessEnv,
 ): Promise<unknown> {
   async function substitute(part: unknown): Promise<unknown> {
     if (typeof part !== 'string') return part;
-    const expanded = part.replace(environmentReference, (_, name: string) => {
-      assertUnprotectedEnvironmentReference(name);
-      return Object.hasOwn(env, name) ? env[name] ?? '' : '';
-    });
+    const expanded = substituteEnvironment(part, env);
     let model = '';
     let offset = 0;
     for (const match of expanded.matchAll(fileReference)) {
@@ -155,11 +160,15 @@ async function resolveModelReferences(
     : Object.fromEntries(await Promise.all(Object.entries(fields).map(async ([key, part]) => [key, await substitute(part)])));
 }
 
-function preserveConfigReferences(directory: string, value: string): string {
+function preserveConfigReferences(directory: string, value: string, env: NodeJS.ProcessEnv): string {
   for (const [, name] of value.matchAll(environmentReference)) {
     assertUnprotectedEnvironmentReference(name!);
   }
-  return value.replace(fileReference, (_, path: string) => `{file:${rebaseConfigFilePath(directory, path)}}`);
+  return value.replace(fileReferenceWithEnvironment, (reference, path: string) => {
+    // OpenCode expands environment references before reading files. Preserve references to file contents.
+    const expanded = substituteEnvironment(path, env);
+    return expanded === '' ? reference : `{file:${rebaseConfigFilePath(directory, expanded)}}`;
+  });
 }
 
 function preserveLocalReferencePaths(directory: string, document: Record<string, unknown>): void {
@@ -212,7 +221,7 @@ async function readProtectedConfiguration(
       if (document.model !== undefined) model = document.model;
       documents.set(filename, JSON.stringify(document, (key, value: unknown) => {
         if (/\{(?:env|file):/u.test(key)) throw new Error(configDirectoryFailure);
-        return typeof value === 'string' ? preserveConfigReferences(configDirectory, value) : value;
+        return typeof value === 'string' ? preserveConfigReferences(configDirectory, value, env) : value;
       }));
     }
     if (entries.includes(instructionsFile)) {

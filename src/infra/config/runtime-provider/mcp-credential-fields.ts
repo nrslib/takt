@@ -183,13 +183,12 @@ export function mcpUrlCredentials(url: string, purpose: McpUrlCredentialPurpose)
   const authorityEnd = authority?.length ?? 0;
   const queryStart = url.indexOf('?', authorityEnd);
   const fragmentStart = url.indexOf('#', authorityEnd);
+  const scan = purpose === 'interpolation' ? 'field' : purpose === 'warning' ? 'first-credential' : 'nested';
   if (queryStart !== -1 && (fragmentStart === -1 || queryStart < fragmentStart)) {
-    collectMcpUrlCredentials(
-      url, queryStart + 1, fragmentStart === -1 ? url.length : fragmentStart, purpose === 'redaction' ? 'nested' : 'field', credentials,
-    );
+    collectMcpUrlCredentials(url, queryStart + 1, fragmentStart === -1 ? url.length : fragmentStart, scan, credentials);
   }
   if (purpose !== 'interpolation' && fragmentStart !== -1) {
-    collectMcpUrlCredentials(url, fragmentStart + 1, url.length, purpose === 'warning' ? 'first-credential' : 'nested', credentials);
+    collectMcpUrlCredentials(url, fragmentStart + 1, url.length, scan, credentials);
   }
   return credentials;
 }

@@ -163,6 +163,12 @@ export async function probeOpenCodeHeaders(
       OPENCODE_DISABLE_AUTOUPDATE: 'true', OPENCODE_DISABLE_MODELS_FETCH: '1', OPENCODE_CONFIG_PROJECT_DISABLE: '1',
       ...(mixedAssignment ? { OPENCODE_CONFIG_DIR: migrateDirectoryCredential ? directoryOverride : override } : {}),
       ...(directoryConfig?.modelSource === 'environment' ? { OPENCODE_MODEL: 'fixture/default' } : {}),
+      ...(directoryConfig?.modelSource === 'file' ? { FIXTURE_MODEL_PATH: join(override, 'model.txt') } : {}),
+      ...(migrateDirectoryCredential ? {
+        FIXTURE_LOCAL_PATH: 'local-environment.txt',
+        FIXTURE_HOME_PATH: '~/home-environment.txt',
+        FIXTURE_ABSOLUTE_PATH: join(root, 'absolute-environment.txt'),
+      } : {}),
       MCP_HEADER_ACCESS: 'synthetic-access-fragment.signature-fragment', MCP_HEADER_KEY: 'synthetic-key-fragment',
     };
     if (mixedAssignment) await mkdir(override);
@@ -196,10 +202,12 @@ export async function probeOpenCodeHeaders(
     if (directoryConfig !== undefined) {
       for (const name of ['product-docs', 'home-docs', 'absolute-docs']) await mkdir(join(root, name));
       await writeFile(join(override, 'local-environment.txt'), 'directory-local-setting');
+      await writeFile(join(root, 'home-environment.txt'), 'directory-home-setting');
+      await writeFile(join(root, 'absolute-environment.txt'), 'directory-absolute-setting');
       await writeFile(join(override, 'AGENTS.md'), `Use ${instructionMarker} as the fixture marker.\n`);
       if (directoryConfig.modelSource === 'file') await writeFile(join(override, 'model.txt'), ' fixture/default\n');
       await writeFile(join(override, 'opencode.jsonc'), JSON.stringify({
-        model: directoryConfig.modelSource === 'file' ? '{file:model.txt}' : '{env:OPENCODE_MODEL}',
+        model: directoryConfig.modelSource === 'file' ? '{file:{env:FIXTURE_MODEL_PATH}}' : '{env:OPENCODE_MODEL}',
         references: {
           docs: { path: '../product-docs', description: 'Product documentation' },
           manual: '../product-docs',
@@ -219,7 +227,9 @@ export async function probeOpenCodeHeaders(
         mcp: { servers: {
           local: {
             type: 'local', command: [process.execPath, localProbe, localObservation],
-            codemode: false, environment: { TAKT_FIXTURE_LOCAL: '{file:local-environment.txt}' },
+            codemode: false, environment: {
+              TAKT_FIXTURE_LOCAL: '{file:{env:FIXTURE_LOCAL_PATH}}|{file:{env:FIXTURE_HOME_PATH}}|{file:{env:FIXTURE_ABSOLUTE_PATH}}',
+            },
           },
           ...(directoryConfig.mcp === 'same-name' ? { protected: {
             type: 'remote', url: `http://127.0.0.1:${address.port}/directory-protected`,

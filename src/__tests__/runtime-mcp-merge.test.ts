@@ -226,6 +226,7 @@ describe('runtime-provider loader — mcp merge (MCP-MERGE)', () => {
     });
 
     it.each([
+      ['nested query', `https://example.invalid/mcp?view=compact?auth=${token}`, 'auth'],
       ['fragment start', `https://example.invalid/mcp?view=compact#auth=${token}`, 'auth'],
       ['fragment parameter', `https://example.invalid/mcp#view=compact&token=${token}`, 'token'],
       ['fragment query', `https://example.invalid/mcp#section?token=${token}`, 'token'],

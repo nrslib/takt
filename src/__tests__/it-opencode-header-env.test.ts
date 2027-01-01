@@ -118,7 +118,9 @@ describe('OpenCode native MCP header environment references', () => {
             { name: 'home', source: { type: 'local', path: 'home-docs' } },
             { name: 'absolute', source: { type: 'local', path: 'absolute-docs' } },
           ]));
-          expect(observation.localEnvironment).toMatchObject({ fixtureEnvironment: 'directory-local-setting' });
+          expect(observation.localEnvironment).toMatchObject({
+            fixtureEnvironment: 'directory-local-setting|directory-home-setting|directory-absolute-setting',
+          });
           if (source === 'file') {
             expect(observation.localEnvironment).toMatchObject({ fileValue: false, startupAuthorization: false });
           }
@@ -138,6 +140,8 @@ describe('OpenCode native MCP header environment references', () => {
         for (const material of [startup.content, startup.directoryConfig, JSON.stringify(startup.args), startup.output]) {
           expect(material).not.toContain('synthetic-file');
           expect(material).not.toContain('only-token');
+          expect(material).not.toContain('directory-home-setting');
+          expect(material).not.toContain('directory-absolute-setting');
         }
       }
     }, 90_000,
@@ -167,7 +171,8 @@ const openCodeFixture = [
   '  name, value.replace(/(?<!\\$)\\{env:([A-Za-z_][A-Za-z0-9_]*)\\}/g, (_, key) => process.env[key] ?? ""),',
   ']));',
   `if (input?.token) configuredHeaders['${TAKT_MCP_RELAY_HEADER}'] = input.token;`,
-  'const shell = execFileSync("/bin/sh", ["-c", "env"], { encoding: "utf8" });',
+  'const shellEnv = JSON.parse(execFileSync(process.execPath, ["-p", "JSON.stringify(process.env)"], { encoding: "utf8" }));',
+  'const shellValues = Object.values(shellEnv);',
   'const envValues = Object.entries(process.env).filter(([name]) => name !== "OPENCODE_CONFIG_CONTENT").map(([, value]) => value);',
   'const prefix = "fixture-mcp-file-";',
   'const override = process.env.OPENCODE_CONFIG_DIR;',
@@ -186,10 +191,10 @@ const openCodeFixture = [
   '  configuredModelContextWindow: config.providers?.["fixture-provider"]?.models?.["configured-model"]?.limit?.context,',
   '  childHasFileValue: envValues.some(value => value.includes(prefix)),',
   '  configHasFileValue: JSON.stringify(config).includes(prefix),',
-  '  shellHasFileValue: shell.split("\\n").some(line => line.includes(prefix)),',
-  '  shellHasMarker: shell.split("\\n").includes("FIXTURE_SHELL_MARKER=" + process.env.FIXTURE_SHELL_MARKER),',
+  '  shellHasFileValue: shellValues.some(value => value.includes(prefix)),',
+  '  shellHasMarker: shellEnv.FIXTURE_SHELL_MARKER !== undefined && shellEnv.FIXTURE_SHELL_MARKER === process.env.FIXTURE_SHELL_MARKER,',
   '  configHasRelay: input?.servers.probe !== undefined && JSON.stringify(config).includes(input.servers.probe),',
-  '  shellHasRelayAuthorization: !!input?.token && shell.includes(input.token),',
+  '  shellHasRelayAuthorization: !!input?.token && shellValues.some(value => value.includes(input.token)),',
   '};',
   'createServer((_request, response) => response.end(JSON.stringify(observation)))',
   '  .listen(port, "127.0.0.1", () => console.log("server listening on http://127.0.0.1:" + port));',

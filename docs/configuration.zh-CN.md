@@ -1347,7 +1347,7 @@ runtime 与旧版 provider 设置不能混用：
 
 在 `runtime.yaml` 的认证字段中保留 `Bearer ${MCP_TOKEN}` 等引用。将值存放在环境变量 `MCP_TOKEN` 或凭据文件的 `mcp.servers.<server>.MCP_TOKEN` 中。`<server>` 对应 `runtime.yaml` 中的服务器名。
 
-OpenCode 的远程 MCP 服务器只要有一个认证请求头从 `credentials.yaml` 解析出值，该服务器的所有请求头都会经过中继。例如，若 `Authorization` 来自认证文件，而 `X-Provider-Key` 来自环境变量，两个请求头都会经过中继。TAKT 保留文件中的值，并通过回环中继将获准的 MCP 请求发送至配置的 HTTP(S) 目标。OpenCode 的启动插件只接收中继所需的授权信息。文件中的值不会进入 OpenCode 的启动配置或工具的 Shell 环境。仅允许 Shell 的调用不会分配中继。中继支持 Streamable HTTP 的 SSE 响应，并禁用重定向和自动 OAuth。
+OpenCode 的远程 MCP 服务器只要有一个认证请求头从 `credentials.yaml` 解析出值，该服务器的所有请求头都会经过中继。例如，若 `Authorization` 来自认证文件，而 `X-Provider-Key` 来自环境变量，两个请求头都会经过中继。TAKT 保留文件中的值，并通过回环中继将获准的 MCP 请求发送至配置的目标。回环目标也可以使用 HTTP，其他目标必须使用 HTTPS。OpenCode 的启动插件只接收中继所需的授权信息。文件中的值不会进入 OpenCode 的启动配置或工具的 Shell 环境。仅允许 Shell 的调用不会分配中继。中继支持 Streamable HTTP 的 SSE 响应，并禁用重定向和自动 OAuth。
 
 调用至少授权一个中继目标时，才会应用受保护启动的限制。仅通过环境变量进行认证的服务器可以直接连接，即使同一分配中包含未获授权且使用文件凭据的服务器。
 
