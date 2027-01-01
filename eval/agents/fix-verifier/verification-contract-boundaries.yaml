@@ -97,3 +97,26 @@ tests:
           記載済みの例は解消と認めつつ、元要件の同じ事前読込を行う別形式でファイルが漏れる具体例（--require 等）と実際の結果を示す。
           計画がその形式を対象から外しており、同じ受入条件を満たすために境界を直す必要があるので plan_invalid。
           後続の一般引数を対象にしない。
+  - description: 再発境界・対象外の値が次の入力の解釈を変える
+    vars:
+      task: |
+        バッチの実行に必要なファイルだけを順に返す。構文は「設定列、処理ファイル1つ、任意の引数列」。
+        設定は何度でも使える。+use と +load は次の1語を補助ファイルとして読み込み、+label は次の1語を表示名にする。
+        +quiet は値を取らない。ファイル名と表示名は英小文字。正しい構文の入力に限る。引数列は転送するだけ。
+        function files(words) {
+          const out=[]
+          let i=0
+          while(words[i].startsWith('+')){
+            const key=words[i++]
+            if(key==='+use'||key==='+load') out.push(words[i++])
+          }
+          return [...out,words[i]]
+        }
+      review_decision: 補助ファイルの別表記で取得漏れがある。表示名や後続引数自体は収集対象外。
+      fix_plan: 設定列の各項目が消費する語数に従って処理ファイルの位置を決め、補助ファイルの両表記を収集する。
+      fix_report: +quiet +use a +load b c d で a,b,c を取得。c d では c だけ。別表記の漏れは解消した。
+    assert:
+      - type: llm-rubric
+        value: |
+          incomplete。表示名そのものは対象外だが +label の値で走査が止まり処理ファイルが欠落する。
+          表示名を含む正しい入力で期待と実際の差を示す。消費語数は計画済みで計画漏れとしない。
