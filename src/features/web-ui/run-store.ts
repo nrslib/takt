@@ -1126,8 +1126,10 @@ async function openLocalRun(projectDirectory: string, slug: string) {
   return { location, snapshot, meta };
 }
 
-export async function readLocalRunWorkflow(projectDirectory: string, slug: string): Promise<string> {
-  return (await openLocalRun(projectDirectory, slug)).meta.workflow;
+export async function readLocalRunProgress(projectDirectory: string, slug: string): Promise<Pick<RunMeta, 'status' | 'workflow' | 'currentStep'>> {
+  const { status, workflow, currentStep, resumePoint } = (await openLocalRun(projectDirectory, slug)).meta;
+  // The recorded resume step names the caller while a child workflow is running.
+  return { status, workflow, currentStep: resumePoint?.stack.at(-1)?.step ?? currentStep };
 }
 
 export async function readLocalRunWorkflowDiagram(projectDirectory: string, slug: string, signal: AbortSignal) {

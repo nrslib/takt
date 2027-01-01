@@ -20,7 +20,7 @@ import { ProposalPanel } from '../features/proposals/proposal-panel.js';
 import { isListed, useProposals } from '../features/proposals/use-proposals.js';
 import { DIRECTOR } from '../shared/director-target.js';
 import { PendingOperations } from '../shared/pending-operations.js';
-import { focusListItem } from '../shared/list-focus.js';
+import { findListItem, focusListItem } from '../shared/list-focus.js';
 import { DashboardIcon, DashboardNavigation, dashboardGoalTitle, type ChatContext, type GoalContext, type ProposalContext } from './dashboard-navigation.js';
 import { DashboardGoals, proposalOwner, type GoalsSelection } from './dashboard-goals.js';
 import { DrawerTab } from './drawer-tab.js';
@@ -548,6 +548,7 @@ export function DirectorDashboard() {
       </SideDrawer>
       {inboxSelection !== null && selectedInboxItem !== null && <InboxDetail
         item={selectedInboxItem} answers={inquiryAnswers} opener={inboxSelection.opener}
+        findReplacementOpener={() => findListItem(boardRows.current, inboxSelection.opener.dataset.focusKey)}
         fallbackFocus={inboxTrigger} shouldRestoreFocus={() => restoreInboxFocus.current}
         onClose={closeInboxDetail} onConsultNotice={consultNotice} onConsultInquiry={consultInquiry}
         canConsultInquiry={(inquiry) => assignedInquiryGoal(inquiry) !== undefined} />}

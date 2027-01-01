@@ -6386,6 +6386,20 @@ steps:
         : board.locator('.goal-card-group').filter({ has: page.getByText(goal.title!, { exact: true }) });
       const remove = root.getByRole('button', { name: '削除', exact: true });
       expect(await remove.isDisabled()).toBe(true);
+      if (surface === 'Board' && failure) {
+        const queued = goals[1]!;
+        await row(queued).getByRole('checkbox').focus();
+        goals[1] = { ...queued, executionStatus: 'active',
+          activity: { status: 'running', tasks: [{ id: 'running-task', name: 'Running task' }] } };
+        await page.clock.runFor(4_000);
+        const runningLane = board.getByRole('region', { name: 'Running', exact: true });
+        await runningLane.getByRole('checkbox').and(page.locator(':focus')).waitFor();
+        goals[1] = { ...queued, deletionVersion: undefined };
+        await page.clock.runFor(4_000);
+        await board.getByRole('heading', { name: 'Board', exact: true }).and(page.locator(':focus')).waitFor();
+        goals[1] = queued;
+        await page.clock.runFor(4_000);
+      }
       for (const goal of selected) {
         await row(goal).waitFor();
         await row(goal).getByRole('checkbox', {
@@ -6483,7 +6497,7 @@ steps:
         'getComputedStyle(document.querySelector("#board .board-row .lanes")).gridTemplateColumns.split(" ").length',
       );
       await firstCard.waitFor();
-      expect(await laneCount()).toBe(4);
+      expect(await laneCount()).toBe(6);
       await firstCard.click();
       const goalPopup = page.getByRole('dialog', { name: 'ゴールの詳細', exact: true });
       await goalPopup.getByRole('heading', { name: first.title, exact: true }).waitFor();
@@ -6669,7 +6683,7 @@ steps:
       const lanes = board.locator('.lane-overview > section');
       await lanes.first().waitFor();
       expect(await Promise.all((await lanes.all()).map((lane) => lane.getAttribute('data-lane'))))
-        .toEqual(['proposals', 'work', 'merge', 'done']);
+        .toEqual(['proposals', 'queued', 'running', 'finishing', 'merge', 'done']);
       expect(await board.getByRole('heading', { name: /^Proposals/u }).count()).toBeGreaterThan(0);
       const goalCard = board.getByRole('button', { name: /Alpha ongoing goal/u });
       await goalCard.waitFor();
@@ -6697,6 +6711,17 @@ steps:
 
       const cardAnswer = board.getByRole('button', { name: '回答待ち', exact: true });
       const inbox = page.getByRole('region', { name: 'Inbox', exact: true });
+      const liveWork: Goal = { ...active, activity: { status: 'running', tasks: [{ id: 'active-run', name: 'Working task' }] } };
+      await cardAnswer.focus();
+      current = liveWork;
+      await page.clock.runFor(4_000);
+      const runningLane = board.getByRole('region', { name: 'Running', exact: true });
+      await runningLane.getByRole('button', { name: '回答待ち', exact: true }).and(page.locator(':focus')).waitFor();
+
+      current = active;
+      await page.clock.runFor(4_000);
+      await board.getByRole('region', { name: 'Queued', exact: true }).getByRole('button', { name: '回答待ち', exact: true })
+        .and(page.locator(':focus')).waitFor();
       await cardAnswer.press('Enter');
       expect(await page.locator('#surface').getAttribute('data-board-chat')).toBeNull();
       const selectedInquiry = page.getByRole('dialog', { name: '質問', exact: true });
@@ -6709,8 +6734,12 @@ steps:
       expect(await page.locator('#inbox').getByTitle(operation.body, { exact: true }).isVisible()).toBe(true);
       expect(await selectedInquiry.getByText('Original objective', { exact: true }).isVisible()).toBe(false);
       await answer.fill('Keep the answer draft');
+      current = liveWork;
+      await page.clock.runFor(4_000);
+      const runningAnswer = board.getByRole('region', { name: 'Running', exact: true }).getByRole('button', { name: '回答待ち', exact: true });
+      await board.locator('[data-lane="running"]').getByText('Working task', { exact: true }).waitFor();
       await page.keyboard.press('Escape');
-      await cardAnswer.and(page.locator(':focus')).waitFor();
+      await runningAnswer.and(page.locator(':focus')).waitFor();
       expect(await goalCard.getAttribute('aria-pressed')).toBe('false');
 
       await page.getByRole('button', { name: 'Inbox を開く', exact: true }).click();
@@ -6742,7 +6771,7 @@ steps:
       await page.getByRole('button', { name: /^Inbox を/u }).and(page.locator(':focus')).waitFor();
       expect(await composer.inputValue()).toBe('Keep the selected goal draft');
       expect(await conversationAnswer.count()).toBe(0);
-      current = { ...current, lane: 'merge', attentionReasons: ['answer', 'paused'] };
+      current = { ...current, lane: 'merge', activity: undefined, attentionReasons: ['answer', 'paused'] };
       await page.clock.runFor(4000);
       await mergeLane.getByRole('button', { name: /Alpha ongoing goal/u }).waitFor();
       expect(await goalCard.getAttribute('aria-pressed')).toBe('true');
