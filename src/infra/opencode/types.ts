@@ -492,6 +492,8 @@ export interface OpenCodeCallOptions {
   strictToolAllowlist?: OpenCodeAllowedTools;
   /** Trusted task-state MCP tools in OpenCode's normalized permission names. */
   allowedMcpTools?: readonly string[];
+  /** Original MCP server names associated with the approved individual tools. */
+  allowedMcpToolServers?: readonly string[];
   /** Conversation-approved MCP server names as assigned (every tool of each server is allowed). */
   allowedMcpServers?: readonly string[];
   permissionMode?: PermissionMode;

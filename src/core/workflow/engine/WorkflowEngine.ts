@@ -240,6 +240,7 @@ export class WorkflowEngine extends EventEmitter {
       ? options.autoRoutingEstimator
       : options.autoRoutingEstimator ?? createWorkRequirementEstimator({
         cwd,
+        projectCwd: options.projectCwd,
         provider: effectiveAutoRouting.router.provider,
         model: effectiveAutoRouting.router.model,
         providerOptions: effectiveAutoRouting.router.providerOptions,

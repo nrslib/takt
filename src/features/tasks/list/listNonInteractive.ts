@@ -163,11 +163,13 @@ export async function listTasksNonInteractive(
     case 'try':
       tryMergeBranch(cwd, task);
       return;
-    case 'sync':
-      if (!(await syncBranchWithRoot(cwd, task))) {
+    case 'sync': {
+      const result = await syncBranchWithRoot(cwd, task);
+      if (!result.success) {
         process.exit(1);
       }
       return;
+    }
     case 'merge':
       if (mergeBranch(cwd, task)) {
         runner.deleteTask(task.name, 'completed');

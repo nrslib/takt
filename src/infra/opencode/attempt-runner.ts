@@ -11,6 +11,9 @@ import type { OpenCodeExecutionContext } from './execution-context.js';
 import { normalizeOpenCodeExternalDirectories, normalizeOpenCodeWorkspaceDirectories } from './external-directories.js';
 import { isOpenCodeManagerExternalDirectoryRequestAllowed, resolveOpenCodeManagerAccess } from './manager-access.js';
 import { mapsToOpenCodeEditPermission, toOpenCodeMcpServerPermission } from './allowedTools.js';
+import { getMcpRelayPlans } from './mcp-relay.js';
+import type { OpenCodeMcpRelayAccess } from './server-pool.js';
+import { OpenCodeCancelledSessionCleanupError, OpenCodeMcpConnectionError } from './transport.js';
 import { AskUserQuestionDeniedError } from '../../core/workflow/ask-user-question-error.js';
 import { buildStructuredJsonSchemaInstruction } from '../../shared/prompts/index.js';
 import { parseStructuredOutputObject } from '../../agents/structured-caller/shared.js';
@@ -128,6 +131,18 @@ function sanitizeToolGuardFailure(
       input,
     ),
   };
+}
+
+function allowConfiguredMcp(options: OpenCodeCallOptions): boolean {
+  return options.allowedTools === undefined && options.permissionMode !== 'readonly';
+}
+
+function mcpRelayAccessArgs(options: OpenCodeCallOptions): [] | [OpenCodeMcpRelayAccess] {
+  if (getMcpRelayPlans(options.preparedMcp).length === 0) return [];
+  return [{
+    allowConfigured: allowConfiguredMcp(options),
+    serverNames: [...(options.allowedMcpServers ?? []), ...(options.allowedMcpToolServers ?? [])],
+  }];
 }
 
 function selectTaktAgent(options: OpenCodeCallOptions): string {
@@ -855,6 +870,7 @@ export class OpenCodeAttemptRunner {
               executionContext,
               options.externalDirectoryAllowlist,
               undefined, options.workspaceAccess, options.readonlyDirectories,
+              ...mcpRelayAccessArgs(options),
             );
             try {
               const signal = AbortSignal.any([resolutionSignal, acquired.invalidationSignal]);
@@ -1032,6 +1048,7 @@ export class OpenCodeAttemptRunner {
   } | undefined;
   let finalizationInvalidationError: OpenCodeSharedServerInvalidationError | undefined;
   let attemptCleanupError: AggregateError | undefined;
+  let cancelledSessionCleanupError: OpenCodeCancelledSessionCleanupError | undefined;
   let rateLimitClass: RateLimitClass = 'NotRateLimit';
   let promptDispatched = false;
   let toolExecutionObserved = false;
@@ -1223,6 +1240,7 @@ export class OpenCodeAttemptRunner {
       options.contextWindow,
       options.workspaceAccess,
       options.readonlyDirectories,
+      ...mcpRelayAccessArgs(options),
     );
     throwIfCallAborted();
     registerSharedServerExitCleanup();
@@ -1366,8 +1384,9 @@ export class OpenCodeAttemptRunner {
         : basePromptText;
     const promptPayload: Parameters<OpencodeClient['session']['promptAsync']>[0] = {
       workspaceAccess: options.workspaceAccess,
-      allowConfiguredMcpTools: options.allowedTools === undefined && options.permissionMode !== 'readonly',
+      allowConfiguredMcpTools: allowConfiguredMcp(options),
       allowedMcpServers: options.allowedMcpServers,
+      allowedMcpToolServers: options.allowedMcpToolServers,
       externalDirectoryAllowlist: options.externalDirectoryAllowlist,
       readonlyDirectories: options.readonlyDirectories,
       sessionID: activeSessionId,
@@ -1400,6 +1419,10 @@ export class OpenCodeAttemptRunner {
         sessionDispatchError = error;
         streamAbortController.abort(error);
         return;
+      }
+      if (error instanceof OpenCodeMcpConnectionError) {
+        promptDispatched = false;
+        sessionLifecycle?.markPromptNotSent();
       }
       const promptRefusal = resolveResumeRefusal(error, options, activeSessionId);
       resumeRefusal ??= promptRefusal;
@@ -2242,6 +2265,10 @@ export class OpenCodeAttemptRunner {
       ...(attempt > 1 ? { retryCount: attempt - 1 } : {}),
     };
   } catch (error) {
+    if (error instanceof OpenCodeCancelledSessionCleanupError) {
+      cancelledSessionCleanupError = error;
+      return buildAttemptErrorResponse(error);
+    }
     const discarded = sessionDispatchError ?? error;
     if (discarded instanceof SessionDiscardedBeforeDispatch) {
       if (!promptDispatched && dispatchedFailureBeforeRetry?.sessionId === discarded.sessionId) {
@@ -2252,6 +2279,7 @@ export class OpenCodeAttemptRunner {
       }
       throw discarded;
     }
+
     const invalidationError = currentServerInvalidationError()
       ?? (error instanceof OpenCodeSharedServerInvalidationError ? error : undefined);
     if (invalidationError !== undefined) {
@@ -2373,15 +2401,17 @@ export class OpenCodeAttemptRunner {
     const callAbortError = options.abortSignal?.aborted
       ? new Error(guardSuite.getCallFailure()?.verdict.reason ?? OPENCODE_STREAM_ABORTED_MESSAGE)
       : undefined;
-    const finalizationError = callAbortError
+    const finalizationError = cancelledSessionCleanupError
+      ?? callAbortError
       ?? attemptCleanupError
       ?? currentServerInvalidationError()
       ?? finalizationInvalidationError;
     if (finalizationError !== undefined) {
+      const cancelledSessionCleanupFailed = finalizationError instanceof OpenCodeCancelledSessionCleanupError;
       attemptResult = buildAttemptErrorResponse(finalizationError);
       const finalizationMessage = attemptResult.error ?? attemptResult.content;
       pendingCompletion = {
-        reason: 'error',
+        reason: cancelledSessionCleanupFailed ? 'abort' : 'error',
         detail: finalizationMessage,
       };
       if (attemptResult.sessionId) {

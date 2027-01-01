@@ -582,6 +582,20 @@ describe('callClaudeHeadless', () => {
     expect(res.rateLimitInfo?.resetAtRaw).not.toContain(anthropicApiKey);
   });
 
+  it('redacts a credential before truncating an unparsable stdout diagnostic', async () => {
+    const anthropicApiKey = 'fixture-claude-value-abcdef';
+    stubSpawn({
+      stdoutChunks: [`${'x'.repeat(480)}${anthropicApiKey} trailing output`],
+      closeCode: 0,
+    });
+
+    const res = await callClaudeHeadless('agent', 'hi', { cwd: '/tmp', anthropicApiKey });
+
+    expect(res.status).toBe('error');
+    expect(res.error).toContain('[REDACTED]');
+    expect(res.error).not.toContain(anthropicApiKey.slice(0, 20));
+  });
+
   it('CLI stdout の subscription limit は stderr の通常診断と混在しても本文を保持する', async () => {
     const limitText = "You've hit your weekly limit · resets Aug 16 at 1am (Asia/Tokyo)";
     const onStream = vi.fn();

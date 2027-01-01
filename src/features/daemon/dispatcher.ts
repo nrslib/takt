@@ -5,18 +5,21 @@ import { isDeepStrictEqual } from 'node:util';
 import { isDirectorDelegation, type ManagerDelegationRef, type ManagerResultEvent } from '../../core/daemon/managerResult.js';
 import { assertDirectorManagerHumanMessage, isDirectorHumanInstruction } from '../../core/daemon/directorAuthorization.js';
 import { getErrorMessage } from '../../shared/utils/error.js';
+import { DAEMON_SAVE_RETRY_DELAYS_MS } from '../../core/daemon/io.js';
 import { currentIpcTiming } from '../../shared/utils/ipc-request-timing.js';
 import type { AcceptedEvent, Admission, ControlEvent, ControlReceipt, EventInput } from '../../core/daemon/events.js';
 import type { ConversationSnapshot, RuntimeMessage, TurnIdentity, TurnOutcome, TurnResult } from '../../core/daemon/messages.js';
 import type {
   ConversationOwner, ConversationSnapshotRequest, DaemonBus, DaemonIngress, DaemonResources, DispatchFailure,
-  DaemonStateOwner, EventStore, StoredEvent, TurnRunner,
+  DaemonStateOwner, EventStore, StoredEvent, TrackSlackPost, TurnRunner,
 } from '../../core/daemon/ports.js';
 import type { DaemonStateRequest, DaemonStateReply } from '../../core/daemon/processProtocol.js';
-import { effect, reply, type DispatcherEffect, type DispatcherNotice, type Reply } from './dispatcherMailbox.js';
+import { admissionReply, effect, reply, type AdmissionReply, type DispatcherEffect, type DispatcherNotice, type Reply, type SettlementNotice } from './dispatcherMailbox.js';
 import { createTurnQueues } from './turnQueues.js';
 import { conversationId } from '../../infra/conversations/identity.js';
 import { isLegacyDirectorRegistration } from '../../infra/daemon/eventRecord.js';
+import { DaemonSettlementReadError, isDaemonStorageDeadlineExhausted } from '../../infra/daemon/io.js';
+import { hasCode } from '../../infra/daemon/privateFile.js';
 import type { ConversationProgress } from '../../shared/types/conversation-activity.js';
 
 export interface DispatcherDependencies {
@@ -31,7 +34,7 @@ export interface DispatcherDependencies {
 
 interface PendingAdmission {
   event: AcceptedEvent;
-  reply: Reply<Admission>;
+  reply: AdmissionReply;
   phase: 'saving' | 'accepted';
 }
 
@@ -53,8 +56,13 @@ interface ActiveTurn {
   progress: Map<number, { reply: Reply<void>; message: ConversationProgress }>;
   phase: 'starting' | 'reading' | 'running' | 'settling';
   result?: TurnResult;
-  save: 'waiting' | 'saving' | 'failed';
-  saveAttempt: number;
+  save: 'waiting' | 'waiting_for_admission' | 'saving' | 'retrying' | 'failed';
+  settlementStage: SettlementNotice['kind'];
+  settlementRetries: number;
+  recoveringSettlement?: true;
+  settlementRetryTimer?: ReturnType<typeof setTimeout>;
+  slackPosts?: { attempt: symbol; pending: number };
+  startSaveFailed?: 'unconfirmed' | 'deadline_exhausted';
   resultDeliveryStarted?: true;
   finishReply?: Reply<void>;
 }
@@ -86,7 +94,6 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
   private readonly admissions = new Map<string, PendingAdmission>();
   private readonly eventAdmissions = new Map<string, PendingAdmission>();
   private readonly idleReplies: Reply<void>[] = [];
-  private readonly deferredRetries: Reply<void>[] = [];
   private readonly ancillaryEffects = new Set<number>();
   private readonly effectErrors: unknown[] = [];
   private sequence = 0;
@@ -112,9 +119,13 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
   }
 
   accept(input: EventInput): Promise<Admission> {
-    const response = { reply: reply<Admission>() };
+    return this.acceptEvent(input).publicPromise;
+  }
+
+  private acceptEvent(input: EventInput): AdmissionReply {
+    const response = { reply: admissionReply() };
     this.send({ kind: 'accept', input, operationId: randomUUID(), response });
-    return response.reply.promise;
+    return response.reply;
   }
 
   post(message: RuntimeMessage): Promise<void> {
@@ -148,13 +159,6 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
     const response = { reply: reply<ControlReceipt>() };
     this.send({ kind: 'control', event, response });
     return response.reply.promise;
-  }
-
-  /** 組立側が保存の回復を通知する。モデルの再試行には使わない。 */
-  retryStorage(): Promise<void> {
-    const response = reply<void>();
-    this.send({ kind: 'retry_storage', reply: response });
-    return response.promise;
   }
 
   /** 受付・状態読取・保存だけを待ち、実行中 provider の完了は待たない。 */
@@ -218,10 +222,31 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
         } else response.reject(notice.result.error);
         break;
       }
+      case 'result_start_confirmed':
       case 'result_saved':
       case 'result_applied':
+      case 'turn_notifications_delivered':
+      case 'manager_result_published':
       case 'result_settled':
-      case 'result_committed': this.resultCompleted(notice, effects); break;
+      case 'result_committed':
+      case 'settled_result_displayed':
+      case 'settled_notifications_delivered': this.resultCompleted(notice, effects); break;
+      case 'slack_post_wait': {
+        const active = this.current(notice.turn);
+        const posts = active?.slackPosts;
+        if (active?.save === 'saving' && active.settlementStage === notice.stage && posts?.attempt === notice.attempt) {
+          posts.pending += notice.waiting ? 1 : -1;
+        }
+        break;
+      }
+      case 'retry_settlement': {
+        const active = this.current(notice.turn);
+        if (active?.save === 'retrying' && active.settlementStage === notice.stage) {
+          active.settlementRetryTimer = undefined;
+          active.save = 'waiting';
+        }
+        break;
+      }
       case 'snapshot': {
         const { conversationId, reply: response, timing } = notice;
         const id = ++this.nextId;
@@ -267,20 +292,12 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
           stop.phase = 'closed';
           if (stop.errors.length > 0) stop.reply.reject(new AggregateError(stop.errors, 'Daemon shutdown failed'));
           else stop.reply.resolve({ kind: 'stopped' });
-          for (const response of this.deferredRetries.splice(0)) this.retry(response);
         }
-        break;
-      case 'retry_storage':
-        if (this.shutdown?.phase === 'replies' || this.shutdown?.phase === 'resources') this.deferredRetries.push(notice.reply);
-        else this.retry(notice.reply);
         break;
       case 'drain': this.idleReplies.push(notice.reply); break;
       case 'effect_completed':
         this.ancillaryEffects.delete(notice.id);
-        if (!notice.result.ok) {
-          if (this.shutdown !== undefined && this.shutdown.phase !== 'closed') this.shutdown.errors.push(notice.result.error);
-          else this.effectErrors.push(notice.result.error);
-        }
+        if (!notice.result.ok) this.recordEffectError(notice.result.error);
         break;
     }
     // Settlement can publish additional events. Finish enumerating saved events first.
@@ -332,7 +349,7 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
     const { event } = stored;
     this.queues.add(event);
     this.queues.confirm(event.eventId);
-    const response = reply<Admission>();
+    const response = admissionReply();
     response.resolve(this.receipt(event));
     this.indexAdmission({ event, reply: response, phase: 'accepted' });
     const legacy = isLegacyDirectorRegistration(event);
@@ -424,7 +441,7 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
         admission.reply.resolve({ kind: 'rejected', reason: 'request_conflict' });
         return;
       }
-      admission.reply.resolve({ kind: 'rejected', reason: 'storage' });
+      admission.reply.resolve({ kind: 'storage_failed', error: notice.result.error });
       this.failure('accept', admission.event, notice.result.error, effects);
       if (this.shutdown !== undefined) this.shutdown.errors.push(notice.result.error);
       return;
@@ -445,6 +462,7 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
       }
     }
     const accepted = saved.kind === 'stored' ? admission.event : saved.event;
+    this.resumeFailedStart(accepted.conversationId);
     if (accepted.lane === 'human' && (saved.kind === 'stored' || saved.state === 'queued')) {
       const active = this.active.get(accepted.conversationId);
       if (active?.event.event.kind === 'patrol' && active.phase !== 'settling') this.interrupt(active, 'requested', effects);
@@ -460,13 +478,22 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
 
   private newTurn(event: AcceptedEvent, turn: TurnIdentity): ActiveTurn {
     return { event, turn, abort: new AbortController(), requestAbort: new AbortController(), interruption: undefined, launchPending: false,
-      directorNotificationSaved: false, requests: new Map(), progress: new Map(), phase: 'starting', save: 'waiting', saveAttempt: 0 };
+      directorNotificationSaved: false, requests: new Map(), progress: new Map(), phase: 'starting', save: 'waiting',
+      settlementStage: 'result_start_confirmed', settlementRetries: 0 };
   }
 
   private schedule(effects: DispatcherEffect[]): void {
     if (this.shutdown !== undefined || this.restoring) return;
     while (true) {
-      const event = this.nextRestoredEvent() ?? this.queues.peekNext((id) => !this.active.has(id));
+      const event = this.nextRestoredEvent() ?? this.queues.peekNext((id) => {
+        const active = this.active.get(id);
+        if (active === undefined) return 'ready';
+        // Exclude the conversation from selection while retaining its active turn.
+        const waitingForDirectorOutput = active.settlementStage === 'settled_result_displayed'
+          || (active.slackPosts?.pending ?? 0) > 0;
+        return active.save === 'failed' || active.recoveringSettlement === true || waitingForDirectorOutput
+          ? 'settlement_failed' : 'busy';
+      });
       if (event === undefined) return;
       const restored = this.restoredTurns.get(event.eventId);
       if (restored !== undefined) {
@@ -507,9 +534,15 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
     if (active === undefined || active.phase !== phase) return;
     const { event, turn, abort } = active;
     if (notice.kind === 'start_saved' && !notice.result.ok) {
+      const exhausted = isDaemonStorageDeadlineExhausted(notice.result.error);
+      active.startSaveFailed = exhausted ? 'deadline_exhausted' : 'unconfirmed';
       this.failure('start', event, notice.result.error, effects);
       this.finish(active, active.interruption !== undefined ? { kind: 'interrupted' }
         : { kind: 'failed', message: 'Turn start could not be saved' }, effects);
+      if (exhausted) {
+        active.save = 'waiting_for_admission';
+        this.resumeFailedStart(event.conversationId);
+      }
       return;
     }
     if (notice.kind !== 'process_started' && active.interruption !== undefined) { this.finish(active, { kind: 'interrupted' }, effects); return; }
@@ -641,73 +674,163 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
     }
     active.phase = 'settling';
     active.result = { ...active.turn, event: active.event, outcome };
+    if (active.startSaveFailed !== undefined) active.settlementStage = 'result_saved';
     const { requestAbort } = active;
     this.ancillary(() => requestAbort.abort(), effects);
   }
 
-  private beginSettlement(active: ActiveTurn, effects: DispatcherEffect[]): void {
-    if (active.phase !== 'settling' || active.save !== 'waiting' || active.requests.size > 0 || active.progress.size > 0) return;
-    if (active.result === undefined) throw new Error('Missing turn result');
-    const result = active.result;
-    active.save = 'saving';
-    const attempt = ++active.saveAttempt;
-    const { turn, event } = active;
-    effects.push(effect(async () => {
-      // 開始保存の応答が失われても、同じ世代を確定してから失敗結果を保存する。
-      await this.dependencies.store.markStarted(event.eventId, turn);
-      await this.dependencies.store.saveResult(event.eventId, result);
-    }, (completion) => ({ kind: 'result_saved', turn, attempt, result: completion })));
+  private resumeFailedStart(conversationId: string): void {
+    const active = this.active.get(conversationId);
+    if (active?.save !== 'waiting_for_admission') return;
+    const hasSavedLaterEvent = this.queues.pending(conversationId).some((event) =>
+      event.acceptedSequence > active.event.acceptedSequence && this.eventAdmissions.get(event.eventId)?.phase === 'accepted');
+    if (hasSavedLaterEvent) active.save = 'waiting';
   }
 
-  private resultCompleted(notice: Extract<DispatcherNotice, { kind: 'result_saved' | 'result_applied' | 'result_settled' | 'result_committed' }>, effects: DispatcherEffect[]): void {
-    const active = this.current(notice.turn);
-    if (active === undefined || active.phase !== 'settling' || active.save !== 'saving' || active.saveAttempt !== notice.attempt) return;
-    if (!notice.result.ok) {
-      active.save = 'failed';
-      active.finishReply?.resolve();
-      active.finishReply = undefined;
-      this.failure('settle', active.event, notice.result.error, effects);
-      return;
-    }
-    const { turn, event } = active;
-    const result = active.result!;
-    const { attempt } = notice;
-    switch (notice.kind) {
-      case 'result_saved':
-        active.resultDeliveryStarted = true;
-        effects.push(effect(async () => {
-          await this.dependencies.conversations.apply(result);
-          await this.publishManagerResult(result);
-        }, (completion) => ({ kind: 'result_applied', turn, attempt, result: completion })));
+  private directorSlackPostArgs(active: ActiveTurn): [trackSlackPost?: TrackSlackPost] {
+    const { turn, settlementStage: stage } = active;
+    if (turn.conversationId !== conversationId({ kind: 'daemon' })) return [];
+    const attempt = Symbol();
+    active.slackPosts = { attempt, pending: 0 };
+    return [async (response) => {
+      this.send({ kind: 'slack_post_wait', turn, stage, attempt, waiting: true });
+      try { return await response; }
+      finally { this.send({ kind: 'slack_post_wait', turn, stage, attempt, waiting: false }); }
+    }];
+  }
+
+  private beginSettlement(active: ActiveTurn, effects: DispatcherEffect[]): void {
+    if (active.phase !== 'settling' || active.save !== 'waiting' || active.requests.size > 0 || active.progress.size > 0) return;
+    const { turn, event, startSaveFailed, settlementStage, result } = active;
+    if (result === undefined) throw new Error('Missing turn result');
+    active.save = 'saving';
+    const { store, conversations, runner } = this.dependencies;
+    switch (settlementStage) {
+      case 'result_start_confirmed':
+        // 復元時は queued のイベントも精算前に開始済みとして記録する。
+        effects.push(effect(() => store.markStarted(event.eventId, turn), (completion) => ({ kind: settlementStage, turn, result: completion })));
         break;
-      case 'result_applied':
-        effects.push(effect(() => this.dependencies.store.markSettled(event.eventId, result), (completion) => ({ kind: 'result_settled', turn, attempt, result: completion })));
+      case 'result_saved':
+        effects.push(effect(async () => {
+          if (startSaveFailed === 'unconfirmed') return store.saveResultIfStarted(event.eventId, result);
+          if (startSaveFailed === 'deadline_exhausted') await store.saveResultAfterStartFailure(event.eventId, result);
+          else await store.saveResult(event.eventId, result);
+          return true;
+        }, (completion) => ({ kind: settlementStage, turn, result: completion })));
+        break;
+      case 'result_applied': {
+        active.resultDeliveryStarted = true;
+        const slackPostArgs = this.directorSlackPostArgs(active);
+        effects.push(effect(() => conversations.apply(result, ...slackPostArgs), (completion) => ({ kind: settlementStage, turn, result: completion })));
+        break;
+      }
+      case 'turn_notifications_delivered':
+      case 'settled_notifications_delivered': {
+        const slackPostArgs = this.directorSlackPostArgs(active);
+        effects.push(effect(() => conversations.deliverTurnNotifications?.(result, ...slackPostArgs), (completion) => ({ kind: settlementStage, turn, result: completion })));
+        break;
+      }
+      case 'manager_result_published':
+        effects.push(effect(() => this.publishManagerResult(result), (completion) => ({ kind: settlementStage, turn, result: completion })));
         break;
       case 'result_settled':
-        effects.push(effect(() => this.dependencies.runner.resultCommitted(turn), (completion) => ({ kind: 'result_committed', turn, attempt, result: completion })));
+        effects.push(effect(() => store.markSettled(event.eventId, result), (completion) => ({ kind: settlementStage, turn, result: completion })));
         break;
       case 'result_committed':
-        if (event.event.kind === 'manager_result' && result.outcome.kind !== 'deferred') {
-          this.ancillary(() => this.dependencies.conversations.deliverSettledResult?.(result), effects);
-        }
-        if (result.outcome.kind === 'deferred') {
-          // 起動時は queued と同じ順序で戻し、停止中は次の起動まで実行しない。
-          if (active.interruption === 'restart') this.queues.confirm(event.eventId);
-          else this.queues.defer(event.eventId);
-        }
-        else {
-          this.queues.remove(event.eventId);
-          if (event.event.kind === 'goal_resumed') this.queues.resumeGoal(event.event);
-          if (event.event.kind === 'human_command' && event.event.command.kind === 'abort_goal') {
-            // 中止済みの結果も再読取し、通常の保存経路で終端化する。
-            this.queues.resumeGoal({ conversationId: event.conversationId, goalId: event.event.command.goalId });
-          }
-          this.forgetAdmission(event);
-        }
-        this.active.delete(event.conversationId);
-        active.finishReply?.resolve();
+        effects.push(effect(() => runner.resultCommitted(turn), (completion) => ({ kind: settlementStage, turn, result: completion })));
+        break;
+      case 'settled_result_displayed':
+        effects.push(effect(() => conversations.publishSettledResult?.(result), (completion) => ({ kind: settlementStage, turn, result: completion })));
         break;
     }
+  }
+
+  private resultCompleted(notice: SettlementNotice, effects: DispatcherEffect[]): void {
+    const active = this.current(notice.turn);
+    if (active?.save !== 'saving' || active.settlementStage !== notice.kind) return;
+    active.slackPosts = undefined;
+    if (!notice.result.ok) {
+      if (notice.kind === 'settled_result_displayed' && !(notice.result.error instanceof DaemonSettlementReadError)) {
+        this.recordEffectError(notice.result.error);
+        this.finishSettlement(active);
+        return;
+      }
+      this.failure('settle', active.event, notice.result.error, effects);
+      this.retrySettlement(active, notice.result.error);
+      return;
+    }
+    active.save = 'waiting';
+    active.settlementRetries = 0;
+    switch (notice.kind) {
+      case 'result_start_confirmed': active.settlementStage = 'result_saved'; break;
+      case 'result_saved':
+        if (!notice.result.value) this.failSettlement(active);
+        else active.settlementStage = 'result_applied';
+        break;
+      case 'result_applied':
+        active.settlementStage = active.event.event.kind === 'manager_result' ? 'manager_result_published' : 'turn_notifications_delivered';
+        break;
+      case 'turn_notifications_delivered': active.settlementStage = 'manager_result_published'; break;
+      case 'manager_result_published': active.settlementStage = 'result_settled'; break;
+      case 'result_settled': active.settlementStage = 'result_committed'; break;
+      case 'result_committed':
+        if (active.event.event.kind === 'manager_result' && active.result?.outcome.kind !== 'deferred') {
+          active.settlementStage = 'settled_result_displayed';
+        } else this.finishSettlement(active);
+        break;
+      case 'settled_result_displayed': active.settlementStage = 'settled_notifications_delivered'; break;
+      case 'settled_notifications_delivered': this.finishSettlement(active); break;
+    }
+  }
+
+  private retrySettlement(active: ActiveTurn, error: unknown): void {
+    const stage = active.settlementStage;
+    const delay = DAEMON_SAVE_RETRY_DELAYS_MS[active.settlementRetries];
+    const transient = error instanceof DaemonSettlementReadError
+      || stage !== 'settled_notifications_delivered' && ['EAGAIN', 'EINTR', 'EBUSY'].some((code) => hasCode(error, code));
+    if (this.shutdown !== undefined || stage === 'result_committed' || delay === undefined
+      || isDaemonStorageDeadlineExhausted(error) || !transient) {
+      this.failSettlement(active);
+      return;
+    }
+    const { turn } = active;
+    active.save = 'retrying';
+    active.recoveringSettlement = true;
+    active.settlementRetries++;
+    active.settlementRetryTimer = setTimeout(() => this.send({ kind: 'retry_settlement', turn, stage }), delay);
+  }
+
+  private failSettlement(active: ActiveTurn): void {
+    clearTimeout(active.settlementRetryTimer);
+    active.settlementRetryTimer = undefined;
+    if (active.settlementStage === 'settled_result_displayed' || active.settlementStage === 'settled_notifications_delivered') {
+      // The event is already settled even if display or notification delivery cannot finish.
+      this.finishSettlement(active);
+      return;
+    }
+    active.save = 'failed';
+    active.finishReply?.resolve();
+    active.finishReply = undefined;
+  }
+
+  private finishSettlement(active: ActiveTurn): void {
+    const { event, result } = active;
+    if (result === undefined) throw new Error('Missing turn result');
+    if (result.outcome.kind === 'deferred') {
+      // 起動時は queued と同じ順序で戻し、停止中は次の起動まで実行しない。
+      if (active.interruption === 'restart') this.queues.confirm(event.eventId);
+      else this.queues.defer(event.eventId);
+    } else {
+      this.queues.remove(event.eventId);
+      if (event.event.kind === 'goal_resumed') this.queues.resumeGoal(event.event);
+      if (event.event.kind === 'human_command' && event.event.command.kind === 'abort_goal') {
+        // 中止済みの結果も再読取し、通常の保存経路で終端化する。
+        this.queues.resumeGoal({ conversationId: event.conversationId, goalId: event.event.command.goalId });
+      }
+      this.forgetAdmission(event);
+    }
+    this.active.delete(event.conversationId);
+    active.finishReply?.resolve();
   }
 
   private async publishManagerResult(result: TurnResult): Promise<void> {
@@ -720,8 +843,9 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
     const event: ManagerResultEvent = {
       kind: 'manager_result', managerId: result.conversationId, operationId: result.operationId, outcome: status,
     };
-    const admission = await this.accept({ eventId: id, requestId: randomUUID(), conversationId: request.event.directorConversationId,
-      source: 'daemon', occurredAt: new Date().toISOString(), event });
+    const admission = await this.acceptEvent({ eventId: id, requestId: randomUUID(), conversationId: request.event.directorConversationId,
+      source: 'daemon', occurredAt: new Date().toISOString(), event }).promise;
+    if (admission.kind === 'storage_failed') throw admission.error;
     if (admission.kind !== 'accepted') throw new Error(`Manager result event was not accepted: ${admission.reason}`);
   }
 
@@ -732,7 +856,10 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
         response.reply = this.shutdown.reply; return;
       }
       this.shutdown = { reply: response.reply, phase: 'runner', errors: [] };
-      for (const active of this.active.values()) if (active.phase !== 'settling') this.interrupt(active, 'shutdown', effects);
+      for (const active of this.active.values()) {
+        if (active.save === 'retrying') this.failSettlement(active);
+        else if (active.phase !== 'settling') this.interrupt(active, 'shutdown', effects);
+      }
       effects.push(effect(() => this.dependencies.runner.close(), (result) => ({ kind: 'runner_closed', result })));
       return;
     }
@@ -762,18 +889,16 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
     effects.push(effect(action, (result) => ({ kind: 'effect_completed', id, result })));
   }
 
-  private retry(response: Reply<void>): void {
-    for (const active of this.active.values()) {
-      if (active.phase === 'settling' && active.save === 'failed') active.save = 'waiting';
-    }
-    this.idleReplies.push(response);
+  private recordEffectError(error: unknown): void {
+    if (this.shutdown !== undefined && this.shutdown.phase !== 'closed') this.shutdown.errors.push(error);
+    else this.effectErrors.push(error);
   }
 
   private busy(): boolean {
     return this.ancillaryEffects.size > 0
       || [...this.eventAdmissions.values()].some((admission) => admission.phase === 'saving')
       || [...this.active.values()].some((active) => active.launchPending || active.phase === 'starting' || active.phase === 'reading'
-        || active.phase === 'settling' && active.save !== 'failed' || active.progress.size > 0);
+        || active.phase === 'settling' && (active.save === 'waiting' || active.save === 'saving' || active.save === 'retrying') || active.progress.size > 0);
   }
 
   private advanceShutdown(effects: DispatcherEffect[]): void {

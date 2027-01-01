@@ -44,7 +44,7 @@ export type SavedEnqueuedTaskFile = {
 };
 
 export type EnqueuedTaskPublicationScope = (
-  publish: (prepared: PreparedEnqueuedTaskSpec) => SavedEnqueuedTaskFile,
+  publish: (prepared: PreparedEnqueuedTaskSpec) => SavedEnqueuedTaskFile | Promise<SavedEnqueuedTaskFile>,
 ) => Promise<SavedEnqueuedTaskFile>;
 
 export type SaveEnqueuedTaskFile = (

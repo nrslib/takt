@@ -1,6 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import { WorkerRegistry, workerTokenIdentity } from '../infra/worker-pool/workerRegistry.js';
+import type { MeasureSaveWrite } from '../infra/daemon/lock.js';
 
 const data = vi.hoisted(() => ({ bytes: undefined as Buffer | undefined }));
 vi.mock('node:fs/promises', () => ({ rm: vi.fn(async () => {}) }));
@@ -9,7 +10,7 @@ vi.mock('../infra/daemon/privateFile.js', () => ({
   writePrivateFile: vi.fn(async (_path: string, content: string) => { data.bytes = Buffer.from(content); }),
 }));
 vi.mock('../infra/daemon/lock.js', () => ({ FileAsyncLock: class {
-  exclusive<T>(_path: string, action: () => Promise<T>) { return action(); }
+  exclusive<T>(_path: string, action: (measureWrite: MeasureSaveWrite) => Promise<T>) { return action((write) => write()); }
 } }));
 beforeEach(() => { data.bytes = undefined; });
 

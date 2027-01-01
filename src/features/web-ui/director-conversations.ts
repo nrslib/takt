@@ -196,6 +196,7 @@ export class DirectorConversations {
         reconnect: false,
         connectDaemon: connectDirectorDaemon,
         acceptLegacyProposals: true,
+        allowLegacyImageInput: true,
         webHistory: profile === 'log' ? undefined : profile,
       }),
       users: 1,

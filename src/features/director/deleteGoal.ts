@@ -45,15 +45,15 @@ async function deleteAssignedGoal(configDirectory: string, target: GoalTarget, s
     validateGoal: confirmation === undefined ? undefined : (goal) => {
       if (goalDeletionVersion(managerId, repositoryDirectory, goal) !== confirmation) throw new GoalDeletionConfirmationError();
     },
-    withAssignmentLock: (remove) => withManagerLifecycleLock(configDirectory, managerId, signal, () =>
-      withRepositoryAssignmentLocks(configDirectory, [repositoryDirectory], signal, async () => {
+    withAssignmentLock: (remove) => withManagerLifecycleLock(configDirectory, managerId, signal, (measureLifecycleWrite) =>
+      withRepositoryAssignmentLocks(configDirectory, [repositoryDirectory], signal, async (measureAssignmentWrite) => {
         const assignment = routeAssignment(await assignedRoute(routing, target));
         if ((origin.kind === 'director' && await new DirectorManagerStateStore(configDirectory).isFired(managerId))
           || !(await routing.display(assignment)).repositoryDirectories.includes(repositoryDirectory)) {
           throw new ConversationError('invalid_assignment');
         }
         signal.throwIfAborted();
-        await remove();
-      })),
+        await remove((write) => measureLifecycleWrite(() => measureAssignmentWrite(write)));
+      }, { daemonSave: true }), { daemonSave: true }),
   });
 }

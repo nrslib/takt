@@ -28,7 +28,7 @@ it.each([
   { retry: false, cleaned: [] }, { retry: true, cleaned: [] },
 ])('checks ownership before merge report inheritance (retry=$retry, cleaned=$cleaned)', async ({ retry, cleaned }) => {
   const { project, runner, store, mergeInput, sibling, details } = await createFixture('success');
-  const task = runner.enqueuePrMergeTask(mergeInput);
+  const task = await runner.enqueuePrMergeTask(mergeInput);
   const readTask = () => store.read().tasks.find((item) => item.name === task.name)!;
   const releaseOld = deferred<void>();
   const releaseNew = deferred<void>();
@@ -191,7 +191,7 @@ async function createFixture(outcome: 'success' | 'failure' | 'exception') {
 
 it('rejects an old merge before its intermediate update without changing the current claim', async () => {
   const { project, runner, store, mergeInput, detailsSpy } = await createFixture('success');
-  const task = runner.enqueuePrMergeTask(mergeInput);
+  const task = await runner.enqueuePrMergeTask(mergeInput);
   try {
     expect(task.executionId).toBeUndefined();
     const claimed = runner.claimTask(task.name, 'builtin');
@@ -216,7 +216,7 @@ it.each([
   { outcome: 'exception', retry: false }, { outcome: 'exception', retry: true },
 ] as const)('preserves merge ownership and runtime progress ($outcome, retry=$retry)', async ({ outcome, retry }) => {
   const { project, runner, store, mergeInput, sibling, worktreePath, details, detailsSpy } = await createFixture(outcome);
-  const task = runner.enqueuePrMergeTask(mergeInput);
+  const task = await runner.enqueuePrMergeTask(mergeInput);
   const releaseOld = deferred<void>();
   const releaseNew = deferred<void>();
   const siblingStarted = deferred<void>();

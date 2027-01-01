@@ -150,8 +150,8 @@ export async function createDaemonSlackPorts(options: {
     }
   }
   const notifications: DirectorNotificationDelivery = {
-    async deliver(batch) {
-      if (director !== undefined) await director.port.notifications.deliver(batch);
+    async deliver(...args) {
+      await director?.port.notifications.deliver(...args);
     },
   };
   // 問い合わせの変化は watcher/保存所有者から配送する。時計で業務 Store を走査しない。
@@ -163,7 +163,8 @@ export async function createDaemonSlackPorts(options: {
     },
   };
   const directorProposalPort = director?.port;
-  return { get listening() { return listening; }, notifications, delivery, stopAccepting, close,
+  return { get listening() { return listening; }, get directorNotificationsEnabled() { return director !== undefined; },
+    notifications, delivery, stopAccepting, close,
     ...(directorProposalPort === undefined ? {} : { get hasPendingProposalRetries() { return directorProposalPort.hasPendingProposalRetries; } }),
     ...(director === undefined ? {} : { preparedNoticeSender: { channelId: director.channelId, deliver: director.port.deliverPreparedNotice } }),
   };

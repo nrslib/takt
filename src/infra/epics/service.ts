@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { readWorkspace, type Workspace } from '../config/global/workspaceRegistry.js';
+import type { MeasureSaveWrite } from '../daemon/lock.js';
 import { resolveGitRepositoryDirectory } from '../task/repositoryDirectory.js';
 import {
   EpicContextSchema, EpicCreateSchema, EpicDefinitionChangeSchema, EpicMemberChangeSchema,
@@ -35,25 +36,28 @@ function changeRecord(kind: EpicChange['kind'], reason: string): EpicChange {
   return { kind, reason, recordedAt: new Date().toISOString() };
 }
 
-async function withEpic<T>(context: EpicContext, action: (store: EpicStore, epic: Epic) => Promise<T>): Promise<T> {
-  return withWorkspaceEpicLock(context.globalConfigDirectory, context.workspaceId, async () => {
+type SaveEpic = (epic: Epic) => Epic;
+
+async function withEpic<T>(context: EpicContext, action: (save: SaveEpic, epic: Epic) => Promise<T>,
+  measureOuterWrite: MeasureSaveWrite = (write) => write()): Promise<T> {
+  return withWorkspaceEpicLock(context.globalConfigDirectory, context.workspaceId, async (measureWrite) => {
     const store = new EpicStore(context.globalConfigDirectory, context.workspaceId);
-    return action(store, await store.get(context.epicId));
+    return action((epic) => store.save(epic, (write) => measureOuterWrite(() => measureWrite(write))), await store.get(context.epicId));
   });
 }
 
-async function synchronizeTargets(store: EpicStore, epic: Epic, workspace: Workspace, reason: string): Promise<{ epic: Epic; error?: Error }> {
+async function synchronizeTargets(save: SaveEpic, epic: Epic, workspace: Workspace, reason: string): Promise<{ epic: Epic; error?: Error }> {
   let targets;
   try {
     targets = await resolveEpicTargets(workspace, epic.members);
   } catch (error) {
     if (!(error instanceof Error)) throw error;
     if (epic.status !== 'aborted' && (epic.targets.length > 0 || epicView(epic).currentEvidence !== undefined || epicView(epic).runningVerification !== undefined)) {
-      epic = store.save(reviseEpic(epic, { targets: [] }, changeRecord('targets', `Cannot resolve current member targets: ${error.message}`)));
+      epic = save(reviseEpic(epic, { targets: [] }, changeRecord('targets', `Cannot resolve current member targets: ${error.message}`)));
     }
     return { epic, error };
   }
-  if (!sameTargets(epic.targets, targets)) epic = store.save(reviseEpic(epic, { targets }, changeRecord('targets', reason)));
+  if (!sameTargets(epic.targets, targets)) epic = save(reviseEpic(epic, { targets }, changeRecord('targets', reason)));
   return { epic };
 }
 
@@ -66,9 +70,10 @@ async function storedMember(epic: Epic, input: EpicMember): Promise<EpicMember> 
   return found;
 }
 
-export async function createEpic(input: unknown, trackingIssue?: import('../goals/registration-issue-schema.js').TrackingIssue) {
+export async function createEpic(input: unknown, trackingIssue?: import('../goals/registration-issue-schema.js').TrackingIssue,
+  measureOuterWrite: MeasureSaveWrite = (write) => write()) {
   const request = EpicCreateSchema.parse(input);
-  return withWorkspaceEpicLock(request.globalConfigDirectory, request.workspaceId, async () => {
+  return withWorkspaceEpicLock(request.globalConfigDirectory, request.workspaceId, async (measureWrite) => {
     await requireWorkspace(request);
     const epic: Epic = {
       id: randomUUID(), workspaceId: request.workspaceId, objective: request.objective,
@@ -79,7 +84,8 @@ export async function createEpic(input: unknown, trackingIssue?: import('../goal
         objective: request.objective, acceptanceCriteria: request.acceptanceCriteria, verificationProcedure: request.verificationProcedure,
       } }],
     };
-    return epicView(await new EpicStore(request.globalConfigDirectory, request.workspaceId).create(epic));
+    return epicView(await new EpicStore(request.globalConfigDirectory, request.workspaceId).create(epic,
+      (write) => measureOuterWrite(() => measureWrite(write))));
   });
 }
 
@@ -102,25 +108,25 @@ export async function listEpics(input: unknown, page?: EpicPage) {
   return selection === undefined ? epics : { epics, totalCount: result.totalCount, offset: selection.offset };
 }
 
-export async function addEpicMember(input: unknown) {
+export async function addEpicMember(input: unknown, measureWrite?: MeasureSaveWrite) {
   const request = EpicMemberChangeSchema.parse(input);
-  return withEpic(request, async (store, epic) => {
+  return withEpic(request, async (save, epic) => {
     assertEpicMutable(epic);
     const member = await resolveEpicMember(await requireWorkspaceForEpicUpdate(request, epic), request.member);
     if (epic.members.some((entry) => memberKey(entry) === memberKey(member))) throw new Error('Epic member already exists');
-    return epicView(store.save(reviseEpic(epic, { members: [...epic.members, member] }, {
+    return epicView(save(reviseEpic(epic, { members: [...epic.members, member] }, {
       ...changeRecord('member_added', request.reason), member,
     })));
-  });
+  }, measureWrite);
 }
 
 export async function removeEpicMember(input: unknown) {
   const request = EpicMemberChangeSchema.parse(input);
-  return withEpic(request, async (store, epic) => {
+  return withEpic(request, async (save, epic) => {
     assertEpicMutable(epic);
     await requireWorkspaceForEpicUpdate(request, epic);
     const member = await storedMember(epic, request.member);
-    return epicView(store.save(reviseEpic(epic, {
+    return epicView(save(reviseEpic(epic, {
       members: epic.members.filter((entry) => memberKey(entry) !== memberKey(member)),
       targets: epic.targets.filter((target) => memberKey(target) !== memberKey(member)),
     }, { ...changeRecord('member_removed', request.reason), member })));
@@ -129,12 +135,12 @@ export async function removeEpicMember(input: unknown) {
 
 export async function replaceEpicMember(input: unknown) {
   const request = EpicMemberReplaceSchema.parse(input);
-  return withEpic(request, async (store, epic) => {
+  return withEpic(request, async (save, epic) => {
     assertEpicMutable(epic);
     const member = await storedMember(epic, request.member);
     const replacement = await resolveEpicMember(await requireWorkspaceForEpicUpdate(request, epic), request.replacement);
     if (epic.members.some((entry) => memberKey(entry) === memberKey(replacement))) throw new Error('Replacement is already an Epic member');
-    return epicView(store.save(reviseEpic(epic, {
+    return epicView(save(reviseEpic(epic, {
       members: epic.members.map((entry) => memberKey(entry) === memberKey(member) ? replacement : entry),
       targets: epic.targets.filter((target) => memberKey(target) !== memberKey(member)),
     }, { ...changeRecord('member_replaced', request.reason), member, replacement })));
@@ -143,19 +149,19 @@ export async function replaceEpicMember(input: unknown) {
 
 export async function updateEpicDefinition(input: unknown) {
   const request = EpicDefinitionChangeSchema.parse(input);
-  return withEpic(request, async (store, epic) => {
+  return withEpic(request, async (save, epic) => {
     assertEpicMutable(epic);
     if (isDeepStrictEqual({ ...epicDefinition(epic), ...request.changes }, epicDefinition(epic))) return epicView(epic);
     await requireWorkspaceForEpicUpdate(request, epic);
-    return epicView(store.save(reviseEpic(epic, request.changes, changeRecord('definition', request.reason))));
+    return epicView(save(reviseEpic(epic, request.changes, changeRecord('definition', request.reason))));
   });
 }
 
 export async function refreshEpicTargets(input: unknown) {
   const request = EpicReasonSchema.parse(input);
-  return withEpic(request, async (store, epic) => {
+  return withEpic(request, async (save, epic) => {
     assertEpicMutable(epic);
-    const current = await synchronizeTargets(store, epic, await requireWorkspaceForEpicUpdate(request, epic), request.reason);
+    const current = await synchronizeTargets(save, epic, await requireWorkspaceForEpicUpdate(request, epic), request.reason);
     if (current.error !== undefined) throw current.error;
     return epicView(current.epic);
   });
@@ -163,41 +169,41 @@ export async function refreshEpicTargets(input: unknown) {
 
 export async function startEpicVerification(input: unknown) {
   const request = EpicContextSchema.parse(input);
-  return withEpic(request, async (store, epic) => {
+  return withEpic(request, async (save, epic) => {
     assertEpicMutable(epic);
-    const current = await synchronizeTargets(store, epic, await requireWorkspaceForEpicUpdate(request, epic), 'Member completion targets changed before verification');
+    const current = await synchronizeTargets(save, epic, await requireWorkspaceForEpicUpdate(request, epic), 'Member completion targets changed before verification');
     if (current.error !== undefined) throw current.error;
     const started = beginEpicVerification(current.epic, randomUUID(), new Date().toISOString());
-    store.save(started.epic);
+    save(started.epic);
     return started.run;
   });
 }
 
 export async function recordEpicVerificationResult(input: unknown) {
   const request = EpicResultInputSchema.parse(input);
-  return withEpic(request, async (store, epic) => {
+  return withEpic(request, async (save, epic) => {
     // 入力の不一致による拒否では、対象の同期も含め保存状態を変えない。
     const candidate = applyEpicVerificationResult(epic, request.result);
-    if (epic.status === 'aborted') return epicView(store.save(candidate));
-    const current = await synchronizeTargets(store, epic, await requireWorkspaceForEpicUpdate(request, epic), 'Member completion targets changed before result registration');
+    if (epic.status === 'aborted') return epicView(save(candidate));
+    const current = await synchronizeTargets(save, epic, await requireWorkspaceForEpicUpdate(request, epic), 'Member completion targets changed before result registration');
     const next = current.epic === epic ? candidate : applyEpicVerificationResult(current.epic, request.result);
-    return epicView(store.save(next));
+    return epicView(save(next));
   });
 }
 
 export async function completeEpic(input: unknown) {
   const request = EpicContextSchema.parse(input);
-  return withEpic(request, async (store, epic) => {
+  return withEpic(request, async (save, epic) => {
     assertEpicMutable(epic);
-    const current = await synchronizeTargets(store, epic, await requireWorkspaceForEpicUpdate(request, epic), 'Member completion targets changed before completion');
+    const current = await synchronizeTargets(save, epic, await requireWorkspaceForEpicUpdate(request, epic), 'Member completion targets changed before completion');
     if (current.error !== undefined) throw current.error;
-    return epicView(store.save(finishEpic(current.epic)));
+    return epicView(save(finishEpic(current.epic)));
   });
 }
 
 export async function abortEpic(input: unknown) {
   const request = EpicReasonSchema.parse(input);
-  return withEpic(request, async (store, epic) => epicView(store.save(abortEpicState(epic, changeRecord('aborted', request.reason)))));
+  return withEpic(request, async (save, epic) => epicView(save(abortEpicState(epic, changeRecord('aborted', request.reason)))));
 }
 
 export async function getEpicVerificationRecovery(input: unknown) {

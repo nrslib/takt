@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import * as fs from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import {
   getCentralTaskActions,
@@ -11,7 +12,22 @@ import type {
 } from '../infra/task/centralStateRepository.js';
 import type { WebTaskActionClaim } from '../features/web-ui/chat.js';
 import { executeCentralTaskAction } from '../features/web-ui/task-actions.js';
+import * as taskInfra from '../infra/task/index.js';
 import { resolveTaskRetryStartOwnership } from '../features/tasks/list/taskRetryStartSelection.js';
+
+const mockSyncBranchWithRoot = vi.hoisted(() => vi.fn());
+vi.mock('node:fs', async (importOriginal) => {
+  const original = await importOriginal<typeof import('node:fs')>();
+  return { ...original, existsSync: vi.fn(original.existsSync) };
+});
+vi.mock('../infra/task/index.js', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../infra/task/index.js')>();
+  return { ...original, assertCentralWorktreeOwnership: vi.fn(original.assertCentralWorktreeOwnership) };
+});
+vi.mock('../features/tasks/list/taskActions.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../features/tasks/list/taskActions.js')>(),
+  syncBranchWithRoot: mockSyncBranchWithRoot,
+}));
 
 const timestamp = '2026-08-27T00:00:00.000Z';
 
@@ -111,6 +127,42 @@ describe('central Web UI task action policy', () => {
       message: 'workflow failed',
       at: timestamp,
     }))).toBe('failed');
+  });
+
+  it('reports the merge-in-progress reason as a sync action conflict', async () => {
+    const task = { ...makeTask('completed'), branch: 'takt/task', worktreePath: '/tmp/takt-worktree' };
+    const repository = {
+      readTask: vi.fn(async () => task),
+      paths: { tasksFile: '/global/tasks.jsonl' },
+      state: { stateId: 'state-1' },
+      globalConfigDirectory: '/global',
+    } as unknown as CentralTaskRepository;
+    const reason = 'The task worktree has an unfinished merge';
+    const exists = vi.mocked(fs.existsSync).mockReturnValueOnce(true);
+    const ownership = vi.mocked(taskInfra.assertCentralWorktreeOwnership).mockReturnValueOnce({
+      branch: task.branch,
+      worktreePath: task.worktreePath,
+      metadataDirectory: '/global/worktrees',
+    });
+    mockSyncBranchWithRoot.mockResolvedValueOnce({ success: false, reason });
+    try {
+      await expect(executeCentralTaskAction({
+        globalConfigDirectory: '/global',
+        projectDirectory: '/project',
+        repository,
+        task,
+        action: 'sync',
+        spawnDecision: vi.fn(),
+      })).rejects.toMatchObject({ status: 409, message: reason });
+      expect(mockSyncBranchWithRoot).toHaveBeenCalledWith('/project', expect.objectContaining({
+        branch: task.branch,
+        worktreePath: task.worktreePath,
+      }));
+    } finally {
+      mockSyncBranchWithRoot.mockReset();
+      ownership.mockReset();
+      exists.mockReset();
+    }
   });
 
   it('resolves retry option ids and does not start a worker for Retry queueing', async () => {

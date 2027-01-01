@@ -580,12 +580,23 @@ it('posts an immediate result once to the channel and detaches after failed deli
   let delivery!: ConversationDelivery;
   input.open.mockImplementationOnce(async (_open, value) => { delivery = value; return { attachmentId: 'attachment', read }; });
   let delivering!: ReturnType<ConversationDelivery['deliver']>;
+  let completeSubmit!: () => void;
+  const submitPending = new Promise<void>((resolve) => { completeSubmit = resolve; });
   input.submit.mockImplementationOnce(async () => {
     delivering = delivery.deliver(id, result(), version);
+    await submitPending;
     return { kind: 'accepted', operationId: 'operation' };
   });
   client.postMessage.mockResolvedValueOnce({ kind: 'unavailable', reason: 'failed' });
-  await port.receive(endpoint, 'status');
+  const receiving = port.receive(endpoint, 'status');
+  try {
+    await vi.waitFor(() => expect(input.submit).toHaveBeenCalledOnce());
+    expect(client.postMessage).not.toHaveBeenCalled();
+    expect(client.postThreadMessage).not.toHaveBeenCalled();
+  } finally {
+    completeSubmit();
+    await receiving;
+  }
   expect(await delivering).toEqual({ kind: 'unavailable', reason: 'failed' });
   expect(await delivery.deliver(id, result(), version)).toEqual({ kind: 'delivered' });
   expect(client.postMessage).toHaveBeenCalledExactlyOnceWith('C0DIR', expect.stringContaining('Director reply'),
@@ -595,6 +606,65 @@ it('posts an immediate result once to the channel and detaches after failed deli
   expect(input.detach).toHaveBeenCalledExactlyOnceWith('attachment');
   await port.close();
   expect(input.detach).toHaveBeenCalledOnce();
+});
+
+it.each(['duplicate', 'terminal replay'] as const)('releases an attachment without consuming an existing result target on %s', async (scenario) => {
+  const { port, input, client, read } = fixture();
+  await port.receive(endpoint, 'status', 'first-request');
+  const firstDelivery = input.open.mock.calls[0]![1];
+  let replayDelivery!: ConversationDelivery;
+  input.open.mockImplementationOnce(async (_open, delivery) => {
+    replayDelivery = delivery;
+    return { attachmentId: 'replay-attachment', read };
+  });
+  let earlyResult!: ReturnType<ConversationDelivery['deliver']>;
+  input.submit.mockImplementationOnce(async () => {
+    earlyResult = replayDelivery.deliver(id, result(), version);
+    return { kind: 'accepted', operationId: 'operation', ...(scenario === 'terminal replay' ? { terminalReplay: true } : {}) };
+  });
+  if (scenario === 'terminal replay') await firstDelivery.deliver(id, result(), version);
+  await port.receive(endpoint, 'status', 'replay-request');
+  expect(await earlyResult).toEqual({ kind: 'delivered' });
+  expect(await replayDelivery.deliver(id, result(), version)).toEqual({ kind: 'delivered' });
+  expect(input.detach.mock.calls.filter(([attachmentId]) => attachmentId === 'replay-attachment')).toHaveLength(1);
+  expect(client.postThreadMessage).toHaveBeenCalledOnce();
+  if (scenario === 'duplicate') {
+    expect(client.postMessage).not.toHaveBeenCalled();
+    expect(input.detach).not.toHaveBeenCalledWith('attachment');
+    await firstDelivery.deliver(id, result(), version);
+  }
+  expect(client.postMessage).toHaveBeenCalledOnce();
+  await port.close();
+  expect(input.detach).toHaveBeenCalledTimes(2);
+});
+
+it.each(['unavailable', 'rejects'] as const)('unblocks a matching result after its acknowledgement %s', async (failure) => {
+  const { port, input, client } = fixture();
+  let failAcknowledgement!: () => void;
+  const failed = new Promise<void>((resolve) => { failAcknowledgement = resolve; });
+  client.postThreadMessage.mockImplementationOnce(async () => {
+    await failed;
+    if (failure === 'rejects') throw new Error('Slack response lost');
+    return { kind: 'unavailable', reason: 'Slack response unavailable' };
+  });
+  const receiving = port.receive(endpoint, 'status');
+  let delivering: ReturnType<ConversationDelivery['deliver']> | undefined;
+  const tracked = vi.fn();
+  function trackSlackPost<T>(posting: Promise<T>): Promise<T> { tracked(); return posting; }
+  try {
+    await vi.waitFor(() => expect(client.postThreadMessage).toHaveBeenCalledOnce());
+    const delivery = input.open.mock.calls[0]![1];
+    delivering = delivery.deliver(id, result(), version, undefined, trackSlackPost);
+    await vi.waitFor(() => expect(tracked).toHaveBeenCalledOnce());
+    expect(client.postMessage).not.toHaveBeenCalled();
+  } finally {
+    failAcknowledgement();
+    await Promise.all([receiving, delivering]);
+  }
+  expect(client.postThreadMessage).toHaveBeenCalledTimes(failure === 'rejects' ? 2 : 1);
+  expect(client.postMessage).toHaveBeenCalledOnce();
+  expect(input.detach).toHaveBeenCalledExactlyOnceWith('attachment');
+  await port.close();
 });
 
 it('rejects results from another conversation or operation and delivers admitted work after receiving stops', async () => {
