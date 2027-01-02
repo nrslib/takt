@@ -23,7 +23,7 @@ import type { RemoteArtifacts } from '../../core/worker-pool/remoteExecutionProt
 import { REMOTE_CHUNK_BYTES } from '../../core/worker-pool/remoteExecutionProtocol.js';
 import { toLocalBranchRef } from '../../shared/utils/gitBranchValidation.js';
 import { TaskStoppedError } from './taskStop.js';
-import { parseRemoteRepositoryUrl } from '../git/detect.js';
+import { parseRemoteRepositoryPath } from '../git/detect.js';
 
 function remoteRecord(task: TaskRecord): RemoteTaskRecord | undefined {
   if (task.remote_assignment === undefined || task.status === 'exceeded') return undefined;
@@ -33,7 +33,7 @@ function remoteRecord(task: TaskRecord): RemoteTaskRecord | undefined {
 }
 
 function isExcludedRepository(origin: string, patterns: readonly string[]): boolean {
-  const repository = parseRemoteRepositoryUrl(origin)?.path.toLowerCase();
+  const repository = parseRemoteRepositoryPath(origin)?.toLowerCase();
   if (repository === undefined) return false;
   return patterns.map((pattern) => pattern.toLowerCase()).some((pattern) => pattern.endsWith('/*')
     ? repository.startsWith(pattern.slice(0, -1)) : repository === pattern);

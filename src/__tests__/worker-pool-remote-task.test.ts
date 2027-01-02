@@ -244,6 +244,10 @@ it.each([
   ['https://github.com/example-org/app', 'EXAMPLE-ORG/*'],
   ['https://github.com/example-org/.github', 'example-org/*'],
   ['https://gitlab.com/example-org/team/app.git', 'example-org/*'],
+  ['git@github_work:example-org/app.git', 'example-org/*'],
+  ['ssh://git@github_work/example-org/app.git', 'example-org/app'],
+  ['g:example-org/app.git', 'example-org/*'],
+  ['git@[::1]:example-org/app.git', 'example-org/*'],
 ])('keeps %s off remote workers when %s is excluded', async (origin, pattern) => {
   doubles.git.mockResolvedValue({ output: Buffer.from(`${origin}\n`), code: 0, truncated: false });
   const f = fixture(0, undefined, undefined, ['example-user/other', pattern]);
@@ -257,6 +261,7 @@ it.each([
   ['https://github.com/example-org-2/app.git', ['example-org/*']],
   ['git@github.com:example-org/app-2.git', ['example-org/app']],
   ['/srv/git/example-org/app.git', ['example-org/*']],
+  ['git@github_work:example-org-2/app.git', ['example-org/*']],
   ['git@github.com:example-org/app.git', []],
   ['git@github.com:example-org/app.git', undefined],
 ])('offers %s to remote workers when the exclusions are %j', async (origin, excluded) => {
